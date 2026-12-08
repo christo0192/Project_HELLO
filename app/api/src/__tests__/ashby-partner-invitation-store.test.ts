@@ -2,7 +2,8 @@
  * M042 part B slice S1: the partner invitation store (store.ts, PartnerInvitationStore) against a
  * fake Supabase client.
  *
- * Proves: each method calls exactly ONE function of migration 0166 with exactly that function's
+ * Proves: each method calls exactly ONE function of migration 0166 (0167 for the mail release, slice
+ * S3) with exactly that function's
  * parameter names (read from the migration text), maps every closed answer to a closed
  * TypeScript answer, turns any status or code it does not know into `unexpected`, re-throws a
  * PostgREST error as one fixed message (no text, value or address of the error), and never
@@ -20,7 +21,9 @@ import {
 } from '../integrations/ashby-partner/store.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
-const MIGRATION = readFileSync(path.join(REPO, 'app/supabase/migrations/0166_hiku_partner_invitations.sql'), 'utf8')
+const MIGRATION = ['0166_hiku_partner_invitations.sql', '0167_hiku_book_start.sql']
+  .map((f) => readFileSync(path.join(REPO, 'app/supabase/migrations', f), 'utf8'))
+  .join('\n')
   .replace(/\r\n/g, '\n');
 
 /** The parameter names of one function of 0166, in declaration order. */
@@ -76,6 +79,7 @@ const INVOCATIONS: Invocation[] = [
   ['partner_r1_person_check', (s) => s.personCheck(A, NOW)],
   ['partner_mail_claim', (s) => s.claimMail(A, NOW)],
   ['partner_mail_settle', (s) => s.settleMail({ outboxId: A, status: 'sent', failureCode: null, provider: 'fake', messageId: 'm-1', now: NOW })],
+  ['partner_mail_release', (s) => s.releaseMail(A, NOW)],
   ['partner_mail_resend', (s) => s.resendMail(A, B, true, NOW)],
   ['partner_expire_invitations', (s) => s.expireInvitations(NOW, 100)],
   ['partner_reconcile_book_assessments', (s) => s.reconcileBookAssessments(NOW, 200)],
@@ -223,6 +227,19 @@ describe('the mail worker and the operator', () => {
     expect(await fakeClient({ status: 'not_sending', outbox_status: 'sent' }).store.settleMail(args))
       .toEqual({ status: 'not_sending', outboxStatus: 'sent' });
     expect(await fakeClient({ status: 'not_found' }).store.settleMail(args)).toEqual({ status: 'not_found' });
+  });
+
+  it('release (0167): ok with the attempts given back, not_sending with the outbox status, the closed codes', async () => {
+    expect(await fakeClient({ status: 'ok', outbox_status: 'pending', attempts: 0 }).store.releaseMail(A, NOW))
+      .toEqual({ status: 'ok', attempts: 0 });
+    expect(await fakeClient({ status: 'ok', outbox_status: 'pending' }).store.releaseMail(A, NOW)).toEqual({ status: 'unexpected' });
+    expect(await fakeClient({ status: 'ok', outbox_status: 'sent', attempts: 1 }).store.releaseMail(A, NOW)).toEqual({ status: 'unexpected' });
+    expect(await fakeClient({ status: 'not_sending', outbox_status: 'sent' }).store.releaseMail(A, NOW))
+      .toEqual({ status: 'not_sending', outboxStatus: 'sent' });
+    expect(await fakeClient({ status: 'not_sending', outbox_status: 'lost' }).store.releaseMail(A, NOW)).toEqual({ status: 'unexpected' });
+    for (const status of ['not_found', 'invalid_request'] as const) {
+      expect(await fakeClient({ status }).store.releaseMail(A, NOW)).toEqual({ status });
+    }
   });
 
   it('resend: ok with the new generation; each refusal code', async () => {

@@ -39,26 +39,55 @@ export function partnerError(code: PartnerErrorCode): PartnerErrorEnvelope {
   return { success: false, errors: [code], errorInfo: { code } };
 }
 
+const PAUSED = 'AI interviews are paused. Please try again later.';
+const START_FAILED = 'This mock call interview could not be started. Please contact support.';
+const NOT_AVAILABLE = 'This assessment is not available for your account.';
+const PHONE_IN_PROGRESS = 'This candidate has an AI phone screening in progress.';
+const ALREADY_BOOKED = 'This candidate already has a HIKU interview booked.';
+/** One message for every privacy or eligibility hold: the reason is not the customer's business. */
+const CANNOT_INVITE = 'This candidate cannot be invited right now.';
+
 /**
- * Outcomes of `assessment.start` that are a 422, with the recruiter-readable message
- * Ashby shows. The keys are the closed codes of the start function (0165) and of the
- * API's own guards; anything else maps to `start_failed`.
+ * Outcomes of `assessment.start` that are a 422, with the recruiter-readable message Ashby shows
+ * (design 3.5 for the HIKU invitation codes). The keys are the API's own guards (type, status, mail)
+ * and every closed code `partner_start_r1_invitation` (0166) answers, including the home
+ * precheck's (`r1_meet_public_precheck`, 0143); anything else maps to `start_failed`. The key is
+ * what the request log records; codes without a message of their own share `start_failed`'s text.
  */
 export const START_REFUSAL_MESSAGES = {
-  type_unavailable: 'This assessment is not available for your account.',
-  connection_inactive: 'This assessment is not available for your account.',
+  // the API's own guards
+  type_unavailable: NOT_AVAILABLE,
   application_not_active: 'The application is not active.',
+  mail_unavailable: 'HIKU cannot send invitations right now. Please try again later.',
+  // partner_start_r1_invitation (0166)
+  connection_inactive: NOT_AVAILABLE,
+  home_not_imported:
+    'HIKU has not received this application yet. Check that the job is set up for AI interviews in HIKU, wait a minute, then try again.',
+  application_id_unbookable: 'This application cannot be invited to HIKU.',
   custom_integration_owns: 'This candidate is already being screened by the existing integration.',
   daily_cap_reached: 'Daily limit reached; it resets at midnight IST.',
   live_cap_reached: 'Too many interviews are waiting for this account. Cancel one or wait for one to finish.',
-  r1_unavailable: 'AI interviews are paused. Please try again later.',
-  disabled: 'AI interviews are paused. Please try again later.',
-  paused: 'AI interviews are paused. Please try again later.',
-  india_not_attested: 'AI interviews are not enabled for candidates outside India on this account.',
-  capacity_exhausted: 'Interview capacity is full right now. Please try again in a few hours.',
-  phone_engagement_active: 'This candidate has an AI phone screening in progress.',
-  phone_assessment_pending: 'This candidate has an AI phone screening in progress.',
-  start_failed: 'This mock call interview could not be started. Please contact support.',
+  r1_unavailable: PAUSED,
+  already_scheduled: ALREADY_BOOKED,
+  r1_completed: 'This candidate has already done the HIKU mock call.',
+  email_suppressed:
+    "Invitations to this candidate's email address are blocked because an earlier one bounced or was reported. Please contact HIKU support.",
+  // the home precheck (r1_meet_public_precheck, 0143)
+  already_booked: ALREADY_BOOKED,
+  mapping_unavailable: 'This job is not set up for AI interviews in HIKU.',
+  dsar_hold: CANNOT_INVITE,
+  candidate_ineligible: CANNOT_INVITE,
+  disabled: PAUSED,
+  paused: PAUSED,
+  phone_engagement_active: PHONE_IN_PROGRESS,
+  phone_assessment_pending: PHONE_IN_PROGRESS,
+  application_unknown: START_FAILED,
+  application_terminal: START_FAILED,
+  role_not_configured: START_FAILED,
+  consent_template_unavailable: START_FAILED,
+  // a malformed call or an answer the API does not know
+  invalid_request: START_FAILED,
+  start_failed: START_FAILED,
 } as const;
 
 export type StartRefusalCode = keyof typeof START_REFUSAL_MESSAGES;

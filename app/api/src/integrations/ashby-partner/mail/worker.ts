@@ -20,6 +20,13 @@
  *   6  settle sent / failed; a retryable failure throws a closed code for the queue's retry (backoff),
  *      a 429 with Retry-After defers, and on the job's last attempt it settles `failed retry_exhausted`.
  *
+ * RELEASE (ruling N1, `partner_mail_release`, 0167). Every deferral AFTER a claim (the cap race of
+ * step 3, the 429 of step 6) first puts the row back to `pending` and gives back the attempt the
+ * claim counted, so a wait never spends one of the row's ten attempts and never ages a row that was
+ * not sent into `outcome_unknown`. A release that fails (an error, or the row no longer `sending`)
+ * is logged as a closed code and the job still defers: the next claim then resumes the `sending`
+ * row as a crashed send would (one attempt spent, still under the 20-hour rule).
+ *
  * LOGS. One `hiku_mail_<outcome>` line per decision: the outcome, a closed code, the purpose, the
  * attempt and the first 8 hex of the outbox id. Never an address, name, subject, link, token or body.
  */
@@ -49,7 +56,7 @@ const IST_OFFSET_MS = 330 * 60_000;
 const DAY_MS = 24 * 3600_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export type HikuMailWorkerStore = Pick<PartnerInvitationStore, 'claimMail' | 'settleMail'> & PartnerMailStore;
+export type HikuMailWorkerStore = Pick<PartnerInvitationStore, 'claimMail' | 'settleMail' | 'releaseMail'> & PartnerMailStore;
 
 export interface HikuMailLogLine {
   level: 'info' | 'warn' | 'error';
@@ -180,7 +187,7 @@ export function createHikuMailHandler(deps: HikuMailWorkerDeps): QueueHandler {
     // 3. The claim's counts.
     if (claim.sentTodayIst >= config.dailyCap) {
       deps.log({ level: 'warn', outcome: 'deferred', code: 'daily_cap_reached', ...base });
-      return defer('hiku_mail_daily_cap', secondsToNextIstDay(now));
+      return deferAfterClaim(deps, outboxId, nowIso, base, defer('hiku_mail_daily_cap', secondsToNextIstDay(now)));
     }
     if (claim.addressSent24h >= HIKU_MAIL_PER_ADDRESS_24H) {
       await settle(deps, { outboxId, status: 'failed', failureCode: 'recipient_rate_limited', provider: null, messageId: null, now: nowIso },
@@ -260,11 +267,32 @@ export function createHikuMailHandler(deps: HikuMailWorkerDeps): QueueHandler {
     }
     if (result.code === 'rate_limited' && result.retryAfterSec !== undefined && result.retryAfterSec <= 3600) {
       deps.log({ level: 'warn', outcome: 'deferred', code: 'rate_limited', ...base });
-      return defer('hiku_mail_rate_limited', Math.max(1, result.retryAfterSec));
+      return deferAfterClaim(deps, outboxId, nowIso, base, defer('hiku_mail_rate_limited', Math.max(1, result.retryAfterSec)));
     }
     deps.log({ level: 'warn', outcome: 'retry', code: result.code, ...base });
     throw new Error(`hiku_mail_${result.code}`);
   };
+}
+
+/** A deferral after a claim: release the row first (N1), then defer whatever the release answered. */
+async function deferAfterClaim(
+  deps: HikuMailWorkerDeps,
+  outboxId: string,
+  nowIso: string,
+  base: { outbox: string; purpose: string; attempt: number },
+  result: QueueHandlerResult,
+): Promise<QueueHandlerResult> {
+  try {
+    const answer = await deps.store.releaseMail(outboxId, nowIso);
+    if (answer.status === 'ok') {
+      deps.log({ level: 'info', outcome: 'released', ...base });
+    } else {
+      deps.log({ level: 'warn', outcome: 'release_refused', code: answer.status === 'not_sending' ? `not_sending_${answer.outboxStatus}` : answer.status, ...base });
+    }
+  } catch {
+    deps.log({ level: 'warn', outcome: 'release_error', ...base });
+  }
+  return result;
 }
 
 function endOnClaim(deps: HikuMailWorkerDeps, claim: MailClaimAnswer, prefix: string): QueueHandlerResult {
