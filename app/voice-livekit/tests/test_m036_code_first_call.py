@@ -38,6 +38,7 @@ class TestCodeLaunchValue(_S27Call):
         ("q10", TURN[9]),
         ("q10", "Mostly data science and full stack courses, around one lakh each."),
         ("q2", TURN[13]),
+        ("q2", "My monthly target was ten enrolments."),
         ("q3", TURN[17]),
         ("q3", "Around eighty calls a day."),
         ("q11", "I was the top seller of my team two quarters in a row."),
@@ -50,13 +51,14 @@ class TestCodeLaunchValue(_S27Call):
         self.assertEqual(reading.call_count, 0)
         self.assertEqual(out["keys"], ["q1", "q10", "q2", "q3", "q11"])
         got = asks(out)
-        self.assertEqual(set(got), {TURN[9], TURN[17]})
+        self.assertEqual(set(got), {TURN[9], TURN[13], TURN[17]})
         self.assertIn("which courses they sold; and the average ticket size for each course", got[TURN[9]])
         self.assertIn("how many calls they handled each day", got[TURN[17]])
         self.assertNotIn("their average talk time", got[TURN[17]].split(AUTO_MARK)[1].split(".")[0])
-        # q2's reply names a target with no number: the code cannot tell, so it moves on (K1).
-        self.assertEqual(decisions(out)[:3], [
-            ("code_ask", "g1.m2.u0.n0"), ("code_unsure_advance", "g0.m0.u2.n0"), ("code_ask", "g1.m1.u0.n0")])
+        # Review V1: q2's vague "good target ... performing well" reads the target missing.
+        self.assertIn("what sales targets they were given", got[TURN[13]])
+        self.assertEqual([d for d in decisions(out) if d[0] != "code_all_given"][:3], [
+            ("code_ask", "g1.m2.u0.n0"), ("code_ask", "g0.m1.u1.n0"), ("code_ask", "g1.m1.u0.n0")])
         # K6: no hint word in any instruction of the call.
         for step in out["trace"]:
             for word in HINT_ONLY_WORDS:
@@ -76,7 +78,7 @@ class TestCodeLaunchValue(_S27Call):
 
     def test_the_rollback_value_reads_only_the_unsure_turn(self):
         out = self.run27({**ON_CODE, "PHONE_AUTO_PARTS_READING": "model"}, (
-            ("q2", TURN[13]), ("q2", "Ten enrolments a month."), ("q11", "Top.")),
+            ("q2", "I always hit my target."), ("q2", "Ten enrolments a month."), ("q11", "Top.")),
             lambda q, r: "M A", plan=plan_of(("q2", "q11")))
         self.assertEqual([q for q, _ in out["readings"]], [Q["q2"]])
         self.assertEqual(len(out["auto"]), 1)

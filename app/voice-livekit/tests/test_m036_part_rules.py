@@ -71,6 +71,20 @@ class FigureRules(unittest.TestCase):
         self.assertEqual(read(q8, p8, [{"units": ["days", "months"], "cues": ["notice"]}, None],
                               "I can join immediately."), "G ?")
 
+    def test_vague_talk_without_any_figure_is_missing_review_v1(self):
+        self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "Yeah, I was given good target and I was performing well."),
+                         "M M")
+        self.assertEqual(read(Q3, Q3_PARTS, Q3_HINTS, "Quite a lot of talk time, many calls every day."), "M ?")
+        # No vague word: a cue alone still protects ("I crossed the target", an opener "Well").
+        self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "I crossed the target every month."), "? ?")
+        self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "Well, I crossed the target."), "? ?")
+        # A figure anywhere, or a deflection, keeps the vague rule out.
+        self.assertEqual(read(Q3, Q3_PARTS, Q3_HINTS, "Decent, around three hours of talk time."), "G M")
+        q7 = "What is your expected CTC, and how open are you to negotiating?"
+        p7 = (Part("their expected ctc", "figure"), Part("how open they are to negotiating", "open"))
+        self.assertEqual(read(q7, p7, [{"units": ["lakh"], "cues": ["expect"]}, None],
+                              "A decent hike as per market standards."), "? ?")
+
     def test_no_hints_never_missing(self):
         self.assertEqual(read(Q3, Q3_PARTS, [None, None], "Yes."), "? ?")
 
@@ -92,7 +106,7 @@ class YesNoRules(unittest.TestCase):
                  Part("whether they are willing to relocate", "yes_no", 1, "no"))
         hints = [{"cues": ["living", "live"]}, {"category": ["area"]}, {"cues": ["relocate", "move"]}]
         self.assertEqual(read(q9, parts, hints, "No, I am in Chennai right now."), "G N M")
-        self.assertEqual(read(q9, parts, hints, "Yeah yes. No, I'm living in HSR."), "? G ?")
+        self.assertEqual(read(q9, parts, hints, "Yeah yes. No, I'm living in HSR."), "G G N")  # V2: the area answers it
 
 
 class NamedRules(unittest.TestCase):
@@ -103,6 +117,14 @@ class NamedRules(unittest.TestCase):
         self.assertEqual(read(Q10, Q10_PARTS, Q10_HINTS, "Haan maine bahut courses beche hain."), "G M M")
         self.assertEqual(read(Q10, Q10_PARTS, Q10_HINTS, "Haan, data science ke courses beche."), "G G M")
         self.assertEqual(read(Q10, Q10_PARTS, Q10_HINTS, "No, only MBA programs."), "G N N")
+
+    def test_a_given_gated_part_implies_its_gate_review_v2(self):
+        self.assertEqual(read(Q10, Q10_PARTS, Q10_HINTS, "I sold data science courses."), "G G M")
+        q9 = "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?"
+        parts = (Part("whether they live in bangalore", "yes_no"), Part("which part of the city", "named", 1, "yes"),
+                 Part("whether they are willing to relocate", "yes_no", 1, "no"))
+        hints = [{"cues": ["living", "live"]}, {"category": ["area"]}, {"cues": ["relocate", "move"]}]
+        self.assertEqual(read(q9, parts, hints, "I'd be happy to relocate."), "G N G")
 
     def test_call_1733_q10(self):
         words = ("um, yes, I have sold uh um edtech and technical tech background programs like full stack and "

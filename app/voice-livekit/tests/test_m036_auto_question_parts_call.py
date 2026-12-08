@@ -159,11 +159,11 @@ class TestOwnerCallReplayed(_S27Call):
             for question in Q.values():
                 self.assertNotIn(question, text, "the whole question is never read again")
             self.assertNotIn("The question, for your reference only", text)
-        # Code-first: q10 and q3 are decided in code (a part clearly missing);
-        # only q2 (a cue word with no number: the code cannot tell) is read.
-        self.assertEqual([q for q, _ in out["readings"]], [Q["q2"]])
+        # Code-first: every owner half-answer is decided in code (review V1:
+        # q2's vague "good target ... performing well" reads missing), no reading.
+        self.assertEqual(out["readings"], [])
         decided = [l["error_category"] for l in out["s27_log"] if l["error_category"].startswith(("code_", "model_"))]
-        self.assertEqual(decided, ["code_ask", "model_reading_ok", "code_ask"])
+        self.assertEqual(decided, ["code_ask", "code_ask", "code_ask"])
         self.assertNotIn(Q["q11"], [q for q, _ in out["readings"]], "a single-part question is never read")
         self.assertNotIn(Q["q1"], [q for q, _ in out["readings"]], "a reviewed question keeps today's path")
 
@@ -200,7 +200,7 @@ class TestFailOpen(_S27Call):
     def test_every_failure_advances(self):
         plan = plan_of(("q3", "q11"))
         # A reply the code cannot tell (cue words, no numbers) takes the reading.
-        script = (("q3", "My talk time was good and the calls were fine."), ("q11", "Top seller twice."))
+        script = (("q3", "I tracked my talk time and my calls closely."), ("q11", "Top seller twice."))
         for reason in ("timeout", "breaker_open", "disabled", "provider_error", "unparsable", "internal_error"):
             with self.subTest(reason=reason):
                 async def failing(question, parts, reply, **_):
@@ -229,7 +229,7 @@ class TestReadingLogV5(_S27Call):
 
     def test_each_reading_logs_outcome_and_duration(self):
         plan = plan_of(("q3", "q11"))
-        unsure = "My talk time was good and the calls were fine."
+        unsure = "I tracked my talk time and my calls closely."
         ok = self.run27(ON, (("q3", unsure), ("q3", "Eighty calls."), ("q11", "Top.")),
                         lambda q, r: "A M", plan=plan)
         lines = [l for l in ok["s27_log"] if l["error_category"].startswith("model_reading_")]
@@ -372,7 +372,7 @@ class TestResumedLegV3(_S27Call):
                               ("q11", "Top seller twice.")),
                          TestOwnerCallReplayed.owner_letters, plan=plan)
         self.assertNotIn(Q["q3"], [q for q, _ in out["readings"]], "the resume key is never read")
-        self.assertEqual([q for q, _ in out["readings"]], [Q["q2"]])
+        self.assertEqual(out["readings"], [])  # q2 is decided in code (review V1)
         self.assertEqual(len(out["auto"]), 1)
         self.assertEqual(out["keys"], ["q3", "q2", "q11"])
 

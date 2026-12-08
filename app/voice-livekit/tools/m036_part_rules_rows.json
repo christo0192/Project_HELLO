@@ -1043,6 +1043,76 @@
    "reply": "Yes, I have worked on courses like that, I handled them."
   },
   {
+   "key": "q3",
+   "tag": "v1_a_lot",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "Quite a lot of talk time, many calls every day."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_hi_achha",
+   "lang": "hi",
+   "expected": "M -",
+   "reply": "Target toh achha tha, maine achieve kar liya."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_crossed_every_month",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I crossed the target every month."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_did_more",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I always did more than what was given."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_well_opener",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "Well, I crossed the target."
+  },
+  {
+   "key": "q3",
+   "tag": "v1_decent_hours",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Decent, around three hours of talk time."
+  },
+  {
+   "key": "q10",
+   "tag": "v2_named_implies_yes",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "I sold data science courses."
+  },
+  {
+   "key": "q10",
+   "tag": "v2_ticket_implies_yes",
+   "lang": "en",
+   "expected": "G M G",
+   "reply": "The ticket size was around one lakh."
+  },
+  {
+   "key": "q9",
+   "tag": "v2_relocate_implies_no",
+   "lang": "en",
+   "expected": "G N G",
+   "reply": "I'd be happy to relocate."
+  },
+  {
+   "key": "q9",
+   "tag": "v2_area_implies_yes",
+   "lang": "en",
+   "expected": "G G N",
+   "reply": "I stay in Koramangala, near Forum mall."
+  },
+  {
    "key": "q8",
    "tag": "yes_only",
    "lang": "en",

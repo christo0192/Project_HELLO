@@ -222,6 +222,28 @@ def _find_figures(tokens: list[str], clause_of: list[int], all_units: frozenset[
     return figures
 
 
+#: Review V1: explicit vague-quantity words (English and Hinglish).
+_VAGUE_QUANTITY = frozenset(
+    "good well decent fine okay ok high great lots many much plenty enough bahut kaafi kafi achha accha acha "
+    "theek thik badhiya".split())
+#: Of those, the ones that are also spoken openers ("Well, ...", "Okay, ..."):
+#: they count only when they do not open a clause.
+_OPENER_WORDS = frozenset("well okay ok fine achha accha acha theek thik".split())
+
+
+def _has_vague_quantity(tokens: list[str], clause_of: list[int]) -> bool:
+    for i, token in enumerate(tokens):
+        if token == "lot" and i > 0 and tokens[i - 1] == "a":
+            return True
+        if token not in _VAGUE_QUANTITY:
+            continue
+        opens_clause = i == 0 or clause_of[i] != clause_of[i - 1]
+        if token in _OPENER_WORDS and opens_clause:
+            continue
+        return True
+    return False
+
+
 def _cue_set(hint: dict | None) -> list[str]:
     cues = [c for c in (hint or {}).get("cues", []) if isinstance(c, str)]
     expanded = list(cues)
@@ -317,12 +339,23 @@ def _read_figures(tokens: list[str], clause_of: list[int], parts: Sequence[Any],
     # good target", "above target always"): which part it answers is unknown.
     topical = not figures and any(_phrase_positions(tokens, cue) for q in figure_parts for cue in cues[q])
     deflected = bool(_DEFLECT_RE.search(" ".join(tokens)) or slots._DECLINE_RE.search(" ".join(tokens)))  # noqa: SLF001
+    vague = _has_vague_quantity(tokens, clause_of)
     letters: dict[int, str] = {}
     for p in figure_parts:
         if any(bound.get(f.index) == p for f in figures):
             letters[p] = GIVEN
             continue
-        if unbound or not hints[p] or topical or deflected:
+        if unbound or not hints[p] or deflected:
+            letters[p] = UNSURE
+            continue
+        if not figures and vague and not any(_is_unitish(t, units[p]) for t in tokens):
+            # Review V1: no figure of any form anywhere, none of this part's
+            # units, and an explicit vague-quantity word ("I was given good
+            # target and I was performing well"): vague talk, not a figure
+            # said in a form the reader does not know. Cue words do not save it.
+            letters[p] = MISSING
+            continue
+        if topical:
             letters[p] = UNSURE
             continue
         others = set().union(*(consumed[q] for q in figure_parts if q != p)) if len(figure_parts) > 1 else set()
@@ -446,7 +479,8 @@ _STOPWORDS = frozenset((
 _VAGUE = frozenset((
     "many lot lots various different several multiple types type kinds kind things thing stuff etc "
     "everything anything something few couple bunch range variety number numbers good great nice best "
-    "well past previous current recent earlier before decent okay fine normal usual"
+    "well past previous current recent earlier before decent okay fine normal usual happy glad sure ready "
+    "willing able open comfortable interested flexible possible available last near next"
 ).split())
 _COMMON_VERBS = frozenset((
     "sell sold selling sale sales work worked working used use using handle handled handling deal dealt "
@@ -542,13 +576,22 @@ def read_parts(question_text: Any, parts: Sequence[Any], hints: Sequence[dict | 
     letters.update(_read_named(text, question, parts, hints))
     letters.update(_read_open(text, parts))
     out = [letters.get(i, UNSURE) for i in range(len(parts))]
+    # Review V2: a given gated part implies its gate ("I sold data science
+    # courses" answers "have you sold tech courses" with yes).
+    polarities = {k: pol for k, (_letter, pol) in yes_no.items()}
+    for i, part in enumerate(parts):
+        k = part.when_part
+        if (k is not None and 1 <= k <= len(parts) and out[i] == GIVEN
+                and out[k - 1] != GIVEN and part.when_answer in ("yes", "no")):
+            out[k - 1] = GIVEN
+            polarities[k - 1] = part.when_answer
     # Gating: a part that applies only after a given answer to part k.
     for i, part in enumerate(parts):
         k = part.when_part
         if k is None or not 1 <= k <= len(parts):
             continue
         gate_letter = out[k - 1]
-        polarity = yes_no.get(k - 1, (None, None))[1]
+        polarity = polarities.get(k - 1)
         if gate_letter == GIVEN and polarity is not None and polarity != part.when_answer:
             out[i] = NOT_NEEDED
         elif gate_letter == UNSURE and out[i] == MISSING:
