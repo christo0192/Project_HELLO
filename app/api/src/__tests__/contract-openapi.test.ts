@@ -797,7 +797,9 @@ describe('OpenAPI document integrity', () => {
     //   the phone bot listens for under each question; read-only, fail-soft). 201 + 1 = 202.
     // The Ashby partner API (M042 part A, dark) adds THREE POSTs Ashby calls with a partner key:
     //   assessment.list, assessment.start and assessment.cancel (inline bodies, no new schema). 202 + 3 = 205.
-    expect(Object.keys(paths).length).toBe(205);
+    // 0169 (phone bot types) adds TWO agent actions: POST /api/roles/{id}/duplicate and
+    //   POST /api/roles/{id}/archive (inline bodies, no new schema). 205 + 2 = 207.
+    expect(Object.keys(paths).length).toBe(207);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

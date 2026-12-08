@@ -48,10 +48,20 @@ export interface WorkerContext {
   /**
    * 0168 (decision 5): this phone leg is a callback the candidate asked for, so
    * the opener asks a short "is now a good time?" instead of the full interest
-   * line. Sent only when `interest_check` is true.
+   * line. Sent only when an opener runs for the agent: `interest_check` true
+   * or (0169) `bot_type` warm / reactivation.
    */
   interest_callback_leg?: boolean;
+  /**
+   * 0169: the agent's phone bot type (phone only). Sent only when chosen; an
+   * absent key is "not chosen" (today's call). An older worker ignores it.
+   */
+  bot_type?: BotType;
 }
+
+/** 0169: the three phone bot types. */
+export type BotType = 'cold' | 'warm' | 'reactivation';
+const BOT_TYPE_VALUES: readonly string[] = ['cold', 'warm', 'reactivation'];
 
 export interface WorkerContextResultOk {
   ok: true;
@@ -193,8 +203,13 @@ export async function resolveWorkerContext(
   // 0168: phone rooms only (the browser lane's payload is unchanged).
   const interestCheck = PHONE_ROOM_RE.test(roomName) && data.role_id
     ? await readInterestCheck(data.role_id as string) : false;
-  // Read only for an agent with the opener, so every other call is unchanged.
-  const callbackLeg = interestCheck ? await readCallbackLeg(data.id as string) : false;
+  // 0169: the bot type, on its own fail-soft read for the same reason (a
+  // database before 0169 answers null = not chosen = today's call).
+  const botType = PHONE_ROOM_RE.test(roomName) && data.role_id
+    ? await readBotType(data.role_id as string) : null;
+  const openerRuns = interestCheck || botType === 'warm' || botType === 'reactivation';
+  // Read only for an agent with an opener, so every other call is unchanged.
+  const callbackLeg = openerRuns ? await readCallbackLeg(data.id as string) : false;
 
   return {
     ok: true,
@@ -212,7 +227,8 @@ export async function resolveWorkerContext(
       interviewer_instructions: typeof role?.interviewer_instructions === 'string' ? role.interviewer_instructions : '',
       candidate_evidence: screeningCandidateEvidence(candidate?.parsed, roomName),
       ...(PHONE_ROOM_RE.test(roomName) ? { interest_check: interestCheck } : {}),
-      ...(interestCheck ? { interest_callback_leg: callbackLeg } : {}),
+      ...(openerRuns ? { interest_callback_leg: callbackLeg } : {}),
+      ...(botType ? { bot_type: botType } : {}),
     },
   };
 }
@@ -241,5 +257,20 @@ async function readInterestCheck(roleId: string): Promise<boolean> {
     return (data as Record<string, unknown>).interest_check === true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * 0169: the role's phone bot type, or null (not chosen, an unknown value, a
+ * database without the column, or any read failure). Never throws.
+ */
+async function readBotType(roleId: string): Promise<BotType | null> {
+  try {
+    const { data, error } = await supabase.from('roles').select('bot_type').eq('id', roleId).maybeSingle();
+    if (error || !data) return null;
+    const value = (data as Record<string, unknown>).bot_type;
+    return typeof value === 'string' && BOT_TYPE_VALUES.includes(value) ? (value as BotType) : null;
+  } catch {
+    return null;
   }
 }

@@ -116,6 +116,8 @@ describe('0140 shape', () => {
       '0167_hiku_book_start.sql',
       // 0168_phone_interest_check.sql (the phone opening interest check) adds roles.interest_check, re-declares the session terminal-reason CHECK and re-lifts apply_phone_event; it touches none of these tables.
       '0168_phone_interest_check.sql',
+      // 0169_phone_bot_types.sql (phone bot types) adds roles.bot_type, two checks and its sync trigger on roles; it touches none of these tables.
+      '0169_phone_bot_types.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
