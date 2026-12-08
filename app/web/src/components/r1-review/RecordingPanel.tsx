@@ -22,14 +22,18 @@
  * position less the lead-in. A turn with a stored anchor plays exactly as it always did.
  *
  * THE STRIP IS DRAGGED, pressed or stepped (`CallStrip`). A drag writes only the clock and the playhead,
- * and while it lasts the media's reports do not count; letting go is `moveTo`, which seeks a link that
- * exists and starts nothing. A drag given up puts the position back.
+ * and while it lasts the media's reports do not count. Letting go, or a press, plays from there, as a
+ * moment pressed anywhere else does (owner, 2026-12-08); the link is minted by that press if it has to
+ * be. A key on the strip steps the position only (`moveTo`). A drag given up puts the position back.
  *
- * A MOMENT CAN BE CUED BEFORE ANYTHING PLAYS. A quote from Overview, a `?t=` address or a skip moves the
- * position and lights the row, and mints nothing: the link is made by the first play, from that position.
+ * A MOMENT CAN BE CUED BEFORE ANYTHING PLAYS. A `?t=` address or a skip moves the position and lights the
+ * row, and mints nothing: the link is made by the first play, from that position. A quote pressed on
+ * Overview plays its turn once this tab is the one on screen.
  *
- * KEYS work while focus is inside this panel, so a single-letter shortcut never fires from elsewhere
- * on the page (WCAG 2.1.4). A field keeps its own keys, and Space on a button stays that button's. So
+ * SPACE plays and pauses from anywhere on the page while this tab is on screen, by the rules the phone
+ * Review screen uses (`spaceTogglesPlayback`). The other KEYS work while focus is inside this panel,
+ * so a single-letter shortcut never fires from elsewhere on the page (WCAG 2.1.4). A field keeps its own
+ * keys. So
  * focus is brought in: a press on the tab lands on Play (the arrow keys stay with the tabs, and Tab
  * walks in from there), and the panel takes it from a click anywhere that is not a control. The tabs
  * inside this panel are the same: an arrow on Transcript or Notes moves the tab and skips nothing.
@@ -43,7 +47,7 @@
  * A MOMENT ALWAYS LEADS TO ITS WORDS. A note's tick opens Notes. A quote, an evidence box or a logged tick
  * names a row, so it opens Transcript: the lit row must never sit behind the notes the reader left open.
  */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { api } from '../../api';
 import { Button, EmptyPanel, InlineNotice } from '../design';
@@ -80,6 +84,7 @@ import {
 } from '../../lib/r1-review';
 import type { PhaseSegment, PlacedTurn, R1SpeakerKind, RolePlayMark } from '../../lib/r1-review';
 import { stagedCallMapFor, stageSegments } from '../../lib/r1-staged-review';
+import { spaceTogglesPlayback } from '../../lib/space-toggle';
 import type { StageSegment } from '../../lib/r1-staged-review';
 import type { R1ReviewAssessment, R1ReviewAttempt, R1ReviewEvent } from '../../lib/r1-types';
 import type { NoteKeeper } from './noteKeeper';
@@ -209,6 +214,8 @@ export function RecordingPanel({
 
   const [activeRow, setActiveRow] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
+  // The first play, or a fresh link, is fetching the recording.
+  const [loading, setLoading] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [rate, setRate] = useState(1);
@@ -338,12 +345,15 @@ export function RecordingPanel({
   const cueNonce = cue?.nonce ?? null;
   const openedCueRef = useRef<number | null>(null);
   const focusOnPlayRef = useRef(false);
+  // A quote pressed on Overview plays its turn, once this tab is the one on screen. An address does not.
+  const playCueRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (!cue || cueNonce === null || openedCueRef.current === cueNonce) return;
     openedCueRef.current = cueNonce;
     openCue(cue.sec, cue.row);
     focusOnPlayRef.current = cueNonce > 0;
-  }, [cue, cueNonce, openCue]);
+    playCueRef.current = cueNonce > 0 && playable ? cue.row : null;
+  }, [cue, cueNonce, openCue, playable]);
 
   const tabPressRef = useRef(tabPress);
   useLayoutEffect(() => {
@@ -380,6 +390,25 @@ export function RecordingPanel({
     else player.playFrom(sec);
   }, [playRow, turns]);
 
+  useEffect(() => {
+    if (!active || playCueRef.current === null) return;
+    const row = playCueRef.current;
+    playCueRef.current = null;
+    playRow(row);
+  }, [active, cueNonce, playRow]);
+
+  // Space from anywhere on the page, only while this tab is the one on screen.
+  useEffect(() => {
+    if (!active || !playable) return;
+    const onSpace = (event: globalThis.KeyboardEvent) => {
+      if (!spaceTogglesPlayback(event)) return;
+      event.preventDefault();
+      toggle();
+    };
+    document.addEventListener('keydown', onSpace);
+    return () => document.removeEventListener('keydown', onSpace);
+  }, [active, playable, toggle]);
+
   const onPictureClick = (event: MouseEvent<HTMLDivElement>) => {
     // Try again is its own button, and an error block is not the picture.
     if ((event.target as HTMLElement).closest('button, [role="alert"]')) return;
@@ -404,9 +433,11 @@ export function RecordingPanel({
   );
 
   const seekStrip = useCallback(
-    (sec: number) => {
+    (sec: number, via: 'pointer' | 'key') => {
       scrubFromRef.current = null;
       moveTo(sec);
+      // A press or a drag plays from there; a key steps the position only.
+      if (via === 'pointer') playerRef.current?.playFrom(positionRef.current);
     },
     [moveTo],
   );
@@ -436,9 +467,8 @@ export function RecordingPanel({
     const step = R1_PLAYBACK_RATES.indexOf(rate as (typeof R1_PLAYBACK_RATES)[number]);
     switch (event.key.toLowerCase()) {
       case ' ':
-        if (target.closest('button, a')) return;
-        toggle();
-        break;
+        // The page's own handler takes space, by the shared rules (see the file header).
+        return;
       case 'k':
         toggle();
         break;
@@ -557,9 +587,9 @@ export function RecordingPanel({
       aria-label="Recording player"
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="grid gap-6 focus:outline-none min-[1180px]:grid-cols-[minmax(0,1fr)_26rem]"
+      className="grid gap-x-8 gap-y-6 focus:outline-none min-[1180px]:grid-cols-[minmax(0,1fr)_26rem]"
     >
-      <div className="min-w-0 space-y-3">
+      <div className="min-w-0 space-y-4">
         {playable ? (
           <>
             <div onClick={onPictureClick} className="cursor-pointer">
@@ -578,10 +608,12 @@ export function RecordingPanel({
                 onStateChange={onNeedRefresh}
                 onNeedRefresh={onNeedRefresh}
                 onDuration={setMediaSec}
+                onLoading={setLoading}
               />
             </div>
             <PlayerControls
               playing={playing}
+              loading={loading}
               muted={muted}
               volume={volume}
               rate={rate}
@@ -620,7 +652,6 @@ export function RecordingPanel({
                 onSeek={seekStrip}
                 onScrub={scrub}
                 onMoment={onMoment}
-                className="border-t border-line pt-3"
               />
             )}
             {copy.notice && (
@@ -644,13 +675,14 @@ export function RecordingPanel({
         )}
       </div>
 
-      {/* The rows scroll in a box as tall as the left column, and never shorter than the window allows. */}
-      <div className="relative min-h-[28rem] min-w-0 border-t border-line pt-3 min-[1180px]:min-h-[calc(100vh-15rem)] min-[1180px]:border-l min-[1180px]:border-t-0 min-[1180px]:pt-0">
+      {/* The rows scroll in a box as tall as the left column, and never shorter than the window allows. The
+          gap beside it parts the columns, so no rule does. */}
+      <div className="relative min-h-[28rem] min-w-0 min-[1180px]:min-h-[calc(100vh-15rem)]">
         <Tabs
           ariaLabel="Transcript and notes"
           selectedId={sideTab}
           onSelect={onSideTab}
-          className="absolute inset-0 flex flex-col pt-3 min-[1180px]:pt-0"
+          className="absolute inset-0 flex flex-col"
           listClassName="shrink-0 px-4"
           panelClassName="relative min-h-0 flex-1"
           items={[

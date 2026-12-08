@@ -14,6 +14,9 @@
  * else is an error with Retry. A re-read keeps the page on screen until its answer is in, and one
  * that fails says so with a way to try again: an unchanged page must not read as "nothing new".
  *
+ * Type. `type-dense` sets every text on this page one step down the scale (index.css), as on the
+ * candidate page (owner, 2026-12-08).
+ *
  * Copy. The appeal banner and every recording sentence are the existing ones. Consent, recording,
  * opt-out, appeal and jurisdiction wording is not written here. The two wordings Legal approved on
  * 2026-11-05 ("Consent given at 00:20", the what-if line) are for the phone Review screen and are
@@ -218,7 +221,7 @@ export function R1ReviewPage() {
 
   if (load.status === 'loading') {
     return (
-      <CandidateShell variant="inset">
+      <CandidateShell variant="inset" className="type-dense">
         <ReviewSkeleton />
       </CandidateShell>
     );
@@ -226,7 +229,7 @@ export function R1ReviewPage() {
 
   if (load.status === 'unavailable') {
     return (
-      <CandidateShell variant="inset">
+      <CandidateShell variant="inset" className="type-dense">
         <EmptyPanel
           title="This interview is not available."
           hint="It may have been removed, or your role may not include it."
@@ -244,7 +247,7 @@ export function R1ReviewPage() {
 
   if (load.status === 'error') {
     return (
-      <CandidateShell variant="inset">
+      <CandidateShell variant="inset" className="type-dense">
         <ErrorPanel
           message={load.message}
           onRetry={() => {
@@ -264,7 +267,7 @@ export function R1ReviewPage() {
   const mayAddNotes = !shared && me !== null && me.role !== 'viewer';
 
   return (
-    <CandidateShell variant="inset">
+    <CandidateShell variant="inset" className="type-dense">
       <ReviewHeader
         review={body}
         candidateName={candidateName}
@@ -296,7 +299,7 @@ export function R1ReviewPage() {
       )}
 
       <Tabs
-        className="mt-4"
+        className="mt-6"
         ariaLabel="R1 review sections"
         selectedId={tab}
         onSelect={selectTab}

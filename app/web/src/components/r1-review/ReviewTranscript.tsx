@@ -97,7 +97,7 @@ const Row = memo(function Row({ turn, active, onSeek }: RowProps) {
           </span>
           {metrics.length > 0 && <span className="font-medium text-ink-secondary">Cited · {metrics.join(', ')}</span>}
         </p>
-        <p className={cx('whitespace-pre-wrap text-sm leading-[1.3125rem]', turn.speakerKind === 'candidate' ? 'text-ink' : 'text-ink-secondary')}>
+        <p className={cx('whitespace-pre-wrap text-sm leading-normal', turn.speakerKind === 'candidate' ? 'text-ink' : 'text-ink-secondary')}>
           <Words text={turn.text} quotes={turn.citations.map((citation) => citation.quote)} />
         </p>
         {turn.interrupted && <p className="text-meta leading-5 text-ink-tertiary">Cut off</p>}
@@ -181,7 +181,8 @@ export function ReviewTranscript({ turns, activeRow, onSeek, visible, emptyText,
   let phaseShown: string | null = null;
 
   return (
-    <section aria-labelledby={headingId} className={cx('flex min-h-0 flex-col', className)}>
+    // `type-denser`: one step under the page's text, as the phone Review transcript is (owner, 2026-12-08).
+    <section aria-labelledby={headingId} className={cx('type-denser flex min-h-0 flex-col', className)}>
       <div role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>

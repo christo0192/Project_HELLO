@@ -11,7 +11,8 @@
  *     the notes sit, because reviewers pin them close and lanes would push the strip off the first
  *     screen. Crowded flags overlap: each is still a tab stop, and a row in the Notes list;
  *   - a band is a dashed "pencil" outline with its word: part of the recording is not firm;
- *   - the playhead is an ink line.
+ *   - the playhead is an ink line, and the talk still to play reads lighter (owner, 2026-12-08): paper laid
+ *     over the speakers' rows from the playhead on. The moments keep their strength.
  *
  * Reusable: it knows nothing about R1. A host passes seconds and words.
  *
@@ -22,7 +23,8 @@
  * itself, or the tooltip could never show. A press anywhere on the track that is not a moment's button,
  * those spans included, takes the playhead: press, drag and let go, with a mouse, a pen or a finger. The
  * drag is a preview (`onScrub`, once a frame) and letting go is the one seek, as a press that does not
- * move is. A vertical swipe still scrolls the page; Escape or a lost pointer puts the position back.
+ * move is (`onSeek(sec, 'pointer')`). A vertical swipe still scrolls the page; Escape or a lost pointer
+ * puts the position back. A key is `onSeek(sec, 'key')`, so the host can tell a step from a press.
  *
  * Keyboard and screen readers. The rail is a slider: arrows step 5 s, Page Up and Page Down 15 s (as J
  * and L do), Home and End go to either end. Its value is said as a sentence, "3 minutes 13 seconds of
@@ -103,7 +105,8 @@ export interface CallStripProps {
   textAlternative: string;
   /** Where the playhead starts. It moves by `movePlayhead` after that. */
   initialSec?: number;
-  onSeek: (sec: number) => void;
+  /** A position was chosen: a press or the end of a drag (`pointer`), or a key (`key`). */
+  onSeek: (sec: number, via: 'pointer' | 'key') => void;
   /** The position while a drag is under way; null when it was given up and the position goes back. */
   onScrub?: (sec: number | null) => void;
   onMoment?: (key: string) => void;
@@ -172,6 +175,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
 ) {
   const [speakersShown, setSpeakersShown] = useState(true);
   const playheadRef = useRef<HTMLDivElement>(null);
+  const unplayedRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const positionRef = useRef(initialSec);
 
@@ -179,6 +183,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
     (sec: number) => {
       positionRef.current = sec;
       if (playheadRef.current) playheadRef.current.style.left = percent(along(sec, durationSec));
+      if (unplayedRef.current) unplayedRef.current.style.left = percent(along(sec, durationSec));
       const whole = Math.floor(sec);
       const rail = railRef.current;
       if (rail && rail.getAttribute('aria-valuenow') !== String(whole)) {
@@ -264,7 +269,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
     const sec =
       drag.moved || Math.abs(event.clientX - drag.startX) >= CLICK_SLOP_PX ? (secAt(event.clientX) ?? drag.sec) : drag.sec;
     endDrag(drag);
-    onSeek(sec);
+    onSeek(sec, 'pointer');
   };
 
   const onRailKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -289,7 +294,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
     // The host's own keys step too: one press is one step.
     event.stopPropagation();
     if (dragRef.current) giveUp();
-    onSeek(Math.min(durationSec, Math.max(0, target)));
+    onSeek(Math.min(durationSec, Math.max(0, target)), 'key');
   };
 
   const momentRows = useMemo(
@@ -402,38 +407,49 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
             </div>
           )}
 
-          {speakersShown &&
-            speakers.map((speaker) => (
-              <div key={speaker.id} data-speaker={speaker.id} className="pointer-events-none relative h-5 border-b border-line">
-                {speaker.turns.map((turn, index) => {
-                  const hasEnd = typeof turn.endSec === 'number' && turn.endSec > turn.startSec;
-                  const left = percent(along(turn.startSec, durationSec));
-                  const fill = speaker.kind === 'candidate' ? 'bg-voice-mark' : 'bg-ai';
-                  // The candidate's mark is full height, the AI's a third: height tells them apart
-                  // where colour cannot (the pair is 1.15:1), and in forced colours.
-                  const height = speaker.kind === 'candidate' ? 'top-0.5 bottom-0' : 'bottom-0 h-1.5';
-                  return hasEnd ? (
-                    <span
-                      key={index}
-                      data-talk-bar=""
-                      data-mark=""
-                      aria-hidden="true"
-                      style={{ left, width: percent(along(turn.endSec as number, durationSec) - along(turn.startSec, durationSec)) }}
-                      className={cx('absolute', height, fill)}
-                    />
-                  ) : (
-                    <span
-                      key={index}
-                      data-turn-tick=""
-                      data-mark=""
-                      aria-hidden="true"
-                      style={{ left }}
-                      className={cx('absolute w-px', height, fill)}
-                    />
-                  );
-                })}
-              </div>
-            ))}
+          {speakersShown && speakers.length > 0 && (
+            <div data-speaker-rows="" className="pointer-events-none relative">
+              {speakers.map((speaker) => (
+                <div key={speaker.id} data-speaker={speaker.id} className="pointer-events-none relative h-5 border-b border-line">
+                  {speaker.turns.map((turn, index) => {
+                    const hasEnd = typeof turn.endSec === 'number' && turn.endSec > turn.startSec;
+                    const left = percent(along(turn.startSec, durationSec));
+                    const fill = speaker.kind === 'candidate' ? 'bg-voice-mark' : 'bg-ai';
+                    // The candidate's mark is full height, the AI's a third: height tells them apart
+                    // where colour cannot (the pair is 1.15:1), and in forced colours.
+                    const height = speaker.kind === 'candidate' ? 'top-0.5 bottom-0' : 'bottom-0 h-1.5';
+                    return hasEnd ? (
+                      <span
+                        key={index}
+                        data-talk-bar=""
+                        data-mark=""
+                        aria-hidden="true"
+                        style={{ left, width: percent(along(turn.endSec as number, durationSec) - along(turn.startSec, durationSec)) }}
+                        className={cx('absolute', height, fill)}
+                      />
+                    ) : (
+                      <span
+                        key={index}
+                        data-turn-tick=""
+                        data-mark=""
+                        aria-hidden="true"
+                        style={{ left }}
+                        className={cx('absolute w-px', height, fill)}
+                      />
+                    );
+                  })}
+                </div>
+              ))}
+              {/* What is still to play reads lighter: paper over the talk from the playhead on. */}
+              <div
+                ref={unplayedRef}
+                data-strip-unplayed=""
+                aria-hidden="true"
+                style={{ left: percent(along(initialSec, durationSec)) }}
+                className="pointer-events-none absolute inset-y-0 right-0 bg-surface opacity-60"
+              />
+            </div>
+          )}
 
           {momentRows.map((row) => (
             <div key={row.label} data-moment-row={row.label} className="pointer-events-none relative" style={{ height: row.heightPx }}>

@@ -5,7 +5,7 @@
  * Media elements are driven by hand, as in R1RecordingPlayer.test.tsx: jsdom plays nothing, so a test
  * stubs the element's position and fires the events a browser would.
  */
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -396,14 +396,15 @@ describe('Overview, scored', () => {
     expect(notice.closest('div')?.querySelector('[aria-hidden="true"]')).toHaveClass('bg-warning');
   });
 
-  it('opens Recording at the cited turn from a quote', async () => {
+  it('opens Recording at the cited turn from a quote, and plays it (owner, 2026-12-08)', async () => {
     await opened();
     await userEvent.click(screen.getByRole('button', { name: /What made you look at it now/ }));
     expect(tab('Recording')).toHaveAttribute('aria-selected', 'true');
     expect(address).toContain('tab=recording');
     expect(address).toContain('t=125');
     expect(lit()).toEqual(['3']);
-    expect(mockApi.getR1Recording).not.toHaveBeenCalled();
+    // A quote is a jump button: it plays its turn, so the link is minted by that press.
+    await waitFor(() => expect(mockApi.getR1Recording).toHaveBeenCalledTimes(1));
   });
 
   it('opens the attempt that was scored, not the one on screen', async () => {
@@ -1270,12 +1271,34 @@ describe('Recording: the keyboard', () => {
     expect(state.paused).toBe(false);
   });
 
-  it('leaves Space on a button to the button: one press is one action', async () => {
+  it('leaves Space to a button a keyboard user has focused: one press is one action', async () => {
     await opened(review(), '?tab=recording');
     const { el, state } = await pressPlay();
     fireEvent.play(el);
+    inside().focus();
     fireEvent.keyDown(inside(), { key: ' ' });
     expect(state.paused).toBe(false);
+  });
+
+  it('takes Space after a button was pressed with the pointer: it pauses, and the page does not scroll', async () => {
+    await opened(review(), '?tab=recording');
+    const { el, state } = await pressPlay();
+    fireEvent.play(el);
+    const event = createEvent.keyDown(inside(), { key: ' ' });
+    fireEvent(inside(), event);
+    expect(state.paused).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('takes Space from anywhere on the page while Recording is open, but not from a text field', async () => {
+    await opened(review(), '?tab=recording');
+    const { el, state } = await pressPlay();
+    fireEvent.play(el);
+    fireEvent.keyDown(document.body, { key: ' ' });
+    expect(state.paused).toBe(true);
+    fireEvent.pause(el);
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search the transcript' }), { key: ' ' });
+    expect(state.paused).toBe(true);
   });
 
   it('skips 15 seconds on J and L, and 5 on the arrows', async () => {
@@ -1520,15 +1543,28 @@ describe('Recording: dragging the strip', () => {
     expect(state.sets).toHaveLength(before);
   });
 
-  it('mints nothing when nothing is loaded: the next Play starts where it was left', async () => {
+  it('a press on the strip plays from there, minting the link when there is none (owner, 2026-12-08)', async () => {
     await opened(review(), '?tab=recording');
     sized();
     pointerDown(rail(), 300);
     fireEvent.pointerUp(rail(), { pointerId: 1, pointerType: 'mouse', clientX: 300 });
     expect(position()).toBe('5:00');
+    await waitFor(() => expect(mockApi.getR1Recording).toHaveBeenCalledTimes(1));
+    const el = await waitFor(() => {
+      const found = document.querySelector('video');
+      expect(found).not.toBeNull();
+      return found as HTMLVideoElement;
+    });
+    const state = drive(el);
+    fireEvent.loadedMetadata(el);
+    await waitFor(() => expect(state.sets).toEqual([300]));
+  });
+
+  it('a key on the strip steps the position only, and mints nothing', async () => {
+    await opened(review(), '?tab=recording');
+    fireEvent.keyDown(rail(), { key: 'ArrowRight' });
+    expect(position()).toBe('0:05');
     expect(mockApi.getR1Recording).not.toHaveBeenCalled();
-    const { state } = await pressPlay();
-    expect(state.sets).toEqual([300]);
   });
 });
 
@@ -2685,7 +2721,8 @@ describe('Staged role-play (M037)', () => {
     expect(tab('Recording')).toHaveAttribute('aria-selected', 'true');
     expect(address).toContain('t=125');
     expect(lit()).toEqual(['3']);
-    expect(mockApi.getR1Recording).not.toHaveBeenCalled();
+    // A jump button plays its turn.
+    await waitFor(() => expect(mockApi.getR1Recording).toHaveBeenCalledTimes(1));
   });
 
   it('never prints a quote that belongs to another session', async () => {

@@ -5,7 +5,7 @@
  * reports every frame renders nothing here.
  */
 import type { Ref } from 'react';
-import { Button, Combobox, Slider, cx } from '../design';
+import { Combobox, Slider, cx } from '../design';
 import { clockText } from '../../lib/r1-recording';
 import { R1_PLAYBACK_RATES } from '../../lib/r1-review';
 
@@ -14,7 +14,17 @@ const ICON = 'h-4 w-4';
 function PlayIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" className={ICON} fill="currentColor">
-      <path d="M4 2.5v11l9-5.5z" />
+      <path d="M5 2.75v10.5l8.5-5.25z" />
+    </svg>
+  );
+}
+
+/** The link is on its way. Decorative: the button's `aria-busy` says so. */
+function Spinner() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 animate-spin" fill="none">
+      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" opacity="0.25" />
+      <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
     </svg>
   );
 }
@@ -63,6 +73,8 @@ export interface PlayerControlsProps {
   onRate: (rate: number) => void;
   /** The ref to the Play button, for a host that moves focus to it. */
   playRef?: Ref<HTMLButtonElement>;
+  /** The first play is fetching the recording: Play shows it is busy. */
+  loading?: boolean;
 }
 
 export function PlayerControls({
@@ -79,22 +91,24 @@ export function PlayerControls({
   onVolume,
   onRate,
   playRef,
+  loading = false,
 }: PlayerControlsProps) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <Button
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+      {/* One round ink button at the strip's left end, as on the phone Review screen (owner, 2026-12-08). */}
+      <button
         ref={playRef}
-        variant="primary"
+        type="button"
         onClick={onToggle}
         aria-label={playing ? 'Pause' : 'Play'}
-        className="h-9 w-9 shrink-0 !px-0"
+        aria-busy={loading || undefined}
+        data-tape-toggle={playing ? 'pause' : 'play'}
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-ink text-paper transition-colors duration-hover ease-out hover:bg-ink-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
       >
-        {playing ? <PauseIcon /> : <PlayIcon />}
-      </Button>
-      <button type="button" onClick={() => onSkip(-15)} aria-label="Back 15 seconds" title="Back 15 seconds" className={quiet}>
-        <SkipIcon forward={false} />
+        {loading ? <Spinner /> : playing ? <PauseIcon /> : <PlayIcon />}
       </button>
-      <p className="whitespace-nowrap px-1 font-mono text-label tabular-nums text-ink">
+      {/* The clock beside it. */}
+      <p data-tape-clock="" className="whitespace-nowrap px-1 font-mono text-label tabular-nums text-ink">
         <span ref={positionRef} data-testid="position">
           {clockText(initialSec)}
         </span>
@@ -103,6 +117,9 @@ export function PlayerControls({
           {clockText(lengthSec)}
         </span>
       </p>
+      <button type="button" onClick={() => onSkip(-15)} aria-label="Back 15 seconds" title="Back 15 seconds" className={quiet}>
+        <SkipIcon forward={false} />
+      </button>
       <button type="button" onClick={() => onSkip(15)} aria-label="Forward 15 seconds" title="Forward 15 seconds" className={quiet}>
         <SkipIcon forward />
       </button>

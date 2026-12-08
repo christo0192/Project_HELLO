@@ -124,6 +124,8 @@ export interface R1RecordingPlayerProps {
   onStateChange?: (state: R1RecordingState) => void;
   /** "Check again": the host should re-read the rounds. */
   onNeedRefresh?: () => void;
+  /** The link is being made (the first play, or a fresh link): a host with its own Play shows it busy. */
+  onLoading?: (loading: boolean) => void;
 }
 
 /* ── Internals ────────────────────────────────────────────────────── */
@@ -267,6 +269,12 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
     summaryRef.current = effective;
     phaseRef.current = phase;
     mintedRef.current = minted;
+
+    // A host with its own transport hears when a link is on its way, so its Play can say so.
+    const loading = phase === 'loading';
+    useEffect(() => {
+      cbRef.current.onLoading?.(loading);
+    }, [loading]);
 
     /* ── The position loop ─────────────────────────────────────────── */
 
