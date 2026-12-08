@@ -481,39 +481,13 @@ describe('the height it keeps before the scorecard arrives', () => {
 });
 
 describe('the floor under the panes', () => {
-  const twenty = Array.from({ length: 20 }, (_, index) => metricResult(`m-${index}`, `Metric name ${index}`, 500, 3));
   const floor = () => [...document.querySelector('[data-review-workspace]')!.classList].filter((name) => name.includes('min-h-'));
 
-  it('stays where it was with no summary in the header', async () => {
-    renderHost({ card: null });
-    await settled();
-    expect(floor()).toEqual(['min-[1180px]:min-h-[34rem]']);
-  });
-
-  it('stays where it was on a page that offers the summary no place', async () => {
-    mockApi.getSession.mockResolvedValue({ session: SESSION, transcript: TRANSCRIPT, assessment: assessment() });
-    render(<TranscriptionSyncWorkspace sessions={[SESSION]} assessments={[]} blocked={false} candidateId="c1" />);
-    await settled();
-    expect(floor()).toEqual(['min-[1180px]:min-h-[34rem]']);
-  });
-
-  it('gives back the two rows a role of six metrics can take', async () => {
+  // The page scrolls at every width since 2026-12-08, so the panes need no floor under them.
+  it('is gone: the page scrolls, and only the transcript has its own scroll area', async () => {
     renderHost();
     await settled();
-    expect(floor()).toEqual(['min-[1180px]:min-h-[31rem]']);
-  });
-
-  it('gives back what 20 metrics, the most the API allows, can take', async () => {
-    renderHost({ card: assessment({}, { metricResults: twenty }) });
-    await settled();
-    expect(floor()).toEqual(['min-[1180px]:min-h-[26.5rem]']);
-  });
-
-  it('is already there while the reserve holds the place, so the summary arriving moves nothing', () => {
-    mockApi.getSession.mockReturnValue(new Promise(() => undefined));
-    render(<Host assessments={[assessment()]} />);
-    expect(reserve()).not.toBeNull();
-    expect(floor()).toEqual(['min-[1180px]:min-h-[31rem]']);
+    expect(floor()).toEqual([]);
   });
 });
 

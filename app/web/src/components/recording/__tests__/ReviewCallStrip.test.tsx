@@ -217,7 +217,7 @@ describe('the bar as a position control', () => {
     ];
     for (const [key, sec] of keys) {
       fireEvent.keyDown(slider(), { key });
-      expect(onSeek).toHaveBeenLastCalledWith(sec);
+      expect(onSeek).toHaveBeenLastCalledWith(sec, 'key');
     }
     expect(onSeek).toHaveBeenCalledTimes(keys.length);
   });
@@ -229,7 +229,7 @@ describe('the bar as a position control', () => {
     sized();
     pressAt(slider(), 450);
     expect(onSeek).toHaveBeenCalledTimes(1);
-    expect(onSeek).toHaveBeenCalledWith(70);
+    expect(onSeek).toHaveBeenCalledWith(70, 'pointer');
     expect(slider()).toHaveFocus();
   });
 
@@ -239,7 +239,7 @@ describe('the bar as a position control', () => {
     sized();
     // A turn starts at 40 s, 200 px in: 3 px off still lands on it.
     pressAt(slider(), 303);
-    expect(onSeek).toHaveBeenCalledWith(40);
+    expect(onSeek).toHaveBeenCalledWith(40, 'pointer');
   });
 
   it('previews a drag and commits once, where it is let go', async () => {
@@ -251,7 +251,7 @@ describe('the bar as a position control', () => {
     expect(onScrub).toHaveBeenCalledWith(10);
     expect(onScrub).toHaveBeenLastCalledWith(60);
     expect(onSeek).toHaveBeenCalledTimes(1);
-    expect(onSeek).toHaveBeenCalledWith(60);
+    expect(onSeek).toHaveBeenCalledWith(60, 'pointer');
   });
 
   it('gives a drag up on Escape or a cancelled pointer, and commits nothing', async () => {

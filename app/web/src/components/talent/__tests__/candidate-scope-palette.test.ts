@@ -544,6 +544,7 @@ describe('motion budget', () => {
     }
     expect(animated).toEqual([
       'src/components/talent/RecordingPlayer.tsx:animate-spin',
+      'src/components/talent/ReviewTape.tsx:animate-spin',
       'src/components/design/CandidateControls.tsx:animate-spin',
     ]);
   });

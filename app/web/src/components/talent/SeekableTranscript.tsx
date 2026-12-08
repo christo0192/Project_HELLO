@@ -116,8 +116,8 @@ export interface SeekableTranscriptProps {
 export interface TranscriptReveal {
   seq: number;
   /**
-   * Into the window too. Below 1180px the panes stack and the page scrolls, so a press in the reasoning
-   * pane can leave the row off-screen. False for playback, which must not pull the page away from a
+   * Into the window too. Below 1024px the panes stack, so a press in the reasoning pane can leave the
+   * row off-screen; side by side the transcript box is sticky and answers in its own scroll. False for playback, which must not pull the page away from a
    * reader, and for the tab showing again.
    */
   intoWindow: boolean;
@@ -152,8 +152,8 @@ const WORDS = 'min-w-0 py-2.5 pl-1 pr-6';
 /** Why a turn with a time has no audio, when the host has nothing more exact to say. */
 const CANNOT_PLAY = 'This turn cannot start playback.';
 
-/** The pane's own heading sticks above the rows, so a row is brought in below it. */
-const PANE_HEAD_PX = 56;
+/** The pane's own heading sticks above the rows (about 37px), so a row is brought in below it, with a little to spare. */
+const PANE_HEAD_PX = 40;
 
 /** Bring a row into its pane with no animation, and only when it is not already in view. */
 function revealRow(row: HTMLElement, intoWindow: boolean): void {
@@ -183,9 +183,11 @@ function TurnWords({ turn, text, evidence, activeEvidence }: {
   const spans = evidence.length > 0 && text === turn.text ? markedSpans(text, evidence) : [{ text, numbers: [] }];
   return (
     <p
+      // Muted, so the cited words in their wash stand out (owner, 2026-12-08). Both inks pass 4.5:1 on paper
+      // and on the field of the active row.
       className={cx(
-        'whitespace-pre-wrap text-sm leading-[1.3125rem]',
-        turn.speaker === 'bot' ? 'text-ink-secondary' : 'text-ink',
+        'whitespace-pre-wrap text-sm leading-normal',
+        turn.speaker === 'bot' ? 'text-ink-tertiary' : 'text-ink-secondary',
       )}
     >
       {spans.map((span, index) =>

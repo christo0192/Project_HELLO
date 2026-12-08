@@ -72,17 +72,6 @@ const LEAD = cx(
   LEAD_ROOM,
 );
 
-/**
- * The panes' floor at 1180px and up, where the page does not scroll. What the summary adds to the header comes
- * out of it, so a window that held the page with no summary still holds it with one: at most two rows (48px)
- * for a role's six metrics, and 120px at the API's 20, seven rows in the name row and five on its own line.
- * With no summary nothing changes.
- */
-export function reviewFloorClass(metrics: number): string {
-  if (metrics === 0) return 'min-[1180px]:min-h-[34rem]';
-  return metrics > 6 ? 'min-[1180px]:min-h-[26.5rem]' : 'min-[1180px]:min-h-[31rem]';
-}
-
 export interface HeaderRatingsProps {
   /** The card the reasoning pane is showing. */
   scorecard: ScorecardAssessmentDisplay;

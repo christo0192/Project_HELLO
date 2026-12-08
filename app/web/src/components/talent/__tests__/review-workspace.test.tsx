@@ -3,7 +3,7 @@
  * wordings, and every state the screen can be in. Geometry, matching and the what-if arithmetic have
  * their own files; this is how they meet on the screen.
  */
-import { act, render, screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
+import { act, createEvent, render, screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 configure({ asyncUtilTimeout: 3000 });
@@ -252,6 +252,14 @@ function layout(place: (el: HTMLElement) => number | null) {
 function scrollWrites(el: HTMLElement): number[] {
   const writes: number[] = [];
   Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => 0, set: (value: number) => writes.push(value) });
+  return writes;
+}
+/** Every vertical scroll asked of the page. The reasoning pane scrolls with the page since 2026-12-08. */
+function pageScrolls(): number[] {
+  const writes: number[] = [];
+  vi.spyOn(window, 'scrollBy').mockImplementation(((_x: number, y: number) => {
+    writes.push(y);
+  }) as typeof window.scrollBy);
   return writes;
 }
 const activeTurns = () => [...document.querySelectorAll('[data-turn-row] [aria-current="true"]')].map((el) => el.closest('[data-turn-row]')!.getAttribute('data-turn-row'));
@@ -905,7 +913,7 @@ describe('one cue, everywhere at once', () => {
     renderWorkspace();
     await screen.findByText('What is your monthly target?');
     expect(clock()).toContain('00:46');
-    expect(screen.getByRole('button', { name: /^Play from/ })).toHaveTextContent('Play from 00:46');
+    expect(clock()).toMatch(/^00:46 \//);
     expect(tick(2)).toHaveAttribute('aria-pressed', 'true');
     expect(activeTurns()).toEqual(['8']);
     expect(mockRecordingApi.getAttemptRecordingDownloadUrl).not.toHaveBeenCalled();
@@ -924,7 +932,7 @@ describe('one cue, everywhere at once', () => {
     fireEvent.click(control());
     // No waiting: the audio has not answered, and everything has already moved.
     expect(clock()).toContain('03:36');
-    expect(screen.getByRole('button', { name: /^Play from|^Pause/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Play$|^Pause$/ })).toBeInTheDocument();
     expect(activeTurns()).toEqual(['10']);
     expect(tick(3)).toHaveAttribute('aria-pressed', 'true');
     expect(tick(2)).toHaveAttribute('aria-pressed', 'false');
@@ -1102,17 +1110,38 @@ describe('one cue, everywhere at once', () => {
         expect(rowOpen('m-objection')).toBe(true);
       });
 
-      it('below 1180px holds nothing, so the rows a cue opened close and never pile up', async () => {
+      it('side by side, the page holds the press when the pane does not scroll: it scrolls by what the row gave back', async () => {
+        // At 1024px and up the panes stand side by side.
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 1024px)', media: query }));
         await arrive();
         fireEvent.click(tick(1));
-        paneScrolled(100, { stacked: true });
+        paneScrolled(0, { stacked: true });
+        let page = 400;
+        vi.spyOn(window, 'scrollBy').mockImplementation(((_x: number, y: number) => {
+          page = Math.max(0, page + y);
+        }) as typeof window.scrollBy);
+        const chipTop = () => CHIP_WITH_ROW_SHUT + (rowOpen('m-target') ? ROW_ABOVE : 0) - page;
+        layout((el) => (el.matches('[data-seek-chip="3"]') ? chipTop() : null));
+        const before = chipTop();
         fireEvent.click(chip(3));
         expect(rowOpen('m-target')).toBe(false);
         expect(rowOpen('m-rapport')).toBe(true);
-        fireEvent.click(chip(2));
-        expect(rowOpen('m-rapport')).toBe(false);
-        expect(rowOpen('m-objection')).toBe(true);
-        expect(pane('reasoning').scrollTop).toBe(100);
+        expect(chipTop()).toBe(before);
+        expect(page).toBe(100);
+        vi.unstubAllGlobals();
+      });
+
+      it('stacked, holds nothing: the rows a cue opened close, and the press brings its turn into the window', async () => {
+        await arrive();
+        fireEvent.click(tick(1));
+        paneScrolled(100, { stacked: true });
+        const scrollIntoView = vi.fn();
+        Element.prototype.scrollIntoView = scrollIntoView;
+        layout((el) => (el.matches('[data-turn-row]') ? 5000 : null));
+        fireEvent.click(chip(3));
+        expect(rowOpen('m-target')).toBe(false);
+        expect(rowOpen('m-rapport')).toBe(true);
+        expect(scrollIntoView).toHaveBeenCalled();
       });
 
       it('moves nothing for a press from outside the pane: nothing there is under the pointer', async () => {
@@ -1142,7 +1171,7 @@ describe('one cue, everywhere at once', () => {
   it('"Play from" mints on the press and plays the cued moment, then offers Pause', async () => {
     renderWorkspace();
     await screen.findByText('What is your monthly target?');
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(mockRecordingApi.getAttemptRecordingDownloadUrl).toHaveBeenCalledWith('leg-1'));
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
     fireEvent.play(document.querySelector('audio')!);
@@ -1184,8 +1213,8 @@ describe('when a file runs out', () => {
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
 
     runOut(document.querySelector('audio')!, 100);
-    const play = await screen.findByRole('button', { name: /^Play from/ });
-    expect(play).toHaveTextContent('Play from 03:20');
+    const play = await screen.findByRole('button', { name: 'Play' });
+    expect(clock()).toMatch(/^03:20 \//);
     expect(clock()).toContain('03:20');
 
     seeks.length = 0;
@@ -1201,7 +1230,7 @@ describe('when a file runs out', () => {
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
 
     runOut(document.querySelector('audio')!, 30);
-    await screen.findByRole('button', { name: /^Play from/ });
+    await screen.findByRole('button', { name: 'Play' });
     expect(activeTurns()).toEqual(['6']);
     expect(tick(1)).toHaveAttribute('aria-pressed', 'true');
   });
@@ -1213,8 +1242,8 @@ describe('when a file runs out', () => {
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
 
     runOut(document.querySelector('audio')!, 45);
-    const play = await screen.findByRole('button', { name: /^Play from/ });
-    expect(play).toHaveTextContent('Play from 00:00');
+    const play = await screen.findByRole('button', { name: 'Play' });
+    expect(clock()).toMatch(/^00:00 \//);
     fireEvent.click(play);
     await waitFor(() => expect(mockRecordingApi.getAttemptRecordingDownloadUrl).toHaveBeenCalledWith('leg-1'));
   });
@@ -1226,7 +1255,7 @@ describe('when a file runs out', () => {
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
 
     runOut(document.querySelector('audio')!, 60);
-    expect(await screen.findByRole('button', { name: /^Play from/ })).toHaveTextContent('Play from 00:00');
+    expect(clock()).toMatch(/^00:00 \//);
   });
 
   it('a cue on its way outranks the file running out', async () => {
@@ -1364,9 +1393,8 @@ describe('an earlier screening whose calls are gone (owner, 2026-12-04)', () => 
     legless();
     await screen.findByText('What is your monthly target?');
     // Opened on the weakest metric's first quote: turn 8, 45 s after the first turn.
-    const play = screen.getByRole('button', { name: /^Play/ });
-    expect(play).toHaveTextContent('Play from ≈00:45');
-    expect(clock()).toBe('00:45 / 03:37');
+    const play = screen.getByRole('button', { name: 'Play' });
+    expect(clock()).toBe('≈00:45 / 03:37');
     fireEvent.click(play);
     await waitFor(() => expect(mockRecordingApi.getRecordingDownloadUrl).toHaveBeenCalledWith('session-1'));
     await waitFor(() => expect(setCurrentTime).toHaveBeenCalledWith(45));
@@ -1410,12 +1438,22 @@ describe('an earlier screening whose calls are gone (owner, 2026-12-04)', () => 
     await screen.findByText('What is your monthly target?');
     fireEvent.keyDown(slider(), { key: 'ArrowRight' });
     expect(clock()).toBe('00:50 / 03:37');
-    expect(screen.getByRole('button', { name: /^Play/ })).toHaveTextContent(/^Play from 00:50$/);
     expect(slider()).toHaveAttribute('aria-valuetext', '50 seconds of about 3 minutes 37 seconds');
     expect(mockRecordingApi.getRecordingDownloadUrl).not.toHaveBeenCalled();
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(setCurrentTime).toHaveBeenCalledWith(50));
+  });
+
+  it('a press on the bar plays from there (owner, 2026-12-08)', async () => {
+    legless();
+    await screen.findByText('What is your monthly target?');
+    const bar = slider().parentElement!;
+    bar.getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 24, right: 1000, bottom: 24, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    pointerDown(slider(), 600);
+    fireEvent.pointerUp(slider(), { pointerId: 1, pointerType: 'mouse', clientX: 600 });
+    await waitFor(() => expect(mockRecordingApi.getRecordingDownloadUrl).toHaveBeenCalledWith('session-1'));
+    await waitFor(() => expect(setCurrentTime).toHaveBeenLastCalledWith(expect.closeTo(130.4, 0)));
   });
 
   it('the audio cannot pull the playhead from under a drag, and letting go moves what plays', async () => {
@@ -1480,7 +1518,7 @@ describe('Retry on the calls list', () => {
     fireEvent.click(retry);
     await screen.findByRole('list', { name: 'Calls in this session' });
     await waitFor(() => expect(clock()).toContain('00:46'));
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(mockRecordingApi.getAttemptRecordingDownloadUrl).toHaveBeenCalledWith('leg-1'));
     expect(mockRecordingApi.getRecordingDownloadUrl).not.toHaveBeenCalled();
   });
@@ -1538,23 +1576,21 @@ describe('a press and the panes', () => {
   });
 
   describe('a quote cued off the pane', () => {
-    const PANE_BOTTOM = 40;
-
     it('below the fold comes up only as far as it needs, so its row stays on screen', async () => {
-      layout((el) => (el.matches('[data-quote-button]') ? 100 : null));
+      layout((el) => (el.matches('[data-quote-button]') ? 900 : null));
       renderWorkspace();
       await screen.findByText('What is your monthly target?');
-      const writes = scrollWrites(pane('reasoning'));
+      const writes = pageScrolls();
       fireEvent.click(tick(2));
-      // Its bottom, 140, to the pane's, 40, and 16 to spare.
-      expect(writes).toEqual([140 - PANE_BOTTOM + 16]);
+      // Its bottom, 940, to the window's, and 16 to spare.
+      expect(writes).toEqual([940 - window.innerHeight + 16]);
     });
 
     it('above the top comes down to it', async () => {
       layout((el) => (el.matches('[data-quote-button]') ? -100 : null));
       renderWorkspace();
       await screen.findByText('What is your monthly target?');
-      const writes = scrollWrites(pane('reasoning'));
+      const writes = pageScrolls();
       fireEvent.click(tick(2));
       expect(writes).toEqual([-100 - 16]);
     });
@@ -1563,7 +1599,7 @@ describe('a press and the panes', () => {
       layout((el) => (el.matches('[data-quote-button]') ? 100 : null));
       renderWorkspace();
       await screen.findByText('What is your monthly target?');
-      const writes = scrollWrites(pane('reasoning'));
+      const writes = pageScrolls();
       fireEvent.click(chip(2));
       expect(document.querySelector('[data-quote-button="2"]')).toHaveAttribute('aria-pressed', 'true');
       expect(writes).toEqual([]);
@@ -1574,7 +1610,7 @@ describe('a press and the panes', () => {
       await screen.findByText('What is your monthly target?');
       fireEvent.click(tick(2));
       layout((el) => (el.matches('[data-quote-button]') ? -100 : null));
-      const writes = scrollWrites(pane('reasoning'));
+      const writes = pageScrolls();
       fireEvent.click(document.querySelector<HTMLElement>('[data-quote-button="2"]')!);
       expect(writes).toEqual([]);
     });
@@ -1584,9 +1620,9 @@ describe('a press and the panes', () => {
     layout((el) => (el.matches('[data-quote-button]') ? 900 : null));
     renderWorkspace();
     await screen.findByText('What is your monthly target?');
-    const writes = scrollWrites(pane('reasoning'));
+    const writes = pageScrolls();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
     fireEvent.timeUpdate(document.querySelector('audio')!);
     await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
@@ -1653,7 +1689,7 @@ describe('a cue outranks the audio until it answers', () => {
     expect(clock()).toContain('03:36');
     expect(activeTurns()).toEqual(['10']);
     expect(tick(3)).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: /^Play from/ })).toHaveTextContent('Play from 03:36');
+    expect(clock()).toMatch(/^03:36 \//);
   });
 
   it('hands back to the audio once the cued call reports', async () => {
@@ -1683,7 +1719,7 @@ describe('the tape says what the recording is doing', () => {
     renderWorkspace();
     await screen.findByText('What is your monthly target?');
     expect(tapeStatus()).toHaveTextContent('Recording loads on request; the link expires automatically.');
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(tapeStatus()).toHaveAttribute('data-tape-status', 'loading');
     expect(within(tapeStatus()).getByRole('status')).toHaveTextContent('Loading recording…');
   });
@@ -1698,7 +1734,7 @@ describe('the tape says what the recording is doing', () => {
     mockRecordingApi.getAttemptRecordingDownloadUrl.mockRejectedValueOnce(new Error('recording_not_found'));
     renderWorkspace();
     await screen.findByText('What is your monthly target?');
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
 
     const failure = await within(tapeStatus()).findByRole('alert');
     expect(failure).not.toHaveTextContent('recording_not_found');
@@ -1718,7 +1754,7 @@ describe('the tape says what the recording is doing', () => {
   it('offers Refresh link once the recording is loaded, and it mints a new one', async () => {
     renderWorkspace();
     await screen.findByText('What is your monthly target?');
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     const refresh = await within(tapeStatus()).findByRole('button', { name: 'Refresh link' });
     expect(mockRecordingApi.getAttemptRecordingDownloadUrl).toHaveBeenCalledTimes(1);
     fireEvent.click(refresh);
@@ -1738,13 +1774,13 @@ describe('the tape says what the recording is doing', () => {
     expect(await within(tapeStatus()).findByRole('alert')).toBeInTheDocument();
     expect(document.querySelector('audio')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
-    expect(screen.getByRole('button', { name: /^Play from/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument();
   });
 
   it('says an expired link failed, beside Refresh link, because the audio cannot say why', async () => {
     renderWorkspace();
     await screen.findByText('What is your monthly target?');
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
     fireEvent.error(document.querySelector('audio')!);
     expect(await within(tapeStatus()).findByRole('alert')).toHaveTextContent('Failed to load recording');
@@ -1775,7 +1811,7 @@ describe('Play never names a moment it will not play', () => {
     renderWorkspace({ legs: [{ ...CALL_ONE, recording: noAudio }, CALL_TWO] });
     await screen.findByText('What is your monthly target?');
     fireEvent.click(tick(3));
-    expect(screen.getByRole('button', { name: /^Play from/ })).toHaveTextContent('Play from 03:36');
+    expect(clock()).toMatch(/^03:36 \//);
   });
 
   it('pressing a silent moment stops the playing call rather than be carried back by it', async () => {
@@ -2674,7 +2710,8 @@ describe('the panes', () => {
     const transcript = screen.getByRole('link', { name: 'Skip to transcript' });
     const reasoning = screen.getByRole('link', { name: 'Skip to AI recommendation' });
     expect(document.querySelector(transcript.getAttribute('href')!)).toHaveAttribute('tabindex', '0');
-    expect(document.querySelector(reasoning.getAttribute('href')!)).toHaveAttribute('tabindex', '0');
+    // The recommendation no longer scrolls on its own, so it is no tab stop; the skip link still lands on it.
+    expect(document.querySelector(reasoning.getAttribute('href')!)).toHaveAttribute('tabindex', '-1');
   });
 
   it('has no axe violations with the strip, the transcript and the scorecard on screen', async () => {
@@ -2758,7 +2795,7 @@ describe('the call block on a single call', () => {
   it('"Play from" plays through the closed block, offers Pause, and the block stays closed', async () => {
     renderWorkspace({ session: ONE, legs: [CALL_ONE] });
     await screen.findByText('What is your monthly target?');
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(mockRecordingApi.getAttemptRecordingDownloadUrl).toHaveBeenCalledWith('leg-1'));
     await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
     fireEvent.play(document.querySelector('audio')!);
@@ -2828,7 +2865,7 @@ describe('the call block on a single call', () => {
     mockRecordingApi.getAttemptRecordingDownloadUrl.mockRejectedValue(new Error('Recording not found'));
     renderWorkspace({ session: ONE, legs: [CALL_ONE] });
     await screen.findByText('What is your monthly target?');
-    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(await within(tapeStatus()).findByRole('alert')).toHaveTextContent('Recording not found');
     await waitFor(() => expect(arrow()).toHaveAttribute('aria-expanded', 'true'));
     expect(within(callList()).getByRole('button', { name: 'Try again, Call 1 of 1' })).toBeVisible();
@@ -2840,5 +2877,69 @@ describe('the call block on a single call', () => {
     await expect(container).toHaveNoViolations();
     fireEvent.click(arrow());
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('the space bar plays and pauses (owner, 2026-12-08)', () => {
+  /** Review playing its cued moment, with the pause calls so far forgotten. */
+  async function playing(): Promise<void> {
+    renderWorkspace();
+    await screen.findByText('What is your monthly target?');
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
+    fireEvent.play(document.querySelector('audio')!);
+    await screen.findByRole('button', { name: 'Pause' });
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+  }
+
+  /** Space on `target`: whether the page took it. */
+  function space(target: Element): boolean {
+    const event = createEvent.keyDown(target, { key: ' ' });
+    fireEvent(target, event);
+    return event.defaultPrevented;
+  }
+
+  it('after a click on the transcript text it pauses, and the page does not scroll', async () => {
+    await playing();
+    const text = screen.getByText('What is your monthly target?');
+    fireEvent.click(text);
+    expect(space(text)).toBe(true);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  });
+
+  it('with the bar focused it pauses', async () => {
+    await playing();
+    const bar = screen.getByRole('slider', { name: 'Position in the recording' });
+    bar.focus();
+    expect(space(bar)).toBe(true);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  });
+
+  it('in a text field it types, and nothing pauses', async () => {
+    await playing();
+    const field = document.createElement('input');
+    document.body.append(field);
+    field.focus();
+    expect(space(field)).toBe(false);
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+    field.remove();
+  });
+
+  it('on a button a keyboard user has focused it presses the button, and nothing pauses', async () => {
+    await playing();
+    const jump = chip(2);
+    jump.focus();
+    expect(space(jump)).toBe(false);
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+  });
+
+  it('after a mouse click on a jump button it pauses, and does not press the button again', async () => {
+    await playing();
+    const jump = chip(2);
+    fireEvent.click(jump);
+    await waitFor(() => expect(jump).toHaveAttribute('aria-pressed', 'true'));
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+    expect(space(jump)).toBe(true);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
   });
 });

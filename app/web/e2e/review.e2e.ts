@@ -1,7 +1,8 @@
 /**
- * The Logsheet Review screen in a real browser: what jsdom cannot see. At 1180px and up the page does
- * not scroll and the two panes do; below that they stack. A cue moves everything at once, the strip's
- * boxes stay pressable, and the Legal-approved consent line opens to every word.
+ * The Logsheet Review screen in a real browser: what jsdom cannot see. The page scrolls; the AI
+ * recommendation leads on the left, and the transcript is a box of at most 36rem beside it with its own
+ * scroll, sticky while the recommendation scrolls (owner, 2026-12-08). Below 1024px they stack, the recommendation first. A cue moves everything at once,
+ * the strip's boxes stay pressable, and the Legal-approved consent line opens to every word.
  *
  * Selectors are roles and accessible names where the element has one. A tick, a chip and the clock
  * use their data hooks.
@@ -67,43 +68,76 @@ const scrollsOnItsOwn = (pane: Locator): Promise<boolean> =>
     return moved;
   });
 
+/**
+ * One scroll for the page (owner, 2026-12-08): the recommendation does not scroll on its own, and the
+ * transcript keeps its box, at most 36rem and sticky beside it, whatever the header above does.
+ */
+const onePageScroll = async (page: Page): Promise<void> => {
+  const transcript = page.locator('[data-review-pane="transcript"]');
+  expect(await scrollsOnItsOwn(page.locator('[data-review-pane="reasoning"]')), 'the recommendation scrolls on its own').toBe(false);
+  expect((await transcript.boundingBox())!.height, 'the transcript box outgrew 36rem').toBeLessThanOrEqual(576.5);
+  expect(await transcript.evaluate((el) => getComputedStyle(el).position), 'the transcript box is not sticky').toBe('sticky');
+};
+
 test.describe('Review, the panes', () => {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }]) {
-    test(`at ${viewport.width}x${viewport.height} the page stays put and each pane scrolls on its own`, async ({ app, page }) => {
+    test(`at ${viewport.width}x${viewport.height} the page scrolls, the transcript box scrolls on its own and the recommendation does not`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
-      const panel = await openReview(app, page);
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
-      expect(await scrollsOnItsOwn(panel.getByRole('region', { name: 'Transcript' }))).toBe(true);
-      expect(await scrollsOnItsOwn(panel.getByRole('region', { name: 'AI recommendation' }))).toBe(true);
+      const panel = await openBusy(app, page);
+      const transcript = panel.getByRole('region', { name: 'Transcript' });
+      expect(await pageScrolls(page), 'the page itself scrolls').toBe(true);
+      expect(await transcript.evaluate((el) => el.scrollHeight > el.clientHeight), 'the transcript overflows its box').toBe(true);
+      expect(await scrollsOnItsOwn(transcript)).toBe(true);
+      // At most 36rem and sticky, so a long call never makes the page longer.
+      await onePageScroll(page);
     });
   }
 
-  test('a header of a fractional height, as on a scaled display, leaves the sheet inside its 8px inset', async ({ app, page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openBusy(app, page);
-    // Rounded down, --review-top leaves the workspace taller than the window by the difference.
-    for (const margin of ['0.2px', '0.4px', '0.49px']) {
-      await expect
-        .poll(
-          () =>
-            page.evaluate(async (top) => {
-              document.querySelector<HTMLElement>('[role="tablist"]')!.style.marginTop = top;
-              window.dispatchEvent(new Event('resize'));
-              await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-              return document.querySelector('main')!.getBoundingClientRect().bottom;
-            }, margin),
-          { message: margin },
-        )
-        .toBeLessThanOrEqual(892);
-    }
-  });
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1100, height: 800 }]) {
+    test(`at ${viewport.width} wide, scrolled down, a jump button scrolls only the transcript box, never the page`, async ({ app, page }) => {
+      await page.setViewportSize(viewport);
+      const panel = await openBusy(app, page);
+      await holdTheRecording(page);
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      const jump = panel.locator('[data-rubric-row]').last().locator('[data-seek-chip]');
+      await jump.scrollIntoViewIfNeeded();
+      const scrolled = await page.evaluate(() => window.scrollY);
+      await jump.click();
+      await expect(jump).toHaveAttribute('aria-pressed', 'true');
+      expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolled), 'the page moved').toBeLessThan(1);
+      // The box stays beside the recommendation, so the turn it scrolled to is on screen.
+      await expect(panel.locator('[data-turn-row] [aria-current="true"]')).toBeInViewport();
+    });
+  }
 
-  test('below 1180px the panes stack, the transcript first', async ({ app, page }) => {
-    await page.setViewportSize({ width: 1100, height: 800 });
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1100, height: 800 }]) {
+    test(`at ${viewport.width} wide the recommendation is left of the transcript, at least 32px apart`, async ({ app, page }) => {
+      await page.setViewportSize(viewport);
+      const panel = await openReview(app, page);
+      const transcript = (await panel.getByRole('region', { name: 'Transcript' }).boundingBox())!;
+      const reasoning = (await panel.getByRole('region', { name: 'AI recommendation' }).boundingBox())!;
+      expect(transcript.x).toBeGreaterThanOrEqual(reasoning.x + reasoning.width + 32 - 0.5);
+      expect(Math.abs(transcript.y - reasoning.y), 'the two columns start on one line').toBeLessThan(1);
+      expect(reasoning.width, 'the recommendation is the wider column').toBeGreaterThan(transcript.width);
+    });
+  }
+
+  test('below 1024px the panes stack, the recommendation first', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
     const panel = await openReview(app, page);
     const transcript = (await panel.getByRole('region', { name: 'Transcript' }).boundingBox())!;
     const reasoning = (await panel.getByRole('region', { name: 'AI recommendation' }).boundingBox())!;
-    expect(reasoning.y).toBeGreaterThanOrEqual(transcript.y + transcript.height - 1);
+    expect(transcript.y).toBeGreaterThanOrEqual(reasoning.y + reasoning.height - 1);
+  });
+
+  test('the tape sits above both columns and overlaps neither', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const panel = await openBusy(app, page);
+    const tape = (await panel.getByRole('region', { name: 'Call recording and strip' }).boundingBox())!;
+    for (const name of ['Transcript', 'AI recommendation']) {
+      const pane = (await panel.getByRole('region', { name }).boundingBox())!;
+      expect(pane.y, name).toBeGreaterThanOrEqual(tape.y + tape.height);
+    }
   });
 
   test('a skip link lands in each pane', async ({ app, page }) => {
@@ -230,7 +264,13 @@ test.describe('Review, in colour', () => {
     const panel = await openBusy(app, page);
     const quiet = panel.locator('[data-strip-tick][data-tick-quiet]').first();
     const number = await quiet.getAttribute('data-strip-tick');
-    const before = (await quiet.boundingBox())!;
+    // On the page, not in the window: the press can scroll the page to its quote.
+    const onPage = (subject: Locator) =>
+      subject.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return { x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height };
+      });
+    const before = await onPage(quiet);
     const edge = () => quiet.evaluate((el) => getComputedStyle(el).borderTopColor);
     const stem = panel.locator(`[data-tick-stem="${number}"]`);
 
@@ -244,8 +284,7 @@ test.describe('Review, in colour', () => {
     await holdTheRecording(page);
     await quiet.click();
     await expect(panel.locator(`[data-strip-tick="${number}"]`)).toHaveAttribute('aria-pressed', 'true');
-    const after = (await panel.locator(`[data-strip-tick="${number}"]`).boundingBox())!;
-    expect({ x: after.x, y: after.y, width: after.width, height: after.height }).toEqual({ x: before.x, y: before.y, width: before.width, height: before.height });
+    expect(await onPage(panel.locator(`[data-strip-tick="${number}"]`))).toEqual(before);
     expect(await fill(stem)).toBe((await token(page, '--ink')).fill);
   });
 
@@ -347,19 +386,25 @@ test.describe('Review, in colour', () => {
 });
 
 test.describe('Review, the log header', () => {
-  /** What the sheet leaves for the panes: the window, less all that sits above them and the 9px below. */
-  const panesFill = async (panel: Locator, height: number): Promise<void> => {
-    const pane = (await panel.getByRole('region', { name: 'AI recommendation' }).boundingBox())!;
-    expect(pane.y + pane.height).toBe(height - 9);
+  /** The tape and both panes start below the log header: nothing it wraps to runs under them. */
+  const belowTheHeader = async (panel: Locator): Promise<void> => {
+    const header = (await panel.locator('[data-log-header]').boundingBox())!;
+    for (const name of ['Call recording and strip', 'Transcript', 'AI recommendation']) {
+      const box = (await panel.getByRole('region', { name }).boundingBox())!;
+      expect(box.y, name).toBeGreaterThanOrEqual(header.y + header.height);
+    }
   };
 
-  test('at 1440x900 it is one ruled line of 30px, and the tape is 113px', async ({ app, page }) => {
+  test('at 1440x900 it is one line with no rule above or below it, and the tape follows it', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusy(app, page);
     const header = panel.locator('[data-log-header]');
-    expect((await header.boundingBox())!.height).toBe(30);
-    expect((await panel.getByRole('region', { name: 'Call recording and strip' }).boundingBox())!.height).toBe(113);
-    await panesFill(panel, 900);
+    const tops = await header.evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size);
+    expect(tops, 'the line wrapped').toBe(1);
+    // Space parts the blocks now, not rules (owner, 2026-12-08).
+    expect(await header.evaluate((el) => [getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderBottomWidth])).toEqual(['0px', '0px']);
+    expect(await panel.getByRole('region', { name: 'Call recording and strip' }).evaluate((el) => getComputedStyle(el).borderBottomWidth)).toBe('0px');
+    await belowTheHeader(panel);
     // Every label stays printed, on the same line as its value.
     for (const label of ['Role', 'Screening', 'Length', 'In Ashby']) {
       const printed = header.getByText(label, { exact: true });
@@ -372,12 +417,11 @@ test.describe('Review, the log header', () => {
     await expect(header).not.toContainText('Interviewer');
   });
 
-  test('at 1366 wide the line wraps to about 58px, and nothing is cut', async ({ app, page }) => {
+  test('at 1366 wide nothing in the line is cut, and what it wraps to stays above the tape', async ({ app, page }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
     const panel = await openBusy(app, page);
     const header = panel.locator('[data-log-header]');
-    expect((await header.boundingBox())!.height).toBe(58);
-    await panesFill(panel, 768);
+    await belowTheHeader(panel);
     for (const value of await header.locator('dd').all()) {
       const cut = await value.evaluate((el) => el.scrollWidth > el.clientWidth || getComputedStyle(el).textOverflow === 'ellipsis');
       expect(cut, 'a value is cut').toBe(false);
@@ -388,7 +432,12 @@ test.describe('Review, the log header', () => {
   for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 768 }]) {
     test(`at ${viewport.width} wide a wrapped line never ends on a rule with nothing beside it`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
-      const panel = await openBusy(app, page);
+      // A role long enough that the line wraps at both widths whatever the type size.
+      makeReviewBusy(app.db);
+      roomInTheNameRow(app);
+      const role = app.db.roles.find((r) => r.id === app.db.candidates.find((c) => c.id === STAR_CANDIDATE_ID)!.role_id)!;
+      role.title = 'Senior Inside Sales Program Advisor for Working Professionals and Career Transitions';
+      const panel = await openReview(app, page);
       const { lines, stray } = await panel.locator('[data-log-header]').evaluate((header) => {
         const list = header.matches('dl') ? header : header.querySelector('dl')!;
         const clip = getComputedStyle(list).overflowX === 'visible' ? { left: 0, right: window.innerWidth } : list.getBoundingClientRect();
@@ -416,7 +465,7 @@ test.describe('Review, the log header', () => {
     });
   }
 
-  test('a role too long for the line wraps inside the sheet, and the panes still fill the window', async ({ app, page }) => {
+  test('a role too long for the line wraps inside the sheet, and nothing below runs under it', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     makeReviewBusy(app.db);
     const role = app.db.roles.find((r) => r.id === app.db.candidates.find((c) => c.id === STAR_CANDIDATE_ID)!.role_id)!;
@@ -429,7 +478,7 @@ test.describe('Review, the log header', () => {
       const box = (await value.boundingBox())!;
       expect(box.x + box.width, 'a value runs out of the sheet').toBeLessThanOrEqual(headerBox.x + headerBox.width);
     }
-    await panesFill(panel, 900);
+    await belowTheHeader(panel);
   });
 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1440, height: 768 }, { width: 1366, height: 768 }]) {
@@ -493,17 +542,30 @@ test.describe('Review, the log header', () => {
   });
 });
 
-/** What the reasoning pane shows on arrival: each row's height, and how many stand whole above its fold. */
-async function rubricOnArrival(panel: Locator): Promise<{ heights: number[]; whole: number; firstTop: number }> {
+/** Each rubric row's height on arrival. */
+async function rubricHeights(panel: Locator): Promise<number[]> {
   const pane = panel.getByRole('region', { name: 'AI recommendation' });
-  const paneBox = (await pane.boundingBox())!;
-  const boxes = await Promise.all((await pane.locator('[data-rubric-row]').all()).map(async (row) => (await row.boundingBox())!));
-  return {
-    heights: boxes.map((box) => box.height),
-    whole: boxes.filter((box) => box.y >= paneBox.y && box.y + box.height <= paneBox.y + paneBox.height).length,
-    firstTop: boxes[0].y,
-  };
+  return Promise.all((await pane.locator('[data-rubric-row]').all()).map(async (row) => (await row.boundingBox())!.height));
 }
+
+/**
+ * The page scrolls now, so no count of rows stands whole on arrival (owner, 2026-12-08). What holds instead:
+ * the last row's jump button, pressed, stands whole in the window with its row opened under it.
+ */
+async function pressedQuoteInView(page: Page, panel: Locator): Promise<void> {
+  await holdTheRecording(page);
+  const row = panel.locator('[data-rubric-row]').last();
+  const jump = row.locator('[data-seek-chip]');
+  const number = await jump.getAttribute('data-seek-chip');
+  await jump.click();
+  await expect(panel.locator(`[data-quote-button="${number}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(row.locator('h4 button')).toHaveAttribute('aria-expanded', 'true');
+  await expect(jump).toBeInViewport({ ratio: 1 });
+}
+
+/** The weakest metric's reasoning: the lines it is clamped to. */
+const weakestClamp = (panel: Locator): Promise<string> =>
+  panel.locator('[data-rubric-row]').first().locator('p').first().evaluate((el) => getComputedStyle(el).webkitLineClamp);
 
 /**
  * The name row with room for the rating summary, so the header is the height it was without one: no
@@ -556,58 +618,57 @@ function aSecondSession(app: AppHarness): void {
   };
 }
 
-/** The five rows of the star candidate's plain screening, each whole above the pane's fold and on one line. */
+/** The five rows of the star candidate's plain screening, each on one line, none clipped by a pane of its own. */
 async function allFiveRowsFit(panel: Locator): Promise<void> {
   const pane = panel.getByRole('region', { name: 'AI recommendation' });
   const rows = pane.locator('[data-rubric-row]');
   await expect(rows).toHaveCount(5);
-  const paneBox = (await pane.boundingBox())!;
+  expect(await pane.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), 'the recommendation clips its rows').toBe(true);
   for (const row of await rows.all()) {
-    const box = (await row.boundingBox())!;
-    expect(box.y + box.height, 'a rubric row is below the fold').toBeLessThanOrEqual(paneBox.y + paneBox.height);
     expect((await row.locator('h4').boundingBox())!.height, 'a metric name wrapped').toBeLessThan(26);
   }
 }
 
 test.describe('Review, the rubric', () => {
-  test('at 1440x900 the rows of a busy screening are 72, 27, 30, 30, 30 and 30, each name on one line', async ({ app, page }) => {
+  test('at 1440x900 the weakest row of a busy screening is the tallest, carrying its reasoning, and each name is on one line', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusy(app, page);
-    expect((await rubricOnArrival(panel)).heights).toEqual([72, 27, 30, 30, 30, 30]);
+    const heights = await rubricHeights(panel);
+    expect(heights).toHaveLength(6);
+    expect(heights[0]).toBeGreaterThan(Math.max(...heights.slice(1)));
     for (const name of await panel.locator('[data-rubric-row] h4').all()) {
       expect((await name.boundingBox())!.height, 'a metric name wrapped').toBeLessThan(26);
     }
   });
 
-  test('at 1440x900 with no email four whole rows stand on arrival when Check before deciding has five lines', async ({ app, page }, testInfo) => {
+  test('at 1440x900 with no email, five lines of Check before deciding, a pressed quote stands whole in the window', async ({ app, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'a touch screen keeps its 44px target, so the rating summary takes two of them');
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusy(app, page, { redFlags: 4 });
     await expect(page.locator('[data-ratings-fit]')).toHaveAttribute('data-ratings-fit', 'row');
-    expect((await rubricOnArrival(panel)).whole).toBe(4);
+    await pressedQuoteInView(page, panel);
   });
 
-  // The trade-off the header made: beside an email the summary takes its own line, and the pane pays for it.
-  test('at 1440x900 with an email, the common case, three whole rows stand on arrival when Check before deciding has five lines: the summary\'s own line costs the fourth', async ({ app, page }, testInfo) => {
+  test('at 1440x900 with an email, the common case, five lines of Check before deciding, a pressed quote stands whole in the window', async ({ app, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'a touch screen keeps its 44px target, so the rating summary takes two of them');
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusyWithEmail(app, page, { redFlags: 4 });
     await expect(page.locator('[data-ratings-fit]')).toHaveAttribute('data-ratings-fit', 'line');
-    expect((await rubricOnArrival(panel)).whole).toBe(3);
+    await pressedQuoteInView(page, panel);
   });
 
   for (const viewport of [{ width: 1440, height: 768 }, { width: 1366, height: 768 }]) {
     test(`below 820px tall, at ${viewport.width}x${viewport.height}, the weakest metric's reasoning takes one line`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
       const panel = await openBusy(app, page);
-      expect((await rubricOnArrival(panel)).heights[0]).toBe(52);
+      expect(await weakestClamp(panel)).toBe('1');
     });
   }
 
   test('the weakest metric takes two lines again at 820px tall', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 820 });
     const panel = await openBusy(app, page);
-    expect((await rubricOnArrival(panel)).heights[0]).toBe(72);
+    expect(await weakestClamp(panel)).toBe('2');
   });
 
   test('its quotes wait behind the chevron, and a tick reaches them', async ({ app, page }) => {
@@ -639,7 +700,7 @@ test.describe('Review, the rubric', () => {
     const pressed = await panel.locator('[data-strip-tick][aria-pressed="true"]').getAttribute('data-strip-tick');
     await expect(panel.locator('[data-rubric-row]').first().locator(`[data-seek-chip="${pressed}"]`)).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.locator('[data-turn-row] [aria-current="true"]')).toBeInViewport();
-    await expect(panel.getByRole('button', { name: /^Play from/ })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
     expect(app.calls.filter((c) => /\/api\/recordings\//.test(new URL(c.url).pathname))).toEqual([]);
   });
 
@@ -662,25 +723,15 @@ test.describe('Review, the rubric', () => {
     await allFiveRowsFit(panel);
   });
 
-  test('with the summary on its own line the pane gives up that line and no more, and every name stays on one line', async ({ app, page }, testInfo) => {
+  test('with the summary on its own line every name stays on one line, and no row is clipped', async ({ app, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'a phone stacks the panes');
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openReview(app, page);
     await expect(page.locator('[data-ratings-fit]')).toHaveAttribute('data-ratings-fit', 'line');
-    const pane = panel.getByRole('region', { name: 'AI recommendation' });
-    const rows = pane.locator('[data-rubric-row]');
-    await expect(rows).toHaveCount(5);
-    const paneBox = (await pane.boundingBox())!;
-    const last = (await rows.last().boundingBox())!;
-    // The own line costs the pane its height, so the last row can fall a scroll away. What it says is in
-    // the header. This pins that the cost stops at the line.
-    expect(last.y + last.height, 'more than the summary\'s 20px line went').toBeLessThanOrEqual(paneBox.y + paneBox.height + 20);
-    for (const row of await rows.all()) {
-      expect((await row.locator('h4').boundingBox())!.height, 'a metric name wrapped').toBeLessThan(26);
-    }
+    await allFiveRowsFit(panel);
   });
 
-  test('with no email a second session keeps four whole rows: the picker in the log header stays one line', async ({ app, page }, testInfo) => {
+  test('with no email a second session keeps the log header one line, and a pressed quote stands whole in the window', async ({ app, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'a touch screen keeps its 44px target');
     await page.setViewportSize({ width: 1440, height: 900 });
     makeReviewBusy(app.db, { redFlags: 4 });
@@ -691,11 +742,11 @@ test.describe('Review, the rubric', () => {
     const picker = panel.locator('#sync-session-select');
     await expect(picker).toBeVisible();
     expect((await picker.boundingBox())!.height, 'the picker wrapped').toBeLessThanOrEqual(26);
-    expect((await panel.locator('[data-log-header]').boundingBox())!.height).toBe(34);
-    expect((await rubricOnArrival(panel)).whole).toBe(4);
+    expect(await panel.locator('[data-log-header]').evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
+    await pressedQuoteInView(page, panel);
   });
 
-  test('with an email a second session keeps three whole rows: the picker stays one line, and the summary\'s own line costs the fourth', async ({ app, page }, testInfo) => {
+  test('with an email a second session keeps the log header one line, and a pressed quote stands whole in the window', async ({ app, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'a touch screen keeps its 44px target');
     await page.setViewportSize({ width: 1440, height: 900 });
     makeReviewBusy(app.db, { redFlags: 4 });
@@ -707,8 +758,8 @@ test.describe('Review, the rubric', () => {
     const picker = panel.locator('#sync-session-select');
     await expect(picker).toBeVisible();
     expect((await picker.boundingBox())!.height, 'the picker wrapped').toBeLessThanOrEqual(26);
-    expect((await panel.locator('[data-log-header]').boundingBox())!.height).toBe(34);
-    expect((await rubricOnArrival(panel)).whole).toBe(3);
+    expect(await panel.locator('[data-log-header]').evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
+    await pressedQuoteInView(page, panel);
   });
 
   test('metric names stay on one line at 1366x768', async ({ app, page }) => {
@@ -835,7 +886,7 @@ test.describe('Review, the ratings in the header', () => {
       expect(boxes[3].left).toBe(boxes[0].left);
       // Stacked, so the line break parts the words the box's dot parts.
       expect((await leadAsPrinted(page)).split('\n')).toEqual(['Provisional', '5 of 6 metrics']);
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      await onePageScroll(page);
     });
 
     test(`at ${screen.width}x${screen.height} with an email it takes its own line, and grows the header by that line alone`, async ({ app, page }, testInfo) => {
@@ -855,7 +906,7 @@ test.describe('Review, the ratings in the header', () => {
       expect(summary.height).toBe(24);
       expect(await leadAsPrinted(page)).toBe('Provisional · 5 of 6 metrics');
       await expect(page.getByRole('group', { name: 'Provisional · 5 of 6 metrics' })).toBeVisible();
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      await onePageScroll(page);
     });
 
     test(`at ${screen.width}x${screen.height} a long name with no email behaves as an email does`, async ({ app, page }, testInfo) => {
@@ -864,7 +915,7 @@ test.describe('Review, the ratings in the header', () => {
       await openBusy(app, page, { name: LONG_NAME });
       await expect(page.locator('[data-ratings-fit]')).toHaveAttribute('data-ratings-fit', 'line');
       await clearOf(page);
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      await onePageScroll(page);
     });
   }
 
@@ -892,7 +943,7 @@ test.describe('Review, the ratings in the header', () => {
         await clearOf(page);
         await noOverlap(r1Line(page), ratings(page), 'the R1 line runs into the summary');
         await noOverlap(r1Line(page), exportReport(page), 'the R1 line runs into Export report');
-        expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+        await onePageScroll(page);
       });
     }
 
@@ -909,7 +960,7 @@ test.describe('Review, the ratings in the header', () => {
       await noOverlap(r1Line(page), page.getByText('The decision is made in Ashby.'), 'the R1 line runs into the sentence beside the action');
       await clearOf(page);
       await noOverlap(r1Line(page), ratings(page), 'the R1 line runs into the summary');
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      await onePageScroll(page);
     });
   }
 
@@ -944,7 +995,7 @@ test.describe('Review, the ratings in the header', () => {
       expect(await workspaceTop(page), 'the header kept room for a line it has nothing to print in').toBe(withoutR1);
       await expect(items(page)).toHaveCount(6);
       await clearOf(page);
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      await onePageScroll(page);
     });
   }
 
@@ -1000,7 +1051,7 @@ test.describe('Review, the ratings in the header', () => {
 
   // Six columns need 1350 wide beside the Provisional words, so a smaller window pays for a second line.
   for (const screen of [{ width: 1280, height: 720 }, { width: 1180, height: 800 }]) {
-    test(`at ${screen.width}x${screen.height} the own line wraps to two rows beside Provisional, and the page stays put`, async ({ app, page }, testInfo) => {
+    test(`at ${screen.width}x${screen.height} the own line wraps to two rows beside Provisional, and the page keeps one scroll`, async ({ app, page }, testInfo) => {
       desktopOnly(testInfo);
       await page.setViewportSize(screen);
       const plain = await plainTop(app, page, { email: EMAIL });
@@ -1011,11 +1062,12 @@ test.describe('Review, the ratings in the header', () => {
       const boxes = await Promise.all((await items(page).all()).map(edgesOf));
       expect(new Set(boxes.map((box) => box.top)).size).toBe(2);
       await clearOf(page);
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      await onePageScroll(page);
     });
   }
 
-  // What the summary adds comes out of the panes' floor, so the page holds wherever it held without one.
+  // However much the summary adds to the header, the page keeps one scroll: the recommendation never scrolls
+  // on its own, and the transcript keeps its box.
   for (const [width, height, options] of [
     [1180, 720, { name: LONG_NAME }],
     [1180, 720, { email: LONG_EMAIL }],
@@ -1030,13 +1082,12 @@ test.describe('Review, the ratings in the header', () => {
     [1280, 720, { metrics: 20 }],
     [1180, 720, { metrics: 20, name: LONG_NAME, email: LONG_EMAIL }],
   ] as Array<[number, number, BusyReviewOptions]>) {
-    test(`at ${width}x${height} the page does not scroll: ${JSON.stringify(options)}`, async ({ app, page }, testInfo) => {
+    test(`at ${width}x${height} the page keeps one scroll: ${JSON.stringify(options)}`, async ({ app, page }, testInfo) => {
       desktopOnly(testInfo);
       await page.setViewportSize({ width, height });
-      const panel = await openBusy(app, page, options);
+      await openBusy(app, page, options);
       await expect(items(page)).toHaveCount(options.metrics ?? 6);
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
-      expect(await scrollsOnItsOwn(panel.getByRole('region', { name: 'AI recommendation' }))).toBe(true);
+      await onePageScroll(page);
     });
   }
 
@@ -1173,15 +1224,16 @@ test.describe('Review, the ratings in the header', () => {
     const row = pane.locator('[data-rubric-row="busy-office"]');
     const toggle = row.getByRole('button', { name: 'Work from office fitment', exact: true });
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    const box = (await pane.boundingBox())!;
-    expect((await row.boundingBox())!.y, 'on this short window the last row starts out of the pane').toBeGreaterThan(box.y + box.height);
+    expect((await row.boundingBox())!.y, 'on this short window the last row starts below the window').toBeGreaterThan(768);
 
     await page.getByRole('button', { name: 'Work from office fitment, Good, 3 of 4' }).click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(toggle).toBeFocused();
+    // The page scrolls now, so the row is brought into the window.
     const head = (await row.getByRole('heading', { level: 4 }).boundingBox())!;
-    expect(head.y).toBeGreaterThanOrEqual(box.y);
-    expect(head.y + head.height).toBeLessThanOrEqual(box.y + box.height);
+    expect(head.y).toBeGreaterThanOrEqual(0);
+    expect(head.y + head.height).toBeLessThanOrEqual(768);
+    expect(await pane.evaluate((el) => el.scrollTop), 'the recommendation scrolled on its own').toBe(0);
     expect(app.calls.filter((c) => /\/api\/recordings\/|\/recording/.test(new URL(c.url).pathname))).toEqual([]);
     await expect(panel.locator('[data-tape-status]')).toHaveAttribute('data-tape-status', 'idle');
   });
@@ -1302,24 +1354,29 @@ test.describe('Review, the call block on one call', () => {
     return `data:audio/wav;base64,${buf.toString('base64')}`;
   };
 
-  // Measured with the full block on 2026-11-09: block 133px and the cited turn 327px down the pane.
+  // The block opens closed, so the cited turn stands higher in the transcript box than under the full block.
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1440, height: 768 }, { width: 1366, height: 768 }]) {
-    test(`at ${viewport.width}x${viewport.height} the block closes to 57px and the cited turn rises 105px`, async ({ app, page }) => {
+    test(`at ${viewport.width}x${viewport.height} the block opens closed, shorter than open, and the cited turn is inside the transcript box`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
       const panel = await openBusy(app, page);
       await expect(arrow(panel)).toHaveAttribute('aria-expanded', 'false');
       await expect(arrow(panel)).toHaveAccessibleName('Call 1 of 1 · first call · Dropped mid-call · Recorded 4m 23s');
-      expect((await block(panel).boundingBox())!.height).toBe(57);
-      const pane = (await panel.getByRole('region', { name: 'Transcript' }).boundingBox())!;
+      const closed = (await block(panel).boundingBox())!.height;
+      const box = (await panel.getByRole('region', { name: 'Transcript' }).boundingBox())!;
       const cited = (await panel.locator('[data-turn-row]', { has: page.locator('[aria-current="true"]') }).boundingBox())!;
-      expect(cited.y - pane.y).toBe(222);
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      expect(cited.y, 'the cited turn is above the box').toBeGreaterThanOrEqual(box.y);
+      expect(cited.y, 'the cited turn is below the box').toBeLessThan(box.y + box.height);
+      await arrow(panel).click();
+      await expect(arrow(panel)).toHaveAttribute('aria-expanded', 'true');
+      expect((await block(panel).boundingBox())!.height).toBeGreaterThan(closed);
+      await onePageScroll(page);
     });
   }
 
   test('closed, the end-time note stays in view; the arrow opens the connected-time line and Load recording word for word', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusy(app, page);
+    const closedHeight = (await block(panel).boundingBox())!.height;
     const note = block(panel).getByText(/^End time approximate: our check found the call over by \d\d:\d\d IST\.$/);
     const connected = block(panel).getByText(/^Connected from \d\d:\d\d IST · Recorded 4m 23s$/);
     const load = block(panel).getByRole('button', { name: 'Load recording, Call 1 of 1' });
@@ -1344,7 +1401,7 @@ test.describe('Review, the call block on one call', () => {
     await page.keyboard.press('Space');
     await expect(arrow(panel)).toHaveAttribute('aria-expanded', 'false');
     await expect(connected).toBeHidden();
-    expect((await block(panel).boundingBox())!.height).toBe(57);
+    expect((await block(panel).boundingBox())!.height).toBe(closedHeight);
     // Opening and closing it minted nothing.
     expect(app.calls.filter((c) => /\/api\/recordings\//.test(new URL(c.url).pathname))).toEqual([]);
   });
@@ -1368,7 +1425,8 @@ test.describe('Review, the call block on one call', () => {
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: clip, content_type: 'audio/wav' }) }),
     );
     const panel = await openBusy(app, page);
-    await panel.getByRole('button', { name: /^Play from 00:34/ }).click();
+    await expect(panel.locator('[data-tape-clock]')).toHaveText(/^00:34/);
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     const audio = page.locator('audio[aria-label="Call 1 of 1 recording player"]');
     await expect(audio).toHaveCount(1);
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime), { timeout: 10_000 }).toBeGreaterThanOrEqual(34);
@@ -1410,7 +1468,6 @@ test.describe('Review, the call block on one call', () => {
     await expect(panel.getByRole('region', { name: 'Call recording and strip' })).toBeVisible();
     await expect(arrow(panel)).toHaveAttribute('aria-expanded', 'false');
     expect((await block(panel).boundingBox())!.height).toBe(waiting);
-    expect(waiting).toBe(57);
   });
 
   test('passes axe closed and open', async ({ app, page }, testInfo) => {
@@ -1453,12 +1510,12 @@ test.describe('Review, the Ashby deep link', () => {
     const panel = page.getByRole('tabpanel', { name: 'Review' });
     const header = panel.locator('[data-log-header]');
     await expect(panel.locator('[data-call-strip]')).toBeVisible();
-    expect((await header.boundingBox())!.height).toBe(30);
+    expect(await header.evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
     await expect(header).not.toContainText('Role');
     await expect(header).not.toContainText('Interviewer');
     await expect(header.getByText('Length', { exact: true })).toBeVisible();
     await expect(header.getByText('In Ashby', { exact: true })).toBeVisible();
-    expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+    await onePageScroll(page);
   });
 
   test('the Review tab is on paper, so its sticky head and labels are no patches on the desk', async ({ app, page }) => {
@@ -1474,7 +1531,7 @@ test.describe('Review, the Ashby deep link', () => {
     expect(ground).toBe(head);
     expect(await page.locator('main').evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(head);
 
-    // The sheet reaches both edges of the workspace, and adds nothing to the page's height.
+    // The sheet reaches both edges of the workspace.
     const sheetBox = (await workspace.evaluate((el) => {
       const { left, right } = el.parentElement!.getBoundingClientRect();
       return { left, right };
@@ -1482,13 +1539,12 @@ test.describe('Review, the Ashby deep link', () => {
     const box = (await workspace.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(sheetBox.left);
     expect(box.x + box.width).toBeLessThanOrEqual(sheetBox.right);
-    expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+    await onePageScroll(page);
   });
 
-  // The workspace has about 5px to spare over its height floor at 1366x768, so the sentence that says
-  // where the R1 interview is cannot stand above it.
+  // The sentence that says where the R1 interview is stands with the workspace, and the page keeps one scroll.
   for (const viewport of [{ width: 1366, height: 768 }, { width: 1180, height: 800 }]) {
-    test(`at ${viewport.width}x${viewport.height} a candidate with an R1 session keeps the page still too`, async ({ app, page }) => {
+    test(`at ${viewport.width}x${viewport.height} a candidate with an R1 session keeps one scroll too`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
       const read = app.db.candidateDetail;
       app.db.candidateDetail = (id) => {
@@ -1504,7 +1560,7 @@ test.describe('Review, the Ashby deep link', () => {
       const panel = page.getByRole('tabpanel', { name: 'Review' });
       await expect(panel.locator('[data-review-workspace]')).toBeVisible();
       await expect(page.getByText('The R1 interview for this candidate is on the candidate page, under R1 interview.')).toBeVisible();
-      expect(await pageScrolls(page), 'the page itself scrolls').toBe(false);
+      await onePageScroll(page);
     });
   }
 });
@@ -1597,7 +1653,7 @@ test.describe('Review, the cue', () => {
     await page.route(/\/api\/recordings\/.*\/download/, (route) =>
       route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: { type: 'not_found', message: 'Recording not found' } }) }),
     );
-    await panel.getByRole('button', { name: /^Play from/ }).click();
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     const failure = panel.locator('[data-tape-status]').getByRole('alert');
     await expect(failure).toHaveText('Recording not found');
     await expect(failure).toBeInViewport();
@@ -1608,14 +1664,14 @@ test.describe('Review, the cue', () => {
     await page.setViewportSize({ width: 1366, height: 768 });
     const panel = await openReview(app, page);
     const pane = panel.getByRole('region', { name: 'AI recommendation' });
-    await panel.getByRole('button', { name: /^Play from/ }).click();
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     await expect(panel.locator('[data-tape-status]')).not.toHaveAttribute('data-tape-status', 'idle');
     expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
     await expect(pane.locator('[data-verdict-box]')).toBeInViewport();
   });
 
-  test('below 1180px a press in the reasoning pane brings its row into the window', async ({ app, page }) => {
-    await page.setViewportSize({ width: 1100, height: 800 });
+  test('below 1024px, stacked, a press in the reasoning pane brings its row into the window', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
     const panel = await openReview(app, page);
     const chips = panel.locator('[data-seek-chip]');
     const chip = chips.nth((await chips.count()) - 1);
@@ -1628,10 +1684,10 @@ test.describe('Review, the cue', () => {
   test('Review opens cued and mints nothing until a press', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openReview(app, page);
-    await expect(panel.getByRole('button', { name: /^Play from/ })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
     const mints = () => app.calls.filter((c) => /\/api\/recordings\/|\/recording/.test(new URL(c.url).pathname));
     expect(mints()).toEqual([]);
-    await panel.getByRole('button', { name: /^Play from/ }).click();
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     await expect.poll(() => mints().length).toBeGreaterThan(0);
   });
 });
@@ -1670,25 +1726,26 @@ test.describe('Review, a cue keeps the pane clear', () => {
     const pressed = chip(panel, 'm-stability');
     await pressed.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await expect(pressed).toBeInViewport();
-    const pane = panel.getByRole('region', { name: 'AI recommendation' });
-    const scrolled = (): Promise<number> => pane.evaluate((el) => el.scrollTop);
+    // The page scrolls now, not the pane (owner, 2026-12-08), so the page is what gives the room back.
+    const scrolled = (): Promise<number> => page.evaluate(() => window.scrollY);
     const [before, scrolledBefore] = [(await pressed.boundingBox())!, await scrolled()];
     await pressed.click();
     await expect(arrow(panel, 'm-stability')).toHaveAttribute('aria-expanded', 'true');
     await expect(arrow(panel, 'm-communication')).toHaveAttribute('aria-expanded', 'false');
     const after = (await pressed.boundingBox())!;
     expect(Math.abs(after.y - before.y)).toBeLessThan(1);
-    // The chip stayed because the pane moved, not because nothing shifted.
+    // The chip stayed because the page moved, not because nothing shifted.
     expect(await scrolled()).toBeLessThan(scrolledBefore - 50);
   });
 
-  test('when the pane cannot absorb the shift the row stays open until the next cue', async ({ app, page }) => {
-    // Tall enough that nothing scrolls, so there is no room to give back.
+  test('when the page cannot absorb the shift the row stays open until the next cue', async ({ app, page }) => {
+    // At the top of the page, so there is no room above to give back.
     await page.setViewportSize({ width: 1440, height: 1500 });
     const panel = await openBusy(app, page);
     await holdTheRecording(page);
     await (await tickOf(panel, 'm-communication')).click();
     await expect(arrow(panel, 'm-communication')).toHaveAttribute('aria-expanded', 'true');
+    await page.evaluate(() => window.scrollTo(0, 0));
 
     const pressed = chip(panel, 'm-relevance');
     const before = (await pressed.boundingBox())!;
@@ -1702,17 +1759,25 @@ test.describe('Review, a cue keeps the pane clear', () => {
     await expect(arrow(panel, 'm-relevance')).toHaveAttribute('aria-expanded', 'false');
   });
 
-  test('below 1180px the page scrolls and the pane does not, so a chip press closes the last cue\'s row', async ({ app, page }) => {
+  test('scrolled down the page, a chip press closes the last cue\'s row and the chip stays under the pointer', async ({ app, page }) => {
     await page.setViewportSize({ width: 1100, height: 800 });
     const panel = await openBusy(app, page);
     await holdTheRecording(page);
     await (await tickOf(panel, 'm-communication')).click();
     await expect(arrow(panel, 'm-communication')).toHaveAttribute('aria-expanded', 'true');
 
-    await chip(panel, 'm-stability').click();
+    // From the foot of the page there is always room above to give back.
+    const toTheFoot = () => page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await toTheFoot();
+    const stability = chip(panel, 'm-stability');
+    await stability.scrollIntoViewIfNeeded();
+    const before = (await stability.boundingBox())!;
+    await stability.click();
     await expect(arrow(panel, 'm-stability')).toHaveAttribute('aria-expanded', 'true');
     await expect(arrow(panel, 'm-communication')).toHaveAttribute('aria-expanded', 'false');
+    expect(Math.abs((await stability.boundingBox())!.y - before.y)).toBeLessThan(1);
 
+    await toTheFoot();
     await chip(panel, 'm-logistics').click();
     await expect(arrow(panel, 'm-logistics')).toHaveAttribute('aria-expanded', 'true');
     await expect(arrow(panel, 'm-stability')).toHaveAttribute('aria-expanded', 'false');
@@ -1725,6 +1790,8 @@ test.describe('Review, a cue keeps the pane clear', () => {
     await holdTheRecording(page);
     const pressed = chip(panel, 'm-communication');
     const number = await pressed.getAttribute('data-seek-chip');
+    // In view first, as a reader's finger finds it: a click would scroll it in, and that is no jump.
+    await pressed.scrollIntoViewIfNeeded();
     const before = (await pressed.boundingBox())!;
     await pressed.click();
 
@@ -1735,14 +1802,14 @@ test.describe('Review, a cue keeps the pane clear', () => {
     expect(quoteBox.y, 'the quote is not under its chip').toBeGreaterThan(after.y + after.height);
   });
 
-  // The fourth row stands at the foot of the pane on arrival, so its quote opens below the fold. Bringing
-  // that quote up would put another one under the pointer, and a double-click would cue it. The same holds
-  // when the press also closes a row above it, and the pane scrolls by what that row gave back.
+  // A row at the foot of the window opens its quote below the fold. Bringing that quote up would put another
+  // one under the pointer, and a double-click would cue it. The same holds when the press also closes a row
+  // above it, and the page scrolls by what that row gave back.
   for (const { id, closesAbove } of [
     { id: 'm-objections', closesAbove: false },
     { id: 'm-stability', closesAbove: true },
   ]) {
-    test(`a chip at the foot of the pane stays under the pointer, and a second press cues the same quote: ${id}`, async ({ app, page }) => {
+    test(`a chip at the foot of the window stays under the pointer, and a second press cues the same quote: ${id}`, async ({ app, page }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
       const panel = await openBusy(app, page);
       await holdTheRecording(page);
@@ -1750,16 +1817,13 @@ test.describe('Review, a cue keeps the pane clear', () => {
         await (await tickOf(panel, 'm-communication')).click();
         await expect(arrow(panel, 'm-communication')).toHaveAttribute('aria-expanded', 'true');
       }
-      const pane = panel.getByRole('region', { name: 'AI recommendation' });
       const pressed = chip(panel, id);
-      // Its foot 20px above the pane's.
+      // Its foot 20px above the window's.
       await pressed.evaluate((el) => {
-        const scroller = el.closest<HTMLElement>('[data-review-pane="reasoning"]')!;
-        scroller.scrollTop += el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom + 20;
+        window.scrollBy(0, el.getBoundingClientRect().bottom - window.innerHeight + 20);
       });
-      const paneBox = (await pane.boundingBox())!;
       const before = (await pressed.boundingBox())!;
-      expect(before.y + before.height, 'the chip is not at the foot of the pane').toBeGreaterThan(paneBox.y + paneBox.height - 60);
+      expect(before.y + before.height, 'the chip is not at the foot of the window').toBeGreaterThan(900 - 60);
       const number = await pressed.getAttribute('data-seek-chip');
       const [x, y] = [before.x + before.width / 2, before.y + before.height / 2];
 
@@ -1828,7 +1892,8 @@ test.describe('Review, a cue keeps the pane clear', () => {
     await tick.click();
     await expect(tick).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.locator(`[data-quote-button="${number}"]`)).toHaveAttribute('aria-pressed', 'true');
-    await expect(panel.locator(`[data-quote-button="${number}"]`)).toBeInViewport();
+    // Side by side a marker never scrolls the page: the quote's row is open for the reader to scroll to.
+    await expect(arrow(panel, 'm-relevance')).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.locator('[data-turn-row] [aria-current="true"]')).toBeInViewport();
   });
 });

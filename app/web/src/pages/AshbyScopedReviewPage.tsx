@@ -131,7 +131,8 @@ export function AshbyScopedReviewPage() {
     // candidate palette is applied by CandidateShell, exactly as on the
     // normal candidate pages — styling grants no privilege and adds no
     // affordance; this route stays navigation-free and action-free.
-    <CandidateShell as="main" width="wide" className="app-ground">
+    // `type-dense`: one step down the type scale, as on the candidate page (index.css), owner 2026-12-08.
+    <CandidateShell as="main" width="wide" className="app-ground type-dense">
       <CandidateHeader
         divided
         eyebrow="Candidate review"
@@ -191,9 +192,9 @@ export function AshbyScopedReviewPage() {
               label: 'Review',
               panel: (
                 // The workspace is drawn for the sheet the app's pages lie on, and this shell is on the
-                // desk, where its sticky head and labels would read as patches. So it brings its own,
-                // out to the shell's edge as its negative margins expect.
-                <div className="-mx-4 bg-paper px-4 sm:-mx-6 sm:px-6">
+                // desk, where its sticky head and labels would read as patches. So it brings its own, out to
+                // the shell's edge, with the shell's padding inside it and below the panes.
+                <div className="-mx-4 bg-paper px-4 pb-6 sm:-mx-6 sm:px-6">
                   <TranscriptionSyncWorkspace
                     sessions={sessions}
                     assessments={assessments}

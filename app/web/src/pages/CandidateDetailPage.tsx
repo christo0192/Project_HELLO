@@ -482,8 +482,9 @@ export function CandidateDetailPage() {
     ? `/candidates${listSearch}`
     : "/candidates";
 
+  // `type-dense`: every text on this page one step down the type scale (index.css), owner 2026-12-08.
   return (
-    <CandidateShell variant="inset" className={cx(reviewing && "min-[1180px]:pt-3")}>
+    <CandidateShell variant="inset" className="type-dense">
       {!shared && (
         <Link
           to={backToList}
@@ -560,7 +561,7 @@ export function CandidateDetailPage() {
 
       {decisionBlocked && <DecisionBlockedBanner />}
 
-      <div ref={tabsRef} className={reviewing ? "mt-0" : "mt-6"}>
+      <div ref={tabsRef} className="mt-6">
         <Tabs
           ariaLabel="Candidate sections"
           selectedId={tab}
