@@ -795,7 +795,9 @@ describe('OpenAPI document integrity', () => {
     // non-archived Ashby job mappings, four fields each). 200 + 1 = 201.
     // The auto question parts add ONE viewer read: GET /api/roles/{id}/question-parts (the parts
     //   the phone bot listens for under each question; read-only, fail-soft). 201 + 1 = 202.
-    expect(Object.keys(paths).length).toBe(202);
+    // The Ashby partner API (M042 part A, dark) adds THREE POSTs Ashby calls with a partner key:
+    //   assessment.list, assessment.start and assessment.cancel (inline bodies, no new schema). 202 + 3 = 205.
+    expect(Object.keys(paths).length).toBe(205);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1316,6 +1318,12 @@ describe('auth boundary vs spec security model', () => {
     // they answer 200 `disabled` while R1 over Meet is dark, never the recruiter 401.
     'POST /api/integrations/recall/webhook',
     'POST /api/integrations/recall/realtime',
+    // M042 part A (dark): the Ashby partner API. Mounted pre-auth; its trust boundary is the partner
+    // key Ashby sends as Basic auth, and while ASHBY_PARTNER_ENABLED is off it answers an empty 404
+    // having read nothing, never the recruiter 401: the router answers every path under its prefix.
+    'POST /api/integrations/ashby-partner/assessment.list',
+    'POST /api/integrations/ashby-partner/assessment.start',
+    'POST /api/integrations/ashby-partner/assessment.cancel',
     // LiveKit phone webhook: JWT-gated (not recruiter-authenticated), mounted
     // pre-auth. Public at this EXACT method+path only; every other method or
     // path under the prefix falls through to the auth middleware.

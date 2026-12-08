@@ -106,6 +106,7 @@ describe('0138 shape', () => {
     // 0162_funnel_job_rollup.sql (the funnel rollup by Ashby job) adds funnel_stage_daily_job, v_funnel_candidate_job and one function and lifts refresh_funnel_rollup; it touches none of these tables.
     // 0163_r1_public_single_consent.sql (R1 public booking, one consent checkbox) re-declares two public R1 booking functions and adds two internal ones; it touches none of these tables.
     // 0164_question_parts.sql (the phone bot's auto question parts) adds one service-role table and no function or phone body, so it is exempt by exact name too.
+    // 0165_ashby_partner_foundation.sql (Ashby partner API, M042 part A) adds five new partner_* tables, a key trigger and one start function that calls r1_send_round; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
       '0140_ashby_business_impact.sql',
@@ -131,6 +132,7 @@ describe('0138 shape', () => {
       '0162_funnel_job_rollup.sql',
       '0163_r1_public_single_consent.sql',
       '0164_question_parts.sql',
+      '0165_ashby_partner_foundation.sql',
     ]);
   });
 
