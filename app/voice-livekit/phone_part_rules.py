@@ -237,6 +237,8 @@ def _has_vague_quantity(tokens: list[str], clause_of: list[int]) -> bool:
             return True
         if token not in _VAGUE_QUANTITY:
             continue
+        if token == "well" and i > 0 and tokens[i - 1] == "as":
+            continue  # "as well": also, not a quantity
         opens_clause = i == 0 or clause_of[i] != clause_of[i - 1]
         if token in _OPENER_WORDS and opens_clause:
             continue

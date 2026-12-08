@@ -24,6 +24,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+import phone  # noqa: E402
+import phone_auto_parts as ap  # noqa: E402
 import phone_part_gates as gates  # noqa: E402
 import phone_part_rules as rules  # noqa: E402
 import phone_question_slots as slots  # noqa: E402
@@ -52,13 +54,30 @@ def code_parts(question_text: str, entries: list):
     return None
 
 
+def reaches_s27(question_text: str, text: str) -> bool:
+    """Review V5: the deterministic gates the coordinator applies before the
+    S27 decision: a routed turn (question back, clarification, hesitation,
+    callback, connectivity) or a repeat / presence request never reaches it,
+    and neither does a turn ``advance_without_reading`` passes on its turn
+    dimensions (not an answer, a decline, a clarification, an unfinished or
+    cannot-answer reply)."""
+    if phone.candidate_turn_route(text) is not None or phone.phone_repeat_presence_kind(text) is not None:
+        return False
+    kind = "compensation" if phone.phone_is_compensation_objective(question_text) else None
+    dims = phone.phone_turn_dimensions(question_text, kind, text)
+    return not ap.advance_without_reading(text, dims)
+
+
 def compare(calls, fixture: dict) -> dict:
     counts: Counter = Counter()
     by_slot: dict[str, Counter] = {}
     wrong_m: list[tuple[str, str, str]] = []
+    wrong_m_filtered: list[tuple[str, str, str]] = []
     for call in calls:
         texts = {q.key: q.text for q in call.questions}
         fragments: dict[str, list[str]] = {}
+        held: dict[str, list[str]] = {}
+        decided: set[str] = set()
         for fact in call.facts:
             if fact.question_key is None or fact.question_key not in texts:
                 continue
@@ -73,8 +92,30 @@ def compare(calls, fixture: dict) -> dict:
             parts, hints, slot_ids = built
             fragments.setdefault(fact.question_key, []).append(fact.text)
             reviewed = slots.evaluate_slots(resolved, fragments[fact.question_key])
-            code = rules.read_parts(texts[fact.question_key], parts, hints, " ".join(fragments[fact.question_key]))
+            eligible = reaches_s27(texts[fact.question_key], fact.text)
+            # In the live bot the FIRST turn that reaches the S27 decision
+            # settles the key (it commits, or asks once and the reply to that
+            # ask is accepted unread): later turns of the recorded call never
+            # meet S27 again, so only that first decision counts after the filter.
+            decision_turn = eligible and fact.question_key not in decided
+            stays_open = (phone.candidate_turn_route(fact.text) is not None
+                          or phone.phone_repeat_presence_kind(fact.text) is not None)
+            if eligible or not stays_open:
+                # A turn S27 decides settles the key; so does a turn the
+                # inherited path advances on without S27 (only a routed turn,
+                # a question back or a repeat request, leaves the key open).
+                decided.add(fact.question_key)
+            # D2 as the coordinator applies it: earlier turns count as held
+            # words only if they reached the answer path or were a question
+            # back, and the code reader finds a given part in them.
+            words = " ".join(held.get(fact.question_key, []) + [fact.text])
+            code = rules.read_parts(texts[fact.question_key], parts, hints, words)
+            routed = phone.candidate_turn_route(fact.text) in ("candidate_question", "role_clarification")
+            if (eligible or routed) and rules.GIVEN in rules.read_parts(
+                    texts[fact.question_key], parts, hints, fact.text):
+                held.setdefault(fact.question_key, []).append(fact.text)
             counts["turns"] += 1
+            counts["turns_reaching_s27"] += int(eligible)
             turn_agrees = True
             for slot_id, letter in zip(slot_ids, code):
                 c = by_slot.setdefault(f"{spec_id}.{slot_id}", Counter())
@@ -92,6 +133,8 @@ def compare(calls, fixture: dict) -> dict:
                 if want in (rules.GIVEN, rules.NOT_NEEDED) and letter == rules.MISSING:
                     c["wrong_m_proxy"] += 1
                     wrong_m.append((call.source_id, fact.question_key, slot_id))
+                    if decision_turn:
+                        wrong_m_filtered.append((call.source_id, fact.question_key, slot_id))
                 elif want == rules.MISSING and letter == rules.GIVEN:
                     c["reviewed_missing_code_g"] += 1
                 elif letter != rules.UNSURE:
@@ -100,7 +143,8 @@ def compare(calls, fixture: dict) -> dict:
     total: Counter = Counter()
     for c in by_slot.values():
         total.update(c)
-    return {"counts": counts, "by_slot": by_slot, "total": total, "wrong_m": wrong_m}
+    return {"counts": counts, "by_slot": by_slot, "total": total, "wrong_m": wrong_m,
+            "wrong_m_filtered": wrong_m_filtered}
 
 
 def load_calls(source_dir: str):
@@ -124,14 +168,18 @@ def main(argv=None) -> int:
     print("slot".ljust(34) + " ".join(c[:12].rjust(12) for c in cols))
     for name, c in sorted(result["by_slot"].items()) + [("ALL", total)]:
         print(name.ljust(34) + " ".join(str(c[k]).rjust(12) for k in cols))
-    print(f"wrong-M proxy instances: {len(result['wrong_m'])}")
+    print(f"wrong-M proxy instances: {len(result['wrong_m'])} before the coordinator's non-answer filter, "
+          f"{len(result['wrong_m_filtered'])} on the S27 decision turn after it "
+          f"(turns reaching S27: {counts['turns_reaching_s27']})")
     for source_id, key, slot_id in result["wrong_m"]:
-        print(f"  {source_id} {key} {slot_id}")
+        kept = (source_id, key, slot_id) in result["wrong_m_filtered"]
+        print(f"  {source_id} {key} {slot_id} {'S27 DECISION TURN' if kept else 'filtered'}")
     if args.json_out:
         Path(args.json_out).write_text(json.dumps({
             "calls": len(calls), "counts": dict(counts), "total": dict(total),
             "by_slot": {k: dict(v) for k, v in result["by_slot"].items()},
-            "wrong_m": [list(w) for w in result["wrong_m"]]}, indent=1), encoding="utf-8")
+            "wrong_m": [list(w) for w in result["wrong_m"]],
+            "wrong_m_filtered": [list(w) for w in result["wrong_m_filtered"]]}, indent=1), encoding="utf-8")
     return 0
 
 

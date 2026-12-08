@@ -78,6 +78,7 @@ class FigureRules(unittest.TestCase):
         # No vague word: a cue alone still protects ("I crossed the target", an opener "Well").
         self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "I crossed the target every month."), "? ?")
         self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "Well, I crossed the target."), "? ?")
+        self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "We were crossing it and fulfilling the target as well."), "? ?")
         # A figure anywhere, or a deflection, keeps the vague rule out.
         self.assertEqual(read(Q3, Q3_PARTS, Q3_HINTS, "Decent, around three hours of talk time."), "G M")
         q7 = "What is your expected CTC, and how open are you to negotiating?"
@@ -162,9 +163,17 @@ class AgreementTool(unittest.TestCase):
             self.assertEqual(result["counts"]["turns"], 2)
             self.assertEqual(result["counts"]["gate_failures"], 0)
             self.assertEqual(result["wrong_m"], [])
+            self.assertEqual(result["wrong_m_filtered"], [])
+            self.assertEqual(result["counts"]["turns_reaching_s27"], 2)
             out = Path(tmp, "agg.json")
             self.assertEqual(agreement.main(["--source-dir", tmp, "--json-out", str(out)]), 0)
             self.assertNotIn("three hours", out.read_text(encoding="utf-8"))
+
+    def test_the_non_answer_filter_mirrors_the_coordinator(self):
+        q = "In your most recent role, how much talk time did you average and how many calls did you handle per day?"
+        self.assertFalse(agreement.reaches_s27(q, "Sorry, I couldn't get you, can you repeat?"))
+        self.assertFalse(agreement.reaches_s27(q, "I don't know."))
+        self.assertTrue(agreement.reaches_s27(q, "About three hours, and 120 calls a day."))
 
     def test_every_fixture_spec_passes_the_gates(self):
         import phone_question_slots as slots
