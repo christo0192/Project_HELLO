@@ -42,6 +42,7 @@ import {
   type R1RuntimeHandle,
   type R1StorageRuntimeHandle,
 } from './lib/r1/runtime.js';
+import { questionPartsEnabled } from './lib/question-parts-jobs.js';
 
 const startupLogger = createLogger('startup');
 const app = createApp();
@@ -70,6 +71,18 @@ try {
   // Sanitized: the error is not logged verbatim because it can carry config text.
   startupLogger.warn('unknown_event', { error_category: 'ashby_runtime_start_failed' });
   ashbyWorkers = null;
+}
+
+// ── The question-parts derivation runs on the Ashby runtime's `questions`
+// runner. With QUESTION_PARTS_AUTO=on but that runtime not started (one of
+// ASHBY_INTEGRATION_ENABLED / ASHBY_WEBHOOK_SECRET / ASHBY_RUNTIME_ENABLED /
+// ASHBY_API_KEY missing), saves still queue jobs but nothing works them out:
+// say so once, plainly, at start-up. Calls are unaffected (no parts = today).
+if (questionPartsEnabled() && ashbyWorkers === null) {
+  startupLogger.warn('unknown_event', {
+    error_category: 'question_parts_host_not_started',
+    error_type: 'ashby_runtime_off',
+  });
 }
 
 // ── Recording finalization runtime (disabled by default) ─────────────────────

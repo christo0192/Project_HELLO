@@ -44,6 +44,7 @@ import phone_stt_shadow
 import phone_warm_facts
 import phone_casual_acks  # M036 S25
 import phone_doubt_ask  # M036 S26
+import phone_auto_parts  # M036 S27
 import recording
 import recording_api
 import worker_ready_api
@@ -4462,6 +4463,8 @@ def _m036_effective_children() -> dict[str, bool]:
         "PHONE_CASUAL_ACKS": phone_casual_acks.phone_casual_acks_enabled(),
         # M036 S26: the reader itself requires S24 (and so S06, S20, S13).
         "PHONE_DOUBT_PART_ASK": phone_doubt_ask.doubt_part_ask_enabled(),
+        # M036 S27: the reader itself requires S26.
+        "PHONE_AUTO_QUESTION_PARTS": phone_auto_parts.auto_parts_enabled(),
     }
 
 
@@ -8384,6 +8387,16 @@ async def _run_native_phone_screening(
     s26_asked_keys: set[str] = set()
     #: M036 S26: hold requests honoured as a wait, per key (bounded).
     s26_holds: dict[str, int] = {}
+    # M036 S27 (PHONE_AUTO_QUESTION_PARTS, dark): on a question with 2+ auto
+    # parts and no reviewed spec, S26's doubt turn asks only the parts a
+    # fail-open reading says the reply left open. Read once per call; needs S26
+    # effective. False = OFF: no S27 branch runs, no reading request.
+    auto_question_parts = bool(doubt_part_ask and phone_auto_parts.auto_parts_enabled())
+    #: M036 S27 (C1): key -> the candidate's earlier words on that key in this
+    #: leg (turns that reached the screening hook while it was the current
+    #: question), so the reading sees everything the bot holds as its answer,
+    #: not only the last reply. Bounded; written only with S27 on.
+    s27_heard: dict[str, list[str]] = {}
     #: M036 S26 (review R2-2): key -> the line that asked the question before
     #: its first hold go-ahead. The go-ahead is never the question's ask: the
     #: next answer-path turn on the key reads THIS line as the delivered ask.
@@ -12277,6 +12290,19 @@ async def _run_native_phone_screening(
         zero-overlap turns ``doubt_reading`` returns as CONSULT."""
         if not eligible or not delivered or question.key in s26_asked_keys:
             return False
+        if auto_question_parts and not (
+            # M036 S27 (review V3): on a restored leg the key the leg resumed
+            # at may already have taken its S26-family ask on the earlier leg
+            # (the asked set is per leg) and its parts may have arrived only
+            # now: S27 stays out of that one key; S26 keeps today's path.
+            _probe_restored_leg() and initial_question is not None
+            and question.key == initial_question.key
+        ):
+            # M036 S27: a question with 2+ auto parts and no reviewed spec is
+            # read against its parts; every other question keeps S26 exactly.
+            auto_parts = phone_auto_parts.auto_parts_for(question, text)
+            if auto_parts is not None:
+                return await _s27_auto_parts_turn(turn_ctx, text, question, dims, auto_parts)
         doubt = phone_doubt_ask.doubt_reading(question.objective_text, text, dims)
         if doubt is None:
             return False
@@ -12343,6 +12369,105 @@ async def _run_native_phone_screening(
         # M036 S25: the casual permission rides the ask as it rides an S24
         # repair (a separate message; no-op when S25 is off), with S26's own
         # text: ask only what the instruction names (review S3).
+        _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_DOUBT_TEXT, question)
+        return True
+
+    def _s27_log(category: str, **fields: Any) -> None:
+        """M036 S27: content-free (fixed ids, counts and durations only)."""
+        _log.info(
+            "unknown_event", error_type=phone_auto_parts.LOG_TYPE,
+            error_category=category, **fields,
+        )
+
+    def _s27_held_words(question: Any) -> list[str]:
+        """M036 S27 (C1): everything the bot already holds as this question's
+        answer besides this turn's words: the S23 bank's fragments for the key
+        (the same list S13 reads; the bank only knows reviewed shapes, so it is
+        empty on an auto-part question) and the candidate's earlier words on
+        this key in other exchanges of this leg."""
+        held = list(early_answers.fragments_for(question)) if early_answers is not None else []
+        held += [
+            words for exchange_id, words in s27_heard.get(question.key, ())
+            if exchange_id != exchange_state["id"]
+        ]
+        return held
+
+    async def _s27_auto_parts_turn(
+        turn_ctx: Any, text: str, question: Any, dims: dict[str, Any], parts: Any,
+    ) -> bool:
+        """M036 S27: ONE short model-worded ask of only the auto parts the
+        reply left open, inside S26's budget (ledger family ``s26_doubt``, one
+        per question, never the shared pool, never a fourth ask).
+
+        True: the hook returns before pending.update (nothing commits, the
+        cursor stays). False: the inherited advance runs. A bare yes / no is
+        read in code; anything else takes ONE fail-open reading request (1.2 s,
+        its own breaker) over everything the bot holds as this question's
+        answer. Any failure, timeout or unreadable answer advances."""
+        if phone_auto_parts.advance_without_reading(text, dims):
+            _s27_log("auto_prefilter", option_count=len(parts))
+            return False
+        if exchange_state["revision"] > 1 or _repeat_presence_protected() is not None:
+            return False  # continuation / protected ownership outranks a doubt-ask
+        exchange_id = exchange_state["id"]
+        reason = _s26_refusal(question)
+        verdict = None
+        if reason is None:
+            verdict = repair_ledger.decide("s26_doubt", question.key, exchange_id, action_id=None)
+            if not verdict.admitted:
+                reason = verdict.reason
+        if reason is not None or verdict is None:
+            _s27_log("auto_refused", rejection_reason=reason)
+            return False
+        letters = phone_auto_parts.shortcut_letters(parts, text)
+        if letters is not None:
+            _s27_log("auto_shortcut", option_count=len(parts))
+        else:
+            before = (exchange_state["id"], exchange_state["revision"])
+            assembled = phone_auto_parts.assemble_reply(_s27_held_words(question), text)
+            result = await phone_auto_parts.request_reading(question.objective_text, parts, assembled)
+            letters = result.letters
+            _s27_log(
+                "auto_reading_" + ("ok" if letters is not None else "unavailable"),
+                rejection_reason=result.reason, duration_ms=result.duration_ms,
+                option_count=len(parts),
+            )
+            if (exchange_state["id"], exchange_state["revision"]) != before:
+                _s27_log("auto_superseded")
+                return False  # a newer final owns the exchange now
+            if letters is None:
+                return False  # no usable reading: advance (fail open)
+            # The await may have let another repair spend: decide again.
+            reason = _s26_refusal(question)
+            verdict = None
+            if reason is None and question.key not in s26_asked_keys:
+                verdict = repair_ledger.decide("s26_doubt", question.key, exchange_id, action_id=None)
+                if not verdict.admitted:
+                    reason = verdict.reason
+            if reason is not None or verdict is None:
+                _s27_log("auto_refused", rejection_reason=reason or "doubt_key_spent")
+                return False
+        open_indexes = phone_auto_parts.open_parts(parts, letters)
+        instruction = phone_auto_parts.instruction_for(parts, open_indexes)
+        if instruction is None:
+            _s27_log("auto_all_given", option_count=len(parts))
+            return False
+        repair_ledger.take(verdict)
+        s26_asked_keys.add(question.key)
+        setattr(agent, "_turn_policy", "answer_reask")
+        # S26's recovery snapshot and control text: a rejected or stalled
+        # generation recovers with the ordinary line.
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(
+            question.spoken_text, control_text=phone_doubt_ask.DOUBT_CONTROL,
+        )
+        if early_answers is not None:
+            instruction += early_answers.known_note(question)
+        add_turn_instruction(turn_ctx, instruction)
+        _s27_log("auto_ask", option_count=len(open_indexes))
+        _s26_log("doubt_ask_auto_parts", option_count=len(open_indexes))
+        _s24_trace("s27_auto_parts")
+        # M036 S25: S26's own casual rider (ask only what the instruction names).
         _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_DOUBT_TEXT, question)
         return True
 
@@ -13651,6 +13776,18 @@ async def _run_native_phone_screening(
             set_question_reply_snapshot(question, text)
         else:
             set_reply_snapshot(phone.PHONE_ASSESSMENT_CLOSING_TEXT, phase="closing")
+        if (
+            auto_question_parts and question is not None
+            and closing.state is ClosingState.SCREENING
+            and getattr(question, "auto_parts", None)
+            and isinstance(text, str) and text.strip()
+        ):
+            # M036 S27 (C1): what the candidate said while this question was
+            # current, by exchange, so the reading of a later reply on the same
+            # key also sees these words (bounded: 4 turns, 600 characters each).
+            heard = s27_heard.setdefault(question.key, [])
+            heard.append((exchange_state["id"], text.strip()[:600]))
+            del heard[:-4]
         # Classify completion BEFORE Q&A/closing. Previously a bare "Hmm" in
         # CANDIDATE_QNA consumed a Q&A round and armed a reply; the candidate's
         # real question then arrived under closing/recovery and was never answered.
@@ -16357,7 +16494,17 @@ async def _run_native_phone_screening(
             "answer_disposition": turn_dims["disposition"],
             "answer_evidence": turn_dims["answer_evidence"],
             "candidate_question": turn_dims["candidate_question"],
-            "topic_relation": turn_dims["topic_relation"],
+            # M036 S27 (review V2): with S27 on, the reply to an S26-family
+            # part ask on this key that answers it (a short yes / no included)
+            # is on topic; a bare "Yes." shares no word with the question and
+            # was stored asked_unanswered. Off: the inherited value, unchanged.
+            "topic_relation": (
+                "related"
+                if auto_question_parts and question.key in s26_asked_keys
+                and turn_dims["topic_relation"] == "unrelated"
+                and phone_auto_parts.answers_part_ask(question.objective_text, text, turn_dims)
+                else turn_dims["topic_relation"]
+            ),
             # Finding B: the delivery gate exhausted its bounded re-asks for a
             # mandatory ask this turn — the durable outcome is an explicit
             # `skipped_bounded`, never a silent advance.

@@ -1,5 +1,19 @@
 // Domain types matching the backend API contract.
 
+/** One thing a question asks for, as the phone bot listens for it (read-only). */
+export interface QuestionPart {
+  label: string;
+  kind: 'yes_no' | 'figure' | 'named' | 'open';
+  when?: { part: number; answer: 'yes' | 'no' };
+}
+
+/** A question's parts as `GET /api/roles/:id/question-parts` reports them. */
+export interface RoleQuestionPartsEntry {
+  id: string;
+  status: 'ready' | 'single' | 'failed' | 'none';
+  parts?: QuestionPart[];
+}
+
 export interface ScreeningQuestion {
   id: string;
   question: string;

@@ -9,7 +9,7 @@ import {
   questionTag,
   sectionHeading,
 } from "../types";
-import type { Role, RoleInput, ScreeningCategory, ScreeningQuestion } from "../types";
+import type { Role, RoleInput, RoleQuestionPartsEntry, ScreeningCategory, ScreeningQuestion } from "../types";
 import {
   UNKNOWN_SECTION_LABEL,
   bucketLabel,
@@ -114,6 +114,27 @@ function toQuestionRow(q: ScreeningQuestion): QuestionRow {
     mandatory: q.mandatory,
     rowKey: newRowKey(),
   };
+}
+
+/**
+ * What the phone bot listens for in an answer to this question (auto question
+ * parts, worked out in the background when the question is saved). Read-only,
+ * plain text (never colour alone). Nothing for a one-part question, and
+ * nothing at all when the parts could not be read.
+ */
+function QuestionPartsLine({ entry, edited }: { entry: RoleQuestionPartsEntry | undefined; edited: boolean }) {
+  if (!entry || entry.status === "single") return null;
+  let text: string;
+  if (edited) text = "The bot works out this question's parts again after you save.";
+  else if (entry.status === "ready" && entry.parts?.length) {
+    text = `The bot listens for: ${entry.parts.map((p) => p.label).join(" · ")}`;
+  } else if (entry.status === "none") text = "Parts not worked out yet. This usually takes about a minute after saving.";
+  else text = "The bot treats this as one question.";
+  return (
+    <p className="text-meta text-ink-tertiary" data-question-parts={edited ? "edited" : entry.status}>
+      {text}
+    </p>
+  );
 }
 
 /**
@@ -900,6 +921,26 @@ function RoleForm({
   );
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  /**
+   * The parts the phone bot listens for under each saved question (auto
+   * question parts), read-only. Null until read; a failed read shows nothing.
+   */
+  const [questionParts, setQuestionParts] = useState<Map<string, RoleQuestionPartsEntry> | null>(null);
+  useEffect(() => {
+    if (!role) return;
+    let live = true;
+    api.getRoleQuestionParts(role.id)
+      .then((r) => {
+        if (live) setQuestionParts(new Map(r.questions.map((entry) => [entry.id, entry])));
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [role]);
+  /** The saved text of each question: parts describe THAT text, not an edit. */
+  const savedText = useMemo(
+    () => new Map((role?.screening_template ?? []).map((q) => [q.id, q.question.trim()])),
+    [role],
+  );
   /**
    * The scorecard panel below the form saves on its own, and Save changes, Cancel
    * and another agent's Edit all close it. Edits there are held back behind a
@@ -1775,6 +1816,10 @@ function RoleForm({
                         />
                       )}
                     </Field>
+                    <QuestionPartsLine
+                      entry={questionParts?.get(q.id)}
+                      edited={savedText.get(q.id) !== q.question.trim()}
+                    />
                   </div>
                   <div>
                     {/* A NEW QUESTION IN THE MIDDLE, in this row's

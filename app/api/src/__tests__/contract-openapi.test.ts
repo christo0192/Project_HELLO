@@ -793,7 +793,9 @@ describe('OpenAPI document integrity', () => {
     // (inline bodies, no new schema). 199 + 1 = 200.
     // The Candidates page job filter adds ONE viewer read: GET /api/candidates/ashby-jobs (the
     // non-archived Ashby job mappings, four fields each). 200 + 1 = 201.
-    expect(Object.keys(paths).length).toBe(201);
+    // The auto question parts add ONE viewer read: GET /api/roles/{id}/question-parts (the parts
+    //   the phone bot listens for under each question; read-only, fail-soft). 201 + 1 = 202.
+    expect(Object.keys(paths).length).toBe(202);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -929,7 +931,13 @@ describe('OpenAPI document integrity', () => {
     // The Candidates page job filter adds TWO: one job (CandidateAshbyJob: id, name, status,
     //   role_id, and nothing else - no Ashby external id, stage id or owner) and the list
     //   (CandidateAshbyJobList). Both additionalProperties:false. 296 + 2 = 298.
-    expect(Object.keys(schemas).length).toBe(298);
+    // The auto question parts (M036 S27) add TWO to the worker's plan question: the optional
+    //   parts block (PhoneAssessmentQuestionParts: v, items) and one part
+    //   (PhoneAssessmentQuestionPart: label, kind, when). Both additionalProperties:false; a label
+    //   is a grounded description of the question, never candidate data. 298 + 2 = 300.
+    // The editor's read of them adds TWO: RoleQuestionPartsResponse (questions) and
+    //   RoleQuestionPartsEntry (id, status, parts). Both additionalProperties:false. 300 + 2 = 302.
+    expect(Object.keys(schemas).length).toBe(302);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

@@ -48,6 +48,7 @@ import phone_early_answers
 import phone_missed_answer
 import phone_casual_acks
 import phone_doubt_ask
+import phone_auto_parts
 import phone_m036_bundle as bundle
 import phone_recovery
 import phone_repair_ledger
@@ -64,8 +65,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "3fe4-0744-7a8f-f6ce"
-FINGERPRINT_ALL_OFF = "18f6-016e-3f35-1dbb"
+FINGERPRINT_ALL_ON = "18d0-b63d-986d-0159"
+FINGERPRINT_ALL_OFF = "a652-dd19-95c0-0962"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -96,6 +97,7 @@ READERS = {
     "PHONE_MISSED_ANSWER_REPAIR": phone_missed_answer.missed_answer_repair_enabled,
     "PHONE_CASUAL_ACKS": phone_casual_acks.phone_casual_acks_enabled,
     "PHONE_DOUBT_PART_ASK": phone_doubt_ask.doubt_part_ask_enabled,
+    "PHONE_AUTO_QUESTION_PARTS": phone_auto_parts.auto_parts_enabled,
 }
 
 
@@ -273,12 +275,16 @@ class TestDependencyRules(unittest.TestCase):
                                             "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD",
                                             "PHONE_SPEECH_ADMISSION"},
             "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS",
-                                             "PHONE_MISSED_ANSWER_REPAIR", "PHONE_DOUBT_PART_ASK"},
+                                             "PHONE_MISSED_ANSWER_REPAIR", "PHONE_DOUBT_PART_ASK",
+                                             "PHONE_AUTO_QUESTION_PARTS"},
             # M036 S21 needs S20's ledger; S24 needs S06, S20 and S13.
-            "PHONE_REPAIR_BUDGET": {"PHONE_SPEECH_ADMISSION", "PHONE_MISSED_ANSWER_REPAIR", "PHONE_DOUBT_PART_ASK"},
-            "PHONE_GENERAL_FOLLOWUPS": {"PHONE_MISSED_ANSWER_REPAIR", "PHONE_DOUBT_PART_ASK"},
-            # M036 S26 needs S24 (and S06, S20, S13).
-            "PHONE_MISSED_ANSWER_REPAIR": {"PHONE_DOUBT_PART_ASK"},
+            "PHONE_REPAIR_BUDGET": {"PHONE_SPEECH_ADMISSION", "PHONE_MISSED_ANSWER_REPAIR", "PHONE_DOUBT_PART_ASK",
+                                    "PHONE_AUTO_QUESTION_PARTS"},
+            "PHONE_GENERAL_FOLLOWUPS": {"PHONE_MISSED_ANSWER_REPAIR", "PHONE_DOUBT_PART_ASK",
+                                        "PHONE_AUTO_QUESTION_PARTS"},
+            # M036 S26 needs S24 (and S06, S20, S13); S27 needs S26.
+            "PHONE_MISSED_ANSWER_REPAIR": {"PHONE_DOUBT_PART_ASK", "PHONE_AUTO_QUESTION_PARTS"},
+            "PHONE_DOUBT_PART_ASK": {"PHONE_AUTO_QUESTION_PARTS"},
             "PHONE_WARM_FACTUAL_REPLIES": {"PHONE_EARLY_ANSWER_MAPPING", "PHONE_CASUAL_ACKS"},
         }
         for name in CHILDREN:
@@ -298,10 +304,12 @@ class TestDependencyRules(unittest.TestCase):
             "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02",
                                             "s18_requires_s02", "s21_requires_s02"),
             "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06", "s24_requires_s06",
-                                             "s26_requires_s06"),
-            "PHONE_REPAIR_BUDGET": ("s21_requires_s20", "s24_requires_s20", "s26_requires_s20"),
-            "PHONE_GENERAL_FOLLOWUPS": ("s24_requires_s13", "s26_requires_s13"),
-            "PHONE_MISSED_ANSWER_REPAIR": ("s26_requires_s24",),
+                                             "s26_requires_s06", "s27_requires_s06"),
+            "PHONE_REPAIR_BUDGET": ("s21_requires_s20", "s24_requires_s20", "s26_requires_s20",
+                                    "s27_requires_s20"),
+            "PHONE_GENERAL_FOLLOWUPS": ("s24_requires_s13", "s26_requires_s13", "s27_requires_s13"),
+            "PHONE_MISSED_ANSWER_REPAIR": ("s26_requires_s24", "s27_requires_s24"),
+            "PHONE_DOUBT_PART_ASK": ("s27_requires_s26",),
             "PHONE_WARM_FACTUAL_REPLIES": ("s23_requires_s09", "s25_requires_s09"),
         }
         for prerequisite, rules in broken.items():

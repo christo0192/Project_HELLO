@@ -378,6 +378,11 @@ const ROUTES: Array<[string, string, Handler]> = [
   }],
   ['POST', '/api/roles/draft/:id/cancel', () => ok({ cancelled: true })],
   ['POST', '/api/roles/questions/rephrase', ({ body }) => ok({ question: `Could you tell me ${String(body?.question ?? '').replace(/[?.!]+$/, '').toLowerCase()}?` })],
+  // The auto question parts line under each saved question: the stub world has
+  // none worked out, which the editor shows as nothing at all.
+  ['GET', '/api/roles/:id/question-parts', ({ params }, db) => (
+    db.roles.some((r) => r.id === params.id) ? ok({ questions: [] }) : notFound('role')
+  )],
   ['GET', '/api/roles/:id', ({ params }, db) => {
     const role = db.roles.find((r) => r.id === params.id);
     return role ? ok(role) : notFound('role');

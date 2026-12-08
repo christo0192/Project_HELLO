@@ -84,6 +84,7 @@ describe('0140 shape', () => {
     // 0161_r1_meet_tile_report_audio.sql (Meet tile health report audio section) adds columns to r1_meet_tile_reports and one function; it touches none of these tables.
     // 0162_funnel_job_rollup.sql (the funnel rollup by Ashby job) adds funnel_stage_daily_job, v_funnel_candidate_job and one function and lifts refresh_funnel_rollup; it touches none of these tables.
     // 0163_r1_public_single_consent.sql (R1 public booking, one consent checkbox) re-declares two public R1 booking functions and adds two internal ones; it touches none of these tables.
+    // 0164_question_parts.sql (the phone bot's auto question parts) adds one service-role table and no function or phone body, so it is exempt by exact name too.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0141_ashby_progress_nudge.sql',
       '0142_r1_meet_bookings.sql',
@@ -106,6 +107,7 @@ describe('0140 shape', () => {
       '0161_r1_meet_tile_report_audio.sql',
       '0162_funnel_job_rollup.sql',
       '0163_r1_public_single_consent.sql',
+      '0164_question_parts.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

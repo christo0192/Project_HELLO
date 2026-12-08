@@ -114,6 +114,7 @@ import type {
   TurnResult,
   UploadResumeResult,
   RoleDraftJob,
+  RoleQuestionPartsEntry,
 } from './types';
 import type {
   R1AvailabilityResponse,
@@ -185,6 +186,12 @@ export const api = {
    * no job row to poll. A 422 means the model tried twice and could not — the
    * caller shows that message rather than treating it as an outage.
    */
+  /**
+   * The parts the phone bot listens for under each question (read-only). An
+   * empty list (switch off, not readable) means the editor shows nothing.
+   */
+  getRoleQuestionParts: (id: string) =>
+    request<{ questions: RoleQuestionPartsEntry[] }>(`/api/roles/${id}/question-parts`),
   rephraseQuestion: (question: string) =>
     request<{ question: string }>('/api/roles/questions/rephrase', {
       method: 'POST',

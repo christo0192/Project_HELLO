@@ -38,6 +38,18 @@ import {
   type CandidateQuestionsStore,
 } from '../../lib/candidate-question-jobs.js';
 import { createCandidateQuestionStore } from '../../lib/candidate-question-store.js';
+import {
+  QUESTION_PARTS_QUEUE,
+  asQuestionPartsPayload,
+  questionPartsEnabled,
+  questionPartsModel,
+  runQuestionPartsJob,
+  scheduleEngagementQuestionParts,
+  scheduleQuestionParts,
+  scheduleQuestionPartsBackfill,
+  type QuestionPartsStore,
+} from '../../lib/question-parts-jobs.js';
+import { createQuestionPartsStore } from '../../lib/question-parts-store.js';
 import { supabase } from '../../lib/supabase.js';
 import { env } from '../../lib/env.js';
 import { deriveAshbyProfilePhone, deriveCandidatePhone } from '../../lib/candidate-phone.js';
@@ -772,6 +784,8 @@ export interface AshbyHandlerDeps {
    * database by accident.
    */
   candidateQuestionStore?: CandidateQuestionsStore;
+  /** The question-parts store (tests drive a fake). */
+  questionPartsStore?: QuestionPartsStore;
   /**
    * Override the local stage pre-filter handed to {@link processAshbySignal}.
    * Injected by tests; production builds one from the runtime's enabled-mapping
@@ -1648,10 +1662,39 @@ export function buildAshbyHandlers(
       const store = deps.candidateQuestionStore ?? createCandidateQuestionStore(supabase);
       const outcome = await runCandidateQuestionsJob(
         { applicationLinkId: linkId },
-        { store, model: env.deepseekScoringModel },
+        {
+          store,
+          model: env.deepseekScoringModel,
+          // Its rewritten questions get their parts worked out too (dark
+          // unless QUESTION_PARTS_AUTO=on; never changes this job's outcome).
+          afterWrite: scheduleEngagementQuestionParts,
+        },
       );
       logger.info('unknown_event', {
         error_category: 'candidate_questions_job',
+        error_type: outcome,
+      });
+    },
+
+    // ── 4b. The parts of each saved question (the phone bot's auto question
+    //        parts; dark unless QUESTION_PARTS_AUTO=on) ─────────────────────
+    // Registered ALWAYS and independent of `CANDIDATE_QUESTIONS_ENABLED` and of
+    // the résumé scanner: it runs on the `questions` runner, which has no
+    // `shouldClaim`. With the switch off the handler completes the job without
+    // reading anything, so a job queued before a flip-off costs nothing.
+    // Only a provider fault throws (the queue retries once); every other
+    // outcome is settled and logged as a content-free code.
+    [QUESTION_PARTS_QUEUE]: async (job) => {
+      if (!questionPartsEnabled()) return;
+      const payload = asQuestionPartsPayload(job.payload);
+      if (!payload) return;
+      const outcome = await runQuestionPartsJob(payload, {
+        store: deps.questionPartsStore ?? createQuestionPartsStore(supabase),
+        model: questionPartsModel(),
+        schedule: scheduleQuestionParts,
+      });
+      logger.info('unknown_event', {
+        error_category: 'question_parts_job',
         error_type: outcome,
       });
     },
@@ -2356,7 +2399,11 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   // fails soft by design. Removing the coupling entirely means giving this
   // queue its own breaker, which is a change to provider plumbing and wants
   // its own review.
-  const { [CANDIDATE_QUESTIONS_QUEUE]: candidateQuestionsHandler, ...ashbyHandlers } = handlers;
+  const {
+    [CANDIDATE_QUESTIONS_QUEUE]: candidateQuestionsHandler,
+    [QUESTION_PARTS_QUEUE]: questionPartsHandler,
+    ...ashbyHandlers
+  } = handlers;
 
   const runner = createQueueRunner({
     queue: runtime.queue,
@@ -2383,9 +2430,12 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   // question.
   const questionsRunner = createQueueRunner({
     queue: runtime.queue,
-    handlers: candidateQuestionsHandler
-      ? { [CANDIDATE_QUESTIONS_QUEUE]: candidateQuestionsHandler }
-      : {},
+    // The question-parts handler rides the same single slot: never
+    // latency-critical, and never gated on the résumé scanner.
+    handlers: {
+      ...(candidateQuestionsHandler ? { [CANDIDATE_QUESTIONS_QUEUE]: candidateQuestionsHandler } : {}),
+      ...(questionPartsHandler ? { [QUESTION_PARTS_QUEUE]: questionPartsHandler } : {}),
+    },
     owner: `${owner}-questions`,
     leaseSeconds: rc.leaseSeconds,
     concurrency: 1,
@@ -2411,6 +2461,7 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   // runs records the count on its run row, and the count starts over.
   let progressScannerSkips = 0;
 
+  let questionPartsBackfillQueued = false;
   const scheduler = createAshbyScheduler({
     ...(options.scheduler ?? {}),
     loops: [
@@ -2425,7 +2476,16 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
         // coupling this split exists to remove.
         name: 'questions',
         intervalMs: rc.signalPollMs,
-        tick: queueRunnerTick(questionsRunner),
+        tick: async () => {
+          // ONCE per process, on the first tick: queue the question-parts
+          // backfill (every active role and the default plan). Deduplicated,
+          // never throws, and a no-op with QUESTION_PARTS_AUTO off.
+          if (!questionPartsBackfillQueued) {
+            questionPartsBackfillQueued = true;
+            await scheduleQuestionPartsBackfill();
+          }
+          return queueRunnerTick(questionsRunner)();
+        },
       },
       {
         name: 'operation',

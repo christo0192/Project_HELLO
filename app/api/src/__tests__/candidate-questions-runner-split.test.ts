@@ -79,6 +79,7 @@ vi.mock('../lib/queue/runner.js', () => ({
 
 const { createAshbyWorkers } = await import('../integrations/ashby/runtime-workers.js');
 const { CANDIDATE_QUESTIONS_QUEUE } = await import('../lib/candidate-question-jobs.js');
+const { QUESTION_PARTS_QUEUE } = await import('../lib/question-parts-jobs.js');
 
 /** Enough runtime for the workers to be constructed; no timer is ever armed. */
 function runtime() {
@@ -139,10 +140,14 @@ describe('the generation queue has its own runner', () => {
     }
   });
 
-  it('GIVES THE GENERATION RUNNER NOTHING ELSE', () => {
+  it('GIVES THE GENERATION RUNNER NOTHING ELSE but the question-parts job', () => {
+    // The question-parts derivation (auto question parts, dark behind
+    // QUESTION_PARTS_AUTO) shares the single never-latency-critical slot, and
+    // is NOT gated on the résumé scanner; nothing Ashby-bound joins it.
     build();
-    const [, questions] = captured;
-    expect(Object.keys(questions.handlers)).toEqual([CANDIDATE_QUESTIONS_QUEUE]);
+    const [ashby, questions] = captured;
+    expect(Object.keys(questions.handlers)).toEqual([CANDIDATE_QUESTIONS_QUEUE, QUESTION_PARTS_QUEUE]);
+    expect(Object.keys(ashby.handlers)).not.toContain(QUESTION_PARTS_QUEUE);
   });
 
   it('LEAVES THE ASHBY BUDGET AT 2, and bounds generation at 1', () => {
@@ -201,6 +206,39 @@ describe('the generation queue has its own runner', () => {
     expect(questions.tick).toHaveBeenCalledTimes(1);
     expect(captured[0].tick, 'the questions loop must not drive the Ashby runner')
       .not.toHaveBeenCalled();
+  });
+
+  it('queues the question-parts backfill ONCE, on the first questions tick, only when switched on', async () => {
+    const { setQuestionPartsQueueForTests, BACKFILL_DEDUP_KEY } = await import('../lib/question-parts-jobs.js');
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    setQuestionPartsQueueForTests({ enqueue });
+    const before = process.env.QUESTION_PARTS_AUTO;
+    try {
+      process.env.QUESTION_PARTS_AUTO = 'off';
+      build();
+      await loops.find((l) => l.name === 'questions')!.tick();
+      expect(enqueue).not.toHaveBeenCalled();
+
+      process.env.QUESTION_PARTS_AUTO = 'on';
+      build();
+      const loop = loops.find((l) => l.name === 'questions')!;
+      await loop.tick();
+      await loop.tick();
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(enqueue.mock.calls[0][0]).toBe(QUESTION_PARTS_QUEUE);
+      expect(enqueue.mock.calls[0][1]).toEqual({ kind: 'backfill' });
+      expect(enqueue.mock.calls[0][2]).toMatchObject({ dedupKey: BACKFILL_DEDUP_KEY });
+      // The runner is still driven on every tick.
+      expect(captured[1].tick).toHaveBeenCalledTimes(2);
+
+      // A queue that is down never breaks the loop.
+      enqueue.mockRejectedValueOnce(new Error('down'));
+      build();
+      await expect(loops.find((l) => l.name === 'questions')!.tick()).resolves.toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.QUESTION_PARTS_AUTO; else process.env.QUESTION_PARTS_AUTO = before;
+      setQuestionPartsQueueForTests(null);
+    }
   });
 
   it('polls on the SIGNAL cadence, not the reconcile one', () => {
