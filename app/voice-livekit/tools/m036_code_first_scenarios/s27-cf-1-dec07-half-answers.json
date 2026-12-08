@@ -7,20 +7,7 @@
    {
     "key": "q1",
     "text": "To start, could you tell me a little about yourself and walk me through your most recent role?",
-    "mandatory": true,
-    "parts": {
-     "v": "qp3",
-     "items": [
-      {
-       "label": "a little about themselves",
-       "kind": "open"
-      },
-      {
-       "label": "walk through their most recent role",
-       "kind": "open"
-      }
-     ]
-    }
+    "mandatory": true
    },
    {
     "key": "q10",
@@ -52,15 +39,16 @@
        }
       },
       {
-       "label": "what was the average ticket size for each",
+       "label": "what was the average ticket size for each course",
        "kind": "figure",
        "when": {
         "part": 1,
         "answer": "yes"
        },
        "hints": {
+        "measure": "money",
         "cues": [
-         "average"
+         "average ticket size"
         ]
        }
       }
@@ -78,6 +66,7 @@
        "label": "what sales targets they were given in previous role",
        "kind": "figure",
        "hints": {
+        "measure": "other",
         "cues": [
          "sales targets"
         ]
@@ -87,6 +76,7 @@
        "label": "what they achieved",
        "kind": "figure",
        "hints": {
+        "measure": "other",
         "cues": [
          "achieved"
         ]
@@ -106,17 +96,20 @@
        "label": "their average talk time in most recent role",
        "kind": "figure",
        "hints": {
+        "measure": "duration",
         "cues": [
          "average talk time"
         ]
        }
       },
       {
-       "label": "how many calls they handled each day to reach that average",
+       "label": "how many calls they handled each day",
        "kind": "figure",
        "hints": {
+        "measure": "count",
+        "noun": "calls",
         "cues": [
-         "each day"
+         "calls"
         ]
        }
       }
@@ -159,20 +152,27 @@
      "v": "qp3",
      "items": [
       {
-       "label": "whether they are currently living in Bangalore",
+       "label": "whether they are currently living in bangalore",
        "kind": "yes_no",
        "hints": {
         "cues": [
-         "living in bangalore"
+         "living",
+         "bangalore"
         ]
        }
       },
       {
-       "label": "which part of the city",
+       "label": "which part of the city they are living in",
        "kind": "named",
        "when": {
         "part": 1,
         "answer": "yes"
+       },
+       "hints": {
+        "category": [
+         "part",
+         "city"
+        ]
        }
       },
       {
@@ -184,7 +184,7 @@
        },
        "hints": {
         "cues": [
-         "willing to relocate"
+         "relocate"
         ]
        }
       }
@@ -202,6 +202,7 @@
        "label": "how long they stayed in each company",
        "kind": "figure",
        "hints": {
+        "measure": "period",
         "cues": [
          "how long"
         ]
@@ -230,8 +231,9 @@
        "label": "their expected annual CTC for this role",
        "kind": "figure",
        "hints": {
+        "measure": "money",
         "cues": [
-         "expected annual"
+         "expected annual ctc"
         ]
        }
       },
@@ -253,6 +255,7 @@
        "label": "their notice period",
        "kind": "figure",
        "hints": {
+        "measure": "period",
         "cues": [
          "notice period"
         ]
@@ -260,12 +263,7 @@
       },
       {
        "label": "whether they would be able to join immediately or need some time",
-       "kind": "yes_no",
-       "hints": {
-        "cues": [
-         "join immediately"
-        ]
-       }
+       "kind": "open"
       }
      ]
     }
@@ -475,12 +473,10 @@
  "progress": [],
  "parts_source": {
   "derived": [
-   "q1",
    "q10",
    "q2",
    "q3",
    "q4",
-   "q9",
    "q5",
    "q7",
    "q8"
