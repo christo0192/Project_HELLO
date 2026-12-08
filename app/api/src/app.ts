@@ -29,6 +29,7 @@ import { ashbyWebhookRouter } from './routes/ashby-webhook.js';
 import { phoneWebhookRouter } from './routes/phone-webhook.js';
 import { plivoWebhookRouter } from './routes/plivo-webhook.js';
 import { recallWebhookRouter } from './routes/recall-webhook.js';
+import { ashbyPartnerRouter } from './integrations/ashby-partner/routes.js';
 import { ashbyMissionControlRouter } from './routes/ashby-mission-control.js';
 import { ashbyReviewRouter } from './routes/ashby-review.js';
 import { phoneApiRouter } from './routes/phone.js';
@@ -360,6 +361,17 @@ export function createApp(opts: CreateAppOptions = {}) {
   // read, verification, database or queue work (a 503 would get the Recall
   // endpoint disabled before go-live). It reads its own raw body.
   app.use('/api/integrations/recall', recallWebhookRouter);
+
+  // Ashby partner (marketplace Assessments) API, M042 part A. Mounted before
+  // recruiter auth like the receivers above: its trust boundary is the partner
+  // API key Ashby sends as Basic auth, resolved to one customer connection
+  // (integrations/ashby-partner/auth.ts), not a staff session. Still covered by
+  // the global per-IP limiter. DARK: unless ASHBY_PARTNER_ENABLED=true every
+  // method and path under this prefix answers an empty 404 having read no body
+  // and made no database call. The router carries its own 32 kB JSON parser,
+  // run after its dark gate and its key check, and answers every path under the
+  // prefix itself, so nothing here reaches the auth middleware below.
+  app.use('/api/integrations/ashby-partner', ashbyPartnerRouter);
 
   // ── Auth middleware: runs after CORS so preflight succeeds ─────
   // Uses DI seam when authDeps is provided (tests).
