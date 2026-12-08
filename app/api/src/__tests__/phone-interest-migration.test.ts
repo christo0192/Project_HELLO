@@ -89,3 +89,52 @@ describe('A7: not interested is final for this engagement only', () => {
     expect(live).toContain("if v_new_state in ('opted_out','wrong_number') then");
   });
 });
+
+// 0167 (owner decision 2): the Christy tag lane's fourth title.
+const M0134 = readFileSync(
+  fileURLToPath(new URL('../../../supabase/migrations/0134_ashby_recommendation_tags.sql', import.meta.url)), 'utf8');
+
+function fn(sql: string, name: string): string {
+  const start = sql.indexOf(`create or replace function screening_v2.${name}(`);
+  const end = sql.indexOf('$$;', start);
+  if (start === -1 || end === -1) throw new Error(`${name} missing`);
+  return sql.slice(start, end + 3);
+}
+
+describe('0167 Christy: Not interested tag', () => {
+  it('ashby_candidate_tag_verdict is the 0134 body plus exactly three marked blocks', () => {
+    const lifted = fn(MIGRATION_0167, 'ashby_candidate_tag_verdict');
+    expect(lifted.match(/-- ▼ 0167 not interested tag/g)).toHaveLength(3);
+    const back = lifted.replace(/[ ]*-- ▼ 0167 not interested tag[\s\S]*?-- ▲ 0167 not interested tag\n\n?/g, '');
+    expect(back).toBe(fn(M0134, 'ashby_candidate_tag_verdict'));
+  });
+
+  it("returns not_interested with no result, or when the no is newer than the newest result", () => {
+    const blocks = fn(MIGRATION_0167, 'ashby_candidate_tag_verdict')
+      .match(/-- ▼ 0167 not interested tag[\s\S]*?-- ▲ 0167 not interested tag/g)!;
+    expect(blocks[1]).toContain("'status', 'not_interested'");
+    expect(blocks[2]).toContain('v_declined > v_assessment.created_at');
+    expect(blocks[2]).toContain("'status', 'not_interested'");
+  });
+
+  it('the newest engagement on the links decides, and only cancelled / candidate_not_interested counts', () => {
+    const helper = fn(MIGRATION_0167, 'ashby_links_not_interested_at');
+    expect(helper).toContain("e.state = 'cancelled' and e.state_reason = 'candidate_not_interested'");
+    expect(helper).toContain('order by e.created_at desc, e.id desc');
+    expect(helper).toContain('limit 1');
+  });
+
+  it('the enqueue is idempotent per engagement and refuses terminal links and inactive mappings', () => {
+    const enqueue = fn(MIGRATION_0167, 'enqueue_ashby_not_interested_tag');
+    expect(enqueue).toContain("':not_interested:' || v_eng.id::text");
+    expect(enqueue).toContain("'recommendation_tag'");
+    expect(enqueue).toContain("'blocked_terminal'");
+    expect(enqueue).toContain("'mapping_inactive'");
+    expect(enqueue).toContain("'not_not_interested'");
+    for (const name of ['ashby_links_not_interested_at(uuid[])', 'enqueue_ashby_not_interested_tag(uuid, uuid, timestamptz)',
+      'ashby_candidate_tag_verdict(uuid, text)']) {
+      expect(MIGRATION_0167).toContain(`revoke all on function screening_v2.${name}\n  from public, anon, authenticated;`);
+      expect(MIGRATION_0167).toContain(`grant execute on function screening_v2.${name}\n  to service_role;`);
+    }
+  });
+});

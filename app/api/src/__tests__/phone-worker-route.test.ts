@@ -101,6 +101,7 @@ interface Harness {
   verifySessionHint: ReturnType<typeof vi.fn>;
   purgeRecordings: ReturnType<typeof vi.fn>;
   latchDiscardedRecording: ReturnType<typeof vi.fn>;
+  enqueueNotInterestedTag: ReturnType<typeof vi.fn>;
   releaseAshbyNumberOnMismatch: ReturnType<typeof vi.fn>;
   /** Every store method, so ANY database touch is observable. */
   storeCalls: () => number;
@@ -129,6 +130,8 @@ function build(options: {
   readAnsweredState?: (attemptId: string) => Promise<{ answered: boolean; terminal: boolean }>;
   withAnsweredState?: boolean;
   latchDiscardedRecording?: (attemptId: string) => Promise<void>;
+  /** 0167: the Christy Not interested tag enqueue seam; absent = not wired. */
+  enqueueNotInterestedTag?: (attemptId: string) => Promise<void>;
   /** M017: wire the Ashby-number release seam; absent = not wired. */
   releaseAshbyNumberOnMismatch?: (attemptId: string) => Promise<string | null | void>;
 } = {}): Harness {
@@ -172,6 +175,7 @@ function build(options: {
     safeToAcknowledge: options.purgeSafe ?? true,
   }));
   const latchDiscardedRecording = vi.fn(options.latchDiscardedRecording ?? (async () => undefined));
+  const enqueueNotInterestedTag = vi.fn(options.enqueueNotInterestedTag ?? (async () => undefined));
   const releaseAshbyNumberOnMismatch = vi.fn(
     options.releaseAshbyNumberOnMismatch ?? (async () => undefined),
   );
@@ -204,6 +208,7 @@ function build(options: {
       verifySessionHint: options.withHintVerifier === true ? (verifySessionHint as never) : undefined,
       purgeRecordings: options.withPurge === true ? (purgeRecordings as never) : undefined,
       latchDiscardedRecording: options.latchDiscardedRecording ? (latchDiscardedRecording as never) : undefined,
+      enqueueNotInterestedTag: options.enqueueNotInterestedTag ? (enqueueNotInterestedTag as never) : undefined,
       releaseAshbyNumberOnMismatch: options.releaseAshbyNumberOnMismatch
         ? (releaseAshbyNumberOnMismatch as never)
         : undefined,
@@ -227,6 +232,7 @@ function build(options: {
     verifySessionHint,
     purgeRecordings,
     latchDiscardedRecording,
+    enqueueNotInterestedTag,
     releaseAshbyNumberOnMismatch,
     // EVERY store method, so a "no database work" assertion means it.
     storeCalls: () =>
@@ -458,6 +464,28 @@ describe('P5 worker route — auth is the existing worker secret', () => {
     });
     expect(res.status).toBe(200);
     expect(h.applyEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 0167: a clear no to the interest question asks for the Christy Not interested tag.
+describe('P5 worker route — Christy Not interested tag', () => {
+  it('an applied candidate.not_interested asks for the tag operation', async () => {
+    const h = build({ enqueueNotInterestedTag: async () => undefined });
+    const res = await post(h, '/events', { attempt_id: ATTEMPT, event_type: 'candidate.not_interested' });
+    expect(res.status).toBe(200);
+    expect(h.enqueueNotInterestedTag).toHaveBeenCalledWith(ATTEMPT);
+  });
+
+  it('a failing enqueue never changes the answer', async () => {
+    const h = build({ enqueueNotInterestedTag: async () => { throw new Error('boom'); } });
+    const res = await post(h, '/events', { attempt_id: ATTEMPT, event_type: 'candidate.not_interested' });
+    expect(res.status).toBe(200);
+  });
+
+  it('no other event asks for it', async () => {
+    const h = build({ enqueueNotInterestedTag: async () => undefined });
+    await post(h, '/events', { attempt_id: ATTEMPT, event_type: 'assessment.aborted' });
+    expect(h.enqueueNotInterestedTag).not.toHaveBeenCalled();
   });
 });
 

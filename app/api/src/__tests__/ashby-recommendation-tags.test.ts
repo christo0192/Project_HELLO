@@ -210,6 +210,7 @@ describe('christyTagForVerdict', () => {
       select: 'Christy: Select',
       borderline: 'Christy: Borderline',
       reject: 'Christy: Reject',
+      not_interested: 'Christy: Not interested',
     });
   });
 });
@@ -608,6 +609,53 @@ describe('executeRecommendationTag: applying the verdict', () => {
     const r2 = await second.run();
     expect(second.calls).toEqual(['remove:tag-select']);
     expect(r2).toMatchObject({ committed: true, code: 'christy_tag_reject' });
+  });
+});
+
+// 0167 (owner decision 2): a clear no to the opening interest question.
+const NOT_INTERESTED = { id: 'tag-not-interested', title: CHRISTY_VERDICT_TAG_TITLES.not_interested, isArchived: false };
+const notInterested = (): RecommendationTagSource => ({ status: 'not_interested', recommendation: null, evidenceGrade: null });
+
+describe('executeRecommendationTag: Christy: Not interested (0167)', () => {
+  it('a not-interested verdict puts the fourth tag on', async () => {
+    const h = harness({ src: notInterested(), catalogue: [...CATALOGUE, NOT_INTERESTED], known: [NOT_INTERESTED] });
+    const r = await h.run();
+    expect(h.calls).toEqual(['add:tag-not-interested']);
+    expect(h.ashby.christyIds()).toEqual(['tag-not-interested']);
+    expect(r).toMatchObject({ committed: true, code: 'christy_tag_not_interested' });
+  });
+
+  it('newest wins, one Christy tag: an older Select comes off', async () => {
+    const h = harness({ tags: [SELECT], src: notInterested(), catalogue: [...CATALOGUE, NOT_INTERESTED],
+      known: [NOT_INTERESTED] });
+    await h.run();
+    expect(h.calls).toEqual(['add:tag-not-interested', 'remove:tag-select']);
+    expect(h.ashby.christyIds()).toEqual(['tag-not-interested']);
+  });
+
+  it('a newer result after the no takes the not-interested tag off', async () => {
+    const h = harness({ tags: [NOT_INTERESTED], src: source({ recommendation: 'hold' }),
+      catalogue: [...CATALOGUE, NOT_INTERESTED], known: [NOT_INTERESTED] });
+    await h.run();
+    expect(h.ashby.christyIds()).toEqual(['tag-borderline']);
+  });
+
+  it('the tag missing in Ashby: SKIPPED, completed with no write, no defer, the old tag untouched', async () => {
+    const h = harness({ tags: [SELECT], src: notInterested() });
+    const r = await h.run();
+    expect(h.calls).toEqual([]);
+    expect(h.ashby.christyIds()).toEqual(['tag-select']);
+    expect(h.stores.deferOperation).not.toHaveBeenCalled();
+    expect(h.stores.failOperation).not.toHaveBeenCalled();
+    expect(h.stores.completeOperation).toHaveBeenCalledWith(
+      'op-1', 'lease-1', 'christy_tag_not_interested_skipped_tag_missing', null);
+    expect(r).toMatchObject({ committed: true, code: 'christy_tag_not_interested_skipped_tag_missing' });
+  });
+
+  it('CONTROL: a missing verdict tag still waits as before (config fault)', async () => {
+    const h = harness({ src: source({ recommendation: 'advance' }), catalogue: [BORDERLINE, REJECT] });
+    await h.run();
+    expect(h.stores.deferOperation).toHaveBeenCalled();
   });
 });
 

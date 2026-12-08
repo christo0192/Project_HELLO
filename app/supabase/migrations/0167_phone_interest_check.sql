@@ -1141,3 +1141,207 @@ revoke all on function screening_v2.apply_phone_event(text, text, uuid, uuid, te
   from public, anon, authenticated;
 grant execute on function screening_v2.apply_phone_event(text, text, uuid, uuid, text, integer, jsonb, timestamptz)
   to service_role;
+
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- 0167 (owner decision 2: a "no" must show in Ashby): the Christy tag lane
+-- learns a fourth title, `Christy: Not interested`.
+--
+-- ashby_links_not_interested_at: when the NEWEST phone engagement on the given
+-- links ended cancelled / candidate_not_interested, its end time; else null.
+-- Only an agent with the opening interest check can produce that state.
+-- ═══════════════════════════════════════════════════════════════════════
+
+create or replace function screening_v2.ashby_links_not_interested_at(
+  p_links uuid[]
+)
+returns timestamptz
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select case
+           when e.state = 'cancelled' and e.state_reason = 'candidate_not_interested'
+           then coalesce(e.terminal_at, e.updated_at)
+         end
+    from screening_v2.phone_engagements e
+   where e.application_link_id = any(coalesce(p_links, '{}'::uuid[]))
+   order by e.created_at desc, e.id desc
+   limit 1
+$$;
+
+revoke all on function screening_v2.ashby_links_not_interested_at(uuid[])
+  from public, anon, authenticated;
+grant execute on function screening_v2.ashby_links_not_interested_at(uuid[])
+  to service_role;
+
+-- The candidate-wide verdict: 0134's body BYTE FOR BYTE plus exactly the three
+-- blocks marked `0167 not interested tag` (pinned by
+-- app/api/src/__tests__/phone-interest-migration.test.ts).
+create or replace function screening_v2.ashby_candidate_tag_verdict(
+  p_application_link_id   uuid,
+  p_external_candidate_id text default null
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_link       screening_v2.ashby_application_links%rowtype;
+  v_links      uuid[];
+  v_sessions   uuid[];
+  v_assessment record;
+  -- ▼ 0167 not interested tag
+  v_declined   timestamptz;
+  -- ▲ 0167 not interested tag
+begin
+  if p_application_link_id is null then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+
+  select * into v_link from screening_v2.ashby_application_links
+   where id = p_application_link_id and provider = 'ashby';
+  if not found then return jsonb_build_object('status', 'not_found'); end if;
+
+  select coalesce(array_agg(l.id), '{}'::uuid[]) into v_links
+    from screening_v2.ashby_application_links l
+   where l.id = v_link.id
+      or (l.provider = 'ashby'
+          and l.terminal_state is null
+          and ((p_external_candidate_id is not null
+                and l.external_candidate_id = p_external_candidate_id)
+               or (v_link.candidate_id is not null
+                   and l.candidate_id = v_link.candidate_id)));
+
+  select coalesce(array_agg(s.session_id), '{}'::uuid[]) into v_sessions
+    from (
+      select l.session_id
+        from screening_v2.ashby_application_links l
+       where l.id = any(v_links) and l.session_id is not null
+      union
+      select e.session_id
+        from screening_v2.phone_engagements e
+       where e.application_link_id = any(v_links) and e.session_id is not null
+    ) s;
+
+  select a.id, a.recommendation, a.evidence_grade, a.created_at
+    into v_assessment
+    from screening_v2.assessments a
+   where a.session_id = any(v_sessions)
+   order by a.created_at desc, a.id desc
+   limit 1;
+  if not found then
+    -- ▼ 0167 not interested tag
+    -- No result, but the newest phone engagement on these links ended with a
+    -- clear no to the opening interest question: the candidate's tag is
+    -- `Christy: Not interested`.
+    v_declined := screening_v2.ashby_links_not_interested_at(v_links);
+    if v_declined is not null then
+      return jsonb_build_object(
+        'status', 'not_interested',
+        'link_count', cardinality(v_links),
+        'session_count', cardinality(v_sessions));
+    end if;
+    -- ▲ 0167 not interested tag
+    return jsonb_build_object(
+      'status', 'no_assessment',
+      'link_count', cardinality(v_links),
+      'session_count', cardinality(v_sessions));
+  end if;
+
+  -- ▼ 0167 not interested tag
+  -- A clear no newer than the newest result wins (newest wins, one tag).
+  v_declined := screening_v2.ashby_links_not_interested_at(v_links);
+  if v_declined is not null and v_declined > v_assessment.created_at then
+    return jsonb_build_object(
+      'status', 'not_interested',
+      'link_count', cardinality(v_links),
+      'session_count', cardinality(v_sessions));
+  end if;
+  -- ▲ 0167 not interested tag
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'assessment_id', v_assessment.id,
+    'recommendation', v_assessment.recommendation,
+    'evidence_grade', v_assessment.evidence_grade,
+    'assessment_created_at', v_assessment.created_at,
+    'link_count', cardinality(v_links),
+    'session_count', cardinality(v_sessions));
+end;
+$$;
+
+revoke all on function screening_v2.ashby_candidate_tag_verdict(uuid, text)
+  from public, anon, authenticated;
+grant execute on function screening_v2.ashby_candidate_tag_verdict(uuid, text)
+  to service_role;
+
+-- enqueue_ashby_not_interested_tag: one recommendation_tag operation for the
+-- engagement of this attempt when it ended not interested. The key carries
+-- the engagement, so a repeat is idempotent; the worker reads the candidate's
+-- verdict at run time, as for every tag operation.
+create or replace function screening_v2.enqueue_ashby_not_interested_tag(
+  p_attempt_id uuid,
+  p_actor_id   uuid,
+  p_now        timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_eng            screening_v2.phone_engagements%rowtype;
+  v_link           screening_v2.ashby_application_links%rowtype;
+  v_mapping_status text;
+  v_result         jsonb;
+begin
+  if p_attempt_id is null or p_now is null then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+
+  select e.* into v_eng
+    from screening_v2.phone_call_attempts a
+    join screening_v2.phone_engagements e on e.id = a.engagement_id
+   where a.id = p_attempt_id;
+  if not found then return jsonb_build_object('status', 'not_found'); end if;
+  if v_eng.state is distinct from 'cancelled'
+     or v_eng.state_reason is distinct from 'candidate_not_interested' then
+    return jsonb_build_object('status', 'not_not_interested');
+  end if;
+
+  select * into v_link from screening_v2.ashby_application_links
+   where id = v_eng.application_link_id and provider = 'ashby' for update;
+  if not found then return jsonb_build_object('status', 'not_ashby'); end if;
+  if v_link.terminal_state is not null then
+    return jsonb_build_object('status', 'blocked_terminal');
+  end if;
+
+  -- A paused or drifted mapping creates no outbound operation.
+  select m.status into v_mapping_status
+    from screening_v2.ashby_job_mappings m
+   where m.id = v_link.job_mapping_id;
+  if v_mapping_status is distinct from 'enabled' then
+    return jsonb_build_object('status', 'mapping_inactive');
+  end if;
+
+  v_result := screening_v2.enqueue_ashby_operation(
+    v_link.id, 'recommendation_tag',
+    'ashby:recommendation_tag:' || v_link.id::text || ':not_interested:' || v_eng.id::text,
+    null, null, p_actor_id);
+  if v_result->>'status' = 'inserted' and v_eng.session_id is not null then
+    update screening_v2.ashby_operations
+       set source_session_id = v_eng.session_id, updated_at = p_now
+     where id = (v_result->>'id')::uuid;
+  end if;
+  return v_result;
+end;
+$$;
+
+revoke all on function screening_v2.enqueue_ashby_not_interested_tag(uuid, uuid, timestamptz)
+  from public, anon, authenticated;
+grant execute on function screening_v2.enqueue_ashby_not_interested_tag(uuid, uuid, timestamptz)
+  to service_role;

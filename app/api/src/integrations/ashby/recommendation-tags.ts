@@ -17,6 +17,13 @@
  *     Tags are candidate-wide, not per application.
  *   - The lane touches those three titles and no other tag, and never creates a
  *     tag: the admin created them in Ashby.
+ *   - 0167 (owner decision 2, the opening interest check): a fourth title,
+ *     `Christy: Not interested`, when the candidate's newest phone engagement
+ *     ended with a clear no to the interest question and no newer result
+ *     exists (`ashby_candidate_tag_verdict` status `not_interested`). Only an
+ *     agent with the opener can produce that. When the admin has not created
+ *     that tag yet, the operation is SKIPPED (completed, one content-free log
+ *     line), never retried, and nothing else changes.
  *
  * WHY ITS OWN OPERATION. A tag failure can never resend or disturb a scorecard,
  * which cannot be retracted, and a tag has no dependency on a scorecard (see
@@ -61,12 +68,17 @@ import type {
 } from './orchestration.js';
 import type { OperationRunOutcome } from './operation-worker.js';
 import type { AshbyCallOptions, AshbyResult, CandidateTagListParams } from './types.js';
+import { createLogger } from '../../lib/logger.js';
+
+const logger = createLogger('ashby-recommendation-tags');
 
 /** The exact titles the admin created in Ashby. Compared after a trim, case-sensitive. */
 export const CHRISTY_VERDICT_TAG_TITLES = {
   select: 'Christy: Select',
   borderline: 'Christy: Borderline',
   reject: 'Christy: Reject',
+  // 0167: a clear no to the opening interest question (no assessment).
+  not_interested: 'Christy: Not interested',
 } as const;
 
 export type ChristyVerdictTag = keyof typeof CHRISTY_VERDICT_TAG_TITLES;
@@ -590,9 +602,11 @@ export async function executeRecommendationTag(
       source = null;
     }
     if (!source) return await defer(TAG_VERDICT_UNREADABLE, TAG_TRANSIENT_DEFER_SECONDS);
-    const target = source.status === 'ok'
-      ? christyTagForVerdict({ recommendation: source.recommendation })
-      : null;
+    const target: ChristyVerdictTag | null = source.status === 'not_interested'
+      ? 'not_interested'
+      : source.status === 'ok'
+        ? christyTagForVerdict({ recommendation: source.recommendation })
+        : null;
     const targetTitle = target ? CHRISTY_VERDICT_TAG_TITLES[target] : null;
     const anchor = `christy_tag_${target ?? 'none'}`;
 
@@ -610,6 +624,15 @@ export async function executeRecommendationTag(
       if (resolved.status === 'not_found') resolved = await ashby.resolve(targetTitle, true);
       let retried = false;
       for (;;) {
+        if (resolved.status === 'not_found' && target === 'not_interested') {
+          // 0167: the admin has not created `Christy: Not interested` yet. Skip:
+          // complete with no write (no retry storm), the old tag untouched.
+          logger.info('unknown_event', {
+            error_category: 'ashby_recommendation_tag',
+            error_type: 'not_interested_tag_missing_skipped',
+          });
+          return await complete('christy_tag_not_interested_skipped_tag_missing');
+        }
         if (resolved.status === 'not_found') return await defer('ashby_tag_not_found', TAG_CONFIG_FAULT_DEFER_SECONDS);
         if (resolved.status === 'ambiguous') return await defer('ashby_tag_ambiguous', TAG_CONFIG_FAULT_DEFER_SECONDS);
         if (resolved.status === 'truncated') return await defer('ashby_tag_transient', TAG_TRANSIENT_DEFER_SECONDS);
