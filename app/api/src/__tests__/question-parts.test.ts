@@ -39,7 +39,7 @@ import { env } from '../lib/env.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE_PATH = path.resolve(HERE, '../../../../config/question-parts-gates.json');
 
-interface GateCase { name: string; question: string; parts: unknown; reason?: string }
+interface GateCase { name: string; question: string; parts: unknown; reason?: string; expect_parts?: unknown }
 interface Fixture {
   version: string;
   kinds: string[];
@@ -82,7 +82,7 @@ describe('the shared gate fixture (same file as the worker)', () => {
 
   it.each(FIXTURE.accept.map((c) => [c.name, c] as const))('accepts %s', (_name, c) => {
     const verdict = validateQuestionParts(c.question, c.parts);
-    expect(verdict).toEqual({ ok: true, parts: c.parts });
+    expect(verdict).toEqual({ ok: true, parts: c.expect_parts ?? c.parts });
   });
 
   it.each(FIXTURE.reject.map((c) => [c.name, c] as const))('rejects %s', (_name, c) => {

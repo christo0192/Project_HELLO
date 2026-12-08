@@ -99,7 +99,6 @@ export type PartGateReason =
   | 'banned_word'
   | 'ungrounded'
   | 'whole_question'
-  | 'when_invalid'
   | 'duplicate_label';
 
 export type PartsValidation =
@@ -166,23 +165,23 @@ export function validateQuestionParts(question: string, parts: unknown): PartsVa
     if (!labelGrounded(label, question)) return { ok: false, reason: 'ungrounded' };
     if (tokens.join(' ') === questionJoined) return { ok: false, reason: 'whole_question' };
     const part: QuestionPart = { label, kind: kind as PartKind };
-    if ('when' in raw) {
-      const when = raw.when;
-      if (!isPlainObject(when)) return { ok: false, reason: 'when_invalid' };
-      const whenKeys = Object.keys(when).sort().join(',');
+    // F1 (paid check run 2): an invalid `when` (not an object, a forward or
+    // self reference, a target that is not yes_no, a bad answer) is DROPPED and
+    // the part kept ungated; the question fails only on the other gates.
+    const when = 'when' in raw ? raw.when : undefined;
+    if (isPlainObject(when)) {
       const target = when.part;
       if (
-        whenKeys !== 'answer,part'
-        || typeof target !== 'number'
-        || !Number.isInteger(target)
-        || target < 1
-        || target > index
-        || (when.answer !== 'yes' && when.answer !== 'no')
-        || out[target - 1].kind !== 'yes_no'
+        Object.keys(when).sort().join(',') === 'answer,part'
+        && typeof target === 'number'
+        && Number.isInteger(target)
+        && target >= 1
+        && target <= index
+        && (when.answer === 'yes' || when.answer === 'no')
+        && out[target - 1].kind === 'yes_no'
       ) {
-        return { ok: false, reason: 'when_invalid' };
+        part.when = { part: target, answer: when.answer };
       }
-      part.when = { part: target, answer: when.answer };
     }
     out.push(part);
   }

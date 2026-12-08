@@ -1,5 +1,5 @@
 {
-  "_comment": "ONE fixture for the question-parts label gates, loaded by BOTH the API tests (app/api/src/__tests__/question-parts.test.ts) and the worker tests (app/voice-livekit/tests/test_m036_auto_question_parts.py). Every case must give the same verdict and reason in both languages. Change the gates in both places together.",
+  "_comment": "ONE fixture for the question-parts label gates, loaded by BOTH the API tests (app/api/src/__tests__/question-parts.test.ts) and the worker tests (app/voice-livekit/tests/test_m036_auto_question_parts.py). Every case must give the same verdict and reason in both languages. Change the gates in both places together. An accept case may carry 'expect_parts': what the gates return when they drop an invalid 'when' (F1).",
   "version": "qp2",
   "kinds": [
     "yes_no",
@@ -455,6 +455,195 @@
           "kind": "open"
         }
       ]
+    },
+    {
+      "name": "F1 dropped link: when points at itself",
+      "question": "Have you sold tech courses, and if so, which courses did you sell?",
+      "parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no",
+          "when": {
+            "part": 1,
+            "answer": "yes"
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        }
+      ]
+    },
+    {
+      "name": "F1 dropped link: when points forward",
+      "question": "Have you sold tech courses, and if so, which courses did you sell?",
+      "parts": [
+        {
+          "label": "which courses they sold",
+          "kind": "named",
+          "when": {
+            "part": 2,
+            "answer": "yes"
+          }
+        },
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "which courses they sold",
+          "kind": "named"
+        },
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        }
+      ]
+    },
+    {
+      "name": "F1 dropped link: when points at a non yes_no part",
+      "question": "Have you sold tech courses, and if so, which courses did you sell?",
+      "parts": [
+        {
+          "label": "which courses they sold",
+          "kind": "named"
+        },
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no",
+          "when": {
+            "part": 1,
+            "answer": "yes"
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "which courses they sold",
+          "kind": "named"
+        },
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        }
+      ]
+    },
+    {
+      "name": "F1 dropped link: when answer maybe",
+      "question": "Have you sold tech courses, and if so, which courses did you sell?",
+      "parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named",
+          "when": {
+            "part": 1,
+            "answer": "maybe"
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named"
+        }
+      ]
+    },
+    {
+      "name": "F1 dropped link: when with an extra key",
+      "question": "Have you sold tech courses, and if so, which courses did you sell?",
+      "parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named",
+          "when": {
+            "part": 1,
+            "answer": "yes",
+            "x": 1
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named"
+        }
+      ]
+    },
+    {
+      "name": "F1 dropped link: when part is a boolean",
+      "question": "Have you sold tech courses, and if so, which courses did you sell?",
+      "parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named",
+          "when": {
+            "part": true,
+            "answer": "yes"
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no"
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named"
+        }
+      ]
+    },
+    {
+      "name": "F1 dropped link: run 2, gated on an open part",
+      "question": "What is your notice period, and if things move ahead, would you be able to start by November 10th?",
+      "parts": [
+        {
+          "label": "their notice period",
+          "kind": "open"
+        },
+        {
+          "label": "whether they would be able to start by November 10th",
+          "kind": "yes_no",
+          "when": {
+            "part": 1,
+            "answer": "yes"
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "their notice period",
+          "kind": "open"
+        },
+        {
+          "label": "whether they would be able to start by November 10th",
+          "kind": "yes_no"
+        }
+      ]
     }
   ],
   "reject": [
@@ -662,117 +851,6 @@
         }
       ],
       "reason": "whole_question"
-    },
-    {
-      "name": "when points at itself",
-      "question": "Have you sold tech courses, and if so, which courses did you sell?",
-      "parts": [
-        {
-          "label": "whether they have sold tech courses",
-          "kind": "yes_no",
-          "when": {
-            "part": 1,
-            "answer": "yes"
-          }
-        }
-      ],
-      "reason": "when_invalid"
-    },
-    {
-      "name": "when points forward",
-      "question": "Have you sold tech courses, and if so, which courses did you sell?",
-      "parts": [
-        {
-          "label": "which courses they sold",
-          "kind": "named",
-          "when": {
-            "part": 2,
-            "answer": "yes"
-          }
-        },
-        {
-          "label": "whether they have sold tech courses",
-          "kind": "yes_no"
-        }
-      ],
-      "reason": "when_invalid"
-    },
-    {
-      "name": "when points at a non yes_no part",
-      "question": "Have you sold tech courses, and if so, which courses did you sell?",
-      "parts": [
-        {
-          "label": "which courses they sold",
-          "kind": "named"
-        },
-        {
-          "label": "whether they have sold tech courses",
-          "kind": "yes_no",
-          "when": {
-            "part": 1,
-            "answer": "yes"
-          }
-        }
-      ],
-      "reason": "when_invalid"
-    },
-    {
-      "name": "when answer maybe",
-      "question": "Have you sold tech courses, and if so, which courses did you sell?",
-      "parts": [
-        {
-          "label": "whether they have sold tech courses",
-          "kind": "yes_no"
-        },
-        {
-          "label": "which courses they sold",
-          "kind": "named",
-          "when": {
-            "part": 1,
-            "answer": "maybe"
-          }
-        }
-      ],
-      "reason": "when_invalid"
-    },
-    {
-      "name": "when with an extra key",
-      "question": "Have you sold tech courses, and if so, which courses did you sell?",
-      "parts": [
-        {
-          "label": "whether they have sold tech courses",
-          "kind": "yes_no"
-        },
-        {
-          "label": "which courses they sold",
-          "kind": "named",
-          "when": {
-            "part": 1,
-            "answer": "yes",
-            "x": 1
-          }
-        }
-      ],
-      "reason": "when_invalid"
-    },
-    {
-      "name": "when part is a boolean",
-      "question": "Have you sold tech courses, and if so, which courses did you sell?",
-      "parts": [
-        {
-          "label": "whether they have sold tech courses",
-          "kind": "yes_no"
-        },
-        {
-          "label": "which courses they sold",
-          "kind": "named",
-          "when": {
-            "part": true,
-            "answer": "yes"
-          }
-        }
-      ],
-      "reason": "when_invalid"
     },
     {
       "name": "duplicate label",

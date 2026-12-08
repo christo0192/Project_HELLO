@@ -129,16 +129,16 @@ def validate_parts(question: Any, parts: Any) -> tuple[bool, Any]:
         if " ".join(tokens) == question_joined:
             return False, "whole_question"
         when_part = when_answer = None
-        if "when" in raw:
-            when = raw["when"]
-            if not isinstance(when, dict) or sorted(when) != ["answer", "part"]:
-                return False, "when_invalid"
+        # F1 (paid check run 2): an invalid "when" (not an object, a forward or
+        # self reference, a target that is not yes_no, a bad answer) is DROPPED
+        # and the part kept ungated; the question fails only on the other gates.
+        when = raw.get("when")
+        if isinstance(when, dict) and sorted(when) == ["answer", "part"]:
             target = when.get("part")
-            if (not _is_int(target) or int(target) < 1 or int(target) > index
-                    or when.get("answer") not in ("yes", "no")
-                    or out[int(target) - 1].kind != "yes_no"):
-                return False, "when_invalid"
-            when_part, when_answer = int(target), when["answer"]
+            if (_is_int(target) and 1 <= int(target) <= index
+                    and when.get("answer") in ("yes", "no")
+                    and out[int(target) - 1].kind == "yes_no"):
+                when_part, when_answer = int(target), when["answer"]
         out.append(Part(label, kind, when_part, when_answer))
     if len({p.label for p in out}) != len(out):
         return False, "duplicate_label"
