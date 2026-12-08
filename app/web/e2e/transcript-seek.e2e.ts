@@ -176,8 +176,7 @@ test.describe('transcript click-to-seek', () => {
     await expect(slider).toHaveAttribute('aria-valuenow', '0');
     await expect(slider).toHaveAttribute('aria-valuetext', /^0 seconds of about 1 minute 5\d seconds$/);
     await page.keyboard.press('ArrowRight');
-    // A key is a press on the bar, so it plays from there and the position moves on from 5 s.
-    await expect(slider).toHaveAttribute('aria-valuenow', /^[5-9]$/);
+    await expect(slider).toHaveAttribute('aria-valuenow', '5');
     await page.keyboard.press('End');
     await expect(slider).toHaveAttribute('aria-valuetext', /^1 minute 5\d seconds of about 1 minute 5\d seconds$/);
 

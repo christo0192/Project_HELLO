@@ -1,7 +1,7 @@
 /**
  * The Logsheet Review screen in a real browser: what jsdom cannot see. The page scrolls; the AI
- * recommendation leads on the left, and the transcript is a fixed-height box beside it with its own scroll
- * (owner, 2026-12-08). Below 1024px they stack, the recommendation first. A cue moves everything at once,
+ * recommendation leads on the left, and the transcript is a box of at most 36rem beside it with its own
+ * scroll, sticky while the recommendation scrolls (owner, 2026-12-08). Below 1024px they stack, the recommendation first. A cue moves everything at once,
  * the strip's boxes stay pressable, and the Legal-approved consent line opens to every word.
  *
  * Selectors are roles and accessible names where the element has one. A tick, a chip and the clock
@@ -70,11 +70,13 @@ const scrollsOnItsOwn = (pane: Locator): Promise<boolean> =>
 
 /**
  * One scroll for the page (owner, 2026-12-08): the recommendation does not scroll on its own, and the
- * transcript keeps its fixed-height box whatever the header above does.
+ * transcript keeps its box, at most 36rem and sticky beside it, whatever the header above does.
  */
 const onePageScroll = async (page: Page): Promise<void> => {
+  const transcript = page.locator('[data-review-pane="transcript"]');
   expect(await scrollsOnItsOwn(page.locator('[data-review-pane="reasoning"]')), 'the recommendation scrolls on its own').toBe(false);
-  expect(await page.locator('[data-review-pane="transcript"]').evaluate((el) => getComputedStyle(el).height), 'the transcript box lost its fixed height').toBe('576px');
+  expect((await transcript.boundingBox())!.height, 'the transcript box outgrew 36rem').toBeLessThanOrEqual(576.5);
+  expect(await transcript.evaluate((el) => getComputedStyle(el).position), 'the transcript box is not sticky').toBe('sticky');
 };
 
 test.describe('Review, the panes', () => {
@@ -86,9 +88,25 @@ test.describe('Review, the panes', () => {
       expect(await pageScrolls(page), 'the page itself scrolls').toBe(true);
       expect(await transcript.evaluate((el) => el.scrollHeight > el.clientHeight), 'the transcript overflows its box').toBe(true);
       expect(await scrollsOnItsOwn(transcript)).toBe(true);
-      expect(await scrollsOnItsOwn(panel.getByRole('region', { name: 'AI recommendation' }))).toBe(false);
-      // A fixed height, the 36rem the code sets, so a long call never makes the page longer.
-      expect(await transcript.evaluate((el) => getComputedStyle(el).height)).toBe('576px');
+      // At most 36rem and sticky, so a long call never makes the page longer.
+      await onePageScroll(page);
+    });
+  }
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1100, height: 800 }]) {
+    test(`at ${viewport.width} wide, scrolled down, a jump button scrolls only the transcript box, never the page`, async ({ app, page }) => {
+      await page.setViewportSize(viewport);
+      const panel = await openBusy(app, page);
+      await holdTheRecording(page);
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      const jump = panel.locator('[data-rubric-row]').last().locator('[data-seek-chip]');
+      await jump.scrollIntoViewIfNeeded();
+      const scrolled = await page.evaluate(() => window.scrollY);
+      await jump.click();
+      await expect(jump).toHaveAttribute('aria-pressed', 'true');
+      expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolled), 'the page moved').toBeLessThan(1);
+      // The box stays beside the recommendation, so the turn it scrolled to is on screen.
+      await expect(panel.locator('[data-turn-row] [aria-current="true"]')).toBeInViewport();
     });
   }
 
@@ -532,16 +550,17 @@ async function rubricHeights(panel: Locator): Promise<number[]> {
 
 /**
  * The page scrolls now, so no count of rows stands whole on arrival (owner, 2026-12-08). What holds instead:
- * a tick pressed on the strip brings its quote, in its opened row, wholly into the window.
+ * the last row's jump button, pressed, stands whole in the window with its row opened under it.
  */
 async function pressedQuoteInView(page: Page, panel: Locator): Promise<void> {
   await holdTheRecording(page);
-  const tick = panel.locator('[data-strip-tick]').last();
-  const number = await tick.getAttribute('data-strip-tick');
-  await tick.click();
-  const quote = panel.locator(`[data-quote-button="${number}"]`);
-  await expect(quote).toHaveAttribute('aria-pressed', 'true');
-  await expect(quote).toBeInViewport({ ratio: 1 });
+  const row = panel.locator('[data-rubric-row]').last();
+  const jump = row.locator('[data-seek-chip]');
+  const number = await jump.getAttribute('data-seek-chip');
+  await jump.click();
+  await expect(panel.locator(`[data-quote-button="${number}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(row.locator('h4 button')).toHaveAttribute('aria-expanded', 'true');
+  await expect(jump).toBeInViewport({ ratio: 1 });
 }
 
 /** The weakest metric's reasoning: the lines it is clamped to. */
@@ -1871,7 +1890,8 @@ test.describe('Review, a cue keeps the pane clear', () => {
     await tick.click();
     await expect(tick).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.locator(`[data-quote-button="${number}"]`)).toHaveAttribute('aria-pressed', 'true');
-    await expect(panel.locator(`[data-quote-button="${number}"]`)).toBeInViewport();
+    // Side by side a marker never scrolls the page: the quote's row is open for the reader to scroll to.
+    await expect(arrow(panel, 'm-relevance')).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.locator('[data-turn-row] [aria-current="true"]')).toBeInViewport();
   });
 });
