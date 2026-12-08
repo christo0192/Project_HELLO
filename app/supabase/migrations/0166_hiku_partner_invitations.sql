@@ -79,7 +79,8 @@ alter table screening_v2.partner_connections
   add column if not exists ashby_key_ciphertext text
     constraint chk_partner_connections_key_ct
     check (ashby_key_ciphertext is null
-           or ashby_key_ciphertext ~ '^v1\.[a-z0-9]{1,16}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{8,1400}$'),
+           or (ashby_key_ciphertext ~ '^v1\.[a-z0-9]{1,16}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{8,}$'
+               and length(ashby_key_ciphertext) <= 1460)),
   add column if not exists ashby_key_fingerprint text
     constraint chk_partner_connections_key_fp
     check (ashby_key_fingerprint is null or ashby_key_fingerprint ~ '^[a-f0-9]{8}$'),
@@ -654,7 +655,7 @@ language sql stable security definer set search_path = pg_catalog, screening_v2 
 $$;
 
 comment on function screening_v2.partner_r1_bookable(uuid, text, timestamptz) is
-  'Internal (for the slice S4 hunk in r1_meet_public_refusal): an open partner /book invitation '
+  'Internal (for the slice S4 hunk in the public booking refusal): an open partner /book invitation '
   'exists for this candidate and application. Reads a live booking directly, never booking_id.';
 
 -- ═══════════════════════════════════════════════════════════════════════

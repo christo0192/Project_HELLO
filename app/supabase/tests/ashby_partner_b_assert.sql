@@ -295,8 +295,24 @@ select _pb.raises('P the invitation lifetime is at most 14 days',
   $q$update screening_v2.partner_connections set invite_ttl_hours = 337 where id = _pb.id(1, 2)$q$, '23514');
 select _pb.raises('P a company name with a URL character is refused',
   $q$update screening_v2.partner_connections set company_display_name = 'Acme/evil' where id = _pb.id(1, 2)$q$, '23514');
+select _pb.raises('P a sealed key outside the v1 shape is refused',
+  $q$update screening_v2.partner_connections set ashby_key_source = 'stored', ashby_key_fingerprint = '0a1b2c3d',
+       ashby_key_ciphertext = 'plain-ashby-key' where id = _pb.id(1, 2)$q$, '23514');
+select _pb.raises('P a sealed key longer than 1460 characters is refused',
+  $q$update screening_v2.partner_connections set ashby_key_source = 'stored', ashby_key_fingerprint = '0a1b2c3d',
+       ashby_key_ciphertext = 'v1.k1.' || repeat('A', 16) || '.' || repeat('B', 22) || '.' || repeat('C', 1420)
+     where id = _pb.id(1, 2)$q$, '23514');
 do $$
 begin
+  update screening_v2.partner_connections
+     set ashby_key_source = 'stored', ashby_key_fingerprint = '0a1b2c3d', ashby_key_set_at = now(),
+         ashby_key_ciphertext = 'v1.k1.' || repeat('A', 16) || '.' || repeat('B', 22) || '.' || repeat('C', 1400)
+   where id = _pb.id(1, 2);
+  perform _pb.assert('P a sealed key in the v1 shape is stored (the CHECK compiles and accepts it)',
+    (select ashby_key_source = 'stored' and length(ashby_key_ciphertext) = 1446 from screening_v2.partner_connections where id = _pb.id(1, 2)));
+  update screening_v2.partner_connections
+     set ashby_key_source = 'none', ashby_key_fingerprint = null, ashby_key_set_at = null, ashby_key_ciphertext = null
+   where id = _pb.id(1, 2);
   update screening_v2.partner_connections set ashby_key_source = 'home_env' where id = _pb.id(1, 1);
   update screening_v2.partner_connections set ashby_key_source = 'none' where id = _pb.id(1, 1);
   perform _pb.assert('P the home connection may use the home key', true);
