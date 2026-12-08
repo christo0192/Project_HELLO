@@ -167,15 +167,15 @@ def main(argv=None) -> None:
         RETURN_OUT.mkdir(exist_ok=True)
         for name in RETURN_SCENARIOS:
             source = build_source(name, json.loads(json.dumps(plan)))
-            (RETURN_OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8")
-        (RETURN_OUT / "SOURCE_COUNT").write_text(f"{len(RETURN_SCENARIOS)}" + chr(10), encoding="utf-8")
+            (RETURN_OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8", newline=chr(10))
+        (RETURN_OUT / "SOURCE_COUNT").write_text(f"{len(RETURN_SCENARIOS)}" + chr(10), encoding="utf-8", newline=chr(10))
         print(f"{len(RETURN_SCENARIOS)} return scenarios in {RETURN_OUT}")
         return
     OUT.mkdir(exist_ok=True)
     for name in SCENARIOS:
         source = build_source(name, json.loads(json.dumps(plan)))
-        (OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8")
-    (OUT / "SOURCE_COUNT").write_text(f"{len(SCENARIOS)}" + chr(10), encoding="utf-8")
+        (OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8", newline=chr(10))
+    (OUT / "SOURCE_COUNT").write_text(f"{len(SCENARIOS)}" + chr(10), encoding="utf-8", newline=chr(10))
     print(f"{len(SCENARIOS)} interest scenarios in {OUT}")
 
 

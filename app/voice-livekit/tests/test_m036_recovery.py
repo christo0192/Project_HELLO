@@ -1178,7 +1178,10 @@ class TestWiring(unittest.TestCase):
     def test_turn_hook_is_installed_through_the_tracker(self):
         source = (_VL / "agent.py").read_text(encoding="utf-8")
         self.assertIn(
-            'setattr(agent, "_on_user_turn", m036_recovery.track_turn(on_native_turn))  # M036 S02',
+            # S27 conflict hold: with auto question parts on, the hook releases a held
+            # answer first and then runs the same native turn; off = on_native_turn.
+            'setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02\n'
+            '        _s27_turn_with_hold_release if auto_question_parts else on_native_turn))',
             source,
         )
         self.assertEqual(source.count('setattr(agent, "_on_user_turn"'), 1)

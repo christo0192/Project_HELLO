@@ -132,8 +132,8 @@ def main(argv=None) -> None:
     OUT.mkdir(exist_ok=True)
     for name, (replies, context) in SCENARIOS.items():
         source = build_source(name, replies, context, json.loads(json.dumps(plan)))
-        (OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8")
-    (OUT / "SOURCE_COUNT").write_text(f"{len(SCENARIOS)}" + chr(10), encoding="utf-8")
+        (OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8", newline=chr(10))
+    (OUT / "SOURCE_COUNT").write_text(f"{len(SCENARIOS)}" + chr(10), encoding="utf-8", newline=chr(10))
     print(f"{len(SCENARIOS)} scenario sources in {OUT}")
 
 

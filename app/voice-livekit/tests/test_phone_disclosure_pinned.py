@@ -131,7 +131,13 @@ _AI_LITERALS = collections.Counter({
     ('agent.py', ': do NOT call yourself an AI, a bot, a voice assistant or an assistant. You MUST include this exact sentence '): 1,
     ('phone.py', '\\b(?:AI|bot|assistant)\\b'): 1,
     ('phone.py', "Yes, I'm an AI voice assistant calling from "): 1,
-    ('phone.py', ': do NOT call yourself an AI, a bot, a voice assistant or an assistant in this line. Do NOT say why you are calling and do NOT mention a job, an application, a role, a company they work for, or anything from their background — you have not yet confirmed who is on the line. Do NOT use a time-of-day greeting: no "good morning", "good afternoon" or "good evening". You do not know the local time. Open with a plain greeting such as "Hi" or "Hello". Ask EXACTLY ONE question and it MUST be that identity question — your reply MUST END with it so a simple yes or no answers it. Do NOT mention recording. Do NOT ask for permission or consent to continue — that is the NEXT turn. Do NOT ask anything about their application, their experience or their availability. Two short sentences at most. Speakable plain text: no markdown, no emoji, no stage directions.'): 1,
+    # M036 interest check: the identity instruction's purpose clause is now a
+    # separate piece (byte-identical when the opener is off), so this literal ends
+    # earlier; no spoken wording changed.
+    ('phone.py', ': do NOT call yourself an AI, a bot, a voice assistant or an assistant in this line. '): 1,
+    # The availability consent line's MODEL instruction: it tells the model NOT
+    # to call itself an AI (owner + Legal 2026-12-08). Not a spoken sentence.
+    ('phone.py', 'You are Christy, partway into a phone call you have already opened: you greeted the person and introduced yourself on the previous turn. Do NOT greet them again, do not introduce yourself again, and do not react to what they said. In one or two short, natural spoken sentences: say plainly that this call is recorded so the hiring team can review it, then ask whether they are available right now and whether it is okay to continue. The two questions come last. Say nothing else: no role, no job, no screening question, no promise. State the recording as a fact: never "may", "might", "could", "for quality" or "for training". Do not call yourself an AI, a bot or an assistant. Speakable plain text: no markdown, no emoji, no stage directions.'): 1,
     ("phone.py", "You are Christy, an AI voice assistant calling from "): 1,
     ("prompting.py",
      ". Do not proactively mention being an AI, bot, or automated assistant. "

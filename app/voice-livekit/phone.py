@@ -627,7 +627,7 @@ def phone_consent_availability_line_ok(text: Any) -> bool:
 def phone_consent_availability_enabled() -> bool:
     """W2.4: the bundle config value ``PHONE_CONSENT_AVAILABILITY`` (launch
     ``on``) under the M036 bundle master. Not per agent: on = every call."""
-    raw = os.getenv(PHONE_CONSENT_AVAILABILITY_FLAG)
+    raw = os.getenv("PHONE_CONSENT_AVAILABILITY")
     child = (raw if raw is not None else "on").strip().lower() == "on"
     return child and phone_m036_bundle.master_on()
 

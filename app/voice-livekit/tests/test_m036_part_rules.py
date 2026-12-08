@@ -268,7 +268,7 @@ class CodeFirstScenariosV4(unittest.TestCase):
         import phone
         calls = sim.load_corpus(build.OUT)
         self.assertEqual(len(calls), 4)
-        derive = Path("C:/tmp/m036/runs/code-first-derive.json")
+        derive = Path("C:/tmp/m036/runs/code-first-derive-2.json")
         for call in calls:
             self.assertGreaterEqual(sum(1 for q in call.questions if q.parts), 8, call.source_id)
             self.assertTrue(all(item.get("hints") for q in call.questions if q.parts and q.key == "q10"
@@ -277,7 +277,7 @@ class CodeFirstScenariosV4(unittest.TestCase):
                 self.assertNotIn('"units"', json.dumps(q.parts or {}))
             q2 = next(q for q in call.questions if q.key == "q2")
             self.assertEqual([i["kind"] for i in q2.parts["items"]], ["figure", "figure"], "P7: as derived")
-            # Rebuilding gives the checked-in bytes (built with --derived run 1).
+            # Rebuilding gives the checked-in bytes (built with --derived run 2).
             replies, context = build.SCENARIOS[call.source_id]
             on_disk = json.loads((build.OUT / f"{call.source_id}.json").read_text(encoding="utf-8"))
             if on_disk["parts_source"]["derived"] and not derive.is_file():
