@@ -267,10 +267,21 @@ def _question_row(question: Question) -> dict:
 
 
 def _scenario_worker_context(value: dict) -> dict | None:
+    """Scenario-only worker context: the résumé (``candidate_evidence``), and
+    for the interest-check scenarios the agent's ``interest_check`` flag with
+    the ``role_title`` the pre-call worker context carries. Never set by the
+    recorded corpus."""
     context = value.get("worker_context")
-    if not isinstance(context, dict) or not isinstance(context.get("candidate_evidence"), dict):
+    if not isinstance(context, dict):
         return None
-    return {"candidate_evidence": dict(context["candidate_evidence"])}
+    out: dict = {}
+    if isinstance(context.get("candidate_evidence"), dict):
+        out["candidate_evidence"] = dict(context["candidate_evidence"])
+    if context.get("interest_check") is True:
+        out["interest_check"] = True
+    if isinstance(context.get("role_title"), str) and context["role_title"].strip():
+        out["role_title"] = context["role_title"].strip()
+    return out or None
 
 
 #: A scenario directory (review V4) names its own source count in a plain

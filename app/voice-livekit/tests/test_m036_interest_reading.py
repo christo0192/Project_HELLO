@@ -196,3 +196,34 @@ class GateGreetingAndInterestLine(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(phone.phone_identity_draft_rejection(
             "Hi, this is Christy from Interview Kickstart. Am I speaking to Priya?",
             introduced=False, role_title="Sales Program Advisor"), "no_role")
+
+
+class ScenarioToolsIC6(unittest.TestCase):
+    def test_scenarios_load_and_state_their_expectations(self):
+        from tools import m036_interest_scenarios_build as build
+        from tools import m036_phone_simulator as sim
+        calls = sim.load_corpus(build.OUT)
+        self.assertEqual(len(calls), len(build.SCENARIOS))
+        for call in calls:
+            source = __import__("json").loads((build.OUT / f"{call.source_id}.json").read_text(encoding="utf-8"))
+            self.assertIn(source["expect"]["ending"], ("questions", "not_interested", "callback"))
+            flagged = (call.worker_context or {}).get("interest_check") is True
+            self.assertEqual(flagged, call.source_id != "ic-16-feature-off-baseline")
+
+    def test_checker_reads_endings(self):
+        from tools import m036_interest_scenarios_check as check
+        no = {"variant": "on", "production_log_counts": {"phone_interest:not_interested": 1},
+              "api": {"events": [{"event": "candidate.not_interested"}], "boundaries": []}}
+        self.assertEqual(check.check_run(no, {"ending": "not_interested", "decisions": ["not_interested"]}), [])
+        yes = {"variant": "on", "production_log_counts": {"phone_interest:interested": 1},
+               "api": {"events": [{"event": "assessment.completed"}], "boundaries": [{"question_key": "q1"}]}}
+        self.assertEqual(check.check_run(yes, {"ending": "questions", "decisions": ["interested"]}), [])
+        self.assertTrue(check.check_run(yes, {"ending": "not_interested", "decisions": []}))
+        off = {"variant": "off", "production_log_counts": {"phone_interest:interested": 1}, "api": {}}
+        self.assertTrue(check.check_run(off, {}))
+
+    def test_judge_eval_uses_the_interest_prompt_bytes(self):
+        from tools import m036_interest_judge_eval as ev
+        self.assertGreaterEqual(len(ev.PHRASINGS), 80)
+        body = gate_judge.build_judge_body(ev.request_for("Yes."), "m")
+        self.assertEqual(body["messages"][0]["content"], gate_judge._INTEREST_SYSTEM_PROMPT)  # noqa: SLF001

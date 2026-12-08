@@ -1,0 +1,123 @@
+"""Builds tools/m036_interest_scenarios/ (A11): simulator sources for the
+opening interest check, each with the ending and stored outcome it expects
+(``expect``, read by tools/m036_interest_scenarios_check.py). Deterministic:
+
+    python tools/m036_interest_scenarios_build.py [--derived DERIVE.json]
+
+The plan is the owner's 11-question plan (parts as in the code-first
+scenarios). The candidate's interest replies come right after the gate, before
+question 1; the recorded caller speaks them in order. ``det`` marks the
+scenarios whose decisions need no judge (they hold in deterministic mode);
+the rest need the real judge (provider mode).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from tools import m036_code_first_scenarios_build as cf  # noqa: E402
+
+OUT = Path(__file__).resolve().parent / "m036_interest_scenarios"
+ROLE = "Sales Program Advisor"
+INTEREST_LINE = ("Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. We came "
+                 "across your profile and felt it could be a good match. Would you be interested in hearing about it "
+                 "and taking it forward?")
+HALF = {"q10": [cf.TURN[9], "Mostly data science and full stack courses, around one lakh each."]}
+
+#: name -> (interest replies, question replies, expect, det, worker flag)
+SCENARIOS = {
+    "ic-01-plain-yes": (["Yes, sure."], {}, {"ending": "questions", "decisions": ["interested"]}, True, True),
+    "ic-02-hinglish-yes": (["Haan ji, batao."], {}, {"ending": "questions", "decisions": ["interested"]}, True, True),
+    "ic-03-explicit-not-interested": (["No thanks, I'm happy where I am."], None,
+                                      {"ending": "not_interested", "decisions": ["not_interested"]}, True, True),
+    "ic-04-bare-no-clarifier-not-interested": (["No.", "Not interested, the role is not for me."], None,
+                                               {"ending": "not_interested", "decisions": ["clarifier", "not_interested"]},
+                                               True, True),
+    "ic-05-bare-no-clarifier-later": (["No.", "Abhi time nahi hai, baad mein call karo."], None,
+                                      {"ending": "callback", "decisions": ["clarifier", "busy_callback"]}, False, True),
+    "ic-06-question-then-yes": (["What is this role about?", "Okay, yes."], {},
+                                {"ending": "questions", "decisions": ["question_answered", "interested"]}, False, True),
+    "ic-07-question-then-no": (["Which company is this?", "Not interested."], None,
+                               {"ending": "not_interested", "decisions": ["question_answered", "not_interested"]},
+                               False, True),
+    "ic-08-two-questions-then-yes": (["What is this role about?", "Is it remote or in the office?", "Okay, go ahead."],
+                                     {}, {"ending": "questions",
+                                          "decisions": ["question_answered", "question_answered", "interested"]},
+                                     False, True),
+    "ic-09-third-question": (["What is this role about?", "Is it remote?", "And what is the salary?", "Okay, yes."], {},
+                             {"ending": "questions", "decisions": ["question_answered", "question_answered",
+                                                                   "question_deferred", "interested"]}, False, True),
+    "ic-10-pay-question-no-pay": (["How much does it pay?", "Okay, yes."], {},
+                                  {"ending": "questions", "decisions": ["question_answered", "interested"],
+                                   "no_pay_figure_spoken": True}, False, True),
+    "ic-11-who-is-this": (["Who is this? How did you get my number?", "Okay, yes, go ahead."], {},
+                          {"ending": "questions", "decisions": ["question_answered", "interested"]}, False, True),
+    "ic-12-busy-at-once": (["I'm driving right now, can you call me later?"], None,
+                           {"ending": "callback", "decisions": ["busy_callback"]}, False, True),
+    "ic-13-unclear-twice": (["Hello?", "hmm"], {}, {"ending": "questions",
+                                                    "decisions": ["unclear_reask", "unclear_proceed"]}, True, True),
+    "ic-14-no-actually-yes": (["No... actually yes, go ahead."], {},
+                              {"ending": "questions", "decisions": ["interested"]}, False, True),
+    "ic-15-starts-answering-q1": (["I have been in edtech sales for three years at Upgrad, selling tech programs."], {},
+                                  {"ending": "questions", "decisions": ["interested"]}, False, True),
+    "ic-16-feature-off-baseline": ([], {}, {"ending": "questions", "decisions": []}, True, False),
+    "ic-17-yes-then-s27-half-answers": (["Yes, sure."], HALF, {"ending": "questions", "decisions": ["interested"],
+                                                               "s27": ["code_ask"]}, True, True),
+    "ic-18-yes-then-resume-conflict": (["Yes, sure."], {"q10": [cf.Q10_1733,
+                                                                "Yes, I moved from Upgrad to Byjus last year.",
+                                                                "Around one lakh each."]},
+                                       {"ending": "questions", "decisions": ["interested"],
+                                        "s27": ["conflict_hold", "conflict_hold_part_ask"]}, True, True),
+}
+
+
+def build_source(name: str, plan: list[dict]) -> dict:
+    interest, replies, expect, det, flag = SCENARIOS[name]
+    turns = [{"speaker": s, "text": t, "gate": True} for s, t in cf.GATE]
+    if flag:
+        turns.append({"speaker": "bot", "text": INTEREST_LINE, "gate": False})
+        for index, text in enumerate(interest):
+            if index:
+                turns.append({"speaker": "bot", "text": "Sure, happy to help with that.", "gate": False})
+            turns.append({"speaker": "candidate", "text": text, "gate": False})
+    if replies is not None:  # None: the call ends at the interest check
+        for row in plan:
+            turns.append({"speaker": "bot", "text": row["text"], "gate": False})
+            for index, text in enumerate(replies.get(row["key"], [cf.FULL[row["key"]]])):
+                if index:
+                    turns.append({"speaker": "bot", "text": "Got it, could you tell me a little more?", "gate": False})
+                turns.append({"speaker": "candidate", "text": text, "gate": False})
+    turns.append({"speaker": "bot", "text": "Thanks so much for your time, the team will review and get back to you.",
+                  "gate": False})
+    questions = [{k: row[k] for k in ("key", "text", "mandatory")} | ({"parts": row["parts"]} if row.get("parts") else {})
+                 for row in plan]
+    context = {"role_title": ROLE}
+    if flag:
+        context["interest_check"] = True
+    if name == "ic-18-yes-then-resume-conflict":
+        context["candidate_evidence"] = cf.RESUME
+    return {"session_id": name, "plan": {"source": "interest_check_scenario", "question_count": len(questions),
+                                         "questions": questions},
+            "turns": [{"i": i, **t} for i, t in enumerate(turns)], "progress": [],
+            "worker_context": context, "expect": {**expect, "deterministic": det}}
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--derived", help="derive result file, as for the code-first scenarios")
+    args = ap.parse_args(argv)
+    plan = cf.derived_plan(args.derived)
+    OUT.mkdir(exist_ok=True)
+    for name in SCENARIOS:
+        source = build_source(name, json.loads(json.dumps(plan)))
+        (OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8")
+    (OUT / "SOURCE_COUNT").write_text(f"{len(SCENARIOS)}" + chr(10), encoding="utf-8")
+    print(f"{len(SCENARIOS)} interest scenarios in {OUT}")
+
+
+if __name__ == "__main__":
+    main()

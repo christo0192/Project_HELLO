@@ -589,6 +589,19 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     context = {"role_title": call.role_title} if getattr(call, "role_title", None) else None
     if getattr(call, "worker_context", None):  # M036 S27 scenarios: the résumé, as the API hands it
         context = {**(context or {}), **call.worker_context}
+    # The interest-check scenarios: the agent's flag reaches the worker the way
+    # production's pre-call worker context does (None otherwise: corpus unchanged).
+    instruction_context = None
+    if (getattr(call, "worker_context", None) or {}).get("interest_check") is True:
+        import persistence as persistence_ctx  # noqa: PLC0415
+
+        instruction_context = persistence_ctx.WorkerContext(
+            session_id=SESSION_ID, candidate_id="sim-candidate", role_id="sim-role",
+            candidate_name=None, room_name=ROOM_NAME, status="in_progress",
+            role_title=call.worker_context.get("role_title") or getattr(call, "role_title", None),
+            interest_check=True,
+        )
+    leg_kwargs = {"instruction_context": instruction_context} if instruction_context is not None else {}
     api = StrictPhoneApi(phone, attempt_id=ATTEMPT_ID, session_id=SESSION_ID, plan=plan, context=context,
                          fail={"cas_unavailable": 1} if failure == "cas_failure" else None,
                          callback_oracle=callback_oracle)
@@ -1097,7 +1110,7 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         ctx, participant = make_ctx(rtc)
         trace.append({"kind": "leg_start", "at": stamp(), "leg": 2, "epoch": api.epoch})
         task = asyncio.ensure_future(agent_mod._run_phone_session(ctx, ROOM_NAME, ATTEMPT_ID, 2,
-                                                                  client=leg_clients[2]))
+                                                                  client=leg_clients[2], **leg_kwargs))
         legs["started"].set()
 
     old_leg_release = asyncio.Event()
@@ -1137,7 +1150,7 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 stack.enter_context(patch.object(persistence_mod, name, _persistence_spy(name, persistence_calls)))
         try:
             task = asyncio.ensure_future(agent_mod._run_phone_session(
-                ctx, ROOM_NAME, ATTEMPT_ID, 1, client=leg_clients[1]))
+                ctx, ROOM_NAME, ATTEMPT_ID, 1, client=leg_clients[1], **leg_kwargs))
             first = task
             driver = asyncio.ensure_future(drive())
             # Audio is sped up, but judge/endpointing/silence timers are real.
