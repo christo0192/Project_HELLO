@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Callable
 
 import phone_m036_bundle
 
@@ -320,3 +321,455 @@ def yes_turn_rider() -> str:
     """MODEL: the acknowledgement before question 1 after a yes."""
     return ("They are happy to go ahead. React in two or three warm words, then ask the question below "
             "in your own natural words." + SOURCE_NEUTRAL_RULE + " ")
+
+
+# ════════════════════════════════════════════════════════════════════════
+# 0169 PHONE BOT TYPES (owner, 2026-12-09): cold / warm / reactivation.
+#
+# Every cold constant and function above is the cold bot, byte for byte, and
+# ``opener_texts(COLD)`` hands back those very objects (identity, not copies).
+# Warm and reactivation reuse the same framework (greeting naming the role,
+# consent unchanged, ONE pitch line in the role-line slot, the same reader and
+# outcomes); only the pitch line, its fallbacks and the rule added to every
+# model-worded turn differ. Bundle child ``PHONE_BOT_TYPE_OPENERS`` (launch
+# "on", rollback "off") gates warm and reactivation only; ``PHONE_INTEREST_CHECK``
+# stays the kill switch for every opener.
+# ════════════════════════════════════════════════════════════════════════
+
+
+COLD = "cold"
+WARM = "warm"
+REACTIVATION = "reactivation"
+BOT_TYPES = (COLD, WARM, REACTIVATION)
+OPENERS_FLAG = "PHONE_BOT_TYPE_OPENERS"
+
+
+def bot_type_openers_enabled() -> bool:
+    """The bundle child for the warm and reactivation openers (launch "on")."""
+    raw = os.getenv("PHONE_BOT_TYPE_OPENERS")  # literal getenv: environment-contract scanner
+    return (raw if raw is not None else "on").strip().lower() == "on"
+
+
+def opener_type(context_flag: Any, bot_type: Any) -> str | None:
+    """The opener this leg runs, or None (today's call, byte for byte).
+
+    ``context_flag`` is the worker context's ``interest_check``; ``bot_type`` its
+    ``bot_type`` (None when the agent has none or the API is older). An agent
+    with no type and the 0168 flag on is the cold bot, so an older API keeps
+    today's cold call."""
+    if not interest_check_enabled(True):  # PHONE_INTEREST_CHECK + master: the kill switch for every opener
+        return None
+    if bot_type in (WARM, REACTIVATION):
+        return bot_type if bot_type_openers_enabled() else None
+    if bot_type == COLD or (bot_type is None and context_flag is True):
+        return COLD
+    return None
+
+
+def _one_line(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _swap_rule(text: str, rule: str) -> str:
+    """A cold instruction body with its SOURCE_NEUTRAL_RULE swapped for ``rule``."""
+    if text.count(SOURCE_NEUTRAL_RULE) != 1:
+        raise ValueError("cold instruction does not carry the source-neutral rule exactly once")
+    return text.replace(SOURCE_NEUTRAL_RULE, rule)
+
+
+def _replace_once(text: str, old: str, new: str) -> str:
+    if text.count(old) != 1:
+        raise ValueError("instruction anchor not found exactly once")
+    return text.replace(old, new)
+
+
+# ── the type rules (appended to every model-worded turn of that type) ──
+
+#: Warm: the one claim a warm call may make is that they applied for this role.
+WARM_RULE = (
+    " You may say they applied for this role at Interview Kickstart, and nothing more about it: never say "
+    "when, where or how they applied, never say what happened to their application or where it stands, and "
+    "never say you found, came across, saw or sourced their profile or name any website, database or person "
+    "as the source."
+)
+
+#: Reactivation (K1): its OWN rule, not the cold one. The one history statement
+#: allowed is that Interview Kickstart was in touch earlier about an
+#: opportunity and that this role has opened up again.
+REACTIVATION_RULE = (
+    " You may say that Interview Kickstart was in touch with them earlier about an opportunity and that this "
+    "role has opened up again, and nothing else about the past: never say or guess when that was, which role "
+    "it was, how far they got, whether they were interviewed, or how or why it ended; never say you spoke to "
+    "them or called them before; do not say you found, came across, saw or sourced their profile; never name "
+    "a website, a database or a person; and do not say they applied unless they say it first."
+)
+
+
+# ── the pitch lines (model-worded, checked, fixed fallback) ─────────────
+
+_PITCH_TAIL = (
+    " Do NOT greet them again, do not introduce yourself again, do not thank them for taking the call. "
+    "Do NOT ask about their experience or anything else, and do not mention pay, location or timings. "
+    "Exactly one question, and it is the last thing you say. Speakable plain text: no markdown, no "
+    "emoji, no stage directions."
+)
+_PITCH_HEAD = (
+    "You are Christy, partway into a friendly phone call you have ALREADY opened: the candidate has "
+    "been greeted and has just agreed to continue. In one or two short, natural spoken sentences: say "
+)
+
+
+def warm_pitch_instruction(role_title: Any) -> str | None:
+    """MODEL instruction for the warm pitch (owner 2026-12-09: thank + ask if still interested)."""
+    role = _one_line(role_title)
+    if not role:
+        return None
+    return (
+        _PITCH_HEAD
+        + f"this call is about the \"{role}\" role at Interview Kickstart (the exact role title, word for word), "
+        "thank them for applying for it, and then ask ONE question: whether they are still interested in "
+        "taking this further. Do not say when, where or how they applied, and do not say anything about "
+        "where their application stands (do not say it was reviewed, shortlisted or selected, and do not "
+        "praise their profile)." + WARM_RULE + _PITCH_TAIL
+    )
+
+
+def warm_pitch_text(role_title: Any) -> str | None:
+    """The FIXED fallback warm pitch (K2)."""
+    role = _one_line(role_title)
+    if not role:
+        return None
+    return (
+        f"Just to confirm, this is about the {role} role at Interview Kickstart. Thanks for applying for it. "
+        "Are you still interested in taking this further?"
+    )
+
+
+def reactivation_pitch_instruction(role_title: Any) -> str | None:
+    """MODEL instruction for the reactivation pitch (owner 2026-12-09: generic history, K1)."""
+    role = _one_line(role_title)
+    if not role:
+        return None
+    return (
+        _PITCH_HEAD
+        + f"this call is about the \"{role}\" role at Interview Kickstart (the exact role title, word for word), "
+        "that Interview Kickstart was in touch with them earlier about an opportunity and that this role has "
+        "opened up again, and then ask ONE question: whether they would be interested in being considered "
+        "for it." + REACTIVATION_RULE + _PITCH_TAIL
+    )
+
+
+def reactivation_pitch_text(role_title: Any) -> str | None:
+    """The FIXED fallback reactivation pitch (K1)."""
+    role = _one_line(role_title)
+    if not role:
+        return None
+    return (
+        f"Just to confirm, this is about the {role} role at Interview Kickstart. We were in touch with you "
+        "earlier about an opportunity with us, and this role has opened up again, so I wanted to check: "
+        "would you be interested in being considered for it?"
+    )
+
+
+_APPLICATION_WORD_RE = re.compile(r"\bappl(?:y|ied|ying|ication)\b", re.I)
+#: Warm rule 4: every source claim of SOURCE_CLAIM_RE except the apply family.
+_NON_APPLY_SOURCE_RE = re.compile(
+    r"\b(?:came\s+across|come\s+across|found\s+your|sourced|sourcing|saw\s+your\s+profile|"
+    r"seen\s+your\s+profile|naukri|linked\s*in|indeed|referr(?:ed|al)|referred\s+by|database|portal|"
+    r"job\s+site|job\s+board)\b", re.I)
+#: Warm rule 5: no time or status claim about the application.
+_WARM_STATUS_RE = re.compile(
+    r"\b(?:yesterday|today|recently|last\s+(?:week|month|year)|ago|monday|tuesday|wednesday|thursday|"
+    r"friday|saturday|sunday|shortlist\w*|selected|reviewed|screened|cleared|passed|next\s+round|"
+    r"stood\s+out|impress\w*|strong\s+match|great\s+fit|perfect\s+fit)\b", re.I)
+#: Rule 6 (both): no pay, place or time.
+_PAY_PLACE_RE = re.compile(r"\b(?:salary|pay|ctc|lakh|package|location|office|shift|timing\w*)\b", re.I)
+#: Reactivation rule 3: the role has opened again.
+_REOPEN_RE = re.compile(r"\b(?:again|re-?open\w*|opened?\s+up)\b", re.I)
+#: Reactivation (K1): the earlier-contact phrase.
+_EARLIER_CONTACT_RE = re.compile(r"\b(?:in\s+touch|earlier|before|previously)\b", re.I)
+#: Reactivation rule 5: no history claim beyond "in touch earlier".
+_HISTORY_CLAIM_RE = re.compile(
+    r"\b(?:spoke|spoken|talked|called\s+you|last\s+time|previous\s+(?:call|conversation|interview|"
+    r"application)|interview\w*|rounds?|reject\w*|shortlist\w*|offer\w*|didn'?t\s+work\s+out|ended|ago|"
+    r"last\s+(?:week|month|year)|months?|weeks?|years?|stood\s+out|impress\w*)\b", re.I)
+_DIGIT_RE = re.compile(r"\d")
+#: Rule 7: words, not counting the role title.
+PITCH_MAX_WORDS = 50
+
+
+def _without_role_and_company(text: Any, role_title: Any) -> str:
+    """The text with the exact role title and "Interview Kickstart" removed, so
+    the company name never trips ``interview\\w*`` and a role title with a digit
+    or a listed word ("SDE 2", "Night Shift Advisor") never forces a fallback."""
+    out = " ".join(str(text or "").split())
+    role = _one_line(role_title)
+    if role:
+        out = re.sub(re.escape(role), " ", out, flags=re.I)
+    return re.sub(r"\binterview\s+kickstart\b", " ", out, flags=re.I)
+
+
+def _pitch_shape_ok(text: Any, role_title: Any) -> bool:
+    """Rules 1, 2 and 7 (as the cold line): the role verbatim, no greeting, one
+    closed question, last; at most PITCH_MAX_WORDS words besides the role."""
+    import phone  # noqa: PLC0415 — the role / greeting / question-act checks
+
+    raw = str(text or "")
+    if not phone.phone_role_opening_faithful(raw, role_title) or phone.phone_role_opening_greets(raw):
+        return False
+    if phone.phone_generated_question_act_count(raw) != 1 or raw.count("?") != 1:
+        return False
+    if not _CLOSED_QUESTION_RE.search(raw.strip()):
+        return False
+    return len(_without_role_and_company(raw, role_title).split()) <= PITCH_MAX_WORDS
+
+
+def warm_pitch_clean(text: Any, role_title: Any) -> bool:
+    """The warm pitch passes every rule (any miss -> the fixed line)."""
+    if not _pitch_shape_ok(text, role_title):
+        return False
+    raw = str(text or "")
+    if not _APPLICATION_WORD_RE.search(raw) or _NON_APPLY_SOURCE_RE.search(raw):
+        return False
+    rest = _without_role_and_company(raw, role_title)
+    return not (_WARM_STATUS_RE.search(rest) or _DIGIT_RE.search(rest) or _PAY_PLACE_RE.search(rest))
+
+
+def reactivation_pitch_clean(text: Any, role_title: Any) -> bool:
+    """The reactivation pitch passes every rule (any miss -> the fixed line)."""
+    if not _pitch_shape_ok(text, role_title):
+        return False
+    raw = str(text or "")
+    if not _REOPEN_RE.search(raw) or not _EARLIER_CONTACT_RE.search(raw) or has_source_claim(raw):
+        return False
+    rest = _without_role_and_company(raw, role_title)
+    return not (_HISTORY_CLAIM_RE.search(rest) or _DIGIT_RE.search(rest) or _PAY_PLACE_RE.search(rest))
+
+
+def has_history_claim(text: Any, role_title: Any = None) -> bool:
+    """Simulator check: a history claim beyond "in touch earlier" (role and company removed)."""
+    rest = _without_role_and_company(text, role_title)
+    return bool(_HISTORY_CLAIM_RE.search(rest))
+
+
+# ── the other model-worded turns per type ───────────────────────────────
+
+_COLD_WHO_SENTENCE = (
+    "If they ask "
+    "who you are or how you got their number or profile: you are Christy, and the hiring team at "
+    "Interview Kickstart wanted to speak with them because their background stood out for this role; "
+    "you don't have the details of how their profile reached the team, and the team can tell them. "
+)
+_COLD_ANSWER_ASK = (
+    "Then ask once more, "
+    "in a few words, whether they would like to go ahead with it."
+)
+
+WARM_DECISION_FALLBACK_TEXT = "Are you still interested in taking this further?"
+WARM_SILENCE_NUDGE_TEXT = "Are you still there? " + WARM_DECISION_FALLBACK_TEXT
+REACTIVATION_DECISION_FALLBACK_TEXT = "Would you like to be considered for this role?"
+REACTIVATION_SILENCE_NUDGE_TEXT = "Are you still there? " + REACTIVATION_DECISION_FALLBACK_TEXT
+
+WARM_ANSWER_INSTRUCTION = _swap_rule(_replace_once(_replace_once(
+    INTEREST_ANSWER_INSTRUCTION, _COLD_WHO_SENTENCE,
+    "If they ask who you are or how you got their number: you are Christy, and the hiring team at "
+    "Interview Kickstart is following up on their application for this role; you don't have more details "
+    "of it, and the team can go through it with them. "),
+    _COLD_ANSWER_ASK,
+    "Then ask once more, in a few words, whether they are still interested in taking this further."),
+    WARM_RULE)
+REACTIVATION_ANSWER_INSTRUCTION = _swap_rule(_replace_once(_replace_once(
+    INTEREST_ANSWER_INSTRUCTION, _COLD_WHO_SENTENCE,
+    "If they ask who you are, how you got their number, which role it was before, what happened last "
+    "time, or why you are calling again: you are Christy; Interview Kickstart was in touch with them "
+    "earlier about an opportunity, this role has opened up again, and the team wanted to check whether "
+    "they would like to be considered for it; you don't have the details of the earlier contact, and the "
+    "team can go through it with them. "),
+    _COLD_ANSWER_ASK,
+    "Then ask once more, in a few words, whether they would like to be considered for this role."),
+    REACTIVATION_RULE)
+
+WARM_DECIDE_INSTRUCTION = _swap_rule(INTEREST_DECIDE_INSTRUCTION, WARM_RULE)
+WARM_REASK_INSTRUCTION = _swap_rule(INTEREST_REASK_INSTRUCTION, WARM_RULE)
+WARM_CLARIFY_INSTRUCTION = _swap_rule(INTEREST_CLARIFY_INSTRUCTION, WARM_RULE)
+WARM_CLARIFY_REASK_INSTRUCTION = _swap_rule(INTEREST_CLARIFY_REASK_INSTRUCTION, WARM_RULE)
+WARM_DECLINED_CLOSE_INSTRUCTION = _swap_rule(INTEREST_DECLINED_CLOSE_INSTRUCTION, WARM_RULE)
+REACTIVATION_DECIDE_INSTRUCTION = _swap_rule(INTEREST_DECIDE_INSTRUCTION, REACTIVATION_RULE)
+REACTIVATION_REASK_INSTRUCTION = _swap_rule(INTEREST_REASK_INSTRUCTION, REACTIVATION_RULE)
+REACTIVATION_CLARIFY_INSTRUCTION = _swap_rule(INTEREST_CLARIFY_INSTRUCTION, REACTIVATION_RULE)
+REACTIVATION_CLARIFY_REASK_INSTRUCTION = _swap_rule(INTEREST_CLARIFY_REASK_INSTRUCTION, REACTIVATION_RULE)
+REACTIVATION_DECLINED_CLOSE_INSTRUCTION = _swap_rule(INTEREST_DECLINED_CLOSE_INSTRUCTION, REACTIVATION_RULE)
+
+
+def warm_yes_turn_rider() -> str:
+    """MODEL: the acknowledgement before question 1 after a warm yes."""
+    return _swap_rule(yes_turn_rider(), WARM_RULE)
+
+
+def reactivation_yes_turn_rider() -> str:
+    """MODEL: the acknowledgement before question 1 after a reactivation yes."""
+    return _swap_rule(yes_turn_rider(), REACTIVATION_RULE)
+
+
+# ── warm: "I didn't apply" (the damage limiter, design 6.4) ─────────────
+
+_DENIES_APPLYING_RE = re.compile(
+    r"\b(?:didn'?t|did\s+not|never|haven'?t|have\s+not|hadn'?t|had\s+not|not)\s+(?:even\s+|ever\s+|really\s+)?"
+    r"(?:appl(?:y|ied)\b|sen[dt]\s+(?:an?\s+|any\s+|my\s+)?(?:application|cv|resume)\b|"
+    r"submit(?:ted)?\s+(?:an?\s+|any\s+)?application\b|put\s+in\s+(?:an?\s+|any\s+)?application\b)"
+    r"|\bno\s+application\b"
+    r"|\bappl(?:y|ied)\s+(?:hi\s+|to\s+|bhi\s+)?nahi(?:n)?\b"
+    # review round 1 (B1): the soft denials.
+    r"|\b(?:don'?t|do\s+not)\s+think\s+i\s+(?:ever\s+|even\s+)?(?:appl(?:y|ied)|sent|submitted)\b"
+    r"|\b(?:don'?t|do\s+not|can'?t|cannot)\s+(?:remember|recall)\s+(?:ever\s+)?(?:applying|any\s+application)\b"
+    r"|\bappl(?:y|ied)\W+no\b[\s,.]*i\s+(?:didn'?t|did\s+not|haven'?t|have\s+not|never)\b"
+    r"|\bappl(?:y|ied)\b[^.!?]{0,12}[?.!]\s*(?:no\W+)?i\s+never\s+did\b", re.I)
+#: K2: "I haven't applied anywhere ELSE" / "to any OTHER company" is not a denial.
+_DENIAL_EXCLUDE_AFTER_RE = re.compile(r"\b(?:else|other|others)\b", re.I)
+
+
+def denies_applying(text: Any) -> bool:
+    """The candidate says they did not apply (English and Hinglish). Deterministic.
+
+    A denial followed in the same reply by "else" / "other" ("I haven't applied
+    anywhere else") is not one."""
+    raw = " ".join(str(text or "").lower().replace("’", "'").split())
+    match = _DENIES_APPLYING_RE.search(raw)
+    if not match:
+        return False
+    return not _DENIAL_EXCLUDE_AFTER_RE.search(raw[match.end():])
+
+
+def mentions_applying(text: Any) -> bool:
+    """Review round 1 (B2): the reply names an application at all (the safety net
+    for a judge ``wrong_person`` reading on a warm call)."""
+    return bool(_APPLICATION_WORD_RE.search(str(text or "")))
+
+
+def warm_denial_instruction(role_title: Any) -> str | None:
+    """MODEL: the correction turn after "I didn't apply" (the cold pitch's content after an apology)."""
+    role = _one_line(role_title)
+    if not role:
+        return None
+    return (
+        "The candidate says they did not apply. Apologise briefly for the mix-up and do not argue or repeat "
+        f"that they applied. Say this call is about the \"{role}\" role at Interview Kickstart and that their "
+        "background stood out to the hiring team for this role, then ask ONE question: whether they would be "
+        "interested in taking this further." + SOURCE_NEUTRAL_RULE
+    )
+
+
+def warm_denial_text(role_title: Any) -> str | None:
+    """FIXED fallback of the correction turn."""
+    role = _one_line(role_title)
+    if not role:
+        return None
+    return (
+        f"Sorry about the mix-up. This is about the {role} role at Interview Kickstart, and your background "
+        "stood out to our hiring team for this role. Would you be interested in taking this further?"
+    )
+
+
+#: The outro rider when the denial comes with an explicit no.
+WARM_DENIAL_CLOSE_RIDER = " Apologise briefly for the mix-up first."
+
+
+# ── one record per type ─────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class OpenerTexts:
+    opener: str
+    pitch_instruction: Callable[[Any], str | None]
+    pitch_text: Callable[[Any], str | None]
+    pitch_clean: Callable[[Any, Any], bool]
+    rule: str
+    answer_instruction: str
+    decide_instruction: str
+    reask_instruction: str
+    clarify_instruction: str
+    clarify_reask_instruction: str
+    declined_close_instruction: str
+    decision_fallback: str
+    silence_nudge: str
+    yes_rider: Callable[[], str]
+
+
+COLD_TEXTS = OpenerTexts(
+    opener=COLD,
+    pitch_instruction=interest_line_instruction,
+    pitch_text=interest_line_text,
+    pitch_clean=interest_line_clean,
+    rule=SOURCE_NEUTRAL_RULE,
+    answer_instruction=INTEREST_ANSWER_INSTRUCTION,
+    decide_instruction=INTEREST_DECIDE_INSTRUCTION,
+    reask_instruction=INTEREST_REASK_INSTRUCTION,
+    clarify_instruction=INTEREST_CLARIFY_INSTRUCTION,
+    clarify_reask_instruction=INTEREST_CLARIFY_REASK_INSTRUCTION,
+    declined_close_instruction=INTEREST_DECLINED_CLOSE_INSTRUCTION,
+    decision_fallback=INTEREST_DECISION_FALLBACK_TEXT,
+    silence_nudge=INTEREST_SILENCE_NUDGE_TEXT,
+    yes_rider=yes_turn_rider,
+)
+WARM_TEXTS = OpenerTexts(
+    opener=WARM,
+    pitch_instruction=warm_pitch_instruction,
+    pitch_text=warm_pitch_text,
+    pitch_clean=warm_pitch_clean,
+    rule=WARM_RULE,
+    answer_instruction=WARM_ANSWER_INSTRUCTION,
+    decide_instruction=WARM_DECIDE_INSTRUCTION,
+    reask_instruction=WARM_REASK_INSTRUCTION,
+    clarify_instruction=WARM_CLARIFY_INSTRUCTION,
+    clarify_reask_instruction=WARM_CLARIFY_REASK_INSTRUCTION,
+    declined_close_instruction=WARM_DECLINED_CLOSE_INSTRUCTION,
+    decision_fallback=WARM_DECISION_FALLBACK_TEXT,
+    silence_nudge=WARM_SILENCE_NUDGE_TEXT,
+    yes_rider=warm_yes_turn_rider,
+)
+REACTIVATION_TEXTS = OpenerTexts(
+    opener=REACTIVATION,
+    pitch_instruction=reactivation_pitch_instruction,
+    pitch_text=reactivation_pitch_text,
+    pitch_clean=reactivation_pitch_clean,
+    rule=REACTIVATION_RULE,
+    answer_instruction=REACTIVATION_ANSWER_INSTRUCTION,
+    decide_instruction=REACTIVATION_DECIDE_INSTRUCTION,
+    reask_instruction=REACTIVATION_REASK_INSTRUCTION,
+    clarify_instruction=REACTIVATION_CLARIFY_INSTRUCTION,
+    clarify_reask_instruction=REACTIVATION_CLARIFY_REASK_INSTRUCTION,
+    declined_close_instruction=REACTIVATION_DECLINED_CLOSE_INSTRUCTION,
+    decision_fallback=REACTIVATION_DECISION_FALLBACK_TEXT,
+    silence_nudge=REACTIVATION_SILENCE_NUDGE_TEXT,
+    yes_rider=reactivation_yes_turn_rider,
+)
+
+
+def opener_texts(opener: Any) -> OpenerTexts:
+    """The texts for this opener; anything but warm / reactivation is the cold bot."""
+    if opener == WARM:
+        return WARM_TEXTS
+    if opener == REACTIVATION:
+        return REACTIVATION_TEXTS
+    return COLD_TEXTS
+
+
+def opener_schema(opener: Any, interest_return: bool) -> dict[str, str]:
+    """A13: the ``schema`` override for warm / reactivation (``pitch_warm``,
+    ``return_check_warm`` and the reactivation pair); empty for cold and no
+    opener, so their line stays ``call_summary`` exactly (K3.5). The log
+    sanitizer admits no new key, so the type rides on ``schema``."""
+    if opener not in (WARM, REACTIVATION):
+        return {}
+    return {"schema": f"{'return_check' if interest_return else 'pitch'}_{opener}"}
+
+
+def opener_call_summary(*, opener: Any, interest_return: bool, consent_availability: bool) -> dict[str, str]:
+    """A13 with the type: ``call_summary`` plus ``opener_schema``."""
+    return call_summary(interest_on=opener is not None, interest_return=interest_return,
+                        consent_availability=consent_availability) | opener_schema(opener, interest_return)
+
+
+def gate_opener_kwargs(opener: Any) -> dict[str, str]:
+    """The extra ``run_phone_gate`` argument for this opener: warm / reactivation
+    only, so a cold or untyped call passes exactly today's arguments."""
+    return {"opener_type": opener} if opener in (WARM, REACTIVATION) else {}

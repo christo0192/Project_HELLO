@@ -56,6 +56,10 @@ describe('phone worker-context fence', () => {
       { table: 'roles', method: 'select', args: ['interest_check'] },
       { table: 'roles', method: 'eq', args: ['id', 'role-1'] },
       { table: 'roles', method: 'maybeSingle', args: [] },
+      // 0169: the bot type, on its own fail-soft read (absent value: no key).
+      { table: 'roles', method: 'select', args: ['bot_type'] },
+      { table: 'roles', method: 'eq', args: ['id', 'role-1'] },
+      { table: 'roles', method: 'maybeSingle', args: [] },
     ]);
   });
 });

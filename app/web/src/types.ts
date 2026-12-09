@@ -196,6 +196,11 @@ export interface Role {
    * that predate the column (treated as off).
    */
   interest_check?: boolean;
+  /**
+   * 0169: the phone bot type, chosen first in the agent editor. null / absent =
+   * not chosen (today's call). `interest_check` mirrors (bot_type === 'cold').
+   */
+  bot_type?: BotType | null;
   is_active: boolean;
   created_at: string;
   /**
@@ -286,11 +291,46 @@ export interface RoleDeleteResult {
   sessions?: number;
 }
 
+/** 0169: the three phone bot types. */
+export type BotType = 'cold' | 'warm' | 'reactivation';
+
+/**
+ * 0169: one place for the bot type names and who each one is for. `forWhom` is
+ * the one line the agent editor shows under each type.
+ */
+export const BOT_TYPES: ReadonlyArray<{ value: BotType; label: string; forWhom: string }> = [
+  {
+    value: 'cold',
+    label: 'Cold calling',
+    forWhom:
+      "For sourced candidates who may not know Interview Kickstart. Christy says why she is calling and asks if they're interested; she never says they applied.",
+  },
+  {
+    value: 'warm',
+    label: 'Warm calling',
+    forWhom:
+      "For candidates who applied to Interview Kickstart. Christy thanks them for applying and asks if they're still interested in taking it further.",
+  },
+  {
+    value: 'reactivation',
+    label: 'Reactivation',
+    forWhom:
+      "For candidates we were in touch with before, for a role that has opened again. Christy says the role has opened up again and asks if they'd like to be considered.",
+  },
+];
+
+/** 0169: the label of a bot type, or the "not chosen" words. */
+export function botTypeLabel(value: BotType | null | undefined): string {
+  return BOT_TYPES.find((t) => t.value === value)?.label ?? 'Bot type not chosen';
+}
+
 export interface RoleInput {
   title: string;
   agent_name?: string | null;
   /** 0168: sent only when it changed, so an API without the column never sees it. */
   interest_check?: boolean;
+  /** 0169: sent only when it changed (the server derives interest_check from it). */
+  bot_type?: BotType | null;
   jd: string;
   required_skills: string[];
   screening_template: ScreeningQuestion[];

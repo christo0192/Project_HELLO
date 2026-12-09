@@ -592,7 +592,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     # The interest-check scenarios: the agent's flag reaches the worker the way
     # production's pre-call worker context does (None otherwise: corpus unchanged).
     instruction_context = None
-    if (getattr(call, "worker_context", None) or {}).get("interest_check") is True:
+    scenario_context = getattr(call, "worker_context", None) or {}
+    if scenario_context.get("interest_check") is True or scenario_context.get("bot_type") is not None:
         import persistence as persistence_ctx  # noqa: PLC0415
 
         instruction_context = persistence_ctx.WorkerContext(
@@ -600,8 +601,10 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             candidate_name=None, room_name=ROOM_NAME, status="in_progress",
             role_title=call.worker_context.get("role_title") or getattr(call, "role_title", None),
             role_focus=call.worker_context.get("role_focus"),
-            interest_check=True,
+            interest_check=call.worker_context.get("interest_check") is True,
             interest_callback_leg=call.worker_context.get("interest_callback_leg") is True,
+            # 0169: the agent's bot type, as production's worker context carries it.
+            bot_type=call.worker_context.get("bot_type"),
         )
     leg_kwargs = {"instruction_context": instruction_context} if instruction_context is not None else {}
     api = StrictPhoneApi(phone, attempt_id=ATTEMPT_ID, session_id=SESSION_ID, plan=plan, context=context,

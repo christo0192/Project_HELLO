@@ -3045,6 +3045,96 @@ paths:
               schema:
                 $ref: '#/components/schemas/SimpleError'
 
+  /api/roles/{id}/duplicate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [roles]
+      operationId: duplicateRole
+      summary: Duplicate an agent (interviewer+; interviewer must own the source)
+      description: "0169. Copies the agent's questions, job description, required skills, interviewer instructions, bot type and active scorecard (a frozen snapshot with new ids) into a new active agent named '<agent> (copy)', owned by the caller. Ashby job mappings, candidates, calls and every other row that points at the source are never copied. If the scorecard copy fails the new agent is removed and the answer is 500."
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '201':
+          description: The new agent row.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          description: Request validation failed (the body must be empty).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '401':
+          description: Unauthenticated.
+        '403':
+          description: Insufficient role.
+        '404':
+          description: No such agent, or not one this caller owns.
+        '409':
+          description: R1 role-play agents cannot be duplicated.
+        '500':
+          description: The scorecard could not be copied.
+  /api/roles/{id}/archive:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [roles]
+      operationId: archiveRole
+      summary: Archive an agent (interviewer+; interviewer must own it)
+      description: "0169. Sets is_active false and nothing else: candidates, calls, engagements and Ashby links are untouched, and un-archive is PUT {is_active: true}. Refused while a live Ashby mapping names the agent (nothing on the dial path reads is_active, so archiving a mapped agent would not stop its calls). Idempotent."
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Archived (or already archived).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [outcome]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [archived]
+        '400':
+          description: Request validation failed (the body must be empty).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '401':
+          description: Unauthenticated.
+        '403':
+          description: Insufficient role.
+        '404':
+          description: No such agent, or not one this caller owns.
+        '409':
+          description: Mapped to a live Ashby job, or an R1 role-play agent. Nothing was changed.
   /api/roles/{id}:
     delete:
       tags: [roles]
@@ -13506,7 +13596,12 @@ components:
       properties:
         interest_check:
           type: boolean
-          description: "0168: the phone opening interest check for this agent. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+          description: "0168: the phone opening interest check for this agent. Since 0169 it is derived from bot_type (true exactly when bot_type is cold, kept in step by a database trigger) and kept for older clients; a client that writes it is mapped onto bot_type. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          nullable: true
+          description: "0169: the phone bot type, chosen first in the agent editor. cold = sourced candidates (the PR #538 opener); warm = candidates who applied (thanks them for applying, asks whether they are still interested); reactivation = candidates Interview Kickstart was in touch with before, for a role that has opened up again. null = not chosen (today's call). Omit the key to leave it untouched; R1 role-play agents never carry one (400)."
         agent_name:
           type: string
           maxLength: 80
@@ -14372,7 +14467,11 @@ components:
           description: "0168, phone rooms only: the agent's opening interest check (false when the role, the column or the read is absent)."
         interest_callback_leg:
           type: boolean
-          description: "0168, sent only with interest_check true: this leg is a callback the candidate asked for, so the opener asks a short 'is now a good time?' check instead of the full interest line."
+          description: "0168, sent only when an opener runs (interest_check true, or 0169 bot_type warm / reactivation): this leg is a callback the candidate asked for, so the opener asks a short 'is now a good time?' check instead of the full pitch line."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          description: "0169, phone rooms only, sent only when chosen: the agent's phone bot type. An absent key is not chosen (today's call)."
       additionalProperties: false
 
     WorkerContextResponse:
@@ -16181,7 +16280,12 @@ components:
       properties:
         interest_check:
           type: boolean
-          description: "0168: the phone opening interest check for this agent. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+          description: "0168: the phone opening interest check for this agent. Since 0169 it is derived from bot_type (true exactly when bot_type is cold, kept in step by a database trigger) and kept for older clients; a client that writes it is mapped onto bot_type. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          nullable: true
+          description: "0169: the phone bot type, chosen first in the agent editor. cold = sourced candidates (the PR #538 opener); warm = candidates who applied (thanks them for applying, asks whether they are still interested); reactivation = candidates Interview Kickstart was in touch with before, for a role that has opened up again. null = not chosen (today's call). Omit the key to leave it untouched; R1 role-play agents never carry one (400)."
         agent_name:
           type: string
           maxLength: 80
@@ -16207,7 +16311,12 @@ components:
       properties:
         interest_check:
           type: boolean
-          description: "0168: the phone opening interest check for this agent. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+          description: "0168: the phone opening interest check for this agent. Since 0169 it is derived from bot_type (true exactly when bot_type is cold, kept in step by a database trigger) and kept for older clients; a client that writes it is mapped onto bot_type. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          nullable: true
+          description: "0169: the phone bot type, chosen first in the agent editor. cold = sourced candidates (the PR #538 opener); warm = candidates who applied (thanks them for applying, asks whether they are still interested); reactivation = candidates Interview Kickstart was in touch with before, for a role that has opened up again. null = not chosen (today's call). Omit the key to leave it untouched; R1 role-play agents never carry one (400)."
         agent_name:
           type: string
           maxLength: 80

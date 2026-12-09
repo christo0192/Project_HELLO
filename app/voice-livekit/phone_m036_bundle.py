@@ -135,6 +135,9 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     # Addendum 1 W2: the availability consent line on EVERY phone call
     # ("off" = today's consent line and reading, byte for byte).
     ("PHONE_CONSENT_AVAILABILITY", "on"),
+    # 0169 phone bot types: the warm and reactivation openers ("off" = a warm
+    # or reactivation agent gets today's call; cold is not affected).
+    ("PHONE_BOT_TYPE_OPENERS", "on"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move
