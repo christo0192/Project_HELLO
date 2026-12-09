@@ -4,9 +4,9 @@
 -- Every assertion RAISEs on violation, so ON_ERROR_STOP makes psql exit
 -- non-zero and the harness fails.
 --
--- WHY THE CAP VALUE IS OVERRIDDEN MID-SUITE: the shipped ceiling is 500
--- (0135; 0132 shipped 250, 0094 shipped 50). Proving the BOUNDARY at 500
--- would need 500 eligible engagements — the
+-- WHY THE CAP VALUE IS OVERRIDDEN MID-SUITE: the shipped ceiling is 1000
+-- (0170; 0135 shipped 500, 0132 shipped 250, 0094 shipped 50). Proving the BOUNDARY at 1000
+-- would need 1000 eligible engagements — the
 -- per-engagement `uq_phone_attempts_one_per_ist_day` index forbids
 -- stacking same-day cold calls onto fewer. The value and the logic are
 -- separable, so this suite proves the shipped VALUE directly (A1), then
@@ -61,10 +61,10 @@ begin
     raise exception 'fleet94: fixtures c and e must share a line for the ownership tests';
   end if;
 
-  -- ── A1. The SHIPPED ceiling (0135 raised it from 0132's 250) ────────
+  -- ── A1. The SHIPPED ceiling (0170 raised it from 0135's 500) ────────
   v_shipped_cap := screening_v2.phone_max_daily_dials();
-  if screening_v2.phone_max_daily_dials() <> 500 then
-    raise exception 'fleet94 A1: shipped phone_max_daily_dials() is %, expected 500 (0135)',
+  if screening_v2.phone_max_daily_dials() <> 1000 then
+    raise exception 'fleet94 A1: shipped phone_max_daily_dials() is %, expected 1000 (0170)',
       screening_v2.phone_max_daily_dials();
   end if;
 

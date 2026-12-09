@@ -118,6 +118,8 @@ describe('0140 shape', () => {
       '0168_phone_interest_check.sql',
       // 0169_phone_bot_types.sql (phone bot types) adds roles.bot_type, two checks and its sync trigger on roles; it touches none of these tables.
       '0169_phone_bot_types.sql',
+      // 0170_phone_fleet_daily_cap_1000.sql redeclares only the phone_max_daily_dials() constant; it touches none of these tables.
+      '0170_phone_fleet_daily_cap_1000.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
