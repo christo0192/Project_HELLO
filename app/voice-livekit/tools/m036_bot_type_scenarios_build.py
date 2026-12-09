@@ -36,6 +36,7 @@ PITCH = {
 ANSWERED = "Sure, happy to help with that."
 DENIAL_LINE = pi.warm_denial_text(ROLE)
 DENIAL_CONSENT = "Yes, go ahead, though I never applied for anything."
+CONSENT_REASK = "Sorry, I didn't quite catch that. Is it okay if we carry on with this recorded call?"
 
 # name -> (bot_type, interest replies, question replies ({} = full answers, None = the call ends
 #          at the opener), expect, deterministic, extras)
@@ -89,7 +90,7 @@ SCENARIOS: dict[str, tuple] = {
     "bt-18-warm-denial-at-consent": ("warm", ["Yes, sure."], {},
                                      {"ending": "questions", "decisions": ["warm_downgraded", "interested"],
                                       "pitch": "cold", "applied_only_in_pitch": True}, False,
-                                     {"consent_reply": DENIAL_CONSENT}),
+                                     {"consent_reply": DENIAL_CONSENT, "consent_reask_reply": "Yes."}),
     "bt-19-not-chosen-baseline": (None, [], {}, {"ending": "questions", "no_opener": True}, True, {}),
     "bt-20-cold-regression": ("cold", ["Yes, sure."], {},
                               {"ending": "questions", "decisions": ["interested"], "pitch": "cold"}, True, {}),
@@ -106,6 +107,10 @@ def build_source(name: str, plan: list[dict]) -> dict:
     gate = list(cf.GATE)
     if extra.get("consent_reply"):
         gate[3] = ("candidate", extra["consent_reply"])
+    if extra.get("consent_reask_reply"):
+        # Review round 2 (B3): the consent reader re-asks after the first reply and a
+        # real caller then says a plain yes; the downgrade must still see the denial.
+        gate += [("bot", CONSENT_REASK), ("candidate", extra["consent_reask_reply"])]
     turns = [{"speaker": s, "text": t, "gate": True} for s, t in gate]
     if bot_type is not None:
         first = pi.interest_return_text(ROLE) if extra.get("callback") else PITCH[

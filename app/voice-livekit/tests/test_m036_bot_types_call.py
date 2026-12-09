@@ -61,13 +61,16 @@ class _Gate(unittest.IsolatedAsyncioTestCase):
     setUp = GateGreetingAndInterestLine.setUp
     gate = GateGreetingAndInterestLine.gate
 
-    async def spoken_for(self, leg, *, consent_reply=None, model=None):
+    async def spoken_for(self, leg, *, consent_reply=None, model=None, consent_replies=None):
         h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
         extra = dict(leg["gate"])
         if model is not None:
             extra["speak_interest_line"] = model
         if consent_reply is not None:
             extra["consent_reply_out"] = [consent_reply]
+        if consent_replies is not None:
+            # every reply the consent reader consumed, in order (the last one granted)
+            extra["consent_reply_out"] = list(consent_replies)
         result, prefetch = await self.gate(h, **extra)
         return {
             "spoken": list(h.spoken),
@@ -203,6 +206,40 @@ class TestGateWarmAndReactivation(_Gate):
         got = await self.spoken_for(_leg(False, pi.WARM), consent_reply="Yes, I applied last week, go ahead.")
         self.assertIn(pi.warm_pitch_text(ROLE), got["spoken"])
         self.assertEqual(got["opener_type"], pi.WARM)
+
+    async def test_a_denial_in_an_earlier_consent_reply_downgrades_too(self):
+        # Review round 2 (B3): the denial was in the first reply (read as unclear,
+        # re-asked); consent was granted on a plain "Yes." afterwards.
+        model = mock.AsyncMock(return_value="(warm model line)")
+        with patch.object(phone, "_log") as log:
+            got = await self.spoken_for(
+                _leg(False, pi.WARM), model=model,
+                consent_replies=["Yes, go ahead, though I never applied for anything.", "Yes."])
+        model.assert_not_awaited()
+        self.assertIn(pi.interest_line_text(ROLE), got["spoken"])
+        self.assertNotIn(pi.warm_pitch_text(ROLE), got["spoken"])
+        self.assertIsNone(got["opener_type"], "the coordinator starts in cold")
+        cats = [c.kwargs.get("error_category") for c in log.info.call_args_list
+                if c.kwargs.get("error_type") == "phone_interest"]
+        self.assertEqual(cats.count("warm_downgraded"), 1)
+
+    async def test_a_denial_only_in_the_granting_reply_still_downgrades(self):
+        got = await self.spoken_for(_leg(False, pi.WARM),
+                                    consent_replies=["Sorry?", "Okay, go ahead, though I never applied."])
+        self.assertIn(pi.interest_line_text(ROLE), got["spoken"])
+        self.assertNotIn(pi.warm_pitch_text(ROLE), got["spoken"])
+
+    async def test_no_denial_in_any_consent_reply_keeps_the_warm_pitch(self):
+        got = await self.spoken_for(_leg(False, pi.WARM), consent_replies=["Sorry, what?", "Yes, go ahead."])
+        self.assertIn(pi.warm_pitch_text(ROLE), got["spoken"])
+        self.assertEqual(got["opener_type"], pi.WARM)
+
+    async def test_cold_and_reactivation_ignore_earlier_consent_denials(self):
+        replies = ["Yes, go ahead, though I never applied for anything.", "Yes."]
+        cold = await self.spoken_for(_leg(True, pi.COLD), consent_replies=replies)
+        self.assertEqual(cold, await self.spoken_for(_today(True), consent_replies=replies))
+        react = await self.spoken_for(_leg(False, pi.REACTIVATION), consent_replies=replies)
+        self.assertIn(pi.reactivation_pitch_text(ROLE), react["spoken"])
 
     async def test_reactivation_ignores_a_denial_at_consent(self):
         got = await self.spoken_for(_leg(False, pi.REACTIVATION), consent_reply="I never applied, okay.")

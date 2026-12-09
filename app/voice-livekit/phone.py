@@ -10130,8 +10130,12 @@ async def run_phone_gate(
             opener_type if opener_type in (phone_interest.WARM, phone_interest.REACTIVATION) else None
         ) if interest_role is not None else None
         warm_downgraded = False
-        if (gate_opener == phone_interest.WARM and consent_reply
-                and phone_interest.denies_applying(consent_reply)):
+        # Review round 2 (B3): EVERY reply heard at the consent step of this call
+        # (the first one, replies to re-asks and to the availability clarifier),
+        # not only the one that granted consent.
+        if gate_opener == phone_interest.WARM and any(
+                isinstance(reply, str) and phone_interest.denies_applying(reply)
+                for reply in (consent_reply_out or ())):
             gate_opener = None
             warm_downgraded = True
             _log.info("unknown_event", error_type="phone_interest", error_category="warm_downgraded")
