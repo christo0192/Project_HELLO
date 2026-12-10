@@ -5129,17 +5129,39 @@ changes: every bot is created with exactly the body above.
   the mixed MP4 exactly as today (`r1/<round>/<session>/meet-video.mp4`) and then deletes the bot's
   media at Recall with `delete_media`, which removes Recall's separate per-participant files too.
 - **The staff-trial marker.** On the Meet bookings page (`/interviews/meet-bookings`), admins see a
-  "Staff trial" switch on each booking that has no interview bot yet (status Booked, Blocked, "No
-  matching candidate" or "Scheduler not matched"). It is audited (`audit_events`, action
-  `resource_update`, target type `r1_meet_booking_staff_trial`, the booking id and the new value). Once
-  the bot exists the switch is gone (the API answers 409 `staff_trial_locked`), because a bot records
-  what it was created with. The cell then says "Staff trial" and what the bot records ("Video shows the
-  candidate only" or "Video shows the usual speaker view"). Viewers and interviewers do not see it.
-- **Timing (important).** A booking normally gets its bot seconds after it is made, so the switch is
-  only there for a moment. To be sure a staff booking is marked before its bot is created, use a
-  booking whose bot has not been created yet (for example one held as Blocked), or ask the
-  orchestrator for the follow-up that lets the marker replace a not-yet-dispatched bot. Always check
-  the cell afterwards: "Video shows the candidate only" is the proof.
+  "Staff trial" switch on each booking. It is audited once per real change (`audit_events`, action
+  `resource_update`, target type `r1_meet_booking_staff_trial`, the booking id, the new value and
+  whether the bot was replaced). Viewers and interviewers do not see it.
+  - **No bot yet** (Booked, Blocked, "No matching candidate", "Scheduler not matched"): the marker is
+    stored; the bot reads it when it is created.
+  - **Bot scheduled, not yet sent to the call** ("Lexy scheduled"), more than 30 minutes before the
+    slot (the public move's cutoff, `R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES`): with
+    `R1_MEET_VIDEO_SOURCE=staff` and video on, a change that alters what that bot records REPLACES it,
+    with the same steps a candidate's move uses: one GET and the DELETE of the bot (only if Recall has
+    not dispatched it), `set_bot('replace')` (a new generation, so the next create has a new
+    Idempotency-Key), the marker on the new generation, then the `ensure_bot` job, which creates the
+    next bot from the booking as it now is. The page says "Saving… the interview bot may be replaced."
+    and then "The interview bot is being replaced with one that records as chosen."; the row reads
+    Booked until the new bot is attached, then "Lexy scheduled" with "Video shows the candidate only".
+    With any other setting (`speaker`, `candidate`, unset, video off) only the marker is stored and
+    the bot is left alone.
+  - **Locked** (the switch is disabled with its reason; the API answers 409 `staff_trial_locked` with
+    `reason`): within 30 minutes of the slot ("The interview is about to start.", `starting_soon`),
+    Recall has already dispatched the bot or the interview is under way (`bot_dispatched`), the
+    booking is over (`finished`), another change came first (`booking_changed`), or no generation is
+    left (`no_generation`). Nothing changes.
+  - **To run a staff trial**: set `R1_MEET_VIDEO_SOURCE=staff`, book the staff call as usual (at least
+    an hour ahead is comfortable), switch "Staff trial" on, and check the cell says "Video shows the
+    candidate only" once the bot is back to "Lexy scheduled".
+  - **If the replace fails part-way** the interview is never lost, and the page shows the truth:
+    Recall unreachable before anything was removed = the old bot and marker stay (the switch says the
+    general error); the DELETE's reply lost = one confirming GET, and if the bot is gone the booking
+    is replaced and a new bot queued that follows the marker as it was (the switch stays as it was;
+    the new bot shows "Video shows the usual speaker view"); the marker could not be written after the
+    replace = the same; another change came first = 409, and the next bot is still queued; the queue
+    unreachable after the marker = the change stands and maintenance re-drives the booking within
+    about 10 minutes (it stays Booked until then). Each failure logs one
+    `r1_meet_staff_trial_replace_failed` line naming the step.
 - **What the booking records.** `r1_meet_bookings.video_source`: `candidate` only when Recall accepted
   the candidate-only body; `speaker` for today's body, after a fallback, or for a bot without video;
   null for bookings from before 0172. Written in the same step that attaches the bot.
@@ -5188,6 +5210,8 @@ Log lines (closed words only):
 | `r1_meet_video_source_invalid` | none | `R1_MEET_VIDEO_SOURCE` is not speaker, staff or candidate: treated as speaker. |
 | `r1_meet_screenshare_layout_invalid` | none | `R1_MEET_SCREENSHARE_LAYOUT` is not beside or overlap: treated as beside. |
 | `r1_meet_integrity_create_rejected` | category, `http_status` | Recall refused the candidate-only body; today's body was sent under `<key>-base`. |
+| `r1_meet_staff_trial_bot_replaced` (info) | `marked` / `unmarked` | A staff-trial change replaced a scheduled bot; the next one is queued. |
+| `r1_meet_staff_trial_replace_failed` | `release_failed`, `release_uncertain`, `replace_refused`, `marker_not_written`, `enqueue_failed`, `recovered`, `recovery_failed` | A step of that replace failed; see "If the replace fails part-way". |
 
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 
