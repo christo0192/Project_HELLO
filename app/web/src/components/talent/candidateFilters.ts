@@ -46,7 +46,7 @@
  */
 
 import type { Candidate, ReviewState } from '../../types';
-import { candidateStatusKey, candidateStatusLabel } from './status';
+import { candidateStatusKey, candidateStatusLabel, candidateStatusMark } from './status';
 import { INTAKE_TYPE_ORDER, RESUME_REVIEW_ORDER } from './ResumeReviewBadge';
 import { PAGE_SIZES } from '../design/Pagination';
 import type { PageSize } from '../design/Pagination';
@@ -513,4 +513,55 @@ export function candidateFunnel(
     label: candidateStatusLabel(status),
     value: counts.get(status) ?? 0,
   }));
+}
+
+/**
+ * The Filters panel's "Stage" column (owner-approved picture "Filter A", 2026-12-10): every status the
+ * list knows, in four groups by what it asks of a recruiter, with the headings the owner saw. The
+ * groups follow the status colour families (`candidateStatusMark`, status.ts): moving is In progress,
+ * ready is Ready, unresolved and danger are Needs a look, closed is Ended. A status added later that is
+ * not listed here falls into the group of its family (`statusStageGroup`).
+ */
+export interface StatusStageGroup {
+  id: 'in_progress' | 'ready' | 'needs_a_look' | 'ended';
+  label: string;
+  statuses: readonly string[];
+}
+
+export const STATUS_STAGE_GROUPS: readonly StatusStageGroup[] = [
+  { id: 'in_progress', label: 'In progress', statuses: ['new', 'queued', 'screening'] },
+  { id: 'ready', label: 'Ready', statuses: ['screened', 'advanced'] },
+  { id: 'needs_a_look', label: 'Needs a look', statuses: ['abandoned_no_answer', 'phone_failed', 'screening_abandoned', 'wrong_number'] },
+  { id: 'ended', label: 'Ended', statuses: ['rejected', 'consent_declined', 'opted_out', 'phone_cancelled'] },
+];
+
+/** The group a status sits in: its listed group, else the group of its colour family. */
+export function statusStageGroup(status: string): StatusStageGroup['id'] {
+  const listed = STATUS_STAGE_GROUPS.find((group) => group.statuses.includes(status));
+  if (listed) return listed.id;
+  const mark = candidateStatusMark(status);
+  if (mark.startsWith('moving')) return 'in_progress';
+  if (mark.startsWith('ready')) return 'ready';
+  if (mark.startsWith('closed')) return 'ended';
+  return 'needs_a_look';
+}
+
+/**
+ * The statuses the panel offers, in order: the same rule the status bar's toggles had. "Abandoned: no
+ * answer" is always offered; the other phone outcomes only when a loaded candidate has one, or a link
+ * selected it.
+ */
+export function offeredStatuses(counts: ReadonlyMap<string, number>, selected: readonly string[]): string[] {
+  return CANDIDATE_STATUS_ORDER.filter(
+    (status) =>
+      status === 'abandoned_no_answer'
+      || !PHONE_OUTCOME_STATUS_KEYS.has(status)
+      || (counts.get(status) ?? 0) > 0
+      || selected.includes(status),
+  );
+}
+
+/** How many choices the Filters panel holds: statuses, recommendations, intake and resume. */
+export function panelFilterCount(filters: CandidateFilters): number {
+  return filters.statuses.length + filters.recommendations.length + filters.intakeType.length + filters.resumeReview.length;
 }

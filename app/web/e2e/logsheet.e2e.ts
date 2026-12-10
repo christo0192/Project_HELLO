@@ -363,7 +363,10 @@ test.describe('colour that carries meaning', () => {
 
   test('the recommendation bar gives Select, Borderline and Reject their families', async ({ app, page }) => {
     await openRoute(app, routeNamed('candidates'));
-    const segment = (key: string) => page.locator(`[data-pipeline-segment="${key}"]`);
+    // The recommendation bar lives in the Filters panel now (owner-approved picture "Filter A").
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Filters' });
+    const segment = (key: string) => panel.locator(`[data-pipeline-segment="${key}"]`);
     for (const [key, token] of [
       ['advance', '--ready'],
       ['hold', '--unresolved'],
@@ -463,14 +466,17 @@ test.describe('focus', () => {
     });
   }
 
-  test('a selected filter chip shows a ring against its own ink fill', async ({ app, page }) => {
+  test('a ticked filter shows a focus ring against the Filters panel', async ({ app, page }) => {
+    // The status chips are checkboxes in the Filters panel now (owner-approved picture "Filter A"): the
+    // selected state is the tick itself, and keyboard focus on it must still show, against the panel.
     await openRoute(app, routeNamed('candidates-filtered'));
-    const chip = page.getByLabel('Filter by status').locator('[aria-pressed="true"]').first();
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Filters' });
+    const chip = panel.getByRole('group', { name: 'Stage' }).getByRole('checkbox', { checked: true }).first();
+    await expect(chip).toBeChecked();
     await tabTo(page, chip);
-    const { fill, shadow } = await chip.evaluate((el) => ({
-      fill: getComputedStyle(el).backgroundColor,
-      shadow: getComputedStyle(el).boxShadow,
-    }));
+    const fill = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const { shadow } = await chip.evaluate((el) => ({ shadow: getComputedStyle(el).boxShadow }));
     const rings = [...shadow.matchAll(/(rgba?\([^)]*\)) 0px 0px 0px (\d+)px/g)]
       .filter((ring) => Number(ring[2]) > 0)
       .map((ring) => ring[1]);

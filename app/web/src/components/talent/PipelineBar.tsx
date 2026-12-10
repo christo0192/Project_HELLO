@@ -96,6 +96,14 @@ export interface PipelineBarProps {
   selectedKeys?: readonly string[];
   /** Rendered after the legend — a caveat, a stage summary, a timestamp. */
   footnote?: ReactNode;
+  /**
+   * `shown` (the default) prints the legend. `hidden` keeps it for assistive tech only, for a slim
+   * strip whose filter lives elsewhere (the Candidates Filters panel): the track still shows its hover
+   * bubbles. `none` draws no legend at all, for a bar whose rows sit right under it as checkboxes.
+   */
+  legend?: 'shown' | 'hidden' | 'none';
+  /** `slim` draws a thinner track (the Candidates stage strip). Same segments, gaps and bubbles. */
+  size?: 'default' | 'slim';
   className?: string;
 }
 
@@ -132,6 +140,8 @@ export function PipelineBar({
   onToggle,
   selectedKeys,
   footnote,
+  legend = 'shown',
+  size = 'default',
   className,
 }: PipelineBarProps) {
   const counted = segments.filter((s) => !s.unavailable);
@@ -210,7 +220,9 @@ export function PipelineBar({
             aria-hidden="true"
             data-pipeline-track=""
             // A real border, not an inset shadow: forced colours keep borders.
-            className="flex h-4 w-full overflow-hidden rounded-control border border-[var(--c-control-border)] bg-[var(--c-surface)] p-0.5"
+            className={`flex w-full overflow-hidden rounded-control border border-[var(--c-control-border)] bg-[var(--c-surface)] ${
+              size === 'slim' ? 'h-2.5 p-px' : 'h-4 p-0.5'
+            }`}
           >
             {drawn.map((s, i) => (
               <span
@@ -270,7 +282,8 @@ export function PipelineBar({
         </div>
       )}
 
-      <LegendShell interactive={interactive} label={label}>
+      {legend !== 'none' && (
+      <LegendShell interactive={interactive} label={label} hidden={legend === 'hidden'}>
         {segments.map((s) => {
           const isOn = selected.has(s.key);
           const body = (
@@ -370,6 +383,7 @@ export function PipelineBar({
           />
         )}
       </LegendShell>
+      )}
 
       {footnote && (
         <p className="mt-1.5 text-xs leading-5 text-[var(--c-ink-secondary)]">
@@ -402,14 +416,18 @@ function pointerX(
 function LegendShell({
   interactive,
   label,
+  hidden = false,
   children,
 }: {
   interactive: boolean;
   label: string;
+  /** For assistive tech only. */
+  hidden?: boolean;
   children: ReactNode;
 }) {
-  const className =
-    "mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-label";
+  const className = hidden
+    ? "sr-only"
+    : "mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-label";
   if (interactive) {
     return (
       <div role="group" aria-label={label} className={className}>

@@ -101,8 +101,6 @@ import {
   candidateStatusKey,
   candidateStatusLabel,
   candidateStatusMark,
-  CANDIDATE_STATUS_ORDER,
-  PHONE_OUTCOME_STATUS_KEYS,
   hasActiveFilters,
   matchesCandidateFilters,
   matchesCandidateSearch,
@@ -136,31 +134,17 @@ import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
 import { roleAgentName } from "../lib/role-label";
 import { VerdictMark } from "../components/session/VerdictMark";
+import { CandidateFiltersButton } from "../components/talent/CandidateFiltersPanel";
+import {
+  STATUS_STAGE_GROUPS,
+  offeredStatuses,
+  panelFilterCount,
+  statusStageGroup,
+} from "../components/talent/candidateFilters";
 import { ReviewedTick } from "../components/review/ReviewedTick";
 import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
 import type { ReviewFilter } from "../lib/review-marks";
 import { useAuthUserId } from "../lib/auth";
-
-/**
- * Filter pill. Multi-select toggles, so these stay `button`s carrying
- * `aria-pressed` rather than becoming a `SegmentedControl` (which is a
- * single-choice radio group). 36px with a mouse, the control height, because
- * the rows of pills are what pushed the list off the first screen; 44px on a
- * touch screen, which the scope integration test reads.
- */
-const FILTER_PILL_CLASS = (selected: boolean) =>
-  [
-    "inline-flex min-h-9 items-center gap-1.5 rounded-control px-3 text-label font-medium transition-colors duration-hover [@media(pointer:coarse)]:min-h-11",
-    // The offset is what shows on a selected chip: its fill and its ring are both ink.
-    "focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-    selected
-      ? "bg-[var(--c-accent)] text-[var(--c-data-label-inside)]"
-      : "bg-[var(--c-surface)] text-[var(--c-ink-secondary)] border border-[var(--c-control-border)] hover:bg-[var(--c-border-light)] hover:text-[var(--c-ink)]",
-  ].join(" ");
-
-/** The live count inside a pill. Never the tone colour on the tone's fill. */
-const PILL_COUNT_CLASS = (selected: boolean) =>
-  selected ? "tabular-nums" : "tabular-nums text-[var(--c-ink-secondary)]";
 
 /**
  * This bar takes verdict colour: Reject is closed, never crimson. A row's own verdict
@@ -601,6 +585,14 @@ export function CandidatesPage() {
   // 0171: Reviewed / Not reviewed, on each candidate's latest phone screening. AND-ed with every other filter.
   const setReview = useCallback(
     (next: ReviewFilter) => applyFilters({ review: next === "all" ? null : next }),
+    [applyFilters],
+  );
+
+  // The Filters panel (owner-approved picture "Filter A"): its row, and its Clear all, which clears what
+  // the panel holds. The "Active filters" line's Clear all still clears every filter, as before.
+  const filterRowRef = useRef<HTMLDivElement>(null);
+  const clearPanelFilters = useCallback(
+    () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [] }),
     [applyFilters],
   );
 
@@ -1118,222 +1110,83 @@ export function CandidatesPage() {
           </div>
         </div>
 
-        {/* 0171: one always-visible row, "Review: All / Not reviewed / Reviewed", with counts. Absent on an API
-            that does not answer review states. The filters button of the next slice sits beside it. */}
-        {reviewCounts && (
-          <div data-review-filter="" className="mt-3 flex flex-wrap items-center gap-2">
-            <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
-              {REVIEW_WORDS.filterLabel}
-            </span>
-            <SegmentedControl<ReviewFilter>
-              ariaLabel={`${REVIEW_WORDS.filterLabel.replace(/:$/, "")}: filter by review mark`}
-              value={review ?? "all"}
-              onChange={setReview}
-              options={[
-                { value: "all", label: REVIEW_WORDS.all, count: reviewCounts.all },
-                { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: reviewCounts.not_reviewed },
-                { value: "reviewed", label: REVIEW_WORDS.reviewed, count: reviewCounts.reviewed },
-              ]}
+        {/* The toolbar's second row (owner-approved picture "Filter A", 2026-12-10): the Review control
+            (0171), a thin divider, then ONE "Filters" button. Every chip row that used to sit on the page
+            (statuses, recommendations, Intake, Resume) is in its panel now. */}
+        {candidates && (
+          <div ref={filterRowRef} data-filter-row="" className="relative mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+            {reviewCounts && (
+              <div data-review-filter="" className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+                <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
+                  {REVIEW_WORDS.filterLabel}
+                </span>
+                <SegmentedControl<ReviewFilter>
+                  ariaLabel={`${REVIEW_WORDS.filterLabel.replace(/:$/, "")}: filter by review mark`}
+                  value={review ?? "all"}
+                  onChange={setReview}
+                  options={[
+                    { value: "all", label: REVIEW_WORDS.all, count: reviewCounts.all },
+                    { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: reviewCounts.not_reviewed },
+                    { value: "reviewed", label: REVIEW_WORDS.reviewed, count: reviewCounts.reviewed },
+                  ]}
+                />
+                <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--c-control-border)] sm:ml-1 sm:inline-block" />
+              </div>
+            )}
+            <CandidateFiltersButton
+              rowRef={filterRowRef}
+              activeCount={panelFilterCount(filters)}
+              onClearAll={clearPanelFilters}
+              stage={STATUS_STAGE_GROUPS.map((group) => ({
+                id: group.id,
+                label: group.label,
+                options: offeredStatuses(statusCounts, filters.statuses)
+                  .filter((status) => statusStageGroup(status) === group.id)
+                  .map((status) => ({
+                    key: status,
+                    label: candidateStatusLabel(status),
+                    count: statusCounts.get(status) ?? 0,
+                    tone: candidateStatusMark(status),
+                  })),
+                selected: filters.statuses,
+                onToggle: toggleStatus,
+              })).filter((group) => group.options.length > 0)}
+              recommendation={{
+                id: "recommendation",
+                label: "AI recommendation",
+                options: RECOMMENDATION_ORDER.map((rec) => ({
+                  key: rec,
+                  label: recommendationLabel(rec),
+                  count: recommendationCounts.get(rec) ?? 0,
+                  tone: RECOMMENDATION_BAR_TONE[rec] ?? "neutral",
+                })),
+                selected: filters.recommendations,
+                onToggle: toggleRecommendation,
+              }}
+              assessedTotal={assessedTotal}
+              // Intake and Resume only where the loaded rows carry them, or a link selected one: the rule the
+              // chip rows had.
+              intake={showIntakeFacet ? {
+                id: "intake",
+                label: "Intake",
+                options: INTAKE_TYPE_ORDER.map((value) => ({ key: value, label: intakeTypeLabel(value) ?? value, count: intakeTypeCounts.get(value) ?? 0 })),
+                selected: filters.intakeType,
+                onToggle: toggleIntakeType,
+              } : null}
+              resume={showResumeFacet ? {
+                id: "resume",
+                label: "Resume",
+                options: RESUME_REVIEW_ORDER.map((value) => ({ key: value, label: resumeReviewLabel(value) ?? value, count: resumeReviewCounts.get(value) ?? 0 })),
+                selected: filters.resumeReview,
+                onToggle: toggleResumeReview,
+              } : null}
             />
           </div>
         )}
 
-        {rolesFailed && (
-          <InlineNotice
-            tone="warning"
-            role="alert"
-            className="mt-3"
-            action={<RetryButton onRetry={loadRoles} />}
-          >
-            {jobMode
-              ? "Roles couldn't load, so the Agent and Role columns show a dash."
-              : "Roles couldn't load, so the Agent and Role columns show a dash and the role filter is missing."}
-          </InlineNotice>
-        )}
-
-        {/* A failed phone read reports dial_count null, and the status then
-            falls back to the stored value: an abandoned candidate reads
-            "Queued". Said once, so that is never silent. */}
-        {phoneProgressUnknown && (
-          <InlineNotice
-            tone="warning"
-            role="none"
-            className="mt-3"
-            action={<RetryButton onRetry={() => loadCandidates(roleId)} />}
-          >
-            Phone progress couldn't load for some candidates. Their status shows the stored
-            value, so a finished phone outcome (such as “Abandoned: no answer”) may read as
-            “Queued”.
-          </InlineNotice>
-        )}
-
-        {/* THE BAR IS THE FILTER. It was briefly a chart ABOVE the chips,
-            which meant four rows of label+number where there had been two —
-            a legend is itself a row of chips. Now the legend entries are the
-            toggles: same `role="group"`, same `aria-pressed`, same 44px
-            targets, same URL contract, one surface.
-
-            Segments come from the FULL CANDIDATE_STATUS_ORDER. The old pill
-            row justifiably omitted `consent_declined` (terminal, URL-only)
-            because pills are affordances; a bar that claims to partition the
-            whole list cannot, or those candidates silently become an unnamed
-            "Unaccounted" block — and for this product a consent refusal is
-            the outcome people most need to see. */}
-        {/* Rendered whenever candidates have loaded, empty list or not — the
-            same rule as the recommendation control below. Gating this one on
-            `length > 0` meant selecting a role with no candidates removed the
-            very toggle that had set the filter, leaving it un-pressable except
-            via the Active-filters chips. The pill row it replaced was
-            unconditional. */}
-        {candidates && (
-          <PipelineBar
-            className="mt-3"
-            label="Filter by status"
-            total={candidates.length}
-            onToggle={toggleStatus}
-            selectedKeys={filters.statuses}
-            // "Abandoned: no answer" is always offered: it is the phone
-            // outcome recruiters asked to find. The other five phone outcomes
-            // appear only when some loaded candidate has one (or a deep link
-            // selected it) — five permanently-zero toggles would be noise.
-            // A hidden key has a zero count, so the bar still partitions the
-            // whole loaded set.
-            segments={CANDIDATE_STATUS_ORDER.filter(
-              (status) =>
-                status === "abandoned_no_answer" ||
-                !PHONE_OUTCOME_STATUS_KEYS.has(status) ||
-                (statusCounts.get(status) ?? 0) > 0 ||
-                filters.statuses.includes(status),
-            ).map((status) => ({
-              key: status,
-              label: candidateStatusLabel(status),
-              value: statusCounts.get(status) ?? 0,
-              tone: candidateStatusMark(status),
-            }))}
-            footnote={
-              // The cohort is the LOADED set, which a role (server-side) or an
-              // Ashby job (in the browser) narrows but the status filter does not. Said plainly,
-              // because the heading a few pixels above can read "1 of 3" and a
-              // picture under it is taken to be a picture of the 1.
-              narrowed
-                ? `Across all ${candidates.length.toLocaleString()} loaded candidates${
-                    cohortTitle ? ` in ${cohortTitle}` : ''
-                  }${jobStateLabel ? ` (${jobStateLabel} Ashby jobs)` : ''}, not the current filter.`
-                : jobStateLabel
-                  ? `${jobStateLabel} Ashby jobs only.`
-                  : undefined
-            }
-          />
-        )}
-
-        {/* Recommendation is a SEPARATE cohort: only assessed candidates
-            carry one, so it is measured against the assessed subtotal. Against
-            the whole list it would draw a mostly-empty bar implying the rest
-            were "not recommended" rather than "not yet screened". */}
-        {/* Rendered whenever candidates are loaded, NOT only when some carry a
-            recommendation. Gating on `assessedTotal > 0` made the
-            recommendation filter unreachable in a workspace with no
-            assessments yet — the pill row it replaced was always present. With
-            a zero total `PipelineBar` draws no track, so this degrades to
-            exactly that pill row and grows a bar once there is something to
-            chart. */}
-        {candidates && (
-          <PipelineBar
-            className="mt-3"
-            label="Filter by recommendation"
-            total={assessedTotal}
-            onToggle={toggleRecommendation}
-            selectedKeys={filters.recommendations}
-            segments={RECOMMENDATION_ORDER.map((rec) => ({
-              key: rec,
-              label: recommendationLabel(rec),
-              value: recommendationCounts.get(rec) ?? 0,
-              tone: RECOMMENDATION_BAR_TONE[rec] ?? 'neutral',
-            }))}
-            footnote={
-              assessedTotal > 0
-                ? `Of ${assessedTotal.toLocaleString()} with a recommendation.`
-                : undefined
-            }
-          />
-        )}
-
-        {/* Intake toggles (M017) — the same additive facet shape as the
-            resume-review one below, over the intake type the list already
-            returns, and in the order the row stacks its badges: status,
-            intake, resume. Shown only when the loaded set carries the field
-            (or a deep link selected it). */}
-        {showIntakeFacet && (
-        <div
-          className="mt-2 flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Filter by intake"
-        >
-          <span className="text-label font-medium text-[var(--c-ink-secondary)]">
-            Intake:
-          </span>
-          {INTAKE_TYPE_ORDER.map((value) => {
-            const selected = filters.intakeType.includes(value);
-            const count = intakeTypeCounts.get(value) ?? 0;
-            return (
-              <button
-                key={value}
-                type="button"
-                onClick={() => toggleIntakeType(value)}
-                aria-pressed={selected}
-                className={FILTER_PILL_CLASS(selected)}
-              >
-                {intakeTypeLabel(value)}
-                {candidates && (
-                  <span className={PILL_COUNT_CLASS(selected)}>{count}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        )}
-
-        {/* Resume-review toggles — additive facet over the sanitized enum the
-            list already returns. Never mutates candidate status.
-
-            Shown only when the loaded set actually carries the signal (or a
-            deep link selected it), so a workspace with no ATS-imported
-            candidates keeps the filter bar it had. Three permanently-zero
-            toggles would be noise, and would imply a dimension that does not
-            exist for that recruiter. */}
-        {showResumeFacet && (
-        <div
-          className="mt-2 flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Filter by resume review"
-        >
-          <span className="text-label font-medium text-[var(--c-ink-secondary)]">
-            Resume:
-          </span>
-          {RESUME_REVIEW_ORDER.map((value) => {
-            const selected = filters.resumeReview.includes(value);
-            const count = resumeReviewCounts.get(value) ?? 0;
-            return (
-              <button
-                key={value}
-                type="button"
-                onClick={() => toggleResumeReview(value)}
-                aria-pressed={selected}
-                className={FILTER_PILL_CLASS(selected)}
-              >
-                {resumeReviewLabel(value)}
-                {candidates && (
-                  <span className={PILL_COUNT_CLASS(selected)}>{count}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        )}
-
         {/* Active-filter summary */}
         {active && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-label text-[var(--c-ink-secondary)]">
+          <div data-active-filters="" className="mt-2 flex flex-wrap items-center gap-2 text-label text-[var(--c-ink-secondary)]">
             <span className="font-medium">Active filters:</span>
             {filters.query && (
               <FilterChip
@@ -1349,7 +1202,7 @@ export function CandidatesPage() {
             )}
             {review && (
               <FilterChip
-                label={`${REVIEW_WORDS.filterLabel} ${review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}`}
+                label={review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}
                 onRemove={() => applyFilters({ review: null })}
               />
             )}
@@ -1413,6 +1266,67 @@ export function CandidatesPage() {
               Clear all
             </button>
           </div>
+        )}
+        {/* The stage colour bar stays on the page as a slim strip, with its hover bubbles and its note; its
+            toggles are the Stage checkboxes in the Filters panel now. Its legend is kept for assistive tech
+            only. Rendered whenever candidates have loaded, empty list or not. */}
+        {candidates && (
+          <div data-status-strip="" className="mt-3">
+            <PipelineBar
+              label="Candidates by status"
+              legend="hidden"
+              size="slim"
+              total={candidates.length}
+              segments={offeredStatuses(statusCounts, filters.statuses).map((status) => ({
+                key: status,
+                label: candidateStatusLabel(status),
+                value: statusCounts.get(status) ?? 0,
+                tone: candidateStatusMark(status),
+              }))}
+              footnote={
+                // The cohort is the LOADED set, which a role (server-side) or an
+                // Ashby job (in the browser) narrows but the status filter does not. Said plainly,
+                // because the heading a few pixels above can read "1 of 3" and a
+                // picture under it is taken to be a picture of the 1.
+                narrowed
+                  ? `Across all ${candidates.length.toLocaleString()} loaded candidates${
+                      cohortTitle ? ` in ${cohortTitle}` : ''
+                    }${jobStateLabel ? ` (${jobStateLabel} Ashby jobs)` : ''}, not the current filter.`
+                  : jobStateLabel
+                    ? `${jobStateLabel} Ashby jobs only.`
+                    : undefined
+              }
+            />
+          </div>
+        )}
+
+        {rolesFailed && (
+          <InlineNotice
+            tone="warning"
+            role="alert"
+            className="mt-3"
+            action={<RetryButton onRetry={loadRoles} />}
+          >
+            {jobMode
+              ? "Roles couldn't load, so the Agent and Role columns show a dash."
+              : "Roles couldn't load, so the Agent and Role columns show a dash and the role filter is missing."}
+          </InlineNotice>
+        )}
+
+        {/* A failed phone read reports dial_count null, and the status then
+            falls back to the stored value: an abandoned candidate reads
+            "Queued". Said once, so that is never silent. */}
+        {phoneProgressUnknown && (
+          <InlineNotice
+            tone="warning"
+            role="none"
+            className="mt-3"
+            action={<RetryButton onRetry={() => loadCandidates(roleId)} />}
+          >
+            Phone progress couldn't load for some candidates. Their status shows the stored
+            value, so a finished phone outcome (such as “Abandoned: no answer”) may read as
+            “Queued”.
+          </InlineNotice>
         )}
       </GlassPanel>
 

@@ -537,3 +537,40 @@ describe('PipelineBar hover detail', () => {
     expect(tooltip(container)!.textContent).toBe('Alpha·3·38%');
   });
 });
+
+describe('PipelineBar legend (the Candidates strip and the Filters panel bar)', () => {
+  const SEGS = [
+    { key: 'a', label: 'Alpha', value: 3, tone: 'moving' as PipelineTone },
+    { key: 'b', label: 'Beta', value: 5, tone: 'ready' as PipelineTone },
+  ];
+
+  it('prints the legend by default', () => {
+    render(<PipelineBar label="Shown" total={8} segments={SEGS} />);
+    expect(screen.getByRole('list', { name: 'Shown' }).className).not.toContain('sr-only');
+  });
+
+  it('keeps a hidden legend for assistive tech only, with its figures', () => {
+    const { container } = render(<PipelineBar label="Strip" total={8} segments={SEGS} legend="hidden" />);
+    const list = screen.getByRole('list', { name: 'Strip' });
+    expect(list.className).toBe('sr-only');
+    expect(list.querySelector('[data-segment-value="a"]')?.textContent).toBe('3');
+    // The bar and its hover bubble are untouched.
+    fireEvent.mouseEnter(container.querySelector('[data-pipeline-segment="a"]')!);
+    expect(container.querySelector('[data-pipeline-tooltip]')).not.toBeNull();
+  });
+
+  it('draws a thinner track when slim, with the same segments', () => {
+    const { container } = render(<PipelineBar label="Slim" total={8} segments={SEGS} size="slim" />);
+    const track = container.querySelector('[data-pipeline-track]')!;
+    expect(track.className).toContain('h-2.5');
+    expect(track.className).not.toContain('h-4');
+    expect(container.querySelectorAll('[data-pipeline-segment]')).toHaveLength(2);
+  });
+
+  it('draws no legend at all with legend="none"', () => {
+    const { container } = render(<PipelineBar label="Bare" total={8} segments={SEGS} legend="none" />);
+    expect(screen.queryByRole('list', { name: 'Bare' })).toBeNull();
+    expect(container.querySelector('[data-segment-value]')).toBeNull();
+    expect(container.querySelector('[data-pipeline-track]')).not.toBeNull();
+  });
+});

@@ -20,6 +20,11 @@ import {
   isInFlightShell,
   orderCandidates,
   parseCandidateListView,
+  CANDIDATE_STATUS_ORDER,
+  STATUS_STAGE_GROUPS,
+  offeredStatuses,
+  panelFilterCount,
+  statusStageGroup,
 } from '../candidateFilters';
 
 function cand(partial: Partial<Candidate>): Candidate {
@@ -677,5 +682,40 @@ describe('review facet (0171)', () => {
     expect(matchesCandidateFilters(row, { ...EMPTY_CANDIDATE_FILTERS, review: 'reviewed' })).toBe(true);
     expect(matchesCandidateFilters(row, { ...EMPTY_CANDIDATE_FILTERS, review: 'not_reviewed' })).toBe(false);
     expect(matchesCandidateFilters({ ...row, review_state: null }, { ...EMPTY_CANDIDATE_FILTERS, review: 'not_reviewed' })).toBe(false);
+  });
+});
+
+describe("the Filters panel's Stage groups (owner-approved picture \"Filter A\")", () => {
+  it('puts every status the list knows in exactly one group, with the headings the owner saw', () => {
+    const listed = STATUS_STAGE_GROUPS.flatMap((group) => group.statuses);
+    expect([...listed].sort()).toEqual([...CANDIDATE_STATUS_ORDER].sort());
+    expect(new Set(listed).size).toBe(listed.length);
+    expect(STATUS_STAGE_GROUPS.map((group) => group.label)).toEqual(['In progress', 'Ready', 'Needs a look', 'Ended']);
+  });
+
+  it('places each status as the picture does', () => {
+    expect(STATUS_STAGE_GROUPS.map((group) => [group.id, [...group.statuses]])).toEqual([
+      ['in_progress', ['new', 'queued', 'screening']],
+      ['ready', ['screened', 'advanced']],
+      ['needs_a_look', ['abandoned_no_answer', 'phone_failed', 'screening_abandoned', 'wrong_number']],
+      ['ended', ['rejected', 'consent_declined', 'opted_out', 'phone_cancelled']],
+    ]);
+  });
+
+  it('puts a status it does not list in the group of its colour family', () => {
+    for (const status of CANDIDATE_STATUS_ORDER) {
+      expect(STATUS_STAGE_GROUPS.find((group) => group.id === statusStageGroup(status))!.statuses).toContain(status);
+    }
+    expect(statusStageGroup('something_new')).toBe('needs_a_look');
+  });
+
+  it('offers a phone outcome other than "Abandoned: no answer" only when present or selected', () => {
+    expect(offeredStatuses(new Map(), [])).toEqual(['new', 'queued', 'screening', 'screened', 'advanced', 'rejected', 'consent_declined', 'abandoned_no_answer']);
+    expect(offeredStatuses(new Map([['wrong_number', 1]]), ['opted_out'])).toEqual(expect.arrayContaining(['wrong_number', 'opted_out']));
+  });
+
+  it('counts what the panel holds for its bubble, and not the review choice or the search', () => {
+    expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, statuses: ['screened'], recommendations: ['advance'], review: 'not_reviewed', query: 'x' })).toBe(2);
+    expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, intakeType: ['phone_parsing'], resumeReview: ['ready'] })).toBe(2);
   });
 });
