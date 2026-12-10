@@ -347,7 +347,8 @@ describe('PipelineBar', () => {
     const { container } = render(<PipelineBar label="t" total={4} segments={SEGMENTS} />);
     const [first, second] = container.querySelectorAll<HTMLElement>('[data-pipeline-segment]');
     expect(first.getAttribute('style')).not.toContain('border-left');
-    expect(second.getAttribute('style')).toContain('border-left: 2px solid');
+    // 2px, and 2px on screen in the app drawn at 80% (`--app-zoom`).
+    expect(second.getAttribute('style')).toMatch(/border-left: calc\(2px \/ var\(--app-zoom, 1\)\) solid/);
     expect(second.getAttribute('style')).not.toContain('box-shadow');
   });
 

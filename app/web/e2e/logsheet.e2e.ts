@@ -40,6 +40,19 @@ const ratio = (a: string, b: string): number => {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 };
 
+/**
+ * A border or outline as drawn on screen. At 1024px and wider the app is drawn at 0.8 of its CSS pixels
+ * (`.app-scale-80`), and the browser snaps a border to whole screen pixels, so a computed width is not
+ * what the eye gets: 2px reads back as 1.25px, one screen pixel.
+ */
+const drawnWidth = (subject: Locator, property: 'borderLeftWidth' | 'borderTopWidth' | 'outlineWidth'): Promise<number> =>
+  subject.evaluate((el, prop) => {
+    const style = getComputedStyle(el);
+    const own = Number.parseFloat(style.height);
+    const scale = own ? el.getBoundingClientRect().height / own : 1;
+    return Number.parseFloat(style[prop]) * scale;
+  }, property);
+
 /** The page's `Canvas`: the body is the one fill forcing always replaces. */
 const canvasOf = (page: Page): Promise<string> =>
   page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -339,7 +352,7 @@ test.describe('colour that carries meaning', () => {
       expect(await fillOf(segment(key)), key).toBe(await tokenFill(page, token));
     }
     expect(await fillOf(segment('screening'))).not.toBe(await tokenFill(page, '--voice-mark'));
-    expect(await segment('queued').evaluate((el) => getComputedStyle(el).borderLeftWidth)).toBe('2px');
+    expect(await drawnWidth(segment('queued'), 'borderLeftWidth'), 'the gap, on screen').toBeCloseTo(2, 2);
   });
 
   test('the recommendation bar gives Select, Borderline and Reject their families', async ({ app, page }) => {
@@ -483,9 +496,10 @@ test.describe('forced colours', () => {
     const primary = page.getByRole('button', { name: 'Halt all calling' }).first();
     const edge = await primary.evaluate((el) => {
       const style = getComputedStyle(el);
-      return { width: style.borderTopWidth, colour: style.borderTopColor };
+      return { colour: style.borderTopColor };
     });
-    expect(edge.width).toBe('1px');
+    // One screen pixel at any scale: a hairline drawn at 0.8 snaps to a whole pixel, never to none.
+    expect(await drawnWidth(primary, 'borderTopWidth'), 'the edge, on screen').toBeCloseTo(1, 2);
     expect(ratio(edge.colour, canvas), `${edge.colour} on ${canvas}`).toBeGreaterThanOrEqual(3);
 
     await openRoute(app, routeNamed('candidates'));
@@ -506,10 +520,10 @@ test.describe('forced colours', () => {
     await expect(option).toHaveCount(1);
     const cue = await option.evaluate((el) => {
       const style = getComputedStyle(el);
-      return { width: style.outlineWidth, line: style.outlineStyle, colour: style.outlineColor };
+      return { line: style.outlineStyle, colour: style.outlineColor };
     });
     expect(cue.line).toBe('solid');
-    expect(cue.width).toBe('2px');
+    expect(await drawnWidth(option, 'outlineWidth'), 'the mark, on screen').toBeCloseTo(2, 2);
     const canvas = await canvasOf(page);
     expect(ratio(cue.colour, canvas), `${cue.colour} on ${canvas}`).toBeGreaterThanOrEqual(3);
   });

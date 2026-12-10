@@ -348,6 +348,11 @@
 /* In a contrast theme a selection draws its focus outline inset (see the end of this file). Drawn at 0.8
    the 4px inset reaches the words of a small control, so in the scaled app it sits at its own width in. */
 @media (min-width: 1024px) and (forced-colors: active) {
+  /* The cues forcing draws as 2px outlines (the end of this file), 2px on screen at 0.8. */
+  .app-scale-80 [role='option'][data-active='true'],
+  .app-scale-80 [aria-invalid='true'] {
+    outline-width: 2.5px;
+  }
   .app-scale-80.app-scale-80 [aria-current='page']:focus-visible,
   .app-scale-80.app-scale-80 [aria-current='true']:focus-visible,
   .app-scale-80.app-scale-80 [aria-pressed='true']:focus-visible,

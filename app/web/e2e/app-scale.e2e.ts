@@ -141,10 +141,11 @@ test.describe('pop-ups at the page scale', () => {
     const row = page.getByRole('list', { name: 'AI interview jobs' }).getByRole('listitem').first();
     const trigger = row.getByRole('button', { name: /^More actions for / });
     await trigger.scrollIntoViewIfNeeded();
-    const at = (await trigger.boundingBox())!;
     await trigger.click();
     const menu = page.getByRole('menu');
     await expect(menu).toBeVisible();
+    // Both measured with the menu open, so a row that moved while it opened is measured where it now is.
+    const at = (await trigger.boundingBox())!;
     const box = (await menu.boundingBox())!;
     // Below the trigger, or above it when the window has no room below (it flips): 6 screen pixels either way.
     const gap = (await menu.getAttribute('data-side')) === 'top' ? at.y - (box.y + box.height) : box.y - (at.y + at.height);

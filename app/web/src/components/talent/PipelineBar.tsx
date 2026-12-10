@@ -233,8 +233,9 @@ export function PipelineBar({
                   // The gap sits inside the segment, so its width stays exact,
                   // and it is a border so forced colours keep it. Two buckets
                   // may share a tone and would otherwise read as one block.
+                  // 2px on screen in the app drawn at 80% too (`--app-zoom`).
                   borderLeft:
-                    i > 0 ? "2px solid var(--c-surface)" : undefined,
+                    i > 0 ? "calc(2px / var(--app-zoom, 1)) solid var(--c-surface)" : undefined,
                 }}
               />
             ))}
