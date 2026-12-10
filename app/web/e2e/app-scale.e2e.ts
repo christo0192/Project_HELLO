@@ -42,7 +42,14 @@ const STAFF_ROUTES = [
   'ashby-mission-control',
 ];
 
+/** The 80% look is for screens 1024px and wider: the phone project has nothing to scale. */
+const wideOnly = () =>
+  test.beforeEach(({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'the 80% look is for screens 1024px and wider');
+  });
+
 test.describe('every staff page, drawn at 80%', () => {
+  wideOnly();
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }]) {
     test(`at ${viewport.width}x${viewport.height} the shell is drawn at 0.8, fills the window and never scrolls sideways`, async ({ app, page }) => {
       test.setTimeout(180_000);
@@ -80,21 +87,10 @@ test.describe('every staff page, drawn at 80%', () => {
     expect(box.y).toBeCloseTo(0, 0);
     expect(box.y + box.height).toBeCloseTo(768, 0);
   });
-
-  test('a public page is not scaled', async ({ app, page }) => {
-    await app.goto('/status');
-    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-    expect(await drawnScale(page.getByRole('heading', { level: 1 }))).toBeCloseTo(1, 2);
-  });
-
-  test('below 1024px nothing is scaled', async ({ app, page }) => {
-    await page.setViewportSize({ width: 1000, height: 800 });
-    await openRoute(app, routeNamed('dashboard'));
-    expect(await drawnScale(page.getByRole('heading', { level: 1 }))).toBeCloseTo(1, 2);
-  });
 });
 
 test.describe('pop-ups at the page scale', () => {
+  wideOnly();
   test('a dialog covers the whole window and sits a tenth of the window down', async ({ app, page }) => {
     await app.goto('/ashby-mission-control');
     await page.getByRole('button', { name: 'Add mapping', exact: true }).click();
@@ -156,6 +152,7 @@ test.describe('pop-ups at the page scale', () => {
 });
 
 test.describe('charts answer the pointer where it is', () => {
+  wideOnly();
   // ECharts maps the pointer into the chart with the canvas's own CSS pixels. Under the shell's zoom a
   // wrong mapping would name a day to the left of the pointer, and the last days could never be reached.
   test('on the Dashboard a sweep across the intake chart names every day in order, and the bubble stays at the pointer', async ({ app, page }) => {
@@ -204,6 +201,7 @@ test.describe('charts answer the pointer where it is', () => {
 });
 
 test.describe('focus stays 2px on screen', () => {
+  wideOnly();
   test('a button ring on the Dashboard is 2px as drawn', async ({ app, page }) => {
     await openRoute(app, routeNamed('dashboard'));
     const button = page.getByRole('button', { name: 'Refresh' });
@@ -217,5 +215,19 @@ test.describe('focus stays 2px on screen', () => {
       return (spreads.length > 1 ? Math.max(...spreads) - Math.min(...spreads) : Math.max(...spreads)) * scale;
     });
     expect(ring).toBeGreaterThanOrEqual(2 - 0.01);
+  });
+});
+
+test.describe('where nothing is scaled', () => {
+  test('a public page is not scaled', async ({ app, page }) => {
+    await app.goto('/status');
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    expect(await drawnScale(page.getByRole('heading', { level: 1 }))).toBeCloseTo(1, 2);
+  });
+
+  test('below 1024px nothing is scaled', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await openRoute(app, routeNamed('dashboard'));
+    expect(await drawnScale(page.getByRole('heading', { level: 1 }))).toBeCloseTo(1, 2);
   });
 });
