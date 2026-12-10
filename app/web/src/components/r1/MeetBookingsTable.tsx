@@ -154,15 +154,15 @@ function BookingRow({ booking, onStaffTrialChange }: { booking: R1MeetBooking; o
         <Tag tone={term.tone} srPrefix="Status:">{term.label}</Tag>
         {reason !== null && <p className="mt-1 max-w-xs text-meta text-ink-secondary">{reason}</p>}
       </Td>
+      <Td className={`${WIDE} whitespace-nowrap py-2.5 text-label text-ink-secondary`}>{source}</Td>
+      <Td className={`${WIDE} whitespace-nowrap py-2.5 text-label text-ink-secondary`}>
+        <Stamps booking={booking} />
+      </Td>
       {onStaffTrialChange !== undefined && (
         <Td className="py-2.5">
           <StaffTrialCell booking={booking} slotText={slot.text} onChange={onStaffTrialChange} />
         </Td>
       )}
-      <Td className={`${WIDE} whitespace-nowrap py-2.5 text-label text-ink-secondary`}>{source}</Td>
-      <Td className={`${WIDE} whitespace-nowrap py-2.5 text-label text-ink-secondary`}>
-        <Stamps booking={booking} />
-      </Td>
     </Tr>
   );
 }
@@ -179,9 +179,10 @@ export function MeetBookingsTable({ bookings, onStaffTrialChange }: {
           <Th>Slot (IST)</Th>
           <Th>Candidate</Th>
           <Th>Status</Th>
-          {onStaffTrialChange !== undefined && <Th>Staff trial</Th>}
           <Th className={WIDE}>Source</Th>
           <Th className={WIDE}>Created and updated</Th>
+          {/* Last, so the columns before it keep their places for every role. */}
+          {onStaffTrialChange !== undefined && <Th>Staff trial</Th>}
         </tr>
       </THead>
       <TBody>
