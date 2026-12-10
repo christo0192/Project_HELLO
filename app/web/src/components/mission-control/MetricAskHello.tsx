@@ -126,6 +126,12 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // Where the confirm dialog is portalled, found once the button is in the page: the scaled staff shell
+  // around it, or <body> outside one. Read after mount and kept, so the dialog never moves between the two.
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setPortalHost(scaledPortalHost(buttonRef.current));
+  }, []);
   // The form was reset: what the status line and error describe is gone.
   // Adjusted DURING render (React's pattern for resetting state on a prop
   // change), so the stale sentence is never painted next to the empty form.
@@ -260,7 +266,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
         </InlineNotice>
       )}
 
-      {createPortal(
+      {portalHost && createPortal(
         <Dialog
           open={confirmOpen}
           onClose={() => setConfirmOpen(false)}
@@ -279,7 +285,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
           </div>
         </Dialog>,
         // The scaled staff shell (or `<body>` outside one): out of every filtered card, and drawn at the page's scale.
-        scaledPortalHost(),
+        portalHost,
       )}
     </div>
   );

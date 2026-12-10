@@ -253,6 +253,32 @@ test.describe('focus stays 2px on screen', () => {
   });
 });
 
+test.describe('the list keyboard cue stays 2px on screen', () => {
+  wideOnly();
+  // In a list, focus stays in the search field: the option the arrows are on is marked by an inset ring,
+  // the only cue there is.
+  test('arrowing through the job picker marks the option with a 2px ring as drawn', async ({ app, page }) => {
+    await openRoute(app, routeNamed('candidates'));
+    await page.getByRole('button', { name: /^Filter by Ashby job/ }).click();
+    const list = page.getByRole('listbox').first();
+    await expect(list).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    const option = list.locator('[role="option"][data-active="true"]');
+    await expect(option).toHaveCount(1);
+    const ring = await option.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const scale = el.getBoundingClientRect().height / Number.parseFloat(style.height);
+      // Each shadow is "colour x y blur spread [inset]": its fourth length is the spread.
+      const shadows = style.boxShadow.replace(/rgba?\([^)]*\)/g, '').split(',');
+      const spreads = shadows.map((shadow) => Number.parseFloat((shadow.match(/-?[\d.]+px/g) ?? [])[3] ?? '0'));
+      return { widest: Math.max(...spreads) * scale, inset: /inset/.test(style.boxShadow) };
+    });
+    expect(ring.inset).toBe(true);
+    expect(ring.widest, 'the ring, on screen').toBeGreaterThanOrEqual(2 - 0.01);
+  });
+});
+
 test.describe('where nothing is scaled', () => {
   test('a public page is not scaled', async ({ app, page }) => {
     await app.goto('/status');

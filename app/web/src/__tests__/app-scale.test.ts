@@ -12,10 +12,13 @@ const read = (rel: string) => readFileSync(resolve(WEB, rel), 'utf8').replace(/\
 const css = read('src/index.css');
 const declarations = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-/** The body of the first `@media (min-width: 1024px)` block that holds `.app-scale-80 {`. */
+/**
+ * The scale block: `@media (min-width: 1024px)` holding `@supports (zoom: 0.8)` holding `.app-scale-80 {`.
+ * A browser without `zoom` gets the unscaled app, so nothing of the scale may sit outside the `@supports`.
+ */
 function scaleMedia(): string {
-  const start = declarations.indexOf('@media (min-width: 1024px) {\n  .app-scale-80 {');
-  expect(start, 'the scale block is not inside the 1024px media query').toBeGreaterThan(-1);
+  const start = declarations.indexOf('@media (min-width: 1024px) {\n@supports (zoom: 0.8) {\n  .app-scale-80 {');
+  expect(start, 'the scale block is not inside the 1024px media query and the zoom support query').toBeGreaterThan(-1);
   let depth = 0;
   for (let i = declarations.indexOf('{', start); i < declarations.length; i += 1) {
     if (declarations[i] === '{') depth += 1;
@@ -41,11 +44,20 @@ function sizes(source: string, prefix: string): Map<string, string> {
 }
 
 describe('the scale class', () => {
-  it('draws at 0.8 and names its factor, at 1024px and wider only', () => {
+  it('draws at 0.8 and names its factor, at 1024px and wider only, where zoom is supported', () => {
     const block = scaleMedia();
     expect(block).toMatch(/\.app-scale-80 \{\s*zoom: 0\.8;\s*--app-zoom: 0\.8;\s*\}/);
-    // Nowhere outside that media query.
-    expect(declarations.replace(block, '')).not.toMatch(/\.app-scale-80 \{[^}]*zoom/);
+    // Nowhere outside that block: no zoom, no factor, no type step.
+    const rest = declarations.replace(block, '');
+    expect(rest).not.toMatch(/\.app-scale-80 \{[^}]*zoom/);
+    expect(rest).not.toMatch(/--app-zoom:/);
+    expect(rest).not.toMatch(/\.app-scale-80 \.text-/);
+  });
+
+  it('marks the list option the arrows are on, and the Scorebar row being edited, as drawn', () => {
+    const block = scaleMedia();
+    expect(block).toContain('.app-scale-80 .shadow-\\[inset_0_0_0_2px_var\\(--info\\)\\] {\n    --tw-shadow: inset 0 0 0 2.5px var(--info);');
+    expect(block).toContain('.focus-within\\:shadow-\\[inset_0_0_0_1\\.5px_var\\(--info\\)\\]:focus-within {\n    --tw-shadow: inset 0 0 0 1.875px var(--info);');
   });
 
   it('gives every staff page the candidate page type steps, and lets type-dense and type-denser win', () => {
