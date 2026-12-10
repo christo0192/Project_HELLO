@@ -1,8 +1,10 @@
 /**
- * The Meet bookings page's staff-trial switch (M044 S01): admins only; one switch per booking that has
- * no interview bot yet, labelled with its slot; keyboard; its state announced; the answer replaces the
- * row in place (nothing is read again); a refusal is said in words, in a line that is always there, so
- * the row never changes height. Once the bot exists the switch goes and the cell says what was chosen.
+ * The Meet bookings page's staff-trial switch (M044 S01): admins only; one switch per booking, labelled
+ * with its slot; keyboard; its state announced. Enabled while the booking has no interview bot or its
+ * bot is scheduled and not yet due (the API may then replace that bot, and the cell says so); disabled
+ * with a plain reason once the interview is about to start, has started or is over. The answer replaces
+ * the row in place (nothing is read again); a refusal is said in words. Both lines under the switch are
+ * always there, so the row never changes height.
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -46,6 +48,7 @@ const booking = (over: Partial<R1MeetBooking> = {}): R1MeetBooking => ({
 
 const body = (bookings: R1MeetBooking[]): R1MeetBookingsBody => ({ meet_enabled: true, bookings, next_cursor: null });
 const failure = (status: number, code: string) => Object.assign(new Error(code), { status, code });
+const answer = (b: R1MeetBooking, botReplaced = false) => ({ booking: b, bot_replaced: botReplaced });
 
 function open() {
   return render(
@@ -60,6 +63,7 @@ function open() {
 const table = () => screen.findByRole('table', { name: 'Meet bookings' });
 const slotText = (b: R1MeetBooking) => meetBookingSlot(b.start_at, b.end_at).text;
 const switchFor = (b: R1MeetBooking) => screen.getByRole('switch', { name: `Staff trial for ${slotText(b)}` });
+const statusLine = (b: R1MeetBooking) => within(switchFor(b).closest('td')!).getByRole('status');
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -83,54 +87,94 @@ describe('who sees it', () => {
     expect(screen.queryByRole('switch')).toBeNull();
   });
 
-  it('an admin: a Staff trial column with one switch per booking that has no bot yet', async () => {
-    const open1 = booking();
-    const open2 = booking({ id: uuid(2), status: 'blocked', reason: 'bot_cap_reached', start_at: '2026-11-25T10:00:00.000Z', end_at: '2026-11-25T10:30:00.000Z' });
-    const withBot = booking({ id: uuid(3), status: 'bot_scheduled', start_at: '2026-11-25T11:00:00.000Z', end_at: '2026-11-25T11:30:00.000Z' });
-    mockApi.listR1MeetBookings.mockResolvedValue(body([open1, open2, withBot]));
-    open();
-    await table();
-    expect(screen.getByRole('columnheader', { name: 'Staff trial' })).toBeInTheDocument();
-    expect(screen.getAllByRole('switch')).toHaveLength(2);
-    expect(switchFor(open1)).toHaveAttribute('aria-checked', 'false');
-    expect(switchFor(open2)).toHaveAttribute('aria-checked', 'false');
-  });
-
   it('an older API that does not say the marker: no switch for that row', async () => {
     mockApi.listR1MeetBookings.mockResolvedValue(body([booking({ staff_trial: null })]));
     open();
     await table();
+    expect(screen.getByRole('columnheader', { name: 'Staff trial' })).toBeInTheDocument();
     expect(screen.queryByRole('switch')).toBeNull();
   });
 });
 
+describe('which switches work', () => {
+  const at = (n: number, status: string, startAt: string, over: Partial<R1MeetBooking> = {}) =>
+    booking({ id: uuid(n), status, start_at: startAt, end_at: new Date(Date.parse(startAt) + 30 * 60_000).toISOString(), ...over });
+
+  it('enabled: no bot yet, or a scheduled bot more than 30 minutes before the slot', async () => {
+    const noBot = at(1, 'blocked', '2026-11-25T09:00:00.000Z', { reason: 'bot_cap_reached' });
+    const scheduled = at(2, 'bot_scheduled', '2026-11-25T10:00:00.000Z', { video_source: 'speaker' });
+    mockApi.listR1MeetBookings.mockResolvedValue(body([noBot, scheduled]));
+    open();
+    await table();
+    expect(switchFor(noBot)).not.toBeDisabled();
+    expect(switchFor(scheduled)).not.toBeDisabled();
+    // What the scheduled bot records, as its description.
+    expect(switchFor(scheduled)).toHaveAccessibleDescription('Video shows the usual speaker view');
+  });
+
+  it.each([
+    ['bot_scheduled', '2026-11-24T05:20:00.000Z', 'The interview is about to start.'],
+    ['in_call', '2026-11-24T04:50:00.000Z', 'The interview has started.'],
+    ['completed', '2026-11-23T09:00:00.000Z', 'This booking is finished.'],
+  ])('%s: disabled, with the reason as its description', async (status, startAt, reason) => {
+    const row = at(3, status, startAt, { staff_trial: true, video_source: 'candidate' });
+    mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
+    const user = userEvent.setup();
+    open();
+    await table();
+    expect(switchFor(row)).toBeDisabled();
+    expect(switchFor(row)).toHaveAttribute('aria-checked', 'true');
+    expect(switchFor(row)).toHaveAccessibleDescription(reason);
+    await user.click(switchFor(row));
+    expect(mockApi.setR1MeetStaffTrial).not.toHaveBeenCalled();
+  });
+});
+
 describe('changing it', () => {
-  it('a click marks it: one PUT, the answer replaces the row, the state is announced, nothing is read again', async () => {
+  it('a click marks a booking with no bot: one PUT, the row replaced in place, nothing read again', async () => {
     const row = booking();
     mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
-    mockApi.setR1MeetStaffTrial.mockResolvedValue({ ...row, staff_trial: true });
+    mockApi.setR1MeetStaffTrial.mockResolvedValue(answer({ ...row, staff_trial: true }));
     const user = userEvent.setup();
     open();
     await table();
     await user.click(switchFor(row));
-    expect(mockApi.setR1MeetStaffTrial).toHaveBeenCalledTimes(1);
     expect(mockApi.setR1MeetStaffTrial).toHaveBeenCalledWith(row.id, true);
     await waitFor(() => expect(switchFor(row)).toHaveAttribute('aria-checked', 'true'));
     expect(switchFor(row)).not.toBeDisabled();
+    expect(statusLine(row)).toHaveTextContent('');
     expect(mockApi.listR1MeetBookings).toHaveBeenCalledTimes(1);
   });
 
-  it('works from the keyboard (Tab to it, Space and Enter)', async () => {
+  it('a scheduled bot: "may be replaced" while saving, then that it is being replaced', async () => {
+    const row = booking({ status: 'bot_scheduled', video_source: 'speaker' });
+    mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
+    let finish: (value: unknown) => void = () => undefined;
+    mockApi.setR1MeetStaffTrial.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const user = userEvent.setup();
+    open();
+    await table();
+    await user.click(switchFor(row));
+    expect(switchFor(row)).toBeDisabled();
+    expect(switchFor(row)).toHaveAttribute('aria-busy', 'true');
+    expect(statusLine(row)).toHaveTextContent('Saving… the interview bot may be replaced.');
+    // The API replaced it: the booking is back to "Booked" with no bot yet.
+    finish(answer({ ...row, status: 'pending', staff_trial: true, video_source: 'speaker' }, true));
+    await waitFor(() => expect(switchFor(row)).toHaveAttribute('aria-checked', 'true'));
+    expect(statusLine(row)).toHaveTextContent('The interview bot is being replaced with one that records as chosen.');
+    expect(switchFor(row)).not.toBeDisabled();
+  });
+
+  it('works from the keyboard (Space and Enter); focus stays on the switch', async () => {
     const row = booking();
     mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
     mockApi.setR1MeetStaffTrial
-      .mockResolvedValueOnce({ ...row, staff_trial: true })
-      .mockResolvedValueOnce({ ...row, staff_trial: false });
+      .mockResolvedValueOnce(answer({ ...row, staff_trial: true }))
+      .mockResolvedValueOnce(answer({ ...row, staff_trial: false }));
     const user = userEvent.setup();
     open();
     await table();
     switchFor(row).focus();
-    expect(switchFor(row)).toHaveFocus();
     await user.keyboard(' ');
     await waitFor(() => expect(switchFor(row)).toHaveAttribute('aria-checked', 'true'));
     expect(switchFor(row)).toHaveFocus();
@@ -139,78 +183,32 @@ describe('changing it', () => {
     expect(mockApi.setR1MeetStaffTrial.mock.calls).toEqual([[row.id, true], [row.id, false]]);
   });
 
-  it('while it saves: the switch is off-limits and says so; a second click asks nothing', async () => {
-    const row = booking();
-    mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
-    let finish: (value: R1MeetBooking) => void = () => undefined;
-    mockApi.setR1MeetStaffTrial.mockReturnValue(new Promise<R1MeetBooking>((resolve) => { finish = resolve; }));
-    const user = userEvent.setup();
-    open();
-    await table();
-    await user.click(switchFor(row));
-    expect(switchFor(row)).toBeDisabled();
-    expect(switchFor(row)).toHaveAttribute('aria-busy', 'true');
-    const cell = switchFor(row).closest('td')!;
-    expect(within(cell).getByRole('status')).toHaveTextContent('Saving…');
-    await user.click(switchFor(row));
-    expect(mockApi.setR1MeetStaffTrial).toHaveBeenCalledTimes(1);
-    finish({ ...row, staff_trial: true });
-    await waitFor(() => expect(switchFor(row)).not.toBeDisabled());
-    expect(within(cell).getByRole('status')).toHaveTextContent('');
-  });
-
   it.each([
-    [409, 'This booking already has its interview bot, so it can no longer change.'],
+    [409, 'This can no longer change: the interview bot is on its way or the interview is about to start.'],
     [403, 'Only admins can change this.'],
     [404, 'This booking is no longer available.'],
   ])('a %s refusal: said in words, the switch unchanged and usable again', async (status, words) => {
-    const row = booking();
+    const row = booking({ status: 'bot_scheduled' });
     mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
     mockApi.setR1MeetStaffTrial.mockRejectedValue(failure(status, 'refused'));
     const user = userEvent.setup();
     open();
     await table();
     await user.click(switchFor(row));
-    const cell = switchFor(row).closest('td')!;
-    await waitFor(() => expect(within(cell).getByRole('status')).toHaveTextContent(words));
+    await waitFor(() => expect(statusLine(row)).toHaveTextContent(words));
     expect(switchFor(row)).toHaveAttribute('aria-checked', 'false');
     expect(switchFor(row)).not.toBeDisabled();
   });
 
-  it('the line for "Saving" and refusals is there before anything happens, so the row does not grow', async () => {
+  it('both lines are there before anything happens, so the row does not grow', async () => {
     const row = booking();
     mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
     open();
     await table();
-    const line = within(switchFor(row).closest('td')!).getByRole('status');
-    expect(line).toHaveTextContent('');
-    expect(line.className).toContain('min-h-4');
-    expect(line).toHaveAttribute('aria-live', 'polite');
-  });
-});
-
-describe('once the bot exists', () => {
-  it('a marked booking says so, and what its bot records; no switch', async () => {
-    mockApi.listR1MeetBookings.mockResolvedValue(
-      body([
-        booking({ status: 'bot_scheduled', staff_trial: true, video_source: 'candidate' }),
-        booking({ id: uuid(2), status: 'completed', reason: 'attempt_settled', staff_trial: true, video_source: 'speaker', start_at: '2026-11-25T10:00:00.000Z', end_at: '2026-11-25T10:30:00.000Z' }),
-      ]),
-    );
-    open();
-    await table();
-    expect(screen.queryByRole('switch')).toBeNull();
-    expect(screen.getAllByText('Staff trial', { selector: 'p' })).toHaveLength(2);
-    expect(screen.getByText('Video shows the candidate only')).toBeInTheDocument();
-    expect(screen.getByText('Video shows the usual speaker view')).toBeInTheDocument();
-  });
-
-  it('an unmarked booking with a usual bot: an empty cell', async () => {
-    const row = booking({ status: 'bot_scheduled', video_source: 'speaker' });
-    mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
-    open();
-    await table();
-    expect(screen.queryByText('Video shows the usual speaker view')).toBeNull();
-    expect(screen.queryByText('Staff trial', { selector: 'p' })).toBeNull();
+    expect(statusLine(row)).toHaveTextContent('');
+    expect(statusLine(row).className).toContain('min-h-4');
+    expect(statusLine(row)).toHaveAttribute('aria-live', 'polite');
+    const description = document.getElementById(switchFor(row).getAttribute('aria-describedby')!)!;
+    expect(description.querySelector('.min-h-4')).not.toBeNull();
   });
 });

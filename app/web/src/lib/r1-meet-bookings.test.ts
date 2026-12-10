@@ -29,7 +29,7 @@ import {
   meetFiltersFrom,
   meetPublicBookingUrl,
   mergeMeetBookings,
-  meetStaffTrialChangeable,
+  meetStaffTrialState,
   meetStaffTrialRefusalText,
   meetVideoSourceText,
   r1MeetBookingsPath,
@@ -387,8 +387,11 @@ describe('the reader', () => {
   });
 
   it('reads the staff-trial answer like a row, and refuses one that does not say the marker', () => {
-    const answer = { ...booking({ status: 'pending', staff_trial: true }), changed: true };
-    expect(readR1MeetStaffTrialAnswer(answer)).toEqual(booking({ status: 'pending', staff_trial: true }));
+    const answer = { ...booking({ status: 'pending', staff_trial: true }), changed: true, bot_replaced: true };
+    expect(readR1MeetStaffTrialAnswer(answer)).toEqual({ booking: booking({ status: 'pending', staff_trial: true }), bot_replaced: true });
+    // An API that does not say bot_replaced: false.
+    expect(readR1MeetStaffTrialAnswer(booking()).bot_replaced).toBe(false);
+    expect(() => readR1MeetStaffTrialAnswer({ ...booking(), bot_replaced: 'yes' })).toThrow(/r1_meet_bookings_malformed/);
     const { staff_trial: _trial, ...silent } = booking();
     expect(() => readR1MeetStaffTrialAnswer(silent)).toThrow(/r1_meet_bookings_malformed/);
     expect(() => readR1MeetStaffTrialAnswer(null)).toThrow(/r1_meet_bookings_malformed/);
@@ -404,17 +407,29 @@ describe('the reader', () => {
   });
 
   it('says when the marker can change, what the bot records and why a change was refused', () => {
+    const start = '2026-11-24T09:00:00.000Z';
+    const at = (minutesBefore: number) => Date.parse(start) - minutesBefore * 60_000;
     for (const status of ['pending', 'unmatched_application', 'unmapped_scheduler', 'blocked']) {
-      expect(meetStaffTrialChangeable({ status, staff_trial: false }), status).toBe(true);
-      expect(meetStaffTrialChangeable({ status, staff_trial: null }), `${status}, not said`).toBe(false);
+      expect(meetStaffTrialState({ status, staff_trial: false, start_at: start }, at(5)), status).toEqual({ kind: 'open' });
+      expect(meetStaffTrialState({ status, staff_trial: null, start_at: start }, at(60)), `${status}, not said`).toEqual({ kind: 'unknown' });
     }
-    for (const status of ['bot_scheduled', 'bot_joining', 'human_present', 'in_call', 'completed', 'cancelled', 'failed', 'drained', 'new']) {
-      expect(meetStaffTrialChangeable({ status, staff_trial: true }), status).toBe(false);
+    expect(meetStaffTrialState({ status: 'bot_scheduled', staff_trial: false, start_at: start }, at(31))).toEqual({ kind: 'scheduled' });
+    expect(meetStaffTrialState({ status: 'bot_scheduled', staff_trial: false, start_at: start }, at(30))).toEqual({
+      kind: 'locked', reason: 'The interview is about to start.',
+    });
+    for (const status of ['bot_joining', 'human_present', 'in_call']) {
+      expect(meetStaffTrialState({ status, staff_trial: true, start_at: start }, at(60)), status).toEqual({ kind: 'locked', reason: 'The interview has started.' });
     }
+    for (const status of ['completed', 'cancelled', 'failed', 'drained']) {
+      expect(meetStaffTrialState({ status, staff_trial: true, start_at: start }, at(60)), status).toEqual({ kind: 'locked', reason: 'This booking is finished.' });
+    }
+    expect(meetStaffTrialState({ status: 'new', staff_trial: true, start_at: start }, at(60))).toEqual({
+      kind: 'locked', reason: 'This booking cannot change now.',
+    });
     expect(meetVideoSourceText('candidate')).toBe('Video shows the candidate only');
     expect(meetVideoSourceText('speaker')).toBe('Video shows the usual speaker view');
     expect(meetVideoSourceText(null)).toBeNull();
-    expect(meetStaffTrialRefusalText(409)).toMatch(/already has its interview bot/);
+    expect(meetStaffTrialRefusalText(409)).toMatch(/can no longer change/);
     expect(meetStaffTrialRefusalText(403)).toBe('Only admins can change this.');
     expect(meetStaffTrialRefusalText(500)).toBeNull();
   });

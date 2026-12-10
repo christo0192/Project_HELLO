@@ -7,10 +7,11 @@
  * source is plain text with no colour: colour carries the four state families only. Every time is
  * India time and says so.
  *
- * Admins also get a "Staff trial" column (M044 S01): a switch per booking while it has no interview bot
- * yet, so staff can try the candidate-only video on their own bookings first. Once the bot exists the
- * switch goes and the column says what was chosen and what the bot records. The change itself is the
- * page's (`onStaffTrialChange`); this file only asks for it and says how it went.
+ * Admins also get a "Staff trial" column (M044 S01): a switch per booking, so staff can try the
+ * candidate-only video on their own bookings first. It works while the booking has no interview bot or
+ * its bot is scheduled and not yet due (the API may then replace that bot); after that it is disabled
+ * with the reason. The change itself is the page's (`onStaffTrialChange`); this file only asks for it
+ * and says how it went.
  */
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -23,14 +24,17 @@ import {
   meetBookingSourceText,
   meetBookingStamp,
   meetBookingTerm,
-  meetStaffTrialChangeable,
   meetStaffTrialRefusalText,
+  meetStaffTrialState,
   meetVideoSourceText,
 } from '../../lib/r1-meet-bookings';
 import type { R1MeetBooking } from '../../lib/r1-meet-bookings';
 
-/** Marks or unmarks one booking; resolves once the page shows the new value, rejects with the API's error. */
-export type MeetStaffTrialChange = (booking: R1MeetBooking, next: boolean) => Promise<void>;
+/**
+ * Marks or unmarks one booking; resolves once the page shows the new value, with whether the scheduled
+ * interview bot was replaced; rejects with the API's error.
+ */
+export type MeetStaffTrialChange = (booking: R1MeetBooking, next: boolean) => Promise<boolean>;
 
 const ROW_LINK =
   'inline-flex min-h-6 items-center whitespace-nowrap font-medium text-ink underline underline-offset-2 hover:text-ink-secondary focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink)]';
@@ -54,10 +58,17 @@ function failureWords(error: unknown): string {
   return (typeof status === 'number' ? meetStaffTrialRefusalText(status) : null) ?? apiErrorCopy(error);
 }
 
+/** The one line under the switch's label, kept the same height whatever it says. */
+function Line({ children }: { children: string | null }) {
+  return <span className="block min-h-4">{children}</span>;
+}
+
 /**
- * The staff-trial cell. While the marker can change: the switch, and one line kept free under it for
- * "Saving" or a refusal, so the row never changes height. After that: what was chosen, and what the
- * bot records.
+ * The staff-trial cell. A switch whenever the API says what the marker is: enabled while there is no
+ * bot yet or the bot is scheduled and not yet due (the API may replace that bot), disabled with a plain
+ * reason once the interview is about to start, has started or is over. Under the label, one line says
+ * the reason or what the bot records; under the switch, one line, always there, says "Saving", a
+ * refusal, or that the interview bot is being replaced. Neither line ever changes the row's height.
  */
 function StaffTrialCell({ booking, slotText, onChange }: {
   booking: R1MeetBooking;
@@ -65,45 +76,41 @@ function StaffTrialCell({ booking, slotText, onChange }: {
   onChange: MeetStaffTrialChange;
 }) {
   const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const state = meetStaffTrialState(booking, Date.now());
+  if (state.kind === 'unknown') return null;
+  const locked = state.kind === 'locked';
   const video = meetVideoSourceText(booking.video_source);
 
-  if (!meetStaffTrialChangeable(booking)) {
-    if (booking.staff_trial !== true && booking.video_source !== 'candidate') return null;
-    return (
-      <div className="text-label text-ink-secondary">
-        {booking.staff_trial === true && <p className="font-medium text-ink">Staff trial</p>}
-        {video !== null && <p className="text-meta">{video}</p>}
-      </div>
-    );
-  }
-
   const change = (next: boolean) => {
-    if (saving) return;
+    if (saving || locked) return;
     setSaving(true);
-    setProblem(null);
+    setNote(null);
     onChange(booking, next)
-      .catch((error: unknown) => setProblem(failureWords(error)))
+      .then((replaced) => setNote(replaced ? 'The interview bot is being replaced with one that records as chosen.' : null))
+      .catch((error: unknown) => setNote(failureWords(error)))
       .finally(() => setSaving(false));
   };
 
+  const savingWords = state.kind === 'scheduled' ? 'Saving… the interview bot may be replaced.' : 'Saving…';
   return (
-    <div className="min-w-[9rem]">
+    <div className="min-w-[11rem] max-w-xs">
       <Switch
         size="sm"
         checked={booking.staff_trial === true}
         onCheckedChange={change}
-        disabled={saving}
+        disabled={saving || locked}
         aria-busy={saving}
         label={
           <>
             Staff trial<span className="sr-only"> for {slotText}</span>
           </>
         }
+        description={<Line>{locked ? state.reason : video}</Line>}
       />
       {/* Always here, so the row keeps its height and a change in it is announced. */}
-      <p className="mt-1 min-h-4 max-w-xs text-meta text-ink-secondary" role="status" aria-live="polite">
-        {saving ? 'Saving…' : problem}
+      <p className="mt-1 min-h-4 text-meta text-ink-secondary" role="status" aria-live="polite">
+        {saving ? savingWords : note}
       </p>
     </div>
   );

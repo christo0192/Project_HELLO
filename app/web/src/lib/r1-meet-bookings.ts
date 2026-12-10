@@ -153,14 +153,22 @@ function readBooking(row: unknown): R1MeetBooking {
   };
 }
 
+/** The staff-trial PUT's answer: the booking now, and whether its scheduled bot was replaced. */
+export interface R1MeetStaffTrialAnswer {
+  booking: R1MeetBooking;
+  bot_replaced: boolean;
+}
+
 /**
- * The answer of the staff-trial PUT (M044 S01): the booking as it is now, read like a row of the list
- * (the `changed` flag is not needed here), or `r1_meet_bookings_malformed`.
+ * The answer of the staff-trial PUT (M044 S01): the booking as it is now, read like a row of the list,
+ * and `bot_replaced` (absent = false), or `r1_meet_bookings_malformed`. `changed` is not needed here.
  */
-export function readR1MeetStaffTrialAnswer(body: unknown): R1MeetBooking {
+export function readR1MeetStaffTrialAnswer(body: unknown): R1MeetStaffTrialAnswer {
   const booking = readBooking(body);
   if (booking.staff_trial === null) malformed();
-  return booking;
+  const replaced = (body as { bot_replaced?: unknown }).bot_replaced;
+  if (replaced !== undefined && typeof replaced !== 'boolean') malformed();
+  return { booking, bot_replaced: replaced === true };
 }
 
 /**
@@ -285,10 +293,7 @@ export function meetBookingSourceText(source: R1MeetBookingSource): string {
 
 /* ── The staff-trial marker (M044 S01, admins only) ───────────────── */
 
-/**
- * The statuses in which a booking has no interview bot yet, so its staff-trial marker can change (the
- * API's rule; it also checks that no bot is attached and answers 409 otherwise).
- */
+/** The statuses in which a booking has no interview bot yet: the marker is simply stored. */
 export const R1_MEET_STAFF_TRIAL_OPEN_STATUSES: readonly string[] = [
   'pending',
   'unmatched_application',
@@ -296,9 +301,43 @@ export const R1_MEET_STAFF_TRIAL_OPEN_STATUSES: readonly string[] = [
   'blocked',
 ];
 
-/** Whether the marker can still change for this booking. False when the API did not say what it is. */
-export function meetStaffTrialChangeable(booking: Pick<R1MeetBooking, 'status' | 'staff_trial'>): boolean {
-  return booking.staff_trial !== null && R1_MEET_STAFF_TRIAL_OPEN_STATUSES.includes(booking.status);
+/**
+ * How close to the slot a scheduled bot can no longer be replaced: the API's default (the public move's
+ * cutoff, R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES). The API decides; this only keeps the switch from
+ * offering a change it would refuse. A refusal for any other reason is still said after the click.
+ */
+export const R1_MEET_STAFF_TRIAL_CUTOFF_MS = 30 * 60 * 1000;
+
+/**
+ * Whether the marker can change now, from the page's point of view:
+ *   open       no bot yet: the marker is stored;
+ *   scheduled  the bot is scheduled and not yet due: the API may replace it (under the staff setting);
+ *   locked     with the plain reason the switch is disabled for;
+ *   unknown    the API did not say what the marker is: no switch at all.
+ */
+export type MeetStaffTrialState =
+  | { readonly kind: 'open' }
+  | { readonly kind: 'scheduled' }
+  | { readonly kind: 'locked'; readonly reason: string }
+  | { readonly kind: 'unknown' };
+
+const STARTED: ReadonlySet<string> = new Set(['bot_joining', 'human_present', 'in_call']);
+const FINISHED: ReadonlySet<string> = new Set(['completed', 'cancelled', 'failed', 'drained']);
+
+export function meetStaffTrialState(
+  booking: Pick<R1MeetBooking, 'status' | 'staff_trial' | 'start_at'>,
+  nowMs: number,
+): MeetStaffTrialState {
+  if (booking.staff_trial === null) return { kind: 'unknown' };
+  if (R1_MEET_STAFF_TRIAL_OPEN_STATUSES.includes(booking.status)) return { kind: 'open' };
+  if (booking.status === 'bot_scheduled') {
+    return nowMs >= Date.parse(booking.start_at) - R1_MEET_STAFF_TRIAL_CUTOFF_MS
+      ? { kind: 'locked', reason: 'The interview is about to start.' }
+      : { kind: 'scheduled' };
+  }
+  if (STARTED.has(booking.status)) return { kind: 'locked', reason: 'The interview has started.' };
+  if (FINISHED.has(booking.status)) return { kind: 'locked', reason: 'This booking is finished.' };
+  return { kind: 'locked', reason: 'This booking cannot change now.' };
 }
 
 /** What the booking's bot records, in words, or null when nothing is said. */
@@ -310,7 +349,7 @@ export function meetVideoSourceText(videoSource: R1MeetBookingVideoSource | null
 
 /** Why a staff-trial change was refused, by HTTP status, or null for the general words. */
 export function meetStaffTrialRefusalText(status: number): string | null {
-  if (status === 409) return 'This booking already has its interview bot, so it can no longer change.';
+  if (status === 409) return 'This can no longer change: the interview bot is on its way or the interview is about to start.';
   if (status === 403) return 'Only admins can change this.';
   if (status === 404) return 'This booking is no longer available.';
   return null;

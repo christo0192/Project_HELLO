@@ -13,9 +13,10 @@
  * switch here. While it is off no booking is read or listed, so the filters go too. While it is on, a card
  * gives HR the public booking link to copy; it is static and asks nothing (MeetBookingsPublicLink).
  *
- * Admins also see a "Staff trial" switch on a booking that has no interview bot yet (M044 S01): the one
- * write this page makes, `api.setR1MeetStaffTrial`, whose answer replaces that row in place (nothing is
- * read again, so the list does not move). Everyone else sees the list as before.
+ * Admins also see a "Staff trial" switch on each booking (M044 S01), usable while it has no interview
+ * bot or its bot is scheduled and not yet due: the one write this page makes, `api.setR1MeetStaffTrial`,
+ * whose answer replaces that row in place (nothing is read again, so the list does not move). Everyone
+ * else sees the list as before.
  *
  * One read a visit, one per change of filter and one per "Load more". Nothing is read on a timer. A read
  * that changes what is shown clears the rows first: a list under the wrong filter reads as true. The next
@@ -192,12 +193,13 @@ export function R1MeetBookingsPage() {
   // M044 S01: admins only (the API refuses anyone else). The answer replaces the row where it is.
   const isAdmin = useAuthRole() === 'admin';
   const changeStaffTrial = useCallback<MeetStaffTrialChange>(async (booking, next) => {
-    const updated = await api.setR1MeetStaffTrial(booking.id, next);
+    const { booking: updated, bot_replaced: replaced } = await api.setR1MeetStaffTrial(booking.id, next);
     setLoad((shown) => {
       if (shown.status !== 'ready') return shown;
       const bookings = shown.body.bookings.map((row) => (row.id === updated.id ? updated : row));
       return { ...shown, body: { ...shown.body, bookings } };
     });
+    return replaced;
   }, []);
 
   const setParam = (name: 'status' | 'from' | 'to', value: string | null) =>
