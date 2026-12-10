@@ -35,6 +35,7 @@ import { createPortal } from 'react-dom';
 import { cx } from '../design/cx';
 import { markVar, type MarkTone } from '../design/tones';
 import { useModal } from '../design/useModal';
+import { drawnScale } from '../../lib/drawn-scale';
 import { PipelineBar } from './PipelineBar';
 
 export interface FilterOption {
@@ -86,16 +87,6 @@ const GAP = 16;
 
 function sheetQuery(): MediaQueryList | null {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(SHEET_QUERY) : null;
-}
-
-/**
- * The shell's drawn scale. `lib/drawn-scale.ts` is the app's reader of it; this reads the custom property
- * that shell sets (`--app-zoom`) directly, so it is right both before and after that file changes. 1
- * when the shell sets none.
- */
-function appZoom(el: Element): number {
-  const zoom = Number.parseFloat(getComputedStyle(el).getPropertyValue('--app-zoom'));
-  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
 }
 
 function FilterIcon() {
@@ -181,8 +172,9 @@ function FiltersPanel({
       const panel = panelRef.current;
       if (!button || !row || !panel) return;
       panel.style.left = `${Math.max(0, Math.min(button.offsetLeft, row.clientWidth - panel.offsetWidth))}px`;
-      // Screen pixels below its top edge, turned into the element pixels `max-height` is written in.
-      const roomNow = () => (window.innerHeight - panel.getBoundingClientRect().top - GAP) / appZoom(panel);
+      // Screen pixels below its top edge, turned into the element pixels `max-height` is written in
+      // (the shell may be drawn at 80%: `drawnScale`).
+      const roomNow = () => (window.innerHeight - panel.getBoundingClientRect().top - GAP) / drawnScale(panel);
       let room = roomNow();
       if (first && room < MIN_ROOM && typeof button.scrollIntoView === 'function') {
         // Opened low on the page (Pipeline by role open, a short window): bring the Filters button to

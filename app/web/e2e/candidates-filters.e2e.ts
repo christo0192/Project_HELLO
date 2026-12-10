@@ -170,7 +170,9 @@ test.describe('desktop', () => {
     // The one layout change: the chips line pushes the strip (and the list) down by its own height.
     const lineBox = await box(line(page));
     const gap = (await box(strip)).y - stripBefore.y;
-    expect(Math.abs(gap - lineBox.height - 8), `moved ${gap}px for a ${lineBox.height}px line`).toBeLessThanOrEqual(1);
+    // Its 8px top margin is in the element's own pixels; the shell may draw the page at 80%.
+    const scale = await line(page).evaluate((el) => Number.parseFloat(getComputedStyle(el).getPropertyValue('--app-zoom')) || 1);
+    expect(Math.abs(gap - lineBox.height - 8 * scale), `moved ${gap}px for a ${lineBox.height}px line`).toBeLessThanOrEqual(1);
 
     await page.getByRole('group', { name: /filter by review mark/i }).getByRole('button', { name: /^Not reviewed/ }).click();
     await expect(line(page).getByRole('button', { name: 'Remove filter: Review, Not reviewed' })).toBeVisible();
