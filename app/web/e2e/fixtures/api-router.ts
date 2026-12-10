@@ -73,22 +73,49 @@ function r1QueuePage(query: URLSearchParams, search: string, db: Dataset): MockR
   const sort = query.get('sort') ?? (view === 'to-review' ? 'oldest' : 'newest');
   const size = Number(query.get('page_size') ?? 25);
   const settled = (write: string | null) => write === 'advanced' || write === 'rejected' || write === 'pending_reject_cancelled';
-  const inView = (round: Dataset['r1']['queue'][number]) => {
+  // 0171: with marks on, To review and Reviewed follow a person's mark (lib/r1/queue.ts); off, the read before.
+  const marks = db.reviewMarks.enabled;
+  const inView = (round: Dataset['r1']['queue'][number], which: string) => {
     const open = round.status === 'invited' || round.status === 'in_progress';
     const lapsed = open && Date.parse(round.expires_at ?? '') <= FROZEN_NOW_MS;
-    if (view === 'in-progress') return open && !lapsed;
-    if (view === 'all') return true;
+    if (which === 'in-progress') return open && !lapsed;
+    if (which === 'all') return true;
     const finished = round.status === 'completed' || ((round.status === 'expired' || round.status === 'cancelled' || lapsed) && round.attempts_counted > 0);
     if (round.scores_withheld || !finished) return false;
-    return view === 'reviewed' ? settled(round.status_write) : !settled(round.status_write);
+    if (marks) return which === 'reviewed' ? round.id in db.reviewMarks.r1 : !(round.id in db.reviewMarks.r1);
+    return which === 'reviewed' ? settled(round.status_write) : !settled(round.status_write);
   };
-  const rows = db.r1.queue
-    .filter((round) => query.get('dry_runs') === 'include' || !round.is_staff_dry_run)
+  const visible = db.r1.queue.filter((round) => query.get('dry_runs') === 'include' || !round.is_staff_dry_run);
+  const rows = visible
     .filter((round) => (round.candidate_name ?? '').toLowerCase().includes(search))
-    .filter(inView)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at) * (sort === 'oldest' ? 1 : -1));
+    .filter((round) => inView(round, view))
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) * (sort === 'oldest' ? 1 : -1))
+    .map((round) => (marks ? { ...round, review_mark: reviewMarkOf(db.reviewMarks.r1[round.id]) } : round));
   const page = Math.min(Number(query.get('page') ?? 1), Math.max(1, Math.ceil(rows.length / size)));
-  return ok({ view, sort, page, page_size: size, total: rows.length, rounds: rows.slice((page - 1) * size, page * size), r1_deployed: db.r1.deployed });
+  const counts = marks
+    ? Object.fromEntries(['to-review', 'in-progress', 'reviewed', 'all'].map((which) => [which, visible.filter((round) => inView(round, which)).length]))
+    : undefined;
+  return ok({ view, sort, page, page_size: size, total: rows.length, rounds: rows.slice((page - 1) * size, page * size), r1_deployed: db.r1.deployed, ...(counts ? { counts } : {}) });
+}
+
+/** A list row's mark: who and when, without the R1 attempt facts the review page alone carries. */
+function reviewMarkOf(mark: { reviewed_at: string; reviewed_by: string } | undefined) {
+  return mark ? { reviewed_at: mark.reviewed_at, reviewed_by: mark.reviewed_by } : null;
+}
+
+/**
+ * 0171: a candidate list row's review state, from the latest phone screening that has a scorecard. The
+ * fixture's rows carry `latest_score` when scored; the session is the candidate's newest completed phone one.
+ */
+function phoneReviewFields(db: Dataset, candidate: Dataset['candidates'][number]) {
+  const detail = db.candidateDetail(candidate.id);
+  const latest = detail?.sessions.find((session) => session.status === 'completed' && session.interview_round_id == null);
+  const scored = candidate.latest_score != null || candidate.latest_recommendation != null;
+  if (!latest || !scored || (candidate as { decision_use_blocked_at?: string | null }).decision_use_blocked_at) return { review_state: null, reviewed_at: null, reviewed_by: null };
+  const mark = db.reviewMarks.phone[latest.id];
+  return mark
+    ? { review_state: 'reviewed' as const, reviewed_at: mark.reviewed_at, reviewed_by: mark.reviewed_by }
+    : { review_state: 'not_reviewed' as const, reviewed_at: null, reviewed_by: null };
 }
 
 /*
@@ -424,7 +451,12 @@ const ROUTES: Array<[string, string, Handler]> = [
     const mappingOf = (roleKey: string | null) => db.ashby.mappings.find((m) => m.roleId === roleKey) ?? null;
     return ok(rows.map((c) => {
       const mapping = c.role_id ? mappingOf(c.role_id) : null;
-      return { ...c, ashby_job_status: mapping?.status ?? null, ashby_job_id: mapping?.id ?? null };
+      return {
+        ...c,
+        ashby_job_status: mapping?.status ?? null,
+        ashby_job_id: mapping?.id ?? null,
+        ...(db.reviewMarks.enabled ? phoneReviewFields(db, c) : {}),
+      };
     }));
   }],
   // The Candidates job filter: every non-archived mapping (archive REMOVES a
@@ -439,7 +471,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   })],
   ['GET', '/api/candidates/:id', ({ params }, db) => {
     const detail = db.candidateDetail(params.id);
-    return detail ? ok(detail) : notFound('candidate');
+    if (!detail) return notFound('candidate');
+    if (!db.reviewMarks.enabled) return ok(detail);
+    return ok({ ...detail, sessions: detail.sessions.map((session) => ({ ...session, review_mark: db.reviewMarks.phone[session.id] ?? null })) });
   }],
   ['POST', '/api/candidates/:id/phone-call', () => ok({ ok: true, status: 'requested' })],
   ['GET', '/api/candidates/:id/phone-cycles', ({ params }, db) => {
@@ -504,6 +538,25 @@ const ROUTES: Array<[string, string, Handler]> = [
   // ── Notes, status transitions, notifications, export, appeals ──────
   ['GET', '/api/notes', ({ query }, db) => ok({ notes: db.notes.filter((n) => n.candidate_id === query.get('candidate_id')) })],
   ['GET', '/api/notes/rounds/:id', ({ params }, db) => ok({ notes: db.notes.filter((n) => n.round_id === params.id) })],
+  // 0171: one phone screening's notes (its session, no round), and the review marks.
+  ['GET', '/api/notes/sessions/:id', ({ params }, db) => ok({ notes: db.notes.filter((n) => n.session_id === params.id && !n.round_id) })],
+  ['PUT', '/api/review-marks/phone/:id', ({ params }, db) => {
+    db.reviewMarks.phone[params.id] ??= { reviewed_at: nowIso(), reviewed_by: ADMIN_USER_ID };
+    return ok({ review_mark: db.reviewMarks.phone[params.id] });
+  }],
+  ['DELETE', '/api/review-marks/phone/:id', ({ params }, db) => {
+    delete db.reviewMarks.phone[params.id];
+    return ok({ review_mark: null });
+  }],
+  ['PUT', '/api/review-marks/r1/:id', ({ params }, db) => {
+    const attempts = db.r1.review.attempts.filter((attempt) => attempt.counted);
+    db.reviewMarks.r1[params.id] ??= { reviewed_at: nowIso(), reviewed_by: ADMIN_USER_ID, attempt_session_id: attempts.at(-1)?.session_id ?? null, stale: false };
+    return ok({ review_mark: db.reviewMarks.r1[params.id] });
+  }],
+  ['DELETE', '/api/review-marks/r1/:id', ({ params }, db) => {
+    delete db.reviewMarks.r1[params.id];
+    return ok({ review_mark: null });
+  }],
   ['POST', '/api/notes', ({ body }, db) => {
     const note: Note = {
       id: mintId(), candidate_id: String(body?.candidate_id ?? ''), author_id: ADMIN_USER_ID, note: String(body?.note ?? ''), created_at: nowIso(),
@@ -603,7 +656,11 @@ const ROUTES: Array<[string, string, Handler]> = [
     const queued = queue && queue.length > 0 ? (queue.length > 1 ? queue.shift()! : queue[0]) : null;
     return ok({ ...summary, ...(queued ?? r1PlayableMint(summary.has_video)) } satisfies R1RecordingPlayback);
   }],
-  ['GET', '/api/interview-rounds/:id/review', ({ params }, db) => (params.id === R1_ROUND_ID ? ok(db.r1.review) : notFound('round'))],
+  ['GET', '/api/interview-rounds/:id/review', ({ params }, db) => {
+    if (params.id !== R1_ROUND_ID) return notFound('round');
+    if (!db.reviewMarks.enabled) return ok(db.r1.review);
+    return ok({ ...db.r1.review, round: { ...db.r1.review.round, review_mark: db.reviewMarks.r1[params.id] ?? null } });
+  }],
   ['POST', '/api/interview-rounds/:id/cancel-pending-reject', (_r, db) => {
     db.r1.review.round = { ...db.r1.review.round, status_write: 'pending_reject_cancelled', pending_reject_until: null };
     return ok({ ok: true, auto_status_disabled: false });

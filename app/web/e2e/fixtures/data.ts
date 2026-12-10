@@ -66,7 +66,8 @@ import type {
   TranscriptLine,
 } from '../../src/types';
 import type { AshbyStageCatalogStage } from '../../src/lib/ashby-stages';
-import type { R1QueueRound, R1RecordingPlayback, R1ReviewResponse, R1ReviewTurn, R1Round } from '../../src/lib/r1-types';
+import type { R1QueueRound, R1RecordingPlayback, R1ReviewMark, R1ReviewResponse, R1ReviewTurn, R1Round } from '../../src/lib/r1-types';
+import type { ReviewMark } from '../../src/types';
 import type { R1MeetBooking } from '../../src/lib/r1-meet-bookings-types';
 import { FROZEN_NOW_MS } from './env';
 import { defaultImpactState, type ImpactFixtureState } from './impact';
@@ -1984,6 +1985,13 @@ export interface Dataset {
    * unlabelled stages, a failure, or no application at all.
    */
   impact: ImpactFixtureState;
+  /**
+   * Reviewed / Not reviewed (0171). `enabled: false` (the default) is an API that predates the marks: no
+   * `review_state`, `review_mark` or queue `counts` anywhere, and the old R1 views, so every older spec
+   * sees the pages as before. A spec turns it on before `goto`. `phone` is keyed by call session id,
+   * `r1` by round id.
+   */
+  reviewMarks: { enabled: boolean; phone: Record<string, ReviewMark>; r1: Record<string, R1ReviewMark> };
 }
 
 /** A fresh, independently mutable copy of the synthetic world. */
@@ -2010,6 +2018,7 @@ export function createDataset(): Dataset {
     ashby: { mappings: MAPPINGS, jobs: JOBS, withheld: 3, workflows: WORKFLOWS, feedbackForm: FEEDBACK_FORM, bindingPreview: BINDING_PREVIEW, stages: STAGES, stagesRead: true },
     r1: { rounds: R1_ROUNDS, otherRounds: {}, queue: R1_QUEUE, deployed: true, mints: {}, review: R1_REVIEW, meet: { enabled: true, bookings: R1_MEET_BOOKINGS } },
     impact: defaultImpactState(),
+    reviewMarks: { enabled: false, phone: {}, r1: {} },
   });
   return {
     ...d,
