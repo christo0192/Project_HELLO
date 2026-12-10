@@ -29,6 +29,7 @@ import {
   type SessionRecordedFacts,
 } from '../lib/attempt-leg-timing.js';
 import { createLogger } from '../lib/logger.js';
+import { logReviewMarksUnavailable, phoneReviewState, readPhoneMarks, type ReviewMark } from '../lib/review-marks.js';
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../lib/id-batches.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import {
@@ -236,6 +237,8 @@ const RECOMMENDATIONS: readonly Recommendation[] = ['advance', 'hold', 'reject']
 interface LatestAssessment {
   overall_score: number | null;
   recommendation: Recommendation | null;
+  /** The phone screening this scorecard is about: the one the list's review state follows (0171). */
+  session_id: string | null;
 }
 
 /**
@@ -412,6 +415,7 @@ async function loadAssessmentRows(candidateIds: readonly string[]): Promise<Late
 function latestAssessmentByCandidate(
   rows: Array<{
     candidate_id: string;
+    session_id?: string | null;
     overall_score: number | string | null;
     recommendation: string | null;
     created_at: string;
@@ -427,7 +431,11 @@ function latestAssessmentByCandidate(
     const rec = RECOMMENDATIONS.includes(row.recommendation as Recommendation)
       ? (row.recommendation as Recommendation)
       : null;
-    map.set(row.candidate_id, { overall_score: score, recommendation: rec });
+    map.set(row.candidate_id, {
+      overall_score: score,
+      recommendation: rec,
+      session_id: typeof row.session_id === 'string' && row.session_id !== '' ? row.session_id : null,
+    });
   }
   return map;
 }
@@ -747,6 +755,14 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // PHONE_SCREENING_ENABLED is off, like every other phone route.
   const [, phoneProgress] = await Promise.all([loadResumeReview(), loadCandidatePhoneProgress(ids)]);
 
+  // Reviewed / Not reviewed (0171): the mark on each candidate's latest phone screening, the session of
+  // the scorecard the row already shows. One id-batched read of the marks. A failed read leaves the three
+  // review fields off EVERY row, so the web shows no review filter rather than a list where everything
+  // looks unreviewed.
+  const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
+  const reviewMarks: Map<string, ReviewMark> | null = await readPhoneMarks(supabase, reviewSessions);
+  if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
+
   // The role this list is being rendered for. `phone_e164` is admin-only —
   // see `redactCandidatePhone`. This endpoint has always SELECTED the column;
   // what changed is that it can now hold a real number, which makes an
@@ -784,6 +800,11 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
       // null dial_count = unknown; 0 = never dialled. The reason is
       // interviewer+ only (same floor as /:id/phone-cycles).
       ...phoneProgressFields(phoneProgress, row.id, role),
+      // review_state: reviewed | not_reviewed | null (nothing to review yet, or an appeal blocks decision
+      // use), with who and when. Present on every row or on none.
+      ...(reviewMarks
+        ? phoneReviewState({ blocked, latestSessionId: la?.session_id, marks: reviewMarks })
+        : {}),
     };
   });
 
@@ -2200,6 +2221,10 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
   // session that column summed every leg up to the lease reclaim (9f60523d:
   // 443 s for 53 s + 18 s of audio).
   const recordedFacts = await loadSessionRecordedFacts(sessionIds);
+  // Reviewed / Not reviewed (0171): each session's mark, or null. A failed read leaves `review_mark` off
+  // every session, so the page shows no review control rather than a wrong one.
+  const sessionMarks = await readPhoneMarks(supabase, sessionIds);
+  if (sessionMarks === null) logReviewMarksUnavailable('candidate_detail');
   const viewerRole = req.authUser?.appRole;
   const viewerId = req.authUser?.id;
 
@@ -2239,6 +2264,7 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
         connected_unobserved_legs: sessionFacts.connected_unobserved_legs,
         connected_detected_legs: sessionFacts.connected_detected_legs,
         connected_open_legs: sessionFacts.connected_open_legs,
+        ...(sessionMarks ? { review_mark: sessionMarks.get(id) ?? null } : {}),
       };
     }),
     assessments: assessments ?? [],

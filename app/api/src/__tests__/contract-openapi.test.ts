@@ -799,7 +799,10 @@ describe('OpenAPI document integrity', () => {
     //   assessment.list, assessment.start and assessment.cancel (inline bodies, no new schema). 202 + 3 = 205.
     // 0169 (phone bot types) adds TWO agent actions: POST /api/roles/{id}/duplicate and
     //   POST /api/roles/{id}/archive (inline bodies, no new schema). 205 + 2 = 207.
-    expect(Object.keys(paths).length).toBe(207);
+    // 0171 (review marks) adds THREE paths: GET /api/notes/sessions/{sessionId} (a phone screening's notes,
+    //   NoteListResponse), and PUT + DELETE on /api/review-marks/phone/{sessionId} and on
+    //   /api/review-marks/r1/{roundId} (inline bodies, no new schema). 207 + 3 = 210.
+    expect(Object.keys(paths).length).toBe(210);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1478,6 +1481,7 @@ describe('auth boundary vs spec security model', () => {
       ['post', '/api/admin/maintenance', {}],
       ['get', '/api/notes', undefined],
       ['get', '/api/notes/rounds/' + UUID_1, undefined],
+      ['get', '/api/notes/sessions/' + UUID_1, undefined],
       ['get', '/api/notifications', undefined],
       ['get', '/api/export/' + UUID_1 + '/csv', undefined],
       ['post', '/api/export/' + UUID_1 + '/report-audit', {}],
@@ -2524,6 +2528,48 @@ describe('live handler shapes match documented schemas', () => {
     const res = await request(createContractApp()).get(`/api/notes/rounds/${UUID_1}`).set('Authorization', AUTH_HEADER);
     expect(res.status).toBe(200);
     expect(validateResponseBody(res.body, 'NoteListResponse', spec)).toEqual([]);
+  });
+
+  it('GET /api/notes/sessions/{sessionId} → NoteListResponse (0171)', async () => {
+    configureTables({
+      call_sessions: ok({ id: UUID_4, candidate_id: UUID_2, interview_round_id: null }),
+      candidates: ok({ id: UUID_2, owner_id: null }),
+      recruiter_notes: ok([{ id: UUID_3, candidate_id: UUID_2, author_id: 'u-admin-1', note: 'on the screening', created_at: T_2026, round_id: null, session_id: UUID_4, media_ms: 90000 }]),
+    });
+    const res = await request(createContractApp()).get(`/api/notes/sessions/${UUID_4}`).set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(200);
+    expect(validateResponseBody(res.body, 'NoteListResponse', spec)).toEqual([]);
+  });
+
+  it('PUT and DELETE /api/review-marks/phone/{sessionId} → the documented bodies (0171)', async () => {
+    const mark = { session_id: UUID_4, reviewed_at: T_2026, reviewed_by: 'u-admin-1' };
+    configureTables({
+      call_sessions: ok({ id: UUID_4, candidate_id: UUID_2, status: 'completed', interview_round_id: null }),
+      interview_round_attempts: ok(null),
+      candidates: ok({ id: UUID_2, owner_id: null }),
+      phone_review_marks: ok([mark]),
+    });
+    const put = await request(createContractApp()).put(`/api/review-marks/phone/${UUID_4}`).set('Authorization', AUTH_HEADER);
+    expect(put.status).toBe(200);
+    expect(put.body).toEqual({ review_mark: { reviewed_at: T_2026, reviewed_by: 'u-admin-1' } });
+    const del = await request(createContractApp()).delete(`/api/review-marks/phone/${UUID_4}`).set('Authorization', AUTH_HEADER);
+    expect(del.status).toBe(200);
+    expect(del.body).toEqual({ review_mark: null });
+  });
+
+  it('PUT and DELETE /api/review-marks/r1/{roundId} → the documented bodies (0171)', async () => {
+    configureTables({
+      interview_rounds: ok({ id: UUID_1, candidate_id: UUID_2, status: 'completed', attempts_counted: 1, expires_at: T_2026 }),
+      candidates: ok({ id: UUID_2, owner_id: null }),
+      interview_round_attempts: ok([{ session_id: UUID_4, attempt_number: 1, created_at: T_2026 }]),
+      r1_review_marks: ok([{ round_id: UUID_1, attempt_session_id: UUID_4, reviewed_at: T_2026, reviewed_by: 'u-admin-1' }]),
+    });
+    const put = await request(createContractApp()).put(`/api/review-marks/r1/${UUID_1}`).set('Authorization', AUTH_HEADER);
+    expect(put.status).toBe(200);
+    expect(put.body).toEqual({ review_mark: { reviewed_at: T_2026, reviewed_by: 'u-admin-1', attempt_session_id: UUID_4, stale: false } });
+    const del = await request(createContractApp()).delete(`/api/review-marks/r1/${UUID_1}`).set('Authorization', AUTH_HEADER);
+    expect(del.status).toBe(200);
+    expect(del.body).toEqual({ review_mark: null });
   });
 
   it('POST /api/notes/{candidateId}/status → StatusTransitionResponse', async () => {

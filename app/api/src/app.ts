@@ -21,6 +21,7 @@ import { impactRouter } from './routes/impact.js';
 import { statusRouter } from './routes/status.js';
 import { meRouter } from './routes/me.js';
 import { notesRouter } from './routes/notes.js';
+import { reviewMarksRouter } from './routes/review-marks.js';
 import { candidateConsentRouter } from './routes/candidate-consent.js';
 import { notificationsRouter } from './routes/notifications.js';
 import { exportRouter } from './routes/export.js';
@@ -523,6 +524,7 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/me', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'me:', useUserKey: true }));
   app.use('/api/status', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'status:', useUserKey: true }));
   app.use('/api/notes', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'notes:', useUserKey: true }));
+  app.use('/api/review-marks', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'review-marks:', useUserKey: true }));
   app.use('/api/scorecards', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'scorecards:', useUserKey: true }));
   // ASK HELLO ON THE METRIC FORM is model-invoking like Rephrase — one short
   // generation, retried once — so it takes the same STRICT bucket under its
@@ -618,6 +620,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/status', statusRouter);
   app.use('/api/me', meRouter);
   app.use('/api/notes', notesRouter);
+  // Reviewed / Not reviewed (0171): one mark per phone screening or R1 round, shared by the team.
+  app.use('/api/review-marks', reviewMarksRouter);
   // Scorecard domain: global metric library ("Scorebar") + per-role scorecards.
   // Reads are viewer/interviewer+, library mutations admin-only, role scorecard
   // mutations interviewer-owns-own / admin-all (each guarded inside the router).

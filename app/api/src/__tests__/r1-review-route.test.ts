@@ -52,9 +52,14 @@ function query(table: string, tables: Tables) {
   const asked: string[] = [];
   let window: [number, number] | null = null;
   const orders: Array<[string, boolean]> = [];
+  let deleting = false;
   const read = () => {
     reads.push({ table, asked });
     if (failing.has(table) || asked.some((what) => failingReads.has(`${table} ${what}`))) return { data: null, error: { message: 'boom' } };
+    if (deleting) {
+      tables[table] = (tables[table] ?? []).filter((row) => !filters.every((f) => f(row)));
+      return { data: null, error: null };
+    }
     let rows = (tables[table] ?? []).filter((row) => filters.every((f) => f(row)));
     for (const [key, ascending] of [...orders].reverse()) {
       rows = [...rows].sort((a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0) * (ascending ? 1 : -1));
@@ -64,6 +69,7 @@ function query(table: string, tables: Tables) {
   };
   const q: any = {
     select: () => q,
+    delete: () => { deleting = true; return q; },
     eq: (key: string, expected: unknown) => { asked.push(`eq:${key}`); filters.push((row) => sameValue(row[key], expected)); return q; },
     is: (key: string, expected: unknown) => { asked.push(`is:${key}`); filters.push((row) => row[key] === expected); return q; },
     not: (key: string, _op: string, expected: unknown) => { filters.push((row) => row[key] !== expected); return q; },
@@ -236,7 +242,7 @@ describe('what the answer carries', () => {
       id: ROUND, candidate_id: CANDIDATE, status: 'completed', expires_at: '2026-11-06T00:00:00Z',
       attempts_allowed: 2, attempts_counted: 1, recommendation: 'hold', overall: 58, status_write: 'pending_reject',
       pending_reject_until: '2026-11-06T10:00:00Z', scores_withheld: false, is_staff_dry_run: false,
-      created_at: '2026-11-01T00:00:00Z', created_by: OWNER, channel: 'browser',
+      created_at: '2026-11-01T00:00:00Z', created_by: OWNER, channel: 'browser', review_mark: null,
     });
   });
 
@@ -267,7 +273,7 @@ describe('what the answer carries', () => {
         id: ROUND, candidate_id: CANDIDATE, status: 'completed', expires_at: '2026-11-06T00:00:00Z',
         attempts_allowed: 2, attempts_counted: 1, recommendation: 'hold', overall: 58, status_write: 'pending_reject',
         pending_reject_until: '2026-11-06T10:00:00Z', scores_withheld: false, is_staff_dry_run: false,
-        created_at: '2026-11-01T00:00:00Z', created_by: OWNER, channel: 'meet',
+        created_at: '2026-11-01T00:00:00Z', created_by: OWNER, channel: 'meet', review_mark: null,
       });
     });
 
@@ -875,5 +881,63 @@ describe('M037 S06 staged attempts: call map and the second score', () => {
     tables.interview_round_consents = [{ id: 'c1', round_id: ROUND, granted_at: '2026-11-02T09:59:00Z', withdrawn_at: '2026-11-03T00:00:00Z', proof: { decision: 'withdrawn' } }];
     const { body } = await review(appFor('admin', OWNER, tables));
     expect(body.call_maps[0].quotes).toEqual([]);
+  });
+});
+
+describe('the review mark (0171)', () => {
+  const SESSION_2_ATTEMPT = {
+    session_id: SESSION_2, round_id: ROUND, attempt_number: 2, persona_id: 'p1_career_switcher', persona_variant: 'default',
+    persona_version: 1, content_sha: 'c'.repeat(64), counted: true, outcome: 'complete', nonce_digest: 'n'.repeat(64),
+    created_at: '2026-11-03T10:00:00Z',
+  };
+  const mark = (attempt: string | null) => ({ round_id: ROUND, attempt_session_id: attempt, reviewed_by: OTHER, reviewed_at: '2026-12-10T09:00:00.000Z' });
+
+  it('carries who marked the round and when, current when it names the newest counted attempt', async () => {
+    const { body } = await review(appFor('viewer', OTHER, tablesFor({ r1_review_marks: [mark(SESSION_1)] })));
+    expect(body.round.review_mark).toEqual({ reviewed_at: '2026-12-10T09:00:00.000Z', reviewed_by: OTHER, attempt_session_id: SESSION_1, stale: false });
+  });
+
+  it('says stale for a mark made before a newer counted attempt, so the page reads it as not reviewed', async () => {
+    const tables = tablesFor({ r1_review_marks: [mark(SESSION_1)] });
+    tables.interview_round_attempts.push(SESSION_2_ATTEMPT);
+    const { body } = await review(appFor('admin', OWNER, tables));
+    expect(body.round.review_mark).toMatchObject({ attempt_session_id: SESSION_1, stale: true });
+  });
+
+  it('leaves review_mark off the round, and still answers, when the mark cannot be read', async () => {
+    failing.add('r1_review_marks');
+    const res = await review(appFor('admin', OWNER, tablesFor({ r1_review_marks: [mark(SESSION_1)] })));
+    expect(res.status).toBe(200);
+    expect(res.body.round).not.toHaveProperty('review_mark');
+  });
+
+  it.each(['grant-retake', 'reissue'] as const)('clears the mark when HR re-opens the round (%s)', async (action) => {
+    vi.stubEnv('R1_ENABLED', 'true');
+    try {
+      const tables = tablesFor({ r1_review_marks: [mark(SESSION_1)] });
+      tables.interview_rounds[0].version = 3;
+      const app = appFor('admin', OWNER, tables);
+      mocks.rpc.mockResolvedValue({ data: { status: 'ok' }, error: null });
+      const res = await request(app).post(`/api/interview-rounds/${ROUND}/${action}`);
+      expect(res.status).toBe(200);
+      expect(tables.r1_review_marks).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      mocks.rpc.mockReset();
+    }
+  });
+
+  it('keeps the mark when HR cancels the round, which re-opens nothing', async () => {
+    vi.stubEnv('R1_ENABLED', 'true');
+    try {
+      const tables = tablesFor({ r1_review_marks: [mark(SESSION_1)] });
+      const app = appFor('admin', OWNER, tables);
+      mocks.rpc.mockResolvedValue({ data: { status: 'ok' }, error: null });
+      expect((await request(app).post(`/api/interview-rounds/${ROUND}/cancel`)).status).toBe(200);
+      expect(tables.r1_review_marks).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      mocks.rpc.mockReset();
+    }
   });
 });

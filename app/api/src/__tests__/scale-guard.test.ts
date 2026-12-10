@@ -473,6 +473,10 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
 
     beforeEach(() => {
       rounds = seedScaleRounds(engine.tables, n);
+      // 0171: the views follow review marks, and fall back to the read before 0171 when the read that
+      // carries the marks fails. These cases pin that fallback (the views by settled R1 status) at scale,
+      // by failing every read that carries a mark; the read-cost case below reads with the marks.
+      engine.failWhen = (q) => q.select?.includes('r1_review_marks') ?? false;
     }, HOOK_TIMEOUT_MS);
 
     /** The rounds an interviewer owns: their candidates are the even ones. */
@@ -535,12 +539,14 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
         .send({ q });
 
       it('finds the last round its read of the view reaches, past the row cap', async () => {
-        // Newest first, so the oldest round is the last row of the last page.
+        // Newest first, so the oldest round is the last row of the last page. Read with the marks (0171):
+        // the view's counts are head reads, so the scan is every ranged read of the rounds.
+        engine.failWhen = null;
         const res = await search('Candidate 0', '?view=all', admin);
         expect(res.status).toBe(200);
         expect(res.body.total).toBe(1);
         expect((res.body.rounds as Row[]).map((row) => row.id)).toEqual([rounds.all[0]]);
-        expect(engine.queries.filter((q) => q.table === 'interview_rounds').length).toBe(Math.floor(rounds.all.length / POSTGREST_MAX_ROWS) + 1);
+        expect(engine.queries.filter((q) => q.table === 'interview_rounds' && q.range !== null).length).toBe(Math.floor(rounds.all.length / POSTGREST_MAX_ROWS) + 1);
         expectNoSilentLimit();
       });
 
@@ -584,11 +590,19 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
     });
 
     it('costs the same few reads for any page, never one per round', async () => {
+      // With the marks (0171): the page, one count per view, and one read of each table behind the rows.
+      // The marks ride the round reads as an embed, so they cost no read of their own.
+      engine.failWhen = null;
       const res = await get('/api/interview-rounds?view=all&page_size=50', admin);
       expect(res.status).toBe(200);
       expect(res.body.rounds).toHaveLength(50);
+      expect(Object.keys(res.body.counts).sort()).toEqual(['all', 'in-progress', 'reviewed', 'to-review']);
+      expect(res.body.counts.all).toBe(res.body.total);
       const reads = engine.queries.map((q) => q.table).sort();
-      expect(reads).toEqual(['call_sessions', 'interview_round_attempts', 'interview_round_consents', 'interview_round_recordings', 'interview_rounds']);
+      expect(reads).toEqual([
+        'call_sessions', 'interview_round_attempts', 'interview_round_consents', 'interview_round_recordings',
+        'interview_rounds', 'interview_rounds', 'interview_rounds', 'interview_rounds', 'interview_rounds',
+      ]);
       expectNoSilentLimit();
     });
 
@@ -892,6 +906,7 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/me': ONE_RECORD,
   '/api/notes': ONE_CANDIDATE,
   '/api/notes/rounds/:roundId': "one round of one candidate: read through that candidate's index, and paged past the row cap",
+  '/api/notes/sessions/:sessionId': "one phone screening of one candidate: read through that candidate's index, and paged past the row cap",
   '/api/phone/calendar/slots': 'one IST day, capped at 400 live appointments with an explicit occupancy_truncated flag, and no id-list read',
   '/api/phone/engagements/:id': ONE_RECORD,
   '/api/phone/health': COUNTS_ONLY,

@@ -9,6 +9,10 @@
  * - A note can name a moment (0137): a round, an attempt of it, a time in its
  *   recording. The attempt must be the round's and the round the candidate's.
  *   That answers one way whether the round is missing or someone else's.
+ * - Or, with no round, a phone screening (0171): one of the candidate's call
+ *   sessions that is not an R1 attempt. An R1 attempt is refused as a phone
+ *   note, and a phone session as an R1 note's attempt. A round's notes never
+ *   include a phone note (its round is null).
  * - Notes are human words: nothing here reaches any AI, and no route but this
  *   one and the scoped Ashby read touches the table (notes-stay-human.test.ts).
  * - Candidate status transitions use an explicit allowlist + CAS, write an
@@ -28,6 +32,7 @@ import {
   candidateStatusUpdateSchema,
   candidateIdParamSchema,
   roundIdParamSchema,
+  sessionIdParamSchema,
   CANDIDATE_STATUS_TRANSITIONS,
   NOTE_READ_MAX_PAGES,
   type CandidateStatus,
@@ -40,11 +45,19 @@ export const notesRouter = Router();
 
 const NOTE_COLUMNS = 'id, candidate_id, author_id, note, created_at, round_id, session_id, media_ms';
 
-/** A candidate's notes, or one round's of them, oldest first and read to the end. On 0015's index. */
-function readNotes(candidateId: string, roundId?: string) {
+/**
+ * A candidate's notes, one round's of them, or one phone screening's (a session with no round), oldest
+ * first and read to the end. On 0015's index.
+ */
+function readNotes(candidateId: string, scope?: { roundId: string } | { phoneSessionId: string }) {
   return readAllPages<NoteResponse>((from, to) => {
     const query = supabase.from('recruiter_notes').select(NOTE_COLUMNS).eq('candidate_id', candidateId);
-    return (roundId === undefined ? query : query.eq('round_id', roundId))
+    const scoped = scope === undefined
+      ? query
+      : 'roundId' in scope
+        ? query.eq('round_id', scope.roundId)
+        : query.eq('session_id', scope.phoneSessionId).is('round_id', null);
+    return scoped
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
       .range(from, to) as unknown as PageResult;
@@ -171,7 +184,74 @@ notesRouter.get(
       if (scope === 'not_found') return res.status(404).json({ error: 'round_not_found' });
       if (scope === 'forbidden') return res.status(403).json(forbiddenBody());
 
-      const read = await readNotes(round.candidate_id, round.id);
+      const read = await readNotes(round.candidate_id, { roundId: round.id });
+      if (!read.ok) return next(new Error('failed to list notes'));
+
+      const body: NoteListResponse = { notes: read.rows };
+      res.json(body);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * Is this one of the candidate's phone screenings: their call session, and not an R1 attempt (it names
+ * no round, and no round lists it as an attempt)? Asked by filter, so another candidate's session looks
+ * the same as one that does not exist. `unavailable`: never guess.
+ */
+async function phoneSessionState(candidateId: string, sessionId: string): Promise<'ok' | 'invalid' | 'unavailable'> {
+  const session = await supabase
+    .from('call_sessions')
+    .select('id, interview_round_id')
+    .eq('id', sessionId)
+    .eq('candidate_id', candidateId)
+    .maybeSingle();
+  if (session.error) return 'unavailable';
+  if (!session.data) return 'invalid';
+  if ((session.data as { interview_round_id?: unknown }).interview_round_id != null) return 'invalid';
+  const attempt = await supabase
+    .from('interview_round_attempts')
+    .select('session_id')
+    .eq('session_id', sessionId)
+    .maybeSingle();
+  if (attempt.error) return 'unavailable';
+  return attempt.data ? 'invalid' : 'ok';
+}
+
+/**
+ * GET /api/notes/sessions/:sessionId — every note on one phone screening, oldest first (0171). The rule
+ * of the round read: viewer and admin any candidate, an interviewer the candidates they own, and a missing
+ * screening answers an interviewer the same 403 as someone else's. An R1 attempt is not a phone
+ * screening, so it answers as missing. A shared viewer may read it (lib/shared-viewer-routes.ts), as it
+ * reads a round's notes.
+ */
+notesRouter.get(
+  '/sessions/:sessionId',
+  requireRole('viewer'),
+  validateParams(sessionIdParamSchema),
+  async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const user = req.authUser!;
+      const sessionId = req.params.sessionId as string;
+      const { data: session, error: sessionError } = await supabase
+        .from('call_sessions')
+        .select('id, candidate_id, interview_round_id')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (sessionError) return next(new Error('failed to read the session'));
+      const row = session as { candidate_id?: unknown; interview_round_id?: unknown } | null;
+      if (!row || typeof row.candidate_id !== 'string' || row.interview_round_id != null) {
+        if (user.appRole === 'interviewer') return res.status(403).json(forbiddenBody());
+        return res.status(404).json({ error: 'session_not_found' });
+      }
+
+      const scope = await assertCandidateAccess(row.candidate_id, user);
+      if (scope === 'not_found') return res.status(404).json({ error: 'session_not_found' });
+      if (scope === 'forbidden') return res.status(403).json(forbiddenBody());
+
+      const read = await readNotes(row.candidate_id, { phoneSessionId: sessionId });
       if (!read.ok) return next(new Error('failed to list notes'));
 
       const body: NoteListResponse = { notes: read.rows };
@@ -194,8 +274,10 @@ notesRouter.post(
       if (scope === 'not_found') return res.status(404).json({ error: 'candidate_not_found' });
       if (scope === 'forbidden') return res.status(403).json(forbiddenBody());
 
-      if (round_id !== undefined) {
-        const anchor = await noteAnchorState(candidate_id, round_id, session_id);
+      if (round_id !== undefined || session_id !== undefined) {
+        const anchor = round_id !== undefined
+          ? await noteAnchorState(candidate_id, round_id, session_id)
+          : await phoneSessionState(candidate_id, session_id as string);
         if (anchor === 'unavailable') return next(new Error('failed to check the note anchor'));
         if (anchor === 'invalid') return res.status(400).json({ error: 'invalid_note_anchor' });
       }

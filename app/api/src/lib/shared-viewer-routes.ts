@@ -51,6 +51,8 @@ export const SHARED_VIEWER_ROUTES: readonly SharedViewerRoute[] = Object.freeze(
   { method: 'GET', path: '/api/interview-rounds/:id/recording' },
   // R1 review Recording tab: the round's notes, read-only.
   { method: 'GET', path: '/api/notes/rounds/:roundId' },
+  // Phone tab Notes: one phone screening's notes, read-only, as a round's (0171).
+  { method: 'GET', path: '/api/notes/sessions/:sessionId' },
 ].map((route) => Object.freeze(route as SharedViewerRoute)));
 
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

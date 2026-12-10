@@ -44,8 +44,9 @@ export const NOTE_READ_MAX_PAGES = 5;
  * POST /api/notes body — append-only note on a candidate (DB bound: 1..2000).
  *
  * A note can also say where it belongs: a round, an attempt of it, and a time in that attempt's
- * recording (0137). Each needs the one before it, as the CHECKs do. Whether the attempt really is one
- * of the round's and the round the candidate's takes a read, so the route decides that.
+ * recording (0137). Or, with no round, a phone screening and a time on its recording (0171). A time
+ * needs a session, as the CHECK does. Whether the session is the round's attempt, or the candidate's
+ * phone screening and never an R1 attempt, takes a read, so the route decides that.
  */
 export const noteCreateSchema = z
   .object({
@@ -60,10 +61,6 @@ export const noteCreateSchema = z
     media_ms: z.number().check(zod3Int()).min(0).max(NOTE_MEDIA_MS_MAX).optional(),
   })
   .strict()
-  .refine((body) => body.session_id === undefined || body.round_id !== undefined, {
-    message: 'session_id needs round_id',
-    path: ['session_id'],
-  })
   .refine((body) => body.media_ms === undefined || body.session_id !== undefined, {
     message: 'media_ms needs session_id',
     path: ['media_ms'],
@@ -95,6 +92,9 @@ export const candidateIdParamSchema = z.object({ candidateId: uuidSchema }).stri
 
 /** Path param for one round's notes. */
 export const roundIdParamSchema = z.object({ roundId: uuidSchema }).strict();
+
+/** Path param for one phone screening's notes (0171). */
+export const sessionIdParamSchema = z.object({ sessionId: uuidSchema }).strict();
 
 export interface NoteResponse {
   id: string;

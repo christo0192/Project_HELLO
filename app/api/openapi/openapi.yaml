@@ -64,7 +64,7 @@ paths:
       tags: [r1]
       operationId: listR1Queue
       summary: The R1 queue, one server page at a time (viewer+; an interviewer sees only candidates they own)
-      description: 'Read rule = the rule of the R1 video: admin and viewer every candidate, interviewer only a candidate they own, applied as a filter on the read so a page and its total count only what the caller may see. VIEWS come from status, status_write and expires_at; R1 has no human-feedback record yet, so Reviewed means a status outcome has settled, not that a person watched the interview. Expired below means what the candidate routes read: status expired, or status invited or in_progress with expires_at passed, whether or not anything has written expired yet. in-progress: status is invited or in_progress and the link has not lapsed (a retake re-opens a round, so one can carry an older result). Finished means completed, or expired or cancelled with a counted attempt (a round whose retake lapsed or was cancelled, which keeps its result). reviewed: a finished round whose status_write is advanced, rejected or pending_reject_cancelled. to-review: every other finished round, with any other status_write or none yet (scoring has not finished); so while auto-status is off a finished round stays here. all: every round, including one that ended with nothing counted. An interview that outlasts its link reads as expired until its attempt settles, so it is in all, with in_progress true on its attempt, and not in in-progress. SORT is by the date the link was sent, then id: oldest first by default in to-review, newest first otherwise. STAFF DRY RUNS (consent_locale en-IN-x-staff) are hidden unless dry_runs=include. WHILE AN APPEAL BLOCKS DECISION USE a row has recommendation, overall, status_write and pending_reject_until null and scores_withheld true, and the round is left out of to-review and reviewed, because which of those it sat in would give the verdict away; it stays in all and in-progress. An attempt covered by a consent withdrawal reads as a deleted recording, as on the review page. A page past the end answers the last page, and page says which. Each row carries the candidate''s name and no contact detail, and each attempt its recording summary with no URL or key. r1_deployed is false on a server that does not run R1, so the sidebar can hide its item for a viewer, who cannot read availability. Cache-Control is no-store.'
+      description: 'Read rule = the rule of the R1 video: admin and viewer every candidate, interviewer only a candidate they own, applied as a filter on the read so a page and its total count only what the caller may see. VIEWS (0171) follow a person's review mark (PUT /api/review-marks/r1/{roundId}): reviewed is a finished round somebody marked reviewed, to-review (the page says Not reviewed) a finished round nobody has marked; in-progress and all are as below. The body then carries counts (each view's size for this person, the search left aside) and each row its review_mark (reviewed_at and reviewed_by, or null). If the read that carries the marks fails, the page is read as before 0171 and answers WITHOUT counts or any row's review_mark, so a client keeps its older words; the rest of this description is that read. BEFORE 0171 VIEWS came from status, status_write and expires_at; R1 had no human-feedback record, so Reviewed meant a status outcome had settled, not that a person watched the interview. Expired below means what the candidate routes read: status expired, or status invited or in_progress with expires_at passed, whether or not anything has written expired yet. in-progress: status is invited or in_progress and the link has not lapsed (a retake re-opens a round, so one can carry an older result). Finished means completed, or expired or cancelled with a counted attempt (a round whose retake lapsed or was cancelled, which keeps its result). reviewed: a finished round whose status_write is advanced, rejected or pending_reject_cancelled. to-review: every other finished round, with any other status_write or none yet (scoring has not finished); so while auto-status is off a finished round stays here. all: every round, including one that ended with nothing counted. An interview that outlasts its link reads as expired until its attempt settles, so it is in all, with in_progress true on its attempt, and not in in-progress. SORT is by the date the link was sent, then id: oldest first by default in to-review, newest first otherwise. STAFF DRY RUNS (consent_locale en-IN-x-staff) are hidden unless dry_runs=include. WHILE AN APPEAL BLOCKS DECISION USE a row has recommendation, overall, status_write and pending_reject_until null and scores_withheld true, and the round is left out of to-review and reviewed, because which of those it sat in would give the verdict away; it stays in all and in-progress. An attempt covered by a consent withdrawal reads as a deleted recording, as on the review page. A page past the end answers the last page, and page says which. Each row carries the candidate''s name and no contact detail, and each attempt its recording summary with no URL or key. r1_deployed is false on a server that does not run R1, so the sidebar can hide its item for a viewer, who cannot read availability. Cache-Control is no-store.'
       parameters:
         - name: view
           in: query
@@ -102,7 +102,7 @@ paths:
             type: string
             enum: [include]
       responses:
-        '200': { description: 'One page: view, sort, page, page_size, total, r1_deployed and rounds, each with candidate_name, status, attempts_allowed, attempts_counted, the AI recommendation and overall, status_write, pending_reject_until, scores_withheld, is_staff_dry_run, created_at, channel (browser or meet), result (as on the candidate's rounds list; null while withheld) and attempts, each with in_progress, session_status, started_at, ended_at, consent_withdrawn and its recording summary.' }
+        '200': { description: 'One page: view, sort, page, page_size, total, counts (0171; absent on the fallback read), r1_deployed and rounds, each with review_mark (0171; absent on the fallback read), candidate_name, status, attempts_allowed, attempts_counted, the AI recommendation and overall, status_write, pending_reject_until, scores_withheld, is_staff_dry_run, created_at, channel (browser or meet), result (as on the candidate's rounds list; null while withheld) and attempts, each with in_progress, session_status, started_at, ended_at, consent_withdrawn and its recording summary.' }
         '400': { description: 'A query parameter is not one this route takes (invalid_query), including q: a name goes in no URL, so a search is POST /api/interview-rounds/search.' }
         '403': { description: The caller's account is inactive (access_denied). }
         '503': { description: 'A read failed (service_unavailable): never a partial page.' }
@@ -218,7 +218,7 @@ paths:
       tags: [r1]
       operationId: getR1Review
       summary: One R1 round as a reviewer sees it (viewer+; an interviewer must own the candidate)
-      description: 'Read rule = the rule of the R1 video: admin and viewer any candidate, interviewer only a candidate they own (uniform 403 plus an rbac.access_denied audit for anyone else, also when the round does not exist). This is where viewers read R1 transcripts; the phone transcript route stays admin-only. Answers round, candidate (name, role title, skills, experience and parsed resume facts; no contact detail), attempts[] (persona, session times, recording summary, turns[] with turn_started_at_ms and the 0136 facts turn_ended_at_ms, ai_voice and ai_played_ms, each null when not known), assessment, events[] (r1_admin_log, each with its turn_index), phone_screening (one line of context with its evidence_grade and scoring_status, or null) and rubric. The assessment projects metric_results (with structured evidence[{turn_index, quote}]) and from raw only the gate, administration_quality, agreement and thresholds, plus shown: what the page shows (state verdict, not_enough_roleplay or not_scored, recommendation, overall, source decided or stored, has_warnings, qualifying_turns, min_turns). Every scored interview shows its verdict, failed checks as warnings; a role-play under min_turns qualifying candidate turns is not scored; an older verdict a failed check withheld is shown by display only (R1_VERDICT_ALWAYS_ACTS, default on). While an appeal blocks decision use the round''s recommendation, overall, status_write and pending_reject_until are null, scores_withheld is true, and assessment and phone_screening are null. An attempt made at or before a withdrawal or decline of consent has consent_withdrawn and transcript_hidden true, turns empty, a recording summary of deleted with reason consent_withdrawn, and no evidence quotes or rationales in the assessment; a consent superseded by a newer notice is not a withdrawal. An attempt whose session has not ended has in_progress true and turns empty. is_staff_dry_run marks a staff dry run. The round carries channel, browser or meet. The answer never contains a key, URL, ETag, digest or consent proof: a recording is minted separately by GET /api/interview-rounds/{id}/recording. Cache-Control: no-store. Audited as resource.read (fail-open).'
+      description: 'Read rule = the rule of the R1 video: admin and viewer any candidate, interviewer only a candidate they own (uniform 403 plus an rbac.access_denied audit for anyone else, also when the round does not exist). This is where viewers read R1 transcripts; the phone transcript route stays admin-only. Answers round, candidate (name, role title, skills, experience and parsed resume facts; no contact detail), attempts[] (persona, session times, recording summary, turns[] with turn_started_at_ms and the 0136 facts turn_ended_at_ms, ai_voice and ai_played_ms, each null when not known), assessment, events[] (r1_admin_log, each with its turn_index), phone_screening (one line of context with its evidence_grade and scoring_status, or null) and rubric. The assessment projects metric_results (with structured evidence[{turn_index, quote}]) and from raw only the gate, administration_quality, agreement and thresholds, plus shown: what the page shows (state verdict, not_enough_roleplay or not_scored, recommendation, overall, source decided or stored, has_warnings, qualifying_turns, min_turns). Every scored interview shows its verdict, failed checks as warnings; a role-play under min_turns qualifying candidate turns is not scored; an older verdict a failed check withheld is shown by display only (R1_VERDICT_ALWAYS_ACTS, default on). While an appeal blocks decision use the round''s recommendation, overall, status_write and pending_reject_until are null, scores_withheld is true, and assessment and phone_screening are null. An attempt made at or before a withdrawal or decline of consent has consent_withdrawn and transcript_hidden true, turns empty, a recording summary of deleted with reason consent_withdrawn, and no evidence quotes or rationales in the assessment; a consent superseded by a newer notice is not a withdrawal. An attempt whose session has not ended has in_progress true and turns empty. is_staff_dry_run marks a staff dry run. The round carries channel, browser or meet, and review_mark (0171): who marked the round reviewed and when, the attempt that was newest then (attempt_session_id) and stale (true when a newer counted attempt has finished since, so a client reads it as not reviewed), or null; absent when the mark could not be read. The answer never contains a key, URL, ETag, digest or consent proof: a recording is minted separately by GET /api/interview-rounds/{id}/recording. Cache-Control: no-store. Audited as resource.read (fail-open).'
       parameters:
         - name: id
           in: path
@@ -10079,7 +10079,7 @@ paths:
       tags: [notes]
       operationId: createNote
       summary: Append a bounded note (interviewer+/admin, ownership).
-      description: 'A note can name a moment (0137): round_id, session_id (needs round_id) and media_ms (needs session_id), milliseconds into that attempt''s recording. The attempt must be one of the round''s and the round the candidate''s, or the answer is 400 invalid_note_anchor, the same for a round that does not exist. Notes are human words: they reach no AI.'
+      description: 'A note can name a moment (0137): round_id, session_id and media_ms (needs session_id), milliseconds into that attempt''s recording. The attempt must be one of the round''s and the round the candidate''s, or the answer is 400 invalid_note_anchor, the same for a round that does not exist. With session_id and no round_id it is a phone screening note (0171): the session must be one of the candidate''s call sessions and not an R1 attempt, or the answer is 400 invalid_note_anchor; media_ms is then a time on that screening''s recording. Notes are human words: they reach no AI.'
       requestBody:
         required: true
         content:
@@ -10144,6 +10144,187 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
+
+  /api/notes/sessions/{sessionId}:
+    get:
+      tags: [notes]
+      operationId: listSessionNotes
+      summary: Every note on one phone screening, oldest first (viewer read-only, ownership-scoped; 0171).
+      description: 'The rule of GET /api/notes/rounds/{roundId}: admin and viewer any candidate, an interviewer only a candidate they own, and a missing screening answers an interviewer the same 403 as someone else''s. A phone screening note names the session and no round; an R1 attempt is not a phone screening and answers as missing. A shared viewer may make this read, as it reads a round''s notes. The list is read to its end, never truncated. Cache-Control: no-store.'
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The screening's notes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoteListResponse'
+        '400':
+          description: Malformed session id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Not allowed to read this candidate's notes, or an interviewer asking for a screening that does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '404':
+          description: No such phone screening (session_not_found), to someone who sees every candidate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+
+  /api/review-marks/phone/{sessionId}:
+    put:
+      tags: [notes]
+      operationId: markPhoneScreeningReviewed
+      summary: Mark a phone screening reviewed for the whole team (0171; admin, or an interviewer who owns the candidate).
+      description: 'One request, no body. The screening must be a completed call session that is not an R1 attempt, or the answer is 409 not_reviewable. Idempotent: a second mark, by anyone, keeps the first one''s reviewed_by and reviewed_at. An appeal does not stop it: a mark is not a decision. Audited (resource.update) only when it wrote a mark. A missing session answers an interviewer the same 403 as someone else''s. Cache-Control: no-store.'
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The mark.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review_mark]
+                properties:
+                  review_mark:
+                    type: object
+                    required: [reviewed_at, reviewed_by]
+                    properties:
+                      reviewed_at:
+                        type: string
+                        format: date-time
+                      reviewed_by:
+                        type: string
+                    additionalProperties: false
+                additionalProperties: false
+        '400': { description: 'Malformed session id (invalid_id).' }
+        '403': { description: 'Not admin, nor an interviewer who owns the candidate; or an interviewer asking for a session that does not exist.' }
+        '404': { description: 'No such session (not_found), to an admin.' }
+        '409': { description: 'Not a finished phone screening (not_reviewable).' }
+        '503': { description: 'A read or the write failed (service_unavailable); nothing is guessed.' }
+    delete:
+      tags: [notes]
+      operationId: unmarkPhoneScreeningReviewed
+      summary: Undo a phone screening's review mark (0171; same rule as the mark).
+      description: 'One request. Idempotent: undoing an unmarked screening answers the same. Audited (resource.delete) only when it removed a mark. Cache-Control: no-store.'
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: No mark now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review_mark]
+                properties:
+                  review_mark:
+                    type: object
+                    nullable: true
+                additionalProperties: false
+        '400': { description: 'Malformed session id (invalid_id).' }
+        '403': { description: 'Not admin, nor an interviewer who owns the candidate.' }
+        '404': { description: 'No such session (not_found), to an admin.' }
+        '503': { description: 'A read or the delete failed (service_unavailable).' }
+
+  /api/review-marks/r1/{roundId}:
+    put:
+      tags: [r1]
+      operationId: markR1RoundReviewed
+      summary: Mark an R1 round reviewed for the whole team (0171; admin, or an interviewer who owns the candidate).
+      description: 'One request, no body. The round must be finished as the R1 queue defines it (completed, or expired or cancelled with a counted attempt), or the answer is 409 not_reviewable. The mark records the round''s newest counted attempt (attempt_session_id); a retake or a reissued link clears it. Idempotent: a second mark keeps the first one''s reviewed_by and reviewed_at. Audited (resource.update) only when it wrote a mark. A missing round answers an interviewer the same 403 as someone else''s. Cache-Control: no-store.'
+      parameters:
+        - name: roundId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The mark.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review_mark]
+                properties:
+                  review_mark:
+                    type: object
+                    required: [reviewed_at, reviewed_by, attempt_session_id, stale]
+                    properties:
+                      reviewed_at:
+                        type: string
+                        format: date-time
+                      reviewed_by:
+                        type: string
+                      attempt_session_id:
+                        type: string
+                        format: uuid
+                        nullable: true
+                      stale:
+                        type: boolean
+                    additionalProperties: false
+                additionalProperties: false
+        '400': { description: 'Malformed round id (invalid_id).' }
+        '403': { description: 'Not admin, nor an interviewer who owns the candidate; or an interviewer asking for a round that does not exist.' }
+        '404': { description: 'No such round (not_found), to an admin.' }
+        '409': { description: 'The round has not finished (not_reviewable).' }
+        '503': { description: 'A read or the write failed (service_unavailable); nothing is guessed.' }
+    delete:
+      tags: [r1]
+      operationId: unmarkR1RoundReviewed
+      summary: Undo an R1 round's review mark (0171; same rule as the mark).
+      description: 'One request. Idempotent. Audited (resource.delete) only when it removed a mark. Cache-Control: no-store.'
+      parameters:
+        - name: roundId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: No mark now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review_mark]
+                properties:
+                  review_mark:
+                    type: object
+                    nullable: true
+                additionalProperties: false
+        '400': { description: 'Malformed round id (invalid_id).' }
+        '403': { description: 'Not admin, nor an interviewer who owns the candidate.' }
+        '404': { description: 'No such round (not_found), to an admin.' }
+        '503': { description: 'A read or the delete failed (service_unavailable).' }
 
   /api/notes/{candidateId}/status:
     post:
@@ -13755,6 +13936,20 @@ components:
           $ref: '#/components/schemas/CandidatePhoneStateReason'
         last_dialed_at:
           $ref: '#/components/schemas/CandidateLastDialedAt'
+        review_state:
+          type: string
+          enum: [reviewed, not_reviewed]
+          nullable: true
+          description: 0171. Whether a person marked the candidate's latest phone screening reviewed - the session of the scorecard latest_recommendation comes from. null when there is nothing to review (no phone scorecard, or one that names no session) and while an appeal blocks decision use. OMITTED, with reviewed_at and reviewed_by, from every row when the marks could not be read, so a client shows no review filter. A re-screen is a new session, so it starts not_reviewed.
+        reviewed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 0171. When the mark was made; null unless review_state is reviewed. Omitted with review_state.
+        reviewed_by:
+          type: string
+          nullable: true
+          description: 0171. The staff user id that made the mark (no name; clients say You or a short id); null unless review_state is reviewed. Omitted with review_state.
       additionalProperties: true
 
     CandidateDialCount:
@@ -13992,6 +14187,18 @@ components:
           minimum: 0
           nullable: true
           description: M013 S02. GET /api/candidates/{id} only. Answered legs that have not ended yet (a call in progress). null as for connected_unobserved_legs.
+        review_mark:
+          type: object
+          nullable: true
+          description: 0171. GET /api/candidates/{id} only. Who marked this screening reviewed and when (PUT /api/review-marks/phone/{sessionId}), or null. OMITTED from every session when the marks could not be read, so a client shows no review control.
+          required: [reviewed_at, reviewed_by]
+          properties:
+            reviewed_at:
+              type: string
+              format: date-time
+            reviewed_by:
+              type: string
+          additionalProperties: false
         created_at:
           type: string
           format: date-time
