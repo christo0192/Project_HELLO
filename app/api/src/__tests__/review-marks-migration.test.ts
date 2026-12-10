@@ -27,7 +27,8 @@ const STATEMENTS = CODE.split(';').map((s) => s.replace(/\s+/g, ' ').trim()).fil
 /** The trigger function's body, between its dollar quotes. */
 const FUNCTION_BODY = /create or replace function screening_v2\.clear_r1_review_mark_on_reopen\(\)[\s\S]*?as \$\$([\s\S]*?)\$\$;/.exec(CODE)?.[1] ?? '';
 /** Everything but the function's own body. */
-const OUTSIDE_FLAT = CODE.replace(/as \$\$[\s\S]*?\$\$;/g, 'as $$ $$;').replace(/\s+/g, ' ').trim();
+// A function replacer: in a replacement string `$$` would stand for a single `$`.
+const OUTSIDE_FLAT = CODE.replace(/as \$\$[\s\S]*?\$\$;/g, () => 'as $$ $$;').replace(/\s+/g, ' ').trim();
 const POLICY = readFileSync(path.resolve(here, '../../../supabase/tests/policy_tests.sql'), 'utf8');
 
 const tableBody = (name: string): string => {

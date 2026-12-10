@@ -307,7 +307,7 @@ describe('r1RoundFinished, the queue\'s FINISHED', () => {
   });
 });
 
-describe('a scored phone screening that did not complete (the list judges the latest scorecard's session)', () => {
+describe("a scored phone screening that did not complete (the list judges the latest scorecard's session)", () => {
   const SWEPT = '30000000-0000-4000-8000-000000000021';
   const UNSCORED_EXPIRED = '30000000-0000-4000-8000-000000000022';
 
@@ -345,7 +345,7 @@ describe('an R1 round that re-opens while a mark is on its way', () => {
 });
 
 describe('two presses on a stale R1 mark at once', () => {
-  it('answers the winner's fresh mark to the press whose swap matched nothing', async () => {
+  it("answers the winner's fresh mark to the press whose swap matched nothing", async () => {
     db.state.tables.r1_review_marks = [{ round_id: ROUND, attempt_session_id: ATTEMPT_1, reviewed_by: OTHER, reviewed_at: '2026-12-01T00:00:00.000Z' }];
     db.state.tables.interview_round_attempts!.push({ session_id: ATTEMPT_2, round_id: ROUND, attempt_number: 2, counted: true, created_at: '2026-12-03T00:00:00Z' });
     db.state.before['r1_review_marks:update'] = () => {
