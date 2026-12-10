@@ -25,3 +25,14 @@ export function ownPointerOffsets(node: HTMLElement, event: Event): void {
   Object.defineProperty(pointer, 'offsetX', { configurable: true, value: (pointer.clientX - box.left) / scale });
   Object.defineProperty(pointer, 'offsetY', { configurable: true, value: (pointer.clientY - box.top) / scale });
 }
+
+/**
+ * The pixel ratio to draw a chart's canvas at. ECharts sizes the canvas from the chart's own CSS pixels
+ * times this; inside the app drawn at 80% those CSS pixels are shown at 0.8, so the window's ratio alone
+ * gives a canvas larger than the screen area and the browser shrinks it, which softens every line and
+ * label. Times the drawn scale, one canvas pixel lands on one screen pixel, as at real 80% browser zoom.
+ */
+export function chartPixelRatio(node: Element, windowRatio: number): number {
+  const ratio = windowRatio > 0 ? windowRatio : 1;
+  return ratio * drawnScale(node);
+}

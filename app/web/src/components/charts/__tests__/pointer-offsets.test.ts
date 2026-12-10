@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownPointerOffsets } from '../pointer-offsets';
+import { chartPixelRatio, ownPointerOffsets } from '../pointer-offsets';
 
 /** A chart container whose own CSS box is `own` and which is drawn as `drawn`, at `left`, `top`. */
 function container(own: { width: number; height: number }, drawn: { width: number; height: number }, left = 100, top = 50): HTMLElement {
@@ -35,5 +35,19 @@ describe('ownPointerOffsets', () => {
     const event = new Event('focus');
     ownPointerOffsets(node, event);
     expect('offsetX' in event).toBe(false);
+  });
+});
+
+describe('chartPixelRatio', () => {
+  it('draws the canvas at the screen pixels the scaled shell shows, so a line and its labels stay crisp', () => {
+    const node = document.createElement('div');
+    node.style.setProperty('--app-zoom', '0.8');
+    expect(chartPixelRatio(node, 1)).toBeCloseTo(0.8, 5);
+    expect(chartPixelRatio(node, 2)).toBeCloseTo(1.6, 5);
+  });
+
+  it('is the window ratio where nothing is scaled', () => {
+    expect(chartPixelRatio(document.createElement('div'), 2)).toBe(2);
+    expect(chartPixelRatio(document.createElement('div'), 0)).toBe(1);
   });
 });

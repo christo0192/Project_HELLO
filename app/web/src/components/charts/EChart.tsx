@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import type { ECharts as EChartsInstance } from 'echarts/core';
 import { cx } from '../design/cx';
 import { echarts } from './echarts';
-import { CHART_POINTER_EVENTS, ownPointerOffsets } from './pointer-offsets';
+import { CHART_POINTER_EVENTS, chartPixelRatio, ownPointerOffsets } from './pointer-offsets';
 import { chartTheme } from './theme';
 
 export interface EChartProps {
@@ -35,6 +35,9 @@ function mergeThemedOption(base: EChartsOption, option: EChartsOption): EChartsO
   return merged as EChartsOption;
 }
 
+/** Where the app is drawn at 80% (index.css `.app-scale-80`). */
+const WIDE = '(min-width: 1024px)';
+
 /**
  * Shared ECharts binding.
  *
@@ -64,11 +67,26 @@ export function EChart({
   // while its fetches land).
   const themedRef = useRef(themed);
   themedRef.current = themed;
+
+  // The app is drawn at 80% from 1024px up (`.app-scale-80`). The canvas is drawn at that scale's pixel
+  // ratio, so it is made again when the window crosses that width (`chartPixelRatio`).
+  const [wide, setWide] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(WIDE).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined;
+    const query = window.matchMedia(WIDE);
+    const onChange = () => setWide(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+
   useEffect(() => {
     const node = containerRef.current;
     if (!node) return;
     const activeRenderer = import.meta.env['MODE'] === 'test' && renderer === 'canvas' ? 'svg' : renderer;
-    const instance = echarts.init(node, undefined, { renderer: activeRenderer });
+    const instance = echarts.init(node, undefined, {
+      renderer: activeRenderer,
+      devicePixelRatio: chartPixelRatio(node, window.devicePixelRatio),
+    });
     instanceRef.current = instance;
     instance.setOption(themedRef.current, true);
     readyRef.current?.(instance);
@@ -97,7 +115,7 @@ export function EChart({
       instance.dispose();
       instanceRef.current = null;
     };
-  }, [renderer]);
+  }, [renderer, wide]);
 
   useEffect(() => {
     instanceRef.current?.setOption(themed, true);
