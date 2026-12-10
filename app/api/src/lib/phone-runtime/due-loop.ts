@@ -608,8 +608,12 @@ export async function runPhoneDuePass(
   let exhausted = testGate !== null || due.length < budget;
   let cursor = 0;
   let examined = 0;
-  // Offers charged to the budget. A row-scoped refusal gives its charge back.
+  // Offers charged to the budget. A row-scoped refusal gives its charge back,
+  // but at most `budget` times per pass: every refused offer has already cost
+  // an `ensureSession` (which can insert) and an admission round trip, so a
+  // pass makes at most 2 x budget offers whatever the mix of the head.
   let spent = 0;
+  let refunds = 0;
 
   // ── A PAUSED MAPPING IS PREDICTED, NOT OFFERED ──────────────────────
   // `admit_phone_attempt` refuses an engagement whose Ashby job mapping is
@@ -657,17 +661,20 @@ export async function runPhoneDuePass(
   // a row skipped `no_session` does not suppress a sibling on the same line.
   const offeredLines = new Set<string>();
 
-  // Each round: the cheap gates over the queue until one budget of rows is
-  // ready, ONE number read for those rows, then the offers. A round is
-  // repeated only when skips or row-scoped refusals left budget unspent, and
-  // it always consumes rows, so the rounds are bounded by the queue (at most
-  // `limit + phoneDueReadWindow(limit)` rows) and the number reads by about
-  // `window / limit + 1`. The first round always asks for numbers, even for
-  // no rows, exactly as the single-round pass did.
+  // Each round: the cheap gates over the queue until as many rows are ready
+  // as the budget still allows, ONE number read for those rows, then the
+  // offers. A round is repeated only when skips or row-scoped refusals left
+  // budget unspent, and it always consumes rows, so the rounds and number
+  // reads are bounded by the queue (at most `limit + phoneDueReadWindow(limit)`
+  // rows). The first round always asks for numbers, even for no rows,
+  // exactly as the single-round pass did.
   let firstRound = true;
   while (spent < budget) {
     const ready: Array<{ row: DuePhoneEngagement; kind: PhoneAttemptKind }> = [];
-    while (ready.length < budget) {
+    // Gather only what this round can still offer: no number is read and no
+    // candidate is claimed for a row the pass would then drop.
+    const want = Math.max(1, budget - spent);
+    while (ready.length < want) {
       if (cursor >= queue.length) {
         if (exhausted) break;
         // THE ONE WIDENING. At most once per pass, and only past the rows
@@ -768,7 +775,11 @@ export async function runPhoneDuePass(
         bump(refusals, key);
         // A refusal about THIS row says nothing about the next one, so its
         // charge is given back. A lane-wide refusal keeps it.
-        if (PHONE_DUE_ROW_REFUSALS.has(key)) spent -= 1;
+        // Past `budget` refunds it spends like any other refusal.
+        if (PHONE_DUE_ROW_REFUSALS.has(key) && refunds < budget) {
+          refunds += 1;
+          spent -= 1;
+        }
       }
     }
 

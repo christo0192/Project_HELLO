@@ -71,7 +71,7 @@ function config(): PhoneScreeningConfig {
   };
 }
 
-type Kind = 'dialable' | 'paused' | 'later' | 'stranded' | 'consent' | 'nonumber';
+type Kind = 'dialable' | 'paused' | 'later' | 'stranded' | 'consent' | 'suppressed' | 'nonumber';
 
 interface Row {
   readonly e: DuePhoneEngagement;
@@ -209,6 +209,9 @@ function world(rows: readonly Row[], opts: {
         if (kind === 'consent') {
           return { status: 'refused', refusal: 'admission_refused', detail: 'consent_missing' };
         }
+        if (kind === 'suppressed') {
+          return { status: 'refused', refusal: 'admission_refused', detail: 'suppressed' };
+        }
         return { status: 'dialing' };
       },
     },
@@ -301,12 +304,13 @@ describe('the limit bounds calls offered per pass', () => {
   });
 
   it('a row-scoped refusal gives its charge back; a lane-wide one keeps it', async () => {
-    const rowScoped = [...many('consent', 'n', 5), ...many('dialable', 'y', 10)];
+    // Three row refusals (the refund cap at limit 3) still leave all three calls.
+    const rowScoped = [...many('consent', 'n', 3), ...many('dialable', 'y', 10)];
     const w1 = world(rowScoped);
     const r1 = await runPhoneDuePass(w1.deps, { now: NOW, limit: 3 });
     expect(r1.dialing).toBe(3);
-    expect(r1.offered).toBe(8);
-    expect(r1.refusals).toEqual({ 'admission_refused:consent_missing': 5 });
+    expect(r1.offered).toBe(6);
+    expect(r1.refusals).toEqual({ 'admission_refused:consent_missing': 3 });
 
     // At capacity: the same three offers as before the fix, never the window.
     const w2 = world(many('dialable', 'z', 50), { lane: 'at_capacity' });
@@ -596,5 +600,58 @@ describe('createPhoneRuntimeReader().listMappingNotEnabled', () => {
         engagementIds: ['e-paused'],
       })).rejects.toThrow(/^phone_runtime_mapping_read_error$/);
     }
+  });
+});
+
+// ── Review round 1: bounded refunds (B1) and gathering only what can be offered (B2) ──
+
+describe('review round 1', () => {
+  it('B1: refunds are capped at the budget: limit 3, 50 rows refused consent_missing -> exactly 6 offers', async () => {
+    const w = world(many('consent', 'cm', 50));
+    const result = await runPhoneDuePass(w.deps, { now: NOW, limit: 3 });
+    expect(result.offered).toBe(6);
+    expect(w.offered).toHaveLength(6);
+    expect(w.sessions).toHaveLength(6);
+    expect(result.dialing).toBe(0);
+    expect(result.refusals).toEqual({ 'admission_refused:consent_missing': 6 });
+  });
+
+  it('B1: production head plus 5 suppressed refusals, then dialable rows: limit 10 still places 10 calls', async () => {
+    const rows = [
+      ...many('paused', 'p', 2),
+      ...many('later', 'a', 6),
+      ...many('stranded', 'r', 2),
+      ...many('suppressed', 'sp', 5),
+      ...many('dialable', 'd', 30),
+    ];
+    const w = world(rows, { predictMappings: true });
+    const result = await runPhoneDuePass(w.deps, { now: NOW, limit: 10 });
+    expect(result.dialing).toBe(10);
+    expect(dialledOnly(w, rows)).toEqual(Array.from({ length: 10 }, (_, i) => `d${i + 1}`));
+    expect(result.refusals).toEqual({
+      [PHONE_DUE_MAPPING_NOT_ENABLED]: 2,
+      'admission_refused:suppressed': 5,
+    });
+    expect(result.offered).toBe(15);
+  });
+
+  it('B2: a later round reads numbers only for as many rows as it can still offer', async () => {
+    // Round 1 (3 rows): a consent refusal (refunded), a dial, a no_session.
+    // One offer is spent, so round 2 may gather at most 2 rows.
+    const rows = [
+      row('consent', 'b-n'),
+      row('dialable', 'b-d'),
+      row('stranded', 'b-r'),
+      ...many('dialable', 'b-x', 20),
+    ];
+    const w = world(rows);
+    const result = await runPhoneDuePass(w.deps, { now: NOW, limit: 3 });
+    expect(w.numberReads[0]).toEqual(['c-b-n', 'c-b-d', 'c-b-r']);
+    expect(w.numberReads[1]).toEqual(['c-b-x1', 'c-b-x2']);
+    for (const read of w.numberReads.slice(1)) expect(read.length).toBeLessThanOrEqual(2);
+    expect(result.dialing).toBe(3);
+    expect(w.offered).toEqual(['b-n', 'b-d', 'b-x1', 'b-x2']);
+    // No candidate was claimed for a row the pass then dropped.
+    expect(result.skipped).toEqual({ no_session: 1 });
   });
 });
