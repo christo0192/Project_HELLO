@@ -1733,6 +1733,50 @@ test.describe('Review, the cue', () => {
     await expect(panel.locator('[data-turn-row] [aria-current="true"]')).toBeInViewport();
   });
 
+  // The arrival cue measures the transcript box in the commit the rows first appear in. The body that held
+  // the loading skeleton (24px padding) must not be the node the rows land in: under reduced motion (this
+  // suite's default, and a reader's setting) its padding would still be easing out in that commit, the rows
+  // would measure a line or more taller, and the cue would overshoot by that much and leave its row above
+  // the box. So the row must stand where the cue puts it, just under the box's own head, not merely touch it.
+  for (const where of ['the Ashby deep link', 'the candidate page'] as const) {
+    test(`on ${where}, the cued row arrives just under the transcript box's head, not above it`, async ({ app, page }) => {
+      await page.setViewportSize({ width: 1366, height: 768 });
+      const stampFrom = Date.parse('2026-10-05T03:30:00.000Z');
+      for (const detail of Object.values(app.db.sessionDetails)) {
+        detail.transcript = detail.transcript.map((turn) => ({
+          ...turn,
+          start_offset_sec: null,
+          started_at_ms: stampFrom + (turn.start_offset_sec ?? 0) * 1000,
+        }));
+      }
+      let tab: string;
+      if (where === 'the Ashby deep link') {
+        await app.goto(`/ashby/review/${SCOPED_REVIEW_LINK_ID}`);
+        tab = 'Review';
+      } else {
+        await app.goto(`/candidates/${STAR_CANDIDATE_ID}`);
+        tab = 'Phone screening';
+      }
+      await app.settle();
+      await page.getByRole('tab', { name: tab }).click();
+      const panel = page.getByRole('tabpanel', { name: tab });
+      const row = panel.locator('[data-turn-active]');
+      await expect(row).toBeVisible();
+      const place = await row.evaluate((el) => {
+        const pane = el.closest('[data-review-pane]') as HTMLElement;
+        const scale = Number.parseFloat(getComputedStyle(pane).getPropertyValue('--app-zoom')) || 1;
+        return {
+          gap: el.getBoundingClientRect().top - pane.getBoundingClientRect().top,
+          // `PANE_HEAD_PX` in SeekableTranscript: the box's sticky head, in its own pixels.
+          head: 40 * scale,
+          scrolled: pane.scrollTop,
+        };
+      });
+      expect(place.scrolled, 'the box scrolled to its cue').toBeGreaterThan(0);
+      expect(Math.abs(place.gap - place.head), `the row stands ${place.gap}px from the box's top`).toBeLessThanOrEqual(2);
+    });
+  }
+
   test('the Ashby deep link says where the candidate stands, and lands on the cued row', async ({ app, page }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
     // A worker session as GET /api/screening/:id sends it: stamps and no offsets. This page lists no

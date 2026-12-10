@@ -412,7 +412,12 @@
     /* Zeroing the DURATION alone would leave any delayed animation holding its
        first keyframe for the whole delay. */
     animation-delay: 0s !important;
-    transition-duration: 0.01ms !important;
+    /* 0s, not a sliver: `transition-property` defaults to `all`, so a duration here gives EVERY element a
+       transition, and each style change (a class swapped on a reused node, a padding, a max-width) lands a
+       frame late. Code that measures in the commit then read the old box: the transcript cue overshot by
+       the height of the rows' extra wrapped lines and left its row above the box (the Ashby review). At 0s
+       nothing transitions, which is what reduced motion asks for. Nothing waits on `transitionend`. */
+    transition-duration: 0s !important;
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
   }
