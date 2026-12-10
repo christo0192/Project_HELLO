@@ -1,0 +1,18 @@
+{
+  "contract": "contracts.md section 5 (M044, version 1)",
+  "lines": {
+    "face_absent": "I notice I can no longer see you on camera. Please make sure your face is in view, and let us carry on.",
+    "faces_multiple": "I notice there is someone else in view of your camera. Please make sure you take this interview on your own, and let us carry on.",
+    "still_face_in_view": "I can see a face in the background of your camera. If someone is there with you, please make sure you take this interview on your own, and let us carry on.",
+    "head_turned_while_speaking": "Just a small request: please try to face your camera while you answer, so I can follow you clearly. Let us carry on.",
+    "eyes_away_while_speaking": "Just a small request: please keep your attention on this call while you answer, so I can follow you clearly. Let us carry on.",
+    "participant_joined": "I notice someone else has joined this call. Please make sure you take this interview on your own, and let us carry on.",
+    "other_participant_speech": "I can hear another voice on the call. Please make sure you take this interview on your own, and let us carry on.",
+    "voice_mismatch": "Before we go on, a quick routine check. Please look at your camera, turn your head slowly to one side and back, and tell me your full name.",
+    "face_mismatch": "Before we go on, a quick routine check. Please look at your camera, turn your head slowly to one side and back, and tell me your full name.",
+    "identity_after_rejoin": "Before we go on, a quick routine check. Please look at your camera, turn your head slowly to one side and back, and tell me your full name.",
+    "speech_without_lip_movement": "Before we go on, a quick routine check. Please look at your camera, turn your head slowly to one side and back, and tell me your full name.",
+    "neutral_answer": "It is just a routine part of the interview, nothing to worry about. Let us carry on.",
+    "thanks": "Thank you."
+  }
+}
