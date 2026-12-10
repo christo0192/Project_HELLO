@@ -13,7 +13,6 @@ import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
 import { withRecordingAttempts } from '../lib/r1/recording/summary.js';
 import { parseR1QueueQuery, readR1Queue, readR1RoundResults } from '../lib/r1/queue.js';
 import { STAFF_LOCALE, readR1Review } from '../lib/r1/review.js';
-import { R1_REVIEW_MARKS, logReviewMarksUnavailable } from '../lib/review-marks.js';
 import { Queue } from '../lib/queue/index.js';
 import { PgAdapter } from '../lib/queue/pg-adapter.js';
 import { notifyR1MeetAttemptEnded, type R1MeetAttemptEndedDeps } from '../lib/r1/meet/attempt-ended.js';
@@ -52,14 +51,6 @@ async function roundAccess(req: Request, res: Response, roundId: string, write =
   if (actor.appRole === 'admin' || (actor.appRole === 'interviewer' && round.created_by === actor.id)) return round;
   if (!write && actor.appRole === 'viewer') return round;
   res.status(403).json({ error: 'access_denied' }); return null;
-}
-async function clearR1ReviewMark(roundId: string): Promise<void> {
-  try {
-    const { error } = await supabase.from(R1_REVIEW_MARKS).delete().eq('round_id', roundId);
-    if (error) logReviewMarksUnavailable('r1_reopen_clear_failed');
-  } catch {
-    logReviewMarksUnavailable('r1_reopen_clear_failed');
-  }
 }
 function joinUrl(token: string): string { return `${(process.env.WEB_ORIGIN ?? 'http://localhost:5173').split(',')[0].replace(/\/+$/, '')}/candidate/r1#${token}`; }
 
@@ -163,10 +154,6 @@ for (const action of ['cancel', 'reissue', 'grant-retake'] as const) r1Router.po
   if (error) return res.status(503).json({ error: 'service_unavailable' });
   // Reissuing a link that had already lapsed re-enters its hold, so it can be refused for capacity (0119).
   if (transition?.status !== 'ok') return res.status(409).json({ error: transition?.status === 'retake_not_allowed' ? 'retake_not_allowed' : transition?.status === 'capacity_exhausted' ? 'r1_capacity_exhausted' : 'round_transition_conflict' });
-  // 0171: a retake or a reissued link re-opens the round, so a review mark made on what came before no longer
-  // says the round is reviewed. Cleared here; a failed clear is logged and does not fail the transition (the
-  // review page still reads such a mark as stale).
-  if (action === 'reissue' || action === 'grant-retake') await clearR1ReviewMark(round.id);
   if (token) { res.setHeader('Cache-Control', 'no-store'); await recordAudit(req, 'resource.update', 200, { metadata: { resource: 'interview_round_reissue', round_id: round.id } }); return res.json({ id: round.id, join_url: joinUrl(token) }); }
   await recordAudit(req, 'resource.update', 200, { metadata: { resource: `interview_round_${action}`, round_id: round.id } }); res.json({ ok: true });
 } catch (e) { next(e); } });

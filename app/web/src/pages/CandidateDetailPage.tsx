@@ -530,6 +530,7 @@ export function CandidateDetailPage() {
               <PhoneReviewMark
                 sessions={sessions}
                 sessionId={reviewSessionId}
+                defaultSessionId={latestAssessment?.session_id ?? null}
                 reviewerId={me.userId || null}
                 canMark={!shared && me.role !== "viewer"}
                 onChange={takeReviewMark}
@@ -613,6 +614,7 @@ export function CandidateDetailPage() {
                   // candidate, and none of their figures may stand in the next one's header.
                   ratingsSlot={candidate.id === id ? ratingsSlot : null}
                   onSelectedSessionChange={setReviewSessionId}
+                  initialSessionId={latestAssessment?.session_id ?? null}
                   // 0171: Transcript | Notes, only on an API that answers phone notes (its sessions carry
                   // review_mark). The rule of a note: no write for a viewer or a shared viewer.
                   notes={sessionsCarryReviewMark(sessions)

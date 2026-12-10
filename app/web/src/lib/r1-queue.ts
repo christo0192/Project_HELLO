@@ -21,17 +21,21 @@ export const R1_QUEUE_VIEW_OPTIONS: ReadonlyArray<{ value: R1QueueView; label: s
 ];
 
 /**
- * The views once they follow a person's review mark (0171, the API answers `counts`): To review is "Not
- * reviewed" and Reviewed means somebody marked it, each with its count. The URL values are unchanged.
- * Without `counts` (an older API, or a failed marks read) the page keeps `R1_QUEUE_VIEW_OPTIONS`.
+ * The views once they follow a person's review mark (0171: the API answers a `counts` field, null on a
+ * search): To review is "Not reviewed" and Reviewed means somebody marked it, each with its count when one
+ * is known. The URL values are unchanged. Without marks (an older API, or a failed marks read) the page
+ * keeps `R1_QUEUE_VIEW_OPTIONS`.
  */
-export function queueViewOptions(counts: Readonly<Record<R1QueueView, number>> | undefined): ReadonlyArray<{ value: R1QueueView; label: string; count?: number }> {
-  if (!counts) return R1_QUEUE_VIEW_OPTIONS;
+export function queueViewOptions(
+  marks: boolean,
+  counts?: Readonly<Record<R1QueueView, number>> | null,
+): ReadonlyArray<{ value: R1QueueView; label: string; count?: number }> {
+  if (!marks) return R1_QUEUE_VIEW_OPTIONS;
   return [
-    { value: 'to-review', label: REVIEW_WORDS.notReviewed, count: counts['to-review'] },
-    { value: 'in-progress', label: 'In progress', count: counts['in-progress'] },
-    { value: 'reviewed', label: REVIEW_WORDS.reviewed, count: counts.reviewed },
-    { value: 'all', label: 'All', count: counts.all },
+    { value: 'to-review', label: REVIEW_WORDS.notReviewed, count: counts?.['to-review'] },
+    { value: 'in-progress', label: 'In progress', count: counts?.['in-progress'] },
+    { value: 'reviewed', label: REVIEW_WORDS.reviewed, count: counts?.reviewed },
+    { value: 'all', label: 'All', count: counts?.all },
   ];
 }
 

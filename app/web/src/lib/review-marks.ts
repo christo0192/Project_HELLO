@@ -61,3 +61,18 @@ export function reviewableSessions(sessions: readonly Session[]): Session[] {
 export function sessionsCarryReviewMark(sessions: readonly Session[]): boolean {
   return sessions.length > 0 && sessions.every((session) => 'review_mark' in session);
 }
+
+/**
+ * The session the candidate page's review mark acts on (0171): the reader's pick in the session picker;
+ * else the session under review, the latest phone scorecard's (what the Candidates list judges); else the
+ * newest completed screening. Never an R1 session.
+ */
+export function sessionToMark(sessions: readonly Session[], picked: string | null, underReview: string | null): Session | null {
+  const phone = sessions.filter((session) => session.interview_round_id == null);
+  return (
+    (picked ? phone.find((session) => session.id === picked) : undefined)
+    ?? (underReview ? phone.find((session) => session.id === underReview) : undefined)
+    ?? reviewableSessions(sessions)[0]
+    ?? null
+  );
+}

@@ -2809,6 +2809,16 @@ describe('the review mark (0171)', () => {
     expect(screen.queryByText('Not reviewed')).toBeNull();
   });
 
+  it.each([
+    ['in progress', { status: 'in_progress' as const, attempts_counted: 0 }],
+    ['a lapsed link with nothing counted', { status: 'invited' as const, attempts_counted: 0, expires_at: '2026-01-01T00:00:00.000Z' }],
+  ])('offers no mark on a round that has not finished (%s): the API sends no review_mark for it', async (_label, over) => {
+    await opened(review({ round: { ...review().round, ...over } }));
+    await screen.findByRole('tablist', { name: 'R1 review sections' });
+    expect(screen.queryByRole('button', { name: 'Mark reviewed' })).toBeNull();
+    expect(document.querySelector('[data-review-mark]')).toBeNull();
+  });
+
   it('shows a viewer the mark, with no button', async () => {
     mockApi.getMe.mockResolvedValue({ userId: 'viewer-1', role: 'viewer' });
     await opened(review({ round: { ...review().round, review_mark: MARK } }));

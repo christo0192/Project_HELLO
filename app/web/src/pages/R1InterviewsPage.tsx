@@ -330,12 +330,18 @@ export function R1InterviewsPage() {
   );
 
   const answer = load.status === 'ready' && load.key === requestKey ? load.answer : null;
-  // 0171: the views follow review marks once the API answers `counts`. The last answer's word is kept while
-  // the next page loads, so the labels never flip back and forth.
-  const lastCounts = useRef<R1QueueResponse['counts']>(undefined);
-  if (load.status === 'ready') lastCounts.current = load.answer.counts;
-  const counts = answer ? answer.counts : lastCounts.current;
-  const marks = counts !== undefined;
+  // 0171: the views follow review marks when the API answers a `counts` field (null on a search). The last
+  // answer's word, and the last counts, are kept while the next page loads and while searching, so the
+  // labels never flip back and forth.
+  const lastMarks = useRef(false);
+  const lastCounts = useRef<R1QueueResponse['counts']>(null);
+  if (load.status === 'ready') {
+    lastMarks.current = load.answer.counts !== undefined;
+    if (load.answer.counts) lastCounts.current = load.answer.counts;
+    else if (load.answer.counts === undefined) lastCounts.current = null;
+  }
+  const marks = answer ? answer.counts !== undefined : lastMarks.current;
+  const counts = answer?.counts ?? lastCounts.current;
   const reviewerId = useAuthUserId();
   const failed = load.status === 'error' && load.key === requestKey ? load.message : null;
   const total = answer?.total ?? 0;
@@ -368,7 +374,7 @@ export function R1InterviewsPage() {
       </p>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <SegmentedControl ariaLabel="Interviews to show" value={view} onChange={selectView} options={queueViewOptions(counts)} />
+        <SegmentedControl ariaLabel="Interviews to show" value={view} onChange={selectView} options={queueViewOptions(marks, counts)} />
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <SegmentedControl size="sm" ariaLabel="Order" value={sort} onChange={selectSort} options={R1_QUEUE_SORT_OPTIONS} />
           <label className="min-w-0">

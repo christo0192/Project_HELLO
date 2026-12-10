@@ -92,10 +92,13 @@ function r1QueuePage(query: URLSearchParams, search: string, db: Dataset): MockR
     .sort((a, b) => a.created_at.localeCompare(b.created_at) * (sort === 'oldest' ? 1 : -1))
     .map((round) => (marks ? { ...round, review_mark: reviewMarkOf(db.reviewMarks.r1[round.id]) } : round));
   const page = Math.min(Number(query.get('page') ?? 1), Math.max(1, Math.ceil(rows.length / size)));
-  const counts = marks
+  // A search reads no count (counts: null), as the API does.
+  const counts = marks && search !== ''
+    ? null
+    : marks
     ? Object.fromEntries(['to-review', 'in-progress', 'reviewed', 'all'].map((which) => [which, visible.filter((round) => inView(round, which)).length]))
     : undefined;
-  return ok({ view, sort, page, page_size: size, total: rows.length, rounds: rows.slice((page - 1) * size, page * size), r1_deployed: db.r1.deployed, ...(counts ? { counts } : {}) });
+  return ok({ view, sort, page, page_size: size, total: rows.length, rounds: rows.slice((page - 1) * size, page * size), r1_deployed: db.r1.deployed, ...(marks ? { counts } : {}) });
 }
 
 /** A list row's mark: who and when, without the R1 attempt facts the review page alone carries. */

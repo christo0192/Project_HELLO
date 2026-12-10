@@ -94,3 +94,22 @@ describe('ReviewMarkControl', () => {
     expect(ghost()?.textContent).toContain('Reviewed by Reviewer 0000');
   });
 });
+
+describe('ReviewMarkControl keeps keyboard focus', () => {
+  it('moves focus to Undo after a mark, and back to Mark reviewed after an undo', async () => {
+    render(<Harness start={null} />);
+    screen.getByRole('button', { name: 'Mark reviewed' }).focus();
+    await userEvent.keyboard('{Enter}');
+    const undo = await screen.findByRole('button', { name: 'Undo review mark' });
+    expect(undo).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByRole('button', { name: 'Mark reviewed' })).toHaveFocus();
+  });
+
+  it('leaves focus on the pressed button when the change failed', async () => {
+    render(<Harness start={null} onMark={async () => { throw new Error('offline'); }} />);
+    screen.getByRole('button', { name: 'Mark reviewed' }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByRole('button', { name: 'Mark reviewed, try again' })).toHaveFocus();
+  });
+});

@@ -321,6 +321,10 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
     let countRequested = false;
     let head = false;
     let payload: unknown = null;
+    /** `.select()` after a write: the written rows come back, as PostgREST's `return=representation`. */
+    let returning = false;
+    /** `.upsert(rows, { onConflict, ignoreDuplicates: true })`: a row whose key exists is skipped. */
+    let skipExistingOn: string | null = null;
 
     const b: Record<string, unknown> = {};
     const chain = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => { fn(...args); return proxy; };
@@ -328,7 +332,8 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
     b.select = chain((columns?: string, opts?: { count?: string; head?: boolean }) => {
       if (opts?.count) countRequested = true;
       if (opts?.head) head = true;
-      if (columns !== undefined) q.select = columns;
+      if (q.op !== 'select') returning = true;
+      else if (columns !== undefined) q.select = columns;
       for (const embed of (columns ?? '').matchAll(/(\w+)(!inner)?\(/g)) {
         if (embed[1] in REVERSE_EMBEDS) reverseEmbeds.push({ name: embed[1], inner: embed[2] !== undefined });
         else if (embed[2] !== undefined) innerEmbeds.push(embed[1]);
@@ -394,6 +399,15 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
     b.abortSignal = chain(() => {});
     b.returns = chain(() => {});
     b.insert = chain((rows: unknown) => { q.op = 'insert'; payload = rows; });
+    b.upsert = chain((rows: unknown, opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {
+      if (opts?.ignoreDuplicates !== true || !opts.onConflict) {
+        engine.unsupported.push(`${table}.upsert(update)`);
+        throw new Error('scale-db: only upsert with onConflict and ignoreDuplicates is modelled');
+      }
+      q.op = 'insert';
+      payload = rows;
+      skipExistingOn = opts.onConflict;
+    });
     b.update = chain((patch: unknown) => { q.op = 'update'; payload = patch; });
     b.delete = chain(() => { q.op = 'delete'; });
 
@@ -410,14 +424,19 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
       const stored = (engine.tables[table] ??= []);
       if (q.op === 'insert') {
         const list = (Array.isArray(payload) ? payload : [payload]) as Row[];
-        stored.push(...list.map((r) => ({ ...r })));
-        return { data: null, error: null, status: 201 };
+        const key = skipExistingOn;
+        const fresh = list
+          .filter((r) => key === null || !stored.some((existing) => existing[key] === r[key]))
+          // An upsert here writes a review mark: its `reviewed_at` default is filled in, as the table does.
+          .map((r) => ({ ...(key !== null ? { reviewed_at: new Date().toISOString() } : {}), ...r }));
+        stored.push(...fresh);
+        return { data: returning ? fresh.map((r) => ({ ...r })) : null, error: null, status: 201 };
       }
       if (q.op === 'update' || q.op === 'delete') {
         const hit = stored.filter((r) => filters.every((f) => f(r)));
         if (q.op === 'update') for (const r of hit) Object.assign(r, payload as Row);
         else engine.tables[table] = stored.filter((r) => !hit.includes(r));
-        return { data: null, error: null, status: 204 };
+        return { data: returning ? hit.map((r) => ({ ...r })) : null, error: null, status: 204 };
       }
 
       // The `!inner` joins: a row without its match is gone, as in the SQL.

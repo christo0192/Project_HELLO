@@ -43,17 +43,19 @@ test.describe('the candidate page', () => {
     const before = { tabs: await box(tabs), control: await box(control) };
     await look(page, 'phone-tab', testInfo.project.name);
 
-    await mark.click();
+    // From the keyboard: focus moves to the other state's button, never to the page.
+    await mark.focus();
+    await page.keyboard.press('Enter');
     await expect(page.getByText(/^Reviewed by you · /)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Undo review mark' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Undo review mark' })).toBeFocused();
     expect(writes(app, 'phone')).toHaveLength(1);
     expect({ tabs: await box(tabs), control: await box(control) }).toEqual(before);
     await look(page, 'phone-tab-reviewed', testInfo.project.name);
     await noSideways(app);
     await auditA11y(page, testInfo, 'review-marks-phone', { strict: true });
 
-    await page.getByRole('button', { name: 'Undo review mark' }).click();
-    await expect(page.getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Mark reviewed' })).toBeFocused();
     expect(await box(tabs)).toEqual(before.tabs);
     app.expectHealthy();
   });

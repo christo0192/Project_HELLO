@@ -911,7 +911,7 @@ describe('the review mark (0171)', () => {
     expect(res.body.round).not.toHaveProperty('review_mark');
   });
 
-  it.each(['grant-retake', 'reissue'] as const)('clears the mark when HR re-opens the round (%s)', async (action) => {
+  it.each(['grant-retake', 'reissue'] as const)('leaves the clear on a re-open (%s) to the database trigger: the route writes no mark', async (action) => {
     vi.stubEnv('R1_ENABLED', 'true');
     try {
       const tables = tablesFor({ r1_review_marks: [mark(SESSION_1)] });
@@ -920,11 +920,24 @@ describe('the review mark (0171)', () => {
       mocks.rpc.mockResolvedValue({ data: { status: 'ok' }, error: null });
       const res = await request(app).post(`/api/interview-rounds/${ROUND}/${action}`);
       expect(res.status).toBe(200);
-      expect(tables.r1_review_marks).toEqual([]);
+      expect(reads.filter((read) => read.table === 'r1_review_marks')).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
       mocks.rpc.mockReset();
     }
+  });
+
+  it.each([
+    ['in progress', { status: 'in_progress', attempts_counted: 0, expires_at: '2099-01-01T00:00:00Z' }],
+    ['a lapsed link with nothing counted', { status: 'invited', attempts_counted: 0, expires_at: '2026-01-01T00:00:00Z' }],
+    ['expired with nothing counted', { status: 'expired', attempts_counted: 0 }],
+  ])('sends no review_mark for a round that has not finished (%s), so the page offers no control', async (_label, over) => {
+    const tables = tablesFor({ r1_review_marks: [mark(SESSION_1)] });
+    Object.assign(tables.interview_rounds[0], over);
+    const res = await review(appFor('admin', OWNER, tables));
+    expect(res.status).toBe(200);
+    expect(res.body.round).not.toHaveProperty('review_mark');
+    expect(reads.filter((read) => read.table === 'r1_review_marks')).toEqual([]);
   });
 
   it('keeps the mark when HR cancels the round, which re-opens nothing', async () => {

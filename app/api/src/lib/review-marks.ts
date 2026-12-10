@@ -113,3 +113,18 @@ export function r1MarkOf(row: Row | null | undefined, newestFinishedAttempt: str
   const attempt = text(row.attempt_session_id);
   return { ...mark, attempt_session_id: attempt, stale: attempt !== null && newestFinishedAttempt !== null && attempt !== newestFinishedAttempt };
 }
+
+/**
+ * The R1 queue's FINISHED (lib/r1/queue.ts): completed, or ended short with a counted attempt. A round
+ * is markable, and the review page offers its mark, only then.
+ */
+export function r1RoundFinished(round: { status?: unknown; attempts_counted?: unknown; expires_at?: unknown }, nowMs = Date.now()): boolean {
+  const status = round.status;
+  if (status === 'completed') return true;
+  const counted = Number(round.attempts_counted) > 0;
+  if (!counted) return false;
+  if (status === 'cancelled' || status === 'expired') return true;
+  // An open round whose link lapsed reads as expired (effectiveRoundStatus).
+  const expires = typeof round.expires_at === 'string' ? Date.parse(round.expires_at) : Number.NaN;
+  return (status === 'invited' || status === 'in_progress') && Number.isFinite(expires) && expires <= nowMs;
+}

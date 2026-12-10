@@ -26454,6 +26454,19 @@ select _policy_tests.assert(
   'no key may lock call_sessions; the R1 queue embeds the round key');
 
 select _policy_tests.assert(
+  '0171: the re-open trigger runs its pinned, definer function after an update of status or the link',
+  exists (select 1 from pg_trigger t join pg_proc f on f.oid = t.tgfoid
+           where t.tgrelid = 'screening_v2.interview_rounds'::regclass
+             and t.tgname = 'trg_interview_rounds_reopen_clears_review_mark'
+             and not t.tgisinternal and t.tgenabled = 'O'
+             and (t.tgtype & 2) = 0 and (t.tgtype & 16) = 16 and (t.tgtype & 1) = 1
+             and f.proname = 'clear_r1_review_mark_on_reopen'
+             and f.prosecdef and f.proconfig is not null
+             and not has_function_privilege('anon', f.oid, 'execute')
+             and not has_function_privilege('authenticated', f.oid, 'execute')),
+  'AFTER UPDATE, FOR EACH ROW, SECURITY DEFINER, search_path pinned, no browser role');
+
+select _policy_tests.assert(
   '0171: no trigger guards a mark',
   not exists (select 1 from pg_trigger
                where tgrelid in ('screening_v2.phone_review_marks'::regclass, 'screening_v2.r1_review_marks'::regclass)
@@ -26466,6 +26479,7 @@ declare
   v_cand  uuid;
   v_sid   uuid;
   v_rid   uuid := gen_random_uuid();
+  v_rid2  uuid := gen_random_uuid();
   v_dup   boolean;
 begin
   insert into screening_v2.roles (title) values ('pol171 role') returning id into v_role;
@@ -26509,6 +26523,43 @@ begin
     not exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'undo deletes');
   insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid, gen_random_uuid());
 
+  -- A round that re-opens loses its mark, in the database (trg_interview_rounds_reopen_clears_review_mark).
+  -- An ordinary transition keeps it; a transition of a round with no mark touches nothing.
+  update screening_v2.interview_rounds set status = 'invited' where id = v_rid;   -- grant-retake
+  perform _policy_tests.assert('0171: a retake (completed to invited) deletes the round''s mark',
+    not exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'the re-open must clear the mark');
+  update screening_v2.interview_rounds set status = 'in_progress' where id = v_rid;
+  update screening_v2.interview_rounds set status = 'completed' where id = v_rid;
+  insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid, gen_random_uuid());
+  update screening_v2.interview_rounds set status = 'completed', updated_at = now() where id = v_rid;
+  perform _policy_tests.assert('0171: an update that re-opens nothing keeps the mark',
+    exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'only a re-open clears a mark');
+  update screening_v2.interview_rounds
+     set link_token_digest = encode(sha256(convert_to('0171-review-round-reissued', 'UTF8')), 'hex')
+   where id = v_rid;                                                             -- reissue
+  perform _policy_tests.assert('0171: a reissued link deletes the round''s mark',
+    not exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'a new link re-opens the round');
+
+  -- In progress to completed, and a cancel, keep a mark (made by hand here: the API marks only finished rounds).
+  update screening_v2.interview_rounds set status = 'in_progress' where id = v_rid;
+  insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid, gen_random_uuid());
+  update screening_v2.interview_rounds set status = 'completed' where id = v_rid;
+  perform _policy_tests.assert('0171: in progress to completed keeps the mark',
+    exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'finishing is not a re-open');
+  insert into screening_v2.interview_rounds (id, candidate_id, role_id, link_token_digest, expires_at, created_by, status)
+  values (v_rid2, v_cand, v_role, encode(sha256(convert_to('0171-review-round-2', 'UTF8')), 'hex'),
+          '2099-01-01T00:00:00Z', gen_random_uuid(), 'in_progress');
+  insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid2, gen_random_uuid());
+  update screening_v2.interview_rounds set status = 'cancelled' where id = v_rid2;
+  perform _policy_tests.assert('0171: a cancel keeps the mark',
+    exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid2), 'a cancel re-opens nothing');
+  delete from screening_v2.r1_review_marks where round_id = v_rid2;
+  update screening_v2.interview_rounds set status = 'invited' where id = v_rid2;
+  perform _policy_tests.assert('0171: a re-open of a round with no mark is unaffected and touches no other mark',
+    (select status = 'invited' from screening_v2.interview_rounds where id = v_rid2)
+    and exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid),
+    'the trigger deletes only the re-opened round''s mark');
+
   -- dsar.ts deletes the sessions before the candidate: the mark must not block it.
   delete from screening_v2.call_sessions where id = v_sid;
   perform _policy_tests.assert('0171: a session can go while a mark names it',
@@ -26518,7 +26569,7 @@ begin
   delete from screening_v2.candidates where id = v_cand;
   perform _policy_tests.assert('0171: a candidate erasure takes their marks',
     not exists (select 1 from screening_v2.phone_review_marks where candidate_id = v_cand)
-    and not exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid),
+    and not exists (select 1 from screening_v2.r1_review_marks where round_id in (v_rid, v_rid2)),
     'the candidate and round cascades clear every mark');
   delete from screening_v2.roles where id = v_role;
 end;

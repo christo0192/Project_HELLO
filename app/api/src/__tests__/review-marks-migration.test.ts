@@ -1,13 +1,16 @@
 /**
- * 0171: review marks, read from the migration's text. Rows, keys and deletes run on real Postgres in
- * app/supabase/tests/policy_tests.sql (section "0171"). These pin what makes it safe to apply while calls
- * are live and what the API relies on:
+ * 0171: review marks, read from the migration's text. Rows, keys, the trigger and deletes run on real
+ * Postgres in app/supabase/tests/policy_tests.sql (section "0171"). These pin what makes it safe to apply
+ * while calls are live and what the API relies on:
  *
  *   1. two new service-role tables, RLS on, no browser grant;
  *   2. a phone mark names its session by no key (no lock on call_sessions, which live calls write);
  *      an R1 mark is keyed to its round, which the R1 queue embeds; both cascade on erasure;
- *   3. no guard trigger, so undo is a delete and nothing blocks an erasure;
- *   4. the only change to an existing table is dropping one recruiter_notes CHECK; no row is written.
+ *   3. no guard trigger on a mark, so undo is a delete and nothing blocks an erasure;
+ *   4. a round that re-opens loses its mark in the database: one AFTER UPDATE trigger on
+ *      interview_rounds, whose definer function only deletes that round's mark;
+ *   5. the recruiter_notes CHECK is dropped first, before any lock on candidates or interview_rounds;
+ *      no row is written.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -21,6 +24,10 @@ const SQL = readFileSync(path.join(migrations, FILE), 'utf8').replace(/\r\n/g, '
 const CODE = SQL.replace(/^\s*--.*$/gm, '');
 const FLAT = CODE.replace(/\s+/g, ' ').trim();
 const STATEMENTS = CODE.split(';').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+/** The trigger function's body, between its dollar quotes. */
+const FUNCTION_BODY = /create or replace function screening_v2\.clear_r1_review_mark_on_reopen\(\)[\s\S]*?as \$\$([\s\S]*?)\$\$;/.exec(CODE)?.[1] ?? '';
+/** Everything but the function's own body. */
+const OUTSIDE_FLAT = CODE.replace(/as \$\$[\s\S]*?\$\$;/g, 'as $$ $$;').replace(/\s+/g, ' ').trim();
 const POLICY = readFileSync(path.resolve(here, '../../../supabase/tests/policy_tests.sql'), 'utf8');
 
 const tableBody = (name: string): string => {
@@ -37,7 +44,14 @@ describe('0171 shape', () => {
   it('sets a short lock timeout before any DDL', () => {
     const lock = CODE.indexOf("set local lock_timeout = '3s';");
     expect(lock).toBeGreaterThan(-1);
-    expect(lock).toBeLessThan(CODE.search(/\bcreate table\b/));
+    expect(lock).toBeLessThan(CODE.search(/\balter table\b/));
+  });
+
+  it('drops the notes CHECK first, before any statement locks candidates or interview_rounds', () => {
+    const drop = CODE.indexOf('drop constraint if exists chk_recruiter_notes_session_needs_round');
+    expect(drop).toBeGreaterThan(-1);
+    expect(drop).toBeLessThan(CODE.search(/\bcreate table\b/));
+    expect(drop).toBeLessThan(CODE.search(/\bcreate trigger\b/));
   });
 
   it('creates exactly the two mark tables', () => {
@@ -77,17 +91,42 @@ describe('0171 shape', () => {
     expect(FLAT).not.toMatch(/\bgrant [a-z, ]+ to (anon|authenticated|public)\b/i);
   });
 
-  it('declares no trigger, function or policy', () => {
-    expect(FLAT).not.toMatch(/\btrigger\b|\bfunction\b|\bcreate policy\b/i);
+  it('declares one function and one trigger, and no policy', () => {
+    expect([...CODE.matchAll(/create or replace function screening_v2\.([a-z0-9_]+)/g)].map((m) => m[1]))
+      .toEqual(['clear_r1_review_mark_on_reopen']);
+    expect([...CODE.matchAll(/create trigger ([a-z0-9_]+)/g)].map((m) => m[1]))
+      .toEqual(['trg_interview_rounds_reopen_clears_review_mark']);
+    expect(FLAT).not.toMatch(/\bcreate policy\b/i);
   });
 
-  it('changes one existing thing only: the recruiter_notes CHECK a phone note would break', () => {
-    const drops = STATEMENTS.filter((s) => /\bdrop\b/.test(s));
+  it('clears a mark when a round re-opens: after an update of status or the link, on exactly the re-opens', () => {
+    expect(OUTSIDE_FLAT).toContain(
+      'create trigger trg_interview_rounds_reopen_clears_review_mark after update of status, link_token_digest on screening_v2.interview_rounds for each row '
+      + "when ( (old.status in ('completed', 'expired', 'cancelled') and new.status in ('invited', 'in_progress')) "
+      + 'or new.link_token_digest is distinct from old.link_token_digest ) '
+      + 'execute function screening_v2.clear_r1_review_mark_on_reopen()',
+    );
+  });
+
+  it("keeps the trigger function trivial: one schema-qualified delete of that round's mark, definer, search_path pinned, no browser role", () => {
+    expect(FUNCTION_BODY.replace(/\s+/g, ' ').trim()).toBe(
+      'begin delete from screening_v2.r1_review_marks where round_id = new.id; return null; end;',
+    );
+    expect(OUTSIDE_FLAT).toMatch(
+      /clear_r1_review_mark_on_reopen\(\) returns trigger language plpgsql security definer set search_path = pg_catalog as \$\$/,
+    );
+    expect(FUNCTION_BODY).not.toMatch(/\bexecute\b|format\(/i);
+    expect(OUTSIDE_FLAT).toContain('revoke all on function screening_v2.clear_r1_review_mark_on_reopen() from public, anon, authenticated');
+  });
+
+  it('changes two existing things only: the recruiter_notes CHECK a phone note would break, and the re-open trigger', () => {
+    const drops = STATEMENTS.filter((s) => /^(alter table|drop)\b/.test(s) && /\bdrop\b/.test(s));
     expect(drops).toEqual([
       'alter table screening_v2.recruiter_notes drop constraint if exists chk_recruiter_notes_session_needs_round',
+      'drop trigger if exists trg_interview_rounds_reopen_clears_review_mark on screening_v2.interview_rounds',
     ]);
     expect(FLAT).not.toContain('chk_recruiter_notes_media_ms');
-    expect(FLAT).not.toMatch(/\b(update|delete from|insert into|truncate)\b/i);
+    expect(OUTSIDE_FLAT).not.toMatch(/\b(update screening_v2|delete from|insert into|truncate)\b/i);
     expect(FLAT).not.toContain('allow_recruiter_notes_mutation');
   });
 
@@ -107,6 +146,13 @@ describe('0171 runs on real Postgres in CI', () => {
       '0171: a session can go while a mark names it',
       '0171: a candidate erasure takes their marks',
       '0171: a session no longer needs a round in the database (a phone note names a session alone)',
+      '0171: the re-open trigger runs its pinned, definer function after an update of status or the link',
+      "0171: a retake (completed to invited) deletes the round''s mark",
+      "0171: a reissued link deletes the round''s mark",
+      '0171: an update that re-opens nothing keeps the mark',
+      '0171: in progress to completed keeps the mark',
+      '0171: a cancel keeps the mark',
+      '0171: a re-open of a round with no mark is unaffected and touches no other mark',
     ]) {
       expect(POLICY, label).toContain(label);
     }

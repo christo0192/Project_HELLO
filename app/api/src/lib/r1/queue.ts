@@ -20,7 +20,10 @@
  * request (`r1_queue_marks_unavailable`). A mark made before a retake is cleared when HR grants the
  * retake or reissues the link (routes/r1.ts); the list relies on that clear.
  *
- * `counts` holds each view's size for this person, the search left aside.
+ * `counts` holds each view's size for this person: the page's own count for the view shown, and three HEAD
+ * counts for the others. A search answers `counts: null` and reads no count, so typing costs no extra read.
+ * Reads per list request: the page, three counts, then the rows' attempts, recordings, sessions, consent
+ * cutoffs and results (before 0171: the same without the three counts).
  *
  * BEFORE 0171 (the fallback), from `status`, `status_write` and the link's expiry, when R1 had no
  * human-feedback record, "Reviewed" meant a status outcome had settled:
@@ -225,8 +228,11 @@ export interface R1QueueBody {
   page_size: number;
   total: number;
   rounds: R1QueueRound[];
-  /** 0171: each view's size for this person, the search left aside. Absent on the fallback read. */
-  counts?: Record<R1QueueView, number>;
+  /**
+   * 0171: each view's size for this person. Null on a search (no count per keystroke); absent on the
+   * fallback read, the read before 0171.
+   */
+  counts?: Record<R1QueueView, number> | null;
 }
 
 export type R1QueueResult =
@@ -410,10 +416,15 @@ function embeddedMark(value: unknown): ReviewMark | null {
 }
 
 /** Each view's size for this person, the search left aside. Null when any count failed. */
-async function readViewCounts(db: R1DbClient, actor: R1StaffActor, query: R1QueueQuery, nowMs: number): Promise<Record<R1QueueView, number> | null> {
-  const answers = await Promise.all(R1_QUEUE_VIEWS.map((view) => roundsRead(db, actor, query, nowMs, true, view).count()));
-  const counts = {} as Record<R1QueueView, number>;
-  for (const [index, view] of R1_QUEUE_VIEWS.entries()) {
+/**
+ * Each OTHER view's size for this person, three HEAD counts: the view on the page is counted by the page
+ * read itself. Null when any count failed. Never read for a search (see `readQueue`).
+ */
+async function readOtherViewCounts(db: R1DbClient, actor: R1StaffActor, query: R1QueueQuery, nowMs: number): Promise<Partial<Record<R1QueueView, number>> | null> {
+  const others = R1_QUEUE_VIEWS.filter((view) => view !== query.view);
+  const answers = await Promise.all(others.map((view) => roundsRead(db, actor, query, nowMs, true, view).count()));
+  const counts: Partial<Record<R1QueueView, number>> = {};
+  for (const [index, view] of others.entries()) {
     const answer = answers[index] as { error?: unknown; count?: unknown };
     if (answer.error || typeof answer.count !== 'number') return null;
     counts[view] = answer.count;
@@ -433,24 +444,36 @@ export async function readR1Queue(
 ): Promise<R1QueueResult> {
   if (!actor.active) return { kind: 'forbidden' };
   const withMarks = await readQueue(db, actor, query, nowMs, true);
-  if (withMarks.kind !== 'unavailable') return withMarks;
+  if (withMarks.kind !== 'marks_failed') return withMarks;
+  // Only a failed read that carries the marks (the page of rounds, or a count) falls back.
   logReviewMarksUnavailable('r1_queue_marks_unavailable');
-  return readQueue(db, actor, query, nowMs, false);
+  const fallback = await readQueue(db, actor, query, nowMs, false);
+  return fallback.kind === 'marks_failed' ? UNAVAILABLE : fallback;
 }
 
+/**
+ * One read of the queue. With marks: the page of rounds (the marks embedded) and, for a list but never a
+ * search, three HEAD counts of the other views; a search answers `counts: null` (no count per keystroke).
+ * `marks_failed` is a failure of one of those reads only: any other read that fails answers unavailable,
+ * and is not read again the old way.
+ */
 async function readQueue(
   db: R1DbClient,
   actor: R1StaffActor,
   query: R1QueueQuery,
   nowMs: number,
   marks: boolean,
-): Promise<R1QueueResult> {
+): Promise<R1QueueResult | { kind: 'marks_failed' }> {
   try {
-    const [window, counts] = await Promise.all([
-      readRoundsWindow(db, actor, query, nowMs, marks),
-      marks ? readViewCounts(db, actor, query, nowMs) : Promise.resolve(null),
+    const searching = query.search !== '';
+    const [window, otherCounts] = await Promise.all([
+      readRoundsWindow(db, actor, query, nowMs, marks).catch(() => null),
+      marks && !searching ? readOtherViewCounts(db, actor, query, nowMs).catch(() => null) : Promise.resolve(null),
     ]);
-    if (window === null || (marks && counts === null)) return UNAVAILABLE;
+    if (window === null || (marks && !searching && otherCounts === null)) return marks ? { kind: 'marks_failed' } : UNAVAILABLE;
+    const counts: Record<R1QueueView, number> | null = marks && !searching
+      ? ({ ...otherCounts, [query.view]: window.total } as Record<R1QueueView, number>)
+      : null;
     const roundIds = window.rows.map((round) => String(round.id));
 
     const [attemptRows, recordingRows, sessionRows, cutoffs] = roundIds.length === 0
@@ -512,7 +535,8 @@ async function readQueue(
       kind: 'ok',
       body: {
         view: query.view, sort: query.sort, page: window.page, page_size: query.pageSize, total: window.total, rounds,
-        ...(marks && counts ? { counts } : {}),
+        // Marks: the counts on a list, null on a search. The fallback leaves the field out.
+        ...(marks ? { counts } : {}),
       },
     };
   } catch {

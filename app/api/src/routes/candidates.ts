@@ -753,14 +753,17 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // It never rejects: a failed or possibly-truncated read reports
   // `dial_count: null` (unknown), never a confident 0. Not read at all while
   // PHONE_SCREENING_ENABLED is off, like every other phone route.
-  const [, phoneProgress] = await Promise.all([loadResumeReview(), loadCandidatePhoneProgress(ids)]);
-
-  // Reviewed / Not reviewed (0171): the mark on each candidate's latest phone screening, the session of
-  // the scorecard the row already shows. One id-batched read of the marks. A failed read leaves the three
-  // review fields off EVERY row, so the web shows no review filter rather than a list where everything
-  // looks unreviewed.
+  //
+  // Reviewed / Not reviewed (0171), in the same round trip: the mark on each candidate's latest phone
+  // screening, the session of the scorecard the row already shows (the session the candidate's page
+  // marks). One id-batched read of the marks. A failed read leaves the three review fields off EVERY row,
+  // so the web shows no review filter rather than a list where everything looks unreviewed.
   const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
-  const reviewMarks: Map<string, ReviewMark> | null = await readPhoneMarks(supabase, reviewSessions);
+  const [, phoneProgress, reviewMarks] = await Promise.all([
+    loadResumeReview(),
+    loadCandidatePhoneProgress(ids),
+    readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
+  ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
   // The role this list is being rendered for. `phone_e164` is admin-only —

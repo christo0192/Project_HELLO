@@ -12,22 +12,38 @@
  * sharedViewerGate). A missing target answers an interviewer the same 403 as someone else's, as the
  * round-notes read does, so an id tells them nothing.
  *
- * WHAT CAN BE MARKED. A phone screening that finished: a completed call session that is not an R1
- * attempt. An R1 round that finished, as the R1 queue defines it (completed, or expired or cancelled
- * with a counted attempt). Anything else is 409 `not_reviewable`. An open appeal does not stop a mark:
- * a mark is not a decision.
+ * WHAT CAN BE MARKED.
+ *   - A phone screening: one of the candidate's call sessions that is not an R1 attempt, and is either
+ *     `completed` or carries a phone scorecard. The Candidates list judges the session of the latest phone
+ *     scorecard, which the partial-scoring sweep can write on an `expired` session (0125), so the list's
+ *     "Not reviewed" can always be marked from the candidate's page.
+ *   - An R1 round that finished, as the R1 queue defines it (`r1RoundFinished`). A round that re-opens
+ *     loses its mark in the database (0171's trigger); a mark that lands while it re-opens is taken back
+ *     here (the round is read again after the write).
+ * Anything else is 409 `not_reviewable`. An open appeal does not stop a mark: a mark is not a decision.
  *
  * IDEMPOTENT. A second mark keeps the first one's who and when. Undo of nothing answers the same as an
  * undo. An audit row (recordAudit) is written only when the state changed; audit_events is the history.
- * An R1 mark records the round's newest finished attempt, so the review page can tell a mark made
- * before a retake (`r1MarkOf`); marking such a stale mark again replaces it with the new one.
+ * The audit is fail-closed, so when it cannot be written the change just made is undone before the 500:
+ * the state and the audit never disagree. An R1 mark records the round's newest counted attempt, so the
+ * review page can tell a mark made before a retake (`r1MarkOf`); marking such a stale mark again replaces it.
  */
-import { Router, type Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { requireInterviewer } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
-import { PHONE_REVIEW_MARKS, R1_REVIEW_MARKS, markOf, r1MarkOf, type ReviewMark } from '../lib/review-marks.js';
+import {
+  PHONE_REVIEW_MARKS,
+  R1_REVIEW_MARKS,
+  logReviewMarksUnavailable,
+  markOf,
+  r1MarkOf,
+  r1RoundFinished,
+  type ReviewMark,
+} from '../lib/review-marks.js';
+
+export { r1RoundFinished };
 
 export const reviewMarksRouter = Router();
 
@@ -56,16 +72,28 @@ async function candidateWritable(candidateId: string, actor: Actor): Promise<'ok
   return 'forbidden';
 }
 
-/** The R1 queue's FINISHED (lib/r1/queue.ts): completed, or ended short with a counted attempt. */
-export function r1RoundFinished(round: { status?: unknown; attempts_counted?: unknown; expires_at?: unknown }, nowMs = Date.now()): boolean {
-  const status = round.status;
-  if (status === 'completed') return true;
-  const counted = Number(round.attempts_counted) > 0;
-  if (!counted) return false;
-  if (status === 'cancelled' || status === 'expired') return true;
-  // An open round whose link lapsed reads as expired (effectiveRoundStatus).
-  const expires = typeof round.expires_at === 'string' ? Date.parse(round.expires_at) : Number.NaN;
-  return (status === 'invited' || status === 'in_progress') && Number.isFinite(expires) && expires <= nowMs;
+/**
+ * Audit a change, or take it back. The audit is fail-closed (resource.update / resource.delete), so a
+ * failure would leave a change with no audit row; `undo` puts the state back first, then the error
+ * answers 500. An undo that fails too is logged; the error still answers 500.
+ */
+async function auditOrUndo(
+  req: Request,
+  event: 'resource.update' | 'resource.delete',
+  metadata: Record<string, unknown>,
+  undo: () => PromiseLike<{ error: unknown }>,
+): Promise<void> {
+  try {
+    await recordAudit(req, event, 200, { metadata });
+  } catch (error) {
+    try {
+      const { error: undoError } = await undo();
+      if (undoError) logReviewMarksUnavailable('audit_undo_failed');
+    } catch {
+      logReviewMarksUnavailable('audit_undo_failed');
+    }
+    throw error;
+  }
 }
 
 /** The round's newest finished attempt: the counted attempt with the highest number. Null: none, or unreadable. */
@@ -83,7 +111,10 @@ export async function newestFinishedAttempt(roundId: string): Promise<{ ok: true
   return { ok: true, sessionId: typeof first?.session_id === 'string' ? first.session_id : null };
 }
 
-/** Whose session this is, and is it a phone screening that finished? An R1 attempt never is. */
+/**
+ * Whose session this is, and is it a phone screening that can be reviewed: not an R1 attempt, and
+ * either completed or scored (a phone scorecard names it).
+ */
 async function phoneTarget(sessionId: string): Promise<{ kind: 'ok'; candidateId: string; reviewable: boolean } | { kind: 'missing' } | { kind: 'unavailable' }> {
   const { data: session, error } = await supabase
     .from('call_sessions')
@@ -98,8 +129,14 @@ async function phoneTarget(sessionId: string): Promise<{ kind: 'ok'; candidateId
   if (row.interview_round_id != null) return { kind: 'ok', candidateId, reviewable: false };
   const attempt = await supabase.from('interview_round_attempts').select('session_id').eq('session_id', sessionId).maybeSingle();
   if (attempt.error) return { kind: 'unavailable' };
-  return { kind: 'ok', candidateId, reviewable: !attempt.data && row.status === 'completed' };
+  if (attempt.data) return { kind: 'ok', candidateId, reviewable: false };
+  if (row.status === 'completed') return { kind: 'ok', candidateId, reviewable: true };
+  const scored = await supabase.from('assessments').select('id').eq('session_id', sessionId).limit(1);
+  if (scored.error || !Array.isArray(scored.data)) return { kind: 'unavailable' };
+  return { kind: 'ok', candidateId, reviewable: scored.data.length > 0 };
 }
+
+const PHONE_COLUMNS = 'session_id, candidate_id, reviewed_at, reviewed_by';
 
 reviewMarksRouter.put('/phone/:sessionId', requireInterviewer, async (req, res, next) => {
   try {
@@ -121,24 +158,19 @@ reviewMarksRouter.put('/phone/:sessionId', requireInterviewer, async (req, res, 
     const written = await supabase
       .from(PHONE_REVIEW_MARKS)
       .upsert({ session_id: sessionId, candidate_id: target.candidateId, reviewed_by: actor.id }, { onConflict: 'session_id', ignoreDuplicates: true })
-      .select('session_id, reviewed_at, reviewed_by');
+      .select(PHONE_COLUMNS);
     if (written.error) return unavailable(res);
-    const inserted = Array.isArray(written.data) ? markOf(written.data[0] as Row | undefined) : null;
-    let mark: ReviewMark | null = inserted;
+    const insertedRow = Array.isArray(written.data) ? (written.data[0] as Row | undefined) : undefined;
+    let mark: ReviewMark | null = markOf(insertedRow);
     if (!mark) {
-      const { data: stored, error: readError } = await supabase
-        .from(PHONE_REVIEW_MARKS)
-        .select('session_id, reviewed_at, reviewed_by')
-        .eq('session_id', sessionId)
-        .maybeSingle();
+      const { data: stored, error: readError } = await supabase.from(PHONE_REVIEW_MARKS).select(PHONE_COLUMNS).eq('session_id', sessionId).maybeSingle();
       if (readError) return unavailable(res);
       mark = markOf(stored as Row | null);
     }
     if (!mark) return unavailable(res);
-    if (inserted) {
-      await recordAudit(req, 'resource.update', 200, {
-        metadata: { resource: 'phone_review_mark', action: 'mark', session_id: sessionId, candidate_id: target.candidateId },
-      });
+    if (insertedRow) {
+      await auditOrUndo(req, 'resource.update', { resource: 'phone_review_mark', action: 'mark', session_id: sessionId, candidate_id: target.candidateId },
+        () => supabase.from(PHONE_REVIEW_MARKS).delete().eq('session_id', sessionId).eq('reviewed_by', actor.id).eq('reviewed_at', insertedRow.reviewed_at as string));
     }
     res.json({ review_mark: mark });
   } catch (error) {
@@ -166,12 +198,12 @@ reviewMarksRouter.delete('/phone/:sessionId', requireInterviewer, async (req, re
       .from(PHONE_REVIEW_MARKS)
       .delete()
       .eq('session_id', sessionId)
-      .select('session_id');
+      .select(PHONE_COLUMNS);
     if (deleteError) return unavailable(res);
-    if (Array.isArray(removed) && removed.length > 0) {
-      await recordAudit(req, 'resource.delete', 200, {
-        metadata: { resource: 'phone_review_mark', action: 'undo', session_id: sessionId, candidate_id: candidateId },
-      });
+    const removedRow = Array.isArray(removed) ? (removed[0] as Row | undefined) : undefined;
+    if (removedRow) {
+      await auditOrUndo(req, 'resource.delete', { resource: 'phone_review_mark', action: 'undo', session_id: sessionId, candidate_id: candidateId },
+        () => supabase.from(PHONE_REVIEW_MARKS).upsert(removedRow, { onConflict: 'session_id', ignoreDuplicates: true }));
     }
     res.json({ review_mark: null });
   } catch (error) {
@@ -191,6 +223,8 @@ async function readRound(roundId: string): Promise<{ kind: 'ok'; round: Row } | 
   return { kind: 'ok', round: data as Row };
 }
 
+const R1_COLUMNS = 'round_id, attempt_session_id, reviewed_at, reviewed_by';
+
 reviewMarksRouter.put('/r1/:roundId', requireInterviewer, async (req, res, next) => {
   try {
     res.setHeader('Cache-Control', 'no-store');
@@ -200,7 +234,8 @@ reviewMarksRouter.put('/r1/:roundId', requireInterviewer, async (req, res, next)
     const read = await readRound(roundId);
     if (read.kind === 'unavailable') return unavailable(res);
     if (read.kind === 'missing') return missing(res, actor);
-    const access = await candidateWritable(read.round.candidate_id as string, actor);
+    const candidateId = read.round.candidate_id as string;
+    const access = await candidateWritable(candidateId, actor);
     if (access === 'unavailable') return unavailable(res);
     if (access === 'missing') return missing(res, actor);
     if (access === 'forbidden') return res.status(403).json(forbiddenBody());
@@ -211,42 +246,64 @@ reviewMarksRouter.put('/r1/:roundId', requireInterviewer, async (req, res, next)
     const written = await supabase
       .from(R1_REVIEW_MARKS)
       .upsert({ round_id: roundId, attempt_session_id: newest.sessionId, reviewed_by: actor.id }, { onConflict: 'round_id', ignoreDuplicates: true })
-      .select('round_id, attempt_session_id, reviewed_at, reviewed_by');
+      .select(R1_COLUMNS);
     if (written.error) return unavailable(res);
     const insertedRow = Array.isArray(written.data) ? (written.data[0] as Row | undefined) : undefined;
+    const readMark = async (): Promise<Row | null | 'failed'> => {
+      const again = await supabase.from(R1_REVIEW_MARKS).select(R1_COLUMNS).eq('round_id', roundId).maybeSingle();
+      return again.error ? 'failed' : (again.data as Row | null);
+    };
     let stored: Row | null = insertedRow ?? null;
     if (!stored) {
-      const read = await supabase
-        .from(R1_REVIEW_MARKS)
-        .select('round_id, attempt_session_id, reviewed_at, reviewed_by')
-        .eq('round_id', roundId)
-        .maybeSingle();
-      if (read.error) return unavailable(res);
-      stored = read.data as Row | null;
+      const again = await readMark();
+      if (again === 'failed') return unavailable(res);
+      stored = again;
     }
     let mark = r1MarkOf(stored, newest.sessionId);
-    let replaced = false;
-    // A mark made on an older attempt (a retake finished and the clear on re-open did not happen) says
-    // nothing about the newest one: this press is the review of it, so it takes the stale mark's place.
+    let replaced: Row | null = null;
+    // A mark made on an older attempt (a retake finished since) says nothing about the newest one: this
+    // press is the review of it, so it takes the stale mark's place. A concurrent press may swap it
+    // first; then this one matches no row, and the mark read again is that press's.
     if (mark?.stale && stored) {
       const swap = await supabase
         .from(R1_REVIEW_MARKS)
         .update({ attempt_session_id: newest.sessionId, reviewed_by: actor.id, reviewed_at: new Date().toISOString() })
         .eq('round_id', roundId)
         .eq('attempt_session_id', stored.attempt_session_id as string)
-        .select('round_id, attempt_session_id, reviewed_at, reviewed_by');
+        .select(R1_COLUMNS);
       if (swap.error) return unavailable(res);
       const swapped = Array.isArray(swap.data) ? (swap.data[0] as Row | undefined) : undefined;
       if (swapped) {
-        mark = r1MarkOf(swapped, newest.sessionId);
-        replaced = true;
+        replaced = stored;
+        stored = swapped;
+      } else {
+        const again = await readMark();
+        if (again === 'failed') return unavailable(res);
+        stored = again;
       }
+      mark = r1MarkOf(stored, newest.sessionId);
     }
-    if (!mark) return unavailable(res);
-    if (insertedRow || replaced) {
-      await recordAudit(req, 'resource.update', 200, {
-        metadata: { resource: 'r1_review_mark', action: 'mark', round_id: roundId, candidate_id: read.round.candidate_id },
-      });
+    if (!mark || !stored) return unavailable(res);
+    const mine = insertedRow !== undefined || replaced !== null;
+
+    // A round that re-opened while this mark was on its way: the trigger cleared what was there before,
+    // and this mark must not outlive the re-open either.
+    if (mine) {
+      const after = await readRound(roundId);
+      if (after.kind === 'unavailable') return unavailable(res);
+      if (after.kind === 'missing' || !r1RoundFinished(after.round)) {
+        const takeBack = await supabase.from(R1_REVIEW_MARKS).delete().eq('round_id', roundId).eq('reviewed_by', actor.id)
+          .eq('reviewed_at', stored.reviewed_at as string);
+        if (takeBack.error) return unavailable(res);
+        return res.status(409).json({ error: 'not_reviewable' });
+      }
+      const previous = replaced;
+      const markedRow = stored;
+      await auditOrUndo(req, 'resource.update', { resource: 'r1_review_mark', action: 'mark', round_id: roundId, candidate_id: candidateId },
+        () => (previous
+          ? supabase.from(R1_REVIEW_MARKS).update({ attempt_session_id: previous.attempt_session_id, reviewed_by: previous.reviewed_by, reviewed_at: previous.reviewed_at })
+            .eq('round_id', roundId).eq('reviewed_at', markedRow.reviewed_at as string)
+          : supabase.from(R1_REVIEW_MARKS).delete().eq('round_id', roundId).eq('reviewed_by', actor.id).eq('reviewed_at', markedRow.reviewed_at as string)));
     }
     res.json({ review_mark: mark });
   } catch (error) {
@@ -263,7 +320,8 @@ reviewMarksRouter.delete('/r1/:roundId', requireInterviewer, async (req, res, ne
     const read = await readRound(roundId);
     if (read.kind === 'unavailable') return unavailable(res);
     if (read.kind === 'missing') return missing(res, actor);
-    const access = await candidateWritable(read.round.candidate_id as string, actor);
+    const candidateId = read.round.candidate_id as string;
+    const access = await candidateWritable(candidateId, actor);
     if (access === 'unavailable') return unavailable(res);
     if (access === 'missing') return missing(res, actor);
     if (access === 'forbidden') return res.status(403).json(forbiddenBody());
@@ -272,12 +330,12 @@ reviewMarksRouter.delete('/r1/:roundId', requireInterviewer, async (req, res, ne
       .from(R1_REVIEW_MARKS)
       .delete()
       .eq('round_id', roundId)
-      .select('round_id');
+      .select(R1_COLUMNS);
     if (deleteError) return unavailable(res);
-    if (Array.isArray(removed) && removed.length > 0) {
-      await recordAudit(req, 'resource.delete', 200, {
-        metadata: { resource: 'r1_review_mark', action: 'undo', round_id: roundId, candidate_id: read.round.candidate_id },
-      });
+    const removedRow = Array.isArray(removed) ? (removed[0] as Row | undefined) : undefined;
+    if (removedRow) {
+      await auditOrUndo(req, 'resource.delete', { resource: 'r1_review_mark', action: 'undo', round_id: roundId, candidate_id: candidateId },
+        () => supabase.from(R1_REVIEW_MARKS).upsert(removedRow, { onConflict: 'round_id', ignoreDuplicates: true }));
     }
     res.json({ review_mark: null });
   } catch (error) {

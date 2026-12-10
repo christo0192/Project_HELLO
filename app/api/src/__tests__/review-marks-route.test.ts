@@ -19,6 +19,8 @@ const db = vi.hoisted(() => {
     /** `${table}:${op}` that answer an error. */
     fail: new Set<string>(),
     calls: [] as string[],
+    /** Runs before a `table:op` executes, to model what another request does meanwhile. */
+    before: {} as Record<string, () => void>,
   };
   const PK: Record<string, string> = { phone_review_marks: 'session_id', r1_review_marks: 'round_id' };
 
@@ -34,6 +36,11 @@ const db = vi.hoisted(() => {
 
     const run = () => {
       state.calls.push(`${table}:${op}`);
+      const hook = state.before[`${table}:${op}`];
+      if (hook) {
+        delete state.before[`${table}:${op}`];
+        hook();
+      }
       if (state.fail.has(`${table}:${op}`)) return { data: null, error: { message: 'boom' } };
       const rows = (state.tables[table] ??= []);
       if (op === 'upsert') {
@@ -137,6 +144,7 @@ beforeEach(() => {
   };
   db.state.fail = new Set();
   db.state.calls = [];
+  db.state.before = {};
   audits = [];
   previousSink = getAuditSink();
   setAuditSink(async (entry) => { audits.push(entry); });
@@ -296,5 +304,94 @@ describe('r1RoundFinished, the queue\'s FINISHED', () => {
     [{ status: 'invited', attempts_counted: 0, expires_at: '2026-12-01T00:00:00Z' }, false],
   ])('%o is finished: %s', (round, finished) => {
     expect(r1RoundFinished(round, now)).toBe(finished);
+  });
+});
+
+describe('a scored phone screening that did not complete (the list judges the latest scorecard's session)', () => {
+  const SWEPT = '30000000-0000-4000-8000-000000000021';
+  const UNSCORED_EXPIRED = '30000000-0000-4000-8000-000000000022';
+
+  beforeEach(() => {
+    db.state.tables.call_sessions!.push(
+      { id: SWEPT, candidate_id: CANDIDATE, status: 'expired', interview_round_id: null },
+      { id: UNSCORED_EXPIRED, candidate_id: CANDIDATE, status: 'expired', interview_round_id: null },
+    );
+    db.state.tables.assessments = [{ id: 'a-swept', session_id: SWEPT, candidate_id: CANDIDATE }];
+  });
+
+  it('marks an expired session the partial-scoring sweep scored', async () => {
+    const res = await put(`phone/${SWEPT}`);
+    expect(res.status).toBe(200);
+    expect(db.state.tables.phone_review_marks).toEqual([expect.objectContaining({ session_id: SWEPT })]);
+  });
+
+  it('still refuses an expired session nobody scored', async () => {
+    expect((await put(`phone/${UNSCORED_EXPIRED}`)).status).toBe(409);
+  });
+});
+
+describe('an R1 round that re-opens while a mark is on its way', () => {
+  it('takes the mark back and answers 409', async () => {
+    db.state.before['r1_review_marks:upsert'] = () => {
+      // A retake lands first: the round is open again (the trigger had nothing to clear yet).
+      db.state.tables.interview_rounds![0] = { ...db.state.tables.interview_rounds![0], status: 'invited', expires_at: '2099-01-01T00:00:00Z' };
+    };
+    const res = await put(`r1/${ROUND}`);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'not_reviewable' });
+    expect(db.state.tables.r1_review_marks).toEqual([]);
+    expect(audits).toEqual([]);
+  });
+});
+
+describe('two presses on a stale R1 mark at once', () => {
+  it('answers the winner's fresh mark to the press whose swap matched nothing', async () => {
+    db.state.tables.r1_review_marks = [{ round_id: ROUND, attempt_session_id: ATTEMPT_1, reviewed_by: OTHER, reviewed_at: '2026-12-01T00:00:00.000Z' }];
+    db.state.tables.interview_round_attempts!.push({ session_id: ATTEMPT_2, round_id: ROUND, attempt_number: 2, counted: true, created_at: '2026-12-03T00:00:00Z' });
+    db.state.before['r1_review_marks:update'] = () => {
+      db.state.tables.r1_review_marks![0] = { round_id: ROUND, attempt_session_id: ATTEMPT_2, reviewed_by: OTHER, reviewed_at: '2026-12-10T08:00:00.000Z' };
+    };
+    const res = await put(`r1/${ROUND}`);
+    expect(res.status).toBe(200);
+    expect(res.body.review_mark).toEqual({ reviewed_at: '2026-12-10T08:00:00.000Z', reviewed_by: OTHER, attempt_session_id: ATTEMPT_2, stale: false });
+    expect(audits).toEqual([]);
+  });
+});
+
+describe('when the audit cannot be written, the change is undone (state and audit never disagree)', () => {
+  beforeEach(() => {
+    setAuditSink(async () => { throw new Error('audit sink down'); });
+  });
+
+  it('phone mark: answers 500 and leaves no mark', async () => {
+    expect((await put(`phone/${PHONE}`)).status).toBe(500);
+    expect(db.state.tables.phone_review_marks).toEqual([]);
+  });
+
+  it('phone undo: answers 500 and puts the mark back as it was', async () => {
+    const before = { session_id: PHONE, candidate_id: CANDIDATE, reviewed_by: OTHER, reviewed_at: '2026-12-09T00:00:00.000Z' };
+    db.state.tables.phone_review_marks = [{ ...before }];
+    expect((await del(`phone/${PHONE}`)).status).toBe(500);
+    expect(db.state.tables.phone_review_marks).toEqual([expect.objectContaining(before)]);
+  });
+
+  it('R1 mark: answers 500 and leaves no mark', async () => {
+    expect((await put(`r1/${ROUND}`)).status).toBe(500);
+    expect(db.state.tables.r1_review_marks).toEqual([]);
+  });
+
+  it('R1 mark over a stale one: answers 500 and puts the stale mark back', async () => {
+    const before = { round_id: ROUND, attempt_session_id: ATTEMPT_1, reviewed_by: OTHER, reviewed_at: '2026-12-01T00:00:00.000Z' };
+    db.state.tables.r1_review_marks = [{ ...before }];
+    db.state.tables.interview_round_attempts!.push({ session_id: ATTEMPT_2, round_id: ROUND, attempt_number: 2, counted: true, created_at: '2026-12-03T00:00:00Z' });
+    expect((await put(`r1/${ROUND}`)).status).toBe(500);
+    expect(db.state.tables.r1_review_marks).toEqual([expect.objectContaining(before)]);
+  });
+
+  it('R1 undo: answers 500 and puts the mark back as it was', async () => {
+    const before = { round_id: ROUND, attempt_session_id: ATTEMPT_1, reviewed_by: OTHER, reviewed_at: '2026-12-09T00:00:00.000Z' };
+    db.state.tables.r1_review_marks = [{ ...before }];
+    expect((await del(`r1/${ROUND}`)).status).toBe(500);
+    expect(db.state.tables.r1_review_marks).toEqual([expect.objectContaining(before)]);
   });
 });

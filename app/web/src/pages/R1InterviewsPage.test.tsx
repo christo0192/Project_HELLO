@@ -591,3 +591,17 @@ describe('review marks (0171)', () => {
     expect(ticks[0].getAttribute('title')).toMatch(/^Reviewed by Reviewer 5f3a · /);
   });
 });
+
+describe('review marks (0171) while searching', () => {
+  it('keeps the new words and the last counts when a search answers counts: null', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ counts: { 'to-review': 11, 'in-progress': 2, reviewed: 3, all: 16 } }));
+    open();
+    await screen.findByRole('link', { name: 'Ava Example' });
+    mockApi.listR1Queue.mockResolvedValue(answer({ counts: null }));
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find a candidate by name' }), 'ava');
+    await waitFor(() => expect(lastAsked()).toMatchObject({ search: 'ava' }));
+    await screen.findByRole('link', { name: 'Ava Example' });
+    const views = screen.getByRole('group', { name: 'Interviews to show' });
+    expect(within(views).getAllByRole('button').map((button) => button.textContent)).toEqual(['Not reviewed11', 'In progress2', 'Reviewed3', 'All16']);
+  });
+});

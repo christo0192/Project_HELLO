@@ -10,10 +10,13 @@
  * the state as it was, turns the button to "Try again" and says so politely; every change is announced in
  * a polite live region.
  *
+ * Keyboard: a press swaps the button for the other state's, so focus moves to that button (Undo after a
+ * mark, Mark reviewed after an undo) instead of falling to the page.
+ *
  * Read-only (a staff viewer, a shared viewer): the marked state without Undo, and "Not reviewed" in words.
  * With no mark to show (`mark === undefined`, an older API or a failed read) it renders nothing.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cx } from '../design/cx';
 import { ButtonSpinner } from '../design/Button';
 import { REVIEW_WORDS, REVIEWED_LINE_GHOST, reviewedByLine } from '../../lib/review-marks';
@@ -50,6 +53,15 @@ export function ReviewMarkControl({ mark, canMark, reviewerId, onMark, onUndo, o
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const markRef = useRef<HTMLButtonElement>(null);
+  const undoRef = useRef<HTMLButtonElement>(null);
+  // Set by a press that changed the state: the button that replaced the pressed one takes focus.
+  const [focusNext, setFocusNext] = useState<'mark' | 'undo' | null>(null);
+  useEffect(() => {
+    if (!focusNext) return;
+    (focusNext === 'undo' ? undoRef : markRef).current?.focus();
+    setFocusNext(null);
+  }, [focusNext, mark]);
 
   if (mark === undefined) return null;
 
@@ -62,10 +74,12 @@ export function ReviewMarkControl({ mark, canMark, reviewerId, onMark, onUndo, o
       if (marking) {
         const stored = await onMark();
         onChange(stored);
+        setFocusNext('undo');
         setAnnouncement(`Marked reviewed. ${reviewedByLine(stored, reviewerId)}.`);
       } else {
         await onUndo();
         onChange(null);
+        setFocusNext('mark');
         setAnnouncement('Review mark removed. Not reviewed.');
       }
     } catch {
@@ -92,6 +106,7 @@ export function ReviewMarkControl({ mark, canMark, reviewerId, onMark, onUndo, o
           <span data-review-mark-line="">{reviewedByLine(mark, reviewerId)}</span>
           {canMark && (
             <button
+              ref={undoRef}
               type="button"
               onClick={() => void run(false)}
               aria-label={failed ? `${REVIEW_WORDS.undoName}, ${REVIEW_WORDS.retry.toLowerCase()}` : REVIEW_WORDS.undoName}
@@ -105,6 +120,7 @@ export function ReviewMarkControl({ mark, canMark, reviewerId, onMark, onUndo, o
       ) : canMark ? (
         <span className={ROOM}>
           <button
+            ref={markRef}
             type="button"
             onClick={() => void run(true)}
             aria-label={failed ? `${REVIEW_WORDS.mark}, ${REVIEW_WORDS.retry.toLowerCase()}` : REVIEW_WORDS.mark}

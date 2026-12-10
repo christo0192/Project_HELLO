@@ -34,14 +34,42 @@ const sentAt = (i: number): string => new Date(Date.UTC(2026, 9, 1 + i)).toISOSt
 const LINK_ALIVE = '2099-01-01T00:00:00.000Z';
 const LINK_LAPSED = '2026-10-04T00:00:00.000Z';
 
+/**
+ * Which read the suites run on (0171, `describeBoth`): `marks`, the default path, where To review and
+ * Reviewed follow a person's mark; `fallback`, the read before 0171 that a failed marks read falls back to,
+ * where they follow the settled R1 status. On the marks path every round whose R1 status settled is also
+ * marked reviewed, so one set of expectations holds on both.
+ */
+type QueuePath = 'marks' | 'fallback';
+let PATH: QueuePath = 'fallback';
+const SETTLED_STATUS = new Set(['advanced', 'rejected', 'pending_reject_cancelled']);
+
 function addRound(i: number, over: Row = {}, candidateOver: Row = {}): void {
   (engine.tables.candidates ??= []).push({
     id: candidateId(i), owner_id: OWNER, name: `Candidate ${i}`, email: `c${i}@example.com`, decision_use_blocked_at: null, ...candidateOver,
   });
-  (engine.tables.interview_rounds ??= []).push({
+  const round = {
     id: roundId(i), candidate_id: candidateId(i), status: 'completed', expires_at: LINK_ALIVE, attempts_allowed: 2, attempts_counted: 1,
     recommendation: 'hold', overall: 58, status_write: 'hold_flag', pending_reject_until: null, consent_locale: 'en-IN',
     created_at: sentAt(i), created_by: OWNER, link_token_digest: 'd'.repeat(64), status_write_audit: { secret: 'SECRET-AUDIT' }, channel: 'browser', ...over,
+  };
+  (engine.tables.interview_rounds ??= []).push(round);
+  if (PATH === 'marks' && SETTLED_STATUS.has(String(round.status_write))) {
+    (engine.tables.r1_review_marks ??= []).push({ round_id: round.id, attempt_session_id: null, reviewed_by: OTHER, reviewed_at: '2026-12-10T09:00:00.000Z' });
+  }
+}
+
+/** A suite run on both reads: the marks path production uses, and the fallback. */
+function describeBoth(name: string, suite: () => void): void {
+  describe.each(['marks', 'fallback'] as const)(`${name} [%s path]`, (path: QueuePath) => {
+    beforeEach(() => {
+      PATH = path;
+      engine.failWhen = path === 'fallback' ? markRead : null;
+    });
+    afterEach(() => {
+      PATH = 'fallback';
+    });
+    suite();
   });
 }
 
@@ -107,7 +135,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('the views', () => {
+describeBoth('the views', () => {
   /** Every status_write the scorer can leave on a finished round (0122), one round each. */
   const OPEN = [null, 'human_review', 'hold_flag', 'flag_off', 'pending_reject', 'pending_reject_dropped', 'cas_lost', 'decision_blocked', 'round_not_final'];
   const SETTLED = ['advanced', 'rejected', 'pending_reject_cancelled'];
@@ -252,7 +280,7 @@ describe('the views', () => {
   });
 });
 
-describe('who sees what', () => {
+describeBoth('who sees what', () => {
   beforeEach(() => {
     addRound(0, {}, { owner_id: OWNER });
     addRound(1, {}, { owner_id: OTHER });
@@ -284,7 +312,7 @@ describe('who sees what', () => {
   });
 });
 
-describe('the search', () => {
+describeBoth('the search', () => {
   beforeEach(() => {
     addRound(0, {}, { name: 'Ava Example' });
     addRound(1, {}, { name: 'Bela 100% Example' });
@@ -394,13 +422,11 @@ describe('the search', () => {
     });
     const query = parseR1QueueQuery({ view: 'all' }, 'Zoya Testcase')!;
     const result = await readR1Queue(client as never, { id: OWNER, appRole: 'admin', active: true }, query);
-    expect(result).toMatchObject({ kind: 'ok', body: { total: 1, counts: { all: 1 } } });
+    expect(result).toMatchObject({ kind: 'ok', body: { total: 1 } });
     expect(urls.filter((url) => url.includes('/rest/v1/interview_rounds?'))).toHaveLength(1);
-    expect(heads).toHaveLength(4);
-    expect(heads.filter((url) => /zoya|testcase/i.test(decodeURIComponent(url)))).toEqual([]);
-    // The mark rides the round read as an embed, and To review filters on its absence.
-    expect(heads.some((url) => decodeURIComponent(url).includes('r1_review_marks=is.null'))).toBe(true);
-    expect(heads.some((url) => decodeURIComponent(url).includes('r1_review_marks!inner('))).toBe(true);
+    // 0171: a search reads no count (no count per keystroke) and says so with counts: null.
+    expect(heads).toEqual([]);
+    expect((result as { body: { counts?: unknown } }).body.counts).toBeNull();
     expect(urls.length).toBeGreaterThan(1);
     expect(urls.filter((url) => /zoya|testcase/i.test(decodeURIComponent(url)))).toEqual([]);
   });
@@ -431,7 +457,7 @@ describe('the search', () => {
   });
 });
 
-describe('paging', () => {
+describeBoth('paging', () => {
   beforeEach(() => {
     for (let i = 0; i < 30; i += 1) addRound(i);
   });
@@ -494,7 +520,7 @@ describe('paging', () => {
   );
 });
 
-describe('a row', () => {
+describeBoth('a row', () => {
   it('carries the candidate, the AI result and each attempt with its recording, in the order they started', async () => {
     addRound(0, { pending_reject_until: '2026-11-02T00:00:00Z', recommendation: 'reject', overall: 31, status_write: 'pending_reject' });
     addAttempt(0, 1, { attempt_number: 2, created_at: sentAt(2) }, { ended_at: sentAt(3) }, { status: 'partial' });
@@ -609,7 +635,7 @@ describe('a row', () => {
   });
 });
 
-describe('while an appeal blocks decision use', () => {
+describeBoth('while an appeal blocks decision use', () => {
   const BLOCKED = { decision_use_blocked_at: '2026-11-03T00:00:00Z' };
 
   it('withholds the result and everything that gives it away', async () => {
@@ -678,7 +704,7 @@ describe('GET /api/candidates/:id/interview-rounds', () => {
   );
 });
 
-describe('a read that fails', () => {
+describeBoth('a read that fails', () => {
   beforeEach(() => {
     addRound(0);
     addAttempt(0);
@@ -702,7 +728,7 @@ describe('a read that fails', () => {
   });
 });
 
-describe('what the sidebar reads', () => {
+describeBoth('what the sidebar reads', () => {
   it('says whether this server runs R1', async () => {
     expect((await list('?view=all&page_size=1')).body.r1_deployed).toBe(true);
     vi.stubEnv('R1_ENABLED', 'false');
@@ -717,7 +743,7 @@ describe('what the sidebar reads', () => {
   });
 });
 
-describe('the result a row shows (owner 2026-11-26 / 2026-12-02, lib/r1/verdict.ts r1ShownVerdict)', () => {
+describeBoth('the result a row shows (owner 2026-11-26 / 2026-12-02, lib/r1/verdict.ts r1ShownVerdict)', () => {
   const ASSESSMENT = (i: number): string => `60000000-0000-4000-8000-${pad(i)}`;
   /** An assessments row as PostgREST answers R1_SHOWN_VERDICT_COLUMNS: the JSON paths under their aliases. */
   function addAssessment(i: number, over: Row): void {
@@ -844,6 +870,56 @@ describe('review marks (0171): the views follow a person\'s mark', () => {
     warn.mockClear();
     await list();
     expect(warn.mock.calls.filter((call) => String(call[0]).includes('r1_queue_marks_unavailable'))).toHaveLength(1);
+  });
+
+  it('reads three HEAD counts on a list (the page counts its own view) and none on a search', async () => {
+    addRound(0); markRound(0);
+    addRound(1);
+    engine.queries.length = 0;
+    const listed = await list('?view=to-review');
+    expect(listed.body.counts).toEqual({ 'to-review': 1, 'in-progress': 0, reviewed: 1, all: 2 });
+    const roundReads = engine.queries.filter((q) => q.table === 'interview_rounds');
+    expect(roundReads.filter((q) => q.range === null)).toHaveLength(3);
+    expect(roundReads.filter((q) => q.range !== null)).toHaveLength(1);
+    engine.queries.length = 0;
+    const found = await find('Candidate', '?view=all');
+    expect(found.status).toBe(200);
+    expect(found.body.counts).toBeNull();
+    expect(engine.queries.filter((q) => q.table === 'interview_rounds' && q.range === null)).toEqual([]);
+  });
+
+  it('does not read the page again the old way when a read unrelated to the marks fails', async () => {
+    addRound(0);
+    addAttempt(0);
+    engine.failWhen = (q) => q.table === 'interview_round_attempts';
+    const warn = vi.mocked(console.warn);
+    warn.mockClear();
+    engine.queries.length = 0;
+    expect((await list()).status).toBe(503);
+    expect(engine.queries.filter((q) => q.table === 'interview_rounds' && q.range !== null)).toHaveLength(1);
+    expect(warn.mock.calls.some((call) => String(call[0]).includes('r1_queue_marks_unavailable'))).toBe(false);
+  });
+
+  it('asks PostgREST for the marks as an embed, To review by its absence, on a real supabase-js client', async () => {
+    const heads: string[] = [];
+    const client = createClient('https://project.invalid', 'test-key', {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if ((init?.method ?? (input instanceof Request ? input.method : 'GET')) === 'HEAD') {
+            heads.push(decodeURIComponent(url));
+            return new Response(null, { status: 200, headers: { 'content-range': '*/0' } });
+          }
+          return new Response('[]', { status: 200, headers: { 'content-type': 'application/json', 'content-range': '*/0' } });
+        },
+      },
+    });
+    const result = await readR1Queue(client as never, { id: OWNER, appRole: 'admin', active: true }, parseR1QueueQuery({ view: 'all' })!);
+    expect(result.kind).toBe('ok');
+    expect(heads).toHaveLength(3);
+    expect(heads.some((url) => url.includes('r1_review_marks=is.null'))).toBe(true);
+    expect(heads.some((url) => url.includes('r1_review_marks!inner('))).toBe(true);
   });
 
   it('answers 503 only when the fallback fails too', async () => {

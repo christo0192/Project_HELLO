@@ -467,16 +467,23 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
     });
   });
 
-  describe('GET /api/interview-rounds', () => {
+  // 0171: the views follow review marks (the marks path production uses), and fall back to the read
+  // before 0171 (by settled R1 status) when the read that carries the marks fails. Every case runs on both:
+  // on the marks path each round whose R1 status settled is marked reviewed, so the views hold the same
+  // rounds, and the fallback is reached by failing every read that carries a mark.
+  describe.each(['marks', 'fallback'] as const)('GET /api/interview-rounds [%s path]', (path) => {
     const PAGE = 50;
     let rounds: ScaleRounds;
 
     beforeEach(() => {
       rounds = seedScaleRounds(engine.tables, n);
-      // 0171: the views follow review marks, and fall back to the read before 0171 when the read that
-      // carries the marks fails. These cases pin that fallback (the views by settled R1 status) at scale,
-      // by failing every read that carries a mark; the read-cost case below reads with the marks.
-      engine.failWhen = (q) => q.select?.includes('r1_review_marks') ?? false;
+      if (path === 'marks') {
+        engine.tables.r1_review_marks = (engine.tables.interview_rounds as Row[])
+          .filter((round) => ['advanced', 'rejected', 'pending_reject_cancelled'].includes(String(round.status_write)))
+          .map((round) => ({ round_id: round.id, attempt_session_id: null, reviewed_by: 'user-scale', reviewed_at: '2026-12-10T09:00:00.000Z' }));
+      } else {
+        engine.failWhen = (q) => q.select?.includes('r1_review_marks') ?? false;
+      }
     }, HOOK_TIMEOUT_MS);
 
     /** The rounds an interviewer owns: their candidates are the even ones. */
@@ -539,14 +546,14 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
         .send({ q });
 
       it('finds the last round its read of the view reaches, past the row cap', async () => {
-        // Newest first, so the oldest round is the last row of the last page. Read with the marks (0171):
-        // the view's counts are head reads, so the scan is every ranged read of the rounds.
-        engine.failWhen = null;
+        // Newest first, so the oldest round is the last row of the last page. The scan is every ranged read
+        // of the rounds that answered (a search reads no count; the fallback's failed marks read is not one).
         const res = await search('Candidate 0', '?view=all', admin);
         expect(res.status).toBe(200);
         expect(res.body.total).toBe(1);
         expect((res.body.rounds as Row[]).map((row) => row.id)).toEqual([rounds.all[0]]);
-        expect(engine.queries.filter((q) => q.table === 'interview_rounds' && q.range !== null).length).toBe(Math.floor(rounds.all.length / POSTGREST_MAX_ROWS) + 1);
+        expect(engine.queries.filter((q) => q.table === 'interview_rounds' && q.range !== null && !(path === 'fallback' && (q.select ?? '').includes('r1_review_marks'))).length)
+          .toBe(Math.floor(rounds.all.length / POSTGREST_MAX_ROWS) + 1);
         expectNoSilentLimit();
       });
 
@@ -590,19 +597,23 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
     });
 
     it('costs the same few reads for any page, never one per round', async () => {
-      // With the marks (0171): the page, one count per view, and one read of each table behind the rows.
-      // The marks ride the round reads as an embed, so they cost no read of their own.
-      engine.failWhen = null;
+      // With the marks (0171): the page, a HEAD count of each other view, and one read of each table
+      // behind the rows; the marks ride the round reads as an embed. The fallback costs what it did before
+      // 0171, after the one failed page read that carried the marks.
+      engine.queries.length = 0;
       const res = await get('/api/interview-rounds?view=all&page_size=50', admin);
       expect(res.status).toBe(200);
       expect(res.body.rounds).toHaveLength(50);
-      expect(Object.keys(res.body.counts).sort()).toEqual(['all', 'in-progress', 'reviewed', 'to-review']);
-      expect(res.body.counts.all).toBe(res.body.total);
+      const rows = ['call_sessions', 'interview_round_attempts', 'interview_round_consents', 'interview_round_recordings'];
       const reads = engine.queries.map((q) => q.table).sort();
-      expect(reads).toEqual([
-        'call_sessions', 'interview_round_attempts', 'interview_round_consents', 'interview_round_recordings',
-        'interview_rounds', 'interview_rounds', 'interview_rounds', 'interview_rounds', 'interview_rounds',
-      ]);
+      if (path === 'marks') {
+        expect(Object.keys(res.body.counts).sort()).toEqual(['all', 'in-progress', 'reviewed', 'to-review']);
+        expect(res.body.counts.all).toBe(res.body.total);
+        expect(reads).toEqual([...rows, 'interview_rounds', 'interview_rounds', 'interview_rounds', 'interview_rounds']);
+      } else {
+        expect(res.body).not.toHaveProperty('counts');
+        expect(reads).toEqual([...rows, ...Array(5).fill('interview_rounds')]);
+      }
       expectNoSilentLimit();
     });
 

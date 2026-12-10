@@ -53,7 +53,7 @@ import { r1LearnerName, r1PersonaLabel } from './personas.js';
 import { R1_METRICS } from './rubric.js';
 import { r1VerdictAlwaysActsEnabled } from './config.js';
 import { r1ShownVerdictOfRow, type R1ShownVerdict } from './verdict.js';
-import { R1_REVIEW_MARKS, logReviewMarksUnavailable, r1MarkOf, type R1ReviewMark } from '../review-marks.js';
+import { R1_REVIEW_MARKS, logReviewMarksUnavailable, r1MarkOf, r1RoundFinished, type R1ReviewMark } from '../review-marks.js';
 
 /** The notice a staff dry run was consented under (0120). */
 export const STAFF_LOCALE = 'en-IN-x-staff';
@@ -478,17 +478,18 @@ export async function readR1Review(
           duration_ms: typeof meet.duration_ms === 'number' ? meet.duration_ms : null });
       }
     } catch { /* the audio summary as before */ }
-    // 0171: the round's review mark, best effort. A failed read leaves `review_mark` off the round, so
-    // the page shows no review control rather than a wrong one.
+    // 0171: the round's review mark, best effort, and only for a round that finished: an unfinished round
+    // cannot be marked (the PUT answers 409), so it carries no `review_mark` and the page offers no
+    // control. A failed read leaves `review_mark` off the round too.
     let markRow: Row | null | undefined;
-    try {
+    if (r1RoundFinished(round)) try {
       const markRead = await db.from(R1_REVIEW_MARKS).select('round_id,attempt_session_id,reviewed_at,reviewed_by')
         .eq('round_id', storedRoundId).maybeSingle();
       markRow = markRead.error ? undefined : (markRead.data as Row | null);
     } catch {
       markRow = undefined;
     }
-    if (markRow === undefined) logReviewMarksUnavailable('r1_review');
+    if (markRow === undefined && r1RoundFinished(round)) logReviewMarksUnavailable('r1_review');
 
     const cutoff = cutoffs.get(storedRoundId);
     const withdrawnFor = (createdAt: unknown): boolean => r1AttemptWithdrawn(cutoff, createdAt);

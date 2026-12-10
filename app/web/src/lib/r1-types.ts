@@ -445,11 +445,11 @@ export interface R1QueueResponse {
   /** False on a server that does not run R1. */
   r1_deployed: boolean;
   /**
-   * 0171: each view's size, the search left aside. Present only when the views follow review marks
-   * (To review = Not reviewed): absent from an older API, or when the marks could not be read, and the
-   * page then keeps its older words.
+   * 0171: each view's size. Present when the views follow review marks (To review = Not reviewed): an
+   * object on a list, null on a search (no count per keystroke; the page keeps its last counts). Absent
+   * from an older API, or when the marks could not be read, and the page then keeps its older words.
    */
-  counts?: Record<R1QueueView, number>;
+  counts?: Record<R1QueueView, number> | null;
 }
 
 /** The only body `POST /api/candidates/:id/interview-rounds` accepts. */

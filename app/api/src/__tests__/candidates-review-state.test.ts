@@ -134,6 +134,45 @@ describe('GET /api/candidates: the review state of each row', () => {
   });
 });
 
+describe('the session the list judges is the one its page can mark (ruling 2026-12-10)', () => {
+  const put = (sessionId: string) => request(appFor()).put(`/api/review-marks/phone/${sessionId}`).set('Authorization', AUTH).timeout(5000);
+  const stateOf = async (i: number) => rowOf((await get('/api/candidates')).body, i).review_state;
+
+  it('(a) a session the partial-scoring sweep scored after it expired: Not reviewed, then one mark makes it Reviewed', async () => {
+    candidate(0); session(0, 0, { status: 'expired', terminal_reason: 'grace_timeout' }); scorecard(0, sid(0, 0), 10);
+    expect(await stateOf(0)).toBe('not_reviewed');
+    expect((await put(sid(0, 0))).status).toBe(200);
+    expect(await stateOf(0)).toBe('reviewed');
+  });
+
+  it('(b) a newer completed session with no scorecard yet: the list judges the older scored one, and marking it settles the list', async () => {
+    candidate(0); session(0, 0); scorecard(0, sid(0, 0), 10);
+    session(0, 1); // newer, completed, scoring failed or still running
+    expect(await stateOf(0)).toBe('not_reviewed');
+    expect((await put(sid(0, 0))).status).toBe(200);
+    expect(await stateOf(0)).toBe('reviewed');
+  });
+
+  it('(c) an older session re-scored after a newer one: the re-scored session is the one judged and marked', async () => {
+    candidate(0); session(0, 0); session(0, 1);
+    scorecard(0, sid(0, 1), 10);
+    scorecard(0, sid(0, 0), 50); // the older session, re-scored later
+    expect((await put(sid(0, 1))).status).toBe(200);
+    expect(await stateOf(0)).toBe('not_reviewed');
+    expect((await put(sid(0, 0))).status).toBe(200);
+    expect(await stateOf(0)).toBe('reviewed');
+  });
+});
+
+describe('the marks read costs no round trip of its own', () => {
+  it('runs in the same Promise.all as the Ashby links and the phone progress reads', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(path.resolve(here, '../routes/candidates.ts'), 'utf8');
+    expect(source).toMatch(/await Promise\.all\(\[\s*loadResumeReview\(\),\s*loadCandidatePhoneProgress\(ids\),\s*readPhoneMarks\(supabase, reviewSessions\)/);
+    expect(source.match(/readPhoneMarks\(supabase, reviewSessions\)/g)).toHaveLength(1);
+  });
+});
+
 describe('a re-screen is a new session (traced 2026-12-10)', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const migrations = path.resolve(here, '../../../supabase/migrations');

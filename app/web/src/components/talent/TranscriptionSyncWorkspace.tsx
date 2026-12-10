@@ -276,8 +276,17 @@ export interface TranscriptionSyncWorkspaceProps {
    * host that offers none, as the scoped Ashby page does, shows none.
    */
   ratingsSlot?: HTMLElement | null;
-  /** The session on screen changed (the picker, or the first one adopted): the host's review mark follows it. */
+  /**
+   * The reader chose another session in the picker: the host's review mark follows it. Not called for
+   * the session the workspace opens on, which is `initialSessionId` when it can show it.
+   */
   onSelectedSessionChange?: (sessionId: string | null) => void;
+  /**
+   * The session to open on when it is one the picker can show: the host's session under review (0171,
+   * the latest phone scorecard's), so the transcript, the picker and the review mark name one screening.
+   * Otherwise the newest completed one, as before.
+   */
+  initialSessionId?: string | null;
   /**
    * 0171: notes on the phone screening, beside the transcript ("Transcript | Notes"), as the R1 review's.
    * A host that passes nothing (the scoped Ashby page, or an API that does not answer phone notes) shows
@@ -353,6 +362,7 @@ export function TranscriptionSyncWorkspace({
   resumeFacts = null,
   ratingsSlot = null,
   onSelectedSessionChange,
+  initialSessionId = null,
   notes: notesOptions,
 }: TranscriptionSyncWorkspaceProps) {
   const selectableSessions = useMemo(
@@ -360,9 +370,12 @@ export function TranscriptionSyncWorkspace({
     [sessions],
   );
 
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
-    () => selectableSessions[0]?.id ?? null,
-  );
+  /** The session to open on: the host's preferred one when the picker can show it, else the newest. */
+  const openingSessionId =
+    (initialSessionId && selectableSessions.some((s) => s.id === initialSessionId) ? initialSessionId : null)
+    ?? selectableSessions[0]?.id
+    ?? null;
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(() => openingSessionId);
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [sessionAssessment, setSessionAssessment] = useState<Assessment | null>(null);
   const [loadedSession, setLoadedSession] = useState<Session | null>(null);
@@ -427,10 +440,6 @@ export function TranscriptionSyncWorkspace({
     [selectableSessions, selectedSessionId],
   );
 
-  // The host's review mark follows the session on screen.
-  useEffect(() => {
-    onSelectedSessionChange?.(selectedSessionId);
-  }, [onSelectedSessionChange, selectedSessionId]);
 
   // 0171: the phone screening's notes. One keeper for the page, so a draft or a save on its way outlives a
   // switch of session, as the R1 review's does.
@@ -506,9 +515,9 @@ export function TranscriptionSyncWorkspace({
     if (stillPresent) return;
     // Also covers mounting with zero completed sessions: the first one that
     // arrives later (a call that just finished) is adopted automatically.
-    const next = selectableSessions[0]?.id ?? null;
+    const next = openingSessionId;
     if (next !== selectedSessionId) setSelectedSessionId(next);
-  }, [selectableSessions, selectedSessionId]);
+  }, [selectableSessions, selectedSessionId, openingSessionId]);
 
   useEffect(() => {
     if (!selectedSessionId) {
@@ -793,7 +802,9 @@ export function TranscriptionSyncWorkspace({
 
   const handleSessionChange = useCallback((id: string) => {
     setSelectedSessionId(id || null);
-  }, []);
+    // The reader's choice: the host's review mark follows it (0171).
+    onSelectedSessionChange?.(id || null);
+  }, [onSelectedSessionChange]);
 
   // The scorecard shown is the selected session's own assessment when
   // available; for non-admins it falls back to the candidate's latest SCREENING
