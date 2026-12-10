@@ -1,9 +1,21 @@
 /**
  * NavLinkItem: accessible sidebar navigation link.
  *
- * - Uses react-router `NavLink`. The active item is a paper tab with a 3:1
- *   `--control` edge, laid on the desk, shown statically, and it is reflected
- *   semantically with `aria-current="page"`.
+ * - Uses react-router `NavLink`. The current page is a fully rounded ink pill
+ *   with its text and icon in paper (sidebar B "Pill", the owner's pick of
+ *   2026-12-10), and it is reflected semantically with `aria-current="page"`.
+ *   Paper on ink is 16.8:1. Hover is a faint tint pill, never the only cue.
+ *   The same pill at every width, so the phone drawer and the sidebar agree;
+ *   the sizes change only at 1024px and wider (30px rows, 12px insets, 15px
+ *   icons), where the app is drawn at 80%.
+ * - Every row keeps a 1px transparent edge, so both states are one box size.
+ * - Keyboard focus, 2px on screen at any scale:
+ *   - on the pill, an ink ring outside it set off by a desk gap, 2px as drawn
+ *     (2.5px at 1024px and wider, where the app is drawn at 0.8), so the ring
+ *     reads against the ink;
+ *   - on a plain row, an ink ring inside the row's own box with no gap. The
+ *     rows stand 2px apart, so an outer ring on the row beside the pill would
+ *     cover that gap and land its whole width on the ink.
  * - Renders an inline leading icon and a label; the whole row is a single
  *   link, so icon buttons never need their own accessible name.
  */
@@ -35,11 +47,11 @@ export function NavLinkItem({
       onClick={onNavigate}
       className={({ isActive }) =>
         cx(
-          'group flex h-8 items-center gap-2.5 rounded-control border px-2.5 text-sm transition-colors duration-hover ease-out',
-          'focus:outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2 focus-visible:ring-offset-surface-tertiary',
+          'group flex h-8 items-center gap-2.5 rounded-full border border-transparent px-2.5 text-sm transition-colors duration-hover ease-out lg:h-[30px] lg:px-[11px]',
+          'focus:outline-none focus-visible:ring-2 focus-visible:ring-info',
           isActive
-            ? 'border-[var(--control)] bg-surface font-medium text-ink'
-            : 'border-transparent text-ink-secondary hover:bg-ink/[0.05] hover:text-ink',
+            ? 'bg-ink font-medium text-surface focus-visible:ring-offset-2 focus-visible:ring-offset-surface-tertiary lg:focus-visible:ring-offset-[2.5px]'
+            : 'text-ink-secondary hover:bg-ink/[0.06] hover:text-ink focus-visible:ring-inset focus-visible:ring-offset-0',
         )
       }
     >
@@ -48,8 +60,8 @@ export function NavLinkItem({
           <span
             aria-hidden="true"
             className={cx(
-              'flex h-4 w-4 items-center justify-center transition-colors duration-hover',
-              isActive ? 'text-ink' : 'text-ink-tertiary group-hover:text-ink-secondary',
+              'flex h-4 w-4 items-center justify-center transition-colors duration-hover lg:h-[15px] lg:w-[15px] [&>svg]:h-full [&>svg]:w-full',
+              isActive ? 'text-surface' : 'text-ink-tertiary group-hover:text-ink-secondary',
             )}
           >
             {icon}

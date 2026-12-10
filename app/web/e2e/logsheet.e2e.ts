@@ -363,7 +363,10 @@ test.describe('colour that carries meaning', () => {
 
   test('the recommendation bar gives Select, Borderline and Reject their families', async ({ app, page }) => {
     await openRoute(app, routeNamed('candidates'));
-    const segment = (key: string) => page.locator(`[data-pipeline-segment="${key}"]`);
+    // The recommendation bar lives in the Filters panel now (owner-approved picture "Filter A").
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Filters' });
+    const segment = (key: string) => panel.locator(`[data-pipeline-segment="${key}"]`);
     for (const [key, token] of [
       ['advance', '--ready'],
       ['hold', '--unresolved'],
@@ -413,7 +416,9 @@ test.describe('tab rows', () => {
 test.describe('focus', () => {
   // The short window scrolls the nav, and focus scrolling sets a link's box against
   // the edge. Each direction meets the other edge, so the walk goes down and back.
-  for (const viewport of [{ width: 1366, height: 768 }, { width: 1100, height: 380 }]) {
+  // At 1100x320 the nav scrolls: sidebar B's 30px rows, drawn at 0.8, fit a 380px window, so the short
+  // window is shorter than it was.
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 1100, height: 320 }]) {
     test(`at ${viewport.width}x${viewport.height} every nav link keeps its whole ring inside the nav`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
       await openRoute(app, routeNamed('dashboard'));
@@ -438,11 +443,16 @@ test.describe('focus', () => {
             const box = el.getBoundingClientRect();
             // A spread is in the link's own pixels; at 1024px and wider the app is drawn at 0.8 of them.
             const scale = (el as HTMLElement).offsetHeight ? box.height / (el as HTMLElement).offsetHeight : 1;
-            const spreads = [...getComputedStyle(el).boxShadow.matchAll(/([\d.]+)px(?:,|$)/g)].map((m) => Number(m[1]));
-            const reach = Math.max(...spreads) * scale;
-            // The offset is a paper shadow under the ring, so the ring is the widest less the offset.
-            const drawnSpreads = spreads.filter((spread) => spread > 0);
-            const ring = (drawnSpreads.length > 1 ? Math.max(...drawnSpreads) - Math.min(...drawnSpreads) : Math.max(...spreads)) * scale;
+            // Each shadow is "colour x y blur spread [inset]". The current page's ring is outside it, over a desk
+            // gap (the gap is the narrower shadow); a plain row's is inset, inside its own box, reaching nothing.
+            const parts = getComputedStyle(el).boxShadow.replace(/rgba?\([^)]*\)/g, '').split(',').map((part) => ({
+              spread: Number.parseFloat((part.match(/-?[\d.]+px/g) ?? [])[3] ?? '0'),
+              inset: /inset/.test(part),
+            })).filter((part) => part.spread > 0);
+            const outer = parts.filter((part) => !part.inset).map((part) => part.spread);
+            const inner = parts.filter((part) => part.inset).map((part) => part.spread);
+            const reach = (outer.length ? Math.max(...outer) : 0) * scale;
+            const ring = (inner.length ? Math.max(...inner) : outer.length > 1 ? Math.max(...outer) - Math.min(...outer) : Math.max(0, ...outer)) * scale;
             return {
               reach,
               ring,
@@ -452,7 +462,6 @@ test.describe('focus', () => {
               bottom: clip.bottom - box.bottom - reach,
             };
           });
-          expect(room.reach, 'the ring with its offset').toBeGreaterThanOrEqual(2);
           // The ring itself stays 2px on screen at any scale (a 2px ring drawn at 0.8 would be 1.6).
           expect(room.ring, 'the ring').toBeGreaterThanOrEqual(2 - 0.01);
           for (const side of ['left', 'right', 'top', 'bottom'] as const) {
@@ -463,19 +472,43 @@ test.describe('focus', () => {
     });
   }
 
-  test('a selected filter chip shows a ring against its own ink fill', async ({ app, page }) => {
+  /**
+   * Every shadow in a computed `box-shadow` list, for the ticked-filter test below: its colour, its
+   * spread (decimal too: the shell drawn at 80% turns a 2px ring into 2.5px) and whether it is inset,
+   * in whatever order the browser writes colour and lengths.
+   */
+  const filterShadows = (value: string) =>
+    value === 'none'
+      ? []
+      : value.split(/,(?![^(]*\))/).map((part) => {
+          const colour = part.match(/rgba?\([^)]*\)/)?.[0] ?? '';
+          const lengths = [...part.replace(colour, '').matchAll(/(-?[\d.]+)px/g)].map((m) => Number(m[1]));
+          return { colour, spread: lengths[3] ?? 0, inset: /\binset\b/.test(part) };
+        });
+
+  test('a ticked filter shows a focus ring against the Filters panel', async ({ app, page }) => {
+    // The status chips are checkboxes in the Filters panel now (owner-approved picture "Filter A"): the
+    // selected state is the tick itself, and keyboard focus on it must still show, against the panel.
     await openRoute(app, routeNamed('candidates-filtered'));
-    const chip = page.getByLabel('Filter by status').locator('[aria-pressed="true"]').first();
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Filters' });
+    const chip = panel.getByRole('group', { name: 'Stage' }).getByRole('checkbox', { checked: true }).first();
+    await expect(chip).toBeChecked();
     await tabTo(page, chip);
-    const { fill, shadow } = await chip.evaluate((el) => ({
-      fill: getComputedStyle(el).backgroundColor,
+    const fill = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const { shadow, scale } = await chip.evaluate((el) => ({
       shadow: getComputedStyle(el).boxShadow,
+      // The shell may draw the page at 80% (`--app-zoom`): widths are measured as drawn.
+      scale: Number.parseFloat(getComputedStyle(el).getPropertyValue('--app-zoom')) || 1,
     }));
-    const rings = [...shadow.matchAll(/(rgba?\([^)]*\)) 0px 0px 0px (\d+)px/g)]
-      .filter((ring) => Number(ring[2]) > 0)
-      .map((ring) => ring[1]);
-    expect(rings.length, shadow).toBeGreaterThan(0);
-    expect(Math.max(...rings.map((ring) => ratio(ring, fill))), shadow).toBeGreaterThanOrEqual(3);
+    // The ring is the outermost shadow; the one under it (if any) is its offset, in the ground's colour.
+    const outer = filterShadows(shadow)
+      .filter((one) => !one.inset && one.spread > 0)
+      .sort((a, b) => b.spread - a.spread);
+    expect(outer.length, shadow).toBeGreaterThan(0);
+    const [ring, offset] = outer;
+    expect(ratio(ring!.colour, fill), shadow).toBeGreaterThanOrEqual(3);
+    expect((ring!.spread - (offset?.spread ?? 0)) * scale, `${shadow} at scale ${scale}`).toBeGreaterThanOrEqual(2 - 0.01);
   });
 });
 

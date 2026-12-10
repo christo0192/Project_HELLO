@@ -1,7 +1,8 @@
 /**
  * M044 S02: the integrity switches (integrity/switch.ts), the rule catalogue and its fall-backs
  * (integrity/rules.ts, design 6.1, contracts 7 and 9.4), and Lexy's frozen lines with their parity
- * against the voice worker (integrity/lines.ts, contracts 5).
+ * against the voice worker's fixture app/voice-livekit/tests/fixtures/r1_meet_integrity_lines.json and
+ * the contract text (integrity/lines.ts, contracts 5).
  */
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -175,12 +176,11 @@ describe("Lexy's lines (contracts 5)", () => {
     expect(Object.isFrozen(R1_INTEGRITY_LINES)).toBe(true);
   });
 
-  it("equal the voice worker's parity fixture once it exists (binds the two sides)", () => {
-    if (!existsSync(fixture)) return;
-    const raw = JSON.parse(readFileSync(fixture, 'utf8')) as unknown;
-    // The fixture may wrap the lines (`{"lines": {...}}`) or be the map itself.
-    const lines = typeof raw === 'object' && raw !== null && 'lines' in raw ? (raw as { lines: unknown }).lines : raw;
-    expect(lines).toEqual(CONTRACT);
+  it("equal the voice worker's parity fixture, key for key (binds the two sides)", () => {
+    expect(existsSync(fixture), 'app/voice-livekit/tests/fixtures/r1_meet_integrity_lines.json').toBe(true);
+    const raw = JSON.parse(readFileSync(fixture, 'utf8')) as { lines?: unknown };
+    expect(raw.lines).toEqual(R1_INTEGRITY_LINES);
+    expect(raw.lines).toEqual(CONTRACT);
   });
 
   it('the scoring backstop covers every rule line and the neutral answer, never "Thank you."', () => {

@@ -8,6 +8,7 @@
  * panel and the role dropdown, so no figure counts a hidden candidate.
  */
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { closeFilters, optionCount, stripFigure } from '../test/candidateFilters';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -123,10 +124,12 @@ describe('CandidatesPage Active / Paused scope', () => {
     await screen.findByText('Livia Live');
     // Heading counts the scoped set, not all five.
     expect(screen.getByRole('heading', { name: /All candidates/ })).toHaveTextContent('2');
-    // Status bar: 1 new + 1 screened inside the scope.
-    const bar = screen.getByRole('group', { name: 'Filter by status' });
-    expect(within(bar).getByRole('button', { name: /New/ })).toHaveTextContent('1');
-    expect(within(bar).getByRole('button', { name: /Screened/ })).toHaveTextContent('1');
+    // Status counts: 1 new + 1 screened inside the scope, on the strip and in the Filters panel.
+    expect(stripFigure('new')).toBe('1');
+    expect(stripFigure('screened')).toBe('1');
+    expect(optionCount('Stage', 'new')).toBe('1');
+    expect(optionCount('Stage', 'screened')).toBe('1');
+    closeFilters();
     // The role dropdown still lists EVERY mapped role: the scope and the role
     // intersect, the scope never narrows or resets the role control.
     expect(await optionsOf(userEvent.setup(), /^Filter by role/)).toEqual([

@@ -13,6 +13,7 @@
  */
 
 import { render, screen, fireEvent, within } from '@testing-library/react';
+import { closeFilters, filterGroup, optionRow, queryFilterGroup } from '../test/candidateFilters';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CandidatesPage } from './CandidatesPage';
@@ -208,15 +209,16 @@ describe('CandidatesPage — resume-review facet', () => {
   it('toggles the facet and clears it without touching the status filters', async () => {
     renderPage();
     await screen.findByText('Jane Doe');
-    const group = screen.getByRole('group', { name: 'Filter by resume review' });
-    const toggle = within(group).getByRole('button', { name: /Resume cancelled/ });
+    const group = filterGroup('Resume');
+    const toggle = within(group).getByRole('checkbox', { name: /Resume cancelled/ });
     // Counts are derived from the one loaded page — no second request.
-    expect(toggle).toHaveTextContent('1');
+    expect(optionRow(toggle)).toHaveTextContent('1');
     fireEvent.click(toggle);
     expect(await screen.findByText('1 of 5')).toBeInTheDocument();
     expect(screen.queryByText('Jane Doe')).not.toBeInTheDocument();
     expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
 
+    closeFilters();
     fireEvent.click(screen.getByRole('button', { name: /clear all/i }));
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument();
     expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
@@ -236,13 +238,13 @@ describe('CandidatesPage — resume-review facet', () => {
   it('leaves the status vocabulary and its counts unchanged', async () => {
     renderPage();
     await screen.findByText('Jane Doe');
-    const statuses = screen.getByRole('group', { name: 'Filter by status' });
+    const statuses = filterGroup('Stage');
     // Three shells are queued; the status counts are computed from status only.
-    expect(within(statuses).getByRole('button', { name: /^Queued/ })).toHaveTextContent('3');
-    expect(within(statuses).getByRole('button', { name: /^New/ })).toHaveTextContent('2');
+    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^Queued/ }))).toHaveTextContent('3');
+    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^New/ }))).toHaveTextContent('2');
     // No resume-review value has become a status.
     for (const bad of ['Resume processing', 'Resume needs review', 'Resume cancelled']) {
-      expect(within(statuses).queryByRole('button', { name: bad })).toBeNull();
+      expect(within(statuses).queryByRole('checkbox', { name: bad })).toBeNull();
     }
   });
 
@@ -250,21 +252,18 @@ describe('CandidatesPage — resume-review facet', () => {
     mockApi.listCandidates.mockResolvedValue([PLAIN]);
     renderPage();
     await screen.findByText('Jane Doe');
-    expect(screen.queryByRole('group', { name: 'Filter by resume review' })).toBeNull();
+    expect(queryFilterGroup('Resume')).toBeNull();
     // The pre-existing filter dimensions are untouched.
-    expect(screen.getByRole('group', { name: 'Filter by status' })).toBeInTheDocument();
-    expect(screen.getByRole('group', { name: 'Filter by recommendation' })).toBeInTheDocument();
+    expect(filterGroup('Stage')).toBeInTheDocument();
+    expect(filterGroup('AI recommendation')).toBeInTheDocument();
   });
 
   it('keeps the facet reachable from a deep link even when nothing matches', async () => {
     mockApi.listCandidates.mockResolvedValue([PLAIN]);
     renderPage('/candidates?resume=cancelled');
     expect(await screen.findByText('No candidates match these filters')).toBeInTheDocument();
-    const group = screen.getByRole('group', { name: 'Filter by resume review' });
-    expect(within(group).getByRole('button', { name: /Resume cancelled/ })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    const group = filterGroup('Resume');
+    expect(within(group).getByRole('checkbox', { name: /Resume cancelled/ })).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: /clear filters/i }));
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument();
   });
@@ -352,50 +351,51 @@ describe('CandidatesPage — intake type (M017)', () => {
   it('offers an Intake facet with per-value counts from the one loaded page', async () => {
     renderPage();
     await findTable();
-    const group = screen.getByRole('group', { name: 'Filter by intake' });
-    expect(group).toHaveTextContent(/^Intake:/);
-    const resume = within(group).getByRole('button', { name: /^Resume parsing/ });
-    const phone = within(group).getByRole('button', { name: /^Phone parsing/ });
-    expect(resume).toHaveTextContent('1');
-    expect(phone).toHaveTextContent('1');
-    expect(resume).toHaveAttribute('aria-pressed', 'false');
-    expect(phone).toHaveAttribute('aria-pressed', 'false');
+    const group = filterGroup('Intake');
+    expect(group).toHaveTextContent(/^Intake/);
+    const resume = within(group).getByRole('checkbox', { name: /^Resume parsing/ });
+    const phone = within(group).getByRole('checkbox', { name: /^Phone parsing/ });
+    expect(optionRow(resume)).toHaveTextContent('1');
+    expect(optionRow(phone)).toHaveTextContent('1');
+    expect(resume).not.toBeChecked();
+    expect(phone).not.toBeChecked();
     expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the Resume facet counts and the status counts; a phone row never counts as a resume', async () => {
     renderPage();
     await findTable();
-    const resumeGroup = screen.getByRole('group', { name: 'Filter by resume review' });
-    expect(within(resumeGroup).getByRole('button', { name: /Resume processing/ })).toHaveTextContent('1');
-    expect(within(resumeGroup).getByRole('button', { name: /Resume needs review/ })).toHaveTextContent('1');
-    expect(within(resumeGroup).getByRole('button', { name: /Resume cancelled/ })).toHaveTextContent('1');
+    const resumeGroup = filterGroup('Resume');
+    expect(optionRow(within(resumeGroup).getByRole('checkbox', { name: /Resume processing/ }))).toHaveTextContent('1');
+    expect(optionRow(within(resumeGroup).getByRole('checkbox', { name: /Resume needs review/ }))).toHaveTextContent('1');
+    expect(optionRow(within(resumeGroup).getByRole('checkbox', { name: /Resume cancelled/ }))).toHaveTextContent('1');
     // The phone row is a queued candidate like any other: three shells + it.
-    const statuses = screen.getByRole('group', { name: 'Filter by status' });
-    expect(within(statuses).getByRole('button', { name: /^Queued/ })).toHaveTextContent('4');
+    const statuses = filterGroup('Stage');
+    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^Queued/ }))).toHaveTextContent('4');
     // No intake value has become a status.
-    expect(within(statuses).queryByRole('button', { name: /parsing/ })).toBeNull();
+    expect(within(statuses).queryByRole('checkbox', { name: /parsing/ })).toBeNull();
   });
 
   it('toggles the facet, shows an "Intake:" chip, and clears with Clear all', async () => {
     renderPage();
     await findTable();
-    const group = screen.getByRole('group', { name: 'Filter by intake' });
-    fireEvent.click(within(group).getByRole('button', { name: /^Phone parsing/ }));
+    const group = filterGroup('Intake');
+    fireEvent.click(within(group).getByRole('checkbox', { name: /^Phone parsing/ }));
     expect(await screen.findByText('1 of 7')).toBeInTheDocument();
     expect(row('c-phone')).toBeInTheDocument();
     expect(screen.queryByText('Jane Doe')).not.toBeInTheDocument();
     expect(screen.queryByText('Test Resumed')).not.toBeInTheDocument();
     expect(
-      within(screen.getByRole('group', { name: 'Filter by intake' })).getByRole('button', {
+      within(filterGroup('Intake')).getByRole('checkbox', {
         name: /^Phone parsing/,
       }),
-    ).toHaveAttribute('aria-pressed', 'true');
+    ).toBeChecked();
     expect(
       screen.getByRole('button', { name: 'Remove filter Intake: Phone parsing' }),
     ).toBeInTheDocument();
     expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
 
+    closeFilters();
     fireEvent.click(screen.getByRole('button', { name: /clear all/i }));
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Remove filter Intake/ })).toBeNull();
@@ -427,20 +427,17 @@ describe('CandidatesPage — intake type (M017)', () => {
     mockApi.listCandidates.mockResolvedValue(ALL);
     renderPage();
     await findTable();
-    expect(screen.queryByRole('group', { name: 'Filter by intake' })).toBeNull();
+    expect(queryFilterGroup('Intake')).toBeNull();
     // The resume facet it sits beside is unaffected.
-    expect(screen.getByRole('group', { name: 'Filter by resume review' })).toBeInTheDocument();
+    expect(filterGroup('Resume')).toBeInTheDocument();
   });
 
   it('keeps the facet reachable from a deep link even when nothing carries the signal', async () => {
     mockApi.listCandidates.mockResolvedValue([PLAIN]);
     renderPage('/candidates?intake=phone_parsing');
     expect(await screen.findByText('No candidates match these filters')).toBeInTheDocument();
-    const group = screen.getByRole('group', { name: 'Filter by intake' });
-    expect(within(group).getByRole('button', { name: /^Phone parsing/ })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    const group = filterGroup('Intake');
+    expect(within(group).getByRole('checkbox', { name: /^Phone parsing/ })).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: /clear filters/i }));
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument();
   });

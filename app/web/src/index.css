@@ -564,7 +564,7 @@
     border: 1px solid CanvasText;
   }
 
-  /* Selection. `aria-current` is the nav's paper tab (`page`) and the transcript
+  /* Selection. `aria-current` is the nav's ink pill (`page`) and the transcript
      turn being played (`true`); `aria-pressed` and `aria-selected` are the ink
      fills of segments and tabs.
 

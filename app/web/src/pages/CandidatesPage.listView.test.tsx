@@ -4,6 +4,7 @@
  * shared mark.
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
+import { filterGroup } from '../test/candidateFilters';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,7 +103,7 @@ describe('page and size in the URL', () => {
     mockApi.listCandidates.mockResolvedValue(Array.from({ length: 60 }, (_, i) => row(i)));
     renderPage('/candidates?size=25&page=2');
     await screen.findByText('Person 25');
-    await user.click(within(screen.getByRole('group', { name: 'Filter by status' })).getByRole('button', { name: /^New/ }));
+    await user.click(within(filterGroup('Stage')).getByRole('checkbox', { name: /^New/ }));
     await searchIs('?status=new&size=25');
   });
 
@@ -121,7 +122,7 @@ describe('page and size in the URL', () => {
     await screen.findByText('Person 0');
     await pickOption(user, /^Rows per page/, '25');
     await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('?size=25'));
-    await user.click(within(screen.getByRole('group', { name: 'Filter by status' })).getByRole('button', { name: /^New/ }));
+    await user.click(within(filterGroup('Stage')).getByRole('checkbox', { name: /^New/ }));
     await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('?status=new&size=25'));
   });
 

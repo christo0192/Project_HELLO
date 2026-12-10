@@ -1130,9 +1130,10 @@ test.describe('Review, the ratings in the header', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   });
 
-  // Six columns need 1350 wide beside the Provisional words, so a smaller window pays for a second line. Drawn
-  // at 0.8 they need about 1140, so the windows that pay are narrower than they were.
-  for (const screen of [{ width: 1100, height: 720 }, { width: 1060, height: 800 }]) {
+  // On its own line the six columns wrap to a second row once the page column is narrow enough. Drawn at 0.8,
+  // beside the 212px sidebar (170 on screen), the widest window that still wraps is 1088 (one row from 1090),
+  // so 1084 keeps a little room from that edge; at 1100 the line now fits on one row. 1060 wraps comfortably.
+  for (const screen of [{ width: 1084, height: 720 }, { width: 1060, height: 800 }]) {
     test(`at ${screen.width}x${screen.height} the own line wraps to two rows beside Provisional, and the page keeps one scroll`, async ({ app, page }, testInfo) => {
       desktopOnly(testInfo);
       await page.setViewportSize(screen);
@@ -1140,9 +1141,10 @@ test.describe('Review, the ratings in the header', () => {
       await openBusy(app, page, { email: EMAIL });
 
       await expect(page.locator('[data-ratings-fit]')).toHaveAttribute('data-ratings-fit', 'line');
-      expect(await workspaceTop(page)).toBeCloseTo(plain + TWO_LINE_GROWTH * (await pageScale(page)), 0);
+      // The premise first: this window really wraps the line onto two rows.
       const boxes = await Promise.all((await items(page).all()).map(edgesOf));
-      expect(new Set(boxes.map((box) => box.top)).size).toBe(2);
+      expect(new Set(boxes.map((box) => box.top)).size, 'the line wraps to two rows at this width').toBe(2);
+      expect(await workspaceTop(page)).toBeCloseTo(plain + TWO_LINE_GROWTH * (await pageScale(page)), 0);
       await clearOf(page);
       await onePageScroll(page);
     });

@@ -57,6 +57,8 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 /** One open modal. Its identity is the stack key; the ref finds its panel. */
 interface ModalEntry {
   panelRef: RefObject<HTMLDivElement | null>;
+  /** Holds the body scroll lock while open. False for a popover that sits in the page. */
+  locks: boolean;
 }
 
 /** Open modals, bottom to top, in the order they opened. */
@@ -74,8 +76,11 @@ let overflowBeforeLock = '';
  */
 const handledKeyEvents = new WeakSet<Event>();
 
+/** How many open modals hold the scroll lock. */
+const lockers = (): number => openModals.filter((m) => m.locks).length;
+
 function openModal(entry: ModalEntry): void {
-  if (openModals.length === 0) {
+  if (entry.locks && lockers() === 0) {
     overflowBeforeLock = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
   }
@@ -87,7 +92,7 @@ function closeModal(entry: ModalEntry): void {
   const index = openModals.lastIndexOf(entry);
   if (index === -1) return;
   openModals.splice(index, 1);
-  if (openModals.length === 0) {
+  if (entry.locks && lockers() === 0) {
     document.body.style.overflow = overflowBeforeLock;
     overflowBeforeLock = '';
   }
@@ -146,6 +151,12 @@ export interface UseModalOptions {
    * backdrop and Close control on the same condition.
    */
   busy?: boolean;
+  /**
+   * False leaves the page scrollable: for a popover that sits in the page's own flow (the Candidates
+   * Filters panel), where locking the body would strand its lower part below the window and, on a
+   * screen with classic scrollbars, shift the page sideways on every open. Default true.
+   */
+  lockScroll?: boolean;
 }
 
 /** Returns the ref to attach to the `role="dialog"` panel. */
@@ -154,17 +165,22 @@ export function useModal({
   onClose,
   returnFocusRef,
   busy = false,
+  lockScroll = true,
 }: UseModalOptions): RefObject<HTMLDivElement | null> {
   const panelRef = useRef<HTMLDivElement | null>(null);
   // This modal's stack entry: one object for the component's whole life, so
   // its identity is stable across renders and re-opens.
-  const [entry] = useState<ModalEntry>(() => ({ panelRef }));
+  // `lockScroll` is read once, here: changing it while open would unbalance the lock count.
+  const [entry] = useState<ModalEntry>(() => ({ panelRef, locks: lockScroll }));
 
   useEffect(() => {
     if (!open) return;
     // The panel itself, not the first control: the modal opens onto a heading
     // and a screen reader dropped straight onto a text input would skip it.
-    panelRef.current?.focus();
+    // `preventScroll`: a fixed modal never needs it, and a popover in the page
+    // (lockScroll: false) has already placed itself; focusing must not scroll
+    // the page under it.
+    panelRef.current?.focus({ preventScroll: true });
     return () => {
       // `focus()` on a detached node is a silent no-op, so merely skipping it
       // is not enough — focus was inside a subtree React has now removed, and

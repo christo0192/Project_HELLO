@@ -12,6 +12,7 @@
  */
 
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { closeFilters, filterGroup, stripFigure } from '../test/candidateFilters';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CandidatesPage } from './CandidatesPage';
@@ -101,7 +102,8 @@ function renderPage(entry = '/candidates') {
 }
 
 const rowFor = (name: string) => screen.getByRole('link', { name }).closest('tr') as HTMLElement;
-const statusGroup = () => screen.getByRole('group', { name: 'Filter by status' });
+// The Stage group of the Filters panel (owner-approved picture "Filter A"), opening the panel.
+const statusGroup = () => filterGroup('Stage');
 const rowNames = () =>
   Array.from(screen.getByRole('table').querySelectorAll('tbody tr')).map(
     (row) => row.querySelector('a')?.textContent ?? '',
@@ -189,26 +191,26 @@ describe('CandidatesPage phone status', () => {
     renderPage();
     await screen.findByText('Dialled Dee');
     const group = statusGroup();
-    expect(group.querySelector('[data-segment-value="queued"]')?.textContent).toBe('2');
-    expect(group.querySelector('[data-segment-value="abandoned_no_answer"]')?.textContent).toBe('1');
-    expect(group.querySelector('[data-segment-value="screened"]')?.textContent).toBe('1');
-    // The segments still partition the whole loaded set.
-    expect(group.querySelector('[data-segment-value="__remainder"]')).toBeNull();
+    expect(group.querySelector('[data-option-count="queued"]')?.textContent).toBe('2');
+    expect(group.querySelector('[data-option-count="abandoned_no_answer"]')?.textContent).toBe('1');
+    expect(group.querySelector('[data-option-count="screened"]')?.textContent).toBe('1');
+    // The strip's segments still partition the whole loaded set.
+    expect(stripFigure('__remainder')).toBeUndefined();
   });
 
   it('always offers "Abandoned: no answer", even at zero', async () => {
     mockApi.listCandidates.mockResolvedValue([CANDIDATES[0], CANDIDATES[1]]);
     renderPage();
     await screen.findByText('Dialled Dee');
-    const toggle = within(statusGroup()).getByRole('button', { name: /^Abandoned: no answer/ });
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
-    expect(statusGroup().querySelector('[data-segment-value="abandoned_no_answer"]')?.textContent).toBe('0');
+    const toggle = within(statusGroup()).getByRole('checkbox', { name: /^Abandoned: no answer/ });
+    expect(toggle).not.toBeChecked();
+    expect(statusGroup().querySelector('[data-option-count="abandoned_no_answer"]')?.textContent).toBe('0');
   });
 
   it('filters to abandoned candidates and writes ?status=abandoned_no_answer', async () => {
     renderPage();
     await screen.findByText('Dialled Dee');
-    fireEvent.click(within(statusGroup()).getByRole('button', { name: /^Abandoned: no answer/ }));
+    fireEvent.click(within(statusGroup()).getByRole('checkbox', { name: /^Abandoned: no answer/ }));
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?status=abandoned_no_answer'));
     expect(rowNames()).toEqual(['Abandoned Abe']);
     expect(screen.getByRole('button', { name: 'Remove filter Abandoned: no answer' })).toBeInTheDocument();
@@ -219,8 +221,8 @@ describe('CandidatesPage phone status', () => {
     await screen.findByText('Abandoned Abe');
     expect(rowNames()).toEqual(['Abandoned Abe']);
     expect(
-      within(statusGroup()).getByRole('button', { name: /^Abandoned: no answer/ }),
-    ).toHaveAttribute('aria-pressed', 'true');
+      within(statusGroup()).getByRole('checkbox', { name: /^Abandoned: no answer/ }),
+    ).toBeChecked();
   });
 
   it('a queued filter keeps dialled rows and drops the abandoned one', async () => {
@@ -233,7 +235,7 @@ describe('CandidatesPage phone status', () => {
     renderPage();
     await screen.findByText('Dialled Dee');
     for (const name of [/^Wrong number/, /^Opted out/, /^Phone screen failed/, /^Phone screen cancelled/]) {
-      expect(within(statusGroup()).queryByRole('button', { name })).toBeNull();
+      expect(within(statusGroup()).queryByRole('checkbox', { name })).toBeNull();
     }
   });
 
@@ -244,20 +246,18 @@ describe('CandidatesPage phone status', () => {
     ]);
     const { unmount } = renderPage();
     await screen.findByText('Wrong Wes');
-    expect(within(statusGroup()).getByRole('button', { name: /^Wrong number/ })).toBeInTheDocument();
+    expect(within(statusGroup()).getByRole('checkbox', { name: /^Wrong number/ })).toBeInTheDocument();
     // The badge (its title starts with the raw status), not the next-action cell.
     expect(
       within(rowFor('Wrong Wes')).getByText('Wrong number', { selector: 'span[title^="Status:"]' }),
     ).toBeInTheDocument();
+    closeFilters();
     unmount();
 
     mockApi.listCandidates.mockResolvedValue(CANDIDATES);
     renderPage('/candidates?status=opted_out');
     await screen.findByText('No candidates match these filters');
-    expect(within(statusGroup()).getByRole('button', { name: /^Opted out/ })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(within(statusGroup()).getByRole('checkbox', { name: /^Opted out/ })).toBeChecked();
   });
 
   it('M013 S02: names a dropped-before-screening cycle, never "Screening", with its own filter', async () => {
@@ -284,10 +284,10 @@ describe('CandidatesPage phone status', () => {
     expect(within(row).queryByText('Screening in progress')).toBeNull();
     expect(within(row).queryByText(/Phone screen failed/)).toBeNull();
     const group = statusGroup();
-    expect(group.querySelector('[data-segment-value="screening_abandoned"]')?.textContent).toBe('1');
+    expect(group.querySelector('[data-option-count="screening_abandoned"]')?.textContent).toBe('1');
     // Dora is not counted as Screening: nobody else here is either.
-    expect(group.querySelector('[data-segment-value="screening"]')?.textContent).toBe('0');
-    fireEvent.click(within(group).getByRole('button', { name: /^Abandoned: dropped before screening/ }));
+    expect(group.querySelector('[data-option-count="screening"]')?.textContent).toBe('0');
+    fireEvent.click(within(group).getByRole('checkbox', { name: /^Abandoned: dropped before screening/ }));
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?status=screening_abandoned'));
     expect(rowNames()).toEqual(['Dropped Dora']);
   });

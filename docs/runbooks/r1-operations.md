@@ -5730,6 +5730,82 @@ without the behaviour if the first real calls show a problem.
   and so pauses nobody. Migration 0159 stays (its outcome and reason are only ever written by this
   feature).
 
+### Meet: Lexy's integrity lines, the worker side (R1_MEET_INTEGRITY on the voice app, OFF by default)
+
+M044. The watcher app sees the candidate's camera and audio and the API decides, call by call,
+whether Lexy should say one calm line about what it saw (for example "I notice I can no longer see
+you on camera. Please make sure your face is in view, and let us carry on."). This section is only
+about what the voice worker does with that request. The lines are fixed in code
+(`app/voice-livekit/r1_meet_integrity.py`, the same text as the API's copy; a parity test reads
+`app/voice-livekit/tests/fixtures/r1_meet_integrity_lines.json`). Meet rounds only: the browser
+interview and the phone bot never have this. Nothing here changes a status, a score or a verdict.
+
+- **The switch.** `R1_MEET_INTEGRITY` on the voice app is only a kill switch:
+  - unset, blank or `off`: OFF (the default). The worker reads nothing, says nothing and logs
+    nothing, whatever the API sends.
+  - `on`: the worker does what the API asks. The API decides whether a call gets spoken lines
+    (`say`) or log lines only (`log`); the voice app has no `observe` value of its own.
+  - anything else: OFF, plus one alert `r1_meet_integrity_switch_invalid` (the value is never logged).
+  A session already running keeps the value it started with.
+- **How the request arrives.** The API sets one participant attribute per rule on the Meet bridge
+  participant: `r1_meet_int_<rule>` = `ask:<flag>:<time>:<say|log>` or `clear:<flag>:<time>`. The
+  newest time wins; a value the worker cannot read is ignored and counted.
+- **When she speaks (`say`).** Only when all of these hold:
+  - the phase allows it: the icebreaker and the wrap-up allow every rule; the briefing
+    (`transition`) allows every rule except the head, eye and lip rules (her tile shows the card the
+    candidate is reading); the mock call allows only "no face", "someone else in view", "someone
+    joined" and "another voice", said in Lexy's own voice; during the opening, an aside or the mock
+    call's exit line the request waits; it is never said in the closing;
+  - not during the camera or microphone pause, and not while the candidate is away: a request then,
+    or one still waiting when such a pause starts, is dropped (`paused`); the pause always wins;
+  - the camera is not known to be off;
+  - a quiet moment: she is not speaking or thinking, no reply is open or being decided (4 s after the
+    candidate's last turn), the candidate is not mid-sentence and has been quiet for 1.2 s.
+  If the API clears the request first, she says nothing. With no quiet moment within 45 s the
+  request is dropped.
+- **Hard caps (whatever the API asks).** At most 4 lines per interview; each at least 90 s after the
+  previous one ended; none in the last 60 s of the session clock or of the wrap-up; the routine-check
+  line (the four "same person" rules share it) at most once per interview.
+- **After the line.** The candidate's reply is kept out of the interview: its transcript row is
+  written, but it gets no AI reply, no model ever reads it, and the scoring is told its row numbers.
+  The wait for a reply ends 1.5 s after their reply, or after 6 s of silence, or at 45 s at most (a
+  sentence in progress is never cut). For the routine check, a first "Okay." is not taken as the
+  reply (the name usually follows the head turn). If they ask back ("Why?", "Sorry?", "What is this
+  for?"), she answers once: "It is just a routine part of the interview, nothing to worry about. Let
+  us carry on." Nothing further is answered. Then "Thank you." if they replied, and she asks the
+  question she was on again (in the mock call the learner repeats her last line in her own voice).
+  The phase never changes and nothing pauses. In the mock call the intervention's seconds do not
+  count against the twenty minutes (as with an aside); in the briefing they do not count against the
+  wait for "ready"; in the icebreaker and the wrap-up the clocks run on.
+- **The record.** After each request is settled the worker posts
+  `POST /api/internal/r1/integrity/v1/intervention` with its existing worker credential (the one the
+  recording routes accept; no new secret): outcome `spoken`, `cleared_first`, `no_clean_point`, `cap`,
+  `phase_blocked`, `paused` or `observe_only`. It runs in the background, at most 3 tries, and a
+  failure never touches the interview.
+- **Logs (closed words only, never speech, a name, an id or a time).**
+
+| `error_type` | `error_category` | Meaning |
+|---|---|---|
+| `r1_meet_integrity_ask` | the rule | A `say` request arrived. |
+| `r1_meet_integrity_would_speak` | the rule | A `log` request: nothing said. |
+| `r1_meet_integrity_line` | the rule (`option_count` = lines so far) | She said the line. |
+| `r1_meet_integrity_neutral` | the rule | She answered a question back. |
+| `r1_meet_integrity_window` | `reply`, `silence`, `max`, `stop`, `departed`, `pause` | How the wait for a reply ended (`option_count` = replies held, `duration_sec`). |
+| `r1_meet_integrity_resolved` | `<rule>:<outcome>` | How a request was settled. |
+| `r1_meet_integrity_reported` / `r1_meet_integrity_post_failed` | the outcome / `rejected`, `retry_exhausted`, `network`, `timeout`, `no_secret`, `bad_url`, `no_session` | The post to the API. |
+| `r1_meet_integrity_ignored` | `malformed`, `unknown_rule` | A value the worker could not use (`option_count` = how many so far). |
+| `r1_meet_integrity_switch_invalid` | none | The switch holds an unknown value: off. |
+
+- **Kill switch (the owner runs it).** The worker first, which stops every line in new sessions at
+  once whatever the API does:
+
+  ```powershell
+  fly secrets set R1_MEET_INTEGRITY=off -a project-hello-voice
+  ```
+
+  Then the API switch (`R1_MEET_INTEGRITY=off` on `project-hello-api`) to stop the requests too.
+  Either order is safe: worker off ignores every request; worker on with the API off receives none.
+
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 
 The SQL above only finds receipts that exist. A trigger lost to a restart or a failed write leaves

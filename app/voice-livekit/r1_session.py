@@ -291,6 +291,7 @@ from r1_linecache import (
     build_line_cache,
 )
 from r1_meet import MeetChannel, cap_recording_context, meet_voice_enabled, resolve_channel
+from r1_meet_integrity import MeetIntegrityMixin  # M-INTEGRITY hook (r1_meet_integrity)
 from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
 from r1_persistence import R1TurnWriter
 from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
@@ -4166,7 +4167,7 @@ def _epoch_ms(seconds: Any) -> int | None:
     return millis if 0 < millis < _EPOCH_MS_LIMIT else None
 
 
-class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
+class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY hooks
     """Drive one interview with prompt stop handling and one ordered exit invariant.
 
     Candidate identity is the Meet bridge identity (a Google Meet round, ``meet``: the one
@@ -4224,6 +4225,7 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         # never applies to it.  None (every browser round) keeps today's behaviour exactly.
         self._meet = meet
         self._media_init(meet, _log)  # M-MEDIA hook (r1_meet_media)
+        self._integrity_init(meet, _log)  # M-INTEGRITY hook (r1_meet_integrity)
         self._candidate_identity = (
             meet.candidate_identity if meet is not None else self._context_candidate_identity()
         )
@@ -5210,6 +5212,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         self._cancel_spec("discarded_mode")
         self._flush_candidate_row()
         self._exiting = True
+        if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
+            self._integrity_close()
         self._cancel_deadlines()
         self._sync_rpleft_heartbeat()
         self._stop_recorder(outcome)
@@ -6968,6 +6972,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         turn = self._open_turn(text)
         if self._media_turn_held(turn):  # M-MEDIA hook (r1_meet_media)
             raise StopResponse()
+        if self._integrity is not None and self._integrity_turn_held(turn):  # M-INTEGRITY hook
+            raise StopResponse()
         self._finish_turn(turn, message_id)
 
     async def prepare_turn_async(self, text: str, message_id: str | None = None) -> None:
@@ -6983,6 +6989,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         """
         turn = self._open_turn(text)
         if self._media_turn_held(turn):  # M-MEDIA hook (r1_meet_media)
+            raise StopResponse()
+        if self._integrity is not None and self._integrity_turn_held(turn):  # M-INTEGRITY hook
             raise StopResponse()
         try:
             verdict = await self._await_end_intent(turn)
@@ -8481,6 +8489,7 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         return (
             not self._exiting
             and phase in READER_PHASES
+            and not (self._integrity is not None and self._integrity_holds_turns())  # M-INTEGRITY
             and self._turn_reader_runner_or_none() is not None
         )
 
@@ -9908,6 +9917,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
             room_on("data_received", self._on_data_received)
             if self._media is not None:  # M-MEDIA hook (r1_meet_media)
                 room_on("participant_attributes_changed", self._on_media_attributes_changed)
+            if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
+                room_on("participant_attributes_changed", self._on_integrity_attributes_changed)
 
     def _reserve_turn_index(self) -> int:
         self._turn_index += 1
@@ -10005,6 +10016,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         row.parts.append(text)
         row.last_final_at = self._event_seconds(event)
         self._latest_candidate_index = row.index  # the SDK turn that follows is judged at this row
+        if self._integrity is not None and self._integrity_take_final(text):  # M-INTEGRITY hook
+            return  # inside her clarification window the reply goes nowhere but its row
         self._learn_spoken_name(" ".join(row.parts))
         if (
             self.machine.phase is R1Phase.TRANSITION
@@ -10578,6 +10591,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         }
         if slot is not None and slot.source == "say":
             entry["scripted"] = True  # a reviewed line (``select_context`` may leave it out)
+        if self._integrity is not None and self._integrity_note_bot_turn(index, entry, slot):
+            return bound  # M-INTEGRITY hook: her integrity lines never reach a model's context
         self._history.append(entry)
         return bound
 
@@ -10881,6 +10896,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         # A rejoin brings a NEW microphone publication: forget a stale muted state.
         self._sync_mute_from_participant(participant)
         self._media_note_participant(participant)  # M-MEDIA hook (r1_meet_media)
+        if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
+            self._integrity_note_participant(participant)
         self._wake()
 
     def _on_participant_disconnected(self, participant: Any) -> None:
@@ -10888,6 +10905,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
             return
         self._candidate_present = False
         self._candidate_departed = True
+        if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
+            self._integrity_note_pause()
         self._wake()
 
     def _on_track_published(self, publication: Any, participant: Any) -> None:
@@ -11216,6 +11235,7 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
             or self._mute_due()
             or self._aside_needs_restore()
             or self._media_pause_due()  # M-MEDIA hook (r1_meet_media)
+            or (self._integrity is not None and self._integrity_due())  # M-INTEGRITY hook
         )
 
     async def _await_turn(
@@ -11272,6 +11292,10 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
             media_wake = self._media_wake_in()  # M-MEDIA hook (r1_meet_media)
             if media_wake is not None:
                 wait = media_wake if wait is None else min(wait, media_wake)
+            if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
+                integrity_wake = self._integrity_wake_in()
+                if integrity_wake is not None:
+                    wait = integrity_wake if wait is None else min(wait, integrity_wake)
             kind, text = await self._wait_for_turn_or_attention(wait)
             if kind == "turn" and text:
                 return (TURN, text)
@@ -11345,6 +11369,8 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
         media_stop = await self._media_handle_attention()  # M-MEDIA hook (r1_meet_media)
         if media_stop is not None:
             return media_stop
+        if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
+            return await self._integrity_handle_attention()
         return None
 
     async def _handle_disconnect(self) -> str | None:

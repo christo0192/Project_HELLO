@@ -1,9 +1,8 @@
 /**
  * Lexy's integrity lines (contracts section 5; design 6.4 as amended by ADDENDUM A6), word for word
  * as the voice worker says them. FROZEN: they change only by a PR that changes both sides; the
- * parity test (r1-integrity-lines.test.ts) reads the worker's fixture
- * `app/voice-livekit/tests/fixtures/r1_meet_integrity_lines.json` when it exists, and the contract
- * text otherwise.
+ * parity test (r1-integrity-settings.test.ts) reads the worker's fixture
+ * `app/voice-livekit/tests/fixtures/r1_meet_integrity_lines.json` and the contract text.
  *
  * The API never speaks them. It uses them for one thing: the scoring exclusion's exact-text backstop
  * (scoring-exclusion.ts), which leaves out a bot turn whose text is exactly one of these lines when

@@ -11,6 +11,7 @@
  */
 
 import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
+import { toggleFilter } from '../test/candidateFilters';
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactNode } from 'react';
@@ -167,8 +168,7 @@ describe('CandidatesPage search', () => {
   it('keeps q when a status toggle rebuilds the URL', async () => {
     renderPage(['/candidates?q=s']);
     await screen.findByText('Screened Sam');
-    const group = screen.getByRole('group', { name: 'Filter by status' });
-    fireEvent.click(within(group).getByRole('button', { name: /^Screened/ }));
+    toggleFilter('Stage', /^Screened/);
     await waitFor(() => expect(location()).toBe('?status=screened&q=s'));
     expect(rowNames()).toEqual(['Screened Sam']);
     expect(searchbox()).toHaveValue('s');
