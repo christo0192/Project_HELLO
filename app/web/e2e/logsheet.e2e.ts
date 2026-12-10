@@ -416,7 +416,9 @@ test.describe('tab rows', () => {
 test.describe('focus', () => {
   // The short window scrolls the nav, and focus scrolling sets a link's box against
   // the edge. Each direction meets the other edge, so the walk goes down and back.
-  for (const viewport of [{ width: 1366, height: 768 }, { width: 1100, height: 380 }]) {
+  // At 1100x320 the nav scrolls: sidebar B's 30px rows, drawn at 0.8, fit a 380px window, so the short
+  // window is shorter than it was.
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 1100, height: 320 }]) {
     test(`at ${viewport.width}x${viewport.height} every nav link keeps its whole ring inside the nav`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
       await openRoute(app, routeNamed('dashboard'));
