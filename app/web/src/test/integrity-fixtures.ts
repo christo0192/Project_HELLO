@@ -18,4 +18,3 @@ export const DEFAULT_RULES: Record<R1IntegrityRuleId, Record<string, unknown>> =
   participant_joined: { enabled: true, engine: 'events', action: 'record', speak_after_s: 0, max_per_interview: 1, cooldown_s: 600, visible_to_reviewers: true, thresholds: {}, calibrating: true },
   other_participant_speech: { enabled: true, engine: 'pb', action: 'record', speak_after_s: 0, max_per_interview: 1, cooldown_s: 600, visible_to_reviewers: true, thresholds: { min_speech_s: 5, window_s: 60, quiet_s: 30 }, calibrating: true },
 };
-
