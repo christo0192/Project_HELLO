@@ -245,12 +245,12 @@ paths:
     get:
       tags: [r1]
       operationId: getR1Settings
-      description: 'Admin only. The r1_settings row, the lazy runtime status, and browser_worker_pool_size: the number of browser worker machines admission counts (voice_worker_leases rows of app project-hello-voice and pipeline browser, in any state), or null when it could not be read. Read-only; it is not a setting. max_concurrent_sessions (0131, 1 to 15, default 1) is the most live R1 interviews the self-hosted target admits at once; admission caps it at the pool size, and the Cloud target admits one whatever it says.'
+      description: 'Admin only. The r1_settings row, the lazy runtime status, and browser_worker_pool_size: the number of browser worker machines admission counts (voice_worker_leases rows of app project-hello-voice and pipeline browser, in any state), or null when it could not be read. Read-only; it is not a setting. max_concurrent_sessions (0131, 1 to 15, default 1) is the most live R1 interviews the self-hosted target admits at once; admission caps it at the pool size, and the Cloud target admits one whatever it says. integrity_rules (M044) is the EFFECTIVE integrity rule settings keyed by rule id (the stored null reads as the code defaults; an unreadable rule as its default).'
       responses: { '200': { description: R1 settings, the browser worker pool size and lazy runtime status } }
     put:
       tags: [r1]
       operationId: updateR1Settings
-      description: 'Admin only. recording_mode (R1-REC) is the instant operational switch for interview recording: off (default), audio or av; any other value is 400 invalid_r1_settings. It is one of several locks (the R2 secrets on the API, the worker capability flags, and the candidate''s live consent to video_audio_recording); the audit row carries the new value. max_concurrent_sessions (0131) takes a whole number from 1 to 15 (anything else, a numeric string included, is 400 invalid_r1_settings) and the audit row carries the new value. A value above 1 is refused with 409 r1_concurrency_needs_machine_names while the API flag BROWSER_REQUIRE_MACHINE_AGENT_NAME is off (without per-machine dispatch names two concurrent interviews share one agent name and can land on, or stop, the wrong machine), with 409 r1_concurrency_above_worker_pool (with browser_worker_pool_size) while the browser worker pool has fewer machines, and with 503 service_unavailable when the pool cannot be read; lowering it to 1 is always accepted. browser_worker_pool_size cannot be written (400). Raising the limit above 1 also needs per-machine browser agent names and a provisioned pool (docs/runbooks/r1-operations.md).'
+      description: 'Admin only. recording_mode (R1-REC) is the instant operational switch for interview recording: off (default), audio or av; any other value is 400 invalid_r1_settings. It is one of several locks (the R2 secrets on the API, the worker capability flags, and the candidate''s live consent to video_audio_recording); the audit row carries the new value. max_concurrent_sessions (0131) takes a whole number from 1 to 15 (anything else, a numeric string included, is 400 invalid_r1_settings) and the audit row carries the new value. A value above 1 is refused with 409 r1_concurrency_needs_machine_names while the API flag BROWSER_REQUIRE_MACHINE_AGENT_NAME is off (without per-machine dispatch names two concurrent interviews share one agent name and can land on, or stop, the wrong machine), with 409 r1_concurrency_above_worker_pool (with browser_worker_pool_size) while the browser worker pool has fewer machines, and with 503 service_unavailable when the pool cannot be read; lowering it to 1 is always accepted. browser_worker_pool_size cannot be written (400). integrity_rules (M044) takes a partial object keyed by rule id, each value a complete rule (enabled, engine, action, speak_after_s, max_per_interview, cooldown_s, visible_to_reviewers, calibrating, thresholds); only the rules sent change; an unknown rule id, field or out-of-range value is 400 invalid_r1_settings with the field; the audit row carries the rule ids changed. Raising the limit above 1 also needs per-machine browser agent names and a provisioned pool (docs/runbooks/r1-operations.md).'
       responses:
         '200': { description: Updated, audited R1 settings }
         '400': { description: 'A field failed validation, or a read-only field was sent (invalid_r1_settings).' }
@@ -830,6 +830,129 @@ paths:
         '410': { description: 'r1_recording_deleted.' }
         '429': { description: 'rate_limited.' }
         '503': { description: 'r1_recording_disabled or service_unavailable.' }
+  /api/internal/r1/integrity/v1/bind:
+    post:
+      tags: [r1]
+      operationId: bindR1Integrity
+      summary: The integrity watcher's lease of one Meet booking (watcher bearer; M044, dark)
+      description: 'Every integrity route answers 404 {"error":"not_found"} having read nothing while R1_MEET_INTEGRITY is off (the default), and 404 for a booking whose effective mode is off. Watcher bearer R1_INTEGRITY_SERVICE_SECRET (constant-time; unset or under 32 characters is 503 integrity_auth_not_configured; a missing or wrong bearer is 401 with no body). Strict bodies: an unknown or bad field is 400 {"error":"invalid_request","field":"<name>"}. Always Cache-Control: no-store; a database failure is 503 service_unavailable. Exactly one of new_socket:true (the epoch rises by one) or epoch (a re-bind of the current epoch). 404 for an unknown booking, one with no bot, or one past its call.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [booking_id]
+              properties:
+                booking_id: { type: string, format: uuid }
+                new_socket: { type: boolean }
+                epoch: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 'The lease and what to watch: epoch, recall_bot_id, bot_participant_id, session_id, round_id, mode (observe or on), video, capture, postcall, ruleset_version, rules and candidate_map.'
+        '400': { description: invalid_request. }
+        '401': { description: A missing or wrong watcher bearer (no body). }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch. }
+        '503': { description: integrity_auth_not_configured or service_unavailable. }
+  /api/internal/r1/integrity/v1/candidate-map:
+    post:
+      tags: [r1]
+      operationId: recordR1IntegrityCandidate
+      summary: Who the candidate is among the call's participants (watcher bearer; append-only)
+      description: 'Same rules as bind. The latest row per participant wins; the same decision again writes nothing. 409 stale_epoch for an old epoch, 409 erased for an erased attempt.'
+      responses:
+        '200': { description: '{"ok":true}' }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch or erased. }
+  /api/internal/r1/integrity/v1/flags:
+    post:
+      tags: [r1]
+      operationId: recordR1IntegrityFlag
+      summary: Store one integrity observation and decide Lexy's ask (watcher bearer; idempotent on detection_id)
+      description: 'Same rules as bind. Answers {flag_id, flag8, lexy}; lexy is none, asked, log_only, push_failed, stale, capped or phase_blocked. A flag never changes a status, a score or a verdict. 409 erased (the attempt''s recording is erased or asked to be), stale_epoch, no_session (the booking''s attempt is not bound yet) or unknown_job (a post-call flag from a job the API did not start).'
+      responses:
+        '200': { description: The stored flag and Lexy's decision. }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: erased, stale_epoch, no_session or unknown_job. }
+  /api/internal/r1/integrity/v1/flags/end:
+    post:
+      tags: [r1]
+      operationId: endR1IntegrityFlag
+      summary: End an open observation (watcher bearer; ending twice is a no-op)
+      description: 'Same rules as bind. Answers {"lexy":"cleared"} when Lexy had been asked and the clear reached the bridge, else {"lexy":"none"}.'
+      responses:
+        '200': { description: The clear decision. }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch. }
+  /api/internal/r1/integrity/v1/flags/after-check:
+    post:
+      tags: [r1]
+      operationId: recordR1IntegrityAfterCheck
+      summary: The after-check of an asked flag (watcher bearer; set once)
+      description: 'Same rules as bind.'
+      responses:
+        '200': { description: '{"ok":true}' }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch or erased. }
+  /api/internal/r1/integrity/v1/flags/still-url:
+    post:
+      tags: [r1]
+      operationId: mintR1IntegrityStillUrl
+      summary: A presigned PUT for one evidence still (watcher bearer)
+      description: 'Same rules as bind. JPEG only, n 1 to 3, at most 300 KB, stored inside the attempt''s recording prefix (r1/<round>/<session>/integrity/<flag id>-<n>.jpg) so retention and every erase remove it. The URL is Secret-class and never logged. 409 erased, 409 no_recording (the attempt has no recording row), 503 storage_unavailable.'
+      responses:
+        '200': { description: '{put_url, headers}' }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch, erased or no_recording. }
+        '503': { description: storage_unavailable. }
+  /api/internal/r1/integrity/v1/flags/still-done:
+    post:
+      tags: [r1]
+      operationId: confirmR1IntegrityStill
+      summary: The still is uploaded (watcher bearer)
+      description: 'Same rules as bind. The object must exist, be 1 to 300 KB and start with the JPEG marker; a bad upload is removed and refused (400, field n).'
+      responses:
+        '200': { description: '{"ok":true}' }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch, erased or no_recording. }
+  /api/internal/r1/integrity/v1/health:
+    post:
+      tags: [r1]
+      operationId: recordR1IntegrityHealth
+      summary: The watcher's counters per (booking, epoch) (watcher bearer)
+      description: 'Same rules as bind. Missing fields keep their stored value; an older epoch''s final counters are kept, a future epoch is 409 stale_epoch.'
+      responses:
+        '200': { description: '{"ok":true}' }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch or erased. }
+  /api/internal/r1/integrity/v1/live:
+    get:
+      tags: [r1]
+      operationId: listR1IntegrityLive
+      summary: Bookings due within 10 minutes or in a call (watcher bearer)
+      description: 'Same rules as bind. Only bookings whose effective mode is not off.'
+      responses:
+        '200': { description: '{bookings: [{booking_id, state: due|live, join_at}]}' }
+  /api/internal/r1/integrity/v1/intervention:
+    post:
+      tags: [r1]
+      operationId: recordR1IntegrityIntervention
+      summary: What Lexy did about an ask (WORKER bearer; idempotent on (session, flag8))
+      description: 'The voice worker''s existing credential, exactly as /api/internal/r1/recording/*. 404 while R1_MEET_INTEGRITY is off. line_turn_index only with outcome spoken (and may be null then); at most 3 reply indexes. 409 erased.'
+      responses:
+        '200': { description: '{"ok":true}' }
+        '400': { description: invalid_request. }
+        '404': { description: not_found. }
+        '409': { description: erased. }
   /api/r1/status:
     post:
       tags: [r1]

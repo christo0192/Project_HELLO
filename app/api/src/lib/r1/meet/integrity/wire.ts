@@ -1,0 +1,221 @@
+/**
+ * The request bodies of the integrity internal routes (M044 S02; contracts sections 3 and 6),
+ * validated strictly: an unknown field, a missing field or a value out of range is refused with the
+ * name of the first field at fault (`{"error":"invalid_request","field":"<name>"}`). Pure.
+ */
+import { z } from 'zod';
+import { R1_INTEGRITY_ENGINES, R1_INTEGRITY_RULE_IDS } from './rules.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** ISO-8601 UTC with an optional fraction of up to 3 digits (contracts 3: milliseconds). */
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const WORD = /^[a-z0-9][a-z0-9_.-]{0,31}$/;
+const KEY = /^[a-z][a-z0-9_]{0,39}$/;
+/** A watcher time is at most this far in the future (clock skew) and at most this old. */
+const FUTURE_SLACK_MS = 5 * 60_000;
+const PAST_LIMIT_MS = 7 * 24 * 60 * 60_000;
+export const R1_INTEGRITY_MAX_STILL_BYTES = 300 * 1024;
+const MAX_INT = 2_000_000_000;
+
+const uuid = z.string().regex(UUID);
+const epoch = z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= 1_000_000);
+const participantId = z.number().refine((value) => Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647);
+const count = (max = MAX_INT) => z.number().refine((value) => Number.isSafeInteger(value) && value >= 0 && value <= max);
+
+/** A time the API accepts now (closed window around `nowMs`). */
+function instant(nowMs: () => number) {
+  return z.string().regex(ISO_UTC).refine((value) => {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && ms <= nowMs() + FUTURE_SLACK_MS && ms >= nowMs() - PAST_LIMIT_MS;
+  });
+}
+
+/**
+ * `measured` / `thresholds` / `vlm_verdict`: a flat object of finite numbers, booleans and short closed
+ * words, at most 40 keys and under 4 KB (contracts 3.3). Never names, ids, URLs or embeddings: there is
+ * no room for them (no nested values, no long text).
+ */
+export const r1IntegrityFlatObject = z
+  .record(z.string(), z.unknown())
+  .refine((value) => {
+    const keys = Object.keys(value);
+    if (keys.length > 40) return false;
+    for (const key of keys) {
+      if (!KEY.test(key)) return false;
+      const inner = value[key];
+      if (typeof inner === 'number') {
+        if (!Number.isFinite(inner)) return false;
+      } else if (typeof inner === 'string') {
+        if (!WORD.test(inner)) return false;
+      } else if (typeof inner !== 'boolean') {
+        return false;
+      }
+    }
+    return Buffer.byteLength(JSON.stringify(value), 'utf8') < 4096;
+  });
+
+const ROLE = z.enum(['candidate', 'other', 'host', 'provisional']);
+
+export function r1IntegrityBindSchema() {
+  return z
+    .object({ booking_id: uuid, new_socket: z.boolean().optional(), epoch: epoch.optional() })
+    .strict()
+    // Ruling R1: exactly one of `new_socket: true` or `epoch`.
+    .refine((value) => (value.new_socket === true) !== (value.epoch !== undefined), { path: ['new_socket'] });
+}
+
+export function r1IntegrityCandidateSchema(nowMs: () => number) {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      participant_id: participantId,
+      role: ROLE,
+      decided_by: z.enum(['rule', 'face', 'voice', 'post_call']),
+      at: instant(nowMs),
+    })
+    .strict();
+}
+
+export function r1IntegrityFlagSchema(nowMs: () => number) {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch: z.number().refine((value) => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000),
+      origin: z.enum(['live', 'post_call']),
+      job_id: uuid.optional(),
+      detection_id: uuid,
+      rule_id: z.enum(R1_INTEGRITY_RULE_IDS),
+      rule_version: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,31}$/),
+      engine: z.enum(R1_INTEGRITY_ENGINES),
+      participant_role: ROLE,
+      participant_id: participantId.nullable(),
+      started_at: instant(nowMs),
+      ended_at: instant(nowMs).nullable(),
+      measured: r1IntegrityFlatObject,
+      thresholds: r1IntegrityFlatObject,
+      vlm_verdict: r1IntegrityFlatObject.nullable(),
+    })
+    .strict()
+    // Live flags carry the socket's epoch (>= 1) and no job; post-call flags epoch 0 and the job id.
+    .refine((value) => (value.origin === 'live' ? value.epoch >= 1 && value.job_id === undefined : value.epoch === 0), {
+      path: ['epoch'],
+    })
+    .refine((value) => value.origin === 'live' || value.job_id !== undefined, { path: ['job_id'] })
+    // Ruling R2: candidate_unclear has no participant and is provisional; every other rule has one.
+    .refine(
+      (value) => (value.rule_id === 'candidate_unclear'
+        ? value.participant_id === null && value.participant_role === 'provisional'
+        : value.participant_id !== null),
+      { path: ['participant_id'] },
+    )
+    .refine((value) => value.ended_at === null || Date.parse(value.ended_at) >= Date.parse(value.started_at), {
+      path: ['ended_at'],
+    });
+}
+
+export function r1IntegrityEndSchema(nowMs: () => number) {
+  return z
+    .object({ booking_id: uuid, epoch, detection_id: uuid, ended_at: instant(nowMs), measured: r1IntegrityFlatObject })
+    .strict();
+}
+
+export function r1IntegrityAfterCheckSchema() {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      flag8: z.string().regex(/^[0-9a-f]{8}$/),
+      after_check: z.enum(['resolved', 'persisted', 'unknown']),
+      liveness_response: z.enum(['done', 'not_done', 'unknown']).nullable(),
+    })
+    .strict();
+}
+
+export function r1IntegrityStillUrlSchema() {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      detection_id: uuid,
+      n: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= 3),
+      bytes: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= R1_INTEGRITY_MAX_STILL_BYTES),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .strict();
+}
+
+export function r1IntegrityStillDoneSchema() {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      detection_id: uuid,
+      n: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= 3),
+    })
+    .strict();
+}
+
+/** The health counters (contracts 3.7): every one optional; missing keep their stored value. */
+export const R1_INTEGRITY_HEALTH_COUNTERS = Object.freeze([
+  'connects', 'frames_decoded', 'frames_analysed', 'frames_skipped', 'decode_errors', 'max_gap_s', 'lag_p95_ms',
+  'speech_s', 'candidate_ambiguous_s', 'cam_src_height_p10', 'cam_src_height_p50', 'cam_src_height_max',
+  'share_src_height_p50', 'share_src_height_max',
+] as const);
+
+export function r1IntegrityHealthSchema() {
+  const counters = Object.fromEntries(R1_INTEGRITY_HEALTH_COUNTERS.map((name) => [name, count().optional()]));
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      status: z.enum(['bound', 'lost', 'ended']).optional(),
+      ...counters,
+      cam_share_ge_720_pct: count(100).optional(),
+      pool_busy_pct_max: count(100).optional(),
+      face_enrol: z.enum(['done', 'insufficient', 'restarted', 'off']).optional(),
+      voice_enrol: z.enum(['done', 'insufficient', 'restarted', 'off']).optional(),
+      prewake: z.enum(['ok', 'failed', 'none']).optional(),
+      first_live_frame_abs_ms: count(4_102_444_800_000).optional(),
+      busy_ms: count(4_102_444_800_000).optional(),
+    })
+    .strict();
+}
+
+export function r1IntegrityInterventionSchema(nowMs: () => number) {
+  const index = z.number().refine((value) => Number.isSafeInteger(value) && value >= 0 && value <= 100_000);
+  return z
+    .object({
+      session_id: uuid,
+      rule_id: z.enum(R1_INTEGRITY_RULE_IDS),
+      flag8: z.string().regex(/^[0-9a-f]{8}$/),
+      outcome: z.enum(['spoken', 'cleared_first', 'no_clean_point', 'cap', 'phase_blocked', 'paused', 'observe_only']),
+      line_turn_index: index.nullable(),
+      reply_turn_indexes: z.array(index).max(3),
+      asked_at: instant(nowMs),
+      spoken_at: instant(nowMs).nullable(),
+      neutral_answer_used: z.boolean(),
+    })
+    .strict()
+    // Contracts 6 and ruling R4: a line index only with `spoken` (and it may be null then).
+    .refine((value) => value.outcome === 'spoken' || value.line_turn_index === null, { path: ['line_turn_index'] })
+    .refine((value) => new Set(value.reply_turn_indexes).size === value.reply_turn_indexes.length, { path: ['reply_turn_indexes'] });
+}
+
+/** The first field at fault of a failed parse (an unknown key names itself). */
+export function r1IntegrityFieldOf(error: z.ZodError): string {
+  for (const issue of error.issues) {
+    if (issue.code === 'unrecognized_keys' && Array.isArray((issue as { keys?: unknown }).keys)) {
+      const key = (issue as { keys: unknown[] }).keys[0];
+      if (typeof key === 'string') return safeField(key);
+    }
+    const first = issue.path[0];
+    if (typeof first === 'string') return safeField(first);
+  }
+  return 'body';
+}
+
+/** A field name is echoed only when it is a plain short key (an unknown key could be any text). */
+function safeField(name: string): string {
+  return /^[a-z_][a-z0-9_]{0,39}$/.test(name) ? name : 'body';
+}

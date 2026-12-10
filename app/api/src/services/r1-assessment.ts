@@ -104,6 +104,12 @@ import {
   toR1Turns,
   type R1TurnRow,
 } from '../lib/r1/transcript.js';
+// M044 S02: the ONE integrity import (design 6.3, 10.1): a pure helper that leaves Lexy's integrity
+// checks out of the scorer input. Nothing else of integrity is read here.
+import {
+  R1_INTEGRITY_EXCLUSION_COLUMNS,
+  withoutR1IntegrityTurns,
+} from '../lib/r1/meet/integrity/scoring-exclusion.js';
 
 const r1Log = createLogger('r1-assessment');
 
@@ -936,6 +942,16 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
     .order('created_at', { ascending: true })
     .limit(2000);
   if (logError) fail('r1_admin_log_read_error');
+  // M044 S02 (design 6.3): the turn indexes of Lexy's integrity checks, left out of the scorer input
+  // below. Read for every session whatever the switch says now (a session scored after the switch
+  // was turned off may still hold them); none for every session that never had one. A failed read
+  // fails the run like the two reads above (retried), never scores with held replies left in.
+  const { data: interventionRows, error: interventionError } = await client
+    .from('r1_integrity_interventions')
+    .select(R1_INTEGRITY_EXCLUSION_COLUMNS)
+    .eq('session_id', session.id)
+    .limit(1000);
+  if (interventionError) fail('r1_integrity_read_error');
   const { data: candidate } = await client
     .from('candidates')
     .select('name')
@@ -956,7 +972,8 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
     adminRows.map((row) => ({ session_id: session.id, event_type: row.event_type, payload: row.payload })),
     session.id,
   );
-  const parsedTurns = toR1Turns(rows);
+  // Indexes unchanged: rows are only left out, so `rawTurns` (below) and the quote checks still hold.
+  const parsedTurns = toR1Turns(withoutR1IntegrityTurns(rows, (interventionRows ?? []) as unknown[]));
   // Raw rows stay private to this service: the staged gate, quote offsets and score references
   // are validated against the stored text, never against a masked or re-spaced string.
   const rawTurns: R1RawEvidenceTurn[] = rows.flatMap((row) => (

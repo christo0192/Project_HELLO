@@ -5213,6 +5213,94 @@ Log lines (closed words only):
 | `r1_meet_staff_trial_bot_replaced` (info) | `marked` / `unmarked` | A staff-trial change replaced a scheduled bot; the next one is queued. |
 | `r1_meet_staff_trial_replace_failed` | `release_failed`, `release_uncertain`, `replace_refused`, `marker_not_written`, `enqueue_failed`, `recovered`, `recovery_failed` | A step of that replace failed; see "If the replace fails part-way". |
 
+### Meet integrity watcher: the API side (migration 0173, M044 S02, dark)
+
+What it is. A separate watcher app looks at the candidate's own Meet camera and audio during a call
+and reports what it sees ("flags": face out of view, a second face, another voice, someone joined, and
+so on) to the API. The API stores them, decides whether Lexy should say a short, calm line about it,
+and later shows them to staff on the review page (a later slice). The voice worker reports what Lexy
+did ("interventions"). **No flag, intervention or review ever changes a status, a score or a
+verdict**: the only place integrity touches scoring is a pure helper that LEAVES OUT Lexy's integrity
+line and the candidate's held reply from the scorer input (and, as a backstop, any bot turn whose text
+is exactly an integrity rule line or the neutral answer; never "Thank you.").
+
+- **Switch `R1_MEET_INTEGRITY` (API, Fly secret)**
+
+  | Value | Effect |
+  |---|---|
+  | unset, blank, `off` | OFF, the kill switch. Every `/api/internal/r1/integrity/v1/*` route answers 404 having read nothing; nothing is stored; Lexy is never asked. |
+  | `staff` | On only for bookings an admin marked "Staff trial" on the Meet bookings page; off for every other booking. |
+  | `observe` | Every booking: flags are stored, Lexy only LOGS what she would have said (`r1_meet_integrity_would_speak` on the worker). She never speaks. |
+  | `on` | Every booking: Lexy may speak the rule's line when the rule's action is "record and speak". |
+  | anything else | OFF, plus one closed alert `r1_meet_integrity_switch_invalid` (never the value). |
+
+  The voice worker has its own `R1_MEET_INTEGRITY` (off/on): a kill switch only. Both must be on for
+  Lexy to speak; the API decides say or log per booking.
+- **`R1_MEET_INTEGRITY_POSTCALL`** (API): `on` (default) or `off`; the after-call verification pass, a
+  temporary testing aid (a later slice runs it). Anything else = off plus `r1_meet_integrity_postcall_invalid`.
+- **`R1_INTEGRITY_SERVICE_SECRET`** (API and watcher, Fly secret, 32+ characters): the watcher's
+  bearer. Unset or short = the watcher routes answer 503 `integrity_auth_not_configured` (fail
+  closed). A wrong bearer is 401 with no body. The worker's `/intervention` uses the worker's existing
+  credential (`WORKER_CONTEXT_SECRET`), like the recording routes.
+- **Kill switch, in order of speed**: unset `R1_MEET_INTEGRITY` on the API (or set `off`): every route
+  is 404 at once, Lexy is no longer asked, nothing more is stored. The worker's own switch `off` makes
+  her ignore any ask already pushed. Stored rows stay (they change nothing).
+- **Rule settings**: Admin, `GET`/`PUT /api/admin/r1/settings` field `integrity_rules` (audited like the
+  other R1 settings; the audit row lists the rule ids changed). GET answers the EFFECTIVE rules; PUT
+  takes a partial object of complete rules. Stored null = the code defaults (contracts section 7, every
+  rule `calibrating: true`). A stored rule that does not read is replaced by its code default, and an
+  unreadable document by all code defaults, with one alert `r1_integrity_settings_invalid`: never "all
+  off" and never "all speak". The settings can be prepared while the switch is off.
+- **When Lexy is asked** (the API's gate; the worker then applies its own conditions and hard caps:
+  at most 4 lines an interview, 90 s apart, none in the last 60 s): a newly stored LIVE flag; the rule
+  enabled with action "record and speak" (by default only `face_absent` and `faces_multiple`); never
+  `candidate_unclear`; never `participant_joined` / `other_participant_speech` about the Meet host; the
+  booking `in_call` with this attempt; the episode has lasted `speak_after_s` (an open flag that has not
+  is left undecided and is not asked later in this slice; every default is 0); not stale (a complete
+  flag that ended over 120 s ago, or an open one that started over 30 minutes ago); under
+  `max_per_interview` and past `cooldown_s` for the rule (the four same-person rules share one count,
+  at most one), counted in the database so two flags at once cannot both pass. The push is the
+  attribute `r1_meet_int_<rule>` = `ask:<flag8>:<ms>:<say|log>` or `clear:<flag8>:<ms>` on the Meet
+  bridge participant. A failed push stores `push_failed` and raises `r1_integrity_push_failed`; the
+  flag is kept, nothing is retried.
+- **`participant_joined`** is made by the API from the durable join rows: someone (not the bot) joins
+  while the candidate the watcher established is present and the attempt is bound. It records whether
+  the joiner is the Meet host, and ends when they leave. Failures never touch the booking's own job:
+  one alert `r1_integrity_participant_failed`.
+- **Erase**: when the attempt's recording becomes the `deleted` tombstone, a trigger deletes every
+  integrity row of that session; an attempt whose recording is erased or asked to be refuses every new
+  row (409 `erased`). Evidence stills live under the attempt's recording prefix
+  (`r1/<round>/<session>/integrity/`), so retention, DSAR and consent withdrawal remove them. A still is
+  refused for an attempt with no recording row (409 `no_recording`).
+- **Alerts** (closed words only): `r1_meet_integrity_switch_invalid`, `r1_meet_integrity_postcall_invalid`,
+  `r1_integrity_settings_invalid` (type `rules` or `document`), `r1_integrity_push_failed` (type
+  `no_bridge` or `push`), `r1_integrity_participant_failed`, `r1_integrity_route_error` (a database or
+  storage failure: the route answered 503).
+- **Reading the tables** (service role; never names, frames or URLs in them):
+
+  ```sql
+  -- One attempt's flags, Lexy's decision and the worker's report.
+  select f.rule_id, f.origin, f.participant_role, f.started_at, f.ended_at, f.lexy, f.evidence_frames,
+         i.outcome, i.after_check, i.liveness_response
+    from screening_v2.r1_integrity_flags f
+    left join screening_v2.r1_integrity_interventions i on i.flag_id = f.id
+   where f.session_id = '<session>' order by f.started_at;
+  -- The watcher's counters per socket epoch (sum the counters across epochs; the latest status wins).
+  select epoch, status, connects, frames_decoded, frames_analysed, max_gap_s, lag_p95_ms, face_enrol, voice_enrol
+    from screening_v2.r1_integrity_health where booking_id = '<booking>' order by epoch;
+  -- The lease and the candidate map of a booking.
+  select * from screening_v2.r1_integrity_bindings where booking_id = '<booking>';
+  select participant_id, role, decided_by, at from screening_v2.r1_integrity_candidate_map
+   where booking_id = '<booking>' order by at desc;
+  ```
+
+  `lexy` words: `none` (not asked), `asked`, `log_only` (observe), `push_failed`, `stale`, `capped`.
+  Reviews (`r1_integrity_reviews`) are append-only; the latest per flag wins (the staff routes come
+  in a later slice).
+- **Not in this slice**: the bot request's websocket and the pre-wake, the staff review routes, the
+  post-call pass and its jobs (a post-call flag is refused with 409 `unknown_job` until then), the
+  recording lane's compose, pinning.
+
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 
 Owner, 2026-12-03: the tile Lexy shows as her camera in Google Meet is the approved "V1 reworked"

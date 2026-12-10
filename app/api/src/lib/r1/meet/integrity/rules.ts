@@ -1,0 +1,272 @@
+/**
+ * The integrity rule catalogue (M044 S02): rule ids, code defaults (contracts section 7, plus
+ * `calibrating: true`), the per-rule schema with per-field bounds, and the fall-back rules of
+ * design 6.1 for the stored settings (`r1_settings.integrity_rules`, null = the code defaults):
+ *
+ *  - the whole document unreadable (not an object, or an unknown rule id in it): every rule uses its
+ *    code default, and the caller raises ONE alert `r1_integrity_settings_invalid`;
+ *  - one rule unreadable: THAT rule uses its code default (same alert), the others keep theirs;
+ *  - never "all off" silently and never "all speak": a fall-back is always a rule's code default.
+ *
+ * Every rule value has exactly these fields (contracts 9.4): enabled, engine, action,
+ * speak_after_s, max_per_interview, cooldown_s, visible_to_reviewers, calibrating, thresholds;
+ * `thresholds` has exactly that rule's threshold keys. Unknown fields are refused.
+ *
+ * Pure: no I/O, no environment.
+ */
+import { z } from 'zod';
+
+export const R1_INTEGRITY_RULESET_VERSION = 'r1-integrity-v1';
+export const R1_INTEGRITY_SETTINGS_INVALID = 'r1_integrity_settings_invalid';
+
+export const R1_INTEGRITY_RULE_IDS = Object.freeze([
+  'face_absent',
+  'faces_multiple',
+  'still_face_in_view',
+  'head_turned_while_speaking',
+  'eyes_away_while_speaking',
+  'speech_without_lip_movement',
+  'voice_mismatch',
+  'face_mismatch',
+  'identity_after_rejoin',
+  'candidate_unclear',
+  'participant_joined',
+  'other_participant_speech',
+] as const);
+export type R1IntegrityRuleId = (typeof R1_INTEGRITY_RULE_IDS)[number];
+
+export const R1_INTEGRITY_ENGINES = Object.freeze(['pb', 'vlm', 'pb_vlm_confirm', 'events'] as const);
+export type R1IntegrityEngine = (typeof R1_INTEGRITY_ENGINES)[number];
+export const R1_INTEGRITY_ACTIONS = Object.freeze(['record', 'record_and_speak'] as const);
+export type R1IntegrityAction = (typeof R1_INTEGRITY_ACTIONS)[number];
+
+export interface R1IntegrityRule {
+  readonly enabled: boolean;
+  readonly engine: R1IntegrityEngine;
+  readonly action: R1IntegrityAction;
+  readonly speak_after_s: number;
+  readonly max_per_interview: number;
+  readonly cooldown_s: number;
+  readonly visible_to_reviewers: boolean;
+  readonly calibrating: boolean;
+  readonly thresholds: Readonly<Record<string, number>>;
+}
+export type R1IntegrityRules = Readonly<Record<R1IntegrityRuleId, R1IntegrityRule>>;
+
+/** Rules whose observations come from events (the API's own, or the watcher's participant logic). */
+const EVENT_RULES: ReadonlySet<R1IntegrityRuleId> = new Set(['candidate_unclear', 'participant_joined']);
+/** The rule that is never asked (contracts 5). */
+export const R1_INTEGRITY_NEVER_ASKED: ReadonlySet<R1IntegrityRuleId> = new Set(['candidate_unclear']);
+
+/** A threshold's bounds (inclusive) and whether it must be a whole number. */
+interface Bound {
+  readonly min: number;
+  readonly max: number;
+  readonly int?: true;
+}
+const RATIO: Bound = { min: 0, max: 1 };
+const SECONDS: Bound = { min: 1, max: 600, int: true };
+const COUNT: Bound = { min: 1, max: 100, int: true };
+const DEGREES: Bound = { min: 1, max: 90 };
+
+/** Each rule's threshold keys with their bounds. A rule with none has `{}`. */
+const THRESHOLD_BOUNDS: Readonly<Record<R1IntegrityRuleId, Readonly<Record<string, Bound>>>> = Object.freeze({
+  face_absent: { absent_s: SECONDS, min_frame_coverage: RATIO, absent_ratio: RATIO },
+  faces_multiple: { min_conf: RATIO, min_height_ratio: RATIO, hits: COUNT, window: COUNT },
+  still_face_in_view: { still_s: SECONDS },
+  head_turned_while_speaking: {
+    yaw_deg: DEGREES, pitch_deg: DEGREES, min_speech_s: SECONDS, min_turned_s: SECONDS, min_ratio: RATIO,
+  },
+  eyes_away_while_speaking: {
+    h_offset: RATIO, v_offset: RATIO, min_away_s: SECONDS, min_ratio: RATIO, max_head_deg: DEGREES,
+    min_eye_px: { min: 1, max: 1000, int: true },
+  },
+  speech_without_lip_movement: { min_speech_s: SECONDS, max_lip_ratio: RATIO, min_face_px: { min: 1, max: 4000, int: true } },
+  voice_mismatch: { sim: RATIO, bad: COUNT, window: COUNT, clear: COUNT },
+  face_mismatch: { sim: RATIO, bad: COUNT },
+  identity_after_rejoin: { face_wait_s: SECONDS, voice_speech_s: SECONDS },
+  candidate_unclear: {},
+  participant_joined: {},
+  other_participant_speech: { min_speech_s: SECONDS, window_s: SECONDS, quiet_s: SECONDS },
+});
+
+/** The code defaults (contracts section 7), `calibrating: true` for every rule. Frozen. */
+export const R1_INTEGRITY_DEFAULT_RULES: R1IntegrityRules = deepFreeze({
+  face_absent: rule(true, 'pb', 'record_and_speak', 0, 2, 180, true, { absent_s: 5, min_frame_coverage: 0.7, absent_ratio: 0.9 }),
+  faces_multiple: rule(true, 'pb', 'record_and_speak', 0, 2, 180, true, { min_conf: 0.6, min_height_ratio: 0.06, hits: 5, window: 6 }),
+  still_face_in_view: rule(true, 'pb', 'record', 0, 1, 600, true, { still_s: 60 }),
+  head_turned_while_speaking: rule(true, 'pb', 'record', 0, 2, 300, true, {
+    yaw_deg: 30, pitch_deg: 25, min_speech_s: 10, min_turned_s: 8, min_ratio: 0.6,
+  }),
+  eyes_away_while_speaking: rule(true, 'pb', 'record', 0, 2, 300, false, {
+    h_offset: 0.15, v_offset: 0.12, min_away_s: 8, min_ratio: 0.5, max_head_deg: 20, min_eye_px: 20,
+  }),
+  speech_without_lip_movement: rule(true, 'pb', 'record', 0, 1, 600, false, { min_speech_s: 6, max_lip_ratio: 0.25, min_face_px: 90 }),
+  voice_mismatch: rule(true, 'pb', 'record', 0, 1, 600, true, { sim: 0.3, bad: 8, window: 10, clear: 6 }),
+  face_mismatch: rule(true, 'pb', 'record', 0, 1, 600, true, { sim: 0.3, bad: 4 }),
+  identity_after_rejoin: rule(true, 'pb', 'record', 0, 1, 600, true, { face_wait_s: 30, voice_speech_s: 15 }),
+  candidate_unclear: rule(true, 'events', 'record', 0, 0, 0, true, {}),
+  participant_joined: rule(true, 'events', 'record', 0, 1, 600, true, {}),
+  other_participant_speech: rule(true, 'pb', 'record', 0, 1, 600, true, { min_speech_s: 5, window_s: 60, quiet_s: 30 }),
+});
+
+function rule(
+  enabled: boolean,
+  engine: R1IntegrityEngine,
+  action: R1IntegrityAction,
+  speakAfterS: number,
+  maxPerInterview: number,
+  cooldownS: number,
+  visibleToReviewers: boolean,
+  thresholds: Record<string, number>,
+): R1IntegrityRule {
+  return {
+    enabled,
+    engine,
+    action,
+    speak_after_s: speakAfterS,
+    max_per_interview: maxPerInterview,
+    cooldown_s: cooldownS,
+    visible_to_reviewers: visibleToReviewers,
+    calibrating: true,
+    thresholds,
+  };
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null) {
+    for (const inner of Object.values(value as Record<string, unknown>)) deepFreeze(inner);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export function isR1IntegrityRuleId(value: unknown): value is R1IntegrityRuleId {
+  return typeof value === 'string' && (R1_INTEGRITY_RULE_IDS as readonly string[]).includes(value);
+}
+
+/** Bounds of the common fields. */
+export const R1_INTEGRITY_RULE_BOUNDS = Object.freeze({
+  speak_after_s: { min: 0, max: 600 },
+  max_per_interview: { min: 0, max: 10 },
+  cooldown_s: { min: 0, max: 3600 },
+});
+
+const wholeNumber = (min: number, max: number) =>
+  z.number().refine((value) => Number.isSafeInteger(value) && value >= min && value <= max, { message: 'out_of_range' });
+
+function thresholdSchema(id: R1IntegrityRuleId) {
+  const shape: Record<string, z.ZodType<number>> = {};
+  for (const [key, bound] of Object.entries(THRESHOLD_BOUNDS[id])) {
+    shape[key] = z.number().refine(
+      (value) => Number.isFinite(value) && value >= bound.min && value <= bound.max && (bound.int !== true || Number.isInteger(value)),
+      { message: 'out_of_range' },
+    );
+  }
+  return z.object(shape).strict();
+}
+
+/** The strict schema of ONE rule's value (contracts 9.4 plus the per-rule constraints below). */
+function ruleSchema(id: R1IntegrityRuleId) {
+  const events = EVENT_RULES.has(id);
+  return z
+    .object({
+      enabled: z.boolean(),
+      engine: z.enum(R1_INTEGRITY_ENGINES),
+      action: z.enum(R1_INTEGRITY_ACTIONS),
+      speak_after_s: wholeNumber(R1_INTEGRITY_RULE_BOUNDS.speak_after_s.min, R1_INTEGRITY_RULE_BOUNDS.speak_after_s.max),
+      max_per_interview: wholeNumber(R1_INTEGRITY_RULE_BOUNDS.max_per_interview.min, R1_INTEGRITY_RULE_BOUNDS.max_per_interview.max),
+      cooldown_s: wholeNumber(R1_INTEGRITY_RULE_BOUNDS.cooldown_s.min, R1_INTEGRITY_RULE_BOUNDS.cooldown_s.max),
+      visible_to_reviewers: z.boolean(),
+      calibrating: z.boolean(),
+      thresholds: thresholdSchema(id),
+    })
+    .strict()
+    // Event rules run on events only; the camera and audio rules never on `events`.
+    .refine((value) => (events ? value.engine === 'events' : value.engine !== 'events'), { message: 'engine', path: ['engine'] })
+    // candidate_unclear is never asked (contracts 5).
+    .refine((value) => !R1_INTEGRITY_NEVER_ASKED.has(id) || value.action === 'record', { message: 'action', path: ['action'] })
+    // Faces in view of two people at once (contracts 7: hits within the window).
+    .refine((value) => id !== 'faces_multiple' || (value.thresholds.hits ?? 0) <= (value.thresholds.window ?? 0), {
+      message: 'thresholds', path: ['thresholds'],
+    });
+}
+
+const RULE_SCHEMAS: Readonly<Record<R1IntegrityRuleId, ReturnType<typeof ruleSchema>>> = Object.freeze(
+  Object.fromEntries(R1_INTEGRITY_RULE_IDS.map((id) => [id, ruleSchema(id)])) as Record<R1IntegrityRuleId, ReturnType<typeof ruleSchema>>,
+);
+
+/** One rule value, validated, or null. */
+export function parseR1IntegrityRule(id: R1IntegrityRuleId, value: unknown): R1IntegrityRule | null {
+  const parsed = RULE_SCHEMAS[id].safeParse(value);
+  return parsed.success ? deepFreeze(parsed.data as R1IntegrityRule) : null;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
+export interface R1IntegrityResolvedRules {
+  readonly rules: R1IntegrityRules;
+  /** `none`: as stored (or null = defaults); `document`: unreadable, all defaults; `rules`: some rules fell back. */
+  readonly invalid: 'none' | 'document' | 'rules';
+}
+
+/** The effective rules of a stored document (see the header). Never throws. */
+export function resolveR1IntegrityRules(stored: unknown): R1IntegrityResolvedRules {
+  if (stored === null || stored === undefined) return Object.freeze({ rules: R1_INTEGRITY_DEFAULT_RULES, invalid: 'none' });
+  if (!isPlainObject(stored) || Object.keys(stored).some((key) => !isR1IntegrityRuleId(key))) {
+    return Object.freeze({ rules: R1_INTEGRITY_DEFAULT_RULES, invalid: 'document' });
+  }
+  let invalid = false;
+  const rules = {} as Record<R1IntegrityRuleId, R1IntegrityRule>;
+  for (const id of R1_INTEGRITY_RULE_IDS) {
+    if (!Object.prototype.hasOwnProperty.call(stored, id)) {
+      rules[id] = R1_INTEGRITY_DEFAULT_RULES[id];
+      continue;
+    }
+    const parsed = parseR1IntegrityRule(id, stored[id]);
+    if (parsed === null) invalid = true;
+    rules[id] = parsed ?? R1_INTEGRITY_DEFAULT_RULES[id];
+  }
+  return Object.freeze({ rules: Object.freeze(rules), invalid: invalid ? 'rules' : 'none' });
+}
+
+export type R1IntegrityRulesPatchResult =
+  | { readonly ok: true; readonly patch: Readonly<Partial<Record<R1IntegrityRuleId, R1IntegrityRule>>> }
+  | { readonly ok: false; readonly field: string };
+
+/**
+ * The admin's partial update (contracts 9.4): an object keyed by rule id, each value a COMPLETE rule.
+ * Refused (with the first field at fault) for anything else: not an object, empty, an unknown rule id,
+ * a missing or unknown field, a value out of range.
+ */
+export function parseR1IntegrityRulesPatch(value: unknown): R1IntegrityRulesPatchResult {
+  if (!isPlainObject(value)) return { ok: false, field: 'integrity_rules' };
+  const keys = Object.keys(value);
+  if (keys.length === 0) return { ok: false, field: 'integrity_rules' };
+  const patch: Partial<Record<R1IntegrityRuleId, R1IntegrityRule>> = {};
+  for (const key of keys) {
+    if (!isR1IntegrityRuleId(key)) return { ok: false, field: 'integrity_rules' };
+    const parsed = parseR1IntegrityRule(key, value[key]);
+    if (parsed === null) return { ok: false, field: `integrity_rules.${key}` };
+    patch[key] = parsed;
+  }
+  return { ok: true, patch: Object.freeze(patch) };
+}
+
+/**
+ * What the watcher receives in bind (contracts 3.1 `rules`): every rule, without the review-only
+ * fields the watcher has no use for (`visible_to_reviewers` and `calibrating` stay on the API). The
+ * contract's example lists `visible_to_reviewers`, so it is kept; `calibrating` is the API's only.
+ */
+export function r1IntegrityRulesForWatcher(rules: R1IntegrityRules): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const id of R1_INTEGRITY_RULE_IDS) {
+    const { calibrating: _calibrating, ...rest } = rules[id];
+    out[id] = { ...rest, thresholds: { ...rest.thresholds } };
+  }
+  return out;
+}
