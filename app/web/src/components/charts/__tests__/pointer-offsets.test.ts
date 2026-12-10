@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownPointerOffsets } from '../EChart';
+import { ownPointerOffsets } from '../pointer-offsets';
 
 /** A chart container whose own CSS box is `own` and which is drawn as `drawn`, at `left`, `top`. */
 function container(own: { width: number; height: number }, drawn: { width: number; height: number }, left = 100, top = 50): HTMLElement {
