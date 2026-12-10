@@ -5097,6 +5097,98 @@ Log lines (all `r1_meet_video_*`, closed words only):
 | `r1_meet_video_create_rejected` | category, `http_status` | The video create was refused; the bot was created without video. |
 | `r1_meet_video_switch_invalid` | none | The switch holds a value that is neither on nor off: treated as off. |
 
+### Meet video: the candidate-only picture (migration 0172, M044 S01, dark)
+
+Owner, 2026-12-10: the stored Meet video must show only the candidate (and their screen share, with
+their face still visible), never Lexy's picture. Her voice stays in the video. This first slice lets
+staff try it on their own bookings before any real candidate gets it. With nothing set, nothing
+changes: every bot is created with exactly the body above.
+
+- **The two settings** (API, read when a bot is created, only while `R1_MEET_VIDEO_ENABLED` is on):
+
+  | Setting | Value | What a NEW bot records |
+  |---|---|---|
+  | `R1_MEET_VIDEO_SOURCE` | unset, blank, `speaker` | Today's video: Recall's active-speaker layout (`speaker_view`). Byte for byte today's create body. |
+  | | `staff` | The candidate-only video, but only for a booking an admin marked as a staff trial. Every other booking: today's. |
+  | | `candidate` | The candidate-only video for every booking. Not for now: real candidates only after the owner says so. |
+  | | anything else | Today's (`speaker`), plus one alert `r1_meet_video_source_invalid` per bot created. |
+  | `R1_MEET_SCREENSHARE_LAYOUT` | unset, blank, `beside` | While the candidate shares their screen, their camera sits beside it (never covers it). |
+  | | `overlap` | Their camera sits over a corner of the shared screen (Recall's own default). |
+  | | anything else | `beside`, plus one alert `r1_meet_screenshare_layout_invalid` (only when the candidate-only body is sent). |
+
+  ```powershell
+  fly secrets set R1_MEET_VIDEO_SOURCE=staff -a <api app>
+  ```
+
+- **What "candidate-only" asks Recall for.** Today's video body with three changes:
+  `video_mixed_layout: gallery_view_v2` (built from the participants' own camera streams, and the bot's
+  picture is never one of them), `video_mixed_participant_video_when_screenshare` (`beside` or
+  `overlap`), and `video_separate_mp4: {}` (one small file per participant, kept for a later slice).
+  Everything else is today's: the mixed MP4, Lexy's audio, 48 hours at Recall, the participant events,
+  recording from when a person joins, the `web_4_core` bot. After the call the recording lane copies
+  the mixed MP4 exactly as today (`r1/<round>/<session>/meet-video.mp4`) and then deletes the bot's
+  media at Recall with `delete_media`, which removes Recall's separate per-participant files too.
+- **The staff-trial marker.** On the Meet bookings page (`/interviews/meet-bookings`), admins see a
+  "Staff trial" switch on each booking that has no interview bot yet (status Booked, Blocked, "No
+  matching candidate" or "Scheduler not matched"). It is audited (`audit_events`, action
+  `resource_update`, target type `r1_meet_booking_staff_trial`, the booking id and the new value). Once
+  the bot exists the switch is gone (the API answers 409 `staff_trial_locked`), because a bot records
+  what it was created with. The cell then says "Staff trial" and what the bot records ("Video shows the
+  candidate only" or "Video shows the usual speaker view"). Viewers and interviewers do not see it.
+- **Timing (important).** A booking normally gets its bot seconds after it is made, so the switch is
+  only there for a moment. To be sure a staff booking is marked before its bot is created, use a
+  booking whose bot has not been created yet (for example one held as Blocked), or ask the
+  orchestrator for the follow-up that lets the marker replace a not-yet-dispatched bot. Always check
+  the cell afterwards: "Video shows the candidate only" is the proof.
+- **What the booking records.** `r1_meet_bookings.video_source`: `candidate` only when Recall accepted
+  the candidate-only body; `speaker` for today's body, after a fallback, or for a bot without video;
+  null for bookings from before 0172. Written in the same step that attaches the bot.
+- **If Recall refuses the candidate-only body.** For its BODY (400 or another permanent 4xx, as for
+  the `-nv` rule above): the bot is created again at once with today's exact video body under its own
+  Idempotency-Key `<key>-base`, and one alert `r1_meet_integrity_create_rejected` is logged (Recall's
+  category and status only). Only if that is refused too does the existing no-video `<key>-nv` step
+  follow (alert `r1_meet_video_create_rejected`). The interview is never lost: each key is its own
+  space, so a retry reaches the same keys in the same order and Recall answers the bot it already made.
+  A transient answer (429, 5xx, timeout) is retried later with the same body, as today.
+- **Rollback.** Unset the setting (or set `speaker`); only bots created afterwards change:
+
+  ```powershell
+  fly secrets unset R1_MEET_VIDEO_SOURCE -a <api app>
+  ```
+
+  Bots already created keep what they were created with; their videos are still copied and deleted at
+  Recall as usual. Unmarking a booking is the same switch on the page (only while it has no bot).
+
+**Staff spike call checklist** (one or more staff calls with `R1_MEET_VIDEO_SOURCE=staff`, each on a
+marked booking whose cell says "Video shows the candidate only"):
+
+1. In the call: the staff "candidate" joins with the camera on, talks, shares a screen (a code editor
+   or a document) for at least a minute, then turns the camera off for about 20 seconds and back on.
+   Try `beside` on one call and `overlap` on another if both are wanted.
+2. After the call, open the stored video on the R1 review page (or download it as usual) and check:
+   - the one-person picture fills the frame (no large black bands, no small tile in a corner);
+   - Lexy's tile is absent from start to end, and her voice is still heard;
+   - with `beside`: the shared screen and the camera side by side, the screen text readable, the face
+     still visible; with `overlap`: whether the camera covers anything that matters;
+   - camera off: what Recall shows (expected: the participant's name on black, never Lexy's picture);
+   - the stored file's size and height (the `r1_meet_video_stored` log line's buckets) against a
+     `speaker` call of the same length.
+3. Compare the tile health report (`screening_v2.r1_meet_tile_reports`, the booking's row) with a
+   recent `speaker` call: `frame_ms_max`, `quality_max`, `gov_drops`, `cores`, and the audio numbers
+   (`audio_loss_x100`, `audio_conceal_x100`). The bot also composes the video, so a worse tile here
+   means the bot is working harder.
+4. Confirm the copy finished (`interview_round_meet_videos.status = 'ready'`) and that the Recall media
+   was deleted (`recall_media_deleted_at` set): that one delete removes Recall's separate files too.
+5. Write down what was seen for the owner. Real candidates stay on `speaker` until the owner decides.
+
+Log lines (closed words only):
+
+| `error_category` | `error_type` | Meaning |
+|---|---|---|
+| `r1_meet_video_source_invalid` | none | `R1_MEET_VIDEO_SOURCE` is not speaker, staff or candidate: treated as speaker. |
+| `r1_meet_screenshare_layout_invalid` | none | `R1_MEET_SCREENSHARE_LAYOUT` is not beside or overlap: treated as beside. |
+| `r1_meet_integrity_create_rejected` | category, `http_status` | Recall refused the candidate-only body; today's body was sent under `<key>-base`. |
+
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 
 Owner, 2026-12-03: the tile Lexy shows as her camera in Google Meet is the approved "V1 reworked"
