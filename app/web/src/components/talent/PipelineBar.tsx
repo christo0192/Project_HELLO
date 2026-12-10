@@ -44,6 +44,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { markVar, type MarkTone } from "../design/tones";
+import { drawnScale } from "../../lib/drawn-scale";
 
 /**
  * A segment's fill: one step of one status family, or `neutral` for a bucket with
@@ -167,7 +168,9 @@ export function PipelineBar({
     centreFraction = (before + activeSegment.value / 2) / denominator;
   }
 
-  // Clamp the bubble inside the track once its width is known.
+  // Clamp the bubble inside the track once its width is known. The boxes and the pointer are in screen
+  // pixels and `left` is in the bar's own, which the app drawn at 80% draws at 0.8 (`drawnScale`): the
+  // clamp is worked out on screen and written in the bar's pixels.
   useLayoutEffect(() => {
     if (!activeSegment || !active) {
       setTipLeft(null);
@@ -181,7 +184,8 @@ export function PipelineBar({
     const half = tipWidth / 2;
     const min = half;
     const max = Math.max(min, trackWidth - half);
-    setTipLeft(Math.min(Math.max(anchor, min), max));
+    const scale = wrap ? drawnScale(wrap) : 1;
+    setTipLeft(Math.min(Math.max(anchor, min), max) / scale);
   }, [active, activeSegment, centreFraction]);
 
   const showFrom = (key: string, x: number | null) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { drawnScale } from './drawn-scale';
+import { drawnScale, scaledPortalHost } from './drawn-scale';
 
 function element(own: { height: number; width: number }, drawn: { height: number; width: number }): HTMLElement {
   const el = document.createElement('div');
@@ -21,5 +21,26 @@ describe('drawnScale', () => {
   it('is 1 with no layout, as in a test DOM or a hidden panel', () => {
     expect(drawnScale(element({ height: 0, width: 0 }, { height: 0, width: 0 }))).toBe(1);
     expect(drawnScale(document.createElement('div'))).toBe(1);
+  });
+});
+
+describe('scaledPortalHost', () => {
+  it('is the scaled shell a pop-up opens from, so the pop-up is drawn at the page scale', () => {
+    const shell = document.createElement('div');
+    shell.className = 'app-scale-80';
+    const inner = document.createElement('span');
+    shell.append(inner);
+    document.body.append(shell);
+    try {
+      expect(scaledPortalHost(inner)).toBe(shell);
+      expect(scaledPortalHost()).toBe(shell);
+    } finally {
+      shell.remove();
+    }
+  });
+
+  it('is the body where there is no scaled shell (a public page)', () => {
+    expect(scaledPortalHost()).toBe(document.body);
+    expect(scaledPortalHost(document.createElement('div'))).toBe(document.body);
   });
 });

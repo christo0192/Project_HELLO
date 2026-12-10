@@ -494,7 +494,16 @@ describe('Layout: the desk and the sheet', () => {
   it('sets a 232px sidebar on the desk that stays on screen at any scroll', () => {
     renderLayout();
     const aside = document.getElementById('app-sidebar');
-    expect(aside).toHaveClass('w-[232px]', 'bg-surface-tertiary', 'lg:sticky', 'lg:top-0', 'lg:h-screen');
+    // The window's height, also when the shell is drawn at 80% (a viewport unit inside the zoom is drawn at 0.8).
+    expect(aside).toHaveClass('w-[232px]', 'bg-surface-tertiary', 'lg:sticky', 'lg:top-0', 'lg:h-[calc(100vh/var(--app-zoom,1))]');
+  });
+
+  it('draws the whole shell, sidebar and page, at 80% on a wide screen (owner, 2026-12-10)', () => {
+    renderLayout();
+    const aside = document.getElementById('app-sidebar')!;
+    const root = aside.parentElement!;
+    expect(root).toHaveClass('app-scale-80', 'min-h-[calc(100vh/var(--app-zoom,1))]');
+    expect(root).toContainElement(document.querySelector('main#main-content') as HTMLElement);
   });
 
   it('keeps the drawer motion to the slide-over duration, with no overshoot', () => {

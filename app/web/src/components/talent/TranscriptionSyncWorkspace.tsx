@@ -1908,7 +1908,7 @@ export function TranscriptionSyncWorkspace({
           // side it is sticky, so it stays in view while the recommendation scrolls and a press scrolls only it.
           // Never the page's scroll anchor: a sticky box moves as the recommendation grows, and the browser
           // would scroll the page to follow it.
-          className="type-denser relative max-h-[36rem] [overflow-anchor:none] min-w-0 overflow-y-auto rounded-card border border-rule-2 bg-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--c-accent)] lg:sticky lg:top-4 lg:max-h-[min(36rem,calc(100dvh-2rem))]"
+          className="type-denser relative max-h-[36rem] [overflow-anchor:none] min-w-0 overflow-y-auto rounded-card border border-rule-2 bg-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--c-accent)] lg:sticky lg:top-4 lg:max-h-[min(36rem,calc(100dvh/var(--app-zoom,1)-2rem))]"
         >
           {transcriptPane}
         </div>

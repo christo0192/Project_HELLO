@@ -479,7 +479,7 @@ export function CandidateDetailPage() {
   // The rounds answer after this header has painted. The line would then widen the facts under it, and
   // that can wrap them or take the rating summary out of the name row, so the panes would jump. Its room
   // is kept from the first paint for anyone with an R1 session, while the read is out. 192px holds the
-  // widest line there can be (with room for text drawn at 0.8, `.page-scale-80`, which runs a little wider), "R1 role-play: Borderline 100 (AI)", and 16px is its line's height: empty,
+  // widest line there can be (with room for text drawn at 0.8, `.app-scale-80`, which runs a little wider), "R1 role-play: Borderline 100 (AI)", and 16px is its line's height: empty,
   // the span is 0px tall, so where it wraps onto a line of its own that line would grow when the words
   // arrive. Once the read has answered, only a line keeps it: a blank 192px wide would hold the summary
   // out of the name row for as long as the page is open, and an unscored round is the common case. Giving
@@ -495,10 +495,11 @@ export function CandidateDetailPage() {
     : "/candidates";
 
   // `type-dense`: every text on this page one step down the type scale (index.css), owner 2026-12-08.
-  // `page-scale-80`: on a wide screen the page is drawn as at 80% browser zoom, centred (index.css), owner 2026-12-08.
+  // The 80% look (owner, 2026-12-08) now comes from the shell the page sits in (`.app-scale-80`, index.css,
+  // 2026-12-10), which caps the column where this page's own cap was. `data-page-scale` marks the column.
   return (
     <CandidateShell variant="inset" className="type-dense">
-      <div data-page-scale="" className="page-scale-80">
+      <div data-page-scale="">
       {!shared && (
         <Link
           to={backToList}

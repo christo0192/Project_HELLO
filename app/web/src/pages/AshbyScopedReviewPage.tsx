@@ -106,7 +106,7 @@ export function AshbyScopedReviewPage() {
 
   if (error) {
     return (
-      <CandidateShell as="main" width="narrow" className="app-ground">
+      <CandidateShell as="main" width="narrow" className="app-scale-80 app-ground">
         <CandidateErrorState
           message={error}
           onRetry={error === UNAVAILABLE ? undefined : load}
@@ -116,7 +116,7 @@ export function AshbyScopedReviewPage() {
   }
   if (!detail) {
     return (
-      <CandidateShell as="main" width="narrow" className="app-ground">
+      <CandidateShell as="main" width="narrow" className="app-scale-80 app-ground">
         <CandidateLoadingState label="Loading review…" />
       </CandidateShell>
     );
@@ -132,7 +132,8 @@ export function AshbyScopedReviewPage() {
     // normal candidate pages — styling grants no privilege and adds no
     // affordance; this route stays navigation-free and action-free.
     // `type-dense`: one step down the type scale, as on the candidate page (index.css), owner 2026-12-08.
-    <CandidateShell as="main" width="wide" className="app-ground type-dense">
+    // `app-scale-80`: at 1024px and wider drawn as at 80% browser zoom, as every staff page is (owner, 2026-12-10).
+    <CandidateShell as="main" width="wide" className="app-scale-80 app-ground type-dense">
       <CandidateHeader
         divided
         eyebrow="Candidate review"

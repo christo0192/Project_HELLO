@@ -72,7 +72,7 @@ export function Dialog({
       // open (a picker's list unfolding) extends DOWNWARD. Centred, the whole
       // panel re-centred on every change and the control just clicked slid
       // out from under the pointer.
-      className="fixed inset-0 z-50 flex items-start justify-center p-4 sm:p-6 sm:pt-[10vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center p-4 sm:p-6 sm:pt-[calc(10vh/var(--app-zoom,1))]"
       style={{ margin: 0 }}
     >
       {/* Backdrop. A plain div, not a button — same reasoning as SlideOver:

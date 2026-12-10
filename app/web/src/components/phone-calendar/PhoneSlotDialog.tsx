@@ -256,7 +256,7 @@ export function PhoneSlotDialog({
         tabIndex={-1}
         className={cx(
           'glass-modal relative z-10 w-full max-w-lg p-5 outline-none',
-          'max-h-[85vh] overflow-y-auto',
+          'max-h-[calc(85vh/var(--app-zoom,1))] overflow-y-auto',
         )}
       >
         <h2 id={titleId} className="text-section text-ink">

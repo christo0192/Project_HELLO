@@ -125,7 +125,7 @@ export function ScreeningPage() {
 
       {/* Conversation */}
       <GlassPanel padding="none" className="overflow-hidden">
-        <ScrollArea maxHeight="60vh" label="Conversation" className="px-5">
+        <ScrollArea maxHeight="calc(60vh / var(--app-zoom, 1))" label="Conversation" className="px-5">
           <div ref={scrollRef} className="space-y-4">
             {transcript.length === 0 && !thinking && (
               <p className="py-10 text-center text-sm text-ink-tertiary">

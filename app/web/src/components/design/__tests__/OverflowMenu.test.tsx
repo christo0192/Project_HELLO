@@ -332,6 +332,23 @@ describe('OverflowMenu — where it renders', () => {
     expect(menu.style.left).toBe('980px');
   });
 
+  it('in the app drawn at 80% it still opens under its trigger: screen pixels, written in its own', async () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('role') === 'menu' ? 200 : 0;
+    });
+    render(<Harness />);
+    const button = trigger();
+    // 45 CSS pixels drawn as 36 screen pixels: the trigger is inside the 0.8 zoom, and so is the menu.
+    Object.defineProperty(button, 'offsetHeight', { configurable: true, get: () => 45 });
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(rect({ top: 100, left: 900, width: 80, height: 36 }));
+    await userEvent.click(button);
+    const menu = screen.getByRole('menu');
+    expect(menu.dataset.side).toBe('bottom');
+    // Drawn at 0.8, these land 6 screen pixels under the trigger and at its end.
+    expect(menu.style.top).toBe(`${(100 + 36 + 6) / 0.8}px`);
+    expect(menu.style.left).toBe(`${980 / 0.8}px`);
+  });
+
   it('FLIPS above its trigger near the bottom of the viewport', async () => {
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
       return this.getAttribute('role') === 'menu' ? 200 : 0;
