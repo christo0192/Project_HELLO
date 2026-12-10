@@ -9,7 +9,8 @@
  *   for both roles. Business impact is for interviewers and admins, the roles
  *   its page and API serve. R1 interviews is for every role, and hidden only on
  *   a server that does not run R1 and has no round to show.
- * - Material: a 232px sidebar on the desk, and the page as one opaque sheet
+ * - Material: a sidebar on the desk (232px, 212px at 1024px and wider, where it
+ *   is sidebar B "Pill", the owner's pick of 2026-12-10), and the page as one opaque sheet
  *   inset 8px from the window (`.sheet`). No blur, no fixed ground, no shadow.
  * - Scale: at 1024px and wider the whole shell, sidebar and page, is drawn as
  *   at 80% browser zoom, with the candidate page's type rules (`.app-scale-80`,
@@ -335,14 +336,14 @@ export function Layout() {
       <aside
         id="app-sidebar"
         inert={sidebarInert || undefined}
-        className={`fixed inset-y-0 left-0 z-40 flex w-[232px] shrink-0 flex-col bg-surface-tertiary px-3 pb-3 pt-4 transition-transform duration-[220ms] ease-out lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100vh/var(--app-zoom,1))] lg:translate-x-0 lg:self-start lg:transition-none ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[232px] shrink-0 lg:w-[212px] flex-col bg-surface-tertiary px-3 pb-3 pt-4 transition-transform duration-[220ms] ease-out lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100vh/var(--app-zoom,1))] lg:translate-x-0 lg:self-start lg:transition-none ${
           drawerOpen
             ? 'translate-x-0 shadow-pop lg:shadow-none'
             : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="flex items-center justify-between gap-2 px-2 pb-6">
-          <Brand />
+        <div className="flex items-center justify-between gap-2 px-2 pb-6 lg:pb-5">
+          <Brand sidebar />
           <button
             type="button"
             onClick={closeDrawer}
