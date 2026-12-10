@@ -2,8 +2,10 @@
 
 Every engine has a name, says whether it is built in this release, loads, runs one warm-up
 inference, and turns a sample into observations. Rules name the observation kinds they need, never
-an engine. ``vlm`` and ``ext_deepfake`` (addendum A8: deepfake / virtual-camera detection is out of
-scope; the slot lets a specialist service be added later without redesign) report "not built".
+an engine. ``vlm`` (``engines/vlm.py``) is built but configured only with the optional
+``R1_WATCH_GEMINI_API_KEY`` and used only in the evaluation paths (replay, post-call); live, a
+``vlm`` rule runs ``pb``. ``ext_deepfake`` (addendum A8: deepfake / virtual-camera detection is out
+of scope; the slot lets a specialist service be added later without redesign) reports "not built".
 
 The identity engines (task B2) are built in unless the deployment turns them off
 (``R1_WATCH_IDENTITY=off``): ``pb_identity_face`` (AuraFace-v1, ``engines/face_id.py``) and
@@ -57,7 +59,7 @@ class NotBuiltEngine:
         return []
 
 
-NOT_BUILT = ("vlm", "ext_deepfake")
+NOT_BUILT = ("ext_deepfake",)
 
 
 class FaceAnalyser(Protocol):
@@ -136,7 +138,9 @@ class EngineSet:
         self.vad: VadModel | None = None
         self.pb_face_ready = False
         self.pb_vad_ready = False
-        self.slots = {name: NotBuiltEngine(name) for name in NOT_BUILT}
+        self.slots: dict[str, Any] = {name: NotBuiltEngine(name) for name in NOT_BUILT}
+        #: the vision-AI engine (``engines/vlm.py``); None until the app builds it
+        self.vlm: Any = None
         self.failed: str | None = None
         #: identity engines: built in unless the deployment turns them off
         self.identity_built = True
@@ -155,7 +159,7 @@ class EngineSet:
         return base and self.pb_identity_face_ready and self.pb_identity_voice_ready
 
     def status(self) -> dict[str, bool]:
-        # The four keys of contracts 4.2. vlm and ext_deepfake are not built and not listed there.
+        # The four keys of contracts 4.2 (ruling R6). vlm (evaluation only) and ext_deepfake are not listed.
         return {
             "pb_face": self.pb_face_ready,
             "pb_vad": self.pb_vad_ready,

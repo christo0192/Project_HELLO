@@ -4,7 +4,12 @@ Every call: bearer ``R1_INTEGRITY_SERVICE_SECRET``, a 10 s total timeout, no red
 three attempts with jittered backoff for transient failures (timeouts, connection errors, 429 and
 5xx). Never retried: 400, 401, 404 and 409. Every answer is classified into one closed word:
 
-``ok`` | ``stale_epoch`` | ``erased`` | ``not_found`` | ``invalid`` | ``unauthorized`` | ``transient``
+``ok`` | ``stale_epoch`` | ``erased`` | ``no_session`` | ``no_recording`` | ``unknown_job`` |
+``not_found`` | ``invalid`` | ``unauthorized`` | ``transient``
+
+The three 409 refusals of contracts v1.4 R14: ``no_session`` (the attempt is not bound yet: hold the
+item and retry after a bind that returns a ``session_id``), ``no_recording`` (still-url: drop the
+still, keep the flag), ``unknown_job`` (a post-call flag of a job the API does not know: stop the job).
 
 Write routes are idempotent on their key (``detection_id`` for flags), so a retry after a lost
 answer never makes a second row. Presigned upload URLs are Secret-class: they are used once and
@@ -27,7 +32,8 @@ from .contracts import iso_ms
 
 BASE_PATH = "/api/internal/r1/integrity/v1"
 MAX_ANSWER_BYTES = 256 * 1024
-OUTCOMES = ("ok", "stale_epoch", "erased", "not_found", "invalid", "unauthorized", "transient")
+OUTCOMES = ("ok", "stale_epoch", "erased", "no_session", "no_recording", "unknown_job", "not_found", "invalid", "unauthorized", "transient")
+REFUSALS_409 = ("stale_epoch", "erased", "no_session", "no_recording", "unknown_job")
 
 
 @dataclass(frozen=True)
@@ -47,10 +53,8 @@ def classify(status: int, body: Any) -> ApiResponse:
     if 200 <= status < 300:
         return ApiResponse("ok", status, body)
     if status == 409:
-        if error == "stale_epoch":
-            return ApiResponse("stale_epoch", status, body)
-        if error == "erased":
-            return ApiResponse("erased", status, body)
+        if error in REFUSALS_409:
+            return ApiResponse(str(error), status, body)
         return ApiResponse("invalid", status, body)
     if status == 404:
         return ApiResponse("not_found", status, body)

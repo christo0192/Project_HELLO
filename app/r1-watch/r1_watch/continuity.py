@@ -392,8 +392,15 @@ class IdentityHub:
         restarted: bool,
         video: bool,
         engine_word: str = "none",
+        face_slot_ms: int = FACE_SLOT_MS,
+        face_enrol_slot_ms: int | None = None,
     ) -> None:
-        """``rules`` maps the three rule ids to their thresholds, or None when the rule is off."""
+        """``rules`` maps the three rule ids to their thresholds, or None when the rule is off.
+
+        ``face_slot_ms`` is the face-check period (10 s live, 5 s after the call);
+        ``face_enrol_slot_ms`` the period while the gallery is being enrolled (default: the same)."""
+        self._face_slot_ms = int(face_slot_ms)
+        self._face_enrol_slot_ms = int(face_enrol_slot_ms or face_slot_ms)
         self._voice = voice_embedder
         self._face = face_embedder
         self._cropper = face_cropper
@@ -597,9 +604,9 @@ class IdentityHub:
         if state is None:
             if len(self._faces) >= MAX_PROVISIONAL + 1:
                 return []
-            state = self._faces[pid] = _FaceState(sample.t_ms, FACE_SLOT_PROVISIONAL_MS if provisional else FACE_SLOT_MS)
-        if not provisional and state.slot_ms != FACE_SLOT_MS:
-            state.slot_ms, state.anchor_ms, state.slot = FACE_SLOT_MS, sample.t_ms, None
+            state = self._faces[pid] = _FaceState(sample.t_ms, FACE_SLOT_PROVISIONAL_MS if provisional else self._candidate_slot_ms())
+        if not provisional and state.slot_ms != self._candidate_slot_ms():
+            state.slot_ms, state.anchor_ms, state.slot = self._candidate_slot_ms(), sample.t_ms, None
         out = self._close_face_slot(pid, state, sample.t_ms)
         face = sample.primary
         if face is None or faces_in_view != 1 or not self._face_gates(face):
@@ -620,6 +627,9 @@ class IdentityHub:
         if sharp > state.slot.best_sharp:
             state.slot.best_sharp, state.slot.crop, state.slot.t_ms, state.slot.face_px = sharp, crop, sample.t_ms, face.height_px
         return out
+
+    def _candidate_slot_ms(self) -> int:
+        return self._face_slot_ms if self.face_status == "done" else self._face_enrol_slot_ms
 
     @staticmethod
     def _face_gates(face: Face) -> bool:
@@ -835,10 +845,13 @@ class IdentityHub:
 
 
 def threshold_map(settings: Mapping[str, object]) -> dict[str, Mapping[str, float] | None]:
-    """Rule id -> thresholds for the enabled same-person rules (None when disabled or vlm)."""
+    """Rule id -> thresholds for the enabled same-person rules (None when disabled).
+
+    A vision AI never judges identity (design 12.6): an engine of ``vlm`` or ``pb_vlm_confirm`` on
+    these rules runs the purpose-built engine (the pipeline counts the fallback)."""
     out: dict[str, Mapping[str, float] | None] = {}
     for rule_id in ("voice_mismatch", "face_mismatch", "identity_after_rejoin"):
         s = settings.get(rule_id)
-        enabled = s is not None and getattr(s, "enabled", False) and getattr(s, "engine", "pb") != "vlm"
+        enabled = s is not None and getattr(s, "enabled", False)
         out[rule_id] = dict(s.thresholds) if enabled else None  # type: ignore[union-attr]
     return out

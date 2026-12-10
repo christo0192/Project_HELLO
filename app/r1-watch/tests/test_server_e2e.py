@@ -155,7 +155,10 @@ def test_control_routes_follow_the_contract() -> None:
                 assert r.status == 202 and await r.json() == {"waking": True}
             for method, path in (("POST", "/v1/postcall"), ("GET", "/v1/postcall/x"), ("POST", "/v1/compose"), ("GET", "/v1/compose/x")):
                 async with w.http.request(method, url + path, json={}, headers=AUTH) as r:
-                    assert r.status == 501 and await r.json() == {"error": "not_built"}
+                    if method == "POST":  # B3: built; an empty body names the first missing field
+                        assert r.status == 400 and await r.json() == {"error": "invalid_request", "field": "job_id"}
+                    else:
+                        assert r.status == 404 and await r.json() == {"error": "not_found"}
                 async with w.http.request(method, url + path, json={}) as r:
                     assert r.status == 401
             async with w.http.post(url + "/v1/capture/delete", json={"booking_id": BOOKING}, headers=AUTH) as r:

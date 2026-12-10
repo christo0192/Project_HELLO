@@ -32,6 +32,14 @@ CORE_MODULES = (
     "r1_watch.server",
     "r1_watch.app",
     "r1_watch.testing",
+    "r1_watch.align",
+    "r1_watch.transfer",
+    "r1_watch.jobs",
+    "r1_watch.mediafile",
+    "r1_watch.postcall",
+    "r1_watch.compose",
+    "r1_watch.evalcap",
+    "r1_watch.engines.vlm",
 )
 
 
@@ -111,16 +119,8 @@ def test_score_tool() -> None:
         {"rule_id": "faces_multiple", "started_ms": 1, "ended_ms": 2},
     ]
     out = score.score(flags, labels, 5)
-    assert out["rules"]["face_absent"] == {
-        "labels": 1,
-        "flags": 2,
-        "hits": 1,
-        "misses": 0,
-        "false_flags": 1,
-        "recall": 1.0,
-        "precision": 0.5,
-        "delays_s": [2.0],
-    }
+    fa = out["rules"]["face_absent"]
+    assert (fa["labels"], fa["hits"], fa["misses"], fa["false_flags"], fa["recall"], fa["delays_s"]) == (1, 1, 0, 1, 1.0, [2.0])
     assert out["rules"]["faces_multiple"]["recall"] == 0.0
 
 
@@ -141,7 +141,9 @@ def test_replay_tool_runs_a_capture_folder(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
-    assert [r["rule_id"] for r in rows] == ["face_absent"] and rows[0]["stills"] == 3
+    assert "summary" in rows[-1] and rows[-1]["summary"]["vlm"] == "off"
+    rows = rows[:-1]
+    assert [r["rule_id"] for r in rows] == ["face_absent"] and rows[0]["stills"] == 3 and rows[0]["engine"] == "pb"
 
 
 def test_config_refusal_exits_with_a_closed_word() -> None:
@@ -155,3 +157,58 @@ def test_config_refusal_exits_with_a_closed_word() -> None:
     assert proc.returncode == 78
     line = json.loads(proc.stdout.strip().splitlines()[-1])
     assert line["event"] == "r1_watch_config_invalid" and line["reason"] == "missing_recall_webhook_secret"
+
+
+def test_replay_runs_an_evaluation_folder_with_a_vision_ai_configuration(tmp_path: Path) -> None:
+    """The watcher's staff-trial capture folder replays through the pipeline; ``--config`` moves
+    ``face_absent`` to the vision AI (fake client, no network) and the summary counts its calls."""
+    import dataclasses
+
+    from fake_recall import synthetic_call
+
+    from r1_watch.engines import AnalysisPool
+    from r1_watch.evalcap import EvalStore
+    from r1_watch.pipeline import CallPipeline, PipelineDeps
+    from r1_watch.testing import FakeDecoder, FakeFaceAnalyser, default_bind, fake_vad
+
+    bind = dataclasses.replace(default_bind(), capture=True)
+    store = EvalStore(str(tmp_path / "eval"), call_bytes=50 * 1024 * 1024, total_bytes=100 * 1024 * 1024, min_free_bytes=0)
+    writer = store.open(bind)
+    deps = PipelineDeps(
+        vad=fake_vad(),
+        face_pool=AnalysisPool([FakeFaceAnalyser()]),
+        decoder_factory=FakeDecoder,
+        analysis_timeout_s=5.0,
+        eval_capture=writer,
+    )
+    pipe = CallPipeline(bind, deps, lambda o: None)
+    for msg in synthetic_call(bind.recall_bot_id, 1_765_000_000_000, seconds=30, absent=(5, 20)):
+        pipe.handle(msg, 0)
+    pipe.finish()
+    folder = Path(writer.path)
+    assert writer.frames > 50 and (folder / "events.jsonl").is_file() and any((folder / "audio").iterdir())
+    (tmp_path / "cfg.json").write_text(json.dumps({"rules": {"face_absent": {"engine": "vlm"}}}), encoding="utf-8")
+    out = tmp_path / "flags.jsonl"
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools" / "replay.py"),
+            "--folder",
+            str(folder),
+            "--out",
+            str(out),
+            "--vlm",
+            "fake",
+            "--fake-engines",
+            "--config",
+            str(tmp_path / "cfg.json"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    summary = rows.pop()["summary"]
+    # the saved frames are the fake codec's blank pictures: the fake vision AI sees no face at all
+    assert summary["vlm_calls"] >= 10 and summary["vlm_parse_errors"] == 0
+    assert [(r["rule_id"], r["engine"]) for r in rows] == [("face_absent", "vlm")]

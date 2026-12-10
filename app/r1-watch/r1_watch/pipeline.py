@@ -116,6 +116,11 @@ class PipelineDeps:
     voice_engine_word: str = "none"
     #: the temporary capture writer (design 1.3); None = no capture for this call
     capture: CallCapture | None = None
+    #: the evaluation capture (staff-trial calls with ``capture: true`` only; ``evalcap.py``)
+    eval_capture: Any = None
+    #: evaluation only (``tools/replay.py``): every whole-frame sample of a watched camera is shown
+    #: to this hook as (participant id, frame, excluded word) - the vision-AI engine's input
+    frame_tap: Any = None
 
 
 @dataclass
@@ -175,6 +180,9 @@ class CallPipeline:
         self.after = AfterChecks()
         self._interviewer_runs: deque[VoicedRun] = deque(maxlen=1024)
         self.capture = deps.capture if bind.video else None
+        if self.capture is not None:
+            for row in bind.candidate_map:  # the map from before this socket (a reconnect)
+                self.capture.role(row.participant_id, row.role, row.at_ms)
         self._people: dict[int, _Participant] = {}
         self._interviewer: AudioFeeder | None = None
         self._interviewer_last_run_end: int | None = None
@@ -203,8 +211,15 @@ class CallPipeline:
         self.tracker.set_bot_participant(bind.bot_participant_id)
 
     def _rule(self, rule_id: str) -> RuleSettings | None:
+        """An enabled rule's settings. A rule set to ``vlm`` or ``pb_vlm_confirm`` runs its
+        purpose-built engine live (the vision AI is used in the evaluation and after the call;
+        ``vlm_live_fallbacks`` counts the rules this applied to)."""
         settings = self.bind.rules.get(rule_id)
-        return settings if settings is not None and settings.enabled and settings.engine != "vlm" else None
+        return settings if settings is not None and settings.enabled else None
+
+    @property
+    def vlm_live_fallbacks(self) -> int:
+        return sum(1 for s in self.bind.rules.values() if s.enabled and s.engine in ("vlm", "pb_vlm_confirm"))
 
     # ── messages ────────────────────────────────────────────────────────
 
@@ -241,6 +256,8 @@ class CallPipeline:
             self.invalid_messages += 1
             return None
         self.media_now = t_ms if self.media_now is None else max(self.media_now, t_ms)
+        if self.capture is not None:
+            self.capture.mark(t_ms)
         # Rule time is media time: tick on media progress, whatever speed the messages arrive at
         # (a replay and a live call behave the same). The session also ticks on the wall clock.
         if self._last_tick_media is None or self.media_now - self._last_tick_media >= TICK_MEDIA_MS:
@@ -249,6 +266,10 @@ class CallPipeline:
             self._on_video(pid, is_host, inner, t_ms, wall_ms)
         elif event == "audio_separate_raw.data":
             self._on_audio(pid, is_host, inner, t_ms)
+        if self.deps.eval_capture is not None and event.startswith("participant_events."):
+            self.deps.eval_capture.event(event, pid, is_host, is_bot, t_ms)
+        if event == "video_separate_h264.data":
+            pass
         elif event == "participant_events.join":
             self._emit_tracker(
                 self.tracker.on_join(
@@ -371,10 +392,14 @@ class CallPipeline:
             return
         self.frames_analysed += 1
         self.busy_ms += busy
+        if self.deps.eval_capture is not None:
+            self.deps.eval_capture.frame(person.pid, frame)
         person.last_any_t = frame.t_ms
         if full_due:
             person.last_full_t = frame.t_ms
         self._on_face_sample(person, frame, sample)
+        if full_due and self.deps.frame_tap is not None:
+            self.deps.frame_tap(person.pid, frame, self._excluded(person))
 
     def _on_face_sample(self, person: _Participant, frame: DecodedFrame, sample: FaceSample) -> None:
         present = [f for f in sample.faces if is_present(f)]
@@ -460,7 +485,11 @@ class CallPipeline:
         if pcm is None:
             self.invalid_messages += 1
             return
+        if self.deps.eval_capture is not None and pid is not None:
+            self.deps.eval_capture.audio("bot" if pid == self.tracker.bot_participant_id else f"p{pid}", t_ms, pcm)
         if pid is not None and pid == self.tracker.bot_participant_id:
+            if self.capture is not None:
+                self.capture.energy("bot", t_ms, pcm)
             if self._interviewer is None:
                 hook = self.identity.on_bot_frame if self.deps.voice_embedder is not None else None
                 self._interviewer = AudioFeeder(self.deps.vad, on_frame=hook)
@@ -473,6 +502,8 @@ class CallPipeline:
         person = self._person(pid, is_host)
         if person is None:
             return
+        if self.capture is not None and person.pid in self.tracker.analysis_targets():
+            self.capture.energy(f"p{person.pid}", t_ms, pcm)  # an envelope for the offset (design 1.7)
         if person.feeder is None:
             hook = None
             if self.deps.voice_embedder is not None:
@@ -575,6 +606,8 @@ class CallPipeline:
             self._sink(AfterCheckOut(result))
         if self.capture is not None:
             self.capture.close()
+        if self.deps.eval_capture is not None:
+            self.deps.eval_capture.close()
 
     # ── after-checks (addendum A6) ──────────────────────────────────────
 
@@ -646,6 +679,8 @@ class CallPipeline:
         for out in outputs:
             if isinstance(out, MapWrite):
                 self._sink(MapOut(out))
+                if self.capture is not None:
+                    self.capture.role(out.participant_id, out.role, out.at_ms)
                 if out.role == "candidate":
                     self.identity.set_candidate(out.participant_id, out.at_ms)
                 elif out.role == "provisional":

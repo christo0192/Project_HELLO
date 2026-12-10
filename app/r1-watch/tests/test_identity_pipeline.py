@@ -201,7 +201,12 @@ def test_capture_is_a_stream_copy_of_the_candidates_own_packets(tmp_path: Path) 
     drive(pipe, msgs)
     folder = next((tmp_path / "cap").iterdir())
     names = sorted(p.name for p in folder.iterdir())
-    assert names == ["meta.json", "p101-webcam.h264", "p101-webcam.idx"]  # the other guest is not captured
+    # the other guest is not captured; B3 adds the candidate's energy envelope (no audio), the map
+    # rows (compose keeps only the candidate) and the socket's session span
+    assert names == ["meta.json", "p101-webcam.h264", "p101-webcam.idx", "p101.nrg", "roles.jsonl", "sessions.jsonl"]
+    roles = [json.loads(line) for line in (folder / "roles.jsonl").read_text().splitlines()]
+    assert {r["p"] for r in roles if r["role"] == "candidate"} == {101} and all(set(r) == {"p", "role", "t"} for r in roles)
+    assert len((folder / "p101.nrg").read_bytes()) % 16 == 0
     sent = b"".join(
         __import__("base64").b64decode(m["data"]["data"]["buffer"])
         for m in msgs
@@ -232,6 +237,7 @@ def test_nothing_biometric_is_written_to_disk_or_logged(tmp_path: Path, monkeypa
     assert saved == []
     files = sorted(str(p.relative_to(tmp_path)).replace(os.sep, "/") for p in tmp_path.rglob("*") if p.is_file())
     allowed = {"meta.json", "p101-webcam.h264", "p101-webcam.idx", "p102-webcam.h264", "p102-webcam.idx"}
+    allowed |= {"p101.nrg", "p102.nrg", "bot.nrg", "roles.jsonl", "sessions.jsonl"}  # envelopes and map rows (B3)
     assert files and all(f.startswith("cap/") and f.rsplit("/", 1)[1] in allowed for f in files), files
     for out in outs:
         measured = getattr(getattr(out, "episode", None), "measured", {}) or {}

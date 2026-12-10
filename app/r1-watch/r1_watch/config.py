@@ -57,6 +57,18 @@ class Settings:
     capture_total_mb: int = 4096
     capture_min_free_mb: int = 1024
     capture_hold_s: float = 10800.0
+    #: post-call and compose jobs: downloads and the composite live here while a job runs
+    job_dir: str = "/tmp/r1-watch-jobs"
+    #: evaluation capture (staff-trial bookings with ``capture: true`` only; design 12.1)
+    eval_dir: str = "/tmp/r1-watch-eval"
+    eval_call_mb: int = 1536
+    eval_total_mb: int = 8192
+    eval_days: int = 30
+    #: vision-AI engine (evaluation; off unless the optional key is set)
+    gemini_key: str = field(default="", repr=False)
+    vlm_model: str = "gemini-3.1-flash-lite"
+    vlm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    vlm_max_calls: int = 400
 
 
 def _url_ok(url: str, *, allow_loopback_http: bool) -> bool:
@@ -134,6 +146,17 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if voice_engine not in ("ecapa", "redimnet2"):
         raise ConfigError("invalid_voice_engine")
     capture_dir = env.get("R1_WATCH_CAPTURE_DIR", "/tmp/r1-watch-capture").strip() or "/tmp/r1-watch-capture"
+    job_dir = env.get("R1_WATCH_JOB_DIR", "/tmp/r1-watch-jobs").strip() or "/tmp/r1-watch-jobs"
+    eval_dir = env.get("R1_WATCH_EVAL_DIR", "/tmp/r1-watch-eval").strip() or "/tmp/r1-watch-eval"
+    gemini_key = env.get("R1_WATCH_GEMINI_API_KEY", "").strip()
+    if gemini_key and (len(gemini_key) < 20 or len(gemini_key) > 512 or any(c.isspace() for c in gemini_key)):
+        raise ConfigError("invalid_gemini_key")
+    vlm_model = env.get("R1_WATCH_VLM_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
+    if not _BUILD_RE.match(vlm_model):
+        raise ConfigError("invalid_vlm_model")
+    vlm_base = env.get("R1_WATCH_VLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/").strip()
+    if not _url_ok(vlm_base.rstrip("/"), allow_loopback_http=True):
+        raise ConfigError("invalid_vlm_base_url")
     return Settings(
         recall_key=recall_key,
         service_secret=service,
@@ -152,6 +175,15 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         capture_total_mb=_int_setting(env, "R1_WATCH_CAPTURE_TOTAL_MB", 4096, 64, 65536),
         capture_min_free_mb=_int_setting(env, "R1_WATCH_CAPTURE_MIN_FREE_MB", 1024, 0, 65536),
         capture_hold_s=float(_int_setting(env, "R1_WATCH_CAPTURE_HOLD_S", 10800, 0, 86400)),
+        job_dir=job_dir,
+        eval_dir=eval_dir,
+        eval_call_mb=_int_setting(env, "R1_WATCH_EVAL_CALL_MB", 1536, 16, 16384),
+        eval_total_mb=_int_setting(env, "R1_WATCH_EVAL_TOTAL_MB", 8192, 64, 262144),
+        eval_days=_int_setting(env, "R1_WATCH_EVAL_DAYS", 30, 1, 30),
+        gemini_key=gemini_key,
+        vlm_model=vlm_model,
+        vlm_base_url=vlm_base,
+        vlm_max_calls=_int_setting(env, "R1_WATCH_VLM_MAX_CALLS", 400, 1, 5000),
     )
 
 

@@ -9,6 +9,11 @@
 - ``stale_epoch`` closes the socket (another machine owns the booking) and drops the queue;
   ``erased`` drops everything for the booking; a refused or invalid start drops its later
   ``end`` and stills.
+- ``no_session`` (contracts v1.4 R14: the attempt is not bound yet) holds the item at the head until
+  ``session_known()`` is called (the session does it after a bind that returns a ``session_id``),
+  re-trying at most every 60 s meanwhile; held items are dropped (counted) when the call ends and the
+  attempt never bound. ``no_recording`` on a still drops that still only. ``unknown_job`` (a
+  post-call job the API does not know) stops delivery and sets ``unknown_job``.
 - The queue is bounded (``max_ops``); when full, stills go first, then the oldest operation.
 """
 
@@ -78,6 +83,9 @@ class FlagOutbox:
         self.stills_failed = 0
         self.erased = False
         self.stale = False
+        self.unknown_job = False
+        self.no_session_held = 0
+        self._session_known = False
         self._task: asyncio.Task[None] | None = None
 
     # ── producer side ───────────────────────────────────────────────────
@@ -127,6 +135,11 @@ class FlagOutbox:
             return False
         return not self._ops
 
+    def session_known(self) -> None:
+        """A bind returned a ``session_id``: items held for ``no_session`` go out now."""
+        self._session_known = True
+        self._wake.set()
+
     def stop(self) -> None:
         self._stopped = True
         self._wake.set()
@@ -155,6 +168,25 @@ class FlagOutbox:
                 return
             op = self._ops[0]
             outcome = await self._deliver(op)
+            if outcome == "no_session":
+                self.no_session_held += 1
+                if self._closed_at is not None:
+                    self._log.warn("r1_watch_flag_dropped", reason="no_session", count=len(self._ops))
+                    self._drop_all()
+                    return
+                self._session_known = False
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=RETRY_MAX_S)
+                except TimeoutError:
+                    pass
+                continue
+            if outcome == "unknown_job":
+                self.unknown_job = True
+                self._log.warn("r1_watch_api_error", op=op.kind, outcome=outcome)
+                self._drop_all()
+                self._stopped = True
+                return
             if outcome == "transient":
                 self._wake.clear()
                 try:

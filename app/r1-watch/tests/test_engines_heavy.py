@@ -170,3 +170,42 @@ def test_the_real_pipeline_flags_an_empty_room() -> None:
     absent = [r for r in rows if r["rule_id"] == "face_absent"]
     assert len(absent) == 1 and absent[0]["started_ms"] == T0 and absent[0]["stills"] >= 1
     assert os.environ.get("R1_WATCH_REQUIRE_HEAVY") in (None, "", "0", "1")
+
+
+def test_the_real_postcall_pass_flags_an_empty_room_with_mediapipe_and_silero(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """B3: the post-call pass through ``tools/replay.py --postcall`` with the real engines on a
+    synthetic stored file (12 s, no face, H.264 + AAC) and a synthetic worker OGG."""
+    import json
+    import subprocess
+    import sys
+
+    from conftest import ROOT
+    from media_helpers import make_mp4, make_ogg, picture, silence, tone
+
+    make_mp4(str(tmp_path / "v.mp4"), 12, lambda t: picture(640, 360, [], bg=(120, 110, 100)), size=(640, 360), audio=tone(12, amp=0.02))
+    make_ogg(str(tmp_path / "a.ogg"), silence(12), tone(12, amp=0.05))
+    out = tmp_path / "flags.jsonl"
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools" / "replay.py"),
+            "--postcall",
+            "--video",
+            str(tmp_path / "v.mp4"),
+            "--audio",
+            str(tmp_path / "a.ogg"),
+            "--recording-started-at",
+            "2026-12-14T09:30:00.000Z",
+            "--model-dir",
+            str(model_dir()),
+            "--out",
+            str(out),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    summary = rows.pop()["summary"]
+    assert [r["rule_id"] for r in rows] == ["face_absent"] and rows[0]["origin"] == "post_call" and rows[0]["stills"] >= 1
+    assert summary["video_s"] >= 10 and summary["audio_s"] == 12 and summary["source"] == "file"

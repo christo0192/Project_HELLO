@@ -167,6 +167,12 @@ class LiveSession:
             self._inbound._cond.notify()
         await asyncio.to_thread(self._thread.join, FINISH_BACKLOG_S + 5)
         self._flush_pending()
+        if self._pipeline.vlm_live_fallbacks:
+            # rules set to a vision-AI engine ran purpose-built live (the vision AI is evaluation-only)
+            self._log.info("r1_watch_vlm_fallback", rules=self._pipeline.vlm_live_fallbacks, live=True)
+        ev = self._pipeline.deps.eval_capture
+        if ev is not None and ev.capped:
+            self._log.warn("r1_watch_eval_capture_capped", frames=ev.frames)
         cap = self._pipeline.capture
         if cap is not None and cap.capped:
             self._log.warn("r1_watch_capture_capped", packets=cap.packets)
@@ -395,6 +401,8 @@ class LiveSession:
             bind = dataclasses.replace(bind, rules=self.bind.rules)
             had_session = self.bind.session_id is not None
             self.bind = bind
+            if bind.session_id is not None:
+                self.outbox.session_known()
             self._inbound.put("rebind", bind, 0)
             self.add_interventions(self._feed.extract(bind))
             if not had_session:

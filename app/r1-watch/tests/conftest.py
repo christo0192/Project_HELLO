@@ -4,6 +4,7 @@ Tests that need native engines or real model files carry one of three markers:
 
 - ``heavy``: MediaPipe, ONNX Runtime, PyAV and the B1 model files;
 - ``identity_face``: ONNX Runtime and AuraFace-v1's ``glintr100.onnx``;
+- ``media``: PyAV (B3: post-call and compose on synthetic media made in the tests);
 - ``identity_voice``: ONNX Runtime and BOTH exported speaker models with their sidecars
   (``voice_ecapa.*``, ``voice_redimnet2.*``; made by ``tools/export_voice_models.py``, which needs
   PyTorch and therefore runs only in CI and in the image build).
@@ -30,6 +31,9 @@ NEEDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "heavy": (("mediapipe", "onnxruntime", "av", "cv2"), ("face_landmarker.task", "blaze_face_short_range.tflite", "silero_vad.onnx")),
     "identity_face": (("onnxruntime",), ("glintr100.onnx",)),
     "identity_voice": (("onnxruntime",), ("voice_ecapa.onnx", "voice_ecapa.json", "voice_redimnet2.onnx", "voice_redimnet2.json")),
+    # PyAV only (with its bundled libx264, Opus and AAC encoders): the post-call and compose tests
+    # make their own small synthetic media
+    "media": (("av",), ()),
 }
 # kept for older imports
 HEAVY_PACKAGES = NEEDS["heavy"][0]

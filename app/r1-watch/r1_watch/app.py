@@ -91,6 +91,33 @@ def load_engines(settings: Settings, engines: EngineSet) -> None:
             threading.Event().wait(5.0 * attempt)
 
 
+def job_deps_factory(settings: Settings, engines: EngineSet):  # type: ignore[no-untyped-def]
+    """Post-call and compose jobs: shared engines, plus one face analyser per job (the live pool is
+    never borrowed, so a job cannot slow a live call's analysis)."""
+    from .engines.face import MediaPipeFaceAnalyser
+    from .postcall import JobDeps
+    from .stills import JpegStillEncoder
+
+    encoder = JpegStillEncoder()
+
+    def make() -> JobDeps | None:
+        if engines.vad is None:
+            return None
+        return JobDeps(
+            vad=engines.vad,
+            make_face_analyser=lambda: MediaPipeFaceAnalyser(settings.model_dir),
+            still_encoder=encoder,
+            voice_embedder=engines.voice_embedder,
+            face_embedder=engines.face_embedder,
+            face_cropper=engines.face_cropper,
+            voice_engine_word=engines.voice_engine,
+            vlm=engines.vlm,
+            work_root=settings.job_dir,
+        )
+
+    return make
+
+
 def real_deps_factory(engines: EngineSet):  # type: ignore[no-untyped-def]
     from .media import pyav_decoder_factory
     from .stills import JpegStillEncoder
@@ -123,7 +150,21 @@ async def serve(settings: Settings) -> str:
         min_free_bytes=settings.capture_min_free_mb * 1024 * 1024,
         hold_s=settings.capture_hold_s,
     )
-    watcher = Watcher(settings, engines, real_deps_factory(engines), log, capture=capture)
+    from .engines.vlm import build_engine
+    from .evalcap import EvalStore
+
+    engines.vlm = build_engine(settings.gemini_key, settings.vlm_model, settings.vlm_base_url)
+    log.info("r1_watch_vlm_fallback" if not engines.vlm.configured else "r1_watch_vlm_call", configured=engines.vlm.configured)
+    evals = EvalStore(
+        settings.eval_dir,
+        call_bytes=settings.eval_call_mb * 1024 * 1024,
+        total_bytes=settings.eval_total_mb * 1024 * 1024,
+        days=settings.eval_days,
+        min_free_bytes=settings.capture_min_free_mb * 1024 * 1024,
+    )
+    watcher = Watcher(
+        settings, engines, real_deps_factory(engines), log, capture=capture, job_deps=job_deps_factory(settings, engines), evals=evals
+    )
     app = watcher.build_app()
     runner = web.AppRunner(app, access_log=None, handle_signals=False)
     await runner.setup()

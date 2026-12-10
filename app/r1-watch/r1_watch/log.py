@@ -77,6 +77,12 @@ EVENTS = frozenset(
         "r1_watch_postcall_done",
         "r1_watch_postcall_failed",
         "r1_watch_vlm_call",
+        "r1_watch_vlm_fallback",
+        "r1_watch_postcall_accepted",
+        "r1_watch_compose_accepted",
+        "r1_watch_eval_capture_capped",
+        "r1_watch_eval_swept",
+        "r1_watch_jobs_swept",
         "r1_watch_log_invalid",
     }
 )

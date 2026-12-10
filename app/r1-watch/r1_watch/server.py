@@ -11,7 +11,12 @@ Routes:
 - ``GET /v1/recall/<booking_id>/`` websocket: rate limit -> Recall signature (empty payload, +-5 min)
   -> lowercase UUID -> engines ready -> capacity (12) -> bind (new socket, epoch fence) -> upgrade
 - ``POST /v1/capture/delete`` (bearer): deletes the booking's temporary capture (idempotent)
-- ``/v1/postcall*`` and ``/v1/compose*`` (bearer): 501 ``{"error":"not_built"}``
+- ``GET /v1/capture/<booking_id>`` (bearer; PROPOSED): what this machine holds for the booking, so
+  the API can route a compose job to the holder with ``fly-force-instance-id``
+- ``POST /v1/postcall`` -> 202 ``{"job_id"}``; ``GET /v1/postcall/<job_id>`` (bearer; contracts 4.4)
+- ``POST /v1/compose`` -> 202 ``{"job_id"}``; ``GET /v1/compose/<job_id>`` (bearer; contracts 4.5)
+  Jobs are idempotent on ``job_id`` and run one at a time; an unknown job id is 404 ``not_found``
+  (a machine stop forgets jobs: the API then starts a new one).
 Inbound bearer: ``R1_WATCH_INBOUND_SECRET``, constant time; a mismatch is 401 with no body.
 """
 
@@ -19,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -32,13 +38,14 @@ from .capture import CaptureStore
 from .config import Settings
 from .contracts import UUID_RE, BindInfo, BindParseError, parse_bind
 from .engines import EngineSet
+from .jobs import JobRegistry
 from .log import StructuredLogger
 from .pipeline import PipelineDeps
 from .security import FailureLimiter, bearer_ok
 from .session import LiveSession
 from .signature import SIGNATURE_HEADER_NAMES, headers_from_multidict, verify
 
-MAX_BODY_BYTES = 64 * 1024
+MAX_BODY_BYTES = 1024 * 1024  # a compose body lists up to a few hundred presigned part URLs
 HEARTBEAT_S = 30.0
 WAKE_FRESH_S = 15 * 60
 SHUTDOWN_DRAIN_S = 120.0
@@ -110,8 +117,15 @@ class Watcher:
         limiter: FailureLimiter | None = None,
         lifecycle: Lifecycle | None = None,
         capture: CaptureStore | None = None,
+        job_deps: Callable[[], Any] | None = None,
+        evals: Any = None,
     ) -> None:
+        #: the evaluation capture store (staff-trial calls only); None = off
+        self.evals = evals
         self.settings = settings
+        #: builds the post-call / compose job dependencies once the engines are ready (None = off)
+        self._job_deps = job_deps
+        self.jobs: JobRegistry | None = None
         self.engines = engines
         self._deps_factory = deps_factory
         self.log = log
@@ -142,10 +156,11 @@ class Watcher:
         app.router.add_get("/v1/ready", self.ready)
         app.router.add_get("/v1/recall/{booking_id}/", self.recall_ws)
         app.router.add_post("/v1/capture/delete", self.capture_delete)
-        app.router.add_post("/v1/postcall", self.not_built)
-        app.router.add_get("/v1/postcall/{job_id}", self.not_built)
-        app.router.add_post("/v1/compose", self.not_built)
-        app.router.add_get("/v1/compose/{job_id}", self.not_built)
+        app.router.add_get("/v1/capture/{booking_id}", self.capture_status)
+        app.router.add_post("/v1/postcall", self.postcall_post)
+        app.router.add_get("/v1/postcall/{job_id}", self.postcall_get)
+        app.router.add_post("/v1/compose", self.compose_post)
+        app.router.add_get("/v1/compose/{job_id}", self.compose_get)
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
         return app
@@ -164,9 +179,12 @@ class Watcher:
     async def _on_startup(self, app: web.Application) -> None:
         self.http = aiohttp.ClientSession(auto_decompress=True)
         self.api = ApiClient(self.settings.api_url, self.settings.service_secret, self.http)
+        self.jobs = JobRegistry(self.log)
         self._tasks.append(asyncio.get_running_loop().create_task(self._live_loop()))
 
     async def _on_cleanup(self, app: web.Application) -> None:
+        if self.jobs is not None:
+            await self.jobs.shutdown()
         for task in self._tasks:
             task.cancel()
         if self.http is not None:
@@ -205,10 +223,92 @@ class Watcher:
             }
         )
 
-    async def not_built(self, request: web.Request) -> web.Response:
+    # ── jobs (contracts 4.4 and 4.5) ────────────────────────────────────
+
+    async def _json_body(self, request: web.Request) -> tuple[Any, web.Response | None]:
+        try:
+            return await request.json(), None
+        except (ValueError, UnicodeDecodeError):
+            return None, web.json_response({"error": "invalid_request", "field": "body"}, status=400)
+
+    def _job_context(self) -> Any:
+        from .postcall import JobContext
+
+        if self._job_deps is None or not self.engines.ready or self.shutting_down or self.api is None:
+            return None
+        deps = self._job_deps()
+        if deps is None:
+            return None
+        return JobContext(self.http, self.api, self.settings.allowed_hosts, self.capture, deps, self.log)
+
+    async def _submit(self, request: web.Request, kind: str) -> web.Response:
+        from .compose import COMPOSE_DEADLINE_S, parse_compose, run_compose
+        from .postcall import POSTCALL_DEADLINE_S, RequestError, parse_postcall, run_postcall
+
         if not self._authorized(request):
             return web.Response(status=401)
-        return web.json_response({"error": "not_built"}, status=501)
+        body, bad = await self._json_body(request)
+        if bad is not None:
+            return bad
+        try:
+            req = parse_postcall(body) if kind == "postcall" else parse_compose(body)
+        except RequestError as exc:
+            return web.json_response({"error": "invalid_request", "field": exc.field if _safe_field(exc.field) else "body"}, status=400)
+        assert self.jobs is not None
+        existing = self.jobs.get(req.job_id, kind)
+        if existing is not None:  # a client retry: the same job, never a second run
+            return web.json_response({"job_id": req.job_id}, status=202)
+        ctx = self._job_context()
+        if ctx is None:
+            return web.json_response({"error": "not_ready"}, status=503, headers={"Retry-After": "10"})
+        if kind == "postcall":
+            job, outcome = self.jobs.submit(req.job_id, kind, lambda job: run_postcall(job, req, ctx), POSTCALL_DEADLINE_S)
+        else:
+            job, outcome = self.jobs.submit(req.job_id, kind, lambda job: run_compose(job, req, ctx), COMPOSE_DEADLINE_S)
+        if outcome == "conflict":
+            return web.json_response({"error": "job_conflict"}, status=409)
+        if outcome == "full":
+            return web.json_response({"error": "busy"}, status=503, headers={"Retry-After": "60"})
+        self.lifecycle.touch()
+        self.log.info(f"r1_watch_{kind}_accepted", queued=self.jobs.queued())
+        return web.json_response({"job_id": req.job_id}, status=202)
+
+    async def _status(self, request: web.Request, kind: str) -> web.Response:
+        from .compose import compose_status_body
+        from .postcall import status_body
+
+        if not self._authorized(request):
+            return web.Response(status=401)
+        job_id = request.match_info.get("job_id", "")
+        job = self.jobs.get(job_id, kind) if self.jobs is not None and UUID_RE.match(job_id) else None
+        if job is None:
+            return web.json_response({"error": "not_found"}, status=404)
+        body = status_body(job, job.result) if kind == "postcall" else compose_status_body(job, job.result)
+        return web.json_response(body, headers={"Cache-Control": "no-store"})
+
+    async def postcall_post(self, request: web.Request) -> web.Response:
+        return await self._submit(request, "postcall")
+
+    async def postcall_get(self, request: web.Request) -> web.Response:
+        return await self._status(request, "postcall")
+
+    async def compose_post(self, request: web.Request) -> web.Response:
+        return await self._submit(request, "compose")
+
+    async def compose_get(self, request: web.Request) -> web.Response:
+        return await self._status(request, "compose")
+
+    async def capture_status(self, request: web.Request) -> web.Response:
+        """PROPOSED (B3 report): which machine holds a booking's capture, and how complete it is."""
+        if not self._authorized(request):
+            return web.Response(status=401)
+        booking_id = request.match_info.get("booking_id", "")
+        if not UUID_RE.match(booking_id):
+            return web.json_response({"error": "not_found"}, status=404)
+        held: dict[str, Any] = {"held": False}
+        if self.capture is not None:
+            held = await asyncio.to_thread(self.capture.status, booking_id)
+        return web.json_response({**held, "machine": self.settings.machine_id}, headers={"Cache-Control": "no-store"})
 
     async def capture_delete(self, request: web.Request) -> web.Response:
         if not self._authorized(request):
@@ -312,6 +412,8 @@ class Watcher:
         deps = self._deps_factory(bind)
         if self.capture is not None and bind.video and deps.capture is None:
             deps.capture = self.capture.open(booking_id)
+        if self.evals is not None and bind.capture and deps.eval_capture is None:
+            deps.eval_capture = await asyncio.to_thread(self.evals.open, bind)
         session = LiveSession(
             bind,
             deps=deps,
@@ -370,16 +472,46 @@ class Watcher:
     def busy(self) -> bool:
         if bool(self.sockets) or self._reserved > 0 or any(s.outbox.busy for s in self._draining):
             return True
+        if self.jobs is not None and self.jobs.busy:
+            return True
         # A capture the recording lane has not decided on yet would be lost with the machine
         # (ephemeral disk): hold the idle exit for up to the capture hold time.
         return self.capture is not None and self.capture.undecided() > 0
 
     def sweep_captures(self) -> None:
-        if self.capture is None:
+        if self.capture is not None:
+            removed = self.capture.sweep()
+            if removed:
+                self.log.info("r1_watch_capture_swept", removed=removed)
+        if self.evals is not None:
+            removed = self.evals.sweep()
+            if removed:
+                self.log.info("r1_watch_eval_swept", removed=removed)
+        self._sweep_jobs()
+
+    def _sweep_jobs(self) -> None:
+        """Job folders left by a crash (a running job always removes its own)."""
+        import shutil
+
+        root = self.settings.job_dir
+        if self.jobs is not None and self.jobs.busy:
             return
-        removed = self.capture.sweep()
+        try:
+            names = os.listdir(root)
+        except OSError:
+            return
+        removed = 0
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                if time.time() - os.path.getmtime(path) < 3600:  # a job that may have just started
+                    continue
+            except OSError:
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            removed += 1
         if removed:
-            self.log.info("r1_watch_capture_swept", removed=removed)
+            self.log.info("r1_watch_jobs_swept", removed=removed)
 
     async def poll_live(self) -> None:
         assert self.api is not None

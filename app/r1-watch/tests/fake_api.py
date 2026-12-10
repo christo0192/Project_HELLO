@@ -115,6 +115,14 @@ class FakeApi:
         #: a fixed flag8 per rule id (so a test can name a spoken line before the flag exists)
         self.flag8_for_rule: dict[str, str] = {}
         self.unknown_field_errors = 0
+        #: contracts v1.4 R15: post-call jobs the API started (job ids); post_call flags of others
+        #: get 409 unknown_job
+        self.jobs: set[str] = set()
+        #: contracts v1.4 R14: these paths answer 409 no_session while the attempt is "not bound"
+        self.no_session: set[str] = set()
+        #: still-url answers 409 no_recording
+        self.no_recording = False
+        self.post_call_dets: set[str] = set()
         self.base_url = ""
         self.changed = asyncio.Event()
 
@@ -185,6 +193,21 @@ class FakeApi:
         booking = body.get("booking_id")
         if booking not in self.known:
             return web.json_response({"error": "not_found"}, status=404)
+        if path in self.no_session:
+            return web.json_response({"error": "no_session"}, status=409)
+        post_call = body.get("origin") == "post_call" or (
+            path.startswith("/flags/still") and body.get("detection_id") in self.post_call_dets
+        )
+        if post_call:
+            if body.get("epoch") != 0:
+                return web.json_response({"error": "invalid_request", "field": "epoch"}, status=400)
+            if path == "/flags":
+                if body.get("job_id") not in self.jobs:
+                    return web.json_response({"error": "unknown_job"}, status=409)
+                self.post_call_dets.add(body["detection_id"])
+            return self._answer(path, body)
+        if "job_id" in body:
+            return web.json_response({"error": "invalid_request", "field": "job_id"}, status=400)
         if path == "/bind":
             # ruling R1: exactly one of new_socket: true or epoch
             if ("new_socket" in body) == ("epoch" in body) or ("new_socket" in body and body["new_socket"] is not True):
@@ -196,6 +219,9 @@ class FakeApi:
             return web.json_response(self._bind_body(booking))
         if body.get("epoch") != self.epochs.get(booking):
             return web.json_response({"error": "stale_epoch"}, status=409)
+        return self._answer(path, body)
+
+    def _answer(self, path: str, body: dict[str, Any]) -> web.Response:
         if path == "/candidate-map":
             self.maps.append(body)
             return web.json_response({"ok": True})
@@ -212,6 +238,8 @@ class FakeApi:
             self.ends.append(body)
             return web.json_response({"lexy": "none"})
         if path == "/flags/still-url":
+            if self.no_recording:
+                return web.json_response({"error": "no_recording"}, status=409)
             key = (body["detection_id"], body["n"])
             self.pending_sha[key] = body["sha256"]
             return web.json_response({"put_url": f"{self.base_url}/r2/{key[0]}/{key[1]}", "headers": {"content-type": "image/jpeg"}})

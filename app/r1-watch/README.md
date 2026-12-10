@@ -34,8 +34,13 @@ Rules run live: `face_absent`, `faces_multiple`, `still_face_in_view`,
 `head_turned_while_speaking`, `eyes_away_while_speaking`, `speech_without_lip_movement`,
 `other_participant_speech`, `candidate_unclear` (task B1) and the same-person rules
 `voice_mismatch`, `face_mismatch`, `identity_after_rejoin` (task B2). Thresholds come from bind
-(contracts section 7 defaults when missing or invalid). The post-call pass and compose are later
-tasks: `/v1/postcall*` and `/v1/compose*` answer `501 {"error":"not_built"}`.
+(contracts section 7 defaults when missing or invalid). Task B3 adds the post-call pass, the
+candidate-only composite, the vision-AI engine for the evaluation, the evaluation capture and the
+replay / score tools (sections below).
+
+A rule set to `vlm` or `pb_vlm_confirm` runs its purpose-built engine LIVE (logged as
+`r1_watch_vlm_fallback` with the rule count): the vision AI is used only after the call and in the
+evaluation tools (see "Vision-AI engine").
 
 ## Same-person checks (task B2)
 
@@ -133,12 +138,181 @@ candidate's (and any provisional id's) webcam and screen-share H.264, from the f
 Caps: `R1_WATCH_CAPTURE_CALL_MB` (768), `R1_WATCH_CAPTURE_TOTAL_MB` (4096) and a free-disk floor
 `R1_WATCH_CAPTURE_MIN_FREE_MB` (1024); past a cap the call's capture stops and keeps what it has.
 `POST /v1/capture/delete` deletes it (idempotent, also stops a live writer); a sweeper deletes
-anything older than 24 h at start and on every idle tick. Nothing is uploaded (compose is task B3).
+anything older than 24 h at start and on every idle tick. Nothing is uploaded except a composite
+made from it (below).
+
+Bookkeeping added in B3 (all in the same folder, nothing biometric):
+- `roles.jsonl`: every candidate-map write of the call (`{"p","role","t"}`), so a compose job keeps
+  only the ids that ended as `candidate`;
+- `sessions.jsonl`: the media span each socket saw (`{"from","to"}`); `complete` = no gap of 10 s or
+  more between them (a machine switch or a lost socket shows as a gap);
+- `p<id>.nrg` / `bot.nrg`: an energy envelope per audio chunk (time, sample count, mean square;
+  16 bytes, never the audio): used only to MEASURE the stored file's and the worker audio's clock
+  offsets (design 1.7);
+- coverage: `CaptureReader.intervals` (rows closer than 2 s join) against the camera-on time;
+- `GET /v1/capture/<booking_id>` (PROPOSED route, bearer): `{"held","live","webcam_s","share_s",
+  "complete","machine"}` so the API can send a compose job to the machine that holds the capture
+  (`fly-force-instance-id`);
+- deletion: `POST /v1/capture/delete`, after a successful compose upload, or the 24 h sweeper. A
+  delete during a job waits until the job releases its reader (new readers are refused at once).
 
 **Ephemeral disk.** Fly machines lose their root disk on stop, restart or deploy. The watcher does
 not idle-exit while a capture younger than `R1_WATCH_CAPTURE_HOLD_S` (3 h) is on disk; after that,
 or on any forced stop, the capture is gone and a multi-person call can only be composed from
 Recall's 360p separate MP4 (design 1.3 last resort).
+
+## Post-call pass (task B3; design 1.8, contracts 4.4 and 3.3 `origin: "post_call"`)
+
+A TEMPORARY testing aid behind the API's `R1_MEET_INTEGRITY_POSTCALL` (addendum A2): nothing in the
+watcher depends on it; stills and flags work from the live path alone.
+
+1. Downloads `video_url` (may be null) and `audio_url` (the worker's stereo OGG: left = candidate
+   side, right = interviewer) to `R1_WATCH_JOB_DIR` (allowed hosts only, https, no redirects, 2 GiB
+   a file, 3 GiB a job, 20 min a transfer, a free-disk floor; streamed, never held whole).
+2. Clocks (design 1.7): when this machine still holds the call's capture, the stored file's audio
+   energy is cross-correlated with the live candidate + bot energy to MEASURE `offset_file_ms`
+   (abs = `recording_started_at` + file time + `offset_file_ms`); the OGG is placed against the
+   file's audio (or the live energy). Confidence: `good` (peak correlation >= 0.6, 60 s overlap, a
+   clear peak), `low` (>= 0.3, 20 s), `none` (nominal clock, offset 0). Without a file the OGG's
+   start is taken as `recording_started_at`.
+3. Runs the SAME rule state machines as live: presence, count and head at 5 frames a second; eye and
+   lip measures on full-resolution face crops at up to 10 a second while the candidate speaks;
+   `faces_multiple`'s frame counts scaled to the same span of time as live (5 of 6 at 2 fps =
+   13 of 15 at 5 fps); face continuity every 5 s against a gallery enrolled over the first 3 minutes
+   (8 crops, one per 22.5 s); voice continuity on the left channel with the echo filter fed by the
+   right channel; Silero VAD on both channels (the right one excludes interviewer time).
+4. Sends every episode as ONE complete flag (`origin: "post_call"`, `epoch: 0`, the request's
+   `job_id`, `ended_at` set, `participant_role: "candidate"`), then up to three stills per visual
+   episode cut from the same frames the rules saw (the stored file by seeking; the candidate-only
+   inputs by a second pass). Files and templates are deleted with the job.
+
+Scope (design 1.8): `video_url` is treated as a CANDIDATE-ONLY file (one-person `gallery_view_v2`, or
+a composite); the API sends null for `speaker_view`. When candidate-only inputs are given, the video
+rules run on them only and never on the stored file. Frames inside known share intervals of the
+stored file are skipped (not a missing face); frames that are almost uniformly dark are a camera-off
+card (gallery "name on black", our own "Camera off"), never a missing face. Not run after the call:
+`other_participant_speech` (needs each person's own audio), `participant_joined` (the API),
+`candidate_unclear` and `identity_after_rejoin` (need the live participant timeline). Voice episodes
+carry `channel: mixed_left` (the left channel holds every non-bot voice: "partial").
+
+Failure words: `host_not_allowed`, `redirect_refused`, `download_refused`, `download_failed`,
+`download_timeout`, `download_truncated`, `download_empty`, `file_too_large`, `job_too_large`,
+`disk_full`, `media_unusable`, `video_unusable`, `audio_unusable`, `erased`, `unknown_job`,
+`api_unavailable`, `cancelled`, `timeout` (45 min), `shutdown`, `internal_error`.
+
+## Candidate-only composite (task B3; design 1.3 and 1.5, contracts 4.5)
+
+One MP4 (H.264 High via libx264 `veryfast` CRF 23, AAC 96 kb/s mono, 1280x720, 30 fps, faststart):
+camera full frame; while the candidate shares, the share fills the frame and the camera is a
+bottom-right inset of at most 320x180; a plain "Camera off" card (no name, no person) where there is
+no camera picture; the worker's audio (both channels mixed to mono) is the master timeline.
+
+- `composite_source` from this machine's capture when it covers at least 98% of the candidate's
+  camera-on time (the union of the webcam parts in `fallback_parts`; without parts, only a capture
+  whose sessions are complete). Else `composite_360` from `fallback_parts` (downloaded). Else failed
+  `no_video_source`. No or unreadable audio: failed `audio_unusable` (never a video without audio).
+- Only the ids in `fallback_parts` (or, without parts, the ids whose last capture map row is
+  `candidate`) are ever read: no other participant can appear.
+- `av_offset_ms` (contracts 4.5 leaves its reference open; see "Contract notes"): the audio's first
+  sample is placed at the earliest webcam part start (else the capture's first camera time) plus
+  `av_offset_ms`; when the capture holds the live energy envelopes, the placement is MEASURED instead
+  (good or low confidence).
+- Uploaded in parts of exactly `part_bytes` (the last shorter; 5 MiB to 256 MiB) to the first
+  `ceil(bytes / part_bytes)` part URLs; the answer lists `{n, etag}` per part plus `bytes`, `sha256`,
+  `duration_ms`, `width`, `height`, `content`. The capture is deleted after a successful upload and
+  kept after a failure (a retry may use it).
+
+Failure words: the transfer words above plus `no_video_source`, `audio_unusable`, `audio_too_long`,
+`encoder_unavailable`, `output_invalid`, `not_enough_part_urls`, `part_size_invalid`,
+`upload_refused`, `upload_failed`, `upload_no_etag`, `timeout` (60 min).
+
+Measured on this laptop (one core, synthetic media; Fly performance-2x is comparable per core):
+post-call 60 s / 120 s of 720p30 + OGG = 10.9 s / 21.4 s (peak process memory 229 MB with MediaPipe
+loaded; flat with call length, everything streams); compose of 60 s / 120 s from a 640x480 15 fps
+capture = 12.1 s / 25.4 s (+92 MB over the process's baseline). Estimate for a 25-minute call:
+post-call about 5 min of decode and whole-frame analysis plus up to 3 min of face crops during
+speech and 1 min of embeddings (6 to 9 min); compose 5 to 9 min depending on the camera's frame rate.
+
+## Vision-AI engine (task B3; design 4 and 12.6)
+
+`engines/vlm.py`: `vlm` (one frame every 2 s to a vision AI; its strict JSON verdict
+`{faces_visible, candidate_face_visible, head, eyes, second_person}` becomes a sample for the SAME
+rule state machines) and `pb_vlm_confirm` (the purpose-built episode's stills go to the vision AI;
+the flat answer travels as the flag's `vlm_verdict`: `status`, `agree`, `frames`, `frames_ok`,
+`frames_agree`, `faces_visible_max`). Provider-neutral `VisionClient`; one concrete client for
+Google's Gemini through its OpenAI-compatible chat-completions endpoint (temperature 0,
+`response_format: json_object`, 10 s timeout, one retry on 429/5xx/timeout, no redirects, standard
+library only). JPEG frames of at most 640 px and 150 KB. Per call / job budget: 900 model calls and
+1.5 M input tokens; counters for calls, failures, timeouts, parse errors, tokens in/out, budget skips,
+fallbacks and "not configured".
+
+OFF by default: the optional secret `R1_WATCH_GEMINI_API_KEY` configures it (`R1_WATCH_VLM_MODEL`,
+default `gemini-3.1-flash-lite`; `R1_WATCH_VLM_BASE_URL`). Without it every `vlm` rule falls back
+to `pb` (counted). It runs only after the call and in `tools/replay.py`; LIVE a `vlm` rule always
+runs `pb` (a model call would block the call's analysis thread; design 4 allows a vision AI in
+production only where it wins section 12). A vision AI never judges identity or lips:
+`voice_mismatch`, `face_mismatch`, `identity_after_rejoin`, `speech_without_lip_movement` and
+`other_participant_speech` always run `pb`. Tests use a fake client; nothing calls the network.
+
+## Evaluation capture: STAFF RECORDINGS ONLY (task B3; design 12.1)
+
+Only when bind says `capture: true` (the API sets it for `staff_trial` bookings, never for a
+candidate) the watcher also keeps what its analysis saw, for `tools/replay.py`:
+`R1_WATCH_EVAL_DIR/<YYYYMMDD>-<sha256(booking)[:12]>-e<epoch>/` with `bind.json`, `meta.json`,
+`frames/p<id>/<abs_ms>.jpg` (every analysed frame, source resolution, JPEG 90),
+`audio/<p<id>|bot>.pcm` + `.idx` (16 kHz as received) and `events.jsonl`. **These folders hold
+recordings of staff faces and voices.** They are never uploaded or logged, are capped
+(`R1_WATCH_EVAL_CALL_MB` 1536 per call, `R1_WATCH_EVAL_TOTAL_MB` 8192 in all, plus the capture's
+free-disk floor) and deleted by a sweeper 30 days after they were made (`R1_WATCH_EVAL_DAYS`, at
+most 30), at start and on every idle tick.
+
+To keep them past a machine stop, mount a Fly volume at `R1_WATCH_EVAL_DIR`; otherwise copy a call's
+folder off right after the call (`fly ssh sftp get -a project-hello-r1-watch ...`). To delete one
+call's data at once: `fly ssh console -a project-hello-r1-watch -C "rm -rf <R1_WATCH_EVAL_DIR>/<folder>"`
+on each machine; to delete everything: the same on the root folder. How to run the staff test set:
+`docs/staff-test-set.md`.
+
+## What `measured` carries (contracts v1.3 R13: the web reads these names)
+
+Every value is a number, a boolean or a closed word. Names never change once shipped.
+
+| Rule | Names |
+|---|---|
+| every episode closed at the call's end | `duration_s`, `ended_by` = `call_end` |
+| `face_absent` | `absent_ratio`, `frame_coverage`, `window_s`, `duration_s`, `ended_by` (`face_back`, `camera_off`, `call_end`) |
+| `faces_multiple` | `faces_max`, `hits`, `window`, `duration_s`, `ended_by` (`single_face`, `camera_off`, `call_end`) |
+| `still_face_in_view` | `still_s`, `presence`, `height_ratio`, `duration_s`, `ended_by` (`face_gone`, `call_end`) |
+| `head_turned_while_speaking` | `speech_s`, `visible_s`, `turned_s`, `turned_ratio`, `yaw_delta_med_deg`, `pitch_delta_med_deg`, `excluded_s`, `baseline` (`ready`, `provisional`, `none`) |
+| `eyes_away_while_speaking` | `speech_s`, `measurable_s`, `away_s`, `away_ratio`, `small_eye_samples`, `blink_samples`, `head_out_samples`, `eye_px_med`, `excluded_s`, `baseline` |
+| `speech_without_lip_movement` | `voiced_s`, `measured_s`, `lip_moving_ratio`, `excluded_s` |
+| `other_participant_speech` | `voiced_s`, `window_s`, `duration_s`, `ended_by` (`quiet`, `call_end`) |
+| `candidate_unclear` | `humans`, `guests`, `duration_s` |
+| `voice_mismatch` | start: `sim_med`, `sim_min`, `bad_windows`, `windows`; end: `duration_s`, `sim_med`, `sim_min`, `windows`, `ended_by` (`voice_matches`, `call_end`); always: `engine` (`ecapa`, `redimnet2`), `enrol` (`done`, `restarted`), `enrol_windows`, `enrol_sim_med`, `enrol_sim_p10`, `echo_ref` (`live`, `none`), `echo_dropped` |
+| `face_mismatch` | start: `sim_med`, `sim_min`, `bad_checks`, `face_px_med`; end: `duration_s`, `sim_med`, `sim_min`, `checks`, `match_sim`, `face_px_last`, `ended_by` (`face_matches`, `call_end`); always: `gallery_n`, `enrol` |
+| `identity_after_rejoin` | `face_result`, `voice_result` (`match`, `differ`, `none`), `face_checks`, `voice_windows`, `face_sim_max`, `face_px_med`, `voice_sim_med` |
+| same-person fusion (R12) | `other_modality` = exactly `differs`, `matches` or `unavailable`; `other_checks`, `other_ok_ratio` |
+| post-call flags (all) | `pass_fps` (5), `clock` (`good`, `low`, `none`, or `absolute` for capture / parts frames), `audio_clock` (`good`, `low`, `none`); visual rules: `source` (`file`, `capture`, `parts`), `share_known` (file only); `voice_mismatch`: `channel` = `mixed_left` |
+
+## Contract notes and proposals (B3)
+
+- 4.4 `candidate_only_inputs` (PROPOSED shape; null is the contract today): `{"capture": true|false,
+  "parts": [<rows as in 4.5 fallback_parts>]}`. `capture: true` = analyse this machine's capture of
+  the candidate's camera (the API routes the job to the holder); `parts` = Recall's 360p parts of the
+  candidate's ids (webcam parts analysed, screen-share parts used for their times). With null, the
+  video rules run on `video_url`, which the API must keep candidate-only.
+- 4.4 `audio_url` may also be null (video-only run; at least one of the two URLs).
+- 3.3 post-call `participant_id`: null unless the job knows the candidate's id (capture map rows,
+  candidate-only parts); a stored file has no participant ids. PROPOSED: nullable for `origin:
+  "post_call"` (like ruling R2 for `candidate_unclear`).
+- 3.6 stills of post-call flags are sent with `epoch: 0` and no `job_id` (3.6 has no such field):
+  the API should accept them for a detection it stored as `post_call`.
+- 4.5 `av_offset_ms` has no stated reference; implemented as above (earliest webcam part start +
+  offset; measured when possible). PROPOSED: add `recording_started_at` and define
+  `av_offset_ms` = worker audio start minus `recording_started_at`.
+- PROPOSED `GET /v1/capture/<booking_id>` (above) and, in 4.4's answer, `offset_audio_ms` +
+  `offset_audio_confidence` (the second measured offset of design 1.7) and `source`.
+- PROPOSED health (3.7) counters: `vlm_calls`, `vlm_fallbacks`, `vlm_tokens_in` (today they are in
+  the replay summary and the `r1_watch_vlm_fallback` log line only).
 
 ## Routes (contracts section 4)
 
@@ -149,7 +323,16 @@ Recall's 360p separate MP4 (design 1.3 last resort).
 | `GET /v1/ready` | bearer | `{"ready","version","machine","engines":{pb_face,pb_vad,pb_identity_face,pb_identity_voice}}` |
 | `GET /v1/recall/<booking_id>/` | Recall signature + bind | websocket, 4 MiB message cap, 30 s heartbeat |
 | `POST /v1/capture/delete` | bearer | deletes the booking's capture; `{"deleted":true}` (idempotent) |
-| `/v1/postcall`, `/v1/postcall/<id>`, `/v1/compose`, `/v1/compose/<id>` | bearer | `501 {"error":"not_built"}` |
+| `GET /v1/capture/<booking_id>` (PROPOSED) | bearer | `{"held","live","webcam_s","share_s","complete","machine"}` |
+| `POST /v1/postcall` | bearer | `202 {"job_id"}` (contracts 4.4); `400 invalid_request` + field; `503 not_ready` / `busy` with Retry-After |
+| `GET /v1/postcall/<job_id>` | bearer | `{"status","coverage":{"video_s","audio_s","eyes_small_frames"},"offset_file_ms","offset_file_confidence","error"}`; 404 `not_found` |
+| `POST /v1/compose` | bearer | `202 {"job_id"}` (contracts 4.5) |
+| `GET /v1/compose/<job_id>` | bearer | `{"status","content","bytes","sha256","duration_ms","width","height","parts":[{"n","etag"}],"error"}`; 404 `not_found` |
+
+Jobs are idempotent on `job_id` (a retry, even with freshly signed URLs, gets the same job), run one
+at a time per machine (`max 8 queued`), keep their answer 24 h in memory, and hold the idle exit
+while queued or running. A machine stop forgets them: `GET` then answers 404 and the API starts a
+new job with a new id. Every failure is a closed word in `error`.
 
 ## Why aiohttp
 
@@ -172,6 +355,8 @@ MediaPipe, ONNX Runtime, PyAV or OpenCV: engines and the decoder sit behind inte
 deterministic fakes (`r1_watch/testing.py`; fake embedders map a synthetic face id or a tone pitch to
 a fixed vector, so no person's face or voice is ever used). The ONNX adapters also run on tiny
 synthetic graphs built in the tests. Markers: `heavy` (MediaPipe, PyAV, Silero and the B1 models),
+`media` (PyAV only: the post-call and compose jobs on small synthetic H.264/AAC/Opus media made in
+the tests, with real HTTP to local fakes of the stored files, Recall's parts and R2's part URLs),
 `identity_face` (AuraFace-v1), `identity_voice` (both exported speaker models; only where the export
 ran, i.e. CI). CI exports the speaker models with PyTorch in a separate venv, sets
 `R1_WATCH_REQUIRE_HEAVY=1` (a missing engine or model fails) and rejects a run with any skip.
@@ -181,10 +366,13 @@ Lint: `ruff check .` (config in `ruff.toml`).
 
 - `tools/fake_recall.py`: signs the upgrade like Recall and streams a capture folder
   (`messages.jsonl`, one Recall message per line) or a synthetic call into a watcher.
-- `tools/replay.py`: runs the real pipeline over a capture folder and writes flags as JSONL
-  (`--fake-engines` for fake-codec folders).
-- `tools/score.py`: matches flags against labels per rule (recall, precision, delays). Skeleton for
-  the section-12 evaluation.
+- `tools/replay.py`: runs the real pipeline over a capture folder (`messages.jsonl`, or an
+  evaluation folder) or, with `--postcall`, the post-call pass over a stored MP4 + OGG; any engine
+  configuration (`--config`), the vision AI (`--vlm off|fake|gemini`), real or faster speed
+  (`--speed`); flags as JSONL plus a summary line.
+- `tools/score.py`: recall with 95% Wilson intervals, false flags per honest hour and per honest
+  interview, detection delay p50/p95, per-subgroup results and the fairness ratio, and `--table`: one
+  comparison table of every configuration over the same calls (`docs/staff-test-set.md`).
 - `tools/fetch_models.py`: downloads and verifies the model files (used by the Dockerfile and CI).
 - `tools/export_voice_models.py`: the one-time ONNX export of the two speaker models with its parity
   gate (needs `requirements-export.txt`: PyTorch CPU; the Dockerfile's `voice-export` stage and CI).
