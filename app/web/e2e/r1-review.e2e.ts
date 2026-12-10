@@ -446,7 +446,13 @@ test.describe('notes at a moment', () => {
     await app.goto(`${ADDRESS}?tab=recording`);
     await expect(page.locator('[data-note-flag]')).toHaveCount(8);
     const strip = page.locator('[data-call-strip]');
-    expect(await page.locator('[data-moment-row="Moments"]').evaluate((row) => row.getBoundingClientRect().height)).toBe(60);
+    // Three lanes, 60 of its own pixels: drawn at 0.8 on this wide screen (`.app-scale-80`), 48 on screen.
+    const lanes = await page.locator('[data-moment-row="Moments"]').evaluate((row) => ({
+      own: (row as HTMLElement).offsetHeight,
+      drawn: row.getBoundingClientRect().height,
+    }));
+    expect(lanes.own).toBe(60);
+    expect(lanes.drawn).toBeCloseTo(60 * 0.8, 1);
     expect(await strip.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(900);
     await expect(strip.getByRole('button', { name: 'Hide speakers' })).toBeInViewport({ ratio: 1 });
     await look(page, 'notes-close-together', testInfo.project.name);
