@@ -411,6 +411,57 @@ function bump(counts: Record<string, number>, key: string): void {
   counts[key] = (counts[key] ?? 0) + 1;
 }
 
+// ── HEAD BLOCKING (2026-12-10) ────────────────────────────────────────
+// The pass used to read the `limit` oldest due rows and work only on those.
+// A skip or a refusal does not touch a row, so a row that cannot be dialled
+// kept its place at the head on every pass: on 2026-12-10 two paused-mapping
+// refusals, six callbacks booked for later and two reconnects whose session
+// had already ended filled all ten slots, and the lane placed no call with
+// 430 waiting (`phone_due_diag` `ex10:of2:di0`, pass after pass).
+//
+// So the limit is now a BUDGET of offers, not a count of rows read:
+//   * a skip never spends it;
+//   * a refusal about the ROW (`PHONE_DUE_ROW_REFUSALS`) gives it back;
+//   * a refusal about the LANE (at capacity, the fleet cap, the window, the
+//     halt, the machinery) keeps it, exactly as before, so a full fleet is
+//     not asked again for every row in the window.
+// The first read is the one the pass always made (`limit` rows). Only when
+// it is full and the budget is not spent does the pass read ONCE more, a
+// window of `phoneDueReadWindow(limit)` rows, and carry on past the rows it
+// has already seen. A healthy pass therefore reads and does exactly what it
+// did before; a blocked one does at most one extra bounded read.
+
+/** The read window is this many times the per-pass limit... */
+export const PHONE_DUE_READ_WINDOW_FACTOR = 4;
+/** ...and never more than this many rows, whatever the limit. */
+export const PHONE_DUE_READ_WINDOW_MAX = 100;
+
+/**
+ * The per-pass budget: the limit, as an integer in [1, window max]. The
+ * config already bounds it to 1..25; this only keeps a stray value from
+ * becoming an unbounded or empty pass.
+ */
+export function phoneDueBudget(limit: number): number {
+  if (!Number.isFinite(limit) || limit < 1) return 1;
+  return Math.min(PHONE_DUE_READ_WINDOW_MAX, Math.floor(limit));
+}
+
+/**
+ * Rows the widened read asks for: four times the limit, at most 100.
+ *
+ * Why four: it absorbs three times the limit in undialable rows at the head
+ * (30 at a limit of 10, three times the 2026-12-10 head) while keeping a
+ * blocked pass's worst-case work within a few times what a healthy pass at
+ * the same limit already does. Why 100: four times the configured ceiling of
+ * 25, and half the read seam's own hard cap (`PHONE_RUNTIME_MAX_ROWS`).
+ */
+export function phoneDueReadWindow(limit: number): number {
+  return Math.min(
+    PHONE_DUE_READ_WINDOW_MAX,
+    phoneDueBudget(limit) * PHONE_DUE_READ_WINDOW_FACTOR,
+  );
+}
+
 export async function runPhoneDuePass(
   deps: PhoneDueDeps,
   options: PhoneDueOptions,
@@ -472,20 +523,26 @@ export async function runPhoneDuePass(
     return { ...ZERO, status: 'halted' };
   }
 
-  const due = await deps.reader.listDueEngagements({
-    nowIso: options.now.toISOString(),
-    limit: options.limit,
-    // The SAME value `dueByClock` uses below. Passed rather than duplicated
-    // so the SQL filter and the JS filter cannot drift apart into a batch
-    // that reads rows it then always rejects.
-    reconnectBackoffSeconds: deps.config.reconnectBackoffSeconds,
-    onlyEngagementId: testGate?.engagementId,
-    // M017. A held `phone_parsing` engagement is dropped by the READ, not by
-    // a check in this loop: the batch is bounded in SQL, so rows filtered
-    // here would keep their slots and starve the lane. Reconnects are never
-    // held — the reader leaves that batch unfiltered.
-    excludePhoneParsing: deps.holdPhoneParsing?.() === true,
-  });
+  // Consulted ONCE per pass, and the same answer is used by both reads.
+  const holdPhoneParsing = deps.holdPhoneParsing?.() === true;
+  const readDue = (limit: number): Promise<readonly DuePhoneEngagement[]> =>
+    deps.reader.listDueEngagements({
+      nowIso: options.now.toISOString(),
+      limit,
+      // The SAME value `dueByClock` uses below. Passed rather than duplicated
+      // so the SQL filter and the JS filter cannot drift apart into a batch
+      // that reads rows it then always rejects.
+      reconnectBackoffSeconds: deps.config.reconnectBackoffSeconds,
+      onlyEngagementId: testGate?.engagementId,
+      // M017. A held `phone_parsing` engagement is dropped by the READ, not by
+      // a check in this loop: the batch is bounded in SQL, so rows filtered
+      // here would keep their slots and starve the lane. Reconnects are never
+      // held — the reader leaves that batch unfiltered.
+      excludePhoneParsing: holdPhoneParsing,
+    });
+
+  // The read the pass has always made, with the same input.
+  const due = await readDue(options.limit);
 
   const skipped: Record<string, number> = {};
   const refusals: Record<string, number> = {};
@@ -536,45 +593,51 @@ export async function runPhoneDuePass(
   // residual rather than smuggled in here.
   const offeredCandidates = new Set<string>();
 
-  const ready: Array<{ row: DuePhoneEngagement; kind: PhoneAttemptKind }> = [];
-  for (const row of due) {
-    const kind = dueAttemptKind(row);
-    if (kind === null) { bump(skipped, 'unknown_state'); continue; }
-    if (!dueByClock(row, options.now, deps.config.reconnectBackoffSeconds)) {
-      bump(skipped, 'not_yet_due');
-      continue;
-    }
-    if (offeredCandidates.has(row.candidateId)) {
-      bump(skipped, 'candidate_already_offered');
-      continue;
-    }
+  // ── THE QUEUE, THE BUDGET AND THE ONE WIDENING (2026-12-10) ─────────
+  // See "HEAD BLOCKING" above `PHONE_DUE_READ_WINDOW_FACTOR`. The rows of the
+  // first read are worked in order; when they run out with budget left, and
+  // the first read was full (so more rows may be due), ONE wider read is made
+  // and only the rows not yet seen are appended. Order is the reader's order
+  // throughout: reconnects first, then oldest `updated_at` first.
+  const budget = phoneDueBudget(options.limit);
+  const backoff = deps.config.reconnectBackoffSeconds;
+  const queue: DuePhoneEngagement[] = [...due];
+  const seen = new Set<string>(due.map((r) => r.engagementId));
+  // Nothing more to read when the first read was not full (it already held
+  // every due row), or under a test gate (the read is that one engagement).
+  let exhausted = testGate !== null || due.length < budget;
+  let cursor = 0;
+  let examined = 0;
+  // Offers charged to the budget. A row-scoped refusal gives its charge back.
+  let spent = 0;
 
-    if (kind === 'scheduled') {
-      // The appointment's START is the due moment, and 0042 does not carry it
-      // on the engagement — only the `scheduled` state. So it is read, and a
-      // slot that has not arrived is simply not due yet.
-      const startsAt = await deps.liveAppointmentStart(row.engagementId);
-      const at = startsAt === null ? Number.NaN : Date.parse(startsAt);
-      if (!Number.isFinite(at) || options.now.getTime() < at) {
-        bump(skipped, 'appointment_not_due');
-        continue;
-      }
+  // ── A PAUSED MAPPING IS PREDICTED, NOT OFFERED ──────────────────────
+  // `admit_phone_attempt` refuses an engagement whose Ashby job mapping is
+  // not `enabled`, and goes on refusing it for as long as the mapping stays
+  // paused: before this, such a row cost an `ensureSession` and an admission
+  // round trip on every pass for ever. One bounded, advisory read per read
+  // of due rows predicts it instead. The row is counted under the refusal
+  // admission gives it, so the vocabulary is unchanged, but it is not
+  // offered and it claims nothing. Advisory both ways: a failed or absent
+  // check predicts nothing and the row is offered exactly as before, and a
+  // prediction can only keep a row out, never let one in. Skipped under a
+  // test gate, whose one row is decided by admission as it always was.
+  const mappingNotEnabled = new Set<string>();
+  const predictMappings = async (rows: readonly DuePhoneEngagement[]): Promise<void> => {
+    if (testGate !== null || deps.reader.listMappingNotEnabled === undefined) return;
+    // Only rows that pass the clock: a row that is not due is not asked about.
+    const ids = rows
+      .filter((r) => dueAttemptKind(r) !== null && dueByClock(r, options.now, backoff))
+      .map((r) => r.engagementId);
+    if (ids.length === 0) return;
+    try {
+      const found = await deps.reader.listMappingNotEnabled({ engagementIds: ids });
+      for (const id of ids) if (found.has(id)) mappingNotEnabled.add(id);
+    } catch {
+      // Advisory. Admission still refuses the row, as it did before.
     }
-
-    // The candidate's one offer per pass is claimed HERE, after every gate,
-    // and not at the check above. A `scheduled` row whose slot has not
-    // arrived is skipped `appointment_not_due` — it was never offered, so
-    // spending the candidate's slot on it would silently suppress a sibling
-    // engagement that IS due, and the health surface would show one
-    // `appointment_not_due` and one `candidate_already_offered` with nothing
-    // to say the second was caused by the first.
-    offeredCandidates.add(row.candidateId);
-    ready.push({ row, kind });
-  }
-
-  const numbers = await deps.reader.listDialableNumbers({
-    candidateIds: ready.map((r) => r.row.candidateId),
-  });
+  };
+  await predictMappings(due);
 
   // ── ONE OFFER PER LINE PER PASS (0114, C8-F) ────────────────────────
   // The candidate Set above dedups ROWS, and one person can be several rows:
@@ -594,39 +657,127 @@ export async function runPhoneDuePass(
   // a row skipped `no_session` does not suppress a sibling on the same line.
   const offeredLines = new Set<string>();
 
-  for (const { row, kind } of ready) {
-    const number = numbers.get(row.candidateId);
-    if (number === undefined) { bump(skipped, 'no_dialable_number'); continue; }
-    if (offeredLines.has(number.digest)) { bump(skipped, 'line_already_offered'); continue; }
+  // Each round: the cheap gates over the queue until one budget of rows is
+  // ready, ONE number read for those rows, then the offers. A round is
+  // repeated only when skips or row-scoped refusals left budget unspent, and
+  // it always consumes rows, so the rounds are bounded by the queue (at most
+  // `limit + phoneDueReadWindow(limit)` rows) and the number reads by about
+  // `window / limit + 1`. The first round always asks for numbers, even for
+  // no rows, exactly as the single-round pass did.
+  let firstRound = true;
+  while (spent < budget) {
+    const ready: Array<{ row: DuePhoneEngagement; kind: PhoneAttemptKind }> = [];
+    while (ready.length < budget) {
+      if (cursor >= queue.length) {
+        if (exhausted) break;
+        // THE ONE WIDENING. At most once per pass, and only past the rows
+        // already seen; the reader's own bound and ordering apply.
+        exhausted = true;
+        const wider: DuePhoneEngagement[] = [];
+        for (const r of await readDue(phoneDueReadWindow(options.limit))) {
+          if (seen.has(r.engagementId)) continue;
+          seen.add(r.engagementId);
+          wider.push(r);
+        }
+        queue.push(...wider);
+        await predictMappings(wider);
+        continue;
+      }
+      const row = queue[cursor] as DuePhoneEngagement;
+      cursor += 1;
+      examined += 1;
 
-    const sessionId = await deps.sessions.ensureSession({
-      engagementId: row.engagementId,
-      candidateId: row.candidateId,
-      roleId: row.roleId,
-      existingSessionId: row.sessionId,
-    });
-    if (sessionId === null) { bump(skipped, 'no_session'); continue; }
+      const kind = dueAttemptKind(row);
+      if (kind === null) { bump(skipped, 'unknown_state'); continue; }
+      if (!dueByClock(row, options.now, backoff)) {
+        bump(skipped, 'not_yet_due');
+        continue;
+      }
+      if (mappingNotEnabled.has(row.engagementId)) {
+        bump(refusals, PHONE_DUE_MAPPING_NOT_ENABLED);
+        continue;
+      }
+      if (offeredCandidates.has(row.candidateId)) {
+        bump(skipped, 'candidate_already_offered');
+        continue;
+      }
 
-    offeredLines.add(number.digest);
-    offered += 1;
-    // FRESH, per dial. See `PhoneDueOptions.clock`: this instant becomes the
-    // attempt's lease start, and the pass clock can be minutes old by now.
-    const result = await deps.dialer.dial({
-      engagementId: row.engagementId,
-      candidateId: row.candidateId,
-      sessionId,
-      kind,
-      number,
-      now: (options.clock ?? (() => new Date()))(),
-      testGateId: testGate?.id,
+      if (kind === 'scheduled') {
+        // The appointment's START is the due moment, and 0042 does not carry
+        // it on the engagement — only the `scheduled` state. So it is read,
+        // and a slot that has not arrived is simply not due yet.
+        const startsAt = await deps.liveAppointmentStart(row.engagementId);
+        const at = startsAt === null ? Number.NaN : Date.parse(startsAt);
+        if (!Number.isFinite(at) || options.now.getTime() < at) {
+          bump(skipped, 'appointment_not_due');
+          continue;
+        }
+      }
+
+      // The candidate's one offer per pass is claimed HERE, after every gate,
+      // and not at the check above. A `scheduled` row whose slot has not
+      // arrived is skipped `appointment_not_due` — it was never offered, so
+      // spending the candidate's slot on it would silently suppress a sibling
+      // engagement that IS due, and the health surface would show one
+      // `appointment_not_due` and one `candidate_already_offered` with nothing
+      // to say the second was caused by the first.
+      offeredCandidates.add(row.candidateId);
+      ready.push({ row, kind });
+    }
+
+    if (ready.length === 0 && !firstRound) break;
+    firstRound = false;
+
+    const numbers = await deps.reader.listDialableNumbers({
+      candidateIds: ready.map((r) => r.row.candidateId),
     });
-    if (result.status === 'dialing') dialing += 1;
-    else bump(refusals, phoneRefusalCountKey(result.refusal ?? 'unknown', result.detail));
+
+    for (const { row, kind } of ready) {
+      // The budget is spent: the rest of this round waits for the next pass.
+      if (spent >= budget) break;
+      const number = numbers.get(row.candidateId);
+      if (number === undefined) { bump(skipped, 'no_dialable_number'); continue; }
+      if (offeredLines.has(number.digest)) { bump(skipped, 'line_already_offered'); continue; }
+
+      const sessionId = await deps.sessions.ensureSession({
+        engagementId: row.engagementId,
+        candidateId: row.candidateId,
+        roleId: row.roleId,
+        existingSessionId: row.sessionId,
+      });
+      if (sessionId === null) { bump(skipped, 'no_session'); continue; }
+
+      offeredLines.add(number.digest);
+      offered += 1;
+      spent += 1;
+      // FRESH, per dial. See `PhoneDueOptions.clock`: this instant becomes the
+      // attempt's lease start, and the pass clock can be minutes old by now.
+      const result = await deps.dialer.dial({
+        engagementId: row.engagementId,
+        candidateId: row.candidateId,
+        sessionId,
+        kind,
+        number,
+        now: (options.clock ?? (() => new Date()))(),
+        testGateId: testGate?.id,
+      });
+      if (result.status === 'dialing') {
+        dialing += 1;
+      } else {
+        const key = phoneRefusalCountKey(result.refusal ?? 'unknown', result.detail);
+        bump(refusals, key);
+        // A refusal about THIS row says nothing about the next one, so its
+        // charge is given back. A lane-wide refusal keeps it.
+        if (PHONE_DUE_ROW_REFUSALS.has(key)) spent -= 1;
+      }
+    }
+
+    if (exhausted && cursor >= queue.length) break;
   }
 
   return {
     status: 'ok',
-    examined: due.length,
+    examined,
     offered,
     dialing,
     skipped: Object.freeze(skipped),
@@ -756,6 +907,61 @@ export const PHONE_DUE_CODE_CLASS = Object.freeze({
   'admission_deferred:consent_preflight_refused': 'benign',
   'admission_deferred:unknown': 'starving',
 } as const satisfies Record<PhoneDueCountKey, PhoneDueCodeClass>);
+
+/**
+ * The key a predicted paused-mapping row is counted under: the refusal
+ * admission gives the same row, so operators read one code for one fact.
+ */
+export const PHONE_DUE_MAPPING_NOT_ENABLED =
+  'admission_refused:mapping_not_enabled' as const satisfies PhoneDueCountKey;
+
+/**
+ * The refusals that are about THE ROW, and so give the pass's budget back
+ * (2026-12-10 head blocking).
+ *
+ * A different axis from `PHONE_DUE_CODE_CLASS`. That map asks "is the
+ * machinery broken?"; this set asks "would the NEXT row get the same
+ * answer?". For everything listed here it would not: the refusal is about
+ * this engagement, its application, its candidate or its number, and such a
+ * row stays due and keeps its place, so if it kept its charge a head of such
+ * rows would block the pass for ever.
+ *
+ * Everything NOT listed keeps its charge, as every refusal did before:
+ * `at_capacity`, `fleet_daily_cap_reached`, `window_closed`, `halted`,
+ * `halt_unreadable`, `consent_template_inactive`, every local-preflight
+ * deferral except the consent one, every transport refusal and every
+ * unknown code. Those say the LANE cannot take a call now, and asking again
+ * for every row in the window would only multiply admission round trips and
+ * session writes against the same answer. `dial_not_allowlisted` is
+ * deliberately not listed either: allowlist mode is a rehearsal mode, and it
+ * keeps today's cost rather than offering the whole window every pass.
+ *
+ * Typed against `PhoneDueCountKey`, so a misspelt member does not compile.
+ */
+export const PHONE_DUE_ROW_REFUSALS: ReadonlySet<string> = new Set<PhoneDueCountKey>([
+  'admission_refused:application_not_found',
+  'admission_refused:application_not_live',
+  'admission_refused:application_terminal',
+  'admission_refused:attempt_in_flight',
+  'admission_refused:candidate_call_in_flight',
+  'admission_refused:candidate_daily_attempt_exists',
+  'admission_refused:consent_expired',
+  'admission_refused:consent_missing',
+  'admission_refused:consent_not_granted',
+  'admission_refused:consent_subset_missing',
+  'admission_refused:daily_attempt_exists',
+  'admission_refused:engagement_terminal',
+  'admission_refused:ingestion_not_ready',
+  'admission_refused:kind_not_admissible',
+  'admission_refused:mapping_not_enabled',
+  'admission_refused:no_answer_budget_exhausted',
+  'admission_refused:not_found',
+  'admission_refused:not_yet_eligible',
+  'admission_refused:phone_invalid',
+  'admission_refused:state_not_admissible',
+  'admission_refused:suppressed',
+  'admission_deferred:consent_preflight_refused',
+]);
 
 /**
  * The class of a count key AS EMITTED. A key outside the closed map — which

@@ -120,6 +120,14 @@ export const PHONE_RUNTIME_BOUNDS: Readonly<Record<string, PhoneRuntimeBound>> =
    * Engagements dialled per due pass. Small on purpose: each one is a call to
    * a person, the fleet cap is ten, and a burst that exhausts the cap makes
    * every other admission answer `at_capacity`.
+   *
+   * Since 2026-12-10 it is a budget of OFFERS to admission, not a count of
+   * rows read: rows that are skipped, or refused for a reason about the row,
+   * do not spend it, and when the first `dueLimit` rows leave it unspent the
+   * pass reads once more, at most `phoneDueReadWindow(dueLimit)` rows
+   * (4 × the limit, never more than 100). See "HEAD BLOCKING" in
+   * `due-loop.ts`. Before that, undialable rows at the head of the queue
+   * filled every pass and the lane dialled nobody.
    */
   dueLimit: { def: 3, min: 1, max: 25 },
   /** Rows touched per pass by EITHER bounded sweep — the attempt-lease reclaim and the appointment expiry share this bound. Two sweeps, one knob: raising it for a lease backlog also widens the expiry batch. */
