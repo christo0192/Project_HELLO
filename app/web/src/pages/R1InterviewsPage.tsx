@@ -43,13 +43,15 @@ import { CandidateInput, Tag } from '../components/design/candidate';
 import { FAMILY_CLASSES, stateTextClass, verdictFamily } from '../components/design/tones';
 import { VerdictMark } from '../components/r1-review/VerdictBlock';
 import { ViaMeetTag } from '../components/r1/ViaMeetTag';
+import { ReviewedTick } from '../components/review/ReviewedTick';
+import { useAuthUserId } from '../lib/auth';
 import { CandidateShell } from '../components/talent/CandidateShell';
 import { candidateDisplayName } from '../components/talent/ResumeReviewBadge';
 import { formatDate, formatRelative } from '../lib/datetime';
 import { attemptsLabel, r1StatusTone } from '../lib/r1';
 import {
   R1_QUEUE_SORT_OPTIONS,
-  R1_QUEUE_VIEW_OPTIONS,
+  queueViewOptions,
   defaultQueueSort,
   queueFigureTone,
   queuePageFrom,
@@ -67,6 +69,14 @@ import type { R1QueueResponse, R1QueueRound, R1QueueSort, R1QueueView } from '..
 const SEARCH_WAIT_MS = 250;
 
 const SKELETON_ROWS = 6;
+
+/** The empty views once they follow review marks (0171). */
+const MARK_EMPTY_WORDS: Readonly<Record<R1QueueView, { title: string; hint?: string }>> = {
+  'to-review': { title: 'Every finished interview has been reviewed.', hint: 'A finished interview appears here until somebody marks it reviewed.' },
+  'in-progress': { title: 'No R1 interview is in progress.' },
+  reviewed: { title: 'No R1 interview has been marked reviewed yet.', hint: 'Open an interview and press Mark reviewed.' },
+  all: { title: 'No R1 interview has been sent yet.' },
+};
 
 const EMPTY_WORDS: Readonly<Record<R1QueueView, { title: string; hint?: string }>> = {
   'to-review': { title: 'Nothing is waiting for review.', hint: 'A finished interview appears here until its outcome is settled.' },
@@ -114,7 +124,7 @@ function lastEnded(round: R1QueueRound): string | null {
   }, null);
 }
 
-function QueueRow({ round, listSearch }: { round: R1QueueRound; listSearch: string }) {
+function QueueRow({ round, listSearch, reviewerId }: { round: R1QueueRound; listSearch: string; reviewerId: string | null }) {
   const name = candidateDisplayName(round.candidate_name);
   const nowMs = Date.now();
   const status = roundStatusWord(round, round.attempts, nowMs);
@@ -134,6 +144,7 @@ function QueueRow({ round, listSearch }: { round: R1QueueRound; listSearch: stri
         >
           {name}
         </Link>
+        <ReviewedTick mark={round.review_mark} reviewerId={reviewerId} className="ml-2" />
         {round.is_staff_dry_run && <span className="ml-2"><Tag>Staff dry run</Tag></span>}
         <ViaMeetTag channel={round.channel} className="ml-2" />
         {/* The columns this width has no room for, in one line. */}
@@ -182,7 +193,7 @@ const HEADERS: ReadonlyArray<{ label: string; wide?: boolean }> = [
   { label: 'Sent', wide: true },
 ];
 
-function QueueTable({ rounds, listSearch }: { rounds: readonly R1QueueRound[]; listSearch: string }) {
+function QueueTable({ rounds, listSearch, reviewerId }: { rounds: readonly R1QueueRound[]; listSearch: string; reviewerId: string | null }) {
   return (
     <Table bare caption="R1 interviews">
       <THead>
@@ -193,7 +204,7 @@ function QueueTable({ rounds, listSearch }: { rounds: readonly R1QueueRound[]; l
         </tr>
       </THead>
       <TBody>
-        {rounds.map((round) => <QueueRow key={round.id} round={round} listSearch={listSearch} />)}
+        {rounds.map((round) => <QueueRow key={round.id} round={round} listSearch={listSearch} reviewerId={reviewerId} />)}
       </TBody>
     </Table>
   );
@@ -319,6 +330,13 @@ export function R1InterviewsPage() {
   );
 
   const answer = load.status === 'ready' && load.key === requestKey ? load.answer : null;
+  // 0171: the views follow review marks once the API answers `counts`. The last answer's word is kept while
+  // the next page loads, so the labels never flip back and forth.
+  const lastCounts = useRef<R1QueueResponse['counts']>(undefined);
+  if (load.status === 'ready') lastCounts.current = load.answer.counts;
+  const counts = answer ? answer.counts : lastCounts.current;
+  const marks = counts !== undefined;
+  const reviewerId = useAuthUserId();
   const failed = load.status === 'error' && load.key === requestKey ? load.message : null;
   const total = answer?.total ?? 0;
   const pageSize = answer?.page_size ?? 25;
@@ -342,7 +360,7 @@ export function R1InterviewsPage() {
             <span className={cx('text-stat tabular-nums', figureToneClass(countTone(answer.total, queueFigureTone(view))))}>
               {answer.total}
             </span>{' '}
-            <span>{queueSummary(view, sort, answer.total)}</span>
+            <span>{queueSummary(view, sort, answer.total, marks)}</span>
           </>
         ) : (
           !failed && <Skeleton width="16rem" height={24} radius={3} />
@@ -350,7 +368,7 @@ export function R1InterviewsPage() {
       </p>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <SegmentedControl ariaLabel="Interviews to show" value={view} onChange={selectView} options={R1_QUEUE_VIEW_OPTIONS} />
+        <SegmentedControl ariaLabel="Interviews to show" value={view} onChange={selectView} options={queueViewOptions(counts)} />
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <SegmentedControl size="sm" ariaLabel="Order" value={sort} onChange={selectSort} options={R1_QUEUE_SORT_OPTIONS} />
           <label className="min-w-0">
@@ -375,12 +393,12 @@ export function R1InterviewsPage() {
           <QueueSkeleton />
         ) : answer.rounds.length === 0 ? (
           <EmptyPanel
-            title={search ? 'No interview in this view matches that name.' : EMPTY_WORDS[view].title}
-            hint={search ? undefined : EMPTY_WORDS[view].hint}
+            title={search ? 'No interview in this view matches that name.' : (marks ? MARK_EMPTY_WORDS : EMPTY_WORDS)[view].title}
+            hint={search ? undefined : (marks ? MARK_EMPTY_WORDS : EMPTY_WORDS)[view].hint}
           />
         ) : (
           <>
-            <QueueTable rounds={answer.rounds} listSearch={listSearch} />
+            <QueueTable rounds={answer.rounds} listSearch={listSearch} reviewerId={reviewerId} />
             <Pagination
               noun="interviews"
               hidePageSize

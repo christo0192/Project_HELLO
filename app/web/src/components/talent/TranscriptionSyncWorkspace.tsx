@@ -123,6 +123,11 @@ import { ReviewCallStripLegend } from '../recording/ReviewCallStrip';
 import { ReviewTape } from './ReviewTape';
 import type { ReviewTapeHandle } from './ReviewTape';
 import { SeekableTranscript } from './SeekableTranscript';
+import { ReviewNotes } from '../r1-review/ReviewNotes';
+import { createNoteKeeper } from '../r1-review/noteKeeper';
+import { useSessionNotes } from '../review/useSessionNotes';
+import { attemptNotes, noteMediaMs } from '../../lib/r1-review';
+import { clockText } from '../../lib/r1-recording';
 import type { ConsentFold, TranscriptReveal, TurnEvidence } from './SeekableTranscript';
 import { SessionLegRow } from './SessionLegRow';
 import {
@@ -271,6 +276,21 @@ export interface TranscriptionSyncWorkspaceProps {
    * host that offers none, as the scoped Ashby page does, shows none.
    */
   ratingsSlot?: HTMLElement | null;
+  /** The session on screen changed (the picker, or the first one adopted): the host's review mark follows it. */
+  onSelectedSessionChange?: (sessionId: string | null) => void;
+  /**
+   * 0171: notes on the phone screening, beside the transcript ("Transcript | Notes"), as the R1 review's.
+   * A host that passes nothing (the scoped Ashby page, or an API that does not answer phone notes) shows
+   * the transcript alone, as before.
+   */
+  notes?: PhoneNotesOptions;
+}
+
+export interface PhoneNotesOptions {
+  /** The person reading, to say You. */
+  reviewerId: string | null;
+  /** The rule of a note: admin, or an interviewer who owns the candidate. A viewer reads. */
+  mayAdd: boolean;
 }
 
 /** How the transcript names the candidate: their first name, or the plain word. */
@@ -332,6 +352,8 @@ export function TranscriptionSyncWorkspace({
   ashbyWorkflow,
   resumeFacts = null,
   ratingsSlot = null,
+  onSelectedSessionChange,
+  notes: notesOptions,
 }: TranscriptionSyncWorkspaceProps) {
   const selectableSessions = useMemo(
     () => sessions.filter((s) => s.status === 'completed' && s.interview_round_id == null),
@@ -403,6 +425,23 @@ export function TranscriptionSyncWorkspace({
   const selectedSession = useMemo(
     () => selectableSessions.find((s) => s.id === selectedSessionId) ?? null,
     [selectableSessions, selectedSessionId],
+  );
+
+  // The host's review mark follows the session on screen.
+  useEffect(() => {
+    onSelectedSessionChange?.(selectedSessionId);
+  }, [onSelectedSessionChange, selectedSessionId]);
+
+  // 0171: the phone screening's notes. One keeper for the page, so a draft or a save on its way outlives a
+  // switch of session, as the R1 review's does.
+  const notesEnabled = notesOptions !== undefined && candidateId !== undefined;
+  const [sideTab, setSideTab] = useState<'transcript' | 'notes'>('transcript');
+  const noteKeeper = useMemo(() => createNoteKeeper(), []);
+  const noteClockRef = useRef<HTMLSpanElement | null>(null);
+  const { state: sessionNotes, retry: readNotesAgain } = useSessionNotes(notesEnabled ? selectedSessionId : null, noteKeeper);
+  const shownNotes = useMemo(
+    () => (sessionNotes.status === 'ready' && selectedSessionId ? attemptNotes(sessionNotes.notes, selectedSessionId) : null),
+    [sessionNotes, selectedSessionId],
   );
 
   // Load transcript + assessment + session meta when session/refreshKey changes
@@ -622,6 +661,8 @@ export function TranscriptionSyncWorkspace({
       const estimated = named && approximate;
       playFromRef.current = { sec: at, target, named, approximate: estimated };
       tapeRef.current?.setPosition(at, named, consentTagOn(target), estimated);
+      // "Add note at m:ss" follows the playhead, written to the DOM as the tape's clock is (0171).
+      if (noteClockRef.current) noteClockRef.current.textContent = clockText(at);
     },
     [legs, clockLeg, consentTagOn],
   );
@@ -1642,17 +1683,97 @@ export function TranscriptionSyncWorkspace({
     <>
       {/* The sticky head stays over the rows as the pane scrolls. Quieter than the recommendation's: the
           transcript is the second pane (owner, 2026-12-08). */}
-      <div className="sticky top-0 z-10 flex items-baseline gap-3 border-b border-rule bg-paper px-4 py-2">
-        <h2 id={transcriptHeadingId} className="text-label font-medium text-ink-secondary">
-          Transcript
-        </h2>
-        <span className="text-meta tabular-nums text-ink-tertiary">
-          {turnCount} {turnCount === 1 ? 'turn' : 'turns'}
-          {legs.length > 1 ? ` · ${legs.length} calls` : ''}
-        </span>
-      </div>
-      {players}
-      {transcriptRows}
+      {notesEnabled ? (
+        <div role="tablist" aria-label="Transcript and notes" className="sticky top-0 z-10 flex items-end gap-5 border-b border-rule bg-paper px-4 pt-2">
+          {(['transcript', 'notes'] as const).map((id) => {
+            const selected = sideTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`${transcriptHeadingId}-${id}-tab`}
+                aria-selected={selected}
+                aria-controls={`${transcriptHeadingId}-${id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setSideTab(id)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                  event.preventDefault();
+                  const next = id === 'transcript' ? 'notes' : 'transcript';
+                  setSideTab(next);
+                  document.getElementById(`${transcriptHeadingId}-${next}-tab`)?.focus();
+                }}
+                className={cx(
+                  '-mb-px flex items-baseline gap-2 border-b-2 pb-1.5 text-label font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]',
+                  selected ? 'border-ink text-ink' : 'border-transparent text-ink-secondary hover:text-ink',
+                )}
+              >
+                {id === 'transcript' ? 'Transcript' : 'Notes'}
+                <span className="text-meta font-normal tabular-nums text-ink-tertiary">
+                  {id === 'transcript'
+                    ? `${turnCount} ${turnCount === 1 ? 'turn' : 'turns'}${legs.length > 1 ? ` · ${legs.length} calls` : ''}`
+                    : shownNotes ? shownNotes.length : ''}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="sticky top-0 z-10 flex items-baseline gap-3 border-b border-rule bg-paper px-4 py-2">
+          <h2 id={transcriptHeadingId} className="text-label font-medium text-ink-secondary">
+            Transcript
+          </h2>
+          <span className="text-meta tabular-nums text-ink-tertiary">
+            {turnCount} {turnCount === 1 ? 'turn' : 'turns'}
+            {legs.length > 1 ? ` · ${legs.length} calls` : ''}
+          </span>
+        </div>
+      )}
+      {/* The players stay mounted under Notes: switching tabs never stops a recording. */}
+      {notesEnabled ? (
+        <div
+          id={`${transcriptHeadingId}-transcript`}
+          role="tabpanel"
+          aria-labelledby={`${transcriptHeadingId}-transcript-tab`}
+          hidden={sideTab !== 'transcript'}
+        >
+          {players}
+          {transcriptRows}
+        </div>
+      ) : (
+        <>
+          {players}
+          {transcriptRows}
+        </>
+      )}
+      {notesEnabled && selectedSessionId && (
+        <div
+          id={`${transcriptHeadingId}-notes`}
+          role="tabpanel"
+          aria-labelledby={`${transcriptHeadingId}-notes-tab`}
+          hidden={sideTab !== 'notes'}
+          className="pt-3"
+        >
+          <ReviewNotes
+            notes={shownNotes}
+            failed={sessionNotes.status === 'failed'}
+            reviewerId={notesOptions!.reviewerId}
+            mayAdd={notesOptions!.mayAdd}
+            positionSec={tapeShown ? () => playFromRef.current.sec : null}
+            clockRef={noteClockRef}
+            cue={null}
+            sessionId={selectedSessionId}
+            keeper={noteKeeper}
+            onSeek={(sec) => handleStripSeek(sec, 'key')}
+            onSend={(text, sec) =>
+              api.addNote(candidateId!, text, sec === null
+                ? { session_id: selectedSessionId }
+                : { session_id: selectedSessionId, media_ms: noteMediaMs(sec) })}
+            onRetry={readNotesAgain}
+          />
+        </div>
+      )}
     </>
   );
 

@@ -6,6 +6,7 @@
  * `r1-hr.ts` (PR-7). Every field the API may add later is optional here, so
  * an older or newer API never makes the page throw.
  */
+import type { ReviewMark } from '../types';
 
 /** `interview_rounds.status` (0115 CHECK). */
 export type R1RoundStatus = 'invited' | 'in_progress' | 'completed' | 'expired' | 'cancelled';
@@ -234,6 +235,16 @@ export interface R1ReviewRound {
   created_by: string;
   /** How the candidate joins (0142). Absent until the API sends it, and read as a browser round then. */
   channel?: R1RoundChannel | null;
+  /**
+   * 0171: who marked the round reviewed. `stale`: made before a newer attempt finished, so the page reads
+   * it as not reviewed. Absent on an older API or when it could not be read: no review control then.
+   */
+  review_mark?: R1ReviewMark | null;
+}
+
+export interface R1ReviewMark extends ReviewMark {
+  attempt_session_id: string | null;
+  stale: boolean;
 }
 
 export interface R1ReviewResponse {
@@ -419,6 +430,8 @@ export interface R1QueueRound {
   channel?: R1RoundChannel | null;
   /** What the round's result reads as. Null: no assessment, or withheld. Absent from an older API. */
   result?: R1ShownResult | null;
+  /** 0171: who marked the round reviewed, or null. Absent from an older API, or when the marks were not read. */
+  review_mark?: ReviewMark | null;
 }
 
 export interface R1QueueResponse {
@@ -431,6 +444,12 @@ export interface R1QueueResponse {
   rounds: R1QueueRound[];
   /** False on a server that does not run R1. */
   r1_deployed: boolean;
+  /**
+   * 0171: each view's size, the search left aside. Present only when the views follow review marks
+   * (To review = Not reviewed): absent from an older API, or when the marks could not be read, and the
+   * page then keeps its older words.
+   */
+  counts?: Record<R1QueueView, number>;
 }
 
 /** The only body `POST /api/candidates/:id/interview-rounds` accepts. */

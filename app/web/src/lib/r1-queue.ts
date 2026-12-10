@@ -11,6 +11,7 @@ import type { R1StateCopy } from './r1-recording';
 import { scoreCanArrive, verdictOf } from './r1-review';
 import type { R1Verdict } from './r1-review';
 import type { R1QueueRound, R1QueueSort, R1QueueView } from './r1-types';
+import { REVIEW_WORDS } from './review-marks';
 
 export const R1_QUEUE_VIEW_OPTIONS: ReadonlyArray<{ value: R1QueueView; label: string }> = [
   { value: 'to-review', label: 'To review' },
@@ -18,6 +19,21 @@ export const R1_QUEUE_VIEW_OPTIONS: ReadonlyArray<{ value: R1QueueView; label: s
   { value: 'reviewed', label: 'Reviewed' },
   { value: 'all', label: 'All' },
 ];
+
+/**
+ * The views once they follow a person's review mark (0171, the API answers `counts`): To review is "Not
+ * reviewed" and Reviewed means somebody marked it, each with its count. The URL values are unchanged.
+ * Without `counts` (an older API, or a failed marks read) the page keeps `R1_QUEUE_VIEW_OPTIONS`.
+ */
+export function queueViewOptions(counts: Readonly<Record<R1QueueView, number>> | undefined): ReadonlyArray<{ value: R1QueueView; label: string; count?: number }> {
+  if (!counts) return R1_QUEUE_VIEW_OPTIONS;
+  return [
+    { value: 'to-review', label: REVIEW_WORDS.notReviewed, count: counts['to-review'] },
+    { value: 'in-progress', label: 'In progress', count: counts['in-progress'] },
+    { value: 'reviewed', label: REVIEW_WORDS.reviewed, count: counts.reviewed },
+    { value: 'all', label: 'All', count: counts.all },
+  ];
+}
 
 export const R1_QUEUE_SORT_OPTIONS: ReadonlyArray<{ value: R1QueueSort; label: string }> = [
   { value: 'oldest', label: 'Oldest first' },
@@ -48,11 +64,19 @@ const VIEW_WORDS: Readonly<Record<R1QueueView, string>> = {
   all: '',
 };
 
+/** The same, once the views follow review marks (0171). */
+const MARK_VIEW_WORDS: Readonly<Record<R1QueueView, string>> = {
+  'to-review': ` ${REVIEW_WORDS.notReviewed.toLowerCase()}`,
+  'in-progress': ' in progress',
+  reviewed: ` ${REVIEW_WORDS.reviewed.toLowerCase()}`,
+  all: '',
+};
+
 /** What follows the figure at the head of the page. The order means nothing for one row. */
-export function queueSummary(view: R1QueueView, sort: R1QueueSort, total: number): string {
+export function queueSummary(view: R1QueueView, sort: R1QueueSort, total: number, marks = false): string {
   const noun = total === 1 ? 'interview' : 'interviews';
   const order = total > 1 ? `, ${sort} first` : '';
-  return `${noun}${VIEW_WORDS[view]}${order}`;
+  return `${noun}${(marks ? MARK_VIEW_WORDS : VIEW_WORDS)[view]}${order}`;
 }
 
 /**

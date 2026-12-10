@@ -554,3 +554,40 @@ describe('a round held over Google Meet', () => {
     await expect(container).toHaveNoViolations();
   });
 });
+
+describe('review marks (0171)', () => {
+  const COUNTS = { 'to-review': 11, 'in-progress': 2, reviewed: 3, all: 16 };
+
+  it('says Not reviewed and Reviewed, with counts, once the API answers counts; the URL values stay', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ counts: COUNTS }));
+    open();
+    await screen.findByRole('link', { name: 'Ava Example' });
+    const views = screen.getByRole('group', { name: 'Interviews to show' });
+    expect(within(views).getAllByRole('button').map((button) => button.textContent)).toEqual(['Not reviewed11', 'In progress2', 'Reviewed3', 'All16']);
+    expect(screen.getByText(/interview not reviewed/)).toBeInTheDocument();
+    await userEvent.click(within(views).getByRole('button', { name: /^Reviewed/ }));
+    await waitFor(() => expect(address()).toBe('/interviews?view=reviewed'));
+  });
+
+  it('keeps the older words, with no counts, on an API that does not answer them', async () => {
+    open();
+    await screen.findByRole('link', { name: 'Ava Example' });
+    const views = screen.getByRole('group', { name: 'Interviews to show' });
+    expect(within(views).getAllByRole('button').map((button) => button.textContent)).toEqual(['To review', 'In progress', 'Reviewed', 'All']);
+  });
+
+  it('gives a marked row a quiet Reviewed tick beside the name', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({
+      counts: COUNTS,
+      rounds: [
+        round({ review_mark: { reviewed_at: '2026-12-10T09:00:00.000Z', reviewed_by: '5f3a0000-0000-4000-8000-000000000002' } }),
+        round({ id: 'round-2', candidate_name: 'Bo Example', review_mark: null }),
+      ],
+    }));
+    open('?view=all');
+    await screen.findByRole('link', { name: 'Bo Example' });
+    const ticks = document.querySelectorAll('[data-reviewed-tick]');
+    expect(ticks).toHaveLength(1);
+    expect(ticks[0].getAttribute('title')).toMatch(/^Reviewed by Reviewer 5f3a · /);
+  });
+});
