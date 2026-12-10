@@ -5,6 +5,7 @@ import { asCandidateTemplate } from '../lib/candidate-question-store.js';
 import { validateBody, validateParams } from '../lib/validation.js';
 import {
   createRoleSchema,
+  emptyBodySchema,
   roleDraftSchema,
   rephraseQuestionSchema,
   roleIdParamSchema,
@@ -24,8 +25,13 @@ import { questionPartsEnabled, scheduleRoleQuestionParts, type QuestionPartsStor
 import { createQuestionPartsStore } from '../lib/question-parts-store.js';
 import { withPartsCache } from '../lib/question-parts-cache.js';
 import { questionTextHash, validateQuestionParts } from '../lib/question-parts.js';
+import { loadActiveRoleScorecard } from '../lib/scorecards/store.js';
+import { copyRoleScorecard } from '../lib/scorecards/copy.js';
+import { createLogger } from '../lib/logger.js';
 
 export const rolesRouter = Router();
+
+const rolesLogger = createLogger('roles');
 
 /** Role ids per `ashby_job_mappings` read on the list route. */
 const ROLE_MAPPING_BATCH = 100;
@@ -324,7 +330,8 @@ rolesRouter.get('/:id/question-parts', requireRole('viewer'), validateParams(rol
         if (row.status !== 'ready') return { id: item.id, status: row.status };
         const verdict = validateQuestionParts(item.question, row.parts);
         if (!verdict.ok || verdict.parts.length < 2) return { id: item.id, status: 'failed' };
-        return { id: item.id, status: 'ready', parts: verdict.parts };
+        // K6: hints are the worker's reading aid, never shown or sent anywhere else.
+        return { id: item.id, status: 'ready', parts: verdict.parts.map(({ hints: _hints, ...part }) => part) };
       }),
     });
   } catch {
@@ -335,7 +342,7 @@ rolesRouter.get('/:id/question-parts', requireRole('viewer'), validateParams(rol
 // Create role (with screening template) — interviewer and above
 // Stamps owner_id from the authenticated user
 rolesRouter.post('/', requireRole('interviewer'), validateBody(createRoleSchema), async (req, res, next) => {
-  const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions } =
+  const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, interest_check, bot_type } =
     req.body;
   const ownerId = req.authUser!.id;
 
@@ -360,6 +367,11 @@ rolesRouter.post('/', requireRole('interviewer'), validateBody(createRoleSchema)
       required_skills: required_skills ?? [],
       screening_template: screening_template ?? [],
       interviewer_instructions: interviewer_instructions ?? '',
+      // 0168: only when sent, so a database before the column still accepts a create.
+      ...(interest_check === undefined ? {} : { interest_check }),
+      // 0169: only when sent, for the same reason. The sync trigger sets
+      // interest_check from it (cold = true).
+      ...(bot_type === undefined ? {} : { bot_type }),
       owner_id: ownerId,
     })
     .select()
@@ -394,8 +406,25 @@ rolesRouter.put(
   validateParams(roleIdParamSchema),
   validateBody(updateRoleSchema),
   async (req, res, next) => {
-    const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, is_active } =
+    const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, is_active, interest_check, bot_type } =
       req.body;
+
+    // 0169: an R1 role-play agent never carries a phone bot type. The database
+    // refuses it too (chk_roles_bot_type_not_r1); answering here gives the
+    // reason instead of a 500. Read only when a type is being set.
+    if (bot_type !== undefined && bot_type !== null) {
+      let kindQ = supabase.from('roles').select('interview_kind').eq('id', req.params.id);
+      if (req.authUser?.appRole === 'interviewer') kindQ = kindQ.eq('owner_id', req.authUser.id);
+      const { data: kindRow, error: kindError } = await kindQ.maybeSingle();
+      if (kindError) return next(kindError);
+      if (!kindRow) return res.status(404).json({ error: 'Role not found' });
+      if (kindRow.interview_kind != null) {
+        return res.status(400).json({
+          error: { type: 'validation_error', message: 'R1 role-play agents have no phone bot type.' },
+        });
+      }
+    }
+
     const patch: Record<string, unknown> = {};
     if (title !== undefined) patch.title = title;
     if (agent_name !== undefined) patch.agent_name = agent_name?.trim() ? agent_name.trim() : null;
@@ -403,6 +432,8 @@ rolesRouter.put(
     if (required_skills !== undefined) patch.required_skills = required_skills;
     if (screening_template !== undefined) patch.screening_template = screening_template;
     if (interviewer_instructions !== undefined) patch.interviewer_instructions = interviewer_instructions;
+    if (interest_check !== undefined) patch.interest_check = interest_check;
+    if (bot_type !== undefined) patch.bot_type = bot_type;
     if (is_active !== undefined) patch.is_active = is_active;
 
     let q = supabase
@@ -463,7 +494,7 @@ rolesRouter.put(
     // Audit: record resource update (fail-closed)
     try {
       await recordAudit(req, 'resource.update', 200, {
-        metadata: { role_id: req.params.id },
+        metadata: { role_id: req.params.id, ...(bot_type === undefined ? {} : { bot_type_changed: true }) },
       });
     } catch {
       return res.status(500).json({
@@ -632,5 +663,179 @@ rolesRouter.delete(
     }
 
     return res.json({ outcome: 'deleted' });
+  },
+);
+
+/** 0169: the copy's operator label: "<agent name or title> (copy)", within the 80-char column check. */
+export function duplicateAgentName(agentName: string | null | undefined, title: string): string {
+  const suffix = ' (copy)';
+  const base = (agentName?.trim() ? agentName.trim() : title.trim()).slice(0, 80 - suffix.length).trimEnd();
+  return `${base}${suffix}`;
+}
+
+/**
+ * Duplicate an agent (0169). The copy gets the source's questions, job
+ * description, required skills, interviewer instructions, bot type and its
+ * active scorecard (as a frozen snapshot); the same spoken title; the label
+ * "<agent> (copy)"; is active; and is owned by the caller so an interviewer
+ * can edit it.
+ *
+ * NOT COPIED, by design: Ashby job mappings, candidates, call sessions,
+ * assessments, phone engagements, per-candidate question sets and audit rows.
+ * Nothing that points AT the source is touched. R1 role-play agents are
+ * refused (they are seeded and managed on the R1 page).
+ *
+ * If the scorecard copy fails, the just-created copy is deleted (nothing
+ * references it yet; its default scorecard cascades) and the answer is a 500
+ * that says nothing was created.
+ */
+rolesRouter.post(
+  '/:id/duplicate',
+  requireRole('interviewer'),
+  validateParams(roleIdParamSchema),
+  validateBody(emptyBodySchema),
+  async (req, res, next) => {
+    const sourceId = req.params.id;
+    const isInterviewer = req.authUser?.appRole === 'interviewer';
+
+    let sourceQ = supabase
+      .from('roles')
+      .select(
+        'id,title,agent_name,jd,required_skills,screening_template,interviewer_instructions,bot_type,interview_kind,active_scorecard_version_id',
+      )
+      .eq('id', sourceId);
+    if (isInterviewer) sourceQ = sourceQ.eq('owner_id', req.authUser!.id);
+    const { data: source, error: sourceError } = await sourceQ.maybeSingle();
+    if (sourceError) return next(sourceError);
+    if (!source) return res.status(404).json({ error: 'Role not found' });
+    if (source.interview_kind != null) {
+      return res.status(409).json({
+        error: { type: 'conflict', message: 'R1 role-play agents cannot be duplicated.' },
+      });
+    }
+
+    const { data: copy, error: insertError } = await supabase
+      .from('roles')
+      .insert({
+        title: source.title,
+        agent_name: duplicateAgentName(source.agent_name, source.title),
+        jd: source.jd ?? null,
+        required_skills: source.required_skills ?? [],
+        screening_template: source.screening_template ?? [],
+        interviewer_instructions: source.interviewer_instructions ?? '',
+        ...(source.bot_type == null ? {} : { bot_type: source.bot_type }),
+        is_active: true,
+        owner_id: req.authUser!.id,
+      })
+      .select()
+      .single();
+    if (insertError) return next(insertError);
+
+    let activeScorecardVersionId: string | null = copy.active_scorecard_version_id ?? null;
+    if (source.active_scorecard_version_id) {
+      try {
+        const scorecard = await loadActiveRoleScorecard(supabase, sourceId);
+        if (!scorecard) throw new Error('source scorecard unreadable');
+        const copied = await copyRoleScorecard(supabase, scorecard, copy.id, req.authUser!.id);
+        activeScorecardVersionId = copied.versionId;
+      } catch {
+        const { error: cleanupError } = await supabase.from('roles').delete().eq('id', copy.id);
+        if (cleanupError) {
+          rolesLogger.error('error_unhandled', { error_type: 'role_duplicate_cleanup_failed' });
+          return res.status(500).json({
+            error: { type: 'internal_error', message: 'Could not copy the scorecard. The copy was kept with the default scorecard.' },
+          });
+        }
+        return res.status(500).json({
+          error: { type: 'internal_error', message: 'Could not copy the scorecard; nothing was created.' },
+        });
+      }
+    }
+
+    // Question parts are keyed by question text, so the copy reuses the
+    // source's parts with no provider call. Not awaited, never throws.
+    void scheduleRoleQuestionParts(copy.id, copy.screening_template);
+
+    try {
+      await recordAudit(req, 'resource.create', 201, {
+        metadata: { role_id: copy.id, duplicated_from: sourceId },
+      });
+    } catch {
+      return res.status(500).json({
+        error: { type: 'internal_error', message: 'Internal server error' },
+      });
+    }
+
+    return res.status(201).json({
+      ...copy,
+      active_scorecard_version_id: activeScorecardVersionId,
+      has_ashby_mapping: false,
+      ashby_mapping_statuses: [],
+    });
+  },
+);
+
+/**
+ * Archive an agent (0169): `is_active = false`, exactly what DELETE's archive
+ * branch writes, and nothing else. Candidates, calls, engagements, callbacks
+ * and Ashby links are untouched; un-archive is `PUT {is_active: true}`.
+ *
+ * Refused (409) while a LIVE Ashby mapping names the agent, with DELETE's
+ * sentence: nothing on the dial path reads `roles.is_active`, so archiving a
+ * mapped agent would not stop its calls. Idempotent: an archived agent answers
+ * 200 again with no new audit row. R1 role-play agents are refused.
+ */
+rolesRouter.post(
+  '/:id/archive',
+  requireRole('interviewer'),
+  validateParams(roleIdParamSchema),
+  validateBody(emptyBodySchema),
+  async (req, res, next) => {
+    const roleId = req.params.id;
+    const isInterviewer = req.authUser?.appRole === 'interviewer';
+
+    let owned = supabase.from('roles').select('id,is_active,interview_kind').eq('id', roleId);
+    if (isInterviewer) owned = owned.eq('owner_id', req.authUser!.id);
+    const { data: role, error: roleError } = await owned.maybeSingle();
+    if (roleError) return next(roleError);
+    if (!role) return res.status(404).json({ error: 'Role not found' });
+    if (role.interview_kind != null) {
+      return res.status(409).json({
+        error: { type: 'conflict', message: 'R1 role-play agents are managed on the R1 page.' },
+      });
+    }
+    if (role.is_active === false) return res.json({ outcome: 'archived' });
+
+    const { count: mappingCount, error: mappingError } = await supabase
+      .from('ashby_job_mappings')
+      .select('id', { count: 'exact', head: true })
+      .eq('role_id', roleId)
+      .is('archived_at', null);
+    if (mappingError) return next(mappingError);
+    if ((mappingCount ?? 0) > 0) {
+      return res.status(409).json({
+        error: {
+          type: 'conflict',
+          message:
+            'This agent is mapped to an Ashby job. Remove the mapping in Ashby Live Jobs first.',
+        },
+      });
+    }
+
+    let archive = supabase.from('roles').update({ is_active: false }).eq('id', roleId);
+    if (isInterviewer) archive = archive.eq('owner_id', req.authUser!.id);
+    const { data, error } = await archive.select('id').maybeSingle();
+    if (error) return next(error);
+    if (!data) return res.status(404).json({ error: 'Role not found' });
+    try {
+      await recordAudit(req, 'resource.update', 200, {
+        metadata: { role_id: roleId, action: 'archive' },
+      });
+    } catch {
+      return res.status(500).json({
+        error: { type: 'internal_error', message: 'Internal server error' },
+      });
+    }
+    return res.json({ outcome: 'archived' });
   },
 );

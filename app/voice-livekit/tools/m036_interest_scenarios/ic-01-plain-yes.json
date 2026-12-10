@@ -1,0 +1,463 @@
+{
+ "session_id": "ic-01-plain-yes",
+ "plan": {
+  "source": "interest_check_scenario",
+  "question_count": 11,
+  "questions": [
+   {
+    "key": "q1",
+    "text": "To start, could you tell me a little about yourself and walk me through your most recent role?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "a little about themselves",
+       "kind": "open"
+      },
+      {
+       "label": "walk through their most recent role",
+       "kind": "open"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q10",
+    "text": "Have you sold tech courses in your current or past roles, and if so, which courses did you sell and what was the average ticket size for each?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "whether they have sold tech courses in current or past roles",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "sold tech courses"
+        ]
+       }
+      },
+      {
+       "label": "which courses they sold",
+       "kind": "named",
+       "when": {
+        "part": 1,
+        "answer": "yes"
+       },
+       "hints": {
+        "category": [
+         "courses"
+        ]
+       }
+      },
+      {
+       "label": "what was the average ticket size for each",
+       "kind": "figure",
+       "when": {
+        "part": 1,
+        "answer": "yes"
+       },
+       "hints": {
+        "cues": [
+         "average"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q2",
+    "text": "What sales targets were you given in your previous role, and what did you achieve?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "what sales targets they were given in previous role",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "sales targets"
+        ]
+       }
+      },
+      {
+       "label": "what they achieved",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "achieved"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q3",
+    "text": "In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "their average talk time in most recent role",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "average talk time"
+        ]
+       }
+      },
+      {
+       "label": "how many calls they handled each day to reach that average",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "each day"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q11",
+    "text": "What key achievements or recognitions have you earned in your two most recent sales roles?",
+    "mandatory": false
+   },
+   {
+    "key": "q4",
+    "text": "This role requires night shifts, so do you have past experience working night shifts, and would you be comfortable working from the Koramangala, Bangalore office?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "whether they have past experience working night shifts",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "night shifts"
+        ]
+       }
+      },
+      {
+       "label": "whether they would be comfortable working from Koramangala Bangalore office",
+       "kind": "yes_no"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q9",
+    "text": "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "whether they are currently living in Bangalore",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "living in bangalore"
+        ]
+       }
+      },
+      {
+       "label": "which part of the city",
+       "kind": "named",
+       "when": {
+        "part": 1,
+        "answer": "yes"
+       }
+      },
+      {
+       "label": "whether they are willing to relocate",
+       "kind": "yes_no",
+       "when": {
+        "part": 1,
+        "answer": "no"
+       },
+       "hints": {
+        "cues": [
+         "willing to relocate"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q5",
+    "text": "Looking back at your company history, how long did you stay in each, and what led you to move from one to the next?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "how long they stayed in each company",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "how long"
+        ]
+       }
+      },
+      {
+       "label": "what led them to move from one to the next",
+       "kind": "open"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q6",
+    "text": "What is your current yearly fixed CTC without any variable pay or incentives?",
+    "mandatory": true
+   },
+   {
+    "key": "q7",
+    "text": "What is your expected annual CTC for this role, and how open are you to negotiating that number if an offer comes through?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "their expected annual CTC for this role",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "expected annual"
+        ]
+       }
+      },
+      {
+       "label": "how open they are to negotiating that number if an offer comes through",
+       "kind": "open"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q8",
+    "text": "What is your notice period, and if things move ahead, would you be able to join immediately or need some time?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "their notice period",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "notice period"
+        ]
+       }
+      },
+      {
+       "label": "whether they would be able to join immediately or need some time",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "join immediately"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "turns": [
+  {
+   "i": 0,
+   "speaker": "bot",
+   "text": "Hi, this is Simran calling about the Sales Program Advisor role at the company. Am I speaking to Asha?",
+   "gate": true
+  },
+  {
+   "i": 1,
+   "speaker": "candidate",
+   "text": "Yes, speaking.",
+   "gate": true
+  },
+  {
+   "i": 2,
+   "speaker": "bot",
+   "text": "This call is recorded and screened by an AI interviewer. Is that okay to continue?",
+   "gate": true
+  },
+  {
+   "i": 3,
+   "speaker": "candidate",
+   "text": "Yes, go ahead.",
+   "gate": true
+  },
+  {
+   "i": 4,
+   "speaker": "bot",
+   "text": "Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. Your background stood out to our hiring team for this role, so I wanted to speak with you. Would you be interested in taking this further?",
+   "gate": false
+  },
+  {
+   "i": 5,
+   "speaker": "candidate",
+   "text": "Yes, sure.",
+   "gate": false
+  },
+  {
+   "i": 6,
+   "speaker": "bot",
+   "text": "To start, could you tell me a little about yourself and walk me through your most recent role?",
+   "gate": false
+  },
+  {
+   "i": 7,
+   "speaker": "candidate",
+   "text": "I have three years in edtech sales; most recently I was an academic counsellor at Upgrad selling tech programs.",
+   "gate": false
+  },
+  {
+   "i": 8,
+   "speaker": "bot",
+   "text": "Have you sold tech courses in your current or past roles, and if so, which courses did you sell and what was the average ticket size for each?",
+   "gate": false
+  },
+  {
+   "i": 9,
+   "speaker": "candidate",
+   "text": "Yes, I sold data science and full stack courses, the average ticket was around one lakh twenty thousand.",
+   "gate": false
+  },
+  {
+   "i": 10,
+   "speaker": "bot",
+   "text": "What sales targets were you given in your previous role, and what did you achieve?",
+   "gate": false
+  },
+  {
+   "i": 11,
+   "speaker": "candidate",
+   "text": "My target was 12 enrolments a month and I usually closed around 14.",
+   "gate": false
+  },
+  {
+   "i": 12,
+   "speaker": "bot",
+   "text": "In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?",
+   "gate": false
+  },
+  {
+   "i": 13,
+   "speaker": "candidate",
+   "text": "About three hours of talk time a day, from roughly 120 calls.",
+   "gate": false
+  },
+  {
+   "i": 14,
+   "speaker": "bot",
+   "text": "What key achievements or recognitions have you earned in your two most recent sales roles?",
+   "gate": false
+  },
+  {
+   "i": 15,
+   "speaker": "candidate",
+   "text": "I won the best seller award twice in 2024 and was promoted to team lead.",
+   "gate": false
+  },
+  {
+   "i": 16,
+   "speaker": "bot",
+   "text": "This role requires night shifts, so do you have past experience working night shifts, and would you be comfortable working from the Koramangala, Bangalore office?",
+   "gate": false
+  },
+  {
+   "i": 17,
+   "speaker": "candidate",
+   "text": "Yes, I did night shifts for two years at my last job, and Koramangala is fine for me.",
+   "gate": false
+  },
+  {
+   "i": 18,
+   "speaker": "bot",
+   "text": "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?",
+   "gate": false
+  },
+  {
+   "i": 19,
+   "speaker": "candidate",
+   "text": "Yes, I live in HSR Layout.",
+   "gate": false
+  },
+  {
+   "i": 20,
+   "speaker": "bot",
+   "text": "Looking back at your company history, how long did you stay in each, and what led you to move from one to the next?",
+   "gate": false
+  },
+  {
+   "i": 21,
+   "speaker": "candidate",
+   "text": "Two years at my first company and one year at Upgrad; I moved both times for growth.",
+   "gate": false
+  },
+  {
+   "i": 22,
+   "speaker": "bot",
+   "text": "What is your current yearly fixed CTC without any variable pay or incentives?",
+   "gate": false
+  },
+  {
+   "i": 23,
+   "speaker": "candidate",
+   "text": "My current fixed CTC is four lakh per year.",
+   "gate": false
+  },
+  {
+   "i": 24,
+   "speaker": "bot",
+   "text": "What is your expected annual CTC for this role, and how open are you to negotiating that number if an offer comes through?",
+   "gate": false
+  },
+  {
+   "i": 25,
+   "speaker": "candidate",
+   "text": "Around six lakh, and I am open to negotiating that.",
+   "gate": false
+  },
+  {
+   "i": 26,
+   "speaker": "bot",
+   "text": "What is your notice period, and if things move ahead, would you be able to join immediately or need some time?",
+   "gate": false
+  },
+  {
+   "i": 27,
+   "speaker": "candidate",
+   "text": "My notice period is thirty days, and I can try to join earlier.",
+   "gate": false
+  },
+  {
+   "i": 28,
+   "speaker": "bot",
+   "text": "Thanks so much for your time, the team will review and get back to you.",
+   "gate": false
+  }
+ ],
+ "progress": [],
+ "worker_context": {
+  "role_title": "Sales Program Advisor",
+  "interest_check": true
+ },
+ "expect": {
+  "ending": "questions",
+  "decisions": [
+   "interested"
+  ],
+  "deterministic": true
+ }
+}

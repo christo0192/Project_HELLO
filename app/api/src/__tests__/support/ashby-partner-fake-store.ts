@@ -1,31 +1,33 @@
 /**
- * An in-memory PartnerStore for the Ashby partner API tests.
+ * An in-memory PartnerRouteStore for the Ashby partner API tests (part A routes, part B slice S3).
  *
- * It models what the route layer relies on: keys and connections, types, the
- * request log, and `partner_start_r1_assessment` (0165) with its checks in the
- * SQL order (connection live, type, custom-integration link, replay/409, daily
- * cap per IST day, live cap, R1 switch, India attestation, then r1_send_round), and
- * guard 4's settling of a row whose round already finished. The SQL
- * itself is executed only by app/supabase/tests/ashby_partner_assert.sql in CI.
+ * It models what the route layer relies on: keys and connections, types, the request log, and
+ * `partner_start_r1_invitation` (0166) with its checks in the SQL order:
+ *   inputs -> connection live -> type -> home: a live link (home_not_imported), the precheck
+ *   (non-UUID -> application_id_unbookable; any refusal but capacity_exhausted) | partner: any link
+ *   (custom_integration_owns), invitation id, UUID-shaped application -> guard 4 (a closed row is
+ *   settled and the start goes on; replay within 10 minutes; else already_assessing) -> daily cap
+ *   per IST day -> live cap (open rows only) -> R1 switch -> partner person rule (already_scheduled,
+ *   r1_completed) -> suppressed address -> candidate (home adopted; partner reused for the same
+ *   address, else new) + assessment + ONE outbox row + ONE job on ashby-partner-mail.
+ * `partner_assessment_closed_code` decides open versus closed exactly as the SQL does, and
+ * `partner_assessment_view` reads the newest booking made since the assessment and its round. The SQL
+ * itself is executed only by app/supabase/tests/ashby_partner_b_assert.sql in CI.
  *
- * `r1SendRound` stands in for the existing r1_send_round: return its status. A
- * refusal leaves no candidate and no assessment behind, as the SQL's
- * sub-transaction does. Every stored candidate row is kept so tests can prove no
- * plaintext token was written.
- *
- * `calls` counts every method call, so a dark test can prove zero database work.
- * Invented data only.
+ * `calls` counts every method call, so a dark test can prove zero database work. Invented data only.
  */
 
 import { randomUUID } from 'node:crypto';
 import type {
+  AssessmentViewAnswer,
   PartnerAssessmentRow,
   PartnerAuthRecord,
   PartnerRequestLogEntry,
   PartnerRoundRow,
-  PartnerStore,
+  PartnerRouteStore,
   PartnerTypeRow,
-  StartR1Args,
+  StartInvitationAnswer,
+  StartR1InvitationArgs,
 } from '../../integrations/ashby-partner/store.js';
 
 export interface FakeConnection {
@@ -34,7 +36,8 @@ export interface FakeConnection {
   products: string[];
   dailyStartCap: number;
   maxLive?: number;
-  indiaAttested: boolean;
+  isHome?: boolean;
+  inviteTtlHours?: number;
 }
 
 export interface FakeKey {
@@ -51,19 +54,38 @@ export interface FakeAssessment {
   connectionId: string;
   typeId: string;
   applicationId: string;
+  externalCandidateId: string;
   digest: string;
   state: string;
   cancelCode: string | null;
   candidateId: string;
+  /** The STORED round id (only the reconcile pass fills it on /book). */
   roundId: string | null;
+  channel: 'book' | 'browser';
+  origin: 'partner' | 'home_link';
+  inviteId: string | null;
+  inviteGeneration: number;
+  inviteExpiresAtMs: number;
+  inviteEmail: string;
   createdAtMs: number;
 }
 
 export interface FakeRound {
   id: string;
+  candidateId: string | null;
   status: string;
   version: number;
-  linkTokenDigest: string;
+  attemptsCounted: number;
+  expiresAtMs: number;
+}
+
+export interface FakeBooking {
+  id: string;
+  candidateId: string;
+  applicationId: string;
+  roundId: string;
+  status: string;
+  createdAtMs: number;
 }
 
 export interface FakeCandidate {
@@ -75,30 +97,58 @@ export interface FakeCandidate {
   status: string;
 }
 
+export interface FakeOutbox {
+  id: string;
+  connectionId: string;
+  assessmentId: string;
+  purpose: 'invite' | 'resend';
+  seq: number;
+  status: string;
+}
+
+export interface FakeJob {
+  name: string;
+  payload: Record<string, unknown>;
+  dedup: string;
+}
+
 const IST_OFFSET_MS = 330 * 60_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX64 = /^[a-f0-9]{64}$/;
+const LIVE_BOOKING = new Set(['pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call']);
+const LIVE_STATE = new Set(['starting', 'active']);
 
 function istDayStartMs(nowMs: number): number {
   const local = nowMs + IST_OFFSET_MS;
   return local - (local % 86_400_000) - IST_OFFSET_MS;
 }
 
-export class FakePartnerStore implements PartnerStore {
+export class FakePartnerStore implements PartnerRouteStore {
   calls: string[] = [];
   connections = new Map<string, FakeConnection>();
   keys = new Map<string, FakeKey>();
   types = new Map<string, PartnerTypeRow & { connectionId: string }>();
   assessments = new Map<string, FakeAssessment>();
   rounds = new Map<string, FakeRound>();
+  bookings: FakeBooking[] = [];
   candidates = new Map<string, FakeCandidate>();
-  /** Ashby application ids the custom integration already owns (ashby_application_links). */
+  /** Ashby application ids with ANY ashby_application_links row (the custom integration owns them). */
   customLinks = new Set<string>();
+  /** The home organisation's live links: Ashby application id -> the imported candidate. */
+  homeLinks = new Map<string, string>();
+  /** What `r1_meet_public_precheck` answers for a home candidate: a refusal code, or null (eligible). */
+  homePrecheck: (candidateId: string, applicationId: string) => string | null = () => null;
+  /** Suppressed address HMACs (partner_mail_suppressions). */
+  suppressed = new Set<string>();
+  outbox: FakeOutbox[] = [];
+  jobs: FakeJob[] = [];
   logs: PartnerRequestLogEntry[] = [];
-  startArgs: StartR1Args[] = [];
+  startArgs: StartR1InvitationArgs[] = [];
   touches: string[] = [];
-  /** What the existing r1_send_round answers. */
-  r1SendRound: () => string = () => 'ok';
   /** Next answers of r1_transition_round(cancel); default: cancel the round. */
   cancelAnswers: string[] = [];
+  /** Runs right after a settle (tests use it to land a booking in that instant). */
+  afterSettle: ((assessmentId: string) => void) | null = null;
   /** Make a method throw (a database failure). */
   failing = new Set<string>();
 
@@ -106,6 +156,68 @@ export class FakePartnerStore implements PartnerStore {
     this.calls.push(name);
     if (this.failing.has(name)) throw new Error('fake_db_down');
   }
+
+  // ── test helpers (no call recorded) ─────────────────────────────────────────
+
+  /** A home applicant the custom integration imported: a candidate and a live link. */
+  addHomeApplicant(applicationId: string, email: string): string {
+    const id = randomUUID();
+    this.candidates.set(id, { id, name: 'Home Applicant', email, atsSource: 'ashby', atsExternalId: `home-${id.slice(0, 8)}`, status: 'new' });
+    this.homeLinks.set(applicationId, id);
+    return id;
+  }
+
+  /** A /book booking for a candidate and application, with its own round. */
+  addBooking(candidateId: string, applicationId: string, o: {
+    bookingStatus?: string; roundStatus?: string; createdAtMs: number; attemptsCounted?: number;
+  }): { bookingId: string; roundId: string } {
+    const roundId = randomUUID();
+    this.rounds.set(roundId, {
+      id: roundId, candidateId, status: o.roundStatus ?? 'invited', version: 1,
+      attemptsCounted: o.attemptsCounted ?? 0, expiresAtMs: o.createdAtMs + 14 * 86_400_000,
+    });
+    const bookingId = randomUUID();
+    this.bookings.push({ id: bookingId, candidateId, applicationId, roundId, status: o.bookingStatus ?? 'pending', createdAtMs: o.createdAtMs });
+    return { bookingId, roundId };
+  }
+
+  outboxOf(assessmentId: string): FakeOutbox[] {
+    return this.outbox.filter((o) => o.assessmentId === assessmentId);
+  }
+
+  mailJobsOf(assessmentId: string): FakeJob[] {
+    const ids = new Set(this.outboxOf(assessmentId).map((o) => o.id));
+    return this.jobs.filter((j) => j.name === 'ashby-partner-mail' && ids.has(String(j.payload.outbox_id)));
+  }
+
+  // ── partner_assessment_closed_code (0166) ───────────────────────────────────
+
+  private newestBookingSince(a: FakeAssessment): FakeBooking | undefined {
+    return this.bookings
+      .filter((b) => b.candidateId === a.candidateId && b.applicationId.toLowerCase() === a.applicationId.toLowerCase()
+        && b.createdAtMs >= a.createdAtMs)
+      .sort((x, y) => y.createdAtMs - x.createdAtMs)[0];
+  }
+
+  closedCode(a: FakeAssessment, nowMs: number): string | null {
+    if (!LIVE_STATE.has(a.state)) return 'not_live';
+    if (a.channel === 'book') {
+      const live = this.bookings.some((b) => b.candidateId === a.candidateId
+        && b.applicationId.toLowerCase() === a.applicationId.toLowerCase() && LIVE_BOOKING.has(b.status));
+      if (live) return null;
+      const roundId = this.newestBookingSince(a)?.roundId ?? a.roundId;
+      const status = roundId ? this.rounds.get(roundId)?.status : undefined;
+      if (status === 'completed') return 'round_completed';
+      if (status === 'in_progress') return null;
+      if (a.inviteExpiresAtMs > nowMs) return null;
+      return status === 'expired' ? 'round_expired' : status === 'cancelled' ? 'round_cancelled' : 'invite_expired';
+    }
+    const status = a.roundId ? this.rounds.get(a.roundId)?.status : undefined;
+    return status === 'completed' ? 'round_completed' : status === 'expired' ? 'round_expired'
+      : status === 'cancelled' ? 'round_cancelled' : null;
+  }
+
+  // ── PartnerStore ────────────────────────────────────────────────────────────
 
   async findKey(keyId: string): Promise<PartnerAuthRecord | null> {
     this.hit('findKey');
@@ -139,70 +251,6 @@ export class FakePartnerStore implements PartnerStore {
     return t && t.connectionId === connectionId ? strip(t) : null;
   }
 
-  async startR1(a: StartR1Args): Promise<Record<string, unknown>> {
-    this.hit('startR1');
-    this.startArgs.push(a);
-    const nowMs = Date.parse(a.now);
-    const conn = this.connections.get(a.connectionId);
-    if (!conn || !['sandbox', 'active'].includes(conn.status)) return { status: 'connection_inactive' };
-    const type = this.types.get(a.assessmentTypeId);
-    if (!type || type.connectionId !== a.connectionId || !type.active || type.product !== 'r1' || !conn.products.includes('r1')) {
-      return { status: 'type_unavailable' };
-    }
-    if (this.customLinks.has(a.applicationId)) return { status: 'custom_integration_owns' };
-    const live = [...this.assessments.values()].find((x) =>
-      x.connectionId === a.connectionId && x.applicationId === a.applicationId && x.typeId === a.assessmentTypeId
-      && ['starting', 'active'].includes(x.state));
-    if (live) {
-      const roundStatus = live.roundId ? this.rounds.get(live.roundId)?.status : undefined;
-      if (roundStatus === 'completed' || roundStatus === 'expired' || roundStatus === 'cancelled') {
-        live.state = roundStatus === 'completed' ? 'completed' : 'cancelled';
-        live.cancelCode = roundStatus === 'completed' ? null : roundStatus === 'expired' ? 'round_expired' : 'round_cancelled';
-      } else {
-        if (live.digest === a.requestDigest && live.createdAtMs > nowMs - 10 * 60_000) {
-          return { status: 'replay', assessment_id: live.id };
-        }
-        return { status: 'already_assessing' };
-      }
-    }
-    const dayStart = istDayStartMs(nowMs);
-    const today = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId && x.createdAtMs >= dayStart).length;
-    if (today >= conn.dailyStartCap) return { status: 'daily_cap_reached' };
-    const liveCount = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId
-      && ['starting', 'active'].includes(x.state)
-      && (!x.roundId || ['invited', 'in_progress'].includes(this.rounds.get(x.roundId)?.status ?? ''))).length;
-    if (liveCount >= (conn.maxLive ?? 5)) return { status: 'live_cap_reached' };
-    if (!a.r1Enabled) return { status: 'r1_unavailable' };
-    if (!conn.indiaAttested) return { status: 'india_not_attested' };
-    const code = this.r1SendRound();
-    if (code !== 'ok') return { status: code };
-    const candidateId = randomUUID();
-    this.candidates.set(candidateId, {
-      id: candidateId,
-      name: a.candidateName,
-      email: a.candidateEmail,
-      atsSource: 'ashby_partner',
-      atsExternalId: a.candidateExternalId,
-      status: 'new',
-    });
-    const roundId = randomUUID();
-    this.rounds.set(roundId, { id: roundId, status: 'invited', version: 1, linkTokenDigest: a.linkTokenDigest });
-    const id = randomUUID();
-    this.assessments.set(id, {
-      id,
-      connectionId: a.connectionId,
-      typeId: a.assessmentTypeId,
-      applicationId: a.applicationId,
-      digest: a.requestDigest,
-      state: 'active',
-      cancelCode: null,
-      candidateId,
-      roundId,
-      createdAtMs: nowMs,
-    });
-    return { status: 'ok', assessment_id: id, candidate_id: candidateId, interview_round_id: roundId, expires_at: a.expiresAt };
-  }
-
   async findAssessment(connectionId: string, assessmentId: string): Promise<PartnerAssessmentRow | null> {
     this.hit('findAssessment');
     const x = this.assessments.get(assessmentId);
@@ -228,6 +276,8 @@ export class FakePartnerStore implements PartnerStore {
     if (['completed', 'expired', 'cancelled'].includes(r.status)) return 'round_terminal';
     r.status = 'cancelled';
     r.version += 1;
+    // round_cancelled jobs cancel the round's live Meet booking (0142)
+    for (const b of this.bookings) if (b.roundId === r.id && LIVE_BOOKING.has(b.status)) b.status = 'cancelled';
     return 'ok';
   }
 
@@ -239,15 +289,184 @@ export class FakePartnerStore implements PartnerStore {
   ): Promise<boolean> {
     this.hit('settleAssessment');
     const x = this.assessments.get(assessmentId);
-    if (!x || x.connectionId !== connectionId || !['starting', 'active'].includes(x.state)) return false;
+    if (!x || x.connectionId !== connectionId || !LIVE_STATE.has(x.state)) return false;
     x.state = state;
     x.cancelCode = cancelCode;
+    this.afterSettle?.(assessmentId);
     return true;
   }
 
   async logRequest(entry: PartnerRequestLogEntry): Promise<void> {
     this.hit('logRequest');
     this.logs.push(entry);
+  }
+
+  // ── partner_start_r1_invitation (0166) ──────────────────────────────────────
+
+  async startR1Invitation(a: StartR1InvitationArgs): Promise<StartInvitationAnswer> {
+    this.hit('startR1Invitation');
+    this.startArgs.push(a);
+    const nowMs = Date.parse(a.now);
+    const e = a.inviteEmail;
+    if (!Number.isFinite(nowMs) || !HEX64.test(a.requestDigest) || !a.candidateEmail.includes('@')
+        || e.length < 3 || e.length > 254 || e.indexOf('@') < 1 || e !== e.trim() || /[A-Z\s]/.test(e)
+        || a.suppressionHmacs.length < 1 || a.suppressionHmacs.length > 2 || !a.suppressionHmacs.every((h) => HEX64.test(h))) {
+      return { status: 'invalid_request' };
+    }
+    const conn = this.connections.get(a.connectionId);
+    if (!conn || !['sandbox', 'active'].includes(conn.status)) return { status: 'connection_inactive' };
+    const type = this.types.get(a.assessmentTypeId);
+    if (!type || type.connectionId !== a.connectionId || !type.active || type.product !== 'r1' || !conn.products.includes('r1')) {
+      return { status: 'type_unavailable' };
+    }
+
+    const origin: 'home_link' | 'partner' = conn.isHome ? 'home_link' : 'partner';
+    let candidateId: string | undefined;
+    if (origin === 'home_link') {
+      candidateId = this.homeLinks.get(a.applicationId);
+      if (!candidateId) return { status: 'home_not_imported' };
+      if (!UUID_RE.test(a.applicationId)) return { status: 'application_id_unbookable' };
+      const code = this.homePrecheck(candidateId, a.applicationId);
+      if (code !== null && code !== 'capacity_exhausted') return { status: code } as StartInvitationAnswer;
+    } else {
+      if (this.customLinks.has(a.applicationId) || this.homeLinks.has(a.applicationId)) return { status: 'custom_integration_owns' };
+      if (!a.inviteId) return { status: 'invalid_request' };
+      if (!UUID_RE.test(a.applicationId)) return { status: 'application_id_unbookable' };
+    }
+
+    // 4
+    const live = [...this.assessments.values()].find((x) =>
+      x.connectionId === a.connectionId && x.applicationId === a.applicationId && x.typeId === a.assessmentTypeId
+      && LIVE_STATE.has(x.state));
+    if (live) {
+      const closed = this.closedCode(live, nowMs);
+      if (closed !== null && closed !== 'not_live') {
+        live.state = closed === 'round_completed' ? 'completed' : 'cancelled';
+        live.cancelCode = closed === 'round_completed' ? null : closed;
+      } else {
+        if (live.digest === a.requestDigest && live.createdAtMs > nowMs - 10 * 60_000) {
+          return { status: 'replay', assessmentId: live.id };
+        }
+        return { status: 'already_assessing' };
+      }
+    }
+
+    // 5
+    const dayStart = istDayStartMs(nowMs);
+    const today = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId && x.createdAtMs >= dayStart).length;
+    if (today >= conn.dailyStartCap) return { status: 'daily_cap_reached' };
+    const open = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId
+      && LIVE_STATE.has(x.state) && this.closedCode(x, nowMs) === null).length;
+    if (open >= (conn.maxLive ?? 5)) return { status: 'live_cap_reached' };
+
+    // 6
+    if (!a.r1Enabled) return { status: 'r1_unavailable' };
+
+    if (origin === 'partner') {
+      const person = [...this.assessments.values()].filter((x) =>
+        x.connectionId === a.connectionId && x.externalCandidateId.toLowerCase() === a.candidateExternalId.toLowerCase());
+      const roundsOf = (cand: string) => [...this.rounds.values()].filter((r) => r.candidateId === cand);
+      if (person.some((x) => this.bookings.some((b) => b.candidateId === x.candidateId && LIVE_BOOKING.has(b.status))
+          || roundsOf(x.candidateId).some((r) => r.status === 'in_progress' || (r.status === 'invited' && r.expiresAtMs > nowMs)))) {
+        return { status: 'already_scheduled' };
+      }
+      if (person.some((x) => roundsOf(x.candidateId).some((r) => r.status === 'completed' || r.attemptsCounted > 0))) {
+        return { status: 'r1_completed' };
+      }
+    }
+
+    if (a.suppressionHmacs.some((h) => this.suppressed.has(h))) return { status: 'email_suppressed' };
+
+    // 7
+    if (origin === 'partner') {
+      candidateId = [...this.assessments.values()]
+        .filter((x) => x.connectionId === a.connectionId && x.applicationId === a.applicationId && x.origin === 'partner')
+        .sort((x, y) => y.createdAtMs - x.createdAtMs)
+        .map((x) => this.candidates.get(x.candidateId))
+        .find((c) => c && c.atsSource === 'ashby_partner'
+          && c.email.trim().toLowerCase() === a.candidateEmail.trim().toLowerCase())?.id;
+      if (!candidateId) {
+        candidateId = randomUUID();
+        this.candidates.set(candidateId, {
+          id: candidateId,
+          name: a.candidateName.trim(),
+          email: a.candidateEmail.trim(),
+          atsSource: 'ashby_partner',
+          atsExternalId: a.candidateExternalId,
+          status: 'new',
+        });
+      }
+    }
+    const id = randomUUID();
+    const expiresAtMs = nowMs + (conn.inviteTtlHours ?? 168) * 3600_000;
+    this.assessments.set(id, {
+      id,
+      connectionId: a.connectionId,
+      typeId: a.assessmentTypeId,
+      applicationId: a.applicationId,
+      externalCandidateId: a.candidateExternalId,
+      digest: a.requestDigest,
+      state: 'active',
+      cancelCode: null,
+      candidateId: candidateId!,
+      roundId: null,
+      channel: 'book',
+      origin,
+      inviteId: origin === 'partner' ? a.inviteId : null,
+      inviteGeneration: 1,
+      inviteExpiresAtMs: expiresAtMs,
+      inviteEmail: a.inviteEmail,
+      createdAtMs: nowMs,
+    });
+    const outboxId = randomUUID();
+    this.outbox.push({ id: outboxId, connectionId: a.connectionId, assessmentId: id, purpose: 'invite', seq: 1, status: 'pending' });
+    this.jobs.push({ name: 'ashby-partner-mail', payload: { kind: 'mail', outbox_id: outboxId }, dedup: `ashby-partner:mail:${outboxId}` });
+    return {
+      status: 'ok',
+      assessmentId: id,
+      candidateId: candidateId!,
+      origin,
+      outboxId,
+      inviteExpiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  // ── partner_assessment_view (0166) ──────────────────────────────────────────
+
+  async readAssessmentView(connectionId: string, assessmentId: string): Promise<AssessmentViewAnswer> {
+    this.hit('readAssessmentView');
+    const a = this.assessments.get(assessmentId);
+    if (!a || a.connectionId !== connectionId) return { status: 'not_found' };
+    const conn = this.connections.get(connectionId)!;
+    const booking = a.channel === 'book' ? this.newestBookingSince(a) : undefined;
+    const roundId = booking?.roundId ?? a.roundId;
+    const round = roundId ? this.rounds.get(roundId) : undefined;
+    const mail = this.outboxOf(a.id).sort((x, y) => y.seq - x.seq)[0];
+    const iso = (ms: number) => new Date(ms).toISOString();
+    return {
+      status: 'ok',
+      view: {
+        assessment: {
+          id: a.id, state: a.state, cancelCode: a.cancelCode, product: 'r1', channel: a.channel, origin: a.origin,
+          candidateId: a.candidateId, inviteGeneration: a.inviteGeneration, inviteExpiresAt: iso(a.inviteExpiresAtMs),
+          interviewRoundId: roundId ?? null, bookingId: booking?.id ?? null, ashbyViewCode: null, ashbyViewDigest: null,
+          ashbySentAt: null, ashbyFailedAt: null, createdAt: iso(a.createdAtMs), updatedAt: iso(a.createdAtMs),
+        },
+        connection: {
+          id: conn.id, status: conn.status, isHome: conn.isHome === true, ashbyKeySource: 'none',
+          ashbyKeyStatus: 'unset', updatesPaused: false,
+        },
+        mail: mail ? { seq: mail.seq, purpose: mail.purpose, status: mail.status, failureCode: null, deliveryEvent: null, sentAt: null } : null,
+        booking: booking
+          ? { id: booking.id, status: booking.status, reason: 'eligible', startAt: iso(booking.createdAtMs + 86_400_000), endAt: iso(booking.createdAtMs + 86_400_000 + 45 * 60_000) }
+          : null,
+        round: round
+          ? { id: round.id, status: round.status, attemptsCounted: round.attemptsCounted, attemptsAllowed: 2, assessmentId: null, expiresAt: iso(round.expiresAtMs) }
+          : null,
+        verdict: null,
+        decisionUseBlockedAt: null,
+      },
+    };
   }
 }
 

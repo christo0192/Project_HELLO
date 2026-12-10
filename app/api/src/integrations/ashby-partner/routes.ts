@@ -26,6 +26,13 @@
  * and one metadata-only log line. A 401 is recorded with a null connection. Two
  * answers record nothing, by design, because they make no database call at all:
  * the dark 404 and the 429 of the per-IP auth-failure bucket.
+ *
+ * R1 IS A /book INVITATION (M042 part B, slice S3). `assessment.start` writes an invitation and its
+ * mail (products/r1-book.ts, `partner_start_r1_invitation`); it refuses `mail_unavailable` while the
+ * invitation mail cannot be sent. `assessment.cancel` reads the assessment's current booking and
+ * round through `partner_assessment_view`. Part A's browser start is retired (0167, ruling R6). The
+ * invitation address, its HMACs, the invitation id, token and link never reach a response, a log
+ * line or a request-log row.
  */
 
 import { createHmac } from 'node:crypto';
@@ -34,7 +41,7 @@ import { supabase } from '../../lib/supabase.js';
 import { createLogger, type LoggerDeps } from '../../lib/logger.js';
 import { getClientIp } from '../../lib/rate-limit.js';
 import { getR1Config } from '../../lib/r1/config.js';
-import { loadAshbyPartnerConfig, type AshbyPartnerConfig } from './config.js';
+import { loadAshbyPartnerConfig, loadHikuMailConfig, type AshbyPartnerConfig, type HikuMailConfig } from './config.js';
 import { createPartnerAuth, principalOf, type PartnerReply } from './auth.js';
 import {
   ALREADY_ASSESSING_MESSAGE,
@@ -44,9 +51,8 @@ import {
   type PartnerEndpoint,
 } from './errors.js';
 import { parseCancelRequest, parseStartRequest } from './schemas.js';
-import { createSupabasePartnerStore, type PartnerStore } from './store.js';
-import { noopPartnerInviteDelivery, type PartnerInviteDelivery } from './delivery.js';
-import { cancelR1PartnerAssessment, startR1PartnerAssessment } from './products/r1.js';
+import { createSupabasePartnerRouteStore, type PartnerRouteStore, type PartnerStore } from './store.js';
+import { cancelR1BookAssessment, startR1BookInvitation } from './products/r1-book.js';
 
 /** Request bodies above this many bytes are refused with 413 before parsing. */
 export const PARTNER_BODY_LIMIT = '32kb';
@@ -55,11 +61,13 @@ export interface AshbyPartnerRouterDeps {
   /** Read per request; defaults to loadAshbyPartnerConfig(process.env). */
   config?: () => AshbyPartnerConfig;
   /** Built lazily on the first enabled request when not given. */
-  store?: PartnerStore;
-  delivery?: PartnerInviteDelivery;
+  store?: PartnerRouteStore;
+  /** The HIKU mail switches and keys, read per start; defaults to loadHikuMailConfig(process.env). */
+  mailConfig?: () => HikuMailConfig;
   nowMs?: () => number;
   r1Enabled?: () => boolean;
-  webOrigin?: () => string;
+  /** A fresh invitation id per start (tests pin it); defaults to a random UUID. */
+  newInviteId?: () => string;
   ip?: (req: Request) => string;
   logger?: LoggerDeps;
 }
@@ -92,12 +100,11 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
   const config = deps.config ?? (() => loadAshbyPartnerConfig(process.env));
   const nowMs = deps.nowMs ?? Date.now;
   const ip = deps.ip ?? getClientIp;
-  const delivery = deps.delivery ?? noopPartnerInviteDelivery;
+  const mailConfig = deps.mailConfig ?? (() => loadHikuMailConfig(process.env));
   const r1Enabled = deps.r1Enabled ?? (() => getR1Config().enabled);
-  const webOrigin = deps.webOrigin ?? (() => process.env.WEB_ORIGIN ?? 'http://localhost:5173');
   const logger = createLogger('ashby-partner', deps.logger);
-  let lazyStore: PartnerStore | undefined = deps.store;
-  const store = (): PartnerStore => (lazyStore ??= createSupabasePartnerStore(supabase as never));
+  let lazyStore: PartnerRouteStore | undefined = deps.store;
+  const store = (): PartnerRouteStore => (lazyStore ??= createSupabasePartnerRouteStore(supabase as never));
 
   const background = (code: string): void => {
     logger.warn('unknown_event', { error_category: code });
@@ -149,7 +156,6 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
       touchKey: (a, b, c) => store().touchKey(a, b, c),
       listActiveTypes: (c) => store().listActiveTypes(c),
       findType: (c, t) => store().findType(c, t),
-      startR1: (a) => store().startR1(a),
       findAssessment: (c, a) => store().findAssessment(c, a),
       readRound: (r) => store().readRound(r),
       cancelRound: (r, v) => store().cancelRound(r, v),
@@ -205,12 +211,21 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
     // Guard 2: Ashby's application status.
     if (request.applicationStatus !== 'Active') return refuse('application_not_active');
 
-    // Guards 3-7: one transaction (0165).
-    const outcome = await startR1PartnerAssessment(
-      { store: store(), delivery, nowMs, r1Enabled, webOrigin, onBackgroundError: background },
+    // The invitation: mail available, the address normalised, then one transaction (0166).
+    const outcome = await startR1BookInvitation(
+      { store: store(), nowMs, r1Enabled, mailConfig, newInviteId: deps.newInviteId },
       connectionId,
       request,
     );
+    if (outcome.kind === 'invalid_email') {
+      await reply(req, res, {
+        status: 422,
+        body: { message: incompleteRequestMessage('candidate.email') },
+        outcome: 'invalid_input',
+        connectionId,
+      });
+      return;
+    }
     if (outcome.kind === 'already_assessing') {
       await reply(req, res, { status: 409, body: { message: ALREADY_ASSESSING_MESSAGE }, outcome: 'already_assessing', connectionId });
       return;
@@ -234,7 +249,7 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
       await reply(req, res, { status: 200, body: partnerError('invalid_input'), outcome: 'invalid_input', connectionId });
       return;
     }
-    const outcome = await cancelR1PartnerAssessment({ store: store(), nowMs }, connectionId, assessmentId);
+    const outcome = await cancelR1BookAssessment({ store: store(), nowMs }, connectionId, assessmentId);
     if (outcome.kind === 'not_found' || outcome.kind === 'conflict') {
       await reply(req, res, { status: 200, body: partnerError(outcome.kind), outcome: outcome.kind, connectionId });
       return;

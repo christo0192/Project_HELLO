@@ -45,6 +45,7 @@ import {
   type DialableNumber,
 } from '../../integrations/livekit-phone-dial/dialable-number.js';
 import { phoneRoomName } from '../../integrations/livekit-phone-dial/phone-room.js';
+import { chunkIds } from '../id-batches.js';
 import type { ConsentReader } from '../phone-screening/index.js';
 
 /**
@@ -70,6 +71,26 @@ const DUE_ENGAGEMENT_COLUMNS =
 const DUE_ENGAGEMENT_HOLD_COLUMNS =
   'id,state,candidate_id,role_id,session_id,next_eligible_at,no_answer_attempts,updated_at,ashby_application_links!inner(intake_type)';
 const PHONE_TEST_GATE_COLUMNS = 'id,candidate_id,engagement_id,expires_at';
+
+/**
+ * The three plain lists `listMappingNotEnabled` walks: mapping, engagement to
+ * link, link to mapping. Plain on purpose: the one-request form needs either
+ * a second list embedding the link (pinned to the M017 hold alone by
+ * `phone-runtime-structural.test.ts`) or a nested embed, an idiom this
+ * codebase deliberately does not use (see `lib/funnel/summary.ts`).
+ */
+const NOT_ENABLED_MAPPING_COLUMNS = 'id';
+const ENGAGEMENT_LINK_COLUMNS = 'id,application_link_id';
+const LINK_MAPPING_COLUMNS = 'id,job_mapping_id';
+
+/**
+ * The Ashby job-mapping statuses `admit_phone_attempt` refuses with
+ * `mapping_not_enabled` (0130: `status <> 'enabled'`), as the mapping status
+ * vocabulary names them today (`paused`, `drift`). Listed rather than negated
+ * so a status added later is simply not predicted: admission still refuses
+ * it, which is today's behaviour, never a wrongly skipped row.
+ */
+const MAPPING_NOT_ENABLED_STATUSES = ['paused', 'drift'] as const;
 
 /**
  * The candidate read is TWO columns and both are about dialability. `name`,
@@ -210,6 +231,23 @@ export interface PhoneRuntimeReader {
   listDialableNumbers(input: {
     candidateIds: readonly string[];
   }): Promise<ReadonlyMap<string, DialableNumber>>;
+
+  /**
+   * Of the given engagements, those whose Ashby job mapping is KNOWN to be in
+   * a status `admit_phone_attempt` refuses with `mapping_not_enabled`.
+   *
+   * ADVISORY, like the consent preflight: it can only take a row out of the
+   * pass, never put one in, and admission re-checks the mapping under its
+   * lock. Anything it cannot place (no link, no mapping, a status it does not
+   * list) is simply absent, so the row is offered and admission decides,
+   * exactly as before this existed (2026-12-10 head-blocking fix).
+   *
+   * Optional only so the many test doubles of the due pass need not grow a
+   * method; the production reader always implements it.
+   */
+  listMappingNotEnabled?(input: {
+    engagementIds: readonly string[];
+  }): Promise<ReadonlySet<string>>;
 
   /**
    * The newest REUSABLE phone session for a candidate, or null.
@@ -656,6 +694,70 @@ export function createPhoneRuntimeReader(client: SupabaseClient): PhoneRuntimeRe
           // travel further than the row it came from.
           continue;
         }
+      }
+      return out;
+    },
+
+    async listMappingNotEnabled(input): Promise<ReadonlySet<string>> {
+      const ids = [...new Set(input.engagementIds)].filter((id) => id !== '');
+      // An empty `.in()` list is `in.()`, which PostgREST answers with EVERY
+      // row. Performing no query is the only safe reading of "nothing to ask".
+      if (ids.length === 0) return new Set();
+
+      // 1. The mappings admission would refuse. Usually a handful, and when
+      //    there are none the answer is known after one small read.
+      const mappings = await client
+        .from('ashby_job_mappings')
+        .select(NOT_ENABLED_MAPPING_COLUMNS)
+        .in('status', MAPPING_NOT_ENABLED_STATUSES as unknown as string[])
+        .limit(PHONE_RUNTIME_MAX_ROWS);
+      if (mappings.error) throw new Error('phone_runtime_mapping_read_error');
+      const notEnabled = new Set<string>();
+      for (const row of Array.isArray(mappings.data) ? (mappings.data as Row[]) : []) {
+        const id = str(row, 'id');
+        if (id !== undefined) notEnabled.add(id);
+      }
+      if (notEnabled.size === 0) return new Set();
+
+      // 2. Each engagement's application link. The due pass asks about at
+      //    most one read window (100) of rows, so this is one batch in
+      //    practice; `chunkIds` keeps it inside the URL limit regardless.
+      const linkOf = new Map<string, string>();
+      for (const chunk of chunkIds(ids)) {
+        const engagements = await client
+          .from('phone_engagements')
+          .select(ENGAGEMENT_LINK_COLUMNS)
+          .in('id', chunk)
+          .limit(boundedRowLimit(chunk.length));
+        if (engagements.error) throw new Error('phone_runtime_mapping_read_error');
+        for (const row of Array.isArray(engagements.data) ? (engagements.data as Row[]) : []) {
+          const id = str(row, 'id');
+          const link = str(row, 'application_link_id');
+          if (id !== undefined && link !== undefined) linkOf.set(id, link);
+        }
+      }
+      if (linkOf.size === 0) return new Set();
+
+      // 3. Each link's mapping.
+      const mappingOf = new Map<string, string>();
+      for (const chunk of chunkIds([...new Set(linkOf.values())])) {
+        const links = await client
+          .from('ashby_application_links')
+          .select(LINK_MAPPING_COLUMNS)
+          .in('id', chunk)
+          .limit(boundedRowLimit(chunk.length));
+        if (links.error) throw new Error('phone_runtime_mapping_read_error');
+        for (const row of Array.isArray(links.data) ? (links.data as Row[]) : []) {
+          const id = str(row, 'id');
+          const mapping = str(row, 'job_mapping_id');
+          if (id !== undefined && mapping !== undefined) mappingOf.set(id, mapping);
+        }
+      }
+
+      const out = new Set<string>();
+      for (const [engagementId, linkId] of linkOf) {
+        const mapping = mappingOf.get(linkId);
+        if (mapping !== undefined && notEnabled.has(mapping)) out.add(engagementId);
       }
       return out;
     },

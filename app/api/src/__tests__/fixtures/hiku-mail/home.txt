@@ -1,0 +1,26 @@
+Hello,
+
+Example Company has invited you to the next step of your application: an interview with Lexy on HIKU.
+
+Lexy is an AI interviewer, not a person. The interview takes place on Google Meet, includes a mock call, and is recorded so that the Example Company hiring team can review it.
+
+BOOK YOUR INTERVIEW
+Open this link and pick a time that suits you (times are in India Standard Time):
+https://hiku.example.com/book
+
+*** When you book, enter this email address: priya.example@example.com ***
+*** It must be the same address this email was sent to. If you use a different address, the booking page will not find your invitation. ***
+
+The booking page also asks for your full name and your mobile number, shows the interview notice, and asks you to agree to it and to confirm that you are located in India.
+
+Please book within 7 days. If you need more time, contact the Example Company hiring team.
+
+AFTER YOU BOOK
+Lexy sends a calendar invite with the Google Meet link to this email address. It also has your personal link to move or cancel the interview.
+To join, use a laptop, or a phone with the Chrome browser. You do not need a Google account. Allow microphone access when your browser asks, and join from a quiet place.
+
+Please do not forward this email. The link in it is for you only.
+
+Questions? Contact the Example Company hiring team that is handling your application. Replies to this email are not read.
+
+HIKU sends this email on behalf of Example Company.

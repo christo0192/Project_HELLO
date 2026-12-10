@@ -50,22 +50,6 @@ export interface PartnerRoundRow {
   version: number;
 }
 
-export interface StartR1Args {
-  connectionId: string;
-  assessmentTypeId: string;
-  applicationId: string;
-  candidateExternalId: string;
-  jobId: string;
-  jobName: string;
-  requestDigest: string;
-  candidateName: string;
-  candidateEmail: string;
-  linkTokenDigest: string;
-  expiresAt: string;
-  r1Enabled: boolean;
-  now: string;
-}
-
 export interface PartnerRequestLogEntry {
   connectionId: string | null;
   endpoint: PartnerEndpoint;
@@ -82,8 +66,9 @@ export interface PartnerStore {
   touchKey(keyRowId: string, now: string, staleBefore: string): Promise<void>;
   listActiveTypes(connectionId: string): Promise<PartnerTypeRow[]>;
   findType(connectionId: string, typeId: string): Promise<PartnerTypeRow | null>;
-  /** `partner_start_r1_assessment` (0165); its jsonb answer. */
-  startR1(args: StartR1Args): Promise<Record<string, unknown>>;
+  // Part A's browser start (`partner_start_r1_assessment`, 0165) is retired: slice S3 starts on /book
+  // (`PartnerInvitationStore.startR1Invitation`) and 0167 revoked the browser start's grant (R6).
+  /** Part A's read, kept for the cancel of a `browser` channel row. */
   findAssessment(connectionId: string, assessmentId: string): Promise<PartnerAssessmentRow | null>;
   readRound(roundId: string): Promise<PartnerRoundRow | null>;
   /** `r1_transition_round(round, 'cancel', version, null, null)`, as routes/r1.ts calls it; its status. */
@@ -161,26 +146,6 @@ export function createSupabasePartnerStore(client: SupabaseClient): PartnerStore
         .maybeSingle();
       if (error) throw new Error('ashby_partner_type_read_error');
       return data ? mapType(data as Row) : null;
-    },
-
-    async startR1(a) {
-      const { data, error } = await client.rpc('partner_start_r1_assessment', {
-        p_connection_id: a.connectionId,
-        p_assessment_type_id: a.assessmentTypeId,
-        p_external_application_id: a.applicationId,
-        p_external_candidate_id: a.candidateExternalId,
-        p_external_job_id: a.jobId,
-        p_job_name: a.jobName,
-        p_request_digest: a.requestDigest,
-        p_candidate_name: a.candidateName,
-        p_candidate_email: a.candidateEmail,
-        p_link_token_digest: a.linkTokenDigest,
-        p_expires_at: a.expiresAt,
-        p_r1_enabled: a.r1Enabled,
-        p_now: a.now,
-      });
-      if (error) throw new Error('ashby_partner_start_rpc_error');
-      return data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
     },
 
     async findAssessment(connectionId, assessmentId) {
@@ -387,6 +352,12 @@ export type MailSettleAnswer =
   | { status: 'ok' | 'not_sending'; outboxStatus: MailOutboxStatus }
   | { status: 'not_found' | 'invalid_request' | 'unexpected' };
 
+/** `partner_mail_release` (0167): `ok` = back to pending with the attempt given back. */
+export type MailReleaseAnswer =
+  | { status: 'ok'; attempts: number }
+  | { status: 'not_sending'; outboxStatus: MailOutboxStatus }
+  | { status: 'not_found' | 'invalid_request' | 'unexpected' };
+
 export const RESEND_REFUSALS = [
   'invalid_request',
   'not_found',
@@ -475,6 +446,8 @@ export interface PartnerInvitationStore {
   claimMail(outboxId: string, now: string): Promise<MailClaimAnswer>;
   /** `partner_mail_settle` (0166). */
   settleMail(args: MailSettleArgs): Promise<MailSettleAnswer>;
+  /** `partner_mail_release` (0167): a claimed mail back to pending when the worker defers after its claim. */
+  releaseMail(outboxId: string, now: string): Promise<MailReleaseAnswer>;
   /** `partner_mail_resend` (0166): operator CLI only. */
   resendMail(assessmentId: string, requestedBy: string, rotate: boolean, now: string): Promise<MailResendAnswer>;
   /** `partner_expire_invitations` (0166). */
@@ -719,6 +692,21 @@ export function createSupabasePartnerInvitationStore(client: SupabaseClient): Pa
       return { status: s ?? 'unexpected' };
     },
 
+    async releaseMail(outboxId, now) {
+      const row = await call('partner_mail_release', { p_outbox_id: outboxId, p_now: now },
+        'ashby_partner_mail_release_rpc_error');
+      if (row.status === 'ok') {
+        const attempts = int(row.attempts);
+        return attempts === null || row.outbox_status !== 'pending' ? { status: 'unexpected' } : { status: 'ok', attempts };
+      }
+      if (row.status === 'not_sending') {
+        const outboxStatus = oneOf(row.outbox_status, MAIL_OUTBOX_STATUSES);
+        return outboxStatus ? { status: 'not_sending', outboxStatus } : { status: 'unexpected' };
+      }
+      const s = oneOf(row.status, ['not_found', 'invalid_request'] as const);
+      return { status: s ?? 'unexpected' };
+    },
+
     async resendMail(assessmentId, requestedBy, rotate, now) {
       const row = await call('partner_mail_resend', {
         p_assessment_id: assessmentId,
@@ -761,6 +749,138 @@ export function createSupabasePartnerInvitationStore(client: SupabaseClient): Pa
       const row = await call('partner_assessment_view', { p_connection_id: connectionId, p_assessment_id: assessmentId },
         'ashby_partner_view_rpc_error');
       return mapView(row);
+    },
+  };
+}
+
+/**
+ * What the partner routes need (slice S3): part A's port, plus the /book start and the view the cancel
+ * reads the assessment's current booking and round through (never the stored booking or round id).
+ */
+export type PartnerRouteStore = PartnerStore & Pick<PartnerInvitationStore, 'startR1Invitation' | 'readAssessmentView'>;
+
+/** The production route store: both Supabase adapters over one client. Building it does no I/O. */
+export function createSupabasePartnerRouteStore(client: SupabaseClient): PartnerRouteStore {
+  const invitations = createSupabasePartnerInvitationStore(client);
+  return {
+    ...createSupabasePartnerStore(client),
+    startR1Invitation: (a) => invitations.startR1Invitation(a),
+    readAssessmentView: (c, a) => invitations.readAssessmentView(c, a),
+  };
+}
+
+// ── HIKU mail worker reads (M042 part B, S2) ───────────────────────────────────
+//
+// Narrow reads the mail worker needs besides the claim and settle RPCs. Each is scoped: the outbox
+// row by its id (it comes from the worker's own job), every other row by the connection id that row
+// carries. `readRenderFacts` is the ONLY read that returns personal data (the invitation address and
+// the candidate's name); its answer goes to the renderer and the provider, never to a log, a row or an
+// error. Errors are one fixed message per method.
+
+export interface MailOutboxFacts {
+  outboxId: string;
+  connectionId: string;
+  assessmentId: string;
+  status: MailOutboxStatus;
+  createdAt: string;
+}
+
+export interface MailRenderFacts {
+  origin: InvitationOrigin;
+  channel: string;
+  inviteId: string | null;
+  inviteGeneration: number;
+  inviteExpiresAt: string | null;
+  /** The invitation address (ruling R2). Personal data: renderer and provider only. */
+  inviteEmail: string | null;
+  jobName: string | null;
+  /** The candidate's stored name. Personal data: renderer only. */
+  candidateName: string | null;
+  companyName: string | null;
+  inviteTtlHours: number;
+}
+
+export interface PartnerMailStore {
+  /** The outbox row's ids, status and creation time (no personal data). */
+  readOutbox(outboxId: string): Promise<MailOutboxFacts | null>;
+  /** What the invitation mail is rendered from, read from the current rows. */
+  readRenderFacts(connectionId: string, assessmentId: string): Promise<MailRenderFacts | null>;
+  /** Mails sent since the start of the given IST day (every connection). */
+  countSentSince(sinceIso: string): Promise<number>;
+  /** True when any of the given HMACs is suppressed. */
+  isSuppressed(hmacs: readonly string[]): Promise<boolean>;
+}
+
+const HMAC_RE = /^[a-f0-9]{64}$/;
+
+export function createSupabasePartnerMailStore(client: SupabaseClient): PartnerMailStore {
+  return {
+    async readOutbox(outboxId) {
+      const { data, error } = await client.from('partner_mail_outbox')
+        .select('id,connection_id,assessment_id,status,created_at')
+        .eq('id', outboxId)
+        .maybeSingle();
+      if (error) throw new Error('ashby_partner_mail_outbox_read_error');
+      if (!data) return null;
+      const row = data as Row;
+      const status = oneOf(row.status, MAIL_OUTBOX_STATUSES);
+      const ids = [str(row.id), str(row.connection_id), str(row.assessment_id), str(row.created_at)];
+      if (!status || ids.some((x) => x === null)) return null;
+      return { outboxId: ids[0]!, connectionId: ids[1]!, assessmentId: ids[2]!, status, createdAt: ids[3]! };
+    },
+
+    async readRenderFacts(connectionId, assessmentId) {
+      const a = await client.from('partner_assessments')
+        .select('origin,channel,invite_id,invite_generation,invite_expires_at,invite_email,job_name,candidate_id')
+        .eq('connection_id', connectionId)
+        .eq('id', assessmentId)
+        .maybeSingle();
+      if (a.error) throw new Error('ashby_partner_mail_facts_read_error');
+      if (!a.data) return null;
+      const row = a.data as Row;
+      const o = origin(row.origin);
+      const candidateId = str(row.candidate_id);
+      if (!o || !candidateId) return null;
+      const [c, cand] = await Promise.all([
+        client.from('partner_connections').select('company_display_name,invite_ttl_hours')
+          .eq('id', connectionId).maybeSingle(),
+        client.from('candidates').select('name').eq('id', candidateId).maybeSingle(),
+      ]);
+      if (c.error || cand.error) throw new Error('ashby_partner_mail_facts_read_error');
+      if (!c.data) return null;
+      const conn = c.data as Row;
+      return {
+        origin: o,
+        channel: String(row.channel),
+        inviteId: str(row.invite_id),
+        inviteGeneration: int(row.invite_generation) ?? 1,
+        inviteExpiresAt: str(row.invite_expires_at),
+        inviteEmail: str(row.invite_email),
+        jobName: str(row.job_name),
+        candidateName: cand.data ? str((cand.data as Row).name) : null,
+        companyName: str(conn.company_display_name),
+        inviteTtlHours: int(conn.invite_ttl_hours) ?? 168,
+      };
+    },
+
+    async countSentSince(sinceIso) {
+      const { count, error } = await client.from('partner_mail_outbox')
+        .select('id', { count: 'exact', head: true })
+        .gte('sent_at', sinceIso);
+      if (error || typeof count !== 'number') throw new Error('ashby_partner_mail_count_error');
+      return count;
+    },
+
+    async isSuppressed(hmacs) {
+      // At most two: the address hashed under the current and the previous key.
+      const list = hmacs.filter((h) => HMAC_RE.test(h)).slice(0, 2);
+      if (list.length === 0) return false;
+      const { data, error } = await client.from('partner_mail_suppressions')
+        .select('email_hmac')
+        .in('email_hmac', list)
+        .limit(1);
+      if (error) throw new Error('ashby_partner_mail_suppression_read_error');
+      return Array.isArray(data) && data.length > 0;
     },
   };
 }

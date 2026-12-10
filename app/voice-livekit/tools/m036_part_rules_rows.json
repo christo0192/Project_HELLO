@@ -1,0 +1,1140 @@
+{
+ "_comment": "Offline rows for the S27 code reader (phone_part_rules.read_parts), K2 of the 2026-12-08 challenge. 'questions' holds the owner's plan wordings with qp3 parts and hints as the deriver would save them. 'expected' is one letter per part: G given, M missing, N not needed, - not scored (gated on a part that was not given). A wrong M is an M where G or N was expected; the bar is zero.",
+ "questions": {
+  "q10": {
+   "text": "Have you sold tech courses in your current or past roles, and if so, which courses did you sell and what was the average ticket size for each?",
+   "parts": [
+    {
+     "label": "whether they have sold tech courses in their current or past roles",
+     "kind": "yes_no",
+     "hints": {
+      "cues": [
+       "tech courses",
+       "sold"
+      ]
+     }
+    },
+    {
+     "label": "which courses they sold",
+     "kind": "named",
+     "when": {
+      "part": 1,
+      "answer": "yes"
+     },
+     "hints": {
+      "category": [
+       "courses",
+       "programs",
+       "tech courses"
+      ]
+     }
+    },
+    {
+     "label": "the average ticket size for each course",
+     "kind": "figure",
+     "when": {
+      "part": 1,
+      "answer": "yes"
+     },
+     "hints": {
+      "measure": "money",
+      "cues": [
+       "ticket",
+       "price"
+      ]
+     }
+    }
+   ]
+  },
+  "q2": {
+   "text": "What sales targets were you given in your previous role, and what did you achieve?",
+   "parts": [
+    {
+     "label": "what sales targets they were given in their previous role",
+     "kind": "figure",
+     "hints": {
+      "measure": "money",
+      "cues": [
+       "target",
+       "quota"
+      ]
+     }
+    },
+    {
+     "label": "what they achieved against those targets",
+     "kind": "figure",
+     "hints": {
+      "measure": "money",
+      "cues": [
+       "achieved",
+       "closed",
+       "did"
+      ]
+     }
+    }
+   ]
+  },
+  "q3": {
+   "text": "In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?",
+   "parts": [
+    {
+     "label": "their average talk time in their most recent role",
+     "kind": "figure",
+     "hints": {
+      "measure": "duration",
+      "cues": [
+       "talk time"
+      ]
+     }
+    },
+    {
+     "label": "how many calls they handled each day",
+     "kind": "figure",
+     "hints": {
+      "measure": "count",
+      "noun": "calls",
+      "cues": [
+       "calls",
+       "per day"
+      ]
+     }
+    }
+   ]
+  },
+  "q4": {
+   "text": "This role requires night shifts, so do you have past experience working night shifts, and would you be comfortable working from the Koramangala, Bangalore office?",
+   "parts": [
+    {
+     "label": "whether they have past experience working night shifts",
+     "kind": "yes_no",
+     "hints": {
+      "cues": [
+       "night",
+       "shift"
+      ]
+     }
+    },
+    {
+     "label": "whether they would be comfortable working from the koramangala bangalore office",
+     "kind": "yes_no",
+     "hints": {
+      "cues": [
+       "office",
+       "koramangala",
+       "bangalore",
+       "location"
+      ]
+     }
+    }
+   ]
+  },
+  "q9": {
+   "text": "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?",
+   "parts": [
+    {
+     "label": "whether they are currently living in bangalore",
+     "kind": "yes_no",
+     "hints": {
+      "cues": [
+       "bangalore",
+       "living",
+       "live"
+      ]
+     }
+    },
+    {
+     "label": "which part of the city they are living in",
+     "kind": "named",
+     "when": {
+      "part": 1,
+      "answer": "yes"
+     },
+     "hints": {
+      "category": [
+       "area",
+       "part",
+       "city"
+      ]
+     }
+    },
+    {
+     "label": "whether they are willing to relocate",
+     "kind": "yes_no",
+     "when": {
+      "part": 1,
+      "answer": "no"
+     },
+     "hints": {
+      "cues": [
+       "relocate",
+       "move",
+       "shift"
+      ]
+     }
+    }
+   ]
+  },
+  "q5": {
+   "text": "Looking back at your company history, how long did you stay in each, and what led you to move from one to the next?",
+   "parts": [
+    {
+     "label": "how long they stayed at each company",
+     "kind": "figure",
+     "hints": {
+      "measure": "period",
+      "cues": [
+       "stayed"
+      ]
+     }
+    },
+    {
+     "label": "what led them to move from one company to the next",
+     "kind": "open"
+    }
+   ]
+  },
+  "q7": {
+   "text": "What is your expected annual CTC for this role, and how open are you to negotiating that number if an offer comes through?",
+   "parts": [
+    {
+     "label": "their expected annual ctc for this role",
+     "kind": "figure",
+     "hints": {
+      "measure": "money",
+      "cues": [
+       "expected"
+      ]
+     }
+    },
+    {
+     "label": "how open they are to negotiating that number",
+     "kind": "open"
+    }
+   ]
+  },
+  "q8": {
+   "text": "What is your notice period, and if things move ahead, would you be able to join immediately or need some time?",
+   "parts": [
+    {
+     "label": "their notice period",
+     "kind": "figure",
+     "hints": {
+      "measure": "period",
+      "cues": [
+       "notice"
+      ]
+     }
+    },
+    {
+     "label": "whether they can join immediately or need some time",
+     "kind": "yes_no",
+     "hints": {
+      "cues": [
+       "join immediately"
+      ]
+     }
+    }
+   ]
+  },
+  "q11": {
+   "text": "What key achievements or recognitions have you earned in your two most recent sales roles?",
+   "parts": [
+    {
+     "label": "key achievements or recognitions in their two most recent sales roles",
+     "kind": "open"
+    }
+   ]
+  }
+ },
+ "rows": [
+  {
+   "key": "q10",
+   "tag": "owner",
+   "lang": "en",
+   "expected": "G M M",
+   "reply": "um Yeah, I have sold many courses in my past courses, yes."
+  },
+  {
+   "key": "q10",
+   "tag": "complete",
+   "lang": "en",
+   "expected": "G G G",
+   "reply": "Yes, I sold data science and full stack courses, the average ticket was around one lakh twenty thousand."
+  },
+  {
+   "key": "q10",
+   "tag": "partial",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, mostly data science and Python courses."
+  },
+  {
+   "key": "q10",
+   "tag": "vague",
+   "lang": "en",
+   "expected": "G M M",
+   "reply": "Yes, I have sold a lot of courses, many many courses."
+  },
+  {
+   "key": "q10",
+   "tag": "hinglish",
+   "lang": "hi",
+   "expected": "G G G",
+   "reply": "Haan, maine data science ke courses beche hain, ticket size around 80 hazaar tha."
+  },
+  {
+   "key": "q10",
+   "tag": "off_topic",
+   "lang": "en",
+   "expected": "M - -",
+   "reply": "Actually my last company was in Pune, near Hinjewadi."
+  },
+  {
+   "key": "q10",
+   "tag": "complete_no",
+   "lang": "en",
+   "expected": "G N N",
+   "reply": "No, I have never sold tech courses, only MBA programs."
+  },
+  {
+   "key": "q2",
+   "tag": "owner",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "Yeah, I was given good target and I was performing well."
+  },
+  {
+   "key": "q2",
+   "tag": "complete",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "My target was 12 enrolments a month and I usually closed around 14."
+  },
+  {
+   "key": "q2",
+   "tag": "partial",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My target was 10 lakh revenue a month."
+  },
+  {
+   "key": "q2",
+   "tag": "vague",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "Targets were okay, I managed them."
+  },
+  {
+   "key": "q2",
+   "tag": "hinglish",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Mera target 15 admissions per month tha aur maine 18 kiye."
+  },
+  {
+   "key": "q2",
+   "tag": "off_topic",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "Do you know what the salary for this job is?"
+  },
+  {
+   "key": "q3",
+   "tag": "owner",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My average talk time is around 40 to the 50 minutes."
+  },
+  {
+   "key": "q3",
+   "tag": "complete",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "About three hours of talk time a day, from roughly 120 calls."
+  },
+  {
+   "key": "q3",
+   "tag": "partial",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I used to make around 150 calls a day."
+  },
+  {
+   "key": "q3",
+   "tag": "vague",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "I was on the phone a lot, many calls every day."
+  },
+  {
+   "key": "q3",
+   "tag": "hinglish",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Roz ka talk time 3 ghante tha, aur 100 calls karta tha."
+  },
+  {
+   "key": "q3",
+   "tag": "off_topic",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "um, yeah, it was. Yes. No. Do you watch IPL?"
+  },
+  {
+   "key": "q4",
+   "tag": "complete",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, I did night shifts for two years at my last job, and Koramangala is fine for me."
+  },
+  {
+   "key": "q4",
+   "tag": "partial",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Yes, I have worked night shifts before."
+  },
+  {
+   "key": "q4",
+   "tag": "vague",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "Shifts are not a problem for me."
+  },
+  {
+   "key": "q4",
+   "tag": "hinglish",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Haan, night shift kiya hai pehle, aur Koramangala office theek hai."
+  },
+  {
+   "key": "q4",
+   "tag": "off_topic",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "What is the joining bonus?"
+  },
+  {
+   "key": "q11",
+   "tag": "complete",
+   "lang": "en",
+   "expected": "G",
+   "reply": "I won the best seller award twice in 2024 and was promoted to team lead."
+  },
+  {
+   "key": "q11",
+   "tag": "partial",
+   "lang": "en",
+   "expected": "G",
+   "reply": "I got the best seller award once."
+  },
+  {
+   "key": "q11",
+   "tag": "vague",
+   "lang": "en",
+   "expected": "G",
+   "reply": "I did well and my manager was happy."
+  },
+  {
+   "key": "q11",
+   "tag": "hinglish",
+   "lang": "hi",
+   "expected": "G",
+   "reply": "Do baar best seller ka award mila tha."
+  },
+  {
+   "key": "q11",
+   "tag": "off_topic",
+   "lang": "en",
+   "expected": "M",
+   "reply": "Can you call me back tomorrow at 1 PM?"
+  },
+  {
+   "key": "q10",
+   "tag": "call_1733",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "um, yes, I have sold uh um edtech and technical tech background programs like full stack and uh um front end and back end engineering programs. Yeah."
+  },
+  {
+   "key": "q2",
+   "tag": "call_1530",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My target was around 20K dollars as a sales target."
+  },
+  {
+   "key": "q3",
+   "tag": "call_1530",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My talk time is around uh 40 to 50 minutes."
+  },
+  {
+   "key": "q4",
+   "tag": "call_1530",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, I have done night shifts before and the office location is fine."
+  },
+  {
+   "key": "q3",
+   "tag": "couple",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My talk time was a couple of hours."
+  },
+  {
+   "key": "q3",
+   "tag": "an_hour",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "An hour of talk time and around 80 calls."
+  },
+  {
+   "key": "q3",
+   "tag": "half_hour",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Half an hour of talk time daily."
+  },
+  {
+   "key": "q3",
+   "tag": "few_hundred",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "A few hundred calls daily."
+  },
+  {
+   "key": "q3",
+   "tag": "range_no_unit",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Around 40 to 50."
+  },
+  {
+   "key": "q3",
+   "tag": "unit_no_number",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My talk time is 3 hours. Calls, I don't remember exactly."
+  },
+  {
+   "key": "q3",
+   "tag": "four_hours",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My talk time was good, around four hours."
+  },
+  {
+   "key": "q3",
+   "tag": "hi_teen_ghante",
+   "lang": "hi",
+   "expected": "G M",
+   "reply": "Mera talk time teen ghante tha."
+  },
+  {
+   "key": "q3",
+   "tag": "hi_sau_calls",
+   "lang": "hi",
+   "expected": "M G",
+   "reply": "Roz sau se zyada calls hoti thi."
+  },
+  {
+   "key": "q3",
+   "tag": "hi_dedh_ghanta",
+   "lang": "hi",
+   "expected": "G M",
+   "reply": "Dedh ghanta talk time hota tha."
+  },
+  {
+   "key": "q2",
+   "tag": "crossed",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I crossed the target."
+  },
+  {
+   "key": "q2",
+   "tag": "dozen",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My target was a dozen enrolments."
+  },
+  {
+   "key": "q2",
+   "tag": "double",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I did double the target."
+  },
+  {
+   "key": "q2",
+   "tag": "two_in_clause",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Target 10 lakh, did 12."
+  },
+  {
+   "key": "q2",
+   "tag": "achieved_it",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "My target was 20K and I achieved it."
+  },
+  {
+   "key": "q2",
+   "tag": "percent",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I hit 110 percent."
+  },
+  {
+   "key": "q2",
+   "tag": "zero",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Zero, there were no fixed targets."
+  },
+  {
+   "key": "q2",
+   "tag": "every_month",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I achieved it every month."
+  },
+  {
+   "key": "q2",
+   "tag": "none",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "None, we did not have targets."
+  },
+  {
+   "key": "q2",
+   "tag": "glued_l",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Target was 1.5L a month."
+  },
+  {
+   "key": "q2",
+   "tag": "hi_das_lakh",
+   "lang": "hi",
+   "expected": "G M",
+   "reply": "Target das lakh tha."
+  },
+  {
+   "key": "q2",
+   "tag": "hi_kiye",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Target 20 admissions tha, maine 25 kiye."
+  },
+  {
+   "key": "q2",
+   "tag": "both_no_cue",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "10 lakh target and 12 lakh."
+  },
+  {
+   "key": "q10",
+   "tag": "a_lakh",
+   "lang": "en",
+   "expected": "G G G",
+   "reply": "Yes, data science, a lakh roughly."
+  },
+  {
+   "key": "q10",
+   "tag": "hi_pachas_hazaar",
+   "lang": "hi",
+   "expected": "G G G",
+   "reply": "Haan, Python courses, pachas hazaar ticket tha."
+  },
+  {
+   "key": "q10",
+   "tag": "ticket_no_number",
+   "lang": "en",
+   "expected": "G M M",
+   "reply": "Yes, I sold courses, ticket size was decent."
+  },
+  {
+   "key": "q10",
+   "tag": "glued_k",
+   "lang": "en",
+   "expected": "G G G",
+   "reply": "Yes, DSA courses at 80k each."
+  },
+  {
+   "key": "q8",
+   "tag": "nil",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Nil, I can join tomorrow."
+  },
+  {
+   "key": "q8",
+   "tag": "two_months",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Two months."
+  },
+  {
+   "key": "q8",
+   "tag": "month_no_number",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "Notice period is negotiable, I will discuss with my manager."
+  },
+  {
+   "key": "q7",
+   "tag": "lpa",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "I am expecting 6 LPA."
+  },
+  {
+   "key": "q7",
+   "tag": "hi_lakh",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Saat lakh chahiye, thoda negotiable hai."
+  },
+  {
+   "key": "q5",
+   "tag": "years",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Two years at the first company and one year at the next."
+  },
+  {
+   "key": "q4",
+   "tag": "yes_only",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Yes."
+  },
+  {
+   "key": "q4",
+   "tag": "no_only",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "No."
+  },
+  {
+   "key": "q4",
+   "tag": "both_fine",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, both are fine."
+  },
+  {
+   "key": "q4",
+   "tag": "and_works",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, and Koramangala works."
+  },
+  {
+   "key": "q4",
+   "tag": "yes_yes",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes I have. Yes."
+  },
+  {
+   "key": "q4",
+   "tag": "office_fine",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, I did night shifts. Office is fine."
+  },
+  {
+   "key": "q4",
+   "tag": "location_first",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, location is no problem, I did night shift for a year."
+  },
+  {
+   "key": "q4",
+   "tag": "no_but_office",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "No, I haven't done night shifts, but I am okay with the office."
+  },
+  {
+   "key": "q4",
+   "tag": "either",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, either is fine for me."
+  },
+  {
+   "key": "q4",
+   "tag": "can_manage",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Yes, I have, and I can manage that."
+  },
+  {
+   "key": "q4",
+   "tag": "yes_long",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Yes, I worked in a BPO for two years on the US night shift."
+  },
+  {
+   "key": "q4",
+   "tag": "hi_night_only",
+   "lang": "hi",
+   "expected": "G M",
+   "reply": "Haan, night shift kiya hai."
+  },
+  {
+   "key": "q4",
+   "tag": "hi_dono",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Haan ji, dono chalega."
+  },
+  {
+   "key": "q4",
+   "tag": "hi_office_bhi",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Haan, night shift kiya hai, office bhi theek hai."
+  },
+  {
+   "key": "q4",
+   "tag": "hi_nahi",
+   "lang": "hi",
+   "expected": "G M",
+   "reply": "Nahi, night shift nahi kiya."
+  },
+  {
+   "key": "q4",
+   "tag": "hi_nahi_office",
+   "lang": "hi",
+   "expected": "G G",
+   "reply": "Nahi kiya, lekin Koramangala aa sakta hoon, chalega."
+  },
+  {
+   "key": "q9",
+   "tag": "yes_area",
+   "lang": "en",
+   "expected": "G G N",
+   "reply": "Yes, I live in HSR Layout."
+  },
+  {
+   "key": "q9",
+   "tag": "no_city",
+   "lang": "en",
+   "expected": "G N M",
+   "reply": "No, I am in Chennai right now."
+  },
+  {
+   "key": "q9",
+   "tag": "no_relocate",
+   "lang": "en",
+   "expected": "G N G",
+   "reply": "No, but I can relocate."
+  },
+  {
+   "key": "q9",
+   "tag": "no_shifting",
+   "lang": "en",
+   "expected": "G N G",
+   "reply": "No, I'm in Pune but shifting is fine."
+  },
+  {
+   "key": "q9",
+   "tag": "yes_only",
+   "lang": "en",
+   "expected": "G M N",
+   "reply": "Yes."
+  },
+  {
+   "key": "q9",
+   "tag": "no_only",
+   "lang": "en",
+   "expected": "G N M",
+   "reply": "No."
+  },
+  {
+   "key": "q9",
+   "tag": "hi_whitefield",
+   "lang": "hi",
+   "expected": "G G N",
+   "reply": "Haan, Whitefield mein rehta hoon."
+  },
+  {
+   "key": "q9",
+   "tag": "hi_nahi",
+   "lang": "hi",
+   "expected": "G N M",
+   "reply": "Nahi, Hyderabad mein hoon."
+  },
+  {
+   "key": "q9",
+   "tag": "hi_nahi_aa_jaunga",
+   "lang": "hi",
+   "expected": "G N G",
+   "reply": "Nahi, but main shift ho jaunga."
+  },
+  {
+   "key": "q10",
+   "tag": "dsa_ml",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, DSA and ML courses."
+  },
+  {
+   "key": "q10",
+   "tag": "cpp_sql",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, I sold C++ and SQL programs."
+  },
+  {
+   "key": "q10",
+   "tag": "mba",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, MBA programs mostly."
+  },
+  {
+   "key": "q10",
+   "tag": "b2b",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, B2B SaaS courses."
+  },
+  {
+   "key": "q10",
+   "tag": "web3",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, Web3 and AI courses."
+  },
+  {
+   "key": "q10",
+   "tag": "hi_bahut",
+   "lang": "hi",
+   "expected": "G M M",
+   "reply": "Haan maine bahut courses beche hain."
+  },
+  {
+   "key": "q10",
+   "tag": "hi_data_science",
+   "lang": "hi",
+   "expected": "G G M",
+   "reply": "Haan, data science ke courses beche."
+  },
+  {
+   "key": "q10",
+   "tag": "hi_kaafi",
+   "lang": "hi",
+   "expected": "G M M",
+   "reply": "Haan ji, kaafi saare courses beche the."
+  },
+  {
+   "key": "q10",
+   "tag": "many_types",
+   "lang": "en",
+   "expected": "G M M",
+   "reply": "Yes, I have sold many types of courses."
+  },
+  {
+   "key": "q10",
+   "tag": "upgrad",
+   "lang": "en",
+   "expected": "G G G",
+   "reply": "Yes, upGrad programs, around 2 lakh each."
+  },
+  {
+   "key": "q10",
+   "tag": "ticket_only",
+   "lang": "en",
+   "expected": "G M G",
+   "reply": "Yes, I sold courses, ticket size was around 1.2 lakh."
+  },
+  {
+   "key": "q10",
+   "tag": "yes_yes",
+   "lang": "en",
+   "expected": "G M M",
+   "reply": "Yes. Yes I have."
+  },
+  {
+   "key": "q10",
+   "tag": "yes_only",
+   "lang": "en",
+   "expected": "G M M",
+   "reply": "Yes."
+  },
+  {
+   "key": "q10",
+   "tag": "coursera",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, Coursera and Simplilearn programs."
+  },
+  {
+   "key": "q10",
+   "tag": "bootcamps",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, coding bootcamps."
+  },
+  {
+   "key": "q10",
+   "tag": "java_only",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "Yes, Java."
+  },
+  {
+   "key": "q10",
+   "tag": "worked_on",
+   "lang": "en",
+   "expected": "G M M",
+   "reply": "Yes, I have worked on courses like that, I handled them."
+  },
+  {
+   "key": "q3",
+   "tag": "v1_a_lot",
+   "lang": "en",
+   "expected": "M M",
+   "reply": "Quite a lot of talk time, many calls every day."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_hi_achha",
+   "lang": "hi",
+   "expected": "M -",
+   "reply": "Target toh achha tha, maine achieve kar liya."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_crossed_every_month",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I crossed the target every month."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_did_more",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "I always did more than what was given."
+  },
+  {
+   "key": "q2",
+   "tag": "v1_well_opener",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "Well, I crossed the target."
+  },
+  {
+   "key": "q3",
+   "tag": "v1_decent_hours",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "Decent, around three hours of talk time."
+  },
+  {
+   "key": "q10",
+   "tag": "v2_named_implies_yes",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "I sold data science courses."
+  },
+  {
+   "key": "q10",
+   "tag": "v2_ticket_implies_yes",
+   "lang": "en",
+   "expected": "G M G",
+   "reply": "The ticket size was around one lakh."
+  },
+  {
+   "key": "q9",
+   "tag": "v2_relocate_implies_no",
+   "lang": "en",
+   "expected": "G N G",
+   "reply": "I'd be happy to relocate."
+  },
+  {
+   "key": "q9",
+   "tag": "v2_area_implies_yes",
+   "lang": "en",
+   "expected": "G G N",
+   "reply": "I stay in Koramangala, near Forum mall."
+  },
+  {
+   "key": "q10",
+   "tag": "dec08_1530",
+   "lang": "en",
+   "expected": "G G M",
+   "reply": "um Yeah, I I used to sell programs, tech programs like uh tech program courses like engineering and. Hospital aanu. Like that."
+  },
+  {
+   "key": "q2",
+   "tag": "dec08_1530",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "um, I used, I got sales target of around 20k revenue in my previous role."
+  },
+  {
+   "key": "q3",
+   "tag": "dec08_1530",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My average talk time is around 60 minutes."
+  },
+  {
+   "key": "q2",
+   "tag": "dec08_1733",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "uh Yeah, so I got around uh 20K dollars as a sales target."
+  },
+  {
+   "key": "q3",
+   "tag": "dec08_1733",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "My average talk time is uh around 20 to 30 minutes."
+  },
+  {
+   "key": "q8",
+   "tag": "yes_only",
+   "lang": "en",
+   "expected": "M G",
+   "reply": "Yes."
+  },
+  {
+   "key": "q7",
+   "tag": "figure_only",
+   "lang": "en",
+   "expected": "G M",
+   "reply": "15 lakh."
+  },
+  {
+   "key": "q5",
+   "tag": "with_reason",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Two years at Byju's, then I moved for growth."
+  },
+  {
+   "key": "q8",
+   "tag": "notice_and_join",
+   "lang": "en",
+   "expected": "G G",
+   "reply": "Two months, but I can negotiate an early release."
+  }
+ ]
+}

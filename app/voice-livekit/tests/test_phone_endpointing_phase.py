@@ -826,7 +826,10 @@ class TestEveryReplyPhaseIsClassified(unittest.TestCase):
             "screening", "wind_down"}
     SHORT = {"callback", "candidate_end", "candidate_opt_out", "close_scheduled",
              "closing", "drop_or_timeout", "exception", "name_confirm",
-             "revocation_confirm", "teardown", "withdrawal_confirm"}
+             "revocation_confirm", "teardown", "withdrawal_confirm",
+             # The opening interest check: a yes / no (or a short question back)
+             # to the interest ask, and its goodbye.
+             "interest_check", "interest_declined"}
 
     def test_the_phase_literals_in_agent_py(self):
         source = (_CTX / "agent.py").read_text(encoding="utf-8")

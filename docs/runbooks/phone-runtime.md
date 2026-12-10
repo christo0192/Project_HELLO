@@ -160,6 +160,14 @@ be a real bug. The batch is **bounded** (`dueLimit` defaults to 3) and ordered b
 every batch forever and starve the rows that are genuinely due. A filter applied only
 *after* the read can observe that starvation but cannot cure it.
 
+Rows that ARE due but cannot be dialled (a callback booked for later, a paused job
+mapping, a reconnect whose session already ended) cannot be filtered in SQL, and on
+2026-12-10 ten of them held the head and the lane dialled nobody. Since then
+`PHONE_RUNTIME_DUE_LIMIT` is a budget of offers, not of rows read: skips and row-scoped
+refusals do not spend it, and a pass whose first read leaves it unspent reads once more,
+at most 4 × the limit (≤ 100) rows. See "HEAD BLOCKING" in `due-loop.ts` and the
+dialing SOP, section 6, for how it shows in `phone_due_diag`.
+
 **The `reconnecting` disjunct is the part that looks like a mistake and is not.** A
 `reconnecting` row's due time does not live in `next_eligible_at` at all — `0042` leaves
 the reconnect backoff to a worker clock, so `dueByClock` derives it from `updated_at`.

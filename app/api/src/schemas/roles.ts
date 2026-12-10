@@ -55,6 +55,11 @@ export const rephraseQuestionSchema = z
 
 export type RephraseQuestionInput = z.infer<typeof rephraseQuestionSchema>;
 
+// 0169: the three phone bot types. `interest_check` mirrors (bot_type = 'cold').
+export const BOT_TYPES = ['cold', 'warm', 'reactivation'] as const;
+export type BotType = (typeof BOT_TYPES)[number];
+export const botTypeSchema = z.enum(BOT_TYPES);
+
 export const createRoleSchema = z
   .object({
     title: z.string().trim().min(1, 'title is required').max(200),
@@ -79,6 +84,11 @@ export const createRoleSchema = z
     required_skills: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
     screening_template: z.array(screeningQuestionSchema).max(100).optional(),
     interviewer_instructions: z.string().trim().max(10_000).optional(),
+    // 0168: the phone opening interest check for this agent (default off).
+    interest_check: z.boolean().optional(),
+    // 0169: the phone bot type (cold | warm | reactivation); null = not chosen
+    // (today's call). Optional so an older browser tab can still create.
+    bot_type: botTypeSchema.nullable().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -113,6 +123,10 @@ export const updateRoleSchema = z
     screening_template: z.array(screeningQuestionSchema).max(100).optional(),
     interviewer_instructions: z.string().trim().max(10_000).optional(),
     is_active: z.boolean().optional(),
+    // 0168: the phone opening interest check for this agent.
+    interest_check: z.boolean().optional(),
+    // 0169: the phone bot type; null clears it (today's call).
+    bot_type: botTypeSchema.nullable().optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
@@ -128,3 +142,6 @@ export const updateRoleSchema = z
 export type UpdateRoleInput = z.infer<typeof updateRoleSchema>;
 
 export const roleIdParamSchema = idParamSchema;
+
+// 0169: Duplicate and Archive take no body.
+export const emptyBodySchema = z.object({}).strict();

@@ -366,7 +366,8 @@ const ROUTES: Array<[string, string, Handler]> = [
     );
   }],
   ['POST', '/api/roles', ({ body }, db) => {
-    const role = { ...(body as unknown as Role), id: mintId(), is_active: true, created_at: nowIso() };
+    // 0168: like the API, an agent is created with the interest check off unless it is sent.
+    const role = { interest_check: false, bot_type: null, ...(body as unknown as Role), id: mintId(), is_active: true, created_at: nowIso() };
     db.roles.unshift(role);
     return created(role);
   }],

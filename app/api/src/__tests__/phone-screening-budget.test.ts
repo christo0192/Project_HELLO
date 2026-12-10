@@ -285,7 +285,19 @@ describe('outcome map — waits and cancels spend nothing', () => {
 });
 
 describe('outcome map — the classes 0042 declares but never writes', () => {
-  for (const outcome of ['declined', 'window_closed'] as const) {
+  // `declined` gained its one writer in 0168 (candidate.not_interested).
+  it('declined: cancelled with candidate_not_interested, terminal, no charge, no suppression', () => {
+    const d = decide('declined', at({ noAnswerAttempts: 1 }));
+    expect(d.hasMigrationWriter).toBe(true);
+    expect(d.engagementState).toBe('cancelled');
+    expect(d.terminal).toBe(true);
+    expect(d.charge).toBe('none');
+    expect(d.writesSuppression).toBe(false);
+    expect(d.stateReason).toBe('candidate_not_interested');
+    expect(functionBody('apply_phone_event')).toContain(`v_outcome := 'declined'`);
+  });
+
+  for (const outcome of ['window_closed'] as const) {
     it(`${outcome} has no writer in 0042 and no invented transition`, () => {
       const d = decide(outcome, at({ noAnswerAttempts: 1 }));
       expect(d.hasMigrationWriter).toBe(false);

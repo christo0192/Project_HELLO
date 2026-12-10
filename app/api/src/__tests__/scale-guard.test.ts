@@ -1062,6 +1062,7 @@ function variableListReads(source: string): string[] {
  * grows with the workspace, read it through chunkIds (lib/id-batches.ts) instead.
  */
 const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number; why: string }> = [
+  { file: 'integrations/ashby-partner/store.ts', values: 'list', sites: 1, why: 'one mail address hashed under the current and the previous key, cut to 2 before the read' },
   { file: 'integrations/ashby/access-check.ts', values: '[...jobByMapping.keys()]', sites: 1, why: 'the enabled mappings the check read, at most MAPPING_READ_CAP (50) ids' },
   { file: 'integrations/ashby/runtime-health.ts', values: 'names', sites: 5, why: 'a copy of the constant ASHBY_QUEUE_NAMES' },
   { file: 'integrations/ashby/stage-catalog.ts', values: 'christyIds', sites: 1, why: 'the Christy stage ids of the enabled mappings read, at most MAPPING_READ_CAP (50)' },
@@ -1069,6 +1070,7 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/attempt-consent-stage.ts', values: 'ids', sites: 2, why: "one candidate's call legs, and past the limit the read fails closed to unknown" },
   { file: 'lib/dsar.ts', values: 'sessionIds', sites: 1, why: "one data subject's sessions" },
   { file: 'lib/phone-runtime/read.ts', values: 'ids', sites: 1, why: 'one due pass, at most PHONE_RUNTIME_MAX_ROWS (200) candidates' },
+  { file: 'lib/question-parts-store.ts', values: '[DERIVER_VERSION, ...PREVIOUS_DERIVER_VERSIONS]', sites: 1, why: 'the current deriver version and the fixed list of older ones (S27 K8): two values' },
   // M035 S06 / 0153: the public booking match facts (one person's up to 200 applications) read
   // every `.in()` through chunkIds, so they are batches and need no entry here.
   { file: 'lib/r1/recording/meet-video-store.ts', values: '[...from]', sites: 1, why: 'the compare-and-set source states, a subset of the six video statuses' },

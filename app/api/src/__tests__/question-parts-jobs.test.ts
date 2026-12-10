@@ -133,6 +133,18 @@ describe('a failed row is retried after an hour (review V1)', () => {
     expect(await deriveMissing([Q3, Q8], { store, model: 'm', derive, nowMs: () => NOW })).toBe(0);
     expect(derive).not.toHaveBeenCalled();
   });
+
+  it('K8: a text with only an older version row is derived (a fresh insert, not a retry)', async () => {
+    const { store, written } = fakeStore({}, new Map<string, StoredPartsRow>([
+      [questionTextHash(Q3), { status: 'ready', parts: twoParts, version: 'qp2' }],
+    ]));
+    const derive = vi.fn(async (): Promise<DerivedRow[]> => [{ status: 'ready', parts: twoParts }]);
+    expect(await deriveMissing([Q3], { store, model: 'm', derive, nowMs: () => NOW })).toBe(1);
+    expect(written[0]).toMatchObject({ textHash: questionTextHash(Q3), status: 'ready', retry: false });
+    // Once the current row exists it is never derived again.
+    expect(await deriveMissing([Q3], { store, model: 'm', derive, nowMs: () => NOW })).toBe(0);
+    expect(derive).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('runQuestionPartsJob', () => {
@@ -212,7 +224,7 @@ describe('scheduling (never on a save\'s path)', () => {
   });
 
   it('the backfill key names the deriver version', () => {
-    expect(BACKFILL_DEDUP_KEY).toBe('question-parts:backfill:qp2');
+    expect(BACKFILL_DEDUP_KEY).toBe('question-parts:backfill:qp3');
   });
 });
 

@@ -55,6 +55,9 @@ const mockApi = {
   // The auto question parts line under each saved question (read-only).
   getRoleQuestionParts: vi.fn(async (..._args: unknown[]) => ({ questions: [] as unknown[] })),
   deleteRole: vi.fn(),
+  // 0169: the two new row actions.
+  duplicateRole: vi.fn(),
+  archiveRole: vi.fn(),
   // The Scorebar drawer's metric library (admin only).
   draftMetricRubric: vi.fn(),
   createScorecardMetric: vi.fn(),
@@ -77,6 +80,8 @@ vi.mock('../api', () => ({
     rephraseQuestion: (...args: any[]) => mockApi.rephraseQuestion(...args),
     getRoleQuestionParts: (...args: any[]) => mockApi.getRoleQuestionParts(...args),
     deleteRole: (...args: any[]) => mockApi.deleteRole(...args),
+    duplicateRole: (...args: any[]) => mockApi.duplicateRole(...args),
+    archiveRole: (...args: any[]) => mockApi.archiveRole(...args),
     draftMetricRubric: (...args: any[]) => mockApi.draftMetricRubric(...args),
     createScorecardMetric: (...args: any[]) => mockApi.createScorecardMetric(...args),
     updateScorecardMetric: (...args: any[]) => mockApi.updateScorecardMetric(...args),
@@ -139,6 +144,15 @@ const succeededJob = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+
+/**
+ * 0169: a NEW agent opens on the bot type alone (the owner's hierarchy: the
+ * type first, then everything else). Tests that fill the form pick one first.
+ */
+async function chooseBotType(label = 'Cold calling') {
+  await userEvent.click(screen.getByRole('button', { name: label }));
+}
+
 describe('RolesPage', () => {
   beforeEach(() => {
     mockAuth = { role: 'interviewer' };
@@ -176,6 +190,7 @@ describe('RolesPage', () => {
     mockApi.listRoles.mockResolvedValue([mockRole]);
     render(<RolesPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
     expect(screen.getByRole('heading', { name: 'New agent' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create agent' })).toBeInTheDocument();
     // The job-title FIELD keeps its job wording — it is the job, not the entity.
@@ -226,6 +241,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const btn = await screen.findByRole('button', { name: 'New agent' });
     await userEvent.click(btn);
+    await chooseBotType();
     expect(screen.getByText('New agent')).toBeInTheDocument();
     expect(screen.getByLabelText('Job role')).toBeInTheDocument();
     expect(screen.getByLabelText('Job description')).toBeInTheDocument();
@@ -238,6 +254,14 @@ describe('RolesPage', () => {
     const user = userEvent.setup();
     const btn = await screen.findByRole('button', { name: 'New agent' });
     await user.click(btn);
+    await chooseBotType();
+    // 0169: the bot type is the first control; tab passes its other two
+    // choices (Warm calling, Reactivation), then reaches the fields.
+    expect(screen.getByRole('button', { name: 'Cold calling' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Warm calling' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Reactivation' })).toHaveFocus();
 
     // AGENT IS FIRST now — the operator's internal name for this screener
     // sits above the job role, so it is the first field tab reaches.
@@ -282,6 +306,7 @@ describe('RolesPage', () => {
     const user = userEvent.setup();
     const btn = await screen.findByRole('button', { name: 'New agent' });
     await user.click(btn);
+    await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Engineer{Enter}');
     expect(mockApi.createRole).toHaveBeenCalledWith(
@@ -303,6 +328,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Engineer');
     await user.click(screen.getByRole('button', { name: 'Create agent' }));
@@ -312,6 +338,96 @@ describe('RolesPage', () => {
     expect('agent_name' in body).toBe(false);
   });
 
+  it('0169: a new agent shows only the bot type choice until one is picked', async () => {
+    mockApi.listRoles.mockResolvedValue([]);
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    const group = screen.getByRole('group', { name: 'Bot type' });
+    for (const name of ['Cold calling', 'Warm calling', 'Reactivation']) {
+      expect(within(group).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'false');
+    }
+    expect(screen.getByText('Choose the bot type to start.')).toBeInTheDocument();
+    // Who each type is for, one line each.
+    expect(screen.getByText(/For sourced candidates who may not know Interview Kickstart/)).toBeInTheDocument();
+    expect(screen.getByText(/For candidates who applied to Interview Kickstart/)).toBeInTheDocument();
+    expect(screen.getByText(/For candidates we were in touch with before, for a role that has opened again/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Job role')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create agent' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    // the 0168 checkbox is gone: the bot type is the one concept
+    expect(screen.queryByLabelText("Ask if they're interested before the questions")).toBeNull();
+  });
+
+  it('0169: choosing a type reveals the form and the create sends bot_type, never interest_check', async () => {
+    mockApi.listRoles.mockResolvedValue([]);
+    mockApi.createRole.mockResolvedValue({ id: 'new-id-type' });
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await user.click(screen.getByRole('button', { name: 'Warm calling' }));
+    expect(screen.getByRole('button', { name: 'Warm calling' })).toHaveAttribute('aria-pressed', 'true');
+    await user.type(screen.getByLabelText('Job role'), 'Engineer');
+    await user.click(screen.getByRole('button', { name: 'Create agent' }));
+    await waitFor(() => expect(mockApi.createRole).toHaveBeenCalled());
+    const body = mockApi.createRole.mock.calls[0][0];
+    expect(body).toEqual(expect.objectContaining({ bot_type: 'warm', title: 'Engineer' }));
+    expect('interest_check' in body).toBe(false);
+  });
+
+  it('0169: an edit that does not touch the type sends no bot_type key; a change sends it', async () => {
+    mockApi.listRoles.mockResolvedValue([{ ...mockRole, bot_type: 'cold' }]);
+    mockApi.updateRole.mockResolvedValue({ ...mockRole });
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('button', { name: 'Cold calling' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockApi.updateRole).toHaveBeenCalledTimes(1));
+    expect('bot_type' in mockApi.updateRole.mock.calls[0][1]).toBe(false);
+    expect('interest_check' in mockApi.updateRole.mock.calls[0][1]).toBe(false);
+  });
+
+  it('0169: a legacy agent with no type says so and saves without one', async () => {
+    mockApi.listRoles.mockResolvedValue([{ ...mockRole, bot_type: null }]);
+    mockApi.updateRole.mockResolvedValue({ ...mockRole });
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.getByText(/Bot type not chosen: calls use the standard opening/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Job role')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockApi.updateRole).toHaveBeenCalledTimes(1));
+    expect('bot_type' in mockApi.updateRole.mock.calls[0][1]).toBe(false);
+  });
+
+  it('0169: changing the type of an agent on a live Ashby job asks first', async () => {
+    mockApi.listRoles.mockResolvedValue([{ ...mockRole, bot_type: 'cold', has_ashby_mapping: true }]);
+    mockApi.updateRole.mockResolvedValue({ ...mockRole });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: 'Reactivation' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Change this agent to Reactivation?'));
+    expect(screen.getByRole('button', { name: 'Cold calling' })).toHaveAttribute('aria-pressed', 'true');
+    confirmSpy.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: 'Reactivation' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockApi.updateRole).toHaveBeenCalledTimes(1));
+    expect(mockApi.updateRole.mock.calls[0][1]).toEqual(expect.objectContaining({ bot_type: 'reactivation' }));
+    confirmSpy.mockRestore();
+  });
+
+  it('0169: an R1 role-play agent has no bot type control', async () => {
+    mockApi.listRoles.mockResolvedValue([{ ...mockRole, interview_kind: 'sales_r1' }]);
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.queryByRole('group', { name: 'Bot type' })).toBeNull();
+    expect(screen.getByLabelText('Job role')).toBeInTheDocument();
+  });
+
   it('SENDS agent_name when the operator actually typed one', async () => {
     // The other half: the guard must not swallow a real value.
     mockApi.listRoles.mockResolvedValue([]);
@@ -319,6 +435,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
 
     await user.type(screen.getByLabelText('Agent'), 'Gopu');
     await user.type(screen.getByLabelText('Job role'), 'Engineer');
@@ -359,6 +476,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
     await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
@@ -390,6 +508,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
     await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
@@ -413,6 +532,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
     await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
@@ -463,6 +583,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
     await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
@@ -540,6 +661,7 @@ describe('RolesPage', () => {
     render(<RolesPage />);
     const btn = await screen.findByRole('button', { name: 'New agent' });
     await userEvent.click(btn);
+    await chooseBotType();
 
     // Submit without title
     const submitBtn = screen.getByRole('button', { name: 'Create agent' });
@@ -567,6 +689,7 @@ describe('RolesPage', () => {
     const { container } = render(<RolesPage />);
     const btn = await screen.findByRole('button', { name: 'New agent' });
     await userEvent.click(btn);
+    await chooseBotType();
     await expect(container).toHaveNoViolations();
   });
 });
@@ -643,7 +766,7 @@ describe('The role list — one surface of rows, not a card wall', () => {
     render(<RolesPage />);
     const [live, retired] = within(await screen.findByRole('list', { name: 'All agents' })).getAllByRole('listitem');
     expect(within(live).getByText('Active')).toBeInTheDocument();
-    expect(within(retired).getByText('Inactive')).toBeInTheDocument();
+    expect(within(retired).getByText('Archived')).toBeInTheDocument();
   });
 
   it('prints an active agent in the family of a good state, and an inactive one in plain ink', async () => {
@@ -653,7 +776,7 @@ describe('The role list — one surface of rows, not a card wall', () => {
     const active = within(live).getByText('Active');
     expect(active).toHaveClass('text-success-text');
     expect(active.querySelector('[aria-hidden="true"]')).toHaveClass('bg-success');
-    const inactive = within(retired).getByText('Inactive');
+    const inactive = within(retired).getByText('Archived');
     expect(inactive).toHaveClass('text-ink-tertiary');
     expect(inactive.querySelector('[aria-hidden="true"]')).toHaveClass('bg-ink-muted');
   });
@@ -721,18 +844,22 @@ describe('The role list — one surface of rows, not a card wall', () => {
     expect(edits[1]).toHaveAccessibleDescription('Role number 2');
   });
 
-  it('keeps the TAB ORDER row by row: Edit, then Delete, then the next row', async () => {
+  it('keeps the TAB ORDER row by row: Edit, Duplicate, Archive, then Delete, then the next row', async () => {
     mockApi.listRoles.mockResolvedValue([role(1), role(2)]);
     render(<RolesPage />);
     const user = userEvent.setup();
     const [firstEdit, secondEdit] = await screen.findAllByRole('button', { name: 'Edit' });
     firstEdit.focus();
     await user.tab();
+    expect(screen.getByRole('button', { name: 'Duplicate agent Role number 1' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Archive agent Role number 1' })).toHaveFocus();
+    await user.tab();
     expect(screen.getByRole('button', { name: 'Delete agent Role number 1' })).toHaveFocus();
     await user.tab();
     expect(secondEdit).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole('button', { name: 'Delete agent Role number 2' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Duplicate agent Role number 2' })).toHaveFocus();
   });
 
   it('has no axe violations with an active and an inactive row', async () => {
@@ -774,7 +901,7 @@ describe('The status filter — All / Active / Inactive', () => {
     const group = await screen.findByRole('group', { name: 'Filter agents by status' });
     expect(within(group).getByRole('button', { name: /^All\s*5$/ })).toHaveAttribute('aria-pressed', 'true');
     expect(within(group).getByRole('button', { name: /^Active\s*2$/ })).toHaveAttribute('aria-pressed', 'false');
-    expect(within(group).getByRole('button', { name: /^Inactive\s*3$/ })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(group).getByRole('button', { name: /^Archived\s*3$/ })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('filters the rows, writes ?status= to the URL, and leaves the summary counting every agent', async () => {
@@ -783,7 +910,7 @@ describe('The status filter — All / Active / Inactive', () => {
     const user = userEvent.setup();
     expect(await titles()).toHaveLength(5);
 
-    await user.click(screen.getByRole('button', { name: /^Inactive/ }));
+    await user.click(screen.getByRole('button', { name: /^Archived/ }));
     expect(await titles()).toEqual(['Role number 2', 'Role number 4', 'Role number 5']);
     expect(search()).toBe('?status=inactive');
     expect(screen.getByText('5 agents, 2 active')).toBeInTheDocument();
@@ -803,7 +930,7 @@ describe('The status filter — All / Active / Inactive', () => {
     mockApi.listRoles.mockResolvedValue(mixed());
     const first = render(<RolesPage />);
     expect(await titles()).toEqual(['Role number 2', 'Role number 4', 'Role number 5']);
-    expect(screen.getByRole('button', { name: /^Inactive/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /^Archived/ })).toHaveAttribute('aria-pressed', 'true');
     first.unmount();
 
     initialUrl = '/roles?status=bogus';
@@ -825,7 +952,7 @@ describe('The status filter — All / Active / Inactive', () => {
     mockApi.listRoles.mockResolvedValue([role(1), role(2)]);
     render(<RolesPage />);
     const user = userEvent.setup();
-    expect(await screen.findByText('No inactive agents. Every agent is active.')).toBeInTheDocument();
+    expect(await screen.findByText('No archived agents. Every agent is active.')).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'All agents' })).toBeNull();
     // Not the first-run empty state.
     expect(screen.queryByText('No agents yet')).toBeNull();
@@ -842,7 +969,7 @@ describe('The status filter — All / Active / Inactive', () => {
     initialUrl = '/roles?status=inactive';
     render(<RolesPage />);
     expect(await titles()).toEqual(['Role number 2', 'Role number 3']);
-    expect(screen.getByRole('button', { name: /^Inactive\s*2$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Archived\s*2$/ })).toBeInTheDocument();
   });
 
   it('says so when no agent is active', async () => {
@@ -887,15 +1014,15 @@ describe('The status filter — All / Active / Inactive', () => {
       .mockResolvedValue([role(1), role(2)]);
     mockApi.updateRole.mockResolvedValue(role(2));
     render(<RolesPage />);
-    const button = await screen.findByRole('button', { name: 'Reactivate agent Role number 2' });
-    expect(screen.queryByRole('button', { name: 'Reactivate agent Role number 1' })).toBeNull();
-    expect(screen.getAllByRole('button', { name: /^Reactivate agent/ })).toHaveLength(1);
+    const button = await screen.findByRole('button', { name: 'Un-archive agent Role number 2' });
+    expect(screen.queryByRole('button', { name: 'Un-archive agent Role number 1' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /^Un-archive agent/ })).toHaveLength(1);
     await userEvent.setup().click(button);
     await waitFor(() => expect(mockApi.updateRole).toHaveBeenCalledTimes(1));
     expect(mockApi.updateRole).toHaveBeenCalledWith(role(2).id, { is_active: true });
     await waitFor(() => expect(mockApi.listRoles).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('"Role number 2" is active again.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^Reactivate agent/ })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Un-archive agent/ })).toBeNull());
   });
 
   it('a 404 on reactivation says so, and the re-read takes the removed agent off the page', async () => {
@@ -904,10 +1031,10 @@ describe('The status filter — All / Active / Inactive', () => {
       .mockResolvedValue([role(1)]);
     mockApi.updateRole.mockRejectedValue(new ApiError('Role not found', 404));
     render(<RolesPage />);
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'Reactivate agent Role number 2' }));
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Un-archive agent Role number 2' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Role number 2' })).toBeNull());
     expect(await titles()).toEqual(['Role number 1']);
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not reactivate the agent. Role not found');
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not un-archive the agent. Role not found');
     expect(screen.queryByText(/is active again/)).toBeNull();
   });
 
@@ -917,8 +1044,8 @@ describe('The status filter — All / Active / Inactive', () => {
       .mockResolvedValue([role(2)]);
     mockApi.updateRole.mockRejectedValue(new ApiError('Internal server error', 500));
     render(<RolesPage />);
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'Reactivate agent Role number 2' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^Reactivate agent/ })).toBeNull());
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Un-archive agent Role number 2' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Un-archive agent/ })).toBeNull());
     expect(screen.getByText('Active', { selector: 'p' })).toBeInTheDocument();
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('the change may have been applied');
@@ -931,7 +1058,7 @@ describe('The status filter — All / Active / Inactive', () => {
     mockApi.listRoles.mockResolvedValue(mixed());
     const { container } = render(<RolesPage />);
     const user = userEvent.setup();
-    const inactive = await screen.findByRole('button', { name: /^Inactive/ });
+    const inactive = await screen.findByRole('button', { name: /^Archived/ });
     inactive.focus();
     await user.keyboard('{Enter}');
     expect(inactive).toHaveAttribute('aria-pressed', 'true');
@@ -1245,6 +1372,7 @@ describe('The [MUST ASK] flag survives an edit', () => {
     );
     render(<RolesPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'New agent' }));
+    await chooseBotType();
     await userEvent.type(screen.getByLabelText('Job role'), 'Sales Advisor');
     await userEvent.click(screen.getByRole('button', { name: /Ask Hello/ }));
     await waitFor(() =>
@@ -2609,5 +2737,106 @@ describe('The parts the bot listens for (auto question parts, read-only)', () =>
     await waitFor(() => expect(mockApi.updateRole).toHaveBeenCalled());
     const body = mockApi.updateRole.mock.calls[0]?.[1];
     expect(JSON.stringify(body ?? {})).not.toContain('"parts"');
+  });
+});
+
+describe('0169: bot type on the list, Duplicate and Archive', () => {
+  const role = (n: number, over: Record<string, unknown> = {}) => ({
+    ...mockRole,
+    id: `role-${n}`,
+    title: `Role number ${n}`,
+    ...over,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.getRoleScorecard.mockResolvedValue(null);
+    mockApi.listScorecardMetrics.mockResolvedValue([]);
+    mockApi.getActiveRoleDraft.mockResolvedValue({ active: null });
+  });
+
+  it('shows each agent\'s bot type in words, and nothing for an R1 agent', async () => {
+    mockApi.listRoles.mockResolvedValue([
+      role(1, { bot_type: 'cold' }), role(2, { bot_type: 'warm' }), role(3, { bot_type: 'reactivation' }),
+      role(4, { bot_type: null }), role(5, { interview_kind: 'sales_r1' }),
+    ]);
+    render(<RolesPage />);
+    const rows = within(await screen.findByRole('list', { name: 'All agents' })).getAllByRole('listitem');
+    expect(within(rows[0]).getByText('Cold calling')).toBeInTheDocument();
+    expect(within(rows[1]).getByText('Warm calling')).toBeInTheDocument();
+    expect(within(rows[2]).getByText('Reactivation')).toBeInTheDocument();
+    expect(within(rows[3]).getByText('Bot type not chosen')).toBeInTheDocument();
+    expect(rows[4].querySelector('[data-role-bot-type]')).toBeNull();
+    // R1 rows keep Edit and Delete only
+    expect(within(rows[4]).queryByRole('button', { name: /^Duplicate agent/ })).toBeNull();
+    expect(within(rows[4]).queryByRole('button', { name: /^Archive agent/ })).toBeNull();
+    expect(within(rows[4]).getByRole('button', { name: /^Delete agent/ })).toBeInTheDocument();
+  });
+
+  it('offers Archive only on an active agent, and Un-archive only on an archived one', async () => {
+    mockApi.listRoles.mockResolvedValue([role(1), role(2, { is_active: false })]);
+    render(<RolesPage />);
+    expect(await screen.findByRole('button', { name: 'Archive agent Role number 1' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Archive agent Role number 2' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Un-archive agent Role number 2' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Duplicate agent Role number 2' })).toBeInTheDocument();
+  });
+
+  it('Duplicate copies on the server, reloads and opens the copy in the editor', async () => {
+    const copy = role(9, { title: 'Role number 1', agent_name: 'Role number 1 (copy)', bot_type: 'warm' });
+    mockApi.listRoles.mockResolvedValueOnce([role(1, { bot_type: 'warm' })]).mockResolvedValue([role(1), copy]);
+    mockApi.duplicateRole.mockResolvedValue(copy);
+    render(<RolesPage />);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Duplicate agent Role number 1' }));
+    await waitFor(() => expect(mockApi.duplicateRole).toHaveBeenCalledWith('role-1'));
+    expect(await screen.findByRole('heading', { name: 'Edit agent' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Agent')).toHaveValue('Role number 1 (copy)');
+    expect(screen.getByRole('button', { name: 'Warm calling' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Copied from "Role number 1". Ashby job links are not copied.')).toBeInTheDocument();
+  });
+
+  it('Archive asks first, then archives and says so', async () => {
+    mockApi.listRoles.mockResolvedValueOnce([role(1)]).mockResolvedValue([role(1, { is_active: false })]);
+    mockApi.archiveRole.mockResolvedValue({ outcome: 'archived' });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Archive agent Role number 1' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Archive "Role number 1"? It stays in the list as Archived'));
+    expect(mockApi.archiveRole).not.toHaveBeenCalled();
+    confirmSpy.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: 'Archive agent Role number 1' }));
+    await waitFor(() => expect(mockApi.archiveRole).toHaveBeenCalledWith('role-1'));
+    expect(await screen.findByText('"Role number 1" was archived.')).toBeInTheDocument();
+    confirmSpy.mockRestore();
+  });
+
+  it('Archive refused (a live Ashby job) shows the server sentence', async () => {
+    mockApi.listRoles.mockResolvedValue([role(1)]);
+    mockApi.archiveRole.mockRejectedValue(
+      new ApiError('This agent is mapped to an Ashby job. Remove the mapping in Ashby Live Jobs first.', 409));
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<RolesPage />);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Archive agent Role number 1' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This agent is mapped to an Ashby job. Remove the mapping in Ashby Live Jobs first.');
+    confirmSpy.mockRestore();
+  });
+
+  it('has no axe violations with every bot type badge and the new actions', async () => {
+    mockApi.listRoles.mockResolvedValue([
+      role(1, { bot_type: 'cold' }), role(2, { bot_type: 'warm', is_active: false }),
+      role(3, { bot_type: 'reactivation' }), role(4, { bot_type: null }),
+    ]);
+    const { container } = render(<RolesPage />);
+    await screen.findByRole('list', { name: 'All agents' });
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('has no axe violations on the type-first new agent form', async () => {
+    mockApi.listRoles.mockResolvedValue([]);
+    const { container } = render(<RolesPage />);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'New agent' }));
+    await expect(container).toHaveNoViolations();
   });
 });

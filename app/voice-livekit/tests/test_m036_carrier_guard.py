@@ -116,6 +116,15 @@ CARRIER_LATER = (
 )
 
 
+def _consent_line(env):
+    """The consent line a gate run under ``env`` speaks: the availability line
+    when PHONE_CONSENT_AVAILABILITY is effective (launch on under the master),
+    else the previous fixed line."""
+    with mock.patch.dict(os.environ, env):
+        return (phone.PHONE_CONSENT_AVAILABILITY_TEXT if phone.phone_consent_availability_enabled()
+                else phone.PHONE_DISCLOSURE_CONTINUATION_TEXT)
+
+
 def _env(values):
     return mock.patch.dict(os.environ, values, clear=False)
 
@@ -809,7 +818,7 @@ class GateIdentityRoute(unittest.IsolatedAsyncioTestCase):
         latch.note_reply("I'm sorry, this person is not available.", machine_match=False,
                          source=gate_judge.SPOKE_SOURCE_IDENTITY)
         result = await self._gate(h, ON, latch=latch)
-        self.assertIn(phone.PHONE_DISCLOSURE_CONTINUATION_TEXT, h.spoken)
+        self.assertIn(_consent_line(ON), h.spoken)
         self.assertNotIn(phone.PHONE_CALLBACK_DEFERRAL_TEXT, h.spoken)
         self.assertEqual(h.classify_calls, 1)
         self.assertEqual(result.outcome, phone.CLASSIFY_HUMAN)
@@ -1057,7 +1066,7 @@ class IdentityCarrierAnyVerdict(GateIdentityRoute):
             self.assertTrue(latch.confirmed, verdict)
             self.assertFalse(latch.person_confirmed, verdict)
             # Routing is the identity verdict's own: consent is asked.
-            self.assertIn(phone.PHONE_DISCLOSURE_CONTINUATION_TEXT, h.spoken)
+            self.assertIn(_consent_line(ON), h.spoken)
             self.assertEqual(result.outcome, phone.CLASSIFY_HUMAN)
             # Nothing was re-routed, so no veto is logged.
             self.assertEqual(vetoes, [], verdict)

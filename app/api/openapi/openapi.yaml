@@ -3045,6 +3045,96 @@ paths:
               schema:
                 $ref: '#/components/schemas/SimpleError'
 
+  /api/roles/{id}/duplicate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [roles]
+      operationId: duplicateRole
+      summary: Duplicate an agent (interviewer+; interviewer must own the source)
+      description: "0169. Copies the agent's questions, job description, required skills, interviewer instructions, bot type and active scorecard (a frozen snapshot with new ids) into a new active agent named '<agent> (copy)', owned by the caller. Ashby job mappings, candidates, calls and every other row that points at the source are never copied. If the scorecard copy fails the new agent is removed and the answer is 500."
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '201':
+          description: The new agent row.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          description: Request validation failed (the body must be empty).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '401':
+          description: Unauthenticated.
+        '403':
+          description: Insufficient role.
+        '404':
+          description: No such agent, or not one this caller owns.
+        '409':
+          description: R1 role-play agents cannot be duplicated.
+        '500':
+          description: The scorecard could not be copied.
+  /api/roles/{id}/archive:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [roles]
+      operationId: archiveRole
+      summary: Archive an agent (interviewer+; interviewer must own it)
+      description: "0169. Sets is_active false and nothing else: candidates, calls, engagements and Ashby links are untouched, and un-archive is PUT {is_active: true}. Refused while a live Ashby mapping names the agent (nothing on the dial path reads is_active, so archiving a mapped agent would not stop its calls). Idempotent."
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Archived (or already archived).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [outcome]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [archived]
+        '400':
+          description: Request validation failed (the body must be empty).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '401':
+          description: Unauthenticated.
+        '403':
+          description: Insufficient role.
+        '404':
+          description: No such agent, or not one this caller owns.
+        '409':
+          description: Mapped to a live Ashby job, or an R1 role-play agent. Nothing was changed.
   /api/roles/{id}:
     delete:
       tags: [roles]
@@ -6527,7 +6617,7 @@ paths:
       tags: [ashby]
       operationId: ashbyPartnerAssessmentStart
       summary: Ashby starts an R1 mock call interview for one application
-      description: 'Ashby partner (marketplace Assessments) API, M042 part A; Ashby calls it, not a browser. Mounted before staff auth; the trust boundary is the partner API key sent as HTTP Basic auth (the key as the username with an empty password, or as the password with an empty username), resolved to one customer connection. Every query is scoped to that connection. Dark by default: unless ASHBY_PARTNER_ENABLED is true every method and path under the prefix answers an empty 404. Own 32 kB JSON parser, after the key check. Shapes follow Ashby's published reference (integrations/ashby-partner/contract). Keeps only the three Ashby ids, the candidate name and email and the job name; the hiring team, additional fields and the two Ashby URLs (https on ashbyhq.com, checked, never stored or fetched) are discarded. Guards in order: the type (422), the application status Active (422), then one database transaction (partner_start_r1_assessment, 0165): the custom integration owning the application (422), an identical request within 10 minutes (200 replay, same id) or another live start of the same application and type (409), the daily start cap per IST day (422), R1 switched on and the India attestation (422), then the candidate row and the existing r1_send_round, all rolled back on any refusal (422). The join link is never returned.'
+      description: 'Ashby partner (marketplace Assessments) API, M042 part A; Ashby calls it, not a browser. Mounted before staff auth; the trust boundary is the partner API key sent as HTTP Basic auth (the key as the username with an empty password, or as the password with an empty username), resolved to one customer connection. Every query is scoped to that connection. Dark by default: unless ASHBY_PARTNER_ENABLED is true every method and path under the prefix answers an empty 404. Own 32 kB JSON parser, after the key check. Shapes follow Ashby's published reference (integrations/ashby-partner/contract). Keeps only the three Ashby ids, the candidate name and email and the job name; the hiring team, additional fields and the two Ashby URLs (https on ashbyhq.com, checked, never stored or fetched) are discarded. Since M042 part B slice S3 the start is a HIKU invitation to the public /book page (no round and no capacity hold at start; the browser start partner_start_r1_assessment is retired, 0168). Guards in order: the type (422), the application status Active (422), the invitation mail must be sendable (ASHBY_PARTNER_MAIL_ENABLED, a mail provider and HIKU_INVITE_KEY, else 422 mail_unavailable with nothing written), the address normalised as /book does (an unusable one is the incomplete-request 422 naming candidate.email), then one database transaction (partner_start_r1_invitation, 0166): the home connection needs an application the custom integration imported and passes the /book precheck, another connection needs an application no link row owns and a UUID-shaped application id (422); an identical request within 10 minutes (200 replay, same id) or another open start of the same application and type (409); the daily start cap per IST day and the open-invitation cap (422); R1 switched on (422); one R1 per person and a non-suppressed address (422); then the assessment, ONE invitation outbox row and ONE job on ashby-partner-mail. No invitation address, link or token is ever returned.'
       requestBody:
         required: true
         content:
@@ -6580,7 +6670,7 @@ paths:
                     properties:
                       code: { type: string }
         '422':
-          description: 'A recruiter-readable message Ashby shows: an incomplete request (naming the field), an unavailable type, an application that is not Active, a candidate the existing integration screens, the daily limit, AI interviews paused or not enabled outside India, capacity, a phone screening in progress, or a closed failure.'
+          description: 'A recruiter-readable message Ashby shows: an incomplete request (naming the field), an unavailable type, an application that is not Active, invitations that cannot be sent right now, an application HIKU has not received or cannot invite, a candidate the existing integration screens, the daily or open-invitation limit, AI interviews paused, a HIKU interview already booked or done, a blocked address, a job not set up for AI interviews, one generic message for any hold on the candidate, a phone screening in progress, or a closed failure.'
           content:
             application/json:
               schema:
@@ -6647,7 +6737,7 @@ paths:
       tags: [ashby]
       operationId: ashbyPartnerAssessmentCancel
       summary: Ashby cancels an assessment it started
-      description: 'Ashby partner (marketplace Assessments) API, M042 part A; Ashby calls it, not a browser. Mounted before staff auth; the trust boundary is the partner API key sent as HTTP Basic auth (the key as the username with an empty password, or as the password with an empty username), resolved to one customer connection. Every query is scoped to that connection. Dark by default: unless ASHBY_PARTNER_ENABLED is true every method and path under the prefix answers an empty 404. Own 32 kB JSON parser, after the key check. Shapes follow Ashby's published reference (integrations/ashby-partner/contract). Cancels the R1 round through the existing r1_transition_round (cancel). Idempotent. An id of another connection reads exactly like an unknown id. Not gated on R1_ENABLED or ASHBY_PARTNER_PRODUCTS (cancelling is the safe direction).'
+      description: 'Ashby partner (marketplace Assessments) API, M042 part A; Ashby calls it, not a browser. Mounted before staff auth; the trust boundary is the partner API key sent as HTTP Basic auth (the key as the username with an empty password, or as the password with an empty username), resolved to one customer connection. Every query is scoped to that connection. Dark by default: unless ASHBY_PARTNER_ENABLED is true every method and path under the prefix answers an empty 404. Own 32 kB JSON parser, after the key check. Shapes follow Ashby's published reference (integrations/ashby-partner/contract). Reads the assessment's current booking and round (partner_assessment_view): before any booking it closes the invitation; a live round is cancelled through the existing r1_transition_round (cancel), which also cancels its Meet booking; a finished round is recorded as such. Idempotent. An id of another connection reads exactly like an unknown id. Not gated on R1_ENABLED or ASHBY_PARTNER_PRODUCTS (cancelling is the safe direction).'
       requestBody:
         required: true
         content:
@@ -13504,6 +13594,14 @@ components:
       type: object
       required: [id, title, required_skills, screening_template, is_active, created_at]
       properties:
+        interest_check:
+          type: boolean
+          description: "0168: the phone opening interest check for this agent. Since 0169 it is derived from bot_type (true exactly when bot_type is cold, kept in step by a database trigger) and kept for older clients; a client that writes it is mapped onto bot_type. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          nullable: true
+          description: "0169: the phone bot type, chosen first in the agent editor. cold = sourced candidates (the PR #538 opener); warm = candidates who applied (thanks them for applying, asks whether they are still interested); reactivation = candidates Interview Kickstart was in touch with before, for a role that has opened up again. null = not chosen (today's call). Omit the key to leave it untouched; R1 role-play agents never carry one (400)."
         agent_name:
           type: string
           maxLength: 80
@@ -13673,7 +13771,7 @@ components:
 
     CandidatePhoneStateReason:
       type: string
-      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed]
+      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested]
       nullable: true
       description: Why the latest cycle is in its state, projected server-side through a closed allowlist. The underlying column is not constrained, so any value outside this list - including any free text - is reported as null rather than echoed. Always null for the viewer role (the per-cycle view, /api/candidates/{id}/phone-cycles, is interviewer+).
 
@@ -14364,6 +14462,16 @@ components:
           type: object
           description: Phone-room-only allowlisted structured resume evidence; empty for browser rooms.
           additionalProperties: true
+        interest_check:
+          type: boolean
+          description: "0168, phone rooms only: the agent's opening interest check (false when the role, the column or the read is absent)."
+        interest_callback_leg:
+          type: boolean
+          description: "0168, sent only when an opener runs (interest_check true, or 0169 bot_type warm / reactivation): this leg is a callback the candidate asked for, so the opener asks a short 'is now a good time?' check instead of the full pitch line."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          description: "0169, phone rooms only, sent only when chosen: the agent's phone bot type. An absent key is not chosen (today's call)."
       additionalProperties: false
 
     WorkerContextResponse:
@@ -14665,6 +14773,7 @@ components:
             - consent.failed
             - consent.resumed
             - callback.deferred_in_call
+            - candidate.not_interested
             - sip.participant_left
             - assessment.completed
             - assessment.aborted
@@ -16169,6 +16278,14 @@ components:
       type: object
       required: [title]
       properties:
+        interest_check:
+          type: boolean
+          description: "0168: the phone opening interest check for this agent. Since 0169 it is derived from bot_type (true exactly when bot_type is cold, kept in step by a database trigger) and kept for older clients; a client that writes it is mapped onto bot_type. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          nullable: true
+          description: "0169: the phone bot type, chosen first in the agent editor. cold = sourced candidates (the PR #538 opener); warm = candidates who applied (thanks them for applying, asks whether they are still interested); reactivation = candidates Interview Kickstart was in touch with before, for a role that has opened up again. null = not chosen (today's call). Omit the key to leave it untouched; R1 role-play agents never carry one (400)."
         agent_name:
           type: string
           maxLength: 80
@@ -16192,6 +16309,14 @@ components:
     UpdateRoleRequest:
       type: object
       properties:
+        interest_check:
+          type: boolean
+          description: "0168: the phone opening interest check for this agent. Since 0169 it is derived from bot_type (true exactly when bot_type is cold, kept in step by a database trigger) and kept for older clients; a client that writes it is mapped onto bot_type. When true (and the worker switch PHONE_INTEREST_CHECK is on) the bot says why it is calling and, after consent, asks whether the candidate is interested in the role before the questions; a clear no ends the call as Not interested. Default false."
+        bot_type:
+          type: string
+          enum: [cold, warm, reactivation]
+          nullable: true
+          description: "0169: the phone bot type, chosen first in the agent editor. cold = sourced candidates (the PR #538 opener); warm = candidates who applied (thanks them for applying, asks whether they are still interested); reactivation = candidates Interview Kickstart was in touch with before, for a role that has opened up again. null = not chosen (today's call). Omit the key to leave it untouched; R1 role-play agents never carry one (400)."
         agent_name:
           type: string
           maxLength: 80

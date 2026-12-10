@@ -42,6 +42,20 @@ import { fileURLToPath } from 'node:url';
 // claim_ashby_profile_due and release_ashby_number_after_identity_mismatch,
 // which no earlier migration mentions. It must sit FIRST, ahead of 0125, or
 // every extractor reads the superseded 0114 admit and ensure bodies.
+// 0168 (the opening interest check) re-declares apply_phone_event from 0114
+// BYTE FOR BYTE plus two marked `0168` blocks (the candidate.not_interested
+// branch and its session cancel), re-declares 0042's
+// chk_call_sessions_terminal_reason with 'not_interested', and adds
+// roles.interest_check. It is the newest phone body, so it sits FIRST.
+export const MIGRATION_0168_PATH = fileURLToPath(
+  new URL(
+    '../../../../supabase/migrations/0168_phone_interest_check.sql',
+    import.meta.url,
+  ),
+);
+
+export const MIGRATION_0168 = readFileSync(MIGRATION_0168_PATH, 'utf8');
+
 export const MIGRATION_0130_PATH = fileURLToPath(
   new URL(
     '../../../../supabase/migrations/0130_ashby_phone_parsing_intake.sql',
@@ -405,6 +419,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0168 — the opening interest check: apply_phone_event (0114 + two marked
+    // blocks) and the session terminal-reason CHECK, so it precedes 0130.
+    { name: '0168', sql: MIGRATION_0168 },
     // 0130 — M017 (ADR-0018). admit_phone_attempt and
     // ensure_ashby_phone_engagement lifted from 0114 plus the phone_parsing
     // intake hunks, and the three Ashby profile RPCs, so it precedes 0125 and

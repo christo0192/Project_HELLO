@@ -119,6 +119,9 @@ class Question:
     key: str
     text: str
     mandatory: bool = True
+    #: M036 S27 (K9): the plan row's auto parts ({"v", "items"}) when the
+    #: source carries them, handed to the worker exactly as the API would.
+    parts: dict | None = field(default=None, compare=False, hash=False)
 
 
 @dataclass(frozen=True)
@@ -147,6 +150,10 @@ class SourceCall:
     #: Program Advisor role at ..."), handed to the simulated bot as worker
     #: context like production's ``role_title``. Never candidate knowledge.
     role_title: str | None = None
+    #: M036 S27 scenarios (K9, review V4): worker context a SCENARIO source
+    #: may carry (only ``candidate_evidence``, the résumé the API hands the
+    #: worker). The recorded corpus never sets it.
+    worker_context: dict | None = field(default=None, compare=False, hash=False)
 
 
 _ROLE_LINE = re.compile(r"\b(?:about|for) the ([A-Za-z][A-Za-z0-9 &/,-]{2,80}?) role at ", re.I)
@@ -250,6 +257,48 @@ def transcript_owners(turns: list, keys_texts: list, threshold: float = 0.4) -> 
     return owners
 
 
+def _question_row(question: Question) -> dict:
+    """A plan row for manifests and the scorer context: byte-identical to
+    before for a source without parts (K9)."""
+    row = asdict(question)
+    if row.get("parts") is None:
+        row.pop("parts", None)
+    return row
+
+
+def _scenario_worker_context(value: dict) -> dict | None:
+    """Scenario-only worker context: the résumé (``candidate_evidence``), and
+    for the interest-check scenarios the agent's ``interest_check`` flag with
+    the ``role_title`` the pre-call worker context carries. Never set by the
+    recorded corpus."""
+    context = value.get("worker_context")
+    if not isinstance(context, dict):
+        return None
+    out: dict = {}
+    if isinstance(context.get("candidate_evidence"), dict):
+        out["candidate_evidence"] = dict(context["candidate_evidence"])
+    if context.get("interest_check") is True:
+        out["interest_check"] = True
+        if context.get("interest_callback_leg") is True:  # decision 5: a candidate-asked callback leg
+            out["interest_callback_leg"] = True
+    if context.get("bot_type") in ("cold", "warm", "reactivation"):  # 0169: the agent's bot type
+        out["bot_type"] = context["bot_type"]
+        if context.get("interest_callback_leg") is True:
+            out["interest_callback_leg"] = True
+    if isinstance(context.get("role_title"), str) and context["role_title"].strip():
+        out["role_title"] = context["role_title"].strip()
+    # The agent's role description, as production's worker context carries it
+    # (`role_focus`): what the opener's answer turn may draw on.
+    if isinstance(context.get("role_focus"), str) and context["role_focus"].strip():
+        out["role_focus"] = context["role_focus"].strip()
+    return out or None
+
+
+#: A scenario directory (review V4) names its own source count in a plain
+#: ``SOURCE_COUNT`` file; the recorded corpus has none and must hold 115.
+SOURCE_COUNT_FILE = "SOURCE_COUNT"
+
+
 def parse_source(value: dict, source_sha256: str) -> SourceCall:
     """Allowlist transcript evidence; never read assessment or verdict.
 
@@ -266,8 +315,10 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
     for row in plan["questions"]:
         if not isinstance(row, dict) or type(row.get("mandatory")) is not bool:
             raise CorpusError("invalid question row")
+        parts = row.get("parts")
         questions.append(Question(_nonempty(row.get("key"), "question key"),
-                                  _nonempty(row.get("text"), "question text"), row["mandatory"]))
+                                  _nonempty(row.get("text"), "question text"), row["mandatory"],
+                                  parts if isinstance(parts, dict) else None))
     keys = {q.key for q in questions}
     if len(keys) != len(questions) or plan.get("question_count") != len(questions):
         raise CorpusError("duplicate keys or inconsistent question count")
@@ -326,10 +377,10 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
     ), scoring_context={"source_id": source_id, "source_sha256": source_sha256,
                         "call_timestamp_ist": value.get("started_ist"),
                         "candidate_profile": profile if isinstance(profile, dict) else None,
-                        "question_plan": [asdict(q) for q in questions],
+                        "question_plan": [_question_row(q) for q in questions],
                         "context_provenance": "export fields; absent values remain unknown"},
         historical_turns=tuple({k: row[k] for k in ("i", "speaker", "text", "gate")} for row in turns),
-        role_title=gate_role_title(turns))
+        role_title=gate_role_title(turns), worker_context=_scenario_worker_context(value))
 
 
 def load_corpus(source_dir: str | Path) -> tuple[SourceCall, ...]:
@@ -337,10 +388,19 @@ def load_corpus(source_dir: str | Path) -> tuple[SourceCall, ...]:
     if directory.is_symlink() or not directory.is_dir():
         raise CorpusError("source directory unavailable or symlinked")
     paths = sorted(directory.glob("*.json"), key=lambda p: p.name)
-    if len(paths) != EXPECTED_SOURCE_COUNT:
-        raise CorpusError(f"expected exactly {EXPECTED_SOURCE_COUNT} JSON sources; found {len(paths)}")
+    expected = EXPECTED_SOURCE_COUNT
+    marker = directory / SOURCE_COUNT_FILE
+    if marker.is_file() and not marker.is_symlink():
+        try:
+            expected = int(marker.read_text(encoding="utf-8").strip())
+        except ValueError as exc:
+            raise CorpusError("invalid SOURCE_COUNT") from exc
+        if not 1 <= expected <= EXPECTED_SOURCE_COUNT:
+            raise CorpusError("invalid SOURCE_COUNT")
+    if len(paths) != expected:
+        raise CorpusError(f"expected exactly {expected} JSON sources; found {len(paths)}")
     calls = tuple(parse_source(*_load_json(path)) for path in paths)
-    if len({c.source_id for c in calls}) != EXPECTED_SOURCE_COUNT:
+    if len({c.source_id for c in calls}) != expected:
         raise CorpusError("duplicate source IDs")
     return tuple(sorted(calls, key=lambda c: c.source_id))
 
@@ -361,7 +421,7 @@ def source_manifest(calls: tuple[SourceCall, ...]) -> dict:
              "gate_candidate_turns": sum(f.gate for f in c.facts),
              "barge_in_turns": sum(f.interrupted for f in c.facts),
              "continuation_turns": sum(f.follows_candidate for f in c.facts),
-             "question_plan": [asdict(q) for q in c.questions],
+             "question_plan": [_question_row(q) for q in c.questions],
              "candidate_evidence": [asdict(f) for f in c.facts],
              "limitations": list(c.limitations)} for c in calls]
     encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()

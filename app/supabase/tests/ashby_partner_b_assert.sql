@@ -277,8 +277,8 @@ begin
     and (select c.confdeltype = 'c' from pg_constraint c
           where c.conrelid = 'screening_v2.partner_mail_outbox'::regclass and c.contype = 'f'
             and c.confrelid = 'screening_v2.partner_assessments'::regclass));
-  perform _pb.assert('P the browser start keeps its grant until slice S3',
-    has_function_privilege('service_role',
+  perform _pb.assert('P the browser start is retired by 0167 (slice S3): service_role may not execute it',
+    not has_function_privilege('service_role',
       'screening_v2.partner_start_r1_assessment(uuid, uuid, text, text, text, text, text, text, text, text, timestamptz, boolean, timestamptz)',
       'execute'));
   perform _pb.assert('P the connection defaults: 7-day invitations, no Ashby key, updates not paused',

@@ -56,13 +56,18 @@ export interface StoredPartsRow {
   parts: QuestionPart[] | null;
   /** When the row was (last) written; a `failed` row older than an hour is retried. */
   createdAt?: string | null;
+  /**
+   * K8: set only on a READY row of an older deriver version, served while the
+   * current version has no row for the hash. Such a hash is still derived.
+   */
+  version?: string;
 }
 
 /** A `failed` row older than this is derived again (review V1). */
 export const FAILED_RETRY_AFTER_MS = 60 * 60 * 1000;
 
 export interface QuestionPartsStore {
-  /** Rows of the CURRENT deriver version for these hashes. */
+  /** Rows of the CURRENT deriver version for these hashes; else an older READY row (K8). */
   readRows(hashes: readonly string[]): Promise<Map<string, StoredPartsRow>>;
   /**
    * Insert rows; an existing `(hash, version)` row is kept (first write wins).
@@ -127,13 +132,15 @@ export async function deriveMissing(
   // again (a provider hiccup or a gate that was too strict that day), so a
   // chronically failing question costs at most one extra text per job per
   // hour. Ready and single rows are never sent again.
+  // K8: an older version's row is served meanwhile but never counts as derived.
+  const current = (hash: string): boolean => existing.has(hash) && !existing.get(hash)!.version;
   const stale = (hash: string): boolean => {
     const row = existing.get(hash);
-    if (!row || row.status !== 'failed') return false;
+    if (!row || row.version || row.status !== 'failed') return false;
     const at = row.createdAt ? Date.parse(row.createdAt) : NaN;
     return !Number.isFinite(at) || now - at > FAILED_RETRY_AFTER_MS;
   };
-  const missing = [...byHash.entries()].filter(([hash]) => !existing.has(hash) || stale(hash));
+  const missing = [...byHash.entries()].filter(([hash]) => !current(hash) || stale(hash));
   const derive = deps.derive ?? deriveQuestionParts;
   let sent = 0;
   for (let start = 0; start < missing.length; start += DERIVE_BATCH_MAX) {
@@ -148,7 +155,7 @@ export async function deriveMissing(
         parts: row.status === 'ready' ? row.parts : null,
         errorReason: row.status === 'failed' ? row.reason : null,
         model: deps.model,
-        retry: existing.has(hash),
+        retry: current(hash),
       };
     }));
     const counts = { ready: 0, single: 0, failed: 0 };

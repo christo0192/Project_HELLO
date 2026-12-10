@@ -23,11 +23,12 @@
 | Limit | Value | Source |
 |---|---|---|
 | Concurrent calls (fleet) | **10** | `phone_max_concurrent()` |
-| New dials per day (fleet) | **500** since 0135, 2026-11-04 (250 from 0132, 2026-11-03; 50 before that) (first attempts + same-day retries; scheduled callbacks are counted but never refused; reconnects not counted) | `phone_max_daily_dials()`, `admit_phone_attempt` (0114) |
+| New dials per day (fleet) | **1000** since 0170, 2026-12-09 (500 from 0135, 2026-11-04; 250 from 0132, 2026-11-03; 50 before that) (first attempts + same-day retries; scheduled callbacks are counted but never refused; reconnects not counted) | `phone_max_daily_dials()`, `admit_phone_attempt` (0114) |
 | Dials per candidate engagement per IST day | **2** (`ist_day_seq` 1–2, DB CHECK + unique index) | `admit_phone_attempt` (0114), 0095 |
 | Gap between the 2 same-day dials | **5 hours** from the first dial's admission | `phone_same_day_retry_delay()` (0095). Verified live: 11:46 → 16:46 |
 | Same phone number across two applications | One first/retry dial per number per day | Guard B in `admit_phone_attempt` (0114) |
 | Dialer cadence | Due loop every ~7.5–15 s; candidates offered oldest-first (`updated_at`), one per candidate and per phone line per pass | `due-loop.ts`, `read.ts`, `phone-runtime/config.ts` |
+| Calls offered per pass | At most `PHONE_RUNTIME_DUE_LIMIT` (default 3, bounds 1–25) offers to admission per pass. Since 2026-12-10 this is a budget of **offers**, not of rows read: a skipped row, or one refused for a reason about that row (paused mapping, consent, suppression, the candidate's daily attempt…), does not use it up; a lane-wide refusal (`at_capacity`, fleet cap, window, halt) does, as before. When the first `limit` rows do not fill it, the pass reads once more, at most 4 × limit rows (never more than 100). | `due-loop.ts` (`phoneDueReadWindow`, `PHONE_DUE_ROW_REFUSALS`) |
 
 ## 3. Candidate does not pick up — the "lost" rule
 
@@ -111,6 +112,25 @@ Typical timeline, first dial at 10:00:
 
 - "Answered" counts before 2026-10-04 are inflated (ringing was recorded as answered, fixed in #328).
 - 2026-10-02 had zero dials (no_session bug, fixed in #326). 2026-10-04 had zero real dials (agent-join barrier outage, fixed in #332).
+- 2026-12-10 had no dials 09:55–11:00 and from 11:16 with ~430 waiting: **head blocking** (below). Worked around
+  by `PHONE_RUNTIME_DUE_LIMIT=25`; the code fix makes the limit a budget of offers (section 2, "Calls offered per pass").
+
+### Recognising head blocking from the log
+
+The due pass logs `phone_due_diag` as `gate.N:exE:ofO:diD` (rows examined, offered to admission, now dialling),
+then `phone_due_status` and one `phone_due_skip` / `phone_due_refusal` line per code.
+
+- **Head blocking (before the fix):** `ex` equal to `PHONE_RUNTIME_DUE_LIMIT` on every pass, `di0`, status `ok`,
+  the same handful of codes every pass (`appointment_not_due`, `no_session`,
+  `admission_refused:mapping_not_enabled`), no halt, no `fleet_daily_cap_reached`, window open, and a backlog of
+  due candidates. The oldest rows could not be dialled and were the only rows the pass looked at.
+- **After the fix:** a blocked head shows as `ex` **greater** than the limit (up to limit + 4 × limit) with the
+  same skip codes and `di` above 0. `ex` stuck at limit + 4 × limit with `di0` and only skip or row-refusal codes
+  means more undialable rows sit at the head than one widened read covers: find them (oldest due
+  `phone_engagements`) rather than raising the limit.
+- A paused or drifted Ashby job mapping is now predicted before admission and still counted as
+  `phone_due_refusal admission_refused:mapping_not_enabled`, but no longer as an offer (`of` excludes it).
+- `di0` with `admission_refused:at_capacity` or `fleet_daily_cap_reached` is the lane being full, not head blocking.
 - Use **consent given** as the true pickup measure for 2026-10-01 to 2026-10-03.
 
 ## 7. Dashboard (from PR "dashboard dial status, call recordings, candidate search")

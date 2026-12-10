@@ -44,6 +44,7 @@ import phone
 import phone_doubt_ask
 import phone_m036_bundle
 import phone_missed_answer
+import phone_part_rules
 from phone_part_gates import Part
 
 FLAG = "PHONE_AUTO_QUESTION_PARTS"
@@ -74,6 +75,54 @@ def _clean(text: Any) -> str:
     if not isinstance(text, str):
         return ""
     return " ".join(text.replace("’", "'").replace("‘", "'").strip().split())
+
+
+#: What the coordinator does when the code reader cannot tell (only ``?``
+#: parts, none missing): ``code`` moves on with zero added pause (launch
+#: value, decided 2026-12-08); ``model`` takes the one fail-open reading.
+READING_MODES = ("code", "model")
+
+
+def reading_mode() -> str:
+    raw = (os.getenv("PHONE_AUTO_PARTS_READING") or "").strip().lower()
+    return raw if raw in READING_MODES else "code"
+
+
+def conflict_hold_enabled() -> bool:
+    """D3 (K4): its own value, so the hold can be turned off alone. Unset is
+    the launch value ``on``; anything but ``on`` is off."""
+    raw = os.getenv("PHONE_AUTO_PARTS_CONFLICT_HOLD")
+    return (raw if raw is not None else "on").strip().lower() == "on"
+
+
+@dataclass(frozen=True)
+class CodeDecision:
+    #: ``all_given`` (advance), ``ask`` (ask the open parts now) or ``unsure``
+    #: (the reading mode decides).
+    how: str
+    #: Letters for ``open_parts`` (``?`` read as given: never asked on a guess).
+    letters: tuple[str, ...]
+    #: Content-free part counts for the decision line: g<given>.m<missing>.u<unsure>.n<not needed>.
+    counts: str
+
+
+_CODE_TO_LETTER = {phone_part_rules.GIVEN: GIVEN, phone_part_rules.MISSING: MISSING,
+                   phone_part_rules.NOT_NEEDED: NOT_NEEDED, phone_part_rules.UNSURE: GIVEN}
+
+
+def code_reading(question_text: Any, parts: Sequence[Part], assembled: Any) -> CodeDecision:
+    """The code reader's decision for one turn (pure, no provider). Hints come
+    from the parts themselves (qp3); a qp2 part has none and never reads M
+    except through its own shortcut rules."""
+    raw = phone_part_rules.read_parts(question_text, parts, [getattr(p, "hints", None) for p in parts], assembled)
+    counts = "g%d.m%d.u%d.n%d" % tuple(raw.count(x) for x in (
+        phone_part_rules.GIVEN, phone_part_rules.MISSING, phone_part_rules.UNSURE, phone_part_rules.NOT_NEEDED))
+    letters = tuple(_CODE_TO_LETTER[x] for x in raw)
+    if open_parts(parts, letters):
+        return CodeDecision("ask", letters, counts)
+    if phone_part_rules.UNSURE in raw:
+        return CodeDecision("unsure", letters, counts)
+    return CodeDecision("all_given", letters, counts)
 
 
 # ── which questions take the auto path ──────────────────────────────────
@@ -378,6 +427,10 @@ def answers_part_ask(question_text: Any, text: Any, dims: Any) -> bool:
         return True
     if phone_doubt_ask._YES_OPENING_RE.match(phone_missed_answer.strip_lead_filler(clean)):  # noqa: SLF001
         return True
+    # A figure is an answer to a part ask ("I achieved about eighteen K." to
+    # "what did you achieve?": the stems differ, so no word is shared).
+    if phone_missed_answer._FIGURE_RE.search(clean):  # noqa: SLF001
+        return True
     return phone_doubt_ask._shares(question_text, clean)  # noqa: SLF001
 
 
@@ -403,3 +456,15 @@ def plan_parts_summary(questions: Iterable[Any]) -> tuple[int, int, int, int]:
                 and phone_question_slots.resolve_question_spec(stored) is None):
             eligible += 1
     return total, with_parts, eligible, dropped
+
+
+def plan_hint_coverage(questions: Iterable[Any]) -> tuple[int, int]:
+    """(parts carrying hints, parts) over the questions with 2+ parts (K7)."""
+    hinted = total = 0
+    for question in questions or ():
+        parts = getattr(question, "auto_parts", None)
+        if not parts or len(parts) < 2:
+            continue
+        total += len(parts)
+        hinted += sum(1 for p in parts if getattr(p, "hints", None))
+    return hinted, total

@@ -34,19 +34,42 @@ function fakeClient(result: { data: unknown; error: unknown }, rpcResult?: { dat
 }
 
 describe('question_parts store', () => {
-  it('reads the CURRENT deriver version only, for the given hashes', async () => {
+  it('reads the current deriver version (and older ones for K8), for the given hashes', async () => {
     const { client, calls } = fakeClient({
       data: [
-        { text_hash: 'sha256:a', status: 'ready', parts: [{ label: 'x y', kind: 'open' }, { label: 'y z', kind: 'open' }] },
-        { text_hash: 'sha256:b', status: 'weird', parts: null },
+        { text_hash: 'sha256:a', deriver_version: 'qp3', status: 'ready', parts: [{ label: 'x y', kind: 'open' }, { label: 'y z', kind: 'open' }] },
+        { text_hash: 'sha256:b', deriver_version: 'qp3', status: 'weird', parts: null },
       ],
       error: null,
     });
     const rows = await createQuestionPartsStore(client).readRows(['sha256:a', 'sha256:a', 'sha256:b']);
     expect(calls[0].table).toBe('question_parts');
-    expect(calls[0].ops).toContainEqual(['eq', 'deriver_version', 'qp2']);
+    expect(calls[0].ops).toContainEqual(['in', 'deriver_version', ['qp3', 'qp2']]);
     expect(calls[0].ops).toContainEqual(['in', 'text_hash', ['sha256:a', 'sha256:b']]);
     expect([...rows.keys()]).toEqual(['sha256:a']);
+    expect(rows.get('sha256:a')?.version).toBeUndefined();
+  });
+
+  it('K8: an older READY row is kept only while the current version has no row', async () => {
+    const two = [{ label: 'x y', kind: 'open' }, { label: 'y z', kind: 'open' }];
+    const { client } = fakeClient({
+      data: [
+        { text_hash: 'sha256:a', deriver_version: 'qp2', status: 'ready', parts: two },
+        { text_hash: 'sha256:b', deriver_version: 'qp2', status: 'ready', parts: two },
+        { text_hash: 'sha256:b', deriver_version: 'qp3', status: 'single', parts: null },
+        { text_hash: 'sha256:c', deriver_version: 'qp3', status: 'failed', parts: null },
+        { text_hash: 'sha256:c', deriver_version: 'qp2', status: 'ready', parts: two },
+        { text_hash: 'sha256:d', deriver_version: 'qp2', status: 'single', parts: null },
+      ],
+      error: null,
+    });
+    const rows = await createQuestionPartsStore(client).readRows(['sha256:a', 'sha256:b', 'sha256:c', 'sha256:d']);
+    expect(rows.get('sha256:a')).toMatchObject({ status: 'ready', version: 'qp2' });
+    expect(rows.get('sha256:b')).toMatchObject({ status: 'single' });
+    expect(rows.get('sha256:b')?.version).toBeUndefined();
+    expect(rows.get('sha256:c')).toMatchObject({ status: 'failed' });
+    expect(rows.get('sha256:c')?.version).toBeUndefined();
+    expect(rows.has('sha256:d')).toBe(false);
   });
 
   it('a read error throws a content-free code', async () => {
@@ -60,7 +83,7 @@ describe('question_parts store', () => {
       { textHash: 'sha256:a', status: 'single', parts: null, errorReason: null, model: 'm' },
     ]);
     const upsert = calls[0].ops.find((op) => op[0] === 'upsert');
-    expect(upsert?.[1]).toEqual([{ text_hash: 'sha256:a', deriver_version: 'qp2', status: 'single', parts: null, error_reason: null, model: 'm' }]);
+    expect(upsert?.[1]).toEqual([{ text_hash: 'sha256:a', deriver_version: 'qp3', status: 'single', parts: null, error_reason: null, model: 'm' }]);
     expect(upsert?.[2]).toEqual({ onConflict: 'text_hash,deriver_version', ignoreDuplicates: true });
   });
 

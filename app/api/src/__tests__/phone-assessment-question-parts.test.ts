@@ -163,7 +163,7 @@ describe('a slow read: answered in time without parts, then the cache has them',
     for (const call of CALLS) {
       const res = await post(app, call);
       expect(keysWithParts(res.body)).toEqual(['q3', 'q4']);
-      expect(res.body.plan.questions[0].parts).toEqual({ v: 'qp2', items: P3 });
+      expect(res.body.plan.questions[0].parts).toEqual({ v: 'qp3', items: P3 });
     }
     expect(db.reads).toBe(1);
     expect(reports.slice(1).every((r) => r.outcome === 'attached' && r.cacheHits === 3 && r.rowsRead === 0)).toBe(true);
@@ -314,6 +314,31 @@ describe('R1: after the warm-up a call start never waits on the database', () =>
     expect(reports.at(-1)).toMatchObject({ cacheHits: 3, rowsRead: 0, background: 1 });
     await settle();
     expect(keysWithParts((await post(app, CALLS[0])).body)).toEqual(['q3', 'q4']);
+  });
+
+  it('K8: an older version row is served under its own version, then the current row replaces it', async () => {
+    const db = new FakeDb();
+    db.rows.set(questionTextHash(Q3), { status: 'ready', parts: P3, version: 'qp2' });
+    await warmQuestionPartsCache(db);
+    const app = build(db);
+    const first = await post(app, CALLS[0]);
+    const q3 = first.body.plan.questions.find((q: { key: string }) => q.key === 'q3');
+    expect(q3.parts).toEqual({ v: 'qp2', items: P3 });
+    const q4 = first.body.plan.questions.find((q: { key: string }) => q.key === 'q4');
+    expect(q4.parts.v).toBe('qp3');
+    // The qp3 row is derived; within a minute the older row is re-read in the background.
+    const hinted = [{ ...P3[0], hints: { measure: 'duration' as const, cues: ['talk time'] } }, P3[1]];
+    db.rows.set(questionTextHash(Q3), { status: 'ready', parts: hinted });
+    await post(app, CALLS[0]);
+    expect(reports.at(-1)).toMatchObject({ background: 0 });
+    now += 61_000;
+    await post(app, CALLS[0]);
+    expect(reports.at(-1)).toMatchObject({ background: 1 });
+    await settle();
+    const later = await post(app, CALLS[0]);
+    const q3b = later.body.plan.questions.find((q: { key: string }) => q.key === 'q3');
+    expect(q3b.parts).toEqual({ v: 'qp3', items: hinted });
+    await settle();
   });
 
   it('before the warm-up finishes the bounded wait still applies', async () => {

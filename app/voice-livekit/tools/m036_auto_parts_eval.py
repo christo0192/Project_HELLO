@@ -330,6 +330,14 @@ def cmd_read(args) -> None:
                 if len(parts) < 2:
                     results.append({**row, "repeat": repeat, "skipped": "fewer than two parts"})
                     continue
+                if args.unsure_only:
+                    # Code-first: only the rows the code reader cannot tell
+                    # would ever reach the reading (PHONE_AUTO_PARTS_READING=model).
+                    decision = ap.code_reading(text, parts, row["reply"])
+                    if decision.how != "unsure":
+                        results.append({**row, "repeat": repeat, "skipped": "code " + decision.how,
+                                        "code_letters": " ".join(decision.letters), "code_counts": decision.counts})
+                        continue
                 body = ap.build_reading_body(text, parts, row["reply"], args.model)
                 ledger.before(body)
                 content, usage, ms, outcome = client.post(body)
@@ -388,6 +396,8 @@ def main(argv=None) -> None:
     r.add_argument("--derived")
     r.add_argument("--repeats", type=int, default=2)
     r.add_argument("--model", default=READ_MODEL)
+    r.add_argument("--unsure-only", action="store_true",
+                   help="code-first: read only the rows the code reader cannot tell (no request for the rest)")
     r.add_argument("--new-connection-per-request", action="store_true",
                    help="for comparison only; the default is one persistent connection")
     args = parser.parse_args(argv)

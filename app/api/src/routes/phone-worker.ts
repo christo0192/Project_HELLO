@@ -94,6 +94,7 @@ import {
 import { purgePhoneEngagementRecordings } from '../integrations/livekit-phone-dial/recording-purge.js';
 import { supabaseStorageRecordingStorage } from '../lib/retention.js';
 import { env } from '../lib/env.js';
+import { recommendationTagsEnabled } from '../integrations/ashby/recommendation-tags.js';
 import { planQuestionParts, type PlanQuestionParts } from '../lib/question-parts-attach.js';
 import type { QuestionPartsStore } from '../lib/question-parts-jobs.js';
 import {
@@ -197,6 +198,9 @@ export const WORKER_PHONE_EVENTS = [
   // (`callback_deferred`) and makes the engagement eligible at the next IST
   // window. It starts no recording and is not a purge trigger.
   'callback.deferred_in_call',
+  // 0168: the candidate said no to the opening interest question. Cancels
+  // this engagement only (reason candidate_not_interested): no suppression.
+  'candidate.not_interested',
   'sip.participant_left',
   'assessment.completed',
   'assessment.aborted',
@@ -205,6 +209,9 @@ export const WORKER_PHONE_EVENTS = [
 export type WorkerPhoneEvent = (typeof WORKER_PHONE_EVENTS)[number];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The consent notice versions a worker may state (addendum 1, W2.3). */
+export const PHONE_CONSENT_NOTICE_VERSIONS = ['phone_consent_v3_generated', 'phone_consent_v3_fixed'] as const;
 
 const workerEventSchema = z
   .object({
@@ -231,6 +238,10 @@ const workerEventSchema = z
     // audio was gone) or destroy evidence we promised to keep. Absent/false is
     // the safe reading: keep the artifact.
     recording_discarded: z.boolean().optional(),
+    // ADDENDUM 1 W2.3: the consent wording the candidate heard, a fixed code,
+    // sent only with `disclosure.delivered` and stored as that event's ledger
+    // metadata. Absent = the earlier wording (every consent before it).
+    notice_version: z.enum(PHONE_CONSENT_NOTICE_VERSIONS).optional(),
   })
   .strict();
 
@@ -562,6 +573,11 @@ export interface PhoneWorkerRouterDeps {
   readonly resolveAttemptRecordingSession?: (attemptId: string) => Promise<string | null>;
   /** Terminal stranger discard hook; only latches an unmaterialized gate artifact. */
   readonly latchDiscardedRecording?: (attemptId: string) => Promise<void>;
+  /**
+   * 0168: after an applied `candidate.not_interested`, ask for the Christy
+   * `Not interested` tag operation (best effort; never changes the answer).
+   */
+  readonly enqueueNotInterestedTag?: (attemptId: string) => Promise<void>;
   /**
    * M017 (ADR-0018): after a confirmed wrong person on the default identity
    * terminal, asks the release RPC whether to end the use of an Ashby-applied
@@ -1023,6 +1039,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
         eventType: parsed.data.event_type,
         attemptId: parsed.data.attempt_id,
         epoch: parsed.data.epoch ?? undefined,
+        ...(parsed.data.event_type === 'disclosure.delivered' && parsed.data.notice_version !== undefined
+          ? { metadata: { notice_version: parsed.data.notice_version } }
+          : {}),
         now: now(),
       });
       // ── WHY THERE IS NO EARLY LEASE RENEWAL HERE ────────────────────
@@ -1112,6 +1131,22 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
           && result.status === 'applied'
           && deps.latchDiscardedRecording !== undefined) {
         await deps.latchDiscardedRecording(parsed.data.attempt_id);
+      }
+
+      // 0168: a clear no to the opening interest question shows in Ashby as the
+      // Christy `Not interested` tag. Best effort: the event is durable and the
+      // call's outcome never depends on the tag.
+      if (parsed.data.event_type === 'candidate.not_interested'
+          && result.status === 'applied'
+          && deps.enqueueNotInterestedTag !== undefined) {
+        try {
+          await deps.enqueueNotInterestedTag(parsed.data.attempt_id);
+        } catch {
+          phoneWorkerLog.warn('unknown_event', {
+            error_category: 'ashby_recommendation_tag',
+            error_type: 'not_interested_tag_enqueue_failed',
+          });
+        }
       }
 
       // M017 (ADR-0018): the same DEFAULT identity terminal may mean the Ashby
@@ -2555,6 +2590,18 @@ export const phoneWorkerRouter = createPhoneWorkerRouter({
   async latchDiscardedRecording(attemptId) {
     if (env.recordingProvider !== 'worker') return;
     await latchDiscardedWorkerRecording(attemptId);
+  },
+  async enqueueNotInterestedTag(attemptId) {
+    // The tag lane's kill switch: off creates no operation.
+    if (!recommendationTagsEnabled()) return;
+    const { error } = await (supabase as never as {
+      rpc(fn: string, args: Record<string, unknown>): Promise<{ error: unknown }>;
+    }).rpc('enqueue_ashby_not_interested_tag', {
+      p_attempt_id: attemptId,
+      p_actor_id: null,
+      p_now: new Date().toISOString(),
+    });
+    if (error) throw new Error('ashby_not_interested_tag_enqueue_error');
   },
   async releaseAshbyNumberOnMismatch(attemptId) {
     return releaseAshbyNumberAfterIdentityMismatch(attemptId);
