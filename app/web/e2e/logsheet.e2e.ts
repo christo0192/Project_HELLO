@@ -417,17 +417,25 @@ test.describe('focus', () => {
             // The nav is the scroller, so it clips at its own box. It has no border.
             const clip = el.closest('nav')!.getBoundingClientRect();
             const box = el.getBoundingClientRect();
-            const spreads = [...getComputedStyle(el).boxShadow.matchAll(/(\d+)px(?:,|$)/g)].map((m) => Number(m[1]));
-            const reach = Math.max(...spreads);
+            // A spread is in the link's own pixels; at 1024px and wider the app is drawn at 0.8 of them.
+            const scale = (el as HTMLElement).offsetHeight ? box.height / (el as HTMLElement).offsetHeight : 1;
+            const spreads = [...getComputedStyle(el).boxShadow.matchAll(/([\d.]+)px(?:,|$)/g)].map((m) => Number(m[1]));
+            const reach = Math.max(...spreads) * scale;
+            // The offset is a paper shadow under the ring, so the ring is the widest less the offset.
+            const drawnSpreads = spreads.filter((spread) => spread > 0);
+            const ring = (drawnSpreads.length > 1 ? Math.max(...drawnSpreads) - Math.min(...drawnSpreads) : Math.max(...spreads)) * scale;
             return {
               reach,
+              ring,
               left: box.left - reach - clip.left,
               right: clip.right - box.right - reach,
               top: box.top - reach - clip.top,
               bottom: clip.bottom - box.bottom - reach,
             };
           });
-          expect(room.reach, 'the ring').toBeGreaterThanOrEqual(2);
+          expect(room.reach, 'the ring with its offset').toBeGreaterThanOrEqual(2);
+          // The ring itself stays 2px on screen at any scale (a 2px ring drawn at 0.8 would be 1.6).
+          expect(room.ring, 'the ring').toBeGreaterThanOrEqual(2 - 0.01);
           for (const side of ['left', 'right', 'top', 'bottom'] as const) {
             expect(room[side], `${key}: room on the ${side}`).toBeGreaterThanOrEqual(0);
           }

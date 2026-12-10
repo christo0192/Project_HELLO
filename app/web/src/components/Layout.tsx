@@ -358,7 +358,9 @@ export function Layout() {
             moves the clip 4px out, so the ring keeps its sides. Focus scrolling
             sets a link's own box against the edge, so `scroll-py-1` stops it
             4px short and the ring keeps its top and bottom in a short window. */}
-        <nav className="-mx-1 flex-1 scroll-py-1 overflow-y-auto px-1 py-1" aria-label="Main navigation">
+        {/* Drawn at 80% (1024px and wider) the ring is 2.5px so it stays 2px on screen, and with its 2px
+            offset it reaches 4.5px: the room grows to 6px there, by the same trick, so it keeps every side. */}
+        <nav className="-mx-1 flex-1 scroll-py-1 overflow-y-auto px-1 py-1 lg:-mx-1.5 lg:scroll-py-1.5 lg:px-1.5 lg:py-1.5" aria-label="Main navigation">
           <NavGroup label="Workspace">
             <NavLinkItem
               to="/dashboard"
