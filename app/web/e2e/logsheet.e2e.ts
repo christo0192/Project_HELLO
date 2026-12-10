@@ -265,6 +265,9 @@ test.describe('the sheet at both desk sizes', () => {
     await openRoute(app, routeNamed('candidates'));
     await page.getByRole('button', { name: 'Next page' }).click();
     await expect(page).toHaveURL(/page=2/);
+    // The address changes before the rows do (the router renders the change as a transition): wait for the
+    // rows of page 2, or the first link is still page 1's, and it carries page 1's address.
+    await expect(page.getByRole('navigation', { name: 'candidates pagination' })).toContainText(/11–20/);
     await page.getByRole('table').getByRole('link').first().click();
     await page.getByRole('link', { name: /Back to candidates/ }).click();
     await expect(page).toHaveURL(/page=2/);
@@ -275,6 +278,9 @@ test.describe('the sheet at both desk sizes', () => {
     await openRoute(app, routeNamed('candidates'));
     await page.getByRole('button', { name: 'Next page' }).click();
     await expect(page).toHaveURL(/page=2/);
+    // The address changes before the rows do (the router renders the change as a transition): wait for the
+    // rows of page 2, or the first link is still page 1's, and it carries page 1's address.
+    await expect(page.getByRole('navigation', { name: 'candidates pagination' })).toContainText(/11–20/);
     await page.getByRole('table').getByRole('link').first().click();
     for (const name of ['Profile', 'Phone screening']) {
       await page.getByRole('tab', { name }).click();
