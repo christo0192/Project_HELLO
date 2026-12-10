@@ -43,7 +43,8 @@ function CheckIcon({ className }: { className?: string }) {
   );
 }
 
-const ROOM = 'col-start-1 row-start-1 inline-flex h-7 items-center gap-1.5 whitespace-nowrap text-label';
+// Every state sits in the same cell, at its start: the cell is as wide as the widest state can be.
+const ROOM = 'col-start-1 row-start-1 inline-flex h-7 items-center justify-self-start gap-1.5 whitespace-nowrap text-label';
 
 export function ReviewMarkControl({ mark, canMark, reviewerId, onMark, onUndo, onChange, className }: ReviewMarkControlProps) {
   const [busy, setBusy] = useState(false);
