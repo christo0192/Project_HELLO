@@ -6,6 +6,7 @@ function container(own: { width: number; height: number }, drawn: { width: numbe
   const node = document.createElement('div');
   Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => own.height });
   Object.defineProperty(node, 'offsetWidth', { configurable: true, get: () => own.width });
+  if (Math.abs(drawn.height / own.height - 1) > 0.001) node.style.setProperty('--app-zoom', String(drawn.height / own.height));
   node.getBoundingClientRect = () =>
     ({ x: left, y: top, left, top, width: drawn.width, height: drawn.height, right: left + drawn.width, bottom: top + drawn.height, toJSON: () => ({}) }) as DOMRect;
   return node;

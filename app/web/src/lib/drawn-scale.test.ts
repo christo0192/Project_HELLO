@@ -10,16 +10,24 @@ function element(own: { height: number; width: number }, drawn: { height: number
 }
 
 describe('drawnScale', () => {
-  it('is 0.8 for an element drawn at 80% of its own pixels', () => {
-    expect(drawnScale(element({ height: 576, width: 500 }, { height: 460.8, width: 400 }))).toBeCloseTo(0.8, 5);
+  // jsdom does not inherit custom properties, so each element here carries the factor itself; a browser
+  // hands the shell's to everything inside it (pinned in e2e/app-scale.e2e.ts).
+  it('is the factor the scaled shell names', () => {
+    const inner = element({ height: 576, width: 500 }, { height: 460.8, width: 400 });
+    inner.style.setProperty('--app-zoom', '0.8');
+    expect(drawnScale(inner)).toBe(0.8);
   });
 
-  it('reads the width when the element has no height', () => {
-    expect(drawnScale(element({ height: 0, width: 500 }, { height: 0, width: 400 }))).toBeCloseTo(0.8, 5);
+  // A pressed button is drawn at 0.97 for 120ms (`active:scale-[0.97]`). Its box shrinks, the page does not:
+  // a factor read from the box would place a menu 30px off after a real click.
+  it('ignores transforms and rounding: a pressed trigger in the scaled shell is still 0.8', () => {
+    const pressed = element({ height: 45, width: 120 }, { height: 45 * 0.8 * 0.97, width: 120 * 0.8 * 0.97 });
+    pressed.style.setProperty('--app-zoom', '0.8');
+    expect(drawnScale(pressed)).toBe(0.8);
   });
 
-  it('is 1 with no layout, as in a test DOM or a hidden panel', () => {
-    expect(drawnScale(element({ height: 0, width: 0 }, { height: 0, width: 0 }))).toBe(1);
+  it('is 1 outside the scaled shell, whatever the box says', () => {
+    expect(drawnScale(element({ height: 576, width: 500 }, { height: 460.8, width: 400 }))).toBe(1);
     expect(drawnScale(document.createElement('div'))).toBe(1);
   });
 });

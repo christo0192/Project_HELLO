@@ -513,8 +513,8 @@ describe('PipelineBar hover detail', () => {
     const wrap = container.querySelector<HTMLElement>('[data-pipeline-track]')!.parentElement!;
     const box = (width: number, height: number) =>
       ({ x: 0, y: 0, top: 0, left: 0, width, height, right: width, bottom: height, toJSON: () => ({}) }) as DOMRect;
-    // 500 x 20 CSS pixels drawn as 400 x 16 screen pixels; the bubble is 100 screen pixels wide.
-    Object.defineProperty(wrap, 'offsetHeight', { configurable: true, get: () => 20 });
+    // 500 x 20 CSS pixels drawn as 400 x 16 screen pixels inside the 0.8 shell; the bubble is 100 wide.
+    wrap.style.setProperty('--app-zoom', '0.8');
     wrap.getBoundingClientRect = () => box(400, 16);
     const original = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {

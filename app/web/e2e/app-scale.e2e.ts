@@ -151,6 +151,41 @@ test.describe('pop-ups at the page scale', () => {
   });
 });
 
+test.describe('a pop-up opened by a human press', () => {
+  wideOnly();
+  // The press shrink is switched off under reduced motion (`motion-reduce:active:scale-100`), which this
+  // suite sets by default: a reader with motion on is who meets it.
+  test.use({ reducedMotion: 'no-preference' });
+  // A person holds the button for a moment, and for those 120ms it is drawn at 0.97 (`active:scale-[0.97]`).
+  // Playwright's click has no hold, so this presses the way a hand does.
+  test('a row menu opened with a held press still opens at its trigger', async ({ app, page }) => {
+    const job = app.db.ashby.jobs.find((j) => j.status === 'Open' && !app.db.ashby.mappings.some((m) => m.externalJobId === j.id))!;
+    app.db.ashby.mappings.push({ id: 'e2e-scale-2', externalJobId: job.id, status: 'enabled', statusReason: null, deliveryMode: 'manual',
+      hasAiStage: false, hasTaStage: false, label: job.title, roleId: null, kind: 'r1_interview', updatedAt: '2026-12-01T00:00:00.000Z' } as never);
+    await app.goto('/ashby-mission-control');
+    await page.getByRole('button', { name: 'AI Interview' }).click();
+    const row = page.getByRole('list', { name: 'AI interview jobs' }).getByRole('listitem').first();
+    const trigger = row.getByRole('button', { name: /^More actions for / });
+    await trigger.scrollIntoViewIfNeeded();
+    const at = (await trigger.boundingBox())!;
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(100);
+    await page.mouse.up();
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    await page.waitForTimeout(250);
+    const rest = (await trigger.boundingBox())!;
+    const box = (await menu.boundingBox())!;
+    const gap = (await menu.getAttribute('data-side')) === 'top' ? rest.y - (box.y + box.height) : box.y - (rest.y + rest.height);
+    // Placed from the trigger's box while it is pressed (0.97 about its centre), so a pixel of give; the
+    // old factor read the press as the page's scale and put the menu 6 to 40 pixels off.
+    expect(Math.abs(gap - 6), 'the gap to the trigger').toBeLessThanOrEqual(2);
+    expect(Math.abs(box.x + box.width - (rest.x + rest.width)), 'lined up with its end').toBeLessThanOrEqual(2);
+    expect(box.x + box.width, 'inside the window').toBeLessThanOrEqual((await page.evaluate(() => document.documentElement.clientWidth)) + 0.5);
+  });
+});
+
 test.describe('charts answer the pointer where it is', () => {
   wideOnly();
   // ECharts maps the pointer into the chart with the canvas's own CSS pixels. Under the shell's zoom a

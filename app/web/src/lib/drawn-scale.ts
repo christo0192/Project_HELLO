@@ -3,17 +3,20 @@ export const APP_SCALE_CLASS = 'app-scale-80';
 
 /**
  * How large an element is drawn against its own CSS pixels: 0.8 inside a staff shell drawn at 80%
- * (`.app-scale-80`, index.css) on a screen 1024px and wider, 1 everywhere else. Under CSS `zoom`, `getBoundingClientRect` and pointer
- * positions are in the window's pixels, while `scrollTop`, `offsetTop`, `clientWidth` and an inline
- * `left: …px` are in the element's own. A distance measured one way and applied the other is converted
- * by this. 1 where the element has no layout (a test DOM, a hidden panel).
+ * (`.app-scale-80`, index.css) on a screen 1024px and wider, 1 everywhere else. Under CSS `zoom`,
+ * `getBoundingClientRect` and pointer positions are in the window's pixels, while `scrollTop`, `offsetTop`,
+ * `clientWidth` and an inline `left: …px` are in the element's own. A distance measured one way and applied
+ * the other is converted by this.
+ *
+ * It is the factor the shell names, `--app-zoom`, set with the zoom and inherited by everything inside it,
+ * and never a ratio of boxes: a box includes transforms (a pressed button is drawn at 0.97 for 120ms) and
+ * `offsetHeight` is rounded, and either put a pop-up tens of pixels off. Absent, as outside the shell, under
+ * 1024px or in a browser without `zoom`, it is 1.
  */
-export function drawnScale(el: HTMLElement): number {
-  const own = el.offsetHeight || el.offsetWidth;
-  if (!own) return 1;
-  const box = el.getBoundingClientRect();
-  const drawn = el.offsetHeight ? box.height : box.width;
-  return drawn > 0 ? drawn / own : 1;
+export function drawnScale(el: Element): number {
+  if (typeof getComputedStyle !== 'function') return 1;
+  const factor = Number.parseFloat(getComputedStyle(el).getPropertyValue('--app-zoom'));
+  return Number.isFinite(factor) && factor > 0 ? factor : 1;
 }
 
 /**
