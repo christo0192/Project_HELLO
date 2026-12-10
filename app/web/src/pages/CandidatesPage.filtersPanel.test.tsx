@@ -354,4 +354,3 @@ describe('for a screen reader and the keyboard', () => {
     await waitFor(() => expect(after()).toHaveFocus());
   });
 });
-
