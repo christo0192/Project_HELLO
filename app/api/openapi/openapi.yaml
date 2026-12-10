@@ -281,7 +281,7 @@ paths:
       tags: [r1]
       operationId: listR1MeetBookings
       summary: R1 bookings over Google Meet, by slot start (viewer+; an interviewer sees only candidates they own; M034, dark)
-      description: 'R1 over Google Meet (M034), dark behind R1_MEET_ENABLED: while Meet is off (R1_ENABLED and a valid Meet configuration are both needed) nothing is read and the answer is 200 with meet_enabled false, bookings empty and next_cursor null. Read rule = the rule of the R1 video, applied as a filter on the read: admin and viewer every booking (one whose Ashby application matched no candidate included), interviewer only a booking whose candidate they own. Each booking carries exactly id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version and source (ashby or public_page): never the Meet URL, a ticket field, an Ashby id, the attester, the Recall bot, the session or the profile. Sorted by start_at, then id. Filters: status, from (start_at at or after) and to (start_at before), each an ISO 8601 instant with its zone; limit 1 to 100 (default 50). next_cursor is set only when another page follows; pass it back as cursor, unchanged, with the same filters. Not audited (a list read); Cache-Control: no-store.'
+      description: 'R1 over Google Meet (M034), dark behind R1_MEET_ENABLED: while Meet is off (R1_ENABLED and a valid Meet configuration are both needed) nothing is read and the answer is 200 with meet_enabled false, bookings empty and next_cursor null. Read rule = the rule of the R1 video, applied as a filter on the read: admin and viewer every booking (one whose Ashby application matched no candidate included), interviewer only a booking whose candidate they own. Each booking carries exactly id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source (ashby or public_page), staff_trial and video_source (M044 S01): never the Meet URL, a ticket field, an Ashby id, the attester, the Recall bot, the session or the profile. Sorted by start_at, then id. Filters: status, from (start_at at or after) and to (start_at before), each an ISO 8601 instant with its zone; limit 1 to 100 (default 50). next_cursor is set only when another page follows; pass it back as cursor, unchanged, with the same filters. Not audited (a list read); Cache-Control: no-store.'
       parameters:
         - name: status
           in: query
@@ -334,7 +334,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source]
+                      required: [id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source, staff_trial, video_source]
                       properties:
                         id:
                           type: string
@@ -374,6 +374,14 @@ paths:
                           type: string
                           enum: [ashby, public_page]
                           description: 'Where the booking came from: ashby = scheduled by HR in Ashby (M034); public_page = booked by the candidate on the public R1 booking page (M035).'
+                        staff_trial:
+                          type: boolean
+                          description: 'An admin marked the booking as a staff trial (M044 S01): with R1_MEET_VIDEO_SOURCE=staff its bot records the candidate-only video. Changed only while the booking has no bot.'
+                        video_source:
+                          type: string
+                          enum: [speaker, candidate]
+                          nullable: true
+                          description: 'What the booking''s bot was created to record (M044 S01): speaker = the active-speaker video (or no video); candidate = the candidate only (gallery_view_v2). Null = not said (no bot yet, or a bot made before M044).'
                   next_cursor:
                     type: string
                     nullable: true
@@ -401,7 +409,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source]
+                required: [id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source, staff_trial, video_source]
                 properties:
                   id:
                     type: string
@@ -441,10 +449,100 @@ paths:
                     type: string
                     enum: [ashby, public_page]
                     description: 'Where the booking came from: ashby = scheduled by HR in Ashby (M034); public_page = booked by the candidate on the public R1 booking page (M035).'
+                  staff_trial:
+                    type: boolean
+                    description: 'An admin marked the booking as a staff trial (M044 S01). Changed only while the booking has no bot.'
+                  video_source:
+                    type: string
+                    enum: [speaker, candidate]
+                    nullable: true
+                    description: 'What the booking''s bot was created to record (M044 S01): speaker or candidate; null = not said.'
         '400': { description: Malformed booking id (invalid_id). }
         '403': { description: The caller's account is inactive (access_denied). }
         '404': { description: 'No such booking, not one the caller may see, or Meet is off (not_found).' }
         '503': { description: 'The read failed or the row was not what the schema allows (service_unavailable).' }
+  /api/interview-rounds/meet-bookings/{id}/staff-trial:
+    put:
+      tags: [r1]
+      operationId: setR1MeetBookingStaffTrial
+      summary: Mark or unmark a Meet booking as a staff trial (admin; M044 S01, dark)
+      description: 'Admin only. The body is exactly {"staff_trial": true | false}. The marker changes only while the booking has no bot (status pending, unmatched_application, unmapped_scheduler or blocked, and no Recall bot attached): a bot records what it was created with, so from bot_scheduled on, and on a finished booking, the answer is 409 staff_trial_locked. Asking for the value the booking already has is 200 with changed false and writes nothing. Every change is audited (resource.update, resource r1_meet_booking_staff_trial; fail-closed). 404 not_found while Meet is off (nothing is read). Cache-Control: no-store.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [staff_trial]
+              properties:
+                staff_trial:
+                  type: boolean
+      responses:
+        '200':
+          description: 'The booking after the request, with the fields of GET /api/interview-rounds/meet-bookings/{id}, plus changed (false when it already had this value).'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source, staff_trial, video_source, changed]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  candidate_id:
+                    type: string
+                    format: uuid
+                    nullable: true
+                  round_id:
+                    type: string
+                    format: uuid
+                    nullable: true
+                  status:
+                    type: string
+                    enum: [pending, unmatched_application, unmapped_scheduler, blocked, bot_scheduled, bot_joining, human_present, in_call, completed, cancelled, failed, drained]
+                  reason:
+                    type: string
+                    enum: [dex_absent, cancelled, in_past, not_scheduled, no_attester, no_meet_link, eligible, application_unknown, application_terminal, scheduler_unmapped, created_by_unknown, disabled, paused, candidate_ineligible, role_not_configured, round_active, phone_engagement_active, phone_assessment_pending, capacity_exhausted, consent_template_unavailable, slot_too_far, bot_cap_reached, bot_create_failed, bot_fatal, event_removed, round_cancelled, round_expired, no_show, admission_refused, multiple_humans, attempt_settled, flag_off, candidate_cancelled, invite_undeliverable, media_off]
+                  start_at:
+                    type: string
+                    format: date-time
+                  end_at:
+                    type: string
+                    format: date-time
+                  created_at:
+                    type: string
+                    format: date-time
+                  updated_at:
+                    type: string
+                    format: date-time
+                  version:
+                    type: integer
+                    minimum: 0
+                  source:
+                    type: string
+                    enum: [ashby, public_page]
+                  staff_trial:
+                    type: boolean
+                  video_source:
+                    type: string
+                    enum: [speaker, candidate]
+                    nullable: true
+                  changed:
+                    type: boolean
+        '400': { description: 'Malformed booking id (invalid_id), or a body that is not exactly {"staff_trial": <boolean>} (invalid_body).' }
+        '403': { description: 'The caller is not an admin, or the account is inactive (access_denied).' }
+        '404': { description: 'No such booking, or Meet is off (not_found).' }
+        '409': { description: 'The booking has (or had) its bot, or is finished: the marker can no longer change (staff_trial_locked).' }
+        '503': { description: 'The read or the write failed, or the row was not what the schema allows (service_unavailable).' }
   /api/admin/r1/usage:
     get:
       tags: [r1]

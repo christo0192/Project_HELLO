@@ -3,6 +3,7 @@
  *
  *   GET /api/interview-rounds/meet-bookings        one keyset page, by slot start
  *   GET /api/interview-rounds/meet-bookings/:id    one booking
+ *   PUT /api/interview-rounds/meet-bookings/:id/staff-trial   mark or unmark a staff trial (M044 S01)
  *
  * DARK. While Meet is off (`r1MeetActive`: R1_ENABLED and a valid R1_MEET_ENABLED configuration)
  * nothing is read: the list answers 200 `{ meet_enabled: false, bookings: [], next_cursor: null }`
@@ -17,10 +18,19 @@
  * recorded like the R1 queue's refusal). A list read, so a successful read is not audited, as the
  * queue is not.
  *
- * WHAT LEAVES. Eleven fields: id, candidate_id, round_id, status, reason, start_at, end_at, created_at,
- * updated_at, version, source (`ashby` or `public_page`, M035). Never the Meet URL, a ticket field, an
- * Ashby id, the attester, the Recall bot, the session, the profile, or a calendar, manage or request
- * column of 0143. Every answer is `Cache-Control: no-store`.
+ * WHAT LEAVES. Thirteen fields: id, candidate_id, round_id, status, reason, start_at, end_at,
+ * created_at, updated_at, version, source (`ashby` or `public_page`, M035), staff_trial and
+ * video_source (0172, M044 S01). Never the Meet URL, a ticket field, an Ashby id, the attester, the
+ * Recall bot, the session, the profile, or a calendar, manage or request column of 0143. Every answer
+ * is `Cache-Control: no-store`.
+ *
+ * THE STAFF-TRIAL MARKER (M044 S01). Admin only (`requireRole('admin')`, and active). The body is
+ * exactly `{ "staff_trial": true | false }`. It changes only while the booking has no bot
+ * (lib/r1/meet/staff-trial.ts): otherwise 409 `staff_trial_locked`. 200 answers the booking as the
+ * detail does, plus `changed`; asking for the value it already has is 200 `changed: false` and writes
+ * nothing. Every change is audited (`resource.update`, resource `r1_meet_booking_staff_trial`, the
+ * booking id and the new value; fail-closed, so an audit that cannot be written answers 500). While
+ * Meet is off it is 404 `not_found`, like the detail.
  *
  * WHY NOT UNDER /api/r1. `/api/r1/*` is the public candidate surface by repo contract: every route
  * there is mounted on the candidate router and public by exact path (`r1-openapi-contract.test.ts`),
@@ -32,7 +42,7 @@
 import { Router, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { requireRole } from '../lib/rbac.js';
-import { auditAccessDenied } from '../lib/audit.js';
+import { auditAccessDenied, recordAudit } from '../lib/audit.js';
 import { getR1Config } from '../lib/r1/config.js';
 import { getR1MeetConfig, r1MeetActive } from '../lib/r1/meet/config.js';
 import {
@@ -40,6 +50,7 @@ import {
   readR1MeetBooking,
   readR1MeetBookings,
 } from '../lib/r1/meet/bookings-read.js';
+import { setR1MeetStaffTrial } from '../lib/r1/meet/staff-trial.js';
 import type { R1StaffActor } from '../lib/r1/recording/access.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
 
@@ -100,7 +111,43 @@ export function createR1MeetBookingsRouter(deps: R1MeetBookingsRouterDeps = {}):
     }
   });
 
+  router.put('/interview-rounds/meet-bookings/:id/staff-trial', requireRole('admin'), async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const actor = staffActor(req);
+      if (!actor.active) return refuseInactive(req, res);
+      const bookingId = toCanonicalUuid(req.params.id);
+      if (!bookingId) return void res.status(400).json({ error: 'invalid_id' });
+      const staffTrial = staffTrialBody(req.body);
+      if (staffTrial === null) return void res.status(400).json({ error: 'invalid_body' });
+      if (!meetActive()) return void res.status(404).json({ error: 'not_found' });
+      const result = await setR1MeetStaffTrial(db(), actor, bookingId, staffTrial);
+      if (result.kind === 'forbidden') return refuseInactive(req, res);
+      if (result.kind === 'not_found') return void res.status(404).json({ error: 'not_found' });
+      if (result.kind === 'locked') return void res.status(409).json({ error: 'staff_trial_locked' });
+      if (result.kind === 'unavailable') return void res.status(503).json({ error: 'service_unavailable' });
+      if (result.changed) {
+        // Fail-closed: a change whose audit row cannot be written answers 500 (the repo's rule).
+        await recordAudit(req, 'resource.update', 200, {
+          metadata: { resource: 'r1_meet_booking_staff_trial', booking_id: bookingId, staff_trial: staffTrial },
+        });
+      }
+      res.json({ ...result.booking, changed: result.changed });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   return router;
+}
+
+/** `true` or `false` from a body of exactly `{ staff_trial: <boolean> }`, else null. */
+function staffTrialBody(body: unknown): boolean | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
+  const keys = Object.keys(body);
+  if (keys.length !== 1 || keys[0] !== 'staff_trial') return null;
+  const value = (body as Record<string, unknown>).staff_trial;
+  return typeof value === 'boolean' ? value : null;
 }
 
 export const r1MeetBookingsRouter = createR1MeetBookingsRouter();
