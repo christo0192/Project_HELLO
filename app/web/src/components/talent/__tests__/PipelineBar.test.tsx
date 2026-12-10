@@ -522,10 +522,10 @@ describe('PipelineBar hover detail', () => {
     };
     try {
       fireEvent.mouseEnter(seg(container, 'a'), { clientX: 300 });
-      expect(tooltip(container)!.style.left).toBe(`${300 / 0.8}px`);
+      expect((tooltip(container) as HTMLElement).style.left).toBe(`${300 / 0.8}px`);
       // Near the end it stops half a bubble short of the bar's drawn end.
       fireEvent.mouseMove(seg(container, 'a'), { clientX: 395 });
-      expect(tooltip(container)!.style.left).toBe(`${(400 - 50) / 0.8}px`);
+      expect((tooltip(container) as HTMLElement).style.left).toBe(`${(400 - 50) / 0.8}px`);
     } finally {
       HTMLElement.prototype.getBoundingClientRect = original;
     }
