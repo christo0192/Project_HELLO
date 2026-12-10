@@ -1003,7 +1003,8 @@ export function TranscriptionSyncWorkspace({
     if (!own && panesSideBySide()) return;
     // Stacked, the app bar sticks over the top of the page: the row's own scroll margin says where view starts.
     const row = quote.closest<HTMLElement>('[data-rubric-row]');
-    const clearance = row ? Number.parseFloat(getComputedStyle(row).scrollMarginTop) || 0 : 0;
+    // The scroll margin is in the row's own pixels and the boxes are on screen (`drawnScale`).
+    const clearance = row ? (Number.parseFloat(getComputedStyle(row).scrollMarginTop) || 0) * drawnScale(row) : 0;
     const paneBox = own ? pane.getBoundingClientRect() : { top: clearance, bottom: window.innerHeight };
     const quoteBox = quote.getBoundingClientRect();
     if (quoteBox.top < paneBox.top) scrollPaneBy(pane, quoteBox.top - paneBox.top - 16);
@@ -1055,7 +1056,8 @@ export function TranscriptionSyncWorkspace({
       const paneBox = pane.getBoundingClientRect();
       if (rowBox.top < paneBox.top || rowBox.bottom > paneBox.bottom) pane.scrollTop += (rowBox.top - paneBox.top - 16) / drawnScale(pane);
     } else {
-      const clearance = Number.parseFloat(getComputedStyle(row).scrollMarginTop) || 0;
+      // The scroll margin is in the row's own pixels and the box is on screen: 16px drawn at 0.8 is 12.8.
+      const clearance = (Number.parseFloat(getComputedStyle(row).scrollMarginTop) || 0) * drawnScale(row);
       if (rowBox.top < clearance || rowBox.bottom > window.innerHeight) row.scrollIntoView?.({ block: 'start' });
     }
     (row.querySelector<HTMLElement>('h4 button') ?? row).focus({ preventScroll: true });
