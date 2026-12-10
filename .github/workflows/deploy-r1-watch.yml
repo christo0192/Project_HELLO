@@ -1,0 +1,100 @@
+name: Deploy R1 watcher (Fly)
+
+# Deploys the R1 Meet integrity watcher (app/r1-watch, M044) to project-hello-r1-watch.
+#
+# MANUAL ONLY, and separate from deploy-fly.yml on purpose:
+#  - deploy-fly.yml deploys on every green Quality run of main by path. The watcher app does not
+#    exist until the owner creates it, and a deploy while it watches a live call would move that
+#    call to the other machine, so it is never deployed as a side effect of a merge.
+#  - It does nothing until the owner has done the one-time setup in app/r1-watch/README.md:
+#    `fly apps create project-hello-r1-watch`, the app's secrets, and the repository secret
+#    FLY_API_TOKEN_R1_WATCH (a `fly tokens create deploy -a project-hello-r1-watch` token). Without
+#    the token the first step fails closed with that message; without the app, `flyctl status`
+#    fails before any deploy.
+#
+# Gates, in order: main only; the operator types the app name; the deploy token exists; the
+# commit's Quality check is green; no watcher machine is running (a running machine may be
+# watching a call: the watcher exits on its own after 10 idle minutes), unless the operator
+# explicitly allows it. Then deploy, then GET /healthz must answer "ok".
+#
+# Security: contents read and checks read only. The token is a step env for flyctl, never echoed.
+# Actions are pinned to the same full commit SHAs deploy-fly.yml uses.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type project-hello-r1-watch to deploy the watcher
+        required: true
+        type: string
+      allow_running:
+        description: Deploy even if a watcher machine is running (it may be watching a live call)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: fly-deploy-r1-watch
+  cancel-in-progress: false
+
+jobs:
+  deploy-r1-watch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse unless confirmed and the deploy token exists
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_R1_WATCH }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "project-hello-r1-watch" ]; then
+            echo "::error::type the app name project-hello-r1-watch to confirm"; exit 1
+          fi
+          if [ -z "${FLY_API_TOKEN:-}" ]; then
+            echo "::error::FLY_API_TOKEN_R1_WATCH is not configured: create the app and its deploy token first (app/r1-watch/README.md, One-time setup)"; exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
+      - name: Require a green Quality check for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          verdict="$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=quality" --jq '[.check_runs[] | .conclusion] | if length == 0 then "missing" elif all(. == "success") then "success" else "failed" end')"
+          if [ "$verdict" != "success" ]; then
+            echo "::error::the quality check of this commit is '$verdict'; deploy only a commit whose Quality run passed"; exit 1
+          fi
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # v1.5
+      - name: Refuse while a watcher machine is running
+        if: inputs.allow_running != true
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_R1_WATCH }}
+        run: |
+          set -euo pipefail
+          flyctl status -a project-hello-r1-watch
+          started="$(flyctl machine list -a project-hello-r1-watch --json | jq '[.[] | select(.state == "started")] | length')"
+          if [ "$started" != "0" ]; then
+            echo "::error::$started watcher machine(s) are running and may be watching a live call; wait for them to stop (10 idle minutes) or re-run with allow_running"; exit 1
+          fi
+      - name: Deploy the watcher
+        working-directory: app/r1-watch
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_R1_WATCH }}
+        run: |
+          set -euo pipefail
+          flyctl deploy --remote-only --config fly.toml --build-arg "R1_WATCH_BUILD=${GITHUB_SHA::12}"
+      - name: Verify /healthz (current)
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            body="$(curl -s --max-time 10 https://project-hello-r1-watch.fly.dev/healthz || true)"
+            if [ "$body" = "ok" ]; then echo "watcher healthy"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::the watcher's /healthz did not answer ok"; exit 1

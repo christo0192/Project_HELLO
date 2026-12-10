@@ -1,0 +1,366 @@
+"""One live websocket call: the receive loop hands messages to a worker thread that runs the
+``CallPipeline``; results come back to the event loop and go out through the ``FlagOutbox``.
+
+Backpressure (never block the receive loop):
+- ``offer`` appends the raw text to a byte-bounded inbound queue (48 MiB). Past that, the message
+  is parsed on the spot: a video packet is dropped (counted; that stream restarts at its next IDR),
+  anything else (events, audio) is still queued, up to a hard cap of twice the bound.
+- The worker keeps one latest frame per stream and samples it; skipped samples are counted.
+- Results are marshalled back with ``call_soon_threadsafe``; the outbox delivers them in order.
+
+Periodic work on the loop: health every 60 s (contracts 3.7) and a re-bind every 30 s until the
+API knows the session id (contracts 3.1). Any 409 ``stale_epoch`` closes this socket.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from typing import Any
+
+from .api_client import ApiClient
+from .contracts import (  # noqa: F401
+    RULESET_VERSION,
+    BindInfo,
+    BindParseError,
+    clean_flat,
+    iso_ms,
+    parse_bind,
+)
+from .log import StructuredLogger
+from .outbox import FlagOutbox, Op
+from .pipeline import CallPipeline, FlagOut, MapOut, Output, PipelineDeps, StillOut
+
+QUEUE_SOFT_BYTES = 48 * 1024 * 1024
+QUEUE_HARD_BYTES = 96 * 1024 * 1024
+TICK_MS = 200
+FINISH_BACKLOG_S = 10.0
+
+
+class _Inbound:
+    def __init__(self) -> None:
+        self._items: deque[tuple[str, Any]] = deque()
+        self._bytes = 0
+        self._cond = threading.Condition()
+
+    def put(self, kind: str, item: Any, size: int) -> None:
+        with self._cond:
+            self._items.append((kind, item))
+            self._bytes += size
+            self._cond.notify()
+
+    def take_all(self, timeout_s: float) -> list[tuple[str, Any]]:
+        with self._cond:
+            if not self._items:
+                self._cond.wait(timeout_s)
+            items = list(self._items)
+            self._items.clear()
+            self._bytes = 0
+            return items
+
+    @property
+    def bytes(self) -> int:
+        return self._bytes
+
+
+def flag_start_body(booking_id: str, epoch: int, out: FlagOut) -> dict[str, Any]:
+    ep = out.episode
+    return {
+        "booking_id": booking_id,
+        "epoch": epoch,
+        "origin": "live",
+        "detection_id": ep.detection_id,
+        "rule_id": ep.rule_id,
+        "rule_version": RULESET_VERSION,
+        "engine": out.settings.reported_engine,
+        "participant_role": ep.role,
+        "participant_id": ep.participant_id,
+        "started_at": iso_ms(ep.started_ms),
+        "ended_at": iso_ms(ep.ended_ms) if out.kind == "complete" and ep.ended_ms is not None else None,
+        "measured": clean_flat(ep.measured),
+        "thresholds": clean_flat(dict(out.settings.thresholds)),
+        "vlm_verdict": None,
+    }
+
+
+def flag_end_body(booking_id: str, epoch: int, out: FlagOut) -> dict[str, Any]:
+    ep = out.episode
+    return {
+        "booking_id": booking_id,
+        "epoch": epoch,
+        "detection_id": ep.detection_id,
+        "ended_at": iso_ms(ep.ended_ms if ep.ended_ms is not None else ep.started_ms),
+        "measured": clean_flat(ep.measured),
+    }
+
+
+class LiveSession:
+    def __init__(
+        self,
+        bind: BindInfo,
+        *,
+        deps: PipelineDeps,
+        api: ApiClient,
+        allowed_hosts: frozenset[str],
+        log: StructuredLogger,
+        request_close: Callable[[int, str], None],
+        prewake: str = "none",
+        wall_ms: Callable[[], int] = lambda: int(time.time() * 1000),
+        health_every_s: float = 60.0,
+        rebind_every_s: float = 30.0,
+    ) -> None:
+        self.booking_id = bind.booking_id
+        self.bind = bind
+        self._api = api
+        self._log = log
+        self._request_close = request_close
+        self._wall = wall_ms
+        self._prewake = prewake
+        self._health_every = health_every_s
+        self._rebind_every = rebind_every_s
+        self._loop = asyncio.get_running_loop()
+        self._inbound = _Inbound()
+        self._pipeline = CallPipeline(bind, deps, self._collect)
+        self._pending: list[Output] = []
+        self._health_lock = threading.Lock()
+        self._health: dict[str, int] = {}
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._work, name="r1-watch-call", daemon=True)
+        self.outbox = FlagOutbox(api, allowed_hosts, log, on_stale=self._stale)
+        self._tasks: list[asyncio.Task[Any]] = []
+        self.status = "bound"
+        self.stale = False
+        self.backpressure_drops = 0
+        self.messages = 0
+        self._closing = False
+
+    # ── lifecycle ───────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        self.outbox.start()
+        self._thread.start()
+        self._tasks.append(self._loop.create_task(self._health_loop()))
+        if self.bind.session_id is None:
+            self._tasks.append(self._loop.create_task(self._rebind_loop()))
+
+    async def finish(self, status: str) -> None:
+        """The socket closed: drain the backlog, end open episodes, send the last health."""
+        if self._closing:
+            return
+        self._closing = True
+        self.status = status
+        for task in self._tasks:
+            task.cancel()
+        self._stop.set()
+        with self._inbound._cond:
+            self._inbound._cond.notify()
+        await asyncio.to_thread(self._thread.join, FINISH_BACKLOG_S + 5)
+        self._flush_pending()
+        self.outbox.close()
+        if not self.stale and not self.outbox.erased:
+            await self._send_health(status)
+
+    def _stale(self) -> None:
+        if self.stale:
+            return
+        self.stale = True
+        self._log.warn("r1_watch_epoch_superseded", epoch=self.bind.epoch)
+        self._request_close(4002, "stale_epoch")
+
+    # ── receive loop side (must stay cheap) ─────────────────────────────
+
+    def offer(self, text: str) -> None:
+        self.messages += 1
+        size = len(text)
+        if self._inbound.bytes + size <= QUEUE_SOFT_BYTES:
+            self._inbound.put("raw", text, size)
+            return
+        try:
+            msg = json.loads(text)
+        except ValueError:
+            return
+        if isinstance(msg, dict) and msg.get("event") == "video_separate_h264.data":
+            inner = ((msg.get("data") or {}).get("data") or {}) if isinstance(msg.get("data"), dict) else {}
+            participant = inner.get("participant") if isinstance(inner, dict) else None
+            pid = participant.get("id") if isinstance(participant, dict) else None
+            kind = inner.get("type") if isinstance(inner, dict) else None
+            self.backpressure_drops += 1
+            if self.backpressure_drops % 100 == 1:
+                self._log.warn("r1_watch_backpressure", drops=self.backpressure_drops)
+            if isinstance(pid, int) and kind in ("webcam", "screenshare"):
+                self._inbound.put("drop", (pid, kind), 0)
+            return
+        if self._inbound.bytes + size <= QUEUE_HARD_BYTES:
+            self._inbound.put("parsed", msg, size)
+        else:
+            self.backpressure_drops += 1
+
+    # ── worker thread ───────────────────────────────────────────────────
+
+    def _collect(self, out: Output) -> None:
+        self._pending.append(out)
+
+    def _work(self) -> None:
+        last_tick = 0
+        deadline: float | None = None
+        aborted = False
+        while not aborted:
+            items = self._inbound.take_all(0.1)
+            for kind, item in items:
+                if kind == "rebind":
+                    self._pipeline.update_bind(item)
+                    continue
+                if kind == "drop":
+                    self._pipeline.drop_video_backlog(item[0], item[1], 1)
+                    continue
+                try:
+                    msg = json.loads(item) if kind == "raw" else item
+                except ValueError:
+                    self._pipeline.invalid_messages += 1
+                    continue
+                try:
+                    verdict = self._pipeline.handle(msg, self._wall())
+                except Exception:  # one bad message must never kill the call's analysis
+                    self._pipeline.invalid_messages += 1
+                    verdict = None
+                if verdict == "bot_mismatch":
+                    self._log.warn("r1_watch_bot_mismatch")
+                    self._loop.call_soon_threadsafe(self._request_close, 4003, "bot_mismatch")
+                    self._stop.set()
+                    aborted = True
+                    break
+            now = self._wall()
+            if now - last_tick >= TICK_MS:
+                last_tick = now
+                try:
+                    self._pipeline.tick(now)
+                except Exception:
+                    self._pipeline.invalid_messages += 1
+                self._snapshot()
+            self._flush_from_thread()
+            if self._stop.is_set():
+                if deadline is None:
+                    deadline = time.monotonic() + FINISH_BACKLOG_S
+                if not items or time.monotonic() > deadline:
+                    break
+        try:
+            self._pipeline.finish()
+        except Exception:
+            self._pipeline.invalid_messages += 1
+        self._snapshot()
+        self._flush_from_thread()
+
+    def _snapshot(self) -> None:
+        fields = self._pipeline.health_fields()
+        with self._health_lock:
+            self._health = fields
+
+    def _flush_from_thread(self) -> None:
+        if not self._pending:
+            return
+        batch, self._pending = self._pending, []
+        try:
+            self._loop.call_soon_threadsafe(self._dispatch, batch)
+        except RuntimeError:  # loop closed during shutdown
+            pass
+
+    def _flush_pending(self) -> None:
+        if self._pending:
+            batch, self._pending = self._pending, []
+            self._dispatch(batch)
+
+    # ── loop side: outputs -> outbox ────────────────────────────────────
+
+    def _dispatch(self, batch: list[Output]) -> None:
+        epoch = self.bind.epoch
+        base = {"booking_id": self.booking_id, "epoch": epoch}
+        for out in batch:
+            if isinstance(out, MapOut):
+                w = out.write
+                self.outbox.put(
+                    Op(
+                        "map",
+                        {**base, "participant_id": w.participant_id, "role": w.role, "decided_by": w.decided_by, "at": iso_ms(w.at_ms)},
+                    )
+                )
+                if w.role == "candidate":
+                    self._log.info("r1_watch_candidate_established", decided_by=w.decided_by)
+            elif isinstance(out, FlagOut):
+                if out.kind in ("start", "complete"):
+                    self.outbox.put(Op("start", flag_start_body(self.booking_id, epoch, out), detection_id=out.episode.detection_id))
+                else:
+                    self.outbox.put(Op("end", flag_end_body(self.booking_id, epoch, out), detection_id=out.episode.detection_id))
+            elif isinstance(out, StillOut):
+                self.outbox.put(
+                    Op("still", {**base, "detection_id": out.detection_id}, detection_id=out.detection_id, n=out.n, jpeg=out.jpeg)
+                )
+
+    # ── health and re-bind ──────────────────────────────────────────────
+
+    def health_body(self, status: str) -> dict[str, Any]:
+        with self._health_lock:
+            fields = dict(self._health)
+        body: dict[str, Any] = {
+            "booking_id": self.booking_id,
+            "epoch": self.bind.epoch,
+            "status": status,
+            # every new socket bind raises the epoch by one, so the epoch counts the connects of
+            # this booking across both machines (a per-machine counter would be overwritten)
+            "connects": self.bind.epoch,
+            "pool_busy_pct_max": int(self._pool_busy()),
+            "face_enrol": "off",  # identity engines are a later task
+            "voice_enrol": "off",
+            "prewake": self._prewake,
+        }
+        body.update(fields)
+        return body
+
+    def _pool_busy(self) -> int:
+        pool = getattr(self._pipeline.deps, "face_pool", None)
+        return getattr(pool, "busy_pct_max", 0) if pool is not None else 0
+
+    async def _send_health(self, status: str) -> None:
+        res = await self._api.health(self.health_body(status))
+        if res.outcome == "stale_epoch":
+            self._stale()
+        elif not res.ok:
+            self._log.warn("r1_watch_health_failed", outcome=res.outcome)
+
+    async def _health_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._health_every)
+            await self._send_health("bound")
+
+    async def _rebind_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._rebind_every)
+            res = await self._api.bind(self.booking_id, epoch=self.bind.epoch)
+            if res.outcome == "stale_epoch":
+                self._stale()
+                return
+            if not res.ok:
+                self._log.warn("r1_watch_bind_failed", outcome=res.outcome, phase="rebind")
+                if res.outcome == "not_found":
+                    self._request_close(4004, "not_found")
+                    return
+                continue
+            try:
+                bind = parse_bind(res.body, self.booking_id)
+            except BindParseError as exc:
+                self._log.warn("r1_watch_bind_failed", outcome=exc.word, phase="rebind")
+                continue
+            if bind.epoch != self.bind.epoch:
+                self._stale()
+                return
+            # Keep the rules of the first bind for the whole socket (one ruleset per call).
+            bind = dataclasses.replace(bind, rules=self.bind.rules)
+            self.bind = bind
+            self._inbound.put("rebind", bind, 0)
+            self._log.info("r1_watch_rebound", has_session=bind.session_id is not None)
+            if bind.session_id is not None:
+                return
