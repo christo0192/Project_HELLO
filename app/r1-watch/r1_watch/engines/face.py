@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -147,11 +148,29 @@ def merge_faces(
     return out
 
 
+def import_mediapipe() -> Any:
+    """Import MediaPipe without ever touching an audio device.
+
+    ``import mediapipe`` imports its audio tasks package, whose ``audio_record`` module imports the
+    ``sounddevice`` package, which initialises PortAudio at import time. On a headless machine (the
+    Fly container, the CI runner) that raises ``PortAudioError``, which MediaPipe does not catch, so
+    the face engine would never load. The watcher never records audio from a device, so an inert
+    stand-in is registered first: a ``None`` entry in ``sys.modules`` makes ``import sounddevice``
+    raise ``ImportError``, which MediaPipe's ``audio_record`` catches (its microphone helper is then
+    unavailable, which nothing here uses). A ``sounddevice`` imported before this call is left alone.
+    """
+    if "sounddevice" not in sys.modules:
+        sys.modules["sounddevice"] = None  # type: ignore[assignment]
+    import mediapipe as mp  # native: only when the real engine is built
+
+    return mp
+
+
 class MediaPipeFaceAnalyser:
     """One detector + one landmarker. Not thread-safe: the pool gives it to one thread at a time."""
 
     def __init__(self, model_dir: str) -> None:
-        import mediapipe as mp  # native: only when the real engine is built
+        mp = import_mediapipe()
         from mediapipe.tasks.python import BaseOptions, vision
 
         detector_path = os.path.join(model_dir, "blaze_face_short_range.tflite")
