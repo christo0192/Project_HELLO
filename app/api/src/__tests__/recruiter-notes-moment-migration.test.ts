@@ -125,7 +125,8 @@ describe('0137 runs on real Postgres in CI', () => {
   it('has its section in the policy tests', () => {
     for (const label of [
       '0137: the three moment columns are nullable with no default',
-      '0137: the moment CHECKs exist and are validated',
+      '0137: the moment CHECK on the time exists and is validated',
+      '0171: a session no longer needs a round in the database (a phone note names a session alone)',
       '0137: a note names no round or session by foreign key',
       '0137: an anchored note is still append-only',
       '0137: a session can go while a note names it, and the note stays',

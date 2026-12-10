@@ -454,6 +454,15 @@ export interface Candidate {
    */
   ashby_job_id?: string | null;
   /**
+   * Reviewed / Not reviewed (0171, list only): whether a person marked the candidate's latest phone
+   * screening reviewed, and who and when. null: nothing to review yet, or an appeal blocks decision use.
+   * ABSENT on an API that predates it, or when the marks could not be read: the review filter is then
+   * not shown at all.
+   */
+  review_state?: ReviewState | null;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+  /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.
    *
@@ -512,6 +521,11 @@ export interface Session {
   done?: boolean;
   /** Set on an R1 (WebRTC sales role-play) round's session; null/absent for a phone screening. */
   interview_round_id?: string | null;
+  /**
+   * 0171 (GET /api/candidates/:id only): who marked this screening reviewed and when, or null. ABSENT on
+   * an older API or when the marks could not be read: the page then shows no review control.
+   */
+  review_mark?: ReviewMark | null;
   mode?: string;                 // "browser" (web voice) | "live" (telephony) | "simulation"
   /** @deprecated MIG-03/04/05 — use getRecordingDownloadUrl() for on-demand signed URL. */
   recording_url?: string | null;
@@ -1286,6 +1300,17 @@ export interface CandidateConsentSubmitResponse {
   created_at: string;
 }
 
+// ── 0171: review marks ─────────────────────────────────────────────
+
+/** A person marked this reviewed, for the whole team. `reviewed_by` is a staff user id: say You or a short id. */
+export interface ReviewMark {
+  reviewed_at: string;
+  reviewed_by: string;
+}
+
+/** The Candidates list's word for a candidate's latest phone screening. */
+export type ReviewState = 'reviewed' | 'not_reviewed';
+
 // ── Phase 9: recruiter notes + status transitions ───────────────────
 
 export interface Note {
@@ -1300,9 +1325,12 @@ export interface Note {
   media_ms?: number | null;
 }
 
-/** Where a new note belongs. Each field needs the one before it. */
+/**
+ * Where a new note belongs. An R1 note: the round, an attempt, a time. A phone screening note (0171): the
+ * session and a time, with no round. A time needs a session.
+ */
 export interface NoteAnchor {
-  round_id: string;
+  round_id?: string;
   session_id?: string;
   media_ms?: number;
 }

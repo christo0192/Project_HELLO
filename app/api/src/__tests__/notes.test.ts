@@ -334,6 +334,11 @@ describe('notes tied to a moment', () => {
       candidates: () => table([{ id: CANDIDATE_ID, owner_id: owner }]),
       interview_rounds: () => table([ROUND_ROW, OTHER_ROUND_ROW]),
       interview_round_attempts: () => table([ATTEMPT_ROW, OTHER_ATTEMPT_ROW]),
+      // 0171: a session with no round is read as a phone screening; these two are R1 attempts.
+      call_sessions: () => table([
+        { id: SESSION_ID, candidate_id: CANDIDATE_ID, interview_round_id: ROUND_ID },
+        { id: OTHER_SESSION_ID, candidate_id: OTHER_CANDIDATE_ID, interview_round_id: OTHER_ROUND_ID },
+      ]),
       recruiter_notes: () => chainable({ data: { ...NOTE_ROW, ...ANCHOR }, error: null }),
       ...over,
     };
@@ -380,7 +385,8 @@ describe('notes tied to a moment', () => {
       ['a time past a day', { ...ANCHOR, media_ms: 86_400_001 }],
       ['a time with no attempt', { round_id: ROUND_ID, media_ms: 5 }],
       ['a time with nothing else', { media_ms: 5 }],
-      ['an attempt with no round', { session_id: SESSION_ID }],
+      // 0171: a session with no round is a phone note, and an R1 attempt is refused as one.
+      ['an R1 attempt with no round', { session_id: SESSION_ID }],
       ['a round that is not an id', { round_id: 'round-1' }],
       ['an attempt that is not an id', { round_id: ROUND_ID, session_id: 'session-1' }],
       ['a field the route does not know', { ...ANCHOR, author_id: OTHER_RECRUITER_ID }],

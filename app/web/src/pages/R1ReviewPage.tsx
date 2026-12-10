@@ -275,6 +275,12 @@ export function R1ReviewPage() {
         mayCancelRejection={mayCancelRejection}
         onSelectAttempt={selectAttempt}
         onChanged={reread}
+        mayMarkReviewed={mayAddNotes}
+        reviewerId={me?.userId ?? null}
+        onReviewMark={(mark) =>
+          setLoad((current) =>
+            current.status === 'ready' ? { ...current, review: { ...current.review, round: { ...current.review.round, review_mark: mark } } } : current,
+          )}
       />
 
       {load.stale && (

@@ -45,7 +45,7 @@
  * no fabricated metrics.
  */
 
-import type { Candidate } from '../../types';
+import type { Candidate, ReviewState } from '../../types';
 import { candidateStatusKey, candidateStatusLabel } from './status';
 import { INTAKE_TYPE_ORDER, RESUME_REVIEW_ORDER } from './ResumeReviewBadge';
 import { PAGE_SIZES } from '../design/Pagination';
@@ -132,6 +132,11 @@ export interface CandidateFilters {
   /** Selected Ashby job (mapping id), or null for all jobs. Client-side. */
   jobId: string | null;
   /**
+   * 0171: Reviewed / Not reviewed, on the candidate's latest phone screening, or null for all. Client-side,
+   * and AND-ed with every other filter. Optional, so a filter object written before it stays valid.
+   */
+  review?: ReviewState | null;
+  /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
    * it so the two predicates stay independently testable.
@@ -204,6 +209,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
   const roleId = params.get('role');
   const rawAshby = params.get('ashby');
   const rawJob = params.get('job');
+  const rawReview = params.get('review');
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -214,6 +220,8 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     roleId: roleId && roleId.trim() ? roleId.trim() : null,
     jobState: rawAshby === 'active' || rawAshby === 'paused' ? rawAshby : null,
     jobId: rawJob && CANONICAL_UUID.test(rawJob) ? rawJob : null,
+    // Only when asked for, so every filter object read from an older link is exactly as it was.
+    ...(rawReview === 'reviewed' || rawReview === 'not_reviewed' ? { review: rawReview } : {}),
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -248,6 +256,8 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   if (filters.jobState) params.set('ashby', filters.jobState);
   // After every older key, so each pre-existing canonical href is unchanged.
   if (filters.jobId) params.set('job', filters.jobId);
+  // 0171, after the older keys for the same reason.
+  if (filters.review) params.set('review', filters.review);
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -302,6 +312,8 @@ export function matchesCandidateFilters(candidate: Candidate, filters: Candidate
   }
   if (filters.arriving && !isInFlightShell(candidate)) return false;
   if (filters.assessed && candidate.latest_score == null) return false;
+  // 0171: a candidate with nothing to review (null) is in neither Reviewed nor Not reviewed.
+  if (filters.review && candidate.review_state !== filters.review) return false;
   return true;
 }
 
@@ -428,6 +440,7 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     filters.roleId !== null ||
     filters.jobState !== null ||
     filters.jobId !== null ||
+    (filters.review ?? null) !== null ||
     filters.query !== ''
   );
 }

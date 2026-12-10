@@ -115,6 +115,7 @@ import type {
   UploadResumeResult,
   RoleDraftJob,
   RoleQuestionPartsEntry,
+  ReviewMark,
 } from './types';
 import type {
   R1AvailabilityResponse,
@@ -122,6 +123,7 @@ import type {
   R1OkResponse,
   R1RecordingPlayback,
   R1ReissueResponse,
+  R1ReviewMark,
   R1ReviewResponse,
   R1QueueQuery,
   R1QueueResponse,
@@ -521,6 +523,20 @@ export const api = {
     ),
   listRoundNotes: (roundId: string) =>
     request<NoteListResponse>(`/api/notes/rounds/${encodeURIComponent(roundId)}`),
+  // 0171: one phone screening's notes (a note with the session and no round).
+  listSessionNotes: (sessionId: string) =>
+    request<NoteListResponse>(`/api/notes/sessions/${encodeURIComponent(sessionId)}`),
+
+  // ── 0171: Reviewed / Not reviewed. One request each, idempotent; only sent once the API has shown it
+  // answers marks (a `review_mark` or `review_state` field in what the page already read). ────────────
+  markPhoneReviewed: (sessionId: string) =>
+    request<{ review_mark: ReviewMark }>(`/api/review-marks/phone/${encodeURIComponent(sessionId)}`, { method: 'PUT' }),
+  unmarkPhoneReviewed: (sessionId: string) =>
+    request<{ review_mark: null }>(`/api/review-marks/phone/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
+  markR1Reviewed: (roundId: string) =>
+    request<{ review_mark: R1ReviewMark }>(`/api/review-marks/r1/${encodeURIComponent(roundId)}`, { method: 'PUT' }),
+  unmarkR1Reviewed: (roundId: string) =>
+    request<{ review_mark: null }>(`/api/review-marks/r1/${encodeURIComponent(roundId)}`, { method: 'DELETE' }),
   addNote: (candidateId: string, note: string, anchor?: NoteAnchor) =>
     request<Note>('/api/notes', {
       method: 'POST',

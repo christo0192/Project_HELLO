@@ -143,6 +143,8 @@ describe('0138 shape', () => {
       '0169_phone_bot_types.sql',
       // 0170_phone_fleet_daily_cap_1000.sql redeclares only the phone_max_daily_dials() constant; it touches none of these tables.
       '0170_phone_fleet_daily_cap_1000.sql',
+      // 0171_review_marks.sql (review marks) adds phone_review_marks and r1_review_marks and drops one recruiter_notes CHECK; it touches none of these tables.
+      '0171_review_marks.sql',
     ]);
   });
 

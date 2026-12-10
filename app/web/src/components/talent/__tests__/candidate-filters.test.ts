@@ -661,3 +661,21 @@ describe('formatWaiting', () => {
     expect(formatWaiting(since, at)).toBe(words);
   });
 });
+
+describe('review facet (0171)', () => {
+  it('reads review=not_reviewed and review=reviewed, drops anything else, and round-trips', () => {
+    expect(parseCandidateFilters(new URLSearchParams('review=not_reviewed')).review).toBe('not_reviewed');
+    expect(parseCandidateFilters(new URLSearchParams('review=reviewed')).review).toBe('reviewed');
+    expect(parseCandidateFilters(new URLSearchParams('review=maybe'))).not.toHaveProperty('review');
+    const filters = parseCandidateFilters(new URLSearchParams('status=queued&review=reviewed&q=ava'));
+    expect(buildCandidateSearch(filters).toString()).toBe('status=queued&review=reviewed&q=ava');
+  });
+
+  it('is an active filter, and AND-s with the rest', () => {
+    expect(hasActiveFilters({ ...EMPTY_CANDIDATE_FILTERS, review: 'reviewed' })).toBe(true);
+    const row = cand({ status: 'screened', review_state: 'reviewed' });
+    expect(matchesCandidateFilters(row, { ...EMPTY_CANDIDATE_FILTERS, review: 'reviewed' })).toBe(true);
+    expect(matchesCandidateFilters(row, { ...EMPTY_CANDIDATE_FILTERS, review: 'not_reviewed' })).toBe(false);
+    expect(matchesCandidateFilters({ ...row, review_state: null }, { ...EMPTY_CANDIDATE_FILTERS, review: 'not_reviewed' })).toBe(false);
+  });
+});

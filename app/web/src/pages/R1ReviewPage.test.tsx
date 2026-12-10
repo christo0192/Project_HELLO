@@ -28,6 +28,8 @@ const mockApi = vi.hoisted(() => ({
   getMe: vi.fn(),
   listRoundNotes: vi.fn(),
   addNote: vi.fn(),
+  markR1Reviewed: vi.fn(),
+  unmarkR1Reviewed: vi.fn(),
 }));
 
 class TestApiError extends Error {
@@ -2779,5 +2781,48 @@ describe('Staged role-play (M037)', () => {
     expect(within(strip()).getByText(/Role-play stages: Discovery from 2:00, Time worry from 3:20\./)).toBeInTheDocument();
     // The red flag is a named moment: a button the keyboard reaches.
     expect(within(strip()).getByRole('button', { name: 'Red flag: A job or placement guarantee, 2:05' })).toBeInTheDocument();
+  });
+});
+
+describe('the review mark (0171)', () => {
+  const MARK = { reviewed_at: '2026-12-10T09:00:00.000Z', reviewed_by: 'admin-1', attempt_session_id: 's1', stale: false };
+
+  it('marks the round reviewed in one press, in the chips row, and says so', async () => {
+    mockApi.markR1Reviewed.mockResolvedValue({ review_mark: MARK });
+    await opened(review({ round: { ...review().round, review_mark: null } }));
+    const about = screen.getByRole('list', { name: 'About this interview' });
+    await userEvent.click(await within(about).findByRole('button', { name: 'Mark reviewed' }));
+    expect(mockApi.markR1Reviewed).toHaveBeenCalledWith(ROUND);
+    expect(await within(about).findByText(/^Reviewed by you · /)).toBeInTheDocument();
+    expect(within(about).getByRole('button', { name: 'Undo review mark' })).toBeInTheDocument();
+  });
+
+  it('reads a mark made before a newer attempt finished as not reviewed', async () => {
+    await opened(review({ round: { ...review().round, review_mark: { ...MARK, stale: true } } }));
+    expect(await screen.findByRole('button', { name: 'Mark reviewed' })).toBeInTheDocument();
+    expect(document.querySelector('[data-review-mark-line]')).toBeNull();
+  });
+
+  it('shows no review control on an API that does not answer marks', async () => {
+    await opened();
+    expect(screen.queryByRole('button', { name: 'Mark reviewed' })).toBeNull();
+    expect(screen.queryByText('Not reviewed')).toBeNull();
+  });
+
+  it.each([
+    ['in progress', { status: 'in_progress' as const, attempts_counted: 0 }],
+    ['a lapsed link with nothing counted', { status: 'invited' as const, attempts_counted: 0, expires_at: '2026-01-01T00:00:00.000Z' }],
+  ])('offers no mark on a round that has not finished (%s): the API sends no review_mark for it', async (_label, over) => {
+    await opened(review({ round: { ...review().round, ...over } }));
+    await screen.findByRole('tablist', { name: 'R1 review sections' });
+    expect(screen.queryByRole('button', { name: 'Mark reviewed' })).toBeNull();
+    expect(document.querySelector('[data-review-mark]')).toBeNull();
+  });
+
+  it('shows a viewer the mark, with no button', async () => {
+    mockApi.getMe.mockResolvedValue({ userId: 'viewer-1', role: 'viewer' });
+    await opened(review({ round: { ...review().round, review_mark: MARK } }));
+    expect(await screen.findByText(/^Reviewed by Reviewer admi · /)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /review mark|Mark reviewed/ })).toBeNull();
   });
 });

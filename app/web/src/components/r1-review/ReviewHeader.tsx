@@ -29,7 +29,8 @@ import { isMeetRound, r1StatusTone } from '../../lib/r1';
 import { ViaMeetTag } from '../r1/ViaMeetTag';
 import { rejectionPendingUntil, roundStatusWord, shownRoundStatus } from '../../lib/r1-review';
 import { R1_OWN_STATUS_PREFIX, r1OwnStatus } from '../../lib/r1-own-status';
-import type { R1ReviewAttempt, R1ReviewResponse } from '../../lib/r1-types';
+import type { R1ReviewAttempt, R1ReviewMark, R1ReviewResponse } from '../../lib/r1-types';
+import { ReviewMarkControl } from '../review/ReviewMarkControl';
 
 const nameLink =
   'underline underline-offset-4 hover:text-ink-secondary focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink)]';
@@ -56,9 +57,25 @@ export interface ReviewHeaderProps {
   mayCancelRejection: boolean;
   onSelectAttempt: (sessionId: string) => void;
   onChanged: () => void;
+  /** 0171: may mark the round reviewed (the rule of a note). False shows the mark with no button. */
+  mayMarkReviewed?: boolean;
+  /** The person reading, to say "you". */
+  reviewerId?: string | null;
+  /** The round's mark after a press, as the API answered it. */
+  onReviewMark?: (mark: R1ReviewMark | null) => void;
 }
 
-export function ReviewHeader({ review, candidateName, attempt, mayCancelRejection, onSelectAttempt, onChanged }: ReviewHeaderProps) {
+export function ReviewHeader({
+  review,
+  candidateName,
+  attempt,
+  mayCancelRejection,
+  onSelectAttempt,
+  onChanged,
+  mayMarkReviewed = false,
+  reviewerId = null,
+  onReviewMark,
+}: ReviewHeaderProps) {
   const { round, candidate, attempts } = review;
   const labels = attemptLabels(attempts);
   const label = attempt ? labels[attempts.indexOf(attempt)] : null;
@@ -142,6 +159,22 @@ export function ReviewHeader({ review, candidateName, attempt, mayCancelRejectio
             {recording.tag}
             {keptUntil ? ` · ${keptUntil}` : ''}
           </Chip>
+        )}
+        {/* 0171: one press marks the round reviewed for the team. A mark made before a newer attempt finished
+            is stale and reads as not reviewed. Absent on an API that does not answer marks. */}
+        {round.review_mark !== undefined && (
+          <li>
+            <ReviewMarkControl
+              mark={round.review_mark && !round.review_mark.stale ? round.review_mark : null}
+              canMark={mayMarkReviewed && !shared}
+              reviewerId={reviewerId}
+              onMark={async () => (await api.markR1Reviewed(round.id)).review_mark}
+              onUndo={async () => {
+                await api.unmarkR1Reviewed(round.id);
+              }}
+              onChange={(mark) => onReviewMark?.(mark as R1ReviewMark | null)}
+            />
+          </li>
         )}
         {round.is_staff_dry_run && <Chip>Staff dry run</Chip>}
         {isMeetRound(round) && (

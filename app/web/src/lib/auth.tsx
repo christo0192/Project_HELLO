@@ -684,6 +684,14 @@ export function useIsSharedViewer(): boolean {
   return useContext(AuthContext)?.principal === 'shared_viewer';
 }
 
+/**
+ * 0171: the signed-in person's user id, so a review mark can say "you". Null when unknown, and safe
+ * outside an AuthProvider, as `useIsSharedViewer` is.
+ */
+export function useAuthUserId(): string | null {
+  return useContext(AuthContext)?.user?.id ?? null;
+}
+
 /* ── SSO provider allowlist (exported for tests) ──────────────────── */
 
 export { getSsoProviders };

@@ -136,6 +136,10 @@ import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
 import { roleAgentName } from "../lib/role-label";
 import { VerdictMark } from "../components/session/VerdictMark";
+import { ReviewedTick } from "../components/review/ReviewedTick";
+import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
+import type { ReviewFilter } from "../lib/review-marks";
+import { useAuthUserId } from "../lib/auth";
 
 /**
  * Filter pill. Multi-select toggles, so these stay `button`s carrying
@@ -594,6 +598,12 @@ export function CandidatesPage() {
     [applyFilters],
   );
 
+  // 0171: Reviewed / Not reviewed, on each candidate's latest phone screening. AND-ed with every other filter.
+  const setReview = useCallback(
+    (next: ReviewFilter) => applyFilters({ review: next === "all" ? null : next }),
+    [applyFilters],
+  );
+
   // Picking a job clears any `?role=` (the dropdown no longer offers roles);
   // "All jobs" clears both.
   const setJob = useCallback(
@@ -751,14 +761,35 @@ export function CandidatesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey, setSearchParams]);
 
+  // 0171: the review filter shows only when the API answered review states for the rows (an older API, or
+  // a failed marks read, leaves them off); a `review` in the URL then filters nothing.
+  const reviewAvailable = rawCandidates ? rowsCarryReviewState(rawCandidates) : false;
+  const review = reviewAvailable ? (filters.review ?? null) : null;
+  const reviewerId = useAuthUserId();
   const visible = useMemo(
     () =>
       (candidates ?? []).filter(
-        (c) => matchesCandidateFilters(c, filters) && matchesCandidateSearch(c, filters.query),
+        (c) => matchesCandidateFilters(c, { ...filters, review }) && matchesCandidateSearch(c, filters.query),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [candidates, filterKey],
+    [candidates, filterKey, review],
   );
+  /**
+   * Per-choice counts for the review control: over the rows every OTHER filter and the search let through,
+   * with the same predicate, so a choice's number is exactly the rows it shows.
+   */
+  const reviewCounts = useMemo(() => {
+    if (!reviewAvailable || !candidates) return null;
+    const base = candidates.filter(
+      (c) => matchesCandidateFilters(c, { ...filters, review: null }) && matchesCandidateSearch(c, filters.query),
+    );
+    return {
+      all: base.length,
+      not_reviewed: base.filter((c) => c.review_state === "not_reviewed").length,
+      reviewed: base.filter((c) => c.review_state === "reviewed").length,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candidates, filterKey, reviewAvailable]);
 
   /**
    * Phone is searchable only where the payload carries it: the list API nulls
@@ -846,9 +877,9 @@ export function CandidatesPage() {
 
   // From the EFFECTIVE scope and job, so an unusable `?ashby=` or `?job=` never
   // leaves a chip-less row.
-  const active = hasActiveFilters({ ...filters, jobState, jobId });
+  const active = hasActiveFilters({ ...filters, jobState, jobId, review });
   /** Active filters other than the Ashby scope, which re-bases the figures instead of narrowing them. */
-  const narrowed = hasActiveFilters({ ...filters, jobState: null, jobId });
+  const narrowed = hasActiveFilters({ ...filters, jobState: null, jobId, review });
   const jobStateLabel = jobState === "active" ? "Active" : jobState === "paused" ? "Paused" : null;
   const roleTitle = roles.find((r) => r.id === roleId)?.title;
   /** The job's name stands where the role title stood (the loaded cohort's name). */
@@ -1087,6 +1118,26 @@ export function CandidatesPage() {
           </div>
         </div>
 
+        {/* 0171: one always-visible row, "Review: All / Not reviewed / Reviewed", with counts. Absent on an API
+            that does not answer review states. The filters button of the next slice sits beside it. */}
+        {reviewCounts && (
+          <div data-review-filter="" className="mt-3 flex flex-wrap items-center gap-2">
+            <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
+              {REVIEW_WORDS.filterLabel}
+            </span>
+            <SegmentedControl<ReviewFilter>
+              ariaLabel={`${REVIEW_WORDS.filterLabel.replace(/:$/, "")}: filter by review mark`}
+              value={review ?? "all"}
+              onChange={setReview}
+              options={[
+                { value: "all", label: REVIEW_WORDS.all, count: reviewCounts.all },
+                { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: reviewCounts.not_reviewed },
+                { value: "reviewed", label: REVIEW_WORDS.reviewed, count: reviewCounts.reviewed },
+              ]}
+            />
+          </div>
+        )}
+
         {rolesFailed && (
           <InlineNotice
             tone="warning"
@@ -1294,6 +1345,12 @@ export function CandidatesPage() {
               <FilterChip
                 label={`Ashby jobs: ${jobStateLabel}`}
                 onRemove={() => applyFilters({ jobState: null })}
+              />
+            )}
+            {review && (
+              <FilterChip
+                label={`${REVIEW_WORDS.filterLabel} ${review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}`}
+                onRemove={() => applyFilters({ review: null })}
               />
             )}
             {selectedJob && (
@@ -1504,6 +1561,13 @@ export function CandidatesPage() {
                             >
                               {displayName}
                             </Link>
+                            {c.review_state === "reviewed" && (
+                              <ReviewedTick
+                                mark={c.reviewed_at && c.reviewed_by ? { reviewed_at: c.reviewed_at, reviewed_by: c.reviewed_by } : null}
+                                reviewerId={reviewerId}
+                                className="ml-1.5"
+                              />
+                            )}
                             {c.email && (
                               <p
                                 className="w-[9.5rem] truncate text-label text-[var(--c-ink-secondary)]"

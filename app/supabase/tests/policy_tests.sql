@@ -24024,16 +24024,27 @@ select _policy_tests.assert(
 );
 
 select _policy_tests.assert(
-  '0137: the moment CHECKs exist and are validated',
+  '0137: the moment CHECK on the time exists and is validated',
   (
-    select count(*) = 2
+    select count(*) = 1
       from pg_constraint
      where conrelid = 'screening_v2.recruiter_notes'::regclass
-       and conname in ('chk_recruiter_notes_session_needs_round', 'chk_recruiter_notes_media_ms')
+       and conname = 'chk_recruiter_notes_media_ms'
        and contype = 'c'
        and convalidated
   ),
-  'a time needs an attempt and an attempt needs a round'
+  'a time needs a session'
+);
+
+select _policy_tests.assert(
+  '0171: a session no longer needs a round in the database (a phone note names a session alone)',
+  not exists (
+    select 1
+      from pg_constraint
+     where conrelid = 'screening_v2.recruiter_notes'::regclass
+       and conname = 'chk_recruiter_notes_session_needs_round'
+  ),
+  '0171 drops chk_recruiter_notes_session_needs_round; routes/notes.ts checks which session a note may name'
 );
 
 select _policy_tests.assert(
@@ -24072,7 +24083,6 @@ $$;
 
 do $$
 declare
-  c_round constant text := 'chk_recruiter_notes_session_needs_round';
   c_media constant text := 'chk_recruiter_notes_media_ms';
   v_cand  uuid;
   v_sid   uuid;
@@ -24105,7 +24115,8 @@ begin
       ('a note on an attempt, no time', true, true,  null,          'accepted'),
       ('a note at the very start',     true,  true,  0,             'accepted'),
       ('a note at exactly a day',      true,  true,  86400000,      'accepted'),
-      ('an attempt with no round',     false, true,  null,          c_round),
+      ('a phone note, a session with no round (0171)', false, true, null, 'accepted'),
+      ('a phone note at a time (0171)', false, true,  90000,         'accepted'),
       ('a time with no attempt',       true,  false, 5,             c_media),
       ('a time with nothing else',     false, false, 5,             c_media),
       ('a negative time',              true,  true,  -1,            c_media),
@@ -26410,6 +26421,160 @@ select _policy_tests.assert(
                    where cohort_day in (date '2003-06-01', date '2004-01-10', date '2004-01-11')),
   'a 0162 fixture leaked');
 -- ==== 0162 END ====
+
+-- ==== 0171 BEGIN - review marks ====
+-- Two tables, service-role only like recruiter_notes. One mark per item (the primary key). Neither
+-- blocks the delete of what it names: a phone mark has no key on call_sessions, so dsar.ts deleting a
+-- candidate's sessions first leaves it until the candidate goes; an R1 mark goes with its round; an
+-- erasure takes both. Undo is a plain DELETE (no append-only guard).
+select _policy_tests.assert(
+  '0171: both mark tables have RLS on and no browser-role grant',
+  (select count(*) = 2 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'screening_v2' and c.relname in ('phone_review_marks', 'r1_review_marks')
+      and c.relrowsecurity)
+  and not exists (
+    select 1 from information_schema.role_table_grants
+     where table_schema = 'screening_v2'
+       and table_name in ('phone_review_marks', 'r1_review_marks')
+       and grantee in ('anon', 'authenticated', 'PUBLIC')),
+  'a mark is written and read only by the API (service role)');
+
+select _policy_tests.assert(
+  '0171: a phone mark names its session by no foreign key; an R1 mark is keyed to its round',
+  (select count(*) = 1 from pg_constraint
+    where conrelid = 'screening_v2.phone_review_marks'::regclass and contype = 'f'
+      and confrelid = 'screening_v2.candidates'::regclass and confdeltype = 'c')
+  and (select count(*) = 1 from pg_constraint
+    where conrelid = 'screening_v2.phone_review_marks'::regclass and contype = 'f')
+  and (select count(*) = 1 from pg_constraint
+    where conrelid = 'screening_v2.r1_review_marks'::regclass and contype = 'f'
+      and confrelid = 'screening_v2.interview_rounds'::regclass and confdeltype = 'c')
+  and (select count(*) = 1 from pg_constraint
+    where conrelid = 'screening_v2.r1_review_marks'::regclass and contype = 'f'),
+  'no key may lock call_sessions; the R1 queue embeds the round key');
+
+select _policy_tests.assert(
+  '0171: the re-open trigger runs its pinned, definer function after an update of status or the link',
+  exists (select 1 from pg_trigger t join pg_proc f on f.oid = t.tgfoid
+           where t.tgrelid = 'screening_v2.interview_rounds'::regclass
+             and t.tgname = 'trg_interview_rounds_reopen_clears_review_mark'
+             and not t.tgisinternal and t.tgenabled = 'O'
+             and (t.tgtype & 2) = 0 and (t.tgtype & 16) = 16 and (t.tgtype & 1) = 1
+             and f.proname = 'clear_r1_review_mark_on_reopen'
+             and f.prosecdef and f.proconfig is not null
+             and not has_function_privilege('anon', f.oid, 'execute')
+             and not has_function_privilege('authenticated', f.oid, 'execute')),
+  'AFTER UPDATE, FOR EACH ROW, SECURITY DEFINER, search_path pinned, no browser role');
+
+select _policy_tests.assert(
+  '0171: no trigger guards a mark',
+  not exists (select 1 from pg_trigger
+               where tgrelid in ('screening_v2.phone_review_marks'::regclass, 'screening_v2.r1_review_marks'::regclass)
+                 and not tgisinternal),
+  'undo deletes, and nothing may block an erasure');
+
+do $$
+declare
+  v_role  uuid;
+  v_cand  uuid;
+  v_sid   uuid;
+  v_rid   uuid := gen_random_uuid();
+  v_rid2  uuid := gen_random_uuid();
+  v_dup   boolean;
+begin
+  insert into screening_v2.roles (title) values ('pol171 role') returning id into v_role;
+  insert into screening_v2.candidates (role_id, name, email)
+  values (v_role, 'pol171 candidate', 'pol171@example.com')
+  returning id into v_cand;
+  insert into screening_v2.call_sessions (candidate_id, mode, status)
+  values (v_cand, 'live', 'created') returning id into v_sid;
+  insert into screening_v2.interview_rounds (id, candidate_id, role_id, link_token_digest, expires_at, created_by, status)
+  values (v_rid, v_cand, v_role, encode(sha256(convert_to('0171-review-round', 'UTF8')), 'hex'),
+          '2099-01-01T00:00:00Z', gen_random_uuid(), 'completed');
+
+  insert into screening_v2.phone_review_marks (session_id, candidate_id, reviewed_by)
+  values (v_sid, v_cand, gen_random_uuid());
+  insert into screening_v2.r1_review_marks (round_id, attempt_session_id, reviewed_by)
+  values (v_rid, null, gen_random_uuid());
+  perform _policy_tests.assert('0171: a mark takes now() as its time',
+    (select reviewed_at is not null from screening_v2.phone_review_marks where session_id = v_sid)
+    and (select reviewed_at is not null from screening_v2.r1_review_marks where round_id = v_rid),
+    'reviewed_at defaults to now()');
+
+  v_dup := false;
+  begin
+    insert into screening_v2.phone_review_marks (session_id, candidate_id, reviewed_by)
+    values (v_sid, v_cand, gen_random_uuid());
+  exception when unique_violation then
+    v_dup := true;
+  end;
+  perform _policy_tests.assert('0171: one phone mark per session', v_dup, 'a second mark must be refused');
+  v_dup := false;
+  begin
+    insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid, gen_random_uuid());
+  exception when unique_violation then
+    v_dup := true;
+  end;
+  perform _policy_tests.assert('0171: one R1 mark per round', v_dup, 'a second mark must be refused');
+
+  -- Undo is a plain delete, and a mark can be made again.
+  delete from screening_v2.r1_review_marks where round_id = v_rid;
+  perform _policy_tests.assert('0171: an R1 mark can be undone',
+    not exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'undo deletes');
+  insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid, gen_random_uuid());
+
+  -- A round that re-opens loses its mark, in the database (trg_interview_rounds_reopen_clears_review_mark).
+  -- An ordinary transition keeps it; a transition of a round with no mark touches nothing.
+  update screening_v2.interview_rounds set status = 'invited' where id = v_rid;   -- grant-retake
+  perform _policy_tests.assert('0171: a retake (completed to invited) deletes the round''s mark',
+    not exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'the re-open must clear the mark');
+  update screening_v2.interview_rounds set status = 'in_progress' where id = v_rid;
+  update screening_v2.interview_rounds set status = 'completed' where id = v_rid;
+  insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid, gen_random_uuid());
+  update screening_v2.interview_rounds set status = 'completed', updated_at = now() where id = v_rid;
+  perform _policy_tests.assert('0171: an update that re-opens nothing keeps the mark',
+    exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'only a re-open clears a mark');
+  update screening_v2.interview_rounds
+     set link_token_digest = encode(sha256(convert_to('0171-review-round-reissued', 'UTF8')), 'hex')
+   where id = v_rid;                                                             -- reissue
+  perform _policy_tests.assert('0171: a reissued link deletes the round''s mark',
+    not exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'a new link re-opens the round');
+
+  -- In progress to completed, and a cancel, keep a mark (made by hand here: the API marks only finished rounds).
+  update screening_v2.interview_rounds set status = 'in_progress' where id = v_rid;
+  insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid, gen_random_uuid());
+  update screening_v2.interview_rounds set status = 'completed' where id = v_rid;
+  perform _policy_tests.assert('0171: in progress to completed keeps the mark',
+    exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid), 'finishing is not a re-open');
+  insert into screening_v2.interview_rounds (id, candidate_id, role_id, link_token_digest, expires_at, created_by, status)
+  values (v_rid2, v_cand, v_role, encode(sha256(convert_to('0171-review-round-2', 'UTF8')), 'hex'),
+          '2099-01-01T00:00:00Z', gen_random_uuid(), 'in_progress');
+  insert into screening_v2.r1_review_marks (round_id, reviewed_by) values (v_rid2, gen_random_uuid());
+  update screening_v2.interview_rounds set status = 'cancelled' where id = v_rid2;
+  perform _policy_tests.assert('0171: a cancel keeps the mark',
+    exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid2), 'a cancel re-opens nothing');
+  delete from screening_v2.r1_review_marks where round_id = v_rid2;
+  update screening_v2.interview_rounds set status = 'invited' where id = v_rid2;
+  perform _policy_tests.assert('0171: a re-open of a round with no mark is unaffected and touches no other mark',
+    (select status = 'invited' from screening_v2.interview_rounds where id = v_rid2)
+    and exists (select 1 from screening_v2.r1_review_marks where round_id = v_rid),
+    'the trigger deletes only the re-opened round''s mark');
+
+  -- dsar.ts deletes the sessions before the candidate: the mark must not block it.
+  delete from screening_v2.call_sessions where id = v_sid;
+  perform _policy_tests.assert('0171: a session can go while a mark names it',
+    not exists (select 1 from screening_v2.call_sessions where id = v_sid), 'a mark must never block a session delete');
+
+  -- The erasure takes every mark.
+  delete from screening_v2.candidates where id = v_cand;
+  perform _policy_tests.assert('0171: a candidate erasure takes their marks',
+    not exists (select 1 from screening_v2.phone_review_marks where candidate_id = v_cand)
+    and not exists (select 1 from screening_v2.r1_review_marks where round_id in (v_rid, v_rid2)),
+    'the candidate and round cascades clear every mark');
+  delete from screening_v2.roles where id = v_role;
+end;
+$$;
+-- ==== 0171 END ====
 
 -- C0, suite end for the phone lane: the 0042 invariant re-asserted AFTER every
 -- 0114 block (§8 exercises set_phone_halt / clear_phone_halt), so it stays

@@ -25,7 +25,10 @@
  * A builder method this double does not model is recorded in `unsupported`
  * and throws, so a route can never pass a test because a filter was silently
  * ignored. An embed spelled `candidates!inner(...)` joins on `candidate_id` and
- * drops a row with no match, dotted columns (`candidates.owner_id`) filter on
+ * drops a row with no match. A REVERSE embed (a child table keyed to this row,
+ * `REVERSE_EMBEDS`: `r1_review_marks(...)`) attaches the child row or null, and
+ * with `!inner` drops a row with none; `.is('r1_review_marks', null)` then keeps
+ * the rows with no child, as PostgREST's null filter on an embed does, dotted columns (`candidates.owner_id`) filter on
  * it, `.or()` takes PostgREST's logic grammar with SQL's NULL rules, and a
  * counted read past the end answers 416 (PGRST103), as PostgREST does.
  *
@@ -39,6 +42,9 @@
  */
 
 export type Row = Record<string, unknown>;
+
+/** Child tables keyed one-to-one to a parent row's `id`, embedded the reverse way: table → its key column. */
+const REVERSE_EMBEDS: Record<string, string> = { r1_review_marks: 'round_id' };
 
 export interface RecordedQuery {
   table: string;
@@ -58,6 +64,8 @@ export interface RecordedQuery {
   overflowed: boolean;
   /** Cut by the row cap, with no error, as PostgREST does. */
   truncated: boolean;
+  /** The columns passed to `.select()`, when there was one. */
+  select?: string;
 }
 
 /** What undici's rejection looks like once postgrest-js has wrapped it. */
@@ -308,10 +316,15 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
     const filters: Array<(r: Row) => boolean> = [];
     const orderSpecs: Array<{ column: string; ascending: boolean; nullsFirst?: boolean }> = [];
     const innerEmbeds: string[] = [];
+    const reverseEmbeds: Array<{ name: string; inner: boolean }> = [];
     let single: 'single' | 'maybeSingle' | null = null;
     let countRequested = false;
     let head = false;
     let payload: unknown = null;
+    /** `.select()` after a write: the written rows come back, as PostgREST's `return=representation`. */
+    let returning = false;
+    /** `.upsert(rows, { onConflict, ignoreDuplicates: true })`: a row whose key exists is skipped. */
+    let skipExistingOn: string | null = null;
 
     const b: Record<string, unknown> = {};
     const chain = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => { fn(...args); return proxy; };
@@ -319,7 +332,12 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
     b.select = chain((columns?: string, opts?: { count?: string; head?: boolean }) => {
       if (opts?.count) countRequested = true;
       if (opts?.head) head = true;
-      for (const embed of (columns ?? '').matchAll(/(\w+)!inner\(/g)) innerEmbeds.push(embed[1]);
+      if (q.op !== 'select') returning = true;
+      else if (columns !== undefined) q.select = columns;
+      for (const embed of (columns ?? '').matchAll(/(\w+)(!inner)?\(/g)) {
+        if (embed[1] in REVERSE_EMBEDS) reverseEmbeds.push({ name: embed[1], inner: embed[2] !== undefined });
+        else if (embed[2] !== undefined) innerEmbeds.push(embed[1]);
+      }
     });
     b.eq = chain((column: string, value: unknown) => {
       q.eqs.push([column, value]);
@@ -381,6 +399,15 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
     b.abortSignal = chain(() => {});
     b.returns = chain(() => {});
     b.insert = chain((rows: unknown) => { q.op = 'insert'; payload = rows; });
+    b.upsert = chain((rows: unknown, opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {
+      if (opts?.ignoreDuplicates !== true || !opts.onConflict) {
+        engine.unsupported.push(`${table}.upsert(update)`);
+        throw new Error('scale-db: only upsert with onConflict and ignoreDuplicates is modelled');
+      }
+      q.op = 'insert';
+      payload = rows;
+      skipExistingOn = opts.onConflict;
+    });
     b.update = chain((patch: unknown) => { q.op = 'update'; payload = patch; });
     b.delete = chain(() => { q.op = 'delete'; });
 
@@ -397,14 +424,19 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
       const stored = (engine.tables[table] ??= []);
       if (q.op === 'insert') {
         const list = (Array.isArray(payload) ? payload : [payload]) as Row[];
-        stored.push(...list.map((r) => ({ ...r })));
-        return { data: null, error: null, status: 201 };
+        const key = skipExistingOn;
+        const fresh = list
+          .filter((r) => key === null || !stored.some((existing) => existing[key] === r[key]))
+          // An upsert here writes a review mark: its `reviewed_at` default is filled in, as the table does.
+          .map((r) => ({ ...(key !== null ? { reviewed_at: new Date().toISOString() } : {}), ...r }));
+        stored.push(...fresh);
+        return { data: returning ? fresh.map((r) => ({ ...r })) : null, error: null, status: 201 };
       }
       if (q.op === 'update' || q.op === 'delete') {
         const hit = stored.filter((r) => filters.every((f) => f(r)));
         if (q.op === 'update') for (const r of hit) Object.assign(r, payload as Row);
         else engine.tables[table] = stored.filter((r) => !hit.includes(r));
-        return { data: null, error: null, status: 204 };
+        return { data: returning ? hit.map((r) => ({ ...r })) : null, error: null, status: 204 };
       }
 
       // The `!inner` joins: a row without its match is gone, as in the SQL.
@@ -413,6 +445,16 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
         const byId = new Map((engine.tables[embed] ?? []).map((row) => [row.id, row]));
         const key = `${embed.replace(/s$/, '')}_id`;
         joined = joined.flatMap((row) => (byId.has(row[key]) ? [{ ...row, [embed]: byId.get(row[key]) }] : []));
+      }
+      // The reverse embeds: the child keyed to this row's id, or null; `!inner` drops a row with none.
+      for (const { name, inner } of reverseEmbeds) {
+        const childKey = REVERSE_EMBEDS[name]!;
+        const byParent = new Map((engine.tables[name] ?? []).map((child) => [child[childKey], child]));
+        joined = joined.flatMap((row) => {
+          const child = byParent.get(row.id) ?? null;
+          if (inner && child === null) return [];
+          return [{ ...row, [name]: child === null ? null : { ...child } }];
+        });
       }
       let rows = joined.filter((r) => filters.every((f) => f(r)));
       q.matched = rows.length;
@@ -439,7 +481,8 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
       }
       if (q.range) rows = rows.slice(q.range[0], q.range[1] + 1);
       if (q.limit !== null) rows = rows.slice(0, q.limit);
-      if (rows.length > engine.rowCap) {
+      // A head read answers a count and no rows, so the row cap never cuts it.
+      if (!head && rows.length > engine.rowCap) {
         q.truncated = true;
         rows = rows.slice(0, engine.rowCap);
       }

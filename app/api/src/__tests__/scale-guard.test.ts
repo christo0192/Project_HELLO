@@ -467,12 +467,23 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
     });
   });
 
-  describe('GET /api/interview-rounds', () => {
+  // 0171: the views follow review marks (the marks path production uses), and fall back to the read
+  // before 0171 (by settled R1 status) when the read that carries the marks fails. Every case runs on both:
+  // on the marks path each round whose R1 status settled is marked reviewed, so the views hold the same
+  // rounds, and the fallback is reached by failing every read that carries a mark.
+  describe.each(['marks', 'fallback'] as const)('GET /api/interview-rounds [%s path]', (path) => {
     const PAGE = 50;
     let rounds: ScaleRounds;
 
     beforeEach(() => {
       rounds = seedScaleRounds(engine.tables, n);
+      if (path === 'marks') {
+        engine.tables.r1_review_marks = (engine.tables.interview_rounds as Row[])
+          .filter((round) => ['advanced', 'rejected', 'pending_reject_cancelled'].includes(String(round.status_write)))
+          .map((round) => ({ round_id: round.id, attempt_session_id: null, reviewed_by: 'user-scale', reviewed_at: '2026-12-10T09:00:00.000Z' }));
+      } else {
+        engine.failWhen = (q) => q.select?.includes('r1_review_marks') ?? false;
+      }
     }, HOOK_TIMEOUT_MS);
 
     /** The rounds an interviewer owns: their candidates are the even ones. */
@@ -535,12 +546,14 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
         .send({ q });
 
       it('finds the last round its read of the view reaches, past the row cap', async () => {
-        // Newest first, so the oldest round is the last row of the last page.
+        // Newest first, so the oldest round is the last row of the last page. The scan is every ranged read
+        // of the rounds that answered (a search reads no count; the fallback's failed marks read is not one).
         const res = await search('Candidate 0', '?view=all', admin);
         expect(res.status).toBe(200);
         expect(res.body.total).toBe(1);
         expect((res.body.rounds as Row[]).map((row) => row.id)).toEqual([rounds.all[0]]);
-        expect(engine.queries.filter((q) => q.table === 'interview_rounds').length).toBe(Math.floor(rounds.all.length / POSTGREST_MAX_ROWS) + 1);
+        expect(engine.queries.filter((q) => q.table === 'interview_rounds' && q.range !== null && !(path === 'fallback' && (q.select ?? '').includes('r1_review_marks'))).length)
+          .toBe(Math.floor(rounds.all.length / POSTGREST_MAX_ROWS) + 1);
         expectNoSilentLimit();
       });
 
@@ -584,11 +597,23 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
     });
 
     it('costs the same few reads for any page, never one per round', async () => {
+      // With the marks (0171): the page, a HEAD count of each other view, and one read of each table
+      // behind the rows; the marks ride the round reads as an embed. The fallback costs what it did before
+      // 0171, after the one failed page read that carried the marks.
+      engine.queries.length = 0;
       const res = await get('/api/interview-rounds?view=all&page_size=50', admin);
       expect(res.status).toBe(200);
       expect(res.body.rounds).toHaveLength(50);
+      const rows = ['call_sessions', 'interview_round_attempts', 'interview_round_consents', 'interview_round_recordings'];
       const reads = engine.queries.map((q) => q.table).sort();
-      expect(reads).toEqual(['call_sessions', 'interview_round_attempts', 'interview_round_consents', 'interview_round_recordings', 'interview_rounds']);
+      if (path === 'marks') {
+        expect(Object.keys(res.body.counts).sort()).toEqual(['all', 'in-progress', 'reviewed', 'to-review']);
+        expect(res.body.counts.all).toBe(res.body.total);
+        expect(reads).toEqual([...rows, 'interview_rounds', 'interview_rounds', 'interview_rounds', 'interview_rounds']);
+      } else {
+        expect(res.body).not.toHaveProperty('counts');
+        expect(reads).toEqual([...rows, ...Array(5).fill('interview_rounds')]);
+      }
       expectNoSilentLimit();
     });
 
@@ -892,6 +917,7 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/me': ONE_RECORD,
   '/api/notes': ONE_CANDIDATE,
   '/api/notes/rounds/:roundId': "one round of one candidate: read through that candidate's index, and paged past the row cap",
+  '/api/notes/sessions/:sessionId': "one phone screening of one candidate: read through that candidate's index, and paged past the row cap",
   '/api/phone/calendar/slots': 'one IST day, capped at 400 live appointments with an explicit occupancy_truncated flag, and no id-list read',
   '/api/phone/engagements/:id': ONE_RECORD,
   '/api/phone/health': COUNTS_ONLY,

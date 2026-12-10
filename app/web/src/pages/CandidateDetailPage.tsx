@@ -14,6 +14,7 @@ import type {
   PhoneRescreenReason,
   PhoneScreeningCycle,
   PhoneScreeningsResponse,
+  ReviewMark,
 } from "../types";
 import { LiveCallPanel } from "../components/LiveCallPanel";
 import { LiveKitCallCard } from "../components/LiveKitCallCard";
@@ -56,6 +57,8 @@ import {
 import { CandidateHeadlineFacts } from "../components/talent/CandidateHeadlineFacts";
 import { IntakeBadge } from "../components/talent/ResumeReviewBadge";
 import { ExportReportButton } from "../components/talent/ExportReportButton";
+import { PhoneReviewMark } from "../components/review/PhoneReviewMark";
+import { sessionsCarryReviewMark } from "../lib/review-marks";
 import { headlineCallFacts } from "../components/talent/sessionLegs";
 import { latestScreeningAssessment } from "../lib/latest-screening-assessment";
 import { evidenceHoldReason, isEvidenceInsufficient } from "../lib/evidence-hold";
@@ -155,6 +158,15 @@ export function CandidateDetailPage() {
     setR1RoundsRead(true);
   }, []);
   const r1RoundsFailed = useCallback(() => setR1RoundsRead(true), []);
+  // 0171: the phone screening on screen (the Phone screening tab's picker), which the header's review
+  // mark follows, and the mark the API answered after a press.
+  const [reviewSessionId, setReviewSessionId] = useState<string | null>(null);
+  const takeReviewMark = useCallback((sessionId: string, mark: ReviewMark | null) => {
+    setDetail((current) => current && {
+      ...current,
+      sessions: current.sessions.map((session) => (session.id === sessionId ? { ...session, review_mark: mark } : session)),
+    });
+  }, []);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -513,6 +525,17 @@ export function CandidateDetailPage() {
             <StatusBadge tone={displayStatus.tone}>
               <span title={displayStatus.title}>{displayStatus.label}</span>
             </StatusBadge>
+            {/* 0171: "Mark reviewed" for the phone screening on screen, right after the status. */}
+            {tab === "phone" && (
+              <PhoneReviewMark
+                sessions={sessions}
+                sessionId={reviewSessionId}
+                defaultSessionId={latestAssessment?.session_id ?? null}
+                reviewerId={me.userId || null}
+                canMark={!shared && me.role !== "viewer"}
+                onChange={takeReviewMark}
+              />
+            )}
             {/* The tooltip's phone facts as visible text: why the cycle ended,
                 how often the phone was reached and when, for keyboard, touch
                 and screen-reader users too. */}
@@ -590,6 +613,13 @@ export function CandidateDetailPage() {
                   // Between a change of address and its read this page still holds the last
                   // candidate, and none of their figures may stand in the next one's header.
                   ratingsSlot={candidate.id === id ? ratingsSlot : null}
+                  onSelectedSessionChange={setReviewSessionId}
+                  initialSessionId={latestAssessment?.session_id ?? null}
+                  // 0171: Transcript | Notes, only on an API that answers phone notes (its sessions carry
+                  // review_mark). The rule of a note: no write for a viewer or a shared viewer.
+                  notes={sessionsCarryReviewMark(sessions)
+                    ? { reviewerId: me.userId || null, mayAdd: !shared && me.role !== "viewer" }
+                    : undefined}
                   // Mounted only while this is the open tab (and the Profile
                   // copy only while Profile is): one player on the page at a
                   // time, and switching tabs unmounts the <audio>, so nothing

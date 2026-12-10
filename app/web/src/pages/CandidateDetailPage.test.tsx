@@ -13,10 +13,12 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CandidateDetailPage } from './CandidateDetailPage';
 import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
-import { mockCandidateDetail, mockSessionDetail } from '../test/helpers';
+import { mockAssessment, mockCandidateDetail, mockSession, mockSessionDetail } from '../test/helpers';
 import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
 
 const mockApi = {
+  markPhoneReviewed: vi.fn(),
+  unmarkPhoneReviewed: vi.fn(),
   getCandidate: vi.fn(),
   // The Profile card shows the role a candidate applied for, which the detail
   // payload does not carry — the page resolves it from the roles list.
@@ -86,6 +88,9 @@ vi.mock('../api', () => ({
     getR1Availability: (...args: any[]) => mockApi.getR1Availability(...args),
     requestCandidatePhoneCall: (...args: any[]) => mockApi.requestCandidatePhoneCall(...args),
     releaseCandidatePhoneDuplicateHold: (...args: any[]) => mockApi.releaseCandidatePhoneDuplicateHold(...args),
+    markPhoneReviewed: (...args: any[]) => mockApi.markPhoneReviewed(...args),
+    unmarkPhoneReviewed: (...args: any[]) => mockApi.unmarkPhoneReviewed(...args),
+    listSessionNotes: vi.fn().mockResolvedValue({ notes: [] }),
   },
   ApiError: class extends Error {
     status: number;
@@ -1763,5 +1768,58 @@ describe('Ashby pipeline card on the Overview', () => {
     expect(within(region).queryAllByRole('button')).toHaveLength(0);
     expect(within(region).queryAllByRole('link')).toHaveLength(0);
     expect(region.querySelectorAll('button, a, input, select, textarea')).toHaveLength(0);
+  });
+});
+
+/**
+ * 0171, the session under review: the page's "Mark reviewed" acts on the session the Candidates list
+ * judges (the latest phone scorecard's), whatever the newest completed session is.
+ */
+describe('CandidateDetailPage: the review mark acts on the session the list judges', () => {
+  const session = (id: string, status: string, created_at: string) => ({ ...mockSession, id, status, mode: 'live', created_at, review_mark: null });
+  const scorecard = (id: string, session_id: string) => ({ ...mockAssessment, id, session_id });
+  const sends = async () => {
+    mockApi.markPhoneReviewed.mockResolvedValue({ review_mark: { reviewed_at: '2026-12-10T09:00:00.000Z', reviewed_by: 'u-admin' } });
+    renderDetailPage();
+    const mark = await screen.findByRole('button', { name: 'Mark reviewed' });
+    await userEvent.click(mark);
+    await waitFor(() => expect(mockApi.markPhoneReviewed).toHaveBeenCalledTimes(1));
+    return mockApi.markPhoneReviewed.mock.calls[0][0];
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.listRoles.mockResolvedValue([]);
+    mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
+    mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ok: true, enabled: true, cycles: [], current_cycle: null });
+    mockApi.getSession.mockResolvedValue(mockSessionDetail);
+  });
+
+  it('(a) marks an expired session the partial-scoring sweep scored, which the picker cannot show', async () => {
+    mockApi.getCandidate.mockResolvedValue({
+      ...mockCandidateDetail,
+      sessions: [session('s-newer', 'completed', '2026-06-03T00:00:00Z'), session('s-swept', 'expired', '2026-06-02T00:00:00Z')],
+      assessments: [scorecard('a-swept', 's-swept')],
+    });
+    expect(await sends()).toBe('s-swept');
+  });
+
+  it('(b) marks the older scored session, not a newer completed one whose scoring failed', async () => {
+    mockApi.getCandidate.mockResolvedValue({
+      ...mockCandidateDetail,
+      sessions: [session('s-unscored', 'completed', '2026-06-03T00:00:00Z'), session('s-scored', 'completed', '2026-06-02T00:00:00Z')],
+      assessments: [scorecard('a-scored', 's-scored')],
+    });
+    expect(await sends()).toBe('s-scored');
+  });
+
+  it('(c) marks an older session re-scored after the newer one', async () => {
+    mockApi.getCandidate.mockResolvedValue({
+      ...mockCandidateDetail,
+      sessions: [session('s-new', 'completed', '2026-06-03T00:00:00Z'), session('s-old', 'completed', '2026-06-02T00:00:00Z')],
+      // Newest first, as the API answers: the older session's re-score is the latest scorecard.
+      assessments: [scorecard('a-rescore', 's-old'), scorecard('a-new', 's-new')],
+    });
+    expect(await sends()).toBe('s-old');
   });
 });
