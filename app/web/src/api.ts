@@ -142,7 +142,13 @@ import type {
 } from './lib/ashby-stages';
 import { readIntegrityFrame, readIntegrityReviewSaved, readR1Integrity } from './lib/r1-integrity';
 import type { IntegrityDecision } from './lib/r1-integrity';
-import { r1MeetBookingsPath, readR1MeetBookings } from './lib/r1-meet-bookings';
+import {
+  r1MeetBookingsPath,
+  r1MeetStaffTrialBody,
+  r1MeetStaffTrialPath,
+  readR1MeetBookings,
+  readR1MeetStaffTrialAnswer,
+} from './lib/r1-meet-bookings';
 import type { R1MeetBookingsQuery } from './lib/r1-meet-bookings';
 
 export { ApiError };
@@ -366,6 +372,10 @@ export const api = {
       `/api/interview-rounds/${encodeURIComponent(roundId)}/integrity/flags/${encodeURIComponent(flagId)}/review`,
       { method: 'POST', body: JSON.stringify(body) },
     ).then(readIntegrityReviewSaved),
+  /** M044 S01, admin only: mark or unmark a Meet booking as a staff trial; answers the booking now. */
+  setR1MeetStaffTrial: (bookingId: string, staffTrial: boolean) =>
+    request<unknown>(r1MeetStaffTrialPath(bookingId), { method: 'PUT', body: r1MeetStaffTrialBody(staffTrial) })
+      .then(readR1MeetStaffTrialAnswer),
   cancelR1PendingReject: (roundId: string) =>
     request<R1CancelPendingRejectResponse>(
       `/api/interview-rounds/${encodeURIComponent(roundId)}/cancel-pending-reject`,

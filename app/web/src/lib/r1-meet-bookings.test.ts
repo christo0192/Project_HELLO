@@ -29,8 +29,14 @@ import {
   meetFiltersFrom,
   meetPublicBookingUrl,
   mergeMeetBookings,
+  meetStaffTrialState,
+  meetStaffTrialRefusalText,
+  meetVideoSourceText,
   r1MeetBookingsPath,
+  r1MeetStaffTrialBody,
+  r1MeetStaffTrialPath,
   readR1MeetBookings,
+  readR1MeetStaffTrialAnswer,
 } from './r1-meet-bookings';
 import type { R1MeetBooking, R1MeetBookingReason, R1MeetBookingSource, R1MeetBookingStatus } from './r1-meet-bookings';
 import { R1_BOOK_PATH } from './r1/r1-book-link';
@@ -50,6 +56,8 @@ function booking(over: Partial<R1MeetBooking> = {}): R1MeetBooking {
     updated_at: '2026-11-21T06:15:00.000Z',
     version: 1,
     source: 'ashby',
+    staff_trial: false,
+    video_source: null,
     ...over,
   };
 }
@@ -313,7 +321,7 @@ function expectMalformed(value: unknown): void {
 
 const FIELDS = [
   'id', 'candidate_id', 'round_id', 'status', 'reason', 'start_at', 'end_at', 'created_at', 'updated_at', 'version',
-  'source',
+  'source', 'staff_trial', 'video_source',
 ];
 
 const without = (field: string): Record<string, unknown> => {
@@ -359,7 +367,74 @@ describe('the reader', () => {
     expect(read.bookings.map((each) => each.source)).toEqual(['ashby', 'public_page']);
   });
 
-  it('copies the eleven fields and nothing else', () => {
+  it('(M044 S01) reads staff_trial and video_source; an older API that sends neither reads as not said', () => {
+    const marked = booking({ staff_trial: true, video_source: 'candidate' });
+    expect(readR1MeetBookings(body({ bookings: [marked] })).bookings).toEqual([marked]);
+    const { staff_trial: _trial, video_source: _video, ...older } = booking();
+    expect(readR1MeetBookings(body({ bookings: [older] })).bookings).toEqual([booking({ staff_trial: null, video_source: null })]);
+    // A source this page does not know reads as not said, and is never printed.
+    expect(readR1MeetBookings(body({ bookings: [{ ...booking(), video_source: 'composite' }] })).bookings[0].video_source).toBeNull();
+  });
+
+  it.each([
+    ['staff_trial as text', { staff_trial: 'true' }],
+    ['staff_trial as null', { staff_trial: null }],
+    ['staff_trial as a number', { staff_trial: 1 }],
+    ['video_source as a number', { video_source: 1 }],
+    ['video_source as an object', { video_source: {} }],
+  ])('refuses %s', (_name, over) => {
+    expect(() => readR1MeetBookings(body({ bookings: [{ ...booking(), ...over }] }))).toThrow(/r1_meet_bookings_malformed/);
+  });
+
+  it('reads the staff-trial answer like a row, and refuses one that does not say the marker', () => {
+    const answer = { ...booking({ status: 'pending', staff_trial: true }), changed: true, bot_replaced: true };
+    expect(readR1MeetStaffTrialAnswer(answer)).toEqual({ booking: booking({ status: 'pending', staff_trial: true }), bot_replaced: true });
+    // An API that does not say bot_replaced: false.
+    expect(readR1MeetStaffTrialAnswer(booking()).bot_replaced).toBe(false);
+    expect(() => readR1MeetStaffTrialAnswer({ ...booking(), bot_replaced: 'yes' })).toThrow(/r1_meet_bookings_malformed/);
+    const { staff_trial: _trial, ...silent } = booking();
+    expect(() => readR1MeetStaffTrialAnswer(silent)).toThrow(/r1_meet_bookings_malformed/);
+    expect(() => readR1MeetStaffTrialAnswer(null)).toThrow(/r1_meet_bookings_malformed/);
+  });
+
+  it('the staff-trial request: its path under the bookings path, and exactly its body', () => {
+    expect(r1MeetStaffTrialPath('11111111-1111-4111-8111-111111111111')).toBe(
+      '/api/interview-rounds/meet-bookings/11111111-1111-4111-8111-111111111111/staff-trial',
+    );
+    expect(r1MeetStaffTrialPath('a/b')).toBe('/api/interview-rounds/meet-bookings/a%2Fb/staff-trial');
+    expect(r1MeetStaffTrialBody(true)).toBe('{"staff_trial":true}');
+    expect(r1MeetStaffTrialBody(false)).toBe('{"staff_trial":false}');
+  });
+
+  it('says when the marker can change, what the bot records and why a change was refused', () => {
+    const start = '2026-11-24T09:00:00.000Z';
+    const at = (minutesBefore: number) => Date.parse(start) - minutesBefore * 60_000;
+    for (const status of ['pending', 'unmatched_application', 'unmapped_scheduler', 'blocked']) {
+      expect(meetStaffTrialState({ status, staff_trial: false, start_at: start }, at(5)), status).toEqual({ kind: 'open' });
+      expect(meetStaffTrialState({ status, staff_trial: null, start_at: start }, at(60)), `${status}, not said`).toEqual({ kind: 'unknown' });
+    }
+    expect(meetStaffTrialState({ status: 'bot_scheduled', staff_trial: false, start_at: start }, at(31))).toEqual({ kind: 'scheduled' });
+    expect(meetStaffTrialState({ status: 'bot_scheduled', staff_trial: false, start_at: start }, at(30))).toEqual({
+      kind: 'locked', reason: 'The interview is about to start.',
+    });
+    for (const status of ['bot_joining', 'human_present', 'in_call']) {
+      expect(meetStaffTrialState({ status, staff_trial: true, start_at: start }, at(60)), status).toEqual({ kind: 'locked', reason: 'The interview has started.' });
+    }
+    for (const status of ['completed', 'cancelled', 'failed', 'drained']) {
+      expect(meetStaffTrialState({ status, staff_trial: true, start_at: start }, at(60)), status).toEqual({ kind: 'locked', reason: 'This booking is finished.' });
+    }
+    expect(meetStaffTrialState({ status: 'new', staff_trial: true, start_at: start }, at(60))).toEqual({
+      kind: 'locked', reason: 'This booking cannot change now.',
+    });
+    expect(meetVideoSourceText('candidate')).toBe('Video shows the candidate only');
+    expect(meetVideoSourceText('speaker')).toBe('Video shows the usual speaker view');
+    expect(meetVideoSourceText(null)).toBeNull();
+    expect(meetStaffTrialRefusalText(409)).toMatch(/can no longer change/);
+    expect(meetStaffTrialRefusalText(403)).toBe('Only admins can change this.');
+    expect(meetStaffTrialRefusalText(500)).toBeNull();
+  });
+
+  it('copies the thirteen fields and nothing else', () => {
     const poisoned = Object.assign(booking(), {
       meet_url: 'https://example.test/poison',
       recall_bot_id: 'poison',
@@ -405,7 +480,9 @@ describe('the reader', () => {
     ['null', null],
     ['text', 'booking'],
     ['a list', []],
-    ...FIELDS.map((field) => [`no ${field}`, without(field)] as const),
+    // The two of M044 S01 may be absent (an API older than this page): read above as not said.
+    ...FIELDS.filter((field) => field !== 'staff_trial' && field !== 'video_source')
+      .map((field) => [`no ${field}`, without(field)] as const),
     ['an id that is not a uuid', { ...booking(), id: '../poison' }],
     ['an id with text around the uuid', { ...booking(), id: `${booking().id}/x` }],
     ['a null id', { ...booking(), id: null }],
@@ -751,10 +828,10 @@ describe('the vocabularies agree with the API document', () => {
     expect(api.status).toHaveLength(12);
     expect(api.reason).toHaveLength(35);
     expect(api.source).toEqual(['ashby', 'public_page']);
-    expect(api.fields).toHaveLength(11);
+    expect(api.fields).toHaveLength(13);
     expect(new Set(api.status).size).toBe(12);
     expect(new Set(api.reason).size).toBe(35);
-    expect(new Set(api.fields).size).toBe(11);
+    expect(new Set(api.fields).size).toBe(13);
     const block = pathBlock(openapi).join('\n');
     expect(block).toContain('operationId: listR1MeetBookings');
     expect(block).not.toContain('operationId: getR1MeetBooking\n');
@@ -793,7 +870,7 @@ describe('the vocabularies agree with the API document', () => {
     ['renames a reason', 'reason', (block: string) => block.replace('no_show, admission_refused', 'nobody_came, admission_refused')],
     ['gains a source', 'source', (block: string) => block.replace('[ashby, public_page]', '[ashby, public_page, csv]')],
     ['drops a source', 'source', (block: string) => block.replace('[ashby, public_page]', '[ashby]')],
-    ['gains a field', 'fields', (block: string) => block.replace('version, source]', 'version, source, meet_url]')],
+    ['gains a field', 'fields', (block: string) => block.replace('source, staff_trial, video_source]', 'source, staff_trial, video_source, meet_url]')],
     ['drops a field', 'fields', (block: string) => block.replace('required: [id, candidate_id, round_id,', 'required: [id, candidate_id,')],
     ['renames a parameter', 'queryParameters', (block: string) => block.replace('- name: limit', '- name: page_size')],
     ['renames the frame', 'frame', (block: string) => block.replace('required: [meet_enabled, bookings, next_cursor]', 'required: [meet_on, bookings, next_cursor]')],

@@ -802,7 +802,9 @@ describe('OpenAPI document integrity', () => {
     // 0171 (review marks) adds THREE paths: GET /api/notes/sessions/{sessionId} (a phone screening's notes,
     //   NoteListResponse), and PUT + DELETE on /api/review-marks/phone/{sessionId} and on
     //   /api/review-marks/r1/{roundId} (inline bodies, no new schema). 207 + 3 = 210.
-    expect(Object.keys(paths).length).toBe(210);
+    // 0172 (M044 S01, dark) adds ONE admin write: PUT /api/interview-rounds/meet-bookings/{id}/staff-trial
+    //   (the staff-trial marker; inline bodies, no new schema). 210 + 1 = 211.
+    expect(Object.keys(paths).length).toBe(211);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

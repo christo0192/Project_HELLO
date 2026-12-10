@@ -5097,6 +5097,122 @@ Log lines (all `r1_meet_video_*`, closed words only):
 | `r1_meet_video_create_rejected` | category, `http_status` | The video create was refused; the bot was created without video. |
 | `r1_meet_video_switch_invalid` | none | The switch holds a value that is neither on nor off: treated as off. |
 
+### Meet video: the candidate-only picture (migration 0172, M044 S01, dark)
+
+Owner, 2026-12-10: the stored Meet video must show only the candidate (and their screen share, with
+their face still visible), never Lexy's picture. Her voice stays in the video. This first slice lets
+staff try it on their own bookings before any real candidate gets it. With nothing set, nothing
+changes: every bot is created with exactly the body above.
+
+- **The two settings** (API, read when a bot is created, only while `R1_MEET_VIDEO_ENABLED` is on):
+
+  | Setting | Value | What a NEW bot records |
+  |---|---|---|
+  | `R1_MEET_VIDEO_SOURCE` | unset, blank, `speaker` | Today's video: Recall's active-speaker layout (`speaker_view`). Byte for byte today's create body. |
+  | | `staff` | The candidate-only video, but only for a booking an admin marked as a staff trial. Every other booking: today's. |
+  | | `candidate` | The candidate-only video for every booking. Not for now: real candidates only after the owner says so. |
+  | | anything else | Today's (`speaker`), plus one alert `r1_meet_video_source_invalid` per bot created. |
+  | `R1_MEET_SCREENSHARE_LAYOUT` | unset, blank, `beside` | While the candidate shares their screen, their camera sits beside it (never covers it). |
+  | | `overlap` | Their camera sits over a corner of the shared screen (Recall's own default). |
+  | | anything else | `beside`, plus one alert `r1_meet_screenshare_layout_invalid` (only when the candidate-only body is sent). |
+
+  ```powershell
+  fly secrets set R1_MEET_VIDEO_SOURCE=staff -a <api app>
+  ```
+
+- **What "candidate-only" asks Recall for.** Today's video body with three changes:
+  `video_mixed_layout: gallery_view_v2` (built from the participants' own camera streams, and the bot's
+  picture is never one of them), `video_mixed_participant_video_when_screenshare` (`beside` or
+  `overlap`), and `video_separate_mp4: {}` (one small file per participant, kept for a later slice).
+  Everything else is today's: the mixed MP4, Lexy's audio, 48 hours at Recall, the participant events,
+  recording from when a person joins, the `web_4_core` bot. After the call the recording lane copies
+  the mixed MP4 exactly as today (`r1/<round>/<session>/meet-video.mp4`) and then deletes the bot's
+  media at Recall with `delete_media`, which removes Recall's separate per-participant files too.
+- **The staff-trial marker.** On the Meet bookings page (`/interviews/meet-bookings`), admins see a
+  "Staff trial" switch on each booking. It is audited once per real change (`audit_events`, action
+  `resource_update`, target type `r1_meet_booking_staff_trial`, the booking id, the new value and
+  whether the bot was replaced). Viewers and interviewers do not see it.
+  - **No bot yet** (Booked, Blocked, "No matching candidate", "Scheduler not matched"): the marker is
+    stored; the bot reads it when it is created.
+  - **Bot scheduled, not yet sent to the call** ("Lexy scheduled"), more than 30 minutes before the
+    slot (the public move's cutoff, `R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES`): with
+    `R1_MEET_VIDEO_SOURCE=staff` and video on, a change that alters what that bot records REPLACES it,
+    with the same steps a candidate's move uses: one GET and the DELETE of the bot (only if Recall has
+    not dispatched it), `set_bot('replace')` (a new generation, so the next create has a new
+    Idempotency-Key), the marker on the new generation, then the `ensure_bot` job, which creates the
+    next bot from the booking as it now is. The page says "Saving… the interview bot may be replaced."
+    and then "The interview bot is being replaced with one that records as chosen."; the row reads
+    Booked until the new bot is attached, then "Lexy scheduled" with "Video shows the candidate only".
+    With any other setting (`speaker`, `candidate`, unset, video off) only the marker is stored and
+    the bot is left alone.
+  - **Locked** (the switch is disabled with its reason; the API answers 409 `staff_trial_locked` with
+    `reason`): within 30 minutes of the slot ("The interview is about to start.", `starting_soon`),
+    Recall has already dispatched the bot or the interview is under way (`bot_dispatched`), the
+    booking is over (`finished`), another change came first (`booking_changed`), or no generation is
+    left (`no_generation`). Nothing changes.
+  - **To run a staff trial**: set `R1_MEET_VIDEO_SOURCE=staff`, book the staff call as usual (at least
+    an hour ahead is comfortable), switch "Staff trial" on, and check the cell says "Video shows the
+    candidate only" once the bot is back to "Lexy scheduled".
+  - **If the replace fails part-way** the interview is never lost, and the page shows the truth:
+    Recall unreachable before anything was removed = the old bot and marker stay (the switch says the
+    general error); the DELETE's reply lost = one confirming GET, and if the bot is gone the booking
+    is replaced and a new bot queued that follows the marker as it was (the switch stays as it was;
+    the new bot shows "Video shows the usual speaker view"); the marker could not be written after the
+    replace = the same; another change came first = 409, and the next bot is still queued; the queue
+    unreachable after the marker = the change stands and maintenance re-drives the booking within
+    about 10 minutes (it stays Booked until then). Each failure logs one
+    `r1_meet_staff_trial_replace_failed` line naming the step.
+- **What the booking records.** `r1_meet_bookings.video_source`: `candidate` only when Recall accepted
+  the candidate-only body; `speaker` for today's body, after a fallback, or for a bot without video;
+  null for bookings from before 0172. Written in the same step that attaches the bot.
+- **If Recall refuses the candidate-only body.** For its BODY (400 or another permanent 4xx, as for
+  the `-nv` rule above): the bot is created again at once with today's exact video body under its own
+  Idempotency-Key `<key>-base`, and one alert `r1_meet_integrity_create_rejected` is logged (Recall's
+  category and status only). Only if that is refused too does the existing no-video `<key>-nv` step
+  follow (alert `r1_meet_video_create_rejected`). The interview is never lost: each key is its own
+  space, so a retry reaches the same keys in the same order and Recall answers the bot it already made.
+  A transient answer (429, 5xx, timeout) is retried later with the same body, as today.
+- **Rollback.** Unset the setting (or set `speaker`); only bots created afterwards change:
+
+  ```powershell
+  fly secrets unset R1_MEET_VIDEO_SOURCE -a <api app>
+  ```
+
+  Bots already created keep what they were created with; their videos are still copied and deleted at
+  Recall as usual. Unmarking a booking is the same switch on the page (only while it has no bot).
+
+**Staff spike call checklist** (one or more staff calls with `R1_MEET_VIDEO_SOURCE=staff`, each on a
+marked booking whose cell says "Video shows the candidate only"):
+
+1. In the call: the staff "candidate" joins with the camera on, talks, shares a screen (a code editor
+   or a document) for at least a minute, then turns the camera off for about 20 seconds and back on.
+   Try `beside` on one call and `overlap` on another if both are wanted.
+2. After the call, open the stored video on the R1 review page (or download it as usual) and check:
+   - the one-person picture fills the frame (no large black bands, no small tile in a corner);
+   - Lexy's tile is absent from start to end, and her voice is still heard;
+   - with `beside`: the shared screen and the camera side by side, the screen text readable, the face
+     still visible; with `overlap`: whether the camera covers anything that matters;
+   - camera off: what Recall shows (expected: the participant's name on black, never Lexy's picture);
+   - the stored file's size and height (the `r1_meet_video_stored` log line's buckets) against a
+     `speaker` call of the same length.
+3. Compare the tile health report (`screening_v2.r1_meet_tile_reports`, the booking's row) with a
+   recent `speaker` call: `frame_ms_max`, `quality_max`, `gov_drops`, `cores`, and the audio numbers
+   (`audio_loss_x100`, `audio_conceal_x100`). The bot also composes the video, so a worse tile here
+   means the bot is working harder.
+4. Confirm the copy finished (`interview_round_meet_videos.status = 'ready'`) and that the Recall media
+   was deleted (`recall_media_deleted_at` set): that one delete removes Recall's separate files too.
+5. Write down what was seen for the owner. Real candidates stay on `speaker` until the owner decides.
+
+Log lines (closed words only):
+
+| `error_category` | `error_type` | Meaning |
+|---|---|---|
+| `r1_meet_video_source_invalid` | none | `R1_MEET_VIDEO_SOURCE` is not speaker, staff or candidate: treated as speaker. |
+| `r1_meet_screenshare_layout_invalid` | none | `R1_MEET_SCREENSHARE_LAYOUT` is not beside or overlap: treated as beside. |
+| `r1_meet_integrity_create_rejected` | category, `http_status` | Recall refused the candidate-only body; today's body was sent under `<key>-base`. |
+| `r1_meet_staff_trial_bot_replaced` (info) | `marked` / `unmarked` | A staff-trial change replaced a scheduled bot; the next one is queued. |
+| `r1_meet_staff_trial_replace_failed` | `release_failed`, `release_uncertain`, `replace_refused`, `marker_not_written`, `enqueue_failed`, `recovered`, `recovery_failed` | A step of that replace failed; see "If the replace fails part-way". |
+
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 
 Owner, 2026-12-03: the tile Lexy shows as her camera in Google Meet is the approved "V1 reworked"
@@ -5525,6 +5641,82 @@ without the behaviour if the first real calls show a problem.
   the two secrets is safe: worker off ignores the attributes, worker on with the API off receives none
   and so pauses nobody. Migration 0159 stays (its outcome and reason are only ever written by this
   feature).
+
+### Meet: Lexy's integrity lines, the worker side (R1_MEET_INTEGRITY on the voice app, OFF by default)
+
+M044. The watcher app sees the candidate's camera and audio and the API decides, call by call,
+whether Lexy should say one calm line about what it saw (for example "I notice I can no longer see
+you on camera. Please make sure your face is in view, and let us carry on."). This section is only
+about what the voice worker does with that request. The lines are fixed in code
+(`app/voice-livekit/r1_meet_integrity.py`, the same text as the API's copy; a parity test reads
+`app/voice-livekit/tests/fixtures/r1_meet_integrity_lines.json`). Meet rounds only: the browser
+interview and the phone bot never have this. Nothing here changes a status, a score or a verdict.
+
+- **The switch.** `R1_MEET_INTEGRITY` on the voice app is only a kill switch:
+  - unset, blank or `off`: OFF (the default). The worker reads nothing, says nothing and logs
+    nothing, whatever the API sends.
+  - `on`: the worker does what the API asks. The API decides whether a call gets spoken lines
+    (`say`) or log lines only (`log`); the voice app has no `observe` value of its own.
+  - anything else: OFF, plus one alert `r1_meet_integrity_switch_invalid` (the value is never logged).
+  A session already running keeps the value it started with.
+- **How the request arrives.** The API sets one participant attribute per rule on the Meet bridge
+  participant: `r1_meet_int_<rule>` = `ask:<flag>:<time>:<say|log>` or `clear:<flag>:<time>`. The
+  newest time wins; a value the worker cannot read is ignored and counted.
+- **When she speaks (`say`).** Only when all of these hold:
+  - the phase allows it: the icebreaker and the wrap-up allow every rule; the briefing
+    (`transition`) allows every rule except the head, eye and lip rules (her tile shows the card the
+    candidate is reading); the mock call allows only "no face", "someone else in view", "someone
+    joined" and "another voice", said in Lexy's own voice; during the opening, an aside or the mock
+    call's exit line the request waits; it is never said in the closing;
+  - not during the camera or microphone pause, and not while the candidate is away: a request then,
+    or one still waiting when such a pause starts, is dropped (`paused`); the pause always wins;
+  - the camera is not known to be off;
+  - a quiet moment: she is not speaking or thinking, no reply is open or being decided (4 s after the
+    candidate's last turn), the candidate is not mid-sentence and has been quiet for 1.2 s.
+  If the API clears the request first, she says nothing. With no quiet moment within 45 s the
+  request is dropped.
+- **Hard caps (whatever the API asks).** At most 4 lines per interview; each at least 90 s after the
+  previous one ended; none in the last 60 s of the session clock or of the wrap-up; the routine-check
+  line (the four "same person" rules share it) at most once per interview.
+- **After the line.** The candidate's reply is kept out of the interview: its transcript row is
+  written, but it gets no AI reply, no model ever reads it, and the scoring is told its row numbers.
+  The wait for a reply ends 1.5 s after their reply, or after 6 s of silence, or at 45 s at most (a
+  sentence in progress is never cut). For the routine check, a first "Okay." is not taken as the
+  reply (the name usually follows the head turn). If they ask back ("Why?", "Sorry?", "What is this
+  for?"), she answers once: "It is just a routine part of the interview, nothing to worry about. Let
+  us carry on." Nothing further is answered. Then "Thank you." if they replied, and she asks the
+  question she was on again (in the mock call the learner repeats her last line in her own voice).
+  The phase never changes and nothing pauses. In the mock call the intervention's seconds do not
+  count against the twenty minutes (as with an aside); in the briefing they do not count against the
+  wait for "ready"; in the icebreaker and the wrap-up the clocks run on.
+- **The record.** After each request is settled the worker posts
+  `POST /api/internal/r1/integrity/v1/intervention` with its existing worker credential (the one the
+  recording routes accept; no new secret): outcome `spoken`, `cleared_first`, `no_clean_point`, `cap`,
+  `phase_blocked`, `paused` or `observe_only`. It runs in the background, at most 3 tries, and a
+  failure never touches the interview.
+- **Logs (closed words only, never speech, a name, an id or a time).**
+
+| `error_type` | `error_category` | Meaning |
+|---|---|---|
+| `r1_meet_integrity_ask` | the rule | A `say` request arrived. |
+| `r1_meet_integrity_would_speak` | the rule | A `log` request: nothing said. |
+| `r1_meet_integrity_line` | the rule (`option_count` = lines so far) | She said the line. |
+| `r1_meet_integrity_neutral` | the rule | She answered a question back. |
+| `r1_meet_integrity_window` | `reply`, `silence`, `max`, `stop`, `departed`, `pause` | How the wait for a reply ended (`option_count` = replies held, `duration_sec`). |
+| `r1_meet_integrity_resolved` | `<rule>:<outcome>` | How a request was settled. |
+| `r1_meet_integrity_reported` / `r1_meet_integrity_post_failed` | the outcome / `rejected`, `retry_exhausted`, `network`, `timeout`, `no_secret`, `bad_url`, `no_session` | The post to the API. |
+| `r1_meet_integrity_ignored` | `malformed`, `unknown_rule` | A value the worker could not use (`option_count` = how many so far). |
+| `r1_meet_integrity_switch_invalid` | none | The switch holds an unknown value: off. |
+
+- **Kill switch (the owner runs it).** The worker first, which stops every line in new sessions at
+  once whatever the API does:
+
+  ```powershell
+  fly secrets set R1_MEET_INTEGRITY=off -a project-hello-voice
+  ```
+
+  Then the API switch (`R1_MEET_INTEGRITY=off` on `project-hello-api`) to stop the requests too.
+  Either order is safe: worker off ignores every request; worker on with the API off receives none.
 
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 

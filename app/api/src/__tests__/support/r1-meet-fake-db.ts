@@ -903,6 +903,9 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
         public_request_id: null,
         manage_token_digest: null,
         move_count: 0,
+        // 0172 (M044 S01) at its column defaults.
+        staff_trial: false,
+        video_source: null,
       };
       tables.r1_meet_bookings.push(row);
     }
@@ -1037,7 +1040,14 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
       else if (!roundLiveAt(findRound(b.round_id), now)) answer = 'round_not_live';
       else if (tables.r1_meet_bookings.some((o) => o.recall_bot_id === botId && o.id !== b.id)) answer = 'bot_in_use';
       else {
-        Object.assign(b, { recall_bot_id: botId, status: 'bot_scheduled', reason: 'eligible', updated_at: iso(now) });
+        // 0172: every attach writes video_source (null when the caller did not say).
+        Object.assign(b, {
+          recall_bot_id: botId,
+          video_source: a.p_video_source ?? null,
+          status: 'bot_scheduled',
+          reason: 'eligible',
+          updated_at: iso(now),
+        });
         answer = 'ok';
       }
     } else if (a.p_action === 'rotate_key') {
@@ -1954,6 +1964,9 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     public_request_id: null,
     manage_token_digest: null,
     move_count: 0,
+    // 0172 (M044 S01) at its column defaults.
+    staff_trial: false,
+    video_source: null,
   });
 
   const commit = (work: () => void): void => {

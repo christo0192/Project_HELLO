@@ -228,6 +228,8 @@ language sql as $$
     -- missing key NULL rather than the default, so this Ashby row spells their Ashby values out.
     'source', 'ashby',
     'move_count', 0,
+    -- 0172 (M044 S01) added staff_trial, NOT NULL with a default, spelled out for the same reason.
+    'staff_trial', false,
     'created_at', '2026-12-01T04:00:00+00:00',
     'updated_at', '2026-12-01T04:00:00+00:00')
 $$;
@@ -2505,7 +2507,8 @@ begin
   foreach fn in array array[
     'screening_v2.r1_meet_reschedule_booking(uuid, integer, timestamptz, timestamptz, text, timestamptz, integer, timestamptz)',
     'screening_v2.r1_meet_cancel_booking(uuid, text, timestamptz)',
-    'screening_v2.r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz)',
+    -- 0172 (M044 S01) added p_video_source text default null as the last parameter.
+    'screening_v2.r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz, text)',
     'screening_v2.r1_meet_transition_booking(uuid, text, text, text, timestamptz)',
     'screening_v2.r1_meet_bind_session(uuid, uuid, timestamptz)'
   ] loop
@@ -3779,7 +3782,8 @@ declare
     'screening_v2.r1_meet_create_round_from_ashby(uuid, text, text, text, text, text, timestamptz, timestamptz, text, timestamptz, timestamptz, uuid, text, integer, timestamptz)',
     'screening_v2.r1_meet_reschedule_booking(uuid, integer, timestamptz, timestamptz, text, timestamptz, integer, timestamptz)',
     'screening_v2.r1_meet_cancel_booking(uuid, text, timestamptz)',
-    'screening_v2.r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz)',
+    -- 0172 (M044 S01) added p_video_source text default null as the last parameter.
+    'screening_v2.r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz, text)',
     'screening_v2.r1_meet_transition_booking(uuid, text, text, text, timestamptz)',
     'screening_v2.r1_meet_bind_session(uuid, uuid, timestamptz)',
     'screening_v2.r1_meet_arm_ticket(uuid, text, timestamptz, timestamptz, timestamptz)',
@@ -3912,6 +3916,126 @@ begin
     not exists (select 1 from screening_v2.r1_meet_receipts x where x.dedupe_key in ('msg_t4d-privilege'))
     and not exists (select 1 from screening_v2.r1_meet_bookings x
                      where x.ashby_interview_event_id = _r1_meet_tests.id(20, 390)));
+end;
+$$;
+
+-- =============================================================================================
+-- T5. 0172 (M044 S01): staff_trial, video_source and r1_meet_set_bot's p_video_source.
+-- =============================================================================================
+do $$
+declare
+  p_now constant timestamptz := '2026-12-01 04:00:00+00';
+  bot_a constant uuid := _r1_meet_tests.id(30, 4401);
+  bot_b constant uuid := _r1_meet_tests.id(30, 4402);
+  bot_c constant uuid := _r1_meet_tests.id(30, 4403);
+  b uuid;
+  b2 uuid;
+  res jsonb;
+  v text;
+  n integer;
+  bk screening_v2.r1_meet_bookings%rowtype;
+begin
+  -- The two columns, as 0172 declares them.
+  select string_agg(x.column_name || ':' || x.data_type || ':' || x.is_nullable || ':'
+                    || coalesce(x.column_default, '-'), ',' order by x.column_name)
+    into v
+    from information_schema.columns x
+   where x.table_schema = 'screening_v2' and x.table_name = 'r1_meet_bookings'
+     and x.column_name in ('staff_trial', 'video_source');
+  perform _r1_meet_tests.assert('T5 staff_trial boolean not null default false; video_source text null',
+    v = 'staff_trial:boolean:NO:false,video_source:text:YES:-', v);
+
+  -- A booking written without the new columns (every writer before 0172): not a trial, not said.
+  b := _r1_meet_tests.pending_booking(440);
+  select * into bk from screening_v2.r1_meet_bookings x where x.id = b;
+  perform _r1_meet_tests.assert('T5 a booking made by the create RPC: staff_trial false, video_source null',
+    bk.staff_trial = false and bk.video_source is null);
+
+  -- The closed list of video_source; null is allowed.
+  perform _r1_meet_tests.raises('T5 video_source outside speaker | candidate',
+    format('update screening_v2.r1_meet_bookings set video_source = %L where id = %L', 'gallery', b), '23514');
+  perform _r1_meet_tests.raises('T5 video_source is case-sensitive',
+    format('update screening_v2.r1_meet_bookings set video_source = %L where id = %L', 'Candidate', b), '23514');
+  perform _r1_meet_tests.raises('T5 staff_trial cannot be null',
+    format('update screening_v2.r1_meet_bookings set staff_trial = null where id = %L', b), '23502');
+
+  -- The API's staff-trial write: one conditional UPDATE, only while the booking has no bot.
+  update screening_v2.r1_meet_bookings
+     set staff_trial = true
+   where id = b and status in ('pending', 'unmatched_application', 'unmapped_scheduler', 'blocked')
+     and recall_bot_id is null;
+  get diagnostics n = row_count;
+  select * into bk from screening_v2.r1_meet_bookings x where x.id = b;
+  perform _r1_meet_tests.assert('T5 a pending, bot-less booking is marked; status, generation and updated_at untouched',
+    n = 1 and bk.staff_trial = true and bk.status = 'pending' and bk.version = 0 and bk.key_attempt = 0
+    and bk.updated_at = '2026-12-01T04:00:00+00:00');
+
+  -- attach with p_video_source stores it, with the same answer as before 0172.
+  res := screening_v2.r1_meet_set_bot(b, 'attach', 0, 0, bot_a, p_now, 'candidate');
+  select * into bk from screening_v2.r1_meet_bookings x where x.id = b;
+  perform _r1_meet_tests.assert('T5 attach with p_video_source candidate: ok, stored with the bot',
+    res = jsonb_build_object('status', 'ok', 'booking_id', b, 'version', 0, 'key_attempt', 0,
+                             'booking_status', 'bot_scheduled')
+    and bk.recall_bot_id = bot_a and bk.video_source = 'candidate', res::text);
+
+  -- Once the booking holds a bot, the staff-trial write changes nothing.
+  update screening_v2.r1_meet_bookings
+     set staff_trial = false
+   where id = b and status in ('pending', 'unmatched_application', 'unmapped_scheduler', 'blocked')
+     and recall_bot_id is null;
+  get diagnostics n = row_count;
+  perform _r1_meet_tests.assert('T5 a booking holding a bot is not unmarked',
+    n = 0 and (select x.staff_trial from screening_v2.r1_meet_bookings x where x.id = b));
+
+  -- duplicate writes nothing, whatever p_video_source says.
+  res := screening_v2.r1_meet_set_bot(b, 'attach', 0, 0, bot_a, p_now, 'speaker');
+  perform _r1_meet_tests.assert('T5 the same bot again: duplicate, video_source unchanged',
+    res ->> 'status' = 'duplicate'
+    and (select x.video_source from screening_v2.r1_meet_bookings x where x.id = b) = 'candidate', res::text);
+
+  -- replace never reads it: the value stays until the next bot is attached, which overwrites it.
+  res := screening_v2.r1_meet_set_bot(b, 'replace', 0, 0, null, p_now, 'speaker');
+  select * into bk from screening_v2.r1_meet_bookings x where x.id = b;
+  perform _r1_meet_tests.assert('T5 replace: a new generation; video_source kept until the next attach',
+    res ->> 'status' = 'ok' and bk.version = 1 and bk.recall_bot_id is null and bk.video_source = 'candidate',
+    res::text);
+  res := screening_v2.r1_meet_set_bot(b, 'attach', 1, 0, bot_b, p_now, 'speaker');
+  select * into bk from screening_v2.r1_meet_bookings x where x.id = b;
+  perform _r1_meet_tests.assert('T5 the next attach overwrites it (speaker)',
+    res ->> 'status' = 'ok' and bk.recall_bot_id = bot_b and bk.video_source = 'speaker', res::text);
+
+  -- An older API (six positional or named arguments, no p_video_source): attach stores null.
+  b2 := _r1_meet_tests.pending_booking(441);
+  update screening_v2.r1_meet_bookings set video_source = 'speaker' where id = b2;
+  res := screening_v2.r1_meet_set_bot(b2, 'attach', 0, 0, bot_c, p_now);
+  select * into bk from screening_v2.r1_meet_bookings x where x.id = b2;
+  perform _r1_meet_tests.assert('T5 attach without p_video_source (an older API): ok, video_source null',
+    res ->> 'status' = 'ok' and bk.recall_bot_id = bot_c and bk.video_source is null, res::text);
+
+  -- A value outside the closed list is refused by the column, and nothing is attached.
+  b2 := _r1_meet_tests.pending_booking(442);
+  perform _r1_meet_tests.raises('T5 attach with an unknown p_video_source is refused (23514)',
+    format('select screening_v2.r1_meet_set_bot(%L, %L, 0, 0, %L, %L, %L)', b2, 'attach',
+           _r1_meet_tests.id(30, 4404), p_now, 'gallery'), '23514');
+  perform _r1_meet_tests.assert('T5 ... and the booking is still pending with no bot',
+    (select x.status = 'pending' and x.recall_bot_id is null and x.video_source is null
+       from screening_v2.r1_meet_bookings x where x.id = b2));
+
+  -- rotate_key and release never read it.
+  res := screening_v2.r1_meet_set_bot(b2, 'rotate_key', 0, 0, null, p_now, 'candidate');
+  perform _r1_meet_tests.assert('T5 rotate_key ignores p_video_source',
+    res ->> 'status' = 'ok'
+    and (select x.video_source is null from screening_v2.r1_meet_bookings x where x.id = b2), res::text);
+
+  -- Exactly one r1_meet_set_bot: 0142's six-argument one is gone, the new one keeps the posture.
+  perform _r1_meet_tests.assert('T5 one r1_meet_set_bot, with seven arguments',
+    (select count(*) from pg_proc x join pg_namespace s on s.oid = x.pronamespace
+      where s.nspname = 'screening_v2' and x.proname = 'r1_meet_set_bot') = 1
+    and to_regprocedure('screening_v2.r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz)') is null
+    and to_regprocedure('screening_v2.r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz, text)') is not null);
+  perform _r1_meet_tests.assert('T5 p_video_source defaults to null',
+    (select pg_get_function_arguments(x.oid) like '%p_video_source text DEFAULT NULL%'
+       from pg_proc x where x.oid = 'screening_v2.r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz, text)'::regprocedure));
 end;
 $$;
 

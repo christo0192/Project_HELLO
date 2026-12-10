@@ -498,6 +498,18 @@ describe('Layout: the desk and the sheet', () => {
     expect(aside).toHaveClass('w-[232px]', 'bg-surface-tertiary', 'lg:sticky', 'lg:top-0', 'lg:h-[calc(100vh/var(--app-zoom,1))]');
   });
 
+  it('is sidebar B on a wide screen: 212px, its brand without the scope line, groups 20px apart (owner, 2026-12-10)', () => {
+    renderLayout();
+    const aside = document.getElementById('app-sidebar')!;
+    // The drawer under 1024px keeps its 232px; only the pill reaches it.
+    expect(aside).toHaveClass('w-[232px]', 'lg:w-[212px]');
+    expect(within(aside).getByText('Recruiting workspace')).toHaveClass('lg:hidden');
+    expect(within(aside).getByRole('group', { name: 'Workspace' })).toHaveClass('mt-6', 'lg:mt-5');
+    const current = within(aside).getByRole('link', { name: 'Dashboard' });
+    expect(current).toHaveAttribute('aria-current', 'page');
+    expect(current).toHaveClass('rounded-full', 'bg-ink', 'text-surface');
+  });
+
   it('draws the whole shell, sidebar and page, at 80% on a wide screen (owner, 2026-12-10)', () => {
     renderLayout();
     const aside = document.getElementById('app-sidebar')!;
