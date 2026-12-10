@@ -157,6 +157,28 @@ describe('the Filters button', () => {
     expect(filtersButton()).toHaveAccessibleName('Filters, 1 active');
   });
 
+  it('keeps the keyboard on the line when a chip goes, then on the Filters button', async () => {
+    renderPage('/candidates?status=screened&recommendation=advance&review=not_reviewed');
+    await waitFor(() => expect(names()).toEqual(['Avery Example']));
+    const line = () => document.querySelector('[data-active-filters]') as HTMLElement;
+    fireEvent.click(within(line()).getByRole('button', { name: 'Remove filter Screened' }));
+    expect(within(line()).getByRole('button', { name: 'Remove filter Rec: Select' })).toHaveFocus();
+    fireEvent.click(within(line()).getByRole('button', { name: 'Remove filter Rec: Select' }));
+    // The last chip left is the one before it.
+    expect(within(line()).getByRole('button', { name: 'Remove filter Not reviewed' })).toHaveFocus();
+    fireEvent.click(within(line()).getByRole('button', { name: 'Remove filter Not reviewed' }));
+    await waitFor(() => expect(location()).toBe(''));
+    expect(filtersButton()).toHaveFocus();
+  });
+
+  it("the line's Clear all hands the keyboard to the Filters button", async () => {
+    renderPage('/candidates?status=screened');
+    await waitFor(() => expect(names()).toEqual(['Avery Example', 'Blake Example']));
+    fireEvent.click(within(document.querySelector('[data-active-filters]') as HTMLElement).getByRole('button', { name: 'Clear all' }));
+    await waitFor(() => expect(location()).toBe(''));
+    expect(filtersButton()).toHaveFocus();
+  });
+
   it("the panel's Clear all clears what the panel holds; the line's Clear all clears everything", async () => {
     renderPage('/candidates?status=screened&recommendation=advance&review=not_reviewed&q=avery');
     await waitFor(() => expect(names()).toEqual(['Avery Example']));

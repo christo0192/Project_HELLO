@@ -357,6 +357,20 @@ export function CandidatesPage() {
   const viewRef = useRef(view);
   viewRef.current = view;
   /**
+   * The URL the next filter change builds on. The router applies a navigation inside a transition, so
+   * for a moment after a change `searchParams` still holds the URL before it. The Filters panel stays
+   * open while ticks apply, and two quick ticks would each start from that old URL, the second dropping
+   * the first. So the URL last asked for is kept until the router has moved on: while the committed
+   * URL is still one this page wrote on the way to it, the change builds on the one asked for; any
+   * other URL (Back, a link) means someone else navigated, and that URL wins.
+   */
+  const committedSearch = searchParams.toString();
+  const askedRef = useRef<{ next: URLSearchParams; via: Set<string> } | null>(null);
+  if (askedRef.current && askedRef.current.next.toString() === committedSearch) askedRef.current = null;
+  if (askedRef.current && !askedRef.current.via.has(committedSearch)) askedRef.current = null;
+  const committedRef = useRef(searchParams);
+  committedRef.current = searchParams;
+  /**
    * A filter's URL. A new filter is a new list, so the page goes back to 1; the
    * rows per page and the sort are the reader's own and carry over.
    */
@@ -534,42 +548,46 @@ export function CandidatesPage() {
   // Every mutation rebuilds the full filter set from the current URL so no
   // dimension (status / recommendation / resume review / intake / assessed /
   // role) is dropped.
+  // Built on the URL last asked for (see `askedRef`), not the one of the last render.
   const applyFilters = useCallback(
-    (next: Partial<CandidateFilters>) => {
-      setSearchParams(searchFor({ ...filters, ...next }));
+    (next: Partial<CandidateFilters> | ((current: CandidateFilters) => Partial<CandidateFilters>)) => {
+      const asked = askedRef.current;
+      const base = asked ? asked.next : committedRef.current;
+      const current = parseCandidateFilters(base);
+      const nextParams = searchFor({ ...current, ...(typeof next === "function" ? next(current) : next) });
+      const via = new Set(asked ? asked.via : [committedRef.current.toString()]);
+      via.add(base.toString());
+      askedRef.current = { next: nextParams, via };
+      setSearchParams(nextParams);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, setSearchParams],
+    [setSearchParams],
   );
 
   const toggleFromList = (list: string[], value: string) =>
     list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 
   const toggleStatus = useCallback(
-    (status: string) => applyFilters({ statuses: toggleFromList(filters.statuses, status) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+    (status: string) => applyFilters((current) => ({ statuses: toggleFromList(current.statuses, status) })),
+    [applyFilters],
   );
 
   const toggleRecommendation = useCallback(
     (rec: string) =>
-      applyFilters({ recommendations: toggleFromList(filters.recommendations, rec) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+      applyFilters((current) => ({ recommendations: toggleFromList(current.recommendations, rec) })),
+    [applyFilters],
   );
 
   const toggleResumeReview = useCallback(
     (value: string) =>
-      applyFilters({ resumeReview: toggleFromList(filters.resumeReview, value) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+      applyFilters((current) => ({ resumeReview: toggleFromList(current.resumeReview, value) })),
+    [applyFilters],
   );
 
   const toggleIntakeType = useCallback(
     (value: string) =>
-      applyFilters({ intakeType: toggleFromList(filters.intakeType, value) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+      applyFilters((current) => ({ intakeType: toggleFromList(current.intakeType, value) })),
+    [applyFilters],
   );
 
   const setJobState = useCallback(
@@ -1260,7 +1278,11 @@ export function CandidatesPage() {
             )}
             <button
               type="button"
-              onClick={clearFilters}
+              onClick={() => {
+                clearFilters();
+                // The line goes away with every chip on it: the keyboard lands on the Filters button.
+                filterRowRef.current?.querySelector<HTMLElement>("[data-filters-button]")?.focus();
+              }}
               className="textlink rounded px-1.5 py-0.5 font-medium text-[var(--c-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
             >
               Clear all
@@ -1629,7 +1651,18 @@ function FilterChip({
       {label}
       <button
         type="button"
-        onClick={onRemove}
+        data-chip-remove=""
+        onClick={(event) => {
+          // The pressed chip goes away: keep the keyboard on the line, on the next chip (or the one
+          // before), and on the Filters button once none is left, never dropped to the page.
+          const chips = Array.from(
+            event.currentTarget.closest("[data-active-filters]")?.querySelectorAll<HTMLElement>("[data-chip-remove]") ?? [],
+          );
+          const at = chips.indexOf(event.currentTarget);
+          const next = chips[at + 1] ?? chips[at - 1] ?? document.querySelector<HTMLElement>("[data-filters-button]");
+          onRemove();
+          next?.focus();
+        }}
         aria-label={`Remove filter ${label}`}
         className="rounded-evidence px-1 text-[var(--c-ink-secondary)] hover:text-[var(--c-ink)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
       >

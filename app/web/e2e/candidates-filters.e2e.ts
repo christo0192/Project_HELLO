@@ -103,6 +103,23 @@ test.describe('desktop', () => {
     app.expectHealthy();
   });
 
+  test('keeps every tick made before the first has landed', async ({ app, page }) => {
+    await app.goto('/candidates');
+    await button(page).click();
+    // Three ticks in one task: the router applies each inside a transition, so the second and third
+    // start while the first is still pending. Each must build on the one before, not on the old URL.
+    await panel(page).evaluate((el) => {
+      for (const key of ['screened', 'hold', 'advance']) el.querySelector<HTMLInputElement>(`input[data-filter-option="${key}"]`)!.click();
+    });
+    await expect(page).toHaveURL(/\?status=screened&recommendation=advance%2Chold$/);
+    for (const key of ['screened', 'hold', 'advance']) {
+      await expect(panel(page).locator(`input[data-filter-option="${key}"]`)).toBeChecked();
+    }
+    await page.keyboard.press('Escape');
+    await expect(button(page)).toHaveAccessibleName('Filters, 3 active');
+    app.expectHealthy();
+  });
+
   test('an outside press closes it; a11y of the open panel', async ({ app, page }, testInfo) => {
     await app.goto('/candidates');
     await button(page).click();
@@ -166,6 +183,12 @@ test.describe('phone width', () => {
     expect(await done.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
     await auditA11y(page, testInfo, 'candidates-filters-sheet', { strict: true });
     await sheet.getByRole('button', { name: 'Done' }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(button(page)).toBeFocused();
+    // A press on the backdrop closes it too, and focus still comes back to the button.
+    await button(page).click();
+    await expect(sheet).toBeVisible();
+    await page.locator('[data-filters-backdrop]').click({ position: { x: 20, y: 20 } });
     await expect(sheet).toHaveCount(0);
     await expect(button(page)).toBeFocused();
     await expect(line(page).getByRole('button', { name: 'Remove filter Screened' })).toBeVisible();

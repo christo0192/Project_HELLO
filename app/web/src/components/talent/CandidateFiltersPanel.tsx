@@ -155,6 +155,8 @@ function FiltersPanel({
       const target = event.target as Node | null;
       if (!target) return;
       if (panelRef.current?.contains(target) || buttonRef.current?.contains(target)) return;
+      // The sheet's backdrop closes on its own click, which keeps focus going back to the button.
+      if (target instanceof Element && target.closest('[data-filters-backdrop]')) return;
       onClose();
     };
     document.addEventListener('pointerdown', onPointer, true);
@@ -254,7 +256,15 @@ function FiltersPanel({
   // colours live on `.candidate-scope` only, so the sheet carries that scope with it.
   return createPortal(
     <div className="candidate-scope">
-      <div aria-hidden="true" className="fixed inset-0 z-40 bg-black/30" style={{ margin: 0 }} />
+      <div
+        aria-hidden="true"
+        data-filters-backdrop=""
+        className="fixed inset-0 z-40 bg-black/30"
+        style={{ margin: 0 }}
+        // No focus change on the press, so closing hands focus back to the Filters button.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onClose}
+      />
       {body}
     </div>,
     document.body,
