@@ -1557,10 +1557,15 @@ describe('migration 0142: the bridge ticket, receipts and prune RPCs (T4)', () =
     }
     expect(lc.match(/\bgrant execute on function\b/g)).toHaveLength(RPC_SIGS.length);
     expect(lc.match(/\brevoke all on function\b/g)).toHaveLength(RPC_SIGS.length + TRIGGER_FNS.length);
-    // The SQL suite's privilege proof names exactly these eleven.
+    // The SQL suite's privilege proof names exactly these eleven, as the database has them NOW: 0172
+    // (M044 S01) replaced r1_meet_set_bot with the same function plus a last `p_video_source text`.
+    const NOW_SIGS: Record<string, string> = {
+      'r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz)':
+        'r1_meet_set_bot(uuid, text, integer, integer, uuid, timestamptz, text)',
+    };
     const proof = suite.slice(suite.indexOf('-- T4-D. '));
     const listed = quoted(/rpcs constant text\[\] := array\[([\s\S]*?)\];/.exec(proof)![1]!);
-    expect(listed).toEqual(RPC_SIGS.map((s) => `screening_v2.${s}`));
+    expect(listed).toEqual(RPC_SIGS.map((s) => `screening_v2.${NOW_SIGS[s] ?? s}`));
     const denied = quoted(/denied_calls constant text\[\] := array\[([\s\S]*?)\];/.exec(proof)![1]!);
     expect(denied.map((c) => /screening_v2\.([a-z0-9_]+)\(/.exec(c)![1])).toEqual(RPC_SIGS.map((s) => s.slice(0, s.indexOf('('))));
     for (const sig of RPC_SIGS) {

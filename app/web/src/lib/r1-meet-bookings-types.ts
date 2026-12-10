@@ -67,6 +67,13 @@ export type R1MeetBookingReason = (typeof R1_MEET_BOOKING_REASONS)[number];
 export const R1_MEET_BOOKING_SOURCES = ['ashby', 'public_page'] as const;
 export type R1MeetBookingSource = (typeof R1_MEET_BOOKING_SOURCES)[number];
 
+/**
+ * What a booking's interview bot was created to record (M044 S01): the usual active-speaker video, or
+ * the candidate only. In the API's order.
+ */
+export const R1_MEET_BOOKING_VIDEO_SOURCES = ['speaker', 'candidate'] as const;
+export type R1MeetBookingVideoSource = (typeof R1_MEET_BOOKING_VIDEO_SOURCES)[number];
+
 /** One booking. `status` and `reason` stay plain text: a newer API may know more than this page. */
 export interface R1MeetBooking {
   id: string;
@@ -85,6 +92,16 @@ export interface R1MeetBooking {
    * `reason` this is not plain text, so a value this page does not know refuses the page.
    */
   source: R1MeetBookingSource;
+  /**
+   * An admin marked it as a staff trial (M044 S01). Null when the API did not say (an API older than
+   * this page): then no staff-trial control is offered for it.
+   */
+  staff_trial: boolean | null;
+  /**
+   * What its bot was created to record (M044 S01): `speaker`, `candidate`, or null (not said: no bot
+   * yet, an older bot or an older API). A newer value this page does not know reads as null.
+   */
+  video_source: R1MeetBookingVideoSource | null;
 }
 
 export interface R1MeetBookingsBody {

@@ -11,10 +11,11 @@
  *                   owner filter, so a booking with no candidate is never theirs
  *   inactive user   nobody (refused before any read, as `requireAuth` also does)
  *
- * WHAT LEAVES. Exactly the eleven fields of `R1_MEET_BOOKING_FIELDS`: no Meet URL, no ticket field, no
- * Ashby id, no attester, no Recall bot id, no session and no profile. The eleventh, `source` (M035),
+ * WHAT LEAVES. Exactly the thirteen fields of `R1_MEET_BOOKING_FIELDS`: no Meet URL, no ticket field,
+ * no Ashby id, no attester, no Recall bot id, no session and no profile. The eleventh, `source` (M035),
  * says where the booking came from (`ashby` or `public_page`); nothing else of 0143 is read (never the
- * calendar, manage or request columns). Every column is named in the select, and every row is
+ * calendar, manage or request columns). The last two are 0172's (M044 S01): `staff_trial` and
+ * `video_source` (`speaker`, `candidate` or null). Every column is named in the select, and every row is
  * projected field by field, so a column added to the table (or an embed) can never reach a response.
  * Timestamps come back as `toISOString()` instants.
  *
@@ -116,8 +117,16 @@ export const R1_MEET_BOOKINGS_DEFAULT_LIMIT = 50;
 export const R1_MEET_BOOKINGS_MAX_LIMIT = 100;
 
 /**
+ * What a booking's Recall bot was created to record (0172's `chk_r1_meet_bookings_video_source`,
+ * M044 S01): today's `speaker_view` video (or none), or the candidate-only one. Frozen.
+ */
+export const R1_MEET_BOOKING_VIDEO_SOURCES = Object.freeze(['speaker', 'candidate'] as const);
+export type R1MeetBookingVideoSource = (typeof R1_MEET_BOOKING_VIDEO_SOURCES)[number];
+
+/**
  * Every field a booking answer carries, in answer order, and the only columns the read selects.
- * `source` (0143, M035) is the eleventh and last.
+ * `source` (0143, M035) is the eleventh; 0172 (M044 S01) adds `staff_trial` (an admin marked it as a
+ * staff trial) and `video_source` (what its bot records; null = not said), the last two.
  */
 export const R1_MEET_BOOKING_FIELDS = Object.freeze([
   'id',
@@ -131,6 +140,8 @@ export const R1_MEET_BOOKING_FIELDS = Object.freeze([
   'updated_at',
   'version',
   'source',
+  'staff_trial',
+  'video_source',
 ] as const);
 
 /** What an admin or a viewer selects (pinned by `r1-meet-bookings-route.test.ts`). */
@@ -152,6 +163,10 @@ export interface R1MeetBookingView {
   readonly version: number;
   /** Where the booking came from: HR's Ashby schedule or the public R1 booking page (M035). */
   readonly source: R1MeetBookingSource;
+  /** An admin marked it as a staff trial (0172, M044 S01). */
+  readonly staff_trial: boolean;
+  /** What its bot was created to record (0172); null = not said (no bot yet, or before 0172). */
+  readonly video_source: R1MeetBookingVideoSource | null;
 }
 
 /** A keyset position: the last booking of the previous page. */
@@ -190,6 +205,7 @@ const NOT_FOUND = Object.freeze({ kind: 'not_found' as const });
 const STATUSES: ReadonlySet<string> = new Set(R1_MEET_BOOKING_STATUSES);
 const REASONS: ReadonlySet<string> = new Set(R1_MEET_BOOKING_REASONS);
 const SOURCES: ReadonlySet<string> = new Set(R1_MEET_BOOKING_SOURCES);
+const VIDEO_SOURCES: ReadonlySet<string> = new Set(R1_MEET_BOOKING_VIDEO_SOURCES);
 const QUERY_KEYS: ReadonlySet<string> = new Set(['status', 'from', 'to', 'limit', 'cursor']);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -298,6 +314,8 @@ function projectBooking(row: unknown): R1MeetBookingView | null {
   const createdAt = canonicalInstant(row.created_at);
   const updatedAt = canonicalInstant(row.updated_at);
   const { status, reason, version, source } = row;
+  const staffTrial = row.staff_trial;
+  const videoSource = row.video_source;
   if (
     typeof id !== 'string'
     || candidateId === undefined
@@ -315,6 +333,8 @@ function projectBooking(row: unknown): R1MeetBookingView | null {
     || version < 0
     || typeof source !== 'string'
     || !SOURCES.has(source)
+    || typeof staffTrial !== 'boolean'
+    || (videoSource !== null && (typeof videoSource !== 'string' || !VIDEO_SOURCES.has(videoSource)))
   ) {
     return null;
   }
@@ -330,6 +350,8 @@ function projectBooking(row: unknown): R1MeetBookingView | null {
     updated_at: updatedAt,
     version,
     source: source as R1MeetBookingSource,
+    staff_trial: staffTrial,
+    video_source: videoSource as R1MeetBookingVideoSource | null,
   });
 }
 

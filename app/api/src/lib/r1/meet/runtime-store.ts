@@ -56,6 +56,7 @@ import {
   R1_MEET_RPC_UNEXPECTED,
 } from './jobs.js';
 import { parseR1MeetInstant } from './ticket.js';
+import type { R1MeetVideoSource } from './video-config.js';
 
 type Db = typeof supabase;
 
@@ -129,12 +130,15 @@ const PARTICIPANT_EVENT_LIMIT = 500;
 
 // ── Shapes ──────────────────────────────────────────────────────────────────
 
-/** Exactly what a booking read selects. Never `ticket_digest`, never `candidate_id`. */
+/**
+ * Exactly what a booking read selects. Never `ticket_digest`, never `candidate_id`. `staff_trial`
+ * (0172, M044 S01) is read when the bot is created (`R1_MEET_VIDEO_SOURCE=staff`).
+ */
 export const R1_MEET_BOOKING_COLUMNS =
   'id, ashby_interview_event_id, ashby_schedule_id, ashby_application_id, ashby_interview_stage_id, '
   + 'ashby_interview_id, ashby_scheduled_by_user_id, ashby_updated_at, round_id, objective_profile, status, '
   + 'reason, version, key_attempt, meet_url, start_at, end_at, recall_bot_id, ticket_not_before, '
-  + 'ticket_expires_at, ticket_claimed_at, ticket_arms, session_id, created_at, updated_at, source';
+  + 'ticket_expires_at, ticket_claimed_at, ticket_arms, session_id, created_at, updated_at, source, staff_trial';
 
 /**
  * What every booking carries, whichever way it was booked. `applicationId` is always the matched Ashby
@@ -165,6 +169,8 @@ interface R1MeetBookingBase {
   readonly sessionId: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** An admin marked it as a staff trial (0172, M044 S01): `R1_MEET_VIDEO_SOURCE=staff` reads it. */
+  readonly staffTrial: boolean;
 }
 
 /** A slot HR scheduled in Ashby with Dex (M034): the three Ashby schedule ids are always set. */
@@ -386,7 +392,11 @@ export type R1MeetSetBotInput = {
   readonly expectedKeyAttempt: number;
   readonly nowIso: string;
 } & (
-  | { readonly action: 'attach'; readonly recallBotId: string }
+  /**
+   * `videoSource` (0172, M044 S01): what the bot was created to record, stored with it on the booking
+   * (`r1_meet_bookings.video_source`). Sent with attach only, so every other action's call is unchanged.
+   */
+  | { readonly action: 'attach'; readonly recallBotId: string; readonly videoSource: R1MeetVideoSource }
   | { readonly action: 'rotate_key' | 'replace' | 'release' }
 );
 
@@ -728,6 +738,7 @@ function parseBooking(row: unknown): R1MeetBooking {
     sessionId: read.orNull('session_id', read.uuid),
     createdAt: read.instant('created_at'),
     updatedAt: read.instant('updated_at'),
+    staffTrial: read.bool('staff_trial'),
   };
   // The three Ashby schedule ids follow the source exactly (0143's chk_r1_meet_bookings_source_ids):
   // all set for an Ashby booking, all null for a public one. A mixed row is drift.
@@ -1416,6 +1427,8 @@ export function createR1MeetStore(db: Db): R1MeetStore {
           // Read by attach only.
           p_recall_bot_id: input.action === 'attach' ? input.recallBotId : null,
           p_now: input.nowIso,
+          // 0172: attach only, so the other actions send exactly what they sent before.
+          ...(input.action === 'attach' ? { p_video_source: input.videoSource } : {}),
         }),
       );
     },

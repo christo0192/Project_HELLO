@@ -149,6 +149,7 @@ const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   created_at: '2030-01-01T09:00:01.5+00:00',
   updated_at: '2030-01-01T09:00:02.123456+00:00',
   source: 'ashby',
+  staff_trial: false,
   ...over,
 });
 
@@ -191,6 +192,7 @@ const BOOKING_PARSED = {
   sessionId: null,
   createdAt: '2030-01-01T09:00:01.500Z',
   updatedAt: '2030-01-01T09:00:02.123Z',
+  staffTrial: false,
   source: 'ashby',
 };
 
@@ -209,7 +211,7 @@ const COLUMNS =
   'id, ashby_interview_event_id, ashby_schedule_id, ashby_application_id, ashby_interview_stage_id, '
   + 'ashby_interview_id, ashby_scheduled_by_user_id, ashby_updated_at, round_id, objective_profile, status, '
   + 'reason, version, key_attempt, meet_url, start_at, end_at, recall_bot_id, ticket_not_before, '
-  + 'ticket_expires_at, ticket_claimed_at, ticket_arms, session_id, created_at, updated_at, source';
+  + 'ticket_expires_at, ticket_claimed_at, ticket_arms, session_id, created_at, updated_at, source, staff_trial';
 
 const LIVE = ['pending', 'unmatched_application', 'unmapped_scheduler', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call'];
 const TERMINAL = ['completed', 'cancelled', 'failed', 'drained'];
@@ -239,10 +241,24 @@ const SOURCE_0143 = /add column if not exists ([a-z_]+) text not null default '(
   sql0143,
 );
 
+// ── Migration 0172 (M044 S01): staff_trial (read) and video_source (written by attach only) ──
+
+const raw0172 = readFileSync(path.join(migrations, '0172_r1_meet_integrity_s01.sql'), 'utf8').replace(/\r\n/g, '\n');
+const sql0172 = raw0172.replace(/^\s*--.*$/gm, '').replace(/\s+/g, ' ');
+/** Every column 0172 adds to the bookings table, in order. */
+const added0172 = [...sql0172.matchAll(/alter table screening_v2\.r1_meet_bookings add column if not exists ([a-z_]+) /g)].map(
+  (m) => m[1]!,
+);
+
+/**
+ * The NEWEST body of an RPC: 0172 redefines r1_meet_set_bot (0142 verbatim plus p_video_source,
+ * pinned by r1-meet-integrity-migration.test.ts); every other RPC is 0142's.
+ */
 function functionText(name: string): string {
-  const start = sql.indexOf(`create or replace function screening_v2.${name}(`);
+  const newest = sql0172.includes(`create or replace function screening_v2.${name}(`) ? sql0172 : sql;
+  const start = newest.indexOf(`create or replace function screening_v2.${name}(`);
   expect(start, name).toBeGreaterThan(-1);
-  return sql.slice(start, sql.indexOf('$$;', start));
+  return newest.slice(start, newest.indexOf('$$;', start));
 }
 
 /** The declared parameters of an RPC, in order. */
@@ -305,8 +321,22 @@ describe('what is selected', () => {
     expect(COLUMNS.split(', ')).toEqual([
       ...declared.filter((name) => name !== 'ticket_digest' && name !== 'candidate_id'),
       sourceColumn,
+      // 0172 (M044 S01), pinned below.
+      'staff_trial',
     ]);
     for (const name of added0143.filter((n) => n !== sourceColumn)) expect(COLUMNS.split(', '), name).not.toContain(name);
+  });
+
+  it('then the staff_trial of 0172, last; never video_source (written by attach, read by nobody here)', () => {
+    expect(added0172).toEqual(['staff_trial', 'video_source']);
+    expect(COLUMNS.split(', ').slice(-2)).toEqual(['source', 'staff_trial']);
+    expect(COLUMNS.split(', ')).not.toContain('video_source');
+    expect(sql0172).toContain('add column if not exists staff_trial boolean not null default false;');
+  });
+
+  it('staff_trial is read as is (anything but a boolean is drift: the next test)', async () => {
+    expect(await fakeDb(rows(row({ staff_trial: true }))).store.getBooking(BOOKING)).toMatchObject({ staffTrial: true });
+    expect(await fakeDb(rows(row())).store.getBooking(BOOKING)).toMatchObject({ staffTrial: false });
   });
 
   it('partitions the twelve statuses of 0142', () => {
@@ -425,6 +455,7 @@ describe('single booking reads', () => {
       created_at: [null, 'soon'],
       updated_at: [null, 'soon'],
       source: [null, '', 'ASHBY', 'public', 7],
+      staff_trial: [null, 'true', 1, 0],
     };
     expect(Object.keys(bad)).toEqual(COLUMNS.split(', '));
     for (const [key, values] of Object.entries(bad)) {
@@ -1178,7 +1209,7 @@ const RPCS: {
   },
   r1_meet_set_bot: {
     call: (store) =>
-      store.setBot({ bookingId: BOOKING, action: 'attach', expectedVersion: 2, expectedKeyAttempt: 1, recallBotId: BOT, nowIso: NOW }),
+      store.setBot({ bookingId: BOOKING, action: 'attach', expectedVersion: 2, expectedKeyAttempt: 1, recallBotId: BOT, videoSource: 'candidate', nowIso: NOW }),
     args: {
       p_booking_id: BOOKING,
       p_action: 'attach',
@@ -1186,6 +1217,8 @@ const RPCS: {
       p_expected_key_attempt: 1,
       p_recall_bot_id: BOT,
       p_now: NOW,
+      // 0172 (M044 S01): attach only.
+      p_video_source: 'candidate',
     },
     answers: {
       ...Object.fromEntries(

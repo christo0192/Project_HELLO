@@ -692,6 +692,15 @@ export function useAuthUserId(): string | null {
   return useContext(AuthContext)?.user?.id ?? null;
 }
 
+/**
+ * M044 S01: the signed-in person's role (GET /api/me), so a page can offer an admin-only control. Null
+ * when unknown, and safe outside an AuthProvider, as `useAuthUserId` is. The API decides; this only
+ * hides a control a non-admin would be refused.
+ */
+export function useAuthRole(): MembershipRole | null {
+  return useContext(AuthContext)?.role ?? null;
+}
+
 /* ── SSO provider allowlist (exported for tests) ──────────────────── */
 
 export { getSsoProviders };

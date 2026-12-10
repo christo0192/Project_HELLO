@@ -20,7 +20,17 @@
  *   6. `createBot` under the booking's key, by its source (`r1MeetBookingIdempotencyKey`): an Ashby
  *      booking `r1-meet-<event>-v<version>-k<key_attempt>`, a public-page one (M035)
  *      `r1-meet-pb-<booking>-v<version>-k<key_attempt>`; everything else here is the same for both;
- *   7. `set_bot('attach')` with the same two counters.
+ *   7. `set_bot('attach')` with the same two counters, and what the bot records (`video_source`,
+ *      0172): `candidate` only when Recall accepted the candidate body, `speaker` otherwise.
+ *
+ * WHOSE PICTURE (M044 S01, dark). With video on, `R1_MEET_VIDEO_SOURCE` (video-config.ts) picks the
+ * body per booking: `speaker` (unset, the default) is today's body byte for byte; `staff` sends the
+ * candidate body only for a booking an admin marked as a staff trial; `candidate` for every booking.
+ * A candidate body Recall refuses for its BODY is sent again at once as today's exact body under its
+ * own key `<key>-base`, with one alert `r1_meet_integrity_create_rejected`; only if that is refused
+ * too does the existing no-video `<key>-nv` step follow. Each key is its own space, and a later run
+ * that meets the same refusals (Recall replays a keyed answer for an hour) reaches the same keys in
+ * the same order, so Recall answers the bot it already made: never two bots, and never no interview.
  *
  * FAILURES OF THE CREATE (KNOWLEDGE 2026-11-21: Recall caches a keyed 4xx/5xx answer for an hour):
  *  - `rotateIdempotencyKey` (and ONLY then): `set_bot('rotate_key')` FIRST, before any deferral or
@@ -67,7 +77,17 @@ import {
   type R1MeetFlowDeps,
 } from './recall-actions.js';
 import { buildR1MeetCreateBotRequest, r1MeetBookingIdempotencyKey } from './recall-bot.js';
-import { R1_MEET_VIDEO_SWITCH_INVALID, r1MeetVideoSwitch } from './video-config.js';
+import {
+  R1_MEET_SCREENSHARE_LAYOUT_INVALID,
+  R1_MEET_VIDEO_SOURCE_INVALID,
+  R1_MEET_VIDEO_SWITCH_INVALID,
+  r1MeetEffectiveVideoSource,
+  r1MeetScreenshareLayoutSwitch,
+  r1MeetVideoSourceSwitch,
+  r1MeetVideoSwitch,
+  type R1MeetScreenshareLayout,
+  type R1MeetVideoSource,
+} from './video-config.js';
 import {
   r1MeetIstDay,
   type R1MeetBooking,
@@ -227,11 +247,25 @@ export async function ensureBot(
   // The Meet video kill switch, read now: a bot is created with or without video for good.
   const videoSwitch = r1MeetVideoSwitch(deps.env ?? process.env);
   if (videoSwitch.invalid) deps.log.error({ error_category: R1_MEET_VIDEO_SWITCH_INVALID });
+  // Whose picture the video shows (M044 S01), read with the video switch and only while video is on:
+  // without video there is no picture to choose. Speaker (the default) adds nothing to the settings.
+  let videoSource: R1MeetVideoSource = 'speaker';
+  let screenshareLayout: R1MeetScreenshareLayout = 'beside';
+  if (videoSwitch.enabled) {
+    const sourceSwitch = r1MeetVideoSourceSwitch(deps.env ?? process.env);
+    if (sourceSwitch.invalid) deps.log.error({ error_category: R1_MEET_VIDEO_SOURCE_INVALID });
+    videoSource = r1MeetEffectiveVideoSource(sourceSwitch.setting, booking.staffTrial);
+    if (videoSource === 'candidate') {
+      const layoutSwitch = r1MeetScreenshareLayoutSwitch(deps.env ?? process.env);
+      if (layoutSwitch.invalid) deps.log.error({ error_category: R1_MEET_SCREENSHARE_LAYOUT_INVALID });
+      screenshareLayout = layoutSwitch.layout;
+    }
+  }
   // Microphone and camera required (media-config.ts), read now: only a bot created with the media
   // events subscribed ever sends them. Off = the body that shipped before the switch.
   const mediaSwitch = r1MeetMediaSwitch(deps.env ?? process.env);
   if (mediaSwitch.invalid) deps.log.error({ error_category: R1_MEET_MEDIA_SWITCH_INVALID });
-  const build = (meetVideo: boolean) => buildR1MeetCreateBotRequest(
+  const build = (meetVideo: boolean, source: R1MeetVideoSource) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
     {
@@ -241,43 +275,97 @@ export async function ensureBot(
       outputMediaUrl,
       meetVideo,
       ...(mediaSwitch.mode === 'off' ? {} : { mediaEvents: true }),
+      ...(meetVideo && source === 'candidate' ? { videoSource: 'candidate' as const, screenshareLayout } : {}),
     },
   );
-  const built = build(videoSwitch.enabled);
-  if (!built.ok) {
+  /** The body to send: built, then without `join_at` when the bot must join now. */
+  const bodyOf = (meetVideo: boolean, source: R1MeetVideoSource): RecallCreateBotRequest => {
+    const result = build(meetVideo, source);
     // A booking 0142 accepted cannot fail the builder; the configuration can (and would for all).
+    if (!result.ok) throw new R1MeetJobError('r1_meet_bot_body_invalid');
+    return Date.parse(result.joinAt) - nowMs >= R1_MEET_MIN_JOIN_AT_LEAD_MS ? result.body : joinNow(result.body);
+  };
+  const built = build(videoSwitch.enabled, videoSource);
+  if (!built.ok) {
     deps.log.error({ error_category: R1_MEET_ALERTS.botCreateFailed, error_type: built.reason });
     throw new R1MeetJobError('r1_meet_bot_body_invalid');
   }
   const body = Date.parse(built.joinAt) - nowMs >= R1_MEET_MIN_JOIN_AT_LEAD_MS ? built.body : joinNow(built.body);
   const idempotencyKey = r1MeetBookingIdempotencyKey(booking);
 
-  let bot: RecallBot;
+  let created: Created;
   try {
-    bot = await deps.recall.createBot(body, { idempotencyKey });
+    created = { bot: await deps.recall.createBot(body, { idempotencyKey }), videoSource };
   } catch (error) {
     // The interview is never lost to the video (owner, 2026-12-02): a create Recall refused for its
     // BODY (a permanent 4xx the video fields could cause) is sent again at once WITHOUT video, under
     // its own Idempotency-Key (`<key>-nv`): a refused create made no bot, and a later run that meets the
     // same refusal (Recall replays a keyed answer for an hour) reaches the same `-nv` key, so Recall
     // answers its first bot again: never two bots for one booking. Anything else (429, 5xx, timeout,
-    // 507, a key conflict) keeps today's handling and is retried WITH video.
+    // 507, a key conflict) keeps today's handling and is retried WITH video. M044 S01: a refused
+    // candidate body first goes back as today's video body under `<key>-base` (createAfterBodyRefusal).
     if (!videoSwitch.enabled || !r1MeetVideoBodyRejected(error)) return createFailed(deps, booking, error, meta);
-    deps.log.error({
-      error_category: R1_MEET_VIDEO_CREATE_REJECTED,
-      error_type: isRecallError(error) ? error.category : 'unknown',
-      ...(isRecallError(error) && error.httpStatus !== null ? { http_status: error.httpStatus } : {}),
-    });
-    const plain = build(false);
-    if (!plain.ok) throw new R1MeetJobError('r1_meet_bot_body_invalid');
-    const plainBody = Date.parse(plain.joinAt) - nowMs >= R1_MEET_MIN_JOIN_AT_LEAD_MS ? plain.body : joinNow(plain.body);
+    const fallback = await createAfterBodyRefusal(deps, error, videoSource, bodyOf, idempotencyKey);
+    if (!('bot' in fallback)) return createFailed(deps, booking, fallback.failure, meta);
+    created = fallback;
+  }
+  return attach(deps, booking, created.bot.id, createTicket, created.videoSource);
+}
+
+/** A bot Recall made, and what it was created to record. */
+type Created = { readonly bot: RecallBot; readonly videoSource: R1MeetVideoSource };
+
+/**
+ * After Recall refused the video body for its body: (M044 S01) a refused candidate body is sent again
+ * as today's exact video body under `<key>-base`, with one alert; then, if that is refused for its body
+ * too (or the refused body was already today's), the no-video body under `<key>-nv`, with today's
+ * alert. Answers the bot, or the create error the caller handles as today (`createFailed`).
+ */
+async function createAfterBodyRefusal(
+  deps: R1MeetFlowDeps,
+  refusal: unknown,
+  videoSource: R1MeetVideoSource,
+  bodyOf: (meetVideo: boolean, source: R1MeetVideoSource) => RecallCreateBotRequest,
+  idempotencyKey: string,
+): Promise<Created | { readonly failure: unknown }> {
+  let refused = refusal;
+  if (videoSource === 'candidate') {
+    deps.log.error({ error_category: R1_MEET_INTEGRITY_CREATE_REJECTED, ...refusalMeta(refused) });
+    const baseBody = bodyOf(true, 'speaker');
     try {
-      bot = await deps.recall.createBot(plainBody, { idempotencyKey: r1MeetNoVideoIdempotencyKey(idempotencyKey) });
-    } catch (plainError) {
-      return createFailed(deps, booking, plainError, meta);
+      const bot = await deps.recall.createBot(baseBody, { idempotencyKey: r1MeetBaseIdempotencyKey(idempotencyKey) });
+      return { bot, videoSource: 'speaker' };
+    } catch (baseError) {
+      // A transient answer (429, 5xx, timeout, a key conflict) keeps today's handling: the next run
+      // meets the same cached refusal for `<key>` and sends `<key>-base` again.
+      if (!r1MeetVideoBodyRejected(baseError)) return { failure: baseError };
+      refused = baseError;
     }
   }
-  return attach(deps, booking, bot.id, createTicket);
+  deps.log.error({ error_category: R1_MEET_VIDEO_CREATE_REJECTED, ...refusalMeta(refused) });
+  const plainBody = bodyOf(false, 'speaker');
+  try {
+    const bot = await deps.recall.createBot(plainBody, { idempotencyKey: r1MeetNoVideoIdempotencyKey(idempotencyKey) });
+    return { bot, videoSource: 'speaker' };
+  } catch (plainError) {
+    return { failure: plainError };
+  }
+}
+
+/** The closed metadata of a refusal: Recall's category and HTTP status, never a value it sent. */
+function refusalMeta(error: unknown): { error_type: string; http_status?: number } {
+  return {
+    error_type: isRecallError(error) ? error.category : 'unknown',
+    ...(isRecallError(error) && error.httpStatus !== null ? { http_status: error.httpStatus } : {}),
+  };
+}
+
+/** The one alert of a candidate-source create Recall refused for its body (then sent as today's body). */
+export const R1_MEET_INTEGRITY_CREATE_REJECTED = 'r1_meet_integrity_create_rejected';
+
+/** The Idempotency-Key of today's exact body after a refused candidate body: its own space, `<key>-base`. */
+export function r1MeetBaseIdempotencyKey(key: string): string {
+  return `${key}-base`;
 }
 
 /** The one alert of a video create Recall refused for its body (then retried without video). */
@@ -347,11 +435,13 @@ async function attach(
   booking: R1MeetBooking,
   botId: string,
   createTicket: MintedR1MeetTicket | null,
+  videoSource: R1MeetVideoSource,
 ): Promise<R1MeetJobResult> {
   const answer = await deps.store.setBot({
     bookingId: booking.id,
     action: 'attach',
     recallBotId: botId,
+    videoSource,
     expectedVersion: booking.version,
     expectedKeyAttempt: booking.keyAttempt,
     nowIso: toIso(deps.now()),

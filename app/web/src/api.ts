@@ -140,7 +140,13 @@ import type {
   AshbyStageMilestone,
   AshbyStageMilestoneUpdateResponse,
 } from './lib/ashby-stages';
-import { r1MeetBookingsPath, readR1MeetBookings } from './lib/r1-meet-bookings';
+import {
+  r1MeetBookingsPath,
+  r1MeetStaffTrialBody,
+  r1MeetStaffTrialPath,
+  readR1MeetBookings,
+  readR1MeetStaffTrialAnswer,
+} from './lib/r1-meet-bookings';
 import type { R1MeetBookingsQuery } from './lib/r1-meet-bookings';
 
 export { ApiError };
@@ -349,6 +355,10 @@ export const api = {
   // is not in the contract shape is refused, and `meet_enabled: false` (Meet is off) is an empty page.
   listR1MeetBookings: (query: R1MeetBookingsQuery = {}) =>
     request<unknown>(r1MeetBookingsPath(query)).then(readR1MeetBookings),
+  /** M044 S01, admin only: mark or unmark a Meet booking as a staff trial; answers the booking now. */
+  setR1MeetStaffTrial: (bookingId: string, staffTrial: boolean) =>
+    request<unknown>(r1MeetStaffTrialPath(bookingId), { method: 'PUT', body: r1MeetStaffTrialBody(staffTrial) })
+      .then(readR1MeetStaffTrialAnswer),
   cancelR1PendingReject: (roundId: string) =>
     request<R1CancelPendingRejectResponse>(
       `/api/interview-rounds/${encodeURIComponent(roundId)}/cancel-pending-reject`,

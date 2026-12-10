@@ -239,7 +239,8 @@ test.describe('the Meet bookings page', () => {
       // No room for the column: the slot says it, as a line of its own.
       await expect(sourceHeader).toBeHidden();
       for (const [i, word] of words.entries()) {
-        await expect(rows.nth(i).locator('td')).toHaveCount(5);
+        // Five cells every role has, plus the admin's Staff trial cell, which comes last.
+        await expect(rows.nth(i).locator('td')).toHaveCount(6);
         await expect(rows.nth(i).locator('td').nth(3)).toBeHidden();
         await expect(rows.nth(i).getByText(`Source: ${word}`, { exact: true })).toBeVisible();
       }

@@ -165,7 +165,7 @@ describe('the Meet staff surfaces keep to their boundary', () => {
   const API_IMPORT = /from '(?:\.\.\/)+api'|from '\.\/api'/;
   const API_PATH = /['"`]\/api\//;
 
-  it('the page makes one kind of request, through the one client method', () => {
+  it('the page reads through the one client method, and writes only the staff-trial marker (M044 S01)', () => {
     const members = (source: string) => [...new Set([...source.matchAll(API_MEMBER)].map((match) => match[1]))];
     // Negative control: the extractor sees every member called.
     expect(members('api.getR1Review(id); api.listR1MeetBookings(q); apiErrorCopy(e)')).toEqual([
@@ -174,7 +174,13 @@ describe('the Meet staff surfaces keep to their boundary', () => {
     ]);
     const page = code(read(PAGE));
     expect(page).toMatch(/import \{ api \} from '\.\.\/api';/);
-    expect(members(page)).toEqual(['listR1MeetBookings']);
+    expect(members(page)).toEqual(['listR1MeetBookings', 'setR1MeetStaffTrial']);
+    // The write is offered to admins only, and its answer goes through the strict reader too.
+    expect(page).toContain("const isAdmin = useAuthRole() === 'admin';");
+    expect(page).toContain('onStaffTrialChange={isAdmin ? changeStaffTrial : undefined}');
+    expect(read('src/api.ts')).toMatch(
+      /setR1MeetStaffTrial: \(bookingId: string, staffTrial: boolean\) =>\s*request<unknown>\(r1MeetStaffTrialPath\(bookingId\), \{ method: 'PUT', body: r1MeetStaffTrialBody\(staffTrial\) \}\)\s*\.then\(readR1MeetStaffTrialAnswer\)/,
+    );
   });
 
   it('no other file of these calls the API, and only the client names its path', () => {

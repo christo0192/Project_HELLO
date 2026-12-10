@@ -122,6 +122,9 @@ describe('0140 shape', () => {
       '0170_phone_fleet_daily_cap_1000.sql',
       // 0171_review_marks.sql (review marks) adds phone_review_marks and r1_review_marks and drops one recruiter_notes CHECK; it touches none of these tables.
       '0171_review_marks.sql',
+      // 0172_r1_meet_integrity_s01.sql (M044 S01) adds two columns to r1_meet_bookings and redefines r1_meet_set_bot;
+      // it touches nothing this test pins.
+      '0172_r1_meet_integrity_s01.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

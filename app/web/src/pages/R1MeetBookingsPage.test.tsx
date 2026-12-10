@@ -50,6 +50,8 @@ const booking = (over: Partial<R1MeetBooking> = {}): R1MeetBooking => ({
   updated_at: '2026-11-21T06:15:00.000Z',
   version: 1,
   source: 'ashby',
+  staff_trial: false,
+  video_source: null,
   ...over,
 });
 

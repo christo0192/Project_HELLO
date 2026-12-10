@@ -39,6 +39,7 @@ import {
   R1_MEET_BOOKING_REASONS,
   R1_MEET_BOOKING_SOURCES,
   R1_MEET_BOOKING_STATUSES,
+  R1_MEET_BOOKING_VIDEO_SOURCES,
   R1_MEET_BOOKINGS_OWNER_SELECT,
   R1_MEET_BOOKINGS_SELECT,
   decodeR1MeetBookingsCursor,
@@ -125,6 +126,9 @@ function bookingRow(i: number, over: Row = {}): Row {
     created_at: '2026-11-24T09:00:00.123456+00:00',
     updated_at: '2026-11-24T09:30:00.654321+00:00',
     source: 'ashby',
+    // 0172 (M044 S01) at its column defaults.
+    staff_trial: false,
+    video_source: null,
     ...over,
   };
 }
@@ -732,7 +736,7 @@ describe('the keyset cursor', () => {
 // ── What leaves ──────────────────────────────────────────────────────────────
 
 describe('what leaves', () => {
-  it('projects exactly the eleven fields from full rows, whatever the database answers', async () => {
+  it('projects exactly the thirteen fields from full rows, whatever the database answers', async () => {
     addBooking(1);
     addBooking(2, { status: 'completed', reason: 'attempt_settled' });
     addBooking(3, publicOver());
@@ -764,7 +768,28 @@ describe('what leaves', () => {
       updated_at: '2026-11-24T09:30:00.654Z',
       version: 7,
       source: 'ashby',
+      staff_trial: false,
+      video_source: null,
     });
+  });
+
+  it('(M044 S01) answers staff_trial and video_source as stored; a value outside 0172 is a 503', async () => {
+    addBooking(1, { staff_trial: true, video_source: 'candidate' });
+    addBooking(2, { staff_trial: false, video_source: 'speaker' });
+    const res = await list('');
+    expect(res.status).toBe(200);
+    expectListBody(res.body);
+    expect(res.body.bookings.map((b: Row) => [b.staff_trial, b.video_source])).toEqual([[true, 'candidate'], [false, 'speaker']]);
+    for (const [column, value] of [
+      ['staff_trial', null], ['staff_trial', 'true'], ['staff_trial', 1],
+      ['video_source', 'gallery'], ['video_source', 'Candidate'], ['video_source', false],
+    ] as const) {
+      resetDb();
+      addBooking(1, { [column]: value });
+      const refused = await list('');
+      expect(refused.status, `${column} = ${String(value)}`).toBe(503);
+      expect(refused.body).toEqual({ error: 'service_unavailable' });
+    }
   });
 
   it('answers a public-page booking (M035) with source public_page and nothing of its 0143 columns', async () => {
@@ -796,6 +821,8 @@ describe('what leaves', () => {
       updated_at: '2026-11-24T09:30:00.654Z',
       version: 2,
       source: 'public_page',
+      staff_trial: false,
+      video_source: null,
     });
     expect(Object.keys(one.body)).toEqual([...R1_MEET_BOOKING_FIELDS]);
     expect(validateSchema(one.body, DETAIL_SCHEMA, SPEC)).toEqual([]);
@@ -871,6 +898,8 @@ describe('the closed lists', () => {
   const strip = (text: string): string => text.replace(/^\s*--.*$/gm, '').replace(/\s+/g, ' ').trim();
   const code = strip(MIGRATION);
   const code0143 = strip(MIGRATION_0143);
+  // strip() collapses every whitespace run, CR included.
+  const code0172 = strip(readFileSync(path.resolve(here, '../../../supabase/migrations/0172_r1_meet_integrity_s01.sql'), 'utf8'));
   const inList = (constraint: string, column: string, text = code): string[] => {
     const m = new RegExp(`constraint ${constraint} check \\( ?${column} in \\(([^)]*)\\) ?\\)`).exec(text);
     expect(m, constraint).not.toBeNull();
@@ -897,27 +926,38 @@ describe('the closed lists', () => {
     expect(Object.isFrozen(R1_MEET_BOOKING_REASONS)).toBe(true);
   });
 
-  it('the two sources are the 0143 CHECK list, frozen; source is the eleventh and last field', () => {
+  it('the two sources are the 0143 CHECK list, frozen; source is the eleventh field, then the two of 0172', () => {
     expect([...R1_MEET_BOOKING_SOURCES]).toEqual(inList('chk_r1_meet_bookings_source', 'source', code0143));
     expect(R1_MEET_BOOKING_SOURCES).toHaveLength(2);
     expect(Object.isFrozen(R1_MEET_BOOKING_SOURCES)).toBe(true);
     expect(Object.isFrozen(R1_MEET_BOOKING_FIELDS)).toBe(true);
     expect([...R1_MEET_BOOKING_FIELDS]).toEqual([
       'id', 'candidate_id', 'round_id', 'status', 'reason', 'start_at', 'end_at', 'created_at', 'updated_at', 'version', 'source',
+      'staff_trial', 'video_source',
     ]);
-    expect(R1_MEET_BOOKINGS_SELECT).toBe('id,candidate_id,round_id,status,reason,start_at,end_at,created_at,updated_at,version,source');
-    expect(R1_MEET_BOOKINGS_OWNER_SELECT).toBe(
-      'id,candidate_id,round_id,status,reason,start_at,end_at,created_at,updated_at,version,source,candidates!inner(owner_id)',
+    expect(R1_MEET_BOOKINGS_SELECT).toBe(
+      'id,candidate_id,round_id,status,reason,start_at,end_at,created_at,updated_at,version,source,staff_trial,video_source',
     );
+    expect(R1_MEET_BOOKINGS_OWNER_SELECT).toBe(
+      'id,candidate_id,round_id,status,reason,start_at,end_at,created_at,updated_at,version,source,staff_trial,video_source,'
+        + 'candidates!inner(owner_id)',
+    );
+    // 0172 (M044 S01): the video sources are its CHECK list, frozen.
+    expect([...R1_MEET_BOOKING_VIDEO_SOURCES]).toEqual(inList('chk_r1_meet_bookings_video_source', 'video_source', code0172));
+    expect(Object.isFrozen(R1_MEET_BOOKING_VIDEO_SOURCES)).toBe(true);
   });
 
-  it('the spec documents the same enums, the eleven fields and the query parameters', () => {
+  it('the spec documents the same enums, the thirteen fields and the query parameters', () => {
     const item = ((LIST_SCHEMA as YMap).properties as YMap).bookings as YMap;
     for (const schema of [item.items as YMap, DETAIL_SCHEMA as YMap]) {
       const props = schema.properties as YMap;
       expect(schema.required).toEqual([...R1_MEET_BOOKING_FIELDS]);
       expect(Object.keys(props)).toEqual([...R1_MEET_BOOKING_FIELDS]);
-      expect(Object.keys(props)).toHaveLength(11);
+      expect(Object.keys(props)).toHaveLength(13);
+      expect((props.staff_trial as YMap).type).toBe('boolean');
+      expect((props.staff_trial as YMap).nullable).toBeUndefined();
+      expect((props.video_source as YMap).enum).toEqual([...R1_MEET_BOOKING_VIDEO_SOURCES]);
+      expect((props.video_source as YMap).nullable).toBe(true);
       expect(schema.additionalProperties).toBe(false);
       expect((props.status as YMap).enum).toEqual([...R1_MEET_BOOKING_STATUSES]);
       expect((props.reason as YMap).enum).toEqual([...R1_MEET_BOOKING_REASONS]);
@@ -934,7 +974,7 @@ describe('the closed lists', () => {
     }
     // The list description names every field it carries, source included.
     expect(String(operation(LIST).description)).toContain(
-      'Each booking carries exactly id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version and source (ashby or public_page)',
+      'Each booking carries exactly id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source (ashby or public_page), staff_trial and video_source',
     );
     const params = operation(LIST).parameters as YMap[];
     expect(params.map((p) => p.name)).toEqual(['status', 'from', 'to', 'limit', 'cursor']);
@@ -974,5 +1014,7 @@ function bookingProjection(): Row {
     updated_at: slotStart(0),
     version: 0,
     source: 'ashby',
+    staff_trial: false,
+    video_source: null,
   };
 }

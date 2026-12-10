@@ -212,9 +212,16 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/ticket.js',
     'app/api/src/lib/r1/meet/tile-report.js',
   ],
+  // M044 S01 adds the staff-trial marker (admin only, 404 while Meet is off): its module, the queue's
+  // job spec (ensure_bot), the closed logger and release-only Recall port, and the Recall client the
+  // port is built from (only when the route is asked to replace a scheduled bot).
   'app/api/src/routes/r1-meet-bookings.ts': [
+    'app/api/src/integrations/recall/client.js',
     'app/api/src/lib/r1/meet/bookings-read.js',
     'app/api/src/lib/r1/meet/config.js',
+    'app/api/src/lib/r1/meet/jobs.js',
+    'app/api/src/lib/r1/meet/recall-actions.js',
+    'app/api/src/lib/r1/meet/staff-trial.js',
   ],
   // M035 S06: Lexy's public booking link (seven routes, dark behind R1_MEET_PUBLIC_BOOKING_ENABLED).
   'app/api/src/routes/r1-book.ts': [

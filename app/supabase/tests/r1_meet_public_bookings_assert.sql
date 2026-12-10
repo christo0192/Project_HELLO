@@ -287,6 +287,9 @@ language sql as $$
     'public_request_id', _r1_meet_public_tests.id(41, p_n),
     'manage_token_digest', null,
     'move_count', 0,
+    -- 0172 (M044 S01): staff_trial is NOT NULL with a default; jsonb_populate_record leaves a
+    -- missing key NULL, so it is spelled out.
+    'staff_trial', false,
     'created_at', '2026-12-01T04:00:00+00:00',
     'updated_at', '2026-12-01T04:00:00+00:00')
 $$;
@@ -380,7 +383,7 @@ $$;
 -- base for "an Ashby row with a public column set" (insert_full ignores no key).
 create function _r1_meet_public_tests.ashby_full(p_n integer) returns jsonb
 language sql as $$
-  select _r1_meet_public_tests.ashby_row(p_n) || '{"source": "ashby", "move_count": 0}'::jsonb
+  select _r1_meet_public_tests.ashby_row(p_n) || '{"source": "ashby", "move_count": 0, "staff_trial": false}'::jsonb
 $$;
 
 create function _r1_meet_public_tests.rejected(p_label text, p_row jsonb, p_sqlstate text default '23514')

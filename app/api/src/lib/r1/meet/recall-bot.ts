@@ -29,7 +29,9 @@
  *    in-call-recording cap);
  *  - a minimal recording config: no transcript, no video, no meeting metadata; only participant
  *    join/leave events, pushed to our real-time webhook and kept for the profile's retention hours.
- *    It is the server-side "a human is in the call" signal;
+ *    It is the server-side "a human is in the call" signal. With `meetVideo` the mixed MP4 too, in
+ *    `speaker_view`, or (M044 S01, `videoSource: 'candidate'`) in `gallery_view_v2` with the
+ *    per-participant MP4s; nothing else of the body changes;
  *  - the profile's disclosure (Dex is an AI interviewer and the call is recorded), posted to
  *    everyone in the chat and pinned when the bot joins, and re-sent to everyone (host included)
  *    each time a participant joins, so a candidate who joins after the bot sees it even when the
@@ -49,7 +51,11 @@ import type {
   RecallGoogleMeetVariant,
   RecallRealtimeEvent,
 } from '../../../integrations/recall/types.js';
-import { R1_MEET_VIDEO_RECALL_RETENTION_HOURS } from './video-config.js';
+import {
+  R1_MEET_VIDEO_RECALL_RETENTION_HOURS,
+  type R1MeetScreenshareLayout,
+  type R1MeetVideoSource,
+} from './video-config.js';
 import { getR1MeetProfile } from './profiles.js';
 
 /** The Google Meet bot machine size R1 uses. */
@@ -109,6 +115,19 @@ export interface R1MeetBotSettings {
    * the switch, byte for byte.
    */
   readonly mediaEvents?: boolean;
+  /**
+   * Whose picture the mixed MP4 shows (`R1_MEET_VIDEO_SOURCE`, M044 S01, read by the caller when the
+   * bot is created; video-config.ts). Read only with `meetVideo: true`. `candidate` = Recall's
+   * `gallery_view_v2` layout, the screen-share placement of `screenshareLayout` and the per-participant
+   * MP4s; absent, `speaker` or any other value = the video body that shipped before, byte for byte.
+   */
+  readonly videoSource?: R1MeetVideoSource;
+  /**
+   * Where the camera goes while the candidate shares their screen (`R1_MEET_SCREENSHARE_LAYOUT`).
+   * Read only with the candidate source. `overlap` = over the shared screen; absent or any other
+   * value = `beside`.
+   */
+  readonly screenshareLayout?: R1MeetScreenshareLayout;
 }
 
 /** The longest join lead the builder accepts, in seconds. */
@@ -274,7 +293,29 @@ export function buildR1MeetCreateBotRequest(
         },
       },
     },
-    recording_config: settings.meetVideo === true
+    recording_config: settings.meetVideo === true && settings.videoSource === 'candidate'
+      ? {
+          // R1_MEET_VIDEO_SOURCE (M044 S01): the video body below with the candidate's own picture
+          // only. gallery_view_v2 is built from the participants' streams, which never include the
+          // bot; the camera stays beside (or over) a screen share; the per-participant MP4s are
+          // deleted at Recall with the rest by the recording lane's delete_media.
+          transcript: null,
+          video_mixed_mp4: {},
+          video_mixed_layout: 'gallery_view_v2' as const,
+          video_mixed_participant_video_when_screenshare: settings.screenshareLayout === 'overlap'
+            ? ('overlap' as const)
+            : ('beside' as const),
+          video_separate_mp4: {},
+          include_bot_in_recording: { audio: true },
+          meeting_metadata: null,
+          participant_events: {},
+          start_recording_on: 'participant_join' as const,
+          retention: { type: 'timed' as const, hours: R1_MEET_VIDEO_RECALL_RETENTION_HOURS },
+          realtime_endpoints: [
+            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: realtimeEvents },
+          ],
+        }
+      : settings.meetVideo === true
       ? {
           // R1_MEET_VIDEO_ENABLED: the mixed MP4, active speaker, the bot's own audio included, kept
           // 48 hours at most (the recording lane deletes it as soon as our copy is verified).
