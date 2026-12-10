@@ -181,6 +181,7 @@ def build_ecapa(torch: Any, work: Path) -> tuple[Any, Any, dict[str, Any], Any]:
 def build_redimnet2(torch: Any, work: Path) -> tuple[Any, Any, dict[str, Any], Any]:
     sys.path.insert(0, str(work / "redimnet2_src"))
     from redimnet2.layers import features as rfeat  # type: ignore[import-not-found]
+    from redimnet2.layers import features_tf as rfeat_tf  # type: ignore[import-not-found]
     from redimnet2.redimnet2 import ReDimNet2Wrap  # type: ignore[import-not-found]
 
     path = str(work / "weights" / "b3-vox2-lm.pt")
@@ -196,40 +197,17 @@ def build_redimnet2(torch: Any, work: Path) -> tuple[Any, Any, dict[str, Any], A
     if result.missing_keys or result.unexpected_keys:
         raise SystemExit("redimnet2 weights do not match the architecture")
     wrap.eval()
-    if not isinstance(wrap.spec, rfeat.MelBanks):
-        raise SystemExit("redimnet2 feature type is not the PyTorch MelBanks the numpy port implements")
-    seq = list(wrap.spec.torchfbank)
-    norm_signal = isinstance(seq[0], rfeat.NormalizeAudio)
-    preemph = isinstance(seq[1], rfeat.PreEmphasis)
-    mel = seq[2]
-    spec = mel.spectrogram
-    spec_params = dict(config.get("spec_params") or {"do_spec_aug": False, "do_preemph": True, "norm_signal": True})
-    window = spec.window.detach().cpu().numpy().astype(np.float64)
-    checks = {
-        "spec_norm_mn": spec_params.get("spec_norm", "mn") == "mn",
-        "center": spec.center is True,
-        "pad_mode": spec.pad_mode == "reflect",
-        "power2": float(spec.power) == 2.0,
-        "normalized": not spec.normalized,
-        "window": window.shape[0] == spec.win_length and np.allclose(window, hamming_periodic(spec.win_length), atol=1e-6),
-        "htk": getattr(mel.mel_scale, "mel_scale", "htk") == "htk" and getattr(mel.mel_scale, "norm", None) is None,
-        "preemph_097": (not preemph) or abs(float(seq[1].coef) - 0.97) < 1e-9,
-    }
-    bad = [k for k, ok in checks.items() if not ok]
-    if bad:
-        raise SystemExit(f"redimnet2 front end has settings the numpy port does not implement: {bad}")
-    params = {
-        "sample_rate": int(mel.sample_rate),
-        "n_fft": int(mel.n_fft),
-        "win_length": int(mel.win_length),
-        "hop_length": int(mel.hop_length),
-        "n_mels": int(mel.n_mels),
-        "f_min": float(mel.f_min),
-        "f_max": float(mel.f_max if mel.f_max is not None else mel.sample_rate // 2),
-        "norm_signal": norm_signal,
-        "do_preemph": preemph,
-        "pad_right_samples": int(wrap.pad_right_samples) if wrap.pad_right_samples else 0,
-    }
+    feat_type = config.get("feat_type", "pt")
+    if isinstance(wrap.spec, rfeat.MelBanks):
+        params, frontend_name = _redimnet_pt_params(wrap, rfeat, config)
+    elif isinstance(wrap.spec, rfeat_tf.TFMelBanks):
+        params, frontend_name = _redimnet_tf_params(wrap, rfeat_tf, config)
+    else:
+        raise SystemExit(
+            f"redimnet2 feature front end {type(wrap.spec).__module__}.{type(wrap.spec).__name__} "
+            f"(config feat_type={feat_type!r}) is not one the numpy port implements (MelBanks for pt, TFMelBanks for tf)"
+        )
+    params["pad_right_samples"] = int(wrap.pad_right_samples) if wrap.pad_right_samples else 0
 
     def reference(wav: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         x = torch.from_numpy(wav[None].astype(np.float32))
@@ -260,7 +238,120 @@ def build_redimnet2(torch: Any, work: Path) -> tuple[Any, Any, dict[str, Any], A
                 out = self.w.bn2(out)
             return out.reshape(1, -1)
 
-    return FeatsToEmbedding(wrap), reference, params, "redimnet_mel"
+    return FeatsToEmbedding(wrap), reference, params, frontend_name
+
+
+def _redimnet_pt_params(wrap: Any, rfeat: Any, config: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``feat_type`` pt: ``MelBanks`` (torchaudio MelSpectrogram)."""
+    seq = list(wrap.spec.torchfbank)
+    norm_signal = isinstance(seq[0], rfeat.NormalizeAudio)
+    preemph = isinstance(seq[1], rfeat.PreEmphasis)
+    mel = seq[2]
+    spec = mel.spectrogram
+    spec_params = dict(config.get("spec_params") or {"do_spec_aug": False, "do_preemph": True, "norm_signal": True})
+    window = spec.window.detach().cpu().numpy().astype(np.float64)
+    checks = {
+        "spec_norm_mn": spec_params.get("spec_norm", "mn") == "mn",
+        "center": spec.center is True,
+        "pad_mode": spec.pad_mode == "reflect",
+        "power2": float(spec.power) == 2.0,
+        "normalized": not spec.normalized,
+        "window": window.shape[0] == spec.win_length and np.allclose(window, hamming_periodic(spec.win_length), atol=1e-6),
+        "htk": getattr(mel.mel_scale, "mel_scale", "htk") == "htk" and getattr(mel.mel_scale, "norm", None) is None,
+        "preemph_097": (not preemph) or abs(float(seq[1].coef) - 0.97) < 1e-9,
+    }
+    bad = [k for k, ok in checks.items() if not ok]
+    if bad:
+        raise SystemExit(f"redimnet2 MelBanks front end has settings the numpy port does not implement: {bad}")
+    return {
+        "sample_rate": int(mel.sample_rate),
+        "n_fft": int(mel.n_fft),
+        "win_length": int(mel.win_length),
+        "hop_length": int(mel.hop_length),
+        "n_mels": int(mel.n_mels),
+        "f_min": float(mel.f_min),
+        "f_max": float(mel.f_max if mel.f_max is not None else mel.sample_rate // 2),
+        "norm_signal": norm_signal,
+        "do_preemph": preemph,
+    }, "redimnet_mel"
+
+
+def _redimnet_tf_params(wrap: Any, rfeat_tf: Any, config: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``feat_type`` tf: ``TFMelBanks`` (windowed-DFT conv kernels, ReDimNet2's own mel matrix).
+
+    Every setting is read from the instantiated modules, and the module's own kernel and mel buffers
+    are compared with the numpy port's, so a difference is named here before any parity number.
+    """
+    from r1_watch.engines.voice import scipy_hamming, tf_dft_kernels, tf_filterbanks
+
+    spec = wrap.spec
+    seq = list(spec.torchfbank)
+    if len(seq) != 3:
+        raise SystemExit(f"redimnet2 TFMelBanks: expected 3 stages, found {[type(m).__name__ for m in seq]}")
+    norm_signal = isinstance(seq[0], rfeat_tf.NormalizeAudio)
+    preemph = isinstance(seq[1], rfeat_tf.PreEmphasis)
+    sf = seq[2]
+    if not isinstance(sf, rfeat_tf.SpectralFeaturesTF):
+        raise SystemExit(f"redimnet2 TFMelBanks: third stage is {type(sf).__name__}, not SpectralFeaturesTF")
+    found = {
+        "features": sf.features,
+        "fft_mode": sf.fft_mode,
+        "log_mels": sf.log_mels,
+        "sqrt_real_imag": sf.sqrt_real_imag,
+        "normalize_spectrogram": sf.normalize_spectrogram,
+        "normalize_signal": sf.normalize_signal,
+        "return_img": sf.return_img,
+        "training": spec.training,
+        "spec_eps": float(spec.eps),
+        "sf_eps": float(sf.eps),
+    }
+    checks = {
+        "features_melbanks": sf.features == "melbanks",
+        "fft_abs": sf.fft_mode == "abs",
+        "no_log_mels_inside": sf.log_mels is False,
+        "no_sqrt": sf.sqrt_real_imag is False,
+        "no_spec_norm": sf.normalize_spectrogram is False,
+        "no_inner_signal_norm": sf.normalize_signal is False,
+        "no_img": sf.return_img is False,
+        "eval_mode": spec.training is False,
+        "same_eps": abs(float(spec.eps) - float(sf.eps)) < 1e-15,
+        "preemph_coef": (not preemph) or abs(float(seq[1].coef) - 0.97) < 1e-9,
+    }
+    length, hop, nfft = int(sf.length), int(sf.shift), int(sf.nfft)
+    window = np.asarray(sf.window, dtype=np.float64)
+    checks["window_sym_hamming"] = window.shape == (length,) and np.allclose(window, scipy_hamming(length).astype("float32"), atol=1e-7)
+    real_k, imag_k = tf_dft_kernels(length, nfft)
+    theirs_real = sf.real_kernel_pt.detach().cpu().numpy()[:, 0, :].T  # (nfft//2, 1, length) -> (length, nfft//2)
+    theirs_imag = sf.image_kernel_pt.detach().cpu().numpy()[:, 0, :].T
+    kdiff = max(float(np.max(np.abs(theirs_real - real_k))), float(np.max(np.abs(theirs_imag - imag_k))))
+    checks["dft_kernels"] = theirs_real.shape == real_k.shape and kdiff < 1e-5
+    fb = tf_filterbanks(float(sf.low_freq), float(sf.high_freq), int(sf.num_bins), nfft // 2, int(sf.samplerate))
+    theirs_fb = sf.melbanks_pt.detach().cpu().numpy()[:, :, 0].T  # (n_mels, nfft//2, 1) -> (nfft//2, n_mels)
+    fbdiff = float(np.max(np.abs(theirs_fb - fb))) if theirs_fb.shape == fb.shape else float("inf")
+    checks["mel_matrix"] = fbdiff < 1e-6
+    norm_eps = float(seq[0].eps) if norm_signal else float(spec.eps)
+    bad = [k for k, ok in checks.items() if not ok]
+    if bad:
+        raise SystemExit(
+            f"redimnet2 TFMelBanks front end differs from the numpy port: failed={bad} found={found} "
+            f"length={length} hop={hop} nfft={nfft} kernel_max_diff={kdiff:.3g} mel_max_diff={fbdiff:.3g} "
+            f"fb_shape={tuple(theirs_fb.shape)} ours={tuple(fb.shape)}"
+        )
+    return {
+        "sample_rate": int(sf.samplerate),
+        "n_fft": nfft,
+        "win_length": length,
+        "hop_length": hop,
+        "conv_padding": hop // 2,
+        "n_mels": int(sf.num_bins),
+        "f_min": float(sf.low_freq),
+        "f_max": float(sf.high_freq),
+        "norm_signal": norm_signal,
+        "norm_eps": norm_eps,
+        "do_preemph": preemph,
+        "preemph_coef": float(seq[1].coef) if preemph else 0.0,
+        "eps": float(spec.eps),
+    }, "redimnet_tf"
 
 
 BUILDERS = {"ecapa": build_ecapa, "redimnet2": build_redimnet2}

@@ -169,6 +169,38 @@ def test_redimnet_mel_shape_and_time_mean() -> None:
     assert feats.shape == (72, 301) and np.allclose(feats.mean(axis=1), 0.0, atol=1e-3)
 
 
+REDIM_TF_PARAMS = {
+    "sample_rate": 16000, "n_fft": 512, "win_length": 400, "hop_length": 160, "conv_padding": 80, "n_mels": 72,
+    "f_min": 20.0, "f_max": 7600.0, "norm_signal": True, "norm_eps": 1e-8, "do_preemph": True, "preemph_coef": 0.97, "eps": 1e-8,
+}  # fmt: skip
+
+
+def test_redimnet_tf_matches_an_independent_fft_reading_of_the_tf_front_end() -> None:
+    """``feat_type`` tf (the pinned b3-vox2-lm checkpoint): the conv-kernel DFT equals |rfft|^2 of
+    the zero-padded, symmetric-Hamming-windowed frames (bins 0..255), through ReDimNet2's mel matrix."""
+    wav = _speech_like(3)
+    feats = voice.redimnet_tf(wav, REDIM_TF_PARAMS)
+    assert feats.shape == (72, 299) and feats.dtype == np.float32
+    assert np.allclose(feats.mean(axis=1), 0.0, atol=1e-3)
+    x = wav.astype(np.float64)
+    x = (x - x.mean()) / (x.std() + 1e-8)
+    x = np.concatenate([[x[0] - 0.97 * x[1]], x[1:] - 0.97 * x[:-1]])
+    xp = np.pad(x, (80, 80))
+    win = 0.54 - 0.46 * np.cos(2 * np.pi * np.arange(400) / 399)
+    frames = np.stack([xp[i * 160 : i * 160 + 400] * win for i in range(299)])
+    power = np.abs(np.fft.rfft(frames, n=512, axis=1)[:, :256]) ** 2
+    # ReDimNet2's own matrix: mel points between 20 and 7600 Hz against linspace(0, 8000, 256) bins
+    mel = lambda hz: 2595 * np.log10(1 + hz / 700.0)  # noqa: E731
+    pts = np.linspace(mel(20), mel(7600), 74)
+    bins = mel(np.linspace(0, 8000, 256))[1:, None]
+    tri = np.maximum(0, np.minimum((bins - pts[None, :-2]) / (pts[1:-1] - pts[:-2]), (pts[None, 2:] - bins) / (pts[2:] - pts[1:-1])))
+    fb = np.vstack([np.zeros((1, 72)), tri])
+    ref = np.log(np.clip(power @ fb, 1e-8, 1e8).T + 1e-8)
+    ref -= ref.mean(axis=1, keepdims=True)
+    assert np.max(np.abs(ref - feats)) < 2e-3
+    assert voice.frontend("redimnet_tf", wav, REDIM_TF_PARAMS).shape == (72, 299)
+
+
 def test_hamming_matches_the_periodic_definition() -> None:
     w = voice.hamming_periodic(400)
     assert w[0] == pytest.approx(0.08) and w[200] == pytest.approx(1.0)

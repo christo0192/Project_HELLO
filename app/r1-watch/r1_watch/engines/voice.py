@@ -9,7 +9,9 @@ picks one (``ecapa`` by default until the section-12 evaluation chooses):
 Neither project publishes an ONNX file, so ``tools/export_voice_models.py`` exports each one ONCE in
 a Docker build stage (and in CI) from checksummed sources. The exported graph takes the model's own
 features for exactly one 3 s window; the features are computed here in numpy, a line-by-line port of
-each model's front end (SpeechBrain ``Fbank`` + sentence mean normalisation; ReDimNet2 ``MelBanks``).
+each model's front end (SpeechBrain ``Fbank`` + sentence mean normalisation; ReDimNet2 ``MelBanks``
+for ``feat_type`` pt, or ``TFMelBanks`` for ``feat_type`` tf, which the pinned ``b3-vox2-lm``
+checkpoint uses).
 The export step proves the port: it fails the build unless ``onnx(numpy_frontend(wav))`` matches the
 original PyTorch model on test signals (cosine >= 0.999). A sidecar ``voice_<engine>.json`` written by
 the export names the front end, its parameters and the input shape; this module refuses a sidecar it
@@ -32,7 +34,7 @@ WINDOW_S = 3.0
 WINDOW_SAMPLES = int(SAMPLE_RATE * WINDOW_S)
 VOICE_ENGINES = ("ecapa", "redimnet2")
 DEFAULT_VOICE_ENGINE = "ecapa"
-FRONTENDS = ("speechbrain_fbank", "redimnet_mel")
+FRONTENDS = ("speechbrain_fbank", "redimnet_mel", "redimnet_tf")
 
 
 def model_files(engine: str) -> tuple[str, str]:
@@ -141,11 +143,84 @@ def redimnet_mel(wav: np.ndarray, p: Mapping[str, Any]) -> np.ndarray:
     return logmel.astype(np.float32)
 
 
+def scipy_hamming(n: int) -> np.ndarray:
+    """``scipy.signal.windows.hamming(n)`` (symmetric), as ReDimNet2's TF front end builds it."""
+    k = np.arange(n, dtype=np.float64)
+    return 0.54 - 0.46 * np.cos(2.0 * np.pi * k / (n - 1))
+
+
+def tf_dft_kernels(length: int, nfft: int) -> tuple[np.ndarray, np.ndarray]:
+    """ReDimNet2 ``SpectralFeaturesTF.build``: windowed cos / sin kernels, [length, nfft // 2] float32.
+
+    Bins 0 .. nfft/2 - 1 (the Nyquist bin is not used), window = symmetric Hamming cast to float32.
+    """
+    m = np.arange(0, nfft)
+    real = np.asarray([np.cos(2 * np.pi * m * n / nfft) for n in range(nfft)]).astype("float32").T
+    imag = np.asarray([np.sin(2 * np.pi * m * n / nfft) for n in range(nfft)]).astype("float32").T
+    window = scipy_hamming(length).astype("float32")
+    return real[:length, : nfft // 2] * window[:, None], imag[:length, : nfft // 2] * window[:, None]
+
+
+def tf_filterbanks(low_freq: float, high_freq: float, nfilt: int, nfft: int, samplerate: int) -> np.ndarray:
+    """ReDimNet2 ``features_tf.get_filterbanks`` exactly (its bin spacing included): [nfft, nfilt]."""
+
+    def hz2mel(hz: Any) -> Any:
+        return 2595 * np.log10(1 + hz / 700.0)
+
+    melpoints = np.linspace(hz2mel(low_freq), hz2mel(high_freq), nfilt + 2)
+    lower = melpoints[:-2].reshape(1, -1)
+    center = melpoints[1:-1].reshape(1, -1)
+    upper = melpoints[2:].reshape(1, -1)
+    bins_mel = hz2mel(np.linspace(0, samplerate // 2, nfft))[1:].reshape(-1, 1)
+    lower_slopes = (bins_mel - lower) / (center - lower)
+    upper_slopes = (upper - bins_mel) / (upper - center)
+    weights = np.maximum(0.0, np.minimum(lower_slopes, upper_slopes))
+    return np.vstack([np.zeros((1, nfilt)), weights]).astype("float32")
+
+
+def redimnet_tf(wav: np.ndarray, p: Mapping[str, Any]) -> np.ndarray:
+    """ReDimNet2 ``TFMelBanks`` (``feat_type`` tf): [n_mels, frames].
+
+    NormalizeAudio (biased std, eps) -> PreEmphasis 0.97 (reflect pad 1 left) -> conv1d with the
+    windowed DFT kernels (stride hop, zero padding hop // 2 each side) -> real^2 + imag^2 clipped to
+    [eps, 1/eps] -> mel weights clipped to [eps, 1/eps] -> + eps, log -> minus the mean over time.
+    """
+    eps = float(p.get("eps", 1e-8))
+    x = wav.astype(np.float32).astype(np.float64)
+    pad_right = p.get("pad_right_samples")
+    if pad_right:
+        x = np.pad(x, (0, int(pad_right)))
+    if p.get("norm_signal"):
+        x = (x - x.mean()) / (x.std() + float(p.get("norm_eps", eps)))
+    if p.get("do_preemph", True):
+        coef = float(p.get("preemph_coef", 0.97))
+        prev = np.concatenate([[x[1]], x[:-1]])  # F.pad(x, (1, 0), "reflect")
+        x = x - coef * prev
+    x = x.astype(np.float32).astype(np.float64)
+    length, hop, nfft = int(p["win_length"]), int(p["hop_length"]), int(p["n_fft"])
+    pad = int(p.get("conv_padding", hop // 2))
+    xp = np.pad(x, (pad, pad))
+    n_frames = (len(xp) - length) // hop + 1
+    idx = np.arange(length)[None, :] + hop * np.arange(n_frames)[:, None]
+    frames = xp[idx]
+    real_k, imag_k = tf_dft_kernels(length, nfft)
+    real = frames @ real_k.astype(np.float64)
+    imag = frames @ imag_k.astype(np.float64)
+    power = np.clip(real**2 + imag**2, eps, 1 / eps)
+    fb = tf_filterbanks(float(p["f_min"]), float(p["f_max"]), int(p["n_mels"]), nfft // 2, int(p["sample_rate"]))
+    mel = np.clip(power @ fb.astype(np.float64), eps, 1 / eps).T + eps
+    logmel = np.log(mel)
+    logmel = logmel - logmel.mean(axis=-1, keepdims=True)
+    return logmel.astype(np.float32)
+
+
 def frontend(name: str, wav: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
     if name == "speechbrain_fbank":
         return speechbrain_fbank(wav, params)
     if name == "redimnet_mel":
         return redimnet_mel(wav, params)
+    if name == "redimnet_tf":
+        return redimnet_tf(wav, params)
     raise ValueError("voice_frontend_unknown")
 
 

@@ -45,7 +45,12 @@ Engines (`/v1/ready` reports both truthfully; `R1_WATCH_IDENTITY=off` leaves the
   `R1_WATCH_VOICE_ENGINE` (`ecapa`, the default until the section-12 evaluation picks, or
   `redimnet2`). 16 kHz, 3 s windows with a 1.5 s hop over the candidate's own NET speech (voiced
   frames only). The export ships each model's features -> embedding graph; the front end is a numpy
-  port proven against the original PyTorch model at export time (see Models).
+  port proven against the original PyTorch model at export time (see Models). ECAPA: SpeechBrain
+  `Fbank`. ReDimNet2: the pinned `b3-vox2-lm` checkpoint's `model_config` says `feat_type: tf`, so its
+  front end is `TFMelBanks` (signal normalisation, pre-emphasis 0.97, a windowed-DFT conv with a
+  symmetric Hamming window and bins 0-255, ReDimNet2's own mel matrix, log, time-mean removal), ported
+  as `redimnet_tf`; the export compares the module's own kernel and mel buffers with the port before
+  the parity gate. (`redimnet_mel`, the `feat_type: pt` front end, stays for other checkpoints.)
 - `pb_identity_face` (`engines/face_id.py`): AuraFace-v1 recognition only, on a 112x112 face aligned
   with the Face Landmarker's five points (eye-corner midpoints, nose tip, mouth corners) at the best
   resolution the H.264 stream gives. At most one crop a second is cut; per 10 s slot the sharpest
