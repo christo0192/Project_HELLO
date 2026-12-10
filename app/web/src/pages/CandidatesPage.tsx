@@ -48,9 +48,10 @@
  * lives in the candidate-list panel header, next to the rows it filters.
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+import type { NavigateOptions } from "react-router-dom";
 import { api, ApiError } from "../api";
 import {
   candidateMatchesJobState,
@@ -101,8 +102,6 @@ import {
   candidateStatusKey,
   candidateStatusLabel,
   candidateStatusMark,
-  CANDIDATE_STATUS_ORDER,
-  PHONE_OUTCOME_STATUS_KEYS,
   hasActiveFilters,
   matchesCandidateFilters,
   matchesCandidateSearch,
@@ -136,31 +135,17 @@ import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
 import { roleAgentName } from "../lib/role-label";
 import { VerdictMark } from "../components/session/VerdictMark";
+import { CandidateFiltersButton } from "../components/talent/CandidateFiltersPanel";
+import {
+  STATUS_STAGE_GROUPS,
+  offeredStatuses,
+  panelFilterCount,
+  statusStageGroup,
+} from "../components/talent/candidateFilters";
 import { ReviewedTick } from "../components/review/ReviewedTick";
 import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
 import type { ReviewFilter } from "../lib/review-marks";
 import { useAuthUserId } from "../lib/auth";
-
-/**
- * Filter pill. Multi-select toggles, so these stay `button`s carrying
- * `aria-pressed` rather than becoming a `SegmentedControl` (which is a
- * single-choice radio group). 36px with a mouse, the control height, because
- * the rows of pills are what pushed the list off the first screen; 44px on a
- * touch screen, which the scope integration test reads.
- */
-const FILTER_PILL_CLASS = (selected: boolean) =>
-  [
-    "inline-flex min-h-9 items-center gap-1.5 rounded-control px-3 text-label font-medium transition-colors duration-hover [@media(pointer:coarse)]:min-h-11",
-    // The offset is what shows on a selected chip: its fill and its ring are both ink.
-    "focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-    selected
-      ? "bg-[var(--c-accent)] text-[var(--c-data-label-inside)]"
-      : "bg-[var(--c-surface)] text-[var(--c-ink-secondary)] border border-[var(--c-control-border)] hover:bg-[var(--c-border-light)] hover:text-[var(--c-ink)]",
-  ].join(" ");
-
-/** The live count inside a pill. Never the tone colour on the tone's fill. */
-const PILL_COUNT_CLASS = (selected: boolean) =>
-  selected ? "tabular-nums" : "tabular-nums text-[var(--c-ink-secondary)]";
 
 /**
  * This bar takes verdict colour: Reject is closed, never crimson. A row's own verdict
@@ -363,21 +348,66 @@ function NextActionCell({
 
 export function CandidatesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { search: listSearch } = useLocation();
+  const location = useLocation();
+  const listSearch = location.search;
+  const navigationType = useNavigationType();
   const filters = parseCandidateFilters(searchParams);
   const filterKey = buildCandidateSearch(filters).toString();
   const { roleId, jobId: urlJobId } = filters;
   const view = parseCandidateListView(searchParams);
-  // Read through a ref: the filter callbacks below are memoised on the filters
-  // alone, and a stale closure would put back the size the reader just changed.
-  const viewRef = useRef(view);
-  viewRef.current = view;
   /**
-   * A filter's URL. A new filter is a new list, so the page goes back to 1; the
-   * rows per page and the sort are the reader's own and carry over.
+   * EVERY WRITE TO THE URL GOES THROUGH `writeSearch`, and builds on the URL last asked for.
+   *
+   * The router applies a navigation inside a transition, so for a moment after a change `searchParams`
+   * still holds the URL before it. The Filters panel stays open while ticks apply, and a change built on
+   * that old URL would drop the one before it (two quick ticks, or a tick then a sort, a page, a search
+   * commit, a reset). So the URL last asked for is kept until the router has caught up, and every writer
+   * starts from it. It is let go on the next committed navigation (in a layout effect, never during
+   * render, so a render React throws away cannot touch it) unless that is one of this page's own URLs on
+   * the way to the one asked for: the one asked for has landed, or Back / Forward (POP) or a link took
+   * the page somewhere else, and then the committed URL wins. A navigation is told by the location
+   * OBJECT, not its key or its URL: Back to the entry the tick left from has the same URL and key as
+   * before, but is a new location.
    */
-  const searchFor = (next: CandidateFilters): URLSearchParams =>
-    applyCandidateListView(buildCandidateSearch(next), { ...viewRef.current, page: 1 });
+  const committedRef = useRef(searchParams);
+  const locationRef = useRef(location);
+  const askedRef = useRef<{ next: string; via: Set<string>; from: typeof location } | null>(null);
+  useLayoutEffect(() => {
+    committedRef.current = searchParams;
+    locationRef.current = location;
+    const asked = askedRef.current;
+    if (!asked || location === asked.from) return;
+    const now = searchParams.toString();
+    const onTheWay = navigationType !== "POP" && now !== asked.next && asked.via.has(now);
+    if (!onTheWay) askedRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location]);
+  const writeSearch = useCallback(
+    (build: (base: URLSearchParams) => URLSearchParams, options?: NavigateOptions) => {
+      const asked = askedRef.current;
+      const committedNow = committedRef.current.toString();
+      const base = asked ? new URLSearchParams(asked.next) : new URLSearchParams(committedNow);
+      const next = build(base);
+      const via = new Set(asked ? asked.via : []);
+      via.add(committedNow);
+      via.add(base.toString());
+      askedRef.current = { next: next.toString(), via, from: asked ? asked.from : locationRef.current };
+      setSearchParams(next, options);
+    },
+    [setSearchParams],
+  );
+  /**
+   * A filter's URL, from a base URL. A new filter is a new list, so the page goes back to 1; the rows per
+   * page and the sort are the reader's own and carry over.
+   */
+  const withFilters = (
+    base: URLSearchParams,
+    change: Partial<CandidateFilters> | ((current: CandidateFilters) => Partial<CandidateFilters>),
+  ): URLSearchParams => {
+    const current = parseCandidateFilters(base);
+    const next = { ...current, ...(typeof change === "function" ? change(current) : change) };
+    return applyCandidateListView(buildCandidateSearch(next), { ...parseCandidateListView(base), page: 1 });
+  };
 
   /**
    * The search box. `draft` is what is typed; the URL (`filters.query`) is
@@ -402,11 +432,11 @@ export function CandidatesPage() {
     if (next === filters.query) return;
     const t = window.setTimeout(() => {
       committed.current = next;
-      setSearchParams(searchFor({ ...filters, query: next }), { replace: true });
+      writeSearch((base) => withFilters(base, { query: next }), { replace: true });
     }, SEARCH_COMMIT_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, filterKey, setSearchParams]);
+  }, [draft, filterKey, writeSearch]);
 
   const [roles, setRoles] = useState<Role[]>([]);
   const [rawCandidates, setCandidates] = useState<Candidate[] | null>(null);
@@ -550,42 +580,60 @@ export function CandidatesPage() {
   // Every mutation rebuilds the full filter set from the current URL so no
   // dimension (status / recommendation / resume review / intake / assessed /
   // role) is dropped.
+  // Built on the URL last asked for (see `writeSearch`), not the one of the last render.
   const applyFilters = useCallback(
-    (next: Partial<CandidateFilters>) => {
-      setSearchParams(searchFor({ ...filters, ...next }));
-    },
+    (next: Partial<CandidateFilters> | ((current: CandidateFilters) => Partial<CandidateFilters>)) =>
+      writeSearch((base) => withFilters(base, next)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, setSearchParams],
+    [writeSearch],
   );
 
   const toggleFromList = (list: string[], value: string) =>
     list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 
   const toggleStatus = useCallback(
-    (status: string) => applyFilters({ statuses: toggleFromList(filters.statuses, status) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+    (status: string) => applyFilters((current) => ({ statuses: toggleFromList(current.statuses, status) })),
+    [applyFilters],
   );
 
   const toggleRecommendation = useCallback(
     (rec: string) =>
-      applyFilters({ recommendations: toggleFromList(filters.recommendations, rec) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+      applyFilters((current) => ({ recommendations: toggleFromList(current.recommendations, rec) })),
+    [applyFilters],
   );
 
   const toggleResumeReview = useCallback(
     (value: string) =>
-      applyFilters({ resumeReview: toggleFromList(filters.resumeReview, value) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+      applyFilters((current) => ({ resumeReview: toggleFromList(current.resumeReview, value) })),
+    [applyFilters],
   );
 
   const toggleIntakeType = useCallback(
     (value: string) =>
-      applyFilters({ intakeType: toggleFromList(filters.intakeType, value) }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterKey, applyFilters],
+      applyFilters((current) => ({ intakeType: toggleFromList(current.intakeType, value) })),
+    [applyFilters],
+  );
+
+  // A chip's × REMOVES, never toggles: a second press on it (a double click, or one made before the
+  // first has landed) must not put the filter back.
+  const removeStatus = useCallback(
+    (status: string) => applyFilters((current) => ({ statuses: current.statuses.filter((v) => v !== status) })),
+    [applyFilters],
+  );
+  const removeRecommendation = useCallback(
+    (rec: string) =>
+      applyFilters((current) => ({ recommendations: current.recommendations.filter((v) => v !== rec) })),
+    [applyFilters],
+  );
+  const removeResumeReview = useCallback(
+    (value: string) =>
+      applyFilters((current) => ({ resumeReview: current.resumeReview.filter((v) => v !== value) })),
+    [applyFilters],
+  );
+  const removeIntakeType = useCallback(
+    (value: string) =>
+      applyFilters((current) => ({ intakeType: current.intakeType.filter((v) => v !== value) })),
+    [applyFilters],
   );
 
   const setJobState = useCallback(
@@ -603,6 +651,26 @@ export function CandidatesPage() {
     (next: ReviewFilter) => applyFilters({ review: next === "all" ? null : next }),
     [applyFilters],
   );
+
+  // The Filters panel (owner-approved picture "Filter A"): its row, and its Clear all, which clears what
+  // the panel holds. The "Active filters" line's Clear all still clears every filter, as before.
+  const filterRowRef = useRef<HTMLDivElement>(null);
+  const clearPanelFilters = useCallback(
+    () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [] }),
+    [applyFilters],
+  );
+
+  /**
+   * Where the keyboard should be after a chip or "Clear all" on the Active filters line goes: a chip's
+   * remove button (by name) or, null, the Filters button. A cleared role reloads the list and takes the
+   * whole row away for a moment; focus would fall to the page. This puts it back once the row is drawn
+   * again. `undefined`: nothing to keep.
+   */
+  const focusWantRef = useRef<{ name: string | null; reloads: boolean; sawReload: boolean } | undefined>(undefined);
+  /** `reloads`: the change takes the role off, so the list reloads and the row goes away for a moment. */
+  const keepFocus = useCallback((name: string | null, reloads = false) => {
+    focusWantRef.current = { name, reloads, sawReload: false };
+  }, []);
 
   // Picking a job clears any `?role=` (the dropdown no longer offers roles);
   // "All jobs" clears both.
@@ -648,9 +716,9 @@ export function CandidatesPage() {
     filters.jobState !== null && rolesSettled && rawCandidates !== null && rawCandidates.length > 0 && !statusesAvailable;
   useEffect(() => {
     if (!dropUnusableScope) return;
-    setSearchParams(searchFor({ ...filters, jobState: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { jobState: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dropUnusableScope, filterKey, setSearchParams]);
+  }, [dropUnusableScope, filterKey, writeSearch]);
 
   // THE ASHBY JOB DROPDOWN (owner request 2026-12-07). One role can be mapped
   // to several Ashby jobs, so the dropdown lists JOBS and filters the loaded
@@ -695,17 +763,17 @@ export function CandidatesPage() {
   const dropUnusableJob = urlJobId !== null && roleMode;
   useEffect(() => {
     if (!dropUnusableJob) return;
-    setSearchParams(searchFor({ ...filters, jobId: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { jobId: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dropUnusableJob, filterKey, setSearchParams]);
+  }, [dropUnusableJob, filterKey, writeSearch]);
   // A job not among the options falls back to "All jobs": only once the jobs
   // have loaded, never because the read failed.
   const resetJob = jobMode && shouldResetRoleFilter(urlJobId, jobsLoaded, jobOptions);
   useEffect(() => {
     if (!resetJob) return;
-    setSearchParams(searchFor({ ...filters, jobId: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { jobId: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetJob, filterKey, setSearchParams]);
+  }, [resetJob, filterKey, writeSearch]);
   /** The loaded rows inside the chosen job (all of them with none). Client-side only. */
   const jobScoped = useMemo(() => {
     if (!rawCandidates) return null;
@@ -741,25 +809,31 @@ export function CandidatesPage() {
   const resetRole = shouldResetRoleFilter(roleId, rolesLoaded, roleOptions);
   useEffect(() => {
     if (!resetRole) return;
-    setSearchParams(searchFor({ ...filters, roleId: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { roleId: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetRole, filterKey, setSearchParams]);
+  }, [resetRole, filterKey, writeSearch]);
 
-  const clearFilters = useCallback(() => {
-    setSearchParams(searchFor(EMPTY_CANDIDATE_FILTERS));
+  // Every filter off, the review choice too (it is not in EMPTY_CANDIDATE_FILTERS, so this is built from
+  // nothing, not merged onto the base); the rows per page and the sort are kept.
+  const clearFilters = useCallback(
+    () =>
+      writeSearch((base) =>
+        applyCandidateListView(buildCandidateSearch(EMPTY_CANDIDATE_FILTERS), { ...parseCandidateListView(base), page: 1 }),
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, setSearchParams]);
+    [writeSearch],
+  );
 
   /** Clear the search now (no debounce) and keep the cursor in the box. */
   const clearSearch = useCallback(() => {
     setDraft("");
     committed.current = "";
     if (filters.query) {
-      setSearchParams(searchFor({ ...filters, query: "" }), { replace: true });
+      writeSearch((base) => withFilters(base, { query: "" }), { replace: true });
     }
     searchInputRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, setSearchParams]);
+  }, [filterKey, writeSearch]);
 
   // 0171: the review filter shows only when the API answered review states for the rows (an older API, or
   // a failed marks read, leaves them off); a `review` in the URL then filters nothing.
@@ -808,7 +882,14 @@ export function CandidatesPage() {
    * count only and never echoes the query.
    */
   const [searchAnnouncement, setSearchAnnouncement] = useState("");
-  const searchResultCount = candidates && filters.query ? visible.length : null;
+  // Said after a search AND after any filter change (a tick in the Filters panel, a chip, a Clear all):
+  // the list changes out of sight of a screen reader either way. Not on first load.
+  const firstFilterKey = useRef(filterKey);
+  const [filtersChanged, setFiltersChanged] = useState(false);
+  useEffect(() => {
+    if (filterKey !== firstFilterKey.current) setFiltersChanged(true);
+  }, [filterKey]);
+  const searchResultCount = candidates && (filters.query || filtersChanged) ? visible.length : null;
   useEffect(() => {
     if (searchResultCount === null) {
       setSearchAnnouncement("");
@@ -818,9 +899,35 @@ export function CandidatesPage() {
       searchResultCount === 0
         ? "No candidates match"
         : `${searchResultCount} ${searchResultCount === 1 ? "candidate matches" : "candidates match"}`;
+    // Emptied first, so the same count after a different filter is still announced.
+    setSearchAnnouncement("");
     const t = window.setTimeout(() => setSearchAnnouncement(next), 400);
     return () => window.clearTimeout(t);
-  }, [searchResultCount]);
+  }, [searchResultCount, filterKey]);
+
+  // Puts the keyboard back where a chip or "Clear all" left it (see `keepFocus`), once the row is drawn
+  // again after a reload. Runs after every commit; done when the URL asked for has landed, the list is
+  // drawn and focus is on something real.
+  useLayoutEffect(() => {
+    const want = focusWantRef.current;
+    if (want === undefined) return;
+    if (candidates === null) want.sawReload = true;
+    const settled = candidates !== null && askedRef.current === null && (!want.reloads || want.sawReload);
+    const active = document.activeElement;
+    const lost = !active || active === document.body || active === document.documentElement;
+    if (lost) {
+      const chip = want.name
+        ? Array.from(document.querySelectorAll<HTMLElement>("[data-active-filters] [data-chip-remove]")).find(
+            (el) => el.getAttribute("aria-label") === want.name,
+          )
+        : undefined;
+      const target = chip ?? filterRowRef.current?.querySelector<HTMLElement>("[data-filters-button]") ?? null;
+      target?.focus();
+      if (target && settled) focusWantRef.current = undefined;
+      return;
+    }
+    if (settled) focusWantRef.current = undefined;
+  });
 
   /**
    * The order the view asks for. Asking for the arrivals, by filter or search, is
@@ -845,8 +952,13 @@ export function CandidatesPage() {
     page: view.page,
     pageSize: view.size,
     onChange: (next) => {
-      setSearchParams(
-        applyCandidateListView(buildCandidateSearch(filters), { ...view, page: next.page, size: next.pageSize }),
+      writeSearch(
+        (base) =>
+          applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), {
+            ...parseCandidateListView(base),
+            page: next.page,
+            size: next.pageSize,
+          }),
         { replace: true },
       );
       tableTopRef.current?.scrollIntoView?.({ block: "start" });
@@ -855,15 +967,19 @@ export function CandidatesPage() {
 
   /** One press orders the column, the next flips it, the third hands it back. */
   const toggleSort = (key: CandidateSortKey) => {
-    const next: Pick<CandidateListView, "sort" | "dir"> =
-      view.sort !== key
-        ? { sort: key, dir: "desc" }
-        : view.dir === "desc"
-          ? { sort: key, dir: "asc" }
-          : { sort: null, dir: DEFAULT_CANDIDATE_VIEW.dir };
-    setSearchParams(applyCandidateListView(buildCandidateSearch(filters), { ...view, ...next, page: 1 }), {
-      replace: true,
-    });
+    writeSearch(
+      (base) => {
+        const from = parseCandidateListView(base);
+        const next: Pick<CandidateListView, "sort" | "dir"> =
+          from.sort !== key
+            ? { sort: key, dir: "desc" }
+            : from.dir === "desc"
+              ? { sort: key, dir: "asc" }
+              : { sort: null, dir: DEFAULT_CANDIDATE_VIEW.dir };
+        return applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), { ...from, ...next, page: 1 });
+      },
+      { replace: true },
+    );
   };
 
   // One reading of the clock per render: every row's age is measured from it.
@@ -1118,22 +1234,212 @@ export function CandidatesPage() {
           </div>
         </div>
 
-        {/* 0171: one always-visible row, "Review: All / Not reviewed / Reviewed", with counts. Absent on an API
-            that does not answer review states. The filters button of the next slice sits beside it. */}
-        {reviewCounts && (
-          <div data-review-filter="" className="mt-3 flex flex-wrap items-center gap-2">
-            <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
-              {REVIEW_WORDS.filterLabel}
-            </span>
-            <SegmentedControl<ReviewFilter>
-              ariaLabel={`${REVIEW_WORDS.filterLabel.replace(/:$/, "")}: filter by review mark`}
-              value={review ?? "all"}
-              onChange={setReview}
-              options={[
-                { value: "all", label: REVIEW_WORDS.all, count: reviewCounts.all },
-                { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: reviewCounts.not_reviewed },
-                { value: "reviewed", label: REVIEW_WORDS.reviewed, count: reviewCounts.reviewed },
-              ]}
+        {/* The toolbar's second row (owner-approved picture "Filter A", 2026-12-10): the Review control
+            (0171), a thin divider, then ONE "Filters" button. Every chip row that used to sit on the page
+            (statuses, recommendations, Intake, Resume) is in its panel now. */}
+        {candidates && (
+          <div ref={filterRowRef} data-filter-row="" className="relative mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+            {reviewCounts && (
+              <div data-review-filter="" className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+                <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
+                  {REVIEW_WORDS.filterLabel}
+                </span>
+                <SegmentedControl<ReviewFilter>
+                  ariaLabel={`${REVIEW_WORDS.filterLabel.replace(/:$/, "")}: filter by review mark`}
+                  value={review ?? "all"}
+                  onChange={setReview}
+                  options={[
+                    { value: "all", label: REVIEW_WORDS.all, count: reviewCounts.all },
+                    { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: reviewCounts.not_reviewed },
+                    { value: "reviewed", label: REVIEW_WORDS.reviewed, count: reviewCounts.reviewed },
+                  ]}
+                />
+                <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--c-control-border)] sm:ml-1 sm:inline-block" />
+              </div>
+            )}
+            <CandidateFiltersButton
+              rowRef={filterRowRef}
+              syncToken={location}
+              activeCount={panelFilterCount(filters)}
+              onClearAll={clearPanelFilters}
+              stage={STATUS_STAGE_GROUPS.map((group) => ({
+                id: group.id,
+                label: group.label,
+                options: offeredStatuses(statusCounts, filters.statuses)
+                  .filter((status) => statusStageGroup(status) === group.id)
+                  .map((status) => ({
+                    key: status,
+                    label: candidateStatusLabel(status),
+                    count: statusCounts.get(status) ?? 0,
+                    tone: candidateStatusMark(status),
+                  })),
+                selected: filters.statuses,
+                onToggle: toggleStatus,
+              })).filter((group) => group.options.length > 0)}
+              recommendation={{
+                id: "recommendation",
+                label: "AI recommendation",
+                options: RECOMMENDATION_ORDER.map((rec) => ({
+                  key: rec,
+                  label: recommendationLabel(rec),
+                  count: recommendationCounts.get(rec) ?? 0,
+                  tone: RECOMMENDATION_BAR_TONE[rec] ?? "neutral",
+                })),
+                selected: filters.recommendations,
+                onToggle: toggleRecommendation,
+              }}
+              assessedTotal={assessedTotal}
+              // Intake and Resume only where the loaded rows carry them, or a link selected one: the rule the
+              // chip rows had.
+              intake={showIntakeFacet ? {
+                id: "intake",
+                label: "Intake",
+                options: INTAKE_TYPE_ORDER.map((value) => ({ key: value, label: intakeTypeLabel(value) ?? value, count: intakeTypeCounts.get(value) ?? 0 })),
+                selected: filters.intakeType,
+                onToggle: toggleIntakeType,
+              } : null}
+              resume={showResumeFacet ? {
+                id: "resume",
+                label: "Resume",
+                options: RESUME_REVIEW_ORDER.map((value) => ({ key: value, label: resumeReviewLabel(value) ?? value, count: resumeReviewCounts.get(value) ?? 0 })),
+                selected: filters.resumeReview,
+                onToggle: toggleResumeReview,
+              } : null}
+            />
+          </div>
+        )}
+
+        {/* Active-filter summary */}
+        {active && (
+          <div data-active-filters="" className="mt-2 flex flex-wrap items-center gap-2 text-label text-[var(--c-ink-secondary)]">
+            <span className="font-medium">Active filters:</span>
+            {filters.query && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={`Search: “${filters.query}”`}
+                onRemove={() => applyFilters({ query: "" })}
+              />
+            )}
+            {jobStateLabel && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={`Ashby jobs: ${jobStateLabel}`}
+                onRemove={() => applyFilters({ jobState: null })}
+              />
+            )}
+            {review && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}
+                // The chip says what the picture shows; its button still says which group it clears.
+                removeLabel={`Remove filter: Review, ${review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}`}
+                onRemove={() => applyFilters({ review: null })}
+              />
+            )}
+            {selectedJob && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={`Job: ${selectedJob.label}`}
+                onRemove={() => applyFilters({ jobId: null })}
+              />
+            )}
+            {roleTitle && (
+              <FilterChip
+                keepFocus={(name) => keepFocus(name, true)}
+                label={`Role: ${roleTitle}`}
+                onRemove={() => setRole("")}
+              />
+            )}
+            {filters.statuses.map((s) => (
+              <FilterChip
+                keepFocus={keepFocus}
+                key={s}
+                label={candidateStatusLabel(s)}
+                onRemove={() => removeStatus(s)}
+              />
+            ))}
+            {filters.recommendations.map((r) => (
+              <FilterChip
+                keepFocus={keepFocus}
+                key={r}
+                label={`Rec: ${recommendationLabel(r)}`}
+                onRemove={() => removeRecommendation(r)}
+              />
+            ))}
+            {filters.intakeType.map((t) => (
+              <FilterChip
+                keepFocus={keepFocus}
+                key={t}
+                label={`Intake: ${intakeTypeLabel(t) ?? t}`}
+                onRemove={() => removeIntakeType(t)}
+              />
+            ))}
+            {filters.resumeReview.map((r) => (
+              <FilterChip
+                keepFocus={keepFocus}
+                key={r}
+                label={resumeReviewLabel(r) ?? r}
+                onRemove={() => removeResumeReview(r)}
+              />
+            ))}
+            {filters.arriving && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label="Arriving from Ashby"
+                onRemove={() => applyFilters({ arriving: false })}
+              />
+            )}
+            {filters.assessed && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label="Assessed"
+                onRemove={() => applyFilters({ assessed: false })}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                clearFilters();
+                // The line goes away with every chip on it: the keyboard lands on the Filters button,
+                // and is put back there if a reload (a cleared role) takes the row away for a moment.
+                filterRowRef.current?.querySelector<HTMLElement>("[data-filters-button]")?.focus();
+                keepFocus(null, roleId !== null);
+              }}
+              className="textlink rounded px-1.5 py-0.5 font-medium text-[var(--c-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
+            >
+              Clear all
+            </button>
+          </div>
+        )}
+        {/* The stage colour bar stays on the page as a slim strip, with its hover bubbles and its note; its
+            toggles are the Stage checkboxes in the Filters panel now. Its legend is kept for assistive tech
+            only. Rendered whenever candidates have loaded, empty list or not. */}
+        {candidates && (
+          <div data-status-strip="" className="mt-3">
+            <PipelineBar
+              label="Candidates by status"
+              legend="hidden"
+              size="slim"
+              total={candidates.length}
+              segments={offeredStatuses(statusCounts, filters.statuses).map((status) => ({
+                key: status,
+                label: candidateStatusLabel(status),
+                value: statusCounts.get(status) ?? 0,
+                tone: candidateStatusMark(status),
+              }))}
+              footnote={
+                // The cohort is the LOADED set, which a role (server-side) or an
+                // Ashby job (in the browser) narrows but the status filter does not. Said plainly,
+                // because the heading a few pixels above can read "1 of 3" and a
+                // picture under it is taken to be a picture of the 1.
+                narrowed
+                  ? `Across all ${candidates.length.toLocaleString()} loaded candidates${
+                      cohortTitle ? ` in ${cohortTitle}` : ''
+                    }${jobStateLabel ? ` (${jobStateLabel} Ashby jobs)` : ''}, not the current filter.`
+                  : jobStateLabel
+                    ? `${jobStateLabel} Ashby jobs only.`
+                    : undefined
+              }
             />
           </div>
         )}
@@ -1165,254 +1471,6 @@ export function CandidatesPage() {
             value, so a finished phone outcome (such as “Abandoned: no answer”) may read as
             “Queued”.
           </InlineNotice>
-        )}
-
-        {/* THE BAR IS THE FILTER. It was briefly a chart ABOVE the chips,
-            which meant four rows of label+number where there had been two —
-            a legend is itself a row of chips. Now the legend entries are the
-            toggles: same `role="group"`, same `aria-pressed`, same 44px
-            targets, same URL contract, one surface.
-
-            Segments come from the FULL CANDIDATE_STATUS_ORDER. The old pill
-            row justifiably omitted `consent_declined` (terminal, URL-only)
-            because pills are affordances; a bar that claims to partition the
-            whole list cannot, or those candidates silently become an unnamed
-            "Unaccounted" block — and for this product a consent refusal is
-            the outcome people most need to see. */}
-        {/* Rendered whenever candidates have loaded, empty list or not — the
-            same rule as the recommendation control below. Gating this one on
-            `length > 0` meant selecting a role with no candidates removed the
-            very toggle that had set the filter, leaving it un-pressable except
-            via the Active-filters chips. The pill row it replaced was
-            unconditional. */}
-        {candidates && (
-          <PipelineBar
-            className="mt-3"
-            label="Filter by status"
-            total={candidates.length}
-            onToggle={toggleStatus}
-            selectedKeys={filters.statuses}
-            // "Abandoned: no answer" is always offered: it is the phone
-            // outcome recruiters asked to find. The other five phone outcomes
-            // appear only when some loaded candidate has one (or a deep link
-            // selected it) — five permanently-zero toggles would be noise.
-            // A hidden key has a zero count, so the bar still partitions the
-            // whole loaded set.
-            segments={CANDIDATE_STATUS_ORDER.filter(
-              (status) =>
-                status === "abandoned_no_answer" ||
-                !PHONE_OUTCOME_STATUS_KEYS.has(status) ||
-                (statusCounts.get(status) ?? 0) > 0 ||
-                filters.statuses.includes(status),
-            ).map((status) => ({
-              key: status,
-              label: candidateStatusLabel(status),
-              value: statusCounts.get(status) ?? 0,
-              tone: candidateStatusMark(status),
-            }))}
-            footnote={
-              // The cohort is the LOADED set, which a role (server-side) or an
-              // Ashby job (in the browser) narrows but the status filter does not. Said plainly,
-              // because the heading a few pixels above can read "1 of 3" and a
-              // picture under it is taken to be a picture of the 1.
-              narrowed
-                ? `Across all ${candidates.length.toLocaleString()} loaded candidates${
-                    cohortTitle ? ` in ${cohortTitle}` : ''
-                  }${jobStateLabel ? ` (${jobStateLabel} Ashby jobs)` : ''}, not the current filter.`
-                : jobStateLabel
-                  ? `${jobStateLabel} Ashby jobs only.`
-                  : undefined
-            }
-          />
-        )}
-
-        {/* Recommendation is a SEPARATE cohort: only assessed candidates
-            carry one, so it is measured against the assessed subtotal. Against
-            the whole list it would draw a mostly-empty bar implying the rest
-            were "not recommended" rather than "not yet screened". */}
-        {/* Rendered whenever candidates are loaded, NOT only when some carry a
-            recommendation. Gating on `assessedTotal > 0` made the
-            recommendation filter unreachable in a workspace with no
-            assessments yet — the pill row it replaced was always present. With
-            a zero total `PipelineBar` draws no track, so this degrades to
-            exactly that pill row and grows a bar once there is something to
-            chart. */}
-        {candidates && (
-          <PipelineBar
-            className="mt-3"
-            label="Filter by recommendation"
-            total={assessedTotal}
-            onToggle={toggleRecommendation}
-            selectedKeys={filters.recommendations}
-            segments={RECOMMENDATION_ORDER.map((rec) => ({
-              key: rec,
-              label: recommendationLabel(rec),
-              value: recommendationCounts.get(rec) ?? 0,
-              tone: RECOMMENDATION_BAR_TONE[rec] ?? 'neutral',
-            }))}
-            footnote={
-              assessedTotal > 0
-                ? `Of ${assessedTotal.toLocaleString()} with a recommendation.`
-                : undefined
-            }
-          />
-        )}
-
-        {/* Intake toggles (M017) — the same additive facet shape as the
-            resume-review one below, over the intake type the list already
-            returns, and in the order the row stacks its badges: status,
-            intake, resume. Shown only when the loaded set carries the field
-            (or a deep link selected it). */}
-        {showIntakeFacet && (
-        <div
-          className="mt-2 flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Filter by intake"
-        >
-          <span className="text-label font-medium text-[var(--c-ink-secondary)]">
-            Intake:
-          </span>
-          {INTAKE_TYPE_ORDER.map((value) => {
-            const selected = filters.intakeType.includes(value);
-            const count = intakeTypeCounts.get(value) ?? 0;
-            return (
-              <button
-                key={value}
-                type="button"
-                onClick={() => toggleIntakeType(value)}
-                aria-pressed={selected}
-                className={FILTER_PILL_CLASS(selected)}
-              >
-                {intakeTypeLabel(value)}
-                {candidates && (
-                  <span className={PILL_COUNT_CLASS(selected)}>{count}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        )}
-
-        {/* Resume-review toggles — additive facet over the sanitized enum the
-            list already returns. Never mutates candidate status.
-
-            Shown only when the loaded set actually carries the signal (or a
-            deep link selected it), so a workspace with no ATS-imported
-            candidates keeps the filter bar it had. Three permanently-zero
-            toggles would be noise, and would imply a dimension that does not
-            exist for that recruiter. */}
-        {showResumeFacet && (
-        <div
-          className="mt-2 flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Filter by resume review"
-        >
-          <span className="text-label font-medium text-[var(--c-ink-secondary)]">
-            Resume:
-          </span>
-          {RESUME_REVIEW_ORDER.map((value) => {
-            const selected = filters.resumeReview.includes(value);
-            const count = resumeReviewCounts.get(value) ?? 0;
-            return (
-              <button
-                key={value}
-                type="button"
-                onClick={() => toggleResumeReview(value)}
-                aria-pressed={selected}
-                className={FILTER_PILL_CLASS(selected)}
-              >
-                {resumeReviewLabel(value)}
-                {candidates && (
-                  <span className={PILL_COUNT_CLASS(selected)}>{count}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        )}
-
-        {/* Active-filter summary */}
-        {active && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-label text-[var(--c-ink-secondary)]">
-            <span className="font-medium">Active filters:</span>
-            {filters.query && (
-              <FilterChip
-                label={`Search: “${filters.query}”`}
-                onRemove={() => applyFilters({ query: "" })}
-              />
-            )}
-            {jobStateLabel && (
-              <FilterChip
-                label={`Ashby jobs: ${jobStateLabel}`}
-                onRemove={() => applyFilters({ jobState: null })}
-              />
-            )}
-            {review && (
-              <FilterChip
-                label={`${REVIEW_WORDS.filterLabel} ${review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}`}
-                onRemove={() => applyFilters({ review: null })}
-              />
-            )}
-            {selectedJob && (
-              <FilterChip
-                label={`Job: ${selectedJob.label}`}
-                onRemove={() => applyFilters({ jobId: null })}
-              />
-            )}
-            {roleTitle && (
-              <FilterChip
-                label={`Role: ${roleTitle}`}
-                onRemove={() => setRole("")}
-              />
-            )}
-            {filters.statuses.map((s) => (
-              <FilterChip
-                key={s}
-                label={candidateStatusLabel(s)}
-                onRemove={() => toggleStatus(s)}
-              />
-            ))}
-            {filters.recommendations.map((r) => (
-              <FilterChip
-                key={r}
-                label={`Rec: ${recommendationLabel(r)}`}
-                onRemove={() => toggleRecommendation(r)}
-              />
-            ))}
-            {filters.intakeType.map((t) => (
-              <FilterChip
-                key={t}
-                label={`Intake: ${intakeTypeLabel(t) ?? t}`}
-                onRemove={() => toggleIntakeType(t)}
-              />
-            ))}
-            {filters.resumeReview.map((r) => (
-              <FilterChip
-                key={r}
-                label={resumeReviewLabel(r) ?? r}
-                onRemove={() => toggleResumeReview(r)}
-              />
-            ))}
-            {filters.arriving && (
-              <FilterChip
-                label="Arriving from Ashby"
-                onRemove={() => applyFilters({ arriving: false })}
-              />
-            )}
-            {filters.assessed && (
-              <FilterChip
-                label="Assessed"
-                onRemove={() => applyFilters({ assessed: false })}
-              />
-            )}
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="textlink rounded px-1.5 py-0.5 font-medium text-[var(--c-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
-            >
-              Clear all
-            </button>
-          </div>
         )}
       </GlassPanel>
 
@@ -1705,18 +1763,37 @@ const SEARCH_COMMIT_MS = 200;
 
 function FilterChip({
   label,
+  removeLabel,
   onRemove,
+  keepFocus,
 }: {
   label: string;
+  /** The remove button's name, when it must say more than "Remove filter <label>". */
+  removeLabel?: string;
   onRemove: () => void;
+  /** Keeps the keyboard on this element (a chip's button name, or null for the Filters button). */
+  keepFocus: (name: string | null) => void;
 }) {
   return (
     <span className="inline-flex items-center gap-1 rounded-chip bg-[var(--c-border-light)] px-2 py-0.5 text-xs text-[var(--c-ink-secondary)]">
       {label}
       <button
         type="button"
-        onClick={onRemove}
-        aria-label={`Remove filter ${label}`}
+        data-chip-remove=""
+        onClick={(event) => {
+          // The pressed chip goes away: keep the keyboard on the line, on the next chip (or the one
+          // before), and on the Filters button once none is left, never dropped to the page.
+          const chips = Array.from(
+            event.currentTarget.closest("[data-active-filters]")?.querySelectorAll<HTMLElement>("[data-chip-remove]") ?? [],
+          );
+          const at = chips.indexOf(event.currentTarget);
+          const nextChip = chips[at + 1] ?? chips[at - 1] ?? null;
+          const next = nextChip ?? document.querySelector<HTMLElement>("[data-filters-button]");
+          onRemove();
+          next?.focus();
+          keepFocus(nextChip?.getAttribute("aria-label") ?? null);
+        }}
+        aria-label={removeLabel ?? `Remove filter ${label}`}
         className="rounded-evidence px-1 text-[var(--c-ink-secondary)] hover:text-[var(--c-ink)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
       >
         ×

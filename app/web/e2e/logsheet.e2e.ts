@@ -363,7 +363,10 @@ test.describe('colour that carries meaning', () => {
 
   test('the recommendation bar gives Select, Borderline and Reject their families', async ({ app, page }) => {
     await openRoute(app, routeNamed('candidates'));
-    const segment = (key: string) => page.locator(`[data-pipeline-segment="${key}"]`);
+    // The recommendation bar lives in the Filters panel now (owner-approved picture "Filter A").
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Filters' });
+    const segment = (key: string) => panel.locator(`[data-pipeline-segment="${key}"]`);
     for (const [key, token] of [
       ['advance', '--ready'],
       ['hold', '--unresolved'],
@@ -463,19 +466,43 @@ test.describe('focus', () => {
     });
   }
 
-  test('a selected filter chip shows a ring against its own ink fill', async ({ app, page }) => {
+  /**
+   * Every shadow in a computed `box-shadow` list, for the ticked-filter test below: its colour, its
+   * spread (decimal too: the shell drawn at 80% turns a 2px ring into 2.5px) and whether it is inset,
+   * in whatever order the browser writes colour and lengths.
+   */
+  const filterShadows = (value: string) =>
+    value === 'none'
+      ? []
+      : value.split(/,(?![^(]*\))/).map((part) => {
+          const colour = part.match(/rgba?\([^)]*\)/)?.[0] ?? '';
+          const lengths = [...part.replace(colour, '').matchAll(/(-?[\d.]+)px/g)].map((m) => Number(m[1]));
+          return { colour, spread: lengths[3] ?? 0, inset: /\binset\b/.test(part) };
+        });
+
+  test('a ticked filter shows a focus ring against the Filters panel', async ({ app, page }) => {
+    // The status chips are checkboxes in the Filters panel now (owner-approved picture "Filter A"): the
+    // selected state is the tick itself, and keyboard focus on it must still show, against the panel.
     await openRoute(app, routeNamed('candidates-filtered'));
-    const chip = page.getByLabel('Filter by status').locator('[aria-pressed="true"]').first();
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Filters' });
+    const chip = panel.getByRole('group', { name: 'Stage' }).getByRole('checkbox', { checked: true }).first();
+    await expect(chip).toBeChecked();
     await tabTo(page, chip);
-    const { fill, shadow } = await chip.evaluate((el) => ({
-      fill: getComputedStyle(el).backgroundColor,
+    const fill = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const { shadow, scale } = await chip.evaluate((el) => ({
       shadow: getComputedStyle(el).boxShadow,
+      // The shell may draw the page at 80% (`--app-zoom`): widths are measured as drawn.
+      scale: Number.parseFloat(getComputedStyle(el).getPropertyValue('--app-zoom')) || 1,
     }));
-    const rings = [...shadow.matchAll(/(rgba?\([^)]*\)) 0px 0px 0px (\d+)px/g)]
-      .filter((ring) => Number(ring[2]) > 0)
-      .map((ring) => ring[1]);
-    expect(rings.length, shadow).toBeGreaterThan(0);
-    expect(Math.max(...rings.map((ring) => ratio(ring, fill))), shadow).toBeGreaterThanOrEqual(3);
+    // The ring is the outermost shadow; the one under it (if any) is its offset, in the ground's colour.
+    const outer = filterShadows(shadow)
+      .filter((one) => !one.inset && one.spread > 0)
+      .sort((a, b) => b.spread - a.spread);
+    expect(outer.length, shadow).toBeGreaterThan(0);
+    const [ring, offset] = outer;
+    expect(ratio(ring!.colour, fill), shadow).toBeGreaterThanOrEqual(3);
+    expect((ring!.spread - (offset?.spread ?? 0)) * scale, `${shadow} at scale ${scale}`).toBeGreaterThanOrEqual(2 - 0.01);
   });
 });
 

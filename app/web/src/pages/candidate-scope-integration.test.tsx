@@ -12,6 +12,7 @@
  */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { filterGroup, filtersButton } from '../test/candidateFilters';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CandidatesPage } from './CandidatesPage';
@@ -298,16 +299,18 @@ describe('Candidates list at a 390px viewport', () => {
     expect((await screen.findByRole('button', { name: /^Filter by role/ })).className).toContain('w-full');
   });
 
-  it('gives every filter toggle a 44px minimum target', async () => {
+  it('gives the Filters button a 44px touch target, and every filter a real checkbox', async () => {
     renderCandidates();
-    const group = await screen.findByRole('group', { name: 'Filter by status' });
-    const toggles = within(group).getAllByRole('button');
-    expect(toggles.length).toBeGreaterThan(0);
-    for (const toggle of toggles) {
-      // 36px with a mouse, 44px on a touch screen.
-    expect(toggle.className).toContain('[@media(pointer:coarse)]:min-h-11');
-      // State is announced, not merely coloured.
-      expect(toggle).toHaveAttribute('aria-pressed');
+    await screen.findByRole('button', { name: /^Filters/ });
+    // 36px with a mouse, 44px on a touch screen.
+    expect(filtersButton().className).toContain('[@media(pointer:coarse)]:min-h-11');
+    const boxes = within(filterGroup('Stage')).getAllByRole('checkbox');
+    expect(boxes.length).toBeGreaterThan(0);
+    for (const box of boxes) {
+      // Each option's whole row is the target: 24px with a mouse, 44px on a touch screen.
+      expect(box.closest('label')!.className).toContain('[@media(pointer:coarse)]:min-h-11');
+      // State is announced, not merely coloured: a real checkbox carries it.
+      expect(box).toHaveProperty('checked', false);
     }
   });
 

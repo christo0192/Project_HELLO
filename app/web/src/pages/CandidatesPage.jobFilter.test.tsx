@@ -12,6 +12,7 @@
  * Every name, email and id here is made up.
  */
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { closeFilters, optionCount, stripFigure } from '../test/candidateFilters';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -203,9 +204,11 @@ describe('choosing a job', () => {
     expect(
       screen.getByText('Across all 2 loaded candidates in Advisor - India, not the current filter.'),
     ).toBeInTheDocument();
-    const bar = screen.getByRole('group', { name: 'Filter by status' });
-    expect(within(bar).getByRole('button', { name: /New/ })).toHaveTextContent('1');
-    expect(within(bar).getByRole('button', { name: /Screened/ })).toHaveTextContent('1');
+    expect(stripFigure('new')).toBe('1');
+    expect(stripFigure('screened')).toBe('1');
+    expect(optionCount('Stage', 'new')).toBe('1');
+    expect(optionCount('Stage', 'screened')).toBe('1');
+    closeFilters();
     // The Active / Paused counts are inside the job too.
     const scope = screen.getByRole('group', { name: 'Filter by Ashby job status' });
     expect(within(scope).getByRole('button', { name: /^All/ })).toHaveTextContent('2');
