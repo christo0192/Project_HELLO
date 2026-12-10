@@ -1,0 +1,807 @@
+/**
+ * The R1 Meet integrity observations, the pure half (M044): the strict readers for the staff routes
+ * (contracts 9.1 to 9.3) and every sentence the review page says about an observation. No React, no
+ * network, no clock of its own, so each rule is pinned by a plain unit test. The requests themselves are
+ * `api.getR1Integrity`, `api.getR1IntegrityFrame` and `api.saveR1IntegrityReview`.
+ *
+ * Staff-only. A shared viewer never reaches these routes (they are not on the shared-viewer allow-list),
+ * and the page never asks for them on a shared viewer's behalf.
+ *
+ * Invariants:
+ *   - The web can ship before the API. A route that is not there yet (404), or an answer with no
+ *     `attempts` list, reads as `absent`: the tab is not drawn. An answer whose rows are not in the
+ *     contract shape reads as `malformed`, which the tab says plainly: it is never a crash, and never a
+ *     silently shorter list.
+ *   - A rule, origin, outcome or phase this file does not know keeps its row, in neutral words that
+ *     never print the code.
+ *   - `measured` and `thresholds` keep only flat numbers, booleans and short closed words, as the
+ *     watcher sends them. Anything else (a nested object, free text, a URL) is dropped here.
+ *   - Every sentence describes behaviour, never intent: what the camera or the microphone measured,
+ *     never what a person did or who someone is. A same-person rule says what measured as different,
+ *     never that someone else is answering. Nothing here says that a flag changes a status or a score:
+ *     it does not.
+ *   - A signed still URL is held by the caller in memory, for the minutes it lives, and is never
+ *     logged, stored or put in an address.
+ */
+import { ApiError } from './api-client';
+import { clockText } from './r1-recording';
+
+/* ── Names (contracts §1) ─────────────────────────────────────────── */
+
+export const R1_INTEGRITY_RULE_IDS = [
+  'face_absent',
+  'faces_multiple',
+  'still_face_in_view',
+  'head_turned_while_speaking',
+  'eyes_away_while_speaking',
+  'speech_without_lip_movement',
+  'voice_mismatch',
+  'face_mismatch',
+  'identity_after_rejoin',
+  'candidate_unclear',
+  'participant_joined',
+  'other_participant_speech',
+] as const;
+
+export type R1IntegrityRuleId = (typeof R1_INTEGRITY_RULE_IDS)[number];
+
+export function isIntegrityRuleId(value: unknown): value is R1IntegrityRuleId {
+  return typeof value === 'string' && (R1_INTEGRITY_RULE_IDS as readonly string[]).includes(value);
+}
+
+/** The plain name of each rule: the heading of a flag and the name of its setting. */
+export const INTEGRITY_RULE_NAMES: Readonly<Record<R1IntegrityRuleId, string>> = {
+  face_absent: 'Face not in view',
+  faces_multiple: 'More than one face',
+  still_face_in_view: 'Still face in the background',
+  head_turned_while_speaking: 'Head turned while answering',
+  eyes_away_while_speaking: 'Eyes away while answering',
+  speech_without_lip_movement: 'Speech without lip movement',
+  voice_mismatch: 'Voice differs from the start',
+  face_mismatch: 'Face differs from the start',
+  identity_after_rejoin: 'Differs after rejoining',
+  candidate_unclear: 'Candidate not clear',
+  participant_joined: 'Another person joined',
+  other_participant_speech: 'Another person spoke',
+};
+
+const OTHER_RULE_NAME = 'Other observation';
+
+export function integrityRuleName(ruleId: string): string {
+  return isIntegrityRuleId(ruleId) ? INTEGRITY_RULE_NAMES[ruleId] : OTHER_RULE_NAME;
+}
+
+/** The rules that compare the person with the start of the call: they share one routine check (A6, A7). */
+export const SAME_PERSON_RULES: ReadonlySet<string> = new Set<R1IntegrityRuleId>([
+  'voice_mismatch',
+  'face_mismatch',
+  'identity_after_rejoin',
+  'speech_without_lip_movement',
+]);
+
+/**
+ * Lexy's lines, frozen (contracts §5): what she said, shown to a reviewer beside the flag. Staff-facing
+ * display only; the worker owns the words the candidate hears. `candidate_unclear` has none.
+ */
+const ROUTINE_CHECK_LINE =
+  'Before we go on, a quick routine check. Please look at your camera, turn your head slowly to one side and back, and tell me your full name.';
+
+export const INTEGRITY_LINES: Readonly<Partial<Record<R1IntegrityRuleId, string>>> = {
+  face_absent: 'I notice I can no longer see you on camera. Please make sure your face is in view, and let us carry on.',
+  faces_multiple:
+    'I notice there is someone else in view of your camera. Please make sure you take this interview on your own, and let us carry on.',
+  still_face_in_view:
+    'I can see a face in the background of your camera. If someone is there with you, please make sure you take this interview on your own, and let us carry on.',
+  head_turned_while_speaking:
+    'Just a small request: please try to face your camera while you answer, so I can follow you clearly. Let us carry on.',
+  eyes_away_while_speaking:
+    'Just a small request: please keep your attention on this call while you answer, so I can follow you clearly. Let us carry on.',
+  participant_joined:
+    'I notice someone else has joined this call. Please make sure you take this interview on your own, and let us carry on.',
+  other_participant_speech:
+    'I can hear another voice on the call. Please make sure you take this interview on your own, and let us carry on.',
+  voice_mismatch: ROUTINE_CHECK_LINE,
+  face_mismatch: ROUTINE_CHECK_LINE,
+  identity_after_rejoin: ROUTINE_CHECK_LINE,
+  speech_without_lip_movement: ROUTINE_CHECK_LINE,
+};
+
+/* ── Wire shapes (contracts §9.1 to §9.3) ─────────────────────────── */
+
+export type IntegrityFlat = Readonly<Record<string, number | boolean | string>>;
+
+export interface IntegrityHealth {
+  status: string | null;
+  call_s: number | null;
+  live_watched_s: number | null;
+  post_call: string | null;
+  post_call_video_s: number | null;
+  post_call_audio_s: number | null;
+  face_enrol: string | null;
+  voice_enrol: string | null;
+  cam_src_height_p50: number | null;
+  share_src_height_p50: number | null;
+  stored_height: number | null;
+  prewake: string | null;
+}
+
+export interface IntegrityIntervention {
+  outcome: string;
+  spoken_at: string | null;
+  neutral_answer_used: boolean;
+  after_check: string | null;
+  liveness_response: string | null;
+}
+
+export const INTEGRITY_DECISIONS = ['no_concern', 'concern', 'unclear'] as const;
+export type IntegrityDecision = (typeof INTEGRITY_DECISIONS)[number];
+
+export interface IntegrityReview {
+  decision: IntegrityDecision;
+  note: string;
+  reviewer_label: string;
+  at: string;
+}
+
+export interface IntegrityFlag {
+  flag_id: string;
+  rule_id: string;
+  engine: string | null;
+  origin: string;
+  post_call_status: string;
+  participant_role: string | null;
+  started_at: string;
+  ended_at: string | null;
+  /** Position in the recording the Recording tab plays, in ms; null when there is no recording. */
+  offset_ms: number | null;
+  offset_estimated: boolean;
+  phase: string | null;
+  excluded: boolean;
+  calibrating: boolean;
+  measured: IntegrityFlat;
+  thresholds: IntegrityFlat;
+  evidence_frames: number;
+  interventions: IntegrityIntervention[];
+  review: IntegrityReview | null;
+}
+
+export interface IntegrityAttempt {
+  session_id: string;
+  health: IntegrityHealth | null;
+  flags: IntegrityFlag[];
+  /**
+   * PROPOSAL, not in contract v1.1: the transcript turns of this attempt that are an integrity line or a
+   * held reply (`integrity_turn_indexes`, a list of `turn_index`). Empty while the API does not send it,
+   * and then no transcript row is labelled: the web never guesses them from the words.
+   */
+  integrity_turn_indexes: number[];
+}
+
+export type IntegrityRead =
+  /** The route is not there (yet), or answered without an attempts list: no tab. */
+  | { state: 'absent' }
+  /** The answer is not in the contract shape: the tab says it could not be read. */
+  | { state: 'malformed' }
+  | { state: 'ready'; can_review: boolean; attempts: IntegrityAttempt[] };
+
+/* ── The strict readers ───────────────────────────────────────────── */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** With its zone: `Date.parse` alone would read a zoneless time in the viewer's own zone. */
+const ZONED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+/** The watcher's closed word (contracts.py `CLOSED_WORD_RE`). */
+const CLOSED_WORD = /^[a-z][a-z0-9_]{0,31}$/;
+const MAX_ABS_NUMBER = 1e12;
+const MAX_FLAGS_PER_ATTEMPT = 2000;
+const MAX_INTERVENTIONS = 20;
+const NOTE_MAX = 1000;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
+const isInstant = (value: unknown): value is string =>
+  typeof value === 'string' && ZONED_INSTANT.test(value) && !Number.isNaN(Date.parse(value));
+const isWord = (value: unknown): value is string => typeof value === 'string' && CLOSED_WORD.test(value);
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_ABS_NUMBER;
+
+class Malformed extends Error {}
+
+function malformed(): never {
+  throw new Malformed('r1_integrity_malformed');
+}
+
+/** A non-negative number, or null for anything else (absent, negative, text). */
+function amount(value: unknown): number | null {
+  return isFiniteNumber(value) && value >= 0 ? value : null;
+}
+
+const wordOrNull = (value: unknown): string | null => (isWord(value) ? value : null);
+
+/** A flat object of numbers, booleans and closed words. Anything else is dropped, never shown. */
+export function readFlat(value: unknown): IntegrityFlat {
+  if (!isRecord(value)) return {};
+  const out: Record<string, number | boolean | string> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (!CLOSED_WORD.test(key)) continue;
+    if (typeof item === 'boolean' || isFiniteNumber(item) || isWord(item)) out[key] = item;
+  }
+  return out;
+}
+
+function readHealth(value: unknown): IntegrityHealth | null {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) malformed();
+  return {
+    status: wordOrNull(value.status),
+    call_s: amount(value.call_s),
+    live_watched_s: amount(value.live_watched_s),
+    post_call: wordOrNull(value.post_call),
+    post_call_video_s: amount(value.post_call_video_s),
+    post_call_audio_s: amount(value.post_call_audio_s),
+    face_enrol: wordOrNull(value.face_enrol),
+    voice_enrol: wordOrNull(value.voice_enrol),
+    cam_src_height_p50: amount(value.cam_src_height_p50),
+    share_src_height_p50: amount(value.share_src_height_p50),
+    stored_height: amount(value.stored_height),
+    prewake: wordOrNull(value.prewake),
+  };
+}
+
+function readIntervention(value: unknown): IntegrityIntervention {
+  if (!isRecord(value) || !isWord(value.outcome)) malformed();
+  if (value.spoken_at !== null && value.spoken_at !== undefined && !isInstant(value.spoken_at)) malformed();
+  return {
+    outcome: value.outcome,
+    spoken_at: isInstant(value.spoken_at) ? value.spoken_at : null,
+    neutral_answer_used: value.neutral_answer_used === true,
+    after_check: wordOrNull(value.after_check),
+    liveness_response: wordOrNull(value.liveness_response),
+  };
+}
+
+/** A decision as 9.1 and 9.3 carry it, or null when it is not one. */
+export function readIntegrityReview(value: unknown): IntegrityReview | null {
+  if (!isRecord(value)) return null;
+  const { decision, note, reviewer_label: label, at } = value;
+  if (!(INTEGRITY_DECISIONS as readonly unknown[]).includes(decision)) return null;
+  if (typeof label !== 'string' || label.trim() === '' || label.length > 64 || !isInstant(at)) return null;
+  const text = typeof note === 'string' ? note.slice(0, NOTE_MAX) : '';
+  return { decision: decision as IntegrityDecision, note: text, reviewer_label: label.trim(), at };
+}
+
+function readFlag(value: unknown): IntegrityFlag {
+  if (!isRecord(value)) malformed();
+  const { flag_id, rule_id, started_at, ended_at, offset_ms, interventions, review } = value;
+  if (!isUuid(flag_id) || !isWord(rule_id) || !isInstant(started_at)) malformed();
+  if (ended_at !== null && ended_at !== undefined && !isInstant(ended_at)) malformed();
+  if (offset_ms !== null && offset_ms !== undefined && !(isFiniteNumber(offset_ms) && offset_ms >= 0)) malformed();
+  if (interventions !== undefined && !Array.isArray(interventions)) malformed();
+  const list = (interventions ?? []) as unknown[];
+  if (list.length > MAX_INTERVENTIONS) malformed();
+  // A decision that is there but is not one is a broken answer, not "nobody decided".
+  const decided = review === null || review === undefined ? null : readIntegrityReview(review);
+  if (review !== null && review !== undefined && decided === null) malformed();
+  return {
+    flag_id: flag_id.toLowerCase(),
+    rule_id,
+    engine: wordOrNull(value.engine),
+    origin: isWord(value.origin) ? value.origin : 'unknown',
+    post_call_status: isWord(value.post_call_status) ? value.post_call_status : 'none',
+    participant_role: wordOrNull(value.participant_role),
+    started_at,
+    ended_at: isInstant(ended_at) ? ended_at : null,
+    offset_ms: isFiniteNumber(offset_ms) ? offset_ms : null,
+    offset_estimated: value.offset_estimated === true,
+    phase: wordOrNull(value.phase),
+    excluded: value.excluded === true,
+    // Every rule calibrates until the owner clears it (contract 9.1): an absent value is the default.
+    calibrating: value.calibrating !== false,
+    measured: readFlat(value.measured),
+    thresholds: readFlat(value.thresholds),
+    evidence_frames: isCount(value.evidence_frames) ? Math.min(value.evidence_frames, 3) : 0,
+    interventions: list.map(readIntervention),
+    review: decided,
+  };
+}
+
+const byTime = (a: IntegrityFlag, b: IntegrityFlag): number => {
+  const apart = Date.parse(a.started_at) - Date.parse(b.started_at);
+  if (apart !== 0) return apart;
+  return a.flag_id < b.flag_id ? -1 : a.flag_id > b.flag_id ? 1 : 0;
+};
+
+function readTurnIndexes(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter(isCount))].sort((a, b) => a - b);
+}
+
+function readAttempt(value: unknown): IntegrityAttempt {
+  if (!isRecord(value) || !isUuid(value.session_id)) malformed();
+  const { flags } = value;
+  if (flags !== undefined && !Array.isArray(flags)) malformed();
+  const list = (flags ?? []) as unknown[];
+  if (list.length > MAX_FLAGS_PER_ATTEMPT) malformed();
+  return {
+    session_id: value.session_id,
+    health: readHealth(value.health),
+    // Oldest first: the order of the recording.
+    flags: list.map(readFlag).sort(byTime),
+    integrity_turn_indexes: readTurnIndexes(value.integrity_turn_indexes),
+  };
+}
+
+/** `GET /api/interview-rounds/:id/integrity`, read. Never throws. */
+export function readR1Integrity(body: unknown): IntegrityRead {
+  if (!isRecord(body) || !Array.isArray(body.attempts)) return { state: 'absent' };
+  try {
+    const attempts = (body.attempts as unknown[]).map(readAttempt);
+    // Who may decide is the API's call; anything but a plain yes is no.
+    return { state: 'ready', can_review: body.can_review === true, attempts };
+  } catch (error) {
+    if (error instanceof Malformed) return { state: 'malformed' };
+    throw error;
+  }
+}
+
+/**
+ * Whether a failed read means "no integrity data here": the route is not deployed yet (404), the round
+ * is not this person's (403), or the address can never work (400). Anything else is an error with Retry.
+ */
+export function integrityReadIsAbsent(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 400 || status === 403 || status === 404;
+}
+
+/** The tab is drawn only for a round with at least one attempt that has coverage or a flag. */
+export function integrityHasContent(read: IntegrityRead): boolean {
+  return read.state === 'malformed' || (read.state === 'ready' && read.attempts.some((a) => a.health !== null || a.flags.length > 0));
+}
+
+export interface IntegrityFrameLink {
+  url: string;
+  expiresInSec: number;
+}
+
+/** `GET …/frames/:n` (9.2): a signed https URL and its lifetime, or `r1_integrity_frame_malformed`. */
+export function readIntegrityFrame(body: unknown): IntegrityFrameLink {
+  const refuse = (): never => {
+    throw new ApiError('r1_integrity_frame_malformed', 200, 'r1_integrity_frame_malformed');
+  };
+  if (!isRecord(body) || typeof body.url !== 'string') return refuse();
+  let parsed: URL;
+  try {
+    parsed = new URL(body.url);
+  } catch {
+    return refuse();
+  }
+  if (parsed.protocol !== 'https:') return refuse();
+  const life = isCount(body.expires_in) && body.expires_in > 0 ? Math.min(body.expires_in, 3600) : 300;
+  return { url: parsed.href, expiresInSec: life };
+}
+
+/** `POST …/review` (9.3): the decision as saved, or `r1_integrity_review_malformed`. */
+export function readIntegrityReviewSaved(body: unknown): IntegrityReview {
+  const review = isRecord(body) ? readIntegrityReview(body.review) : null;
+  if (!review) throw new ApiError('r1_integrity_review_malformed', 200, 'r1_integrity_review_malformed');
+  return review;
+}
+
+export const INTEGRITY_NOTE_MAX = NOTE_MAX;
+
+/* ── Numbers in words ─────────────────────────────────────────────── */
+
+function num(flat: IntegrityFlat, key: string): number | null {
+  const value = flat[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function word(flat: IntegrityFlat, key: string): string | null {
+  const value = flat[key];
+  return typeof value === 'string' ? value : null;
+}
+
+/** "42 s", "2 min 5 s", "3 min". Under half a second: "under 1 s". */
+export function spanText(sec: number): string {
+  const total = Math.round(Math.max(0, sec));
+  if (total === 0) return 'under 1 s';
+  if (total < 60) return `${total} s`;
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return rest === 0 ? `${minutes} min` : `${minutes} min ${rest} s`;
+}
+
+/** 0.96 -> "96%". */
+export function percentText(ratio: number): string {
+  return `${Math.round(Math.min(1, Math.max(0, ratio)) * 100)}%`;
+}
+
+/** A number as a reader writes it: up to two decimals, no trailing zeros. */
+function plain(value: number): string {
+  return String(Number(value.toFixed(2)));
+}
+
+/** How long an episode lasted: the watcher's own figure, else its start and end. Null while it is open. */
+function episodeSec(flag: IntegrityFlag): number | null {
+  const measured = num(flag.measured, 'duration_s');
+  if (measured !== null && measured >= 0) return measured;
+  if (!flag.ended_at) return null;
+  const apart = (Date.parse(flag.ended_at) - Date.parse(flag.started_at)) / 1000;
+  return Number.isFinite(apart) && apart >= 0 ? apart : null;
+}
+
+function endedBy(flag: IntegrityFlag): string {
+  switch (word(flag.measured, 'ended_by')) {
+    case 'camera_off':
+      return ' It ended when the camera was turned off.';
+    case 'call_end':
+      return ' It lasted until the call ended.';
+    default:
+      return '';
+  }
+}
+
+/* ── One sentence per rule ────────────────────────────────────────── */
+
+type SentenceBuilder = (flag: IntegrityFlag) => string;
+
+const SENTENCES: Readonly<Record<R1IntegrityRuleId, SentenceBuilder>> = {
+  face_absent: (flag) => {
+    const sec = episodeSec(flag);
+    const ratio = num(flag.measured, 'absent_ratio');
+    const floor = num(flag.thresholds, 'absent_s');
+    const share = ratio !== null ? `, with no face in ${percentText(ratio)} of the frames that arrived` : '';
+    if (sec !== null) return `No face was seen on the camera for ${spanText(sec)}${share}.${endedBy(flag)}`;
+    return floor !== null
+      ? `No face was seen on the camera for at least ${spanText(floor)}${share}.`
+      : `No face was seen on the camera${share}.`;
+  },
+  faces_multiple: (flag) => {
+    const faces = num(flag.measured, 'faces_max');
+    const sec = episodeSec(flag);
+    const who = faces !== null && faces >= 2 ? `${Math.round(faces)} faces were` : 'More than one face was';
+    return `${who} in view of the camera${sec !== null ? ` for ${spanText(sec)}` : ''}.${endedBy(flag)}`;
+  },
+  still_face_in_view: (flag) => {
+    const still = num(flag.measured, 'still_s') ?? num(flag.thresholds, 'still_s');
+    return (
+      `A second face stayed in view without moving${still !== null ? ` for ${spanText(still)}` : ''}. ` +
+      'It may be a photo or a poster in the background.'
+    );
+  },
+  head_turned_while_speaking: (flag) => {
+    const speech = num(flag.measured, 'speech_s');
+    const turned = num(flag.measured, 'turned_s');
+    const ratio = num(flag.measured, 'turned_ratio');
+    const yaw = num(flag.measured, 'yaw_delta_med_deg');
+    const pitch = num(flag.measured, 'pitch_delta_med_deg');
+    if (speech === null || turned === null) {
+      const floor = num(flag.thresholds, 'min_turned_s');
+      return `The head was turned away from the camera for much of an answer${floor !== null ? ` (at least ${spanText(floor)})` : ''}.`;
+    }
+    const share = ratio !== null ? ` (${percentText(ratio)} of the time the face was in view)` : '';
+    const angles: string[] = [];
+    if (yaw !== null && Math.abs(yaw) >= 1) angles.push(`${Math.round(Math.abs(yaw))}° to the side`);
+    if (pitch !== null && Math.abs(pitch) >= 1) angles.push(`${Math.round(Math.abs(pitch))}° up or down`);
+    const typical = angles.length > 0 ? ` Typical turn: ${angles.join(', ')}, against the candidate's own usual position.` : '';
+    return `During an answer of ${spanText(speech)}, the head was turned away from the camera for ${spanText(turned)}${share}.${typical}`;
+  },
+  eyes_away_while_speaking: (flag) => {
+    const speech = num(flag.measured, 'speech_s');
+    const away = num(flag.measured, 'away_s');
+    const ratio = num(flag.measured, 'away_ratio');
+    const small = num(flag.measured, 'small_eye_samples');
+    if (speech === null || away === null) {
+      return 'With the head facing the camera, the eyes were away from their usual position for much of an answer.';
+    }
+    const share = ratio !== null ? ` (${percentText(ratio)} of the time they could be measured)` : '';
+    const tooSmall = small !== null && small > 0 ? ' In some frames the eyes were too small to measure.' : '';
+    return (
+      `During an answer of ${spanText(speech)}, with the head facing the camera, the eyes were away from ` +
+      `their usual position for ${spanText(away)}${share}.${tooSmall}`
+    );
+  },
+  speech_without_lip_movement: (flag) => {
+    const voiced = num(flag.measured, 'voiced_s');
+    const ratio = num(flag.measured, 'lip_moving_ratio');
+    if (voiced === null || ratio === null) {
+      return 'Speech on the candidate’s microphone came with little lip movement on camera.';
+    }
+    return (
+      `During ${spanText(voiced)} of speech on the candidate’s microphone, the lips were seen moving for ` +
+      `${percentText(ratio)} of the time they could be measured.`
+    );
+  },
+  voice_mismatch: (flag) => {
+    const bad = num(flag.measured, 'bad') ?? num(flag.thresholds, 'bad');
+    const window = num(flag.measured, 'window') ?? num(flag.thresholds, 'window');
+    const sim = num(flag.thresholds, 'sim');
+    const count = bad !== null && window !== null ? ` in ${Math.round(bad)} of ${Math.round(window)} three-second stretches` : '';
+    const below = sim !== null ? ` (similarity below ${plain(sim)})` : '';
+    return `The voice on the candidate’s microphone measured as different from the voice at the start of the call${count}${below}.`;
+  },
+  face_mismatch: (flag) => {
+    const bad = num(flag.measured, 'bad') ?? num(flag.thresholds, 'bad');
+    const sim = num(flag.thresholds, 'sim');
+    const count = bad !== null ? ` in ${Math.round(bad)} checks in a row` : '';
+    const below = sim !== null ? ` (similarity below ${plain(sim)})` : '';
+    return `The face on camera measured as different from the face at the start of the call${count}${below}.`;
+  },
+  identity_after_rejoin: () =>
+    'After the candidate’s connection left the call and a participant joined again, the face or voice measured as different from the start of the call.',
+  candidate_unclear: (flag) => {
+    const humans = num(flag.measured, 'humans');
+    const guests = num(flag.measured, 'guests');
+    let count = '';
+    if (humans !== null && humans > 0) {
+      count = `: ${Math.round(humans)} ${humans === 1 ? 'person was' : 'people were'} in the call`;
+      if (guests !== null && guests > 0 && guests <= humans) count += `, ${Math.round(guests)} of them ${guests === 1 ? 'a guest' : 'guests'}`;
+    }
+    return `It was not clear which participant was the candidate${count}. The checks ran on every guest.`;
+  },
+  participant_joined: (flag) => {
+    const sec = episodeSec(flag);
+    const who = flag.participant_role === 'host' ? 'A meeting host joined the call' : 'Another person joined the call';
+    return `${who}${sec !== null ? ` and stayed ${spanText(sec)}` : ''}.`;
+  },
+  other_participant_speech: (flag) => {
+    const voiced = num(flag.measured, 'voiced_s');
+    const window = num(flag.measured, 'window_s') ?? num(flag.thresholds, 'window_s');
+    if (voiced === null) {
+      const floor = num(flag.thresholds, 'min_speech_s');
+      return `Another participant spoke${floor !== null ? ` for at least ${spanText(floor)}` : ''}${window !== null ? ` within ${spanText(window)}` : ''}.`;
+    }
+    return `Another participant spoke for ${spanText(voiced)}${window !== null ? ` within ${spanText(window)}` : ''}.`;
+  },
+};
+
+/** The flag in one plain sentence, with its measured values. */
+export function integrityFlagSentence(flag: IntegrityFlag): string {
+  return isIntegrityRuleId(flag.rule_id)
+    ? SENTENCES[flag.rule_id](flag)
+    : 'An observation this page does not have words for yet.';
+}
+
+/**
+ * A7: the voice and face results side by side. "Both differ" only when the other measure differed over
+ * the same stretch; one alone is shown as the weaker result. Null when the API sent nothing to fuse.
+ */
+export function fusedSamePersonNote(flag: IntegrityFlag): { short: string; sentence: string } | null {
+  if (flag.rule_id !== 'voice_mismatch' && flag.rule_id !== 'face_mismatch') return null;
+  const raw = flag.measured.other_modality;
+  if (raw === undefined) return null;
+  const voice = flag.rule_id === 'voice_mismatch';
+  const other: 'face' | 'voice' = voice ? 'face' : 'voice';
+  const own: 'face' | 'voice' = voice ? 'voice' : 'face';
+  if (raw === true || raw === 'differs') {
+    return {
+      short: 'Voice and face both differ',
+      sentence: `The ${other} also measured as different over the same stretch: voice and face both differ.`,
+    };
+  }
+  if (raw === false || raw === 'matches') {
+    return {
+      short: `Only the ${own} differs`,
+      sentence: `The ${other} matched over the same stretch: only the ${own} differs, which is a weaker result.`,
+    };
+  }
+  return {
+    short: `${other === 'face' ? 'Face' : 'Voice'} not compared`,
+    sentence: `The ${other} could not be compared over the same stretch, so only the ${own} result is known.`,
+  };
+}
+
+/* ── Where a flag came from ───────────────────────────────────────── */
+
+export function integrityOriginText(flag: Pick<IntegrityFlag, 'origin' | 'post_call_status'>): string {
+  if (flag.origin === 'both' || (flag.origin === 'live' && flag.post_call_status === 'confirmed')) {
+    return 'Seen live and confirmed when checked again after the call.';
+  }
+  if (flag.origin === 'live') {
+    return flag.post_call_status === 'not_confirmed' ? 'Seen live. Not confirmed when checked again after the call.' : 'Seen live.';
+  }
+  if (flag.origin === 'post_call') return 'Found when checked again after the call.';
+  return 'Where this came from was not recorded.';
+}
+
+/* ── When it does not count ───────────────────────────────────────── */
+
+/** Why an excluded flag is not counted (R5: inside the transition phase, the briefing). */
+export function integrityExclusionText(flag: Pick<IntegrityFlag, 'excluded' | 'phase'>): string | null {
+  if (!flag.excluded) return null;
+  return flag.phase === 'transition' ? 'Not counted: during the briefing.' : 'Not counted.';
+}
+
+const CARD_RULES: ReadonlySet<string> = new Set(['head_turned_while_speaking', 'eyes_away_while_speaking']);
+
+/** The compact scenario card is on Lexy's video in the role-play (design §5): said beside a head or eye flag. */
+export function integrityCardNote(flag: Pick<IntegrityFlag, 'rule_id' | 'phase' | 'excluded'>): string | null {
+  return !flag.excluded && flag.phase === 'roleplay' && CARD_RULES.has(flag.rule_id)
+    ? 'Lexy’s video showed a short scenario card at this point in the role-play.'
+    : null;
+}
+
+/* ── What Lexy did ────────────────────────────────────────────────── */
+
+/** A moment of the episode, as a position in the recording, or null when it cannot be placed. */
+export function integrityMomentSec(flag: Pick<IntegrityFlag, 'offset_ms' | 'started_at'>, iso: string | null): number | null {
+  if (flag.offset_ms === null || !iso) return null;
+  const apart = Date.parse(iso) - Date.parse(flag.started_at);
+  if (!Number.isFinite(apart)) return null;
+  return Math.max(0, (flag.offset_ms + apart) / 1000);
+}
+
+const OUTCOME_TEXT: Readonly<Record<string, string>> = {
+  cleared_first: 'Lexy was about to speak, but it ended first, so she said nothing.',
+  no_clean_point: 'Lexy was going to speak, but no pause came in time, so she said nothing.',
+  cap: 'Lexy said nothing: she had already spoken as often as allowed in this interview.',
+  phase_blocked: 'Lexy said nothing: she does not speak about this at that point in the interview.',
+  paused: 'Lexy said nothing: the interview was paused.',
+  observe_only: 'Lexy would have spoken here, but the checks were only observing, so she said nothing.',
+};
+
+const AFTER_TEXT: Readonly<Record<string, string>> = {
+  resolved: 'Afterwards, it stopped.',
+  persisted: 'Afterwards, it continued.',
+  unknown: 'Whether it continued afterwards could not be measured.',
+};
+
+const AFTER_SAME_PERSON_TEXT: Readonly<Record<string, string>> = {
+  resolved: 'After the routine check, the measurements matched the start of the call.',
+  persisted: 'After the routine check, the measurements still differed from the start of the call.',
+  unknown: 'Whether the measurements matched after the routine check could not be measured.',
+};
+
+const LIVENESS_TEXT: Readonly<Record<string, string>> = {
+  done: 'Routine check: the head turned and came back, and a voice answered, within 15 s.',
+  not_done: 'Routine check: the head turn and answer were not seen within 15 s.',
+  unknown: 'Routine check: whether it was done could not be measured.',
+};
+
+/**
+ * What happened when the rule asked Lexy to speak, in plain sentences: whether she spoke and what came
+ * next. One list per intervention; nothing when the rule never asked her.
+ */
+export function integrityInterventionLines(
+  flag: Pick<IntegrityFlag, 'rule_id' | 'offset_ms' | 'started_at'>,
+  intervention: IntegrityIntervention,
+): string[] {
+  const lines: string[] = [];
+  if (intervention.outcome === 'spoken') {
+    const at = integrityMomentSec(flag, intervention.spoken_at);
+    lines.push(at !== null ? `Lexy spoke at ${clockText(at)}.` : 'Lexy spoke.');
+    if (intervention.neutral_answer_used) lines.push('The candidate asked about it, and Lexy gave her routine answer once.');
+  } else {
+    lines.push(OUTCOME_TEXT[intervention.outcome] ?? 'What Lexy did here was recorded in a form this page does not know.');
+  }
+  if (intervention.liveness_response) {
+    lines.push(LIVENESS_TEXT[intervention.liveness_response] ?? LIVENESS_TEXT.unknown);
+  }
+  if (intervention.after_check) {
+    const words = SAME_PERSON_RULES.has(flag.rule_id) ? AFTER_SAME_PERSON_TEXT : AFTER_TEXT;
+    lines.push(words[intervention.after_check] ?? words.unknown);
+  }
+  return lines;
+}
+
+/** Lexy's line for a rule, or null when it has none. Shown only when she spoke. */
+export function integrityLine(ruleId: string): string | null {
+  return isIntegrityRuleId(ruleId) ? (INTEGRITY_LINES[ruleId] ?? null) : null;
+}
+
+/* ── Coverage ─────────────────────────────────────────────────────── */
+
+/** "23 of 24 min", or in seconds for a call under a minute. A part never rounds up to the whole. */
+function partOf(part: number, whole: number): string {
+  if (whole < 60) return `${Math.round(Math.min(part, whole))} of ${Math.round(whole)} s`;
+  const wholeMin = Math.round(whole / 60);
+  let partMin = Math.round(Math.min(part, whole) / 60);
+  if (part < whole && partMin >= wholeMin) partMin = Math.max(0, wholeMin - 1);
+  return `${partMin} of ${wholeMin} min`;
+}
+
+function minutesText(sec: number): string {
+  return sec < 60 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`;
+}
+
+const ENROL_TEXT: Readonly<Record<'face' | 'voice', Readonly<Record<string, string>>>> = {
+  face: {
+    insufficient: 'Too few clear face frames to compare the face across the call.',
+    restarted: 'The face reference was taken again after a reconnect.',
+  },
+  voice: {
+    insufficient: 'Too little clear speech to compare the voice across the call.',
+    restarted: 'The voice reference was taken again after a reconnect.',
+  },
+};
+
+/** The attempt's coverage, as plain lines. A2: reads correctly with the after-call check off. */
+export function integrityHealthLines(health: IntegrityHealth | null): string[] {
+  if (!health) return ['No coverage report was received for this attempt.'];
+  const lines: string[] = [];
+  const call = health.call_s;
+  const watched = health.live_watched_s;
+  if (watched !== null && watched === 0) lines.push('Not watched live.');
+  else if (watched !== null && call !== null && call > 0) lines.push(`Watched live ${partOf(watched, call)}.`);
+  else if (watched !== null) lines.push(`Watched live for ${minutesText(watched)}.`);
+
+  switch (health.post_call) {
+    case 'verified': {
+      const video = health.post_call_video_s;
+      const audio = health.post_call_audio_s;
+      if (video !== null && video > 0) lines.push(`Checked again after the call: ${call !== null && call > 0 ? partOf(video, call) : minutesText(video)}.`);
+      else if (audio !== null && audio > 0) lines.push(`Checked again after the call, audio only: ${call !== null && call > 0 ? partOf(audio, call) : minutesText(audio)}.`);
+      else lines.push('Checked again after the call.');
+      break;
+    }
+    case 'pending':
+      lines.push('The check after the call is still running.');
+      break;
+    case 'failed':
+      lines.push('The check after the call could not be completed.');
+      break;
+    case 'off':
+      lines.push('Not checked again after the call: that check is off, so everything here is from the live watch.');
+      break;
+    default:
+      break;
+  }
+
+  const quality: string[] = [];
+  if (health.stored_height !== null && health.stored_height > 0) quality.push(`Stored ${Math.round(health.stored_height)}p.`);
+  if (health.cam_src_height_p50 !== null && health.cam_src_height_p50 > 0) quality.push(`Camera source mostly ${Math.round(health.cam_src_height_p50)}p.`);
+  if (health.share_src_height_p50 !== null && health.share_src_height_p50 > 0) quality.push(`Screen share source ${Math.round(health.share_src_height_p50)}p.`);
+  if (quality.length > 0) lines.push(quality.join(' '));
+
+  if (health.status === 'lost') lines.push('The live watch lost its connection before the call ended.');
+  for (const kind of ['face', 'voice'] as const) {
+    const value = kind === 'face' ? health.face_enrol : health.voice_enrol;
+    const text = value ? ENROL_TEXT[kind][value] : undefined;
+    if (text) lines.push(text);
+  }
+  return lines;
+}
+
+/* ── The moment on the recording ──────────────────────────────────── */
+
+/** "Play from" starts this long before the moment, so the reader sees what led to it. */
+export const INTEGRITY_PLAY_LEAD_SEC = 3;
+
+/** The flag's own position in the recording, in seconds, or null. */
+export function integrityFlagSec(flag: Pick<IntegrityFlag, 'offset_ms'>): number | null {
+  return flag.offset_ms === null ? null : flag.offset_ms / 1000;
+}
+
+/** Where "Play from" starts: three seconds before the moment, never before the start. */
+export function integrityPlaySec(flag: Pick<IntegrityFlag, 'offset_ms'>): number | null {
+  const sec = integrityFlagSec(flag);
+  return sec === null ? null : Math.max(0, sec - INTEGRITY_PLAY_LEAD_SEC);
+}
+
+/** "12:03", or "≈12:03" when the position is an estimate. */
+export function integrityClock(sec: number, estimated: boolean): string {
+  return `${estimated ? '≈' : ''}${clockText(sec)}`;
+}
+
+/* ── The decision ─────────────────────────────────────────────────── */
+
+export const INTEGRITY_DECISION_LABELS: Readonly<Record<IntegrityDecision, string>> = {
+  no_concern: 'No concern',
+  concern: 'Concern',
+  unclear: 'Unclear',
+};
+
+/** "you" or "Reviewer 1a2b", as the R1 review notes name people. */
+export function integrityReviewerText(label: string): string {
+  return label === 'You' ? 'you' : label;
+}
+
+/** Why a decision could not be saved, in words. Nothing is changed by a failed save. */
+export function integrityReviewErrorText(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+  if (status === 403) return 'Your role cannot record a decision on this interview.';
+  if (status === 404) return 'This observation is no longer available, so the decision was not saved.';
+  if (status === 400) return 'The decision was not accepted. Check the note is at most 1000 characters and try again.';
+  return 'The decision could not be saved. Nothing was changed; try again.';
+}

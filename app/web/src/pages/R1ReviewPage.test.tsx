@@ -20,6 +20,7 @@ import type {
 import { R1ReviewPage } from './R1ReviewPage';
 import { installPointerEvent, pointerDown, pointerMove } from '../test/pointer';
 import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
+import { readR1Integrity } from '../lib/r1-integrity';
 
 const mockApi = vi.hoisted(() => ({
   getR1Review: vi.fn(),
@@ -30,6 +31,9 @@ const mockApi = vi.hoisted(() => ({
   addNote: vi.fn(),
   markR1Reviewed: vi.fn(),
   unmarkR1Reviewed: vi.fn(),
+  getR1Integrity: vi.fn(),
+  getR1IntegrityFrame: vi.fn(),
+  saveR1IntegrityReview: vi.fn(),
 }));
 
 class TestApiError extends Error {
@@ -184,6 +188,8 @@ beforeEach(() => {
   mockApi.getR1Recording.mockResolvedValue({ ...recording(), url: 'https://media.example.com/r1.mp4?sig=abc', content_type: 'video/mp4', expires_in_sec: 300 });
   mockApi.cancelR1PendingReject.mockResolvedValue({ ok: true, auto_status_disabled: false });
   mockApi.listRoundNotes.mockResolvedValue({ notes: [] });
+  // M044: an API without the integrity route yet. The tab is not drawn.
+  mockApi.getR1Integrity.mockRejectedValue(new TestApiError('not_found', 404));
   mockApi.addNote.mockImplementation((candidateId: string, note: string, anchor: Record<string, unknown>) =>
     Promise.resolve({ id: 'n-new', candidate_id: candidateId, author_id: ME_ADMIN.userId, note, created_at: '2026-11-06T09:30:00.000Z', media_ms: null, ...anchor }));
 });
@@ -2824,5 +2830,166 @@ describe('the review mark (0171)', () => {
     await opened(review({ round: { ...review().round, review_mark: MARK } }));
     expect(await screen.findByText(/^Reviewed by Reviewer admi · /)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /review mark|Mark reviewed/ })).toBeNull();
+  });
+});
+
+describe('Integrity (M044)', () => {
+  const IS1 = '11111111-1111-4111-8111-111111111111';
+  const IS2 = '55555555-5555-4555-8555-555555555555';
+  const IF1 = '22222222-2222-4222-8222-222222222222';
+  const announcer = () => document.querySelector('[data-review-announcer]');
+
+  const integrityReview = (over: Partial<R1ReviewResponse> = {}) =>
+    review({ attempts: [attempt({ session_id: IS1 })], assessment: assessment({ session_id: IS1 }), events: [], ...over });
+
+  const wireFlag = (over: Record<string, unknown> = {}) => ({
+    flag_id: IF1, rule_id: 'face_absent', engine: 'pb', origin: 'live', post_call_status: 'none', participant_role: 'candidate',
+    started_at: '2026-12-14T09:42:05.000Z', ended_at: '2026-12-14T09:42:47.000Z', offset_ms: 123_000, offset_estimated: false,
+    phase: 'icebreaker', excluded: false, calibrating: true, measured: { duration_s: 42 }, thresholds: {}, evidence_frames: 0,
+    interventions: [], review: null, ...over,
+  });
+
+  const integrityRead = (attempts: unknown[], over: Record<string, unknown> = {}) =>
+    readR1Integrity({ round_id: ROUND, can_review: true, attempts, ...over });
+
+  const withFlag = (over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+    integrityRead([{ session_id: IS1, health: null, flags: [wireFlag(over)], ...extra }]);
+
+  const tabNames = () => within(screen.getByRole('tablist', { name: 'R1 review sections' })).getAllByRole('tab').map((t) => t.textContent);
+
+  it('asks for the round’s integrity observations once, beside the review', async () => {
+    await opened(integrityReview());
+    await waitFor(() => expect(mockApi.getR1Integrity).toHaveBeenCalledWith(ROUND));
+    expect(mockApi.getR1Integrity).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['an API without the route (404)', () => mockApi.getR1Integrity.mockRejectedValue(new TestApiError('not_found', 404))],
+    ['a round this person cannot read (403)', () => mockApi.getR1Integrity.mockRejectedValue(new TestApiError('forbidden', 403))],
+    ['an answer with no attempts list', () => mockApi.getR1Integrity.mockResolvedValue(readR1Integrity({ round_id: ROUND }))],
+    ['an empty list', () => mockApi.getR1Integrity.mockResolvedValue(integrityRead([]))],
+    ['attempts with no coverage and no flags', () => mockApi.getR1Integrity.mockResolvedValue(integrityRead([{ session_id: IS1, health: null, flags: [] }]))],
+  ])('draws no tab for %s', async (_label, arrange) => {
+    arrange();
+    await opened(integrityReview());
+    await waitFor(() => expect(mockApi.getR1Integrity).toHaveBeenCalled());
+    await act(async () => {});
+    expect(tabNames()).toEqual(['Overview', 'Briefing', 'Resume', 'Recording']);
+  });
+
+  it('draws the tab last when an attempt has an observation, and opens it from the address', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(withFlag());
+    await opened(integrityReview(), '?tab=integrity');
+    expect(await screen.findByRole('tab', { name: 'Integrity' })).toHaveAttribute('aria-selected', 'true');
+    expect(tabNames()).toEqual(['Overview', 'Briefing', 'Resume', 'Recording', 'Integrity']);
+    const integrity = panel('Integrity');
+    expect(integrity).toHaveTextContent('Automatic observations of camera and audio. They describe behaviour, not misconduct. Watch each moment before deciding.');
+    expect(within(integrity).getByRole('article', { name: '2:03, Face not in view' })).toBeInTheDocument();
+  });
+
+  it('draws the tab for coverage alone', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(integrityRead([{ session_id: IS1, health: { call_s: 1440, live_watched_s: 1440, post_call: 'off' }, flags: [] }]));
+    await opened(integrityReview());
+    await userEvent.click(await screen.findByRole('tab', { name: 'Integrity' }));
+    expect(panel('Integrity')).toHaveTextContent('Nothing was flagged in this attempt.');
+    expect(panel('Integrity')).toHaveTextContent('Not checked again after the call: that check is off, so everything here is from the live watch.');
+  });
+
+  it('opens Overview for an Integrity address when there is nothing to show', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(integrityRead([]));
+    await opened(integrityReview(), '?tab=integrity');
+    await waitFor(() => expect(tab('Overview')).toHaveAttribute('aria-selected', 'true'));
+    expect(screen.queryByRole('tab', { name: 'Integrity' })).not.toBeInTheDocument();
+  });
+
+  it('holds an Integrity address on a loading tab while the read is out', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    mockApi.getR1Integrity.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await opened(integrityReview(), '?tab=integrity');
+    expect(tab('Integrity')).toHaveAttribute('aria-selected', 'true');
+    expect(within(panel('Integrity')).getByRole('status', { name: 'Loading the integrity observations' })).toBeInTheDocument();
+    await act(async () => answer(withFlag()));
+    expect(await within(panel('Integrity')).findByRole('article')).toBeInTheDocument();
+  });
+
+  it('says a failed read on the tab and reads again on Try again', async () => {
+    mockApi.getR1Integrity.mockRejectedValueOnce(new TestApiError('boom', 503)).mockResolvedValueOnce(withFlag());
+    await opened(integrityReview());
+    await userEvent.click(await screen.findByRole('tab', { name: 'Integrity' }));
+    expect(within(panel('Integrity')).getByRole('alert')).toHaveTextContent('The integrity observations could not be loaded.');
+    await userEvent.click(within(panel('Integrity')).getByRole('button', { name: 'Try again' }));
+    expect(await within(panel('Integrity')).findByRole('article')).toBeInTheDocument();
+    expect(mockApi.getR1Integrity).toHaveBeenCalledTimes(2);
+  });
+
+  it('plays the moment: Recording, three seconds before, playing, and says so', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(withFlag());
+    await opened(integrityReview(), '?tab=integrity');
+    await userEvent.click(await screen.findByRole('button', { name: 'Play from 2:00' }));
+    expect(tab('Recording')).toHaveAttribute('aria-selected', 'true');
+    expect(address).toContain('tab=recording');
+    expect(address).toContain('attempt=1');
+    expect(address).toContain('t=120');
+    expect(announcer()).toHaveTextContent('Playing from 2:00');
+    expect(announcer()).toHaveAttribute('aria-live', 'polite');
+    const el = await waitFor(() => {
+      const found = document.querySelector('video');
+      expect(found).not.toBeNull();
+      return found as HTMLVideoElement;
+    });
+    const state = drive(el);
+    fireEvent.loadedMetadata(el);
+    expect(state.sets).toEqual([120]);
+    expect(state.paused).toBe(false);
+    expect(mockApi.getR1Recording).toHaveBeenCalledTimes(1);
+  });
+
+  it('plays a moment of the other attempt in that attempt', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(integrityRead([{ session_id: IS2, health: null, flags: [wireFlag({ offset_estimated: true })] }]));
+    await opened(
+      integrityReview({ attempts: [attempt({ session_id: IS1 }), attempt({ session_id: IS2, attempt_number: 2 })] }),
+      '?tab=integrity&attempt=1',
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Play from about 2:00' }));
+    expect(address).toContain('attempt=2');
+    expect(announcer()).toHaveTextContent('Playing from about 2:00');
+  });
+
+  it('labels the integrity line and the held replies in the transcript, from the indexes the API names', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(withFlag({}, { integrity_turn_indexes: [2, 3] }));
+    await opened(integrityReview(), '?tab=recording');
+    await waitFor(() => expect(document.querySelectorAll('[data-integrity-turn]')).toHaveLength(2));
+    const labelled = [...document.querySelectorAll('[data-integrity-turn]')].map((label) => label.closest('[data-turn-row]')?.getAttribute('data-turn-row'));
+    expect(labelled).toEqual(['2', '3']);
+    expect(document.querySelector('[data-integrity-turn]')).toHaveTextContent('Integrity check');
+  });
+
+  it('labels nothing when the API does not name the turns: the words are never guessed from', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(withFlag());
+    await opened(
+      integrityReview({ attempts: [attempt({ session_id: IS1, turns: [...TURNS, turn(6, 450, 'bot', 'wrapup', 'Before we go on, a quick routine check. Please look at your camera, turn your head slowly to one side and back, and tell me your full name.')] })] }),
+      '?tab=recording',
+    );
+    await screen.findByRole('tab', { name: 'Integrity' });
+    expect(document.querySelectorAll('[data-integrity-turn]')).toHaveLength(0);
+  });
+
+  it('keeps a saved decision on the page', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(withFlag());
+    mockApi.saveR1IntegrityReview.mockResolvedValue({ decision: 'no_concern', note: '', reviewer_label: 'You', at: '2026-12-14T10:30:00.000Z' });
+    await opened(integrityReview(), '?tab=integrity');
+    await userEvent.click(await screen.findByRole('radio', { name: 'No concern' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save decision' }));
+    expect(await screen.findByText(/^Latest decision: No concern, by you, /)).toBeInTheDocument();
+    expect(announcer()).toHaveTextContent('Decision saved: No concern.');
+    expect(mockApi.saveR1IntegrityReview).toHaveBeenCalledWith(ROUND, IF1, { decision: 'no_concern', note: '' });
+  });
+
+  it('offers a viewer the observations with the decision disabled, as the API says', async () => {
+    mockApi.getMe.mockResolvedValue({ userId: 'viewer-1', role: 'viewer' });
+    mockApi.getR1Integrity.mockResolvedValue(integrityRead([{ session_id: IS1, health: null, flags: [wireFlag()] }], { can_review: false }));
+    await opened(integrityReview(), '?tab=integrity');
+    expect(await screen.findByRole('group', { name: 'Your decision' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Play from 2:00' })).toBeEnabled();
   });
 });

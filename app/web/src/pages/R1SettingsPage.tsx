@@ -13,7 +13,9 @@
  *     machines the server reports: admission never runs more than that, the server refuses a
  *     higher value, and raising it asks for a second click;
  *   - the LiveKit dashboard reading, which the Cloud pool's guard never goes
- *     below.
+ *     below;
+ *   - M044: the integrity checks (`IntegrityRulesSection`), in their own form with their own Save, as
+ *     the reading has: only the changed rules are sent, and letting Lexy speak asks for a second click.
  * `livekit_target` is shown but not editable: moving R1 to another media
  * server is an infrastructure change, not a setting.
  *
@@ -56,6 +58,7 @@ import {
   TextField,
 } from '../components/design';
 import { buttonClass } from '../components/design/Button';
+import { IntegrityRulesSection } from '../components/r1-settings/IntegrityRulesSection';
 import type { NoticeTone } from '../components/design';
 import { formatDateTime } from '../lib/datetime';
 import {
@@ -314,6 +317,18 @@ export function R1SettingsPage() {
       return;
     }
     void persist();
+  }
+
+  /** The integrity section saved: the saved copy moves to the server's row, as after a reading. */
+  function integritySaved(next: R1SettingsResponse) {
+    const previous = savedRef.current;
+    if (previous) setDraft((current) => (current ? rebaseDraft(current, previous, next) : current));
+    setSaved((current) => ({
+      ...next,
+      runtime: current?.runtime,
+      browser_worker_pool_size: current?.browser_worker_pool_size,
+    }));
+    setConfirming(null);
   }
 
   async function recordReading(event: FormEvent) {
@@ -619,6 +634,8 @@ export function R1SettingsPage() {
           {saveError}
         </InlineNotice>
       )}
+
+      <IntegrityRulesSection saved={saved} onSaved={integritySaved} onNotice={setNotice} />
 
       <GlassPanel as="section" aria-labelledby={`r1-reading-heading-${uid}`}>
         <SectionHeader

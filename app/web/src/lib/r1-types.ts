@@ -535,6 +535,11 @@ export interface R1SettingsResponse extends R1Settings {
    * not read it; absent from an older API.
    */
   browser_worker_pool_size?: number | null;
+  /**
+   * M044 (contracts 9.4): the integrity rule settings, keyed by rule id. Read only through
+   * `readIntegrityRules`; absent from an API that does not have them yet.
+   */
+  integrity_rules?: unknown;
 }
 
 /** The fields `PUT /api/admin/r1/settings` accepts; send only what changed. */
@@ -552,7 +557,10 @@ export type R1SettingsPatch = Partial<
     | 'dashboard_minutes'
     | 'dashboard_read_at'
   >
->;
+> & {
+  /** M044 (9.4): only the changed rules, each sent whole (`integrityRulesPatch`). */
+  integrity_rules?: Record<string, Record<string, unknown>>;
+};
 
 /**
  * `GET /api/admin/r1/usage`: the current UTC month.

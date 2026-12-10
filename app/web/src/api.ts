@@ -140,6 +140,8 @@ import type {
   AshbyStageMilestone,
   AshbyStageMilestoneUpdateResponse,
 } from './lib/ashby-stages';
+import { readIntegrityFrame, readIntegrityReviewSaved, readR1Integrity } from './lib/r1-integrity';
+import type { IntegrityDecision } from './lib/r1-integrity';
 import { r1MeetBookingsPath, readR1MeetBookings } from './lib/r1-meet-bookings';
 import type { R1MeetBookingsQuery } from './lib/r1-meet-bookings';
 
@@ -349,6 +351,21 @@ export const api = {
   // is not in the contract shape is refused, and `meet_enabled: false` (Meet is off) is an empty page.
   listR1MeetBookings: (query: R1MeetBookingsQuery = {}) =>
     request<unknown>(r1MeetBookingsPath(query)).then(readR1MeetBookings),
+  // M044: a round's integrity observations (staff only; never on the shared-viewer allow-list). Read
+  // through the strict reader: a route the API does not have yet reads as absent, never as a crash.
+  getR1Integrity: (roundId: string) =>
+    request<unknown>(`/api/interview-rounds/${encodeURIComponent(roundId)}/integrity`).then(readR1Integrity),
+  // One evidence still: a signed URL that lives for minutes. Minted on a click, never on mount, and
+  // never logged, stored or rendered as text.
+  getR1IntegrityFrame: (roundId: string, flagId: string, n: number) =>
+    request<unknown>(
+      `/api/interview-rounds/${encodeURIComponent(roundId)}/integrity/flags/${encodeURIComponent(flagId)}/frames/${encodeURIComponent(String(n))}`,
+    ).then(readIntegrityFrame),
+  saveR1IntegrityReview: (roundId: string, flagId: string, body: { decision: IntegrityDecision; note: string }) =>
+    request<unknown>(
+      `/api/interview-rounds/${encodeURIComponent(roundId)}/integrity/flags/${encodeURIComponent(flagId)}/review`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ).then(readIntegrityReviewSaved),
   cancelR1PendingReject: (roundId: string) =>
     request<R1CancelPendingRejectResponse>(
       `/api/interview-rounds/${encodeURIComponent(roundId)}/cancel-pending-reject`,

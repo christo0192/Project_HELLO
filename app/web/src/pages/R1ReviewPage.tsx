@@ -1,7 +1,7 @@
 /**
  * R1 review: one round, in the stakeholder's format, in HELLO's own look.
  *
- *   /interviews/:roundId?tab=overview|briefing|resume|recording&attempt=n&t=sec
+ *   /interviews/:roundId?tab=overview|briefing|resume|recording|integrity&attempt=n&t=sec
  *
  * The id is an opaque UUID, so the address carries no personal data. `attempt=n` is the attempt's
  * place in the list, from 1: a restart shares its `attempt_number`, so inside the page an attempt is
@@ -17,6 +17,13 @@
  * Type. `type-dense` sets every text on this page one step down the scale (index.css), as on the
  * candidate page (owner, 2026-12-08).
  *
+ * Integrity (M044, staff only). A second read (`GET /api/interview-rounds/:id/integrity`) runs beside the
+ * review for staff, never for a shared viewer. The tab is drawn only when that read has an attempt with
+ * coverage or an observation, or when it failed and can be tried again; a route the API does not have yet
+ * draws nothing. It also names the transcript turns that are an integrity line or a held reply, which the
+ * transcript labels. "Play from" on an observation opens the recording three seconds before its moment and
+ * plays; the page's one polite live region says so, as it says a saved decision.
+ *
  * Copy. The appeal banner and every recording sentence are the existing ones. Consent, recording,
  * opt-out, appeal and jurisdiction wording is not written here. The two wordings Legal approved on
  * 2026-11-05 ("Consent given at 00:20", the what-if line) are for the phone Review screen and are
@@ -30,6 +37,8 @@ import { BriefingPanel } from '../components/r1-review/BriefingPanel';
 import { createNoteKeeper } from '../components/r1-review/noteKeeper';
 import { OverviewPanel } from '../components/r1-review/OverviewPanel';
 import type { TurnTarget } from '../components/r1-review/OverviewPanel';
+import { IntegrityPanel } from '../components/r1-review/IntegrityPanel';
+import type { IntegrityLoad } from '../components/r1-review/IntegrityPanel';
 import { RecordingPanel } from '../components/r1-review/RecordingPanel';
 import type { ReviewCue } from '../components/r1-review/RecordingPanel';
 import { ResumePanel } from '../components/r1-review/ResumePanel';
@@ -39,7 +48,9 @@ import { CandidateShell } from '../components/talent/CandidateShell';
 import { candidateDisplayName } from '../components/talent/ResumeReviewBadge';
 import { Tabs } from '../components/talent/Tabs';
 import { canActOnRound } from '../lib/r1';
-import { attemptLabels, r1RecordingStateCopy } from '../lib/r1-recording';
+import { integrityHasContent, integrityReadIsAbsent } from '../lib/r1-integrity';
+import type { IntegrityReview } from '../lib/r1-integrity';
+import { attemptLabels, clockText, r1RecordingStateCopy } from '../lib/r1-recording';
 import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
 import { isStagedAttempt } from '../lib/r1-staged-review';
 import { clearReturnTo } from '../lib/return-to';
@@ -118,6 +129,49 @@ export function R1ReviewPage() {
     };
   }, [roundId, readKey, shared]);
 
+  // M044: the integrity read, for staff only. A shared viewer's page never asks (the route is not on
+  // their allow-list), so nothing about it can reach them.
+  const [integrity, setIntegrity] = useState<IntegrityLoad>({ status: 'loading' });
+  const [integrityKey, setIntegrityKey] = useState(0);
+  useEffect(() => {
+    if (shared) return undefined;
+    let live = true;
+    Promise.resolve()
+      .then(() => api.getR1Integrity(roundId))
+      .then((read) => {
+        if (live) setIntegrity({ status: 'ready', read });
+      })
+      .catch((error: unknown) => {
+        if (!live) return;
+        // A route the API does not have yet, or a round this person cannot read: no tab.
+        setIntegrity(integrityReadIsAbsent(error) ? { status: 'ready', read: { state: 'absent' } } : { status: 'error' });
+      });
+    return () => {
+      live = false;
+    };
+  }, [roundId, shared, readKey, integrityKey]);
+
+  const rereadIntegrity = useCallback(() => {
+    setIntegrity({ status: 'loading' });
+    setIntegrityKey((key) => key + 1);
+  }, []);
+
+  const onIntegrityReview = useCallback((flagId: string, saved: IntegrityReview) => {
+    setIntegrity((current) => {
+      if (current.status !== 'ready' || current.read.state !== 'ready') return current;
+      const attempts = current.read.attempts.map((entry) => ({
+        ...entry,
+        flags: entry.flags.map((flag) => (flag.flag_id === flagId ? { ...flag, review: saved } : flag)),
+      }));
+      return { status: 'ready', read: { ...current.read, attempts } };
+    });
+  }, []);
+
+  // One polite region for the page: what "Play from" did, and a saved decision. It sits outside the tabs,
+  // so it still speaks once the Recording tab has replaced Integrity on screen.
+  const [announcement, setAnnouncement] = useState({ text: '', n: 0 });
+  const announce = useCallback((text: string) => setAnnouncement((current) => ({ text, n: current.n + 1 })), []);
+
   useEffect(() => {
     let live = true;
     Promise.resolve()
@@ -162,8 +216,22 @@ export function R1ReviewPage() {
   );
 
   const recordingDisabled = attempt?.consent_withdrawn === true;
-  const requested = reviewTabFrom(searchParams.get('tab'));
-  const tab = requested === 'recording' && recordingDisabled ? 'overview' : requested;
+  const requested = reviewTabFrom(searchParams.get('tab'), !shared);
+  // Shown when there is something to show, or a failed read to try again; while the first read is out it
+  // is drawn only for an address that asked for it.
+  const integrityTab =
+    !shared &&
+    (integrity.status === 'error' ||
+      (integrity.status === 'ready' && integrityHasContent(integrity.read)) ||
+      (integrity.status === 'loading' && requested === 'integrity'));
+  const tab =
+    (requested === 'recording' && recordingDisabled) || (requested === 'integrity' && !integrityTab) ? 'overview' : requested;
+
+  const integrityTurns = useMemo(() => {
+    if (shared || integrity.status !== 'ready' || integrity.read.state !== 'ready' || !attempt) return undefined;
+    const entry = integrity.read.attempts.find((item) => item.session_id === attempt.session_id);
+    return entry && entry.integrity_turn_indexes.length > 0 ? new Set(entry.integrity_turn_indexes) : undefined;
+  }, [attempt, integrity, shared]);
 
   const selectTab = useCallback(
     (next: string) => {
@@ -217,6 +285,28 @@ export function R1ReviewPage() {
       );
     },
     [attempts, setSearchParams, routerState],
+  );
+
+  /** "Play from" on an observation: the Recording tab of its attempt, from there, playing. */
+  const playMoment = useCallback(
+    (sessionId: string, sec: number, estimated: boolean) => {
+      const place = attemptParam(attempts ?? [], sessionId);
+      if (place === null) return;
+      nonceRef.current += 1;
+      setCue({ sec, row: null, nonce: nonceRef.current, play: true });
+      setSearchParams(
+        (previous) => {
+          const params = new URLSearchParams(previous);
+          params.set('tab', 'recording');
+          params.set('attempt', place);
+          params.set('t', String(Math.round(sec * 1000) / 1000));
+          return params;
+        },
+        { replace: true, state: routerState },
+      );
+      announce(`Playing from ${estimated ? 'about ' : ''}${clockText(sec)}`);
+    },
+    [announce, attempts, setSearchParams, routerState],
   );
 
   if (load.status === 'loading') {
@@ -348,13 +438,39 @@ export function R1ReviewPage() {
                   onSideTab={setSideTab}
                   noteKeeper={noteKeeper}
                   onNeedRefresh={reread}
+                  integrityTurns={integrityTurns}
                 />
               ) : (
                 <EmptyPanel title="There is no recording yet." />
               ),
           },
+          ...(integrityTab
+            ? [
+                {
+                  id: 'integrity',
+                  label: 'Integrity',
+                  panel: (
+                    <IntegrityPanel
+                      roundId={body.round.id}
+                      load={integrity}
+                      attempts={body.attempts}
+                      labels={labels}
+                      onRetry={rereadIntegrity}
+                      onPlay={playMoment}
+                      onReviewSaved={onIntegrityReview}
+                      announce={announce}
+                    />
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
+      {!shared && (
+        <div role="status" aria-live="polite" className="sr-only" data-review-announcer="">
+          {announcement.text && <span key={announcement.n}>{announcement.text}</span>}
+        </div>
+      )}
     </CandidateShell>
   );
 }
