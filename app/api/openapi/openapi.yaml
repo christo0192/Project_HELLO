@@ -466,7 +466,7 @@ paths:
       tags: [r1]
       operationId: setR1MeetBookingStaffTrial
       summary: Mark or unmark a Meet booking as a staff trial (admin; M044 S01, dark)
-      description: 'Admin only. The body is exactly {"staff_trial": true | false}. The marker changes only while the booking has no bot (status pending, unmatched_application, unmapped_scheduler or blocked, and no Recall bot attached): a bot records what it was created with, so from bot_scheduled on, and on a finished booking, the answer is 409 staff_trial_locked. Asking for the value the booking already has is 200 with changed false and writes nothing. Every change is audited (resource.update, resource r1_meet_booking_staff_trial; fail-closed). 404 not_found while Meet is off (nothing is read). Cache-Control: no-store.'
+      description: 'Admin only. The body is exactly {"staff_trial": true | false}. With no bot yet (status pending, unmatched_application, unmapped_scheduler or blocked, no Recall bot attached) the marker is stored and the bot, when it is made, reads it. With a bot that is scheduled and not yet sent to the call (bot_scheduled): if R1_MEET_VIDEO_SOURCE is staff, video is on and the change alters what that bot records, the bot is replaced (the public move''s steps: one GET, the DELETE of the undispatched bot, set_bot replace, which gives the next create a new generation and so a new Idempotency-Key, the marker on that generation, then the ensure_bot job) and bot_replaced is true; with any other setting only the marker is stored. Never within the public move''s cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES, default 30) of the slot start. 409 staff_trial_locked with a reason (bot_dispatched: Recall has sent the bot or the interview is under way; starting_soon; finished; booking_changed: another change came first; no_generation) and nothing changes. 503 when Recall or the database could not be reached; if that happens after the scheduled bot was removed, the next bot is still queued, made from the marker as it was. Asking for the value the booking already has is 200 with changed false and writes nothing. Every change of the marker is audited once (resource.update, resource r1_meet_booking_staff_trial; fail-closed). 404 not_found while Meet is off (nothing is read). Cache-Control: no-store.'
       parameters:
         - name: id
           in: path
@@ -493,7 +493,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source, staff_trial, video_source, changed]
+                required: [id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source, staff_trial, video_source, changed, bot_replaced]
                 properties:
                   id:
                     type: string
@@ -538,11 +538,14 @@ paths:
                     nullable: true
                   changed:
                     type: boolean
+                  bot_replaced:
+                    type: boolean
+                    description: The scheduled bot was removed and the next one queued; it is created from the new marker.
         '400': { description: 'Malformed booking id (invalid_id), or a body that is not exactly {"staff_trial": <boolean>} (invalid_body).' }
         '403': { description: 'The caller is not an admin, or the account is inactive (access_denied).' }
         '404': { description: 'No such booking, or Meet is off (not_found).' }
-        '409': { description: 'The booking has (or had) its bot, or is finished: the marker can no longer change (staff_trial_locked).' }
-        '503': { description: 'The read or the write failed, or the row was not what the schema allows (service_unavailable).' }
+        '409': { description: 'The marker cannot change now (staff_trial_locked, with reason bot_dispatched, starting_soon, finished, booking_changed or no_generation). Nothing changed.' }
+        '503': { description: 'Recall, the read or the write failed, or the row was not what the schema allows (service_unavailable).' }
   /api/admin/r1/usage:
     get:
       tags: [r1]

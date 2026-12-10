@@ -25,12 +25,15 @@
  * is `Cache-Control: no-store`.
  *
  * THE STAFF-TRIAL MARKER (M044 S01). Admin only (`requireRole('admin')`, and active). The body is
- * exactly `{ "staff_trial": true | false }`. It changes only while the booking has no bot
- * (lib/r1/meet/staff-trial.ts): otherwise 409 `staff_trial_locked`. 200 answers the booking as the
- * detail does, plus `changed`; asking for the value it already has is 200 `changed: false` and writes
- * nothing. Every change is audited (`resource.update`, resource `r1_meet_booking_staff_trial`, the
- * booking id and the new value; fail-closed, so an audit that cannot be written answers 500). While
- * Meet is off it is 404 `not_found`, like the detail.
+ * exactly `{ "staff_trial": true | false }`. It changes while the booking has no bot, or while its bot
+ * is scheduled and not yet sent to the call; with `R1_MEET_VIDEO_SOURCE=staff` and video on, a change
+ * that alters what that bot records replaces it (lib/r1/meet/staff-trial.ts: the public move's release,
+ * `set_bot('replace')`, then the ensure_bot job). Otherwise 409 `{ error: 'staff_trial_locked', reason }`
+ * and nothing changes. 200 answers the booking as the detail does, plus `changed` and `bot_replaced`;
+ * asking for the value it already has is 200 `changed: false` and writes nothing. Every change of the
+ * marker is audited once (`resource.update`, resource `r1_meet_booking_staff_trial`, the booking id,
+ * the new value and whether the bot was replaced; fail-closed, so an audit that cannot be written
+ * answers 500). While Meet is off it is 404 `not_found`, like the detail.
  *
  * WHY NOT UNDER /api/r1. `/api/r1/*` is the public candidate surface by repo contract: every route
  * there is mounted on the candidate router and public by exact path (`r1-openapi-contract.test.ts`),
@@ -39,18 +42,33 @@
  * limiter.
  */
 
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { Router, type Request, type Response } from 'express';
+import { createRecallClient } from '../integrations/recall/client.js';
+import { Queue } from '../lib/queue/index.js';
+import { PgAdapter } from '../lib/queue/pg-adapter.js';
 import { supabase } from '../lib/supabase.js';
 import { requireRole } from '../lib/rbac.js';
 import { auditAccessDenied, recordAudit } from '../lib/audit.js';
 import { getR1Config } from '../lib/r1/config.js';
-import { getR1MeetConfig, r1MeetActive } from '../lib/r1/meet/config.js';
+import { getR1MeetConfig, getR1MeetPublicConfig, r1MeetActive } from '../lib/r1/meet/config.js';
+import { R1_MEET_QUEUE, type R1MeetJobSpec } from '../lib/r1/meet/jobs.js';
+import {
+  createR1MeetLog,
+  r1MeetRecallClientLogger,
+  type R1MeetLog,
+  type R1MeetReleasePort,
+} from '../lib/r1/meet/recall-actions.js';
 import {
   parseR1MeetBookingsQuery,
   readR1MeetBooking,
   readR1MeetBookings,
 } from '../lib/r1/meet/bookings-read.js';
-import { setR1MeetStaffTrial } from '../lib/r1/meet/staff-trial.js';
+import {
+  R1_MEET_STAFF_TRIAL_DEFAULT_CUTOFF_MINUTES,
+  setR1MeetStaffTrial,
+  type R1MeetStaffTrialDeps,
+} from '../lib/r1/meet/staff-trial.js';
 import type { R1StaffActor } from '../lib/r1/recording/access.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
 
@@ -59,6 +77,26 @@ export interface R1MeetBookingsRouterDeps {
   readonly db?: typeof supabase;
   /** Whether Meet is active. Defaults to `r1MeetActive(getR1Config(), getR1MeetConfig())`, read per request. */
   readonly meetActive?: () => boolean;
+  /** M044 S01, the staff-trial replace: the release-only Recall port (null = not configured). */
+  readonly recall?: () => R1MeetReleasePort | null;
+  /** The existing queue (the ensure_bot job). */
+  readonly enqueue?: (spec: R1MeetJobSpec) => Promise<void>;
+  readonly log?: R1MeetLog;
+  readonly now?: () => number;
+  /** Where the video settings are read; process.env by default, per request. */
+  readonly env?: () => NodeJS.ProcessEnv;
+  /** The move's cutoff in minutes; R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES (default 30) by default. */
+  readonly cutoffMinutes?: () => number;
+}
+
+/** The public move's cutoff, as its configuration reads it; its default while that is off or invalid. */
+function moveCutoffMinutes(): number {
+  try {
+    const pub = getR1MeetPublicConfig();
+    return pub.status === 'on' ? pub.manageCutoffMinutes : R1_MEET_STAFF_TRIAL_DEFAULT_CUTOFF_MINUTES;
+  } catch {
+    return R1_MEET_STAFF_TRIAL_DEFAULT_CUTOFF_MINUTES;
+  }
 }
 
 function staffActor(req: Request): R1StaffActor {
@@ -75,6 +113,25 @@ export function createR1MeetBookingsRouter(deps: R1MeetBookingsRouterDeps = {}):
   const router = Router();
   const db = (): typeof supabase => deps.db ?? supabase;
   const meetActive = deps.meetActive ?? (() => r1MeetActive(getR1Config(), getR1MeetConfig()));
+  let builtLog: R1MeetLog | undefined = deps.log;
+  const log = (): R1MeetLog => (builtLog ??= createR1MeetLog());
+  let queue: Queue | null = null;
+  const staffTrialDeps = (): R1MeetStaffTrialDeps => ({
+    db: db(),
+    now: deps.now ?? Date.now,
+    env: deps.env ? deps.env() : process.env,
+    cutoffMinutes: deps.cutoffMinutes ? deps.cutoffMinutes() : moveCutoffMinutes(),
+    recall: deps.recall ?? ((): R1MeetReleasePort | null => {
+      const meet = getR1MeetConfig();
+      if (!meet.enabled) return null;
+      return createRecallClient({ apiKey: meet.recall.apiKey, baseUrl: meet.recall.baseUrl, logger: r1MeetRecallClientLogger(log()) });
+    }),
+    enqueue: deps.enqueue ?? (async (spec: R1MeetJobSpec): Promise<void> => {
+      queue ??= new Queue(new PgAdapter(db() as unknown as SupabaseClient), { defaultMaxAttempts: 5 });
+      await queue.enqueue(R1_MEET_QUEUE, spec.payload, { dedupKey: spec.dedupKey, maxAttempts: spec.maxAttempts });
+    }),
+    log: log(),
+  });
 
   router.get('/interview-rounds/meet-bookings', requireRole('viewer'), async (req, res, next) => {
     try {
@@ -121,18 +178,23 @@ export function createR1MeetBookingsRouter(deps: R1MeetBookingsRouterDeps = {}):
       const staffTrial = staffTrialBody(req.body);
       if (staffTrial === null) return void res.status(400).json({ error: 'invalid_body' });
       if (!meetActive()) return void res.status(404).json({ error: 'not_found' });
-      const result = await setR1MeetStaffTrial(db(), actor, bookingId, staffTrial);
+      const result = await setR1MeetStaffTrial(staffTrialDeps(), actor, bookingId, staffTrial);
       if (result.kind === 'forbidden') return refuseInactive(req, res);
       if (result.kind === 'not_found') return void res.status(404).json({ error: 'not_found' });
-      if (result.kind === 'locked') return void res.status(409).json({ error: 'staff_trial_locked' });
+      if (result.kind === 'locked') return void res.status(409).json({ error: 'staff_trial_locked', reason: result.reason });
       if (result.kind === 'unavailable') return void res.status(503).json({ error: 'service_unavailable' });
       if (result.changed) {
         // Fail-closed: a change whose audit row cannot be written answers 500 (the repo's rule).
         await recordAudit(req, 'resource.update', 200, {
-          metadata: { resource: 'r1_meet_booking_staff_trial', booking_id: bookingId, staff_trial: staffTrial },
+          metadata: {
+            resource: 'r1_meet_booking_staff_trial',
+            booking_id: bookingId,
+            staff_trial: staffTrial,
+            bot_replaced: result.botReplaced,
+          },
         });
       }
-      res.json({ ...result.booking, changed: result.changed });
+      res.json({ ...result.booking, changed: result.changed, bot_replaced: result.botReplaced });
     } catch (error) {
       next(error);
     }

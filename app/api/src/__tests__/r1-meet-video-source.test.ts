@@ -433,6 +433,20 @@ describe('the flow: a refused candidate body never loses the interview', () => {
     expect(h.recall.bots.size).toBe(1);
     expect(b.row()).toMatchObject({ recall_bot_id: [...h.recall.bots.keys()][0], video_source: 'speaker' });
   });
+  it('<key>-base accepted but the attach never persisted: the re-run meets <key> (cached refusal), then <key>-base, and gets the SAME bot', async () => {
+    const h = harness({ R1_MEET_VIDEO_SOURCE: 'candidate' });
+    const b = await pendingBooking(h);
+    h.recall.failNext(400, { body: { recording_config: ['Invalid.'] } });
+    h.db.failNext('r1_meet_set_bot');
+    await expect(ensureBot(h.deps, b.id, h.meta())).rejects.toThrow();
+    expect(b.row()).toMatchObject({ status: 'pending', recall_bot_id: null, video_source: null });
+    expect(h.recall.bots.size).toBe(1);
+    const first = [...h.recall.bots.keys()][0];
+    await expect(ensureBot(h.deps, b.id, h.meta({ attempts: 2 }))).resolves.toMatchObject({ code: 'bot_scheduled' });
+    expect(creates(h).map((c) => c.headers['idempotency-key'])).toEqual([b.key, `${b.key}-base`, b.key, `${b.key}-base`]);
+    expect(h.recall.bots.size).toBe(1);
+    expect(b.row()).toMatchObject({ status: 'bot_scheduled', recall_bot_id: first, video_source: 'speaker' });
+  });
   it('the three keys are three spaces', () => {
     expect(r1MeetBaseIdempotencyKey('r1-meet-x-v0-k0')).toBe('r1-meet-x-v0-k0-base');
   });
