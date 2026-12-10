@@ -1682,6 +1682,9 @@ export function r1MeetBooking(n: number, over: Partial<R1MeetBooking>): R1MeetBo
     updated_at: ago(2 * DAY),
     version: 0,
     source: 'ashby',
+    // M044 S01: not a staff trial, no bot recording said.
+    staff_trial: false,
+    video_source: null,
     ...over,
   };
 }

@@ -13,6 +13,10 @@
  * switch here. While it is off no booking is read or listed, so the filters go too. While it is on, a card
  * gives HR the public booking link to copy; it is static and asks nothing (MeetBookingsPublicLink).
  *
+ * Admins also see a "Staff trial" switch on a booking that has no interview bot yet (M044 S01): the one
+ * write this page makes, `api.setR1MeetStaffTrial`, whose answer replaces that row in place (nothing is
+ * read again, so the list does not move). Everyone else sees the list as before.
+ *
  * One read a visit, one per change of filter and one per "Load more". Nothing is read on a timer. A read
  * that changes what is shown clears the rows first: a list under the wrong filter reads as true. The next
  * page of the same list is added to it instead, and a failure there leaves the rows as they are. Dates that
@@ -24,9 +28,10 @@ import { api } from '../api';
 import { Button, EmptyPanel, ErrorPanel, InlineNotice, RetryButton, Skeleton } from '../components/design';
 import { MeetBookingsFilters } from '../components/r1/MeetBookingsFilters';
 import { MeetBookingsPublicLink } from '../components/r1/MeetBookingsPublicLink';
-import { MeetBookingsTable } from '../components/r1/MeetBookingsTable';
+import { MeetBookingsTable, type MeetStaffTrialChange } from '../components/r1/MeetBookingsTable';
 import { CandidateShell } from '../components/talent/CandidateShell';
 import { apiErrorCopy } from '../lib/api-error-copy';
+import { useAuthRole } from '../lib/auth';
 import { istToday } from '../lib/ist-datetime';
 import {
   meetBookingsQuery,
@@ -184,6 +189,17 @@ export function R1MeetBookingsPage() {
 
   const readAgain = useCallback(() => setReadKey((key) => key + 1), []);
 
+  // M044 S01: admins only (the API refuses anyone else). The answer replaces the row where it is.
+  const isAdmin = useAuthRole() === 'admin';
+  const changeStaffTrial = useCallback<MeetStaffTrialChange>(async (booking, next) => {
+    const updated = await api.setR1MeetStaffTrial(booking.id, next);
+    setLoad((shown) => {
+      if (shown.status !== 'ready') return shown;
+      const bookings = shown.body.bookings.map((row) => (row.id === updated.id ? updated : row));
+      return { ...shown, body: { ...shown.body, bookings } };
+    });
+  }, []);
+
   const setParam = (name: 'status' | 'from' | 'to', value: string | null) =>
     changeAddress((params) => {
       if (value === null) params.delete(name);
@@ -267,7 +283,7 @@ export function R1MeetBookingsPage() {
             hint="It is a server setting; R1 settings cannot change it."
           />
         ) : rows !== null ? (
-          <MeetBookingsTable bookings={rows} />
+          <MeetBookingsTable bookings={rows} onStaffTrialChange={isAdmin ? changeStaffTrial : undefined} />
         ) : isDefault ? (
           <EmptyPanel
             title="No Meet booking from today on."

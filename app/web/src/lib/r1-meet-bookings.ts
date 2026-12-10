@@ -41,12 +41,17 @@ import {
   istDayStartUtcIso,
 } from './ist-datetime';
 import type { IstDate } from './ist-datetime';
-import { R1_MEET_BOOKING_SOURCES, R1_MEET_BOOKING_STATUSES } from './r1-meet-bookings-types';
+import {
+  R1_MEET_BOOKING_SOURCES,
+  R1_MEET_BOOKING_STATUSES,
+  R1_MEET_BOOKING_VIDEO_SOURCES,
+} from './r1-meet-bookings-types';
 import type {
   R1MeetBooking,
   R1MeetBookingReason,
   R1MeetBookingSource,
   R1MeetBookingStatus,
+  R1MeetBookingVideoSource,
   R1MeetBookingsBody,
   R1MeetBookingsQuery,
 } from './r1-meet-bookings-types';
@@ -54,12 +59,18 @@ import { R1_BOOK_PATH } from './r1/r1-book-link';
 
 // The wire shapes live in a module with no runtime import, so the e2e harness can type its fixture
 // against them; every caller keeps reading them from here.
-export { R1_MEET_BOOKING_REASONS, R1_MEET_BOOKING_SOURCES, R1_MEET_BOOKING_STATUSES } from './r1-meet-bookings-types';
+export {
+  R1_MEET_BOOKING_REASONS,
+  R1_MEET_BOOKING_SOURCES,
+  R1_MEET_BOOKING_STATUSES,
+  R1_MEET_BOOKING_VIDEO_SOURCES,
+} from './r1-meet-bookings-types';
 export type {
   R1MeetBooking,
   R1MeetBookingReason,
   R1MeetBookingSource,
   R1MeetBookingStatus,
+  R1MeetBookingVideoSource,
   R1MeetBookingsBody,
   R1MeetBookingsQuery,
 } from './r1-meet-bookings-types';
@@ -75,6 +86,16 @@ export function r1MeetBookingsPath(query: R1MeetBookingsQuery = {}): string {
   if (query.cursor) params.set('cursor', query.cursor);
   const search = params.toString();
   return search ? `${R1_MEET_BOOKINGS_PATH}?${search}` : R1_MEET_BOOKINGS_PATH;
+}
+
+/** The staff-trial marker's path (M044 S01, admin only): PUT `{ staff_trial }` there. */
+export function r1MeetStaffTrialPath(bookingId: string): string {
+  return `${R1_MEET_BOOKINGS_PATH}/${encodeURIComponent(bookingId)}/staff-trial`;
+}
+
+/** The body of that PUT, exactly what the API takes. */
+export function r1MeetStaffTrialBody(staffTrial: boolean): string {
+  return JSON.stringify({ staff_trial: staffTrial === true });
 }
 
 /* ── The strict reader ────────────────────────────────────────────── */
@@ -100,6 +121,8 @@ const isWholeNumber = (value: unknown): value is number => Number.isSafeInteger(
 /** Exactly one of the two, by value: no case folding, and nothing inherited from a prototype. */
 const isSource = (value: unknown): value is R1MeetBookingSource =>
   R1_MEET_BOOKING_SOURCES.some((source) => source === value);
+const isVideoSource = (value: unknown): value is R1MeetBookingVideoSource =>
+  R1_MEET_BOOKING_VIDEO_SOURCES.some((source) => source === value);
 
 function readBooking(row: unknown): R1MeetBooking {
   if (!isRecord(row)) malformed();
@@ -109,7 +132,35 @@ function readBooking(row: unknown): R1MeetBooking {
   if (!isInstant(start_at) || !isInstant(end_at) || !isInstant(created_at) || !isInstant(updated_at)) malformed();
   if (!isWholeNumber(version)) malformed();
   if (!isSource(source)) malformed();
-  return { id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source };
+  // M044 S01. Absent (an API older than this page) reads as not said; present, it must be its type.
+  const { staff_trial: staffTrial, video_source: videoSource } = row;
+  if (staffTrial !== undefined && typeof staffTrial !== 'boolean') malformed();
+  if (videoSource !== undefined && videoSource !== null && typeof videoSource !== 'string') malformed();
+  return {
+    id,
+    candidate_id,
+    round_id,
+    status,
+    reason,
+    start_at,
+    end_at,
+    created_at,
+    updated_at,
+    version,
+    source,
+    staff_trial: staffTrial === undefined ? null : staffTrial,
+    video_source: isVideoSource(videoSource) ? videoSource : null,
+  };
+}
+
+/**
+ * The answer of the staff-trial PUT (M044 S01): the booking as it is now, read like a row of the list
+ * (the `changed` flag is not needed here), or `r1_meet_bookings_malformed`.
+ */
+export function readR1MeetStaffTrialAnswer(body: unknown): R1MeetBooking {
+  const booking = readBooking(body);
+  if (booking.staff_trial === null) malformed();
+  return booking;
 }
 
 /**
@@ -230,6 +281,39 @@ const SOURCE_TEXT: Readonly<Record<R1MeetBookingSource, string>> = { ashby: 'Ash
 /** Where a booking came from, in words. The reader admits only the two sources; anything else never prints its code. */
 export function meetBookingSourceText(source: R1MeetBookingSource): string {
   return Object.hasOwn(SOURCE_TEXT, source) ? SOURCE_TEXT[source] : 'Not recognised';
+}
+
+/* ── The staff-trial marker (M044 S01, admins only) ───────────────── */
+
+/**
+ * The statuses in which a booking has no interview bot yet, so its staff-trial marker can change (the
+ * API's rule; it also checks that no bot is attached and answers 409 otherwise).
+ */
+export const R1_MEET_STAFF_TRIAL_OPEN_STATUSES: readonly string[] = [
+  'pending',
+  'unmatched_application',
+  'unmapped_scheduler',
+  'blocked',
+];
+
+/** Whether the marker can still change for this booking. False when the API did not say what it is. */
+export function meetStaffTrialChangeable(booking: Pick<R1MeetBooking, 'status' | 'staff_trial'>): boolean {
+  return booking.staff_trial !== null && R1_MEET_STAFF_TRIAL_OPEN_STATUSES.includes(booking.status);
+}
+
+/** What the booking's bot records, in words, or null when nothing is said. */
+export function meetVideoSourceText(videoSource: R1MeetBookingVideoSource | null): string | null {
+  if (videoSource === 'candidate') return 'Video shows the candidate only';
+  if (videoSource === 'speaker') return 'Video shows the usual speaker view';
+  return null;
+}
+
+/** Why a staff-trial change was refused, by HTTP status, or null for the general words. */
+export function meetStaffTrialRefusalText(status: number): string | null {
+  if (status === 409) return 'This booking already has its interview bot, so it can no longer change.';
+  if (status === 403) return 'Only admins can change this.';
+  if (status === 404) return 'This booking is no longer available.';
+  return null;
 }
 
 /** The status filter. `failed` covers both of its words, so its option says both. */
