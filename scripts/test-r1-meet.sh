@@ -25,3 +25,12 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   < "$TESTS/r1_meet_bookings_assert.sql"
 
 log 'PASS: R1 Meet bookings, receipts, round channel, HR-attested consent, cascades and privilege assertions'
+
+# M044 S02 (migration 0173): the integrity data model (append-only and set-once rules, the epoch
+# fence, the erase, the cascades, the ask cap, the privileges). One transaction, rolled back.
+log 'Running R1 Meet integrity assertions against the complete schema...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/r1_integrity_assert.sql"
+
+log 'PASS: R1 Meet integrity tables, triggers, functions, erase, cascades and privilege assertions'
