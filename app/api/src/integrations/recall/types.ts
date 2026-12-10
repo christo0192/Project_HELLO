@@ -83,12 +83,17 @@ export interface RecallRealtimeWebhookEndpoint {
  * The minimal recording config (S01 plan R10): no video, no transcript, no meeting metadata, only
  * participant events, retained for an hour, pushed to our realtime webhook. With the Meet video switch
  * on (`R1_MEET_VIDEO_ENABLED`): the mixed MP4 (`video_mixed_mp4: {}`) in active-speaker layout with the
- * bot's own audio included, retained 48 hours as the backstop of our early `delete_media`.
+ * bot's own audio included, retained 48 hours as the backstop of our early `delete_media`. With the
+ * candidate source (`R1_MEET_VIDEO_SOURCE`, M044 S01): the same, in `gallery_view_v2` (built from the
+ * participants' own streams, which never include the bot's picture), with the camera beside or over a
+ * screen share, plus Recall's per-participant MP4s (`video_separate_mp4: {}`).
  */
 export interface RecallRecordingConfigRequest {
   readonly transcript?: null;
   readonly video_mixed_mp4?: null | Readonly<Record<string, never>>;
-  readonly video_mixed_layout?: 'speaker_view';
+  readonly video_mixed_layout?: 'speaker_view' | 'gallery_view_v2';
+  readonly video_mixed_participant_video_when_screenshare?: 'beside' | 'overlap';
+  readonly video_separate_mp4?: Readonly<Record<string, never>>;
   readonly include_bot_in_recording?: { readonly audio: boolean };
   readonly meeting_metadata?: null;
   readonly participant_events?: Readonly<Record<string, never>>;

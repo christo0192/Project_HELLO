@@ -47,3 +47,83 @@ export function r1MeetVideoSwitch(source: NodeJS.ProcessEnv = process.env): R1Me
 export function r1MeetVideoEnabled(source: NodeJS.ProcessEnv = process.env): boolean {
   return r1MeetVideoSwitch(source).enabled;
 }
+
+// ── Who the stored video shows (M044 S01, dark) ─────────────────────────────────────────────────
+
+/**
+ * `R1_MEET_VIDEO_SOURCE` on the API (M044 S01): whose picture the mixed MP4 is built from. Read when a
+ * bot is CREATED, next to `R1_MEET_VIDEO_ENABLED`, and only matters while video is on.
+ *
+ *   unset, blank, `speaker` (trimmed, any case)  today's `speaker_view` body, byte for byte
+ *   `staff`                                      the candidate body only for a booking an admin marked
+ *                                                as a staff trial (`r1_meet_bookings.staff_trial`);
+ *                                                every other booking keeps today's body
+ *   `candidate`                                  the candidate body for every booking
+ *   anything else                                `speaker` (fail safe: today's proven body), plus one
+ *                                                closed alert `r1_meet_video_source_invalid` per create
+ *
+ * The candidate body is today's video body with Recall's `gallery_view_v2` layout (the bot's own
+ * picture is never part of it), the screen-share layout of `R1_MEET_SCREENSHARE_LAYOUT`, and Recall's
+ * per-participant MP4s (`video_separate_mp4`), deleted at Recall with the rest by `delete_media`.
+ */
+export const R1_MEET_VIDEO_SOURCE_INVALID = 'r1_meet_video_source_invalid';
+
+export type R1MeetVideoSourceSetting = 'speaker' | 'staff' | 'candidate';
+export type R1MeetVideoSourceSwitch = { readonly setting: R1MeetVideoSourceSetting; readonly invalid: boolean };
+
+/** `R1_MEET_VIDEO_SOURCE` as read now (see above). Never throws. */
+export function r1MeetVideoSourceSwitch(source: NodeJS.ProcessEnv = process.env): R1MeetVideoSourceSwitch {
+  try {
+    const raw: unknown = source?.R1_MEET_VIDEO_SOURCE;
+    if (raw === undefined || raw === null) return Object.freeze({ setting: 'speaker', invalid: false });
+    if (typeof raw !== 'string') return Object.freeze({ setting: 'speaker', invalid: true });
+    const value = raw.trim().toLowerCase();
+    if (value === '' || value === 'speaker') return Object.freeze({ setting: 'speaker', invalid: false });
+    if (value === 'staff' || value === 'candidate') return Object.freeze({ setting: value, invalid: false });
+    return Object.freeze({ setting: 'speaker', invalid: true });
+  } catch {
+    return Object.freeze({ setting: 'speaker', invalid: true });
+  }
+}
+
+/** What one bot is created with: today's `speaker_view` video, or the candidate-only one. */
+export type R1MeetVideoSource = 'speaker' | 'candidate';
+
+/**
+ * The source of ONE booking's bot: `candidate` for every booking, `staff` only for a staff-trial
+ * booking, otherwise `speaker`. Pure.
+ */
+export function r1MeetEffectiveVideoSource(setting: R1MeetVideoSourceSetting, staffTrial: boolean): R1MeetVideoSource {
+  if (setting === 'candidate') return 'candidate';
+  if (setting === 'staff' && staffTrial === true) return 'candidate';
+  return 'speaker';
+}
+
+/**
+ * `R1_MEET_SCREENSHARE_LAYOUT` on the API (M044 S01): where the candidate's camera goes while they
+ * share their screen in the candidate body (Recall's `video_mixed_participant_video_when_screenshare`).
+ * Read with `R1_MEET_VIDEO_SOURCE`, and only used when the candidate body is sent.
+ *
+ *   unset, blank, `beside`   beside the shared screen (the default: it never covers the screen)
+ *   `overlap`                over a corner of the shared screen (Recall's own default)
+ *   anything else            `beside`, plus one closed alert `r1_meet_screenshare_layout_invalid`
+ */
+export const R1_MEET_SCREENSHARE_LAYOUT_INVALID = 'r1_meet_screenshare_layout_invalid';
+
+export type R1MeetScreenshareLayout = 'beside' | 'overlap';
+export type R1MeetScreenshareLayoutSwitch = { readonly layout: R1MeetScreenshareLayout; readonly invalid: boolean };
+
+/** `R1_MEET_SCREENSHARE_LAYOUT` as read now (see above). Never throws. */
+export function r1MeetScreenshareLayoutSwitch(source: NodeJS.ProcessEnv = process.env): R1MeetScreenshareLayoutSwitch {
+  try {
+    const raw: unknown = source?.R1_MEET_SCREENSHARE_LAYOUT;
+    if (raw === undefined || raw === null) return Object.freeze({ layout: 'beside', invalid: false });
+    if (typeof raw !== 'string') return Object.freeze({ layout: 'beside', invalid: true });
+    const value = raw.trim().toLowerCase();
+    if (value === '' || value === 'beside') return Object.freeze({ layout: 'beside', invalid: false });
+    if (value === 'overlap') return Object.freeze({ layout: 'overlap', invalid: false });
+    return Object.freeze({ layout: 'beside', invalid: true });
+  } catch {
+    return Object.freeze({ layout: 'beside', invalid: true });
+  }
+}

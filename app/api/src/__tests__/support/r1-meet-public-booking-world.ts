@@ -242,7 +242,7 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
         { idempotencyKey: `world-manage-${input.bookingId}` });
       botId = bot.id;
       await runtime.setBot({ bookingId: input.bookingId, action: 'attach', expectedVersion: result.version,
-        expectedKeyAttempt: result.key_attempt, recallBotId: botId, nowIso: new Date(epoch).toISOString() });
+        expectedKeyAttempt: result.key_attempt, recallBotId: botId, videoSource: 'speaker', nowIso: new Date(epoch).toISOString() });
     }
     const row = db.booking(input.bookingId)!;
     db.calls.length = 0; timeline.length = 0; recallFake.calls.length = 0;
