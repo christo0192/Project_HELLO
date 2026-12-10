@@ -232,6 +232,91 @@ paths:
         '403': { description: Not allowed to read this candidate's interviews (access_denied). }
         '404': { description: No such round (not_found). }
         '503': { description: 'A read the page depends on failed (service_unavailable): never a partial answer.' }
+  /api/interview-rounds/{id}/integrity:
+    get:
+      tags: [r1]
+      operationId: getR1Integrity
+      summary: The integrity observations of one R1 round, staff only (viewer+; an interviewer must own the candidate; M044, dark)
+      description: 'Contracts 9.1 (with rulings R3, R5, R10, R16). Read rule = the R1 review read: admin and viewer any candidate, interviewer only a candidate they own; anyone else, or a round that does not exist, is 404 not_found (a denial is audited as rbac.access_denied). Never on the shared-viewer allow-list: a shared viewer gets the uniform 403 before the route. While R1_MEET_INTEGRITY is off nothing of integrity is read and the answer is the round with attempts []. Answers round_id, can_review (admin, or the interviewer who owns the candidate) and attempts[] in the order they started, each only when it has integrity data, an attempt whose consent was withdrawn or declined left out: session_id; health (null when the watcher never reported; else status bound|lost|ended of the latest report, call_s, live_watched_s summed across socket epochs, post_call verified|pending|failed|off, post_call_video_s, post_call_audio_s, face_enrol, voice_enrol, cam_src_height_p50, share_src_height_p50, stored_height of the stored Meet video, prewake ok|failed|none); flags[] oldest first, of rules whose setting visible_to_reviewers is true (flag_id, rule_id, engine, origin live|post_call|both, post_call_status confirmed|not_confirmed|none, participant_role, started_at, ended_at, offset_ms into the recording the Recording tab plays or null, offset_estimated, phase from the transcript turn at the flag, excluded for a head, eye or lip flag in the transition phase, calibrating, measured, thresholds, evidence_frames, interventions[{outcome, spoken_at, neutral_answer_used, after_check, liveness_response}], review {decision, note, reviewer_label You or Reviewer <4 hex>, at} or null); integrity_turn_indexes[] (every intervention line and held reply of the attempt, ascending). Nothing here changes a status, a score or a verdict. Cache-Control: no-store. Audited as resource.read (fail-open).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200': { description: 'The round''s integrity observations (attempts [] when there are none or the switch is off).' }
+        '400': { description: Malformed round id (invalid_id). }
+        '404': { description: 'No such round, or one the caller may not read (not_found).' }
+        '503': { description: 'A read failed (service_unavailable): never a partial answer.' }
+  /api/interview-rounds/{id}/integrity/flags/{flagId}/frames/{n}:
+    get:
+      tags: [r1]
+      operationId: getR1IntegrityFrame
+      summary: A signed URL of one evidence still of an integrity flag, valid 300 s (viewer+; M044, dark)
+      description: 'Contracts 9.2. The read rule of GET /api/interview-rounds/{id}/integrity. n is 1, 2 or 3 and must be a still the watcher uploaded and the API verified. 404 not_found when the switch is off, the flag is not of this round, its rule is hidden from reviewers, the attempt''s consent was withdrawn, the still is absent, or the recording is erased or asked to be. Answers url (a presigned GET of image/jpeg) and expires_in (300). The URL is a bearer capability: never cache, log or store it. Cache-Control: no-store. Audited as recording.download (fail-open; never the URL or the key).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: flagId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: n
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 3
+      responses:
+        '200': { description: 'The signed still URL and its lifetime in seconds.' }
+        '400': { description: Malformed round or flag id (invalid_id). }
+        '404': { description: 'No such still the caller may see (not_found).' }
+        '503': { description: 'The recording store is not configured or could not sign (storage_unavailable), or a read failed (service_unavailable).' }
+  /api/interview-rounds/{id}/integrity/flags/{flagId}/review:
+    post:
+      tags: [r1]
+      operationId: reviewR1IntegrityFlag
+      summary: A reviewer's decision on one integrity flag (interviewer+; M044, dark)
+      description: 'Contracts 9.3. Admin, or the interviewer who owns the candidate; a viewer is refused before the route, anyone else (or a round, flag or hidden rule the caller cannot see) is 404 not_found. Body exactly {"decision": "no_concern" | "concern" | "unclear", "note": "<0..1000 characters>"} (note may be left out: empty); anything else is 400 invalid_request with field. Append-only: every decision is a new row and the latest wins. A decision never changes a status, a score or a verdict. Answers {"review": {decision, note, reviewer_label, at}} as 9.1 shows it. Cache-Control: no-store. Audited as resource.create (decision only, never the note).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: flagId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [no_concern, concern, unclear] }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '200': { description: 'The decision as saved.' }
+        '400': { description: 'Malformed id (invalid_id) or body (invalid_request with field).' }
+        '403': { description: A viewer or a shared viewer may not decide. }
+        '404': { description: 'No such flag the caller may decide on (not_found).' }
+        '503': { description: 'A read or the write failed (service_unavailable).' }
   /api/admin/r1/recording-health:
     get:
       tags: [r1]
@@ -250,7 +335,7 @@ paths:
     put:
       tags: [r1]
       operationId: updateR1Settings
-      description: 'Admin only. recording_mode (R1-REC) is the instant operational switch for interview recording: off (default), audio or av; any other value is 400 invalid_r1_settings. It is one of several locks (the R2 secrets on the API, the worker capability flags, and the candidate''s live consent to video_audio_recording); the audit row carries the new value. max_concurrent_sessions (0131) takes a whole number from 1 to 15 (anything else, a numeric string included, is 400 invalid_r1_settings) and the audit row carries the new value. A value above 1 is refused with 409 r1_concurrency_needs_machine_names while the API flag BROWSER_REQUIRE_MACHINE_AGENT_NAME is off (without per-machine dispatch names two concurrent interviews share one agent name and can land on, or stop, the wrong machine), with 409 r1_concurrency_above_worker_pool (with browser_worker_pool_size) while the browser worker pool has fewer machines, and with 503 service_unavailable when the pool cannot be read; lowering it to 1 is always accepted. browser_worker_pool_size cannot be written (400). integrity_rules (M044) takes a partial object keyed by rule id, each value a complete rule (enabled, engine, action, speak_after_s, max_per_interview, cooldown_s, visible_to_reviewers, calibrating, thresholds); only the rules sent change; an unknown rule id, field or out-of-range value is 400 invalid_r1_settings with the field; the audit row carries the rule ids changed. Raising the limit above 1 also needs per-machine browser agent names and a provisioned pool (docs/runbooks/r1-operations.md).'
+      description: 'Admin only. recording_mode (R1-REC) is the instant operational switch for interview recording: off (default), audio or av; any other value is 400 invalid_r1_settings. It is one of several locks (the R2 secrets on the API, the worker capability flags, and the candidate''s live consent to video_audio_recording); the audit row carries the new value. max_concurrent_sessions (0131) takes a whole number from 1 to 15 (anything else, a numeric string included, is 400 invalid_r1_settings) and the audit row carries the new value. A value above 1 is refused with 409 r1_concurrency_needs_machine_names while the API flag BROWSER_REQUIRE_MACHINE_AGENT_NAME is off (without per-machine dispatch names two concurrent interviews share one agent name and can land on, or stop, the wrong machine), with 409 r1_concurrency_above_worker_pool (with browser_worker_pool_size) while the browser worker pool has fewer machines, and with 503 service_unavailable when the pool cannot be read; lowering it to 1 is always accepted. browser_worker_pool_size cannot be written (400). integrity_rules (M044) takes a partial object keyed by rule id, each value a complete rule (enabled, engine, action, speak_after_s, max_per_interview, cooldown_s, visible_to_reviewers, calibrating, thresholds); only the rules sent change; an unknown rule id, field or out-of-range value is 400 invalid_r1_settings with the path at fault in field (M044 ruling R11: integrity_rules.<rule_id>.<field> or integrity_rules.<rule_id>.thresholds.<name>; an unknown rule id is integrity_rules.<id> when the id is a short snake case word, else integrity_rules); the audit row carries the rule ids changed. Raising the limit above 1 also needs per-machine browser agent names and a provisioned pool (docs/runbooks/r1-operations.md).'
       responses:
         '200': { description: Updated, audited R1 settings }
         '400': { description: 'A field failed validation, or a read-only field was sent (invalid_r1_settings).' }

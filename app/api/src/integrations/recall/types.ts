@@ -80,6 +80,29 @@ export interface RecallRealtimeWebhookEndpoint {
 }
 
 /**
+ * The events the integrity watcher's websocket asks for (M044 S03, contracts 4.3): the candidate's live
+ * H.264 (only with the candidate video source), the separate raw audio, joins and leaves, and screen
+ * share on and off.
+ */
+export type RecallWatchRealtimeEvent =
+  | 'video_separate_h264.data'
+  | 'audio_separate_raw.data'
+  | 'participant_events.join'
+  | 'participant_events.leave'
+  | 'participant_events.screenshare_on'
+  | 'participant_events.screenshare_off';
+
+/** The integrity watcher's realtime endpoint (M044 S03): Recall connects to it as a websocket client. */
+export interface RecallRealtimeWebsocketEndpoint {
+  readonly type: 'websocket';
+  /** `wss://<watcher host>/v1/recall/<booking id>/` (Recall needs the trailing slash). */
+  readonly url: string;
+  readonly events: readonly RecallWatchRealtimeEvent[];
+}
+
+export type RecallRealtimeEndpoint = RecallRealtimeWebhookEndpoint | RecallRealtimeWebsocketEndpoint;
+
+/**
  * The minimal recording config (S01 plan R10): no video, no transcript, no meeting metadata, only
  * participant events, retained for an hour, pushed to our realtime webhook. With the Meet video switch
  * on (`R1_MEET_VIDEO_ENABLED`): the mixed MP4 (`video_mixed_mp4: {}`) in active-speaker layout with the
@@ -94,12 +117,17 @@ export interface RecallRecordingConfigRequest {
   readonly video_mixed_layout?: 'speaker_view' | 'gallery_view_v2';
   readonly video_mixed_participant_video_when_screenshare?: 'beside' | 'overlap';
   readonly video_separate_mp4?: Readonly<Record<string, never>>;
+  /** M044 S03 (integrity, candidate video source only): the candidate's live H.264 for the watcher. */
+  readonly video_separate_h264?: Readonly<Record<string, never>>;
+  /** M044 S03 (integrity): each participant's own raw audio for the watcher. */
+  readonly audio_separate_raw?: Readonly<Record<string, never>>;
   readonly include_bot_in_recording?: { readonly audio: boolean };
   readonly meeting_metadata?: null;
   readonly participant_events?: Readonly<Record<string, never>>;
   readonly start_recording_on?: 'call_join' | 'participant_join' | 'participant_speak';
   readonly retention?: { readonly type: 'timed'; readonly hours: number };
-  readonly realtime_endpoints?: readonly RecallRealtimeWebhookEndpoint[];
+  /** Our webhook, and (M044 S03, integrity on) the watcher's websocket after it. */
+  readonly realtime_endpoints?: readonly RecallRealtimeEndpoint[];
 }
 
 export interface RecallChatOnBotJoinRequest {

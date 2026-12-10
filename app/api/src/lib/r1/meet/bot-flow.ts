@@ -53,6 +53,20 @@
  * A crash anywhere replays safely: before the create, nothing happened; between the create and the
  * attach, the same key returns the same bot from Recall's cache (one bot, not two); after the attach,
  * the booking is no longer `pending` and the re-run does nothing.
+ *
+ * THE INTEGRITY WATCHER (M044 S03, dark). When `R1_MEET_INTEGRITY` makes the booking's mode other
+ * than off AND `R1_WATCH_URL` is a valid base (integrity/watch-client.ts), the body also streams the
+ * call to the watcher (recall-bot.ts `integrity`: separate raw audio, the candidate's live H.264 with
+ * the candidate source, and the watcher's websocket). An unset or malformed `R1_WATCH_URL` leaves the
+ * body without it, with one closed alert `r1_watch_url_invalid` (`error_type` unset or invalid); with
+ * the mode off nothing of it is read. A body Recall refuses for its BODY takes the same path as a
+ * refused candidate body: today's exact body once under `<key>-base` with the one alert
+ * `r1_meet_integrity_create_rejected`, then (video on only) the existing `<key>-nv`. Whenever
+ * integrity was asked for, what the made bot streams is recorded truthfully BEFORE the attach
+ * (`r1_integrity_bots`, 0174: streams or not, with live video or not), keyed by the bot, so a crash
+ * in between replays to the same row. A streaming bot then gets its pre-wake job
+ * (integrity/prewake.ts) about four minutes before it joins; a failure to queue it is one alert and
+ * never fails the create (the booking going live queues it again).
  */
 
 import type { RecallCreateBotRequest } from '../../../integrations/recall/types.js';
@@ -96,6 +110,10 @@ import {
 import { r1MeetBridgePageUrl, type MintedR1MeetTicket } from './ticket.js';
 import { R1_MEET_MEDIA_SWITCH_INVALID, r1MeetMediaSwitch } from './media-config.js';
 import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
+import { R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegritySwitch } from './integrity/switch.js';
+import { R1_WATCH_URL_INVALID, parseR1WatchUrl } from './integrity/watch-client.js';
+import { queueR1IntegrityPrewake } from './integrity/prewake.js';
+import type { R1IntegrityStore } from './integrity/store.js';
 
 /** No bot is created once the slot is this far in (or the slot has ended, whichever is first). */
 export const R1_MEET_LATE_CREATE_LIMIT_MS = 15 * 60 * 1000;
@@ -265,7 +283,9 @@ export async function ensureBot(
   // events subscribed ever sends them. Off = the body that shipped before the switch.
   const mediaSwitch = r1MeetMediaSwitch(deps.env ?? process.env);
   if (mediaSwitch.invalid) deps.log.error({ error_category: R1_MEET_MEDIA_SWITCH_INVALID });
-  const build = (meetVideo: boolean, source: R1MeetVideoSource) => buildR1MeetCreateBotRequest(
+  // The integrity watcher (M044 S03, see the header), read now: a bot streams to it or not for good.
+  const watch = integrityPlan(deps, booking);
+  const build = (meetVideo: boolean, source: R1MeetVideoSource, integrity: IntegrityPlan | null = null) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
     {
@@ -276,6 +296,7 @@ export async function ensureBot(
       meetVideo,
       ...(mediaSwitch.mode === 'off' ? {} : { mediaEvents: true }),
       ...(meetVideo && source === 'candidate' ? { videoSource: 'candidate' as const, screenshareLayout } : {}),
+      ...(integrity === null ? {} : { integrity: { wssBase: integrity.wssBase } }),
     },
   );
   /** The body to send: built, then without `join_at` when the bot must join now. */
@@ -285,7 +306,7 @@ export async function ensureBot(
     if (!result.ok) throw new R1MeetJobError('r1_meet_bot_body_invalid');
     return Date.parse(result.joinAt) - nowMs >= R1_MEET_MIN_JOIN_AT_LEAD_MS ? result.body : joinNow(result.body);
   };
-  const built = build(videoSwitch.enabled, videoSource);
+  const built = build(videoSwitch.enabled, videoSource, watch);
   if (!built.ok) {
     deps.log.error({ error_category: R1_MEET_ALERTS.botCreateFailed, error_type: built.reason });
     throw new R1MeetJobError('r1_meet_bot_body_invalid');
@@ -295,7 +316,12 @@ export async function ensureBot(
 
   let created: Created;
   try {
-    created = { bot: await deps.recall.createBot(body, { idempotencyKey }), videoSource };
+    created = {
+      bot: await deps.recall.createBot(body, { idempotencyKey }),
+      videoSource,
+      // What this bot streams to the watcher: everything asked for, since Recall took this body.
+      watch: watch === null ? null : { stream: true, video: videoSwitch.enabled && videoSource === 'candidate' },
+    };
   } catch (error) {
     // The interview is never lost to the video (owner, 2026-12-02): a create Recall refused for its
     // BODY (a permanent 4xx the video fields could cause) is sent again at once WITHOUT video, under
@@ -304,37 +330,102 @@ export async function ensureBot(
     // answers its first bot again: never two bots for one booking. Anything else (429, 5xx, timeout,
     // 507, a key conflict) keeps today's handling and is retried WITH video. M044 S01: a refused
     // candidate body first goes back as today's video body under `<key>-base` (createAfterBodyRefusal).
-    if (!videoSwitch.enabled || !r1MeetVideoBodyRejected(error)) return createFailed(deps, booking, error, meta);
-    const fallback = await createAfterBodyRefusal(deps, error, videoSource, bodyOf, idempotencyKey);
+    // M044 S03: a body with the integrity fields takes the same path, video on or off.
+    if (!(videoSwitch.enabled || watch !== null) || !r1MeetVideoBodyRejected(error)) {
+      return createFailed(deps, booking, error, meta);
+    }
+    const fallback = await createAfterBodyRefusal(
+      deps,
+      error,
+      { enriched: videoSource === 'candidate' || watch !== null, videoEnabled: videoSwitch.enabled, integrity: watch !== null },
+      bodyOf,
+      idempotencyKey,
+    );
     if (!('bot' in fallback)) return createFailed(deps, booking, fallback.failure, meta);
     created = fallback;
   }
-  return attach(deps, booking, created.bot.id, createTicket, created.videoSource);
+  // M044 S03: what the bot streams, recorded before the attach (a re-run replays to the same row).
+  if (created.watch !== null && watch !== null) {
+    await watch.store.recordBot({
+      recallBotId: created.bot.id,
+      bookingId: booking.id,
+      watchStream: created.watch.stream,
+      watchVideo: created.watch.video,
+    });
+  }
+  const result = await attach(deps, booking, created.bot.id, createTicket, created.videoSource);
+  if (created.watch?.stream === true && result.outcome === 'done' && result.code === 'bot_scheduled') {
+    // About four minutes before the bot joins (now, when that is past). Never fails the create.
+    await queueR1IntegrityPrewake(deps, { bookingId: booking.id, recallBotId: created.bot.id }, 'join', Date.parse(built.joinAt));
+  }
+  return result;
 }
 
-/** A bot Recall made, and what it was created to record. */
-type Created = { readonly bot: RecallBot; readonly videoSource: R1MeetVideoSource };
+/** The watcher's websocket base for a booking's bot, or null (see the header). */
+interface IntegrityPlan {
+  readonly wssBase: string;
+  /** Where the bot row is written (the flow's integrity ports). */
+  readonly store: Pick<R1IntegrityStore, 'recordBot'>;
+}
+
+/** Read `R1_MEET_INTEGRITY` for the booking and, only when its mode is not off, `R1_WATCH_URL`. */
+function integrityPlan(deps: R1MeetFlowDeps, booking: Pick<R1MeetBooking, 'staffTrial'>): IntegrityPlan | null {
+  const env = deps.env ?? process.env;
+  const setting = r1IntegritySwitch(env);
+  if (setting.invalid) deps.log.error({ error_category: R1_MEET_INTEGRITY_SWITCH_INVALID });
+  if (r1IntegrityEffectiveMode(setting.setting, booking.staffTrial) === 'off') return null;
+  let raw: unknown;
+  try {
+    raw = env.R1_WATCH_URL;
+  } catch {
+    raw = 42;
+  }
+  const url = parseR1WatchUrl(raw);
+  if (!url.ok) {
+    deps.log.error({ error_category: R1_WATCH_URL_INVALID, error_type: url.reason });
+    return null;
+  }
+  // The bot row (0174) is written through the integrity ports; without them nothing could be recorded.
+  if (deps.integrity === undefined) {
+    deps.log.error({ error_category: R1_MEET_INTEGRITY_UNWIRED });
+    return null;
+  }
+  return { wssBase: url.wssBase, store: deps.integrity.store };
+}
+
+/** The integrity ports are missing from the flow (a harness or wiring bug): no stream is asked for. */
+export const R1_MEET_INTEGRITY_UNWIRED = 'r1_meet_integrity_unwired';
+
+/** A bot Recall made, what it was created to record, and what it streams to the watcher (null: not asked). */
+type Created = {
+  readonly bot: RecallBot;
+  readonly videoSource: R1MeetVideoSource;
+  readonly watch: { readonly stream: boolean; readonly video: boolean } | null;
+};
 
 /**
- * After Recall refused the video body for its body: (M044 S01) a refused candidate body is sent again
- * as today's exact video body under `<key>-base`, with one alert; then, if that is refused for its body
- * too (or the refused body was already today's), the no-video body under `<key>-nv`, with today's
- * alert. Answers the bot, or the create error the caller handles as today (`createFailed`).
+ * After Recall refused the body for its body: (M044 S01, S03) a refused body that carried anything new
+ * (the candidate source, the integrity fields, or both) is sent again as TODAY'S exact body (video on
+ * or off, as the switch says, without any of it) under `<key>-base`, with one alert; then, video on
+ * only, if that is refused for its body too (or the refused body was already today's), the no-video
+ * body under `<key>-nv`, with today's alert. Answers the bot (which then streams nothing to the
+ * watcher), or the create error the caller handles as today (`createFailed`).
  */
 async function createAfterBodyRefusal(
   deps: R1MeetFlowDeps,
   refusal: unknown,
-  videoSource: R1MeetVideoSource,
+  sent: { readonly enriched: boolean; readonly videoEnabled: boolean; readonly integrity: boolean },
   bodyOf: (meetVideo: boolean, source: R1MeetVideoSource) => RecallCreateBotRequest,
   idempotencyKey: string,
 ): Promise<Created | { readonly failure: unknown }> {
   let refused = refusal;
-  if (videoSource === 'candidate') {
+  const watch = sent.integrity ? { stream: false, video: false } : null;
+  if (sent.enriched) {
     deps.log.error({ error_category: R1_MEET_INTEGRITY_CREATE_REJECTED, ...refusalMeta(refused) });
-    const baseBody = bodyOf(true, 'speaker');
+    const baseBody = bodyOf(sent.videoEnabled, 'speaker');
     try {
       const bot = await deps.recall.createBot(baseBody, { idempotencyKey: r1MeetBaseIdempotencyKey(idempotencyKey) });
-      return { bot, videoSource: 'speaker' };
+      return { bot, videoSource: 'speaker', watch };
     } catch (baseError) {
       // A transient answer (429, 5xx, timeout, a key conflict) keeps today's handling: the next run
       // meets the same cached refusal for `<key>` and sends `<key>-base` again.
@@ -342,11 +433,13 @@ async function createAfterBodyRefusal(
       refused = baseError;
     }
   }
+  // Without video, today's body was the one just refused: there is nothing plainer to send.
+  if (!sent.videoEnabled) return { failure: refused };
   deps.log.error({ error_category: R1_MEET_VIDEO_CREATE_REJECTED, ...refusalMeta(refused) });
   const plainBody = bodyOf(false, 'speaker');
   try {
     const bot = await deps.recall.createBot(plainBody, { idempotencyKey: r1MeetNoVideoIdempotencyKey(idempotencyKey) });
-    return { bot, videoSource: 'speaker' };
+    return { bot, videoSource: 'speaker', watch };
   } catch (plainError) {
     return { failure: plainError };
   }
@@ -360,7 +453,10 @@ function refusalMeta(error: unknown): { error_type: string; http_status?: number
   };
 }
 
-/** The one alert of a candidate-source create Recall refused for its body (then sent as today's body). */
+/**
+ * The one alert of a create Recall refused for its body while it carried the candidate source or the
+ * integrity fields (M044 S01, S03); it is then sent as today's body.
+ */
 export const R1_MEET_INTEGRITY_CREATE_REJECTED = 'r1_meet_integrity_create_rejected';
 
 /** The Idempotency-Key of today's exact body after a refused candidate body: its own space, `<key>-base`. */

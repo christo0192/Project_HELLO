@@ -86,6 +86,9 @@ export const R1_MEET_JOB_KINDS = Object.freeze([
   'calendar_sync',
   'ashby_booked_tag',
   'media_sync',
+  // M044 S03 (integrity watcher, dark): the watcher's pre-wake, and the delayed ask re-check (R17).
+  'integrity_prewake',
+  'integrity_recheck',
 ] as const);
 export type R1MeetJobKind = (typeof R1_MEET_JOB_KINDS)[number];
 
@@ -115,6 +118,9 @@ export const R1_MEET_JOB_MAX_ATTEMPTS: Readonly<Record<R1MeetJobKind, number>> =
   ashby_booked_tag: 10,
   // Microphone and camera required (2026-12-04): written only by this build (`r1MeetJobs.mediaSync`).
   media_sync: 10,
+  // M044 S03: written only by this build (`r1MeetJobs.integrityPrewake`, `r1MeetJobs.integrityRecheck`).
+  integrity_prewake: 5,
+  integrity_recheck: 5,
 });
 
 /** The Recall events a `recall_event` job may carry: nine bot statuses and two participant events. Frozen. */
@@ -342,6 +348,34 @@ export interface R1MeetMediaSyncJob {
   readonly arm: number;
 }
 
+/** Why a pre-wake was queued (M044 S03): before the bot joins, or as the booking went live. */
+export const R1_MEET_PREWAKE_TRIGGERS = Object.freeze(['join', 'live'] as const);
+export type R1MeetPrewakeTrigger = (typeof R1_MEET_PREWAKE_TRIGGERS)[number];
+
+/**
+ * Wake the integrity watcher's machines and wait for them to answer ready (M044 S03, design 1.6
+ * MUST 3), for one streaming bot of one booking (integrity/prewake.ts).
+ */
+export interface R1MeetIntegrityPrewakeJob {
+  readonly kind: 'integrity_prewake';
+  readonly bookingId: string;
+  readonly recallBotId: string;
+  readonly trigger: R1MeetPrewakeTrigger;
+}
+
+/** A re-check of each flag is planned at most this many times (a clock that runs early, then late). */
+export const R1_MEET_RECHECK_MAX_N = 5;
+
+/**
+ * Ask Lexy about a live flag that was still open when its rule's `speak_after_s` elapsed (ruling R17,
+ * integrity/recheck.ts). `n` counts the re-checks of that flag.
+ */
+export interface R1MeetIntegrityRecheckJob {
+  readonly kind: 'integrity_recheck';
+  readonly flagId: string;
+  readonly n: number;
+}
+
 export interface R1MeetJobByKind {
   readonly ashby_schedule: R1MeetAshbyScheduleJob;
   readonly recall_event: R1MeetRecallEventJob;
@@ -358,6 +392,8 @@ export interface R1MeetJobByKind {
   readonly calendar_sync: R1MeetCalendarSyncJob;
   readonly ashby_booked_tag: R1MeetAshbyBookedTagJob;
   readonly media_sync: R1MeetMediaSyncJob;
+  readonly integrity_prewake: R1MeetIntegrityPrewakeJob;
+  readonly integrity_recheck: R1MeetIntegrityRecheckJob;
 }
 
 /** A parser of one kind: the frozen job, or null for anything else. Never throws. */
@@ -628,6 +664,21 @@ export const parseMediaSyncJob = parserOf('media_sync', (fields) => ({
   arm: integer(fields.arm, 1, R1_MEET_MAX_TICKET_ARMS),
 }));
 
+/** Ids and a closed trigger only (M044 S03). */
+export const parseIntegrityPrewakeJob = parserOf('integrity_prewake', (fields) => ({
+  kind: 'integrity_prewake',
+  bookingId: uuid(fields.booking_id),
+  recallBotId: uuid(fields.recall_bot_id),
+  trigger: oneOf(fields.trigger, R1_MEET_PREWAKE_TRIGGERS),
+}));
+
+/** A flag id and the re-check count only (M044 S03, ruling R17). */
+export const parseIntegrityRecheckJob = parserOf('integrity_recheck', (fields) => ({
+  kind: 'integrity_recheck',
+  flagId: uuid(fields.flag_id),
+  n: integer(fields.n, 0, R1_MEET_RECHECK_MAX_N),
+}));
+
 /** Every parser, by kind. Frozen. */
 export const R1_MEET_JOB_PARSERS: { readonly [K in R1MeetJobKind]: R1MeetJobParser<R1MeetJobByKind[K]> } =
   Object.freeze({
@@ -646,6 +697,8 @@ export const R1_MEET_JOB_PARSERS: { readonly [K in R1MeetJobKind]: R1MeetJobPars
     calendar_sync: parseCalendarSyncJob,
     ashby_booked_tag: parseAshbyBookedTagJob,
     media_sync: parseMediaSyncJob,
+    integrity_prewake: parseIntegrityPrewakeJob,
+    integrity_recheck: parseIntegrityRecheckJob,
   });
 
 /** The `kind` a payload names (it need not be one this build knows), or null. Never throws. */
@@ -707,6 +760,11 @@ export const r1MeetDedupKeys = Object.freeze({
   /** One live media sync per bot generation and arm. */
   mediaSync: (bookingId: string, version: number, arm: number): string =>
     `r1-meet:media-sync:${bookingId.toLowerCase()}:v${version}:a${arm}`,
+  /** M044 S03: one live pre-wake per bot and trigger. */
+  integrityPrewake: (bookingId: string, recallBotId: string, trigger: R1MeetPrewakeTrigger): string =>
+    `r1-meet:integrity-prewake:${bookingId.toLowerCase()}:${recallBotId.toLowerCase()}:${trigger}`,
+  /** M044 S03: one live re-check per flag and count. */
+  integrityRecheck: (flagId: string, n: number): string => `r1-meet:integrity-recheck:${flagId.toLowerCase()}:${n}`,
 });
 
 /** What to hand the queue for one job: ids, kinds, counters and times only. */
@@ -791,6 +849,15 @@ export const r1MeetJobs = Object.freeze({
       { kind: 'media_sync', booking_id: bookingId, version, arm },
       r1MeetDedupKeys.mediaSync(bookingId, version, arm),
     ),
+  /** M044 S03: the watcher's pre-wake for one streaming bot (integrity/prewake.ts). */
+  integrityPrewake: (bookingId: string, recallBotId: string, trigger: R1MeetPrewakeTrigger): R1MeetJobSpec =>
+    spec(
+      { kind: 'integrity_prewake', booking_id: bookingId, recall_bot_id: recallBotId, trigger },
+      r1MeetDedupKeys.integrityPrewake(bookingId, recallBotId, trigger),
+    ),
+  /** M044 S03 (ruling R17): the delayed ask re-check of one open flag (integrity/recheck.ts). */
+  integrityRecheck: (flagId: string, n: number): R1MeetJobSpec =>
+    spec({ kind: 'integrity_recheck', flag_id: flagId, n }, r1MeetDedupKeys.integrityRecheck(flagId, n)),
 });
 
 // ── Job facts, results, errors and the deferral bound ───────────────────────

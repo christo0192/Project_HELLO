@@ -238,6 +238,22 @@ function isSafeHttpsUrl(raw: unknown): raw is string {
   return url.protocol === 'https:' && url.hostname !== '' && url.username === '' && url.password === '';
 }
 
+/**
+ * The integrity watcher's websocket endpoint (M044 S03): `wss:`, a host, no credentials, no query or
+ * fragment, printable ASCII, at most 2048 characters.
+ */
+function isSafeWssUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > RECALL_MAX_PAGE_URL_LENGTH) return false;
+  if (!PRINTABLE_ASCII.test(raw) || raw.includes('?') || raw.includes('#')) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  return url.protocol === 'wss:' && url.hostname !== '' && url.username === '' && url.password === '';
+}
+
 function validateBotId(operation: RecallOperation, id: unknown): string {
   if (!isRecallBotId(id)) throw invalid(operation, 'bot_id');
   return id;
@@ -280,9 +296,12 @@ function validateRecordingConfig(operation: RecallOperation, recordingConfig: un
   if (endpoints === undefined) return;
   if (!Array.isArray(endpoints) || endpoints.length > MAX_REALTIME_ENDPOINTS) throw invalid(operation, 'realtime_endpoint');
   for (const endpoint of endpoints) {
-    if (!isPlainObject(endpoint) || endpoint.type !== 'webhook' || !isSafeHttpsUrl(endpoint.url)) {
-      throw invalid(operation, 'realtime_endpoint');
-    }
+    if (!isPlainObject(endpoint)) throw invalid(operation, 'realtime_endpoint');
+    // Our webhook (https), or the integrity watcher's websocket (wss, M044 S03): nothing else.
+    const safe = endpoint.type === 'webhook'
+      ? isSafeHttpsUrl(endpoint.url)
+      : endpoint.type === 'websocket' && isSafeWssUrl(endpoint.url);
+    if (!safe) throw invalid(operation, 'realtime_endpoint');
   }
 }
 

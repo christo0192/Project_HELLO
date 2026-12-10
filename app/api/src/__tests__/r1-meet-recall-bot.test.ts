@@ -355,6 +355,8 @@ describe('buildR1MeetCreateBotRequest: failures', () => {
       'invalid_output_media_url',
       'invalid_login_group_id',
       'invalid_bot_name',
+      // M044 S03: the integrity websocket base, checked last.
+      'invalid_watch_url',
     ]);
     expect(Object.isFrozen(R1_MEET_CREATE_BOT_FAILURES)).toBe(true);
   });
@@ -372,6 +374,7 @@ describe('buildR1MeetCreateBotRequest: failures', () => {
       outputMediaUrl: 'http://hello.example.test/candidate/r1/meet',
       googleLoginGroupId: 'not-a-group',
       botNameOverride: ' Lexy',
+      integrity: { wssBase: 'https://watch.example.test' },
     };
     const fixes: Array<() => void> = [
       () => (profileId = R1_MEET_DEFAULT_PROFILE_ID),
@@ -383,6 +386,7 @@ describe('buildR1MeetCreateBotRequest: failures', () => {
       () => (s.outputMediaUrl = null),
       () => (s.googleLoginGroupId = LOGIN_GROUP_ID),
       () => (s.botNameOverride = null),
+      () => (s.integrity = null),
     ];
     const seen: string[] = [];
     for (const fix of fixes) {

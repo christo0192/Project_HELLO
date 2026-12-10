@@ -42,14 +42,24 @@
 import { timingSafeEqual } from 'node:crypto';
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import type { z } from 'zod';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { workerAuth } from './r1.js';
+import { Queue } from '../lib/queue/index.js';
+import { PgAdapter } from '../lib/queue/pg-adapter.js';
 import { supabase } from '../lib/supabase.js';
 import { createLogger } from '../lib/logger.js';
 import { createR1MeetMediaPorts } from '../lib/r1/meet/media-ports.js';
 import { createR1MeetStore } from '../lib/r1/meet/runtime-store.js';
 import { r1MeetBotParticipantId } from '../lib/r1/meet/event-handler.js';
 import { getR1MeetProfile, R1_MEET_DEFAULT_PROFILE_ID } from '../lib/r1/meet/profiles.js';
-import { askR1Integrity, clearR1Integrity, type R1IntegrityLog, type R1IntegrityPush } from '../lib/r1/meet/integrity/ask.js';
+import {
+  askR1Integrity,
+  clearR1Integrity,
+  type R1IntegrityLog,
+  type R1IntegrityPush,
+  type R1IntegrityRecheck,
+} from '../lib/r1/meet/integrity/ask.js';
+import { r1IntegrityRecheckViaQueue } from '../lib/r1/meet/integrity/recheck.js';
 import {
   R1_INTEGRITY_RULESET_VERSION,
   R1_INTEGRITY_SETTINGS_INVALID,
@@ -120,6 +130,12 @@ export interface R1IntegrityRouteDeps {
   readonly recordingConfig?: () => R1RecordingConfig;
   /** The object store of an ENABLED recording config (production: the shared S3 store). */
   readonly objectStore?: (config: Extract<R1RecordingConfig, { enabled: true }>) => R1ObjectStore;
+  /**
+   * M044 S03 (ruling R17): plans the delayed ask re-check of a flag that arrived open before its
+   * rule's `speak_after_s` (production: an `integrity_recheck` job on the `r1-meet` queue, the queue
+   * built on first use).
+   */
+  readonly recheck?: R1IntegrityRecheck;
 }
 
 class Answered extends Error {}
@@ -187,7 +203,10 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   const log: R1IntegrityLog = deps.log ?? logger;
   const recordingConfig = deps.recordingConfig ?? ((): R1RecordingConfig => getR1RecordingConfig());
   const objectStoreFor = deps.objectStore ?? getR1RecordingStore;
-  const askDeps = { store, push, now, log };
+  let queue: Queue | null = null;
+  const recheck = deps.recheck ?? r1IntegrityRecheckViaQueue(() =>
+    (queue ??= new Queue(new PgAdapter(supabase as unknown as SupabaseClient), { defaultMaxAttempts: 5 })));
+  const askDeps = { store, push, now, log, recheck };
 
   /** The master switch's setting, with its alert. */
   function setting() {

@@ -49,7 +49,9 @@ import { isRecallIsoDateTime } from '../../../integrations/recall/client.js';
 import type {
   RecallCreateBotRequest,
   RecallGoogleMeetVariant,
+  RecallRealtimeEndpoint,
   RecallRealtimeEvent,
+  RecallWatchRealtimeEvent,
 } from '../../../integrations/recall/types.js';
 import {
   R1_MEET_VIDEO_RECALL_RETENTION_HOURS,
@@ -78,6 +80,19 @@ export const R1_MEET_MEDIA_REALTIME_EVENTS: readonly RecallRealtimeEvent[] = Obj
   'participant_events.microphone_off',
   'participant_events.webcam_on',
   'participant_events.webcam_off',
+] as const);
+
+/**
+ * The integrity watcher's websocket events (M044 S03, contracts 4.3), in the contract's order. The
+ * candidate's live H.264 comes first and only with the candidate video source. Frozen.
+ */
+export const R1_MEET_WATCH_REALTIME_EVENTS: readonly RecallWatchRealtimeEvent[] = Object.freeze([
+  'video_separate_h264.data',
+  'audio_separate_raw.data',
+  'participant_events.join',
+  'participant_events.leave',
+  'participant_events.screenshare_on',
+  'participant_events.screenshare_off',
 ] as const);
 
 export interface R1MeetBotBooking {
@@ -128,6 +143,15 @@ export interface R1MeetBotSettings {
    * value = `beside`.
    */
   readonly screenshareLayout?: R1MeetScreenshareLayout;
+  /**
+   * Stream the call to the integrity watcher (M044 S03, contracts 4.3; `R1_MEET_INTEGRITY` not off for
+   * the booking and `R1_WATCH_URL` set, read by the caller when the bot is created). `wssBase` is the
+   * watcher's `wss://<host>` (watch-client.ts `parseR1WatchUrl`). Adds Recall's separate raw audio, the
+   * candidate's live H.264 (only with the candidate source while video is on) and a second realtime
+   * endpoint, a websocket to `<wssBase>/v1/recall/<booking id>/`. Absent or null = the body without
+   * any of it, byte for byte.
+   */
+  readonly integrity?: { readonly wssBase: string } | null;
 }
 
 /** The longest join lead the builder accepts, in seconds. */
@@ -144,6 +168,8 @@ export const R1_MEET_CREATE_BOT_FAILURES = Object.freeze([
   'invalid_output_media_url',
   'invalid_login_group_id',
   'invalid_bot_name',
+  // M044 S03: an integrity websocket base that is not `wss://<host>` (the caller validates it first).
+  'invalid_watch_url',
 ] as const);
 
 export type R1MeetCreateBotFailure = (typeof R1_MEET_CREATE_BOT_FAILURES)[number];
@@ -179,6 +205,19 @@ function isHttpsUrl(raw: unknown, allowFragment: boolean): raw is string {
   }
   if (url.protocol !== 'https:' || url.hostname === '' || url.username !== '' || url.password !== '') return false;
   return allowFragment || (url.hash === '' && !raw.includes('#'));
+}
+
+/** `wss://<host>[:port]` and nothing else (no path, query, fragment or credentials). */
+function isWatchBase(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_URL_LENGTH || !PRINTABLE_ASCII.test(raw)) return false;
+  if (raw.includes('?') || raw.includes('#') || raw.includes('@')) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  return url.protocol === 'wss:' && url.hostname !== '' && url.pathname === '/' && raw === `wss://${url.host}`;
 }
 
 function isBotName(raw: unknown): raw is string {
@@ -261,12 +300,30 @@ export function buildR1MeetCreateBotRequest(
   }
   const botName = settings.botNameOverride ?? profile.botDisplayName;
   if (!isBotName(botName)) return { ok: false, reason: 'invalid_bot_name' };
+  const integrity = settings.integrity ?? null;
+  if (integrity !== null && (typeof integrity !== 'object' || !isWatchBase(integrity.wssBase))) {
+    return { ok: false, reason: 'invalid_watch_url' };
+  }
 
   const leave = profile.automaticLeave;
   const detection = leave.botDetection;
   const realtimeEvents: RecallRealtimeEvent[] = settings.mediaEvents === true
     ? [...R1_MEET_REALTIME_EVENTS, ...R1_MEET_MEDIA_REALTIME_EVENTS]
     : [...R1_MEET_REALTIME_EVENTS];
+  const candidateVideo = settings.meetVideo === true && settings.videoSource === 'candidate';
+  // M044 S03: our webhook stays first; the watcher's websocket follows it only with integrity.
+  const realtimeEndpoints: RecallRealtimeEndpoint[] = [
+    { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: realtimeEvents },
+    ...(integrity === null
+      ? []
+      : [{
+          type: 'websocket' as const,
+          url: `${integrity.wssBase}/v1/recall/${booking.bookingId}/`,
+          events: R1_MEET_WATCH_REALTIME_EVENTS.filter((event) => candidateVideo || event !== 'video_separate_h264.data'),
+        }]),
+  ];
+  /** The watcher's separate raw audio (M044 S03): only with integrity. */
+  const separateAudio = integrity === null ? {} : { audio_separate_raw: {} };
   const body: RecallCreateBotRequest = {
     meeting_url: meetingUrl,
     bot_name: botName,
@@ -293,7 +350,7 @@ export function buildR1MeetCreateBotRequest(
         },
       },
     },
-    recording_config: settings.meetVideo === true && settings.videoSource === 'candidate'
+    recording_config: candidateVideo
       ? {
           // R1_MEET_VIDEO_SOURCE (M044 S01): the video body below with the candidate's own picture
           // only. gallery_view_v2 is built from the participants' streams, which never include the
@@ -306,14 +363,15 @@ export function buildR1MeetCreateBotRequest(
             ? ('overlap' as const)
             : ('beside' as const),
           video_separate_mp4: {},
+          // M044 S03: the candidate's live H.264 and the separate raw audio, for the watcher.
+          ...(integrity === null ? {} : { video_separate_h264: {} }),
+          ...separateAudio,
           include_bot_in_recording: { audio: true },
           meeting_metadata: null,
           participant_events: {},
           start_recording_on: 'participant_join' as const,
           retention: { type: 'timed' as const, hours: R1_MEET_VIDEO_RECALL_RETENTION_HOURS },
-          realtime_endpoints: [
-            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: realtimeEvents },
-          ],
+          realtime_endpoints: realtimeEndpoints,
         }
       : settings.meetVideo === true
       ? {
@@ -322,25 +380,23 @@ export function buildR1MeetCreateBotRequest(
           transcript: null,
           video_mixed_mp4: {},
           video_mixed_layout: 'speaker_view' as const,
+          ...separateAudio,
           include_bot_in_recording: { audio: true },
           meeting_metadata: null,
           participant_events: {},
           start_recording_on: 'participant_join' as const,
           retention: { type: 'timed' as const, hours: R1_MEET_VIDEO_RECALL_RETENTION_HOURS },
-          realtime_endpoints: [
-            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: realtimeEvents },
-          ],
+          realtime_endpoints: realtimeEndpoints,
         }
       : {
           transcript: null,
           video_mixed_mp4: null,
+          ...separateAudio,
           meeting_metadata: null,
           participant_events: {},
           start_recording_on: 'participant_join' as const,
           retention: { type: 'timed' as const, hours: profile.participantMetadataRetentionHours },
-          realtime_endpoints: [
-            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: realtimeEvents },
-          ],
+          realtime_endpoints: realtimeEndpoints,
         },
     chat: {
       on_bot_join: { send_to: 'everyone', message: profile.disclosureChatMessage, pin: true },
