@@ -41,6 +41,21 @@ describe('Brand', () => {
     const img = document.querySelector('img[src="/ik-logo.png"]');
     expect(img?.parentElement).toHaveClass('bg-plate');
   });
+
+  it('in the sidebar, at 1024px and wider, is the smaller plate and wordmark alone (sidebar B)', () => {
+    render(<Brand sidebar />);
+    const plate = document.querySelector('img[src="/ik-logo.png"]')!.parentElement!;
+    expect(plate).toHaveClass('h-9', 'w-9', 'lg:h-[30px]', 'lg:w-[30px]');
+    // The scope line stays on a phone and goes on a wide screen.
+    expect(screen.getByText('Recruiting workspace')).toHaveClass('lg:hidden');
+  });
+
+  it('on the public pages is as it always was', () => {
+    render(<Brand />);
+    const plate = document.querySelector('img[src="/ik-logo.png"]')!.parentElement!;
+    expect(plate.className).not.toMatch(/lg:/);
+    expect(screen.getByText('Recruiting workspace').className).not.toMatch(/lg:hidden/);
+  });
 });
 
 describe('NavGroup', () => {
@@ -90,13 +105,37 @@ describe('NavLinkItem', () => {
     );
   });
 
-  it('draws the active item as a paper tab with a 3:1 edge, and the rest flat', () => {
+  // Sidebar B "Pill", the owner's pick (2026-12-10): a fully rounded ink pill for the current page, paper
+  // text and icon on it, and a faint tint pill on hover. At every width, so the drawer and the sidebar agree.
+  it('draws the current page as an ink pill with paper text and icon, and the rest flat', () => {
     renderItem();
     const active = screen.getByRole('link', { name: 'Dashboard' });
-    expect(active).toHaveClass('bg-surface', 'border-[var(--control)]');
+    expect(active).toHaveClass('rounded-full', 'bg-ink', 'text-surface');
+    expect(active).not.toHaveClass('bg-surface', 'border-[var(--control)]');
+    expect(active.querySelector('span[aria-hidden="true"]')).toHaveClass('text-surface');
     const other = screen.getByRole('link', { name: 'Candidates' });
-    expect(other).toHaveClass('border-transparent');
-    expect(other).not.toHaveClass('bg-surface');
+    expect(other).toHaveClass('rounded-full', 'border-transparent', 'hover:bg-ink/[0.06]');
+    expect(other).not.toHaveClass('bg-ink');
+  });
+
+  it('keeps one box size for both states, so the current page moves nothing when it changes', () => {
+    renderItem();
+    for (const name of ['Dashboard', 'Candidates']) {
+      const link = screen.getByRole('link', { name });
+      expect(link, name).toHaveClass('h-8', 'border', 'border-transparent', 'px-2.5', 'lg:h-[30px]', 'lg:px-[11px]');
+    }
+  });
+
+  it('shows keyboard focus as an ink ring set off by the desk, which reads on the ink pill too', () => {
+    renderItem();
+    for (const name of ['Dashboard', 'Candidates']) {
+      expect(screen.getByRole('link', { name }), name).toHaveClass(
+        'focus-visible:ring-2',
+        'focus-visible:ring-info',
+        'focus-visible:ring-offset-2',
+        'focus-visible:ring-offset-surface-tertiary',
+      );
+    }
   });
 
   it('invokes onNavigate when clicked', async () => {

@@ -1,3 +1,5 @@
+import { cx } from '../design/cx';
+
 /**
  * Brand — authorized InterviewKickstart logo on a neutral plate + HELLO
  * wordmark.
@@ -11,20 +13,28 @@
 interface BrandProps {
   /** When true (mobile top bar), hide the tagline. */
   compact?: boolean;
+  /**
+   * The app sidebar: at 1024px and wider a smaller plate and the wordmark alone (sidebar B, the owner's
+   * pick of 2026-12-10). Below that, and on the public pages that render the brand, it is unchanged.
+   */
+  sidebar?: boolean;
 }
 
-export function Brand({ compact = false }: BrandProps) {
+export function Brand({ compact = false, sidebar = false }: BrandProps) {
   return (
-    <div className="flex min-w-0 items-center gap-3">
+    <div className={cx('flex min-w-0 items-center gap-3', sidebar && 'lg:gap-2.5')}>
       <div
         aria-hidden="true"
-        className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-control border border-line-strong bg-plate"
+        className={cx(
+          'flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-control border border-line-strong bg-plate',
+          sidebar && 'lg:h-[30px] lg:w-[30px]',
+        )}
       >
         {/* Neutral plate — original brand colors preserved, never inverted. */}
         <img
           src="/ik-logo.png"
           alt=""
-          className="h-7 w-7 object-contain"
+          className={cx('h-7 w-7 object-contain', sidebar && 'lg:h-[23px] lg:w-[23px]')}
           draggable={false}
         />
       </div>
@@ -35,7 +45,7 @@ export function Brand({ compact = false }: BrandProps) {
         {!compact && (
           // Short enough to never truncate in the 248px rail: the full name
           // ("Talent Workspace & Mission Control") was cut to "Mission Co…".
-          <p className="truncate text-meta font-medium text-ink-tertiary">Recruiting workspace</p>
+          <p className={cx('truncate text-meta font-medium text-ink-tertiary', sidebar && 'lg:hidden')}>Recruiting workspace</p>
         )}
       </div>
     </div>

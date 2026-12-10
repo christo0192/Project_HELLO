@@ -59,8 +59,8 @@ test.describe('every staff page, drawn at 80%', () => {
         const sidebar = page.locator('#app-sidebar');
         expect(await drawnScale(sidebar), name).toBeCloseTo(0.8, 2);
         const box = (await sidebar.boundingBox())!;
-        // 232 CSS pixels, drawn at 0.8.
-        expect(box.width, name).toBeCloseTo(232 * 0.8, 0);
+        // 212 CSS pixels (sidebar B), drawn at 0.8.
+        expect(box.width, name).toBeCloseTo(212 * 0.8, 0);
         expect(box.y, name).toBeCloseTo(0, 0);
         expect(box.height, `${name}: the sidebar is the window's height`).toBeCloseTo((await windowSize(page)).height, 0);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
