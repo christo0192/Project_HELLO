@@ -43,8 +43,10 @@ export function Brand({ compact = false, sidebar = false }: BrandProps) {
           HELLO
         </p>
         {!compact && (
-          // Short enough to never truncate in the 248px rail: the full name
-          // ("Talent Workspace & Mission Control") was cut to "Mission Co…".
+          // A short scope line: the full name ("Talent Workspace & Mission Control")
+          // was cut to "Mission Co…". In the 232px phone drawer, beside the close
+          // button, even this one is cut ("Recruiting works…"); the sidebar from
+          // 1024px up leaves it out (`sidebar`).
           <p className={cx('truncate text-meta font-medium text-ink-tertiary', sidebar && 'lg:hidden')}>Recruiting workspace</p>
         )}
       </div>

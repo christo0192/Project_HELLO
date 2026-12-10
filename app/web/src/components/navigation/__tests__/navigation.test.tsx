@@ -126,16 +126,25 @@ describe('NavLinkItem', () => {
     }
   });
 
-  it('shows keyboard focus as an ink ring set off by the desk, which reads on the ink pill too', () => {
+  it('rings the current page outside the pill, set off by a desk gap that is 2px as drawn at 0.8', () => {
     renderItem();
-    for (const name of ['Dashboard', 'Candidates']) {
-      expect(screen.getByRole('link', { name }), name).toHaveClass(
-        'focus-visible:ring-2',
-        'focus-visible:ring-info',
-        'focus-visible:ring-offset-2',
-        'focus-visible:ring-offset-surface-tertiary',
-      );
-    }
+    const pill = screen.getByRole('link', { name: 'Dashboard' });
+    expect(pill).toHaveClass(
+      'focus-visible:ring-2',
+      'focus-visible:ring-info',
+      'focus-visible:ring-offset-2',
+      'focus-visible:ring-offset-surface-tertiary',
+      // 2.5px of gap is 2 on screen where the app is drawn at 80%.
+      'lg:focus-visible:ring-offset-[2.5px]',
+    );
+    expect(pill).not.toHaveClass('focus-visible:ring-inset');
+  });
+
+  it('rings a plain row inside itself, with no gap, so the ring never lands on the ink pill beside it', () => {
+    renderItem();
+    const plain = screen.getByRole('link', { name: 'Candidates' });
+    expect(plain).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-info', 'focus-visible:ring-inset', 'focus-visible:ring-offset-0');
+    expect(plain).not.toHaveClass('focus-visible:ring-offset-2');
   });
 
   it('invokes onNavigate when clicked', async () => {

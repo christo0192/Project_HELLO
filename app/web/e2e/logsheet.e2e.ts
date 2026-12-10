@@ -443,11 +443,16 @@ test.describe('focus', () => {
             const box = el.getBoundingClientRect();
             // A spread is in the link's own pixels; at 1024px and wider the app is drawn at 0.8 of them.
             const scale = (el as HTMLElement).offsetHeight ? box.height / (el as HTMLElement).offsetHeight : 1;
-            const spreads = [...getComputedStyle(el).boxShadow.matchAll(/([\d.]+)px(?:,|$)/g)].map((m) => Number(m[1]));
-            const reach = Math.max(...spreads) * scale;
-            // The offset is a paper shadow under the ring, so the ring is the widest less the offset.
-            const drawnSpreads = spreads.filter((spread) => spread > 0);
-            const ring = (drawnSpreads.length > 1 ? Math.max(...drawnSpreads) - Math.min(...drawnSpreads) : Math.max(...spreads)) * scale;
+            // Each shadow is "colour x y blur spread [inset]". The current page's ring is outside it, over a desk
+            // gap (the gap is the narrower shadow); a plain row's is inset, inside its own box, reaching nothing.
+            const parts = getComputedStyle(el).boxShadow.replace(/rgba?\([^)]*\)/g, '').split(',').map((part) => ({
+              spread: Number.parseFloat((part.match(/-?[\d.]+px/g) ?? [])[3] ?? '0'),
+              inset: /inset/.test(part),
+            })).filter((part) => part.spread > 0);
+            const outer = parts.filter((part) => !part.inset).map((part) => part.spread);
+            const inner = parts.filter((part) => part.inset).map((part) => part.spread);
+            const reach = (outer.length ? Math.max(...outer) : 0) * scale;
+            const ring = (inner.length ? Math.max(...inner) : outer.length > 1 ? Math.max(...outer) - Math.min(...outer) : Math.max(0, ...outer)) * scale;
             return {
               reach,
               ring,
@@ -457,7 +462,6 @@ test.describe('focus', () => {
               bottom: clip.bottom - box.bottom - reach,
             };
           });
-          expect(room.reach, 'the ring with its offset').toBeGreaterThanOrEqual(2);
           // The ring itself stays 2px on screen at any scale (a 2px ring drawn at 0.8 would be 1.6).
           expect(room.ring, 'the ring').toBeGreaterThanOrEqual(2 - 0.01);
           for (const side of ['left', 'right', 'top', 'bottom'] as const) {
