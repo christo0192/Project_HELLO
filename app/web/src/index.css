@@ -279,6 +279,105 @@
   }
 }
 
+/* ── The app drawn at 80% (owner, 2026-12-10) ─────────────────────────
+   On a screen 1024px and wider every signed-in staff page looks as it does at
+   80% browser zoom: the sidebar, the sheet and everything on it are drawn at
+   0.8 of their size. One class on a staff shell's root does it (Layout, the
+   shared viewer's shell, the Ashby review), so nothing inside is scaled twice,
+   and no candidate or public page carries it. Below 1024px nothing changes.
+
+   CSS `zoom` is not browser zoom in three ways, each handled here or where it
+   bites:
+   - A viewport unit inside it is drawn at 0.8 too, so `100vh` no longer fills
+     the window. `--app-zoom` is the factor, set with the zoom and absent
+     elsewhere: a height that must mean the window divides by
+     `var(--app-zoom, 1)`.
+   - `getBoundingClientRect` and pointer positions are in the window's pixels,
+     a style or `scrollTop` in the element's own (`lib/drawn-scale.ts`).
+   - A pop-up portalled outside the root would be drawn at 100%, so portals go
+     to the root (`scaledPortalHost`).
+
+   All of it sits inside `@supports (zoom: 0.8)`: a browser without `zoom`
+   gets the app unscaled, with its own type, and no `--app-zoom` to divide a
+   height by (which would make the sidebar 125% of the window). */
+@media (min-width: 1024px) {
+@supports (zoom: 0.8) {
+  .app-scale-80 {
+    zoom: 0.8;
+    --app-zoom: 0.8;
+  }
+
+  /* The candidate page's type rules (`type-dense` below), on every staff page
+     at this width only: phones keep their type. Before `type-dense` and
+     `type-denser` in this file, so on the pages that carry those (every
+     width) theirs still win where they differ, and the result there is
+     exactly as before. No staff page sets a size with a breakpoint variant
+     (`sm:text-*`, `lg:text-*`), so no variant is outranked here. */
+  .app-scale-80 .text-stat { font-size: 1.5rem; line-height: 2rem; }
+  .app-scale-80 .text-title { font-size: 1.25rem; line-height: 1.75rem; }
+  .app-scale-80 .text-xl { font-size: 1rem; line-height: 1.5rem; }
+  .app-scale-80 .text-section,
+  .app-scale-80 .text-base,
+  .app-scale-80 .text-lg { font-size: 0.875rem; line-height: 1.25rem; }
+  .app-scale-80 .text-sm { font-size: 0.8125rem; }
+  .app-scale-80 .text-label { font-size: 0.75rem; }
+  /* The upload panel's file button: its own `file:text-sm`, the same step. */
+  .app-scale-80 .file\:text-sm::file-selector-button { font-size: 0.8125rem; }
+
+  /* Keyboard focus keeps its 2px on screen, an accessibility cue the scale
+     must not thin: drawn at 0.8, 2.5px is 2 (2px would be 1.6, which the
+     browser snaps to one screen pixel). Outlines, and the rings and inset
+     shadows the controls draw instead. The doubled class also outranks the
+     forced-colours selection rules at the end of this file. */
+  .app-scale-80.app-scale-80 :focus-visible {
+    outline-width: 2.5px !important;
+  }
+  .app-scale-80 .focus-visible\:ring-2:focus-visible,
+  .app-scale-80 .focus-within\:ring-2:focus-within {
+    --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(2.5px + var(--tw-ring-offset-width)) var(--tw-ring-color);
+  }
+  /* A field's focus is its 1px border plus a 1px ring: 1.5px of ring keeps the two at 2px drawn. */
+  .app-scale-80 .focus\:ring-1:focus {
+    --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(1.5px + var(--tw-ring-offset-width)) var(--tw-ring-color);
+  }
+  .app-scale-80 .focus-visible\:shadow-\[inset_0_0_0_2px_var\(--info\)\]:focus-visible {
+    --tw-shadow: inset 0 0 0 2.5px var(--info);
+  }
+  .app-scale-80 .focus-visible\:shadow-\[inset_0_0_0_2px_var\(--c-accent\)\]:focus-visible {
+    --tw-shadow: inset 0 0 0 2.5px var(--c-accent);
+  }
+  .app-scale-80 .focus\:shadow-\[0_0_0_1px_var\(--ink\)\]:focus {
+    --tw-shadow: 0 0 0 1.5px var(--ink);
+  }
+  /* The option the arrow keys are on in a list (Combobox): the search field keeps the focus, so this inset
+     ring is the only cue there is. */
+  .app-scale-80 .shadow-\[inset_0_0_0_2px_var\(--info\)\] {
+    --tw-shadow: inset 0 0 0 2.5px var(--info);
+  }
+  /* The Scorebar row being edited: 1.5px, still 1.5px on screen. */
+  .app-scale-80 .focus-within\:shadow-\[inset_0_0_0_1\.5px_var\(--info\)\]:focus-within {
+    --tw-shadow: inset 0 0 0 1.875px var(--info);
+  }
+}
+}
+/* In a contrast theme a selection draws its focus outline inset (see the end of this file). Drawn at 0.8
+   the 4px inset reaches the words of a small control, so in the scaled app it sits at its own width in. */
+@media (min-width: 1024px) and (forced-colors: active) {
+@supports (zoom: 0.8) {
+  /* The cues forcing draws as 2px outlines (the end of this file), 2px on screen at 0.8. */
+  .app-scale-80 [role='option'][data-active='true'],
+  .app-scale-80 [aria-invalid='true'] {
+    outline-width: 2.5px;
+  }
+  .app-scale-80.app-scale-80 [aria-current='page']:focus-visible,
+  .app-scale-80.app-scale-80 [aria-current='true']:focus-visible,
+  .app-scale-80.app-scale-80 [aria-pressed='true']:focus-visible,
+  .app-scale-80.app-scale-80 [aria-selected='true']:focus-visible {
+    outline-offset: -2.5px !important;
+  }
+}
+}
+
 /* ── Dense type: the candidate page one step down the scale ─────────────
    The owner's request of 2026-12-08: every text size on the candidate page one
    step smaller, nothing under 12px. Scoped to a wrapper, so no other page moves
@@ -301,36 +400,6 @@
 .type-denser .text-sm,
 .type-denser .text-label { font-size: 0.75rem; }
 
-/* ── The page drawn at 80% (owner, 2026-12-08) ────────────────────────
-   On a wide screen the candidate page looks as it does at 80% browser zoom: everything inside it 0.8
-   of its size, and its column centred with the margins the page frame then leaves either side. The frame
-   (sidebar, signed-in bar, the sheet) stays at 100%. The column is capped where the frame's own cap would
-   sit at 80%: 84rem less the frame's 3rem of side padding, in this element's zoomed units. Below `lg` the
-   page is stacked and drawn at 100%, as before. Any page can take it by its outermost content element. */
-@media (min-width: 1024px) {
-  .page-scale-80 {
-    zoom: 0.8;
-    max-width: 81rem;
-    margin-inline: auto;
-  }
-  /* A focus outline keeps its 2px on screen, an accessibility cue the scale must not thin: drawn at 0.8,
-     2.5px is 2 (2px would be 1.6, which the browser snaps to one screen pixel). Doubled class so it also
-     outranks the forced-colours selection rules at the end of this file. */
-  .page-scale-80.page-scale-80 :focus-visible {
-    outline-width: 2.5px !important;
-  }
-}
-/* In a contrast theme a selection draws its focus outline inset (see the end of this file). Drawn at 0.8
-   the 4px inset reaches the words of a small control, so on the scaled page it sits at its own width in. */
-@media (min-width: 1024px) and (forced-colors: active) {
-  .page-scale-80.page-scale-80 [aria-current='page']:focus-visible,
-  .page-scale-80.page-scale-80 [aria-current='true']:focus-visible,
-  .page-scale-80.page-scale-80 [aria-pressed='true']:focus-visible,
-  .page-scale-80.page-scale-80 [aria-selected='true']:focus-visible {
-    outline-offset: -2.5px !important;
-  }
-}
-
 @keyframes skeleton-pulse {
   from { opacity: 1; }
   to { opacity: 0.55; }
@@ -343,7 +412,12 @@
     /* Zeroing the DURATION alone would leave any delayed animation holding its
        first keyframe for the whole delay. */
     animation-delay: 0s !important;
-    transition-duration: 0.01ms !important;
+    /* 0s, not a sliver: `transition-property` defaults to `all`, so a duration here gives EVERY element a
+       transition, and each style change (a class swapped on a reused node, a padding, a max-width) lands a
+       frame late. Code that measures in the commit then read the old box: the transcript cue overshot by
+       the height of the rows' extra wrapped lines and left its row above the box (the Ashby review). At 0s
+       nothing transitions, which is what reduced motion asks for. Nothing waits on `transitionend`. */
+    transition-duration: 0s !important;
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
   }

@@ -332,6 +332,41 @@ describe('OverflowMenu — where it renders', () => {
     expect(menu.style.left).toBe('980px');
   });
 
+  it('in the app drawn at 80% it still opens under its trigger: screen pixels, written in its own', async () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('role') === 'menu' ? 200 : 0;
+    });
+    render(<Harness />);
+    const button = trigger();
+    // The trigger is inside the 0.8 zoom, and so is the menu: the shell names the factor.
+    button.style.setProperty('--app-zoom', '0.8');
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(rect({ top: 100, left: 900, width: 80, height: 36 }));
+    await userEvent.click(button);
+    const menu = screen.getByRole('menu');
+    expect(menu.dataset.side).toBe('bottom');
+    // Drawn at 0.8, these land 6 screen pixels under the trigger and at its end.
+    expect(menu.style.top).toBe(`${(100 + 36 + 6) / 0.8}px`);
+    expect(menu.style.left).toBe(`${980 / 0.8}px`);
+  });
+
+  it('opened by a real click, while the trigger is still pressed (drawn at 0.97), it still lands at the trigger', async () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('role') === 'menu' ? 200 : 0;
+    });
+    render(<Harness />);
+    const button = trigger();
+    button.style.setProperty('--app-zoom', '0.8');
+    // 45 CSS pixels, drawn at 0.8 and pressed to 0.97 around its centre: 34.92 screen pixels high.
+    Object.defineProperty(button, 'offsetHeight', { configurable: true, get: () => 45 });
+    const pressed = 45 * 0.8 * 0.97;
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(rect({ top: 100, left: 900, width: 80, height: pressed }));
+    await userEvent.click(button);
+    const menu = screen.getByRole('menu');
+    // The page's scale is 0.8, so the menu is written in those pixels: not 0.776, which moved it 30px.
+    expect(menu.style.top).toBe(`${(100 + pressed + 6) / 0.8}px`);
+    expect(menu.style.left).toBe(`${980 / 0.8}px`);
+  });
+
   it('FLIPS above its trigger near the bottom of the viewport', async () => {
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
       return this.getAttribute('role') === 'menu' ? 200 : 0;

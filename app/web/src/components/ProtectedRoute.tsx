@@ -76,7 +76,11 @@ function SharedViewerShell({ resetKey, children }: { resetKey: string; children:
     navigate('/login', { replace: true });
   };
   return (
-    <div data-shared-viewer-shell="" className="app-ground flex min-h-screen flex-col text-ink">
+    <div
+      data-shared-viewer-shell=""
+      // Drawn at 80% at 1024px and wider, as the staff shell is (index.css `.app-scale-80`).
+      className="app-scale-80 app-ground flex min-h-[calc(100vh/var(--app-zoom,1))] flex-col text-ink"
+    >
       <header className="flex flex-wrap items-center justify-end gap-3 border-b border-line-strong bg-surface-tertiary px-4 py-2 sm:px-6">
         {user?.email && <span className="min-w-0 truncate text-label text-ink-secondary">Signed in as {user.email}</span>}
         <Button variant="secondary" size="sm" onClick={() => void signOutAndLeave()}>

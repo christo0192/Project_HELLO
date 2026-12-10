@@ -347,7 +347,8 @@ describe('PipelineBar', () => {
     const { container } = render(<PipelineBar label="t" total={4} segments={SEGMENTS} />);
     const [first, second] = container.querySelectorAll<HTMLElement>('[data-pipeline-segment]');
     expect(first.getAttribute('style')).not.toContain('border-left');
-    expect(second.getAttribute('style')).toContain('border-left: 2px solid');
+    // 2px, and 2px on screen in the app drawn at 80% (`--app-zoom`).
+    expect(second.getAttribute('style')).toMatch(/border-left: calc\(2px \/ var\(--app-zoom, 1\)\) solid/);
     expect(second.getAttribute('style')).not.toContain('box-shadow');
   });
 
@@ -505,6 +506,29 @@ describe('PipelineBar hover detail', () => {
     );
     fireEvent.focus(screen.getAllByRole('button')[2]);
     expect(tooltip(container)).toBeNull();
+  });
+
+  it('in the app drawn at 80% the bubble still sits at the pointer, clamped inside the bar', () => {
+    const { container } = render(<PipelineBar label="t" total={4} segments={SEGS} />);
+    const wrap = container.querySelector<HTMLElement>('[data-pipeline-track]')!.parentElement!;
+    const box = (width: number, height: number) =>
+      ({ x: 0, y: 0, top: 0, left: 0, width, height, right: width, bottom: height, toJSON: () => ({}) }) as DOMRect;
+    // 500 x 20 CSS pixels drawn as 400 x 16 screen pixels inside the 0.8 shell; the bubble is 100 wide.
+    wrap.style.setProperty('--app-zoom', '0.8');
+    wrap.getBoundingClientRect = () => box(400, 16);
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.hasAttribute('data-pipeline-tooltip') ? box(100, 24) : original.call(this);
+    };
+    try {
+      fireEvent.mouseEnter(seg(container, 'a'), { clientX: 300 });
+      expect((tooltip(container) as HTMLElement).style.left).toBe(`${300 / 0.8}px`);
+      // Near the end it stops half a bubble short of the bar's drawn end.
+      fireEvent.mouseMove(seg(container, 'a'), { clientX: 395 });
+      expect((tooltip(container) as HTMLElement).style.left).toBe(`${(400 - 50) / 0.8}px`);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original;
+    }
   });
 
   it('measures the share against the stated total when parts fall short', () => {

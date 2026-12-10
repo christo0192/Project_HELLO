@@ -668,7 +668,7 @@ export function RecordingPanel({
 
       {/* The rows scroll in a box as tall as the left column, and never shorter than the window allows. The
           gap beside it parts the columns, so no rule does. */}
-      <div className="relative min-h-[28rem] min-w-0 min-[1180px]:min-h-[calc(100vh-15rem)]">
+      <div className="relative min-h-[28rem] min-w-0 min-[1180px]:min-h-[calc(100vh/var(--app-zoom,1)-15rem)]">
         <Tabs
           ariaLabel="Transcript and notes"
           selectedId={sideTab}

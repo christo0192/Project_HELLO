@@ -553,7 +553,8 @@ describe('motion budget', () => {
     const indexCss = read('src/index.css');
     expect(indexCss).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     expect(indexCss).toMatch(/animation-duration: 0\.01ms !important/);
-    expect(indexCss).toMatch(/transition-duration: 0\.01ms !important/);
+    // Transitions are switched off, not shortened: a sliver gives every element one (index.css).
+    expect(indexCss).toMatch(/transition-duration: 0s !important/);
   });
 
   it('adds no keyframes or transition of its own to the palette file', () => {

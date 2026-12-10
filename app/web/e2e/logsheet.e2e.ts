@@ -40,6 +40,19 @@ const ratio = (a: string, b: string): number => {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 };
 
+/**
+ * A border or outline as drawn on screen. At 1024px and wider the app is drawn at 0.8 of its CSS pixels
+ * (`.app-scale-80`), and the browser snaps a border to whole screen pixels, so a computed width is not
+ * what the eye gets: 2px reads back as 1.25px, one screen pixel.
+ */
+const drawnWidth = (subject: Locator, property: 'borderLeftWidth' | 'borderTopWidth' | 'outlineWidth'): Promise<number> =>
+  subject.evaluate((el, prop) => {
+    const style = getComputedStyle(el);
+    const own = Number.parseFloat(style.height);
+    const scale = own ? el.getBoundingClientRect().height / own : 1;
+    return Number.parseFloat(style[prop]) * scale;
+  }, property);
+
 /** The page's `Canvas`: the body is the one fill forcing always replaces. */
 const canvasOf = (page: Page): Promise<string> =>
   page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -252,6 +265,9 @@ test.describe('the sheet at both desk sizes', () => {
     await openRoute(app, routeNamed('candidates'));
     await page.getByRole('button', { name: 'Next page' }).click();
     await expect(page).toHaveURL(/page=2/);
+    // The address changes before the rows do (the router renders the change as a transition): wait for the
+    // rows of page 2, or the first link is still page 1's, and it carries page 1's address.
+    await expect(page.getByRole('navigation', { name: 'candidates pagination' })).toContainText(/11–20/);
     await page.getByRole('table').getByRole('link').first().click();
     await page.getByRole('link', { name: /Back to candidates/ }).click();
     await expect(page).toHaveURL(/page=2/);
@@ -262,6 +278,9 @@ test.describe('the sheet at both desk sizes', () => {
     await openRoute(app, routeNamed('candidates'));
     await page.getByRole('button', { name: 'Next page' }).click();
     await expect(page).toHaveURL(/page=2/);
+    // The address changes before the rows do (the router renders the change as a transition): wait for the
+    // rows of page 2, or the first link is still page 1's, and it carries page 1's address.
+    await expect(page.getByRole('navigation', { name: 'candidates pagination' })).toContainText(/11–20/);
     await page.getByRole('table').getByRole('link').first().click();
     for (const name of ['Profile', 'Phone screening']) {
       await page.getByRole('tab', { name }).click();
@@ -339,7 +358,7 @@ test.describe('colour that carries meaning', () => {
       expect(await fillOf(segment(key)), key).toBe(await tokenFill(page, token));
     }
     expect(await fillOf(segment('screening'))).not.toBe(await tokenFill(page, '--voice-mark'));
-    expect(await segment('queued').evaluate((el) => getComputedStyle(el).borderLeftWidth)).toBe('2px');
+    expect(await drawnWidth(segment('queued'), 'borderLeftWidth'), 'the gap, on screen').toBeCloseTo(2, 2);
   });
 
   test('the recommendation bar gives Select, Borderline and Reject their families', async ({ app, page }) => {
@@ -417,17 +436,25 @@ test.describe('focus', () => {
             // The nav is the scroller, so it clips at its own box. It has no border.
             const clip = el.closest('nav')!.getBoundingClientRect();
             const box = el.getBoundingClientRect();
-            const spreads = [...getComputedStyle(el).boxShadow.matchAll(/(\d+)px(?:,|$)/g)].map((m) => Number(m[1]));
-            const reach = Math.max(...spreads);
+            // A spread is in the link's own pixels; at 1024px and wider the app is drawn at 0.8 of them.
+            const scale = (el as HTMLElement).offsetHeight ? box.height / (el as HTMLElement).offsetHeight : 1;
+            const spreads = [...getComputedStyle(el).boxShadow.matchAll(/([\d.]+)px(?:,|$)/g)].map((m) => Number(m[1]));
+            const reach = Math.max(...spreads) * scale;
+            // The offset is a paper shadow under the ring, so the ring is the widest less the offset.
+            const drawnSpreads = spreads.filter((spread) => spread > 0);
+            const ring = (drawnSpreads.length > 1 ? Math.max(...drawnSpreads) - Math.min(...drawnSpreads) : Math.max(...spreads)) * scale;
             return {
               reach,
+              ring,
               left: box.left - reach - clip.left,
               right: clip.right - box.right - reach,
               top: box.top - reach - clip.top,
               bottom: clip.bottom - box.bottom - reach,
             };
           });
-          expect(room.reach, 'the ring').toBeGreaterThanOrEqual(2);
+          expect(room.reach, 'the ring with its offset').toBeGreaterThanOrEqual(2);
+          // The ring itself stays 2px on screen at any scale (a 2px ring drawn at 0.8 would be 1.6).
+          expect(room.ring, 'the ring').toBeGreaterThanOrEqual(2 - 0.01);
           for (const side of ['left', 'right', 'top', 'bottom'] as const) {
             expect(room[side], `${key}: room on the ${side}`).toBeGreaterThanOrEqual(0);
           }
@@ -475,9 +502,10 @@ test.describe('forced colours', () => {
     const primary = page.getByRole('button', { name: 'Halt all calling' }).first();
     const edge = await primary.evaluate((el) => {
       const style = getComputedStyle(el);
-      return { width: style.borderTopWidth, colour: style.borderTopColor };
+      return { colour: style.borderTopColor };
     });
-    expect(edge.width).toBe('1px');
+    // One screen pixel at any scale: a hairline drawn at 0.8 snaps to a whole pixel, never to none.
+    expect(await drawnWidth(primary, 'borderTopWidth'), 'the edge, on screen').toBeCloseTo(1, 2);
     expect(ratio(edge.colour, canvas), `${edge.colour} on ${canvas}`).toBeGreaterThanOrEqual(3);
 
     await openRoute(app, routeNamed('candidates'));
@@ -498,10 +526,10 @@ test.describe('forced colours', () => {
     await expect(option).toHaveCount(1);
     const cue = await option.evaluate((el) => {
       const style = getComputedStyle(el);
-      return { width: style.outlineWidth, line: style.outlineStyle, colour: style.outlineColor };
+      return { line: style.outlineStyle, colour: style.outlineColor };
     });
     expect(cue.line).toBe('solid');
-    expect(cue.width).toBe('2px');
+    expect(await drawnWidth(option, 'outlineWidth'), 'the mark, on screen').toBeCloseTo(2, 2);
     const canvas = await canvasOf(page);
     expect(ratio(cue.colour, canvas), `${cue.colour} on ${canvas}`).toBeGreaterThanOrEqual(3);
   });

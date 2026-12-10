@@ -11,6 +11,10 @@
  *   a server that does not run R1 and has no round to show.
  * - Material: a 232px sidebar on the desk, and the page as one opaque sheet
  *   inset 8px from the window (`.sheet`). No blur, no fixed ground, no shadow.
+ * - Scale: at 1024px and wider the whole shell, sidebar and page, is drawn as
+ *   at 80% browser zoom, with the candidate page's type rules (`.app-scale-80`,
+ *   index.css; owner, 2026-12-10). A height that means the window divides by
+ *   `--app-zoom`, because a viewport unit inside the zoom is drawn at 0.8 too.
  * - The sidebar is sticky on desktop, so the nav stays on screen at any scroll.
  * - A calling halt is said here, on every route, to admins and interviewers: the
  *   two roles `GET /api/phone/health` answers. "Online" is about the API, and a
@@ -312,7 +316,7 @@ export function Layout() {
   const pageTitle = pageTitleFor(location.pathname);
 
   return (
-    <div className="app-ground flex min-h-screen text-ink">
+    <div className="app-scale-80 app-ground flex min-h-[calc(100vh/var(--app-zoom,1))] text-ink">
       <SkipLink />
 
       {/* Backdrop (mobile drawer only) — programmatic-focus-only button so
@@ -331,7 +335,7 @@ export function Layout() {
       <aside
         id="app-sidebar"
         inert={sidebarInert || undefined}
-        className={`fixed inset-y-0 left-0 z-40 flex w-[232px] shrink-0 flex-col bg-surface-tertiary px-3 pb-3 pt-4 transition-transform duration-[220ms] ease-out lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0 lg:self-start lg:transition-none ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[232px] shrink-0 flex-col bg-surface-tertiary px-3 pb-3 pt-4 transition-transform duration-[220ms] ease-out lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100vh/var(--app-zoom,1))] lg:translate-x-0 lg:self-start lg:transition-none ${
           drawerOpen
             ? 'translate-x-0 shadow-pop lg:shadow-none'
             : '-translate-x-full lg:translate-x-0'
@@ -354,7 +358,9 @@ export function Layout() {
             moves the clip 4px out, so the ring keeps its sides. Focus scrolling
             sets a link's own box against the edge, so `scroll-py-1` stops it
             4px short and the ring keeps its top and bottom in a short window. */}
-        <nav className="-mx-1 flex-1 scroll-py-1 overflow-y-auto px-1 py-1" aria-label="Main navigation">
+        {/* Drawn at 80% (1024px and wider) the ring is 2.5px so it stays 2px on screen, and with its 2px
+            offset it reaches 4.5px: the room grows to 6px there, by the same trick, so it keeps every side. */}
+        <nav className="-mx-1 flex-1 scroll-py-1 overflow-y-auto px-1 py-1 lg:-mx-1.5 lg:scroll-py-1.5 lg:px-1.5 lg:py-1.5" aria-label="Main navigation">
           <NavGroup label="Workspace">
             <NavLinkItem
               to="/dashboard"

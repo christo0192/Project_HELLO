@@ -775,7 +775,8 @@ describe('motion: nothing enters, reveals or counts up', () => {
     const css = stripCssComments(indexCss);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     expect(css).toMatch(/animation-duration: 0\.01ms !important/);
-    expect(css).toMatch(/transition-duration: 0\.01ms !important/);
+    // Off, not shortened: a sliver gives every element a transition, and a style change lands a frame late.
+    expect(css).toMatch(/transition-duration: 0s !important/);
   });
 
   it('never draws a chart in: no entrance animation at any setting', () => {

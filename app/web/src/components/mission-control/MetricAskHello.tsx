@@ -25,7 +25,8 @@
  *     both states: a static name over a visible label that changed to
  *     "Hello is drafting…" would put the label outside the name.
  *   - Text the admin already wrote is never replaced without asking — and the
- *     centred `Dialog` that asks is PORTALLED to <body>. Any ancestor with a
+ *     centred `Dialog` that asks is PORTALLED to the scaled staff shell, or
+ *     <body> outside one (`scaledPortalHost`). Any ancestor with a
  *     `backdrop-filter` or a `transform` (a `.glass` card, the Scorebar
  *     drawer while it slides in) becomes the containing block for every
  *     `position: fixed` descendant: rendered in place, the "full-screen"
@@ -46,6 +47,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { scaledPortalHost } from '../../lib/drawn-scale';
 import { api, ApiError } from '../../api';
 import type { ScoreValue, ScorecardMetricDraft } from '../../types';
 import { Button, Dialog, InlineNotice } from '../design';
@@ -124,6 +126,12 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // Where the confirm dialog is portalled, found once the button is in the page: the scaled staff shell
+  // around it, or <body> outside one. Read after mount and kept, so the dialog never moves between the two.
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setPortalHost(scaledPortalHost(buttonRef.current));
+  }, []);
   // The form was reset: what the status line and error describe is gone.
   // Adjusted DURING render (React's pattern for resetting state on a prop
   // change), so the stale sentence is never painted next to the empty form.
@@ -258,7 +266,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
         </InlineNotice>
       )}
 
-      {createPortal(
+      {portalHost && createPortal(
         <Dialog
           open={confirmOpen}
           onClose={() => setConfirmOpen(false)}
@@ -276,7 +284,8 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
             </Button>
           </div>
         </Dialog>,
-        document.body,
+        // The scaled staff shell (or `<body>` outside one): out of every filtered card, and drawn at the page's scale.
+        portalHost,
       )}
     </div>
   );

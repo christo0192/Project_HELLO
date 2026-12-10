@@ -315,6 +315,29 @@ describe('MetricAskHello — replacing what the admin already wrote', () => {
     expect(askButton()).toHaveFocus();
   });
 
+  it('inside the staff shell drawn at 80%, renders the dialog in the shell, outside the form, every time', async () => {
+    const onApply = vi.fn();
+    const user = userEvent.setup();
+    // The shell is part of the same first render, as Layout is: it is not in the document yet when the
+    // button first renders, so the host can only be found after mount.
+    const { container } = render(
+      <div className="app-scale-80" data-testid="shell">
+        <form>
+          <MetricAskHello idPrefix="t" draft={form({ name: 'Ownership', instruction: 'My own.' })} onApply={onApply} />
+        </form>
+      </div>,
+    );
+    const shell = screen.getByTestId('shell');
+    for (let round = 0; round < 2; round += 1) {
+      await user.click(askButton());
+      const dialog = await screen.findByRole('dialog', { name: REPLACE_TITLE });
+      expect(dialog.closest('.app-scale-80')).toBe(shell);
+      expect(container.querySelector('form')!.contains(dialog)).toBe(false);
+      await user.click(screen.getByRole('button', { name: 'Keep my text' }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    }
+  });
+
   it('renders the dialog OUTSIDE the form, at <body> — a `.glass` ancestor would clip a fixed overlay', async () => {
     const { container, user } = renderAsk(form({ name: 'Ownership', instruction: 'My own.' }));
     await user.click(askButton());

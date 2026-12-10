@@ -52,6 +52,7 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, Ref } from 'react';
 import { createPortal } from 'react-dom';
+import { drawnScale } from '../../lib/drawn-scale';
 import { buttonClass } from './Button';
 import { cx } from './cx';
 
@@ -198,6 +199,12 @@ export function OverflowMenu({
    * menu, the offset absorbed those 4px and the menu opened 4px low, then
    * jumped on the first scroll. For the same reason the width is the layout
    * width (`offsetWidth`), which no transform touches.
+   *
+   * THE DRAWN SCALE: in the app drawn at 80% (`.app-scale-80`) the trigger's box and the window are in
+   * screen pixels, while `top`, `left`, `max-height` and the menu's own sizes are in the menu's CSS pixels,
+   * which the zoom draws at 0.8. Everything is worked out in screen pixels and divided by the scale when
+   * written, so the menu sits under its trigger at any scale. The trigger is measured: it is in the same
+   * zoom as the menu, and the zero-size probe has nothing to measure.
    */
   const place = useCallback(() => {
     const trigger = triggerRef.current;
@@ -209,10 +216,11 @@ export function OverflowMenu({
     const offsetY = origin?.top ?? 0;
     const vw = document.documentElement.clientWidth || window.innerWidth;
     const vh = window.innerHeight;
+    const scale = drawnScale(trigger);
 
-    // The menu's full height, whatever `max-height` a previous pass set.
-    const natural = menu.scrollHeight;
-    const width = menu.offsetWidth;
+    // The menu's full height, whatever `max-height` a previous pass set, as drawn.
+    const natural = menu.scrollHeight * scale;
+    const width = menu.offsetWidth * scale;
     const below = vh - t.bottom - GAP - EDGE;
     const above = t.top - GAP - EDGE;
     const up = natural > below && above > below;
@@ -223,9 +231,9 @@ export function OverflowMenu({
     const wanted = align === 'end' ? t.right - width : t.left;
     const left = Math.min(Math.max(EDGE, wanted), Math.max(EDGE, vw - EDGE - width));
 
-    menu.style.maxHeight = `${room}px`;
-    menu.style.top = `${top - offsetY}px`;
-    menu.style.left = `${left - offsetX}px`;
+    menu.style.maxHeight = `${room / scale}px`;
+    menu.style.top = `${(top - offsetY) / scale}px`;
+    menu.style.left = `${(left - offsetX) / scale}px`;
     menu.dataset.side = up ? 'top' : 'bottom';
   }, [align]);
 
