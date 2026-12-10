@@ -287,19 +287,32 @@ test.describe('Review, in colour', () => {
 
   test('the colour moves nothing: the rubric starts in the same place whatever the verdict, and the ruler is 6px', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const offsets: number[] = [];
+    // What the colour could move: the verdict box (its place and size) and what follows it. The summary
+    // sentence under the box names the score, so its length differs by verdict and where it wraps depends on
+    // the fonts: the rubric is measured from the sentence's end, not from the pane's top.
+    const places: Array<{ boxTop: number; boxHeight: number; rubricAfterSentence: number }> = [];
     for (const [recommendation, overall] of [['advance', 86], ['hold', 58], ['reject', 41]] as const) {
       const panel = await openFirm(app, page, recommendation, overall);
       const pane = panel.getByRole('region', { name: 'AI recommendation' });
-      offsets.push(
-        await pane.evaluate((el) => el.querySelector('[data-rubric-row]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop),
+      places.push(
+        await pane.evaluate((el) => {
+          const top = el.getBoundingClientRect().top;
+          const box = el.querySelector('[data-verdict-box]')!;
+          const sentence = box.nextElementSibling!.getBoundingClientRect();
+          const rubric = el.querySelector('[data-rubric-row]')!.getBoundingClientRect();
+          const drawn = box.getBoundingClientRect();
+          return { boxTop: drawn.top - top, boxHeight: drawn.height, rubricAfterSentence: rubric.top - sentence.bottom };
+        }),
       );
       const bar = (await panel.locator('[data-ruler-zone="closed"]').boundingBox())!;
       // 6px, drawn at the page's scale.
       expect(bar.height).toBeCloseTo(6 * (await pageScale(page)), 1);
     }
-    // The same place for every verdict: drawn at 0.8, layout lands on fractions, so to a hundredth of a pixel.
-    expect(Math.max(...offsets) - Math.min(...offsets), offsets.join(', ')).toBeLessThan(0.01);
+    // The same for every verdict: drawn at 0.8, layout lands on fractions, so to a hundredth of a pixel.
+    for (const key of ['boxTop', 'boxHeight', 'rubricAfterSentence'] as const) {
+      const values = places.map((place) => place[key]);
+      expect(Math.max(...values) - Math.min(...values), `${key}: ${values.join(', ')}`).toBeLessThan(0.01);
+    }
   });
 
   test('an evidence number takes the family of the rating it cites, on the strip and in the margin', async ({ app, page }) => {
