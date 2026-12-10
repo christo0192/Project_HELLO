@@ -306,8 +306,12 @@ describe('Candidates list at a 390px viewport', () => {
     expect(filtersButton().className).toContain('[@media(pointer:coarse)]:min-h-11');
     const boxes = within(filterGroup('Stage')).getAllByRole('checkbox');
     expect(boxes.length).toBeGreaterThan(0);
-    // State is announced, not merely coloured: a real checkbox carries it.
-    for (const box of boxes) expect(box).toHaveAttribute('type', 'checkbox');
+    for (const box of boxes) {
+      // Each option's whole row is the target: 24px with a mouse, 44px on a touch screen.
+      expect(box.closest('label')!.className).toContain('[@media(pointer:coarse)]:min-h-11');
+      // State is announced, not merely coloured: a real checkbox carries it.
+      expect(box).toHaveProperty('checked', false);
+    }
   });
 
   it('has no axe violations in the loaded list', async () => {

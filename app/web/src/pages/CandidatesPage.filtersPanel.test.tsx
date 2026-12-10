@@ -6,8 +6,8 @@
  *
  * Every name, email and id here is made up.
  */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CandidatesPage } from './CandidatesPage';
 import { mockCandidate, mockRole } from '../test/helpers';
@@ -60,13 +60,16 @@ const ROWS = [
   row('c4', 'Devon Example', 'new', null, null),
 ];
 
+let navigate: NavigateFunction = () => {};
 function Probe() {
+  navigate = useNavigate();
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function renderPage(entry = '/candidates') {
+function renderPage(entry: string | string[] = '/candidates') {
+  const entries = Array.isArray(entry) ? entry : [entry];
   return render(
-    <MemoryRouter initialEntries={[entry]}>
+    <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <Routes>
         <Route path="/candidates" element={<><CandidatesPage /><Probe /></>} />
       </Routes>
@@ -146,9 +149,11 @@ describe('the Filters button', () => {
     await waitFor(() => expect(names()).toEqual(['Avery Example']));
     const line = document.querySelector('[data-active-filters]') as HTMLElement;
     expect(within(line).getByText('Active filters:')).toBeInTheDocument();
-    for (const chip of ['Not reviewed', 'Screened', 'Rec: Select']) {
-      expect(within(line).getByRole('button', { name: `Remove filter ${chip}` })).toBeInTheDocument();
+    for (const name of ['Remove filter: Review, Not reviewed', 'Remove filter Screened', 'Remove filter Rec: Select']) {
+      expect(within(line).getByRole('button', { name })).toBeInTheDocument();
     }
+    // The review chip shows the picture's words; its button still says the group.
+    expect(within(line).getByText('Not reviewed')).toBeInTheDocument();
     // The bubble counts what the panel holds; the review choice is the Review control's.
     expect(filtersButton()).toHaveAccessibleName('Filters, 2 active');
     fireEvent.click(within(line).getByRole('button', { name: 'Remove filter Screened' }));
@@ -165,8 +170,8 @@ describe('the Filters button', () => {
     expect(within(line()).getByRole('button', { name: 'Remove filter Rec: Select' })).toHaveFocus();
     fireEvent.click(within(line()).getByRole('button', { name: 'Remove filter Rec: Select' }));
     // The last chip left is the one before it.
-    expect(within(line()).getByRole('button', { name: 'Remove filter Not reviewed' })).toHaveFocus();
-    fireEvent.click(within(line()).getByRole('button', { name: 'Remove filter Not reviewed' }));
+    expect(within(line()).getByRole('button', { name: 'Remove filter: Review, Not reviewed' })).toHaveFocus();
+    fireEvent.click(within(line()).getByRole('button', { name: 'Remove filter: Review, Not reviewed' }));
     await waitFor(() => expect(location()).toBe(''));
     expect(filtersButton()).toHaveFocus();
   });
@@ -182,7 +187,7 @@ describe('the Filters button', () => {
   it("the panel's Clear all clears what the panel holds; the line's Clear all clears everything", async () => {
     renderPage('/candidates?status=screened&recommendation=advance&review=not_reviewed&q=avery');
     await waitFor(() => expect(names()).toEqual(['Avery Example']));
-    fireEvent.click(within(openFilters()).getByRole('button', { name: 'Clear all' }));
+    fireEvent.click(within(openFilters()).getByRole('button', { name: 'Clear all filters in this panel' }));
     await waitFor(() => expect(location()).toBe('?review=not_reviewed&q=avery'));
     expect(within(filterGroup('Stage')).getByRole('checkbox', { name: /^Screened/ })).not.toBeChecked();
     closeFilters();
@@ -203,3 +208,150 @@ describe('the Filters button', () => {
     expect(within(filterGroup('AI recommendation')).getByRole('checkbox', { name: /^Reject/ })).not.toBeChecked();
   });
 });
+
+/** Presses made in one task: the second runs while the first navigation is still on its way. */
+const together = (...presses: Array<() => void>) =>
+  act(() => {
+    for (const press of presses) press();
+  });
+
+describe('a chip × removes, never toggles', () => {
+  it.each([
+    ['status', '/candidates?status=screened&recommendation=advance', 'Remove filter Screened', 'status='],
+    ['recommendation', '/candidates?status=screened&recommendation=advance', 'Remove filter Rec: Select', 'recommendation='],
+    ['intake', '/candidates?intake=phone_parsing&status=screened', 'Remove filter Intake: Phone parsing', 'intake='],
+    ['resume', '/candidates?resume=needs_review&status=screened', 'Remove filter Resume needs review', 'resume='],
+    ['review', '/candidates?review=not_reviewed&status=screened', 'Remove filter: Review, Not reviewed', 'review='],
+  ])('two quick presses on the %s chip leave it off', async (_group, url, name, param) => {
+    renderPage(url);
+    const remove = await screen.findByRole('button', { name });
+    together(
+      () => remove.click(),
+      () => remove.click(),
+    );
+    await waitFor(() => expect(location()).not.toContain(param));
+    await act(async () => {});
+    expect(location()).not.toContain(param);
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+});
+
+describe('every writer builds on the URL last asked for', () => {
+  // By the word the option starts with, so the same test reads the panel before and after the names changed.
+  const box = (name: string) => within(openFilters()).getByRole('checkbox', { name: new RegExp(`^${name}`) });
+
+  it('a tick and a sort before the tick has landed keep each other', async () => {
+    renderPage();
+    await screen.findByText('Avery Example');
+    const screened = box('Screened');
+    const sort = within(screen.getByRole('columnheader', { name: /^Recommendation/ })).getByRole('button');
+    together(
+      () => screened.click(),
+      () => sort.click(),
+    );
+    await waitFor(() => expect(location()).toContain('status=screened'));
+    expect(location()).toContain('sort=score');
+  });
+
+  it('a tick and the Review control before the tick has landed keep each other', async () => {
+    renderPage();
+    await screen.findByText('Avery Example');
+    const screened = box('Screened');
+    const review = within(screen.getByRole('group', { name: /filter by review mark/i })).getByRole('button', { name: /^Not reviewed/ });
+    together(
+      () => screened.click(),
+      () => review.click(),
+    );
+    await waitFor(() => expect(location()).toBe('?status=screened&review=not_reviewed'));
+  });
+
+  it('a search committing while a tick is on its way keeps the tick', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      await screen.findByText('Avery Example');
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search candidates' }), { target: { value: 'ex' } });
+      const screened = box('Screened');
+      together(
+        () => screened.click(),
+        () => vi.advanceTimersByTime(1000),
+      );
+      await waitFor(() => expect(location()).toBe('?status=screened&q=ex'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Back while a tick is on its way wins, and the next tick does not bring the first one back', async () => {
+    // Two earlier entries with this same address. The tick pushes a third; going back over it lands on
+    // a different entry with the same URL, as a browser's Back does (a new location every time).
+    renderPage(['/candidates', '/candidates']);
+    await screen.findByText('Avery Example');
+    const screened = box('Screened');
+    together(
+      () => screened.click(),
+      () => void navigate(-2),
+    );
+    await waitFor(() => expect(location()).toBe(''));
+    expect(screen.getByRole('heading', { name: /^All candidates/ })).toHaveTextContent(/All candidates\s*4$/);
+    expect(box('Screened')).not.toBeChecked();
+    fireEvent.click(box('Advanced'));
+    await waitFor(() => expect(location()).toBe('?status=advanced'));
+    expect(box('Screened')).not.toBeChecked();
+  });
+});
+
+describe('for a screen reader and the keyboard', () => {
+  it('names each option by its word and describes it by its count', async () => {
+    renderPage();
+    await screen.findByText('Avery Example');
+    const screened = within(filterGroup('Stage')).getByRole('checkbox', { name: 'Screened' });
+    expect(screened).toHaveAccessibleDescription('2 candidates');
+  });
+
+  it('announces the result count after a tick, with no search typed', async () => {
+    renderPage();
+    await screen.findByText('Avery Example');
+    const live = document.querySelector('[data-search-status]')!;
+    expect(live.textContent).toBe('');
+    tick('Stage', /^Screened/);
+    await waitFor(() => expect(live.textContent).toBe('2 candidates match'));
+    tick('Stage', /^Advanced/);
+    await waitFor(() => expect(live.textContent).toBe('3 candidates match'));
+  });
+
+  it('unticking a phone outcome with nobody in it keeps its row, and focus on it, while the panel is open', async () => {
+    renderPage('/candidates?status=wrong_number');
+    await screen.findByText('No candidates match these filters');
+    const wrong = within(filterGroup('Stage')).getByRole('checkbox', { name: 'Wrong number' });
+    expect(wrong).toBeChecked();
+    wrong.focus();
+    fireEvent.click(wrong);
+    await waitFor(() => expect(location()).toBe(''));
+    const still = within(filterGroup('Stage')).getByRole('checkbox', { name: 'Wrong number' });
+    expect(still).not.toBeChecked();
+    expect(still).toHaveFocus();
+  });
+
+  it.each([
+    ['Clear all on the line', 'Clear all', () => filtersButton()],
+    ['the role chip', 'Remove filter Role: Advisor Example', () => screen.getByRole('button', { name: 'Remove filter Screened' })],
+  ])('%s with a role in it: focus comes back once the list has reloaded', async (_how, name, after) => {
+    mockApi.listRoles.mockResolvedValue([{ ...mockRole, id: 'role-1', title: 'Advisor Example', has_ashby_mapping: true }]);
+    let release: () => void = () => {};
+    mockApi.listCandidates
+      .mockResolvedValueOnce(ROWS)
+      .mockImplementationOnce(() => new Promise((resolve) => (release = () => resolve(ROWS))));
+    renderPage('/candidates?role=role-1&status=screened');
+    await waitFor(() => expect(names()).toEqual(['Avery Example', 'Blake Example']));
+    const line = document.querySelector('[data-active-filters]') as HTMLElement;
+    fireEvent.click(within(line).getByRole('button', { name }));
+    // The cleared role reloads the list, and the row goes away for a moment.
+    await waitFor(() => expect(document.querySelector('[data-filter-row]')).toBeNull());
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(after()).toHaveFocus());
+  });
+});
+

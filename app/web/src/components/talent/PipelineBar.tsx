@@ -212,6 +212,32 @@ export function PipelineBar({
     onBlur: hide,
   });
 
+  const discrepancies = (asButtons: boolean) => (
+    <>
+      {remainder > 0 && (
+        <DiscrepancyEntry
+          interactive={asButtons}
+          swatch="var(--c-surface)"
+          label="Unaccounted"
+          value={remainder}
+          valueKey="__remainder"
+        />
+      )}
+      {overflow > 0 && (
+        <DiscrepancyEntry
+          interactive={asButtons}
+          swatch="var(--c-negative)"
+          // Names the contradiction instead of drawing around it. Reachable
+          // when the funnel rollup and the candidate list are read at
+          // different instants.
+          label="Figures disagree, over by"
+          value={overflow}
+          valueKey="__overflow"
+        />
+      )}
+    </>
+  );
+
   return (
     <div className={className}>
       {denominator > 0 && (
@@ -361,28 +387,21 @@ export function PipelineBar({
           );
         })}
 
-        {remainder > 0 && (
-          <DiscrepancyEntry
-            interactive={interactive}
-            swatch="var(--c-surface)"
-            label="Unaccounted"
-            value={remainder}
-            valueKey="__remainder"
-          />
-        )}
-        {overflow > 0 && (
-          <DiscrepancyEntry
-            interactive={interactive}
-            swatch="var(--c-negative)"
-            // Names the contradiction instead of drawing around it. Reachable
-            // when the funnel rollup and the candidate list are read at
-            // different instants.
-            label="Figures disagree, over by"
-            value={overflow}
-            valueKey="__overflow"
-          />
-        )}
+        {legend === 'shown' && discrepancies(interactive)}
       </LegendShell>
+      )}
+
+      {/* A legend kept for assistive tech, or none at all, never hides a gap or an overflow: the bar
+          would then be silently rescaled to look whole. Those two entries stay on screen. */}
+      {legend !== 'shown' && (remainder > 0 || overflow > 0) && (
+        <ul
+          role="list"
+          aria-label={`${label}: not in the bar`}
+          data-pipeline-discrepancy=""
+          className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+        >
+          {discrepancies(false)}
+        </ul>
       )}
 
       {footnote && (

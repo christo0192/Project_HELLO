@@ -36,8 +36,94 @@ const button = (page: Page) => page.getByRole('button', { name: /^Filters(, \d+ 
 const panel = (page: Page) => page.getByRole('dialog', { name: 'Filters' });
 const line = (page: Page) => page.locator('[data-active-filters]');
 
+/**
+ * Every option the panel can offer, as production has them: all 13 stages (the five phone outcomes
+ * given a row each), Intake and Resume. The fixture alone offers 9 stages and no Intake.
+ */
+function fullOptionSet(app: AppHarness) {
+  const by = (name: string) => {
+    const found = app.db.candidates.find((c) => c.name === name);
+    if (!found) throw new Error(`no fixture candidate ${name}`);
+    return found;
+  };
+  Object.assign(by('Neha Saxena'), { phone_state: 'wrong_number', dial_count: 1 });
+  Object.assign(by('Vikram Pillai'), { phone_state: 'opted_out' });
+  Object.assign(by('Harsh Vora'), { phone_state: 'cancelled', dial_count: 1 });
+  Object.assign(by('Aditya Ghosh'), { phone_state: 'failed', phone_state_reason: null, dial_count: 2 });
+  Object.assign(by('Rahul Bhatia'), { status: 'screening', phone_state: 'failed', phone_state_reason: 'screening_abandoned', dial_count: 2 });
+  Object.assign(by('Meera Iyer'), { intake_type: 'resume_parsing' });
+  Object.assign(by('Wei Zhang'), { intake_type: 'phone_parsing' });
+}
+
 test.describe('desktop', () => {
   test.skip(({ isMobile }) => isMobile, 'the phone sheet has its own test');
+
+  for (const pipeline of ['collapsed', 'expanded'] as const) {
+    test(`every option at 1366x650, Pipeline by role ${pipeline}: Done is on screen and takes a click, nothing shifts`, async ({ app, page }) => {
+      await page.setViewportSize({ width: 1366, height: 650 });
+      fullOptionSet(app);
+      app.db.reviewMarks.enabled = true;
+      await app.goto('/candidates');
+      if (pipeline === 'expanded') await page.getByRole('button', { name: /^Show \d+ roles?$/ }).click();
+      const upload = page.getByRole('button', { name: 'Upload resume' }).first();
+      const before = await box(upload);
+      const overflowBefore = await page.evaluate(() => getComputedStyle(document.body).overflow);
+      await button(page).click();
+      await expect(panel(page)).toBeVisible();
+      const stage = panel(page).getByRole('group', { name: 'Stage' });
+      await expect(stage.getByRole('checkbox')).toHaveCount(13);
+      await expect(panel(page).getByRole('group', { name: 'Intake' })).toBeVisible();
+      await expect(panel(page).getByRole('group', { name: 'Resume' })).toBeVisible();
+      // The page is not locked, so nothing moves sideways (a lock drops the scrollbar).
+      expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).toBe(overflowBefore);
+      expect((await box(upload)).x).toBe(before.x);
+      const view = page.viewportSize()!;
+      for (const name of ['Done', 'Clear all filters in this panel']) {
+        const control = await box(panel(page).getByRole('button', { name }));
+        expect(control.y, name).toBeGreaterThanOrEqual(0);
+        expect(control.y + control.height, name).toBeLessThanOrEqual(view.height);
+      }
+      await look(page, `open-1366x650-${pipeline}`);
+      // The last Stage row is reachable: the panel scrolls inside, the page does not have to move.
+      const scrollY = await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
+      await panel(page).locator('[data-filters-scroll]').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      const last = stage.getByRole('checkbox', { name: 'Phone screen cancelled' });
+      const lastBox = await box(last);
+      expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(view.height);
+      expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(scrollY);
+      // A real mouse click on Done.
+      await panel(page).getByRole('button', { name: 'Done' }).click();
+      await expect(panel(page)).toHaveCount(0);
+      await expect(button(page)).toBeFocused();
+      app.expectHealthy();
+    });
+  }
+
+  test('a double click on a chip × leaves the filter off', async ({ app, page }) => {
+    await app.goto('/candidates?status=screened,advanced');
+    await line(page).getByRole('button', { name: 'Remove filter Screened' }).dblclick();
+    await expect(page).toHaveURL(/\?status=advanced$/);
+    await expect(line(page).getByRole('button', { name: 'Remove filter Screened' })).toHaveCount(0);
+    app.expectHealthy();
+  });
+
+  test('Back pressed while a tick is on its way wins, and the next tick does not bring it back', async ({ app, page }) => {
+    await app.goto('/candidates');
+    // A second history entry with the same address, as when Candidates is opened again from the sidebar.
+    await page.getByRole('link', { name: 'Candidates', exact: true }).first().click();
+    await expect(shown(page)).toHaveText(/^\d+$/);
+    await button(page).click();
+    await panel(page).evaluate((el) => {
+      el.querySelector<HTMLInputElement>('input[data-filter-option="screened"]')!.click();
+      history.back();
+    });
+    await expect(page).toHaveURL(/\/candidates$/);
+    await expect(panel(page).locator('input[data-filter-option="screened"]')).not.toBeChecked();
+    await panel(page).locator('input[data-filter-option="advanced"]').check();
+    await expect(page).toHaveURL(/\?status=advanced$/);
+    await expect(panel(page).locator('input[data-filter-option="screened"]')).not.toBeChecked();
+    app.expectHealthy();
+  });
 
   test('open, tick across groups, close, see the chips, remove one, Clear all', async ({ app, page }, testInfo) => {
     app.db.reviewMarks.enabled = true;
@@ -87,7 +173,7 @@ test.describe('desktop', () => {
     expect(Math.abs(gap - lineBox.height - 8), `moved ${gap}px for a ${lineBox.height}px line`).toBeLessThanOrEqual(1);
 
     await page.getByRole('group', { name: /filter by review mark/i }).getByRole('button', { name: /^Not reviewed/ }).click();
-    await expect(line(page).getByRole('button', { name: 'Remove filter Not reviewed' })).toBeVisible();
+    await expect(line(page).getByRole('button', { name: 'Remove filter: Review, Not reviewed' })).toBeVisible();
     await look(page, 'applied');
     await noSideways(app);
     await auditA11y(page, testInfo, 'candidates-filters-applied', { strict: true });

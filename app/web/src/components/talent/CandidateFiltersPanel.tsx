@@ -12,16 +12,24 @@
  * and "Resume" on the right. Every option is a real checkbox with its colour square, its label word for
  * word and its count. A fieldset with a legend names each group.
  *
- * WHERE IT IS. On a wide screen the panel is `absolute` under the toolbar row, inside the page, so it
- * needs no pointer maths and no screen coordinates: its left edge is the button's `offsetLeft`, held
- * inside the row (both element pixels, so a zoomed shell changes nothing). It may scroll inside, and is
- * never taller than the window allows. Below 640px it is a bottom sheet, portalled to `<body>` so no
- * ancestor can clip it.
+ * WHERE IT IS. On a wide screen the panel is `absolute` under the toolbar row, inside the page. Its
+ * left edge is the button's `offsetLeft`, held inside the row (element pixels of the same box). Its
+ * height is capped from where it really starts: what is left of the window below its top edge, so Done
+ * and Clear all are always on screen. The page is NOT scroll-locked for it (it sits in the page; a lock
+ * would strand its lower part below the window and shift the page sideways where scrollbars take room),
+ * so it is re-measured as the page scrolls or the window resizes. Opened with less than MIN_ROOM left
+ * below it, the page scrolls the Filters button to the top of the window first, and it never goes
+ * below MIN_ROOM. Below 640px it is a bottom sheet, portalled
+ * to `<body>` so no ancestor can clip it, and that one does lock the page behind its backdrop. Crossing
+ * 640px while open closes it, rather than leave a sheet on a wide screen or a popover on a phone.
  *
  * THE POP-UP CONTRACT is `useModal`'s (the app's Dialog and SlideOver): focus moves into the panel on
  * open and back to the button on close, Escape closes, Tab stays inside. An outside press closes it too.
+ *
+ * NAMES. A checkbox is named by its label alone ("Screened"); its count is its description
+ * ("7 candidates"), so a screen reader says the word the recruiter sees first and the number after.
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from '../design/cx';
@@ -60,13 +68,34 @@ export interface CandidateFiltersPanelProps {
   activeCount: number;
   /** Clears what the panel holds. */
   onClearAll: () => void;
+  /**
+   * A new value on every committed navigation (the router's location object). A tick shown ahead of the
+   * URL is let go then, whether the URL took it or Back took it away.
+   */
+  syncToken?: unknown;
 }
 
 const SHEET_QUERY = '(max-width: 639.98px)';
 
-function useSheet(): boolean {
-  const [sheet] = useState(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(SHEET_QUERY).matches);
-  return sheet;
+/** The least height the popover gets, in element pixels; with less room below it the page scrolls it up. */
+export const MIN_ROOM = 200;
+/** The tallest it gets (36rem), in element pixels. */
+const MAX_HEIGHT = 576;
+/** Air kept between its bottom edge and the window's. */
+const GAP = 16;
+
+function sheetQuery(): MediaQueryList | null {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(SHEET_QUERY) : null;
+}
+
+/**
+ * The shell's drawn scale. `lib/drawn-scale.ts` is the app's reader of it; this reads the custom property
+ * that shell sets (`--app-zoom`) directly, so it is right both before and after that file changes. 1
+ * when the shell sets none.
+ */
+function appZoom(el: Element): number {
+  const zoom = Number.parseFloat(getComputedStyle(el).getPropertyValue('--app-zoom'));
+  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
 }
 
 function FilterIcon() {
@@ -83,6 +112,7 @@ export function CandidateFiltersButton(props: CandidateFiltersPanelProps & { row
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const name = activeCount > 0 ? `Filters, ${activeCount} active` : 'Filters';
+  const close = useCallback(() => setOpen(false), []);
   return (
     <>
       <button
@@ -112,7 +142,7 @@ export function CandidateFiltersButton(props: CandidateFiltersPanelProps & { row
           </span>
         )}
       </button>
-      {open && <FiltersPanel {...props} id={panelId} buttonRef={buttonRef} rowRef={rowRef} onClose={() => setOpen(false)} />}
+      {open && <FiltersPanel {...props} id={panelId} buttonRef={buttonRef} rowRef={rowRef} onClose={close} />}
     </>
   );
 }
@@ -128,26 +158,61 @@ function FiltersPanel({
   onClose,
   buttonRef,
   rowRef,
+  syncToken,
 }: CandidateFiltersPanelProps & {
   id: string;
   onClose: () => void;
   buttonRef: RefObject<HTMLButtonElement | null>;
   rowRef: RefObject<HTMLElement | null>;
 }) {
-  const sheet = useSheet();
+  // Decided at open. Crossing the breakpoint while open closes the panel (below).
+  const [sheet] = useState(() => sheetQuery()?.matches ?? false);
   const titleId = useId();
-  const panelRef = useModal({ open: true, onClose, returnFocusRef: buttonRef });
-  const [left, setLeft] = useState(0);
+  // The sheet covers the page and locks it; the popover sits in it and leaves it scrollable.
+  const panelRef = useModal({ open: true, onClose, returnFocusRef: buttonRef, lockScroll: sheet });
 
-  // Under the button, kept inside the row. Element pixels only: offsetLeft and widths of the same box.
+  // Popover: left edge and height, measured now and again on any scroll or resize. Written straight to
+  // the element: they follow the page, not React state, and a re-render must not reset them.
   useLayoutEffect(() => {
     if (sheet) return;
-    const button = buttonRef.current;
-    const row = rowRef.current;
-    const panel = panelRef.current;
-    if (!button || !row || !panel) return;
-    setLeft(Math.max(0, Math.min(button.offsetLeft, row.clientWidth - panel.offsetWidth)));
+    const place = (first: boolean) => {
+      const button = buttonRef.current;
+      const row = rowRef.current;
+      const panel = panelRef.current;
+      if (!button || !row || !panel) return;
+      panel.style.left = `${Math.max(0, Math.min(button.offsetLeft, row.clientWidth - panel.offsetWidth))}px`;
+      // Screen pixels below its top edge, turned into the element pixels `max-height` is written in.
+      const roomNow = () => (window.innerHeight - panel.getBoundingClientRect().top - GAP) / appZoom(panel);
+      let room = roomNow();
+      if (first && room < MIN_ROOM && typeof button.scrollIntoView === 'function') {
+        // Opened low on the page (Pipeline by role open, a short window): bring the Filters button to
+        // the top of the window, so the panel has the window's height instead of a sliver of it.
+        button.scrollIntoView({ block: 'start' });
+        room = roomNow();
+      }
+      panel.style.maxHeight = `${Math.round(Math.min(MAX_HEIGHT, Math.max(MIN_ROOM, room)))}px`;
+    };
+    place(true);
+    const again = () => place(false);
+    window.addEventListener('resize', again);
+    // Capture: the page scrolls on an element, not the window, and scroll events do not bubble.
+    document.addEventListener('scroll', again, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('resize', again);
+      document.removeEventListener('scroll', again, { capture: true });
+    };
   }, [sheet, buttonRef, rowRef, panelRef]);
+
+  // Crossing 640px while open closes it: the other shape is a different control.
+  useEffect(() => {
+    const query = sheetQuery();
+    if (!query) return;
+    const onChange = () => {
+      if (query.matches !== sheet) onClose();
+    };
+    query.addEventListener?.('change', onChange);
+    return () => query.removeEventListener?.('change', onChange);
+  }, [sheet, onClose]);
 
   // An outside press closes it. The button toggles on its own.
   useLayoutEffect(() => {
@@ -176,9 +241,9 @@ function FiltersPanel({
         'glass-modal flex flex-col focus:outline-none',
         sheet
           ? 'fixed inset-x-0 bottom-0 z-50 max-h-[85vh] rounded-b-none'
-          : 'absolute top-full z-30 mt-2 w-[min(41rem,100%)] max-h-[min(36rem,calc(100vh-10rem))]',
+          : 'absolute left-0 top-full z-30 mt-2 w-[min(41rem,100%)] max-h-[36rem]',
       )}
-      style={sheet ? { margin: 0 } : { left }}
+      style={sheet ? { margin: 0 } : undefined}
     >
       <div className={cx('flex items-center justify-between', sheet ? 'border-b border-rule px-4 py-3' : 'sr-only')}>
         <h2 id={titleId} className="text-section text-ink">
@@ -198,12 +263,12 @@ function FiltersPanel({
         )}
       </div>
 
-      <div className={cx('min-h-0 flex-1 overflow-y-auto overscroll-contain', sheet ? 'px-4 py-3' : 'px-4 py-3')}>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3" data-filters-scroll="">
         <div className={cx('grid gap-x-6 gap-y-4', sheet ? 'grid-cols-1' : 'grid-cols-2')}>
           <fieldset className={cx('min-w-0', !sheet && 'border-r border-rule pr-6')}>
             <legend className="text-label font-semibold text-ink">Stage</legend>
             {stage.map((group) => (
-              <OptionGroup key={group.id} group={group} sub sheet={sheet} />
+              <OptionGroup key={group.id} group={group} sub sheet={sheet} syncToken={syncToken} />
             ))}
           </fieldset>
           <div className="min-w-0 space-y-4">
@@ -221,13 +286,13 @@ function FiltersPanel({
                   tone: option.tone ?? 'neutral',
                 }))}
               />
-              <Options group={recommendation} sheet={sheet} />
+              <Options group={recommendation} sheet={sheet} syncToken={syncToken} />
               {assessedTotal > 0 && (
                 <p className="mt-1 text-xs text-ink-secondary">Of {assessedTotal.toLocaleString()} with a recommendation.</p>
               )}
             </fieldset>
-            {intake && <OptionGroup group={intake} sheet={sheet} />}
-            {resume && <OptionGroup group={resume} sheet={sheet} />}
+            {intake && <OptionGroup group={intake} sheet={sheet} syncToken={syncToken} />}
+            {resume && <OptionGroup group={resume} sheet={sheet} syncToken={syncToken} />}
           </div>
         </div>
       </div>
@@ -236,6 +301,7 @@ function FiltersPanel({
         <button
           type="button"
           onClick={onClearAll}
+          aria-label="Clear all filters in this panel"
           className="textlink rounded px-1 py-0.5 text-label font-medium text-[var(--c-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
         >
           Clear all
@@ -271,29 +337,62 @@ function FiltersPanel({
   );
 }
 
-function OptionGroup({ group, sub = false, sheet }: { group: FilterGroup; sub?: boolean; sheet: boolean }) {
+function OptionGroup({ group, sub = false, sheet, syncToken }: { group: FilterGroup; sub?: boolean; sheet: boolean; syncToken?: unknown }) {
   return (
     <fieldset className={cx('min-w-0', sub ? 'mt-2' : undefined)}>
       <legend className={sub ? 'text-xs font-medium text-ink-secondary' : 'text-label font-semibold text-ink'}>{group.label}</legend>
-      <Options group={group} sheet={sheet} />
+      <Options group={group} sheet={sheet} syncToken={syncToken} />
     </fieldset>
   );
 }
 
-function Options({ group, sheet }: { group: FilterGroup; sheet: boolean }) {
+/**
+ * The options to draw: the ones offered now, plus any offered earlier while this panel has been open.
+ * Unticking a phone outcome at zero stops it being offered, and its row (with focus on it) would vanish
+ * under the recruiter's hand; it stays, at its place, until the panel closes.
+ */
+function useStickyOptions(options: readonly FilterOption[]): readonly FilterOption[] {
+  const seen = useRef<readonly FilterOption[]>([]);
+  const now = new Map(options.map((option) => [option.key, option]));
+  const merged = [...options];
+  seen.current.forEach((old, index) => {
+    if (now.has(old.key)) return;
+    // After the nearest earlier option still drawn, else first.
+    let at = 0;
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const found = merged.findIndex((option) => option.key === seen.current[i]!.key);
+      if (found !== -1) {
+        at = found + 1;
+        break;
+      }
+    }
+    merged.splice(at, 0, { ...old, count: 0 });
+  });
+  useLayoutEffect(() => {
+    seen.current = merged;
+  });
+  return merged;
+}
+
+function Options({ group, sheet, syncToken }: { group: FilterGroup; sheet: boolean; syncToken?: unknown }) {
   // A tick shows at once. The router applies the URL inside a transition, so a checkbox controlled by
   // the URL alone would flip back for a moment (React restores the old value before the transition
-  // lands). Each tick is held here until the URL says the same; the URL stays the one source of truth.
+  // lands). Each tick is held here until the next URL is committed, whichever it is: the one asked for,
+  // or the one Back went to. The URL stays the one source of truth.
   const [ticked, setTicked] = useState<Readonly<Record<string, boolean>>>({});
   const selectedKey = group.selected.join(',');
-  useEffect(() => setTicked({}), [selectedKey]);
+  useEffect(() => setTicked({}), [selectedKey, syncToken]);
+  const options = useStickyOptions(group.options);
+  const baseId = useId();
   return (
     <ul className="mt-1" role="list">
-      {group.options.map((option) => {
+      {options.map((option) => {
         const checked = ticked[option.key] ?? group.selected.includes(option.key);
+        const descId = `${baseId}-${option.key}`;
         return (
           <li key={option.key}>
             <label
+              data-option-row={option.key}
               className={cx(
                 'flex cursor-pointer items-center gap-2 rounded-evidence px-0.5 text-label',
                 sheet ? 'min-h-11' : 'min-h-6 [@media(pointer:coarse)]:min-h-11',
@@ -303,6 +402,7 @@ function Options({ group, sheet }: { group: FilterGroup; sheet: boolean }) {
               <input
                 type="checkbox"
                 checked={checked}
+                aria-describedby={descId}
                 onChange={(event) => {
                   const next = event.currentTarget.checked;
                   setTicked((was) => ({ ...was, [option.key]: next }));
@@ -319,8 +419,13 @@ function Options({ group, sheet }: { group: FilterGroup; sheet: boolean }) {
                 />
               )}
               <span className="min-w-0 flex-1">{option.label}</span>
-              <span className="tabular-nums font-semibold text-ink" data-option-count={option.key}>{option.count.toLocaleString()}</span>
+              <span aria-hidden="true" className="tabular-nums font-semibold text-ink" data-option-count={option.key}>
+                {option.count.toLocaleString()}
+              </span>
             </label>
+            <span id={descId} hidden>
+              {option.count.toLocaleString()} {option.count === 1 ? 'candidate' : 'candidates'}
+            </span>
           </li>
         );
       })}

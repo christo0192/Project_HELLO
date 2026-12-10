@@ -559,6 +559,28 @@ describe('PipelineBar legend (the Candidates strip and the Filters panel bar)', 
     expect(container.querySelector('[data-pipeline-tooltip]')).not.toBeNull();
   });
 
+  it('keeps a gap and an overflow on screen when the legend is hidden or absent', () => {
+    for (const legend of ['hidden', 'none'] as const) {
+      const gap = render(<PipelineBar label={`Gap ${legend}`} total={10} segments={SEGS} legend={legend} />);
+      const named = gap.container.querySelector('[data-pipeline-discrepancy]') as HTMLElement;
+      expect(named, legend).not.toBeNull();
+      expect(named.className).not.toContain('sr-only');
+      expect(within(named).getByText('Unaccounted')).toBeVisible();
+      expect(named.querySelector('[data-segment-value="__remainder"]')?.textContent).toBe('2');
+      gap.unmount();
+      const over = render(<PipelineBar label={`Over ${legend}`} total={6} segments={SEGS} legend={legend} />);
+      const said = over.container.querySelector('[data-pipeline-discrepancy]') as HTMLElement;
+      expect(within(said).getByText('Figures disagree, over by')).toBeInTheDocument();
+      expect(said.querySelector('[data-segment-value="__overflow"]')?.textContent).toBe('2');
+      over.unmount();
+    }
+    // Shown legend: the entries stay inside it, as before, and nothing extra is drawn.
+    const shown = render(<PipelineBar label="Gap shown" total={10} segments={SEGS} />);
+    expect(shown.container.querySelector('[data-pipeline-discrepancy]')).toBeNull();
+    expect(within(screen.getByRole('list', { name: 'Gap shown' })).getByText('Unaccounted')).toBeInTheDocument();
+    shown.unmount();
+  });
+
   it('draws a thinner track when slim, with the same segments', () => {
     const { container } = render(<PipelineBar label="Slim" total={8} segments={SEGS} size="slim" />);
     const track = container.querySelector('[data-pipeline-track]')!;

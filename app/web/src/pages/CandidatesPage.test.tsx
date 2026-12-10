@@ -636,8 +636,43 @@ describe('CandidatesPage', () => {
     expect(within(group).getByText('Of 2 with a recommendation.')).toBeInTheDocument();
     expect(optionCount('AI recommendation', 'advance')).toBe('1');
     expect(optionCount('AI recommendation', 'reject')).toBe('1');
-    // 1 + 1 against a denominator of 2: the bar in the panel draws both and nothing unaccounted.
+    // 1 + 1 against a denominator of 2 leaves nothing unaccounted. Measured against all three, the
+    // panel's bar would name a remainder of 1, on screen.
+    expect(group.querySelector('[data-segment-value="__remainder"]')).toBeNull();
+    expect(within(group).queryByText('Unaccounted')).not.toBeInTheDocument();
     expect(group.querySelectorAll('[data-pipeline-segment]')).toHaveLength(2);
+  });
+
+  it('names a recommendation it has no option for, in the panel, rather than rescale the bar', async () => {
+    // Counted in "Of N with a recommendation." but not Select, Borderline or Reject: the bar must say
+    // so, never stretch the three it knows over the whole.
+    mockApi.listCandidates.mockResolvedValue([
+      ...CANDIDATES,
+      { ...mockCandidate, id: 'c-odd', name: 'Odd Olu', status: 'screened', latest_recommendation: 'maybe', latest_score: 50 },
+    ]);
+    renderPage();
+    await screen.findByText('Odd Olu');
+    const group = filterGroup('AI recommendation');
+    expect(within(group).getByText('Of 3 with a recommendation.')).toBeInTheDocument();
+    const named = group.querySelector('[data-pipeline-discrepancy]') as HTMLElement;
+    expect(named).not.toBeNull();
+    expect(named.className).not.toContain('sr-only');
+    expect(within(named).getByText('Unaccounted')).toBeInTheDocument();
+    expect(named.querySelector('[data-segment-value="__remainder"]')?.textContent).toBe('1');
+  });
+
+  it('names a status the strip has no segment for, on screen, under the strip', async () => {
+    mockApi.listCandidates.mockResolvedValue([
+      ...CANDIDATES,
+      { ...mockCandidate, id: 'c-odd', name: 'Odd Olu', status: 'archived_somehow' },
+    ]);
+    renderPage();
+    await screen.findByText('Odd Olu');
+    const strip = document.querySelector('[data-status-strip]') as HTMLElement;
+    const named = strip.querySelector('[data-pipeline-discrepancy]') as HTMLElement;
+    expect(named).not.toBeNull();
+    expect(named.className).not.toContain('sr-only');
+    expect(named.querySelector('[data-segment-value="__remainder"]')?.textContent).toBe('1');
   });
 
   it('keeps the recommendation filter REACHABLE with nothing assessed yet', async () => {

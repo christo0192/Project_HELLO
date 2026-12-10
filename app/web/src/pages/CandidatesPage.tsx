@@ -48,9 +48,10 @@
  * lives in the candidate-list panel header, next to the rows it filters.
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+import type { NavigateOptions } from "react-router-dom";
 import { api, ApiError } from "../api";
 import {
   candidateMatchesJobState,
@@ -347,35 +348,66 @@ function NextActionCell({
 
 export function CandidatesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { search: listSearch } = useLocation();
+  const location = useLocation();
+  const listSearch = location.search;
+  const navigationType = useNavigationType();
   const filters = parseCandidateFilters(searchParams);
   const filterKey = buildCandidateSearch(filters).toString();
   const { roleId, jobId: urlJobId } = filters;
   const view = parseCandidateListView(searchParams);
-  // Read through a ref: the filter callbacks below are memoised on the filters
-  // alone, and a stale closure would put back the size the reader just changed.
-  const viewRef = useRef(view);
-  viewRef.current = view;
   /**
-   * The URL the next filter change builds on. The router applies a navigation inside a transition, so
-   * for a moment after a change `searchParams` still holds the URL before it. The Filters panel stays
-   * open while ticks apply, and two quick ticks would each start from that old URL, the second dropping
-   * the first. So the URL last asked for is kept until the router has moved on: while the committed
-   * URL is still one this page wrote on the way to it, the change builds on the one asked for; any
-   * other URL (Back, a link) means someone else navigated, and that URL wins.
+   * EVERY WRITE TO THE URL GOES THROUGH `writeSearch`, and builds on the URL last asked for.
+   *
+   * The router applies a navigation inside a transition, so for a moment after a change `searchParams`
+   * still holds the URL before it. The Filters panel stays open while ticks apply, and a change built on
+   * that old URL would drop the one before it (two quick ticks, or a tick then a sort, a page, a search
+   * commit, a reset). So the URL last asked for is kept until the router has caught up, and every writer
+   * starts from it. It is let go on the next committed navigation (in a layout effect, never during
+   * render, so a render React throws away cannot touch it) unless that is one of this page's own URLs on
+   * the way to the one asked for: the one asked for has landed, or Back / Forward (POP) or a link took
+   * the page somewhere else, and then the committed URL wins. A navigation is told by the location
+   * OBJECT, not its key or its URL: Back to the entry the tick left from has the same URL and key as
+   * before, but is a new location.
    */
-  const committedSearch = searchParams.toString();
-  const askedRef = useRef<{ next: URLSearchParams; via: Set<string> } | null>(null);
-  if (askedRef.current && askedRef.current.next.toString() === committedSearch) askedRef.current = null;
-  if (askedRef.current && !askedRef.current.via.has(committedSearch)) askedRef.current = null;
   const committedRef = useRef(searchParams);
-  committedRef.current = searchParams;
+  const locationRef = useRef(location);
+  const askedRef = useRef<{ next: string; via: Set<string>; from: typeof location } | null>(null);
+  useLayoutEffect(() => {
+    committedRef.current = searchParams;
+    locationRef.current = location;
+    const asked = askedRef.current;
+    if (!asked || location === asked.from) return;
+    const now = searchParams.toString();
+    const onTheWay = navigationType !== "POP" && now !== asked.next && asked.via.has(now);
+    if (!onTheWay) askedRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location]);
+  const writeSearch = useCallback(
+    (build: (base: URLSearchParams) => URLSearchParams, options?: NavigateOptions) => {
+      const asked = askedRef.current;
+      const committedNow = committedRef.current.toString();
+      const base = asked ? new URLSearchParams(asked.next) : new URLSearchParams(committedNow);
+      const next = build(base);
+      const via = new Set(asked ? asked.via : []);
+      via.add(committedNow);
+      via.add(base.toString());
+      askedRef.current = { next: next.toString(), via, from: asked ? asked.from : locationRef.current };
+      setSearchParams(next, options);
+    },
+    [setSearchParams],
+  );
   /**
-   * A filter's URL. A new filter is a new list, so the page goes back to 1; the
-   * rows per page and the sort are the reader's own and carry over.
+   * A filter's URL, from a base URL. A new filter is a new list, so the page goes back to 1; the rows per
+   * page and the sort are the reader's own and carry over.
    */
-  const searchFor = (next: CandidateFilters): URLSearchParams =>
-    applyCandidateListView(buildCandidateSearch(next), { ...viewRef.current, page: 1 });
+  const withFilters = (
+    base: URLSearchParams,
+    change: Partial<CandidateFilters> | ((current: CandidateFilters) => Partial<CandidateFilters>),
+  ): URLSearchParams => {
+    const current = parseCandidateFilters(base);
+    const next = { ...current, ...(typeof change === "function" ? change(current) : change) };
+    return applyCandidateListView(buildCandidateSearch(next), { ...parseCandidateListView(base), page: 1 });
+  };
 
   /**
    * The search box. `draft` is what is typed; the URL (`filters.query`) is
@@ -400,11 +432,11 @@ export function CandidatesPage() {
     if (next === filters.query) return;
     const t = window.setTimeout(() => {
       committed.current = next;
-      setSearchParams(searchFor({ ...filters, query: next }), { replace: true });
+      writeSearch((base) => withFilters(base, { query: next }), { replace: true });
     }, SEARCH_COMMIT_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, filterKey, setSearchParams]);
+  }, [draft, filterKey, writeSearch]);
 
   const [roles, setRoles] = useState<Role[]>([]);
   const [rawCandidates, setCandidates] = useState<Candidate[] | null>(null);
@@ -548,20 +580,12 @@ export function CandidatesPage() {
   // Every mutation rebuilds the full filter set from the current URL so no
   // dimension (status / recommendation / resume review / intake / assessed /
   // role) is dropped.
-  // Built on the URL last asked for (see `askedRef`), not the one of the last render.
+  // Built on the URL last asked for (see `writeSearch`), not the one of the last render.
   const applyFilters = useCallback(
-    (next: Partial<CandidateFilters> | ((current: CandidateFilters) => Partial<CandidateFilters>)) => {
-      const asked = askedRef.current;
-      const base = asked ? asked.next : committedRef.current;
-      const current = parseCandidateFilters(base);
-      const nextParams = searchFor({ ...current, ...(typeof next === "function" ? next(current) : next) });
-      const via = new Set(asked ? asked.via : [committedRef.current.toString()]);
-      via.add(base.toString());
-      askedRef.current = { next: nextParams, via };
-      setSearchParams(nextParams);
-    },
+    (next: Partial<CandidateFilters> | ((current: CandidateFilters) => Partial<CandidateFilters>)) =>
+      writeSearch((base) => withFilters(base, next)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [setSearchParams],
+    [writeSearch],
   );
 
   const toggleFromList = (list: string[], value: string) =>
@@ -590,6 +614,28 @@ export function CandidatesPage() {
     [applyFilters],
   );
 
+  // A chip's × REMOVES, never toggles: a second press on it (a double click, or one made before the
+  // first has landed) must not put the filter back.
+  const removeStatus = useCallback(
+    (status: string) => applyFilters((current) => ({ statuses: current.statuses.filter((v) => v !== status) })),
+    [applyFilters],
+  );
+  const removeRecommendation = useCallback(
+    (rec: string) =>
+      applyFilters((current) => ({ recommendations: current.recommendations.filter((v) => v !== rec) })),
+    [applyFilters],
+  );
+  const removeResumeReview = useCallback(
+    (value: string) =>
+      applyFilters((current) => ({ resumeReview: current.resumeReview.filter((v) => v !== value) })),
+    [applyFilters],
+  );
+  const removeIntakeType = useCallback(
+    (value: string) =>
+      applyFilters((current) => ({ intakeType: current.intakeType.filter((v) => v !== value) })),
+    [applyFilters],
+  );
+
   const setJobState = useCallback(
     (next: "all" | "active" | "paused") => applyFilters({ jobState: next === "all" ? null : next }),
     [applyFilters],
@@ -613,6 +659,18 @@ export function CandidatesPage() {
     () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [] }),
     [applyFilters],
   );
+
+  /**
+   * Where the keyboard should be after a chip or "Clear all" on the Active filters line goes: a chip's
+   * remove button (by name) or, null, the Filters button. A cleared role reloads the list and takes the
+   * whole row away for a moment; focus would fall to the page. This puts it back once the row is drawn
+   * again. `undefined`: nothing to keep.
+   */
+  const focusWantRef = useRef<{ name: string | null; reloads: boolean; sawReload: boolean } | undefined>(undefined);
+  /** `reloads`: the change takes the role off, so the list reloads and the row goes away for a moment. */
+  const keepFocus = useCallback((name: string | null, reloads = false) => {
+    focusWantRef.current = { name, reloads, sawReload: false };
+  }, []);
 
   // Picking a job clears any `?role=` (the dropdown no longer offers roles);
   // "All jobs" clears both.
@@ -658,9 +716,9 @@ export function CandidatesPage() {
     filters.jobState !== null && rolesSettled && rawCandidates !== null && rawCandidates.length > 0 && !statusesAvailable;
   useEffect(() => {
     if (!dropUnusableScope) return;
-    setSearchParams(searchFor({ ...filters, jobState: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { jobState: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dropUnusableScope, filterKey, setSearchParams]);
+  }, [dropUnusableScope, filterKey, writeSearch]);
 
   // THE ASHBY JOB DROPDOWN (owner request 2026-12-07). One role can be mapped
   // to several Ashby jobs, so the dropdown lists JOBS and filters the loaded
@@ -705,17 +763,17 @@ export function CandidatesPage() {
   const dropUnusableJob = urlJobId !== null && roleMode;
   useEffect(() => {
     if (!dropUnusableJob) return;
-    setSearchParams(searchFor({ ...filters, jobId: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { jobId: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dropUnusableJob, filterKey, setSearchParams]);
+  }, [dropUnusableJob, filterKey, writeSearch]);
   // A job not among the options falls back to "All jobs": only once the jobs
   // have loaded, never because the read failed.
   const resetJob = jobMode && shouldResetRoleFilter(urlJobId, jobsLoaded, jobOptions);
   useEffect(() => {
     if (!resetJob) return;
-    setSearchParams(searchFor({ ...filters, jobId: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { jobId: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetJob, filterKey, setSearchParams]);
+  }, [resetJob, filterKey, writeSearch]);
   /** The loaded rows inside the chosen job (all of them with none). Client-side only. */
   const jobScoped = useMemo(() => {
     if (!rawCandidates) return null;
@@ -751,25 +809,31 @@ export function CandidatesPage() {
   const resetRole = shouldResetRoleFilter(roleId, rolesLoaded, roleOptions);
   useEffect(() => {
     if (!resetRole) return;
-    setSearchParams(searchFor({ ...filters, roleId: null }), { replace: true });
+    writeSearch((base) => withFilters(base, { roleId: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetRole, filterKey, setSearchParams]);
+  }, [resetRole, filterKey, writeSearch]);
 
-  const clearFilters = useCallback(() => {
-    setSearchParams(searchFor(EMPTY_CANDIDATE_FILTERS));
+  // Every filter off, the review choice too (it is not in EMPTY_CANDIDATE_FILTERS, so this is built from
+  // nothing, not merged onto the base); the rows per page and the sort are kept.
+  const clearFilters = useCallback(
+    () =>
+      writeSearch((base) =>
+        applyCandidateListView(buildCandidateSearch(EMPTY_CANDIDATE_FILTERS), { ...parseCandidateListView(base), page: 1 }),
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, setSearchParams]);
+    [writeSearch],
+  );
 
   /** Clear the search now (no debounce) and keep the cursor in the box. */
   const clearSearch = useCallback(() => {
     setDraft("");
     committed.current = "";
     if (filters.query) {
-      setSearchParams(searchFor({ ...filters, query: "" }), { replace: true });
+      writeSearch((base) => withFilters(base, { query: "" }), { replace: true });
     }
     searchInputRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, setSearchParams]);
+  }, [filterKey, writeSearch]);
 
   // 0171: the review filter shows only when the API answered review states for the rows (an older API, or
   // a failed marks read, leaves them off); a `review` in the URL then filters nothing.
@@ -818,7 +882,14 @@ export function CandidatesPage() {
    * count only and never echoes the query.
    */
   const [searchAnnouncement, setSearchAnnouncement] = useState("");
-  const searchResultCount = candidates && filters.query ? visible.length : null;
+  // Said after a search AND after any filter change (a tick in the Filters panel, a chip, a Clear all):
+  // the list changes out of sight of a screen reader either way. Not on first load.
+  const firstFilterKey = useRef(filterKey);
+  const [filtersChanged, setFiltersChanged] = useState(false);
+  useEffect(() => {
+    if (filterKey !== firstFilterKey.current) setFiltersChanged(true);
+  }, [filterKey]);
+  const searchResultCount = candidates && (filters.query || filtersChanged) ? visible.length : null;
   useEffect(() => {
     if (searchResultCount === null) {
       setSearchAnnouncement("");
@@ -828,9 +899,35 @@ export function CandidatesPage() {
       searchResultCount === 0
         ? "No candidates match"
         : `${searchResultCount} ${searchResultCount === 1 ? "candidate matches" : "candidates match"}`;
+    // Emptied first, so the same count after a different filter is still announced.
+    setSearchAnnouncement("");
     const t = window.setTimeout(() => setSearchAnnouncement(next), 400);
     return () => window.clearTimeout(t);
-  }, [searchResultCount]);
+  }, [searchResultCount, filterKey]);
+
+  // Puts the keyboard back where a chip or "Clear all" left it (see `keepFocus`), once the row is drawn
+  // again after a reload. Runs after every commit; done when the URL asked for has landed, the list is
+  // drawn and focus is on something real.
+  useLayoutEffect(() => {
+    const want = focusWantRef.current;
+    if (want === undefined) return;
+    if (candidates === null) want.sawReload = true;
+    const settled = candidates !== null && askedRef.current === null && (!want.reloads || want.sawReload);
+    const active = document.activeElement;
+    const lost = !active || active === document.body || active === document.documentElement;
+    if (lost) {
+      const chip = want.name
+        ? Array.from(document.querySelectorAll<HTMLElement>("[data-active-filters] [data-chip-remove]")).find(
+            (el) => el.getAttribute("aria-label") === want.name,
+          )
+        : undefined;
+      const target = chip ?? filterRowRef.current?.querySelector<HTMLElement>("[data-filters-button]") ?? null;
+      target?.focus();
+      if (target && settled) focusWantRef.current = undefined;
+      return;
+    }
+    if (settled) focusWantRef.current = undefined;
+  });
 
   /**
    * The order the view asks for. Asking for the arrivals, by filter or search, is
@@ -855,8 +952,13 @@ export function CandidatesPage() {
     page: view.page,
     pageSize: view.size,
     onChange: (next) => {
-      setSearchParams(
-        applyCandidateListView(buildCandidateSearch(filters), { ...view, page: next.page, size: next.pageSize }),
+      writeSearch(
+        (base) =>
+          applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), {
+            ...parseCandidateListView(base),
+            page: next.page,
+            size: next.pageSize,
+          }),
         { replace: true },
       );
       tableTopRef.current?.scrollIntoView?.({ block: "start" });
@@ -865,15 +967,19 @@ export function CandidatesPage() {
 
   /** One press orders the column, the next flips it, the third hands it back. */
   const toggleSort = (key: CandidateSortKey) => {
-    const next: Pick<CandidateListView, "sort" | "dir"> =
-      view.sort !== key
-        ? { sort: key, dir: "desc" }
-        : view.dir === "desc"
-          ? { sort: key, dir: "asc" }
-          : { sort: null, dir: DEFAULT_CANDIDATE_VIEW.dir };
-    setSearchParams(applyCandidateListView(buildCandidateSearch(filters), { ...view, ...next, page: 1 }), {
-      replace: true,
-    });
+    writeSearch(
+      (base) => {
+        const from = parseCandidateListView(base);
+        const next: Pick<CandidateListView, "sort" | "dir"> =
+          from.sort !== key
+            ? { sort: key, dir: "desc" }
+            : from.dir === "desc"
+              ? { sort: key, dir: "asc" }
+              : { sort: null, dir: DEFAULT_CANDIDATE_VIEW.dir };
+        return applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), { ...from, ...next, page: 1 });
+      },
+      { replace: true },
+    );
   };
 
   // One reading of the clock per render: every row's age is measured from it.
@@ -1153,6 +1259,7 @@ export function CandidatesPage() {
             )}
             <CandidateFiltersButton
               rowRef={filterRowRef}
+              syncToken={location}
               activeCount={panelFilterCount(filters)}
               onClearAll={clearPanelFilters}
               stage={STATUS_STAGE_GROUPS.map((group) => ({
@@ -1208,70 +1315,83 @@ export function CandidatesPage() {
             <span className="font-medium">Active filters:</span>
             {filters.query && (
               <FilterChip
+                keepFocus={keepFocus}
                 label={`Search: “${filters.query}”`}
                 onRemove={() => applyFilters({ query: "" })}
               />
             )}
             {jobStateLabel && (
               <FilterChip
+                keepFocus={keepFocus}
                 label={`Ashby jobs: ${jobStateLabel}`}
                 onRemove={() => applyFilters({ jobState: null })}
               />
             )}
             {review && (
               <FilterChip
+                keepFocus={keepFocus}
                 label={review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}
+                // The chip says what the picture shows; its button still says which group it clears.
+                removeLabel={`Remove filter: Review, ${review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}`}
                 onRemove={() => applyFilters({ review: null })}
               />
             )}
             {selectedJob && (
               <FilterChip
+                keepFocus={keepFocus}
                 label={`Job: ${selectedJob.label}`}
                 onRemove={() => applyFilters({ jobId: null })}
               />
             )}
             {roleTitle && (
               <FilterChip
+                keepFocus={(name) => keepFocus(name, true)}
                 label={`Role: ${roleTitle}`}
                 onRemove={() => setRole("")}
               />
             )}
             {filters.statuses.map((s) => (
               <FilterChip
+                keepFocus={keepFocus}
                 key={s}
                 label={candidateStatusLabel(s)}
-                onRemove={() => toggleStatus(s)}
+                onRemove={() => removeStatus(s)}
               />
             ))}
             {filters.recommendations.map((r) => (
               <FilterChip
+                keepFocus={keepFocus}
                 key={r}
                 label={`Rec: ${recommendationLabel(r)}`}
-                onRemove={() => toggleRecommendation(r)}
+                onRemove={() => removeRecommendation(r)}
               />
             ))}
             {filters.intakeType.map((t) => (
               <FilterChip
+                keepFocus={keepFocus}
                 key={t}
                 label={`Intake: ${intakeTypeLabel(t) ?? t}`}
-                onRemove={() => toggleIntakeType(t)}
+                onRemove={() => removeIntakeType(t)}
               />
             ))}
             {filters.resumeReview.map((r) => (
               <FilterChip
+                keepFocus={keepFocus}
                 key={r}
                 label={resumeReviewLabel(r) ?? r}
-                onRemove={() => toggleResumeReview(r)}
+                onRemove={() => removeResumeReview(r)}
               />
             ))}
             {filters.arriving && (
               <FilterChip
+                keepFocus={keepFocus}
                 label="Arriving from Ashby"
                 onRemove={() => applyFilters({ arriving: false })}
               />
             )}
             {filters.assessed && (
               <FilterChip
+                keepFocus={keepFocus}
                 label="Assessed"
                 onRemove={() => applyFilters({ assessed: false })}
               />
@@ -1280,8 +1400,10 @@ export function CandidatesPage() {
               type="button"
               onClick={() => {
                 clearFilters();
-                // The line goes away with every chip on it: the keyboard lands on the Filters button.
+                // The line goes away with every chip on it: the keyboard lands on the Filters button,
+                // and is put back there if a reload (a cleared role) takes the row away for a moment.
                 filterRowRef.current?.querySelector<HTMLElement>("[data-filters-button]")?.focus();
+                keepFocus(null, roleId !== null);
               }}
               className="textlink rounded px-1.5 py-0.5 font-medium text-[var(--c-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
             >
@@ -1641,10 +1763,16 @@ const SEARCH_COMMIT_MS = 200;
 
 function FilterChip({
   label,
+  removeLabel,
   onRemove,
+  keepFocus,
 }: {
   label: string;
+  /** The remove button's name, when it must say more than "Remove filter <label>". */
+  removeLabel?: string;
   onRemove: () => void;
+  /** Keeps the keyboard on this element (a chip's button name, or null for the Filters button). */
+  keepFocus: (name: string | null) => void;
 }) {
   return (
     <span className="inline-flex items-center gap-1 rounded-chip bg-[var(--c-border-light)] px-2 py-0.5 text-xs text-[var(--c-ink-secondary)]">
@@ -1659,11 +1787,13 @@ function FilterChip({
             event.currentTarget.closest("[data-active-filters]")?.querySelectorAll<HTMLElement>("[data-chip-remove]") ?? [],
           );
           const at = chips.indexOf(event.currentTarget);
-          const next = chips[at + 1] ?? chips[at - 1] ?? document.querySelector<HTMLElement>("[data-filters-button]");
+          const nextChip = chips[at + 1] ?? chips[at - 1] ?? null;
+          const next = nextChip ?? document.querySelector<HTMLElement>("[data-filters-button]");
           onRemove();
           next?.focus();
+          keepFocus(nextChip?.getAttribute("aria-label") ?? null);
         }}
-        aria-label={`Remove filter ${label}`}
+        aria-label={removeLabel ?? `Remove filter ${label}`}
         className="rounded-evidence px-1 text-[var(--c-ink-secondary)] hover:text-[var(--c-ink)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
       >
         ×
