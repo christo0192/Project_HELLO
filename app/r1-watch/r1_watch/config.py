@@ -47,6 +47,16 @@ class Settings:
     face_workers: int = 2
     #: exit anyway when /live has been unreadable this long with nothing running
     live_unreadable_exit_s: float = 3600.0
+    #: identity engines (task B2): on = built in (ready waits for them), off = not built
+    identity: bool = True
+    #: which speaker model pb_identity_voice uses until the evaluation picks one
+    voice_engine: str = "ecapa"
+    #: temporary capture of the candidate's own H.264 (design 1.3)
+    capture_dir: str = "/tmp/r1-watch-capture"
+    capture_call_mb: int = 768
+    capture_total_mb: int = 4096
+    capture_min_free_mb: int = 1024
+    capture_hold_s: float = 10800.0
 
 
 def _url_ok(url: str, *, allow_loopback_http: bool) -> bool:
@@ -117,6 +127,13 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     model_dir = env.get("R1_WATCH_MODEL_DIR", "/app/models")
     workers_raw = env.get("R1_WATCH_FACE_WORKERS", "2")
     workers = int(workers_raw) if workers_raw.isdigit() and 1 <= int(workers_raw) <= 8 else 2
+    identity_raw = env.get("R1_WATCH_IDENTITY", "on").strip().lower()
+    if identity_raw not in ("on", "off"):
+        raise ConfigError("invalid_identity_switch")
+    voice_engine = env.get("R1_WATCH_VOICE_ENGINE", "ecapa").strip().lower()
+    if voice_engine not in ("ecapa", "redimnet2"):
+        raise ConfigError("invalid_voice_engine")
+    capture_dir = env.get("R1_WATCH_CAPTURE_DIR", "/tmp/r1-watch-capture").strip() or "/tmp/r1-watch-capture"
     return Settings(
         recall_key=recall_key,
         service_secret=service,
@@ -128,7 +145,23 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         build=build,
         model_dir=model_dir,
         face_workers=workers,
+        identity=identity_raw == "on",
+        voice_engine=voice_engine,
+        capture_dir=capture_dir,
+        capture_call_mb=_int_setting(env, "R1_WATCH_CAPTURE_CALL_MB", 768, 16, 8192),
+        capture_total_mb=_int_setting(env, "R1_WATCH_CAPTURE_TOTAL_MB", 4096, 64, 65536),
+        capture_min_free_mb=_int_setting(env, "R1_WATCH_CAPTURE_MIN_FREE_MB", 1024, 0, 65536),
+        capture_hold_s=float(_int_setting(env, "R1_WATCH_CAPTURE_HOLD_S", 10800, 0, 86400)),
     )
+
+
+def _int_setting(env: Mapping[str, str], name: str, default: int, lo: int, hi: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    if not raw.isdigit() or not lo <= int(raw) <= hi:
+        raise ConfigError("invalid_" + name.lower().removeprefix("r1_watch_"))
+    return int(raw)
 
 
 def upload_url_allowed(url: str, allowed_hosts: frozenset[str]) -> bool:

@@ -10,7 +10,9 @@ the bot id is taken from the first message and the section-7 default rules apply
 Each output line is one finished episode: ``{"rule_id", "participant_role", "started_ms",
 "ended_ms", "measured", "stills"}``. With ``--fake-engines`` the fake decoder and analyser are used
 (for fake-codec folders and tests); otherwise PyAV, MediaPipe and Silero must be installed and the
-models present in ``--model-dir``.
+models present in ``--model-dir``. The identity engines run when their files are there:
+AuraFace-v1 ``glintr100.onnx`` and the exported speaker model named by ``--voice-engine``
+(``ecapa`` or ``redimnet2``), so the same folder can be replayed once per voice engine.
 
 The wall clock is the media clock during a replay, so the stale rule never fires on old captures.
 """
@@ -56,12 +58,15 @@ def _bind_for(folder: Path, first: Mapping[str, Any] | None) -> BindInfo:
     )
 
 
-def make_deps(fake: bool, model_dir: str) -> PipelineDeps:
+def make_deps(fake: bool, model_dir: str, voice_engine: str = "ecapa") -> PipelineDeps:
     if fake:
         from r1_watch.testing import (
+            FakeCropper,
             FakeDecoder,
             FakeFaceAnalyser,
+            FakeFaceEmbedder,
             FakeStillEncoder,
+            FakeVoiceEmbedder,
             fake_vad,
         )
 
@@ -71,8 +76,14 @@ def make_deps(fake: bool, model_dir: str) -> PipelineDeps:
             decoder_factory=FakeDecoder,
             still_encoder=FakeStillEncoder(),
             analysis_timeout_s=5.0,
+            voice_embedder=FakeVoiceEmbedder(),
+            face_embedder=FakeFaceEmbedder(),
+            face_cropper=FakeCropper(),
+            voice_engine_word="fake",
         )
     from r1_watch.engines.face import MediaPipeFaceAnalyser
+    from r1_watch.engines.face_id import AURAFACE_FILE, AlignedCropper, AuraFaceEmbedder
+    from r1_watch.engines.voice import OnnxVoiceEmbedder, model_files
     from r1_watch.media import pyav_decoder_factory
     from r1_watch.stills import JpegStillEncoder
     from r1_watch.vad import SileroVad
@@ -83,6 +94,11 @@ def make_deps(fake: bool, model_dir: str) -> PipelineDeps:
         decoder_factory=pyav_decoder_factory,
         still_encoder=JpegStillEncoder(),
         analysis_timeout_s=30.0,
+        # identity engines run when their model files are present (the evaluation compares engines)
+        face_embedder=AuraFaceEmbedder(model_dir) if (Path(model_dir) / AURAFACE_FILE).is_file() else None,
+        face_cropper=AlignedCropper(),
+        voice_embedder=OnnxVoiceEmbedder(model_dir, voice_engine) if (Path(model_dir) / model_files(voice_engine)[0]).is_file() else None,
+        voice_engine_word=voice_engine,
     )
 
 
@@ -144,11 +160,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out")
     parser.add_argument("--fake-engines", action="store_true")
     parser.add_argument("--model-dir", default=str(Path(__file__).resolve().parents[1] / "models"))
+    parser.add_argument("--voice-engine", default="ecapa", choices=("ecapa", "redimnet2"))
     args = parser.parse_args(argv)
     folder = Path(args.folder)
     lines = [json.loads(line) for line in (folder / "messages.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     bind = _bind_for(folder, lines[0] if lines else None)
-    deps = make_deps(args.fake_engines, args.model_dir)
+    deps = make_deps(args.fake_engines, args.model_dir, args.voice_engine)
     try:
         rows = replay(lines, bind, deps)
     finally:

@@ -34,6 +34,7 @@ LEFT_EYE = {"outer": 263, "inner": 362, "upper": 386, "lower": 374, "ear": (362,
 IRIS_CENTRES = (468, 473)
 LIP_UPPER, LIP_LOWER, LIP_LEFT, LIP_RIGHT = 13, 14, 61, 291
 FOREHEAD, CHIN = 10, 152
+NOSE_TIP = 1
 
 
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -107,6 +108,27 @@ def landmark_measures(points: Sequence[tuple[float, float]], to_src: float) -> d
         "lip_open": lip_open,
         "height_px": height_px,
     }
+
+
+def kps5(points: Sequence[tuple[float, float]]) -> list[tuple[float, float]] | None:
+    """The five ArcFace alignment points from the 478 landmarks (analysed pixels).
+
+    Eye centres are the midpoints of the eye corners (not the irises, which move with the gaze);
+    then the nose tip and the two mouth corners. Order: image-left eye (the subject's right,
+    landmarks 33/133), image-right eye (263/362), nose tip (1), image-left mouth corner (61),
+    image-right mouth corner (291).
+    """
+    if len(points) < 478:
+        return None
+    r_outer, r_inner = points[RIGHT_EYE["outer"]], points[RIGHT_EYE["inner"]]
+    l_outer, l_inner = points[LEFT_EYE["outer"]], points[LEFT_EYE["inner"]]
+    return [
+        ((r_outer[0] + r_inner[0]) / 2, (r_outer[1] + r_inner[1]) / 2),
+        ((l_outer[0] + l_inner[0]) / 2, (l_outer[1] + l_inner[1]) / 2),
+        points[NOSE_TIP],
+        points[LIP_LEFT],
+        points[LIP_RIGHT],
+    ]
 
 
 def box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
@@ -242,6 +264,12 @@ class MediaPipeFaceAnalyser:
             pts = [(p.x * aw, p.y * ah) for p in lms]
             xs, ys = [p[0] for p in pts], [p[1] for p in pts]
             measures: dict[str, Any] = dict(landmark_measures(pts, to_src))
+            five = kps5(pts)
+            if five is not None:
+                kps: list[float] = []
+                for x, y in five:
+                    kps += [(off_x + x * to_src) / frame.width, (off_y + y * to_src) / frame.height]
+                measures["kps"] = tuple(kps)
             if i < len(matrices):
                 yaw, pitch, roll = euler_from_matrix(matrices[i])
                 measures.update(yaw=yaw, pitch=pitch, roll=roll)
@@ -268,6 +296,7 @@ class MediaPipeFaceAnalyser:
                     eye_px=m.get("eye_px"),
                     ear=m.get("ear"),
                     lip_open=m.get("lip_open"),
+                    kps=m.get("kps"),
                 )
             )
         if crop_box is not None:

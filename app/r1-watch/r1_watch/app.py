@@ -15,6 +15,7 @@ import threading
 
 from aiohttp import web
 
+from .capture import CaptureStore
 from .config import ConfigError, Settings, load_settings
 from .contracts import BindInfo
 from .engines import AnalysisPool, EngineSet
@@ -24,6 +25,39 @@ from .server import Watcher
 
 EXIT_CONFIG = 78
 ENGINE_LOAD_ATTEMPTS = 3
+KNOWN_LOAD_ERRORS = (
+    "vad_model_missing",
+    "face_model_missing",
+    "vad_model_unexpected_inputs",
+    "face_id_model_missing",
+    "face_id_model_unexpected_inputs",
+    "face_id_model_unexpected_outputs",
+    "voice_model_missing",
+    "voice_sidecar_invalid",
+    "voice_model_unexpected_inputs",
+    "voice_feature_shape",
+)
+
+
+def load_identity_engines(settings: Settings, engines: EngineSet) -> None:
+    """``pb_identity_face`` (AuraFace) and ``pb_identity_voice`` (the configured speaker model),
+    each loaded and warmed up once; shared read-only by every call (ORT ``run`` is thread-safe)."""
+    from .engines.face_id import AlignedCropper, AuraFaceEmbedder
+    from .engines.voice import OnnxVoiceEmbedder
+
+    if engines.face_embedder is None:
+        face = AuraFaceEmbedder(settings.model_dir)
+        face.warm_up()
+        engines.face_embedder = face
+        engines.face_cropper = AlignedCropper()
+        engines.pb_identity_face_ready = True
+    if engines.voice_embedder is None:
+        voice = OnnxVoiceEmbedder(settings.model_dir, settings.voice_engine)
+        voice.warm_up()
+        engines.voice_embedder = voice
+        engines.voice_engine = settings.voice_engine
+        engines.pb_identity_voice_ready = True
+    log.info("r1_watch_identity_engines", voice=engines.voice_engine)
 
 
 def load_engines(settings: Settings, engines: EngineSet) -> None:
@@ -46,14 +80,12 @@ def load_engines(settings: Settings, engines: EngineSet) -> None:
                     analysers.append(analyser)
                 engines.face_pool = AnalysisPool(analysers)
                 engines.pb_face_ready = True
+            if engines.identity_built:
+                load_identity_engines(settings, engines)
             log.info("r1_watch_engines_ready", attempt=attempt, face_workers=settings.face_workers)
             return
         except Exception as exc:  # noqa: BLE001 - the word is logged, never the text
-            word = (
-                str(exc)
-                if str(exc) in ("vad_model_missing", "face_model_missing", "vad_model_unexpected_inputs")
-                else type(exc).__name__.lower()[:32]
-            )
+            word = str(exc) if str(exc) in KNOWN_LOAD_ERRORS else type(exc).__name__.lower()[:32]
             engines.failed = word
             log.error("r1_watch_engine_failed", attempt=attempt, reason=word if word.isidentifier() else "error")
             threading.Event().wait(5.0 * attempt)
@@ -72,6 +104,10 @@ def real_deps_factory(engines: EngineSet):  # type: ignore[no-untyped-def]
             face_pool=engines.face_pool,
             decoder_factory=pyav_decoder_factory if bind.video else None,
             still_encoder=encoder,
+            voice_embedder=engines.voice_embedder,
+            face_embedder=engines.face_embedder if bind.video else None,
+            face_cropper=engines.face_cropper if bind.video else None,
+            voice_engine_word=engines.voice_engine,
         )
 
     return make
@@ -79,7 +115,15 @@ def real_deps_factory(engines: EngineSet):  # type: ignore[no-untyped-def]
 
 async def serve(settings: Settings) -> str:
     engines = EngineSet()
-    watcher = Watcher(settings, engines, real_deps_factory(engines), log)
+    engines.identity_built = settings.identity
+    capture = CaptureStore(
+        settings.capture_dir,
+        per_call_bytes=settings.capture_call_mb * 1024 * 1024,
+        total_bytes=settings.capture_total_mb * 1024 * 1024,
+        min_free_bytes=settings.capture_min_free_mb * 1024 * 1024,
+        hold_s=settings.capture_hold_s,
+    )
+    watcher = Watcher(settings, engines, real_deps_factory(engines), log, capture=capture)
     app = watcher.build_app()
     runner = web.AppRunner(app, access_log=None, handle_signals=False)
     await runner.setup()

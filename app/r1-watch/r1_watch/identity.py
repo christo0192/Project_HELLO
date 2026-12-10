@@ -11,6 +11,9 @@ has left and a new non-bot human id appears, that id is ``provisional``: every c
 and the face/voice rejoin decision is a later task behind ``RejoinDecider`` (undecided for now).
 When nobody can ever be established, ``candidate_unclear`` opens after the same 10 s and every
 non-host guest is analysed as ``provisional``.
+
+The face/voice rejoin decision itself lives in ``continuity.IdentityHub`` (task B2); when it finds a
+match it calls ``decide_rejoin`` and the id becomes the candidate with ``decided_by`` face or voice.
 """
 
 from __future__ import annotations
@@ -200,6 +203,15 @@ class CandidateTracker:
                 self._roles[other] = role
                 out.append(MapWrite(other, role, "rule", t_ms))
         return out
+
+    def decide_rejoin(self, pid: int, decided_by: str, t_ms: int) -> list[object]:
+        """A provisional id matched the baseline by face or voice: it becomes the candidate."""
+        if self._roles.get(pid) != "provisional" or pid not in self._present or pid == self.candidate_id:
+            return []
+        return self._establish(pid, t_ms, decided_by)
+
+    def provisional_ids(self) -> set[int]:
+        return {p for p, r in self._roles.items() if r == "provisional"}
 
     def tick(self, t_ms: int) -> list[object]:
         out: list[object] = []

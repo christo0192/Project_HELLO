@@ -33,8 +33,9 @@ RULE_IDS: tuple[str, ...] = (
     "other_participant_speech",
 )
 
-#: The rules this watcher evaluates live in task B1. `participant_joined` is made by the API;
-#: `voice_mismatch`, `face_mismatch` and `identity_after_rejoin` need the identity engines (later).
+#: The rules this watcher evaluates live. `participant_joined` is made by the API. The three
+#: same-person rules (`voice_mismatch`, `face_mismatch`, `identity_after_rejoin`) run on the identity
+#: engines (task B2) and are silent when those engines are off.
 WATCHER_RULE_IDS: tuple[str, ...] = (
     "face_absent",
     "faces_multiple",
@@ -44,7 +45,16 @@ WATCHER_RULE_IDS: tuple[str, ...] = (
     "speech_without_lip_movement",
     "other_participant_speech",
     "candidate_unclear",
+    "voice_mismatch",
+    "face_mismatch",
+    "identity_after_rejoin",
 )
+
+#: Same-person rules: their episodes carry the fused view of the other modality (addendum A7) and
+#: share Lexy's routine-check line, whose response the watcher verifies (addendum A6).
+SAME_PERSON_RULE_IDS = frozenset({"voice_mismatch", "face_mismatch", "identity_after_rejoin"})
+#: Rules whose spoken line is the routine-check (liveness) prompt (contracts section 5).
+ROUTINE_CHECK_RULE_IDS = frozenset(SAME_PERSON_RULE_IDS | {"speech_without_lip_movement"})
 
 #: Rules whose evidence is visual: they get up to three stills. Audio and event rules get none.
 STILL_RULE_IDS = frozenset(
@@ -55,6 +65,8 @@ STILL_RULE_IDS = frozenset(
         "head_turned_while_speaking",
         "eyes_away_while_speaking",
         "speech_without_lip_movement",
+        "face_mismatch",
+        "identity_after_rejoin",
     }
 )
 
@@ -64,6 +76,8 @@ ROLES = ("candidate", "other", "host", "provisional")
 DECIDED_BY = ("rule", "face", "voice", "post_call")
 HEALTH_STATUSES = ("bound", "lost", "ended")
 ENROL_VALUES = ("done", "insufficient", "restarted", "off")
+AFTER_CHECK_VALUES = ("resolved", "persisted", "unknown")
+LIVENESS_VALUES = ("done", "not_done", "unknown")
 PREWAKE_VALUES = ("ok", "failed", "none")
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
@@ -331,6 +345,33 @@ class CandidateMapRow:
 
 
 @dataclass(frozen=True)
+class SpokenIntervention:
+    flag8: str
+    rule_id: str
+    spoken_at_ms: int
+
+
+MAX_INTERVENTIONS = 16
+
+
+def parse_interventions(raw: object) -> tuple[SpokenIntervention, ...]:
+    """The proposed optional ``interventions`` list of a bind answer; bad rows are skipped."""
+    if not isinstance(raw, list):
+        return ()
+    out: list[SpokenIntervention] = []
+    for row in raw[:MAX_INTERVENTIONS]:
+        if not isinstance(row, Mapping):
+            continue
+        flag8 = row.get("flag8")
+        rule_id = row.get("rule_id")
+        spoken = parse_iso_ms(row.get("spoken_at"))
+        if not isinstance(flag8, str) or not FLAG8_RE.match(flag8) or rule_id not in RULE_IDS or spoken is None:
+            continue
+        out.append(SpokenIntervention(flag8, rule_id, spoken))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
 class BindInfo:
     booking_id: str
     epoch: int
@@ -345,6 +386,9 @@ class BindInfo:
     ruleset_version: str
     rules: Mapping[str, RuleSettings]
     candidate_map: tuple[CandidateMapRow, ...]
+    #: PROPOSED contract addition (B2 report): spoken interventions of the booking's session, so the
+    #: watcher learns when Lexy said a line. Empty when the API does not send the field.
+    interventions: tuple[SpokenIntervention, ...] = ()
 
 
 class BindParseError(ValueError):
@@ -423,4 +467,5 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         ruleset_version=ruleset,
         rules=effective_rules(body.get("rules")),
         candidate_map=tuple(rows),
+        interventions=parse_interventions(body.get("interventions")),
     )

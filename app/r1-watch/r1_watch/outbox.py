@@ -23,7 +23,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .api_client import ApiClient
+from .contracts import FLAG8_RE
 from .log import StructuredLogger
+
+
+def is_flag8(value: object) -> bool:
+    return isinstance(value, str) and FLAG8_RE.match(value) is not None
+
 
 RETRY_FIRST_S = 5.0
 RETRY_MAX_S = 60.0
@@ -31,7 +37,7 @@ RETRY_MAX_S = 60.0
 
 @dataclass
 class Op:
-    kind: str  # map | start | end | still
+    kind: str  # map | start | end | still | after_check
     body: dict[str, Any] = field(default_factory=dict)
     detection_id: str | None = None
     n: int = 0
@@ -46,6 +52,7 @@ class FlagOutbox:
         log: StructuredLogger,
         *,
         on_stale: Callable[[], None],
+        on_ack: Callable[[str, str], None] | None = None,
         drain_s: float = 900.0,
         max_ops: int = 1000,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -55,6 +62,7 @@ class FlagOutbox:
         self._hosts = allowed_hosts
         self._log = log
         self._on_stale = on_stale
+        self._on_ack = on_ack
         self._drain_s = drain_s
         self._max_ops = max_ops
         self._sleep = sleep
@@ -189,6 +197,9 @@ class FlagOutbox:
             res = await self._api.flag(op.body)
             if res.ok:
                 lexy = res.body.get("lexy") if isinstance(res.body, dict) else None
+                flag8 = res.body.get("flag8") if isinstance(res.body, dict) else None
+                if self._on_ack is not None and op.detection_id is not None and is_flag8(flag8):
+                    self._on_ack(op.detection_id, flag8)
                 self._log.info(
                     "r1_watch_flag",
                     rule=op.body.get("rule_id"),
@@ -203,6 +214,15 @@ class FlagOutbox:
             return res.outcome
         if op.kind == "still":
             return await self._deliver_still(op)
+        if op.kind == "after_check":
+            res = await self._api.after_check(op.body)
+            if res.ok:
+                self._log.info(
+                    "r1_watch_after_check",
+                    after_check=op.body.get("after_check"),
+                    liveness=op.body.get("liveness_response") or "none",
+                )
+            return res.outcome
         return "invalid"
 
     async def _deliver_still(self, op: Op) -> str:

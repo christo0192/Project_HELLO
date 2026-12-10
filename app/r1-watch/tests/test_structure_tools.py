@@ -66,13 +66,33 @@ def test_no_print_or_raw_logging_in_the_service() -> None:
 def test_models_lock_is_pinned_and_complete() -> None:
     lock = json.loads((ROOT / "models.json").read_text(encoding="utf-8"))
     names = {m["file"] for m in lock["models"]}
-    assert names == {"face_landmarker.task", "blaze_face_short_range.tflite", "silero_vad.onnx"}
+    assert names == {"face_landmarker.task", "blaze_face_short_range.tflite", "silero_vad.onnx", "glintr100.onnx"}
     for m in lock["models"]:
         assert m["url"].startswith("https://") and len(m["sha256"]) == 64 and m["bytes"] > 0 and m["licence"]
+    # AuraFace: only the recognition file, pinned to a revision (never the repository's other packs)
+    aura = next(m for m in lock["models"] if m["file"] == "glintr100.onnx")
+    assert "/resolve/af6d057c9b0ec4071d4c49c80e3539258798b609/" in aura["url"]
+    exports = {e["engine"]: e for e in lock["exports"]}
+    assert set(exports) == {"ecapa", "redimnet2"}
+    for e in exports.values():
+        assert e["licence"] and e["model"] and e["outputs"] == [f"voice_{e['engine']}.onnx", f"voice_{e['engine']}.json"]
+        for src in e["sources"]:
+            assert src["url"].startswith("https://") and len(src["sha256"]) == 64 and src["bytes"] > 0
+            assert ".." not in src["file"]
+            # pinned: a revision hash or a release tag, never a moving branch
+            assert "/main/" not in src["url"] and "/master/" not in src["url"]
+
+
+def test_runtime_image_has_no_pytorch() -> None:
+    runtime = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert "torch" not in runtime and "speechbrain" not in runtime
+    docker = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runtime_stage = docker.split("AS runtime", 1)[1]
+    assert "requirements-export" not in runtime_stage and "COPY --from=voice-export /opt/voice/ /app/models/" in runtime_stage
 
 
 def test_requirements_are_exactly_pinned() -> None:
-    for name in ("requirements.txt", "requirements-test.txt"):
+    for name in ("requirements.txt", "requirements-test.txt", "requirements-export.txt"):
         for line in (ROOT / name).read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or line.startswith("-r "):

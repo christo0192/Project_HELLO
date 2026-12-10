@@ -17,7 +17,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .contracts import STILL_RULE_IDS, BindInfo, RuleSettings, parse_iso_ms
+from .aftercheck import AfterCheckResult, AfterChecks, CallView
+from .capture import CallCapture
+from .continuity import IdentityHub, RejoinDecision, threshold_map
+from .contracts import STILL_RULE_IDS, BindInfo, RuleSettings, SpokenIntervention, parse_iso_ms
 from .engines import AnalysisPool
 from .identity import CandidateTracker, MapWrite, UnclearChange
 from .media import (
@@ -49,7 +52,7 @@ from .rules import (
     new_detection_id,
 )
 from .stills import StillEncoder, StillRing
-from .vad import Answer, AudioFeeder, SpeechEvent, VadModel
+from .vad import Answer, AudioFeeder, SpeechEvent, VadModel, VoicedRun
 
 ACCEPTED_EVENTS = frozenset(
     {
@@ -90,7 +93,12 @@ class StillOut:
     jpeg: bytes
 
 
-Output = MapOut | FlagOut | StillOut
+@dataclass(frozen=True)
+class AfterCheckOut:
+    result: AfterCheckResult
+
+
+Output = MapOut | FlagOut | StillOut | AfterCheckOut
 
 
 @dataclass
@@ -101,6 +109,13 @@ class PipelineDeps:
     still_encoder: StillEncoder | None = None
     ids: IdFactory = new_detection_id
     analysis_timeout_s: float = 0.25
+    #: identity engines (task B2): None = that engine is off for this call
+    voice_embedder: Any = None
+    face_embedder: Any = None
+    face_cropper: Any = None
+    voice_engine_word: str = "none"
+    #: the temporary capture writer (design 1.3); None = no capture for this call
+    capture: CallCapture | None = None
 
 
 @dataclass
@@ -130,6 +145,8 @@ class _Participant:
         self.other: OtherSpeechRule | None = None
         self.ring = StillRing()
         self.cam_last_t: int | None = None
+        self.runs: deque[VoicedRun] = deque(maxlen=2048)
+        self.answers: deque[Answer] = deque(maxlen=256)
 
 
 class CallPipeline:
@@ -140,6 +157,24 @@ class CallPipeline:
         self.tracker = CandidateTracker()
         self.tracker.load_map(bind.candidate_map)
         self.tracker.set_bot_participant(bind.bot_participant_id)
+        # A candidate established before this socket means the live baselines (memory only) are
+        # gone: enrol=restarted, a new baseline for live hints, rejoin decisions left open.
+        restarted = any(row.role == "candidate" for row in bind.candidate_map)
+        self.identity = IdentityHub(
+            threshold_map(bind.rules),
+            deps.ids,
+            voice_embedder=deps.voice_embedder,
+            face_embedder=deps.face_embedder,
+            face_cropper=deps.face_cropper,
+            restarted=restarted,
+            video=bind.video,
+            engine_word=deps.voice_engine_word,
+        )
+        if self.tracker.candidate_id is not None:
+            self.identity.set_candidate(self.tracker.candidate_id, None)
+        self.after = AfterChecks()
+        self._interviewer_runs: deque[VoicedRun] = deque(maxlen=1024)
+        self.capture = deps.capture if bind.video else None
         self._people: dict[int, _Participant] = {}
         self._interviewer: AudioFeeder | None = None
         self._interviewer_last_run_end: int | None = None
@@ -271,6 +306,8 @@ class CallPipeline:
         if data is None:
             self.invalid_messages += 1
             return
+        if self.capture is not None and person.pid in targets:
+            self.capture.write(person.pid, kind, t_ms, data)
         stream = person.streams.get(kind)
         if stream is None:
             stream = _Stream(self.deps.decoder_factory())
@@ -297,6 +334,8 @@ class CallPipeline:
     def drop_video_backlog(self, pid: int, kind: str, dropped: int) -> None:
         """The session dropped queued packets of this stream: decoding restarts at the next IDR."""
         self.frames_skipped += dropped
+        if self.capture is not None:
+            self.capture.gap(pid, kind)
         person = self._people.get(pid)
         stream = person.streams.get(kind) if person is not None else None
         if stream is not None:
@@ -375,6 +414,7 @@ class CallPipeline:
         if absent is not None:
             events += absent.on_sample(ts)
         self._emit_rule_events(events, person)
+        self._emit_identity(self.identity.on_face_sample(person.pid, self.tracker.role_of(person.pid), frame, sample, ts.faces_in_view))
 
     def _excluded(self, person: _Participant) -> str | None:
         now = self.media_now or 0
@@ -422,22 +462,33 @@ class CallPipeline:
             return
         if pid is not None and pid == self.tracker.bot_participant_id:
             if self._interviewer is None:
-                self._interviewer = AudioFeeder(self.deps.vad)
+                hook = self.identity.on_bot_frame if self.deps.voice_embedder is not None else None
+                self._interviewer = AudioFeeder(self.deps.vad, on_frame=hook)
             for ev in self._interviewer.feed(t_ms, pcm):
                 if ev.kind == "run" and ev.run is not None:
                     self._interviewer_last_run_end = ev.run.end_ms
+                    self._interviewer_runs.append(ev.run)
             return
         self._emit_tracker(self.tracker.on_media(pid, is_host if isinstance(is_host, bool) else None, "audio", t_ms))
         person = self._person(pid, is_host)
         if person is None:
             return
         if person.feeder is None:
-            person.feeder = AudioFeeder(self.deps.vad)
+            hook = None
+            if self.deps.voice_embedder is not None:
+                hook = lambda t, frame, voiced, p=person.pid: self.identity.on_audio_frame(  # noqa: E731
+                    p, self.tracker.role_of(p), t, frame, voiced
+                )
+            person.feeder = AudioFeeder(self.deps.vad, on_frame=hook)
         self._speech_events(person, person.feeder.feed(t_ms, pcm))
 
     def _speech_events(self, person: _Participant, events: list[SpeechEvent]) -> None:
         role = self.tracker.role_of(person.pid)
         for ev in events:
+            if ev.kind == "run" and ev.run is not None:
+                person.runs.append(ev.run)
+            if ev.kind == "answer_end" and ev.answer is not None:
+                person.answers.append(ev.answer)
             if ev.kind == "run" and ev.run is not None and role in ("other", "host"):
                 if person.other is None:
                     settings = self._rule("other_participant_speech")
@@ -497,6 +548,10 @@ class CallPipeline:
             for ev in self._interviewer.advance(now):
                 if ev.kind == "run" and ev.run is not None:
                     self._interviewer_last_run_end = ev.run.end_ms
+                    self._interviewer_runs.append(ev.run)
+        self._emit_identity(self.identity.tick(now))
+        for result in self.after.due(now, self._view()):
+            self._sink(AfterCheckOut(result))
 
     def finish(self) -> None:
         """End of the call: flush speech, settle answers, end every open episode."""
@@ -515,6 +570,75 @@ class CallPipeline:
             self._emit_rule_events(events, person)
         if self._unclear is not None:
             self._end_unclear(now)
+        self._emit_identity(self.identity.finish(now))
+        for result in self.after.due(now, self._view(), final=True):
+            self._sink(AfterCheckOut(result))
+        if self.capture is not None:
+            self.capture.close()
+
+    # ── after-checks (addendum A6) ──────────────────────────────────────
+
+    def flag_acknowledged(self, detection_id: str, flag8: str) -> None:
+        """The API answered ``POST /flags`` for one of this call's episodes with its flag8."""
+        self.after.ack(detection_id, flag8)
+
+    def interventions_spoken(self, items: tuple[SpokenIntervention, ...]) -> None:
+        self.after.spoken(items)
+
+    def _view(self) -> CallView:
+        def samples(pid: int) -> list[TimedSample]:
+            person = self._people.get(pid)
+            return list(person.samples) if person is not None else []
+
+        def runs(pid: int) -> list[VoicedRun]:
+            person = self._people.get(pid)
+            return list(person.runs) if person is not None else []
+
+        def answers(pid: int) -> list[Answer]:
+            person = self._people.get(pid)
+            return list(person.answers) if person is not None else []
+
+        def others(pid: int) -> list[VoicedRun]:
+            out: list[VoicedRun] = []
+            for p in self._people.values():
+                if p.pid != pid and self.tracker.role_of(p.pid) in ("other", "host"):
+                    out += list(p.runs)
+            return out
+
+        def baseline(pid: int) -> Baseline:
+            person = self._people.get(pid)
+            return person.baseline if person is not None and person.baseline is not None else Baseline()
+
+        def thresholds(rule_id: str) -> Mapping[str, float] | None:
+            settings = self.bind.rules.get(rule_id)
+            return settings.thresholds if settings is not None else None
+
+        multi = self.bind.rules.get("faces_multiple")
+        counter = FacesMultipleRule(multi.thresholds, None, lambda: "candidate", self.deps.ids) if multi is not None else None
+
+        return CallView(
+            samples=samples,
+            runs=runs,
+            answers=answers,
+            interviewer_runs=lambda: list(self._interviewer_runs),
+            others_runs=others,
+            baseline=baseline,
+            identity_checks=self.identity.checks,
+            candidate_id=lambda: self.tracker.candidate_id,
+            thresholds=thresholds,
+            count_faces=(lambda ts: counter.count(ts.sample)) if counter is not None else (lambda ts: ts.faces_in_view),
+        )
+
+    # ── identity (task B2) ──────────────────────────────────────────────
+
+    def _emit_identity(self, outputs: list[object]) -> None:
+        for out in outputs:
+            if isinstance(out, RejoinDecision):
+                self._emit_tracker(self.tracker.decide_rejoin(out.participant_id, out.decided_by, out.t_ms))
+            elif isinstance(out, RuleEvent):
+                pid = out.episode.participant_id
+                person = self._people.get(pid) if pid is not None else None
+                self._emit_rule_events([out], person)
 
     # ── outputs ─────────────────────────────────────────────────────────
 
@@ -522,6 +646,12 @@ class CallPipeline:
         for out in outputs:
             if isinstance(out, MapWrite):
                 self._sink(MapOut(out))
+                if out.role == "candidate":
+                    self.identity.set_candidate(out.participant_id, out.at_ms)
+                elif out.role == "provisional":
+                    self.identity.add_provisional(out.participant_id, out.at_ms)
+                else:
+                    self.identity.drop_provisional(out.participant_id)
             elif isinstance(out, UnclearChange):
                 if out.kind == "start":
                     self._start_unclear(out)
@@ -535,7 +665,7 @@ class CallPipeline:
         ep = Episode(
             self.deps.ids(),
             "candidate_unclear",
-            change.participant_id,
+            None,  # ruling R2: nobody can be named, so the flag carries no participant
             "provisional",
             change.t_ms,
             None,
@@ -562,7 +692,7 @@ class CallPipeline:
         self._episodes[rule_id] = count + 1
         return True
 
-    def _emit_rule_events(self, events: list[RuleEvent], person: _Participant) -> None:
+    def _emit_rule_events(self, events: list[RuleEvent], person: _Participant | None) -> None:
         for ev in events:
             ep = ev.episode
             settings = self.bind.rules.get(ep.rule_id)
@@ -572,10 +702,11 @@ class CallPipeline:
                 if not self._allow(ep.rule_id):
                     ep.suppressed = True
                     continue
+                self.after.track(ep.detection_id, ep.rule_id, ep.participant_id, ep.started_ms)
             elif ep.suppressed:
                 continue
             self._sink(FlagOut(ev.kind, ep, settings))
-            if ep.rule_id in STILL_RULE_IDS:
+            if ep.rule_id in STILL_RULE_IDS and person is not None:
                 if ev.kind == "start":
                     picks = [p for p in person.ring.pick(ep.started_ms, None) if p[0] == 1]
                 elif ev.kind == "end":
@@ -586,6 +717,11 @@ class CallPipeline:
                     self._sink(StillOut(ep.detection_id, n, still.jpeg))
 
     # ── health ──────────────────────────────────────────────────────────
+
+    def enrol_words(self) -> tuple[str, str]:
+        """(face_enrol, voice_enrol) for health 3.7; ``off`` without video for the face."""
+        face, voice = self.identity.enrol_words()
+        return (face if self.bind.video else "off"), voice
 
     def health_fields(self) -> dict[str, int]:
         decode_errors = sum(s.decoder.errors for p in self._people.values() for s in p.streams.values())
@@ -603,7 +739,7 @@ class CallPipeline:
             "lag_p95_ms": int(self.lags.pct(0.95)),
             "speech_s": int(speech_ms // 1000),
             "candidate_ambiguous_s": int(self.tracker.ambiguous_ms // 1000),
-            "busy_ms": int(self.busy_ms),
+            "busy_ms": int(self.busy_ms + self.identity.busy_ms),
         }
         fields.update(self.resolution.fields())
         if self.first_live_frame_ms is not None:

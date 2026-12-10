@@ -23,6 +23,7 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
+from .aftercheck import BindInterventionFeed, InterventionFeed
 from .api_client import ApiClient
 from .contracts import (  # noqa: F401
     RULESET_VERSION,
@@ -34,7 +35,7 @@ from .contracts import (  # noqa: F401
 )
 from .log import StructuredLogger
 from .outbox import FlagOutbox, Op
-from .pipeline import CallPipeline, FlagOut, MapOut, Output, PipelineDeps, StillOut
+from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, StillOut
 
 QUEUE_SOFT_BYTES = 48 * 1024 * 1024
 QUEUE_HARD_BYTES = 96 * 1024 * 1024
@@ -113,6 +114,7 @@ class LiveSession:
         wall_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         health_every_s: float = 60.0,
         rebind_every_s: float = 30.0,
+        interventions: InterventionFeed | None = None,
     ) -> None:
         self.booking_id = bind.booking_id
         self.bind = bind
@@ -123,15 +125,17 @@ class LiveSession:
         self._prewake = prewake
         self._health_every = health_every_s
         self._rebind_every = rebind_every_s
+        self._feed = interventions or BindInterventionFeed()
         self._loop = asyncio.get_running_loop()
         self._inbound = _Inbound()
         self._pipeline = CallPipeline(bind, deps, self._collect)
         self._pending: list[Output] = []
         self._health_lock = threading.Lock()
         self._health: dict[str, int] = {}
+        self._enrol: tuple[str, str] = ("off", "off")
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._work, name="r1-watch-call", daemon=True)
-        self.outbox = FlagOutbox(api, allowed_hosts, log, on_stale=self._stale)
+        self.outbox = FlagOutbox(api, allowed_hosts, log, on_stale=self._stale, on_ack=self._ack)
         self._tasks: list[asyncio.Task[Any]] = []
         self.status = "bound"
         self.stale = False
@@ -145,8 +149,10 @@ class LiveSession:
         self.outbox.start()
         self._thread.start()
         self._tasks.append(self._loop.create_task(self._health_loop()))
-        if self.bind.session_id is None:
-            self._tasks.append(self._loop.create_task(self._rebind_loop()))
+        # Re-bind every 30 s for the whole socket: until the session id is known (contracts 3.1),
+        # and afterwards to learn which lines Lexy has spoken (B2 proposal, ``interventions``).
+        self._tasks.append(self._loop.create_task(self._rebind_loop()))
+        self.add_interventions(self._feed.extract(self.bind))
 
     async def finish(self, status: str) -> None:
         """The socket closed: drain the backlog, end open episodes, send the last health."""
@@ -161,9 +167,20 @@ class LiveSession:
             self._inbound._cond.notify()
         await asyncio.to_thread(self._thread.join, FINISH_BACKLOG_S + 5)
         self._flush_pending()
+        cap = self._pipeline.capture
+        if cap is not None and cap.capped:
+            self._log.warn("r1_watch_capture_capped", packets=cap.packets)
         self.outbox.close()
         if not self.stale and not self.outbox.erased:
             await self._send_health(status)
+
+    def _ack(self, detection_id: str, flag8: str) -> None:
+        self._inbound.put("ack", (detection_id, flag8), 0)
+
+    def add_interventions(self, items: tuple[object, ...]) -> None:
+        """Spoken lines learned from the intervention feed (any source, any thread)."""
+        if items:
+            self._inbound.put("interventions", tuple(items), 0)
 
     def _stale(self) -> None:
         if self.stale:
@@ -215,6 +232,12 @@ class LiveSession:
                 if kind == "rebind":
                     self._pipeline.update_bind(item)
                     continue
+                if kind == "ack":
+                    self._pipeline.flag_acknowledged(item[0], item[1])
+                    continue
+                if kind == "interventions":
+                    self._pipeline.interventions_spoken(item)
+                    continue
                 if kind == "drop":
                     self._pipeline.drop_video_backlog(item[0], item[1], 1)
                     continue
@@ -257,8 +280,10 @@ class LiveSession:
 
     def _snapshot(self) -> None:
         fields = self._pipeline.health_fields()
+        enrol = self._pipeline.enrol_words()
         with self._health_lock:
             self._health = fields
+            self._enrol = enrol
 
     def _flush_from_thread(self) -> None:
         if not self._pending:
@@ -295,6 +320,14 @@ class LiveSession:
                     self.outbox.put(Op("start", flag_start_body(self.booking_id, epoch, out), detection_id=out.episode.detection_id))
                 else:
                     self.outbox.put(Op("end", flag_end_body(self.booking_id, epoch, out), detection_id=out.episode.detection_id))
+            elif isinstance(out, AfterCheckOut):
+                r = out.result
+                self.outbox.put(
+                    Op(
+                        "after_check",
+                        {**base, "flag8": r.flag8, "after_check": r.after_check, "liveness_response": r.liveness_response},
+                    )
+                )
             elif isinstance(out, StillOut):
                 self.outbox.put(
                     Op("still", {**base, "detection_id": out.detection_id}, detection_id=out.detection_id, n=out.n, jpeg=out.jpeg)
@@ -305,6 +338,7 @@ class LiveSession:
     def health_body(self, status: str) -> dict[str, Any]:
         with self._health_lock:
             fields = dict(self._health)
+            face_enrol, voice_enrol = self._enrol
         body: dict[str, Any] = {
             "booking_id": self.booking_id,
             "epoch": self.bind.epoch,
@@ -313,8 +347,8 @@ class LiveSession:
             # this booking across both machines (a per-machine counter would be overwritten)
             "connects": self.bind.epoch,
             "pool_busy_pct_max": int(self._pool_busy()),
-            "face_enrol": "off",  # identity engines are a later task
-            "voice_enrol": "off",
+            "face_enrol": face_enrol,
+            "voice_enrol": voice_enrol,
             "prewake": self._prewake,
         }
         body.update(fields)
@@ -359,8 +393,9 @@ class LiveSession:
                 return
             # Keep the rules of the first bind for the whole socket (one ruleset per call).
             bind = dataclasses.replace(bind, rules=self.bind.rules)
+            had_session = self.bind.session_id is not None
             self.bind = bind
             self._inbound.put("rebind", bind, 0)
-            self._log.info("r1_watch_rebound", has_session=bind.session_id is not None)
-            if bind.session_id is not None:
-                return
+            self.add_interventions(self._feed.extract(bind))
+            if not had_session:
+                self._log.info("r1_watch_rebound", has_session=bind.session_id is not None)

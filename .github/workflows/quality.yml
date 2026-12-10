@@ -582,7 +582,8 @@ jobs:
   # Preserve the required check identity. Voice skips happen only at step level,
   # so every needed JOB must succeed; skipped/cancelled/failed jobs are failures.
   # R1 Meet integrity watcher (app/r1-watch, M044): the whole suite on Linux with the native
-  # engines (PyAV, ONNX Runtime/Silero VAD, MediaPipe) and the pinned, checksummed models.
+  # engines (PyAV, ONNX Runtime/Silero VAD, MediaPipe, AuraFace, the exported speaker models) and
+  # the pinned, checksummed models.
   # R1_WATCH_REQUIRE_HEAVY=1 makes a missing engine or model fail instead of skip, and the log is
   # refused if anything was skipped, so the engine tests can never pass by not running.
   r1-watch:
@@ -609,6 +610,13 @@ jobs:
         run: python -m venv /tmp/r1-watch-venv && /tmp/r1-watch-venv/bin/pip install -r app/r1-watch/requirements-test.txt
       - name: Fetch watcher models (pinned URLs, sha256 checked)
         run: /tmp/r1-watch-venv/bin/python app/r1-watch/tools/fetch_models.py --dest /tmp/r1-watch-models
+      # The two speaker models have no official ONNX file: export them here exactly as the image
+      # build does (PyTorch CPU in its own venv, never in the watcher's), with the parity gate
+      # against the original PyTorch models. The identity-engine tests below then run on them.
+      - name: Install the speaker-model export tools (PyTorch CPU, export only)
+        run: python -m venv /tmp/r1-watch-export && /tmp/r1-watch-export/bin/pip install --extra-index-url https://download.pytorch.org/whl/cpu -r app/r1-watch/requirements-export.txt
+      - name: Export the speaker models to ONNX (parity gate against PyTorch)
+        run: /tmp/r1-watch-export/bin/python app/r1-watch/tools/export_voice_models.py --dest /tmp/r1-watch-models --engines ecapa,redimnet2
       - name: Test the watcher, engine tests included (no skips)
         working-directory: app/r1-watch
         env:

@@ -2,10 +2,15 @@
 
 # R1 Meet integrity watcher (project-hello-r1-watch).
 #
-#  - Two stages: the builder installs the fully pinned requirements into a venv and fetches the
-#    three model files from their official pinned URLs, verifying each sha256 and size against
-#    models.json (tools/fetch_models.py fails the build on any mismatch). No model binary lives
-#    in the repository.
+#  - Three stages: the builder installs the fully pinned requirements into a venv and fetches the
+#    runtime model files (MediaPipe x2, Silero VAD, AuraFace-v1 recognition) from their official
+#    pinned URLs, verifying each sha256 and size against models.json (tools/fetch_models.py fails
+#    the build on any mismatch). The voice-export stage exports the two speaker models (SpeechBrain
+#    ECAPA, ReDimNet2) to ONNX from checksummed sources with PyTorch CPU and fails the build unless
+#    the exported graph matches the original model (tools/export_voice_models.py, parity gate).
+#    PyTorch never reaches the runtime image. No model binary lives in the repository.
+#  - Build argument R1_WATCH_VOICE_EXPORTS (default "ecapa,redimnet2") lists the speaker models to
+#    export; the watcher loads only the one R1_WATCH_VOICE_ENGINE names (default ecapa).
 #  - Runtime: non-root (uid/gid 1000), only the service package, the venv and the models.
 #  - libgl1 + libglib2.0-0: OpenCV, which MediaPipe imports. Nothing else is added. No PortAudio:
 #    the watcher never opens an audio device, and r1_watch.engines.face.import_mediapipe keeps
@@ -25,6 +30,19 @@ COPY tools/fetch_models.py tools/fetch_models.py
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
 RUN /opt/venv/bin/python tools/fetch_models.py --dest /opt/models
+
+FROM python:3.12-slim-bookworm AS voice-export
+
+ARG R1_WATCH_VOICE_EXPORTS=ecapa,redimnet2
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1     PIP_NO_CACHE_DIR=1     PIP_ROOT_USER_ACTION=ignore
+
+WORKDIR /export
+COPY requirements-export.txt models.json ./
+RUN python -m venv /opt/export     && /opt/export/bin/pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-export.txt
+COPY tools/fetch_models.py tools/export_voice_models.py tools/
+COPY r1_watch/__init__.py r1_watch/media.py r1_watch/observations.py r1_watch/vad.py r1_watch/
+COPY r1_watch/engines/__init__.py r1_watch/engines/voice.py r1_watch/engines/
+RUN /opt/export/bin/python tools/export_voice_models.py --dest /opt/voice --engines "${R1_WATCH_VOICE_EXPORTS}"
 
 FROM python:3.12-slim-bookworm AS runtime
 
@@ -46,6 +64,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/models /app/models
+COPY --from=voice-export /opt/voice/ /app/models/
 COPY r1_watch /app/r1_watch
 
 USER 1000:1000

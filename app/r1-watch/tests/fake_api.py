@@ -107,6 +107,13 @@ class FakeApi:
         self.fail: dict[str, int] = {}
         self.force: dict[str, tuple[int, dict[str, Any]]] = {}
         self.live: list[dict[str, Any]] = []
+        #: PROPOSED bind field (B2): spoken interventions per booking, [] by default
+        self.interventions: dict[str, list[dict[str, Any]]] = {}
+        self.after_checks: list[dict[str, Any]] = []
+        #: answer bind like an API that does not know the proposal yet (no field at all)
+        self.bind_without_interventions = False
+        #: a fixed flag8 per rule id (so a test can name a spoken line before the flag exists)
+        self.flag8_for_rule: dict[str, str] = {}
         self.unknown_field_errors = 0
         self.base_url = ""
         self.changed = asyncio.Event()
@@ -136,6 +143,12 @@ class FakeApi:
         return web.Response(status=200)
 
     def _bind_body(self, booking: str) -> dict[str, Any]:
+        body = self._bind_core(booking)
+        if not self.bind_without_interventions:
+            body["interventions"] = list(self.interventions.get(booking, []))
+        return body
+
+    def _bind_core(self, booking: str) -> dict[str, Any]:
         return {
             "booking_id": booking,
             "epoch": self.epochs[booking],
@@ -173,6 +186,9 @@ class FakeApi:
         if booking not in self.known:
             return web.json_response({"error": "not_found"}, status=404)
         if path == "/bind":
+            # ruling R1: exactly one of new_socket: true or epoch
+            if ("new_socket" in body) == ("epoch" in body) or ("new_socket" in body and body["new_socket"] is not True):
+                return web.json_response({"error": "invalid_request", "field": "new_socket"}, status=400)
             if body.get("new_socket"):
                 self.epochs[booking] = self.epochs.get(booking, 0) + 1
             elif body.get("epoch") != self.epochs.get(booking):
@@ -190,7 +206,8 @@ class FakeApi:
                 fid = str(uuid.uuid4())
                 self.flags[det] = {**body, "flag_id": fid}
             fid = self.flags[det]["flag_id"]
-            return web.json_response({"flag_id": fid, "flag8": fid.replace("-", "")[:8], "lexy": "log_only"})
+            flag8 = self.flag8_for_rule.get(body["rule_id"], fid.replace("-", "")[:8])
+            return web.json_response({"flag_id": fid, "flag8": flag8, "lexy": "log_only"})
         if path == "/flags/end":
             self.ends.append(body)
             return web.json_response({"lexy": "none"})
@@ -200,6 +217,10 @@ class FakeApi:
             return web.json_response({"put_url": f"{self.base_url}/r2/{key[0]}/{key[1]}", "headers": {"content-type": "image/jpeg"}})
         if path == "/flags/still-done":
             self.still_done.append((body["detection_id"], body["n"]))
+            return web.json_response({"ok": True})
+        if path == "/flags/after-check":
+            assert set(body) == {"booking_id", "epoch", "flag8", "after_check", "liveness_response"}
+            self.after_checks.append(body)
             return web.json_response({"ok": True})
         if path == "/health":
             self.health.append(body)

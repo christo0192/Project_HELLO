@@ -4,3 +4,6 @@ iniconfig==2.3.1
 pluggy==1.7.0
 pygments==2.21.0
 pytest==9.2.0
+# Builds tiny SYNTHETIC ONNX graphs so the identity-engine adapters run under ONNX Runtime locally.
+onnx==1.23.2
+ml-dtypes==0.7.0

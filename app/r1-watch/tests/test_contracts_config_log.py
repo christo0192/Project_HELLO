@@ -193,6 +193,10 @@ def test_good_environment_loads_and_repr_hides_secrets() -> None:
         ({"R1_WATCH_ALLOWED_HOSTS": ""}, "missing_allowed_hosts"),
         ({"R1_WATCH_ALLOWED_HOSTS": "https://x.dev"}, "invalid_allowed_hosts"),
         ({"R1_WATCH_PORT": "99999"}, "invalid_port"),
+        ({"R1_WATCH_IDENTITY": "maybe"}, "invalid_identity_switch"),
+        ({"R1_WATCH_VOICE_ENGINE": "xvector"}, "invalid_voice_engine"),
+        ({"R1_WATCH_CAPTURE_CALL_MB": "0"}, "invalid_capture_call_mb"),
+        ({"R1_WATCH_CAPTURE_MIN_FREE_MB": "abc"}, "invalid_capture_min_free_mb"),
     ],
 )
 def test_missing_or_bad_settings_refuse_to_start(change: dict, word: str) -> None:
@@ -250,3 +254,33 @@ def test_failure_limiter_blocks_then_forgets() -> None:
     lim.record_failure("c")
     lim.record_failure("d")
     assert len(lim) <= 2
+
+
+def test_identity_and_capture_settings() -> None:
+    s = load_settings(GOOD_ENV)
+    assert (s.identity, s.voice_engine, s.capture_call_mb, s.capture_total_mb, s.capture_hold_s) == (True, "ecapa", 768, 4096, 10800.0)
+    s = load_settings({**GOOD_ENV, "R1_WATCH_IDENTITY": "off", "R1_WATCH_VOICE_ENGINE": "redimnet2", "R1_WATCH_CAPTURE_HOLD_S": "0"})
+    assert (s.identity, s.voice_engine, s.capture_hold_s) == (False, "redimnet2", 0.0)
+    for word in ("invalid_capture_total_mb", "invalid_capture_min_free_mb", "invalid_identity_switch"):
+        assert is_closed_word(word)  # config refusals are logged as closed words
+
+
+def test_the_same_person_rules_are_watcher_rules_with_section_7_defaults() -> None:
+    rules = effective_rules({})
+    assert rules["voice_mismatch"].thresholds == {"sim": 0.30, "bad": 8, "window": 10, "clear": 6}
+    assert rules["face_mismatch"].thresholds == {"sim": 0.30, "bad": 4}
+    assert rules["identity_after_rejoin"].thresholds == {"face_wait_s": 30, "voice_speech_s": 15}
+
+
+def test_the_proposed_interventions_field_is_optional_and_strict() -> None:
+    assert parse_bind(bind_body(), BOOKING).interventions == ()
+    good = {"flag8": "0a1b2c3d", "rule_id": "voice_mismatch", "spoken_at": "2026-12-14T09:30:05.123Z"}
+    rows = [good, {**good, "flag8": "XYZ"}, {**good, "rule_id": "nope"}, {**good, "spoken_at": "yesterday"}, "junk"]
+    info = parse_bind(bind_body(interventions=rows), BOOKING)
+    assert [(i.flag8, i.rule_id) for i in info.interventions] == [("0a1b2c3d", "voice_mismatch")]
+    assert parse_bind(bind_body(interventions="x"), BOOKING).interventions == ()
+
+
+def test_new_log_events_are_closed_words() -> None:
+    for event in ("r1_watch_after_check", "r1_watch_identity_engines", "r1_watch_capture_capped", "r1_watch_capture_swept"):
+        assert event in EVENTS

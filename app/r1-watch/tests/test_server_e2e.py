@@ -27,7 +27,15 @@ from r1_watch.engines import AnalysisPool, EngineSet
 from r1_watch.log import StructuredLogger
 from r1_watch.pipeline import PipelineDeps
 from r1_watch.server import Watcher
-from r1_watch.testing import FakeDecoder, FakeFaceAnalyser, FakeStillEncoder, fake_vad
+from r1_watch.testing import (
+    FakeCropper,
+    FakeDecoder,
+    FakeFaceAnalyser,
+    FakeFaceEmbedder,
+    FakeStillEncoder,
+    FakeVoiceEmbedder,
+    fake_vad,
+)
 
 BOOKING = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 BOOKING_2 = "1b2c3d4e-5f60-4b7c-8d9e-0f1a2b3c4d5e"
@@ -40,6 +48,9 @@ def fake_engines() -> EngineSet:
     engines.vad = fake_vad()
     engines.face_pool = AnalysisPool([FakeFaceAnalyser()])
     engines.pb_face_ready = engines.pb_vad_ready = True
+    engines.face_embedder, engines.face_cropper = FakeFaceEmbedder(), FakeCropper()
+    engines.voice_embedder, engines.voice_engine = FakeVoiceEmbedder(), "ecapa"
+    engines.pb_identity_face_ready = engines.pb_identity_voice_ready = True
     return engines
 
 
@@ -51,6 +62,10 @@ def deps_factory(engines: EngineSet) -> Callable[[Any], PipelineDeps]:
             decoder_factory=FakeDecoder if bind.video else None,
             still_encoder=FakeStillEncoder(),
             analysis_timeout_s=1.0,
+            voice_embedder=engines.voice_embedder,
+            face_embedder=engines.face_embedder if bind.video else None,
+            face_cropper=engines.face_cropper if bind.video else None,
+            voice_engine_word=engines.voice_engine,
         )
 
     return make
@@ -64,7 +79,7 @@ class World:
         self.runners: list[Any] = []
         self.http: aiohttp.ClientSession | None = None
 
-    async def add_watcher(self, **over: Any) -> tuple[Watcher, str, io.StringIO]:
+    async def add_watcher(self, capture: Any = None, **over: Any) -> tuple[Watcher, str, io.StringIO]:
         env = {
             "RECALL_WEBHOOK_SECRET": TEST_SECRET,
             "R1_INTEGRITY_SERVICE_SECRET": SERVICE_SECRET,
@@ -76,7 +91,7 @@ class World:
         settings = replace(load_settings(env), **over)
         buf = io.StringIO()
         engines = fake_engines()
-        watcher = Watcher(settings, engines, deps_factory(engines), StructuredLogger(stream=buf))
+        watcher = Watcher(settings, engines, deps_factory(engines), StructuredLogger(stream=buf), capture=capture)
         runner, url = await start(watcher.build_app())
         self.runners.append(runner)
         entry = (watcher, url, buf)
@@ -134,7 +149,7 @@ def test_control_routes_follow_the_contract() -> None:
                     "ready": True,
                     "version": "test-build",
                     "machine": "local",
-                    "engines": {"pb_face": True, "pb_vad": True, "pb_identity_face": False, "pb_identity_voice": False},
+                    "engines": {"pb_face": True, "pb_vad": True, "pb_identity_face": True, "pb_identity_voice": True},
                 }
             async with w.http.post(url + "/v1/wake", json={}, headers=AUTH) as r:
                 assert r.status == 202 and await r.json() == {"waking": True}
@@ -277,7 +292,8 @@ def test_a_call_with_a_face_absence_reaches_the_api_exactly_as_contracted() -> N
             final = [h for h in w.api.health if h["status"] == "ended"][-1]
             assert set(final) <= set(__import__("fake_api").ALLOWED_FIELDS["/health"])
             assert final["connects"] == 1 and final["frames_decoded"] > 400 and final["cam_src_height_max"] == 720
-            assert final["face_enrol"] == "off" and final["voice_enrol"] == "off" and final["prewake"] == "none"
+            assert final["face_enrol"] in ("done", "insufficient") and final["voice_enrol"] in ("done", "insufficient")
+            assert final["prewake"] == "none"
             assert all(
                 isinstance(v, int) and v >= 0
                 for k, v in final.items()
@@ -380,3 +396,112 @@ def test_idle_exit_waits_for_an_empty_live_list() -> None:
 def test_rule_defaults_in_the_fake_match_section_7() -> None:
     rules = default_rules_json()
     assert set(rules) == set(RULE_DEFAULTS)
+
+
+# ── task B2: bind shape, spoken lines and after-checks, capture deletion ──
+
+
+def test_bind_requests_carry_exactly_one_of_new_socket_or_epoch() -> None:
+    from r1_watch.api_client import ApiClient
+
+    async def body() -> None:
+        async with world() as w:
+            assert w.http is not None
+            api = ApiClient(w.api_url, SERVICE_SECRET, w.http)  # type: ignore[attr-defined]
+            with pytest.raises(ValueError):
+                await api.bind(BOOKING)
+            with pytest.raises(ValueError):
+                await api.bind(BOOKING, new_socket=True, epoch=1)
+            assert (await api.bind(BOOKING, new_socket=True)).ok
+            assert (await api.bind(BOOKING, epoch=1)).ok
+            # the fake API refuses the other shapes exactly like ruling R1 says
+            raw = await api.call("POST", "/bind", {"booking_id": BOOKING})
+            assert raw.outcome == "invalid" and raw.field == "new_socket"
+
+    run(body())
+
+
+async def _call_in_two_parts(w: World, url: str, msgs: list[dict[str, Any]], split: int, between: Callable[[], Any]) -> None:
+    import json as _json
+
+    assert w.http is not None
+    async with w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET), max_msg_size=8 * 1024 * 1024) as ws:
+        for msg in msgs[:split]:
+            await ws.send_str(_json.dumps(msg, separators=(",", ":")))
+        await between()
+        for msg in msgs[split:]:
+            await ws.send_str(_json.dumps(msg, separators=(",", ":")))
+        await ws.close()
+
+
+def test_a_spoken_line_learned_through_rebind_gets_its_after_check() -> None:
+    from r1_watch.contracts import iso_ms
+
+    async def body() -> None:
+        async with world() as w:
+            _watcher, url, log = await w.add_watcher(rebind_every_s=0.1)
+            w.api.flag8_for_rule["face_absent"] = "abcdef01"
+            t0 = int(time.time() * 1000)
+            msgs = list(synthetic_call(BOT, t0, seconds=110, absent=(20, 32)))
+            split = len(msgs) // 4
+
+            async def lexy_spoke() -> None:
+                await until(lambda: bool(w.api.flags), timeout=15)
+                w.api.interventions[BOOKING] = [{"flag8": "abcdef01", "rule_id": "face_absent", "spoken_at": iso_ms(t0 + 26_000)}]
+                await until(lambda: sum(1 for p in w.api.paths() if p == "/bind") >= 3, timeout=10)
+
+            await _call_in_two_parts(w, url, msgs, split, lexy_spoke)
+            await until(lambda: bool(w.api.after_checks), timeout=20)
+            assert w.api.after_checks == [
+                {"booking_id": BOOKING, "epoch": 1, "flag8": "abcdef01", "after_check": "resolved", "liveness_response": None}
+            ]
+            binds = [b for p, b in w.api.requests if p == "/bind"]
+            assert binds[0] == {"booking_id": BOOKING, "new_socket": True}
+            assert all(b == {"booking_id": BOOKING, "epoch": 1} for b in binds[1:])
+            await until(lambda: '"event":"r1_watch_after_check"' in log.getvalue())
+            assert "abcdef01" not in log.getvalue()
+
+    run(body())
+
+
+def test_an_api_without_the_proposed_field_simply_gets_no_after_checks() -> None:
+    async def body() -> None:
+        async with world() as w:
+            _watcher, url, _log = await w.add_watcher(rebind_every_s=0.1)
+            w.api.bind_without_interventions = True
+            t0 = int(time.time() * 1000)
+            msgs = list(synthetic_call(BOT, t0, seconds=60, absent=(20, 32)))
+            await stream(ws_url(url), signed_headers(TEST_SECRET), msgs)
+            await until(lambda: any(h["status"] == "ended" for h in w.api.health))
+            assert w.api.after_checks == [] and w.api.unknown_field_errors == 0
+
+    run(body())
+
+
+def test_the_capture_route_deletes_the_bookings_capture(tmp_path: Any) -> None:
+    from r1_watch.capture import CaptureStore, folder_name
+    from r1_watch.testing import fake_is_key
+
+    class FakeCodecStore(CaptureStore):
+        def open(self, booking_id: str, is_key: Any = None) -> Any:  # noqa: ARG002
+            return super().open(booking_id, is_key=fake_is_key)
+
+    async def body() -> None:
+        async with world() as w:
+            store = FakeCodecStore(str(tmp_path / "cap"), min_free_bytes=0)
+            watcher, url, log = await w.add_watcher(capture=store)
+            t0 = int(time.time() * 1000)
+            await stream(ws_url(url), signed_headers(TEST_SECRET), list(synthetic_call(BOT, t0, seconds=20, absent=None)))
+            await until(lambda: any(h["status"] == "ended" for h in w.api.health))
+            folder = tmp_path / "cap" / folder_name(BOOKING)
+            assert (folder / "p101-webcam.h264").stat().st_size > 0
+            assert watcher.busy  # an undecided capture holds the idle exit (ephemeral disk)
+            assert w.http is not None
+            async with w.http.post(url + "/v1/capture/delete", json={"booking_id": BOOKING}, headers=AUTH) as r:
+                assert r.status == 200 and await r.json() == {"deleted": True}
+            assert not folder.exists() and not watcher.busy
+            async with w.http.post(url + "/v1/capture/delete", json={"booking_id": BOOKING}, headers=AUTH) as r:
+                assert await r.json() == {"deleted": True}  # idempotent
+            assert '"had_capture":true' in log.getvalue() and '"had_capture":false' in log.getvalue()
+
+    run(body())

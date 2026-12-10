@@ -39,8 +39,27 @@ def face_spec(
     ear: float = 0.3,
     lip_open: float = 0.02,
     height_px: float = 250.0,
+    who: int = 1,
+    sharp: float = 120.0,
 ) -> dict[str, float]:
+    """A fake face. ``who`` is the fake identity the fake face embedder sees; ``sharp`` the
+    sharpness the fake cropper reports. Five alignment points are laid out around the box."""
+    kps = [
+        cx - 0.12 * h,
+        cy - 0.08 * h,
+        cx + 0.12 * h,
+        cy - 0.08 * h,
+        cx,
+        cy + 0.02 * h,
+        cx - 0.09 * h,
+        cy + 0.12 * h,
+        cx + 0.09 * h,
+        cy + 0.12 * h,
+    ]
     return {
+        "kps": kps,
+        "who": who,
+        "sharp": sharp,
         "cx": cx,
         "cy": cy,
         "w": h * 0.75,
@@ -131,6 +150,7 @@ class FakeFaceAnalyser:
                 eye_px=f.get("eye_px"),
                 ear=f.get("ear"),
                 lip_open=f.get("lip_open"),
+                kps=tuple(f["kps"]) if f.get("kps") else None,
             )
             for f in faces_raw
         ]
@@ -138,6 +158,70 @@ class FakeFaceAnalyser:
             self.crops += 1
             faces = list(sort_faces(faces))[:1]
         return FaceSample(frame.t_ms, sort_faces(faces), crop_box is None, frame.width, frame.height)
+
+
+def fake_is_key(data: bytes) -> bool:
+    """The capture's key test for fake-codec payloads (``FAKE|w|h|1|...`` is a key frame)."""
+    parts = data.split(b"|", 4)
+    return data.startswith(FAKE_PREFIX) and len(parts) > 3 and parts[3] == b"1"
+
+
+class FakeCropper:
+    """Stands in for ``AlignedCropper``: the "crop" carries the fake face's ``who`` in its pixels."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def crop(self, frame: DecodedFrame, face: Face) -> tuple[np.ndarray, float] | None:
+        self.calls += 1
+        faces = getattr(frame.image, "faces", [])
+        spec = min(faces, key=lambda f: abs(f["cx"] - face.cx) + abs(f["cy"] - face.cy), default=None)
+        if spec is None:
+            return None
+        return np.full((112, 112, 3), int(spec.get("who", 1)) % 256, dtype=np.uint8), float(spec.get("sharp", 120.0))
+
+
+def _seeded_unit(seed: int, dim: int, noise_seed: int | None = None, noise: float = 0.0) -> np.ndarray:
+    v = np.random.default_rng(seed).standard_normal(dim)
+    if noise_seed is not None and noise > 0:
+        v = v + noise * np.random.default_rng(noise_seed).standard_normal(dim)
+    return (v / np.linalg.norm(v)).astype(np.float32)
+
+
+class FakeFaceEmbedder:
+    """Maps a fake crop's ``who`` to a fixed random unit vector (512-d)."""
+
+    name = "fake_face"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def warm_up(self) -> None:
+        return None
+
+    def embed(self, aligned: np.ndarray) -> np.ndarray:
+        self.calls += 1
+        return _seeded_unit(1000 + int(aligned[0, 0, 0]), 512)
+
+
+class FakeVoiceEmbedder:
+    """Maps a window's dominant frequency (10 Hz bins) to a fixed random unit vector (192-d):
+    tones of different pitch behave like different speakers."""
+
+    name = "fake_voice"
+    window_samples = 48_000
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def warm_up(self) -> None:
+        return None
+
+    def embed(self, wav: np.ndarray) -> np.ndarray:
+        self.calls += 1
+        spec = np.abs(np.fft.rfft(wav.astype(np.float64)))
+        freq = int(round(np.argmax(spec[1:]) + 1) * 16_000 / len(wav) / 10.0)
+        return _seeded_unit(5000 + freq, 192)
 
 
 class FakeStillEncoder:

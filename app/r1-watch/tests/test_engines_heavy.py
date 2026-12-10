@@ -141,7 +141,8 @@ def test_engine_loading_sets_ready_after_warm_up() -> None:
         }
     )
     engines = EngineSet()
-    load_engines(replace(settings, face_workers=2), engines)
+    engines.identity_built = False  # R1_WATCH_IDENTITY=off: the B1 engines alone make it ready
+    load_engines(replace(settings, face_workers=2, identity=False), engines)
     assert engines.ready and engines.face_pool is not None and engines.face_pool.size == 2
     assert engines.status() == {"pb_face": True, "pb_vad": True, "pb_identity_face": False, "pb_identity_voice": False}
     engines.face_pool.close()

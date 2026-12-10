@@ -2,8 +2,12 @@
 
 Every engine has a name, says whether it is built in this release, loads, runs one warm-up
 inference, and turns a sample into observations. Rules name the observation kinds they need, never
-an engine. ``pb_identity_face``, ``pb_identity_voice``, ``vlm`` and ``ext_deepfake`` (addendum A8)
-are slots that report "not built" until their tasks land.
+an engine. ``vlm`` and ``ext_deepfake`` (addendum A8: deepfake / virtual-camera detection is out of
+scope; the slot lets a specialist service be added later without redesign) report "not built".
+
+The identity engines (task B2) are built in unless the deployment turns them off
+(``R1_WATCH_IDENTITY=off``): ``pb_identity_face`` (AuraFace-v1, ``engines/face_id.py``) and
+``pb_identity_voice`` (ECAPA or ReDimNet2, ``engines/voice.py``).
 
 ``EngineSet`` is what the server holds: ``ready`` is true only after every BUILT engine has loaded
 and run its warm-up (contracts 4.2). ``AnalysisPool`` hands out face analysers to the per-call
@@ -53,7 +57,7 @@ class NotBuiltEngine:
         return []
 
 
-NOT_BUILT = ("pb_identity_face", "pb_identity_voice", "vlm", "ext_deepfake")
+NOT_BUILT = ("vlm", "ext_deepfake")
 
 
 class FaceAnalyser(Protocol):
@@ -134,16 +138,27 @@ class EngineSet:
         self.pb_vad_ready = False
         self.slots = {name: NotBuiltEngine(name) for name in NOT_BUILT}
         self.failed: str | None = None
+        #: identity engines: built in unless the deployment turns them off
+        self.identity_built = True
+        self.face_embedder: Any = None
+        self.face_cropper: Any = None
+        self.voice_embedder: Any = None
+        self.voice_engine = "none"
+        self.pb_identity_face_ready = False
+        self.pb_identity_voice_ready = False
 
     @property
     def ready(self) -> bool:
-        return self.pb_face_ready and self.pb_vad_ready and self.face_pool is not None and self.vad is not None
+        base = self.pb_face_ready and self.pb_vad_ready and self.face_pool is not None and self.vad is not None
+        if not self.identity_built:
+            return base
+        return base and self.pb_identity_face_ready and self.pb_identity_voice_ready
 
     def status(self) -> dict[str, bool]:
         # The four keys of contracts 4.2. vlm and ext_deepfake are not built and not listed there.
         return {
             "pb_face": self.pb_face_ready,
             "pb_vad": self.pb_vad_ready,
-            "pb_identity_face": False,
-            "pb_identity_voice": False,
+            "pb_identity_face": self.identity_built and self.pb_identity_face_ready,
+            "pb_identity_voice": self.identity_built and self.pb_identity_voice_ready,
         }

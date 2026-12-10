@@ -10,7 +10,7 @@ Routes:
 - ``POST /v1/wake`` -> 202 ``{"waking":true}``; ``GET /v1/ready`` (bearer)
 - ``GET /v1/recall/<booking_id>/`` websocket: rate limit -> Recall signature (empty payload, +-5 min)
   -> lowercase UUID -> engines ready -> capacity (12) -> bind (new socket, epoch fence) -> upgrade
-- ``POST /v1/capture/delete`` (bearer): no capture exists yet; answers ``{"deleted":true}``
+- ``POST /v1/capture/delete`` (bearer): deletes the booking's temporary capture (idempotent)
 - ``/v1/postcall*`` and ``/v1/compose*`` (bearer): 501 ``{"error":"not_built"}``
 Inbound bearer: ``R1_WATCH_INBOUND_SECRET``, constant time; a mismatch is 401 with no body.
 """
@@ -28,6 +28,7 @@ import aiohttp
 from aiohttp import web
 
 from .api_client import ApiClient
+from .capture import CaptureStore
 from .config import Settings
 from .contracts import UUID_RE, BindInfo, BindParseError, parse_bind
 from .engines import EngineSet
@@ -108,6 +109,7 @@ class Watcher:
         clock: Callable[[], float] = time.monotonic,
         limiter: FailureLimiter | None = None,
         lifecycle: Lifecycle | None = None,
+        capture: CaptureStore | None = None,
     ) -> None:
         self.settings = settings
         self.engines = engines
@@ -117,6 +119,7 @@ class Watcher:
         self._clock = clock
         self.limiter = limiter or FailureLimiter(clock=clock)
         self.lifecycle = lifecycle or Lifecycle(settings.idle_exit_s, settings.live_unreadable_exit_s, clock=clock)
+        self.capture = capture
         self.sockets: dict[str, _Socket] = {}
         self._reserved = 0
         self._draining: set[LiveSession] = set()
@@ -221,8 +224,10 @@ class Watcher:
                 return web.json_response({"error": "invalid_request", "field": key if _safe_field(key) else "body"}, status=400)
         if not isinstance(body.get("booking_id"), str) or not UUID_RE.match(body["booking_id"]):
             return web.json_response({"error": "invalid_request", "field": "booking_id"}, status=400)
-        # No temporary capture exists before the capture task; deleting nothing is idempotent.
-        self.log.info("r1_watch_capture_deleted", had_capture=False)
+        had = False
+        if self.capture is not None:
+            had = await asyncio.to_thread(self.capture.delete, body["booking_id"])
+        self.log.info("r1_watch_capture_deleted", had_capture=had)
         return web.json_response({"deleted": True})
 
     # ── websocket ───────────────────────────────────────────────────────
@@ -304,9 +309,12 @@ class Watcher:
             entry.close_reason = word
             asyncio.get_running_loop().create_task(entry.ws.close(code=code, message=word.encode()))
 
+        deps = self._deps_factory(bind)
+        if self.capture is not None and bind.video and deps.capture is None:
+            deps.capture = self.capture.open(booking_id)
         session = LiveSession(
             bind,
-            deps=self._deps_factory(bind),
+            deps=deps,
             api=self.api,
             allowed_hosts=self.settings.allowed_hosts,
             log=self.log,
@@ -360,7 +368,18 @@ class Watcher:
 
     @property
     def busy(self) -> bool:
-        return bool(self.sockets) or self._reserved > 0 or any(s.outbox.busy for s in self._draining)
+        if bool(self.sockets) or self._reserved > 0 or any(s.outbox.busy for s in self._draining):
+            return True
+        # A capture the recording lane has not decided on yet would be lost with the machine
+        # (ephemeral disk): hold the idle exit for up to the capture hold time.
+        return self.capture is not None and self.capture.undecided() > 0
+
+    def sweep_captures(self) -> None:
+        if self.capture is None:
+            return
+        removed = self.capture.sweep()
+        if removed:
+            self.log.info("r1_watch_capture_swept", removed=removed)
 
     async def poll_live(self) -> None:
         assert self.api is not None
@@ -374,6 +393,10 @@ class Watcher:
 
     async def _live_loop(self) -> None:
         while not self.exit_event.is_set():
+            try:
+                await asyncio.to_thread(self.sweep_captures)  # at start and on every idle tick
+            except Exception:  # noqa: BLE001 - a sweep failure must not stop the poller
+                pass
             try:
                 await self.poll_live()
             except Exception:  # never let the poller die: the idle exit depends on it

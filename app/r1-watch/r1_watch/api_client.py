@@ -124,10 +124,13 @@ class ApiClient:
     # ── section 3 routes ───────────────────────────────────────────────
 
     async def bind(self, booking_id: str, *, new_socket: bool = False, epoch: int | None = None) -> ApiResponse:
+        """Contracts 3.1 with ruling R1: exactly one of ``new_socket: true`` or ``epoch``."""
+        if new_socket == (epoch is not None):
+            raise ValueError("bind_needs_exactly_one_of_new_socket_or_epoch")
         body: dict[str, Any] = {"booking_id": booking_id}
         if new_socket:
             body["new_socket"] = True
-        elif epoch is not None:
+        else:
             body["epoch"] = epoch
         return await self.call("POST", "/bind", body)
 

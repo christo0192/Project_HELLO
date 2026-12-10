@@ -35,6 +35,10 @@ class Face:
     ear: float | None = None
     #: inner-lip opening divided by mouth width
     lip_open: float | None = None
+    #: five alignment points for face recognition, normalised frame coordinates (x, y) x 5 in the
+    #: ArcFace order: image-left eye centre, image-right eye centre, nose tip, image-left mouth
+    #: corner, image-right mouth corner. From the landmarker; None without landmarks.
+    kps: tuple[float, ...] | None = None
 
     @property
     def height_ratio(self) -> float:

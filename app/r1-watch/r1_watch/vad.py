@@ -16,6 +16,7 @@ less than 1.5 s apart are merged into one answer. ``AudioFeeder`` frames the inc
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -151,6 +152,11 @@ class SpeechSegmenter:
         return self._answer is not None
 
     @property
+    def in_run(self) -> bool:
+        """True while a voiced run is open (the frame just fed was voiced)."""
+        return self._run_start is not None
+
+    @property
     def voiced_now(self) -> bool:
         return self._run_start is not None and self._run_last is not None and self._run_last - self._run_start >= self._min
 
@@ -213,10 +219,19 @@ class SpeechSegmenter:
         return events
 
 
-class AudioFeeder:
-    """Frames one participant's PCM chunks into 512-sample frames on the absolute clock."""
+#: Optional per-frame hook: (frame start on the absolute clock, 512 float32 samples, voiced).
+FrameHook = Callable[[int, np.ndarray, bool], None]
 
-    def __init__(self, model: VadModel) -> None:
+
+class AudioFeeder:
+    """Frames one participant's PCM chunks into 512-sample frames on the absolute clock.
+
+    ``on_frame`` (identity engines, task B2) receives every frame with its voiced flag; the samples
+    stay in memory for the voice-continuity window and are never written anywhere.
+    """
+
+    def __init__(self, model: VadModel, on_frame: FrameHook | None = None) -> None:
+        self.on_frame = on_frame
         self._model = model
         self._stream = model.new_stream()
         self._buf = np.zeros(0, dtype=np.float32)
@@ -250,6 +265,8 @@ class AudioFeeder:
             prob = self._stream.prob(frame)
             self.frames += 1
             events.extend(self.segmenter.feed(frame_t, prob))
+            if self.on_frame is not None:
+                self.on_frame(frame_t, frame, self.segmenter.in_run)
         self.last_t_ms = t_ms + (n * 1000) // SAMPLE_RATE
         return events
 
