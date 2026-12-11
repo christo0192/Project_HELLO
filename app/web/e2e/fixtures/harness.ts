@@ -211,7 +211,12 @@ export async function installHarness(
   });
 
   page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(message.text());
+    if (message.type() !== 'error') return;
+    // M045: production has no `/api/phone/halt-state` yet, so the router answers it 404 as production
+    // does, and the shell falls back to `/api/phone/health` by design (src/lib/phone-halt-read.ts).
+    // Chromium logs that expected 404 as a console error; only that one line is let through.
+    if (/^Failed to load resource: .*\b404\b/.test(message.text()) && message.location().url.endsWith('/api/phone/halt-state')) return;
+    consoleErrors.push(message.text());
   });
   page.on('pageerror', (error) => consoleErrors.push(`Uncaught: ${error.message}`));
 

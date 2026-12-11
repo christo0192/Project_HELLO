@@ -18,7 +18,9 @@
  *   `--app-zoom`, because a viewport unit inside the zoom is drawn at 0.8 too.
  * - The sidebar is sticky on desktop, so the nav stays on screen at any scroll.
  * - A calling halt is said here, on every route, to admins and interviewers: the
- *   two roles `GET /api/phone/health` answers. "Online" is about the API, and a
+ *   two roles the phone halt reads answer. The switch is read from `GET
+ *   /api/phone/halt-state` (no backlog count, no audit row; M045), or from `GET
+ *   /api/phone/health` on an API without it (lib/phone-halt-read.ts). "Online" is about the API, and a
  *   recruiter would otherwise read it beside a calendar that dials nothing. A
  *   viewer's shell asks nothing, so there is no 403 on their routes. The Halt
  *   button itself stays in Mission Control.
@@ -49,7 +51,8 @@ import { api } from '../api';
 import { useAuth, type MembershipRole } from '../lib/auth';
 import { LoadingPanel } from './design';
 import { ErrorBoundary } from './ErrorBoundary';
-import { RECHECK_MIN_INTERVAL_MS, haltShellLine, haltViewFrom } from './mission-control/operatorHalt';
+import { RECHECK_MIN_INTERVAL_MS, haltShellLine } from './mission-control/operatorHalt';
+import { readPhoneHaltView } from '../lib/phone-halt-read';
 import {
   Brand,
   BriefcaseIcon,
@@ -108,7 +111,7 @@ function useCallingHaltLine(role: MembershipRole | null, pathname: string): stri
     if (Date.now() - lastReadAt.current < RECHECK_MIN_INTERVAL_MS) return;
     lastReadAt.current = Date.now();
     try {
-      const view = haltViewFrom(await api.getPhoneHealth());
+      const view = await readPhoneHaltView();
       if (view.kind !== 'unavailable') setLine(haltShellLine(view));
     } catch {
       // See above. The shell has no error state of its own to show.

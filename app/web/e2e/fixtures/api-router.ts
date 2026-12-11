@@ -20,6 +20,7 @@
 
 import type {
   AshbyManualInviteResponse,
+  AshbyMcHealthResponse,
   Assessment,
   CandidatesSummary,
   Note,
@@ -680,6 +681,25 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/admin/r1/usage', () => ok(R1_USAGE)],
 
   // ── Ashby Mission Control ──────────────────────────────────────────
+  // M045 S1w: the health Mission Control's Ashby sync line reads. The fixture's sync is OK and
+  // last succeeded four minutes before the frozen clock (the fields of an API with M045 S1).
+  ['GET', `${ASHBY}/health`, () => ok({
+    ok: true,
+    status: 'healthy',
+    reasons: [],
+    backlogError: false,
+    backlog: {
+      reconcileNoProgressRuns: 0,
+      reconcileLastSuccessAt: new Date(FROZEN_NOW_MS - 4 * 60_000).toISOString(),
+      reconcileBlockedCode: null,
+      reconcileBlockedSince: null,
+      reconcileNextRetryAt: null,
+      reconcileStalledSince: null,
+      reconcileStalledReason: null,
+      reconcileSyncDegraded: false,
+    },
+    thresholds: { reconcileNoProgressRuns: 3 },
+  } satisfies AshbyMcHealthResponse)],
   ['GET', `${ASHBY}/mappings`, (_r, db) => ok({
     ok: true,
     mappings: db.ashby.mappings,
@@ -801,6 +821,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   // Mission Control's halt control. Dialling is live in the fixture, so the
   // control shows its resting "pause" state; the writes echo a clean toggle.
   ['GET', '/api/phone/health', () => ok({ ok: true, enabled: true, status: 'ok', reasons: [], admission: { control_present: true, halted: false, halt_reason: null } } satisfies PhoneHealthResponse)],
+  // M045: the shell's light halt read. Production has no such route yet, so it answers 404 here as
+  // there, and the shell reads `/api/phone/health` above (one e2e case overrides it with a 200).
+  ['GET', '/api/phone/halt-state', () => notFound('route')],
   ['POST', '/api/phone/halt', () => ok({ ok: true, halted: true, already_halted: false, reason: 'operator_pause', requested_reason: 'operator_pause' } satisfies PhoneHaltResponse)],
   ['POST', '/api/phone/halt/clear', () => ok({ ok: true, halted: false, was_halted: true, previous_reason: 'operator_pause' } satisfies PhoneHaltClearResponse)],
 

@@ -21,6 +21,7 @@ import type {
   AshbyMappingInput,
   AshbyMappingCreated,
   AshbyJobsResponse,
+  AshbyMcHealthResponse,
   AshbyMcMappingsResponse,
   AshbyMcWorkflowsResponse,
   AshbyMcActionResponse,
@@ -91,6 +92,7 @@ import type {
   PhoneHaltClearResponse,
   PhoneHaltInput,
   PhoneHaltResponse,
+  PhoneHaltStateResponse,
   PhoneHealthResponse,
   PhoneRescreenInput,
   PhoneRescreenResponse,
@@ -734,6 +736,9 @@ export const api = {
     }),
 
   // ── Ashby Mission Control ────────────────────────────────────────
+  // M045 S1w: the Ashby runtime's health, for the sync line on Mission Control. Interviewer and up.
+  getAshbyHealth: () =>
+    request<AshbyMcHealthResponse>('/api/integrations/ashby/mission-control/health'),
   // `limit=200` — the route's maximum. Its default is 50, and the Add-mapping
   // picker marks a job "already mapped" only if its mapping is in this list;
   // a mapping past a short page would read as free and 409 on save. Past 200
@@ -954,6 +959,9 @@ export const api = {
   // could be described. `clearPhoneHalt` must send the reason currently in
   // force; any other answers 409 `halt_reason_mismatch`.
   getPhoneHealth: () => request<PhoneHealthResponse>('/api/phone/health'),
+  // M045 S1w: the switch alone, unaudited (M045 S5a). 404 on an older API: the shell then
+  // reads `getPhoneHealth` for the rest of the session (lib/phone-halt-read.ts).
+  getPhoneHaltState: () => request<PhoneHaltStateResponse>('/api/phone/halt-state'),
 
   setPhoneHalt: (input: PhoneHaltInput) =>
     request<PhoneHaltResponse>('/api/phone/halt', {

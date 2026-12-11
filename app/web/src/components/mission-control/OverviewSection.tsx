@@ -8,6 +8,8 @@
  *   - access entries (linked/…)    ← GET /api/admin/allowlist
  *   - quota policy state           ← GET /api/admin/quotas
  *   - recent audit volume          ← GET /api/admin/audit (bounded page)
+ *   - the Ashby sync line          ← GET /api/integrations/ashby/mission-control/health
+ *     (M045 S1w: the reconcile's state in plain words, see `ashbySync.ts`)
  *
  * Deliberately absent: provider health, uptime, SLO, deployment status and
  * cost. Nothing here reads them, so the page names them once, in one quiet line,
@@ -28,6 +30,7 @@ import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
 import type {
   AdminAllowlistEntry,
+  AshbyMcHealthResponse,
   AdminAuditRow,
   AdminSessionListResponse,
   PublicStatus,
@@ -51,6 +54,8 @@ import {
   auditEventsInWindow,
   maintenanceMeta,
 } from './statusMeta';
+import { ASHBY_SYNC_CODE_MAX, ashbySyncLine, ashbySyncNeedsAttention, ashbySyncState } from './ashbySync';
+import type { AshbySyncState } from './ashbySync';
 
 interface SourceState<T> {
   data: T | null;
@@ -80,6 +85,8 @@ export function OverviewSection() {
   const [audit, setAudit] = useState<SourceState<AdminAuditRow[]>>(
     initialState,
   );
+  /** The Ashby sync line's state; null until the health read has answered, either way. */
+  const [ashbySync, setAshbySync] = useState<AshbySyncState | null>(null);
 
   const load = useCallback(() => {
     setStatus(initialState());
@@ -87,6 +94,7 @@ export function OverviewSection() {
     setAllowlist(initialState());
     setQuotas(initialState());
     setAudit(initialState());
+    setAshbySync(null);
 
     const settle = <T,>(setter: (s: SourceState<T>) => void) => ({
       ok: (data: T) => setter({ data, error: null }),
@@ -114,6 +122,14 @@ export function OverviewSection() {
     api
       .listAdminAudit(50, 0)
       .then((r) => settle(setAudit).ok(r.audit), settle(setAudit).fail);
+    // `Promise.resolve().then`: an API adapter without the call must not take the section down.
+    // A failed read is "could not be read", never OK.
+    Promise.resolve()
+      .then(() => api.getAshbyHealth())
+      .then(
+        (health: AshbyMcHealthResponse) => setAshbySync(ashbySyncState(health)),
+        () => setAshbySync({ kind: 'unknown' }),
+      );
   }, []);
 
   useEffect(load, [load]);
@@ -163,21 +179,38 @@ export function OverviewSection() {
 
   return (
     <div className="space-y-6">
-      <SectionHeader
-        level={2}
-        title="Overview"
-        description="Live figures from the audited admin API."
-        meta={
-          updated ? (
-            <span className="text-label tabular-nums text-ink-tertiary">Updated {updated}</span>
-          ) : undefined
-        }
-        actions={
-          <Button variant="secondary" onClick={load}>
-            Refresh overview
-          </Button>
-        }
-      />
+      <div>
+        <SectionHeader
+          level={2}
+          title="Overview"
+          description="Live figures from the audited admin API."
+          meta={
+            updated ? (
+              <span className="text-label tabular-nums text-ink-tertiary">Updated {updated}</span>
+            ) : undefined
+          }
+          actions={
+            <Button variant="secondary" onClick={load}>
+              Refresh overview
+            </Button>
+          }
+        />
+        {/* M045 S1w: the Ashby sync, one line. Mounted empty before the read answers, so the
+            line is announced when it arrives, and its room is held so nothing below moves. */}
+        <div role="status" data-ashby-sync={ashbySync?.kind ?? 'loading'} className="mt-2 min-h-5">
+          {ashbySync && (
+            <p
+              // The exact Ashby code stays one hover away, as on every surface that shows one.
+              title={ashbySync.kind === 'blocked' ? ashbySync.code.slice(0, ASHBY_SYNC_CODE_MAX) : undefined}
+              className={`text-label ${
+                ashbySyncNeedsAttention(ashbySync) ? 'font-medium text-warning-text' : 'text-ink-secondary'
+              }`}
+            >
+              {ashbySyncLine(ashbySync)}
+            </p>
+          )}
+        </div>
+      </div>
 
       <GlassPanel level="ruled" padding="none" className="overflow-hidden border-b border-line-strong">
         <MetricStrip
