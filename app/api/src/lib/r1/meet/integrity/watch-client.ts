@@ -19,7 +19,12 @@
  *                             and no watcher job is sent. {@link r1WatchMachineTargets} is the one
  *                             reading of the list used by the pre-wake and the recording lane.
  *   `R1_WATCH_INBOUND_SECRET` the bearer of every call to the watcher (except `/healthz` and the
- *                             websocket): at least 32 characters, else not configured.
+ *                             websocket). Trimmed (a value pasted with a trailing newline still
+ *                             works); then at least 32 printable ASCII characters with no space or
+ *                             control character inside (review 552 N2), else not configured. Unset or
+ *                             blank is silent; a value that is set but bad is `secret_invalid`, with ONE
+ *                             closed alert {@link R1_WATCH_SECRET_INVALID} (the pre-wake per run, the
+ *                             jobs client once per bad spell). The value is never logged.
  *
  * THE TRANSPORT. Every call to the watcher goes through one private helper: the bearer, the optional
  * `fly-force-instance-id: <machine id>` (contracts 4), a timeout per call, never following a redirect
@@ -38,6 +43,10 @@
 
 export const R1_WATCH_URL_INVALID = 'r1_watch_url_invalid';
 export const R1_WATCH_SECRET_MIN_LENGTH = 32;
+/** Review 552 N2: the one closed alert of a bearer that is set but unusable. */
+export const R1_WATCH_SECRET_INVALID = 'r1_watch_secret_invalid';
+/** Printable ASCII only: no space, no control character (a CR or LF would break the header). */
+const SECRET_SHAPE = /^[\x21-\x7e]+$/;
 export const R1_WATCH_MAX_MACHINES = 16;
 /** One call to the watcher never waits longer than this. */
 export const R1_WATCH_CALL_TIMEOUT_MS = 5_000;
@@ -106,7 +115,7 @@ export interface R1WatchConfig {
 
 export type R1WatchConfigResult =
   | { readonly ok: true; readonly config: R1WatchConfig }
-  | { readonly ok: false; readonly reason: 'url_unset' | 'url_invalid' | 'secret' | 'machines' };
+  | { readonly ok: false; readonly reason: 'url_unset' | 'url_invalid' | 'secret' | 'secret_invalid' | 'machines' };
 
 /** The client's configuration from the environment, or the first thing missing. Never throws. */
 export function r1WatchConfig(source: NodeJS.ProcessEnv | undefined): R1WatchConfigResult {
@@ -118,8 +127,12 @@ export function r1WatchConfig(source: NodeJS.ProcessEnv | undefined): R1WatchCon
   }
   const url = parseR1WatchUrl(safeRead(env, 'R1_WATCH_URL'));
   if (!url.ok) return Object.freeze({ ok: false, reason: url.reason === 'unset' ? 'url_unset' : 'url_invalid' });
-  const secret = safeRead(env, 'R1_WATCH_INBOUND_SECRET');
-  if (typeof secret !== 'string' || secret.length < R1_WATCH_SECRET_MIN_LENGTH) return Object.freeze({ ok: false, reason: 'secret' });
+  const raw = safeRead(env, 'R1_WATCH_INBOUND_SECRET');
+  const secret = typeof raw === 'string' ? raw.trim() : null;
+  if (raw === undefined || raw === null || secret === '') return Object.freeze({ ok: false, reason: 'secret' });
+  if (secret === null || secret.length < R1_WATCH_SECRET_MIN_LENGTH || !SECRET_SHAPE.test(secret)) {
+    return Object.freeze({ ok: false, reason: 'secret_invalid' });
+  }
   const machines = parseR1WatchMachineIds(safeRead(env, 'R1_WATCH_MACHINE_IDS'));
   if (!machines.ok) return Object.freeze({ ok: false, reason: 'machines' });
   return Object.freeze({ ok: true, config: Object.freeze({ httpsBase: url.httpsBase, secret, machineIds: machines.ids }) });
@@ -381,6 +394,8 @@ export interface R1WatchJobsClient {
 
 export interface R1WatchJobsClientDeps {
   readonly env?: () => NodeJS.ProcessEnv;
+  /** Review 552 N2: called once each time the bearer turns from usable (or unset) to set-but-bad. */
+  readonly onSecretInvalid?: () => void;
   /** Test seam; production is the global fetch. */
   readonly fetch?: R1WatchFetch;
   readonly timeoutMs?: number;
@@ -484,9 +499,15 @@ export function createR1WatchJobsClient(deps: R1WatchJobsClientDeps = {}): R1Wat
   const doFetch = deps.fetch ?? defaultFetch;
   const timeoutMs = deps.timeoutMs ?? R1_WATCH_JOB_TIMEOUT_MS;
 
+  let secretAlerted = false;
   /** The settings as they are now (read at each call), or null while incomplete. */
   function current(): R1WatchConfig | null {
     const configured = r1WatchConfig(env());
+    const bad = !configured.ok && configured.reason === 'secret_invalid';
+    if (bad && !secretAlerted) {
+      try { deps.onSecretInvalid?.(); } catch { /* an alert never breaks a call */ }
+    }
+    secretAlerted = bad;
     return configured.ok ? configured.config : null;
   }
 

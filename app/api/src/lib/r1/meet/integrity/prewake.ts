@@ -54,7 +54,7 @@ import type { R1MeetFlowDeps, R1MeetJobDefinition } from '../recall-actions.js';
 import type { R1MeetBooking } from '../runtime-store.js';
 import { R1_INTEGRITY_LIVE_STATUSES, type R1IntegrityPrewakeReason } from './store.js';
 import { R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegritySwitch } from './switch.js';
-import { createR1WatchClient, r1WatchConfig, r1WatchMachineTargets, type R1WatchClient } from './watch-client.js';
+import { R1_WATCH_SECRET_INVALID, createR1WatchClient, r1WatchConfig, r1WatchMachineTargets, type R1WatchClient } from './watch-client.js';
 
 export const R1_INTEGRITY_WATCHER_NOT_READY = 'r1_integrity_watcher_not_ready';
 export const R1_INTEGRITY_PREWAKE_ENQUEUE_FAILED = 'r1_integrity_prewake_enqueue_failed';
@@ -185,7 +185,10 @@ export const r1IntegrityPrewakeDefinition: R1MeetJobDefinition<R1MeetIntegrityPr
       await store.markPrewake({
         recallBotId: job.recallBotId, status: 'failed', reason: 'not_configured', machines: null, ready: null, nowIso: nowIso(),
       });
-      deps.log.error({ error_category: R1_INTEGRITY_WATCHER_NOT_READY, error_type: 'not_configured' });
+      // One alert: a bearer that is set but unusable says so (review 552 N2); anything else missing is not_configured.
+      deps.log.error(configured.reason === 'secret_invalid'
+        ? { error_category: R1_WATCH_SECRET_INVALID }
+        : { error_category: R1_INTEGRITY_WATCHER_NOT_READY, error_type: 'not_configured' });
       return r1MeetProcessed('prewake_failed');
     }
     const { config } = configured;

@@ -31,7 +31,7 @@ import { createR1MeetVideoStore } from './meet-video-store.js';
 import type { R1ObjectStore } from './store.js';
 import { createR1IntegrityJobsStore, type R1IntegrityJobsStore } from '../meet/integrity/jobs-store.js';
 import { createR1CandidateLane, type R1CandidateRecallPort } from '../meet/integrity/recording-lane.js';
-import { createR1WatchJobsClient, type R1WatchJobsClient } from '../meet/integrity/watch-client.js';
+import { R1_WATCH_SECRET_INVALID, createR1WatchJobsClient, type R1WatchJobsClient } from '../meet/integrity/watch-client.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -136,7 +136,10 @@ export function createR1MeetVideoLane(deps: R1MeetVideoLaneDeps): {
       return candidateRecall;
     },
     download: baseDeps.download,
-    watcher: deps.watcher ?? createR1WatchJobsClient({ env: deps.env }),
+    watcher: deps.watcher ?? createR1WatchJobsClient({
+      env: deps.env,
+      onSecretInvalid: () => deps.log.error({ error_category: R1_WATCH_SECRET_INVALID }),
+    }),
     deleteAtRecall: (row) => deleteAtRecall(baseDeps, row),
     env: deps.env ?? ((): NodeJS.ProcessEnv => process.env),
     now: baseDeps.now,

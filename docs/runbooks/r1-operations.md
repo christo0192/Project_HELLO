@@ -5483,7 +5483,9 @@ with the pre-wake), `jobs-store.ts`,
   ```
 - **Deploy.** Migrations 0174 and 0175, in that order, before the API (as always: `supabase db push` runs
   first); the API reads `content`, `classified_by`, the job table and the bot table. Secrets on the API (owner, in his own terminal):
-  `R1_WATCH_INBOUND_SECRET`; non-secret settings `R1_WATCH_URL`, `R1_WATCH_MACHINE_IDS`.
+  `R1_WATCH_INBOUND_SECRET` (at least 32 printable characters; surrounding spaces or a trailing newline
+  are trimmed; a value with a space or control character inside counts as not configured and raises ONE
+  alert `r1_watch_secret_invalid`); non-secret settings `R1_WATCH_URL`, `R1_WATCH_MACHINE_IDS`.
 - **Rollback, fastest first.** `R1_MEET_INTEGRITY_POSTCALL=off` stops new after-call jobs (running ones
   are left to the watcher). `R1_MEET_MULTI_PERSON_VIDEO=mixed` stores Recall's mixed file instead of
   composing. `R1_MEET_VIDEO_SOURCE=speaker` stops new candidate-source bots (the lane then never runs).

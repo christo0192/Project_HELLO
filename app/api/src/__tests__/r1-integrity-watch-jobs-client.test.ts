@@ -78,6 +78,30 @@ describe('configuration', () => {
     expect(calls[0]!.init.headers['fly-force-instance-id']).toBeUndefined();
   });
 
+  it('a secret with a control character inside (review 552 N2): not configured, nothing sent, ONE alert per bad spell', async () => {
+    const env: NodeJS.ProcessEnv = { ...ENV, R1_WATCH_INBOUND_SECRET: `${SECRET.slice(0, 10)}\r\n${SECRET.slice(10)}` };
+    const alerts: string[] = [];
+    const doFetch = vi.fn(async () => ({ status: 202, text: async () => '' }));
+    const c = createR1WatchJobsClient({ env: () => env, fetch: doFetch, onSecretInvalid: () => { alerts.push('r1_watch_secret_invalid'); } });
+    expect(c.configured()).toBe(false);
+    expect(c.machines()).toEqual([]);
+    expect(await c.startCompose({} as never, null)).toEqual({ ok: false, error: 'unconfigured' });
+    expect(c.configured()).toBe(false);
+    expect(doFetch).not.toHaveBeenCalled();
+    expect(alerts).toEqual(['r1_watch_secret_invalid']);
+    // Fixed (a trailing newline is only trimmed): configured again; broken again later: one more alert.
+    env.R1_WATCH_INBOUND_SECRET = `${SECRET}\n`;
+    expect(c.configured()).toBe(true);
+    env.R1_WATCH_INBOUND_SECRET = `${SECRET}\u0007`;
+    expect(c.configured()).toBe(false);
+    expect(c.configured()).toBe(false);
+    expect(alerts).toEqual(['r1_watch_secret_invalid', 'r1_watch_secret_invalid']);
+    // Unset is silent (every switch off).
+    delete env.R1_WATCH_INBOUND_SECRET;
+    expect(c.configured()).toBe(false);
+    expect(alerts).toHaveLength(2);
+  });
+
   it('an answer over 64 KiB, or not JSON, is `malformed`; a timeout is `timeout`', async () => {
     const big = createR1WatchJobsClient({ env: () => ENV, fetch: async () => ({ status: 200, text: async () => `"${'x'.repeat(70_000)}"` }) });
     expect(await big.composeStatus(JOB, null)).toEqual({ ok: false, error: 'malformed' });

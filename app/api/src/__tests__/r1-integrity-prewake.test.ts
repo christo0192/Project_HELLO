@@ -73,7 +73,8 @@ describe('R1_WATCH_MACHINE_IDS and the configuration', () => {
     expect(r1WatchConfig({})).toEqual({ ok: false, reason: 'url_unset' });
     expect(r1WatchConfig({ R1_WATCH_URL: 'http://x.test' })).toEqual({ ok: false, reason: 'url_invalid' });
     expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test' })).toEqual({ ok: false, reason: 'secret' });
-    expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test', R1_WATCH_INBOUND_SECRET: 'short' })).toEqual({ ok: false, reason: 'secret' });
+    expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test', R1_WATCH_INBOUND_SECRET: '   ' })).toEqual({ ok: false, reason: 'secret' });
+    expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test', R1_WATCH_INBOUND_SECRET: 'short' })).toEqual({ ok: false, reason: 'secret_invalid' });
     expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test', R1_WATCH_INBOUND_SECRET: SECRET, R1_WATCH_MACHINE_IDS: 'B!' })).toEqual({ ok: false, reason: 'machines' });
     expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test', R1_WATCH_INBOUND_SECRET: SECRET, R1_WATCH_MACHINE_IDS: M1 }))
       .toEqual({ ok: true, config: { httpsBase: 'https://x.test', secret: SECRET, machineIds: [M1] } });
@@ -255,6 +256,27 @@ describe('the pre-wake job', () => {
   it('a deferral bound reached early ends it too (never an endless wait)', async () => {
     const x = await world({ base: { notReadyFor: 1000 } });
     await expect(run(x, x.h.meta({ deferCount: 30, deferredAt: new Date(x.h.now()).toISOString() }))).resolves.toMatchObject({ code: 'prewake_failed' });
+  });
+  // Review 552 N2: a secret pasted with a trailing newline still works (trimmed); one with a control
+  // character inside (CR, LF, tab, NUL, DEL) or any non-printable byte is not configured, with ONE alert.
+  it.each([`${SECRET}\n`, `  ${SECRET}\r\n`, `\t${SECRET} `])('the secret %j is trimmed: the trimmed bearer is sent', (raw) => {
+    expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test', R1_WATCH_INBOUND_SECRET: raw }))
+      .toEqual({ ok: true, config: { httpsBase: 'https://x.test', secret: SECRET, machineIds: [] } });
+  });
+  it.each([
+    `${SECRET.slice(0, 20)}\n${SECRET.slice(20)}`, `${SECRET.slice(0, 20)}\r${SECRET.slice(20)}`, `${SECRET}\u0000x`,
+    `${SECRET.slice(0, 20)}\u007f${SECRET.slice(20)}`, `${SECRET.slice(0, 20)} ${SECRET.slice(20)}`, `${SECRET}é`, 'x'.repeat(31),
+  ])('the secret %j is not configured (secret_invalid)', (raw) => {
+    expect(r1WatchConfig({ R1_WATCH_URL: 'https://x.test', R1_WATCH_INBOUND_SECRET: raw })).toEqual({ ok: false, reason: 'secret_invalid' });
+  });
+  it('a bad secret: the pre-wake records not_configured with ONE alert r1_watch_secret_invalid, no call made, nothing of it logged', async () => {
+    const bad = `${SECRET.slice(0, 20)}\n${SECRET.slice(20)}`;
+    const x = await world({ base: { notReadyFor: 0 } }, { R1_WATCH_INBOUND_SECRET: bad });
+    await expect(run(x)).resolves.toMatchObject({ code: 'prewake_failed' });
+    expect(x.fake.bots.get(x.botId)).toMatchObject({ prewake: 'failed', prewakeReason: 'not_configured' });
+    expect(x.w.calls).toEqual([]);
+    expect(errors(x.h)).toEqual([{ error_category: 'r1_watch_secret_invalid' }]);
+    expect(JSON.stringify(x.h.logs)).not.toContain(SECRET.slice(0, 20));
   });
   it('not configured (no secret): failed / not_configured with the alert, no call made', async () => {
     const x = await world({ base: { notReadyFor: 0 } }, { R1_WATCH_INBOUND_SECRET: '' });
