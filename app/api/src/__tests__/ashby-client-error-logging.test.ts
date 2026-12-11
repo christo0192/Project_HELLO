@@ -96,6 +96,19 @@ describe('error_type on a refused call', () => {
     },
   );
 
+  it('the documented object shape (errors: [{code, message}]) names the code and drops the message', async () => {
+    // Ashby's incremental-limit refusal, as its "Pagination and Incremental Synchronization" page shows it.
+    const body = JSON.stringify({
+      success: false,
+      errors: [{ code: 'incremental_sync_too_large', message: MESSAGE_CANARY }],
+    });
+    const { c, records } = client(body);
+    const err = await c.applicationList({ syncToken: TOKEN_CANARY }).catch((e: unknown) => e);
+    expect((err as AshbyError).endpointCodes).toEqual(['incremental_sync_too_large']);
+    expect(records[0]!.errorType).toBe('incremental_sync_too_large');
+    expect(emitted(records).join('\n') + JSON.stringify(records)).not.toContain('Canary message');
+  });
+
   it('a permanent 4xx names its code too (missing permission vs. a dead key)', async () => {
     const { c, records } = client(JSON.stringify({ errors: ['missing_endpoint_permission'] }), 403);
     await expect(c.applicationList({ syncToken: TOKEN_CANARY })).rejects.toMatchObject({ category: 'http_client_error' });
