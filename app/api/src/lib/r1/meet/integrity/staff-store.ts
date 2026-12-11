@@ -13,6 +13,7 @@ import type {
   R1IntegrityStaffFlagRow,
   R1IntegrityStaffHealthRow,
   R1IntegrityStaffInterventionRow,
+  R1IntegrityStaffPostCallJob,
   R1IntegrityStaffRecordingSummaryRow,
   R1IntegrityStaffReviewRow,
   R1IntegrityStaffStore,
@@ -69,6 +70,15 @@ const intOrNull = (value: unknown): number | null => {
   if (typeof value === 'string' && /^\d{1,15}$/.test(value)) return Number(value);
   return null;
 };
+/** A signed whole number (a measured offset may be negative). */
+const signedIntOrNull = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d{1,15}$/.test(value)) return Number(value);
+  return null;
+};
+const POST_CALL_JOB_COLUMNS =
+  'session_id, booking_id, attempt, status, coverage_video_s, coverage_audio_s, offset_file_ms, offset_file_confidence, '
+  + 'offset_audio_ms, offset_audio_confidence, source';
 
 function flagOf(row: Row): R1IntegrityStaffFlagRow {
   return Object.freeze({
@@ -216,6 +226,33 @@ export function createR1IntegrityStaffStore(db: Db): R1IntegrityStaffStore {
           .order('created_at', { ascending: false }).limit(200),
       );
       return found.map((row) => ({ bookingId: text(row.booking_id), prewake: text(row.prewake), createdAt: text(row.created_at) }));
+    },
+
+    async bookings(roundId) {
+      const found = await rows(db.from('r1_meet_bookings').select('id, session_id').eq('round_id', roundId).limit(200));
+      return found.map((row) => ({ id: text(row.id), sessionId: textOrNull(row.session_id) }));
+    },
+
+    async postCallJobs(sessionIds) {
+      if (sessionIds.length === 0) return [];
+      // At most 3 tries per attempt (recording-lane.ts), a few attempts per round.
+      const found = await rows(
+        db.from('r1_integrity_jobs').select(POST_CALL_JOB_COLUMNS).eq('kind', 'post_call').in('session_id', [...sessionIds])
+          .order('attempt', { ascending: true }).limit(200),
+      );
+      return found.map((row): R1IntegrityStaffPostCallJob => ({
+        sessionId: text(row.session_id),
+        bookingId: textOrNull(row.booking_id),
+        attempt: intOrNull(row.attempt) ?? fail(),
+        status: text(row.status),
+        coverageVideoS: intOrNull(row.coverage_video_s),
+        coverageAudioS: intOrNull(row.coverage_audio_s),
+        offsetFileMs: signedIntOrNull(row.offset_file_ms),
+        offsetFileConfidence: textOrNull(row.offset_file_confidence),
+        offsetAudioMs: signedIntOrNull(row.offset_audio_ms),
+        offsetAudioConfidence: textOrNull(row.offset_audio_confidence),
+        source: textOrNull(row.source),
+      }));
     },
 
     async turns(sessionId) {

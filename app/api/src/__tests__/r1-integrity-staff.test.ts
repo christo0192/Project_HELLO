@@ -3,6 +3,9 @@
  * R16): the exact read shape the web's strict reader expects, who may read and decide, the shared viewer
  * kept out, the kill switch, the evidence still (signed, 300 s, audited) and the append-only decision
  * whose latest wins. The database port is an in-memory fake of staff.ts `R1IntegrityStaffStore`.
+ * M044 A5 (the join with A4): `post_call` from the job registry (0174), the measured offset of design
+ * 1.7, and `never_connected` health for an attempt whose bot the API knows but the watcher never
+ * reported for.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -16,13 +19,18 @@ import { setAuditSink, getAuditSink, type AuditEntry } from '../lib/audit.js';
 import { isSharedViewerRoute, sharedViewerGate } from '../lib/shared-viewer-routes.js';
 import { viewerReadOnly } from '../lib/rbac.js';
 import { R1_INTEGRITY_DEFAULT_RULES } from '../lib/r1/meet/integrity/rules.js';
+import { R1_POSTCALL_MAX_TRIES } from '../lib/r1/meet/integrity/recording-lane.js';
 import {
+  R1_INTEGRITY_STAFF_POSTCALL_MAX_TRIES,
   r1IntegrityHealthOf,
+  r1IntegrityMeasuredStart,
   r1IntegrityOffset,
   r1IntegrityPhaseAt,
+  r1IntegrityPostCallFacts,
   type R1IntegrityStaffFlagRow,
   type R1IntegrityStaffHealthRow,
   type R1IntegrityStaffInterventionRow,
+  type R1IntegrityStaffPostCallJob,
   type R1IntegrityStaffReviewRow,
   type R1IntegrityStaffStore,
 } from '../lib/r1/meet/integrity/staff.js';
@@ -50,6 +58,14 @@ const ON = { R1_MEET_INTEGRITY: 'on' };
 const BUCKET = 'ik-r1-recordings';
 const PREFIX = `r1/${ROUND}/${S1}/`;
 
+function postCallJob(overrides: Partial<R1IntegrityStaffPostCallJob>): R1IntegrityStaffPostCallJob {
+  return {
+    sessionId: S1, bookingId: BOOKING, attempt: 1, status: 'running', coverageVideoS: null, coverageAudioS: null,
+    offsetFileMs: null, offsetFileConfidence: null, offsetAudioMs: null, offsetAudioConfidence: null, source: null,
+    ...overrides,
+  };
+}
+
 function flagRow(overrides: Partial<R1IntegrityStaffFlagRow>): R1IntegrityStaffFlagRow {
   return {
     id: F_FACE, sessionId: S1, roundId: ROUND, origin: 'live', detectionId: '60000000-0000-4000-8000-abcdef000001',
@@ -74,6 +90,8 @@ interface Data {
   reviews: R1IntegrityStaffReviewRow[];
   health: R1IntegrityStaffHealthRow[];
   bots: { bookingId: string; prewake: string; createdAt: string }[];
+  bookings: { id: string; sessionId: string | null }[];
+  postCallJobs: R1IntegrityStaffPostCallJob[];
   turns: Record<string, { turnIndex: number; startedAtMs: number | null; phase: string | null }[]>;
   rules: unknown;
   recording: { status: string; deleteRequested: boolean; bucket: string; prefix: string } | null;
@@ -129,6 +147,8 @@ function seed(): Data {
         fields: { face_enrol: 'restarted', voice_enrol: null, cam_src_height_p50: 480, share_src_height_p50: 1080, prewake: null, connects: 1 } },
     ],
     bots: [{ bookingId: BOOKING, prewake: 'failed', createdAt: '2026-12-13T09:00:00.000Z' }],
+    bookings: [{ id: BOOKING, sessionId: S1 }],
+    postCallJobs: [],
     turns: {
       [S1]: [
         { turnIndex: 0, startedAtMs: Date.parse('2026-12-14T10:30:05.000Z'), phase: 'opening' },
@@ -164,6 +184,8 @@ function store(): R1IntegrityStaffStore {
     reviews: () => read('reviews', data.reviews),
     health: (ids) => read('health', data.health.filter((row) => ids.includes(row.sessionId))),
     bots: (ids) => read('bots', data.bots.filter((row) => ids.includes(row.bookingId))),
+    bookings: () => read('bookings', data.bookings),
+    postCallJobs: (ids) => read('postCallJobs', data.postCallJobs.filter((row) => ids.includes(row.sessionId))),
     turns: (id) => read('turns', data.turns[id] ?? []),
     storedRules: () => read('storedRules', data.rules),
     flag: (id) => read('flag', data.flags.find((row) => row.id === id) ?? null),
@@ -249,14 +271,15 @@ describe('9.1 the read: the exact shape', () => {
           {
             flag_id: F_JOIN, rule_id: 'participant_joined', engine: 'events', origin: 'both', post_call_status: 'confirmed',
             participant_role: 'other', started_at: '2026-12-14T10:40:00.000Z', ended_at: null,
-            offset_ms: Date.parse('2026-12-14T10:40:00.000Z') - VIDEO_START, offset_estimated: false,
+            // Design 1.7: the nominal start (no measured one) carries the "≈" mark.
+            offset_ms: Date.parse('2026-12-14T10:40:00.000Z') - VIDEO_START, offset_estimated: true,
             phase: 'icebreaker', excluded: false, calibrating: true, measured: { is_host: false }, thresholds: {},
             evidence_frames: 0, interventions: [], review: null,
           },
           {
             flag_id: F_FACE, rule_id: 'face_absent', engine: 'pb', origin: 'live', post_call_status: 'none',
             participant_role: 'candidate', started_at: '2026-12-14T10:42:03.000Z', ended_at: '2026-12-14T10:42:15.120Z',
-            offset_ms: 720_500, offset_estimated: false, phase: 'icebreaker', excluded: false, calibrating: true,
+            offset_ms: 720_500, offset_estimated: true, phase: 'icebreaker', excluded: false, calibrating: true,
             measured: { duration_s: 12, absent_ratio: 0.96 }, thresholds: { absent_s: 5 }, evidence_frames: 2,
             interventions: [{ outcome: 'spoken', spoken_at: '2026-12-14T10:42:05.000Z', neutral_answer_used: false, after_check: 'resolved', liveness_response: null }],
             review: { decision: 'no_concern', note: 'Watched it: looking at notes on the desk.', reviewer_label: 'You', at: '2026-12-14T11:05:00.000Z' },
@@ -264,7 +287,7 @@ describe('9.1 the read: the exact shape', () => {
           {
             flag_id: F_HEAD, rule_id: 'head_turned_while_speaking', engine: 'pb', origin: 'live', post_call_status: 'none',
             participant_role: 'candidate', started_at: '2026-12-14T10:46:00.000Z', ended_at: '2026-12-14T10:46:30.000Z',
-            offset_ms: Date.parse('2026-12-14T10:46:00.000Z') - VIDEO_START, offset_estimated: false,
+            offset_ms: Date.parse('2026-12-14T10:46:00.000Z') - VIDEO_START, offset_estimated: true,
             phase: 'transition', excluded: true, calibrating: true, measured: {}, thresholds: {}, evidence_frames: 0,
             interventions: [], review: null,
           },
@@ -314,7 +337,7 @@ describe('9.1 the read: the exact shape', () => {
   it('offset: from the audio start when there is no ready video; estimated from the first timed turn without a stored start; null with nothing playable', async () => {
     data.meetVideos = [{ ...data.meetVideos[0]!, status: 'fetching' }];
     let flag = (await request(app(admin)).get(READ)).body.attempts[0].flags[1];
-    expect([flag.offset_ms, flag.offset_estimated]).toEqual([Date.parse('2026-12-14T10:42:03.000Z') - REC_START, false]);
+    expect([flag.offset_ms, flag.offset_estimated]).toEqual([Date.parse('2026-12-14T10:42:03.000Z') - REC_START, true]);
     data.meetVideos = [];
     data.recordings = [{ ...data.recordings[0]!, started_at_ms: null }];
     flag = (await request(app(admin)).get(READ)).body.attempts[0].flags[1];
@@ -327,11 +350,46 @@ describe('9.1 the read: the exact shape', () => {
     expect([flag.offset_ms, flag.offset_estimated]).toEqual([null, false]);
   });
 
-  it('health is null when the watcher never reported; the attempt is still shown for its flags', async () => {
+  it('health is null when the watcher never reported and the API knows no bot or post-call pass of the attempt; the attempt is still shown for its flags', async () => {
     data.health = [];
+    data.bots = [];
     const attempt = (await request(app(admin)).get(READ)).body.attempts[0];
     expect(attempt.health).toBeNull();
     expect(attempt.flags).toHaveLength(3);
+  });
+
+  it('never_connected: the API knows the attempt\'s bot (0175) but the watcher never reported: nothing watched, the API\'s pre-wake', async () => {
+    data.health = [];
+    data.flags = [];
+    data.interventions = [];
+    const body = (await request(app(admin)).get(READ)).body;
+    expect(body.attempts).toEqual([{
+      session_id: S1,
+      health: {
+        status: 'never_connected', call_s: 1440, live_watched_s: 0,
+        post_call: 'pending', post_call_video_s: null, post_call_audio_s: null,
+        face_enrol: null, voice_enrol: null, cam_src_height_p50: null, share_src_height_p50: null,
+        stored_height: 720, prewake: 'failed',
+      },
+      flags: [],
+      integrity_turn_indexes: [],
+    }]);
+    // A pre-wake still running reads none; the booking is found through the attempt it holds.
+    data.bots = [{ bookingId: BOOKING, prewake: 'running', createdAt: '2026-12-13T09:00:00.000Z' }];
+    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ status: 'never_connected', prewake: 'none' });
+    // No booking holds the attempt and no bot: nothing to show.
+    data.bookings = [];
+    expect((await request(app(admin)).get(READ)).body.attempts).toEqual([]);
+  });
+
+  it('never_connected also when only a post-call pass ran (the booking from its job): verified with its covered seconds', async () => {
+    data.health = [];
+    data.flags = [];
+    data.interventions = [];
+    data.bookings = [];
+    data.postCallJobs = [postCallJob({ status: 'done', coverageVideoS: 1440, coverageAudioS: 1438 })];
+    const health = (await request(app(admin)).get(READ)).body.attempts[0].health;
+    expect(health).toMatchObject({ status: 'never_connected', post_call: 'verified', post_call_video_s: 1440, post_call_audio_s: 1438, prewake: 'failed' });
   });
 
   it('pre-wake: the watcher\'s report when the API has no result; none when neither said', async () => {
@@ -347,6 +405,51 @@ describe('9.1 the read: the exact shape', () => {
     expect(body.attempts[0].health.post_call).toBe('off');
   });
 
+  it('post_call from the job registry (0174): verified with seconds, pending, failed', async () => {
+    const postCall = async (jobs: R1IntegrityStaffPostCallJob[], env: NodeJS.ProcessEnv = ON) => {
+      data.postCallJobs = jobs;
+      const health = (await request(app(admin, env)).get(READ)).body.attempts[0].health;
+      return [health.post_call, health.post_call_video_s, health.post_call_audio_s];
+    };
+    expect(await postCall([postCallJob({ attempt: 1, status: 'failed' }), postCallJob({ attempt: 2, status: 'done', coverageVideoS: 1400, coverageAudioS: 1440 })]))
+      .toEqual(['verified', 1400, 1440]);
+    expect(await postCall([postCallJob({ status: 'running' })])).toEqual(['pending', null, null]);
+    // A failed try with tries left: a retry follows.
+    expect(await postCall([postCallJob({ attempt: 1, status: 'failed' })])).toEqual(['pending', null, null]);
+    // Every try used, or the pass switched off since: failed.
+    expect(await postCall([1, 2, 3].map((attempt) => postCallJob({ attempt, status: 'failed' })))).toEqual(['failed', null, null]);
+    expect(await postCall([postCallJob({ attempt: 1, status: 'failed' })], { ...ON, R1_MEET_INTEGRITY_POSTCALL: 'off' })).toEqual(['failed', null, null]);
+    // A done pass stays verified with the pass switched off since.
+    expect(await postCall([postCallJob({ status: 'done', coverageVideoS: 10, coverageAudioS: 20 })], { ...ON, R1_MEET_INTEGRITY_POSTCALL: 'off' }))
+      .toEqual(['verified', 10, 20]);
+    // Another attempt's job is not this attempt's.
+    expect(await postCall([postCallJob({ sessionId: S2, status: 'done' })])).toEqual(['pending', null, null]);
+  });
+
+  it('offset (design 1.7): the measured start when the done pass is sure (good), else the nominal start with the "≈" mark', async () => {
+    const face = async () => {
+      const flag = (await request(app(admin)).get(READ)).body.attempts[0].flags.find((f: { flag_id: string }) => f.flag_id === F_FACE);
+      return [flag.offset_ms, flag.offset_estimated];
+    };
+    const AT = Date.parse('2026-12-14T10:42:03.000Z');
+    // A ready Meet video the pass ran on: the file's measured offset.
+    data.postCallJobs = [postCallJob({ status: 'done', source: 'file', offsetFileMs: 1500, offsetFileConfidence: 'good', offsetAudioMs: -400, offsetAudioConfidence: 'good' })];
+    expect(await face()).toEqual([AT - (VIDEO_START + 1500), false]);
+    // Low confidence: nominal, estimated.
+    data.postCallJobs = [postCallJob({ status: 'done', source: 'file', offsetFileMs: 1500, offsetFileConfidence: 'low' })];
+    expect(await face()).toEqual([AT - VIDEO_START, true]);
+    // The pass ran on the candidate's own inputs, not the stored file: the file's start is not measured.
+    data.postCallJobs = [postCallJob({ status: 'done', source: 'candidate_inputs', offsetFileMs: 1500, offsetFileConfidence: 'good' })];
+    expect(await face()).toEqual([AT - VIDEO_START, true]);
+    // The worker's audio plays (no ready video): the audio's measured offset.
+    data.meetVideos = [];
+    data.postCallJobs = [postCallJob({ status: 'done', source: 'audio_only', offsetAudioMs: -400, offsetAudioConfidence: 'good' })];
+    expect(await face()).toEqual([AT - (REC_START - 400), false]);
+    // A running or failed pass measures nothing.
+    data.postCallJobs = [postCallJob({ status: 'running' })];
+    expect(await face()).toEqual([AT - REC_START, true]);
+  });
+
   it('an attempt whose consent was withdrawn is left out whole; a round with no integrity data has attempts []', async () => {
     data.cutoff = Date.parse('2026-12-14T11:00:00.000Z');
     expect((await request(app(admin)).get(READ)).body).toEqual({ round_id: ROUND, can_review: true, attempts: [] });
@@ -354,6 +457,7 @@ describe('9.1 the read: the exact shape', () => {
     data.flags = [];
     data.interventions = [];
     data.health = [];
+    data.bots = [];
     expect((await request(app(admin)).get(READ)).body).toEqual({ round_id: ROUND, can_review: true, attempts: [] });
   });
 
@@ -504,8 +608,23 @@ describe('the pure helpers', () => {
     expect(r1IntegrityPhaseAt(turns, Date.parse('2026-12-14T11:00:00.000Z'))).toBe('roleplay');
   });
   it('the offset never goes negative', () => {
-    expect(r1IntegrityOffset(1000, { state: 'ready', started_at_ms: 5000 }, null)).toEqual({ offset_ms: 0, offset_estimated: false });
+    expect(r1IntegrityOffset(1000, { state: 'ready', started_at_ms: 5000 }, null)).toEqual({ offset_ms: 0, offset_estimated: true });
+    expect(r1IntegrityOffset(1000, { state: 'ready', started_at_ms: 5000 }, null, 4000)).toEqual({ offset_ms: 0, offset_estimated: false });
     expect(r1IntegrityOffset(Number.NaN, { state: 'ready', started_at_ms: 5000 }, null)).toEqual({ offset_ms: null, offset_estimated: false });
+    expect(r1IntegrityOffset(9000, { state: 'failed', started_at_ms: 5000 }, null, 4000)).toEqual({ offset_ms: null, offset_estimated: false });
+  });
+  it('the measured start: only from a good measurement of the recording that plays', () => {
+    const done = postCallJob({ status: 'done', source: 'file', offsetFileMs: 100, offsetFileConfidence: 'good', offsetAudioMs: -50, offsetAudioConfidence: 'good' });
+    expect(r1IntegrityMeasuredStart(done, { video: true, videoStartMs: 1000, audioStartMs: null })).toBe(1100);
+    expect(r1IntegrityMeasuredStart(done, { video: true, videoStartMs: null, audioStartMs: 500 })).toBeNull();
+    expect(r1IntegrityMeasuredStart(done, { video: false, videoStartMs: null, audioStartMs: 500 })).toBe(450);
+    expect(r1IntegrityMeasuredStart({ ...done, offsetAudioConfidence: 'none' }, { video: false, videoStartMs: null, audioStartMs: 500 })).toBeNull();
+    expect(r1IntegrityMeasuredStart(null, { video: true, videoStartMs: 1000, audioStartMs: null })).toBeNull();
+  });
+  it('the post-call facts: no try reads pending (on) or off; the staff read\'s try limit is the lane\'s', () => {
+    expect(R1_INTEGRITY_STAFF_POSTCALL_MAX_TRIES).toBe(R1_POSTCALL_MAX_TRIES);
+    expect(r1IntegrityPostCallFacts({}, []).state).toBe('pending');
+    expect(r1IntegrityPostCallFacts({ R1_MEET_INTEGRITY_POSTCALL: 'off' }).state).toBe('off');
   });
   it('health: one epoch, a call not ended (call_s null, watched uncapped)', () => {
     const health = r1IntegrityHealthOf({

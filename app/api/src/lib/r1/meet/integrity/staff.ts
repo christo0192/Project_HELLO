@@ -18,18 +18,24 @@
  *  - attempts in the order they started, each only when it has integrity data (a watcher report, a
  *    flag a reviewer may see, or an intervention); an attempt whose consent was withdrawn or declined
  *    is left out whole (the erase rule's own test, as the review page hides its transcript);
- *  - `health` (ruling R3): null when the watcher never reported for the attempt; else the latest
- *    report's status, counters summed across socket epochs where they are counts, the latest value
- *    where they are a level, the post-call state ({@link R1IntegrityPostCall}), the stored video's
- *    height and the pre-wake (the API's own record of the bot, 0175, else the watcher's report);
+ *  - `health` (ruling R3): the latest report's status, counters summed across socket epochs where
+ *    they are counts, the latest value where they are a level, the post-call state from the job
+ *    registry ({@link r1IntegrityPostCallFacts}, 0174), the stored video's height and the pre-wake (the
+ *    API's own record of the bot, 0175, else the watcher's report). When the watcher never reported but
+ *    the API knows the attempt's bot (0175) or started a post-call job for it (0174), `status` is
+ *    `never_connected` (a value added to the 9.1 example's set) with nothing watched and the API's own
+ *    pre-wake, so a failed pre-wake is shown exactly when it matters; with neither, null;
  *  - flags of rules whose setting `visible_to_reviewers` is true (a hidden rule's flags are left out,
  *    its interventions still count for `integrity_turn_indexes`, ruling R10), oldest first:
  *    `origin` live | post_call | both (a live flag the post-call pass confirmed), `post_call_status`
  *    confirmed | not_confirmed | none (R16: pending and not_covered read none), `offset_ms` placed on
- *    the recording the Recording tab plays exactly as the review page places a transcript turn
- *    (`started_at_ms` of the Meet video when it is ready, else of the audio recording; with no stored
- *    start but a playable recording, from the call's first timed turn, `offset_estimated` true; with
- *    nothing playable, null), `phase` from the transcript turn at the flag's start (R5) and `excluded`
+ *    the recording the Recording tab plays (design 1.7): from the MEASURED start of that recording when
+ *    the attempt's latest done post-call job measured it with confidence `good` (the stored file's
+ *    offset for a ready Meet video the pass ran on, else the worker audio's offset), `offset_estimated`
+ *    false; otherwise from its nominal start (`started_at_ms` of the Meet video when it is ready, else
+ *    of the audio recording) or, with no stored start, from the call's first timed turn, both with
+ *    `offset_estimated` true (the "≈" mark); with nothing playable, null), `phase` from the transcript
+ *    turn at the flag's start (R5) and `excluded`
  *    for a head, eye or lip flag inside the transition phase, `calibrating` from the rule's setting,
  *    the intervention the worker reported (with the watcher's after-check) and the latest decision;
  *  - `integrity_turn_indexes` (R10): every intervention line and held reply of the attempt, ascending.
@@ -119,6 +125,30 @@ export interface R1IntegrityStaffBot {
   readonly createdAt: string;
 }
 
+/** A Meet booking of the round and the attempt it holds (r1_meet_bookings.session_id). */
+export interface R1IntegrityStaffBooking {
+  readonly id: string;
+  readonly sessionId: string | null;
+}
+
+/** One try of an attempt's post-call pass (0174 `r1_integrity_jobs`, kind `post_call`). */
+export interface R1IntegrityStaffPostCallJob {
+  readonly sessionId: string;
+  readonly bookingId: string | null;
+  readonly attempt: number;
+  /** running | done | failed. */
+  readonly status: string;
+  readonly coverageVideoS: number | null;
+  readonly coverageAudioS: number | null;
+  readonly offsetFileMs: number | null;
+  /** good | low | none, or null before the job finished. */
+  readonly offsetFileConfidence: string | null;
+  readonly offsetAudioMs: number | null;
+  readonly offsetAudioConfidence: string | null;
+  /** file | candidate_inputs | audio_only, or null before the job finished. */
+  readonly source: string | null;
+}
+
 /** The attempt's recording row as the still route needs it. */
 export interface R1IntegrityStaffRecording {
   readonly status: string;
@@ -147,6 +177,10 @@ export interface R1IntegrityStaffStore {
   reviews(roundId: string): Promise<readonly R1IntegrityStaffReviewRow[]>;
   health(sessionIds: readonly string[]): Promise<readonly R1IntegrityStaffHealthRow[]>;
   bots(bookingIds: readonly string[]): Promise<readonly R1IntegrityStaffBot[]>;
+  /** The round's Meet bookings, each with the attempt it holds. */
+  bookings(roundId: string): Promise<readonly R1IntegrityStaffBooking[]>;
+  /** Every post-call job of these attempts (0174), any status. */
+  postCallJobs(sessionIds: readonly string[]): Promise<readonly R1IntegrityStaffPostCallJob[]>;
   turns(sessionId: string): Promise<readonly R1IntegrityStaffTurn[]>;
   storedRules(): Promise<unknown>;
   flag(flagId: string): Promise<R1IntegrityStaffFlagRow | null>;
@@ -180,20 +214,63 @@ const TRANSITION_PHASE = 'transition';
 /** The post-call pass as the staff read shows it (contracts 9.1 `post_call`). */
 export type R1IntegrityPostCall = 'verified' | 'pending' | 'failed' | 'off';
 
+/** The tries the recording lane gives one attempt's post-call pass (recording-lane.ts R1_POSTCALL_MAX_TRIES). */
+export const R1_INTEGRITY_STAFF_POSTCALL_MAX_TRIES = 3;
+
 /**
- * The post-call state of one attempt. SEAM for the post-call lane (task A4): with its job registry it
- * answers `verified` or `failed` from the attempt's post-call job and its covered seconds; without one
- * (this slice) a pass that is switched on reads `pending`, and off reads `off` (design ADDENDUM A2: the
- * tab reads correctly with the pass off, flags marked live only).
+ * The post-call state of one attempt, from its post-call jobs (0174, ruling R15):
+ *  - a try that finished `done`: `verified`, with the seconds of video and audio it covered (the latest
+ *    done try; `done` carries it for the measured offset);
+ *  - else a try still running: `pending`;
+ *  - else every try failed: `failed` once the lane has no try left (all of them used, or the pass is
+ *    switched off now), `pending` while a retry may follow;
+ *  - no try at all: `pending` while the pass is switched on, `off` when it is off (design ADDENDUM A2:
+ *    the tab reads correctly with the pass off, flags marked live only).
  */
 export interface R1IntegrityPostCallFacts {
   readonly state: R1IntegrityPostCall;
   readonly videoS: number | null;
   readonly audioS: number | null;
+  /** The latest done try, or null. */
+  readonly done?: R1IntegrityStaffPostCallJob | null;
 }
 
-export function r1IntegrityPostCallFacts(env: NodeJS.ProcessEnv): R1IntegrityPostCallFacts {
-  return { state: r1IntegrityPostcallSwitch(env).on ? 'pending' : 'off', videoS: null, audioS: null };
+export function r1IntegrityPostCallFacts(
+  env: NodeJS.ProcessEnv,
+  jobs: readonly R1IntegrityStaffPostCallJob[] = [],
+): R1IntegrityPostCallFacts {
+  const on = r1IntegrityPostcallSwitch(env).on;
+  const tries = [...jobs].sort((a, b) => a.attempt - b.attempt);
+  const done = tries.filter((job) => job.status === 'done').at(-1) ?? null;
+  if (done !== null) return { state: 'verified', videoS: done.coverageVideoS, audioS: done.coverageAudioS, done };
+  if (tries.some((job) => job.status === 'running')) return { state: 'pending', videoS: null, audioS: null, done: null };
+  if (tries.length > 0) {
+    const exhausted = tries.length >= R1_INTEGRITY_STAFF_POSTCALL_MAX_TRIES || !on;
+    return { state: exhausted ? 'failed' : 'pending', videoS: null, audioS: null, done: null };
+  }
+  return { state: on ? 'pending' : 'off', videoS: null, audioS: null, done: null };
+}
+
+/**
+ * Design 1.7: the MEASURED start (epoch ms) of the recording the Recording tab plays, from the
+ * attempt's latest done post-call try, when its confidence is `good`; else null (the nominal start is
+ * then used with the "≈" mark). The watcher places the stored file at `recording_started_at +
+ * offset_file_ms` (the Meet video row's start, which the lane sent) and the worker's audio at
+ * `audio_started_at_ms + offset_audio_ms` (the recording row's start).
+ *  - A ready Meet video plays: the file's offset, only when the pass ran on that file (`source` file).
+ *  - Else the worker's audio plays: the audio offset, only when the recording row has its start.
+ */
+export function r1IntegrityMeasuredStart(
+  done: R1IntegrityStaffPostCallJob | null | undefined,
+  playing: { readonly video: boolean; readonly videoStartMs: number | null; readonly audioStartMs: number | null },
+): number | null {
+  if (done === null || done === undefined) return null;
+  if (playing.video) {
+    if (done.source !== 'file' || done.offsetFileConfidence !== 'good' || done.offsetFileMs === null) return null;
+    return playing.videoStartMs === null || !Number.isFinite(playing.videoStartMs) ? null : playing.videoStartMs + done.offsetFileMs;
+  }
+  if (done.offsetAudioConfidence !== 'good' || done.offsetAudioMs === null) return null;
+  return playing.audioStartMs === null || !Number.isFinite(playing.audioStartMs) ? null : playing.audioStartMs + done.offsetAudioMs;
 }
 
 // ── Access ─────────────────────────────────────────────────────────────────
@@ -271,20 +348,25 @@ export function r1IntegrityPhaseAt(turns: readonly R1IntegrityStaffTurn[], atMs:
 }
 
 /**
- * Where a moment sits in the recording the Recording tab plays, in ms (see the header): exact from the
- * stored start; estimated from the first timed turn when the recording plays but has no stored start;
- * null when nothing plays or nothing anchors it.
+ * Where a moment sits in the recording the Recording tab plays, in ms (see the header, design 1.7):
+ * exact from the measured start ({@link r1IntegrityMeasuredStart}); estimated from the stored (nominal)
+ * start, or from the first timed turn when the recording plays but has no stored start; null when
+ * nothing plays or nothing anchors it.
  */
 export function r1IntegrityOffset(
   atMs: number,
   recording: { readonly state: string; readonly started_at_ms: number | null },
   firstTurnMs: number | null,
+  measuredStartMs: number | null = null,
 ): { readonly offset_ms: number | null; readonly offset_estimated: boolean } {
   if (!Number.isFinite(atMs) || (recording.state !== 'ready' && recording.state !== 'partial')) {
     return { offset_ms: null, offset_estimated: false };
   }
+  if (measuredStartMs !== null && Number.isFinite(measuredStartMs)) {
+    return { offset_ms: Math.max(0, Math.round(atMs - measuredStartMs)), offset_estimated: false };
+  }
   if (typeof recording.started_at_ms === 'number' && Number.isFinite(recording.started_at_ms)) {
-    return { offset_ms: Math.max(0, Math.round(atMs - recording.started_at_ms)), offset_estimated: false };
+    return { offset_ms: Math.max(0, Math.round(atMs - recording.started_at_ms)), offset_estimated: true };
   }
   if (firstTurnMs !== null) return { offset_ms: Math.max(0, Math.round(atMs - firstTurnMs)), offset_estimated: true };
   return { offset_ms: null, offset_estimated: false };
@@ -301,11 +383,16 @@ function nonNegativeInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+/** The health `status` of an attempt the watcher never reported for although the API knows its bot. */
+export const R1_INTEGRITY_HEALTH_NEVER_CONNECTED = 'never_connected';
+
 /**
  * Ruling R3 (one row per socket epoch): the latest report's status; the watched time summed across the
  * epochs; for a level (enrolment, source heights, the watcher's pre-wake) the newest value any epoch
  * reported; and the post-call and pre-wake facts. The counters a later field may need are summed the
- * same way (the 9.1 shape names none today).
+ * same way (the 9.1 shape names none today). No report at all: null, unless the API knows the attempt
+ * (`known`: its bot's record, 0175, or a post-call job, 0174), then `never_connected` with nothing
+ * watched, no enrolment or source height, and the API's own pre-wake.
  */
 export function r1IntegrityHealthOf(input: {
   readonly rows: readonly R1IntegrityStaffHealthRow[];
@@ -314,8 +401,29 @@ export function r1IntegrityHealthOf(input: {
   readonly storedHeight: number | null;
   /** The API's own pre-wake record of the attempt's bot (0175), or null. */
   readonly prewake: string | null;
+  /** The API has a record of the attempt's bot or post-call pass (default false). */
+  readonly known?: boolean;
 }): Record<string, unknown> | null {
-  if (input.rows.length === 0) return null;
+  const started = input.session?.startedAt ? Date.parse(input.session.startedAt) : Number.NaN;
+  const ended = input.session?.endedAt ? Date.parse(input.session.endedAt) : Number.NaN;
+  const callS = Number.isFinite(started) && Number.isFinite(ended) && ended >= started ? Math.floor((ended - started) / 1000) : null;
+  if (input.rows.length === 0) {
+    if (input.known !== true) return null;
+    return {
+      status: R1_INTEGRITY_HEALTH_NEVER_CONNECTED,
+      call_s: callS,
+      live_watched_s: 0,
+      post_call: input.postCall.state,
+      post_call_video_s: input.postCall.videoS,
+      post_call_audio_s: input.postCall.audioS,
+      face_enrol: null,
+      voice_enrol: null,
+      cam_src_height_p50: null,
+      share_src_height_p50: null,
+      stored_height: input.storedHeight,
+      prewake: input.prewake === 'ok' || input.prewake === 'failed' ? input.prewake : 'none',
+    };
+  }
   const byTime = [...input.rows].sort((a, b) => {
     const apart = Date.parse(a.updatedAt) - Date.parse(b.updatedAt);
     return apart !== 0 ? apart : a.epoch - b.epoch;
@@ -329,9 +437,6 @@ export function r1IntegrityHealthOf(input: {
     }
     return null;
   };
-  const started = input.session?.startedAt ? Date.parse(input.session.startedAt) : Number.NaN;
-  const ended = input.session?.endedAt ? Date.parse(input.session.endedAt) : Number.NaN;
-  const callS = Number.isFinite(started) && Number.isFinite(ended) && ended >= started ? Math.floor((ended - started) / 1000) : null;
   // Watched: the time each socket epoch was reporting (first to last report), summed; never above the call.
   let watchedMs = 0;
   for (const row of byTime) {
@@ -416,10 +521,19 @@ export async function readR1IntegrityForStaff(
   const shown = attempts.filter((attempt) => !r1IntegrityAttemptWithdrawn(cutoff, attempt.createdAt));
   const sessionIds = shown.map((attempt) => attempt.sessionId);
   if (sessionIds.length === 0) return { kind: 'ok', body: empty, flagCount: 0 };
-  const health = await deps.store.health(sessionIds);
-  const bookingIds = [...new Set(health.map((row) => row.bookingId).filter((value): value is string => value !== null))];
+  const [health, postCallJobs, bookings] = await Promise.all([
+    deps.store.health(sessionIds),
+    deps.store.postCallJobs(sessionIds),
+    deps.store.bookings(id),
+  ]);
+  /** The booking an attempt was watched in: its health rows', else the booking holding it, else its post-call job's. */
+  const bookingOf = (sessionId: string): string | null =>
+    health.find((row) => row.sessionId === sessionId && row.bookingId !== null)?.bookingId
+    ?? bookings.find((row) => row.sessionId === sessionId)?.id
+    ?? postCallJobs.find((row) => row.sessionId === sessionId && row.bookingId !== null)?.bookingId
+    ?? null;
+  const bookingIds = [...new Set(sessionIds.map(bookingOf).filter((value): value is string => value !== null))];
   const bots = bookingIds.length === 0 ? [] : await deps.store.bots(bookingIds);
-  const postCall = r1IntegrityPostCallFacts(deps.env);
 
   // A post-call detection the pass matched to a live flag is shown on that live flag (`both`).
   const matched = new Set(flagRows.map((row) => row.postCallDetectionId).filter((value): value is string => value !== null));
@@ -447,7 +561,13 @@ export async function readR1IntegrityForStaff(
       for (const index of row.replyTurnIndexes ?? []) turnIndexes.add(index);
     }
     const healthRows = health.filter((row) => row.sessionId === sessionId);
-    if (rows.length === 0 && healthRows.length === 0 && turnIndexes.size === 0) continue;
+    const jobs = postCallJobs.filter((row) => row.sessionId === sessionId);
+    const bookingOfAttempt = bookingOf(sessionId);
+    const bot = bookingOfAttempt === null ? null
+      : [...bots].filter((row) => row.bookingId === bookingOfAttempt)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0] ?? null;
+    if (rows.length === 0 && healthRows.length === 0 && turnIndexes.size === 0 && bot === null && jobs.length === 0) continue;
+    const postCall = r1IntegrityPostCallFacts(deps.env, jobs);
 
     const session = sessions.find((row) => row.id === sessionId) ?? null;
     const meet = meetVideos.find((row) => row.sessionId === sessionId) ?? null;
@@ -459,10 +579,13 @@ export async function readR1IntegrityForStaff(
     const turns = rows.length === 0 ? [] : await deps.store.turns(sessionId);
     const anchors = turns.map((turn) => turn.startedAtMs).filter((ms): ms is number => ms !== null);
     const firstTurnMs = anchors.length === 0 ? null : Math.min(...anchors);
-    const bookingOfAttempt = healthRows.map((row) => row.bookingId).find((value) => value !== null) ?? null;
-    const bot = bookingOfAttempt === null ? null
-      : [...bots].filter((row) => row.bookingId === bookingOfAttempt)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0] ?? null;
+    const playsVideo = summary.meet_video === 'ready';
+    const videoStartMs = meet === null || meet.recordingStartedAt === null ? Number.NaN : Date.parse(meet.recordingStartedAt);
+    const measuredStartMs = r1IntegrityMeasuredStart(postCall.done, {
+      video: playsVideo,
+      videoStartMs: Number.isFinite(videoStartMs) ? videoStartMs : null,
+      audioStartMs: playsVideo ? null : summary.started_at_ms,
+    });
 
     const flags = rows.map((row) => {
       const startMs = Date.parse(row.startedAt);
@@ -479,7 +602,7 @@ export async function readR1IntegrityForStaff(
         participant_role: row.participantRole,
         started_at: iso(row.startedAt) ?? row.startedAt,
         ended_at: iso(row.endedAt),
-        ...r1IntegrityOffset(startMs, summary, firstTurnMs),
+        ...r1IntegrityOffset(startMs, summary, firstTurnMs, measuredStartMs),
         phase,
         excluded: PHASE_EXCLUDED_RULES.has(row.ruleId) && phase === TRANSITION_PHASE,
         calibrating: rules[row.ruleId as keyof R1IntegrityRules].calibrating,
@@ -508,6 +631,7 @@ export async function readR1IntegrityForStaff(
         postCall,
         storedHeight: meet !== null && meet.status === 'ready' ? meet.height : null,
         prewake: bot?.prewake ?? null,
+        known: bot !== null || jobs.length > 0,
       }),
       flags,
       integrity_turn_indexes: [...turnIndexes].sort((a, b) => a - b),
