@@ -139,6 +139,11 @@ export const R1_INTEGRITY_STILL_URL_TTL_SEC = 300;
 export const R1_INTEGRITY_DUE_WINDOW_MS = 10 * 60_000;
 export const R1_INTEGRITY_SECRET_MIN_LENGTH = 32;
 export const R1_INTEGRITY_ROUTE_ERROR = 'r1_integrity_route_error';
+/**
+ * Contracts 1.6 R28: the bind answer's `rule_counts` could not be read. The bind itself stands (its
+ * epoch is already raised); the answer leaves `rule_counts` out, which the watcher reads as none.
+ */
+export const R1_INTEGRITY_RULE_COUNTS_FAILED = 'r1_integrity_rule_counts_failed';
 
 export interface R1IntegrityRouteDeps {
   readonly store?: R1IntegrityStore;
@@ -327,12 +332,21 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     });
     if (bound.status === 'stale_epoch') return send(res, 409, { error: 'stale_epoch' });
     if (bound.status !== 'ok') return invalid(res, 'new_socket');
-    const [current, map, events, spoken] = await Promise.all([
+    const [current, map, events, spoken, ruleCounts] = await Promise.all([
       rules(),
       store.candidateMap(booking.id, booking.recallBotId),
       participantEvents(booking.recallBotId),
       // Ruling R8: the current attempt's spoken interventions, for the watcher's after-checks.
       booking.sessionId === null ? Promise.resolve([]) : store.spokenInterventions(booking.sessionId),
+      // Contracts 1.6 R28 / 1.7 R33: live flags per rule of the earlier socket epochs (the per-call cap
+      // survives a reconnect), read ONLY on a reconnect (a new socket above epoch 1): the watcher reads
+      // the field only when it builds a pipeline, and re-binds every 30 s. A failed read leaves the field
+      // out with one closed alert; the bind stands.
+      body.new_socket !== true || bound.epoch <= 1 ? Promise.resolve(null) : store.ruleCounts(booking.id, bound.epoch).catch((error: unknown) => {
+        if (!isR1IntegrityStoreError(error)) throw error;
+        log.error({ error_category: R1_INTEGRITY_RULE_COUNTS_FAILED, error_type: error.code });
+        return null;
+      }),
     ]);
     const postcall = r1IntegrityPostcallSwitch(env());
     if (postcall.invalid) log.error({ error_category: R1_MEET_INTEGRITY_POSTCALL_INVALID });
@@ -361,6 +375,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
         rule_id: row.ruleId,
         spoken_at: new Date(Date.parse(row.spokenAt)).toISOString(),
       })),
+      ...(ruleCounts === null ? {} : { rule_counts: ruleCounts }),
     });
   }));
 

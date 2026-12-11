@@ -70,8 +70,8 @@ export interface R1IntegrityStaffFlagRow {
   readonly thresholds: unknown;
   readonly postCallDetectionId: string | null;
   readonly postCallStatus: string;
+  /** The stills that exist (bit 0 = still 1); the read derives their numbers and count (R31). */
   readonly evidenceMask: number;
-  readonly evidenceFrames: number;
 }
 
 export interface R1IntegrityStaffInterventionRow {
@@ -379,6 +379,16 @@ export function r1IntegrityAttemptWithdrawn(cutoff: number | undefined, createdA
   return !Number.isFinite(at) || at <= cutoff;
 }
 
+/**
+ * Contracts 1.6 R31: the still numbers (1..3, ascending) a flag's `evidence_mask` holds: bit 0 is
+ * still 1, bit 1 still 2, bit 2 still 3. Bits above the third, and a mask that is not a non-negative
+ * integer, hold none. Pure.
+ */
+export function r1IntegrityEvidenceFrameNumbers(mask: number): number[] {
+  if (!Number.isSafeInteger(mask) || mask < 0) return [];
+  return [1, 2, 3].filter((n) => (mask & (1 << (n - 1))) !== 0);
+}
+
 function nonNegativeInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
@@ -422,6 +432,9 @@ export function r1IntegrityHealthOf(input: {
       share_src_height_p50: null,
       stored_height: input.storedHeight,
       prewake: input.prewake === 'ok' || input.prewake === 'failed' ? input.prewake : 'none',
+      // Contracts 1.6 R30: the watcher never reported, so it never sent them.
+      loop_lag_max_ms: null,
+      task_failures: null,
     };
   }
   const byTime = [...input.rows].sort((a, b) => {
@@ -447,6 +460,13 @@ export function r1IntegrityHealthOf(input: {
   const word = (value: unknown, allowed: readonly string[]): string | null =>
     typeof value === 'string' && allowed.includes(value) ? value : null;
   const enrol = ['done', 'insufficient', 'restarted', 'off'];
+  // Contracts 1.6 R30 / 1.7 R34: the worst event-loop lag across the epoch rows and the dead background
+  // tasks, each the maximum (task_failures is the watcher process's running total: a machine-level
+  // indicator, not a per-booking count; a sum would count one failure once per reconnect); null when no
+  // row carries the field.
+  const sent = (name: string): number[] => byTime.map((row) => nonNegativeInt(row.fields[name])).filter((n): n is number => n !== null);
+  const lags = sent('loop_lag_max_ms');
+  const failures = sent('task_failures');
   const watcherPrewake = word(level('prewake'), ['ok', 'failed', 'none']);
   const prewake = input.prewake === 'ok' || input.prewake === 'failed' ? input.prewake : (watcherPrewake ?? 'none');
   return {
@@ -462,6 +482,8 @@ export function r1IntegrityHealthOf(input: {
     share_src_height_p50: nonNegativeInt(level('share_src_height_p50')),
     stored_height: input.storedHeight,
     prewake,
+    loop_lag_max_ms: lags.length === 0 ? null : Math.max(...lags),
+    task_failures: failures.length === 0 ? null : Math.max(...failures),
   };
 }
 
@@ -594,6 +616,7 @@ export async function readR1IntegrityForStaff(
       const intervention = interventionOf.get(row.id);
       const review = latestReview.get(row.id);
       const postCallStatus = r1IntegrityPostCallStatus(row.postCallStatus);
+      const frameNumbers = r1IntegrityEvidenceFrameNumbers(row.evidenceMask);
       return {
         flag_id: row.id,
         rule_id: row.ruleId,
@@ -609,7 +632,9 @@ export async function readR1IntegrityForStaff(
         calibrating: rules[row.ruleId as keyof R1IntegrityRules].calibrating,
         measured: flat(row.measured),
         thresholds: flat(row.thresholds),
-        evidence_frames: Math.max(0, Math.min(3, row.evidenceFrames)),
+        // Contracts 1.6 R31: which stills exist (the frames route serves exactly these n), and how many.
+        evidence_frames: frameNumbers.length,
+        evidence_frame_numbers: frameNumbers,
         interventions: intervention === undefined || intervention.outcome === null ? [] : [{
           outcome: intervention.outcome,
           spoken_at: iso(intervention.spokenAt),

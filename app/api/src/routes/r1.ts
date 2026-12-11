@@ -17,6 +17,8 @@ import { Queue } from '../lib/queue/index.js';
 import { PgAdapter } from '../lib/queue/pg-adapter.js';
 import { notifyR1MeetAttemptEnded, type R1MeetAttemptEndedDeps } from '../lib/r1/meet/attempt-ended.js';
 import { parseR1IntegrityRulesPatch, withEffectiveIntegrityRules } from '../lib/r1/meet/integrity/settings.js';
+// M044 contracts 1.6 R26: the master switch's word (env only, never the raw value) on the settings GET.
+import { r1IntegritySwitch } from '../lib/r1/meet/integrity/switch.js';
 import { createLogger } from '../lib/logger.js';
 
 export const r1Router = Router();
@@ -200,7 +202,7 @@ const R1_MAX_CONCURRENT_SESSIONS = 15;
 // M044 S02: `integrity_rules` is answered as the EFFECTIVE rules (lib/r1/meet/integrity/settings.ts).
 const integritySettingsLogger = createLogger('r1-integrity');
 const integritySettingsLog = { error: (meta: { error_category: string; error_type?: string }) => integritySettingsLogger.error('unknown_event', meta) };
-r1Router.get('/admin/r1/settings', requireRole('admin'), async (_req, res, next) => { try { const { data, error } = await supabase.from('r1_settings').select('*').eq('singleton', true).single(); if (error) throw error; res.json({ ...withEffectiveIntegrityRules(data, integritySettingsLog), browser_worker_pool_size: await browserWorkerPoolSize(), runtime: getR1Config() }); } catch (e) { next(e); } });
+r1Router.get('/admin/r1/settings', requireRole('admin'), async (_req, res, next) => { try { const { data, error } = await supabase.from('r1_settings').select('*').eq('singleton', true).single(); if (error) throw error; res.json({ ...withEffectiveIntegrityRules(data, integritySettingsLog), browser_worker_pool_size: await browserWorkerPoolSize(), runtime: { ...getR1Config(), integrity_mode: r1IntegritySwitch().setting } }); } catch (e) { next(e); } });
 // Settings meaning (0119): `monthly_cap_minutes` is the owner-approved R1 allocation in minutes (sessions x 65)
 // and applies in BOTH livekit targets; `pause_line_minutes` is the total Cloud-pool pause line and applies only
 // while `livekit_target` is 'cloud'. A dashboard reading is stamped by the database (its own clock and its own
