@@ -63,7 +63,7 @@
  * refused candidate body: today's exact body once under `<key>-base` with the one alert
  * `r1_meet_integrity_create_rejected`, then (video on only) the existing `<key>-nv`. Whenever
  * integrity was asked for, what the made bot streams is recorded truthfully BEFORE the attach
- * (`r1_integrity_bots`, 0174: streams or not, with live video or not), keyed by the bot, so a crash
+ * (`r1_integrity_bots`, 0175: streams or not, with live video or not), keyed by the bot, so a crash
  * in between replays to the same row. A streaming bot then gets its pre-wake job
  * (integrity/prewake.ts) about four minutes before it joins; a failure to queue it is one alert and
  * never fails the create (the booking going live queues it again).
@@ -385,7 +385,7 @@ function integrityPlan(deps: R1MeetFlowDeps, booking: Pick<R1MeetBooking, 'staff
     deps.log.error({ error_category: R1_WATCH_URL_INVALID, error_type: url.reason });
     return null;
   }
-  // The bot row (0174) is written through the integrity ports; without them nothing could be recorded.
+  // The bot row (0175) is written through the integrity ports; without them nothing could be recorded.
   if (deps.integrity === undefined) {
     deps.log.error({ error_category: R1_MEET_INTEGRITY_UNWIRED });
     return null;

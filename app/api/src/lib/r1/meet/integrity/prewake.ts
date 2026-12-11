@@ -12,14 +12,14 @@
  *
  * WHAT A RUN DOES.
  *   1. The switch (off for the booking: done, `integrity_off`); the booking still holds THIS bot and
- *      is live (`bot_scheduled` to `in_call`); the bot streams to the watcher (0174
+ *      is live (`bot_scheduled` to `in_call`); the bot streams to the watcher (0175
  *      `r1_integrity_bots.watch_stream`); no successful wake is recorded yet.
  *   2. The watcher's settings (watch-client.ts `r1WatchConfig`). Missing or malformed: the pre-wake is
  *      recorded `failed` / `not_configured`, with the alert.
  *   3. The first run records `running`. Every run then calls `POST /v1/wake` and `GET /v1/ready` on
  *      each machine of `R1_WATCH_MACHINE_IDS` (`fly-force-instance-id`), or the base URL once without
  *      ids, with the `R1_WATCH_INBOUND_SECRET` bearer, each call bounded by its own timeout.
- *   4. Every machine ready: recorded `ok` / `ready` (final: 0174 never overwrites it).
+ *   4. Every machine ready: recorded `ok` / `ready` (final: 0175 never overwrites it).
  *      Otherwise, while the budget lasts ({@link R1_INTEGRITY_PREWAKE_BUDGET_MS} from the first run,
  *      measured by the job's own deferral streak), the job is deferred
  *      {@link R1_INTEGRITY_PREWAKE_POLL_SEC} s and asks again (a deferral refunds its attempt, so a

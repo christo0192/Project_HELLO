@@ -31,7 +31,9 @@
  *    join/leave events, pushed to our real-time webhook and kept for the profile's retention hours.
  *    It is the server-side "a human is in the call" signal. With `meetVideo` the mixed MP4 too, in
  *    `speaker_view`, or (M044 S01, `videoSource: 'candidate'`) in `gallery_view_v2` with the
- *    per-participant MP4s; nothing else of the body changes;
+ *    per-participant MP4s; nothing else of the body changes. With `integrity` (M044 S03) the call is
+ *    also streamed to the integrity watcher: separate raw audio, the candidate's live H.264 (candidate
+ *    source only) and a second realtime endpoint, the watcher's websocket, after our webhook;
  *  - the profile's disclosure (Dex is an AI interviewer and the call is recorded), posted to
  *    everyone in the chat and pinned when the bot joins, and re-sent to everyone (host included)
  *    each time a participant joins, so a candidate who joins after the bot sees it even when the

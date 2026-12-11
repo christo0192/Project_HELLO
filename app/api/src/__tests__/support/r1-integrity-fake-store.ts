@@ -30,7 +30,7 @@ export interface FakeIntegrity {
   readonly recordings: Map<string, R1IntegrityRecording>;
   /** Sessions whose recording is erased (or asked to be): every insert is refused. */
   readonly erased: Set<string>;
-  /** M044 S03 (0174): the bots, by Recall bot id, with 0174's rules (insert once, `ok` final). */
+  /** M044 S03 (0175): the bots, by Recall bot id, with 0175's rules (insert once, `ok` final). */
   readonly bots: Map<string, Mutable<R1IntegrityBot>>;
   storedRules: unknown;
   /** Every store method called, in order. */

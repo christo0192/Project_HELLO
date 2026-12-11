@@ -21,7 +21,7 @@
  *  - `health` (ruling R3): null when the watcher never reported for the attempt; else the latest
  *    report's status, counters summed across socket epochs where they are counts, the latest value
  *    where they are a level, the post-call state ({@link R1IntegrityPostCall}), the stored video's
- *    height and the pre-wake (the API's own record of the bot, 0174, else the watcher's report);
+ *    height and the pre-wake (the API's own record of the bot, 0175, else the watcher's report);
  *  - flags of rules whose setting `visible_to_reviewers` is true (a hidden rule's flags are left out,
  *    its interventions still count for `integrity_turn_indexes`, ruling R10), oldest first:
  *    `origin` live | post_call | both (a live flag the post-call pass confirmed), `post_call_status`
@@ -312,7 +312,7 @@ export function r1IntegrityHealthOf(input: {
   readonly session: { readonly startedAt: string | null; readonly endedAt: string | null } | null;
   readonly postCall: R1IntegrityPostCallFacts;
   readonly storedHeight: number | null;
-  /** The API's own pre-wake record of the attempt's bot (0174), or null. */
+  /** The API's own pre-wake record of the attempt's bot (0175), or null. */
   readonly prewake: string | null;
 }): Record<string, unknown> | null {
   if (input.rows.length === 0) return null;

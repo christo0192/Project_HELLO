@@ -37,6 +37,10 @@
  * post-call flag (`origin: post_call`) is 409 `unknown_job` until the post-call lane (a later slice)
  * records the jobs it starts.
  *
+ * M044 S03 (ruling R17): a live flag that arrives open before its rule's `speak_after_s` is left
+ * undecided and an `integrity_recheck` job is planned on the `r1-meet` queue for the moment the time is
+ * up (integrity/recheck.ts); the queue is built on first use.
+ *
  * LOGS: closed words only. Never an id, a time, a URL, a presigned URL or a measured value.
  */
 import { timingSafeEqual } from 'node:crypto';

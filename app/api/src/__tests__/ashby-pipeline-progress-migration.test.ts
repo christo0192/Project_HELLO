@@ -152,9 +152,9 @@ describe('0138 shape', () => {
       // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
       // it touches nothing this test pins.
       '0173_r1_integrity_data.sql',
-      // 0174_r1_integrity_watch_bots.sql (M044 S03) adds r1_integrity_bots, its update-rule trigger and
+      // 0175_r1_integrity_watch_bots.sql (M044 S03; A4's 0174 job registry joins this list when the branches meet) adds r1_integrity_bots, its update-rule trigger and
       // r1_integrity_prewake_mark; it touches nothing this test pins.
-      '0174_r1_integrity_watch_bots.sql',
+      '0175_r1_integrity_watch_bots.sql',
     ]);
   });
 

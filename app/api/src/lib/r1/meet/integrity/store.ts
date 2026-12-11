@@ -130,7 +130,7 @@ export interface R1IntegrityAskEvent {
   readonly speech: 'say' | 'log';
 }
 
-/** M044 S03 (0174): what one Recall bot streams to the watcher, and its pre-wake. */
+/** M044 S03 (0175): what one Recall bot streams to the watcher, and its pre-wake. */
 export type R1IntegrityPrewakeState = 'none' | 'running' | 'ok' | 'failed';
 export type R1IntegrityPrewakeReason = 'ready' | 'not_ready' | 'partial' | 'unreachable' | 'not_configured';
 
@@ -200,10 +200,10 @@ export interface R1IntegrityStore {
   spokenInterventions(sessionId: string): Promise<readonly { readonly flag8: string; readonly ruleId: string; readonly spokenAt: string }[]>;
   /** The watcher's after-check (contracts 3.5), set once. */
   recordAfterCheck(input: { readonly flag: R1IntegrityFlag; readonly check: R1IntegrityAfterCheck }): Promise<'ok' | 'duplicate' | 'erased'>;
-  /** M044 S03 (0174): one flag by its id, or null. */
+  /** M044 S03 (0175): one flag by its id, or null. */
   flagById(flagId: string): Promise<R1IntegrityFlag | null>;
   /**
-   * M044 S03 (0174): what a bot Recall just made streams to the watcher. Idempotent on the bot id (a
+   * M044 S03 (0175): what a bot Recall just made streams to the watcher. Idempotent on the bot id (a
    * replayed create writes nothing new).
    */
   recordBot(input: {
@@ -212,9 +212,9 @@ export interface R1IntegrityStore {
     readonly watchStream: boolean;
     readonly watchVideo: boolean;
   }): Promise<void>;
-  /** M044 S03 (0174): the bot's row, or null (created with integrity off, or before 0174). */
+  /** M044 S03 (0175): the bot's row, or null (created with integrity off, or before 0175). */
   bot(recallBotId: string): Promise<R1IntegrityBot | null>;
-  /** M044 S03 (0174 r1_integrity_prewake_mark): a pre-wake run starts, or its result. */
+  /** M044 S03 (0175 r1_integrity_prewake_mark): a pre-wake run starts, or its result. */
   markPrewake(input: {
     readonly recallBotId: string;
     readonly status: 'running' | 'ok' | 'failed';
