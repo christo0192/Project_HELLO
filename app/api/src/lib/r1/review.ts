@@ -469,13 +469,17 @@ export async function readR1Review(
     if (attemptsRead.error || recordingsRead.error || sessionsRead.error) return UNAVAILABLE;
     // 0155, recording part only: the Meet video of each attempt (best effort: a failed read shows the
     // audio summary as before).
-    const meetVideos = new Map<string, { status: string; recording_started_at: string | null; duration_ms: number | null }>();
+    const meetVideos = new Map<string, { status: string; recording_started_at: string | null; duration_ms: number | null;
+      content: string | null; width: number | null; height: number | null }>();
     try {
-      const meetRead = await db.from('interview_round_meet_videos').select('session_id,status,recording_started_at,duration_ms')
+      // 0174 (M044 A4): plus what the stored file shows and its size, for the Recording tab's labels.
+      const meetRead = await db.from('interview_round_meet_videos').select('session_id,status,recording_started_at,duration_ms,content,width,height')
         .eq('round_id', storedRoundId);
       for (const meet of (meetRead.error ? [] : (meetRead.data ?? [])) as Array<Record<string, unknown>>) {
         meetVideos.set(String(meet.session_id), { status: String(meet.status), recording_started_at: text(meet.recording_started_at),
-          duration_ms: typeof meet.duration_ms === 'number' ? meet.duration_ms : null });
+          duration_ms: typeof meet.duration_ms === 'number' ? meet.duration_ms : null,
+          content: text(meet.content), width: typeof meet.width === 'number' ? meet.width : null,
+          height: typeof meet.height === 'number' ? meet.height : null });
       }
     } catch { /* the audio summary as before */ }
     // 0171: the round's review mark, best effort, and only for a round that finished: an unfinished round

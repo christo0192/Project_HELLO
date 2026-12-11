@@ -27,6 +27,8 @@ import {
   R1_MEET_UNEXPECTED_ERROR,
   createR1MeetDispatcher,
 } from '../lib/r1/meet/dispatcher.js';
+import { r1IntegrityPrewakeDefinition } from '../lib/r1/meet/integrity/prewake.js';
+import { r1IntegrityRecheckDefinition } from '../lib/r1/meet/integrity/recheck.js';
 import { r1MeetAshbyBookedTagDefinition } from '../lib/r1/meet/ashby-booked-tag.js';
 import { r1MeetScorecardFeedbackDefinition } from '../lib/r1/meet/feedback.js';
 import { r1MeetMediaSyncDefinition } from '../lib/r1/meet/event-handler.js';
@@ -131,18 +133,24 @@ describe('the registry (D-S06-4)', () => {
     expect(Object.isFrozen(dispatcher.kinds)).toBe(true);
   });
 
-  it('registers scorecard_feedback, calendar_sync, ashby_booked_tag, then media_sync LAST (contracts section 5)', () => {
+  it('registers scorecard_feedback, calendar_sync, ashby_booked_tag, media_sync, then the two integrity kinds LAST (contracts section 5)', () => {
     // M035 S05 integrates S11: both appended definitions remain, in the shared contract order; the
-    // media sync of "microphone and camera required" (2026-12-04) is appended after them.
-    expect(R1_MEET_DEFINITIONS.at(-4)).toBe(r1MeetScorecardFeedbackDefinition);
-    expect(R1_MEET_DEFINITIONS.at(-3)).toBe(r1MeetCalendarSyncDefinition);
-    expect(R1_MEET_DEFINITIONS.at(-2)).toBe(r1MeetAshbyBookedTagDefinition);
-    expect(R1_MEET_DEFINITIONS.at(-1)).toBe(r1MeetMediaSyncDefinition);
+    // media sync of "microphone and camera required" (2026-12-04) is appended after them, and M044 S03's
+    // integrity pre-wake and ask re-check after that.
+    expect(R1_MEET_DEFINITIONS.at(-6)).toBe(r1MeetScorecardFeedbackDefinition);
+    expect(R1_MEET_DEFINITIONS.at(-5)).toBe(r1MeetCalendarSyncDefinition);
+    expect(R1_MEET_DEFINITIONS.at(-4)).toBe(r1MeetAshbyBookedTagDefinition);
+    expect(R1_MEET_DEFINITIONS.at(-3)).toBe(r1MeetMediaSyncDefinition);
+    expect(R1_MEET_DEFINITIONS.at(-2)).toBe(r1IntegrityPrewakeDefinition);
+    expect(R1_MEET_DEFINITIONS.at(-1)).toBe(r1IntegrityRecheckDefinition);
     const { dispatcher } = world();
-    expect(dispatcher.kinds.slice(-4)).toEqual(['scorecard_feedback', 'calendar_sync', 'ashby_booked_tag', 'media_sync']);
-    expect(dispatcher.kinds.slice(0, -4)).not.toContain('scorecard_feedback');
-    expect(dispatcher.kinds.slice(0, -3)).not.toContain('calendar_sync');
-    expect(dispatcher.kinds.slice(0, -2)).not.toContain('ashby_booked_tag');
+    expect(dispatcher.kinds.slice(-6)).toEqual([
+      'scorecard_feedback', 'calendar_sync', 'ashby_booked_tag', 'media_sync', 'integrity_prewake', 'integrity_recheck',
+    ]);
+    expect(dispatcher.kinds.slice(0, -6)).not.toContain('scorecard_feedback');
+    expect(dispatcher.kinds.slice(0, -5)).not.toContain('calendar_sync');
+    expect(dispatcher.kinds.slice(0, -4)).not.toContain('ashby_booked_tag');
+    expect([...dispatcher.kinds].sort()).toEqual([...R1_MEET_JOB_KINDS].sort());
   });
 
   it('refuses a duplicate definition at construction (the one-definition seam)', () => {

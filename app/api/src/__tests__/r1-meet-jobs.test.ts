@@ -222,7 +222,7 @@ const sql0143 = readFileSync(path.resolve(here, '../../../supabase/migrations/01
   .replace(/\s+/g, ' ');
 
 describe('the r1-meet queue contract', () => {
-  it('has one queue, fifteen kinds and one parser per kind', () => {
+  it('has one queue, seventeen kinds and one parser per kind', () => {
     expect(R1_MEET_QUEUE).toBe('r1-meet');
     expect([...R1_MEET_JOB_KINDS]).toEqual([
       'ashby_schedule',
@@ -241,6 +241,9 @@ describe('the r1-meet queue contract', () => {
       'ashby_booked_tag',
       // Microphone and camera required (2026-12-04): written only by this build.
       'media_sync',
+      // M044 S03 (integrity watcher): written only by this build.
+      'integrity_prewake',
+      'integrity_recheck',
     ]);
     expect(Object.keys(R1_MEET_JOB_PARSERS)).toEqual([...R1_MEET_JOB_KINDS]);
     expect(Object.keys(R1_MEET_JOB_MAX_ATTEMPTS)).toEqual([...R1_MEET_JOB_KINDS]);
@@ -268,6 +271,8 @@ describe('the r1-meet queue contract', () => {
       calendar_sync: 10,
       ashby_booked_tag: 10,
       media_sync: 10,
+      integrity_prewake: 5,
+      integrity_recheck: 5,
     });
     expect(sql).toContain(
       "values ('r1-meet', jsonb_build_object('kind', 'bot_release', 'recall_bot_id', old.recall_bot_id, 'booking_id', old.id), "
@@ -693,6 +698,18 @@ const SIMPLE: Array<{ kind: R1MeetJobKind; payload: Payload; parsed: Payload; ba
       arm: [null, 0, R1_MEET_MAX_TICKET_ARMS + 1, 1.5, '2'],
     },
   },
+  {
+    kind: 'integrity_prewake',
+    payload: { kind: 'integrity_prewake', booking_id: BOOKING, recall_bot_id: BOT, trigger: 'join' },
+    parsed: { kind: 'integrity_prewake', bookingId: BOOKING, recallBotId: BOT, trigger: 'join' },
+    bad: { booking_id: NOT_UUIDS, recall_bot_id: NOT_UUIDS, trigger: [null, 'Join', 'later', '', 1, true, ['join']] },
+  },
+  {
+    kind: 'integrity_recheck',
+    payload: { kind: 'integrity_recheck', flag_id: BOOKING, n: 2 },
+    parsed: { kind: 'integrity_recheck', flagId: BOOKING, n: 2 },
+    bad: { flag_id: NOT_UUIDS, n: [null, -1, 6, 1.5, '2', true] },
+  },
 ];
 
 describe('the kinds of the triggers, S06 and the operator', () => {
@@ -828,6 +845,17 @@ describe('dedup keys and the jobs S06 writes', () => {
       [r1MeetJobs.calendarSync('purge', BOOKING), { op: 'purge', bookingId: BOOKING }, `r1-meet:calendar:${BOOKING}:purge`],
       [r1MeetJobs.ashbyBookedTag('add', BOOKING), { op: 'add', bookingId: BOOKING }, `r1-meet:ashby-tag:${BOOKING}:add`],
       [r1MeetJobs.ashbyBookedTag('remove', BOOKING), { op: 'remove', bookingId: BOOKING }, `r1-meet:ashby-tag:${BOOKING}:remove`],
+      [
+        r1MeetJobs.integrityPrewake(BOOKING, BOT, 'join'),
+        { bookingId: BOOKING, recallBotId: BOT, trigger: 'join' },
+        `r1-meet:integrity-prewake:${BOOKING}:${BOT}:join`,
+      ],
+      [
+        r1MeetJobs.integrityPrewake(BOOKING, BOT, 'live'),
+        { bookingId: BOOKING, recallBotId: BOT, trigger: 'live' },
+        `r1-meet:integrity-prewake:${BOOKING}:${BOT}:live`,
+      ],
+      [r1MeetJobs.integrityRecheck(BOOKING, 0), { flagId: BOOKING, n: 0 }, `r1-meet:integrity-recheck:${BOOKING}:0`],
     ] as const;
     for (const [spec, parsed, key] of specs) {
       const kind = spec.payload.kind;

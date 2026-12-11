@@ -24,6 +24,9 @@ export const REVIEW_WORDS = {
   undoFailed: 'The review mark was not removed. Try again.',
   /** The quiet tick a list row carries. */
   rowTick: 'Reviewed',
+  /** The Candidates list's column: its header, and what a screen reader hears for its "—". */
+  column: 'Review',
+  nothingToReview: 'Nothing to review yet',
 } as const;
 
 /** The list filter's choices, in the order the control prints them. `all` filters nothing. */

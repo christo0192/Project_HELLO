@@ -188,7 +188,7 @@ function ruleSchema(id: R1IntegrityRuleId) {
     .refine((value) => !R1_INTEGRITY_NEVER_ASKED.has(id) || value.action === 'record', { message: 'action', path: ['action'] })
     // Faces in view of two people at once (contracts 7: hits within the window).
     .refine((value) => id !== 'faces_multiple' || (value.thresholds.hits ?? 0) <= (value.thresholds.window ?? 0), {
-      message: 'thresholds', path: ['thresholds'],
+      message: 'thresholds', path: ['thresholds', 'hits'],
     });
 }
 
@@ -238,10 +238,38 @@ export type R1IntegrityRulesPatchResult =
   | { readonly ok: true; readonly patch: Readonly<Partial<Record<R1IntegrityRuleId, R1IntegrityRule>>> }
   | { readonly ok: false; readonly field: string };
 
+/** A key that may be echoed in a field path: a short lower snake case word (never free text). */
+const ECHOABLE_KEY = /^[a-z][a-z0-9_]{0,39}$/;
+
+/**
+ * The path of the first fault in one rule's value (ruling R11):
+ * `integrity_rules.<rule_id>.<field>` or `integrity_rules.<rule_id>.thresholds.<name>`, the rule
+ * alone when the value is not an object (or the fault has no echoable name).
+ */
+function rulePath(id: R1IntegrityRuleId, value: unknown): string {
+  const base = `integrity_rules.${id}`;
+  const parsed = RULE_SCHEMAS[id].safeParse(value);
+  if (parsed.success) return base;
+  const issue = parsed.error.issues[0];
+  if (issue === undefined) return base;
+  const segments = issue.path.map(String);
+  // An unknown field: zod reports it on its parent with the names it did not recognise.
+  if (issue.code === 'unrecognized_keys') {
+    const key = (issue as { keys?: unknown }).keys;
+    const first = Array.isArray(key) && typeof key[0] === 'string' ? key[0] : null;
+    // Echoed only when it is a short snake case word; otherwise the path stops at its parent.
+    if (first !== null && ECHOABLE_KEY.test(first)) segments.push(first);
+  }
+  if (segments.length === 0 || !segments.every((segment) => ECHOABLE_KEY.test(segment))) return base;
+  return `${base}.${segments.join('.')}`;
+}
+
 /**
  * The admin's partial update (contracts 9.4): an object keyed by rule id, each value a COMPLETE rule.
- * Refused (with the first field at fault) for anything else: not an object, empty, an unknown rule id,
- * a missing or unknown field, a value out of range.
+ * Refused (with the path of the first fault, ruling R11) for anything else: not an object or empty
+ * (`integrity_rules`), an unknown rule id (`integrity_rules.<id>` when the id is a short snake case
+ * word, else `integrity_rules`), a missing or unknown field or a value out of range
+ * (`integrity_rules.<rule_id>.<field>`, `integrity_rules.<rule_id>.thresholds.<name>`).
  */
 export function parseR1IntegrityRulesPatch(value: unknown): R1IntegrityRulesPatchResult {
   if (!isPlainObject(value)) return { ok: false, field: 'integrity_rules' };
@@ -249,9 +277,11 @@ export function parseR1IntegrityRulesPatch(value: unknown): R1IntegrityRulesPatc
   if (keys.length === 0) return { ok: false, field: 'integrity_rules' };
   const patch: Partial<Record<R1IntegrityRuleId, R1IntegrityRule>> = {};
   for (const key of keys) {
-    if (!isR1IntegrityRuleId(key)) return { ok: false, field: 'integrity_rules' };
+    if (!isR1IntegrityRuleId(key)) {
+      return { ok: false, field: ECHOABLE_KEY.test(key) ? `integrity_rules.${key}` : 'integrity_rules' };
+    }
     const parsed = parseR1IntegrityRule(key, value[key]);
-    if (parsed === null) return { ok: false, field: `integrity_rules.${key}` };
+    if (parsed === null) return { ok: false, field: rulePath(key, value[key]) };
     patch[key] = parsed;
   }
   return { ok: true, patch: Object.freeze(patch) };

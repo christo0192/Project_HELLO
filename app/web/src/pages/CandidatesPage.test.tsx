@@ -90,8 +90,8 @@ function withLocation(): ReactNode {
 
 /**
  * Each row's cell under the column headed `name`, keyed by the candidate's
- * name. POSITIONAL on purpose: the Agent and Role columns can both show "—",
- * so an unscoped text query cannot tell which column said it.
+ * name. POSITIONAL on purpose: several columns (Role, Skills, Exp., Waiting)
+ * can show "—", so an unscoped text query cannot tell which column said it.
  */
 function columnByCandidate(name: string): Map<string, string> {
   const table = screen.getByRole('table');
@@ -463,8 +463,8 @@ describe('CandidatesPage', () => {
     await screen.findByText('Jane Doe');
     const table = screen.getByRole('table');
     expect(within(table).queryByText('Unknown role')).not.toBeInTheDocument();
-    // Scoped to the ROLE column: the Agent column says "—" too, and would
-    // satisfy an unscoped query on its own.
+    // Scoped to the ROLE column: other columns say "—" too, and would
+    // satisfy an unscoped query on their own.
     expect([...columnByCandidate('Role').values()]).toEqual(['—', '—', '—']);
 
     releaseRoles([mockRole]);
@@ -484,74 +484,73 @@ describe('CandidatesPage', () => {
     expect(within(table).queryByText('Senior Frontend Engineer')).not.toBeInTheDocument();
     // POSITIVE too: two absences are also satisfied by a cell that renders
     // nothing at all, which is not what "says —" claims. Scoped to the ROLE
-    // column, because the Agent column's own "—" would otherwise satisfy it.
+    // column, because another column's own "—" would otherwise satisfy it.
     expect([...columnByCandidate('Role').values()]).toEqual(['—', '—', '—']);
   });
 
-  // ── Agent column ──────────────────────────────────────────────────────
+  // ── No Agent column (owner, 2026-12-11) ───────────────────────────────
 
-  it('puts an AGENT column immediately LEFT of Role', async () => {
+  it('has NO Agent column: Role, right after Name, is the one that stays', async () => {
     renderPage();
     await screen.findByText('Jane Doe');
     const headers = within(screen.getByRole('table'))
       .getAllByRole('columnheader')
       .map((h) => h.textContent);
-    expect(screen.getByRole('columnheader', { name: 'Agent' })).toBeInTheDocument();
-    expect(headers.indexOf('Agent')).toBe(headers.indexOf('Role') - 1);
-    expect(headers.slice(0, 3)).toEqual(['Name', 'Agent', 'Role']);
+    expect(screen.queryByRole('columnheader', { name: 'Agent' })).not.toBeInTheDocument();
+    expect(headers).not.toContain('Agent');
+    expect(headers.slice(0, 2)).toEqual(['Name', 'Role']);
   });
 
-  it("shows each candidate's AGENT name, and \"—\" whenever there is none to show", async () => {
+  it("shows each candidate's role TITLE and never the agent's name in the table", async () => {
     mockApi.listRoles.mockResolvedValue([
       { ...mockRole, agent_name: '  Gopu  ' },
       { ...mockRole, id: 'role-2', title: 'Backend Engineer', agent_name: 'Meera' },
       { ...mockRole, id: 'role-3', title: 'QA Analyst', agent_name: null },
-      { ...mockRole, id: 'role-4', title: 'Support Lead', agent_name: '   ' },
     ]);
     mockApi.listCandidates.mockResolvedValue([
-      CANDIDATES[0], // role-1 → Gopu
-      { ...CANDIDATES[1], role_id: 'role-2' }, // → Meera
-      { ...CANDIDATES[2], role_id: 'role-3' }, // null agent name
-      { ...mockCandidate, id: 'c-blank', name: 'Blank Bea', role_id: 'role-4' }, // blank
+      CANDIDATES[0], // role-1, agent Gopu
+      { ...CANDIDATES[1], role_id: 'role-2' }, // agent Meera
+      { ...CANDIDATES[2], role_id: 'role-3' }, // no agent name
       { ...mockCandidate, id: 'c-none', name: 'Roleless Rui', role_id: null }, // no role
       { ...mockCandidate, id: 'c-gone', name: 'Gone Gil', role_id: 'role-gone' }, // not in list
     ]);
     renderPage();
-    await screen.findByText('Jane Doe');
-    await within(screen.getByRole('table')).findByText('Gopu');
-
-    expect(Object.fromEntries(columnByCandidate('Agent'))).toEqual({
-      'Jane Doe': 'Gopu',
-      'Screened Sam': 'Meera',
-      'Screening Sara': '—',
-      'Blank Bea': '—',
-      'Roleless Rui': '—',
-      'Gone Gil': '—',
-    });
-    // The Role column is exactly what it was: the TITLE, never the agent.
+    const table = await screen.findByRole('table');
+    await within(table).findByText('Backend Engineer');
     expect(Object.fromEntries(columnByCandidate('Role'))).toEqual({
       'Jane Doe': 'Senior Frontend Engineer',
       'Screened Sam': 'Backend Engineer',
       'Screening Sara': 'QA Analyst',
-      'Blank Bea': 'Support Lead',
       'Roleless Rui': 'No role',
       'Gone Gil': 'Unknown role',
     });
+    expect(within(table).queryByText(/Gopu|Meera/)).not.toBeInTheDocument();
   });
 
-  it('says "—" in the Agent column until the roles request lands, then the name', async () => {
-    let releaseRoles: (r: unknown) => void = () => {};
-    mockApi.listRoles.mockReturnValue(
-      new Promise((res) => {
-        releaseRoles = res;
-      }),
-    );
+  it('opens an old link sorted by agent on the default order, without an error', async () => {
+    // The list never had an agent sort; a hand-made or stale `sort=agent` is ignored like any unknown key.
+    const plain = renderPage('/candidates');
+    await screen.findByText('Jane Doe');
+    const defaultOrder = [...columnByCandidate('Name').keys()];
+    plain.unmount();
+
+    renderPage('/candidates?sort=agent&dir=asc');
+    await screen.findByText('Jane Doe');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    for (const name of [/^Recommendation/, /^Waiting/]) {
+      expect(screen.getByRole('columnheader', { name })).toHaveAttribute('aria-sort', 'none');
+    }
+    expect([...columnByCandidate('Name').keys()]).toEqual(defaultOrder);
+    expect(defaultOrder).toHaveLength(3);
+  });
+
+  it('says a failed roles load without naming the Agent column', async () => {
+    mockApi.listRoles.mockRejectedValue(new Error('boom'));
     renderPage();
     await screen.findByText('Jane Doe');
-    expect([...columnByCandidate('Agent').values()]).toEqual(['—', '—', '—']);
-
-    releaseRoles([{ ...mockRole, agent_name: 'Gopu' }]);
-    expect(await within(screen.getByRole('table')).findAllByText('Gopu')).toHaveLength(3);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/Roles couldn't load, so the Role column shows a dash/);
+    expect(alert).not.toHaveTextContent(/Agent/);
   });
 
   it('MOVES FOCUS into the panel only from the far-away trigger', async () => {
