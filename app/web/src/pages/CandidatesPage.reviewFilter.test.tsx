@@ -11,7 +11,7 @@
  */
 import { render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { CandidatesPage } from './CandidatesPage';
 import { mockCandidate, mockRole } from '../test/helpers';
@@ -187,6 +187,45 @@ describe('the Review column (Variant 1)', () => {
     expect(document.querySelectorAll('[data-reviewed-tick]')).toHaveLength(1);
     expect(column('Name')['Avery Example']!.querySelector('[data-reviewed-tick]')).toBeNull();
     expect(column('Name')['Avery Example']!.textContent).not.toContain('Reviewed');
+  });
+});
+
+describe('on a window narrower than the Review column needs', () => {
+  /** A window whose width does or does not meet `(min-width: 1060px)`. */
+  function windowWide(wide: boolean) {
+    const calls: string[] = [];
+    vi.stubGlobal('matchMedia', (query: string) => {
+      calls.push(query);
+      return { matches: query === '(min-width: 1060px)' ? wide : false, media: query, addEventListener() {}, removeEventListener() {} };
+    });
+    return calls;
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says the state on a line under the Status badge instead of in a column', async () => {
+    const calls = windowWide(false);
+    mockApi.listCandidates.mockResolvedValue(ROWS);
+    renderPage();
+    await waitFor(reviewControl);
+    expect(calls).toContain('(min-width: 1060px)');
+    expect(screen.queryByRole('columnheader', { name: 'Review' })).toBeNull();
+    const status = column('Status');
+    expect(status['Avery Example']!.querySelector('[data-reviewed-tick]')).not.toBeNull();
+    expect(status['Blake Example']!.textContent).toContain('Not reviewed');
+    // Nothing to review: no line at all, as drawn.
+    expect(status['Devon Example']!.querySelector('[data-review-state]')).toBeNull();
+    // Still one mark per row.
+    expect(document.querySelectorAll('[data-reviewed-tick]')).toHaveLength(1);
+  });
+
+  it('keeps the column, and no line under Status, on a window wide enough', async () => {
+    windowWide(true);
+    mockApi.listCandidates.mockResolvedValue(ROWS);
+    renderPage();
+    await waitFor(reviewControl);
+    expect(screen.getByRole('columnheader', { name: 'Review' })).toBeInTheDocument();
+    expect(column('Status')['Blake Example']!.textContent).not.toContain('Not reviewed');
   });
 });
 
