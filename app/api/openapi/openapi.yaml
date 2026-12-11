@@ -14624,11 +14624,7 @@ components:
         role_title:
           type: string
           nullable: true
-          description: >-
-            M045 S13, GET /api/candidates/{id} only: the title of the candidate's role, by the roles
-            list's visibility rule (an interviewer only a role they own; null for a shared viewer, no
-            role, an unseen role or a failed read). Absent from an older API and from other answers
-            of this shape.
+          description: 'M045 S13, GET /api/candidates/{id} only: the title of the candidate''s role, by the roles list''s visibility rule (an interviewer only a role they own; null for a shared viewer, no role, an unseen role or a failed read). Absent from an older API and from other answers of this shape.'
       additionalProperties: false
 
     # ── Resumes ──────────────────────────────────────────────────────
