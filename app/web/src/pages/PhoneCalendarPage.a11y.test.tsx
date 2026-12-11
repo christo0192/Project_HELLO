@@ -7,7 +7,8 @@
  * matcher really fails on a real violation, so a pass here means something.
  */
 import { pickOption } from '../components/design/__tests__/helpers';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { signedIn } from '../test/signed-in';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -29,6 +30,14 @@ import {
 import { stubMatchMedia } from '../components/design/__tests__/helpers';
 
 vi.mock('../api', () => ({ api: phoneApi.api, ApiError: phoneApi.ApiError }));
+
+// M045 S8: the page reads who is asking from the sign-in check, never a `getMe` of its own.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(apiFns.getMe).not.toHaveBeenCalled();
+});
 
 import { PhoneCalendarPage } from './PhoneCalendarPage';
 
@@ -67,6 +76,7 @@ const BUSY_WEEK = calendarResponse({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  signedIn.me = ADMIN_ME;
   apiFns.getMe.mockResolvedValue(ADMIN_ME);
   apiFns.getPhoneCalendar.mockResolvedValue(BUSY_WEEK);
   apiFns.getPhoneSlots.mockResolvedValue(slotsResponse());
@@ -106,14 +116,14 @@ describe('axe — no WCAG A/AA violations', () => {
   });
 
   it('on the read-only interviewer view', async () => {
-    apiFns.getMe.mockResolvedValue(INTERVIEWER_ME);
+    signedIn.me = INTERVIEWER_ME;
     const { container } = renderPage();
     await screen.findByRole('table');
     await expect(container).toHaveNoViolations();
   });
 
   it('on the viewer gate', async () => {
-    apiFns.getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     const { container } = renderPage();
     await screen.findByText('Not available to your role');
     await expect(container).toHaveNoViolations();

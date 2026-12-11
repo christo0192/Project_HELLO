@@ -54,13 +54,12 @@ import { attemptLabels, clockText, r1RecordingStateCopy } from '../lib/r1-record
 import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
 import { isStagedAttempt } from '../lib/r1-staged-review';
 import { clearReturnTo } from '../lib/return-to';
-import { useIsSharedViewer } from '../lib/auth';
+import { useAuthMe, useIsSharedViewer } from '../lib/auth';
 import { apiErrorCopy } from '../lib/api-error-copy';
 import { NextNotReviewed } from '../components/review/NextNotReviewed';
 import { R1_QUEUE_LIST_PAGE_SIZE, R1_QUEUE_MAX_PAGE_SIZE, defaultQueueSort, queuePageFrom, queueSortFrom, queueViewFrom } from '../lib/r1-queue';
 import { isReviewId, nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark, type ReviewQueue } from '../lib/review-queue';
 import type { R1ReviewResponse } from '../lib/r1-types';
-import type { MeResponse } from '../types';
 
 type Load =
   | { status: 'loading' }
@@ -181,7 +180,10 @@ export function R1ReviewPage() {
   const { state: routerState } = useLocation();
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const [readKey, setReadKey] = useState(0);
-  const [me, setMe] = useState<MeResponse | null>(null);
+  // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8):
+  // no /api/me read of its own, so a move to the next round costs none. Null only without the provider,
+  // and then nobody is offered a write.
+  const me = useAuthMe();
   // M039: a shared viewer reads this page with every tab, and changes nothing.
   const shared = useIsSharedViewer();
 
@@ -268,20 +270,6 @@ export function R1ReviewPage() {
   // so it still speaks once the Recording tab has replaced Integrity on screen.
   const [announcement, setAnnouncement] = useState({ text: '', n: 0 });
   const announce = useCallback((text: string) => setAnnouncement((current) => ({ text, n: current.n + 1 })), []);
-
-  useEffect(() => {
-    let live = true;
-    Promise.resolve()
-      .then(() => api.getMe())
-      .then((answer) => {
-        if (live) setMe(answer);
-      })
-      // Nobody is offered a write when who is asking cannot be read.
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, []);
 
   const reread = useCallback(() => {
     // Last time's notice goes first, so a second failure is news again.
