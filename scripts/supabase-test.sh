@@ -902,6 +902,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0181: PASS — index assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0182 (M045 S7): staff_access_check, the read-only twin of the per-request
 # access check — state by state against resolve_allowlist_access on the real
 # auth schema and grants (one rolled-back transaction), then two real sessions:
@@ -930,6 +932,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0183: PASS — rubric filter assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0184 (M045 S6): refresh_funnel_rollup_diff — value-for-value parity
 # with refresh_funnel_rollup, and no row written (heartbeat included)
 # when nothing changed, in one rolled-back transaction.
@@ -941,6 +945,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0184: PASS — funnel roll-up diff assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0185 (M045 S13): the R1 queue's page index, the R1 search function
 # (every view, both review-mark paths, the name match) and the word-count
 # function (the TypeScript split rule) — in one rolled-back transaction.
@@ -952,6 +958,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0185: PASS — R1 reads assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0186 (M045 S5a): the phone due gate against phone_backlog, and the
 # dialable due read against admit_phone_attempt refusal by refusal, in
 # one rolled-back transaction.
