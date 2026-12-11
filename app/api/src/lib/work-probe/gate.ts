@@ -101,6 +101,12 @@ export interface ProbeGateOptions {
   busyOf?: (loopName: string) => boolean;
   /** Loops whose safety runs happen only in the beat window. */
   beatLoops?: readonly string[];
+  /**
+   * M045 S5b. When true, the safety FLOOR of a beat loop runs at its next timer tick even outside the
+   * beat window (the beat stays the preference for answer-driven safety runs, never a reason to exceed
+   * the floor). Default false: the S4 behaviour, used by the recording and R1 runtimes.
+   */
+  floorOutsideBeat?: boolean;
   safetyNetMs: number;
   /** The probe's cadence: no answer for 3 of these and every tick passes through (fail-safe). */
   probeMs: number;
@@ -110,6 +116,8 @@ export interface ProbeGateOptions {
 
 interface LoopState {
   booted: boolean;
+  /** M045 S5b: a run of this loop is in flight (no probe wake is fired for it; `follow` continues it). */
+  inFlight: boolean;
   pending: Reason | null;
   wokenSig: string | null;
   follow: boolean;
@@ -269,7 +277,7 @@ export function createProbeGate(options: ProbeGateOptions): ProbeGate {
   const wrap = (loop: SchedulerLoopConfig): SchedulerLoopConfig => {
     if (!governed.has(loop.name) || states.has(loop.name)) return loop;
     const st: LoopState = {
-      booted: false, pending: null, wokenSig: null, follow: false, lastRealAt: clock(), lastProbeNoAt: null,
+      booted: false, inFlight: false, pending: null, wokenSig: null, follow: false, lastRealAt: clock(), lastProbeNoAt: null,
       cooldownUntil: 0, cooldownSig: null, overreports: 0, overreportLogged: false, suspect: false, suspects: 0,
       realTicks: 0, skippedTicks: 0,
     };
@@ -286,7 +294,8 @@ export function createProbeGate(options: ProbeGateOptions): ProbeGate {
       // The floor: no run for the safety net (plus the 30 s an answer-driven safety run gets to go
       // first), whatever the probe says: a key stuck at "waits". Not while suspect: then the probe
       // just said "no" for this loop and its answer-driven safety run is the evidence that counts.
-      else if (!st.suspect && now - st.lastRealAt >= safetyNetMs + answerStaleMs && beatOk(loop.name, now)) reason = 'floor';
+      else if (!st.suspect && now - st.lastRealAt >= safetyNetMs + answerStaleMs
+        && (options.floorOutsideBeat === true || beatOk(loop.name, now))) reason = 'floor'; // M045 S5b: floorOutsideBeat
       else reason = null;
       if (reason === null) {
         st.skippedTicks += 1;
@@ -300,12 +309,15 @@ export function createProbeGate(options: ProbeGateOptions): ProbeGate {
       st.lastRealAt = now;
       st.realTicks += 1;
       let did: boolean;
+      st.inFlight = true; // M045 S5b
       try {
         did = await inner();
       } catch (err) {
         // A failed run retries at the loop's next timer tick (after its error back-off), as today.
         st.follow = true;
         throw err;
+      } finally {
+        st.inFlight = false; // M045 S5b
       }
       const busyAfter = busy(loop.name);
       st.follow = did || busyAfter;
@@ -390,7 +402,7 @@ export function createProbeGate(options: ProbeGateOptions): ProbeGate {
           st.cooldownSig = null;
           // The safety net, run right after a "no", so whatever it finds was there when the probe
           // looked (or arrived since): the evidence the miss rule weighs.
-          if (st.booted && st.pending === null && !st.follow && !busy(name)
+          if (st.booted && !st.inFlight && st.pending === null && !st.follow && !busy(name) // M045 S5b: !inFlight
             && atMs - st.lastRealAt >= netMs(st) && beatOk(name, atMs)) {
             fire(name, st, 'safety', null);
           }
@@ -399,7 +411,10 @@ export function createProbeGate(options: ProbeGateOptions): ProbeGate {
         // Work: wake it, unless it is already due (booting, woken, draining or busy) or this same
         // report just found nothing (cool-down) and nothing new arrived. A pending safety run becomes
         // a probe wake.
-        if (!st.booted || st.follow || busy(name)) continue;
+        // M045 S5b: nor while its run is in flight: a wake then would queue a re-run 0.2 s after the run
+        // ends, where today the next run starts one base interval later; `follow` (the run's own "did
+        // work") decides the continuation, and the next answer wakes it if work is still reported.
+        if (!st.booted || st.inFlight || st.follow || busy(name)) continue;
         if (st.pending !== null && st.pending !== 'safety') continue;
         if (!v.fresh && st.cooldownSig === v.sig && atMs < st.cooldownUntil) continue;
         fire(name, st, 'probe', v.sig);

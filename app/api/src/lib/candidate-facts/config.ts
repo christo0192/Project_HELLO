@@ -29,8 +29,11 @@ export const CANDIDATE_LIST_MODES: readonly CandidateListMode[] = ['legacy', 'sh
  * changes (lib/candidate-list-enrichment.ts, the phone progress reduction, review-marks.ts or
  * status-key.ts): the drift check then marks every row whose version differs, and the refresher
  * rebuilds them range by range.
+ *
+ * 2 (0194): the facts hold the legacy row's `rubric`; every stored row of version 1 is rebuilt, and the
+ * read model is not ready (readiness `other_version`) until the last one is.
  */
-export const FACTS_DERIVATION_VERSION = 1;
+export const FACTS_DERIVATION_VERSION = 2;
 
 export interface CandidateFactsConfig {
   mode: CandidateListMode;

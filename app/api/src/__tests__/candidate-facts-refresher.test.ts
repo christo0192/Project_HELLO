@@ -10,7 +10,8 @@ import { refreshOnce, repairDirty, type RefresherDeps } from '../lib/candidate-f
 import { createCandidateFactsRuntime } from '../lib/candidate-facts/runtime.js';
 import { factsVersion, loadCandidateFactsConfig, parseCandidateListMode, parseReadRepairMs } from '../lib/candidate-facts/config.js';
 import { resetShadowSamplingForTests, runShadowComparison, scheduleCandidateFactsShadow } from '../lib/candidate-facts/shadow.js';
-import type { ApplyResult, CandidateFactsStore, Claim, DriftResult } from '../lib/candidate-facts/store.js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { createCandidateFactsStore, type ApplyResult, type CandidateFactsStore, type Claim, type DriftResult } from '../lib/candidate-facts/store.js';
 import type { CandidateFactsRow, StampedFactsRow, StoredFactsRow } from '../lib/candidate-facts/facts.js';
 import type { ComputeResult } from '../lib/candidate-facts/compute.js';
 import { parseCompareArgs } from '../../scripts/candidate-facts-compare.js';
@@ -28,7 +29,7 @@ function fact(candidateId: string): CandidateFactsRow {
     status_key: 'queued', status_key_viewer: 'queued', decision_blocked: false, latest_session_id: null,
     latest_recommendation: null, latest_score: null, resume_review: null, intake_type: null, ashby_job_mapping_id: null,
     dial_count: 0, phone_state: null, phone_state_reason: null, last_dialed_at: null, review_state: null, reviewed_at: null,
-    reviewed_by: null, in_flight_shell: false, waiting_since: '2026-11-20T00:00:00.000Z',
+    reviewed_by: null, in_flight_shell: false, waiting_since: '2026-11-20T00:00:00.000Z', rubric: null,
   };
 }
 
@@ -178,6 +179,20 @@ describe('one refresh pass', () => {
     expect(compute.mock.calls[0][0]).toEqual([id(2)]);
     expect(out).toEqual({ claimed: 2, written: 1, unchanged: 1, failedCandidates: 0, failed: false });
     expect(store.marks).toEqual([]);
+  });
+
+  it('a candidate whose own rubric read failed (compute `failed`) backs off alone; the rest of the batch is applied (0194)', async () => {
+    const store = new MemoryStore();
+    store.mark([id(1), id(2), id(3)]);
+    const compute = vi.fn(async (batch: readonly string[]): Promise<ComputeResult> => ({
+      ok: true, rows: batch.filter((c) => c !== id(2)).map(fact), missing: [], failed: [{ id: id(2), reason: 'rubric_read' }],
+    }));
+    const out = await refreshOnce(depsFor(store, compute), { limit: 200 });
+    expect(out).toEqual({ claimed: 3, written: 2, unchanged: 0, failedCandidates: 1, failed: false });
+    expect(compute).toHaveBeenCalledTimes(1);
+    expect([...store.facts.keys()].sort()).toEqual([id(1), id(3)]);
+    expect(store.releases).toEqual([[id(2)]]);
+    expect(store.marks).toEqual([expect.objectContaining({ candidate: id(2), token: null, failures: 1 })]);
   });
 
   it('a failed computation re-marks with a back-off: not claimable at once, newer marks go first', async () => {
@@ -409,13 +424,28 @@ describe('shadow mode', () => {
       { ...fact(id(2)), id: id(2), name: 'Made Up', ashby_job_status: null, ashby_job_id: null, review_state: null, reviewed_at: null, reviewed_by: null },
       { ...fact(id(3)), id: id(3), name: 'Made Up', ashby_job_status: null, ashby_job_id: null, review_state: null, reviewed_at: null, reviewed_by: null },
     ];
-    const tally = await runShadowComparison(legacy, 'admin', store);
+    const tally = await runShadowComparison(legacy, 'admin', store, 3);
     expect(tally).toMatchObject({ compared: 3, missing: 1, mismatched_rows: 1, fields: { dial_count: 1 } });
     const logged = lines.join('\n');
     expect(logged).toContain('candidate_facts_shadow');
     expect(logged).toContain('rows:3:missing:1:mismatched:1:pending:0');
     expect(logged).toContain('dial_count:1');
     expect(logged).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-|Made Up/);
+  });
+});
+
+describe('a row of an older facts version is pending, not a mismatch (0194: rubric not rebuilt yet)', () => {
+  it('shadow: a stored row of version 3 without the ratings counts as pending under version 5', async () => {
+    const store = new MemoryStore();
+    store.facts.set(id(1), { ...fact(id(1)), rubric: null, source_stamp: 'a'.repeat(32), version: 3 });
+    const rated = { role_id: '0b000000-0000-4000-8000-000000000001', ratings: { communication: [3, 'abcdefabcdef'] } };
+    const legacy = [{ ...fact(id(1)), id: id(1), name: 'Made Up', ashby_job_status: null, ashby_job_id: null,
+      review_state: null, reviewed_at: null, reviewed_by: null, rubric: rated }];
+    expect(await runShadowComparison(legacy, 'admin', store, 5))
+      .toMatchObject({ compared: 1, mismatched_rows: 0, mismatched_rows_pending_refresh: 1, fields: {} });
+    // The same row of the current version is a real mismatch.
+    expect(await runShadowComparison(legacy, 'admin', store, 3))
+      .toMatchObject({ compared: 1, mismatched_rows: 1, mismatched_rows_pending_refresh: 0, fields: { rubric: 1 } });
   });
 });
 
@@ -427,5 +457,35 @@ describe('the complete comparison script options', () => {
     expect(typeof parseCompareArgs(['--batch', '501'])).toBe('string');
     expect(typeof parseCompareArgs(['--from', '-1'])).toBe('string');
     expect(typeof parseCompareArgs(['--ids', 'x'])).toBe('string');
+  });
+});
+
+describe('the store writes through 0194\'s apply only (deploy-order guard)', () => {
+  const claim = { token: 't1', claimed_at: '2026-12-12T00:00:00.000Z' };
+
+  it('calls candidate_list_apply_v2, never 0188\'s apply (which has no rubric)', async () => {
+    const calls: string[] = [];
+    const client = { rpc: async (name: string) => { calls.push(name); return { data: { written: 1, removed: 0, marks_cleared: 1 }, error: null }; } };
+    const store = createCandidateFactsStore(client as unknown as SupabaseClient);
+    await store.apply(claim, 5, [{ ...fact(id(1)), source_stamp: 'a'.repeat(32) }], [], []);
+    expect(calls).toEqual(['candidate_list_apply_v2']);
+  });
+
+  it('before 0194 is applied the call fails, so a pass writes nothing and backs the batch off', async () => {
+    // PostgREST's answer for a function that does not exist: no row of the new facts version can be stored
+    // without its ratings, and readiness (every row of the API's version) cannot turn true.
+    const client = {
+      rpc: async (name: string) => (name === 'candidate_list_apply_v2'
+        ? { data: null, error: { code: 'PGRST202', message: 'not found' } }
+        : { data: null, error: null }),
+    };
+    const store = createCandidateFactsStore(client as unknown as SupabaseClient);
+    await expect(store.apply(claim, 5, [{ ...fact(id(1)), source_stamp: 'a'.repeat(32) }], [], [])).rejects.toThrow();
+    const memory = new MemoryStore();
+    memory.mark([id(1)]);
+    memory.apply = async () => { throw new Error('candidate_facts_rpc_failed:candidate_list_apply_v2'); };
+    const out = await refreshOnce(depsFor(memory), { limit: 200 });
+    expect(out).toMatchObject({ claimed: 1, written: 0, failedCandidates: 1, failed: true });
+    expect(memory.facts.size).toBe(0);
   });
 });

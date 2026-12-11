@@ -94,7 +94,10 @@ function answer(name: string): unknown {
       phone_searchable: true, search_capped: false, facts_as_of: '2026-12-11T00:00:00+00:00', pending_refresh: 0, repair_claimable: false,
     };
     case 'candidate_list_review_next': return { next_id: C2, others_not_reviewed: 2, current_open: true, search_capped: false, facts_as_of: 'x', pending_refresh: 0, repair_claimable: false };
-    case 'candidate_list_pick': return { candidates: [{ id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued' }] };
+    case 'candidate_list_pick': return { candidates: [{
+      id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued', status: 'queued', phone_state: 'awaiting_retry',
+      phone_state_reason: 'no_answer', dial_count: 2,
+    }] };
     case 'candidate_dashboard_summary': return {
       total: 27, arriving: 2, status: { queued: 10 }, recommendation_distribution: { advance: 3, hold: 2, reject: 0 },
       assessed_count: 3, score_sum: 191.5, recent: [sqlRow(C1)], facts_as_of: 'x', pending_refresh: 0, repair_claimable: false,
@@ -322,27 +325,103 @@ describe('GET and POST /api/candidates/page', () => {
 });
 
 describe('a filter the server does not understand is never ignored (422)', () => {
-  it('rubric, or any other unknown key, on page, facets and review-next, by GET and by POST', async () => {
+  it('any unknown key, on page, facets and review-next, by GET and by POST', async () => {
     for (const path of [
-      '/api/candidates/page?rubric=comm:3,4',
-      '/api/candidates/facets?rubric=comm:3',
-      `/api/candidates/review-next?current=${C1}&rubric=comm:3`,
+      '/api/candidates/page?tags=comm',
+      '/api/candidates/facets?zz=1&rubric=communication:3',
+      `/api/candidates/review-next?current=${C1}&tags=x`,
       '/api/candidates/page?status=new&zz=1',
     ]) {
       const res = await get(ADMIN, path);
       expect(res.status, path).toBe(422);
       expect(res.body.error).toBe('unsupported_filter');
     }
-    const res = await post(ADMIN, '/api/candidates/facets', { q: 'made', rubric: 'comm:3', tags: 'x' });
+    const res = await post(ADMIN, '/api/candidates/facets', { q: 'made', rubric: 'communication:3', tags: 'x' });
     expect(res.status).toBe(422);
-    expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['rubric', 'tags'] });
-    expect((await post(ADMIN, '/api/candidates/review-next', { current: C1, rubric: 'x' })).status).toBe(422);
+    expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['tags'] });
+    expect((await post(ADMIN, '/api/candidates/review-next', { current: C1, zz: 'x' })).status).toBe(422);
     expect(listCalls()).toEqual([]);
   });
 
   it('the route keys are understood where they belong only', async () => {
     expect((await get(ADMIN, `/api/candidates/facets?after=${C1}`)).status).toBe(422);
     expect((await get(ADMIN, `/api/candidates/page?current=${C1}`)).status).toBe(422);
+  });
+});
+
+describe('the rubric filter (0194)', () => {
+  it('is read as the page reads it, by GET and POST, on page, facets and review-next', async () => {
+    const want = [{ key: 'communication', levels: [3, 4] }, { key: 'compensation_fit', levels: [2] }];
+    const raw = 'communication:4.3;compensation_fit:2;communication:1;Bad:2;closing:5;;x:1';
+    for (const call of [
+      () => get(ADMIN, `/api/candidates/page?rubric=${encodeURIComponent(raw)}`),
+      () => post(ADMIN, '/api/candidates/page', { rubric: raw, q: 'made' }),
+      () => get(VIEWER, `/api/candidates/facets?rubric=${encodeURIComponent(raw)}`),
+      () => post(INTERVIEWER, '/api/candidates/facets', { rubric: raw }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&rubric=${encodeURIComponent(raw)}`),
+      () => post(ADMIN, '/api/candidates/review-next', { current: C1, rubric: raw }),
+    ]) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(200);
+      expect(listCalls()[0]!.args.p_query).toMatchObject({ rubric: want });
+    }
+  });
+
+  it('no ticks is an empty list; a malformed value drops, never refuses; an over-long value is a 400', async () => {
+    await get(ADMIN, '/api/candidates/page');
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ rubric: [] });
+    calls = [];
+    expect((await get(ADMIN, '/api/candidates/page?rubric=%3B%3A%3A9')).status).toBe(200);
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ rubric: [] });
+    expect((await get(ADMIN, `/api/candidates/page?rubric=${'a'.repeat(2049)}`)).status).toBe(400);
+  });
+
+  it('rubric_group (facets only): 0 asks the SQL to skip the group, 1 or absent to compute it', async () => {
+    for (const [call, want] of [
+      [() => get(VIEWER, '/api/candidates/facets'), true],
+      [() => get(VIEWER, '/api/candidates/facets?rubric_group=1'), true],
+      [() => get(VIEWER, '/api/candidates/facets?rubric_group=0&rubric=communication:3'), false],
+      [() => post(ADMIN, '/api/candidates/facets', { rubric_group: 0, q: 'made' }), false],
+      [() => post(ADMIN, '/api/candidates/facets', { rubric_group: '1' }), true],
+    ] as const) {
+      calls = [];
+      expect((await call()).status).toBe(200);
+      expect(listCalls()[0]!.args.p_query).toMatchObject({ rubric_group: want });
+    }
+    calls = [];
+    expect((await get(VIEWER, '/api/candidates/facets?rubric_group=2')).status).toBe(400);
+    expect((await post(ADMIN, '/api/candidates/facets', { rubric_group: true })).status).toBe(400);
+    // Not a key of the page or the walk: there it is a filter the server does not know.
+    expect((await get(ADMIN, '/api/candidates/page?rubric_group=0')).status).toBe(422);
+    expect((await get(ADMIN, `/api/candidates/review-next?current=${C1}&rubric_group=0`)).status).toBe(422);
+    expect(listCalls()).toEqual([]);
+    // The skipped answer passes through as the SQL gives it.
+    const base = engine.rpc!;
+    engine.rpc = (name, args) => {
+      const out = base(name, args) as { data: Record<string, unknown> | null; error: null };
+      return name === 'candidate_list_facets'
+        ? { data: { ...out.data, rubric: { role_id: '0b000000-0000-4000-8000-000000000001', skipped: true } }, error: null } : out;
+    };
+    expect((await get(VIEWER, '/api/candidates/facets?rubric_group=0')).body.rubric)
+      .toEqual({ role_id: '0b000000-0000-4000-8000-000000000001', skipped: true });
+  });
+
+  it('facets answer the Rubric group as the SQL counts it, or null', async () => {
+    const group = {
+      role_id: '0b000000-0000-4000-8000-000000000001', rated_total: 5, earlier_version: 1,
+      metrics: [{ key: 'communication', counts: [1, 0, 2, 1] }, { key: 'stability', counts: [0, 0, 0, 0] }],
+    };
+    const base = engine.rpc!;
+    engine.rpc = (name, args) => {
+      const out = base(name, args) as { data: Record<string, unknown> | null; error: null };
+      return name === 'candidate_list_facets' ? { data: { ...out.data, rubric: group }, error: null } : out;
+    };
+    expect((await get(VIEWER, '/api/candidates/facets?job=0c000000-0000-4000-8000-000000000001')).body.rubric).toEqual(group);
+    engine.rpc = base;
+    const res = await get(VIEWER, '/api/candidates/facets');
+    expect('rubric' in res.body).toBe(true);
+    expect(res.body.rubric).toBeNull();
   });
 });
 
@@ -379,13 +458,19 @@ describe('facets, review-next, pick and the Dashboard', () => {
     expect(res.status).toBe(200);
     expect(listCalls()[0]!.args).toMatchObject({ p_limit: 5 });
     expect(listCalls()[0]!.args.p_query).toMatchObject({ owner_id: null, terms: ['Made', 'Up'], with_phone: true });
-    expect(res.body).toEqual({ candidates: [{ id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued' }] });
+    // What the booking panel's status line reads ("Queued (dialed 2)"), as on the legacy list.
+    expect(res.body).toEqual({ candidates: [{
+      id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued', status: 'queued', phone_state: 'awaiting_retry',
+      phone_state_reason: 'no_answer', dial_count: 2,
+    }] });
   });
 
-  it('no server row carries rubric, not even null (absent = ratings unavailable on the web)', async () => {
-    // Even if the SQL answered one, as null or as ratings, the rows leave without it.
+  it('every server row carries rubric, as the SQL answers it or null, never absent (absent = ratings unavailable)', async () => {
+    const ratings = { role_id: '0b000000-0000-4000-8000-000000000001', ratings: { communication: [3, 'abcdefabcdef'] } };
     const base = engine.rpc!;
-    const withRubric = (r: Record<string, unknown>, i: number) => ({ ...r, rubric: i === 0 ? null : { role_id: null, ratings: {} } });
+    // Row 1 as the SQL answers a candidate with no rating (null), row 2 with ratings; a row the SQL sent
+    // without the field (an older function) is answered with null, never without it.
+    const withRubric = (r: Record<string, unknown>, i: number) => (i === 0 ? { ...r, rubric: null } : { ...r, rubric: ratings });
     engine.rpc = (name, args) => {
       const out = base(name, args) as { data: Record<string, unknown> | null; error: null };
       const d = out.data;
@@ -402,8 +487,13 @@ describe('facets, review-next, pick and the Dashboard', () => {
     ] as Record<string, unknown>[][];
     for (const rows of answers) {
       expect(rows).toHaveLength(2);
-      for (const row of rows) expect(Object.prototype.hasOwnProperty.call(row, 'rubric')).toBe(false);
+      expect(rows[0]!.rubric).toBeNull();
+      expect(rows[1]!.rubric).toEqual(ratings);
     }
+    engine.rpc = base;
+    const plain = (await get(ADMIN, '/api/candidates/page')).body.rows as Record<string, unknown>[];
+    expect(Object.prototype.hasOwnProperty.call(plain[0], 'rubric')).toBe(true);
+    expect(plain[0]!.rubric).toBeNull();
   });
 
   it('dashboard: the average rounded as /candidates/summary rounds it; recent rows redacted', async () => {
@@ -592,8 +682,44 @@ describe('the answers match their OpenAPI documents', () => {
   }
 
   it('the 422 answer is documented', async () => {
-    const res = await get(ADMIN, '/api/candidates/page?rubric=x');
+    const res = await get(ADMIN, '/api/candidates/page?zz=x');
     expect(validateSchema(res.body, schemaOf('/api/candidates/page', 'get', '422').schema, spec)).toEqual([]);
+  });
+
+  it('the Rubric group and its skipped form are documented', async () => {
+    const role = '0b000000-0000-4000-8000-000000000001';
+    const base = engine.rpc!;
+    for (const rubric of [
+      { role_id: role, rated_total: 3, earlier_version: 1, metrics: [{ key: 'communication', counts: [0, 1, 1, 1] }] },
+      { role_id: role, skipped: true },
+    ]) {
+      engine.rpc = (name, args) => {
+        const out = base(name, args) as { data: Record<string, unknown> | null; error: null };
+        return name === 'candidate_list_facets' ? { data: { ...out.data, rubric }, error: null } : out;
+      };
+      const res = await get(ADMIN, '/api/candidates/facets');
+      expect(res.body.rubric).toEqual(rubric);
+      expect(validateSchema(res.body, schemaOf('/api/candidates/facets').schema, spec)).toEqual([]);
+      // Each shape against its own variant (the validator here does not read oneOf).
+      const schemas = (spec.components as YMap).schemas as YMap;
+      const skipped = 'skipped' in rubric;
+      expect(validateSchema(res.body.rubric, schemas[skipped ? 'CandidateListRubricGroupSkipped' : 'CandidateListRubricGroup'], spec)).toEqual([]);
+      expect(validateSchema(res.body.rubric, schemas[skipped ? 'CandidateListRubricGroup' : 'CandidateListRubricGroupSkipped'], spec)).not.toEqual([]);
+      if (skipped) {
+        // A skipped answer never carries the counts: the web keeps the group it last asked for.
+        expect(Object.keys(res.body.rubric).sort()).toEqual(['role_id', 'skipped']);
+      }
+    }
+    engine.rpc = base;
+  });
+
+  it('an unknown facets key is answered 422 naming it in `keys` (an older API names rubric_group so)', async () => {
+    const res = await get(ADMIN, '/api/candidates/facets?rubric_group=0&zz=1&aa=2');
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['aa', 'zz'] });
+    const body = await post(ADMIN, '/api/candidates/facets', { rubric_group: 0, zz: 1 });
+    expect(body.status).toBe(422);
+    expect(body.body).toEqual({ error: 'unsupported_filter', keys: ['zz'] });
   });
 
   it('an extra field is a contract break (additionalProperties false)', async () => {

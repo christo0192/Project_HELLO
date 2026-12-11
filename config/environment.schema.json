@@ -253,6 +253,7 @@
         "PHONE_DUE_STARVATION_ALERT_SEC": { "requiredInProduction": false, "secret": false },
         "PHONE_DUE_GATE_MODE": { "requiredInProduction": false, "secret": false },
         "PHONE_DUE_READ_MODE": { "requiredInProduction": false, "secret": false },
+        "PHONE_PROBE": { "requiredInProduction": false, "secret": false },
         "PHONE_BOUNCE_MODE": { "requiredInProduction": false, "secret": false },
         "PHONE_BOUNCE_TRUNK_ID": { "requiredInProduction": false, "secret": false, "external": true },
         "PHONE_BOUNCE_SIP_USER": { "requiredInProduction": false, "secret": false },

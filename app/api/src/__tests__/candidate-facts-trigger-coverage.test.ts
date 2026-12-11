@@ -322,3 +322,59 @@ describe('0189 shape (search for S10)', () => {
     expect(SEARCH_SQL).toMatch(/Dropping or altering the unaccent extension/);
   });
 });
+
+describe('0194 (the stored rubric): the assessments trigger and the stamp cover what the ratings are read from', () => {
+  const RUBRIC_FILE = '0194_candidate_list_rubric.sql';
+  const code = readFileSync(path.join(MIGRATIONS, RUBRIC_FILE), 'utf8').replace(/\r\n/g, '\n').replace(/--[^\n]*/g, '');
+  // 0183's assessment_rubric reads these columns of the assessment row.
+  const RUBRIC_INPUTS = ['schema_version', 'score_scale_max', 'scorecard_version_id', 'metric_results'];
+
+  it('replaces the assessments UPDATE trigger with 0188\'s columns and the rubric inputs', () => {
+    const at = code.indexOf('create or replace trigger trg_candidate_list_dirty_upd\n  after update on screening_v2.assessments\n');
+    expect(at).toBeGreaterThan(-1);
+    const clause = code.slice(at, code.indexOf('execute function', at));
+    const watched = new Set([...clause.matchAll(/\bold\.([a-z_]+)/g)].map((m) => m[1]));
+    for (const c of [...watchedColumns('assessments'), ...RUBRIC_INPUTS]) expect(watched.has(c), c).toBe(true);
+  });
+
+  it('stamps each assessment\'s xmin, so a re-scored one (even with triggers off) is never taken for unchanged', () => {
+    const stamp = code.slice(code.indexOf('function screening_v2.candidate_list_source_stamps'), code.indexOf('$$;', code.indexOf('function screening_v2.candidate_list_source_stamps')));
+    expect(stamp).toContain('a.xmin');
+    // Everything 0188's stamp held is still there.
+    const old = CODE_SQL.slice(CODE_SQL.indexOf('function screening_v2.candidate_list_source_stamps'), CODE_SQL.indexOf('function screening_v2.candidate_list_claim_dirty'));
+    for (const t of TRIGGER_TABLES) expect(stamp, t).toContain(`screening_v2.${t}`);
+    expect(old.length).toBeGreaterThan(100);
+  });
+
+  it('never drops a trigger (ACCESS EXCLUSIVE, queued behind every reader): CREATE OR REPLACE only', () => {
+    expect(code).not.toMatch(/drop trigger/i);
+    // Every trigger it creates is CREATE OR REPLACE, and only on a table its first statement locked.
+    const triggers = [...code.matchAll(/create (or replace )?trigger [a-z_]+\n  after [a-z ]+ on (screening_v2\.[a-z_]+)/g)];
+    expect(triggers.length).toBeGreaterThan(0);
+    for (const t of triggers) {
+      expect(t[1], t[0]).toBe('or replace ');
+      expect(['screening_v2.assessments']).toContain(t[2]);
+    }
+  });
+
+  it('takes every table lock first, all or none with NOWAIT, before any statement that needs one', () => {
+    const lockAt = code.indexOf('lock table screening_v2.candidate_list_facts in access exclusive mode nowait;');
+    const lock2At = code.indexOf('lock table screening_v2.assessments in share row exclusive mode nowait;');
+    expect(lockAt).toBeGreaterThan(-1);
+    expect(lock2At).toBeGreaterThan(lockAt);
+    // The two locks are taken in one subtransaction (one begin ... exception block).
+    expect(code.slice(lockAt, lock2At)).not.toMatch(/exception|end;/);
+    for (const needs of ['alter table screening_v2.candidate_list_facts', 'create or replace trigger']) {
+      const at = code.indexOf(needs);
+      expect(at, needs).toBeGreaterThan(lock2At);
+    }
+    // Nothing else alters or indexes a shared table.
+    expect(code).not.toMatch(/alter table screening_v2\.(?!candidate_list_facts\b)/);
+    expect(code).not.toMatch(/create (unique )?index|drop index|alter index/);
+  });
+
+  it('adds the column, nullable, in no index', () => {
+    expect(code).toContain('alter table screening_v2.candidate_list_facts add column if not exists rubric jsonb null;');
+    expect(code).not.toMatch(/create (unique )?index[^;]*rubric/);
+  });
+});

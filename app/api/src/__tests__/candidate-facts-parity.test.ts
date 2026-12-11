@@ -84,8 +84,8 @@ describe('the stored facts equal the legacy list, field by field', () => {
       }
       expect(tally).toMatchObject({
         compared: rows.length, missing: 0, mismatched_rows: 0, skipped: {},
-        // The rubric filter's ratings (0183) are on every legacy row and deliberately not in the facts.
-        not_compared: { rubric: rows.length }, unlisted_fields: {},
+        // The rubric filter's ratings (0183) are stored since 0194 and compared like every other field.
+        not_compared: {}, unlisted_fields: {},
       });
       expect(rows.length).toBeGreaterThanOrEqual(26);
     });
@@ -168,24 +168,32 @@ describe('the comparison finds what is wrong, by field name only', () => {
       mismatched_rows_pending_refresh: 1,
       fields: { dial_count: 1, status_key: 1, review_state: 1, ashby_job_status: 1, ashby_job_id: 1 },
       skipped: {},
-      not_compared: { rubric: 27 },
+      not_compared: {},
       unlisted_fields: {},
     });
   });
 
-  it('rubric is named as not compared (never a mismatch, never silent), and an unknown list field is counted', async () => {
+  it('rubric is stored and compared (0194): a different one is a mismatch, a missing one is skipped', async () => {
     const f = await storedFacts(ids);
     const rows = await legacyList(ADMIN);
     const mappingStatus = (await readJobMappingStatuses([MAP_ENABLED, MAP_PAUSED, MAP_DRIFT]))!;
     const rated = rows.find((r) => r.id === fcid(9))!;
     expect(rated.rubric).toMatchObject({ ratings: { communication: [3, 'a1b2c3d4e5f6'] } });
-    // Whatever the rubric says, it is not compared: the facts do not hold it.
+    expect(f.get(fcid(9))!.rubric).toEqual(rated.rubric);
+    // The decision-blocked candidate's ratings are never stored, as the list never shows them.
+    expect(f.get(fcid(11))!.rubric).toBeNull();
+    // Key order does not matter; a different value does.
+    const reordered = { ...rated, rubric: { ratings: (rated.rubric as { ratings: unknown }).ratings, role_id: (rated.rubric as { role_id: string }).role_id } };
+    expect(compareListRowWithFacts(reordered, f.get(fcid(9)), { mappingStatus, role: 'admin' }).mismatched).toEqual([]);
     const changed = { ...rated, rubric: { role_id: 'x', ratings: {} }, brand_new_field: 1 };
     const result = compareListRowWithFacts(changed, f.get(fcid(9)), { mappingStatus, role: 'admin' });
-    expect(result).toMatchObject({ mismatched: [], notCompared: ['rubric'], unlisted: ['brand_new_field'] });
+    expect(result).toMatchObject({ mismatched: ['rubric'], notCompared: [], unlisted: ['brand_new_field'] });
+    // A legacy row whose ratings read failed carries no rubric: it vouches for nothing.
+    const { rubric: _r, ...degraded } = rated;
+    expect(compareListRowWithFacts(degraded, f.get(fcid(9)), { mappingStatus, role: 'admin' })).toMatchObject({ mismatched: [], skipped: ['rubric'] });
     const tally = emptyTally();
     addToTally(tally, result, false);
-    expect(tally).toMatchObject({ mismatched_rows: 0, not_compared: { rubric: 1 }, unlisted_fields: { brand_new_field: 1 } });
+    expect(tally).toMatchObject({ mismatched_rows: 1, fields: { rubric: 1 }, not_compared: {}, unlisted_fields: { brand_new_field: 1 } });
   });
 
   it('skips what a degraded legacy read cannot vouch for, instead of calling it a mismatch', async () => {
@@ -209,6 +217,41 @@ describe('the refresher fails a batch rather than storing a degraded fact', () =
       expect(result.ok).toBe(false);
     });
   }
+
+  it('a failed rubric read (0194) fails the batch with its reason, never stores a missing rating', async () => {
+    const real = engine.rpc!;
+    engine.rpc = (name, args) => (name === 'assessment_rubrics'
+      ? { data: null, error: { message: 'failed', details: '', hint: '', code: 'XX000' } }
+      : real(name, args));
+    try {
+      expect(await computeCandidateFacts(ids)).toEqual({ ok: false, reason: 'rubric_read' });
+    } finally {
+      engine.rpc = real;
+    }
+  });
+
+  it('a rubric read failing for ONE candidate: retried one by one, that one fails alone, the rest are computed', async () => {
+    const real = engine.rpc!;
+    const bad = '1b000000-0000-4000-8000-000000000090'; // candidate 9's latest assessment
+    engine.rpc = (name, args) => {
+      const asked = ((args as { p_assessment_ids?: string[] })?.p_assessment_ids ?? []);
+      return name === 'assessment_rubrics' && asked.includes(bad)
+        ? { data: null, error: { message: 'failed', details: '', hint: '', code: 'XX000' } }
+        : real(name, args);
+    };
+    try {
+      const result = await computeCandidateFacts(ids);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.failed).toEqual([{ id: fcid(9), reason: 'rubric_read' }]);
+      expect(result.rows.map((r) => r.candidate_id)).not.toContain(fcid(9));
+      expect(result.rows).toHaveLength(26);
+      // The others still carry their ratings: candidate 17's latest is unrated (null), as on the list.
+      expect(result.rows.find((r) => r.candidate_id === fcid(17))!.rubric).toBeNull();
+    } finally {
+      engine.rpc = real;
+    }
+  });
 
   it('answers candidates that no longer exist as missing', async () => {
     const gone = '0d000000-0000-4000-8000-000000009999';
@@ -243,13 +286,31 @@ describe('the complete comparison (compare-all) over every candidate', () => {
     candidateColumns: LIST_CANDIDATE_COLUMNS, sleep: async () => {},
   });
 
+  it('a stored row of an older facts version with no ratings is pending, not a rubric mismatch (0194)', async () => {
+    const facts = await storedFacts(ids);
+    // Candidate 9 is rated; its stored row is of the version before the rubric was stored.
+    facts.set(fcid(9), { ...facts.get(fcid(9))!, rubric: null });
+    const store = storeOver(facts);
+    const older = { ...store, readFacts: async (w: readonly string[]) => {
+      const m = await store.readFacts(w);
+      const f = m.get(fcid(9));
+      if (f) m.set(fcid(9), { ...f, facts_version: factsVersion() - 2 });
+      return m;
+    } } as CandidateFactsStore;
+    const result = await compareAllCandidates(deps(older), { offset: 0, batchSize: 500, budgetMs: 60_000, pauseMs: 0 });
+    expect(result.tally).toMatchObject({ mismatched_rows: 0, mismatched_rows_pending_refresh: 1, fields: {} });
+    // Of the current version, the same row is a mismatch.
+    const current = await compareAllCandidates(deps(store), { offset: 0, batchSize: 500, budgetMs: 60_000, pauseMs: 0 });
+    expect(current.tally).toMatchObject({ mismatched_rows: 1, fields: { rubric: 1 } });
+  });
+
   it('answers zero on a consistent read model, across batches', async () => {
     const facts = await storedFacts(ids);
     const result = await compareAllCandidates(deps(storeOver(facts)), { offset: 0, batchSize: 10, budgetMs: 60_000, pauseMs: 0 });
     expect(result).toEqual({
       tally: {
         compared: 27, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {},
-        not_compared: { rubric: 27 }, unlisted_fields: {},
+        not_compared: {}, unlisted_fields: {},
       },
       extra: 0, failed_batches: 0, next_offset: null,
     });
@@ -264,7 +325,7 @@ describe('the complete comparison (compare-all) over every candidate', () => {
     expect(result).toEqual({
       tally: {
         compared: 27, missing: 1, mismatched_rows: 1, mismatched_rows_pending_refresh: 1, fields: { in_flight_shell: 1 }, skipped: {},
-        not_compared: { rubric: 27 }, unlisted_fields: {},
+        not_compared: {}, unlisted_fields: {},
       },
       extra: 2, failed_batches: 0, next_offset: null,
     });

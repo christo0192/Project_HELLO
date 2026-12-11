@@ -20,7 +20,8 @@ import {
   PICK_LIMIT,
   type CandidatePickRow,
 } from '../../lib/candidate-list-server';
-import { candidateStatusLabel } from '../talent/status';
+import { candidateDisplayStatus, candidateStatusLabel } from '../talent/status';
+import type { Candidate } from '../../types';
 import { cx } from '../design/cx';
 import { FLOATING_LIST_SURFACE } from '../design/Combobox';
 import { CandidateInput } from '../design/CandidateControls';
@@ -45,7 +46,22 @@ type Search =
   | { state: 'done'; rows: CandidatePickRow[] }
   | { state: 'error'; message: string };
 
-const statusOf = (row: CandidatePickRow): string | null => (row.status_key ? candidateStatusLabel(row.status_key) : null);
+/**
+ * The status line, as the legacy panel words it (`candidateDisplayStatus(...).label`, "(dialed N)"
+ * included), from the pick's own status and phone fields; an older API that sends only the status key
+ * gets that key's label.
+ */
+const statusOf = (row: CandidatePickRow): string | null => {
+  if (row.status !== undefined) {
+    return candidateDisplayStatus({
+      status: row.status,
+      phone_state: (row.phone_state ?? null) as Candidate['phone_state'],
+      phone_state_reason: row.phone_state_reason ?? null,
+      dial_count: row.dial_count ?? null,
+    }).label;
+  }
+  return row.status_key ? candidateStatusLabel(row.status_key) : null;
+};
 
 export function CandidatePicker({ id, labelId, value, onChange, className }: CandidatePickerProps) {
   const listId = `${id}-list`;

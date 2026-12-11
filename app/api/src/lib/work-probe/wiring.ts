@@ -6,14 +6,15 @@
  * gates that the claim does not see (a switch, the R1 settings row) are applied here, so a key the
  * loop would refuse does not wake it.
  *
- * S5b ADDS THE PHONE RUNTIME HERE: a `PHONE_PROBE_LOOPS` list and a `phoneProbeWork` reading the
- * `phone` group that the same slice adds to 0192 with a `create or replace` (plus 'phone' in
- * ProbeGroup and RUNTIME_GROUPS in answer.ts, and 'phone' in PROBE_RUNTIMES in config.ts).
+ * The phone runtime (M045 S5b): `PHONE_PROBE_LOOPS` and `phoneProbeWork`, reading the `phone` group
+ * that migration 0193 fills (parsed by phone.ts).
  */
 
 import type { WorkProbeAnswer } from './answer.js';
 import { BEAT_WINDOW_MS, inBeatWindow } from './beat.js';
 import type { ProbeWork, ProbeWorkValue } from './gate.js';
+// M045 S5b: the phone sweeps' names (0193).
+import { PHONE_PROBE_SWEEPS, type PhoneProbeAnswer, type PhoneProbeSweep } from './phone.js';
 
 export { inBeatWindow };
 
@@ -143,5 +144,117 @@ export function workerOrchProbeWork(opts: { apps: readonly string[] }): (answer:
     return new Map<string, string | null>([
       ['worker-orchestration-terminal-release', w ? queueSignature(w.terminalLeases, opts.apps) : null],
     ]);
+  };
+}
+
+// ── Phone (M045 S5b) ───────────────────────────────────────────────────────────────────────
+/**
+ * The phone loops under PHONE_PROBE: every loop of the phone runtime. The due pass still reads the
+ * halt itself (fail closed) and admission still decides every offer; the probe only says when a
+ * loop has something to look at.
+ */
+export const PHONE_PROBE_LOOPS = [
+  'phone-dial', 'phone-due', 'phone-reclaim', 'phone-maintain', 'phone-dayroll', 'phone-sameday',
+  'phone-orphansess', 'phone-stranded', 'phone-recstrand', 'phone-partial-finalize', 'phone-reconcile',
+] as const;
+
+/**
+ * The phone loops whose SAFETY runs (and the safety floor) go on the shared beat: the seven that
+ * claim a sweep lease (claim_phone_sweep, a write) as the first act of every run, so an idle safety
+ * run would write; on the beat those writes share one 2-minute log window. NOT on the beat: the due
+ * pass (reads only until it offers a row), the dial queue (claim_job writes only on a hit), the lease
+ * reclaim and the appointment expiry (both write only rows they change): their safety runs are free
+ * of writes, and the due pass's and the reclaim's are correctness backstops that should not wait for
+ * a beat.
+ */
+export const PHONE_BEAT_LOOPS = [
+  'phone-dayroll', 'phone-sameday', 'phone-orphansess', 'phone-stranded', 'phone-recstrand',
+  'phone-partial-finalize', 'phone-reconcile',
+] as const;
+
+/**
+ * The due pass's own halt decision (due-loop.ts), read from the probe's copy of the switch: it runs
+ * when the lane is not halted and no test gate is active, or when a test gate is active under an
+ * operator pause. Anything else it answers `halted` without reading a row.
+ */
+export function phoneLaneRuns(p: Pick<PhoneProbeAnswer, 'controlPresent' | 'halted' | 'haltReason' | 'testGate'>): boolean {
+  return (p.controlPresent && !p.halted && !p.testGate)
+    || (p.testGate && p.controlPresent && p.halted && p.haltReason === 'operator_pause');
+}
+
+/** Which sweep key (0193) wakes which phone sweep loop. */
+export const PHONE_SWEEP_LOOPS: Readonly<Record<PhoneProbeSweep, string>> = Object.freeze({
+  dayroll: 'phone-dayroll',
+  sameday: 'phone-sameday',
+  orphansess: 'phone-orphansess',
+  stranded: 'phone-stranded',
+  recstrand: 'phone-recstrand',
+  partialfin: 'phone-partial-finalize',
+});
+
+/**
+ * The phone runtime's reading of an answer.
+ *
+ *   phone-due        work only when the due pass could act now, read exactly as the pass reads it:
+ *                    the IST window open (checked here, in memory, with the pass's own predicate:
+ *                    outside it the work WAITS, so no pass runs all night), the lane running as
+ *                    the pass decides it (control present and not halted with no test gate, or a
+ *                    test gate under an operator pause), and a due row (`due_exists`). The
+ *                    signature carries the answer's sequence number (and is fresh): a pass woken
+ *                    for a row it then cannot offer is never held back by the over-report
+ *                    cool-down, so a row that becomes due is seen at the next answer whatever came
+ *                    before (the due pass's latency is a correctness bound, and an over-reporting
+ *                    answer costs at most one pass per probe interval, no more often than today's
+ *                    7.5 to 15 s).
+ *   phone-reclaim    `expired_attempt_leases`, with the same per-answer signature (the fleet-slot
+ *                    bound must not wait on a cool-down).
+ *   phone-dial       the runner's queues that hold a claimable job (new work in one: at once).
+ *   phone-maintain   `appointments_overdue`.
+ *   the six sweeps   their own key: a sweep claims its lease only when it is woken (probe-then-claim).
+ *   phone-reconcile  `live_attempts`, and only while the reconcile is configured to run at all.
+ */
+export function phoneProbeWork(opts: {
+  /** The phone-dial runner's queues (phone.dial, phone.assessment). */
+  queues: readonly string[];
+  /** The due pass's own IST window predicate (phone-screening's istWindowOpen). */
+  windowOpen: (at: Date) => boolean;
+  /** False when the reconcile sweep is disabled (it would answer `disabled` and read nothing). */
+  reconcileActive: boolean;
+  now?: () => number;
+}): (answer: WorkProbeAnswer) => ProbeWork {
+  const clock = opts.now ?? Date.now;
+  // The due and reclaim signatures carry the answer's sequence number, so two answers never share
+  // one and the over-report cool-down (which holds back the SAME report) can never hold them back.
+  let seq = 0;
+  return (a) => {
+    const nowMs = clock();
+    seq += 1;
+    const p = a.phone;
+    const q = a.queues;
+    const work = new Map<string, ProbeWorkValue>();
+    work.set('phone-dial', queueWork(q, opts.queues));
+    if (p === undefined) {
+      for (const name of PHONE_PROBE_LOOPS) if (name !== 'phone-dial') work.set(name, null);
+      return work;
+    }
+    // The due pass's own halt decision (due-loop.ts): it runs when the lane is not halted and no
+    // gate is active, or when a test gate is active under an operator pause. Anything else it
+    // answers `halted` without reading a row, so it is not woken for it (the halt is still read by
+    // the pass itself, fail closed: this only decides whether to look).
+    const laneRuns = phoneLaneRuns(p);
+    let due: ProbeWorkValue;
+    if (!opts.windowOpen(new Date(nowMs))) due = false; // waits for the window: never a wasted pass at night
+    else if (!laneRuns || !p.dueExists) due = null;
+    else due = { sig: `due.${seq}`, fresh: true };
+    work.set('phone-due', due);
+    work.set('phone-reclaim', p.expiredAttemptLeases ? { sig: `expired_attempt_leases.${seq}`, fresh: true } : null);
+    work.set('phone-maintain', p.appointmentsOverdue ? 'appointments_overdue' : null);
+    for (const sweep of PHONE_PROBE_SWEEPS) {
+      // null = not looked at on this probe (the stranded heal scan waits for the `full` probe): waits.
+      const v = p.sweeps[sweep];
+      work.set(PHONE_SWEEP_LOOPS[sweep], v === null ? false : v ? sweep : null);
+    }
+    work.set('phone-reconcile', opts.reconcileActive && p.liveAttempts ? 'live_attempts' : null);
+    return work;
   };
 }

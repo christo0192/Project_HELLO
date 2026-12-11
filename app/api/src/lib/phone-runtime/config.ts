@@ -52,6 +52,10 @@ const _contractVisibleEnvReads = [
   // today's reads; see `loadPhoneDueModes`.
   process.env.PHONE_DUE_GATE_MODE,
   process.env.PHONE_DUE_READ_MODE,
+  // M045 S5b (0193): the phone runtime under the work probe, exactly `on` or `off` (default).
+  // Read functionally through lib/work-probe/config.ts `probeSwitch('phone', source)`, with the
+  // other runtimes' probe switches (lib/phone-runtime/probe.ts).
+  process.env.PHONE_PROBE,
 ];
 void _contractVisibleEnvReads;
 

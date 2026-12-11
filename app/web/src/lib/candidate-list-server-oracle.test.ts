@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Candidate } from '../types';
+import type { Candidate, CandidateRubric, RubricMetric } from '../types';
 import {
   isInFlightShell,
   matchesCandidateFilters,
@@ -11,6 +12,14 @@ import {
   type CandidateFilters,
 } from '../components/talent/candidateFilters';
 import { matchesCandidateSearch } from '../components/talent/candidateSearch';
+import {
+  earlierDefinitionCount,
+  offeredRubricMetrics,
+  pruneRubricSelection,
+  rubricLevelCounts,
+  rubricScopeOf,
+  rubricScoredCount,
+} from '../components/talent/rubricFilter';
 import { anyPhoneProgressUnknown, candidateStatusKey } from '../components/talent/status';
 import { countPerDay } from '../components/charts/dates';
 import { candidateMatchesJobState, type FilterableRole } from './mapped-roles';
@@ -25,7 +34,9 @@ import { nextNotReviewed, othersNotReviewed, reviewQueueOf } from './review-queu
  * anyPhoneProgressUnknown, reviewQueueOf, nextNotReviewed, othersNotReviewed) and the page's own
  * count rules (CandidatesPage.tsx: statusCounts, recommendationCounts, resumeReviewCounts,
  * intakeTypeCounts, assessedTotal over the scoped set; jobStateCounts over the role and job; review
- * counts over every other filter and the search; arrivals over the visible rows), over the legacy
+ * counts over every other filter and the search; arrivals over the visible rows; the Rubric group,
+ * rubricGroup: rubricLevelCounts, rubricScoredCount and earlierDefinitionCount over
+ * offeredRubricMetrics, and the ticks pruned to the offered metrics), over the legacy
  * list's own answer for the made-up 27-candidate fixture as each role receives it
  * (app/api/src/__tests__/fixtures/candidates-list-legacy/*.json, pinned byte for byte by the API).
  *
@@ -45,6 +56,7 @@ const ROLE = '0b000000-0000-4000-8000-000000000001';
 const OTHER_ROLE = '0b000000-0000-4000-8000-000000000009';
 const MAP_ENABLED = '0c000000-0000-4000-8000-000000000001';
 const MAP_PAUSED = '0c000000-0000-4000-8000-000000000002';
+const MAP_DRIFT = '0c000000-0000-4000-8000-000000000003';
 const MAP_ARCHIVED = '0c000000-0000-4000-8000-000000000004';
 const NOT_A_CANDIDATE = '0d000000-0000-4000-8000-000000000999';
 /**
@@ -52,7 +64,121 @@ const NOT_A_CANDIDATE = '0d000000-0000-4000-8000-000000000999';
  * for an interviewer only the mappings they own, which in the fixture are all three). A job the page
  * does not offer (archived, an unknown status) filters nothing: the page drops it from its address.
  */
-const OFFERED_JOBS: readonly string[] = [MAP_ENABLED, MAP_PAUSED, '0c000000-0000-4000-8000-000000000003'];
+const OFFERED_JOBS: readonly string[] = [MAP_ENABLED, MAP_PAUSED, MAP_DRIFT];
+
+/**
+ * THE RUBRIC (0194). The agent of the Live and Paused jobs (ROLE) has a scorecard in two versions:
+ * version 1 rated communication under an EARLIER definition and stability; version 2 (active) rates
+ * communication (CURRENT definition) and compensation_fit, so stability is retired. The Out-of-sync
+ * job's agent (OTHER_ROLE) has no scorecard. A definition's fingerprint is 0183's rubric_metric_def:
+ * md5 of the normalised instruction, a newline and the rubric's jsonb text, first 12 hex digits. The API
+ * seeds exactly these versions into the SQL test and checks every fingerprint there.
+ */
+const LEVELS = (tag: string): Record<string, string> => ({
+  '1': `Poor ${tag}.`, '2': `Average ${tag}.`, '3': `Good ${tag}.`, '4': `Excellent ${tag}.`,
+});
+interface MetricDefinition { instruction: string; rubric: Record<string, string> }
+const DEFINITIONS: Record<'communication_earlier' | 'communication' | 'compensation_fit' | 'stability' | 'stability_earlier', MetricDefinition> = {
+  communication_earlier: { instruction: 'Rate how clearly the candidate communicates (earlier wording).', rubric: LEVELS('communication, earlier') },
+  communication: { instruction: 'Rate how clearly the candidate communicates.', rubric: LEVELS('communication') },
+  compensation_fit: { instruction: 'Rate how well the expected pay fits the role.', rubric: LEVELS('compensation fit') },
+  stability: { instruction: 'Rate how long the candidate stayed in past roles.', rubric: LEVELS('stability') },
+  // A wording of stability no seeded version has: a rating under it is under an EARLIER definition.
+  stability_earlier: { instruction: 'Rate how long the candidate stayed in past roles (first wording).', rubric: LEVELS('stability, first') },
+};
+/** jsonb's text of a flat object of strings: keys by length then bytes, `"k": "v"` joined by `, `. */
+function jsonbText(value: Record<string, string>): string {
+  const keys = Object.keys(value).sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+  return `{${keys.map((k) => `${JSON.stringify(k)}: ${JSON.stringify(value[k])}`).join(', ')}}`;
+}
+function fingerprint(d: MetricDefinition): string {
+  const instruction = d.instruction.replace(/\s+/g, ' ').trim();
+  return createHash('md5').update(`${instruction}\n${jsonbText(d.rubric)}`, 'utf8').digest('hex').slice(0, 12);
+}
+const DEF = Object.fromEntries(Object.entries(DEFINITIONS).map(([k, d]) => [k, fingerprint(d)])) as Record<keyof typeof DEFINITIONS, string>;
+const vmid = (i: number) => `0e900000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+/** The scorecard versions the API seeds (version-metric ids, keys, names, weights, order, definition). */
+export const RUBRIC_SETUP = {
+  agent_role: ROLE,
+  other_role: OTHER_ROLE,
+  job_roles: { [MAP_ENABLED]: ROLE, [MAP_PAUSED]: ROLE, [MAP_DRIFT]: OTHER_ROLE } as Record<string, string>,
+  versions: [
+    { id: vmid(1), version: 1, active: false, metrics: [
+      { id: vmid(11), key: 'communication', name: 'Communication', bps: 5000, ord: 0, def: DEF.communication_earlier, ...DEFINITIONS.communication_earlier },
+      { id: vmid(12), key: 'stability', name: 'Stability', bps: 5000, ord: 1, def: DEF.stability, ...DEFINITIONS.stability },
+    ] },
+    { id: vmid(2), version: 2, active: true, metrics: [
+      { id: vmid(21), key: 'communication', name: 'Communication', bps: 6000, ord: 0, def: DEF.communication, ...DEFINITIONS.communication },
+      { id: vmid(22), key: 'compensation_fit', name: 'Compensation fit', bps: 4000, ord: 1, def: DEF.compensation_fit, ...DEFINITIONS.compensation_fit },
+    ] },
+  ],
+};
+/** What GET /api/candidates/ashby-jobs carries as the agent's `rubric_metrics` (role_rubric_metrics, 0183). */
+const AGENT_METRICS: RubricMetric[] = [
+  { key: 'communication', name: 'Communication', weight_pct: 60, retired: false, def: DEF.communication },
+  { key: 'compensation_fit', name: 'Compensation fit', weight_pct: 40, retired: false, def: DEF.compensation_fit },
+  { key: 'stability', name: 'Stability', weight_pct: 50, retired: true, def: DEF.stability },
+];
+/** The jobs the page offers, with their agent and its metrics (an agent with no scorecard: none). */
+const JOB_RUBRIC: Record<string, { roleId: string; metrics: RubricMetric[] }> = {
+  [MAP_ENABLED]: { roleId: ROLE, metrics: AGENT_METRICS },
+  [MAP_PAUSED]: { roleId: ROLE, metrics: AGENT_METRICS },
+  [MAP_DRIFT]: { roleId: OTHER_ROLE, metrics: [] },
+};
+
+const rated = (role: string, ratings: Record<string, [1 | 2 | 3 | 4 | null, string]>): CandidateRubric => ({ role_id: role, ratings });
+/**
+ * RUBRIC CANDIDATES, for the rubric cases: copies of fixture candidates (their legacy row and facts), with
+ * a new id, name, email and time, put on a job and given ratings. The API seeds the same copies.
+ *   1, 2, 3, 5: from 17 (screened, not reviewed, on the Live job): current ratings; a null level; an
+ *     EARLIER definition; ANOTHER ROLE's rubric. 4: from 22 (another owner), with a retired metric's
+ *     rating, so an interviewer's scope has none. 6: from 11 (decision-blocked: no rubric). 7: from 9
+ *     (reviewed). 8: from 4, on the Out-of-sync job (an agent with no rubric). 9: from 17 on the Paused job.
+ */
+export const RUBRIC_CANDIDATES: ReadonlyArray<{
+  id: string; from: number; name: string; email: string; created_at: string; job: string; job_status: string; rubric: CandidateRubric | null;
+}> = [
+  { id: rid(1), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [4, DEF.communication], compensation_fit: [3, DEF.compensation_fit] }) },
+  { id: rid(2), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [3, DEF.communication], compensation_fit: [null, DEF.compensation_fit] }) },
+  { id: rid(3), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [3, DEF.communication_earlier], compensation_fit: [2, DEF.compensation_fit] }) },
+  { id: rid(4), from: 22, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [2, DEF.communication], stability: [4, DEF.stability] }) },
+  { id: rid(5), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(OTHER_ROLE, { communication: [4, DEF.communication] }) },
+  { id: rid(6), from: 11, job: MAP_ENABLED, job_status: 'enabled', rubric: null },
+  { id: rid(7), from: 9, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [1, DEF.communication], compensation_fit: [4, DEF.compensation_fit] }) },
+  { id: rid(8), from: 4, job: MAP_DRIFT, job_status: 'drift', rubric: rated(ROLE, { communication: [3, DEF.communication] }) },
+  { id: rid(9), from: 17, job: MAP_PAUSED, job_status: 'paused', rubric: rated(ROLE, { stability: [2, DEF.stability] }) },
+  // 10: a rating under an EARLIER definition of the RETIRED metric: counted as earlier only where stability
+  // is offered (the admin's scope, by candidate 4's rating), never in the interviewer's, where it is not.
+  { id: rid(10), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { stability: [3, DEF.stability_earlier] }) },
+  // 11: an EARLIER definition with a null level: never counted as earlier.
+  { id: rid(11), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [null, DEF.communication_earlier] }) },
+].map((x, i) => ({ ...x, name: `Rubric Extra ${i + 1}`, email: `rubric.extra.${i + 1}@example.test`, created_at: `2026-11-20T15:${String(10 + i).padStart(2, '0')}:00.000Z` }));
+function rid(i: number): string {
+  return `0d000000-0000-4000-8000-${String(200 + i).padStart(12, '0')}`;
+}
+
+/** The addresses run over the fixture plus RUBRIC_CANDIDATES. */
+const RUBRIC_ADDRESSES: readonly string[] = [
+  `job=${MAP_ENABLED}`,
+  `job=${MAP_ENABLED}&rubric=communication:3.4`,
+  `job=${MAP_ENABLED}&rubric=communication:3.4;compensation_fit:3.4`,
+  `job=${MAP_ENABLED}&rubric=compensation_fit:1.2.3.4`,
+  `job=${MAP_ENABLED}&rubric=stability:4`,
+  `job=${MAP_ENABLED}&rubric=objection_handling:1`,
+  `job=${MAP_ENABLED}&rubric=communication:9;bad;compensation_fit:4`,
+  'rubric=communication:3',
+  `job=${MAP_DRIFT}&rubric=communication:3`,
+  `job=${MAP_PAUSED}`,
+  `job=${MAP_PAUSED}&rubric=stability:2`,
+  `job=${MAP_ENABLED}&rubric=communication:3.4&status=screened`,
+  `job=${MAP_ENABLED}&rubric=communication:1.2.3.4&review=not_reviewed`,
+  `job=${MAP_ENABLED}&rubric=communication:4&review=reviewed`,
+  `job=${MAP_ENABLED}&rubric=communication:2.3.4&sort=score&dir=asc`,
+  `job=${MAP_ENABLED}&rubric=communication:1.2.3.4&sort=waiting`,
+  `job=${MAP_ENABLED}&rubric=communication:3.4&q=extra`,
+  `job=${MAP_ENABLED}&rubric=compensation_fit:3.4&ashby=active`,
+  `job=${MAP_ENABLED}&rubric=compensation_fit:4&size=25&page=2`,
+];
 
 /**
  * EXTRA CANDIDATES, for the search folding and the order's last ties: names in Devanagari, with a
@@ -175,13 +301,26 @@ const ADDRESSES: readonly string[] = [
   'job=0c000000-0000-4000-8000-000000000005',
 ];
 
-function legacyRows(role: Role, extra = false): Candidate[] {
+type Group = 'base' | 'extra' | 'rubric';
+
+function legacyRows(role: Role, group: Group | boolean = 'base'): Candidate[] {
   const rows = JSON.parse(readFileSync(resolve(API_FIXTURES, 'candidates-list-legacy', `${role}.json`), 'utf8')) as Candidate[];
-  if (!extra) return rows;
-  const copies = EXTRA_CANDIDATES.map((x) => {
+  const g: Group = group === true ? 'extra' : group === false ? 'base' : group;
+  if (g === 'base') return rows;
+  const owners = new Map((JSON.parse(readFileSync(resolve(API_FIXTURES, 'candidates-list-legacy', 'admin.json'), 'utf8')) as Array<Candidate & { owner_id?: string }>)
+    .map((r) => [r.id, r.owner_id]));
+  type Copy = (typeof EXTRA_CANDIDATES)[number] & Partial<Pick<(typeof RUBRIC_CANDIDATES)[number], 'job' | 'job_status' | 'rubric'>>;
+  const sources: readonly Copy[] = g === 'extra' ? EXTRA_CANDIDATES : RUBRIC_CANDIDATES;
+  const copies = sources.flatMap((x) => {
     const base = rows.find((r) => r.id === cid(x.from));
-    if (!base) throw new Error(`no fixture candidate ${x.from} for ${role}`);
-    return { ...base, id: x.id, name: x.name, email: x.email, created_at: x.created_at };
+    // A copy of a candidate this role cannot see (another owner's, for an interviewer) is not seen either.
+    if (!base) {
+      if (role === 'interviewer' && owners.get(cid(x.from)) !== OWNER) return [];
+      throw new Error(`no fixture candidate ${x.from} for ${role}`);
+    }
+    const copy = { ...base, id: x.id, name: x.name, email: x.email, created_at: x.created_at };
+    if (x.job !== undefined) Object.assign(copy, { ashby_job_id: x.job, ashby_job_status: x.job_status, rubric: x.rubric });
+    return [copy];
   });
   // The legacy list's order: created_at DESC, then id ASC.
   return [...rows, ...copies].sort((a, b) => (a.created_at === b.created_at ? (a.id < b.id ? -1 : 1) : a.created_at < b.created_at ? 1 : -1));
@@ -199,26 +338,41 @@ function countBy(rows: readonly Candidate[], key: (c: Candidate) => string | nul
 interface OracleCase {
   name: string;
   role: Role;
-  /** 'base': the fixture; 'extra': the fixture plus EXTRA_CANDIDATES. */
-  group: 'base' | 'extra';
+  /** 'base': the fixture; 'extra': plus EXTRA_CANDIDATES; 'rubric': plus RUBRIC_CANDIDATES. */
+  group: Group;
   search: string;
-  // `rubric` (0183) is left out: the server-side list does not read it (it answers 422 for it), so the
-  // oracle's addresses never carry it.
-  parsed: { filters: Required<Omit<CandidateFilters, 'rubric'>>; view: ReturnType<typeof parseCandidateListView> };
+  // `rubric` is always present (empty when nothing is ticked): the server reads it (0194).
+  parsed: { filters: Required<CandidateFilters>; view: ReturnType<typeof parseCandidateListView> };
   page: { ids: string[]; total: number };
   facets: Record<string, unknown>;
   review_next: Array<{ current: string; next_id: string | null; others_not_reviewed: number; current_open: boolean }>;
 }
 
 /** What the Candidates page shows for this role and address, computed the page's way. */
-function oracle(role: Role, search: string, group: 'base' | 'extra' = 'base'): OracleCase {
+/** CandidatesPage.tsx rubricGroup: the group over the scoped set, or null (no job, or no rubric). */
+function rubricGroupOf(jobId: string | null, candidates: readonly Candidate[]) {
+  const job = jobId ? JOB_RUBRIC[jobId] : undefined;
+  if (!job || job.metrics.length === 0) return null;
+  const scope = rubricScopeOf(job.roleId, job.metrics);
+  const keys = job.metrics.map((m) => m.key);
+  const counts = rubricLevelCounts(candidates, keys, scope);
+  const offered = offeredRubricMetrics(job.metrics, candidates, job.roleId);
+  return {
+    role_id: job.roleId,
+    rated_total: rubricScoredCount(candidates, job.roleId),
+    earlier_version: earlierDefinitionCount(candidates, offered.map((m) => m.key), scope),
+    metrics: keys.map((key) => ({ key, counts: counts.get(key) ?? [0, 0, 0, 0] })),
+  };
+}
+
+function oracle(role: Role, search: string, group: Group = 'base'): OracleCase {
   const params = new URLSearchParams(search);
   const parsedFilters = parseCandidateFilters(params);
   // The page applies a job only when its job filter offers it (CandidatesPage.tsx `selectedJob`).
   const filters = { ...parsedFilters, jobId: parsedFilters.jobId && OFFERED_JOBS.includes(parsedFilters.jobId) ? parsedFilters.jobId : null };
   const view = parseCandidateListView(params);
   // The legacy list is filtered by role in the API (`role_id`); every other filter in the page.
-  const raw = legacyRows(role, group === 'extra').filter((c) => !filters.roleId || c.role_id === filters.roleId);
+  const raw = legacyRows(role, group).filter((c) => !filters.roleId || c.role_id === filters.roleId);
   const roleById = new Map<string, FilterableRole>();
   // The rows carry ashby_job_status (the API read the links in full), so the scope is per candidate.
   const jobScoped = filters.jobId ? raw.filter((c) => c.ashby_job_id === filters.jobId) : raw;
@@ -226,11 +380,19 @@ function oracle(role: Role, search: string, group: 'base' | 'extra' = 'base'): O
     ? jobScoped.filter((c) => candidateMatchesJobState(c, filters.jobState!, true, roleById))
     : jobScoped;
   const review = filters.review ?? null;
-  const visible = candidates.filter((c) => matchesCandidateFilters(c, { ...filters, review }) && matchesCandidateSearch(c, filters.query));
+  // The rubric (CandidatesPage.tsx): the job's agent and its metrics; the ticks pruned to the metrics the
+  // group offers over this scope; no job, or an agent with no rubric, no ticks at all.
+  const job = filters.jobId ? JOB_RUBRIC[filters.jobId] : undefined;
+  const rubricScope = job && job.metrics.length > 0 ? rubricScopeOf(job.roleId, job.metrics) : null;
+  const offered = rubricScope && job ? offeredRubricMetrics(job.metrics, candidates, job.roleId) : [];
+  const rubric = rubricScope ? pruneRubricSelection(filters.rubric ?? [], offered) : [];
+  const applied = { ...filters, rubric };
+  const context = { rubricScope };
+  const visible = candidates.filter((c) => matchesCandidateFilters(c, { ...applied, review }, context) && matchesCandidateSearch(c, filters.query));
   const ordered = orderCandidates(visible, view, {
     keepArrivals: filters.arriving || filters.resumeReview.length > 0 || filters.query !== '',
   });
-  const reviewBase = candidates.filter((c) => matchesCandidateFilters(c, { ...filters, review: null }) && matchesCandidateSearch(c, filters.query));
+  const reviewBase = candidates.filter((c) => matchesCandidateFilters(c, { ...applied, review: null }, context) && matchesCandidateSearch(c, filters.query));
   const arrivals = visible.filter(isInFlightShell);
   const oldest = arrivals.reduce<string | null>((o, c) => (o === null || c.created_at < o ? c.created_at : o), null);
   const queue = reviewQueueOf(ordered);
@@ -247,12 +409,13 @@ function oracle(role: Role, search: string, group: 'base' | 'extra' = 'base'): O
   ].filter((id, i, all) => all.indexOf(id) === i);
 
   return {
-    name: `${group === 'extra' ? 'extra ' : ''}${role} ?${search}`,
+    name: `${group === 'base' ? '' : `${group} `}${role} ?${search}`,
     role,
     group,
     search,
-    // The address as the page reads it (the job as written); the job the page applies is in the answers.
-    parsed: { filters: { ...parsedFilters, review }, view },
+    // The address as the page reads it (the job as written; the rubric ticks as written); what the page
+    // applies is in the answers.
+    parsed: { filters: { ...parsedFilters, review, rubric: parsedFilters.rubric ?? [] }, view },
     page: { ids: ordered.slice((view.page - 1) * view.size, view.page * view.size).map((c) => c.id), total: visible.length },
     facets: {
       total: candidates.length,
@@ -275,6 +438,7 @@ function oracle(role: Role, search: string, group: 'base' | 'extra' = 'base'): O
       arriving: { count: arrivals.length, oldest_created_at: oldest },
       phone_progress_unknown: anyPhoneProgressUnknown(candidates),
       phone_searchable: candidates.some((c) => Boolean(c.phone_e164)),
+      rubric: rubricGroupOf(filters.jobId, candidates),
     },
     review_next: currents.map((current) => ({
       current,
@@ -316,6 +480,7 @@ function allCases(): OracleCase[] {
   return [
     ...ROLES.flatMap((role) => ADDRESSES.map((search) => oracle(role, search))),
     ...ROLES.flatMap((role) => EXTRA_ADDRESSES.map((search) => oracle(role, search, 'extra'))),
+    ...ROLES.flatMap((role) => RUBRIC_ADDRESSES.map((search) => oracle(role, search, 'rubric'))),
   ];
 }
 
@@ -328,7 +493,7 @@ describe('the server-side Candidates list oracle (computed by the page\'s own fu
 
   it('covers every filter value, a sort in each direction, each page size and the review walk', () => {
     const cases = allCases();
-    expect(cases.length).toBe(ROLES.length * (ADDRESSES.length + EXTRA_ADDRESSES.length));
+    expect(cases.length).toBe(ROLES.length * (ADDRESSES.length + EXTRA_ADDRESSES.length + RUBRIC_ADDRESSES.length));
     // Each case is about something: most filters select a non-empty, non-total set for some role.
     const nonTrivial = cases.filter((c) => c.page.total > 0 && c.page.total < (c.facets.total as number));
     expect(nonTrivial.length).toBeGreaterThan(cases.length / 2);
@@ -342,11 +507,38 @@ describe('the server-side Candidates list oracle (computed by the page\'s own fu
     expect(dash.every((d) => d.added_per_day.length === 14 && d.added_per_day[13]!.day === d.today)).toBe(true);
   });
 
+  it('the rubric cases are about something: ticks that narrow, earlier definitions, a dropped retired tick', () => {
+    const rubric = allCases().filter((c) => c.group === 'rubric');
+    const byName = new Map(rubric.map((c) => [c.name, c]));
+    const all = byName.get(`rubric admin ?job=${MAP_ENABLED}`)!;
+    const ticked = byName.get(`rubric admin ?job=${MAP_ENABLED}&rubric=communication:3.4`)!;
+    expect(ticked.page.total).toBeGreaterThan(0);
+    expect(ticked.page.total).toBeLessThan(all.page.total);
+    expect((all.facets.rubric as { earlier_version: number }).earlier_version).toBeGreaterThan(0);
+    // Stability (retired) is offered to the admin (candidate 4's rating) but not to the interviewer, whose
+    // scope does not hold candidate 4: the tick narrows one list and is dropped from the other.
+    const adminStab = byName.get(`rubric admin ?job=${MAP_ENABLED}&rubric=stability:4`)!;
+    const intStab = byName.get(`rubric interviewer ?job=${MAP_ENABLED}&rubric=stability:4`)!;
+    expect(adminStab.page.total).toBe(1);
+    expect(intStab.page.total).toBe(byName.get(`rubric interviewer ?job=${MAP_ENABLED}`)!.page.total);
+    expect(byName.get(`rubric admin ?job=${MAP_DRIFT}&rubric=communication:3`)!.facets.rubric).toBeNull();
+    expect(rubric.some((c) => c.review_next.some((r) => r.next_id !== null))).toBe(true);
+    // Every definition differs from the others.
+    expect(new Set(Object.values(DEF)).size).toBe(5);
+    // The two gaps: candidate 10's earlier stability rating counts for the admin (stability offered there)
+    // and not for the interviewer (not offered); candidate 11's null-level earlier rating never counts.
+    const earlier = (c: OracleCase) => (c.facets.rubric as { earlier_version: number }).earlier_version;
+    expect(earlier(all)).toBe(2); // 3 (communication, earlier) and 10 (stability, earlier)
+    expect(earlier(byName.get(`rubric interviewer ?job=${MAP_ENABLED}`)!)).toBe(1); // 3 only
+  });
+
   it('matches the recorded oracle file (UPDATE_CANDIDATE_LIST_ORACLE=1 rewrites it)', () => {
     // One case per line, so a change reads as the cases it changed.
     const extra = JSON.stringify(EXTRA_CANDIDATES);
     const dashboards = JSON.stringify(dashboardCases());
-    const text = `{"version":3,"extra_candidates":${extra},"dashboards":${dashboards},"cases":[\n${allCases().map((c) => JSON.stringify(c)).join(',\n')}\n]}\n`;
+    const rubricSetup = JSON.stringify(RUBRIC_SETUP);
+    const rubricCandidates = JSON.stringify(RUBRIC_CANDIDATES);
+    const text = `{"version":4,"extra_candidates":${extra},"rubric_setup":${rubricSetup},"rubric_candidates":${rubricCandidates},"dashboards":${dashboards},"cases":[\n${allCases().map((c) => JSON.stringify(c)).join(',\n')}\n]}\n`;
     if (process.env.UPDATE_CANDIDATE_LIST_ORACLE === '1') {
       mkdirSync(dirname(CASES_FILE), { recursive: true });
       writeFileSync(CASES_FILE, text, 'utf8');

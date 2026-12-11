@@ -99,6 +99,8 @@ export async function refreshOnce(
       result = { ok: false, reason: 'compute_threw' };
     }
     if (!result.ok) return false;
+    // Candidates whose own read failed (compute.ts `failed`): backed off alone, the rest applied.
+    for (const f of result.failed ?? []) failed.push(f.id);
     const rows: StampedFactsRow[] = [];
     for (const row of result.rows) {
       const stamp = stampOf.get(row.candidate_id);
@@ -146,13 +148,14 @@ export async function refreshOnce(
   if (release.length > 0) {
     try { await deps.store.release(claim.token, release); } catch { warn('release_failed'); }
   }
-  if (failed.length > 0) warn(`failed:${failed.length}`);
+  const failedCount = new Set(failed).size;
+  if (failedCount > 0) warn(`failed:${failedCount}`);
   return {
     claimed: claim.candidates.length,
     written,
     unchanged: unchangedFailed ? 0 : unchanged.length,
-    failedCandidates: failed.length,
-    failed: failed.length >= claim.candidates.length,
+    failedCandidates: failedCount,
+    failed: failedCount >= claim.candidates.length,
   };
 }
 
