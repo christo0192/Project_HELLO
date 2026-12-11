@@ -107,6 +107,37 @@ function reviewMarkOf(mark: { reviewed_at: string; reviewed_by: string } | undef
 }
 
 /**
+ * 0183: a candidate list row's `rubric`, as the API reads it: the per-metric ratings of the latest phone
+ * assessment, mapped by configMetricId within that assessment's own scorecard version, with the role
+ * that owns the version; null for a v1 or five-point assessment, or none. A row that carries its own
+ * `rubric` (a test's made-up cohort) keeps it.
+ */
+function rubricOf(db: Dataset, candidate: Dataset['candidates'][number]) {
+  if (candidate.rubric !== undefined) return candidate.rubric;
+  const latest = db.candidateDetail(candidate.id)?.assessments?.[0] as
+    | { schema_version?: number; score_scale_max?: number; scorecard_version_id?: string | null; metric_results?: Array<{ configMetricId: string; score: number | null }> }
+    | undefined;
+  if (!latest || latest.schema_version !== 2 || latest.score_scale_max !== 4 || !Array.isArray(latest.metric_results)) return null;
+  const card = Object.values(db.roleScorecards).find((v) => v.id === latest.scorecard_version_id);
+  if (!card) return null;
+  const scores: Record<string, 1 | 2 | 3 | 4 | null> = {};
+  for (const r of latest.metric_results) {
+    const metric = card.metrics.find((m) => m.id === r.configMetricId);
+    if (metric) scores[metric.key] = r.score === 1 || r.score === 2 || r.score === 3 || r.score === 4 ? r.score : null;
+  }
+  return { role_id: card.roleId, scores };
+}
+
+/** 0183: a job's `rubric_metrics`, from its role's scorecard (the fixture keeps one version per role). */
+function rubricMetricsOf(db: Dataset, roleId: string | null) {
+  const card = roleId ? db.roleScorecards[roleId] : undefined;
+  if (!card) return [];
+  return [...card.metrics]
+    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .map((m) => ({ key: m.key, name: m.name, weight_pct: m.weightBps / 100, retired: false }));
+}
+
+/**
  * 0171: a candidate list row's review state, from the latest phone screening that has a scorecard. The
  * fixture's rows carry `latest_score` when scored; the session is the candidate's newest completed phone one.
  */
@@ -459,6 +490,7 @@ const ROUTES: Array<[string, string, Handler]> = [
         ashby_job_status: mapping?.status ?? null,
         ashby_job_id: mapping?.id ?? null,
         ...(db.reviewMarks.enabled ? phoneReviewFields(db, c) : {}),
+        rubric: rubricOf(db, c),
       };
     }));
   }],
@@ -470,6 +502,7 @@ const ROUTES: Array<[string, string, Handler]> = [
       name: m.label?.trim() || null,
       status: m.status,
       role_id: m.roleId || null,
+      rubric_metrics: rubricMetricsOf(db, m.roleId || null),
     })),
   })],
   ['GET', '/api/candidates/:id', ({ params }, db) => {
