@@ -34,10 +34,21 @@
  * DEPENDENCY INJECTION: verifyToken() accepts an optional deps object.
  * The middleware wrapper in createApp() threads CreateAppOptions.authDeps
  * through so tests never call a live Supabase provider.
+ *
+ * ── M045 S7: the local sign-in check (switch AUTH_VERIFY_MODE, default remote) ──
+ * `remote` (the default) is the path above, unchanged. `local` (resolveFullAuthLocal below) is used
+ * by the global requireAuth only: the token is verified locally on EVERY request (lib/jwt-verify.ts);
+ * then a cached complete result (lib/auth-cache.ts, AUTH_CACHE_TTL_MS, default 0 = off) or the
+ * read-only `staff_access_check` RPC (0182) answers. That RPC answers `ok` only in the state where
+ * resolve_allowlist_access would answer ok AND change nothing, with the user and the token's session
+ * live; every other state, a key-set outage and any doubt run TODAY'S exact remote path for that
+ * request (getUser, resolve_allowlist_access, the shared-viewer check on deny).
  */
 
 import type { NextFunction, Request, Response } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { createSupabaseJwtVerifier, type FallbackReason, type LocalTokenVerify, type VerifiedClaims } from './jwt-verify.js';
+import { StaffAuthCache, type StaffAuthTicket } from './auth-cache.js';
 
 // ── Module-level state (set once at app creation) ────────────────────
 
@@ -227,6 +238,147 @@ export async function defaultAccessResolver(
   } catch {
     return { ok: false, status: 403 };
   }
+}
+
+// ── M045 S7: the read-only staff access check (local mode only) ─────────
+
+/**
+ * The answer of `staff_access_check` (0182). `ok` only when today's path would grant exactly this
+ * role and change nothing; `slow` sends the request down today's exact remote path.
+ */
+export type StaffAccessDecision =
+  | { readonly status: 'ok'; readonly role: 'admin' | 'interviewer' | 'viewer'; readonly orgId: unknown }
+  | { readonly status: 'slow' };
+
+/**
+ * Injectable seam for the read-only check (live: the 0182 RPC through the service-role client).
+ * `signal` aborts when the caller stops waiting (STAFF_CHECK_TIMEOUT_MS).
+ */
+export type StaffAccessCheck = (userId: string, sessionId: string, email: string, signal?: AbortSignal) => Promise<StaffAccessDecision>;
+
+const SLOW: StaffAccessDecision = Object.freeze({ status: 'slow' });
+
+/**
+ * How long a request waits for `staff_access_check` before it takes today's remote path instead
+ * (ms). The check is one indexed read; anything near this bound means the database is struggling,
+ * and the remote path decides as today.
+ */
+export const STAFF_CHECK_TIMEOUT_MS = 1_500;
+
+let missingCheckWarned = false;
+
+/**
+ * The live check: RPC `staff_access_check(p_user_id, p_session_id, p_email)`. An error, a throw, or
+ * any answer other than a well-formed `ok` (status 'ok', a known role, `active` exactly true) is
+ * `slow`. Never rejects. When PostgREST says the function does not exist (PGRST202: migration 0182
+ * not applied), one warning per process says so: every request is then on the remote path.
+ */
+export function createDefaultStaffAccessCheck(): StaffAccessCheck {
+  return async (userId, sessionId, email, signal) => {
+    try {
+      const query = getClient().rpc('staff_access_check', {
+        p_user_id: userId,
+        p_session_id: sessionId,
+        p_email: email,
+      }) as unknown as PromiseLike<{ data: unknown; error: { code?: unknown } | null }> & { abortSignal?: (s: AbortSignal) => unknown };
+      const pending = (signal && typeof query.abortSignal === 'function'
+        ? query.abortSignal(signal)
+        : query) as PromiseLike<{ data: unknown; error: { code?: unknown } | null }>;
+      const { data, error } = await pending;
+      if (error && error.code === 'PGRST202' && !missingCheckWarned) {
+        missingCheckWarned = true;
+        console.warn('[auth] staff_access_check is missing (migration 0182 not applied): every sign-in check takes the remote path');
+      }
+      if (error || !data || typeof data !== 'object' || Array.isArray(data)) return SLOW;
+      const record = data as { status?: unknown; role?: unknown; active?: unknown; org_id?: unknown };
+      if (record.status !== 'ok' || record.active !== true) return SLOW;
+      const role = record.role;
+      if (role !== 'admin' && role !== 'interviewer' && role !== 'viewer') return SLOW;
+      return { status: 'ok', role, orgId: record.org_id ?? null };
+    } catch {
+      return SLOW;
+    }
+  };
+}
+
+/**
+ * Everything the local path needs. Built from the environment by createLiveLocalAuthPath (app.ts),
+ * or injected by tests (CreateAppOptions.authLocal).
+ */
+export interface LocalAuthPath {
+  readonly verify: LocalTokenVerify;
+  readonly staffCheck: StaffAccessCheck;
+  /** Null, or a cache with TTL 0, when AUTH_CACHE_TTL_MS is off. */
+  readonly cache: StaffAuthCache | null;
+  /** Test seam; production uses STAFF_CHECK_TIMEOUT_MS. */
+  readonly staffCheckTimeoutMs?: number;
+  /** Test seam; production uses the process-wide fallbackLog. */
+  readonly fallbackLog?: FallbackLog;
+}
+
+/**
+ * Why a request in local mode took today's remote path (fixed words only): the verifier's reasons
+ * (lib/jwt-verify.ts FallbackReason), plus
+ *   no_email       the token carries no company email the fast check can use
+ *   check_slow     staff_access_check answered `slow` (first login, a change pending, a shared viewer,
+ *                  a signed-out session, every denial: expected, and counted so a rate can be seen)
+ *   check_error    the check failed or answered something malformed
+ *   check_timeout  the check took longer than STAFF_CHECK_TIMEOUT_MS
+ */
+export type AuthFallbackReason = FallbackReason | 'no_email' | 'check_slow' | 'check_error' | 'check_timeout';
+
+export interface FallbackLog {
+  record(reason: AuthFallbackReason): void;
+}
+
+/** One log line per reason per interval (default 5 minutes). */
+export const FALLBACK_LOG_INTERVAL_MS = 5 * 60_000;
+
+/**
+ * Counts fallbacks per reason and writes at most one line per reason per interval: the first
+ * occurrence at once, then the count since the last line. The line carries the reason word and two
+ * numbers only, never a token, claim, email or id, so a silent permanent fallback shows in the logs.
+ */
+export function createFallbackLog(options: {
+  intervalMs?: number;
+  now?: () => number;
+  write?: (line: string) => void;
+} = {}): FallbackLog {
+  const intervalMs = options.intervalMs ?? FALLBACK_LOG_INTERVAL_MS;
+  const now = options.now ?? Date.now;
+  const write = options.write ?? ((line: string) => console.warn(line));
+  const pending = new Map<AuthFallbackReason, number>();
+  const lastWritten = new Map<AuthFallbackReason, number>();
+  return {
+    record(reason) {
+      const count = (pending.get(reason) ?? 0) + 1;
+      const t = now();
+      const last = lastWritten.get(reason);
+      if (last !== undefined && t - last < intervalMs) {
+        pending.set(reason, count);
+        return;
+      }
+      pending.set(reason, 0);
+      lastWritten.set(reason, t);
+      write(`[auth] sign-in check fell back to the remote path: reason=${reason} count=${count} window_s=${Math.round(intervalMs / 1000)}`);
+    },
+  };
+}
+
+const defaultFallbackLog = createFallbackLog();
+
+/**
+ * Production builder (app.ts, only when AUTH_VERIFY_MODE=local and no test deps are injected). Null
+ * when the Supabase URL is not a plain https origin: the app then stays on the remote path.
+ */
+export function createLiveLocalAuthPath(supabaseUrl: string, cacheTtlMs: number): LocalAuthPath | null {
+  const verify = createSupabaseJwtVerifier(supabaseUrl);
+  if (!verify) return null;
+  return {
+    verify,
+    staffCheck: createDefaultStaffAccessCheck(),
+    cache: cacheTtlMs > 0 ? new StaffAuthCache({ ttlMs: cacheTtlMs }) : null,
+  };
 }
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -504,8 +656,148 @@ export async function resolveFullAuth(
      * test seam (only `getUser` injected).
      */
     sharedCheck?: SharedPrincipalCheck;
+    /**
+     * M045 S7, opt-in: ONLY the global requireAuth passes this (app.ts), and only when
+     * AUTH_VERIFY_MODE=local. Absent (the default, and every other caller): today's remote path.
+     */
+    local?: LocalAuthPath;
   } = {},
 ): Promise<FullAuthResult> {
+  if (options.local) return resolveFullAuthLocal(token, deps, options.sharedCheck, options.local);
+  return resolveFullAuthRemote(token, deps, options.sharedCheck);
+}
+
+/**
+ * M045 S7, AUTH_VERIFY_MODE=local (see the header of this file and lib/jwt-verify.ts):
+ *   1. verify the token locally: `invalid` is today's 401; `unavailable` (key set or library failure,
+ *      an unknown kid, a correctly signed token with another issuer, audience, role or session
+ *      shape) runs today's remote path for this request;
+ *   2. a cached complete result for this token, user and session (AUTH_CACHE_TTL_MS) answers;
+ *   3. otherwise `staff_access_check` (read-only, no locks; at most STAFF_CHECK_TIMEOUT_MS): `ok`
+ *      grants exactly what today's path would and is cached; anything else runs today's remote path
+ *      unchanged (first login, a link move, an email change, a membership change, a shared viewer,
+ *      every denial, a timeout, every doubt).
+ * Every fallback is counted by reason (createFallbackLog: one line per reason per 5 minutes).
+ * Never rejects for an auth path: any throw falls back to the remote path, which itself never grants
+ * on error.
+ */
+async function resolveFullAuthLocal(
+  token: string,
+  deps: {
+    getUser?: TokenVerifier;
+    resolveMembership?: MembershipResolver;
+    resolveAccess?: AccessResolver;
+  },
+  sharedCheck: SharedPrincipalCheck | undefined,
+  local: LocalAuthPath,
+): Promise<FullAuthResult> {
+  const fallbacks = local.fallbackLog ?? defaultFallbackLog;
+  const fallBack = (reason: AuthFallbackReason): Promise<FullAuthResult> => {
+    try {
+      fallbacks.record(reason);
+    } catch {
+      // Counting never changes an answer.
+    }
+    return resolveFullAuthRemote(token, deps, sharedCheck);
+  };
+
+  let verified: Awaited<ReturnType<LocalTokenVerify>>;
+  try {
+    verified = await local.verify(token);
+  } catch {
+    verified = { kind: 'unavailable', reason: 'library' };
+  }
+  if (verified?.kind === 'invalid') return { ok: false, status: 401, message: 'Invalid or expired token' };
+  if (verified?.kind !== 'ok') return fallBack(verified?.kind === 'unavailable' ? verified.reason : 'library');
+  const { claims } = verified;
+
+  let outcome: FastOutcome;
+  try {
+    const cache = local.cache;
+    let ticket: StaffAuthTicket | null = null;
+    if (cache && cache.enabled) {
+      const hit = cache.lookup(token, claims.sub, claims.sessionId);
+      if (hit) return { ok: true, user: hit };
+      // Before the check starts: the clear counter and the time the entry's lifetime counts from.
+      ticket = cache.ticket();
+    }
+    outcome = await fastStaffUser(token, claims, local.staffCheck, local.staffCheckTimeoutMs ?? STAFF_CHECK_TIMEOUT_MS);
+    if ('user' in outcome && cache && ticket !== null) cache.store(token, claims, outcome.user, ticket);
+  } catch {
+    outcome = { reason: 'check_error' };
+  }
+  if ('user' in outcome) return { ok: true, user: outcome.user };
+  return fallBack(outcome.reason);
+}
+
+type FastOutcome = { user: AuthUser } | { reason: 'no_email' | 'check_slow' | 'check_error' | 'check_timeout' };
+
+/**
+ * The read-only check's `ok`, turned into the AuthUser today's path would give: the same fields in
+ * the same order (verifyToken's extractAuthUser, then resolveFullAuth's role and active). `email` is
+ * the token's, which the check required to equal the login's current email (what getUser returns);
+ * `aal` comes from the token exactly as today; `orgId` is the login's app_metadata.org_id as getUser
+ * would report it. Null (the remote path) on any doubt.
+ */
+async function fastStaffUser(
+  token: string,
+  claims: VerifiedClaims,
+  staffCheck: StaffAccessCheck,
+  timeoutMs: number,
+): Promise<FastOutcome> {
+  const email = claims.email;
+  if (email === null) return { reason: 'no_email' };
+  // Today's resolver denies these before any database call; the remote path keeps that answer.
+  if (normalizeEmailForAccess(email) === null) return { reason: 'no_email' };
+  const TIMED_OUT = Symbol('timeout');
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let decision: StaffAccessDecision | typeof TIMED_OUT;
+  try {
+    const check = Promise.resolve(staffCheck(claims.sub, claims.sessionId, email, controller.signal));
+    // A late rejection after the timeout must never become an unhandled rejection.
+    check.catch(() => undefined);
+    decision = await Promise.race([
+      check,
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
+      }),
+    ]);
+  } catch {
+    return { reason: 'check_error' };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (decision === TIMED_OUT) {
+    controller.abort();
+    return { reason: 'check_timeout' };
+  }
+  if (!decision || (decision.status !== 'ok' && decision.status !== 'slow')) return { reason: 'check_error' };
+  if (decision.status !== 'ok') return { reason: 'check_slow' };
+  const role = decision.role;
+  if (role !== 'admin' && role !== 'interviewer' && role !== 'viewer') return { reason: 'check_error' };
+  return { user: {
+    id: claims.sub,
+    email,
+    aal: deriveAalFromJwt(token),
+    active: true,
+    appRole: role,
+    orgId: (decision.orgId ?? null) as string | null,
+    emailVerified: true,
+  } };
+}
+
+/** Today's full authorization path, unchanged (the body resolveFullAuth had before M045 S7). */
+async function resolveFullAuthRemote(
+  token: string,
+  deps: {
+    getUser?: TokenVerifier;
+    resolveMembership?: MembershipResolver;
+    resolveAccess?: AccessResolver;
+  },
+  sharedCheck: SharedPrincipalCheck | undefined,
+): Promise<FullAuthResult> {
+  const options = { sharedCheck };
   const result = await verifyToken(token, deps);
   if (!result.ok) return result;
 
@@ -597,7 +889,7 @@ export function createRequireAuth(
     resolveMembership?: MembershipResolver;
     resolveAccess?: AccessResolver;
   },
-  options: { sharedCheck?: SharedPrincipalCheck } = {},
+  options: { sharedCheck?: SharedPrincipalCheck; local?: LocalAuthPath } = {},
 ) {
   const deps = authDeps
     ? { getUser: authDeps.getUser, resolveMembership: authDeps.resolveMembership, resolveAccess: authDeps.resolveAccess }
@@ -611,7 +903,9 @@ export function createRequireAuth(
       return;
     }
 
-    resolveFullAuth(token, deps, { sharedCheck: options.sharedCheck })
+    resolveFullAuth(token, deps, options.local
+      ? { sharedCheck: options.sharedCheck, local: options.local }
+      : { sharedCheck: options.sharedCheck })
       .then((result) => {
         if (!result.ok) {
           res.status(result.status).json(authErrorBody(result.status));
