@@ -806,6 +806,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0122: PASS — R1 scorer assertions ran against migrations 0001..0122 in supabase-check.'
+
+# =====================================================================
 # 0127 R1 recordings: constraints, finalize/erase/purge triggers, recording_mode, privileges (set -e + pipefail).
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-r1-recordings.sh 2>&1 | tee -a "$RESULTS_FILE"
 
@@ -932,6 +934,20 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0183: PASS — rubric filter assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0188 Candidates list read model (M045 S9) — posture, backfill, dirty
+# triggers, claim / apply / release, burst, cube, drift and search on the
+# complete chain (one rolled-back transaction), then the two-session claim
+# check, whose fixture it removes itself.
+# =====================================================================
+log '0188: Candidates list read model assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-facts.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0188 Candidates list read model assertions FAILED.'
+  exit 1
+fi
+log '0188: PASS — Candidates list read model assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0184 (M045 S6): refresh_funnel_rollup_diff — value-for-value parity

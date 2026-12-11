@@ -68,6 +68,7 @@ EVENTS = frozenset(
         # API traffic
         "r1_watch_api_error",
         "r1_watch_still_failed",
+        "r1_watch_stills_skipped",
         "r1_watch_health_failed",
         "r1_watch_erased",
         # later tasks (kept closed now so the list is the single source)

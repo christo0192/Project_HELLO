@@ -106,11 +106,11 @@ def test_loop_lag_is_measured_and_a_blocked_loop_is_seen_from_its_thread() -> No
     assert "r1_watch_loop_blocked" in events and sup.stalls == 1  # once per stall, seen while blocked
 
 
-def test_a_rebind_loop_that_dies_is_reported_and_the_health_extras_are_behind_a_switch() -> None:
+def test_a_rebind_loop_that_dies_is_reported_and_the_health_extras_are_on_by_default() -> None:
     """Before step 4 an exception in a call's rebind loop ended re-binding for the rest of the call
-    without a word. Now it is logged and counted; with ``R1_WATCH_HEALTH_EXTRAS`` the count and the
-    loop lag reach the health rows (a contract addition: the strict fake API refuses them, so the
-    switch stays off until the API accepts them, proposal B4-W1)."""
+    without a word. Now it is logged and counted, and the count and the loop lag reach the health
+    rows (contracts v1.7 R30/R34/R35; the strict fake API takes them). ``health_extras=False``
+    (``R1_WATCH_HEALTH_EXTRAS=0``) leaves both out: the body is v1.5 exactly."""
 
     async def body() -> None:
         async with world() as w:
@@ -128,21 +128,21 @@ def test_a_rebind_loop_that_dies_is_reported_and_the_health_extras_are_behind_a_
             row = next(r for r in _lines(log) if r["event"] == "r1_watch_task_failed")
             assert row["task"] == "rebind_loop" and row["error"] == "key_error"
             assert watcher.supervisor.failures == 1
-            body_off = watcher.sockets[BOOKING].session.health_body("bound")
-            assert "loop_lag_max_ms" not in body_off and "task_failures" not in body_off
+            body_on = watcher.sockets[BOOKING].session.health_body("bound")
+            assert isinstance(body_on["loop_lag_max_ms"], int) and body_on["task_failures"] == 1
+            # the health rows that carried them were taken by the (v1.7) fake API
+            await until(lambda: any("task_failures" in h for h in w.api.health))
+            assert w.api.unknown_field_errors == 0
             await ws.close()
+            await until(lambda: BOOKING not in watcher.sockets)
 
-            watcher2, url2, _log2 = await w.add_watcher(health_every_s=0.2, health_extras=True)
+            watcher2, url2, _log2 = await w.add_watcher(health_every_s=0.2, health_extras=False)
             ws2 = await w.http.ws_connect(ws_url(url2), headers=signed_headers(TEST_SECRET))
             await until(lambda: BOOKING in watcher2.sockets)
-            body_on = watcher2.sockets[BOOKING].session.health_body("bound")
-            assert isinstance(body_on["loop_lag_max_ms"], int) and body_on["task_failures"] == 0
-            # proposal B4-W1 is not in v1.5: the strict fake refuses the two fields as unknown
-            await until(lambda: w.api.unknown_field_errors > 0)
+            body_off = watcher2.sockets[BOOKING].session.health_body("bound")
+            assert "loop_lag_max_ms" not in body_off and "task_failures" not in body_off
             await ws2.close()
             await until(lambda: BOOKING not in watcher2.sockets)
-            await asyncio.sleep(0.5)
-            w.api.unknown_field_errors = 0
-            w.api.contract_errors.clear()
+            assert w.api.unknown_field_errors == 0
 
     run_plain(body())

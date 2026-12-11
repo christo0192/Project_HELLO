@@ -384,6 +384,53 @@ def test_m7_the_per_rule_cap_counts_earlier_sockets_when_the_api_says_so() -> No
         assert len(starts) == expect, (counts, len(starts))
 
 
+def test_r33_rule_counts_are_read_when_the_pipeline_is_built_and_a_rebind_never_changes_them() -> None:
+    """Contracts v1.7 R33: ``rule_counts`` comes only in a new socket's bind answer (epoch above 1);
+    absent means none. A same-epoch re-bind never carries it, and even if one did the pipeline keeps
+    the counts it was built with (``update_bind`` does not read them)."""
+    from dataclasses import replace as dc_replace
+
+    from fake_recall import synthetic_call as call
+    from identity_helpers import build
+
+    from r1_watch.pipeline import MAX_EPISODES_PER_RULE
+
+    _pipe, _outs, bind = build()
+    assert bind.rule_counts == ()  # absent: every rule starts at 0
+    pipe, outs, _ = build(bind)
+    pipe.update_bind(dc_replace(bind, rule_counts=(("face_absent", MAX_EPISODES_PER_RULE),)))
+    for m in call(bind.recall_bot_id, 1_765_000_000_000, seconds=60, absent=(20, 32), candidate=101):
+        pipe.handle(m, (pipe.media_now or 1_765_000_000_000) + 300)
+        if pipe.media_now is not None:
+            pipe.tick(pipe.media_now + 300)
+    pipe.finish()
+    starts = [o for o in outs if getattr(o, "kind", None) in ("start", "complete") and o.episode.rule_id == "face_absent"]
+    assert len(starts) == 1
+
+
+def test_r33_the_bind_answer_has_rule_counts_only_on_a_reconnect() -> None:
+    """The strict fake API follows R33 (so every server test binds as the API does)."""
+    from conftest import SERVICE_SECRET
+
+    from r1_watch.api_client import ApiClient
+
+    async def body() -> None:
+        async with world() as w:
+            w.api.bind_rule_counts = True
+            assert w.http is not None
+            api = ApiClient(w.api_url, SERVICE_SECRET, w.http)  # type: ignore[attr-defined]
+            first, rebind, second = (
+                await api.bind(BOOKING, new_socket=True),
+                await api.bind(BOOKING, epoch=1),
+                await api.bind(BOOKING, new_socket=True),
+            )
+            assert first.ok and rebind.ok and second.ok
+            assert "rule_counts" not in first.body and "rule_counts" not in rebind.body
+            assert second.body["epoch"] == 2 and second.body["rule_counts"] == {}
+
+    run_plain(body())
+
+
 # ── M9: captures are tied to what the API decides, and erased means gone ─────
 
 

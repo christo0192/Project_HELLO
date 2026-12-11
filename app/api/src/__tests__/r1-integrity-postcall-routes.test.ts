@@ -7,6 +7,7 @@
  *    (the link once, `confirmed`), a post-call-only episode is its own flag, a retry's duplicate answers
  *    the earlier post-call flag;
  *  - ruling R21: a post-call flag may have no participant; its stills come with epoch 0 and the job id;
+ *  - contracts 1.8 R36: `stills: false` only for a detection folded into a flag without being recorded;
  *  - ruling R24: three more health counters;
  *  - pinning (R1_MEET_PIN_CANDIDATE): the first candidate of a live bot, once, never awaited.
  */
@@ -219,6 +220,124 @@ describe('ruling R21: stills of post-call flags', () => {
     // A live detection is not a post-call one: the post-call path never reaches live-only flags.
     await liveFlag('2026-12-14T10:00:00.000Z', null);
     expect((await request(app()).post('/v1/flags/still-url').set(WATCHER).send(still({ detection_id: LIVE_DET }))).status).toBe(404);
+  });
+});
+
+describe('contracts 1.8 R36: stills false only for a detection the flag does not record', () => {
+  const still = (detection: string) => ({ booking_id: BOOKING.id, epoch: 0, job_id: JOB, detection_id: detection, n: 1, bytes: 1000, sha256: 'a'.repeat(64) });
+  const SECOND = '7d000000-0000-4000-8000-0000000000e5';
+
+  it('the live[0] fallback (every matching live flag already carries another detection): stills false; nothing else changes', async () => {
+    await registerJob();
+    const id = await liveFlag('2026-12-14T10:45:00.000Z', '2026-12-14T10:45:30.000Z');
+    const first = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ flag_id: id, flag8: fake.flags[0]!.flag8, lexy: 'none' });
+    const second = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag({ detection_id: SECOND, started_at: '2026-12-14T10:45:10.000Z' }));
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual({ flag_id: id, flag8: fake.flags[0]!.flag8, lexy: 'none', stills: false });
+    // What is stored and linked is unchanged: the first detection keeps the link, no new flag.
+    expect(fake.flags).toHaveLength(1);
+    expect(jobs.post(fake.flags[0]!)).toMatchObject({ postCallDetectionId: PC_DET, postCallStatus: 'confirmed' });
+    // The still routes are unchanged: the recorded detection's stills are accepted, the other is 404.
+    expect((await request(app()).post('/v1/flags/still-url').set(WATCHER).send(still(PC_DET))).status).toBe(200);
+    expect((await request(app()).post('/v1/flags/still-url').set(WATCHER).send(still(SECOND))).status).toBe(404);
+    // The same unrecorded detection again: the same answer.
+    expect((await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag({ detection_id: SECOND, started_at: '2026-12-14T10:45:10.000Z' }))).body)
+      .toEqual(second.body);
+  });
+
+  it('an earlier post-call flag of the same rule and episode: stills false', async () => {
+    await registerJob();
+    const first = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    expect(first.body).not.toHaveProperty('stills');
+    const retry = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag({ detection_id: SECOND }));
+    expect(retry.status).toBe(200);
+    expect(retry.body).toEqual({ ...first.body, stills: false });
+    expect(fake.flags).toHaveLength(1);
+    expect(fake.flags[0]).toMatchObject({ origin: 'post_call', detectionId: PC_DET });
+    expect((await request(app()).post('/v1/flags/still-url').set(WATCHER).send(still(SECOND))).status).toBe(404);
+  });
+
+  it('a linked live flag, a new post-call flag and the idempotent repeat of a recorded detection carry no stills field', async () => {
+    await registerJob();
+    await liveFlag('2026-12-14T10:45:00.000Z', '2026-12-14T10:45:30.000Z');
+    const linked = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    expect(linked.body).not.toHaveProperty('stills');
+    expect((await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag())).body).not.toHaveProperty('stills');
+    const made = await request(app()).post('/v1/flags').set(WATCHER)
+      .send(postCallFlag({ detection_id: SECOND, started_at: '2026-12-14T10:50:00.000Z', ended_at: '2026-12-14T10:50:30.000Z' }));
+    expect(made.status).toBe(200);
+    expect(made.body).not.toHaveProperty('stills');
+    expect(fake.flags.map((f) => f.origin)).toEqual(['live', 'post_call']);
+    const repeat = await request(app()).post('/v1/flags').set(WATCHER)
+      .send(postCallFlag({ detection_id: SECOND, started_at: '2026-12-14T10:50:00.000Z', ended_at: '2026-12-14T10:50:30.000Z' }));
+    expect(repeat.body).toEqual(made.body);
+    expect(repeat.body).not.toHaveProperty('stills');
+  });
+});
+
+describe('R36 under a re-sent flag: a recorded detection never reads stills false', () => {
+  /**
+   * The watcher re-sends POST /flags after its 10 s timeout while the first copy is still running. Copy
+   * A links the live flag to detection D and its answer is lost; copy B read the session's flags before
+   * A's link, so its link attempt fails (already linked, or the detection's unique link clashes) and it
+   * reaches the fallback. D IS recorded: B must answer that flag without `stills: false`.
+   */
+  async function resend(liveFlags: number): Promise<{ first: request.Response; second: request.Response; linked: string }> {
+    await registerJob();
+    await liveFlag('2026-12-14T10:44:50.000Z', '2026-12-14T10:45:00.000Z');
+    if (liveFlags > 1) await liveFlag('2026-12-14T10:45:02.000Z', '2026-12-14T10:45:25.000Z', '7d000000-0000-4000-8000-0000000000d3');
+    const stale = await jobs.store.sessionFlags(BOOKING.sessionId!); // copy B's snapshot, before copy A
+    const first = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag()); // copy A
+    const real = jobs.store.sessionFlags.bind(jobs.store);
+    let reads = 0;
+    jobs.store.sessionFlags = async (sessionId) => (reads++ === 0 ? stale : real(sessionId));
+    const second = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag()); // copy B
+    const linked = fake.flags.find((f) => jobs.post(f).postCallDetectionId === PC_DET)!.id;
+    return { first, second, linked };
+  }
+
+  it('one live flag: copy B answers the linked flag with no stills field', async () => {
+    const { first, second, linked } = await resend(1);
+    expect(first.body).toEqual({ flag_id: linked, flag8: fake.flags.find((f) => f.id === linked)!.flag8, lexy: 'none' });
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual(first.body);
+    expect(second.body).not.toHaveProperty('stills');
+    // the stills the watcher keeps are accepted
+    const still = { booking_id: BOOKING.id, epoch: 0, job_id: JOB, detection_id: PC_DET, n: 1, bytes: 1000, sha256: 'a'.repeat(64) };
+    expect((await request(app()).post('/v1/flags/still-url').set(WATCHER).send(still)).status).toBe(200);
+  });
+
+  it('two live flags (the second link clashes on the detection): copy B answers the linked flag with no stills field', async () => {
+    const { first, second, linked } = await resend(2);
+    expect(second.status).toBe(200);
+    expect(second.body.flag_id).toBe(linked);
+    expect(second.body).toEqual(first.body);
+    expect(second.body).not.toHaveProperty('stills');
+    expect(fake.flags.filter((f) => jobs.post(f).postCallDetectionId === PC_DET)).toHaveLength(1);
+  });
+
+  it('the genuine fallback (the live flag carries ANOTHER detection) still answers stills false', async () => {
+    await registerJob();
+    const id = await liveFlag('2026-12-14T10:45:00.000Z', '2026-12-14T10:45:30.000Z');
+    await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    const other = await request(app()).post('/v1/flags').set(WATCHER)
+      .send(postCallFlag({ detection_id: '7d000000-0000-4000-8000-0000000000e6', started_at: '2026-12-14T10:45:10.000Z' }));
+    expect(other.body).toMatchObject({ flag_id: id, stills: false });
+  });
+
+  it('a re-sent post-call-only detection (copy B misses copy A\'s insert) answers the same flag with no stills field', async () => {
+    await registerJob();
+    const stale = await jobs.store.sessionFlags(BOOKING.sessionId!);
+    const first = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    const real = jobs.store.sessionFlags.bind(jobs.store);
+    let reads = 0;
+    jobs.store.sessionFlags = async (sessionId) => (reads++ === 0 ? stale : real(sessionId));
+    const second = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    expect(second.body).toEqual(first.body);
+    expect(second.body).not.toHaveProperty('stills');
+    expect(fake.flags).toHaveLength(1);
   });
 });
 

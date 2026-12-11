@@ -17,6 +17,7 @@ import type { Candidate } from '../../types';
 import { humanizeEnum } from '../../lib/humanize';
 import { formatDateTime } from '../../lib/datetime';
 import { engagementStateTerm } from '../phone-calendar/phoneVocabulary';
+import { candidateStatusKeyParts } from './status-key';
 
 /**
  * Human label for a candidate status KEY (fallback: the raw value).
@@ -117,51 +118,12 @@ export function candidateStatusTone(status: string | null | undefined): StatusTo
  * next action, dashboard funnel and figures, detail header and overview).
  */
 
-/**
- * Statuses a person or a score has decided. Phone data never overrides
- * these: a screened candidate whose later re-screen cycle failed is still
- * "Screened".
+/*
+ * The key itself (settled statuses, the terminal phone keys and the 0125
+ * `failed/screening_abandoned` split) lives in ./status-key.ts, ONE module the
+ * API's list read model compiles too (a byte-identical copy, pinned by a test),
+ * so the key a stored count is grouped by is the key this page computes.
  */
-const SETTLED_CANDIDATE_STATUSES: ReadonlySet<string> = new Set([
-  'screened',
-  'advanced',
-  'rejected',
-  'consent_declined',
-]);
-
-/**
- * Terminal engagement states that become their own display key. `completed`
- * is absent on purpose: a completed cycle whose score has not landed keeps
- * the stored status, and the scorer moves it to `screened`.
- */
-const PHONE_TERMINAL_DISPLAY_KEY: Readonly<Record<string, string>> = {
-  abandoned_no_answer: 'abandoned_no_answer',
-  failed: 'phone_failed',
-  wrong_number: 'wrong_number',
-  opted_out: 'opted_out',
-  cancelled: 'phone_cancelled',
-};
-
-/**
- * `failed` is split by its reason. 0125 (M013 D1) relabels a cycle that
- * ended before the candidate answered any planned question as
- * `failed/screening_abandoned`; it is not "the phone screen failed", and its
- * candidate is left `screening` (never `queued`), so without its own key the
- * badge would read "Screening" for a cycle that is over. Every other failure
- * reason stays `phone_failed`.
- */
-const PHONE_FAILED_REASON_DISPLAY_KEY: Readonly<Record<string, string>> = {
-  screening_abandoned: 'screening_abandoned',
-};
-
-function phoneTerminalDisplayKey(state: string, reason: unknown): string | undefined {
-  if (!Object.prototype.hasOwnProperty.call(PHONE_TERMINAL_DISPLAY_KEY, state)) return undefined;
-  if (state === 'failed' && typeof reason === 'string'
-    && Object.prototype.hasOwnProperty.call(PHONE_FAILED_REASON_DISPLAY_KEY, reason)) {
-    return PHONE_FAILED_REASON_DISPLAY_KEY[reason];
-  }
-  return PHONE_TERMINAL_DISPLAY_KEY[state];
-}
 
 export type CandidateDisplayInput = { status: string | null | undefined } & Partial<
   Pick<Candidate, 'dial_count' | 'phone_state' | 'phone_state_reason' | 'last_dialed_at'>
@@ -235,11 +197,6 @@ const PHONE_IN_PROGRESS_DETAIL: Readonly<Record<string, string>> = {
   completed: 'Call completed, awaiting score',
 };
 
-function rawStatusKey(status: unknown): string {
-  if (typeof status !== 'string') return 'new';
-  return status.trim() || 'new';
-}
-
 /** Reached dials, or null when unknown (absent, null or malformed). */
 function knownDialCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
@@ -264,13 +221,8 @@ function knownDialCount(value: unknown): number | null {
  *    explicit null additionally sets `phoneUnknown` and says so in `title`.
  */
 export function candidateDisplayStatus(c: CandidateDisplayInput): CandidateDisplayStatus {
-  const raw = rawStatusKey(c.status);
+  const { key, raw, settled, phoneKey } = candidateStatusKeyParts(c);
   const phoneState = typeof c.phone_state === 'string' ? c.phone_state : null;
-  const settled = SETTLED_CANDIDATE_STATUSES.has(raw);
-  const phoneKey = !settled && phoneState
-    ? phoneTerminalDisplayKey(phoneState, c.phone_state_reason)
-    : undefined;
-  const key = phoneKey ?? raw;
 
   const dials = knownDialCount(c.dial_count);
   const base = candidateStatusLabel(key);

@@ -1,7 +1,11 @@
 """Downloads and uploads for the post-call and compose jobs (design 1.6 "Downloads and uploads").
 
 - Allowed hosts only (``R1_WATCH_ALLOWED_HOSTS``), https only (plain http only to a loopback host,
-  for the tests), never a user name or password in the URL.
+  for the tests), never a user name or password in the URL. Uploads and downloads from our own object
+  store use that exact list only. Downloads of RECALL media (the separate per-participant parts in
+  4.4 ``candidate_only_inputs.parts`` and 4.5 ``fallback_parts``) also accept the closed host classes
+  the API itself accepts for them (``recall_media_class``, a port of the API's
+  ``r1MeetVideoHostClass``): Recall's signed links name hosts and buckets that are not documented.
 - No redirects: any 3xx fails the transfer (``redirect_refused``).
 - At most 2 GiB per file and 3 GiB per job (``JobBudget``); 20 minutes per transfer.
 - Streamed to a file on the job's own disk folder in 1 MiB chunks, never held whole in memory, with
@@ -17,11 +21,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import aiohttp
+from yarl import URL
 
 from .config import upload_url_allowed
 
@@ -66,6 +72,58 @@ def url_allowed(url: object, hosts: frozenset[str]) -> bool:
     return isinstance(url, str) and len(url) <= 8192 and upload_url_allowed(url, hosts)
 
 
+_S3_SERVICE_LABEL = re.compile(r"^s3(?:-[a-z0-9-]+)?\Z")
+_HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\Z")
+#: the classes the API hands over (meet-video-facts.ts ``r1MeetVideoHostAllowed``)
+RECALL_MEDIA_CLASSES = frozenset({"recall", "recall_s3", "s3_other"})
+
+
+def recall_media_class(url: object) -> str:
+    """The closed class of a Recall media link's host, exactly as the API's ``r1MeetVideoHostClass``
+    (the API's ``src/lib/r1/recording/meet-video-facts.ts``). Never raises. https only, no user name or
+    password, no port but the default; an IP literal is ``other``.
+
+    ``recall`` recall.ai or a subdomain; ``recall_s3`` an Amazon S3 host (virtual-hosted or path
+    style, any region) whose bucket names Recall; ``s3_other`` any other S3 host and bucket;
+    ``aws_other`` any other amazonaws.com host; ``other`` everything else. The URL is parsed by the
+    same parser the download then uses (yarl, under aiohttp), and a URL with a backslash, a space or
+    a control character is ``other`` (parsers disagree on those).
+    """
+    if not isinstance(url, str) or len(url) > 8192 or any(c == "\\" or ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        return "other"
+    try:
+        parsed = URL(url)
+        scheme, host, port = parsed.scheme, (parsed.raw_host or ""), parsed.explicit_port
+        user, password, path = parsed.raw_user, parsed.raw_password, parsed.raw_path
+    except (ValueError, TypeError):
+        return "other"
+    if scheme != "https" or user or password or port not in (None, 443) or not host:
+        return "other"
+    host = host.lower()
+    labels = host.split(".")
+    if any(not _HOST_LABEL.match(label) for label in labels):
+        return "other"
+    if host == "recall.ai" or host.endswith(".recall.ai"):
+        return "recall"
+    if len(labels) < 3 or labels[-1] != "com" or labels[-2] != "amazonaws":
+        return "other"
+    # the S3 service label is the right-most ``s3`` or ``s3-...`` label before amazonaws.com; what
+    # precedes it is the bucket (virtual-hosted style), and nothing precedes it in path style
+    service = next((i for i in range(len(labels) - 3, -1, -1) if _S3_SERVICE_LABEL.match(labels[i])), -1)
+    if service < 0:
+        return "aws_other"
+    segments = path.split("/")
+    bucket = ".".join(labels[:service]) if service > 0 else (segments[1] if len(segments) > 1 else "").lower()
+    if bucket == "":
+        return "aws_other"
+    return "recall_s3" if "recall" in bucket else "s3_other"
+
+
+def recall_media_url_allowed(url: object, hosts: frozenset[str]) -> bool:
+    """A Recall media link: an exact allowed host, or one of the API's allowed Recall classes."""
+    return url_allowed(url, hosts) or recall_media_class(url) in RECALL_MEDIA_CLASSES
+
+
 async def download(
     session: aiohttp.ClientSession,
     url: str,
@@ -73,10 +131,15 @@ async def download(
     hosts: frozenset[str],
     budget: JobBudget,
     limits: TransferLimits | None = None,
+    *,
+    recall_media: bool = False,
 ) -> int:
-    """Stream ``url`` into ``dest``. Returns the byte count; raises ``TransferError``."""
+    """Stream ``url`` into ``dest``. Returns the byte count; raises ``TransferError``.
+
+    ``recall_media``: the link is one of Recall's media parts, so the API's Recall host classes are
+    accepted beside the exact list (redirects are refused all the same)."""
     lim = limits or TransferLimits()
-    if not url_allowed(url, hosts):
+    if not (recall_media_url_allowed(url, hosts) if recall_media else url_allowed(url, hosts)):
         raise TransferError("host_not_allowed")
     folder = os.path.dirname(dest) or "."
     timeout = aiohttp.ClientTimeout(total=lim.timeout_s, connect=15.0, sock_read=60.0)

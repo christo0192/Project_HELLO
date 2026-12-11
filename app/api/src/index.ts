@@ -38,6 +38,10 @@ import {
   type FunnelRuntimeHandle,
 } from './lib/funnel/runtime.js';
 import {
+  createCandidateFactsRuntime,
+  type CandidateFactsRuntimeHandle,
+} from './lib/candidate-facts/runtime.js';
+import {
   createR1Runtime,
   createR1StorageRuntime,
   type R1RuntimeHandle,
@@ -166,6 +170,20 @@ try {
   funnelRuntime = null;
 }
 
+// ── Candidates list read model (M045 S9; off by default) ──────────────────────
+// Its own gate (`CANDIDATE_LIST_MODE`): with the default `legacy`, createCandidateFactsRuntime
+// returns null and constructs nothing — no scheduler, no timer, no DB call. With `shadow` or
+// `server` it refreshes the stored list facts and runs the hourly drift check. A failure to build it
+// must never prevent the API, or any other runtime, from serving.
+let candidateFactsRuntime: CandidateFactsRuntimeHandle | null = null;
+try {
+  candidateFactsRuntime = createCandidateFactsRuntime();
+} catch {
+  // Sanitized: the error is not logged verbatim because it can carry config text.
+  startupLogger.warn('unknown_event', { error_category: 'candidate_facts_runtime_start_failed' });
+  candidateFactsRuntime = null;
+}
+
 // ── R1 queue runtime (disabled by default) ────────────────────────────────────
 // A SIXTH independent try/catch, same rule as the five above. `createR1Runtime` returns
 // null unless `R1_ENABLED` is exactly "true", so with the shipped default nothing is
@@ -267,6 +285,10 @@ server.listen(env.port, () => {
     // rollup-refresh loop now that the process is serving, mirroring the others.
     funnelRuntime.scheduler.start();
   }
+  if (candidateFactsRuntime) {
+    // Only present when CANDIDATE_LIST_MODE is shadow or server.
+    candidateFactsRuntime.scheduler.start();
+  }
   if (r1Runtime) {
     // Only present when R1_ENABLED is on. Start the assessment queue loop and the
     // pending-reject status loop now that the process is serving.
@@ -347,6 +369,15 @@ shutdown.boot(server).then(async (code) => {
       // and advisory-locked, so an interrupted recompute leaves the rollup
       // consistent and the next tick simply recomputes the window again.
       await funnelRuntime.stop();
+    } catch {
+      // Never let a worker-stop failure change the process exit code.
+    }
+  }
+  if (candidateFactsRuntime) {
+    try {
+      // Stopped in its own try, like the others. A refresh pass cut short leaves its claimed marks
+      // to their lease (120 s); any machine claims them again after it.
+      await candidateFactsRuntime.stop();
     } catch {
       // Never let a worker-stop failure change the process exit code.
     }

@@ -183,6 +183,13 @@ describe('0138 shape', () => {
       '0185_m045_r1_list_and_detail_reads.sql',
       // 0186_m045_phone_due_read.sql (M045 S5a) adds three read-only phone due functions; no table, row or function of these tables changes.
       '0186_m045_phone_due_read.sql',
+      // 0188_candidate_list_facts.sql (M045 S9, the Candidates list read model) adds three candidate_list_*
+      // tables, a totals view, row triggers that only mark candidates dirty and refresher RPCs; it changes no
+      // column, constraint or function this test pins.
+      '0188_candidate_list_facts.sql',
+      // 0189_candidate_list_search.sql (M045 S9, search for the server-side list) adds two extensions, one
+      // fold function and two trigram indexes on candidates; it touches nothing this test pins.
+      '0189_candidate_list_search.sql',
     ]);
   });
 

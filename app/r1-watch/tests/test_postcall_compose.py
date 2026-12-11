@@ -361,12 +361,61 @@ def test_postcall_job_over_the_routes_posts_post_call_flags(tmp_path: Path) -> N
     run(body())
 
 
+def test_r36_a_post_call_detection_answered_stills_false_sends_no_stills_and_the_job_is_done(tmp_path: Path) -> None:
+    """Contracts v1.8 R36 through a whole post-call job: the API answers every faces_multiple flag
+    ``stills: false``; the job never asks still-url or still-done for those detections, counts no
+    failure, and the other rules' stills still upload."""
+
+    async def body() -> None:
+        w, api_runner, url, files, furl, watcher = await _jobs_world(tmp_path)
+        try:
+            video, audio = write_call(tmp_path)
+            files.files["v.mp4"] = Path(video).read_bytes()
+            files.files["a.ogg"] = Path(audio).read_bytes()
+            w.api.jobs.add(JOB)
+            w.api.stills_false_rules.add("faces_multiple")
+            assert w.http is not None
+            payload = {
+                "job_id": JOB,
+                "booking_id": BOOKING,
+                "session_id": None,
+                "round_id": None,
+                "recording_started_at": iso_ms(T0),
+                "video_url": furl + "/f/v.mp4",
+                "audio_url": furl + "/f/a.ogg",
+                "rules": {},
+                "candidate_only_inputs": None,
+                "audio_started_at_ms": T0,
+            }
+            async with w.http.post(url + "/v1/postcall", json=payload, headers=AUTH) as r:
+                assert r.status == 202
+            status = await _poll(w.http, url + f"/v1/postcall/{JOB}")
+            assert status["status"] == "done" and status["error"] is None
+            flags = {b["detection_id"]: b["rule_id"] for p, b in w.api.requests if p == "/flags"}
+            assert sorted(flags.values()) == ["face_absent", "faces_multiple", "head_turned_while_speaking"]
+            skipped = {d for d, rule in flags.items() if rule == "faces_multiple"}
+            assert w.api.unrecorded == skipped and w.api.unrecorded_still_asks == 0
+            asked = {b["detection_id"] for p, b in w.api.requests if p.startswith("/flags/still")}
+            assert asked and not asked & skipped
+            assert {d for d, _n in w.api.still_done} == asked
+            log = w.watchers[0][2].getvalue()
+            assert log.count('"r1_watch_stills_skipped"') == 1 and "r1_watch_still_failed" not in log
+            assert not any(d in log for d in flags)
+        finally:
+            await _close(w, api_runner)
+
+    run(body())
+
+
 @pytest.mark.parametrize(
     ("video", "word"),
     [
         ("/moved/v.mp4", "redirect_refused"),
         ("/f/missing.mp4", "download_refused"),
         ("https://example.com/v.mp4", "host_not_allowed"),
+        # our own store's links (video_url, audio_url) stay exact-list only: a Recall host is refused there
+        ("https://us-west-2.recall.ai/v.mp4", "host_not_allowed"),
+        ("https://bucket.s3.us-west-2.amazonaws.com/v.mp4", "host_not_allowed"),
         ("unknown_job", "unknown_job"),
     ],
 )

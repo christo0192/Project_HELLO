@@ -182,7 +182,9 @@ watcher depends on it; stills and flags work from the live path alone.
 
 1. Downloads `video_url` (may be null) and `audio_url` (the worker's stereo OGG: left = candidate
    side, right = interviewer) to `R1_WATCH_JOB_DIR` (allowed hosts only, https, no redirects, 2 GiB
-   a file, 3 GiB a job, 20 min a transfer, a free-disk floor; streamed, never held whole).
+   a file, 3 GiB a job, 20 min a transfer, a free-disk floor; streamed, never held whole). Recall's
+   part links (`candidate_only_inputs.parts`, compose `fallback_parts`) also pass on the API's Recall
+   host classes (see "One-time setup").
 2. Clocks (design 1.7): when this machine still holds the call's capture, the stored file's audio
    energy is cross-correlated with the live candidate + bot energy to MEASURE `offset_file_ms`
    (abs = `recording_started_at` + file time + `offset_file_ms`); the OGG is placed against the
@@ -200,8 +202,9 @@ watcher depends on it; stills and flags work from the live path alone.
    `job_id`, `ended_at` set, `participant_role: "candidate"`), then up to three stills per visual
    episode cut from the same frames the rules saw (the stored file by seeking; the candidate-only
    inputs by a second pass); each still request (`still-url` and `still-done`) carries `epoch: 0`
-   and the same `job_id` (R21). Stills have their own bounded queue (see "Delivery"). Files and
-   templates are deleted with the job.
+   and the same `job_id` (R21). Stills have their own bounded queue (see "Delivery"). A flag
+   answered `"stills": false` (R36: the API folded the detection into a flag without recording it)
+   sends none of its stills. Files and templates are deleted with the job.
 5. Answers `GET /v1/postcall/<job_id>` with R20's `offset_audio_ms`, `offset_audio_confidence` and
    `source` (`file`, `candidate_inputs` for the capture or the parts, `audio_only`; null until done).
 
@@ -281,7 +284,14 @@ Only when bind says `capture: true` (the API sets it for `staff_trial` bookings,
 candidate) the watcher also keeps what its analysis saw, for `tools/replay.py`:
 `R1_WATCH_EVAL_DIR/<YYYYMMDD>-<sha256(booking)[:12]>-e<epoch>/` with `bind.json`, `meta.json`,
 `frames/p<id>/<abs_ms>.jpg` (every analysed frame, source resolution, JPEG 90),
-`audio/<p<id>|bot>.pcm` + `.idx` (16 kHz as received) and `events.jsonl`. **These folders hold
+`audio/<p<id>|bot>.pcm` + `.idx` (16 kHz as received) and `events.jsonl`. `bind.json` keeps the
+rules and no id in clear: the booking only as its hash (`booking_key`), the bot, attempt and round
+ids as placeholders. An erase (the API's `erased` answer) closes the call's open files and renames
+its folders to tombstones (`.erased.<hex>`) under the same lock every write takes, so a late write can
+never bring a folder back; the delete itself runs after the lock is released, so other calls never
+wait for it (a rename the system refuses deletes in place under the lock). A tombstone a crash leaves
+is removed by the sweeper, is never counted against the caps and is never replayed.
+**These folders hold
 recordings of staff faces and voices.** They are never uploaded or logged, are capped
 (`R1_WATCH_EVAL_CALL_MB` 1536 per call, `R1_WATCH_EVAL_TOTAL_MB` 8192 in all, plus the capture's
 free-disk floor) and deleted by a sweeper 30 days after they were made (`R1_WATCH_EVAL_DAYS`, at
@@ -338,19 +348,32 @@ PROPOSED by task B4 (built behind a seam that works today without them):
   `measured.ended_by = "superseded"`). The old socket's own `/flags/end` carries its old epoch and is
   refused by the fence (409 `stale_epoch`), and a machine that died sends nothing, so without this
   those rows stay open. No watcher change needed.
-- M7b (3.1 bind answer): optional `rule_counts` `{"<rule_id>": <live flags stored for this booking,
-  all epochs>}`, so the per-rule cap of 50 counts the booking's earlier sockets. The watcher reads it
-  when present (unknown rule ids and bad values skipped) and starts at 0 without it (today).
+- M7b (3.1 bind answer; ruled R28, amended by R33): optional `rule_counts` `{"<rule_id>": <live flags
+  stored for this booking, all epochs>}`, so the per-rule cap of 50 counts the booking's earlier
+  sockets. It comes only in the answer to a new socket's bind whose epoch is above 1; absent means
+  none. The watcher reads it once, when it builds the call's pipeline from that bind (unknown rule
+  ids and bad values skipped); the 30 s re-binds never change the counts.
 - M7c (3.3 `measured`): the closed words of `ended_by` listed in the table above (`socket_lost`,
   `superseded`, `shutdown`, `reclassified`, `not_candidate` beside `call_end`).
-- B4-W1 (3.7 health): two optional non-negative integers, `loop_lag_max_ms` (the worst event-loop
-  wake-up delay in the row's window; process-wide, every call on the machine shares the loop) and
-  `task_failures` (background tasks of the process that died with an exception). The watcher sends
-  them only with `R1_WATCH_HEALTH_EXTRAS=1`; off (the default) the body is v1.5 exactly. Either way
+- B4-W1 (3.7 health; ruled R30, amended by R34 and R35): two optional non-negative integers,
+  `loop_lag_max_ms` (the worst event-loop wake-up delay in the row's window; process-wide, every call
+  on the machine shares the loop) and `task_failures` (background tasks of the process that died with
+  an exception; the process's running total). The watcher sends them by default;
+  `R1_WATCH_HEALTH_EXTRAS=0` leaves them out (the body is then v1.5 exactly). The API accepts them
+  since migration 0176 (main eee43e98), which deploys before any watcher. Either way
   `r1_watch_task_failed` (`task`, `error` = the exception's class), `r1_watch_loop_lag` (at most
   once a minute) and `r1_watch_loop_blocked` (a daemon thread sees a loop that does not wake for 5 s,
   once per stall) are logged (`r1_watch/watchdog.py`). asyncio's default exception handler, which
   prints exception text and tracebacks to stderr, is replaced by one that logs the class only.
+
+Contracts v1.8:
+- R36 (3.3 answer for `origin: "post_call"`; 3.6 stills): the API answers `"stills": false` next to
+  `flag_id` and `flag8` when it folded the detection into a flag WITHOUT recording it there (every
+  matching live flag already carries another detection of the job, or the episode's post-call flag
+  already exists). The watcher then never asks `still-url` or `still-done` for that detection: its
+  stills are dropped quietly (`stills_skipped`, not `stills_failed`; no `r1_watch_still_failed`; one
+  `r1_watch_stills_skipped` line with `reason: not_recorded` at most per call or job, no ids). Any
+  other answer (no field, `true`, anything else) uploads as before (`r1_watch/outbox.py`).
 
 ## Routes (contracts section 4)
 
@@ -510,13 +533,20 @@ fly secrets set -a project-hello-r1-watch \
   R1_INTEGRITY_SERVICE_SECRET=<32+ chars, same value on project-hello-api> \
   R1_WATCH_INBOUND_SECRET=<32+ chars, different, same value on project-hello-api> \
   R1_WATCH_API_URL=https://project-hello-api.fly.dev \
-  R1_WATCH_ALLOWED_HOSTS=<the R2 endpoint host>,<Recall download hosts> \
+  R1_WATCH_ALLOWED_HOSTS=<account id>.r2.cloudflarestorage.com \
   --stage
 fly secrets set -a project-hello-api R1_INTEGRITY_SERVICE_SECRET=<same> R1_WATCH_INBOUND_SECRET=<same> --stage
 fly tokens create deploy -a project-hello-r1-watch   # store as repository secret FLY_API_TOKEN_R1_WATCH
 # also store R1_INTEGRITY_SERVICE_SECRET and R1_WATCH_INBOUND_SECRET (the same values) as repository
 # secrets: the deploy workflow asks the API's /live before deploying and every machine's /v1/ready after
 ```
+
+`R1_WATCH_ALLOWED_HOSTS` is only our own object store's endpoint host (the R2 endpoint the API's
+recording storage uses; path-style links, so the bucket is not part of the host). Recall's media part
+links need no entry: their downloads also accept the closed host classes the API accepts for them
+(`recall.ai` and its subdomains, and Amazon S3 hosts, https only, no user name, no port but the
+default, redirects refused; `r1_watch/transfer.py: recall_media_class`). Uploads and downloads of our
+own store's links use the exact list only.
 
 Then run the GitHub workflow "Deploy R1 watcher (Fly)" (manual, main only; type the app name),
 check `fly scale count 2 -a project-hello-r1-watch`, and give the API `R1_WATCH_URL`

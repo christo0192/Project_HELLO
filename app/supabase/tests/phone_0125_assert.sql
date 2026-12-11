@@ -7,7 +7,9 @@
 --   * §1: the columns exist with their types, and each CHECK refuses the
 --     garbage it exists for (0 ms, a seconds-for-ms slip, an end long before
 --     admission, a negative count);
---   * §2: phone_call_attempts carries EXACTLY two triggers (0055 + 0125), the
+--   * §2: phone_call_attempts carries EXACTLY two triggers (0055 + 0125) plus 0188's three
+--     list read model marks (they only mark a candidate dirty for the Candidates list, never
+--     change the row, cannot fail the write, and do not fire on a room_name-only update), the
 --     stamp fills room_name on INSERT and on UPDATE OF session_id, never
 --     overwrites an explicit room_name, and leaves it when session_id is
 --     cleared;
@@ -182,8 +184,12 @@ begin
     from pg_trigger t
    where t.tgrelid = 'screening_v2.phone_call_attempts'::regclass
      and not t.tgisinternal;
-  if v_trg <> array['trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name'] then
-    raise exception 'p115 §2: phone_call_attempts triggers are %, expected exactly the 0055 and 0125 pair', v_trg;
+  -- 0188 (M045 S9): trg_candidate_list_dirty_{del,ins,upd} only mark a candidate for the list read
+  -- model; they never change the attempt row or fail the write, and their UPDATE clause does not
+  -- watch room_name, so the 0125 backfill still fires none of them.
+  if v_trg <> array['trg_candidate_list_dirty_del', 'trg_candidate_list_dirty_ins', 'trg_candidate_list_dirty_upd',
+                    'trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name'] then
+    raise exception 'p115 §2: phone_call_attempts triggers are %, expected exactly the 0055 and 0125 pair and the three 0188 list marks', v_trg;
   end if;
 
   select eng, sess into v_eng, v_sess from _p115.chain('room');
