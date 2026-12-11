@@ -8,6 +8,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import request from 'supertest';
 import { createR1IntegrityInternalRouter } from '../routes/r1-integrity.js';
 import { createFakeIntegrity, liveBooking, type FakeIntegrity } from './support/r1-integrity-fake-store.js';
+import { createFakeJobs } from './support/r1-integrity-jobs-fake.js';
 import { R1StoreError, type R1ObjectStore } from '../lib/r1/recording/store.js';
 import type { R1RecordingConfig } from '../lib/r1/recording/config.js';
 
@@ -60,6 +61,9 @@ function app() {
       ? { enabled: true, status: 'enabled', s3: { bucket: 'ik-r1-recordings' } } as unknown as R1RecordingConfig
       : { enabled: false, status: 'disabled' } as unknown as R1RecordingConfig),
     objectStore,
+    // M044 A4: the job registry (no job registered here) and a pin port that is never reached.
+    jobs: createFakeJobs(fake).store,
+    pin: async () => undefined,
   }));
   return server;
 }

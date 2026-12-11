@@ -1110,6 +1110,7 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/r1/meet/integrity/staff-store.ts', values: '[...bookingIds]', sites: 1, why: "the Meet bookings one round's attempts were watched in: one per attempt" },
   { file: 'lib/r1/meet/integrity/staff-store.ts', values: '[...sessionIds]', sites: 1, why: "one round's attempts: a few starts" },
   { file: 'lib/r1/recording/meet-video-store.ts', values: '[...from]', sites: 1, why: 'the compare-and-set source states, a subset of the six video statuses' },
+  { file: 'lib/r1/meet/integrity/jobs-store.ts', values: '[...from]', sites: 1, why: 'the post-call status source states, a subset of the five post-call statuses (M044 A4)' },
   { file: 'lib/r1/recording/summary.ts', values: 'roundIds', sites: 3, why: "one candidate's R1 rounds" },
   { file: 'lib/r1/review.ts', values: 'otherSessions', sites: 1, why: "one round's attempts: a few starts, less the deciding one" },
   { file: 'lib/r1/review.ts', values: 'phoneSessionIds', sites: 1, why: "one candidate's phone sessions" },

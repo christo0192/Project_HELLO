@@ -46,9 +46,12 @@ import {
   RECALL_GOOGLE_MEET_VARIANTS,
   type RecallBot,
   type RecallBotMedia,
+  type RecallBotRecording,
   type RecallBotStatusChange,
   type RecallCreateBotRequest,
   type RecallOperation,
+  type RecallVideoSeparate,
+  type RecallVideoSeparatePart,
 } from './types.js';
 
 // ── Bounds ──────────────────────────────────────────────────────────────────
@@ -104,6 +107,12 @@ const ISO_DATE_TIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 const BOT_PATH = '/api/v1/bot/';
+const VIDEO_SEPARATE_PATH = '/api/v1/video_separate/';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The most parts the per-participant list is read for (a 25-minute call has a handful). */
+export const RECALL_VIDEO_SEPARATE_MAX_PARTS = 500;
+/** A Meet participant id as Recall reports it (a small non-negative integer). */
+const MAX_PARTICIPANT_ID = 2_147_483_647;
 
 // ── Injection seams ─────────────────────────────────────────────────────────
 
@@ -580,6 +589,81 @@ export function parseRecallBotMedia(json: unknown): RecallBotMedia | null {
   return Object.freeze({ id: id.toLowerCase(), recordingCount: recordings.length, recordingStartedAt, recordingStatus, mixedVideo });
 }
 
+/**
+ * M044 A4: the bot's first recording id (`RecallBotRecording`), or null when the answer is not a bot.
+ * Strict and closed: only `id` and `recordings[0].id` are read.
+ */
+export function parseRecallBotRecording(json: unknown): RecallBotRecording | null {
+  if (!isPlainObject(json)) return null;
+  const id = json.id;
+  if (!isRecallBotId(id)) return null;
+  const recordings = Array.isArray(json.recordings) ? json.recordings : [];
+  const first = recordings.length > 0 && isPlainObject(recordings[0]) ? recordings[0] : null;
+  const raw = first?.id;
+  return Object.freeze({ id: id.toLowerCase(), recordingId: typeof raw === 'string' && UUID_RE.test(raw) ? raw.toLowerCase() : null });
+}
+
+/**
+ * M044 A4: the first per-participant video artifact of a `GET /api/v1/video_separate/` page
+ * (`RecallVideoSeparate`), or null when the answer is not such a page. Only `results[0].status.code`,
+ * `results[0].data.download_url` and `results[0].format` are read.
+ */
+export function parseRecallVideoSeparateList(json: unknown): RecallVideoSeparate | null {
+  if (!isPlainObject(json) || !Array.isArray(json.results)) return null;
+  const results = json.results;
+  const first = results.length > 0 && isPlainObject(results[0]) ? results[0] : null;
+  if (first === null) return Object.freeze({ count: results.length, status: null, downloadUrl: null, format: null });
+  const statusObj = isPlainObject(first.status) ? first.status : null;
+  const status = typeof statusObj?.code === 'string' && /^[a-z_]{1,40}$/i.test(statusObj.code) ? statusObj.code.toLowerCase() : null;
+  const data = isPlainObject(first.data) ? first.data : null;
+  const url = data?.download_url;
+  const format = first.format === 'mp4' || first.format === 'h264' ? first.format : null;
+  return Object.freeze({
+    count: results.length,
+    status,
+    downloadUrl: typeof url === 'string' && isSafeHttpsUrl(url) && url.length <= 4096 ? url : null,
+    format,
+  });
+}
+
+/**
+ * M044 A4: Recall's "separate video parts" JSON (the document behind a video_separate artifact's
+ * `download_url`): an array of `{ id, participant: { id, name, is_host, platform, extra_data, email },
+ * start_timestamp: { absolute, relative }, duration, type, download_url }`. Closed and FAIL-CLOSED:
+ * every part must be well formed (a participant id, `webcam` or `screenshare`, an absolute start, a
+ * duration and an https link) or the whole document is refused (null), because a dropped part could
+ * hide a person who was on camera. Names, emails, platform and extra data are never read. At most
+ * RECALL_VIDEO_SEPARATE_MAX_PARTS parts.
+ */
+export function parseRecallVideoSeparateParts(json: unknown): readonly RecallVideoSeparatePart[] | null {
+  if (!Array.isArray(json) || json.length > RECALL_VIDEO_SEPARATE_MAX_PARTS) return null;
+  const parts: RecallVideoSeparatePart[] = [];
+  for (const entry of json) {
+    if (!isPlainObject(entry) || !isPlainObject(entry.participant) || !isPlainObject(entry.start_timestamp)) return null;
+    const participantId = entry.participant.id;
+    if (typeof participantId !== 'number' || !Number.isSafeInteger(participantId) || participantId < 0 || participantId > MAX_PARTICIPANT_ID) return null;
+    const isHost = entry.participant.is_host;
+    const type = entry.type;
+    if (type !== 'webcam' && type !== 'screenshare') return null;
+    const absolute = entry.start_timestamp.absolute;
+    const startAbsMs = typeof absolute === 'string' && absolute.length <= 40 ? Date.parse(absolute) : Number.NaN;
+    if (!Number.isFinite(startAbsMs) || startAbsMs <= 0) return null;
+    const duration = entry.duration;
+    if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0 || duration > 86_400) return null;
+    const url = entry.download_url;
+    if (typeof url !== 'string' || !isSafeHttpsUrl(url) || url.length > 4096) return null;
+    parts.push(Object.freeze({
+      participantId,
+      isHost: typeof isHost === 'boolean' ? isHost : null,
+      type,
+      startAbsMs,
+      durationMs: Math.round(duration * 1000),
+      url,
+    }));
+  }
+  return Object.freeze(parts);
+}
+
 export function parseRecallBot(json: unknown): RecallBot | null {
   if (!isPlainObject(json)) return null;
   const id = json.id;
@@ -672,6 +756,43 @@ export class RecallClient {
   async deleteBotMedia(id: string): Promise<void> {
     const operation: RecallOperation = 'bot.delete_media';
     await this.#call(operation, false, () => ({ method: 'POST', path: `${BOT_PATH}${validateBotId(operation, id)}/delete_media/` }));
+  }
+
+  /**
+   * M044 A4: `GET /api/v1/bot/{id}/`, read for its FIRST recording's id only (`parseRecallBotRecording`).
+   */
+  async getBotRecording(id: string): Promise<RecallBotRecording> {
+    const operation: RecallOperation = 'bot.get_recording';
+    return (await this.#call(operation, true, () => ({ method: 'GET', path: `${BOT_PATH}${validateBotId(operation, id)}/` }),
+      parseRecallBotRecording)) as unknown as RecallBotRecording;
+  }
+
+  /**
+   * M044 A4: `GET /api/v1/video_separate/?recording_id=<id>`: the recording's per-participant video
+   * artifact (`parseRecallVideoSeparateList`). The recording id must be a UUID.
+   */
+  async listVideoSeparate(recordingId: string): Promise<RecallVideoSeparate> {
+    const operation: RecallOperation = 'video_separate.list';
+    return (await this.#call(operation, true, () => {
+      if (typeof recordingId !== 'string' || !UUID_RE.test(recordingId)) throw invalid(operation, 'recording_id');
+      return { method: 'GET', path: `${VIDEO_SEPARATE_PATH}?recording_id=${recordingId.toLowerCase()}` };
+    }, parseRecallVideoSeparateList)) as unknown as RecallVideoSeparate;
+  }
+
+  /**
+   * M044 A4: `POST /api/v1/bot/{id}/pin_participant/` with `{"id": <participant id>}`: pin one
+   * participant's video (Recall: it applies to the live `video_separate_h264` stream). Used only behind
+   * R1_MEET_PIN_CANDIDATE, which stays off until Recall confirms its effect on Meet in writing.
+   */
+  async pinParticipant(id: string, participantId: number): Promise<void> {
+    const operation: RecallOperation = 'bot.pin_participant';
+    await this.#call(operation, false, () => {
+      if (typeof participantId !== 'number' || !Number.isSafeInteger(participantId) || participantId < 0 || participantId > MAX_PARTICIPANT_ID) {
+        throw invalid(operation, 'participant_id');
+      }
+      const path = `${BOT_PATH}${validateBotId(operation, id)}/pin_participant/`;
+      return { method: 'POST', path, body: serializeBody(operation, { id: participantId }) };
+    });
   }
 
   /**
