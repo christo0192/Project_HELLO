@@ -171,7 +171,7 @@ describe('Next not reviewed on the R1 review, server mode', () => {
   });
 
   it('asks the server with the R1 list query it came from, reads no queue page, and links to its target', async () => {
-    r1Next.mockResolvedValue({ available: true, next_id: R2, others_not_reviewed: 3, at_least: false, beyond: false });
+    r1Next.mockResolvedValue({ available: true, next_id: R2, others_not_reviewed: 3, at_least: false, beyond: false, current_open: true });
     await opened(unmarked(), '', { listSearch: '?view=to-review&sort=newest&page=2' });
     const link = await screen.findByRole('link', { name: /^Next not reviewed/ });
     expect(link).toHaveAttribute('href', `/interviews/${R2}`);
@@ -184,7 +184,7 @@ describe('Next not reviewed on the R1 review, server mode', () => {
   });
 
   it('a bare link asks with no list query (the first page of Not reviewed, oldest first)', async () => {
-    r1Next.mockResolvedValue({ available: true, next_id: null, others_not_reviewed: 2, at_least: true, beyond: true });
+    r1Next.mockResolvedValue({ available: true, next_id: null, others_not_reviewed: 2, at_least: true, beyond: true, current_open: false });
     await opened(unmarked());
     await waitFor(() => expect(showing()).toBe('more'));
     expect(r1Next.mock.calls[0]![0]).toBe('');
@@ -193,8 +193,8 @@ describe('Next not reviewed on the R1 review, server mode', () => {
 
   it('asks again after a mark', async () => {
     mockApi.markR1Reviewed.mockResolvedValue({ review_mark: MARK });
-    r1Next.mockResolvedValueOnce({ available: true, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false });
-    r1Next.mockResolvedValueOnce({ available: true, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false });
+    r1Next.mockResolvedValueOnce({ available: true, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false, current_open: true });
+    r1Next.mockResolvedValueOnce({ available: true, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false, current_open: false });
     await opened(unmarked());
     await waitFor(() => expect(showing()).toBe('only'));
     await userEvent.click(await screen.findByRole('button', { name: 'Mark reviewed' }));
@@ -203,7 +203,7 @@ describe('Next not reviewed on the R1 review, server mode', () => {
   });
 
   it('no link when the server says the walk is unavailable (no marks)', async () => {
-    r1Next.mockResolvedValue({ available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false });
+    r1Next.mockResolvedValue({ available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false, current_open: false });
     await opened(unmarked());
     await waitFor(() => expect(r1Next).toHaveBeenCalled());
     await waitFor(() => expect(document.querySelector('[data-next-not-reviewed-pending]')).toBeNull());

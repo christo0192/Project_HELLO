@@ -198,8 +198,12 @@ export function useUnsupportedListQuery(filterQuery: string): boolean {
 
 /* ── The page's URL, as the server takes it ───────────────────────────── */
 
-/** The list's filter keys (the page's own URL keys) the server reads. */
-export const LIST_FILTER_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q'] as const;
+/**
+ * The list's filter keys (the page's own URL keys) sent to the server. `rubric` is sent although the
+ * server cannot apply it yet: it answers 422 `unsupported_filter`, and that query is the legacy list's.
+ * Any key the server does not know is a 422, so nothing else is sent.
+ */
+export const LIST_FILTER_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'rubric'] as const;
 /** The list's view keys. */
 export const LIST_VIEW_KEYS = ['page', 'size', 'sort', 'dir'] as const;
 const LIST_KEYS: ReadonlySet<string> = new Set<string>([...LIST_FILTER_KEYS, ...LIST_VIEW_KEYS]);
@@ -299,7 +303,8 @@ export interface CandidatePageAnswer {
   /** The page number answered; null for a keyset page. */
   page: number | null;
   size: number;
-  total: number;
+  /** Null only for a page number past row 2,000, answered without counting (keep the last known). */
+  total: number | null;
   /** A search matched more than 50,000 rows: `total` is that bound. */
   total_capped: boolean;
   has_more: boolean;
@@ -333,6 +338,8 @@ export interface CandidateFacetsAnswer {
 export interface CandidateReviewNextAnswer {
   next_id: string | null;
   others_not_reviewed: number;
+  /** The candidate on screen is itself one of the list's not-reviewed ones. */
+  current_open: boolean;
   search_capped: boolean;
   pending_refresh: number;
 }
@@ -351,6 +358,9 @@ export interface DashboardSummaryAnswer {
   recommendation_distribution: { advance: number; hold: number; reject: number };
   assessed_count: number;
   average_score: number | null;
+  /** Candidates added per UTC day, the 14 days ending today, oldest first, every day present. */
+  added_per_day: Array<{ day: string; count: number }>;
+  phone_progress_unknown: boolean;
   recent: Candidate[];
   facts_as_of: string | null;
   pending_refresh: number;
@@ -363,6 +373,8 @@ export interface R1ReviewNextAnswer {
   others_not_reviewed: number;
   at_least: boolean;
   beyond: boolean;
+  /** The round on screen is itself one of the walk's not-reviewed ones. */
+  current_open: boolean;
 }
 
 /** One list row as the table reads it: the legacy row's fields, skills always a list. */
@@ -382,7 +394,7 @@ export function readPageAnswer(raw: unknown): CandidatePageAnswer {
     rows: rowsOf(raw.rows, 'page rows'),
     page: typeof raw.page === 'number' ? raw.page : null,
     size,
-    total: num(raw.total),
+    total: typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : null,
     total_capped: raw.total_capped === true,
     has_more: raw.has_more === true,
     capped: raw.capped === true,
@@ -424,6 +436,7 @@ export function readReviewNextAnswer(raw: unknown): CandidateReviewNextAnswer {
   return {
     next_id: next !== null && isReviewId(next) ? next : null,
     others_not_reviewed: num(raw.others_not_reviewed),
+    current_open: raw.current_open === true,
     search_capped: raw.search_capped === true,
     pending_refresh: num(raw.pending_refresh),
   };
@@ -438,6 +451,7 @@ export function readR1ReviewNextAnswer(raw: unknown): R1ReviewNextAnswer {
     others_not_reviewed: num(raw.others_not_reviewed),
     at_least: raw.at_least === true,
     beyond: raw.beyond === true,
+    current_open: raw.current_open === true,
   };
 }
 
@@ -458,6 +472,10 @@ export function readDashboardSummary(raw: unknown): DashboardSummaryAnswer {
     recommendation_distribution: { advance: num(dist.advance), hold: num(dist.hold), reject: num(dist.reject) },
     assessed_count: num(raw.assessed_count),
     average_score: typeof raw.average_score === 'number' && Number.isFinite(raw.average_score) ? raw.average_score : null,
+    added_per_day: (Array.isArray(raw.added_per_day) ? raw.added_per_day : [])
+      .filter((d): d is Json => isRecord(d) && typeof d.day === 'string')
+      .map((d) => ({ day: d.day as string, count: num(d.count) })),
+    phone_progress_unknown: raw.phone_progress_unknown === true,
     recent: rowsOf(raw.recent ?? [], 'recent rows'),
     facts_as_of: str(raw.facts_as_of),
     pending_refresh: num(raw.pending_refresh),

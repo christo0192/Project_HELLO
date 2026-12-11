@@ -145,8 +145,9 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
         }
       } else {
         answer = await byNumber(target);
-        if (answer.rows.length === 0 && answer.total > 0 && target > 1) {
-          const last = Math.min(Math.max(1, Math.ceil(answer.total / view.size)), limit);
+        const counted = answer.total ?? 0;
+        if (answer.rows.length === 0 && counted > 0 && target > 1) {
+          const last = Math.min(Math.max(1, Math.ceil(counted / view.size)), limit);
           if (last < target) {
             target = last;
             answer = await byNumber(last);
@@ -156,7 +157,14 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
       const lastRow = answer.rows[answer.rows.length - 1];
       if (lastRow) rememberAnchor(listKey, target, lastRow.id);
       if (signal.aborted) return;
-      setPage({ answer, answerKey: key, loading: false, error: null, effectivePage: target });
+      // A page past row 2,000 is answered without counting (`total: null`): the last known total stays.
+      setPage((current) => ({
+        answer: answer.total === null ? { ...answer, total: current.answer?.total ?? null } : answer,
+        answerKey: key,
+        loading: false,
+        error: null,
+        effectivePage: target,
+      }));
     })().catch((error: unknown) => {
       if (signal.aborted) return;
       if (error instanceof ServerListUnsupported) markUnsupportedListQuery(unsupportedKey);

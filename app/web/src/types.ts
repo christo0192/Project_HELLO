@@ -1396,6 +1396,8 @@ export interface NotificationIntent {
   candidate_id: string | null;
   consent_verified: boolean;
   created_at: string;
+  /** M045: in server mode, the candidate's name (null when it has none); absent from the legacy answer. */
+  candidate_name?: string | null;
 }
 
 export interface NotificationIntentListResponse {

@@ -1,9 +1,9 @@
 /**
  * M045 S11: the Dashboard in SERVER mode (`/api/me` says `serverCandidateList: true`). One
  * `/api/dashboard/summary` read gives the pipeline figures, the stage bars, the assessments and the
- * recent candidates; `/api/candidates/summary` is not read. The whole list is still read for what the
- * summary does not carry yet (the "Candidates added" chart, the phone-progress notice and the names
- * in the work queue). A 404 falls back to the legacy reads.
+ * recent candidates, the "Candidates added" chart and the phone-progress notice; the work queue names
+ * its candidates from the intents' own `candidate_name`. Neither `/api/candidates/summary` nor the whole
+ * list (`/api/candidates`) is read. A 404 falls back to the legacy reads.
  *
  * Every name, email and id here is made up.
  */
@@ -66,6 +66,8 @@ const SUMMARY = {
   assessed_count: 12,
   average_score: 61.5,
   recent: [recent(1, 'new'), recent(2, 'screened')],
+  added_per_day: Array.from({ length: 14 }, (_, i) => ({ day: `2026-06-${String(i + 1).padStart(2, '0')}`, count: i === 13 ? 5 : 0 })),
+  phone_progress_unknown: true,
   facts_as_of: null,
   pending_refresh: 0,
 };
@@ -90,7 +92,13 @@ beforeEach(() => {
   resetServerListForTests();
   signedIn.me = ME;
   listCandidates.mockResolvedValue([recent(1, 'new')]);
-  listNotificationIntents.mockResolvedValue({ intents: [] });
+  listNotificationIntents.mockResolvedValue({
+    intents: [
+      { id: 'i1', kind: 'assessment_ready', candidate_id: 'c7', candidate_name: 'Made Up Seven', consent_verified: false, created_at: '2026-06-04T00:00:00Z' },
+      { id: 'i2', kind: 'assessment_ready', candidate_id: 'c8', candidate_name: null, consent_verified: false, created_at: '2026-06-04T01:00:00Z' },
+      { id: 'i3', kind: 'quota_warning', candidate_id: null, candidate_name: null, consent_verified: false, created_at: '2026-06-04T02:00:00Z' },
+    ],
+  });
   getCandidatesSummary.mockResolvedValue({ assessed_count: 1, average_score: 50, recommendation_distribution: { advance: 1, hold: 0, reject: 0 } });
   getPhoneCalendar.mockResolvedValue({ ok: true, enabled: true, range: { from: '', to: '' }, window: { time_zone: 'Asia/Kolkata', open_ist: '09:00:00', close_ist: '21:00:00' }, count: 0, truncated: false, appointments: [] });
   getScreeningFunnel.mockResolvedValue(FUNNEL);
@@ -122,8 +130,14 @@ describe('DashboardPage, server mode', () => {
     expect(within(recentPanel).getByText('40 total')).toBeInTheDocument();
     expect(within(recentPanel).getByRole('link', { name: 'Made Up 2' })).toBeInTheDocument();
     expect(within(recentPanel).getByRole('link', { name: 'View all' })).toBeInTheDocument();
-    // Still read, for the intake chart, the phone notice and the work queue's names.
-    expect(listCandidates).toHaveBeenCalledTimes(1);
+    // No candidate list at all: the chart, the notice and the names come from the summary and the intents.
+    expect(listCandidates).not.toHaveBeenCalled();
+    expect(screen.getByText(/Phone progress could not be loaded for some candidates/)).toBeInTheDocument();
+    const queue = screen.getByRole('region', { name: 'Action queue' });
+    expect(within(queue).getByRole('link', { name: 'Made Up Seven' })).toHaveAttribute('href', '/candidates/c7');
+    expect(within(queue).getByRole('link', { name: 'Unnamed candidate' })).toHaveAttribute('href', '/candidates/c8');
+    expect(within(queue).getByText('Workspace-wide')).toBeInTheDocument();
+    expect(screen.queryByText('Loading name')).not.toBeInTheDocument();
   });
 
   it('a failed summary fails the panels it feeds, with a Retry, and the rest stay', async () => {
@@ -131,12 +145,14 @@ describe('DashboardPage, server mode', () => {
     render(wrap(<DashboardPage />));
     expect((await screen.findAllByText('Not available because the pipeline figures did not load.')).length).toBeGreaterThan(0);
     expect(screen.getByRole('region', { name: 'Assessments' })).toHaveTextContent(/Try again/);
+    expect(listCandidates).not.toHaveBeenCalled();
   });
 
   it('a 404 falls back to the legacy reads', async () => {
     request.mockRejectedValue(new ApiError('not_found', 404, 'not_found'));
     render(wrap(<DashboardPage />));
     await waitFor(() => expect(getCandidatesSummary).toHaveBeenCalled());
+    await waitFor(() => expect(listCandidates).toHaveBeenCalled());
     expect(await screen.findByRole('link', { name: 'Candidates: 1' })).toBeInTheDocument();
   });
 });

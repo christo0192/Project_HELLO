@@ -6,6 +6,9 @@
  * from an R1 review. It asks again after a mark or unmark on the page (`refreshKey`), so the answer
  * reflects the change without any bookkeeping here; the last answer stays on screen while it does.
  *
+ * Whether the one on screen is itself still to review ("All others reviewed" against "All reviewed in
+ * this list") is the server's `current_open`.
+ *
  * Until the first answer the link's room is kept (invisible, so nothing beside it moves when it
  * arrives). An answer the server cannot give (an error, a filter it cannot apply) shows no link, as a
  * page opened from a bare link shows none. A 404 switches the tab to the legacy list (the module's
@@ -70,14 +73,12 @@ export interface CandidateServerNextNotReviewedProps {
   /** The list's address, passed on so Back from the next page still returns to the list. */
   listSearch: string | undefined;
   currentId: string;
-  /** The candidate on screen is one of the list's not-reviewed ones. */
-  currentOpen: boolean;
   /** Changes after a mark or unmark: the server is asked again. */
   refreshKey: string;
   list: NextNotReviewedTarget;
 }
 
-export function CandidateServerNextNotReviewed({ listQuery, listSearch, currentId, currentOpen, refreshKey, list }: CandidateServerNextNotReviewedProps) {
+export function CandidateServerNextNotReviewed({ listQuery, listSearch, currentId, refreshKey, list }: CandidateServerNextNotReviewedProps) {
   const key = `${listQuery}#${currentId}#${refreshKey}`;
   const walk = useWalk<CandidateReviewNextAnswer>(key, (signal) => fetchCandidateReviewNext(listQuery, currentId, signal));
   // An answer for another candidate (the page moved on) is never shown for this one.
@@ -93,7 +94,7 @@ export function CandidateServerNextNotReviewed({ listQuery, listSearch, currentI
       }
       others={answer.others_not_reviewed}
       othersAtLeast={answer.search_capped}
-      currentOpen={currentOpen}
+      currentOpen={answer.current_open}
       list={list}
     />
   );
@@ -104,12 +105,11 @@ export interface R1ServerNextNotReviewedProps {
   listQuery: string;
   listSearch: unknown;
   roundId: string;
-  currentOpen: boolean;
   refreshKey: string;
   list: NextNotReviewedTarget;
 }
 
-export function R1ServerNextNotReviewed({ listQuery, listSearch, roundId, currentOpen, refreshKey, list }: R1ServerNextNotReviewedProps) {
+export function R1ServerNextNotReviewed({ listQuery, listSearch, roundId, refreshKey, list }: R1ServerNextNotReviewedProps) {
   const key = `${listQuery}#${roundId}#${refreshKey}`;
   const walk = useWalk<R1ReviewNextAnswer & { pending_refresh?: number }>(key, (signal) => fetchR1ReviewNext(listQuery, roundId, signal));
   if (walk === null || !walk.key.startsWith(`${listQuery}#${roundId}#`)) return <Placeholder list={list} />;
@@ -127,7 +127,7 @@ export function R1ServerNextNotReviewed({ listQuery, listSearch, roundId, curren
       }
       others={answer.others_not_reviewed}
       othersAtLeast={answer.at_least}
-      currentOpen={currentOpen}
+      currentOpen={answer.current_open}
       list={list}
     />
   );

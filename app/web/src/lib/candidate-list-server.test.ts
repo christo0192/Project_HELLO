@@ -87,6 +87,8 @@ describe('the page URL, as the server takes it', () => {
     expect(sanitizeListQuery(`?role=${ROLE}`)).toBe(`role=${ROLE}`);
     expect(sanitizeListQuery('')).toBe('');
     expect(sanitizeListQuery('status=new')).toBeNull();
+    // The rubric key travels on: the server answers 422 for it, and that list is the legacy list's.
+    expect(sanitizeListQuery('?rubric=m1:3&status=new')).toBe('rubric=m1%3A3&status=new');
     expect(sanitizeListQuery(`?q=${'a'.repeat(LIST_QUERY_MAX)}`)).toBeNull();
     expect(sanitizeListQuery(42)).toBeNull();
     expect(listQueryFrom({ listSearch: '?a=1' })).toBeNull();
@@ -125,15 +127,18 @@ describe('the reads', () => {
   });
 
   it('asks review-next with the sanitized list query and the current id', async () => {
-    request.mockResolvedValue({ next_id: C2, others_not_reviewed: 3 });
+    request.mockResolvedValue({ next_id: C2, others_not_reviewed: 3, current_open: true });
     const answer = await fetchCandidateReviewNext('review=not_reviewed&bogus=1', C1);
     expect(request.mock.calls[0]![0]).toBe(`/api/candidates/review-next?review=not_reviewed&current=${C1}`);
-    expect(answer).toMatchObject({ next_id: C2, others_not_reviewed: 3 });
+    expect(answer).toMatchObject({ next_id: C2, others_not_reviewed: 3, current_open: true });
+    request.mockResolvedValue({ next_id: null, others_not_reviewed: 0 });
+    expect((await fetchCandidateReviewNext('', C1)).current_open).toBe(false);
   });
 
   it('asks the R1 review-next with the R1 list keys only', async () => {
-    request.mockResolvedValue({ available: true, next_id: C2, others_not_reviewed: 1, at_least: false, beyond: false });
-    await fetchR1ReviewNext('?view=to-review&sort=newest&page=2&q=x', C1);
+    request.mockResolvedValue({ available: true, next_id: C2, others_not_reviewed: 1, at_least: false, beyond: false, current_open: true });
+    const answer = await fetchR1ReviewNext('?view=to-review&sort=newest&page=2&q=x', C1);
+    expect(answer.current_open).toBe(true);
     expect(request.mock.calls[0]![0]).toBe(`/api/interview-rounds/review-next?view=to-review&sort=newest&page=2&current=${C1}`);
   });
 
@@ -150,8 +155,14 @@ describe('the reads', () => {
   });
 
   it('reads the Dashboard summary', async () => {
-    request.mockResolvedValue({ total: 4, arriving: 1, status: { new: 3, screened: 1, zero: 0 }, recommendation_distribution: { advance: 1 }, assessed_count: 1, average_score: 71.5, recent: [{ id: C1, skills: null }] });
+    request.mockResolvedValue({
+      total: 4, arriving: 1, status: { new: 3, screened: 1, zero: 0 }, recommendation_distribution: { advance: 1 }, assessed_count: 1,
+      average_score: 71.5, recent: [{ id: C1, skills: null }], phone_progress_unknown: true,
+      added_per_day: [{ day: '2026-12-11', count: 2 }, { day: 7 }, { day: '2026-12-12', count: 'x' }],
+    });
     const answer = await fetchDashboardSummary();
+    expect(answer.added_per_day).toEqual([{ day: '2026-12-11', count: 2 }, { day: '2026-12-12', count: 0 }]);
+    expect(answer.phone_progress_unknown).toBe(true);
     expect(request.mock.calls[0]![0]).toBe('/api/dashboard/summary');
     expect(answer.status).toEqual({ new: 3, screened: 1 });
     expect(answer.recommendation_distribution).toEqual({ advance: 1, hold: 0, reject: 0 });
@@ -208,6 +219,8 @@ describe('the answers', () => {
     const answer = readPageAnswer({ ...PAGE, rows: [{ id: C1, skills: ['x'] }, { name: 'no id' }, 3], total: 50000, total_capped: true });
     expect(answer.rows.map((r) => r.id)).toEqual([C1]);
     expect(answer).toMatchObject({ total: 50000, total_capped: true });
+    // Past row 2,000 the server answers without counting.
+    expect(readPageAnswer({ ...PAGE, capped: true, total: null }).total).toBeNull();
     expect(() => readPageAnswer({ rows: 'x' })).toThrow();
   });
 

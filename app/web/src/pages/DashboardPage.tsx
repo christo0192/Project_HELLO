@@ -81,7 +81,7 @@ import { MetricStrip } from '../components/design/MetricStrip';
 import type { MetricItem } from '../components/design/MetricStrip';
 import { BarList, LineChart } from '../components/charts';
 import type { BarListDatum, BarTone } from '../components/charts';
-import { countPerDay, formatDay, formatDayTime } from '../components/charts/dates';
+import { countPerDay, formatDay, formatDayLabel, formatDayTime } from '../components/charts/dates';
 import { ScreeningKpis } from '../components/dashboard/ScreeningKpis';
 import {
   anyPhoneProgressUnknown,
@@ -182,9 +182,9 @@ export function DashboardPage() {
   /**
    * M045 S11, SERVER MODE (design 3f): ONE `/api/dashboard/summary` read gives the pipeline figures,
    * the stage bars, the assessments and the recent candidates, in place of `/api/candidates/summary`
-   * and of the figures counted from the whole list. The whole list is still read, for what that
-   * answer does not carry yet: the "Candidates added" chart, the phone-progress notice and the names
-   * in the work queue. Legacy mode is unchanged.
+   * and of the figures counted from the whole list; it also carries the "Candidates added" days and
+   * the phone-progress flag, and the work queue's intents carry their candidates' names. So server
+   * mode reads NO candidate list (`GET /api/candidates`). Legacy mode is unchanged.
    */
   const serverMode = useServerCandidateListMode();
   const [dash, setDash] = useState<DashboardSummaryAnswer | null>(null);
@@ -243,7 +243,12 @@ export function DashboardPage() {
   // panel draws as its own answer arrives.
   const load = useCallback(() => {
     loadSummary();
-    loadList();
+    if (serverMode) {
+      setCandidates(null);
+      setListError(null);
+    } else {
+      loadList();
+    }
     if (readsWork) {
       loadIntents();
       loadPhoneSchedule();
@@ -253,7 +258,7 @@ export function DashboardPage() {
       setPhoneSchedule(null);
       setPhoneScheduleError(null);
     }
-  }, [readsWork, loadIntents, loadList, loadPhoneSchedule, loadSummary]);
+  }, [readsWork, loadIntents, loadList, loadPhoneSchedule, loadSummary, serverMode]);
 
   useEffect(load, [load]);
 
@@ -286,11 +291,16 @@ export function DashboardPage() {
     : candidates ? pipelineFigures(candidates) : null;
   const figuresError = serverMode ? summaryError : listError;
   const listLoading = serverMode ? dash === null && !summaryError : candidates === null && !listError;
-  const intakeTrend = candidates ? countPerDay(candidates) : [];
+  // Server mode: the summary's added-per-day (the same 14 UTC days, oldest first).
+  const intakeTrend = serverMode
+    ? (dash?.added_per_day ?? []).map((d) => ({ label: formatDayLabel(d.day), value: d.count }))
+    : candidates ? countPerDay(candidates) : [];
   // A failed phone read leaves those candidates on their stored status, which
   // moves them between the figures below ("In screening" grows, completion's
   // denominator shifts). Said once, never silently.
-  const phoneProgressUnknown = candidates !== null && anyPhoneProgressUnknown(candidates);
+  const phoneProgressUnknown = serverMode
+    ? dash?.phone_progress_unknown === true
+    : candidates !== null && anyPhoneProgressUnknown(candidates);
 
   /**
    * One hero figure in each state of the list. Unread is never a 0: a skeleton
@@ -468,12 +478,12 @@ export function DashboardPage() {
         </ChartCard>
 
         <ChartCard title="Candidates added" description="Per day, last 14 days, all roles." tabIndex={-1}>
-          {listFailed ?? (
+          {(serverMode ? summaryFailed : listFailed) ?? (
             <LineChart
               title="Candidates added per day"
               data={intakeTrend}
               unit="candidates"
-              isLoading={candidates === null}
+              isLoading={serverMode ? dash === null : candidates === null}
               height={200}
               emptyTitle="No candidates yet"
               emptyHint="New candidates will appear here as they are added."
@@ -516,6 +526,7 @@ export function DashboardPage() {
           onRetry={loadIntents}
           candidates={candidates}
           listFailed={listError !== null}
+          namesOnIntents={serverMode}
           viewer={role === 'viewer'}
         />
         {role !== 'viewer' && (
@@ -805,6 +816,7 @@ function ActionQueue({
   onRetry,
   candidates,
   listFailed,
+  namesOnIntents = false,
   viewer,
 }: {
   intents: NotificationIntent[] | null;
@@ -814,6 +826,8 @@ function ActionQueue({
   candidates: Candidate[] | null;
   /** The list is not coming: a row without a name stays that way until a Retry. */
   listFailed: boolean;
+  /** Server mode: each intent carries its candidate's name (`candidate_name`); no list is read. */
+  namesOnIntents?: boolean;
   viewer: boolean;
 }) {
   const candidateById = useMemo(
@@ -837,7 +851,16 @@ function ActionQueue({
           <li key={intent.id} className="py-2.5">
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 truncate text-sm">
-                {candidate ? (
+                {namesOnIntents && intent.candidate_id && intent.candidate_name !== undefined ? (
+                  <Link to={`/candidates/${intent.candidate_id}`} className={nameLinkClass}>
+                    {intent.candidate_name || 'Unnamed candidate'}
+                  </Link>
+                ) : namesOnIntents && intent.candidate_id ? (
+                  // An API that sent no name: the record is still one press away.
+                  <Link to={`/candidates/${intent.candidate_id}`} className={nameLinkClass}>
+                    Open candidate (name not loaded)
+                  </Link>
+                ) : candidate ? (
                   <Link to={`/candidates/${candidate.id}`} className={nameLinkClass}>
                     {candidate.name || 'Unnamed candidate'}
                   </Link>

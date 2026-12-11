@@ -378,7 +378,6 @@ export function CandidatesPage() {
    * from the legacy list, that query only: the next one asks the server again.
    */
   const serverUnsupported = useUnsupportedListQuery(filterKey);
-  const serverMode = serverSession && !serverUnsupported;
   /**
    * EVERY WRITE TO THE URL GOES THROUGH `writeSearch`, and builds on the URL last asked for.
    *
@@ -459,10 +458,10 @@ export function CandidatesPage() {
     const t = window.setTimeout(() => {
       committed.current = next;
       writeSearch((base) => withFilters(base, { query: next }), { replace: true });
-    }, serverMode ? SERVER_SEARCH_COMMIT_MS : SEARCH_COMMIT_MS);
+    }, serverSession ? SERVER_SEARCH_COMMIT_MS : SEARCH_COMMIT_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, filterKey, writeSearch, serverMode]);
+  }, [draft, filterKey, writeSearch, serverSession]);
 
   const [roles, setRoles] = useState<Role[]>([]);
   const [rawCandidates, setCandidates] = useState<Candidate[] | null>(null);
@@ -599,6 +598,18 @@ export function CandidatesPage() {
     };
   }, []);
 
+  /**
+   * THE RUBRIC FILTER IN SERVER MODE. The server cannot apply a rubric rating (it answers 422 for
+   * `rubric`), and the Filters panel's rubric counts are counted over the loaded rows. So a query with
+   * rubric ticks, or one whose chosen job's agent HAS a rubric (its counts and ticks need the rows' own
+   * ratings), is shown from the legacy list, exactly as on main; any other query from the server. Known
+   * from the URL and the jobs read before anything is asked, so no 422 round trip is spent on it.
+   */
+  const urlRubricJob = filters.jobId !== null ? jobs.find((job) => job.id === filters.jobId) : undefined;
+  const rubricNeedsLegacy = (filters.rubric?.length ?? 0) > 0 || (urlRubricJob?.rubric_metrics?.length ?? 0) > 0;
+  /** This query's mode: the server list, unless it cannot answer this query (422, or a rubric view). */
+  const serverMode = serverSession && !serverUnsupported && !rubricNeedsLegacy;
+
   // The whole list, in legacy mode only (server mode reads one page and the counts below).
   useEffect(() => {
     if (!serverMode) loadCandidates(roleId);
@@ -727,8 +738,8 @@ export function CandidatesPage() {
   }, [roles]);
   // Server mode: every row carries its own job status, and the server applies the scope.
   const perCandidate = useMemo(
-    () => (serverMode ? true : rawCandidates ? candidatesCarryJobStatus(rawCandidates) : false),
-    [rawCandidates, serverMode],
+    () => (serverSession ? true : rawCandidates ? candidatesCarryJobStatus(rawCandidates) : false),
+    [rawCandidates, serverSession],
   );
   const roleStatusesAvailable = rolesLoaded && hasMappingStatuses(roles);
   const statusesAvailable = perCandidate || roleStatusesAvailable;
@@ -761,7 +772,7 @@ export function CandidatesPage() {
   // (REPLACE) once that is known. The "rows lack it" verdict is kept across a
   // reload, so the control does not flip while a role reloads the list.
   // Server mode: every row carries `ashby_job_id`.
-  const rowsLackJobIdNow = serverMode
+  const rowsLackJobIdNow = serverSession
     ? false
     : rawCandidates && rawCandidates.length > 0 ? !candidatesCarryJobId(rawCandidates) : null;
   const rowsLackJobIdRef = useRef(false);
@@ -813,7 +824,7 @@ export function CandidatesPage() {
   const serverUserKey = useAuthUserId();
   const serverFilterQuery = serverFilterParams({ ...filters, jobId }).toString();
   const server = useServerCandidateList({
-    enabled: serverSession && !awaitingJobs,
+    enabled: serverSession && !rubricNeedsLegacy && !awaitingJobs,
     filterQuery: serverFilterQuery,
     view,
     userKey: serverUserKey,
@@ -1134,7 +1145,7 @@ export function CandidatesPage() {
   const serverPageShown = serverMode ? server.page.effectivePage : view.page;
   const serverRows = sp?.rows ?? [];
   const serverPageCount = sp
-    ? Math.max(1, Math.ceil(sp.total / view.size), serverPageShown + (sp.has_more ? 1 : 0))
+    ? Math.max(1, Math.ceil((sp.total ?? 0) / view.size), serverPageShown + (sp.has_more ? 1 : 0))
     : 1;
   const serverFrom = serverRows.length > 0 ? (serverPageShown - 1) * view.size + 1 : 0;
   const serverPager: PaginationState<Candidate> = {
@@ -1150,7 +1161,7 @@ export function CandidatesPage() {
   };
   const page = serverMode ? serverPager : legacyPage;
   /** Server mode, past the numbered pages: the pager says how the rest of the list is reached. */
-  const pastNumberedPages = serverMode && sp !== null && sp.total > LIST_OFFSET_CAP && serverPageShown >= sp.page_limit;
+  const pastNumberedPages = serverMode && sp !== null && (sp.total ?? 0) > LIST_OFFSET_CAP && serverPageShown >= sp.page_limit;
 
   /** One press orders the column, the next flips it, the third hands it back. */
   const toggleSort = (key: CandidateSortKey) => {
@@ -1269,6 +1280,13 @@ export function CandidatesPage() {
 
   /** The Rubric group (0183): counts over the same loaded set as every other count in the panel. */
   const rubricGroup = useMemo<RubricGroupProps | null>(() => {
+    // Server mode never has a job whose agent has a rubric (that view is the legacy list's): only the
+    // group's lines, from the jobs read.
+    if (serverMode) {
+      if (!jobMode || !jobsSettled) return null;
+      if (!rubricJobsPresent) return { kind: "note", note: "unavailable" };
+      return { kind: "note", note: selectedJob ? "no_rubric" : "no_job" };
+    }
     if (!jobMode || !rubricSettled) return null;
     if (rubricUnavailable) return { kind: "note", note: "unavailable" };
     if (!selectedJob) return { kind: "note", note: "no_job" };
@@ -1291,7 +1309,7 @@ export function CandidatesPage() {
       earlierTotal: earlierDefinitionCount(candidates ?? [], keys, rubricScope),
       onToggle: toggleRubric,
     };
-  }, [jobMode, rubricSettled, rubricUnavailable, selectedJob, rubricRoleId, rubricScope, roleById, rubricMetrics, candidates, rubric, toggleRubric]);
+  }, [jobMode, rubricSettled, rubricUnavailable, selectedJob, rubricRoleId, rubricScope, roleById, rubricMetrics, candidates, rubric, toggleRubric, serverMode, jobsSettled, rubricJobsPresent]);
 
   // The facet is only meaningful where the signal exists. A deep link keeps
   // it visible so its own toggles stay reachable and removable.
@@ -2016,7 +2034,7 @@ export function CandidatesPage() {
                   noun="candidates"
                   className="px-0"
                   // Server mode: a search matching more than 50,000 is counted to 50,000, said as such.
-                  totalText={serverMode && sp?.total_capped ? `${sp.total.toLocaleString()}+` : undefined}
+                  totalText={serverMode && sp?.total_capped ? `${(sp.total ?? 0).toLocaleString()}+` : undefined}
                 />
                 {pastNumberedPages && (
                   <p data-past-numbered-pages="" className="px-0 pt-2 text-label text-[var(--c-ink-secondary)]">

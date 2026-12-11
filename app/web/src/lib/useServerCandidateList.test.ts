@@ -126,6 +126,18 @@ describe('useServerCandidateList', () => {
     expect(new URLSearchParams(page.mock.calls[1]![0] as URLSearchParams).has('page')).toBe(false);
   });
 
+  it('keeps the last known total when a page is answered without one (total: null)', async () => {
+    facets.mockResolvedValue(counts({ total: 5000 }));
+    page.mockResolvedValueOnce(answer({ rows: rows(1, 10), total: 5000 }));
+    const { result, rerender } = renderHook((props: { v: CandidateListView }) =>
+      useServerCandidateList({ enabled: true, filterQuery: '', view: props.v, userKey: 'u', unsupportedKey: '' }), { initialProps: { v: view() } });
+    await waitFor(() => expect(result.current.page.answer?.total).toBe(5000));
+    page.mockResolvedValueOnce(answer({ rows: rows(11, 10), total: null, page: 2 }));
+    rerender({ v: view({ page: 2 }) });
+    await waitFor(() => expect(result.current.page.answer?.rows[0]!.id).toBe(cid(11)));
+    expect(result.current.page.answer?.total).toBe(5000);
+  });
+
   it('a page past row 2,000 with no way to reach it (a reload) opens the last numbered page', async () => {
     facets.mockResolvedValue(counts({ total: 5000 }));
     page.mockResolvedValue(answer({ rows: rows(1991, 10), page: 200, total: 5000 }));

@@ -248,7 +248,7 @@ describe('Next not reviewed on the candidate page, server mode', () => {
   });
 
   it('asks the server with the handed list query and links to its target, with its count', async () => {
-    reviewNext.mockResolvedValue({ next_id: C3, others_not_reviewed: 4, search_capped: false, pending_refresh: 0 });
+    reviewNext.mockResolvedValue({ next_id: C3, others_not_reviewed: 4, current_open: true, search_capped: false, pending_refresh: 0 });
     renderWith(handed());
     const link = await screen.findByRole('link', { name: /^Next not reviewed/ });
     expect(link).toHaveAttribute('href', `/candidates/${C3}?tab=phone`);
@@ -263,8 +263,8 @@ describe('Next not reviewed on the candidate page, server mode', () => {
 
   it('asks again after a mark, and shows what the server says', async () => {
     mockApi.markPhoneReviewed.mockResolvedValue({ review_mark: MARK });
-    reviewNext.mockResolvedValueOnce({ next_id: C2, others_not_reviewed: 1, search_capped: false, pending_refresh: 0 });
-    reviewNext.mockResolvedValueOnce({ next_id: null, others_not_reviewed: 0, search_capped: false, pending_refresh: 0 });
+    reviewNext.mockResolvedValueOnce({ next_id: C2, others_not_reviewed: 1, current_open: true, search_capped: false, pending_refresh: 0 });
+    reviewNext.mockResolvedValueOnce({ next_id: null, others_not_reviewed: 0, current_open: false, search_capped: false, pending_refresh: 0 });
     renderWith(handed());
     await screen.findByRole('link', { name: /^Next not reviewed/ });
     await waitFor(() => expect(showing()).toBe('next'));
@@ -274,10 +274,25 @@ describe('Next not reviewed on the candidate page, server mode', () => {
     expect(screen.getByText('All reviewed in this list')).toBeVisible();
   });
 
-  it('says only this one is left while it is not marked', async () => {
-    reviewNext.mockResolvedValue({ next_id: null, others_not_reviewed: 0, search_capped: false, pending_refresh: 0 });
+  it('says only this one is left when the server says this one is still to review', async () => {
+    reviewNext.mockResolvedValue({ next_id: null, others_not_reviewed: 0, current_open: true, search_capped: false, pending_refresh: 0 });
     renderWith(handed());
     await waitFor(() => expect(showing()).toBe('only'));
+  });
+
+  it('says all are reviewed in this list when the server says this one is not among them', async () => {
+    reviewNext.mockResolvedValue({ next_id: null, others_not_reviewed: 0, current_open: false, search_capped: false, pending_refresh: 0 });
+    renderWith(handed());
+    await waitFor(() => expect(showing()).toBe('all'));
+  });
+
+  it('a list query the server cannot walk (422, a rubric filter) shows no link', async () => {
+    const { ServerListUnsupported } = await import('../lib/candidate-list-server');
+    reviewNext.mockRejectedValue(new ServerListUnsupported());
+    renderWith(handed('?rubric=m1:3'));
+    await waitFor(() => expect(reviewNext).toHaveBeenCalled());
+    await waitFor(() => expect(document.querySelector('[data-next-not-reviewed-pending]')).toBeNull());
+    expect(nextLink()).toBeNull();
   });
 
   it('a history entry holding #551\'s id lists keeps the legacy walk and asks nothing', async () => {

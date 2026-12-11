@@ -536,7 +536,6 @@ export function R1ReviewPage() {
               listQuery={serverListQuery}
               listSearch={handedListSearch}
               roundId={roundId}
-              currentOpen={!roundReviewed}
               refreshKey={String(roundReviewed)}
               list={{ to: typeof handedListSearch === 'string' && handedListSearch.startsWith('?') ? `/interviews${handedListSearch}` : '/interviews' }}
             />

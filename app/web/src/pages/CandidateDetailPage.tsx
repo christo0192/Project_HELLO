@@ -589,7 +589,6 @@ export function CandidateDetailPage() {
                 listQuery={handedListQuery}
                 listSearch={typeof listSearch === "string" ? listSearch : undefined}
                 currentId={candidate.id}
-                currentOpen={currentReviewable && !currentReviewed}
                 refreshKey={`${currentReviewable}:${currentReviewed}`}
                 list={{ to: backToList }}
               />
