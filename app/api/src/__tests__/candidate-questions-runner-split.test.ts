@@ -57,7 +57,10 @@ vi.mock('../integrations/ashby/scheduler.js', () => ({
   },
 }));
 
-vi.mock('../lib/queue/runner.js', () => ({
+// M045 S3: the real helpers (queueDrainMode, claimLagBucket, ...) stay real;
+// only the runner itself is captured.
+vi.mock('../lib/queue/runner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/queue/runner.js')>()),
   createQueueRunner: (options: Record<string, unknown>) => {
     const handle: CapturedRunner = {
       handlers: options.handlers as Record<string, unknown>,

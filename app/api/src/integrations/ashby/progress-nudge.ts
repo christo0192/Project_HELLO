@@ -36,6 +36,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { wake } from '../../lib/wake-bus.js';
 
 /** The 0141 function the store calls. */
 export const PROGRESS_NUDGE_RPC = 'nudge_ashby_application_progress';
@@ -163,6 +164,10 @@ export function createProgressNudge(deps: ProgressNudgeDeps): (input: { applicat
         report('refused');
         return 'refused';
       }
+      // M045 S3: the row is due now (the write returned): wake the progress
+      // loop instead of leaving the row for its timer. Synchronous, never
+      // throws, a no-op unless LOOP_WAKE_MODE=on.
+      if (answer.status === 'marked' || answer.status === 'created') wake('ashby:progress');
       return answer.status;
     } catch {
       failedUntilMs = nowMs() + backoffMs;

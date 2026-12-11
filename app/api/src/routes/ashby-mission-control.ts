@@ -129,6 +129,10 @@ import {
 } from '../lib/invite-token.js';
 import { env } from '../lib/env.js';
 import { createAshbyBacklogImportStore, MAX_SNAPSHOT_ITEMS, type BacklogImportStore } from '../integrations/ashby/backlog-import.js';
+// M045 S3: wake the loop that serves a write this route just made. Each call
+// is AFTER the store returned success; synchronous, never throws, no I/O, and
+// a no-op unless LOOP_WAKE_MODE=on.
+import { wake } from '../lib/wake-bus.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINAL_STATES = new Set(['withdrawn', 'deleted', 'manual_stage_cancel']);
@@ -614,6 +618,8 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       const result = await store().setMappingStatus(id, next, sanitizedReason(req.body?.reason), actorId);
       if (result.status === 'ok') {
         res.json({ ok: true, status: result.mappingStatus ?? next });
+        // An enabled (resumed) mapping: the reconcile admits its applications.
+        if (next === 'enabled') wake('ashby:reconcile');
         return;
       }
       if (result.status === 'not_found') { res.status(404).json({ ok: false, error: 'not_found' }); return; }
@@ -692,6 +698,8 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       if (status === 'ok' || status === 'already_confirmed') {
         await recordAudit(req, 'resource.update', 200, { metadata: { resource: 'ashby_backlog_import', mapping_id: mappingId, run_id: runId, count: expectedCount, status } });
         res.json({ ok: true, status, ...(result.runId ? { run_id: result.runId } : {}), ...(result.queuedCount !== undefined ? { queued_count: result.queuedCount } : {}) });
+        // The confirm RPC queued `ashby.signal` jobs in SQL (no Queue.enqueue).
+        if (status === 'ok') wake('queue:ashby.signal');
         return;
       }
       const codeStatus = status === 'not_found' ? 404 : status === 'expired' || status === 'count_mismatch' || status === 'mapping_changed' ? 409 : 503;
@@ -897,6 +905,9 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
           metadata: { resource: 'ashby_mapping', status: 'paused' },
         });
         res.status(201).json({ ok: true, id: result.id, status: 'paused' });
+        // An existing mapping repointed or its stage changed: let the
+        // reconcile re-read it now (a new mapping is created paused).
+        if (id !== null) wake('ashby:reconcile');
         return;
       }
       // Every refusal is a 409 with its code — notably `conflict` (a create
@@ -1311,6 +1322,8 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       marked: start.marked,
       remaining,
     });
+    // Rows were marked due now: the progress loop starts reading them.
+    if (start.marked > 0 || start.seeded > 0) wake('ashby:progress');
   });
 
   // ── Read-only feedback-form schema discovery (admin) ──────────────────────
@@ -1504,7 +1517,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
     try {
       const actorId = req.authUser?.id ?? '';
       const result = await store().retryOperation(id, actorId);
-      if (result.status === 'ok') { res.json({ ok: true }); return; }
+      if (result.status === 'ok') { res.json({ ok: true }); wake('ashby:operation'); return; }
       res.status(409).json({ ok: false, error: result.status });
     } catch {
       res.status(500).json({ ok: false, error: 'mission_control_action_error' });
@@ -1544,7 +1557,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
           outcome: result.status,
         },
       });
-      if (result.status === 'ok') { res.json({ ok: true }); return; }
+      if (result.status === 'ok') { res.json({ ok: true }); wake('queue:ashby.ingestion'); return; }
       res.status(409).json({ ok: false, error: result.status });
     } catch {
       res.status(500).json({ ok: false, error: 'mission_control_action_error' });
@@ -1593,7 +1606,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
           outcome: result.status,
         },
       });
-      if (result.status === 'ok') { res.json({ ok: true }); return; }
+      if (result.status === 'ok') { res.json({ ok: true }); wake('queue:ashby.ingestion'); return; }
       res.status(409).json({ ok: false, error: result.status });
     } catch {
       res.status(500).json({ ok: false, error: 'mission_control_action_error' });
@@ -1639,7 +1652,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
           outcome: result.status,
         },
       });
-      if (result.status === 'ok') { res.json({ ok: true }); return; }
+      if (result.status === 'ok') { res.json({ ok: true }); wake('queue:ashby.ingestion'); return; }
       res.status(409).json({ ok: false, error: result.status });
     } catch {
       res.status(500).json({ ok: false, error: 'mission_control_action_error' });

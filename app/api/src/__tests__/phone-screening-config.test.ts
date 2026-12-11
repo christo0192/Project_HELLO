@@ -429,7 +429,12 @@ describe('the env contract holds in BOTH directions', () => {
     // (scripts/check-env-contract.mjs) already proves it is declared + exampled
     // + read. Excluded from all three filters so this test stays about the
     // phone-config knobs it was written for.
-    const OUT_OF_SCOPE = new Set(['PHONE_WORKER_READY_TIMEOUT_SEC']);
+    // `PHONE_WAKE_MODE` (M045 S3) is a SCHEDULER switch that happens to be
+    // PHONE_-prefixed: it decides whether the process-wide wake bus delivers
+    // phone keys. It is read in `lib/scheduler-modes.ts` with the other
+    // scheduler switches, not in a phone-config source file, and it changes no
+    // phone config value. Out of scope here for the same reason.
+    const OUT_OF_SCOPE = new Set(['PHONE_WORKER_READY_TIMEOUT_SEC', 'PHONE_WAKE_MODE']);
     const notOOS = (k: string): boolean => !OUT_OF_SCOPE.has(k);
     const inSchema = Object.keys(SCHEMA.components.api.variables)
       .filter((k) => k.startsWith('PHONE_')).filter(notOOS);

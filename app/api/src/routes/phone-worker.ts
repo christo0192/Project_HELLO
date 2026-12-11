@@ -102,8 +102,37 @@ import {
   createPhoneEgressOutput,
   phoneEgressConfigured,
 } from '../integrations/livekit-phone-dial/egress-output.js';
+import { wake } from '../lib/wake-bus.js';
 
 const phoneWorkerLog = createLogger('phone-worker');
+
+/**
+ * M045 S3. Worker events after which the attempt is over: its fleet slot is
+ * free, and the engagement may be due again (a retry, a callback window) or
+ * need finalizing. After one is APPLIED (not a duplicate re-post) the route
+ * wakes the due pass (`phone:due`) and the finalizers (`phone:finalize`), so
+ * the next dial need not wait for the due pass's 7.5 to 15 s timer. A wake is
+ * synchronous, never throws, and is a no-op unless LOOP_WAKE_MODE=on and
+ * PHONE_WAKE_MODE=on.
+ * `call.answered`, `classify.human`, `disclosure.delivered` and
+ * `consent.resumed` keep the call going and wake nothing.
+ */
+export const PHONE_EVENTS_ENDING_ATTEMPT: ReadonlySet<string> = new Set<string>([
+  'call.no_answer',
+  'call.busy',
+  'call.failed',
+  'classify.machine',
+  'disclosure.refused',
+  'candidate.opt_out',
+  'candidate.wrong_number',
+  'candidate.deferred_pre_disclosure',
+  'consent.failed',
+  'callback.deferred_in_call',
+  'candidate.not_interested',
+  'sip.participant_left',
+  'assessment.completed',
+  'assessment.aborted',
+]);
 
 /**
  * The CLOSED set of events the worker may post.
@@ -1197,12 +1226,19 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       // The verdict itself is still forwarded in `status`/`ignored_reason`, so
       // a caller that legitimately wants to distinguish "recorded but not
       // applied" from "never reached the ledger" still can.
-      return res.json({
+      res.json({
         ok: result.status === 'applied',
         status: result.status,
         ignored_reason: result.ignoredReason ?? null,
         duplicate: result.duplicate ?? false,
       });
+      // M045 S3: after the answer (the ledger write returned; see the set).
+      if (result.status === 'applied' && result.duplicate !== true
+          && PHONE_EVENTS_ENDING_ATTEMPT.has(parsed.data.event_type)) {
+        wake('phone:due', 'call_ended');
+        wake('phone:finalize', 'call_ended');
+      }
+      return;
     } catch {
       // Bare, sanitized. A driver message here could quote a row.
       return res.status(500).json({ ok: false, error: 'phone_event_error' });
@@ -2602,6 +2638,8 @@ export const phoneWorkerRouter = createPhoneWorkerRouter({
       p_now: new Date().toISOString(),
     });
     if (error) throw new Error('ashby_not_interested_tag_enqueue_error');
+    // M045 S3: the tag operation row is written; wake the operation pass.
+    wake('ashby:operation');
   },
   async releaseAshbyNumberOnMismatch(attemptId) {
     return releaseAshbyNumberAfterIdentityMismatch(attemptId);
