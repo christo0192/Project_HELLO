@@ -35,11 +35,17 @@ export class ApiError extends Error {
    * and others read their codes from it.
    */
   code: string | null;
-  constructor(message: string, status: number, code: string | null = null) {
+  /**
+   * The request field the API named in a refusal (`{"error": ..., "field": "<name>"}`), or null. A
+   * form uses it to put the refusal next to its field; it is never printed.
+   */
+  field: string | null;
+  constructor(message: string, status: number, code: string | null = null, field: string | null = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.field = field;
   }
 }
 
@@ -68,6 +74,13 @@ function errorMessageFromBody(data: unknown, fallback: string): string {
   return fallback;
 }
 
+/** The field a refusal names: a short dotted name, nothing else. */
+function errorFieldFromBody(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const { field } = data as { field?: unknown };
+  return typeof field === 'string' && /^[a-z_][a-z0-9_.]{0,127}$/i.test(field) ? field : null;
+}
+
 /** A bare `error` that reads as a code, or the envelope's `error.type`. A sentence is not a code. */
 function errorCodeFromBody(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
@@ -83,14 +96,16 @@ function errorCodeFromBody(data: unknown): string | null {
 async function parseError(res: Response): Promise<never> {
   let message = `${res.status} ${res.statusText}`;
   let code: string | null = null;
+  let field: string | null = null;
   try {
     const data: unknown = await res.json();
     message = errorMessageFromBody(data, message);
     code = errorCodeFromBody(data);
+    field = errorFieldFromBody(data);
   } catch {
     // ignore non-JSON error bodies
   }
-  throw new ApiError(message, res.status, code);
+  throw new ApiError(message, res.status, code, field);
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

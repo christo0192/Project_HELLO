@@ -664,6 +664,9 @@ const ROUTES: Array<[string, string, Handler]> = [
     if (!db.reviewMarks.enabled) return ok(db.r1.review);
     return ok({ ...db.r1.review, round: { ...db.r1.review.round, review_mark: db.reviewMarks.r1[params.id] ?? null } });
   }],
+  // M044: the round's integrity observations (staff only). Nothing observed, as in production while the
+  // integrity switch is off: the review draws no Integrity tab. The unit suites cover the tab itself.
+  ['GET', '/api/interview-rounds/:id/integrity', ({ params }) => ok({ round_id: params.id, can_review: true, attempts: [] })],
   ['POST', '/api/interview-rounds/:id/cancel-pending-reject', (_r, db) => {
     db.r1.review.round = { ...db.r1.review.round, status_write: 'pending_reject_cancelled', pending_reject_until: null };
     return ok({ ok: true, auto_status_disabled: false });

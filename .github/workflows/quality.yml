@@ -581,9 +581,61 @@ jobs:
 
   # Preserve the required check identity. Voice skips happen only at step level,
   # so every needed JOB must succeed; skipped/cancelled/failed jobs are failures.
+  # R1 Meet integrity watcher (app/r1-watch, M044): the whole suite on Linux with the native
+  # engines (PyAV, ONNX Runtime/Silero VAD, MediaPipe, AuraFace, the exported speaker models) and
+  # the pinned, checksummed models.
+  # R1_WATCH_REQUIRE_HEAVY=1 makes a missing engine or model fail instead of skip, and the log is
+  # refused if anything was skipped, so the engine tests can never pass by not running.
+  r1-watch:
+    name: quality-r1-watch
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out watcher sources
+        uses: actions/checkout@v4
+      - name: Set up watcher Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Download cache only: a fresh venv and pip resolution still run every time.
+      - name: Cache watcher dependency downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-${{ runner.arch }}-r1-watch-pip-${{ hashFiles('app/r1-watch/requirements*.txt') }}
+      # Exactly the image's runtime libraries (Dockerfile, runtime stage): libgl1 + libglib2.0-0 for
+      # OpenCV, libgles2 + libegl1 because MediaPipe's libmediapipe.so links libGLESv2.so.2 and
+      # libEGL.so.1 at load time (it still runs on the CPU delegate). No PortAudio: the watcher must
+      # load MediaPipe without an audio device. tests/test_system_libraries.py names any missing one.
+      - name: Install watcher system libraries (OpenCV and MediaPipe)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgles2 libegl1
+      - name: Install watcher dependencies (fully pinned)
+        run: python -m venv /tmp/r1-watch-venv && /tmp/r1-watch-venv/bin/pip install --require-hashes -r app/r1-watch/requirements-test.txt
+      - name: Fetch watcher models (pinned URLs, sha256 checked)
+        run: /tmp/r1-watch-venv/bin/python app/r1-watch/tools/fetch_models.py --dest /tmp/r1-watch-models
+      # The two speaker models have no official ONNX file: export them here exactly as the image
+      # build does (PyTorch CPU in its own venv, never in the watcher's), with the parity gate
+      # against the original PyTorch models. The identity-engine tests below then run on them.
+      - name: Install the speaker-model export tools (PyTorch CPU, export only)
+        run: |
+          python -m venv /tmp/r1-watch-export
+          /tmp/r1-watch-export/bin/pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/r1-watch/requirements-export-torch.txt
+          /tmp/r1-watch-export/bin/pip install --require-hashes -r app/r1-watch/requirements-export.txt
+      - name: Export the speaker models to ONNX (parity gate against PyTorch)
+        run: /tmp/r1-watch-export/bin/python app/r1-watch/tools/export_voice_models.py --dest /tmp/r1-watch-models --engines ecapa,redimnet2
+      - name: Test the watcher, engine tests included (no skips)
+        working-directory: app/r1-watch
+        env:
+          R1_WATCH_REQUIRE_HEAVY: "1"
+          R1_WATCH_TEST_MODEL_DIR: /tmp/r1-watch-models
+        run: |
+          /tmp/r1-watch-venv/bin/python -m pytest -p no:cacheprovider -ra > /tmp/r1-watch-test.log 2>&1 || { cat /tmp/r1-watch-test.log; exit 1; }
+          cat /tmp/r1-watch-test.log
+          if grep -Eq '[0-9]+ skipped' /tmp/r1-watch-test.log; then echo "::error::watcher tests skipped"; exit 1; fi
+
   quality:
     name: quality
-    needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union]
+    needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -596,6 +648,7 @@ jobs:
           SHARDS_RESULT: ${{ needs.voice-shards.result }}
           COLLECT_RESULT: ${{ needs.voice-collect.result }}
           UNION_RESULT: ${{ needs.voice-union.result }}
+          WATCH_RESULT: ${{ needs.r1-watch.result }}
         run: |
           test "$SCOPE_RESULT" = success
           test "$NODE_RESULT" = success
@@ -604,3 +657,4 @@ jobs:
           test "$SHARDS_RESULT" = success
           test "$COLLECT_RESULT" = success
           test "$UNION_RESULT" = success
+          test "$WATCH_RESULT" = success

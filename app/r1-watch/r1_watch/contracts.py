@@ -1,0 +1,487 @@
+"""Wire-contract constants and pure helpers (contracts.md, version 1).
+
+Everything here is pure: no I/O, no clock, no environment. The closed lists mirror contracts.md
+section 1; the rule defaults mirror section 7 (the API sends the real settings through bind, these
+are only the fallback for a missing or invalid value, never a second source of truth).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+RULESET_VERSION = "r1-integrity-v1"
+ORIGIN_LIVE = "live"
+
+RULE_IDS: tuple[str, ...] = (
+    "face_absent",
+    "faces_multiple",
+    "still_face_in_view",
+    "head_turned_while_speaking",
+    "eyes_away_while_speaking",
+    "speech_without_lip_movement",
+    "voice_mismatch",
+    "face_mismatch",
+    "identity_after_rejoin",
+    "candidate_unclear",
+    "participant_joined",
+    "other_participant_speech",
+)
+
+#: The rules this watcher evaluates live. `participant_joined` is made by the API. The three
+#: same-person rules (`voice_mismatch`, `face_mismatch`, `identity_after_rejoin`) run on the identity
+#: engines (task B2) and are silent when those engines are off.
+WATCHER_RULE_IDS: tuple[str, ...] = (
+    "face_absent",
+    "faces_multiple",
+    "still_face_in_view",
+    "head_turned_while_speaking",
+    "eyes_away_while_speaking",
+    "speech_without_lip_movement",
+    "other_participant_speech",
+    "candidate_unclear",
+    "voice_mismatch",
+    "face_mismatch",
+    "identity_after_rejoin",
+)
+
+#: Same-person rules: their episodes carry the fused view of the other modality (addendum A7) and
+#: share Lexy's routine-check line, whose response the watcher verifies (addendum A6).
+SAME_PERSON_RULE_IDS = frozenset({"voice_mismatch", "face_mismatch", "identity_after_rejoin"})
+#: Rules whose spoken line is the routine-check (liveness) prompt (contracts section 5).
+ROUTINE_CHECK_RULE_IDS = frozenset(SAME_PERSON_RULE_IDS | {"speech_without_lip_movement"})
+
+#: Rules whose evidence is visual: they get up to three stills. Audio and event rules get none.
+STILL_RULE_IDS = frozenset(
+    {
+        "face_absent",
+        "faces_multiple",
+        "still_face_in_view",
+        "head_turned_while_speaking",
+        "eyes_away_while_speaking",
+        "speech_without_lip_movement",
+        "face_mismatch",
+        "identity_after_rejoin",
+    }
+)
+
+ENGINES = ("pb", "vlm", "pb_vlm_confirm", "events")
+ACTIONS = ("record", "record_and_speak")
+ROLES = ("candidate", "other", "host", "provisional")
+DECIDED_BY = ("rule", "face", "voice", "post_call")
+HEALTH_STATUSES = ("bound", "lost", "ended")
+ENROL_VALUES = ("done", "insufficient", "restarted", "off")
+AFTER_CHECK_VALUES = ("resolved", "persisted", "unknown")
+LIVENESS_VALUES = ("done", "not_done", "unknown")
+PREWAKE_VALUES = ("ok", "failed", "none")
+
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+#: A short closed word: what may appear as a string value in `measured`, `thresholds` or a log line.
+CLOSED_WORD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}\Z")
+FLAG8_RE = re.compile(r"^[0-9a-f]{8}\Z")
+
+MAX_FLAT_OBJECT_BYTES = 4000  # "under 4 KB each"
+MAX_ABS_NUMBER = 1e12
+
+
+def is_uuid(value: object) -> bool:
+    return isinstance(value, str) and UUID_RE.match(value) is not None
+
+
+def is_closed_word(value: object) -> bool:
+    return isinstance(value, str) and CLOSED_WORD_RE.match(value) is not None
+
+
+# ── Time ────────────────────────────────────────────────────────────────────
+
+
+def iso_ms(epoch_ms: int) -> str:
+    """ISO-8601 UTC with milliseconds: ``2026-12-14T09:30:05.123Z``."""
+    ms = int(epoch_ms)
+    dt = datetime.fromtimestamp(ms // 1000, tz=UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms % 1000:03d}Z"
+
+
+_ISO_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})\Z")
+
+
+def parse_iso_ms(value: object) -> int | None:
+    """Epoch milliseconds of an ISO-8601 time with a zone, or None. Fractions beyond ms truncate."""
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    m = _ISO_RE.match(value)
+    if not m:
+        return None
+    year, month, day, hour, minute, second, frac, zone = m.groups()
+    try:
+        dt = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second), tzinfo=UTC)
+    except ValueError:
+        return None
+    ms = int(dt.timestamp()) * 1000
+    if frac:
+        ms += int((frac + "00")[:3])
+    if zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        offset_min = int(zone[1:3]) * 60 + int(zone[4:6])
+        ms -= sign * offset_min * 60_000
+    return ms
+
+
+# ── Flat objects (`measured`, `thresholds`) ─────────────────────────────────
+
+
+def _clean_number(value: float) -> float | int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if abs(value) <= MAX_ABS_NUMBER else None
+    if isinstance(value, float):
+        if not math.isfinite(value) or abs(value) > MAX_ABS_NUMBER:
+            return None
+        return round(value, 4)
+    return None
+
+
+def clean_flat(obj: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A flat object of numbers, booleans and closed words under 4 KB.
+
+    Keys must be closed words; anything else (nested objects, free text, ids, URLs) is dropped.
+    If the result is still too big, keys are dropped from the end until it fits.
+    """
+    out: dict[str, Any] = {}
+    if not obj:
+        return out
+    for key, value in obj.items():
+        if not is_closed_word(key):
+            continue
+        if isinstance(value, bool):
+            out[key] = value
+        elif isinstance(value, (int, float)):
+            num = _clean_number(value)
+            if num is not None:
+                out[key] = num
+        elif is_closed_word(value):
+            out[key] = value
+    while out and len(json.dumps(out, separators=(",", ":")).encode()) >= MAX_FLAT_OBJECT_BYTES:
+        out.pop(next(reversed(out)))
+    return out
+
+
+# ── Rule settings (section 7 defaults; bind delivers the real values) ───────
+
+
+@dataclass(frozen=True)
+class ThresholdSpec:
+    default: float
+    lo: float
+    hi: float
+    integer: bool = False
+
+
+@dataclass(frozen=True)
+class RuleDefaults:
+    enabled: bool
+    engine: str
+    action: str
+    thresholds: Mapping[str, ThresholdSpec] = field(default_factory=dict)
+
+
+def _t(default: float, lo: float, hi: float, integer: bool = False) -> ThresholdSpec:
+    return ThresholdSpec(default, lo, hi, integer)
+
+
+RULE_DEFAULTS: dict[str, RuleDefaults] = {
+    "face_absent": RuleDefaults(
+        True,
+        "pb",
+        "record_and_speak",
+        {"absent_s": _t(5, 1, 600), "min_frame_coverage": _t(0.7, 0.1, 1.0), "absent_ratio": _t(0.9, 0.5, 1.0)},
+    ),
+    "faces_multiple": RuleDefaults(
+        True,
+        "pb",
+        "record_and_speak",
+        {
+            "min_conf": _t(0.6, 0.3, 0.99),
+            "min_height_ratio": _t(0.06, 0.01, 0.9),
+            "hits": _t(5, 1, 60, True),
+            "window": _t(6, 1, 60, True),
+        },
+    ),
+    "still_face_in_view": RuleDefaults(True, "pb", "record", {"still_s": _t(60, 10, 3600)}),
+    "head_turned_while_speaking": RuleDefaults(
+        True,
+        "pb",
+        "record",
+        {
+            "yaw_deg": _t(30, 5, 89),
+            "pitch_deg": _t(25, 5, 89),
+            "min_speech_s": _t(10, 1, 600),
+            "min_turned_s": _t(8, 1, 600),
+            "min_ratio": _t(0.6, 0.05, 1.0),
+        },
+    ),
+    "eyes_away_while_speaking": RuleDefaults(
+        True,
+        "pb",
+        "record",
+        {
+            "h_offset": _t(0.15, 0.02, 1.0),
+            "v_offset": _t(0.12, 0.02, 1.0),
+            "min_away_s": _t(8, 1, 600),
+            "min_ratio": _t(0.5, 0.05, 1.0),
+            "max_head_deg": _t(20, 1, 89),
+            "min_eye_px": _t(20, 4, 1000),
+        },
+    ),
+    "speech_without_lip_movement": RuleDefaults(
+        True,
+        "pb",
+        "record",
+        {"min_speech_s": _t(6, 1, 600), "max_lip_ratio": _t(0.25, 0.01, 1.0), "min_face_px": _t(90, 10, 4000)},
+    ),
+    "voice_mismatch": RuleDefaults(
+        True,
+        "pb",
+        "record",
+        {"sim": _t(0.30, 0.0, 1.0), "bad": _t(8, 1, 100, True), "window": _t(10, 1, 100, True), "clear": _t(6, 1, 100, True)},
+    ),
+    "face_mismatch": RuleDefaults(True, "pb", "record", {"sim": _t(0.30, 0.0, 1.0), "bad": _t(4, 1, 100, True)}),
+    "identity_after_rejoin": RuleDefaults(True, "pb", "record", {"face_wait_s": _t(30, 1, 600), "voice_speech_s": _t(15, 1, 600)}),
+    "candidate_unclear": RuleDefaults(True, "events", "record", {}),
+    "participant_joined": RuleDefaults(True, "events", "record", {}),
+    "other_participant_speech": RuleDefaults(
+        True,
+        "pb",
+        "record",
+        {"min_speech_s": _t(5, 0.5, 600), "window_s": _t(60, 5, 3600), "quiet_s": _t(30, 1, 3600)},
+    ),
+}
+
+
+@dataclass(frozen=True)
+class RuleSettings:
+    rule_id: str
+    enabled: bool
+    engine: str
+    action: str
+    thresholds: Mapping[str, float]
+    #: closed word: "bind" when every field came from bind, "partial" when some fell back.
+    source: str = "bind"
+
+    @property
+    def reported_engine(self) -> str:
+        """The engine named on a flag: the watcher only runs the purpose-built half live."""
+        return "events" if self.engine == "events" else "pb"
+
+
+def _threshold(spec: ThresholdSpec, raw: object) -> tuple[float, bool]:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return spec.default, False
+    value = float(raw)
+    if not math.isfinite(value) or value < spec.lo or value > spec.hi:
+        return spec.default, False
+    if spec.integer:
+        if value != int(value):
+            return spec.default, False
+        return int(value), True
+    return value, True
+
+
+def effective_rule(rule_id: str, raw: object) -> RuleSettings:
+    """One rule's settings: bind's values where valid, the section-7 default where not."""
+    defaults = RULE_DEFAULTS[rule_id]
+    ok = isinstance(raw, Mapping)
+    src: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    enabled = src.get("enabled")
+    if not isinstance(enabled, bool):
+        enabled, ok = defaults.enabled, False
+    engine = src.get("engine")
+    if engine not in ENGINES:
+        engine, ok = defaults.engine, False
+    action = src.get("action")
+    if action not in ACTIONS:
+        action, ok = defaults.action, False
+    raw_thresholds = src.get("thresholds")
+    if not isinstance(raw_thresholds, Mapping):
+        raw_thresholds, ok = {}, ok and not defaults.thresholds
+    thresholds: dict[str, float] = {}
+    for key, spec in defaults.thresholds.items():
+        value, good = _threshold(spec, raw_thresholds.get(key))
+        thresholds[key] = value
+        ok = ok and good
+    # Cross-field sanity: hits can never exceed the window it is counted in.
+    if rule_id == "faces_multiple" and thresholds["hits"] > thresholds["window"]:
+        thresholds["hits"] = defaults.thresholds["hits"].default
+        thresholds["window"] = defaults.thresholds["window"].default
+        ok = False
+    if rule_id == "head_turned_while_speaking" and thresholds["min_turned_s"] > thresholds["min_speech_s"]:
+        thresholds["min_turned_s"] = defaults.thresholds["min_turned_s"].default
+        thresholds["min_speech_s"] = defaults.thresholds["min_speech_s"].default
+        ok = False
+    return RuleSettings(rule_id, enabled, engine, action, thresholds, "bind" if ok else "partial")
+
+
+def effective_rules(raw_rules: object) -> dict[str, RuleSettings]:
+    """Settings for every rule the watcher runs. A missing or broken rule uses its defaults."""
+    rules = raw_rules if isinstance(raw_rules, Mapping) else {}
+    return {rule_id: effective_rule(rule_id, rules.get(rule_id)) for rule_id in WATCHER_RULE_IDS}
+
+
+# ── Bind (section 3.1) ──────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class CandidateMapRow:
+    participant_id: int
+    role: str
+    decided_by: str
+    at_ms: int
+
+
+@dataclass(frozen=True)
+class SpokenIntervention:
+    flag8: str
+    rule_id: str
+    spoken_at_ms: int
+
+
+MAX_INTERVENTIONS = 16
+
+
+def parse_rule_counts(raw: object) -> tuple[tuple[str, int], ...]:
+    """The proposed optional ``rule_counts`` object of a bind answer (M7): known rule ids to a
+    non-negative count; anything else is skipped (never an error: the field is optional)."""
+    if not isinstance(raw, dict):
+        return ()
+    out: list[tuple[str, int]] = []
+    for rule_id, n in raw.items():
+        if rule_id in RULE_IDS and isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 1_000_000:
+            out.append((rule_id, n))
+    return tuple(sorted(out))
+
+
+def parse_interventions(raw: object) -> tuple[SpokenIntervention, ...]:
+    """The proposed optional ``interventions`` list of a bind answer; bad rows are skipped."""
+    if not isinstance(raw, list):
+        return ()
+    out: list[SpokenIntervention] = []
+    for row in raw[:MAX_INTERVENTIONS]:
+        if not isinstance(row, Mapping):
+            continue
+        flag8 = row.get("flag8")
+        rule_id = row.get("rule_id")
+        spoken = parse_iso_ms(row.get("spoken_at"))
+        if not isinstance(flag8, str) or not FLAG8_RE.match(flag8) or rule_id not in RULE_IDS or spoken is None:
+            continue
+        out.append(SpokenIntervention(flag8, rule_id, spoken))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class BindInfo:
+    booking_id: str
+    epoch: int
+    recall_bot_id: str
+    bot_participant_id: int | None
+    session_id: str | None
+    round_id: str | None
+    mode: str
+    video: bool
+    capture: bool
+    postcall: bool
+    ruleset_version: str
+    rules: Mapping[str, RuleSettings]
+    candidate_map: tuple[CandidateMapRow, ...]
+    #: PROPOSED contract addition (B2 report): spoken interventions of the booking's session, so the
+    #: watcher learns when Lexy said a line. Empty when the API does not send the field.
+    interventions: tuple[SpokenIntervention, ...] = ()
+    #: PROPOSED contract addition (B4 report, M7): live flags already stored for this booking per
+    #: rule (all epochs), so the per-rule cap of a call survives a reconnect. Empty when absent.
+    rule_counts: tuple[tuple[str, int], ...] = ()
+
+
+class BindParseError(ValueError):
+    """A bind answer that breaks the contract; `word` is a closed word safe to log."""
+
+    def __init__(self, word: str) -> None:
+        super().__init__(word)
+        self.word = word
+
+
+def _non_negative_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 2**53:
+        return None
+    return value
+
+
+def parse_bind(body: object, booking_id: str) -> BindInfo:
+    if not isinstance(body, Mapping):
+        raise BindParseError("bind_not_object")
+    if body.get("booking_id") != booking_id:
+        raise BindParseError("bind_booking_mismatch")
+    epoch = _non_negative_int(body.get("epoch"))
+    if epoch is None or epoch < 1:
+        raise BindParseError("bind_bad_epoch")
+    bot_id = body.get("recall_bot_id")
+    if not isinstance(bot_id, str) or not UUID_RE.match(bot_id.lower()):
+        raise BindParseError("bind_bad_bot_id")
+    bot_pid_raw = body.get("bot_participant_id")
+    bot_pid = None if bot_pid_raw is None else _non_negative_int(bot_pid_raw)
+    if bot_pid_raw is not None and bot_pid is None:
+        raise BindParseError("bind_bad_bot_participant")
+    session_id = body.get("session_id")
+    round_id = body.get("round_id")
+    if session_id is not None and not is_uuid(session_id):
+        raise BindParseError("bind_bad_session_id")
+    if round_id is not None and not is_uuid(round_id):
+        raise BindParseError("bind_bad_round_id")
+    mode = body.get("mode")
+    if mode not in ("observe", "on"):
+        raise BindParseError("bind_bad_mode")
+    video = body.get("video")
+    capture = body.get("capture")
+    postcall = body.get("postcall")
+    if not isinstance(video, bool) or not isinstance(capture, bool) or not isinstance(postcall, bool):
+        raise BindParseError("bind_bad_switch")
+    ruleset = body.get("ruleset_version")
+    if ruleset != RULESET_VERSION:
+        raise BindParseError("bind_bad_ruleset")
+    rows: list[CandidateMapRow] = []
+    raw_map = body.get("candidate_map")
+    if raw_map is None:
+        raw_map = []
+    if not isinstance(raw_map, list):
+        raise BindParseError("bind_bad_candidate_map")
+    for row in raw_map[:256]:
+        if not isinstance(row, Mapping):
+            continue
+        pid = _non_negative_int(row.get("participant_id"))
+        role = row.get("role")
+        decided_by = row.get("decided_by")
+        at_ms = parse_iso_ms(row.get("at"))
+        if pid is None or role not in ROLES or decided_by not in DECIDED_BY or at_ms is None:
+            continue
+        rows.append(CandidateMapRow(pid, role, decided_by, at_ms))
+    return BindInfo(
+        booking_id=booking_id,
+        epoch=epoch,
+        recall_bot_id=bot_id.lower(),
+        bot_participant_id=bot_pid,
+        session_id=session_id,
+        round_id=round_id,
+        mode=mode,
+        video=video,
+        capture=capture,
+        postcall=postcall,
+        ruleset_version=ruleset,
+        rules=effective_rules(body.get("rules")),
+        candidate_map=tuple(rows),
+        interventions=parse_interventions(body.get("interventions")),
+        rule_counts=parse_rule_counts(body.get("rule_counts")),
+    )

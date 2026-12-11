@@ -1,0 +1,850 @@
+"""One call's analysis core: Recall messages in, rule episodes, stills and map writes out.
+
+Synchronous and single-threaded by design: the live session runs it on its own worker thread, and
+``tools/replay.py`` runs the very same object over a recorded folder. It does no network I/O; every
+result goes to ``sink`` as a ``MapOut``, ``FlagOut`` or ``StillOut``.
+
+Times: every rule time is Recall's absolute clock (``data.data.timestamp.absolute``). ``wall_ms``
+is used only for the lag measurement and the 10 s stale rule.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import dataclasses
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from .aftercheck import AfterCheckResult, AfterChecks, CallView
+from .capture import CallCapture
+from .continuity import IdentityHub, RejoinDecision, threshold_map
+from .contracts import STILL_RULE_IDS, BindInfo, RuleSettings, SpokenIntervention, parse_iso_ms
+from .engines import AnalysisPool
+from .identity import BotCorrection, CandidateTracker, MapWrite, Reclassified, UnclearChange
+from .media import (
+    STALE_MS,
+    DecodedFrame,
+    DecoderFactory,
+    LatestSlot,
+    Percentiles,
+    ResolutionStats,
+    VideoDecoder,
+    lag_ms,
+)
+from .observations import FaceSample, is_present
+from .rules import (
+    CAMERA_GAP_MS,
+    FULL_SAMPLE_INTERVAL_MS,
+    Baseline,
+    Episode,
+    EyesAwayRule,
+    FaceAbsentRule,
+    FacesMultipleRule,
+    HeadTurnedRule,
+    IdFactory,
+    LipMovementRule,
+    OtherSpeechRule,
+    RuleEvent,
+    StillFaceRule,
+    TimedSample,
+    new_detection_id,
+)
+from .stills import StillEncoder, StillRing
+from .vad import Answer, AudioFeeder, SpeechEvent, VadModel, VoicedRun
+
+ACCEPTED_EVENTS = frozenset(
+    {
+        "video_separate_h264.data",
+        "audio_separate_raw.data",
+        "participant_events.join",
+        "participant_events.leave",
+        "participant_events.screenshare_on",
+        "participant_events.screenshare_off",
+    }
+)
+CROP_INTERVAL_MS = 200  # up to 5 face crops a second while the candidate speaks
+SAMPLE_BUFFER_MS = 15 * 60_000
+ANSWER_SETTLE_MS = 3_000
+MAX_EPISODES_PER_RULE = 50
+MAX_PARTICIPANTS = 32
+MAX_B64_CHARS = 6 * 1024 * 1024
+SHARE_FRAME_MS = 2_000
+TICK_MEDIA_MS = 200
+
+
+@dataclass(frozen=True)
+class MapOut:
+    write: MapWrite
+
+
+@dataclass(frozen=True)
+class FlagOut:
+    kind: str  # start | end | complete
+    episode: Episode
+    settings: RuleSettings
+
+
+@dataclass(frozen=True)
+class StillOut:
+    detection_id: str
+    n: int
+    jpeg: bytes
+
+
+@dataclass(frozen=True)
+class AfterCheckOut:
+    result: AfterCheckResult
+
+
+Output = MapOut | FlagOut | StillOut | AfterCheckOut
+
+
+@dataclass
+class PipelineDeps:
+    vad: VadModel
+    face_pool: AnalysisPool | None = None
+    decoder_factory: DecoderFactory | None = None
+    still_encoder: StillEncoder | None = None
+    ids: IdFactory = new_detection_id
+    analysis_timeout_s: float = 0.25
+    #: identity engines (task B2): None = that engine is off for this call
+    voice_embedder: Any = None
+    face_embedder: Any = None
+    face_cropper: Any = None
+    voice_engine_word: str = "none"
+    #: the temporary capture writer (design 1.3); None = no capture for this call
+    capture: CallCapture | None = None
+    #: the evaluation capture (staff-trial calls with ``capture: true`` only; ``evalcap.py``)
+    eval_capture: Any = None
+    #: evaluation only (``tools/replay.py``): every whole-frame sample of a watched camera is shown
+    #: to this hook as (participant id, frame, excluded word) - the vision-AI engine's input
+    frame_tap: Any = None
+
+
+@dataclass
+class _Stream:
+    decoder: VideoDecoder
+    slot: LatestSlot = field(default_factory=LatestSlot)
+    last_t: int | None = None
+    frames: int = 0
+    #: M8: not an analysis target right now; the decoder waits for the next IDR when it becomes one
+    paused: bool = False
+
+
+class _Participant:
+    def __init__(self, pid: int, is_host: bool | None) -> None:
+        self.pid = pid
+        self.is_host = is_host is True
+        self.streams: dict[str, _Stream] = {}
+        self.feeder: AudioFeeder | None = None
+        self.share_on = False
+        self.share_frame_t: int | None = None
+        self.last_full_count = 0
+        self.last_box: tuple[int, int, int, int] | None = None
+        self.last_full_t: int | None = None
+        self.last_any_t: int | None = None
+        self.samples: deque[TimedSample] = deque(maxlen=6000)
+        self.baseline: Baseline | None = None
+        self.pending: list[Answer] = []
+        self.visual: dict[str, Any] = {}
+        self.other: OtherSpeechRule | None = None
+        self.ring = StillRing()
+        self.cam_last_t: int | None = None
+        self.runs: deque[VoicedRun] = deque(maxlen=2048)
+        self.answers: deque[Answer] = deque(maxlen=256)
+
+
+class CallPipeline:
+    def __init__(self, bind: BindInfo, deps: PipelineDeps, sink: Callable[[Output], None]) -> None:
+        self.bind = bind
+        self.deps = deps
+        self._sink = sink
+        self.tracker = CandidateTracker()
+        self.tracker.load_map(bind.candidate_map)
+        #: tracker outputs made before the first message (no media time yet to stamp them with)
+        self._early: list[object] = []
+        self._early = self.tracker.set_bot_participant(bind.bot_participant_id, 0)
+        # A candidate established before this socket means the live baselines (memory only) are
+        # gone: enrol=restarted, a new baseline for live hints, rejoin decisions left open.
+        restarted = any(row.role == "candidate" for row in bind.candidate_map)
+        self.identity = IdentityHub(
+            threshold_map(bind.rules),
+            deps.ids,
+            voice_embedder=deps.voice_embedder,
+            face_embedder=deps.face_embedder,
+            face_cropper=deps.face_cropper,
+            restarted=restarted,
+            video=bind.video,
+            engine_word=deps.voice_engine_word,
+        )
+        if self.tracker.candidate_id is not None:
+            self.identity.set_candidate(self.tracker.candidate_id, None)
+        self.after = AfterChecks()
+        self._interviewer_runs: deque[VoicedRun] = deque(maxlen=1024)
+        self.capture = deps.capture if bind.video else None
+        if self.capture is not None:
+            for row in bind.candidate_map:  # the map from before this socket (a reconnect)
+                self.capture.role(row.participant_id, row.role, row.at_ms)
+        self._people: dict[int, _Participant] = {}
+        self._interviewer: AudioFeeder | None = None
+        self._interviewer_last_run_end: int | None = None
+        self.media_now: int | None = None
+        # M7: the per-rule cap counts the booking's earlier sockets too when the API says how many
+        # flags it already holds (PROPOSED bind ``rule_counts``); without it each socket starts at 0
+        self._episodes: dict[str, int] = dict(bind.rule_counts)
+        self._capped: set[str] = set()
+        self._unclear: Episode | None = None
+        # health counters
+        self.frames_decoded = 0
+        self.frames_analysed = 0
+        self.frames_skipped = 0
+        #: M8: video messages of people who are not analysis targets (never decoded)
+        self.frames_not_watched = 0
+        self.max_gap_ms = 0
+        self.lags = Percentiles()
+        self.resolution = ResolutionStats()
+        self.first_live_frame_ms: int | None = None
+        self.busy_ms = 0
+        self.invalid_messages = 0
+        self.stale_frames = 0
+        self._last_tick_media: int | None = None
+
+    # ── bind updates ────────────────────────────────────────────────────
+
+    def update_bind(self, bind: BindInfo) -> None:
+        """A re-bind (every 30 s for the whole socket): the bot's id may arrive now (H2), same rules."""
+        self.bind = bind
+        known_before = self.tracker.bot_participant_id
+        outputs = self.tracker.set_bot_participant(bind.bot_participant_id, self.media_now or 0)
+        if self.media_now is None:
+            self._early.extend(outputs)
+        else:
+            self._emit_tracker(outputs)
+            bot = self.tracker.bot_participant_id
+            if bot is not None and bot != known_before and bot in self._people:
+                # whatever was kept for the bot as a participant (decoder, audio feeder) goes
+                self._drop_person(bot, self.media_now, "not_candidate")
+
+    def _emit_early(self) -> None:
+        if not self._early or self.media_now is None:
+            return
+        early, self._early = self._early, []
+        t = self.media_now
+        self._emit_tracker([dataclasses.replace(o, at_ms=t) if isinstance(o, MapWrite) else o for o in early])
+
+    def _rule(self, rule_id: str) -> RuleSettings | None:
+        """An enabled rule's settings. A rule set to ``vlm`` or ``pb_vlm_confirm`` runs its
+        purpose-built engine live (the vision AI is used in the evaluation and after the call;
+        ``vlm_live_fallbacks`` counts the rules this applied to)."""
+        settings = self.bind.rules.get(rule_id)
+        return settings if settings is not None and settings.enabled else None
+
+    @property
+    def vlm_live_fallbacks(self) -> int:
+        return sum(1 for s in self.bind.rules.values() if s.enabled and s.engine in ("vlm", "pb_vlm_confirm"))
+
+    # ── messages ────────────────────────────────────────────────────────
+
+    def handle(self, msg: Mapping[str, Any], wall_ms: int) -> str | None:
+        """Process one Recall message. Returns ``bot_mismatch`` when the socket must close."""
+        event = msg.get("event") if isinstance(msg, Mapping) else None
+        if event not in ACCEPTED_EVENTS:
+            self.invalid_messages += 1
+            return None
+        data = msg.get("data")
+        if not isinstance(data, Mapping):
+            self.invalid_messages += 1
+            return None
+        bot = data.get("bot")
+        bot_id = bot.get("id") if isinstance(bot, Mapping) else None
+        if not isinstance(bot_id, str):
+            self.invalid_messages += 1
+            return None
+        if bot_id.lower() != self.bind.recall_bot_id:
+            return "bot_mismatch"
+        inner = data.get("data")
+        if not isinstance(inner, Mapping):
+            self.invalid_messages += 1
+            return None
+        participant = inner.get("participant")
+        pid = participant.get("id") if isinstance(participant, Mapping) else None
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
+            pid = None
+        is_host = participant.get("is_host") if isinstance(participant, Mapping) else None
+        is_bot = participant.get("is_bot") if isinstance(participant, Mapping) else None
+        ts = inner.get("timestamp")
+        t_ms = parse_iso_ms(ts.get("absolute")) if isinstance(ts, Mapping) else None
+        if t_ms is None:
+            self.invalid_messages += 1
+            return None
+        self.media_now = t_ms if self.media_now is None else max(self.media_now, t_ms)
+        if self._early:
+            self._emit_early()
+        if self.capture is not None:
+            self.capture.mark(t_ms)
+        # Rule time is media time: tick on media progress, whatever speed the messages arrive at
+        # (a replay and a live call behave the same). The session also ticks on the wall clock.
+        if self._last_tick_media is None or self.media_now - self._last_tick_media >= TICK_MEDIA_MS:
+            self.tick(wall_ms)
+        if event == "video_separate_h264.data":
+            self._on_video(pid, is_host, inner, t_ms, wall_ms)
+        elif event == "audio_separate_raw.data":
+            self._on_audio(pid, is_host, inner, t_ms)
+        if self.deps.eval_capture is not None and event.startswith("participant_events."):
+            self.deps.eval_capture.event(event, pid, is_host, is_bot, t_ms)
+        if event == "video_separate_h264.data":
+            pass
+        elif event == "participant_events.join":
+            self._emit_tracker(
+                self.tracker.on_join(
+                    pid, is_host if isinstance(is_host, bool) else None, is_bot if isinstance(is_bot, bool) else None, t_ms
+                )
+            )
+        elif event == "participant_events.leave":
+            self._emit_tracker(self.tracker.on_leave(pid, t_ms))
+        elif event in ("participant_events.screenshare_on", "participant_events.screenshare_off") and pid is not None:
+            person = self._person(pid, is_host)
+            if person is not None:
+                person.share_on = event.endswith("_on")
+        return None
+
+    def _person(self, pid: int | None, is_host: object) -> _Participant | None:
+        if pid is None or self.tracker.is_bot(pid):
+            return None
+        person = self._people.get(pid)
+        if person is None:
+            if len(self._people) >= MAX_PARTICIPANTS:
+                return None
+            person = _Participant(pid, is_host if isinstance(is_host, bool) else None)
+            self._people[pid] = person
+        return person
+
+    @staticmethod
+    def _buffer(inner: Mapping[str, Any]) -> bytes | None:
+        raw = inner.get("buffer")
+        if not isinstance(raw, str) or not raw or len(raw) > MAX_B64_CHARS:
+            return None
+        try:
+            return base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError):
+            return None
+
+    # ── video ───────────────────────────────────────────────────────────
+
+    def _on_video(self, pid: int | None, is_host: object, inner: Mapping[str, Any], t_ms: int, wall_ms: int) -> None:
+        if not self.bind.video or self.deps.decoder_factory is None:
+            return
+        kind = inner.get("type")
+        if kind not in ("webcam", "screenshare"):
+            self.invalid_messages += 1
+            return
+        person = self._person(pid, is_host)
+        if person is None:
+            return
+        self._emit_tracker(self.tracker.on_media(pid, is_host if isinstance(is_host, bool) else None, "video", t_ms))
+        targets = self.tracker.analysis_targets()
+        if kind == "screenshare":
+            person.share_frame_t = t_ms
+        if person.pid not in targets:
+            # M8: only analysis targets are decoded (and captured); anyone else's camera costs no
+            # base64 decode, no H.264 decode and no memory. Decoding restarts at the next IDR when
+            # the person becomes a target.
+            paused = person.streams.get(kind)
+            if paused is not None and not paused.paused:
+                paused.decoder.resync()
+                paused.slot.take()
+                paused.paused = True
+            self.frames_not_watched += 1
+            return
+        data = self._buffer(inner)
+        if data is None:
+            self.invalid_messages += 1
+            return
+        if self.capture is not None and self.tracker.candidate_id is not None:
+            # task B4 (LOW): nothing is captured before a candidate is established; while it is
+            # unclear every guest is a target, and other people's cameras must not reach the disk.
+            # After that the targets are the candidate and a provisional rejoin of the candidate.
+            self.capture.write(person.pid, kind, t_ms, data)
+        stream = person.streams.get(kind)
+        if stream is None:
+            stream = _Stream(self.deps.decoder_factory())
+            person.streams[kind] = stream
+        stream.paused = False
+        frames = stream.decoder.decode(data, t_ms)
+        for frame in frames:
+            self.frames_decoded += 1
+            stream.frames += 1
+            if stream.last_t is not None and kind == "webcam":
+                self.max_gap_ms = max(self.max_gap_ms, frame.t_ms - stream.last_t)
+            stream.last_t = frame.t_ms
+            stream.slot.put(frame)
+            self.resolution.add(f"{person.pid}:{kind}", kind, frame.height, frame.t_ms)
+            if kind == "webcam":
+                person.cam_last_t = frame.t_ms
+                if self.first_live_frame_ms is None:
+                    self.first_live_frame_ms = frame.t_ms
+                if self.deps.still_encoder is not None and person.ring.due(frame.t_ms):
+                    person.ring.add(frame.t_ms, self.deps.still_encoder.encode(frame))
+        if kind == "webcam":
+            self._sample(person, stream, wall_ms)
+
+    def drop_video_backlog(self, pid: int, kind: str, dropped: int) -> None:
+        """The session dropped queued packets of this stream: decoding restarts at the next IDR."""
+        self.frames_skipped += dropped
+        if self.capture is not None:
+            self.capture.gap(pid, kind)
+        person = self._people.get(pid)
+        stream = person.streams.get(kind) if person is not None else None
+        if stream is not None:
+            stream.decoder.resync()
+
+    def _sample(self, person: _Participant, stream: _Stream, wall_ms: int) -> None:
+        frame = stream.slot.peek()
+        if frame is None or self.deps.face_pool is None:
+            return
+        lag = lag_ms(wall_ms, frame.t_ms)
+        if lag is not None:
+            self.lags.add(lag)
+            if lag > STALE_MS:
+                stream.slot.take()
+                self.frames_skipped += 1
+                self.stale_frames += 1
+                return
+        speaking = person.feeder is not None and person.feeder.segmenter.in_answer
+        full_due = person.last_full_t is None or frame.t_ms - person.last_full_t >= FULL_SAMPLE_INTERVAL_MS
+        crop_due = (
+            not full_due
+            and speaking
+            and person.last_box is not None
+            and (person.last_any_t is None or frame.t_ms - person.last_any_t >= CROP_INTERVAL_MS)
+        )
+        if not full_due and not crop_due:
+            return
+        stream.slot.take()
+        crop = None if full_due else person.last_box
+        sample, busy = self.deps.face_pool.analyse(frame, crop, self.deps.analysis_timeout_s)
+        if sample is None:
+            self.frames_skipped += 1
+            return
+        self.frames_analysed += 1
+        self.busy_ms += busy
+        if self.deps.eval_capture is not None:
+            self.deps.eval_capture.frame(person.pid, frame)
+        person.last_any_t = frame.t_ms
+        if full_due:
+            person.last_full_t = frame.t_ms
+        self._on_face_sample(person, frame, sample)
+        if full_due and self.deps.frame_tap is not None:
+            self.deps.frame_tap(person.pid, frame, self._excluded(person))
+
+    def _on_face_sample(self, person: _Participant, frame: DecodedFrame, sample: FaceSample) -> None:
+        present = [f for f in sample.faces if is_present(f)]
+        if sample.full_frame:
+            person.last_full_count = len(present)
+        primary = sample.primary if sample.primary is not None and is_present(sample.primary) else None
+        if primary is not None:
+            half_w = primary.w * frame.width * 0.9
+            half_h = primary.h * frame.height * 0.9
+            cx, cy = primary.cx * frame.width, primary.cy * frame.height
+            person.last_box = (
+                max(0, int(cx - half_w)),
+                max(0, int(cy - half_h)),
+                min(frame.width, int(cx + half_w)),
+                min(frame.height, int(cy + half_h)),
+            )
+        elif sample.full_frame:
+            person.last_box = None
+        ts = TimedSample(sample, person.last_full_count, self._excluded(person))
+        person.samples.append(ts)
+        while person.samples and person.samples[0].t_ms < sample.t_ms - SAMPLE_BUFFER_MS:
+            person.samples.popleft()
+        speaking = person.feeder is not None and person.feeder.segmenter.in_answer
+        if person.baseline is None:
+            eyes = self._rule("eyes_away_while_speaking")
+            person.baseline = Baseline(min_eye_px=eyes.thresholds["min_eye_px"] if eyes else 20.0)
+        person.baseline.collect(ts, speaking)
+        self._ensure_visual(person)
+        events: list[RuleEvent] = []
+        still = person.visual.get("still_face_in_view")
+        if still is not None:
+            events += still.on_sample(ts)
+        multi = person.visual.get("faces_multiple")
+        if multi is not None:
+            events += multi.on_sample(ts)
+        absent = person.visual.get("face_absent")
+        if absent is not None:
+            events += absent.on_sample(ts)
+        self._emit_rule_events(events, person)
+        self._emit_identity(self.identity.on_face_sample(person.pid, self.tracker.role_of(person.pid), frame, sample, ts.faces_in_view))
+
+    def _excluded(self, person: _Participant) -> str | None:
+        now = self.media_now or 0
+        if person.share_on or (person.share_frame_t is not None and now - person.share_frame_t <= SHARE_FRAME_MS):
+            return "share"
+        if self._interviewer is not None:
+            if self._interviewer.segmenter.voiced_now:
+                return "interviewer"
+            if self._interviewer_last_run_end is not None and now - self._interviewer_last_run_end <= 300:
+                return "interviewer"
+        return None
+
+    def _ensure_visual(self, person: _Participant) -> None:
+        if person.visual:
+            return
+        role = lambda pid=person.pid: self.tracker.role_of(pid) or "provisional"  # noqa: E731
+        ids = self.deps.ids
+        still_settings = self._rule("still_face_in_view")
+        still = StillFaceRule(still_settings.thresholds, person.pid, role, ids) if still_settings else None
+        if still is not None:
+            person.visual["still_face_in_view"] = still
+        multi = self._rule("faces_multiple")
+        if multi is not None:
+            person.visual["faces_multiple"] = FacesMultipleRule(
+                multi.thresholds, person.pid, role, ids, is_still=still.is_still if still else None
+            )
+        absent = self._rule("face_absent")
+        if absent is not None:
+            person.visual["face_absent"] = FaceAbsentRule(absent.thresholds, person.pid, role, ids)
+        for rule_id, cls in (
+            ("head_turned_while_speaking", HeadTurnedRule),
+            ("eyes_away_while_speaking", EyesAwayRule),
+            ("speech_without_lip_movement", LipMovementRule),
+        ):
+            settings = self._rule(rule_id)
+            if settings is not None:
+                person.visual[rule_id] = cls(settings.thresholds, person.pid, role, ids)
+
+    # ── audio ───────────────────────────────────────────────────────────
+
+    def _on_audio(self, pid: int | None, is_host: object, inner: Mapping[str, Any], t_ms: int) -> None:
+        pcm = self._buffer(inner)
+        if pcm is None:
+            self.invalid_messages += 1
+            return
+        if self.deps.eval_capture is not None and pid is not None:
+            self.deps.eval_capture.audio("bot" if pid == self.tracker.bot_participant_id else f"p{pid}", t_ms, pcm)
+        if pid is not None and pid == self.tracker.bot_participant_id:
+            if self.capture is not None:
+                self.capture.energy("bot", t_ms, pcm)
+            if self._interviewer is None:
+                hook = self.identity.on_bot_frame if self.deps.voice_embedder is not None else None
+                self._interviewer = AudioFeeder(self.deps.vad, on_frame=hook)
+            for ev in self._interviewer.feed(t_ms, pcm):
+                if ev.kind == "run" and ev.run is not None:
+                    self._interviewer_last_run_end = ev.run.end_ms
+                    self._interviewer_runs.append(ev.run)
+            return
+        self._emit_tracker(self.tracker.on_media(pid, is_host if isinstance(is_host, bool) else None, "audio", t_ms))
+        person = self._person(pid, is_host)
+        if person is None:
+            return
+        if self.capture is not None and person.pid in self.tracker.analysis_targets():
+            self.capture.energy(f"p{person.pid}", t_ms, pcm)  # an envelope for the offset (design 1.7)
+        if person.feeder is None:
+            hook = None
+            if self.deps.voice_embedder is not None:
+                hook = lambda t, frame, voiced, p=person.pid: self.identity.on_audio_frame(  # noqa: E731
+                    p, self.tracker.role_of(p), t, frame, voiced
+                )
+            person.feeder = AudioFeeder(self.deps.vad, on_frame=hook)
+        self._speech_events(person, person.feeder.feed(t_ms, pcm))
+
+    def _speech_events(self, person: _Participant, events: list[SpeechEvent]) -> None:
+        role = self.tracker.role_of(person.pid)
+        for ev in events:
+            if ev.kind == "run" and ev.run is not None:
+                person.runs.append(ev.run)
+            if ev.kind == "answer_end" and ev.answer is not None:
+                person.answers.append(ev.answer)
+            if ev.kind == "run" and ev.run is not None and role in ("other", "host"):
+                if person.other is None:
+                    settings = self._rule("other_participant_speech")
+                    if settings is None:
+                        continue
+                    person.other = OtherSpeechRule(
+                        settings.thresholds, person.pid, lambda pid=person.pid: self.tracker.role_of(pid) or "other", self.deps.ids
+                    )
+                self._emit_rule_events(person.other.on_run(ev.run), person)
+            elif ev.kind == "answer_end" and ev.answer is not None and person.pid in self.tracker.analysis_targets():
+                person.pending.append(ev.answer)
+
+    def _settle_answers(self, person: _Participant, force: bool = False) -> None:
+        if not person.pending:
+            return
+        now = self.media_now or 0
+        keep: list[Answer] = []
+        for answer in person.pending:
+            caught_up = person.last_any_t is not None and person.last_any_t >= answer.end_ms
+            if force or caught_up or now - answer.end_ms >= ANSWER_SETTLE_MS:
+                if person.baseline is None:
+                    person.baseline = Baseline()
+                self._ensure_visual(person)
+                samples = list(person.samples)
+                events: list[RuleEvent] = []
+                for rule_id in ("head_turned_while_speaking", "eyes_away_while_speaking", "speech_without_lip_movement"):
+                    rule = person.visual.get(rule_id)
+                    if rule is not None:
+                        events += rule.on_answer(answer, samples, person.baseline)
+                self._emit_rule_events(events, person)
+            else:
+                keep.append(answer)
+        person.pending = keep
+
+    # ── ticks and the end ───────────────────────────────────────────────
+
+    def tick(self, wall_ms: int) -> None:
+        now = self.media_now
+        if now is None:
+            return
+        self._last_tick_media = now
+        self._emit_tracker(self.tracker.tick(now))
+        for person in list(self._people.values()):
+            if person.feeder is not None:
+                self._speech_events(person, person.feeder.advance(now))
+            camera_on = person.cam_last_t is not None and now - person.cam_last_t <= CAMERA_GAP_MS
+            events: list[RuleEvent] = []
+            for rule_id in ("face_absent", "faces_multiple"):
+                rule = person.visual.get(rule_id)
+                if rule is not None:
+                    events += rule.on_tick(now, camera_on)
+            if person.other is not None:
+                events += person.other.on_tick(now)
+            self._emit_rule_events(events, person)
+            self._settle_answers(person)
+        if self._interviewer is not None:
+            for ev in self._interviewer.advance(now):
+                if ev.kind == "run" and ev.run is not None:
+                    self._interviewer_last_run_end = ev.run.end_ms
+                    self._interviewer_runs.append(ev.run)
+        self._emit_identity(self.identity.tick(now))
+        for result in self.after.due(now, self._view()):
+            self._sink(AfterCheckOut(result))
+
+    def finish(self, reason: str = "call_end") -> None:
+        """This socket's analysis ends: flush speech, settle answers, end every open episode with
+        ``measured.ended_by = reason`` (``ENDED_BY_CLOSE``: ``call_end`` only when the call ended)."""
+        now = self.media_now
+        if now is None:
+            if self.capture is not None:
+                self.capture.close()
+            if self.deps.eval_capture is not None:
+                self.deps.eval_capture.close()
+            return
+        for person in list(self._people.values()):
+            if person.feeder is not None:
+                self._speech_events(person, person.feeder.segmenter.flush(now))
+            self._settle_answers(person, force=True)
+            events: list[RuleEvent] = []
+            for rule in person.visual.values():
+                events += rule.close(now, reason)
+            if person.other is not None:
+                events += person.other.close(now, reason)
+            self._emit_rule_events(events, person)
+        if self._unclear is not None:
+            self._end_unclear(now, reason)
+        self._emit_identity(self.identity.finish(now, reason))
+        for result in self.after.due(now, self._view(), final=True):
+            self._sink(AfterCheckOut(result))
+        if self.capture is not None:
+            self.capture.close()
+        if self.deps.eval_capture is not None:
+            self.deps.eval_capture.close()
+
+    # ── after-checks (addendum A6) ──────────────────────────────────────
+
+    def flag_acknowledged(self, detection_id: str, flag8: str) -> None:
+        """The API answered ``POST /flags`` for one of this call's episodes with its flag8."""
+        self.after.ack(detection_id, flag8)
+
+    def interventions_spoken(self, items: tuple[SpokenIntervention, ...]) -> None:
+        self.after.spoken(items)
+
+    def _view(self) -> CallView:
+        def samples(pid: int) -> list[TimedSample]:
+            person = self._people.get(pid)
+            return list(person.samples) if person is not None else []
+
+        def runs(pid: int) -> list[VoicedRun]:
+            person = self._people.get(pid)
+            return list(person.runs) if person is not None else []
+
+        def answers(pid: int) -> list[Answer]:
+            person = self._people.get(pid)
+            return list(person.answers) if person is not None else []
+
+        def others(pid: int) -> list[VoicedRun]:
+            out: list[VoicedRun] = []
+            for p in self._people.values():
+                if p.pid != pid and self.tracker.role_of(p.pid) in ("other", "host"):
+                    out += list(p.runs)
+            return out
+
+        def baseline(pid: int) -> Baseline:
+            person = self._people.get(pid)
+            return person.baseline if person is not None and person.baseline is not None else Baseline()
+
+        def thresholds(rule_id: str) -> Mapping[str, float] | None:
+            settings = self.bind.rules.get(rule_id)
+            return settings.thresholds if settings is not None else None
+
+        multi = self.bind.rules.get("faces_multiple")
+        counter = FacesMultipleRule(multi.thresholds, None, lambda: "candidate", self.deps.ids) if multi is not None else None
+
+        return CallView(
+            samples=samples,
+            runs=runs,
+            answers=answers,
+            interviewer_runs=lambda: list(self._interviewer_runs),
+            others_runs=others,
+            baseline=baseline,
+            identity_checks=self.identity.checks,
+            candidate_id=lambda: self.tracker.candidate_id,
+            thresholds=thresholds,
+            count_faces=(lambda ts: counter.count(ts.sample)) if counter is not None else (lambda ts: ts.faces_in_view),
+        )
+
+    # ── identity (task B2) ──────────────────────────────────────────────
+
+    def _emit_identity(self, outputs: list[object]) -> None:
+        for out in outputs:
+            if isinstance(out, RejoinDecision):
+                self._emit_tracker(self.tracker.decide_rejoin(out.participant_id, out.decided_by, out.t_ms))
+            elif isinstance(out, RuleEvent):
+                pid = out.episode.participant_id
+                person = self._people.get(pid) if pid is not None else None
+                self._emit_rule_events([out], person)
+
+    # ── outputs ─────────────────────────────────────────────────────────
+
+    def _emit_tracker(self, outputs: list[object]) -> None:
+        for out in outputs:
+            if isinstance(out, MapWrite):
+                self._sink(MapOut(out))
+                if self.capture is not None:
+                    self.capture.role(out.participant_id, out.role, out.at_ms)
+                if out.role == "candidate":
+                    self.identity.set_candidate(out.participant_id, out.at_ms)
+                elif out.role == "provisional":
+                    self.identity.add_provisional(out.participant_id, out.at_ms)
+                else:
+                    self.identity.drop_provisional(out.participant_id)
+            elif isinstance(out, UnclearChange):
+                if out.kind == "start":
+                    self._start_unclear(out)
+                else:
+                    self._end_unclear(out.t_ms)
+            elif isinstance(out, Reclassified):
+                # H1: an "other" may be the candidate's rejoin: what was raised for it as an other
+                # (another voice on the call) ends here; it is now analysed as provisional
+                person = self._people.get(out.participant_id)
+                if person is not None and person.other is not None:
+                    self._emit_rule_events(person.other.close(out.t_ms, "reclassified"), person)
+                    person.other = None
+            elif isinstance(out, BotCorrection):
+                # H2: the "candidate" was the bot itself: drop its state and enrol again
+                self._drop_person(out.participant_id, out.t_ms, "not_candidate")
+                self._emit_identity(self.identity.reset_candidate(out.t_ms))
+
+    def _drop_person(self, pid: int, t_ms: int, reason: str) -> None:
+        person = self._people.pop(pid, None)
+        if person is None:
+            return
+        events: list[RuleEvent] = []
+        for rule in person.visual.values():
+            events += rule.close(t_ms, reason)
+        if person.other is not None:
+            events += person.other.close(t_ms, reason)
+        self._emit_rule_events(events, person)
+
+    def _start_unclear(self, change: UnclearChange) -> None:
+        settings = self._rule("candidate_unclear")
+        if settings is None or self._unclear is not None or not self._allow("candidate_unclear"):
+            return
+        ep = Episode(
+            self.deps.ids(),
+            "candidate_unclear",
+            None,  # ruling R2: nobody can be named, so the flag carries no participant
+            "provisional",
+            change.t_ms,
+            None,
+            {"humans": change.humans, "guests": change.guests},
+        )
+        self._unclear = ep
+        self._sink(FlagOut("start", ep, settings))
+
+    def _end_unclear(self, t_ms: int, reason: str | None = None) -> None:
+        ep = self._unclear
+        settings = self._rule("candidate_unclear") or self.bind.rules.get("candidate_unclear")
+        self._unclear = None
+        if ep is None or settings is None:
+            return
+        ep.ended_ms = max(t_ms, ep.started_ms)
+        ep.measured = {**ep.measured, "duration_s": round((ep.ended_ms - ep.started_ms) / 1000, 1)}
+        if reason is not None:
+            ep.measured["ended_by"] = reason
+        self._sink(FlagOut("end", ep, settings))
+
+    def _allow(self, rule_id: str) -> bool:
+        count = self._episodes.get(rule_id, 0)
+        if count >= MAX_EPISODES_PER_RULE:
+            self._capped.add(rule_id)
+            return False
+        self._episodes[rule_id] = count + 1
+        return True
+
+    def _emit_rule_events(self, events: list[RuleEvent], person: _Participant | None) -> None:
+        for ev in events:
+            ep = ev.episode
+            settings = self.bind.rules.get(ep.rule_id)
+            if settings is None:
+                continue
+            if ev.kind in ("start", "complete"):
+                if not self._allow(ep.rule_id):
+                    ep.suppressed = True
+                    continue
+                self.after.track(ep.detection_id, ep.rule_id, ep.participant_id, ep.started_ms)
+            elif ep.suppressed:
+                continue
+            self._sink(FlagOut(ev.kind, ep, settings))
+            if ep.rule_id in STILL_RULE_IDS and person is not None:
+                if ev.kind == "start":
+                    picks = [p for p in person.ring.pick(ep.started_ms, None) if p[0] == 1]
+                elif ev.kind == "end":
+                    picks = [p for p in person.ring.pick(ep.started_ms, ep.ended_ms) if p[0] in (2, 3)]
+                else:
+                    picks = person.ring.pick(ep.started_ms, ep.ended_ms)
+                for n, still in picks:
+                    self._sink(StillOut(ep.detection_id, n, still.jpeg))
+
+    # ── health ──────────────────────────────────────────────────────────
+
+    def enrol_words(self) -> tuple[str, str]:
+        """(face_enrol, voice_enrol) for health 3.7; ``off`` without video for the face."""
+        face, voice = self.identity.enrol_words()
+        return (face if self.bind.video else "off"), voice
+
+    def health_fields(self) -> dict[str, int]:
+        decode_errors = sum(s.decoder.errors for p in self._people.values() for s in p.streams.values())
+        speech_ms = 0
+        for pid in self.tracker.analysis_targets() | ({self.tracker.candidate_id} if self.tracker.candidate_id is not None else set()):
+            person = self._people.get(pid)
+            if person is not None and person.feeder is not None:
+                speech_ms += person.feeder.segmenter.voiced_ms_total
+        fields = {
+            "frames_decoded": self.frames_decoded,
+            "frames_analysed": self.frames_analysed,
+            "frames_skipped": self.frames_skipped,
+            "decode_errors": decode_errors,
+            "max_gap_s": int(self.max_gap_ms // 1000),
+            "lag_p95_ms": int(self.lags.pct(0.95)),
+            "speech_s": int(speech_ms // 1000),
+            "candidate_ambiguous_s": int(self.tracker.ambiguous_ms // 1000),
+            "busy_ms": int(self.busy_ms + self.identity.busy_ms),
+        }
+        fields.update(self.resolution.fields())
+        if self.first_live_frame_ms is not None:
+            fields["first_live_frame_abs_ms"] = int(self.first_live_frame_ms)
+        return {k: max(0, int(v)) for k, v in fields.items()}

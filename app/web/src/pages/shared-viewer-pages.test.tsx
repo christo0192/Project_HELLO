@@ -326,6 +326,17 @@ describe('the R1 review for a shared viewer', () => {
     expectOnlyLinksBetweenTheTwoShapes();
   });
 
+  it('M044: never asks for integrity observations, and an Integrity link opens Overview with four tabs', async () => {
+    openReview('?tab=integrity');
+    await screen.findByRole('tablist', { name: 'R1 review sections' });
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Overview', 'Briefing', 'Resume', 'Recording']);
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(h.calls).toContain('getMe'));
+    expect(h.calls.filter((name) => /integrity/i.test(name))).toEqual([]);
+    expect(screen.queryByText(/Integrity check|integrity/i)).not.toBeInTheDocument();
+    expect(document.querySelector('[data-review-announcer]')).toBeNull();
+  });
+
   it('a refused review is "not available" with no way back to the staff list', async () => {
     h.impl.set('getR1Review', () => Promise.reject(Object.assign(new Error('forbidden'), { status: 403 })));
     openReview();
