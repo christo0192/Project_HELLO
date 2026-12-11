@@ -176,7 +176,10 @@ class ApiClient:
     # ── presigned upload ───────────────────────────────────────────────
 
     async def put_object(self, url: str, headers: Mapping[str, Any], data: bytes, allowed_hosts: frozenset[str]) -> str:
-        """Upload to a presigned URL. Returns ok | refused | transient (never the URL)."""
+        """Upload to a presigned URL. Returns ok | refused | transient (never the URL).
+
+        A 4xx answer (except 408 and 429) is ``refused``; a 5xx, 408, 429 or a network error is
+        ``transient``."""
         if not isinstance(url, str) or not upload_url_allowed(url, allowed_hosts):
             return "refused"
         content_type = headers.get("content-type") if isinstance(headers, Mapping) else None
@@ -193,6 +196,8 @@ class ApiClient:
                 await resp.content.read(4096)
                 if 200 <= resp.status < 300:
                     return "ok"
+                if 400 <= resp.status < 500 and resp.status not in (408, 429):
+                    return "refused"  # the store refuses this object: retrying cannot help (H4)
                 return "transient"
         except (TimeoutError, aiohttp.ClientError, OSError):
             return "transient"

@@ -123,6 +123,9 @@ class FakeApi:
         #: still-url answers 409 no_recording
         self.no_recording = False
         self.post_call_dets: set[str] = set()
+        #: the store's answer to every still upload (None = check and accept); PUTs are counted
+        self.put_status: int | None = None
+        self.puts = 0
         self.base_url = ""
         self.changed = asyncio.Event()
 
@@ -145,6 +148,9 @@ class FakeApi:
     async def _put(self, request: web.Request) -> web.Response:
         key = (request.match_info["det"], int(request.match_info["n"]))
         data = await request.read()
+        self.puts += 1
+        if self.put_status is not None:
+            return web.Response(status=self.put_status)
         if request.headers.get("Content-Type") != "image/jpeg" or hashlib.sha256(data).hexdigest() != self.pending_sha.get(key):
             return web.Response(status=400)
         self.stills[key] = data
