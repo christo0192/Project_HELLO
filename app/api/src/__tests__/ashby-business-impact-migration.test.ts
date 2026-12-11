@@ -136,6 +136,9 @@ describe('0140 shape', () => {
       // 0175_r1_integrity_watch_bots.sql (M044 S03) adds r1_integrity_bots, its update-rule trigger and
       // r1_integrity_prewake_mark; it touches nothing this test pins.
       '0175_r1_integrity_watch_bots.sql',
+      // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds one partial index on ashby_progress_runs
+      // and one on job_queue; it changes no table, view or function this read model uses.
+      '0181_m045_reap_and_backfill_indexes.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
