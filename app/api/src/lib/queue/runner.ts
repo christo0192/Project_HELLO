@@ -24,11 +24,73 @@
  * CAS), never from an assumption about how many processes are running. Two
  * runners on two machines are safe by construction; the poll delay is jittered
  * so they do not synchronise into a thundering herd.
+ *
+ * ── M045 S3: DRAIN MODE (design 1J) ───────────────────────────────────
+ * Without `drain` (the default, and every runner built before M045) a tick
+ * claims up to the budget, does not wait for the jobs, and the scheduler then
+ * rests its interval: a slot freed after 1.3 s stays empty for up to 5 s. In
+ * the 656-candidate import of 2026-12-09 the jobs ran for seconds and waited
+ * for minutes to hours.
+ *
+ * With `drain` (the Ashby runner, only under `QUEUE_DRAIN_MODE=on`):
+ *  - every job that settles starts another claim pass at once, so a queue with
+ *    work keeps its slots busy with no rest between jobs; a pass whose claims
+ *    all come back empty starts nothing, and the runner then rests on the
+ *    scheduler's cadence as before;
+ *  - `perQueueConcurrency` caps each queue inside the `concurrency` total;
+ *  - `priority` orders the claims (Ashby: signal, then import, then ingestion,
+ *    then profile, so candidates become visible first); queues in one class
+ *    rotate; a queue not offered a claim for `starvationMs` (30 s) goes first
+ *    at the next free slot, so nothing starves behind a storm;
+ *  - passes are serialized (one claim pass at a time per runner), so the
+ *    budget is checked and spent by one pass only;
+ *  - the admission gate (`shouldClaim`) is asked once per queue per pass,
+ *    exactly as a legacy tick asks it, and a refusal still claims nothing.
  */
 
 import type { Queue } from './index.js';
 import type { QueueJob } from './types.js';
 import { clampDeferSeconds, isValidDeferReason, DEFAULT_DEFER_SECONDS } from './types.js';
+
+// The env-contract checker scans for `process.env.<VAR>` literals.
+const _contractVisibleEnvReads = [process.env.QUEUE_DRAIN_MODE];
+void _contractVisibleEnvReads;
+
+export type QueueDrainMode = 'off' | 'on';
+
+/** `QUEUE_DRAIN_MODE`: exactly `on` (case and space ignored) drains; anything else is `off`. */
+export function queueDrainMode(source: NodeJS.ProcessEnv = process.env): QueueDrainMode {
+  return (source.QUEUE_DRAIN_MODE ?? '').trim().toLowerCase() === 'on' ? 'on' : 'off';
+}
+
+/** Default starvation bound of drain mode (ms). */
+export const DEFAULT_DRAIN_STARVATION_MS = 30_000;
+
+export interface QueueDrainOptions {
+  /** Queue name → in-flight cap inside the total. Missing or invalid → the total. */
+  perQueueConcurrency?: Readonly<Record<string, number>>;
+  /**
+   * Claim order as priority classes, highest first; queues inside one class
+   * rotate. Handler queues not listed form one last class, in handler order.
+   */
+  priority?: ReadonlyArray<ReadonlyArray<string>>;
+  /** A queue not offered a claim for this long is offered first. Default 30 s. */
+  starvationMs?: number;
+}
+
+/**
+ * The claim-lag bucket logged beside the whole seconds, so a log query can
+ * count claims per band without parsing numbers. Bands in seconds.
+ */
+export function claimLagBucket(lagSec: number): string {
+  if (!Number.isFinite(lagSec) || lagSec < 1) return 'lt_1s';
+  if (lagSec < 5) return 's1_5';
+  if (lagSec < 30) return 's5_30';
+  if (lagSec < 120) return 's30_120';
+  if (lagSec < 600) return 'm2_10';
+  if (lagSec < 3_600) return 'm10_60';
+  return 'h1_plus';
+}
 
 /**
  * An explicit, typed request to DEFER this job instead of completing or
@@ -121,13 +183,26 @@ export interface QueueRunnerOptions {
   random?: () => number;
   /** Metadata-only observer. Must never receive payloads or lease tokens. */
   onEvent?: (event: QueueRunnerEvent) => void;
+  /**
+   * M045 S3. Present → drain mode (see the module comment). Absent → the
+   * legacy tick, unchanged.
+   */
+  drain?: QueueDrainOptions;
+  /**
+   * M045 S3. Emit a `claim_lag` event after every claim: whole seconds from
+   * the job's `scheduledAt` (when it became claimable) to the claim. Metadata
+   * only, no id. Makes no extra call.
+   */
+  reportClaimLag?: boolean;
 }
 
 export interface QueueRunnerEvent {
-  kind: 'claimed' | 'completed' | 'deferred' | 'not_admitted' | 'failed' | 'stale_lease' | 'no_handler' | 'poll_error';
+  kind: 'claimed' | 'completed' | 'deferred' | 'not_admitted' | 'failed' | 'stale_lease' | 'no_handler' | 'poll_error' | 'claim_lag';
   queueName: string;
   /** Sanitized stable code only — never a provider message or payload. */
   code?: string;
+  /** `claim_lag` only: whole seconds from claimable to claimed (never negative). */
+  lagSec?: number;
 }
 
 export interface QueueRunnerHandle {
@@ -167,6 +242,16 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
   let peak = 0;
   let isStopped = false;
   const settling = new Set<Promise<void>>();
+  const nowMs = options.now ?? Date.now;
+
+  /** M045 S3: one `claim_lag` event per claim, when asked for. Never throws. */
+  function reportClaimLag(job: QueueJob<unknown>, queueName: string): void {
+    if (options.reportClaimLag !== true) return;
+    const claimable = Date.parse(job.scheduledAt);
+    if (!Number.isFinite(claimable)) return;
+    const lagSec = Math.max(0, Math.floor((nowMs() - claimable) / 1_000));
+    emit({ kind: 'claim_lag', queueName, lagSec });
+  }
 
   /**
    * Which queue gets FIRST pick on the next tick. Advanced once per tick so the
@@ -263,6 +348,9 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
 
   async function tick(): Promise<number> {
     if (isStopped) return 0;
+    // M045 S3: drain mode has its own pass (below). Without `drain` the legacy
+    // tick that follows runs exactly as before.
+    if (drain) return runDrainPass();
     let processed = 0;
 
     // ── Fair first pick (starvation fix) ──────────────────────────────────
@@ -382,6 +470,7 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
         if (active > peak) peak = active;
         processed += 1;
         emit({ kind: 'claimed', queueName });
+        reportClaimLag(job, queueName);
 
         const p = runJob(job, job.leaseToken).finally(() => { settling.delete(p); });
         settling.add(p);
@@ -434,6 +523,7 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
           if (active > peak) peak = active;
           processed += 1;
           emit({ kind: 'claimed', queueName });
+          reportClaimLag(job, queueName);
           const p = runJob(job, job.leaseToken).finally(() => { settling.delete(p); });
           settling.add(p);
         }
@@ -459,12 +549,155 @@ if (firstPickOffered) firstPickCursor = (firstPick + 1) % queueCount;
     return processed;
   }
 
+  // ═════════════════════════════════════════════════════════════════════
+  // M045 S3: drain mode. Nothing below runs unless `options.drain` is set.
+  // ═════════════════════════════════════════════════════════════════════
+
+  const drain = options.drain;
+  const createdAtMs = drain ? nowMs() : 0;
+  /** In-flight jobs per queue (drain mode's per-queue caps). */
+  const activeByQueue = new Map<string, number>();
+  /** Last time each queue was offered a claim (claimed, came back empty, or refused). */
+  const lastOfferedAt = new Map<string, number>();
+  /** Claim passes in flight (at most one runs at a time; `stop()` awaits them). */
+  const passes = new Set<Promise<number>>();
+  let passChain: Promise<unknown> = Promise.resolve();
+
+  const starvationMs = drain && typeof drain.starvationMs === 'number'
+    && Number.isFinite(drain.starvationMs) && drain.starvationMs > 0
+    ? drain.starvationMs
+    : DEFAULT_DRAIN_STARVATION_MS;
+
+  /** Priority classes resolved once: listed queues that have a handler, then the rest. */
+  const priorityClasses: string[][] = (() => {
+    if (!drain) return [];
+    const known = new Set(queueNames);
+    const seen = new Set<string>();
+    const classes: string[][] = [];
+    for (const cls of drain.priority ?? []) {
+      const members = (cls ?? []).filter((q) => known.has(q) && !seen.has(q));
+      members.forEach((q) => seen.add(q));
+      if (members.length > 0) classes.push(members);
+    }
+    const rest = queueNames.filter((q) => !seen.has(q));
+    if (rest.length > 0) classes.push(rest);
+    return classes;
+  })();
+  const classCursor = priorityClasses.map(() => 0);
+
+  function capFor(queueName: string): number {
+    const raw = drain?.perQueueConcurrency?.[queueName];
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1) return concurrency;
+    return Math.min(raw, concurrency);
+  }
+
+  /** This pass's claim order: starved queues first, then the classes, each rotated. */
+  function drainOrder(): string[] {
+    const ordered: string[] = [];
+    priorityClasses.forEach((cls, i) => {
+      const start = classCursor[i]! % cls.length;
+      for (let k = 0; k < cls.length; k += 1) ordered.push(cls[(start + k) % cls.length]!);
+    });
+    const t = nowMs();
+    const starved = ordered.filter((q) => t - (lastOfferedAt.get(q) ?? createdAtMs) >= starvationMs);
+    return [...starved, ...ordered.filter((q) => !starved.includes(q))];
+  }
+
+  function startDrainJob(queueName: string, job: QueueJob<unknown>, leaseToken: string): void {
+    active += 1;
+    activeByQueue.set(queueName, (activeByQueue.get(queueName) ?? 0) + 1);
+    if (active > peak) peak = active;
+    emit({ kind: 'claimed', queueName });
+    reportClaimLag(job, queueName);
+    const p = runJob(job, leaseToken).finally(() => {
+      settling.delete(p);
+      activeByQueue.set(queueName, Math.max(0, (activeByQueue.get(queueName) ?? 1) - 1));
+      // The slot is free now: claim again at once instead of waiting for the
+      // scheduler's next tick. A pass that finds nothing starts nothing.
+      if (!isStopped) void runDrainPass();
+    });
+    settling.add(p);
+  }
+
+  /** One claim pass over every queue, in drain order. Never throws. */
+  async function drainPassOnce(): Promise<number> {
+    if (isStopped) return 0;
+    let processed = 0;
+    const admitted = new Map<string, boolean>();
+    const offeredClasses = new Set<number>();
+    for (const queueName of drainOrder()) {
+      if (isStopped || active >= concurrency) break;
+      if ((activeByQueue.get(queueName) ?? 0) >= capFor(queueName)) continue;
+      let ok = admitted.get(queueName);
+      if (ok === undefined) {
+        try {
+          ok = options.shouldClaim ? await options.shouldClaim(queueName) : true;
+        } catch {
+          // A gate that cannot answer has not granted permission.
+          ok = false;
+        }
+        admitted.set(queueName, ok);
+        if (!ok) emit({ kind: 'not_admitted', queueName });
+      }
+      lastOfferedAt.set(queueName, nowMs());
+      const classIndex = priorityClasses.findIndex((cls) => cls.includes(queueName));
+      if (classIndex >= 0) offeredClasses.add(classIndex);
+      if (!ok) continue;
+      while (!isStopped && active < concurrency && (activeByQueue.get(queueName) ?? 0) < capFor(queueName)) {
+        let job: QueueJob<unknown> | null;
+        try {
+          job = await options.queue.claim(queueName, {
+            leaseSeconds: options.leaseSeconds,
+            owner: options.owner,
+          });
+        } catch {
+          emit({ kind: 'poll_error', queueName, code: 'claim_error' });
+          break;
+        }
+        if (!job || !job.leaseToken) break;
+        processed += 1;
+        startDrainJob(queueName, job, job.leaseToken);
+      }
+    }
+    // Rotate inside every class that was offered this pass.
+    for (const i of offeredClasses) classCursor[i] = (classCursor[i]! + 1) % priorityClasses[i]!.length;
+    return processed;
+  }
+
+  /**
+   * Serialize passes: the budget is read and spent by one pass at a time. And
+   * coalesce them: while a pass is QUEUED (not started), every further request
+   * joins it, because it has not looked yet and will see every slot freed in
+   * the meantime. So a burst of settles costs one pass, not one each, and when
+   * the backlog runs out the drain ends with at most one or two empty claims.
+   */
+  let queuedPass: Promise<number> | null = null;
+  function runDrainPass(): Promise<number> {
+    if (queuedPass) return queuedPass;
+    const start = (): Promise<number> => {
+      queuedPass = null;
+      return drainPassOnce();
+    };
+    const run = passChain.then(start, start).catch(() => 0);
+    queuedPass = run;
+    passChain = run;
+    passes.add(run);
+    void run.finally(() => { passes.delete(run); });
+    return run;
+  }
+
   async function stop(): Promise<void> {
     isStopped = true;
+    // Drain mode: a claim pass may be awaiting a claim; let it land (and its
+    // job join `settling`) before awaiting the handlers.
+    while (passes.size > 0) {
+      await Promise.allSettled([...passes]);
+    }
     // Await a snapshot, then re-check: a handler settling can never start new
     // work (isStopped is already true), so one extra drain pass is sufficient.
     while (settling.size > 0) {
       await Promise.allSettled([...settling]);
+      while (passes.size > 0) await Promise.allSettled([...passes]);
     }
   }
 
