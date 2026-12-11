@@ -130,6 +130,8 @@ class _Stream:
     slot: LatestSlot = field(default_factory=LatestSlot)
     last_t: int | None = None
     frames: int = 0
+    #: M8: not an analysis target right now; the decoder waits for the next IDR when it becomes one
+    paused: bool = False
 
 
 class _Participant:
@@ -197,6 +199,8 @@ class CallPipeline:
         self.frames_decoded = 0
         self.frames_analysed = 0
         self.frames_skipped = 0
+        #: M8: video messages of people who are not analysis targets (never decoded)
+        self.frames_not_watched = 0
         self.max_gap_ms = 0
         self.lags = Percentiles()
         self.resolution = ResolutionStats()
@@ -342,8 +346,17 @@ class CallPipeline:
         targets = self.tracker.analysis_targets()
         if kind == "screenshare":
             person.share_frame_t = t_ms
-            if person.pid not in targets:
-                return  # only the candidate's share is decoded (resolution report)
+        if person.pid not in targets:
+            # M8: only analysis targets are decoded (and captured); anyone else's camera costs no
+            # base64 decode, no H.264 decode and no memory. Decoding restarts at the next IDR when
+            # the person becomes a target.
+            paused = person.streams.get(kind)
+            if paused is not None and not paused.paused:
+                paused.decoder.resync()
+                paused.slot.take()
+                paused.paused = True
+            self.frames_not_watched += 1
+            return
         data = self._buffer(inner)
         if data is None:
             self.invalid_messages += 1
@@ -354,23 +367,23 @@ class CallPipeline:
         if stream is None:
             stream = _Stream(self.deps.decoder_factory())
             person.streams[kind] = stream
+        stream.paused = False
         frames = stream.decoder.decode(data, t_ms)
         for frame in frames:
             self.frames_decoded += 1
             stream.frames += 1
-            if stream.last_t is not None and person.pid in targets and kind == "webcam":
+            if stream.last_t is not None and kind == "webcam":
                 self.max_gap_ms = max(self.max_gap_ms, frame.t_ms - stream.last_t)
             stream.last_t = frame.t_ms
             stream.slot.put(frame)
-            if person.pid in targets:
-                self.resolution.add(f"{person.pid}:{kind}", kind, frame.height, frame.t_ms)
-                if kind == "webcam":
-                    person.cam_last_t = frame.t_ms
-                    if self.first_live_frame_ms is None:
-                        self.first_live_frame_ms = frame.t_ms
-                    if self.deps.still_encoder is not None and person.ring.due(frame.t_ms):
-                        person.ring.add(frame.t_ms, self.deps.still_encoder.encode(frame))
-        if kind == "webcam" and person.pid in targets:
+            self.resolution.add(f"{person.pid}:{kind}", kind, frame.height, frame.t_ms)
+            if kind == "webcam":
+                person.cam_last_t = frame.t_ms
+                if self.first_live_frame_ms is None:
+                    self.first_live_frame_ms = frame.t_ms
+                if self.deps.still_encoder is not None and person.ring.due(frame.t_ms):
+                    person.ring.add(frame.t_ms, self.deps.still_encoder.encode(frame))
+        if kind == "webcam":
             self._sample(person, stream, wall_ms)
 
     def drop_video_backlog(self, pid: int, kind: str, dropped: int) -> None:

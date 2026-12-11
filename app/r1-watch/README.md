@@ -345,6 +345,32 @@ at a time per machine (`max 8 queued`), keep their answer 24 h in memory, and ho
 while queued or running. A machine stop forgets them: `GET` then answers 404 and the API starts a
 new job with a new id. Every failure is a closed word in `error`.
 
+## Memory for 12 calls (task B4, M4)
+
+The machine has 4096 MB (`fly.toml`) and takes at most 12 Recall sockets. Bounds per call, from the
+constants in the code (MiB):
+
+| Item | Bound | Where |
+|---|---|---|
+| inbound backlog (past 12 video is dropped, past 20 everything) | 20 | `session.QUEUE_HARD_BYTES` |
+| one websocket message being received + its base64 decode | 4 + 3 | `max_message_bytes`, `pipeline.MAX_B64_CHARS` |
+| H.264 decoder of each WATCHED camera (720p, references + threads; estimate) | 25 | FFmpeg (M8: nobody else is decoded) |
+| latest-frame slot of each watched camera (720p) | 3 | `LatestSlot` (one frame) |
+| still ring of each watched camera | 8 | `stills.RING_MAX_BYTES` |
+| still upload queue | 4 | `outbox.MAX_STILL_BYTES` |
+| flag queue (1000 ops of at most ~2 KB, no JPEG) | 2 | `outbox max_ops` |
+| samples, answers, voice windows, templates (estimate) | 6 | `pipeline`, `identity` deques |
+
+One watched camera (the normal case): 20 + 7 + 25 + 3 + 8 + 4 + 2 + 6 = **75 MiB a call**; 12 calls
+= **900 MiB**. Each further watched camera (only while the candidate is unclear) adds 36 MiB. Process
+baseline (an estimate: 229 MB measured with MediaPipe loaded, plus the 260 MB recognition model and
+the speaker model in ONNX Runtime, plus two face workers): about 1000 MiB. One post-call or compose
+job: about 230 MiB more (measured, flat with call length). Total about **2.1 GB of 4 GB**, so 12 calls
+with two extra watched cameras each (+860 MiB) still fit. Past the soft bound the event loop never
+parses a message: `session.peek_event` and `peek_video_stream` classify it by a bounded scan, and
+`slow_classify` counts the messages the scan could not read (expected 0). Stills are JPEG-encoded
+once a second per watched camera without `optimize`. `tests/test_b4_memory.py` checks the bounds.
+
 ## Why aiohttp
 
 One maintained library (aio-libs, Apache-2.0) covers everything the service needs: HTTP routes

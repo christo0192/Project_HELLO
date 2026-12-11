@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -37,8 +38,33 @@ from .log import StructuredLogger
 from .outbox import FlagOutbox, Op
 from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, StillOut
 
-QUEUE_SOFT_BYTES = 48 * 1024 * 1024
-QUEUE_HARD_BYTES = 96 * 1024 * 1024
+#: Inbound backlog per call (task B4, M4; README "Memory"). Past the soft bound video frames are
+#: dropped (the decoder waits for the next key frame); past the hard bound everything is.
+QUEUE_SOFT_BYTES = 12 * 1024 * 1024
+QUEUE_HARD_BYTES = 20 * 1024 * 1024
+VIDEO_EVENT = "video_separate_h264.data"
+_EVENT_RE = re.compile(r'"event"\s*:\s*"([A-Za-z0-9_.]{1,64})"')
+_PID_RE = re.compile(r'"participant"\s*:\s*\{\s*"id"\s*:\s*(\d{1,12})[,}\s]')
+_TYPE_RE = re.compile(r'"type"\s*:\s*"(webcam|screenshare)"')
+
+
+def peek_event(text: str) -> str | None:
+    """The message's ``event`` word from its first 256 characters, without parsing the message
+    (Recall sends ``event`` first). None when it is not there."""
+    m = _EVENT_RE.search(text, 0, 256)
+    return m.group(1) if m else None
+
+
+def peek_video_stream(text: str) -> tuple[int, str] | None:
+    """(participant id, webcam | screenshare) of a video message by a scan, not a parse; None when
+    either cannot be read unambiguously (the caller then parses)."""
+    pids = {int(m.group(1)) for m in _PID_RE.finditer(text)}
+    kinds = {m.group(1) for m in _TYPE_RE.finditer(text)}
+    if len(pids) != 1 or len(kinds) != 1:
+        return None
+    return next(iter(pids)), next(iter(kinds))
+
+
 TICK_MS = 200
 FINISH_BACKLOG_S = 10.0
 
@@ -140,6 +166,8 @@ class LiveSession:
         self.status = "bound"
         self.stale = False
         self.backpressure_drops = 0
+        #: messages past the soft bound the scan could not classify (parsed instead; expected 0)
+        self.slow_classify = 0
         self.messages = 0
         self._closing = False
 
@@ -203,25 +231,42 @@ class LiveSession:
         if self._inbound.bytes + size <= QUEUE_SOFT_BYTES:
             self._inbound.put("raw", text, size)
             return
+        # M4: past the soft bound, classify by a bounded scan, never a full parse on the event loop
+        event = peek_event(text)
+        if event == VIDEO_EVENT:
+            stream = peek_video_stream(text)
+            if stream is not None:
+                self._video_dropped(stream[0], stream[1])
+                return
+        elif event is not None:
+            if self._inbound.bytes + size <= QUEUE_HARD_BYTES:
+                self._inbound.put("raw", text, size)
+            else:
+                self.backpressure_drops += 1
+            return
+        self.slow_classify += 1
         try:
             msg = json.loads(text)
         except ValueError:
             return
-        if isinstance(msg, dict) and msg.get("event") == "video_separate_h264.data":
+        if isinstance(msg, dict) and msg.get("event") == VIDEO_EVENT:
             inner = ((msg.get("data") or {}).get("data") or {}) if isinstance(msg.get("data"), dict) else {}
             participant = inner.get("participant") if isinstance(inner, dict) else None
             pid = participant.get("id") if isinstance(participant, dict) else None
             kind = inner.get("type") if isinstance(inner, dict) else None
-            self.backpressure_drops += 1
-            if self.backpressure_drops % 100 == 1:
-                self._log.warn("r1_watch_backpressure", drops=self.backpressure_drops)
-            if isinstance(pid, int) and kind in ("webcam", "screenshare"):
-                self._inbound.put("drop", (pid, kind), 0)
+            self._video_dropped(pid, kind)
             return
         if self._inbound.bytes + size <= QUEUE_HARD_BYTES:
             self._inbound.put("parsed", msg, size)
         else:
             self.backpressure_drops += 1
+
+    def _video_dropped(self, pid: Any, kind: Any) -> None:
+        self.backpressure_drops += 1
+        if self.backpressure_drops % 100 == 1:
+            self._log.warn("r1_watch_backpressure", drops=self.backpressure_drops)
+        if isinstance(pid, int) and not isinstance(pid, bool) and kind in ("webcam", "screenshare"):
+            self._inbound.put("drop", (pid, kind), 0)
 
     # ── worker thread ───────────────────────────────────────────────────
 
