@@ -19,9 +19,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CandidateScope } from './candidate-scope.js';
 import { createLogger } from './logger.js';
-import { impactSource, loadImpactFactsConfig, type ImpactSource } from './impact-facts/config.js';
-import { ensureImpactFactsFresh, type FreshnessOutcome } from './impact-facts/refresher.js';
-import { createImpactFactsStore } from './impact-facts/store.js';
+import { impactSource, type ImpactSource } from './impact-facts/config.js';
+import { sharedImpactFacts, type GateOutcome } from './impact-facts/gate.js';
 
 // ── Vocabulary (the contract's keys) ─────────────────────────────────────
 
@@ -100,16 +99,17 @@ function asAnswer(fn: string, data: unknown): ImpactRpcAnswer {
 /**
  * M045 S12: where the two reads come from (IMPACT_SOURCE, lib/impact-facts/config.ts).
  *   `view`  (default) the 0140 functions, called exactly as before; no other database request.
- *   `facts` first the read repair (lib/impact-facts/refresher.ts); when it leaves nothing pending,
- *           the 0190 `_v2` functions over the stored facts with the SAME arguments, else the 0140
- *           functions (logged as a count). The answer has the same shape either way, so the route,
- *           its shaping and its audit rows are unchanged.
+ *   `facts` the process's gate (lib/impact-facts/gate.ts): when the database is fully armed and the
+ *           shared read repair leaves nothing pending within the deadline, the 0190 `_v2` functions
+ *           over the stored facts with the SAME arguments; otherwise the 0140 functions. The answer
+ *           has the same shape either way, so the route, its shaping and its audit rows are
+ *           unchanged.
  */
 export interface ImpactSourceOptions {
   /** Read per call (tests pin it). Default: IMPACT_SOURCE from the environment. */
   source?: () => ImpactSource;
-  /** The read repair; `ready` means the stored facts may be read. Default: impact_facts_refresh. */
-  freshen?: () => Promise<FreshnessOutcome>;
+  /** The gate; `ready` means the stored facts may be read. Default: the process's shared gate. */
+  freshen?: () => Promise<GateOutcome>;
 }
 
 const impactLog = createLogger('impact');
@@ -122,23 +122,21 @@ export function createSupabaseImpactStore(client: SupabaseClient, options: Impac
     return asAnswer(fn, data);
   };
   const source = options.source ?? (() => impactSource());
-  const freshen = options.freshen ?? (() => {
-    const config = loadImpactFactsConfig();
-    return ensureImpactFactsFresh(createImpactFactsStore(client), {
-      budgetMs: config.readRepairMs,
-      batchSize: config.batchSize,
-      busyRetryMs: config.busyRetryMs,
-    });
-  });
+  const freshen = options.freshen ?? (() => sharedImpactFacts(client).gate.check());
   /** The function to call: the 0140 one, or its 0190 `_v2` copy when the stored facts are current. */
   const pick = async (fn: 'impact_summary' | 'impact_candidates'): Promise<string> => {
     if (source() !== 'facts') return fn;
-    const fresh = await freshen();
+    let fresh: GateOutcome;
+    try {
+      fresh = await freshen();
+    } catch {
+      fresh = { ready: false, reason: 'error' };
+    }
     if (fresh.ready) return `${fn}_v2`;
-    impactLog.warn('unknown_event', {
-      error_category: 'impact_facts_fallback',
-      error_type: fresh.pending === null ? 'pending_unknown' : `pending:${fresh.pending}`,
-    });
+    // Not armed is logged once per change of state by the armed cache; anything else per read.
+    if (fresh.reason !== 'not_armed') {
+      impactLog.warn('unknown_event', { error_category: 'impact_facts_fallback', error_type: fresh.reason });
+    }
     return fn;
   };
   return {

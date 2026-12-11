@@ -6,19 +6,21 @@
  *   view   (the default; also empty or unset): the impact routes call impact_summary and
  *          impact_candidates over the view exactly as before. Nothing of the read model runs: no
  *          refresh lane, no read repair, no database request of any kind from this module.
- *   facts  the routes first repair the stored facts (impact_facts_refresh, at most
- *          IMPACT_READ_REPAIR_MS) and, when no mark is left pending, answer from impact_summary_v2 /
- *          impact_candidates_v2 over the stored facts; when marks are still pending they answer from
- *          the view, exactly as in `view` (the answer is never stale). A refresh lane on the
- *          candidate-facts scheduler keeps the backlog small.
+ *   facts  the routes answer from impact_summary_v2 / impact_candidates_v2 over the stored facts ONLY
+ *          when the database is fully ARMED (impact_facts_armed() = 'all', read at most once a
+ *          minute) AND the read repair (claim + apply passes, at most IMPACT_READ_REPAIR_MS) leaves
+ *          no mark pending; otherwise from the view, exactly as in `view`. Unarmed, `facts` is `view`
+ *          plus that one cached read a minute (and one log line per change of the armed state). A
+ *          lane on the candidate-facts scheduler keeps the backlog small and runs the hourly drift
+ *          check, only while armed.
  *   Any other value is `view`, with ONE warn line per process (`impact_source_unrecognised`).
- * Turn `facts` on only after scripts/impact-facts-warm.ts has drained every mark and
- * scripts/impact-facts-compare.ts reports zero missing, extra and mismatched rows. Way back: set it
- * to `view` (or unset it) and restart; the stored facts and marks are left as they are.
+ * Switch-on (scripts/impact-facts-warm.ts): arm (when no call is live) -> warm -> compare must be ok
+ * -> IMPACT_SOURCE=facts. Way back: IMPACT_SOURCE=view, restart, then disarm (drops the triggers,
+ * deletes the facts and the marks). Leaving it armed for more than a short test means disarm.
  *
- * IMPACT_READ_REPAIR_MS: how long an impact read in `facts` mode may spend refreshing marks before it
- * answers. A whole number of ms in 0..5000, default 1000; 0 turns the repair off (the read then
- * answers from the facts only when nothing is pending, else from the view).
+ * IMPACT_READ_REPAIR_MS: the deadline of an impact read's repair in `facts` mode. A whole number of
+ * ms in 0..5000, default 1000; at the deadline the read answers from the view (a pass in flight may
+ * finish in the background). 0: no repair; the facts are read only when nothing is pending.
  */
 import { createLogger } from '../logger.js';
 
@@ -71,8 +73,10 @@ export interface ImpactFactsConfig {
   source: ImpactSource;
   /** Read repair budget per impact read (ms). 0 = off. */
   readRepairMs: number;
-  /** Marks claimed per refresh pass (lane and read repair). */
-  batchSize: number;
+  /** Applications recomputed per pass at most (impact_facts_claim's max_links). */
+  maxLinks: number;
+  /** A claim's lease (s): an apply that never finishes is recorded as a failure after it. */
+  leaseSeconds: number;
   /** Lane cadence while it finds work (ms). */
   refreshIntervalMs: number;
   /**
@@ -81,8 +85,15 @@ export interface ImpactFactsConfig {
    * meanwhile, so this only bounds how large the backlog can grow between page views.
    */
   idleCheckMs: number;
-  /** Read repair: how long to wait before asking again while another refresh holds the lock (ms). */
+  /** How long the armed state is cached per process (ms). */
+  armedCacheMs: number;
+  /** Read repair: wait this long (plus jitter up to busyRetryJitterMs) while another claim is live. */
   busyRetryMs: number;
+  busyRetryJitterMs: number;
+  /** The lane's drift check (impact_facts_mark_drift) runs at most this often while armed (ms). */
+  driftEveryMs: number;
+  /** At most this many drifted applications are marked per drift check. */
+  driftLimit: number;
 }
 
 /** The current configuration, read from the environment at the moment of the call. */
@@ -90,9 +101,14 @@ export function loadImpactFactsConfig(): ImpactFactsConfig {
   return {
     source: impactSource(process.env.IMPACT_SOURCE),
     readRepairMs: parseImpactReadRepairMs(process.env.IMPACT_READ_REPAIR_MS),
-    batchSize: 200,
+    maxLinks: 200,
+    leaseSeconds: 60,
     refreshIntervalMs: 2_000,
     idleCheckMs: 300_000,
-    busyRetryMs: 25,
+    armedCacheMs: 60_000,
+    busyRetryMs: 150,
+    busyRetryJitterMs: 100,
+    driftEveryMs: 3_600_000,
+    driftLimit: 10_000,
   };
 }

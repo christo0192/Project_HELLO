@@ -36,8 +36,9 @@ import { refreshOnce, type RefresherDeps } from './refresher.js';
 import type { ComputeResult } from './compute.js';
 // M045 S12: the Business impact read model's lane runs on this scheduler (IMPACT_SOURCE=facts only).
 import { loadImpactFactsConfig, type ImpactFactsConfig } from '../impact-facts/config.js';
-import { createImpactFactsStore, type ImpactFactsStore } from '../impact-facts/store.js';
+import type { ImpactFactsStore } from '../impact-facts/store.js';
 import { createImpactFactsLane } from '../impact-facts/refresher.js';
+import { createImpactFactsShared, sharedImpactFacts } from '../impact-facts/gate.js';
 
 export interface CandidateFactsRuntimeOptions {
   client?: SupabaseClient;
@@ -155,13 +156,22 @@ export function createCandidateFactsRuntime(options: CandidateFactsRuntimeOption
     }
   };
 
-  // M045 S12: the impact lane. The refresh runs in SQL (impact_facts_refresh, single-flight), so the
-  // lane only paces it: every 2 s while it finds work, and idle at most one request per 5 minutes.
-  const impactTick = impactOn
-    ? createImpactFactsLane(
-      options.impactStore ?? createImpactFactsStore(options.client ?? (supabase as unknown as SupabaseClient)),
-      { batchSize: impactConfig.batchSize, idleCheckMs: impactConfig.idleCheckMs, now },
-    )
+  // M045 S12: the impact lane. The refresh runs in SQL (impact_facts_claim + _apply, single-flight),
+  // so the lane only paces it: every 2 s while it finds work, idle at most one request per 5 minutes,
+  // the drift check hourly, and nothing at all while the database is not fully armed.
+  // The lane asks nothing while the database is not fully armed (the process's shared armed cache).
+  const impactShared = !impactOn ? null : options.impactStore
+    ? createImpactFactsShared(options.impactStore, impactConfig)
+    : sharedImpactFacts(options.client ?? (supabase as unknown as SupabaseClient));
+  const impactTick = impactShared
+    ? createImpactFactsLane(impactShared.store, impactShared.armed, {
+      maxLinks: impactConfig.maxLinks,
+      leaseSeconds: impactConfig.leaseSeconds,
+      idleCheckMs: impactConfig.idleCheckMs,
+      driftEveryMs: impactConfig.driftEveryMs,
+      driftLimit: impactConfig.driftLimit,
+      now,
+    })
     : null;
 
   const scheduler = createLoopScheduler({

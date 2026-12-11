@@ -15,9 +15,10 @@
  *              changed) so the next refresh rewrites it; then run scripts/impact-facts-warm.ts and
  *              compare again
  *
- * Prints ONE JSON object: view_rows, facts_rows, missing, extra, mismatched_rows, columns (mismatches
- * per column name), pending_marks, ok (missing, extra and mismatched_rows all 0), and with --repair
- * `marked`. One full evaluation of the view (what one Business impact page view costs today).
+ * Prints ONE JSON object: armed, view_rows, facts_rows, missing, extra, mismatched_rows, columns
+ * (mismatches per column name), pending_marks, ok (armed 'all' and missing, extra and mismatched_rows
+ * all 0), and with --repair `repair` (drifted, marked; refused with not_armed on an unarmed database).
+ * One full evaluation of the view (what one Business impact page view costs today).
  *
  * A mismatch while marks are pending is expected (the change is waiting for its refresh): drain
  * first (impact-facts-warm), then compare. A mismatch with nothing pending is a missed mark: repair it
@@ -40,7 +41,7 @@ export function parseCompareArgs(argv: readonly string[]): { repair: boolean } |
 
 /** True when the comparison found nothing missing, extra or different. */
 export function compareIsClean(r: Record<string, unknown>): boolean {
-  return r.missing === 0 && r.extra === 0 && r.mismatched_rows === 0;
+  return r.armed === 'all' && r.missing === 0 && r.extra === 0 && r.mismatched_rows === 0;
 }
 
 async function main(): Promise<void> {
@@ -52,7 +53,7 @@ async function main(): Promise<void> {
   const store = createImpactFactsStore(supabase as unknown as SupabaseClient);
   const r = await store.compare();
   const out: Record<string, unknown> = { ...r, ok: compareIsClean(r) };
-  if (args.repair) out.marked = await store.markDrift();
+  if (args.repair) out.repair = await store.markDrift(100_000);
   process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
