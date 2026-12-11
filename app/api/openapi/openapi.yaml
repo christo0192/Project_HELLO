@@ -957,7 +957,7 @@ paths:
       tags: [r1]
       operationId: recordR1IntegrityFlag
       summary: Store one integrity observation and decide Lexy's ask (watcher bearer; idempotent on detection_id)
-      description: 'Same rules as bind. Answers {flag_id, flag8, lexy}; lexy is none, asked, log_only, push_failed, stale, capped or phase_blocked. A flag never changes a status, a score or a verdict. 409 erased (the attempt''s recording is erased or asked to be), stale_epoch, no_session (the booking''s attempt is not bound yet) or unknown_job (a post-call flag whose job_id is not a registered, running post-call job of this booking, ruling R15). M044 A4: a post-call flag (origin post_call, epoch 0, job_id) never asks Lexy (lexy none), may carry no participant_id (ruling R21), and is reconciled with the live flags: the same rule overlapping or within 10 s of a live flag is one episode (that flag is linked once and confirmed and its id is answered); a post-call-only episode is a new post_call flag; the same detection again answers the same flag.'
+      description: 'Same rules as bind. Answers {flag_id, flag8, lexy}; lexy is none, asked, log_only, push_failed, stale, capped or phase_blocked. A flag never changes a status, a score or a verdict. 409 erased (the attempt''s recording is erased or asked to be), stale_epoch, no_session (the booking''s attempt is not bound yet) or unknown_job (a post-call flag whose job_id is not a registered, running post-call job of this booking, ruling R15). Contracts 1.6 R29: a measured.ended_by, when present, must be one of the closed list (see flags/end), else 400 field measured. M044 A4: a post-call flag (origin post_call, epoch 0, job_id) never asks Lexy (lexy none), may carry no participant_id (ruling R21), and is reconciled with the live flags: the same rule overlapping or within 10 s of a live flag is one episode (that flag is linked once and confirmed and its id is answered); a post-call-only episode is a new post_call flag; the same detection again answers the same flag.'
       responses:
         '200': { description: The stored flag and Lexy's decision. }
         '400': { description: invalid_request. }
@@ -968,7 +968,7 @@ paths:
       tags: [r1]
       operationId: endR1IntegrityFlag
       summary: End an open observation (watcher bearer; ending twice is a no-op)
-      description: 'Same rules as bind. Answers {"lexy":"cleared"} when Lexy had been asked and the clear reached the bridge, else {"lexy":"none"}.'
+      description: 'Same rules as bind. Answers {"lexy":"cleared"} when Lexy had been asked and the clear reached the bridge, else {"lexy":"none"}. Contracts 1.6 R29: measured.ended_by is optional; when present it must be one of call_end, socket_lost, superseded, shutdown, reclassified, not_candidate, face_back, camera_off, single_face, face_gone, quiet, voice_matches, face_matches (the watcher README''s list), else 400 field measured and nothing is ended. Contracts 1.6 R27: a socket whose epoch a newer bind raised stays fenced out (409 stale_epoch); its open live flags were already ended by that bind.'
       responses:
         '200': { description: The clear decision. }
         '400': { description: invalid_request. }

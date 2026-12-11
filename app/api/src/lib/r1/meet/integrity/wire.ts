@@ -54,6 +54,26 @@ export const r1IntegrityFlatObject = z
     return Buffer.byteLength(JSON.stringify(value), 'utf8') < 4096;
   });
 
+/**
+ * Contracts 1.6 R29: the closed list of `measured.ended_by` words, copied from the watcher's
+ * app/r1-watch/README.md ("What `measured` carries": the socket-close words of every rule, then each
+ * rule's own). A test reads the README and fails on drift. `ended_by` is optional (several rules end
+ * without one); when present it must be one of these, on `/flags/end` and on a `/flags` body alike.
+ * There is no database column: the word lives inside `measured`.
+ */
+export const R1_INTEGRITY_ENDED_BY = Object.freeze([
+  'call_end', 'socket_lost', 'superseded', 'shutdown', 'reclassified', 'not_candidate',
+  'face_back', 'camera_off', 'single_face', 'face_gone', 'quiet', 'voice_matches', 'face_matches',
+] as const);
+const ENDED_BY: ReadonlySet<string> = new Set(R1_INTEGRITY_ENDED_BY);
+
+/** True when `measured` carries no `ended_by`, or one word of the closed list (R29). */
+export function r1IntegrityEndedByKnown(measured: Record<string, unknown>): boolean {
+  if (!Object.prototype.hasOwnProperty.call(measured, 'ended_by')) return true;
+  const word = measured.ended_by;
+  return typeof word === 'string' && ENDED_BY.has(word);
+}
+
 const ROLE = z.enum(['candidate', 'other', 'host', 'provisional']);
 
 export function r1IntegrityBindSchema() {
@@ -112,13 +132,17 @@ export function r1IntegrityFlagSchema(nowMs: () => number) {
     )
     .refine((value) => value.ended_at === null || Date.parse(value.ended_at) >= Date.parse(value.started_at), {
       path: ['ended_at'],
-    });
+    })
+    // Contracts 1.6 R29: an `ended_by` word is one of the closed list.
+    .refine((value) => r1IntegrityEndedByKnown(value.measured), { path: ['measured'] });
 }
 
 export function r1IntegrityEndSchema(nowMs: () => number) {
   return z
     .object({ booking_id: uuid, epoch, detection_id: uuid, ended_at: instant(nowMs), measured: r1IntegrityFlatObject })
-    .strict();
+    .strict()
+    // Contracts 1.6 R29: an `ended_by` word is one of the closed list (400 `measured` otherwise).
+    .refine((value) => r1IntegrityEndedByKnown(value.measured), { path: ['measured'] });
 }
 
 export function r1IntegrityAfterCheckSchema() {

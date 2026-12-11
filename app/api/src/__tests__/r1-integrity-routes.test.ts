@@ -11,6 +11,7 @@ import { createFakeIntegrity, liveBooking, type FakeIntegrity } from './support/
 import { createFakeJobs } from './support/r1-integrity-jobs-fake.js';
 import { R1StoreError, type R1ObjectStore } from '../lib/r1/recording/store.js';
 import type { R1RecordingConfig } from '../lib/r1/recording/config.js';
+import { R1_INTEGRITY_ENDED_BY } from '../lib/r1/meet/integrity/wire.js';
 
 const SECRET = 'w'.repeat(40);
 const WATCHER = { Authorization: `Bearer ${SECRET}` };
@@ -423,6 +424,42 @@ describe('POST /flags/end', () => {
     expect((await request(app()).post('/v1/flags/end').set(WATCHER).send({ ...end, detection_id: '7d000000-0000-4000-8000-0000000000ff' })).status).toBe(404);
     expect((await request(app()).post('/v1/flags/end').set(WATCHER).send({ ...end, epoch: 2 })).body).toEqual({ error: 'stale_epoch' });
     expect(push).not.toHaveBeenCalled();
+  });
+
+  describe('measured.ended_by is a closed word (contracts 1.6 R29)', () => {
+    const end = (measured: Record<string, unknown>) => ({
+      booking_id: BOOKING.id, epoch: 1, detection_id: DETECTION, ended_at: '2026-12-14T10:44:59.000Z', measured,
+    });
+
+    it.each(R1_INTEGRITY_ENDED_BY.map((word) => [word]))('accepts %s and stores it', async (word) => {
+      await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ rule_id: 'still_face_in_view' }));
+      const res = await request(app()).post('/v1/flags/end').set(WATCHER).send(end({ duration_s: 4.5, ended_by: word }));
+      expect(res.status).toBe(200);
+      expect(fake.flags[0]!.measured).toEqual({ duration_s: 4.5, ended_by: word });
+    });
+
+    it.each([['face_returned'], ['CALL_END'], ['call-end'], [true], [1], ['']])('refuses %j with 400 measured, ending nothing', async (word) => {
+      await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ rule_id: 'still_face_in_view' }));
+      const res = await request(app()).post('/v1/flags/end').set(WATCHER).send(end({ duration_s: 4.5, ended_by: word }));
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_request', field: 'measured' });
+      expect(fake.flags[0]!.endedAt).toBeNull();
+    });
+
+    it('an end without ended_by stays valid (several rules end without one)', async () => {
+      await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ rule_id: 'head_turned_while_speaking' }));
+      expect((await request(app()).post('/v1/flags/end').set(WATCHER).send(end({ turned_s: 3 }))).status).toBe(200);
+    });
+
+    it('a flag posted already ended is held to the same list', async () => {
+      const ended = { ended_at: '2026-12-14T10:44:58.000Z' };
+      const bad = await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ ...ended, measured: { ended_by: 'gone' } }));
+      expect(bad.status).toBe(400);
+      expect(bad.body).toEqual({ error: 'invalid_request', field: 'measured' });
+      expect(fake.flags).toHaveLength(0);
+      const good = await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ ...ended, measured: { ended_by: 'call_end' } }));
+      expect(good.status).toBe(200);
+    });
   });
 });
 
