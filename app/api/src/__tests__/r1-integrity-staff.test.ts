@@ -22,6 +22,7 @@ import { R1_INTEGRITY_DEFAULT_RULES } from '../lib/r1/meet/integrity/rules.js';
 import { R1_POSTCALL_MAX_TRIES } from '../lib/r1/meet/integrity/recording-lane.js';
 import {
   R1_INTEGRITY_STAFF_POSTCALL_MAX_TRIES,
+  r1IntegrityEvidenceFrameNumbers,
   r1IntegrityHealthOf,
   r1IntegrityMeasuredStart,
   r1IntegrityOffset,
@@ -277,13 +278,13 @@ describe('9.1 the read: the exact shape', () => {
             // Design 1.7: the nominal start (no measured one) carries the "≈" mark.
             offset_ms: Date.parse('2026-12-14T10:40:00.000Z') - VIDEO_START, offset_estimated: true,
             phase: 'icebreaker', excluded: false, calibrating: true, measured: { is_host: false }, thresholds: {},
-            evidence_frames: 0, interventions: [], review: null,
+            evidence_frames: 0, evidence_frame_numbers: [], interventions: [], review: null,
           },
           {
             flag_id: F_FACE, rule_id: 'face_absent', engine: 'pb', origin: 'live', post_call_status: 'none',
             participant_role: 'candidate', started_at: '2026-12-14T10:42:03.000Z', ended_at: '2026-12-14T10:42:15.120Z',
             offset_ms: 720_500, offset_estimated: true, phase: 'icebreaker', excluded: false, calibrating: true,
-            measured: { duration_s: 12, absent_ratio: 0.96 }, thresholds: { absent_s: 5 }, evidence_frames: 2,
+            measured: { duration_s: 12, absent_ratio: 0.96 }, thresholds: { absent_s: 5 }, evidence_frames: 2, evidence_frame_numbers: [1, 2],
             interventions: [{ outcome: 'spoken', spoken_at: '2026-12-14T10:42:05.000Z', neutral_answer_used: false, after_check: 'resolved', liveness_response: null }],
             review: { decision: 'no_concern', note: 'Watched it: looking at notes on the desk.', reviewer_label: 'You', at: '2026-12-14T11:05:00.000Z' },
           },
@@ -292,7 +293,7 @@ describe('9.1 the read: the exact shape', () => {
             participant_role: 'candidate', started_at: '2026-12-14T10:46:00.000Z', ended_at: '2026-12-14T10:46:30.000Z',
             offset_ms: Date.parse('2026-12-14T10:46:00.000Z') - VIDEO_START, offset_estimated: true,
             phase: 'transition', excluded: true, calibrating: true, measured: {}, thresholds: {}, evidence_frames: 0,
-            interventions: [], review: null,
+            evidence_frame_numbers: [], interventions: [], review: null,
           },
         ],
         integrity_turn_indexes: [41, 42, 43, 50, 51],
@@ -330,6 +331,25 @@ describe('9.1 the read: the exact shape', () => {
       const flag = (await request(app(admin)).get(READ)).body.attempts[0].flags[0];
       expect([flag.post_call_status, flag.origin], stored).toEqual([shown, origin]);
     }
+  });
+
+  it('contracts 1.6 R31: evidence_frame_numbers lists the stills the mask holds, ascending; evidence_frames is its length', async () => {
+    const cases: ReadonlyArray<readonly [number, number[]]> = [
+      [0, []], [1, [1]], [2, [2]], [3, [1, 2]], [4, [3]], [5, [1, 3]], [6, [2, 3]], [7, [1, 2, 3]],
+    ];
+    for (const [mask, numbers] of cases) {
+      data = seed();
+      // evidenceFrames deliberately disagrees: the mask is the one source.
+      data.flags = [flagRow({ evidenceMask: mask, evidenceFrames: 9 })];
+      const flag = (await request(app(admin)).get(READ)).body.attempts[0].flags[0];
+      expect([flag.evidence_frame_numbers, flag.evidence_frames], `mask ${mask}`).toEqual([numbers, numbers.length]);
+    }
+  });
+
+  it('r1IntegrityEvidenceFrameNumbers: only bits 0 to 2 count; a bad mask holds none', () => {
+    expect(r1IntegrityEvidenceFrameNumbers(8)).toEqual([]);
+    expect(r1IntegrityEvidenceFrameNumbers(15)).toEqual([1, 2, 3]);
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(r1IntegrityEvidenceFrameNumbers(bad)).toEqual([]);
   });
 
   it('a post-call flag of its own reads origin post_call', async () => {
