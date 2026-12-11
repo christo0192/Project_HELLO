@@ -160,8 +160,8 @@ describe('the default stores resolve to the process-wide client', () => {
     const res = await request(productionApp()).get('/api/phone/health');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('ok');
-    expect(rpcCalls).toHaveLength(1);
-    expect(rpcCalls[0].name).toBe('phone_backlog');
+    // M045 S5a: then the stuck-session count (0186), through the same client.
+    expect(rpcCalls.map((c) => c.name)).toEqual(['phone_backlog', 'phone_due_stuck_sessions']);
     // The default clock is the real one, but it is still passed EXPLICITLY —
     // no 0042 function is ever left to fall back on the database clock.
     const args = rpcCalls[0].args as { p_now?: unknown };
@@ -199,6 +199,8 @@ describe('laziness', () => {
       ['get', '/api/phone/calendar/slots?date=2026-08-24', undefined],
       ['get', `/api/phone/engagements/${ENGAGEMENT_ID}`, undefined],
       ['get', '/api/phone/health', undefined],
+      // M045 S5a: the halt-state read does no database work while disabled either.
+      ['get', '/api/phone/halt-state', undefined],
       ['post', '/api/phone/appointments', {
         engagement_id: ENGAGEMENT_ID,
         starts_at: '2026-08-24T04:00:00Z',

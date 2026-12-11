@@ -32,6 +32,15 @@ import { createLogger } from '../lib/logger.js';
 import { logReviewMarksUnavailable, phoneReviewState, readPhoneMarks, type ReviewMark } from '../lib/review-marks.js';
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../lib/id-batches.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
+import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
+import { candidateWordCountMode } from '../lib/read-paths-config.js';
+import {
+  loadAssessmentRubrics,
+  loadRoleRubricMetrics,
+  type CandidateRubric,
+  type RubricMetric,
+  type RubricRpcClient,
+} from '../lib/candidate-rubric.js';
 import { wake } from '../lib/wake-bus.js';
 import {
   isR1PublicBookingEngagementRefusal,
@@ -240,6 +249,8 @@ interface LatestAssessment {
   recommendation: Recommendation | null;
   /** The phone screening this scorecard is about: the one the list's review state follows (0171). */
   session_id: string | null;
+  /** The assessment row itself: the one the rubric filter (0183) reads the ratings of. */
+  assessment_id: string | null; // rubric filter (0183)
 }
 
 /**
@@ -264,6 +275,7 @@ interface LatestAssessment {
 const R1_SESSION_PAGE_SIZE = 1000;
 const R1_SESSION_MAX_PAGES = 50;
 interface LatestAssessmentRow {
+  id?: string; // rubric filter (0183)
   candidate_id: string;
   session_id?: string | null;
   overall_score: number | string | null;
@@ -383,7 +395,7 @@ async function loadAssessmentRows(candidateIds: readonly string[]): Promise<Late
         // failure signal (as in the R1 lookup above).
         const read = await readAllPages<LatestAssessmentRow>((from, to) => supabase
           .from('assessments')
-          .select('candidate_id, session_id, overall_score, recommendation, created_at')
+          .select('id, candidate_id, session_id, overall_score, recommendation, created_at') // rubric filter (0183)
           .in('candidate_id', chunk)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true })
@@ -415,6 +427,7 @@ async function loadAssessmentRows(candidateIds: readonly string[]): Promise<Late
  */
 function latestAssessmentByCandidate(
   rows: Array<{
+    id?: string; // rubric filter (0183)
     candidate_id: string;
     session_id?: string | null;
     overall_score: number | string | null;
@@ -436,9 +449,48 @@ function latestAssessmentByCandidate(
       overall_score: score,
       recommendation: rec,
       session_id: typeof row.session_id === 'string' && row.session_id !== '' ? row.session_id : null,
+      assessment_id: typeof row.id === 'string' && row.id !== '' ? row.id : null, // rubric filter (0183)
     });
   }
   return map;
+}
+
+/**
+ * Rubric filter (0183): the ratings of each candidate's LATEST phone assessment (the one the row's
+ * recommendation comes from), keyed by candidate id; null when the read failed (lib/candidate-rubric).
+ */
+async function loadListRubrics(
+  latest: ReadonlyMap<string, LatestAssessment>,
+  rows: ReadonlyArray<{ id: string; decision_use_blocked_at: string | null }>,
+): Promise<Map<string, CandidateRubric> | null> {
+  // A candidate under a decision-use block shows no rubric, so its ratings are not even read.
+  const blocked = new Set(rows.filter((row) => row.decision_use_blocked_at != null).map((row) => row.id));
+  const ids = [...latest.entries()]
+    .filter(([candidateId]) => !blocked.has(candidateId))
+    .map(([, la]) => la.assessment_id)
+    .filter((id): id is string => id !== null);
+  const byAssessment = await loadAssessmentRubrics(supabase as unknown as RubricRpcClient, ids);
+  if (byAssessment === null) return null;
+  const byCandidate = new Map<string, CandidateRubric>();
+  for (const [candidateId, la] of latest) {
+    const rubric = la.assessment_id ? byAssessment.get(la.assessment_id) : undefined;
+    if (rubric) byCandidate.set(candidateId, rubric);
+  }
+  return byCandidate;
+}
+
+/**
+ * A list row's `rubric`: on every row (null when its latest phone assessment has no four-level role
+ * scorecard, or a decision-use block hides its recommendation) or, when the read failed, on none,
+ * so the page can tell "unrated" from "unknown" and hide the filter instead of showing zeros.
+ */
+function rubricFields(
+  rubrics: ReadonlyMap<string, CandidateRubric> | null,
+  candidateId: string,
+  blocked: boolean,
+): { rubric?: CandidateRubric | null } {
+  if (rubrics === null) return {};
+  return { rubric: blocked ? null : rubrics.get(candidateId) ?? null };
 }
 
 /**
@@ -760,10 +812,12 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // marks). One id-batched read of the marks. A failed read leaves the three review fields off EVERY row,
   // so the web shows no review filter rather than a list where everything looks unreviewed.
   const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
-  const [, phoneProgress, reviewMarks] = await Promise.all([
+  // rubric filter (0183): `rubrics` rides on the same round trip.
+  const [, phoneProgress, reviewMarks, rubrics] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
+    loadListRubrics(latest, rows), // rubric filter (0183)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
@@ -809,6 +863,7 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
       ...(reviewMarks
         ? phoneReviewState({ blocked, latestSessionId: la?.session_id, marks: reviewMarks })
         : {}),
+      ...rubricFields(rubrics, row.id, blocked), // rubric filter (0183)
     };
   });
 
@@ -870,6 +925,12 @@ export interface CandidateAshbyJob {
   status: AshbyJobStatus;
   /** The HELLO role the job screens for; null for a role-less (AI Interview) mapping. */
   role_id: string | null;
+  /**
+   * Rubric filter (0183): the metrics this job's agent (role) rates, the active scorecard's first in
+   * display order, then retired ones (only older versions have them). Empty for a role-less job.
+   * Present on every job or, when the read failed, on none.
+   */
+  rubric_metrics?: RubricMetric[];
 }
 
 /**
@@ -935,7 +996,16 @@ candidatesRouter.get('/ashby-jobs', requireRole('viewer'), async (req, res, next
     seen.add(job.id);
     jobs.push(job);
   }
-  res.json({ jobs });
+  // Rubric filter (0183): metric keys, names and weights only (never instructions or rubric text),
+  // the same metric facts every scorecard on the candidate page already shows to viewer and above.
+  // A failed read leaves the field off every job; the page then shows no rubric filter.
+  const roleIds = [...new Set(jobs.map((job) => job.role_id).filter((id): id is string => id !== null))];
+  const metrics = await loadRoleRubricMetrics(supabase as unknown as RubricRpcClient, roleIds);
+  res.json({
+    jobs: metrics === null
+      ? jobs
+      : jobs.map((job) => ({ ...job, rubric_metrics: job.role_id ? metrics.get(job.role_id) ?? [] : [] })),
+  });
 });
 
 // Manual phone request — interviewer/admin. This route only creates/adopts the
@@ -2103,6 +2173,32 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     authorizedId,
     (candidate as { resume_id?: unknown } | null)?.resume_id,
   );
+  // M045 S13: every read below that needs only the authorized candidate starts
+  // now, together, and is awaited where its answer is used: the assessments,
+  // the role's title (`role_title`, the roles list's own visibility rule) and,
+  // with CANDIDATE_WORD_COUNT_MODE=sql, the word counts (migration 0185).
+  // Nothing here is read before the candidate read above has authorized it.
+  // The reads that need the session ids (the turns, the legs, the marks) start
+  // together once the sessions are in. The answer is unchanged byte for byte,
+  // plus `role_title` at its end.
+  //
+  // A PostgREST builder sends nothing until it is awaited: `Promise.resolve`
+  // sends it now. The no-op `catch` only keeps a rejection, if one ever came
+  // before the await below, from counting as unhandled; the await still
+  // throws it exactly where the sequential read used to.
+  const assessmentsPromise = Promise.resolve(supabase
+    .from('assessments')
+    .select('*')
+    .eq('candidate_id', req.params.id)
+    .order('created_at', { ascending: false }));
+  assessmentsPromise.catch(() => {});
+  const roleTitlePromise = loadCandidateRoleTitle(
+    (candidate as { role_id?: unknown } | null)?.role_id,
+    req.authUser,
+  );
+  const sqlWordCountsPromise = candidateWordCountMode() === 'sql'
+    ? readSessionWordCounts(authorizedId)
+    : Promise.resolve(null);
 
   const { data: sessions } = await supabase
     .from('call_sessions')
@@ -2154,7 +2250,10 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
    */
   let wordCountsUsable = true;
 
-  if (sessionIds.length > 0) {
+  // PAGE and MAX_PAGES are the turn read's (below); the SQL count keeps its cap.
+  const PAGE = 500;
+  const MAX_PAGES = 200;
+  const countWordsFromTurns = async (): Promise<void> => {
     // PAGINATED, AND THE PAGE IS DELIBERATELY SMALLER THAN THE CAP.
     //
     // PostgREST truncates a response at `max_rows` and signals it in no way
@@ -2169,8 +2268,6 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     // A hard iteration cap sits underneath: if the data ever outgrows it, the
     // count is marked unusable rather than reported short. A missing badge is
     // recoverable; a confident wrong number is not.
-    const PAGE = 500;
-    const MAX_PAGES = 200;
     let pages = 0;
     for (let from = 0; ; from += PAGE) {
       if (pages >= MAX_PAGES) {
@@ -2216,23 +2313,47 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
       }
       if (rows.length < PAGE) break;
     }
-  }
+  };
 
-  const { data: assessments } = await supabase
-    .from('assessments')
-    .select('*')
-    .eq('candidate_id', req.params.id)
-    .order('created_at', { ascending: false });
+  /**
+   * The same three facts (words per session, which sessions have a
+   * transcript, whether the count is usable), from the turns or, with
+   * CANDIDATE_WORD_COUNT_MODE=sql, from one call of 0185's
+   * `candidate_session_word_counts`, which counts in SQL with this split rule.
+   * A failed or malformed call counts from the turns instead.
+   */
+  const countWords = async (): Promise<void> => {
+    if (sessionIds.length === 0) return;
+    const sqlCounts = await sqlWordCountsPromise;
+    if (!sqlCounts) {
+      await countWordsFromTurns();
+      return;
+    }
+    let turns = 0;
+    for (const [sessionId, counted] of sqlCounts) {
+      turns += counted.turns;
+      transcribedSessions.add(sessionId);
+      wordsBySession.set(sessionId, counted.words);
+    }
+    // The turn read gives up past MAX_PAGES pages of PAGE turns (100,000 or
+    // more): no count then, from either read.
+    if (turns >= PAGE * MAX_PAGES) wordCountsUsable = false;
+  };
 
   // M013 S02 (T07): recorded / connected facts per session, from its legs.
   // These replace `duration_sec` as the header's call length: for a phone
   // session that column summed every leg up to the lease reclaim (9f60523d:
   // 443 s for 53 s + 18 s of audio).
-  const recordedFacts = await loadSessionRecordedFacts(sessionIds);
   // Reviewed / Not reviewed (0171): each session's mark, or null. A failed read leaves `review_mark` off
   // every session, so the page shows no review control rather than a wrong one.
-  const sessionMarks = await readPhoneMarks(supabase, sessionIds);
+  // The three need only the session ids, so they run together (M045 S13).
+  const [, recordedFacts, sessionMarks] = await Promise.all([
+    countWords(),
+    loadSessionRecordedFacts(sessionIds),
+    readPhoneMarks(supabase, sessionIds),
+  ]);
   if (sessionMarks === null) logReviewMarksUnavailable('candidate_detail');
+  const { data: assessments } = await assessmentsPromise;
   const viewerRole = req.authUser?.appRole;
   const viewerId = req.authUser?.id;
 
@@ -2241,6 +2362,7 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
   // future column cannot be redacted in one route and forgotten in another.
   const phoneProgress = await phoneProgressPromise;
   const intakeType = await intakeTypePromise;
+  const roleTitle = await roleTitlePromise;
   res.json({
     candidate: {
       ...redactCandidatePhone(candidate as Record<string, unknown>, req.authUser?.appRole),
@@ -2276,5 +2398,8 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
       };
     }),
     assessments: assessments ?? [],
+    // M045 S13: the title of the candidate's role, so the page need not load
+    // every role (null: no role, not visible to this person, or a failed read).
+    role_title: roleTitle,
   });
 });

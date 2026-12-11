@@ -810,7 +810,9 @@ describe('OpenAPI document integrity', () => {
     //   schema). 211 + 10 = 221.
     // M044 S03 (dark) adds THREE staff paths under /api/interview-rounds/{id}/integrity: the read, one
     //   evidence still and the review decision (inline bodies, no new schema). 221 + 3 = 224.
-    expect(Object.keys(paths).length).toBe(224);
+    // M045 S5a adds ONE interviewer read: GET /api/phone/halt-state (the halt switch only, from
+    //   phone_due_gate, unaudited; PhoneHaltStateResponse). 224 + 1 = 225.
+    expect(Object.keys(paths).length).toBe(225);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -952,7 +954,12 @@ describe('OpenAPI document integrity', () => {
     //   is a grounded description of the question, never candidate data. 298 + 2 = 300.
     // The editor's read of them adds TWO: RoleQuestionPartsResponse (questions) and
     //   RoleQuestionPartsEntry (id, status, parts). Both additionalProperties:false. 300 + 2 = 302.
-    expect(Object.keys(schemas).length).toBe(302);
+    // The rubric filter (0183) adds TWO: one job metric (CandidateRubricMetric: key, name, weight_pct,
+    //   retired - never instructions or rubric text) and one list row's ratings (CandidateRubric:
+    //   role_id, scores). Both additionalProperties:false. 302 + 2 = 304.
+    // M045 S5a adds ONE: PhoneHaltStateResponse (ok, enabled, admission), additionalProperties:false.
+    //   304 + 1 = 305.
+    expect(Object.keys(schemas).length).toBe(305);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.
@@ -1627,6 +1634,23 @@ describe('live handler shapes match documented schemas', () => {
     // additionalProperties:false: an extra field (an Ashby external id, an owner) is a contract break.
     expect(validateNamed({ jobs: [{ ...res.body.jobs[0], external_job_id: 'x' }] }, 'CandidateAshbyJobList', spec)).not.toEqual([]);
     expect(validateNamed({ jobs: [{ ...res.body.jobs[0], status: 'archived' }] }, 'CandidateAshbyJobList', spec)).not.toEqual([]);
+  });
+
+  it('0183 rubric filter: CandidateAshbyJob.rubric_metrics and CandidateListItem.rubric are documented exactly', () => {
+    const def = (n: number) => n.toString(16).padStart(12, '0');
+    const metric = { key: 'communication', name: 'Communication', weight_pct: 50, retired: false, def: def(1) };
+    const job = { id: UUID_1, name: 'Program Advisor - Example', status: 'enabled', role_id: mockRole.id, rubric_metrics: [metric] };
+    expect(validateNamed({ jobs: [job, { ...job, id: UUID_2, role_id: null, rubric_metrics: [] }] }, 'CandidateAshbyJobList', spec)).toEqual([]);
+    // Metric facts only: an instruction or rubric text is a contract break.
+    expect(validateNamed({ jobs: [{ ...job, rubric_metrics: [{ ...metric, instruction: 'x' }] }] }, 'CandidateAshbyJobList', spec)).not.toEqual([]);
+    expect(validateNamed({ jobs: [{ ...job, rubric_metrics: [{ ...metric, retired: 'no' }] }] }, 'CandidateAshbyJobList', spec)).not.toEqual([]);
+    const { def: _d, ...withoutDef } = metric;
+    expect(validateNamed({ jobs: [{ ...job, rubric_metrics: [withoutDef] }] }, 'CandidateAshbyJobList', spec)).not.toEqual([]);
+    const rubric = { role_id: mockRole.id, ratings: { communication: [4, def(1)], stability: [null, def(2)] } };
+    expect(validateNamed(rubric, 'CandidateRubric', spec)).toEqual([]);
+    expect(validateNamed({ ...rubric, role_id: 'not-a-uuid' }, 'CandidateRubric', spec)).not.toEqual([]);
+    expect(validateNamed({ ...rubric, extra: 1 }, 'CandidateRubric', spec)).not.toEqual([]);
+    expect(validateNamed({ role_id: mockRole.id }, 'CandidateRubric', spec)).not.toEqual([]);
   });
 
   it('GET /api/candidates → CandidateListItem[] with phone progress (dialled, never engaged, unknown)', async () => {
@@ -3133,6 +3157,7 @@ describe('phone operator API bodies match the documented schemas', () => {
     ['/api/phone/calendar/slots?date=2026-08-24', 'PhoneSlotsResponse'],
     [`/api/phone/engagements/${PHONE_ENGAGEMENT}`, 'PhoneEngagementResponse'],
     ['/api/phone/health', 'PhoneHealthResponse'],
+    ['/api/phone/halt-state', 'PhoneHaltStateResponse'],
   ];
 
   it('the DISABLED default answers each read with its documented envelope', async () => {
@@ -3265,6 +3290,12 @@ describe('phone operator API bodies match the documented schemas', () => {
       stores: stores as never,
       configSource: { PHONE_SCREENING_ENABLED: 'true' },
       now: () => PHONE_NOW,
+      // M045 S5a: the halt-state read, as phone_due_gate answers it.
+      dueGate: async () => ({
+        controlPresent: true, halted: false, haltReason: null, testGate: null,
+      }),
+      // M045 S5a: the health count of due engagements bound to a dead session.
+      stuckSessions: async () => 2,
     }));
 
     const originalSink = getAuditSink();

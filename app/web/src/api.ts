@@ -21,6 +21,7 @@ import type {
   AshbyMappingInput,
   AshbyMappingCreated,
   AshbyJobsResponse,
+  AshbyMcHealthResponse,
   AshbyMcMappingsResponse,
   AshbyMcWorkflowsResponse,
   AshbyMcActionResponse,
@@ -91,6 +92,7 @@ import type {
   PhoneHaltClearResponse,
   PhoneHaltInput,
   PhoneHaltResponse,
+  PhoneHaltStateResponse,
   PhoneHealthResponse,
   PhoneRescreenInput,
   PhoneRescreenResponse,
@@ -664,6 +666,19 @@ export const api = {
     const q = qs.toString();
     return request<FunnelSummaryResponse>(`/api/funnel/summary${q ? `?${q}` : ''}`);
   },
+  /**
+   * M045 S6: the same summary with `by_role`, every role's totals over the
+   * window, in ONE request (the "Pipeline by role" panel used to ask once per
+   * role). An API from before it answers 400 (unknown parameter); the caller
+   * falls back to one `getScreeningFunnel` per role.
+   */
+  getScreeningFunnelByRole: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    qs.set('breakdown', 'role');
+    return request<FunnelSummaryResponse>(`/api/funnel/summary?${qs.toString()}`);
+  },
   // Funnel observability (0090 / PR2) — admin-gated reads of the derived
   // funnel views + stored rollup, plus an on-demand rollup recompute.
   getFunnelSummary: (params?: { from?: string; to?: string; role_id?: string }) => {
@@ -734,6 +749,9 @@ export const api = {
     }),
 
   // ── Ashby Mission Control ────────────────────────────────────────
+  // M045 S1w: the Ashby runtime's health, for the sync line on Mission Control. Interviewer and up.
+  getAshbyHealth: () =>
+    request<AshbyMcHealthResponse>('/api/integrations/ashby/mission-control/health'),
   // `limit=200` — the route's maximum. Its default is 50, and the Add-mapping
   // picker marks a job "already mapped" only if its mapping is in this list;
   // a mapping past a short page would read as free and 409 on save. Past 200
@@ -954,6 +972,9 @@ export const api = {
   // could be described. `clearPhoneHalt` must send the reason currently in
   // force; any other answers 409 `halt_reason_mismatch`.
   getPhoneHealth: () => request<PhoneHealthResponse>('/api/phone/health'),
+  // M045 S1w: the switch alone, unaudited (M045 S5a). 404 on an older API: the shell then
+  // reads `getPhoneHealth` for the rest of the session (lib/phone-halt-read.ts).
+  getPhoneHaltState: () => request<PhoneHaltStateResponse>('/api/phone/halt-state'),
 
   setPhoneHalt: (input: PhoneHaltInput) =>
     request<PhoneHaltResponse>('/api/phone/halt', {

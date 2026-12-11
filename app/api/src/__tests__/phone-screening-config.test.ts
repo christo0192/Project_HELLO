@@ -402,6 +402,10 @@ describe('the env contract holds in BOTH directions', () => {
     // 0114 (C10d) due-loop starvation alert threshold, read in
     // `lib/phone-runtime/config.ts`. An alerting bound, not a switch.
     'PHONE_DUE_STARVATION_ALERT_SEC',
+    // M045 S5a: the due pass's two read switches (halt gate, dialable due read),
+    // read in `lib/phone-runtime/config.ts`. Both default to today's reads.
+    'PHONE_DUE_GATE_MODE',
+    'PHONE_DUE_READ_MODE',
   ];
 
   it('every variable is declared, exampled, and read', () => {

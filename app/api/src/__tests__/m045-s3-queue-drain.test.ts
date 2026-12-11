@@ -48,7 +48,7 @@ function makeQueue(startIso = '2026-12-09T05:00:00.000Z') {
   const queue = new Queue(new MemoryAdapter({ clock }), { clock });
   const claims: string[] = [];
   const counted = {
-    claim: (name: string, o?: Parameters<Queue['claim']>[1]) => { claims.push(name); return queue.claim(name, o); },
+    claim: <T = unknown>(name: string, o?: Parameters<Queue['claim']>[1]) => { claims.push(name); return queue.claim<T>(name, o); },
     completeClaim: queue.completeClaim.bind(queue),
     failClaim: queue.failClaim.bind(queue),
     heartbeat: queue.heartbeat.bind(queue),
@@ -220,9 +220,9 @@ describe('drain mode keeps claiming while there is work', () => {
     let imported = 0;
     const broken = {
       ...q.counted,
-      claim: (name: string, o?: Parameters<Queue['claim']>[1]) => {
+      claim: <T = unknown>(name: string, o?: Parameters<Queue['claim']>[1]) => {
         if (name === SIGNAL) return Promise.reject(new Error('db down'));
-        return q.counted.claim(name, o);
+        return q.counted.claim<T>(name, o);
       },
     };
     const runner = createQueueRunner({

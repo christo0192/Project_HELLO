@@ -172,6 +172,17 @@ describe('0138 shape', () => {
       // 0182_staff_access_check.sql (M045 S7) adds one read-only access function over the allowlist,
       // the memberships and the auth login and session; it touches nothing this test pins.
       '0182_staff_access_check.sql',
+      // 0183_candidates_rubric_filter.sql (rubric filter) adds three read-only scorecard functions; no
+      // column, row or function of these tables changes.
+      '0183_candidates_rubric_filter.sql',
+      // 0184_m045_funnel_rollup_diff.sql (M045 S6) adds refresh_funnel_rollup_diff and its job-table
+      // helper, which write only the funnel roll-up tables; it touches nothing this test pins.
+      '0184_m045_funnel_rollup_diff.sql',
+      // 0185_m045_r1_list_and_detail_reads.sql (M045 S13) adds one index on interview_rounds and two read-only
+      // functions (r1_queue_search, candidate_session_word_counts); it touches nothing this test pins.
+      '0185_m045_r1_list_and_detail_reads.sql',
+      // 0186_m045_phone_due_read.sql (M045 S5a) adds three read-only phone due functions; no table, row or function of these tables changes.
+      '0186_m045_phone_due_read.sql',
       // 0192_m045_work_probe.sql (M045 S4) adds one read-only probe function over the claimable work
       // (ashby_application_progress, ashby_progress_runs and the links included) and one partial index
       // on phone_call_attempts; it changes no table, view, row or function this test pins.

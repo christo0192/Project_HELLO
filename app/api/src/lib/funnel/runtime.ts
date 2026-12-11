@@ -16,6 +16,11 @@
  *                          ours to assume, and the DB lock, not this process,
  *                          is the coordination point.
  *
+ * M045 S6: `FUNNEL_ROLLUP_MODE=diff` makes the same loop call
+ * `refresh_funnel_rollup_diff` (0184), which writes only changed rows and
+ * nothing when nothing changed; the default `rebuild` is today's call exactly.
+ * The interval and the scheduler are unchanged.
+ *
  * With the shipped default `FUNNEL_OBSERVABILITY_ENABLED=false` nothing is
  * constructed: no scheduler, no timer, no DB call. The rollup is purely
  * DERIVED from the operational tables, so leaving it stale while disabled
@@ -24,9 +29,9 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLoopScheduler, type LoopSchedulerHandle } from '../scheduler.js';
-import { createLogger } from '../logger.js';
 import { supabase } from '../supabase.js';
 import { loadFunnelRuntimeConfig, type FunnelRuntimeConfig } from './config.js';
+import { createFunnelRefresher, getFunnelRefresher, type FunnelRpcClient } from './refresh.js';
 
 export interface FunnelRuntimeOptions {
   client?: SupabaseClient;
@@ -57,30 +62,28 @@ export function createFunnelRuntime(
   const config = options.config ?? loadFunnelRuntimeConfig();
   if (!config.enabled) return null;
 
-  const logger = createLogger('funnel-runtime');
-  const client = options.client ?? (supabase as unknown as SupabaseClient);
+  // M045 S6: the pass itself lives in lib/funnel/refresh.ts so the summary
+  // route's refresh-on-view (diff mode) shares it single-flight. In production
+  // (no injected client or config) this is the process's shared refresher; a
+  // test that injects either gets its own. In the default `rebuild` mode the
+  // pass is exactly the call, arguments and warn lines this loop always made.
+  const refresher = options.client || options.config
+    ? createFunnelRefresher({
+        client: (options.client ?? (supabase as unknown as SupabaseClient)) as unknown as FunnelRpcClient,
+        config,
+      })
+    : getFunnelRefresher();
 
-  // One bounded, never-throwing pass. Returns true only when the RPC actually
-  // recomputed (status='ok'); 'busy' (another replica held the lock) and any
-  // error resolve to false so the loop backs off rather than treating a
-  // no-op or a transient outage as useful work.
+  // One bounded, never-throwing pass. rebuild: true only when the RPC actually
+  // recomputed (status='ok' with rows), as before. diff: true only when a row
+  // changed. 'busy' (another replica held the lock), an unchanged diff and any
+  // error resolve to false so the loop backs off rather than treating a no-op
+  // or a transient outage as useful work.
   const tick = async (): Promise<boolean> => {
-    try {
-      const { data, error } = await client.rpc('refresh_funnel_rollup', {
-        p_window_days: config.windowDays,
-      });
-      if (error) {
-        // Sanitized: the error text can carry provider/DB detail. The metric
-        // counter from the scheduler is the signal.
-        logger.warn('unknown_event', { error_category: 'funnel_rollup_refresh_error' });
-        return false;
-      }
-      const row = (data ?? {}) as { status?: unknown; rows?: unknown };
-      return row.status === 'ok' && typeof row.rows === 'number' && row.rows > 0;
-    } catch {
-      logger.warn('unknown_event', { error_category: 'funnel_rollup_refresh_throw' });
-      return false;
-    }
+    const outcome = await refresher.runPass();
+    if (outcome.status !== 'ok') return false;
+    if (refresher.mode === 'diff') return (outcome.changed ?? 0) > 0;
+    return typeof outcome.rows === 'number' && outcome.rows > 0;
   };
 
   const scheduler = createLoopScheduler({

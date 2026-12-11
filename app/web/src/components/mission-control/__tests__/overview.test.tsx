@@ -49,6 +49,16 @@ const AUDIT = [
   { id: 'a3', action: 'old_event', actor_type: 'recruiter', actor_id: 'x', target_type: 'system', target_id: 'y', result: 'success', created_at: new Date(NOW - 30 * 24 * HOUR).toISOString() },
 ];
 
+/** The Ashby health payload of an API before M045 S1 (#554): no stall fields. */
+const ASHBY_OK = {
+  ok: true,
+  status: 'healthy',
+  reasons: [],
+  backlogError: false,
+  backlog: { reconcileNoProgressRuns: 0, reconcileLastSuccessAt: new Date(NOW - 4 * 60_000).toISOString() },
+  thresholds: { reconcileNoProgressRuns: 3 },
+};
+
 function renderOverview() {
   return render(<OverviewSection />);
 }
@@ -74,6 +84,7 @@ describe('OverviewSection', () => {
     apiFns.listAdminAllowlist.mockResolvedValue({ entries: ENTRIES });
     apiFns.listAdminQuotas.mockResolvedValue({ policies: POLICIES });
     apiFns.listAdminAudit.mockResolvedValue({ audit: AUDIT });
+    apiFns.getAshbyHealth.mockResolvedValue(ASHBY_OK);
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -362,9 +373,80 @@ describe('OverviewSection', () => {
     });
   });
 
+  describe('M045 S1w: the Ashby sync line', () => {
+    const line = () => document.querySelector('[data-ashby-sync]') as HTMLElement;
+
+    it('reads the Ashby health once, beside the other sources, and says OK with the last success', async () => {
+      renderOverview();
+      await waitFor(() => expect(line()).toHaveAttribute('data-ashby-sync', 'ok'));
+      expect(line()).toHaveAttribute('role', 'status');
+      expect(line()).toHaveTextContent('Ashby sync: OK, last success 4 minutes ago');
+      expect(line().querySelector('p')).toHaveClass('text-ink-secondary');
+      expect(apiFns.getAshbyHealth).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds an empty status region until the read answers, so the line is announced', () => {
+      apiFns.getAshbyHealth.mockReturnValue(new Promise(() => {}));
+      renderOverview();
+      expect(line()).toHaveAttribute('role', 'status');
+      expect(line()).toHaveAttribute('data-ashby-sync', 'loading');
+      expect(line()).toBeEmptyDOMElement();
+    });
+
+    it('says blocked, with the code and the next retry, in the warning tone (an API with #554)', async () => {
+      apiFns.getAshbyHealth.mockResolvedValue({
+        ...ASHBY_OK,
+        status: 'degraded',
+        reasons: ['reconciliation_blocked'],
+        backlog: {
+          ...ASHBY_OK.backlog,
+          reconcileBlockedCode: 'sync_token_invalid',
+          reconcileBlockedSince: '2026-12-11T08:32:00.000Z',
+          reconcileNextRetryAt: '2026-12-11T09:04:00.000Z',
+          reconcileStalledReason: 'blocked',
+          reconcileStalledSince: '2026-12-11T08:32:00.000Z',
+          reconcileSyncDegraded: true,
+        },
+      });
+      renderOverview();
+      await waitFor(() => expect(line()).toHaveAttribute('data-ashby-sync', 'blocked'));
+      expect(line()).toHaveTextContent(/^Ashby sync: blocked since .+: Ashby rejected the sync token\. Next retry .+$/);
+      expect(line()).not.toHaveTextContent('sync_token_invalid');
+      // The exact code is one hover away.
+      expect(line().querySelector('p')).toHaveAttribute('title', 'sync_token_invalid');
+      expect(line().querySelector('p')).toHaveClass('text-warning-text');
+    });
+
+    it('says the status could not be read when the read fails, never OK', async () => {
+      apiFns.getAshbyHealth.mockRejectedValue(new missionApi.ApiError('forbidden', 403));
+      renderOverview();
+      await waitFor(() => expect(line()).toHaveTextContent('Ashby sync: status could not be read'));
+    });
+
+    it('reads it again on Refresh overview', async () => {
+      renderOverview();
+      await waitFor(() => expect(line()).toHaveAttribute('data-ashby-sync', 'ok'));
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh overview' }));
+      await waitFor(() => expect(apiFns.getAshbyHealth).toHaveBeenCalledTimes(2));
+    });
+  });
+
   it('has no axe violations', async () => {
     const { container } = renderOverview();
     await screen.findByText('Service state');
+    await screen.findByText(/^Ashby sync: OK/);
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('has no axe violations with the Ashby sync line in its warning state', async () => {
+    apiFns.getAshbyHealth.mockResolvedValue({
+      ...ASHBY_OK,
+      status: 'degraded',
+      reasons: ['reconciliation_halted'],
+      backlog: { ...ASHBY_OK.backlog, reconcileStalledReason: 'halted', reconcileStalledSince: '2026-12-11T08:32:00.000Z' },
+    });
+    const { container } = renderOverview();
+    await screen.findByText(/^Ashby sync: halted since .+, waiting for an operator$/);
     await expect(container).toHaveNoViolations();
   });
 });

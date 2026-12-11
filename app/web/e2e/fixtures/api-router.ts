@@ -20,6 +20,7 @@
 
 import type {
   AshbyManualInviteResponse,
+  AshbyMcHealthResponse,
   Assessment,
   CandidatesSummary,
   Note,
@@ -44,6 +45,7 @@ import type { R1MeetBooking, R1MeetBookingsBody } from '../../src/lib/r1-meet-bo
 import { ADMIN_USER_ID, PHONE_WINDOW, R1_CANDIDATE_ID, R1_ROUND_ID, SCOPED_REVIEW_LINK_ID, SEEK_ATTEMPT_IDS, SEEK_LEGLESS_SESSION_ID, STAR_CANDIDATE_ID, funnelSummary, phoneSlots, type Dataset } from './data';
 import { FROZEN_NOW_MS } from './env';
 import { impactCandidates, impactSummary } from './impact';
+import { fixtureDef } from './rubric';
 
 export interface MockRequest {
   method: string;
@@ -107,6 +109,40 @@ function reviewMarkOf(mark: { reviewed_at: string; reviewed_by: string } | undef
 }
 
 /**
+ * 0183: a candidate list row's `rubric`, as the API reads it: the per-metric ratings of the latest phone
+ * assessment, mapped by configMetricId within that assessment's own scorecard version, with the role
+ * that owns the version; null for a v1 or five-point assessment, or none. A row that carries its own
+ * `rubric` (a test's made-up cohort) keeps it.
+ */
+function rubricOf(db: Dataset, candidate: Dataset['candidates'][number]) {
+  if (candidate.rubric !== undefined) return candidate.rubric;
+  const latest = db.candidateDetail(candidate.id)?.assessments?.[0] as
+    | { schema_version?: number; score_scale_max?: number; scorecard_version_id?: string | null; metric_results?: Array<{ configMetricId: string; score: number | null }> }
+    | undefined;
+  if (!latest || latest.schema_version !== 2 || latest.score_scale_max !== 4 || !Array.isArray(latest.metric_results)) return null;
+  const card = Object.values(db.roleScorecards).find((v) => v.id === latest.scorecard_version_id);
+  if (!card) return null;
+  const ratings: Record<string, [1 | 2 | 3 | 4 | null, string]> = {};
+  for (const r of latest.metric_results) {
+    const metric = card.metrics.find((m) => m.id === r.configMetricId);
+    if (metric) {
+      const level = r.score === 1 || r.score === 2 || r.score === 3 || r.score === 4 ? r.score : null;
+      ratings[metric.key] = [level, fixtureDef(metric.instruction, metric.rubric)];
+    }
+  }
+  return { role_id: card.roleId, ratings };
+}
+
+/** 0183: a job's `rubric_metrics`, from its role's scorecard (the fixture keeps one version per role). */
+function rubricMetricsOf(db: Dataset, roleId: string | null) {
+  const card = roleId ? db.roleScorecards[roleId] : undefined;
+  if (!card) return [];
+  return [...card.metrics]
+    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .map((m) => ({ key: m.key, name: m.name, weight_pct: m.weightBps / 100, retired: false, def: fixtureDef(m.instruction, m.rubric) }));
+}
+
+/**
  * 0171: a candidate list row's review state, from the latest phone screening that has a scorecard. The
  * fixture's rows carry `latest_score` when scored; the session is the candidate's newest completed phone one.
  */
@@ -137,6 +173,17 @@ const MEET_BOOKING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const MEET_INVALID_QUERY: MockResponse = { status: 400, json: { error: 'invalid_query' } };
 
 /** The funnel summary's answer to role_id AND job_id: the API's validation 400. */
+const FUNNEL_BREAKDOWN_WITH_JOB: MockResponse = {
+  status: 400,
+  json: {
+    error: {
+      type: 'validation_error',
+      message: 'Query parameter validation failed',
+      details: [{ field: 'breakdown', code: 'custom', message: 'the role breakdown reads the role rollup; it cannot be combined with job_id' }],
+    },
+  },
+};
+
 const FUNNEL_BOTH_FILTERS: MockResponse = {
   status: 400,
   json: {
@@ -454,11 +501,14 @@ const ROUTES: Array<[string, string, Handler]> = [
     const mappingOf = (roleKey: string | null) => db.ashby.mappings.find((m) => m.roleId === roleKey) ?? null;
     return ok(rows.map((c) => {
       const mapping = c.role_id ? mappingOf(c.role_id) : null;
+      const { rubric: _own, ...row } = c;
       return {
-        ...c,
+        ...row,
         ashby_job_status: mapping?.status ?? null,
         ashby_job_id: mapping?.id ?? null,
         ...(db.reviewMarks.enabled ? phoneReviewFields(db, c) : {}),
+        // A test can make the ratings read fail: then the field is off every row, as the API leaves it.
+        ...((db as { rubricReadFails?: boolean }).rubricReadFails ? {} : { rubric: rubricOf(db, c) }),
       };
     }));
   }],
@@ -470,6 +520,7 @@ const ROUTES: Array<[string, string, Handler]> = [
       name: m.label?.trim() || null,
       status: m.status,
       role_id: m.roleId || null,
+      rubric_metrics: rubricMetricsOf(db, m.roleId || null),
     })),
   })],
   ['GET', '/api/candidates/:id', ({ params }, db) => {
@@ -606,9 +657,23 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['PATCH', '/api/admin/quotas/:id', ({ params }) => ok({ ok: true, id: params.id })],
   // role_id OR job_id (an Ashby job mapping id, 0162); both together is the
   // API's validation 400. The answer states the filter it applied.
-  ['GET', '/api/funnel/summary', ({ query }) => (query.get('role_id') && query.get('job_id')
-    ? FUNNEL_BOTH_FILTERS
-    : ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), true, query.get('job_id'))))],
+  // breakdown=role (M045 S6): by_role carries each role's totals exactly as a
+  // role_id read answers them, so the Pipeline-by-role bars match the
+  // per-role path. Not with job_id (the API's 400).
+  ['GET', '/api/funnel/summary', ({ query }, db) => {
+    if (query.get('role_id') && query.get('job_id')) return FUNNEL_BOTH_FILTERS;
+    if (query.get('breakdown') === 'role' && query.get('job_id')) return FUNNEL_BREAKDOWN_WITH_JOB;
+    const summary = funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), true, query.get('job_id'));
+    if (query.get('breakdown') !== 'role') return ok(summary);
+    const roleIds = query.get('role_id') ? [query.get('role_id') as string] : db.roles.map((r) => r.id);
+    return ok({
+      ...summary,
+      by_role: [...roleIds].sort().map((role_id) => ({
+        role_id,
+        totals: funnelSummary(query.get('from'), query.get('to'), role_id, true).totals,
+      })),
+    });
+  }],
   ['GET', '/api/admin/funnel/summary', ({ query }) => (query.get('role_id') && query.get('job_id')
     ? FUNNEL_BOTH_FILTERS
     : ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), false, query.get('job_id'))))],
@@ -680,6 +745,25 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/admin/r1/usage', () => ok(R1_USAGE)],
 
   // ── Ashby Mission Control ──────────────────────────────────────────
+  // M045 S1w: the health Mission Control's Ashby sync line reads. The fixture's sync is OK and
+  // last succeeded four minutes before the frozen clock (the fields of an API with M045 S1).
+  ['GET', `${ASHBY}/health`, () => ok({
+    ok: true,
+    status: 'healthy',
+    reasons: [],
+    backlogError: false,
+    backlog: {
+      reconcileNoProgressRuns: 0,
+      reconcileLastSuccessAt: new Date(FROZEN_NOW_MS - 4 * 60_000).toISOString(),
+      reconcileBlockedCode: null,
+      reconcileBlockedSince: null,
+      reconcileNextRetryAt: null,
+      reconcileStalledSince: null,
+      reconcileStalledReason: null,
+      reconcileSyncDegraded: false,
+    },
+    thresholds: { reconcileNoProgressRuns: 3 },
+  } satisfies AshbyMcHealthResponse)],
   ['GET', `${ASHBY}/mappings`, (_r, db) => ok({
     ok: true,
     mappings: db.ashby.mappings,
@@ -801,6 +885,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   // Mission Control's halt control. Dialling is live in the fixture, so the
   // control shows its resting "pause" state; the writes echo a clean toggle.
   ['GET', '/api/phone/health', () => ok({ ok: true, enabled: true, status: 'ok', reasons: [], admission: { control_present: true, halted: false, halt_reason: null } } satisfies PhoneHealthResponse)],
+  // M045: the shell's light halt read. Production has no such route yet, so it answers 404 here as
+  // there, and the shell reads `/api/phone/health` above (one e2e case overrides it with a 200).
+  ['GET', '/api/phone/halt-state', () => notFound('route')],
   ['POST', '/api/phone/halt', () => ok({ ok: true, halted: true, already_halted: false, reason: 'operator_pause', requested_reason: 'operator_pause' } satisfies PhoneHaltResponse)],
   ['POST', '/api/phone/halt/clear', () => ok({ ok: true, halted: false, was_halted: true, previous_reason: 'operator_pause' } satisfies PhoneHaltClearResponse)],
 
