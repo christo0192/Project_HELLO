@@ -15,6 +15,8 @@
  *  - An API without these settings yet shows "not available yet", and a rule it sends in a shape this
  *    page cannot read is listed but cannot be changed.
  *  - Every change is audited server-side, as every other R1 setting is.
+ *  - One line under the description says how the integrity system switch is set, when the settings read
+ *    reports it (R26); an older API's page says nothing about it.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -23,6 +25,7 @@ import { Button, Field, GlassPanel, InlineNotice, SectionHeader, Switch, TextFie
 import { INTEGRITY_RULE_NAMES, R1_INTEGRITY_RULE_IDS } from '../../lib/r1-integrity';
 import type { R1IntegrityRuleId } from '../../lib/r1-integrity';
 import {
+  INTEGRITY_MODE_TEXT,
   INTEGRITY_RULE_DESCRIPTIONS,
   draftFromRule,
   integrityEngineText,
@@ -37,7 +40,7 @@ import {
   rulesTurningToSpeak,
   validateRuleDraft,
 } from '../../lib/r1-integrity-rules';
-import type { IntegrityAction, IntegrityDrafts, IntegrityRuleDraft } from '../../lib/r1-integrity-rules';
+import type { IntegrityAction, IntegrityDrafts, IntegrityMode, IntegrityRuleDraft } from '../../lib/r1-integrity-rules';
 import type { R1SettingsResponse } from '../../lib/r1-types';
 
 const DESCRIPTION =
@@ -61,6 +64,8 @@ type RuleErrors = Readonly<Partial<Record<R1IntegrityRuleId, Readonly<Record<str
 
 export interface IntegrityRulesSectionProps {
   saved: R1SettingsResponse;
+  /** The integrity system switch the settings read reported (R26); null when it did not say. */
+  mode?: IntegrityMode | null;
   /** A save starts: the page answers with its place in the order of saves, handed back with the answer. */
   onSaveStart?: () => number;
   /** The PUT's answer: the page keeps it and rebases its own form onto it. */
@@ -69,7 +74,17 @@ export interface IntegrityRulesSectionProps {
   onNotice: (text: string | null) => void;
 }
 
-export function IntegrityRulesSection({ saved, onSaveStart, onSaved, onNotice }: IntegrityRulesSectionProps) {
+/** One plain line on how the switch is set, under the section's description; nothing when it is not known. */
+function ModeLine({ mode }: { mode: IntegrityMode | null }) {
+  if (mode === null) return null;
+  return (
+    <p className="mt-3 text-sm text-ink-secondary" data-integrity-mode={mode}>
+      {INTEGRITY_MODE_TEXT[mode]}
+    </p>
+  );
+}
+
+export function IntegrityRulesSection({ saved, mode = null, onSaveStart, onSaved, onNotice }: IntegrityRulesSectionProps) {
   const uid = useId().replace(/:/g, '');
   const read = useMemo(() => readIntegrityRules(saved.integrity_rules), [saved.integrity_rules]);
   // Only what the admin changed; every other rule reads straight from what is saved.
@@ -96,6 +111,7 @@ export function IntegrityRulesSection({ saved, onSaveStart, onSaved, onNotice }:
     return (
       <GlassPanel as="section" aria-labelledby={headingId} data-integrity-section="">
         <SectionHeader id={headingId} level={2} title="Integrity checks" description={DESCRIPTION} />
+        <ModeLine mode={mode} />
         <p className="mt-3 text-sm text-ink-secondary" data-integrity-rules={read.state}>
           {read.state === 'absent'
             ? 'Not available yet: the API does not send the integrity check settings.'
@@ -243,6 +259,7 @@ export function IntegrityRulesSection({ saved, onSaveStart, onSaved, onNotice }:
   return (
     <GlassPanel ref={sectionRef} tabIndex={-1} as="section" aria-labelledby={headingId} data-integrity-section="">
       <SectionHeader id={headingId} level={2} title="Integrity checks" description={DESCRIPTION} />
+      <ModeLine mode={mode} />
       <form onSubmit={submit} noValidate aria-label="Integrity checks" className="mt-4 space-y-4">
         <ul className="divide-y divide-line border-y border-line">
           {R1_INTEGRITY_RULE_IDS.map((id) => {

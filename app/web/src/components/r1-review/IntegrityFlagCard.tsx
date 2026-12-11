@@ -39,6 +39,7 @@ import {
   integrityReviewUncertain,
   integrityReviewerText,
   integrityRuleName,
+  integrityStillNumbers,
 } from '../../lib/r1-integrity';
 import type { IntegrityDecision, IntegrityFlag, IntegrityReview } from '../../lib/r1-integrity';
 import { phaseLabel } from '../../lib/r1-review';
@@ -79,16 +80,16 @@ function momentText(flag: IntegrityFlag): { shown: string; spoken: string } {
 
 /**
  * The frames kept for a flag are a mask of up to three stills (`evidence_frames` is how many are set), so
- * they can be any of 1, 2 and 3: all three are asked for, a 404 is dropped quietly, and the ones that
- * exist are shown in order. `failed`: a still whose link could not be made; `broken`: one that did not load.
+ * they can be any of 1, 2 and 3. When the API lists which (R31 `evidence_frame_numbers`), exactly those
+ * are asked for; otherwise (an older API) all three are. Either way a 404 is dropped quietly, and the ones
+ * that exist are shown in order, numbered as shown. `failed`: a still whose link could not be made;
+ * `broken`: one that did not load.
  */
 interface Frame {
   n: number;
   url: string | null;
   state: 'ok' | 'broken' | 'failed';
 }
-
-const STILL_NUMBERS = [1, 2, 3] as const;
 
 type Stills =
   | { status: 'idle' }
@@ -107,6 +108,7 @@ function Stills({ roundId, flag, moment }: { roundId: string; flag: IntegrityFla
   const runRef = useRef(0);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const count = flag.evidence_frames;
+  const numbers = integrityStillNumbers(flag);
 
   const clearTimer = () => {
     if (timerRef.current !== null) clearTimeout(timerRef.current);
@@ -132,16 +134,16 @@ function Stills({ roundId, flag, moment }: { roundId: string; flag: IntegrityFla
     const run = (runRef.current += 1);
     clearTimer();
     setStills({ status: 'loading' });
-    void Promise.allSettled(STILL_NUMBERS.map((n) => api.getR1IntegrityFrame(roundId, flag.flag_id, n))).then((results) => {
+    void Promise.allSettled(numbers.map((n) => api.getR1IntegrityFrame(roundId, flag.flag_id, n))).then((results) => {
       if (runRef.current !== run) return;
       const found = results.flatMap((result, index) =>
-        result.status === 'fulfilled' ? [{ n: index + 1, url: result.value.url, life: result.value.expiresInSec }] : [],
+        result.status === 'fulfilled' ? [{ n: numbers[index], url: result.value.url, life: result.value.expiresInSec }] : [],
       );
       // A failure other than 404 may be a still that exists: shown as one that could not be, but never
       // more of them than the stills that are kept and not found.
       const room = Math.max(0, count - found.length);
       const failed = results
-        .map((result, index) => ({ result, n: index + 1 }))
+        .map((result, index) => ({ result, n: numbers[index] }))
         .filter(({ result }) => result.status === 'rejected' && (result.reason as { status?: unknown } | null)?.status !== 404)
         .slice(0, room)
         .map(({ n }) => n);
@@ -168,7 +170,7 @@ function Stills({ roundId, flag, moment }: { roundId: string; flag: IntegrityFla
         setStills({ status: 'expired' });
       }, life * 1000);
     });
-  }, [count, flag.flag_id, roundId]);
+  }, [count, flag.flag_id, numbers, roundId]);
 
   const hide = () => {
     runRef.current += 1;
