@@ -127,6 +127,8 @@ import {
   type R1AssessmentResult,
 } from '../../services/r1-assessment.js';
 import { env, r1AssessmentConcurrencyFrom } from '../env.js';
+// M045 S4: the work probe (R1_PROBE, default off).
+import { R1_BEAT_LOOPS, R1_PROBE_LOOPS, probeGateFor, r1ProbeWork, type ProbeGate } from '../work-probe/index.js';
 
 /** The ONLY queues this runtime registers. A structural test pins it. */
 export const R1_RUNTIME_QUEUES: readonly string[] = [
@@ -237,6 +239,8 @@ export interface R1RuntimeHandle {
   /** Drive one pass of every loop (tests; production uses the scheduler). */
   tickAll(): Promise<void>;
   stop(): Promise<void>;
+  /** M045 S4. The work-probe gate of r1-assessment, r1-status and r1-storage, or null with R1_PROBE off. */
+  readonly probeGate?: ProbeGate | null;
 }
 
 export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle | null {
@@ -422,10 +426,24 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
     'r1-storage': R1_RUNTIME_BOUNDS.storagePollMs,
     'r1-sweep': R1_RUNTIME_BOUNDS.sweepPollMs,
   } as const;
+  // M045 S4 (R1_PROBE, design 1C). Off: every loop below unchanged. On: r1-assessment, r1-status and
+  // r1-storage run when the probe reports their work (r1_settings.enabled applied to the first two, as
+  // their own gates do), while they drain (a hot Meet call keeps r1-storage at its base cadence, as
+  // today), and on the 10-minute safety net. r1-sweep is NOT gated: one task of the `r1.sweep` job
+  // lists the object store for orphaned uploads, which no database read can see.
+  const r1StorageServed = meetLane === null ? [...R1_STORAGE_QUEUES] : [...R1_STORAGE_QUEUES, ...meetLane.queues];
+  const probeGate = probeGateFor('r1', {
+    loops: R1_PROBE_LOOPS,
+    queueNames: [R1_ASSESSMENT_QUEUE, ...r1StorageServed],
+    busyOf: (name) => (name === 'r1-assessment' ? runner.inFlight() > 0
+      : name === 'r1-storage' ? storageRunner.inFlight() > 0 || (meetLane?.runner.inFlight() ?? 0) > 0 : false),
+    beatLoops: R1_BEAT_LOOPS,
+    workOf: r1ProbeWork({ assessmentQueues: [R1_ASSESSMENT_QUEUE], storageQueues: r1StorageServed }),
+  });
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'r1',
-    loops: [
+    loops: probeGate.wrapAll([
       {
         name: 'r1-assessment',
         intervalMs: loopIntervalsMs['r1-assessment'],
@@ -447,11 +465,13 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
           return swept || meet;
         },
       },
-    ],
+    ]),
   });
+  probeGate.bind(scheduler); // M045 S4 (a no-op with R1_PROBE off)
 
   return {
     scheduler,
+    probeGate: probeGate.enabled ? probeGate : null, // M045 S4
     runner,
     storageRunner,
     meetLane,
@@ -477,6 +497,7 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
       await statusTick();
     },
     async stop(): Promise<void> {
+      probeGate.stop(); // M045 S4: no probe wake once stop begins (a no-op when off)
       await scheduler.stop();
       await runner.stop();
       await storageRunner.stop();
@@ -669,6 +690,8 @@ export interface R1StorageRuntimeHandle {
   /** Drive one pass of every loop (tests; production uses the scheduler). */
   tickAll(): Promise<void>;
   stop(): Promise<void>;
+  /** M045 S4. The work-probe gate of r1-storage, or null with R1_PROBE off. */
+  readonly probeGate?: ProbeGate | null;
 }
 
 /**
@@ -721,10 +744,17 @@ export function createR1StorageRuntime(options: R1StorageRuntimeOptions = {}): R
     'r1-storage': R1_RUNTIME_BOUNDS.storagePollMs,
     'r1-sweep': R1_RUNTIME_BOUNDS.sweepPollMs,
   } as const;
+  // M045 S4 (R1_PROBE): r1-storage under the probe as in the full runtime; r1-sweep never gated.
+  const probeGate = probeGateFor('r1', {
+    loops: R1_PROBE_LOOPS,
+    queueNames: [...R1_STORAGE_QUEUES],
+    busyOf: (name) => name === 'r1-storage' && lane.runner.inFlight() > 0,
+    workOf: r1ProbeWork({ assessmentQueues: [], storageQueues: [...R1_STORAGE_QUEUES] }),
+  });
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'r1',
-    loops: [
+    loops: probeGate.wrapAll([
       { name: 'r1-storage', intervalMs: loopIntervalsMs['r1-storage'], tick: queueRunnerTick(lane.runner) },
       {
         name: 'r1-sweep',
@@ -735,12 +765,14 @@ export function createR1StorageRuntime(options: R1StorageRuntimeOptions = {}): R
           return swept || meet;
         },
       },
-    ],
+    ]),
   });
+  probeGate.bind(scheduler); // M045 S4 (a no-op with R1_PROBE off)
   logger.info('unknown_event', { error_category: 'r1_storage_runtime_standalone' });
 
   return {
     scheduler,
+    probeGate: probeGate.enabled ? probeGate : null, // M045 S4
     storageRunner: lane.runner,
     queue,
     queues: R1_STORAGE_RUNTIME_QUEUES,
@@ -752,6 +784,7 @@ export function createR1StorageRuntime(options: R1StorageRuntimeOptions = {}): R
       await lane.runner.tick();
     },
     async stop(): Promise<void> {
+      probeGate.stop(); // M045 S4: no probe wake once stop begins (a no-op when off)
       await scheduler.stop();
       await lane.runner.stop();
     },
