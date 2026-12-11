@@ -1,6 +1,6 @@
-# HELLO Dashboard Access Runbook
+# HIKU Dashboard Access Runbook
 
-Scope: HELLO dashboard access control — the normalized-email allowlist
+Scope: HIKU dashboard access control — the normalized-email allowlist
 (`email_allowlist`) and the per-request Google Workspace / company-email
 access gate. This runbook is **truthful**: it documents what the system
 actually does, the exact server/DB enforcement, and the intentional
@@ -185,7 +185,7 @@ migration. What to do depends on how IT moves each person:
   Mission Control → Access with the right role, ask the person to sign in
   once, then use **Hand over a person's records** (old login → new login).
   That moves `owner_id` on roles, candidates, call sessions, Ashby job
-  mappings and settled Ask-Hello drafts, plus `created_by` on the R1 rounds
+  mappings and settled Ask-Hiku drafts, plus `created_by` on the R1 rounds
   they sent (R1 uses it as the round's owner). The audit log is not
   rewritten. Then disable the old entry. Notes:
   - Run it when no call or interview is live. It updates the candidate and
@@ -194,7 +194,7 @@ migration. What to do depends on how IT moves each person:
   - Repeating it is harmless (it reports zeros). Re-run it once in-flight
     Ashby imports have drained: an import already running when you hand
     over still lands on the old login.
-  - A running Ask-Hello draft stays with the old login; it settles in
+  - A running Ask-Hiku draft stays with the old login; it settles in
     minutes, and a re-run moves it.
   - **Do not delete the old login's Supabase user before the handover.**
     `owner_id` is `on delete set null`: the records would be orphaned and

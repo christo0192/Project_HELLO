@@ -23,7 +23,7 @@ cannot be written no name is sent. A switch writes its own `config_changed` row 
 
 ## How the numbers are counted
 
-- One row per Ashby application HELLO imported (`ashby_application_links`) on a mapping that
+- One row per Ashby application HIKU imported (`ashby_application_links`) on a mapping that
   counts. Erased subjects and candidates with a pending, in-progress or fulfilled restriction
   or erasure request are never counted or listed (see "Erased subjects" below).
 - **Came in**: the first entry into the Christy stage in Ashby's history, else the import

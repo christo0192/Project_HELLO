@@ -3,7 +3,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Project HIKU design tokens: Logsheet (docs/design/hello-glass-design-system.md),
+/* Project HIKU design tokens: Logsheet (docs/design/hiku-glass-design-system.md),
    approved by the owner and the stakeholder on 2026-11-05. The four status
    families are the owner's request of 2026-11-06
    (docs/design/logsheet-colour-decision-2026-11-06.md).
@@ -430,20 +430,20 @@
    Unavailable is a flat fill too, never a fade: CSS opacity composites the
    whole subtree, so fading the button faded its white label with it (2.82:1
    for the ten minutes it spends saying "Asking Hiku…"). Measured from the
-   tokens in ask-hello-contrast.test.ts. */
-.ask-hello {
+   tokens in ask-hiku-contrast.test.ts. */
+.ask-hiku {
   background-color: var(--ink);
 }
-.ask-hello--idle {
+.ask-hiku--idle {
   background-color: var(--ink-3);
 }
 
 /* `:not(:focus-visible)` is the whole point of this selector, not decoration.
-   `.ask-hello:hover:not([aria-disabled='true'])` is specificity (0,3,0) and
+   `.ask-hiku:hover:not([aria-disabled='true'])` is specificity (0,3,0) and
    Tailwind's `.focus-visible\:ring-2:focus-visible` is (0,2,0), so a rule here
    that set box-shadow would erase the ring on a button both hovered and
    focused. This rule sets a colour and stays clear of the ring regardless. */
-.ask-hello:hover:not([aria-disabled='true']):not(:focus-visible) {
+.ask-hiku:hover:not([aria-disabled='true']):not(:focus-visible) {
   background-color: var(--ink-2);
 }
 

@@ -40,4 +40,4 @@
 
 ---
 
-*Synthetic Demo — Project HELLO — FND-03 Artifact — 2025-06-15*
+*Synthetic Demo — Project HIKU — FND-03 Artifact — 2025-06-15*

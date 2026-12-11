@@ -38,7 +38,7 @@ check('a pull request that changes only the web app skips the voice tests', () =
 check('design docs and the design gate count as web only', () => {
   const colourPr = [
     'app/web/src/index.css',
-    'docs/design/hello-glass-design-system.md',
+    'docs/design/hiku-glass-design-system.md',
     'docs/design/logsheet-colour-decision-2026-11-06.md',
     'scripts/validate-hr-design-system.mjs',
     'scripts/validate-hr-design-system.test.mjs',

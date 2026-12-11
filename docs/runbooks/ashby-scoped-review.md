@@ -7,7 +7,7 @@ Scope: the web route `/ashby/review/:applicationLinkId`, the read APIs
 
 ## What it is
 
-An Ashby scorecard's summary carries a deep link back into HELLO. That link used
+An Ashby scorecard's summary carries a deep link back into HIKU. That link used
 to point at `/sessions/<sessionId>` — the full, unscoped app. It now points at a
 dedicated, candidate-scoped review page addressed **only** by the opaque
 application link id.

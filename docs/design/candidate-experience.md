@@ -11,7 +11,7 @@ app is affected, by construction rather than by convention — see
 
 `app/web/src/styles/candidate-palette.css` maps the `--c-*` names onto the
 Logsheet tokens in `src/index.css`
-([hello-glass-design-system.md](hello-glass-design-system.md)). It holds no colour
+([hiku-glass-design-system.md](hiku-glass-design-system.md)). It holds no colour
 of its own, so the palette has one source.
 
 | Role | Token | Maps to |

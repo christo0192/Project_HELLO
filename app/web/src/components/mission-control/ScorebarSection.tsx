@@ -47,7 +47,7 @@ import {
   usePagination,
 } from '../design';
 import { ConfirmButton } from './ConfirmButton';
-import { MetricAskHello } from './MetricAskHello';
+import { MetricAskHiku } from './MetricAskHiku';
 import { LevelHeading, RubricScale } from './RubricScale';
 import { RUBRIC_LEVELS } from './rubric';
 import { stableMutationMessage } from './statusMeta';
@@ -242,7 +242,7 @@ export function ScorebarSection() {
     setDraft((prev) => ({ ...prev, rubric: { ...prev.rubric, [level]: value } }));
   }
   /** Ask Hiku's draft fills the create form; nothing is saved. */
-  function applyHelloDraft(instruction: string, rubric: RubricDraft) {
+  function applyHikuDraft(instruction: string, rubric: RubricDraft) {
     setDraft((prev) => ({ ...prev, instruction, rubric: { ...rubric } }));
     setCreateIssues([]);
   }
@@ -483,7 +483,7 @@ export function ScorebarSection() {
             instructionAction={
               // No `resetKey`: Create and Cancel both unmount this panel, and a
               // fresh mount is the reset.
-              <MetricAskHello idPrefix="new-metric" draft={draft} onApply={applyHelloDraft} />
+              <MetricAskHiku idPrefix="new-metric" draft={draft} onApply={applyHikuDraft} />
             }
             footer={
               <>

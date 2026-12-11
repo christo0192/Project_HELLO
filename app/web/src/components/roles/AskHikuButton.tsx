@@ -29,7 +29,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { RoleDraft, RoleDraftJob, RoleDraftProgress } from '../../types';
 
-export interface AskHelloButtonProps {
+export interface AskHikuButtonProps {
   /** The job role to draft from. Empty disables the button. */
   jobRole: string;
   /** Applied to the form. Called once, with a complete gate-passing draft. */
@@ -73,7 +73,7 @@ function elapsedLabel(seconds: number): string {
   return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
-export function AskHelloButton({
+export function AskHikuButton({
   jobRole,
   onDrafted,
   onError,
@@ -81,7 +81,7 @@ export function AskHelloButton({
   onResumed,
   onBusy,
   className,
-}: AskHelloButtonProps) {
+}: AskHikuButtonProps) {
   const [jobId, setJobId] = useState<string | null>(null);
   const [phase, setPhase] = useState<RoleDraftProgress | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -406,7 +406,7 @@ export function AskHelloButton({
           // exactly the moment Cancel appears. The handler guards instead.
           aria-disabled={idle || running}
           aria-busy={running}
-          data-ask-hello=""
+          data-ask-hiku=""
           // NO `opacity-60` HERE, and that is the whole point of this class
           // list. CSS opacity composites the entire subtree, so fading the
           // button fades the LABEL with it: at .6 over the page it collapses to
@@ -419,8 +419,8 @@ export function AskHelloButton({
           // leaves the white label alone. There is no shortage of signal
           // either way: the label itself changes to "Asking Hiku…", the glyph
           // changes, Cancel appears, and the live region narrates the phase.
-          className={`ask-hello relative inline-flex min-h-11 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
-            idle ? 'ask-hello--idle cursor-not-allowed' : ''
+          className={`ask-hiku relative inline-flex min-h-11 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
+            idle ? 'ask-hiku--idle cursor-not-allowed' : ''
           }${running ? ' cursor-progress' : ''}`}
         >
           <span aria-hidden="true" className="relative">
@@ -445,7 +445,7 @@ export function AskHelloButton({
         {running && (
           <span
             aria-hidden="true"
-            data-ask-hello-elapsed=""
+            data-ask-hiku-elapsed=""
             className="text-xs tabular-nums text-ink-secondary"
           >
             {elapsedLabel(elapsed)} elapsed
@@ -459,7 +459,7 @@ export function AskHelloButton({
       <p
         role="status"
         aria-live="polite"
-        data-ask-hello-status=""
+        data-ask-hiku-status=""
         className="mt-2 min-h-5 text-xs leading-5 text-ink-secondary"
       >
         {running ? phaseLabel(phase) : ''}

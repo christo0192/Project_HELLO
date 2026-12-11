@@ -28,7 +28,7 @@
  *   3. the screening scoreboard (its own component, one report panel);
  *   4. the things to act on: recent candidates, queued work, phone calls.
  *
- * Surface language: Logsheet (docs/design/hello-glass-design-system.md).
+ * Surface language: Logsheet (docs/design/hiku-glass-design-system.md).
  * One `GlassPanel` per logical group, hairlines inside, no card per number.
  *
  * WHO IS ASKING comes from the sign-in check (`useAuthRole`), which `ProtectedRoute`

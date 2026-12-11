@@ -1,4 +1,4 @@
-# HELLO design system: Logsheet
+# HIKU design system: Logsheet
 
 **Status:** adopted 2026-11-05 for the whole web app (`app/web`), recruiter and candidate-facing. See the decision records: [logsheet-decision-2026-11-05.md](logsheet-decision-2026-11-05.md), and for what colour means, [logsheet-colour-decision-2026-11-06.md](logsheet-colour-decision-2026-11-06.md).
 **Replaces:** the frosted-glass system of 2026-09-05. The file keeps its old name, and `GlassPanel` and the `.glass*` classes keep theirs, so that every page re-skinned without a per-page edit. There is no glass.
@@ -6,7 +6,7 @@
 
 ## 1. Intent
 
-HELLO phones candidates for the Interview Kickstart talent team, interviews them in a named AI voice, records and transcribes the call, and scores it on the role's rubric. Recruiters see the evidence, and a person makes the decision in Ashby.
+HIKU phones candidates for the Interview Kickstart talent team, interviews them in a named AI voice, records and transcribes the call, and scores it on the role's rubric. Recruiters see the evidence, and a person makes the decision in Ashby.
 
 - **Character:** attentive, exact, answerable. It shows who spoke and for how long. It gives timecodes and counts, never a mood. It shows its working, marks what it could not score, and hands the decision to a person.
 - **World:** a taped interview and its log sheet. One sheet of paper lies on a desk, typed in carbon ink. The lines are ruled. A highlighter marks the quote you would play to a colleague. It is not a courtroom, a KPI wall, a chat app or a magazine.
@@ -169,7 +169,7 @@ Self-hosted from `@fontsource-variable/ibm-plex-sans` and `@fontsource/ibm-plex-
 
 ### Labels are sentence case
 
-No label is uppercase, on any surface, including the exported report. The only uppercase is an acronym as the source writes it (IST, SLO), and the HELLO wordmark.
+No label is uppercase, on any surface, including the exported report. The only uppercase is an acronym as the source writes it (IST, SLO), and the HIKU wordmark.
 
 ## 4. Surfaces
 
@@ -183,7 +183,7 @@ No label is uppercase, on any surface, including the exported report. The only u
 
 ## 5. Shell
 
-- A 232px sidebar on the desk, sticky on desktop: the IK logo on its own white plate (never inverted), the HELLO wordmark, a scope line, the grouped nav, and the signed-in user with sign-out at the foot.
+- A 232px sidebar on the desk, sticky on desktop: the IK logo on its own white plate (never inverted), the HIKU wordmark, a scope line, the grouped nav, and the signed-in user with sign-out at the foot.
 - The active nav item is a paper tab with a 3:1 `--control` edge, shown statically.
 - A skip link to `#main-content`. A 2px ink focus ring on every control; a ring on an ink fill takes a paper offset or goes inset, and a scroller leaves it room. A forced-colours rule in `index.css` for every state drawn with a fill or a shadow.
 - Under forced colours a selection, including the transcript turn being played, is `Highlight` with `HighlightText` on everything inside it. The option the arrow keys are on is a `Highlight` outline, a filled button keeps an edge through its transparent border, and a data fill (`.data-fill`: bars, meters, legend swatches) is `CanvasText`.
@@ -247,7 +247,7 @@ Halt all calling lives in Mission Control and nowhere else. It is filled there, 
 |---|---|---|
 | Select, Borderline, Reject | Advance, Hold | The AI recommendation. The stored values stay `advance`, `hold`, `reject` |
 | AI recommendation | Decision, verdict | What the AI suggests. A person decides in Ashby |
-| Review | Review & decide | The action on a screened candidate. HELLO records no decision |
+| Review | Review & decide | The action on a screened candidate. HIKU records no decision |
 | Christy (AI) | Bot, a bare first name | The AI interviewer on the record. Consent text keeps its own wording |
 | Agent | Role, where the agent is meant | What screens candidates for one job |
 | Phone rang | Phone reached | A call that rang, whether or not anyone answered |

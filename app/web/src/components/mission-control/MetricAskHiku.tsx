@@ -1,5 +1,5 @@
 /**
- * MetricAskHello — the "Ask Hiku" button on the Scorebar's Add-a-metric form.
+ * MetricAskHiku — the "Ask Hiku" button on the Scorebar's Add-a-metric form.
  *
  * From the Name and Description the admin has typed, Hiku drafts the scoring
  * instruction and all four rubric levels (POST /api/scorecards/metrics/draft)
@@ -13,9 +13,9 @@
  *     drops focus to <body>. Focus therefore STAYS ON THIS BUTTON throughout —
  *     while Hiku drafts, after the fill, and after the replace dialog closes
  *     (its return-focus ref is this button). One place, every time.
- *   - Nothing fades. Unavailable is the measured flat `ask-hello--idle` fill;
- *     busy keeps the gradient and changes the glyph. See `AskHelloButton` and
- *     `ask-hello-contrast.test.ts` for why opacity is banned here.
+ *   - Nothing fades. Unavailable is the measured flat `ask-hiku--idle` fill;
+ *     busy keeps the gradient and changes the glyph. See `AskHikuButton` and
+ *     `ask-hiku-contrast.test.ts` for why opacity is banned here.
  *   - The button's NAME AND LABEL NEVER CHANGE. Busy is said ONCE, by the
  *     status line beside the button — visible, and the polite live region —
  *     plus `aria-busy` and the ◐ glyph. An earlier version also swapped the
@@ -55,17 +55,17 @@ import { Button, Dialog, InlineNotice } from '../design';
 const LEVELS: ScoreValue[] = [1, 2, 3, 4];
 
 /** The slice of the create form this reads. Structurally ScorebarSection's draft. */
-export interface MetricAskHelloDraft {
+export interface MetricAskHikuDraft {
   name: string;
   description: string;
   instruction: string;
   rubric: Record<ScoreValue, string>;
 }
 
-export interface MetricAskHelloProps {
+export interface MetricAskHikuProps {
   /** Namespace for generated ids; unique on the page. */
   idPrefix: string;
-  draft: MetricAskHelloDraft;
+  draft: MetricAskHikuDraft;
   /** Fill the scoring instruction and all four rubric levels. */
   onApply: (instruction: string, rubric: Record<ScoreValue, string>) => void;
   /**
@@ -75,30 +75,30 @@ export interface MetricAskHelloProps {
   resetKey?: number;
 }
 
-export const ASK_HELLO_DRAFTED =
+export const ASK_HIKU_DRAFTED =
   'Hiku drafted the scoring instruction and rubric — review before creating.';
-export const ASK_HELLO_DRAFTING = 'Hiku is drafting the scoring instruction and rubric…';
-export const ASK_HELLO_DISCARDED =
+export const ASK_HIKU_DRAFTING = 'Hiku is drafting the scoring instruction and rubric…';
+export const ASK_HIKU_DISCARDED =
   'The form changed while Hiku was drafting, so the draft was not applied. Ask again when you are ready.';
-export const ASK_HELLO_BUSY = 'Hiku is busy — try again in a minute.';
-export const ASK_HELLO_FAILED = 'Hiku could not draft this right now. Try again, or write it yourself.';
+export const ASK_HIKU_BUSY = 'Hiku is busy — try again in a minute.';
+export const ASK_HIKU_FAILED = 'Hiku could not draft this right now. Try again, or write it yourself.';
 
 /** Plain-English copy for a failed draft. The API's 422 message is already written for the admin. */
 function errorCopy(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 429) return ASK_HELLO_BUSY;
+    if (err.status === 429) return ASK_HIKU_BUSY;
     if (err.status === 422 && err.message.trim()) return err.message;
     if (err.status === 0) return 'Hiku could not be reached. Check your connection and try again.';
     if (err.status === 403) return 'Only admins can ask Hiku to draft a metric.';
   }
-  return ASK_HELLO_FAILED;
+  return ASK_HIKU_FAILED;
 }
 
-function hasWrittenText(draft: MetricAskHelloDraft): boolean {
+function hasWrittenText(draft: MetricAskHikuDraft): boolean {
   return draft.instruction.trim() !== '' || LEVELS.some((level) => draft.rubric[level].trim() !== '');
 }
 
-function sameForm(a: MetricAskHelloDraft, b: MetricAskHelloDraft): boolean {
+function sameForm(a: MetricAskHikuDraft, b: MetricAskHikuDraft): boolean {
   return (
     a.name === b.name &&
     a.description === b.description &&
@@ -120,7 +120,7 @@ function isCompleteDraft(value: unknown): value is ScorecardMetricDraft {
   });
 }
 
-export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: MetricAskHelloProps) {
+export function MetricAskHiku({ idPrefix, draft, onApply, resetKey = 0 }: MetricAskHikuProps) {
   const [drafting, setDrafting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [status, setStatus] = useState('');
@@ -158,7 +158,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
   latest.current = draft;
   /** Synchronous double-press guard: state updates land a render too late. */
   const inFlight = useRef(false);
-  const hintId = `${useId().replace(/:/g, '-')}-ask-hello-hint`;
+  const hintId = `${useId().replace(/:/g, '-')}-ask-hiku-hint`;
 
   const nameReady = draft.name.trim() !== '';
 
@@ -179,11 +179,11 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
       // would be a comparison against a stale copy. Drop it silently.
       if (!mounted.current) return;
       if (!isCompleteDraft(result)) {
-        setError(ASK_HELLO_FAILED);
+        setError(ASK_HIKU_FAILED);
         return;
       }
       if (!sameForm(latest.current, asked)) {
-        setStatus(ASK_HELLO_DISCARDED);
+        setStatus(ASK_HIKU_DISCARDED);
         return;
       }
       onApply(result.default_instruction.trim(), {
@@ -192,7 +192,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
         3: result.rubric[3].trim(),
         4: result.rubric[4].trim(),
       });
-      setStatus(ASK_HELLO_DRAFTED);
+      setStatus(ASK_HIKU_DRAFTED);
     } catch (err) {
       setError(errorCopy(err));
     } finally {
@@ -227,8 +227,8 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
               ONLY place the busy state is put into words — on screen and to
               a screen reader alike — because the button's name and label
               stay "Ask Hiku" throughout (see the header). */}
-          <p aria-live="polite" data-ask-hello-status="" className="text-ink-secondary">
-            {drafting ? ASK_HELLO_DRAFTING : status}
+          <p aria-live="polite" data-ask-hiku-status="" className="text-ink-secondary">
+            {drafting ? ASK_HIKU_DRAFTING : status}
           </p>
           {!nameReady && !drafting && (
             <p id={hintId} className="text-ink-tertiary">
@@ -246,11 +246,11 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
           // STABLE. Swapping it while busy made the focused button announce
           // the same sentence the live region was already announcing.
           aria-label="Ask Hiku to draft the scoring instruction and rubric"
-          data-ask-hello=""
+          data-ask-hiku=""
           // The Ask Hiku pill, verbatim — NO `opacity-*` anywhere in this
-          // component (ask-hello-contrast.test.ts reads this class list).
-          className={`ask-hello relative inline-flex min-h-11 shrink-0 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
-            drafting ? 'cursor-progress' : !nameReady ? 'ask-hello--idle cursor-not-allowed' : ''
+          // component (ask-hiku-contrast.test.ts reads this class list).
+          className={`ask-hiku relative inline-flex min-h-11 shrink-0 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
+            drafting ? 'cursor-progress' : !nameReady ? 'ask-hiku--idle cursor-not-allowed' : ''
           }`}
         >
           <span aria-hidden="true" className="relative">
@@ -270,7 +270,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
         <Dialog
           open={confirmOpen}
           onClose={() => setConfirmOpen(false)}
-          idPrefix={`${idPrefix}-ask-hello`}
+          idPrefix={`${idPrefix}-ask-hiku`}
           title="Replace what you've written?"
           description="Hiku will draft a new scoring instruction and all four rubric levels from the name and description, replacing the text already in those fields."
           returnFocusRef={buttonRef}

@@ -1,5 +1,5 @@
 /**
- * MetricAskHello — Ask Hiku on the Scorebar's Add-a-metric form.
+ * MetricAskHiku — Ask Hiku on the Scorebar's Add-a-metric form.
  *
  * Rendered on its own, with the form's state passed in as the `draft` prop
  * (a rerender is "the admin typed"), so these pin the component's contract
@@ -42,9 +42,9 @@ const { api, ApiError } = vi.hoisted(() => {
 
 vi.mock('../../../api', () => ({ api, ApiError }));
 
-import { MetricAskHello, type MetricAskHelloDraft } from '../MetricAskHello';
+import { MetricAskHiku, type MetricAskHikuDraft } from '../MetricAskHiku';
 
-const HELLO_DRAFT = {
+const HIKU_DRAFT = {
   default_instruction: 'Look for concrete examples of ownership. Use only what the candidate said.',
   rubric: {
     1: 'No example of taking responsibility.',
@@ -60,9 +60,9 @@ const DRAFTED = 'Hiku drafted the scoring instruction and rubric — review befo
 const REPLACE_TITLE = "Replace what you've written?";
 const REPLACE_CONFIRM = "Replace with Hiku's draft";
 
-function form(over: Partial<Omit<MetricAskHelloDraft, 'rubric'>> & {
-  rubric?: Partial<MetricAskHelloDraft['rubric']>;
-} = {}): MetricAskHelloDraft {
+function form(over: Partial<Omit<MetricAskHikuDraft, 'rubric'>> & {
+  rubric?: Partial<MetricAskHikuDraft['rubric']>;
+} = {}): MetricAskHikuDraft {
   return {
     name: over.name ?? '',
     description: over.description ?? '',
@@ -71,17 +71,17 @@ function form(over: Partial<Omit<MetricAskHelloDraft, 'rubric'>> & {
   };
 }
 
-function renderAsk(draft: MetricAskHelloDraft) {
+function renderAsk(draft: MetricAskHikuDraft) {
   const onApply = vi.fn();
-  const utils = render(<MetricAskHello idPrefix="t" draft={draft} onApply={onApply} />);
+  const utils = render(<MetricAskHiku idPrefix="t" draft={draft} onApply={onApply} />);
   return {
     ...utils,
     onApply,
     user: userEvent.setup(),
     /** The admin typed: the host re-renders with the new form state. */
-    retype: (next: MetricAskHelloDraft, resetKey?: number) =>
+    retype: (next: MetricAskHikuDraft, resetKey?: number) =>
       utils.rerender(
-        <MetricAskHello idPrefix="t" draft={next} onApply={onApply} resetKey={resetKey} />,
+        <MetricAskHiku idPrefix="t" draft={next} onApply={onApply} resetKey={resetKey} />,
       ),
   };
 }
@@ -105,17 +105,17 @@ function askButton() {
 }
 
 function liveRegion() {
-  return document.querySelector('[data-ask-hello-status]') as HTMLElement;
+  return document.querySelector('[data-ask-hiku-status]') as HTMLElement;
 }
 
 beforeEach(() => {
   // `restoreMocks` does not clear a hoisted `vi.fn()`'s call log, and every
   // "not called" below depends on a clean one.
   vi.clearAllMocks();
-  api.draftMetricRubric.mockResolvedValue(HELLO_DRAFT);
+  api.draftMetricRubric.mockResolvedValue(HIKU_DRAFT);
 });
 
-describe('MetricAskHello — availability', () => {
+describe('MetricAskHiku — availability', () => {
   it('is inert until the name has a non-space character — aria-disabled, and a press is a no-op', async () => {
     const { user, retype } = renderAsk(form());
     expect(askButton()).toHaveAttribute('aria-disabled', 'true');
@@ -146,7 +146,7 @@ describe('MetricAskHello — availability', () => {
   });
 });
 
-describe('MetricAskHello — drafting', () => {
+describe('MetricAskHiku — drafting', () => {
   it('sends the trimmed name, and a blank description as null', async () => {
     const { user } = renderAsk(form({ name: '  Ownership ', description: '   ' }));
     await user.click(askButton());
@@ -170,7 +170,7 @@ describe('MetricAskHello — drafting', () => {
     const { user, onApply } = renderAsk(form({ name: 'Ownership' }));
     await user.click(askButton());
     await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1));
-    expect(onApply).toHaveBeenCalledWith(HELLO_DRAFT.default_instruction, HELLO_DRAFT.rubric);
+    expect(onApply).toHaveBeenCalledWith(HIKU_DRAFT.default_instruction, HIKU_DRAFT.rubric);
     expect(liveRegion()).toHaveAttribute('aria-live', 'polite');
     expect(liveRegion()).toHaveTextContent(DRAFTED);
     expect(api.draftMetricRubric).toHaveBeenCalledTimes(1);
@@ -179,7 +179,7 @@ describe('MetricAskHello — drafting', () => {
   });
 
   it('shows a busy state in place while drafting, and ignores a second press', async () => {
-    const pending = deferred<typeof HELLO_DRAFT>();
+    const pending = deferred<typeof HIKU_DRAFT>();
     api.draftMetricRubric.mockReturnValue(pending.promise);
     const { user, onApply } = renderAsk(form({ name: 'Ownership' }));
     await user.click(askButton());
@@ -193,7 +193,7 @@ describe('MetricAskHello — drafting', () => {
     await user.click(busy);
     expect(api.draftMetricRubric).toHaveBeenCalledTimes(1);
 
-    await act(async () => pending.resolve(HELLO_DRAFT));
+    await act(async () => pending.resolve(HIKU_DRAFT));
     await waitFor(() => expect(askButton()).toHaveAttribute('aria-busy', 'false'));
     expect(askButton()).toHaveTextContent('✦');
     expect(onApply).toHaveBeenCalledTimes(1);
@@ -202,7 +202,7 @@ describe('MetricAskHello — drafting', () => {
   it('says "busy" ONCE: the name and label never change, only the live region speaks', async () => {
     // A focused control whose name changes is re-announced; the old busy
     // `aria-label` equalled the live-region sentence, so it was read twice.
-    const pending = deferred<typeof HELLO_DRAFT>();
+    const pending = deferred<typeof HIKU_DRAFT>();
     api.draftMetricRubric.mockReturnValue(pending.promise);
     const { user } = renderAsk(form({ name: 'Ownership' }));
     askButton().focus();
@@ -220,29 +220,29 @@ describe('MetricAskHello — drafting', () => {
     expect(liveRegion()).toHaveAttribute('aria-live', 'polite');
     expect(liveRegion().querySelector('.sr-only')).toBeNull();
 
-    await act(async () => pending.resolve(HELLO_DRAFT));
+    await act(async () => pending.resolve(HIKU_DRAFT));
   });
 
   it('keeps keyboard focus on the button through the draft and the fill', async () => {
-    const pending = deferred<typeof HELLO_DRAFT>();
+    const pending = deferred<typeof HIKU_DRAFT>();
     api.draftMetricRubric.mockReturnValue(pending.promise);
     const { user } = renderAsk(form({ name: 'Ownership' }));
     askButton().focus();
     await user.keyboard('{Enter}');
     expect(await waitForBusy()).toHaveFocus();
-    await act(async () => pending.resolve(HELLO_DRAFT));
+    await act(async () => pending.resolve(HIKU_DRAFT));
     await screen.findByText(DRAFTED);
     expect(askButton()).toHaveFocus();
   });
 
   it('discards a draft that returns after the form changed, rather than overwrite the edit', async () => {
-    const pending = deferred<typeof HELLO_DRAFT>();
+    const pending = deferred<typeof HIKU_DRAFT>();
     api.draftMetricRubric.mockReturnValue(pending.promise);
     const { user, onApply, retype } = renderAsk(form({ name: 'Ownership' }));
     await user.click(askButton());
     await waitForBusy();
     retype(form({ name: 'Ownership', instruction: 'Typed during the wait.' }));
-    await act(async () => pending.resolve(HELLO_DRAFT));
+    await act(async () => pending.resolve(HIKU_DRAFT));
     expect(liveRegion()).toHaveTextContent(
       'The form changed while Hiku was drafting, so the draft was not applied.',
     );
@@ -253,18 +253,18 @@ describe('MetricAskHello — drafting', () => {
     // The host's list reload swaps the form out and back. The old instance's
     // copy of the form froze at unmount, so "unchanged" would be a lie about
     // whatever the admin typed into the new one.
-    const pending = deferred<typeof HELLO_DRAFT>();
+    const pending = deferred<typeof HIKU_DRAFT>();
     api.draftMetricRubric.mockReturnValue(pending.promise);
     const { user, onApply, unmount } = renderAsk(form({ name: 'Ownership' }));
     await user.click(askButton());
     await waitForBusy();
     unmount();
-    await act(async () => pending.resolve(HELLO_DRAFT));
+    await act(async () => pending.resolve(HIKU_DRAFT));
     expect(onApply).not.toHaveBeenCalled();
   });
 });
 
-describe('MetricAskHello — the host resets the form (resetKey)', () => {
+describe('MetricAskHiku — the host resets the form (resetKey)', () => {
   it('clears "Hiku drafted…" so an empty form does not claim a draft it no longer has', async () => {
     const { user, retype } = renderAsk(form({ name: 'Ownership' }));
     await user.click(askButton());
@@ -300,7 +300,7 @@ describe('MetricAskHello — the host resets the form (resetKey)', () => {
   });
 });
 
-describe('MetricAskHello — replacing what the admin already wrote', () => {
+describe('MetricAskHiku — replacing what the admin already wrote', () => {
   it('asks first, and drafts nothing until the admin confirms', async () => {
     const { user, onApply } = renderAsk(form({ name: 'Ownership', instruction: 'My own.' }));
     await user.click(askButton());
@@ -323,7 +323,7 @@ describe('MetricAskHello — replacing what the admin already wrote', () => {
     const { container } = render(
       <div className="app-scale-80" data-testid="shell">
         <form>
-          <MetricAskHello idPrefix="t" draft={form({ name: 'Ownership', instruction: 'My own.' })} onApply={onApply} />
+          <MetricAskHiku idPrefix="t" draft={form({ name: 'Ownership', instruction: 'My own.' })} onApply={onApply} />
         </form>
       </div>,
     );
@@ -388,7 +388,7 @@ describe('MetricAskHello — replacing what the admin already wrote', () => {
   });
 });
 
-describe('MetricAskHello — errors, inline and in plain English', () => {
+describe('MetricAskHiku — errors, inline and in plain English', () => {
   async function askAndFail(err: unknown) {
     api.draftMetricRubric.mockRejectedValue(err);
     const utils = renderAsk(form({ name: 'Ownership' }));
@@ -451,7 +451,7 @@ describe('MetricAskHello — errors, inline and in plain English', () => {
   });
 });
 
-describe('MetricAskHello — accessibility', () => {
+describe('MetricAskHiku — accessibility', () => {
   it('has no axe violations idle, unavailable, and with the replace dialog open', async () => {
     const { container, retype, user } = renderAsk(form());
     await expect(container).toHaveNoViolations();

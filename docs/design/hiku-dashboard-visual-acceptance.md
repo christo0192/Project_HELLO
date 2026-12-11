@@ -1,10 +1,10 @@
-# HELLO visual acceptance
+# HIKU visual acceptance
 
 ## Source references
 
 The approved direction is **Logsheet with Readout's scorecard panel**, recorded in
 [logsheet-decision-2026-11-05.md](logsheet-decision-2026-11-05.md) and specified in
-[hello-glass-design-system.md](hello-glass-design-system.md).
+[hiku-glass-design-system.md](hiku-glass-design-system.md).
 
 The owner and the stakeholder approved static mocks on invented data. They
 accept the built screens themselves, on real data, after deploy. That acceptance

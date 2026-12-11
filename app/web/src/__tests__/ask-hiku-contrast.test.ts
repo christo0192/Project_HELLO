@@ -12,7 +12,7 @@
  *      `.candidate-scope`. The Roles page does not apply that class, so the
  *      custom property was invalid at computed-value time and Tailwind's
  *      preflight default took over: 1.84:1, against the 3:1 SC 1.4.11 needs.
- *   3. `.ask-hello:hover:not([aria-disabled='true'])` is specificity (0,3,0)
+ *   3. `.ask-hiku:hover:not([aria-disabled='true'])` is specificity (0,3,0)
  *      against the ring utility's (0,2,0), so a button that was BOTH hovered
  *      and focus-visible lost its entire ring box-shadow to the hover glow.
  *
@@ -44,7 +44,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /**
  * `index.css` PLUS everything it `@import`s.
  *
- * Reading one file was a hole: appending `.ask-hello { opacity: .6 }` to
+ * Reading one file was a hole: appending `.ask-hiku { opacity: .6 }` to
  * `styles/candidate-palette.css`, which `index.css` imports on line 1, put
  * the label back at 2.83:1 with this gate green. The cascade does not care
  * which file a rule was written in.
@@ -61,7 +61,7 @@ function loadCss(entry: string, seen = new Set<string>()): string {
     .map((spec) => loadCss(path.resolve(dir, spec), seen))
     .join('\n');
   // COMMENTS STRIPPED. Several scanners below have to read across newlines
-  // to see a multi-line selector list, and a `.ask-hello` mentioned in prose
+  // to see a multi-line selector list, and a `.ask-hiku` mentioned in prose
   // would otherwise let such a scan start in the middle of a comment and run
   // to some unrelated rule's brace.
   return `${imported}\n${src}`.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -69,7 +69,7 @@ function loadCss(entry: string, seen = new Set<string>()): string {
 
 const CSS = loadCss(path.resolve(HERE, '../index.css'));
 const BUTTON = readFileSync(
-  path.resolve(HERE, '../components/roles/AskHelloButton.tsx'),
+  path.resolve(HERE, '../components/roles/AskHikuButton.tsx'),
   'utf8',
 );
 
@@ -81,7 +81,7 @@ const BUTTON = readFileSync(
  * component — a false positive is as useless as a false negative.
  */
 function buttonClassName(): string {
-  const start = BUTTON.indexOf('data-ask-hello=""');
+  const start = BUTTON.indexOf('data-ask-hiku=""');
   if (start < 0) throw new Error('could not find the Ask Hiku button element');
   const open = BUTTON.indexOf('className={', start);
   if (open < 0) throw new Error('could not find the button className');
@@ -117,7 +117,7 @@ function contrast(a: string, b: string): number {
  * The body of a rule whose selector is EXACTLY `selector`, at a line start.
  *
  * Anchored, because a substring search finds the wrong rule: looking for
- * `.ask-hello__sheen {` matched inside `.ask-hello--idle .ask-hello__sheen {`
+ * `.ask-hiku__sheen {` matched inside `.ask-hiku--idle .ask-hiku__sheen {`
  * first, whose body is `display: none` and contains no colour at all. The
  * scaffolding test below is what caught that — which is the point of having
  * one.
@@ -127,12 +127,12 @@ function ruleBodies(selector: string): string[] {
   // ANCHORED ON A BOUNDARY, not on the start of a line. Every rule nested in
   // an at-rule is indented, so a `^`-anchored match never read the
   // `@media (prefers-reduced-motion: reduce)` block at all — and that block
-  // contains a `.ask-hello` rule. Adding `opacity: .6` there hit every
+  // contains a `.ask-hiku` rule. Adding `opacity: .6` there hit every
   // motion-sensitive reader at 2.83:1 with this gate green.
   //
-  // `(?:^|[\s}])` still refuses to match `.ask-hello--idle`, which is the
+  // `(?:^|[\s}])` still refuses to match `.ask-hiku--idle`, which is the
   // mis-match the original `^` was protecting against. It DOES now match a
-  // descendant selector — `.candidate-scope .ask-hello` satisfies the `[\s]`
+  // descendant selector — `.candidate-scope .ask-hiku` satisfies the `[\s]`
   // — which is over-broad in the SAFE direction: every match is concatenated,
   // so a descendant rule can only ADD declarations the guards then object to,
   // never hide one. Both halves verified by execution, not assumed.
@@ -148,7 +148,7 @@ function ruleBodies(selector: string): string[] {
  *
  * The first version returned `CSS.match(...)[1]`, i.e. the first rule only,
  * and was therefore blind to any later override. A reviewer walked straight
- * through it: appending `.ask-hello { opacity: .6 }` after the block
+ * through it: appending `.ask-hiku { opacity: .6 }` after the block
  * reinstated defect 1 with this file green. In CSS the last declaration at
  * equal specificity wins, so a guard that reads only the first is reading the
  * one that loses.
@@ -191,18 +191,18 @@ function buttonTokens(): string[] {
 }
 
 /**
- * EVERY rule whose selector mentions `.ask-hello`, descendants included.
+ * EVERY rule whose selector mentions `.ask-hiku`, descendants included.
  *
  * `ruleBodies` requires `\s*\{` right after the selector, so it reads rules
  * ON the element and is blind to rules on its CHILDREN — and CSS opacity
  * composites a subtree, which is exactly how it does its damage.
- * `.ask-hello span { opacity: .6 }` fades the label to 2.82:1 and was
+ * `.ask-hiku span { opacity: .6 }` fades the label to 2.82:1 and was
  * invisible to every check here.
  *
- * `@keyframes ask-hello-drift` is excluded because it has no dot.
+ * `@keyframes ask-hiku-drift` is excluded because it has no dot.
  */
-function askHelloRules(): Array<{ selector: string; body: string }> {
-  return [...CSS.matchAll(/([^{}]*\.ask-hello[^{}]*)\{([^}]*)\}/g)].map((m) => ({
+function askHikuRules(): Array<{ selector: string; body: string }> {
+  return [...CSS.matchAll(/([^{}]*\.ask-hiku[^{}]*)\{([^}]*)\}/g)].map((m) => ({
     selector: m[1].trim(),
     body: m[2],
   }));
@@ -215,32 +215,32 @@ const TEXT_BAR = 4.5;
 describe('Ask Hiku — label contrast, from the stylesheet', () => {
   it('reads the fills out of the CSS at all', () => {
     // Without this, a renamed class would leave every assertion below passing.
-    expect(fillOf('.ask-hello')).toMatch(/^#[0-9a-f]{6}$/i);
-    expect(fillOf('.ask-hello--idle')).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(fillOf('.ask-hiku')).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(fillOf('.ask-hiku--idle')).toMatch(/^#[0-9a-f]{6}$/i);
   });
 
   it('CLEARS 4.5:1 on the fill', () => {
-    expect(contrast(fillOf('.ask-hello'), WHITE)).toBeGreaterThanOrEqual(TEXT_BAR);
+    expect(contrast(fillOf('.ask-hiku'), WHITE)).toBeGreaterThanOrEqual(TEXT_BAR);
   });
 
   it('CLEARS 4.5:1 on the idle fill', () => {
     // The flat colour that replaced `opacity-60`. Fading the button faded the
     // LABEL with it, which is how defect 1 happened.
-    expect(contrast(fillOf('.ask-hello--idle'), WHITE)).toBeGreaterThanOrEqual(TEXT_BAR);
+    expect(contrast(fillOf('.ask-hiku--idle'), WHITE)).toBeGreaterThanOrEqual(TEXT_BAR);
   });
 
   it('CLEARS 4.5:1 on hover', () => {
-    const hover = CSS.match(/\.ask-hello:hover[^{]*\{[^}]*background-color:\s*var\((--[\w-]+)\)/);
+    const hover = CSS.match(/\.ask-hiku:hover[^{]*\{[^}]*background-color:\s*var\((--[\w-]+)\)/);
     expect(hover, 'the hover rule should change the fill').not.toBeNull();
     expect(contrast(tokenHex(hover![1]), WHITE)).toBeGreaterThanOrEqual(TEXT_BAR);
   });
 
   it('paints no gradient and runs no animation: the label carries the progress', () => {
-    for (const { selector, body } of askHelloRules()) {
+    for (const { selector, body } of askHikuRules()) {
       expect(body, `${selector} paints a gradient`).not.toMatch(/gradient\(/);
       expect(body, `${selector} animates`).not.toMatch(/(?:^|[;{\s])animation\s*:/);
     }
-    expect(BUTTON).not.toContain('ask-hello__sheen');
+    expect(BUTTON).not.toContain('ask-hiku__sheen');
   });
 
   it('applies NO opacity to the button — that is what broke it the first time', () => {
@@ -249,19 +249,19 @@ describe('Ask Hiku — label contrast, from the stylesheet', () => {
     // is oxlint, JS and TS only. Writing it second on an existing line
     // (`background-position: 0 0; opacity: .6`) reinstated defect 1 verbatim
     // at 2.82:1 with all sixteen tests green.
-    expect(ruleBody('.ask-hello')).not.toMatch(/(?:^|[;{\s])opacity\s*:/);
+    expect(ruleBody('.ask-hiku')).not.toMatch(/(?:^|[;{\s])opacity\s*:/);
   });
 
   it('NOTHING in the subtree fades or recolours the label', () => {
     // Rules on the CHILDREN, which `ruleBodies` cannot see at all.
-    // `.ask-hello span { opacity: .6 }` is the same 2.82:1 defect one
-    // selector to the right, and `.ask-hello { color: #9db0d6 }` is 3.22:1
+    // `.ask-hiku span { opacity: .6 }` is the same 2.82:1 defect one
+    // selector to the right, and `.ask-hiku { color: #9db0d6 }` is 3.22:1
     // while every ratio computed in this file assumes the label is white.
     //
     // A PARTIAL opacity is the defect; `opacity: 0` is not. The
     // reduced-motion rule hides the decorative sheen outright and must stay
     // legal, so the bar is "strictly between 0 and 1", not "absent".
-    const rules = askHelloRules();
+    const rules = askHikuRules();
     expect(rules.length, 'the rule scanner must find the stylesheet').toBeGreaterThanOrEqual(3);
     for (const { selector, body } of rules) {
       const fade = body.match(/(?:^|[;{\s])opacity\s*:\s*([\d.]+)/);
@@ -300,13 +300,13 @@ describe('Ask Hiku — label contrast, from the stylesheet', () => {
 
 describe('Ask Hiku — the focus indicator survives hover', () => {
   it('the hover rule EXCLUDES the focus-visible state', () => {
-    // Defect 3, pinned as itself. `.ask-hello:hover:not([aria-disabled='true'])`
+    // Defect 3, pinned as itself. `.ask-hiku:hover:not([aria-disabled='true'])`
     // is (0,3,0) and the Tailwind ring utility is (0,2,0), so without this the
     // hover glow replaces the ring's box-shadow entirely and the indicator
     // disappears for anyone whose pointer rests over a focused button.
     // BOUNDARY-ANCHORED, for the reason `ruleBodies` is. `^` here meant a
     // hover rule nested in ANY at-rule was invisible to this guard.
-    const hoverSelectors = [...CSS.matchAll(/(?:^|[\s},>+~])(\.ask-hello:hover[^{]*)\{/g)].map(
+    const hoverSelectors = [...CSS.matchAll(/(?:^|[\s},>+~])(\.ask-hiku:hover[^{]*)\{/g)].map(
       (m) => m[1].trim(),
     );
     expect(hoverSelectors.length).toBeGreaterThan(0);
@@ -319,58 +319,58 @@ describe('Ask Hiku — the focus indicator survives hover', () => {
 
   it('no OTHER state rule on the button clobbers box-shadow either', () => {
     // The hover guard was scoped to `:hover` alone, so
-    // `.ask-hello[aria-busy='true'] { box-shadow: none }` (0,2,0) or an
-    // `:active` rule (0,3,0) would erase the ring and pass. Any `.ask-hello`
+    // `.ask-hiku[aria-busy='true'] { box-shadow: none }` (0,2,0) or an
+    // `:active` rule (0,3,0) would erase the ring and pass. Any `.ask-hiku`
     // rule carrying a state and setting box-shadow has to exclude
     // `:focus-visible`, whatever the state is.
     // BOUNDARY-ANCHORED. While `ruleBodies` was widened this one was left on
     // `^`, so defect 3 stayed reachable verbatim through a wrapper:
-    // `@media (min-width: 1px) { .ask-hello[aria-busy='true'] { box-shadow:
+    // `@media (min-width: 1px) { .ask-hiku[aria-busy='true'] { box-shadow:
     // none } }` is (0,2,0) at equal specificity and later source order, it
     // erases the ring, and all sixteen tests here stayed green. Half-widening
     // a guard is the shape of every repair this file has needed.
     // SELECTOR LISTS SPAN LINES, and `[^{\n]*` could not cross the newline
     // after a comma — so in
     //
-    //     .ask-hello[aria-disabled='true'],
-    //     .ask-hello.is-busy { box-shadow: none; }
+    //     .ask-hiku[aria-disabled='true'],
+    //     .ask-hiku.is-busy { box-shadow: none; }
     //
     // the only selector this scanner ever examined was the harmless second
     // one, while the first erased the ring for the whole draft. Defect 3,
     // unwrapped, through a formatting choice that is completely ordinary.
     // Newlines allowed now, and each comma-separated part tested on its own.
     // `,` IS IN THE BOUNDARY CLASS. Splitting selector lists on commas was
-    // only half of it: `.zz-noop,.ask-hello[aria-busy='true']{box-shadow:none}`
+    // only half of it: `.zz-noop,.ask-hiku[aria-busy='true']{box-shadow:none}`
     // — a list written without a space, which minifiers and plenty of people
     // produce — never matched at all, because the character before
-    // `.ask-hello` was a comma and the prefix wanted whitespace or `}`. That
+    // `.ask-hiku` was a comma and the prefix wanted whitespace or `}`. That
     // rule is (0,2,0), later in source order, unlayered: defect 3 verbatim.
     // COMBINATORS ARE BOUNDARY CHARACTERS. `,` was added when a comma with no
-    // space walked through; `.candidate-scope>.ask-hello:hover { box-shadow:
+    // space walked through; `.candidate-scope>.ask-hiku:hover { box-shadow:
     // none }` walked through the same hole one character over, because `>`
     // was not in the class either. `+` and `~` are the remaining two.
-    const rules = [...CSS.matchAll(/(?:^|[\s},>+~])(\.ask-hello[^{]*)\{([^}]*)\}/g)];
+    const rules = [...CSS.matchAll(/(?:^|[\s},>+~])(\.ask-hiku[^{]*)\{([^}]*)\}/g)];
     const parts = rules.flatMap(([, rawSelector, body]) =>
       rawSelector.split(',').map((one) => [one, body] as const),
     );
     expect(parts.length, 'the state-rule scanner must find the stylesheet').toBeGreaterThan(0);
     for (const [rawSelector, body] of parts) {
       const selector = rawSelector.trim();
-      if (!selector.startsWith('.ask-hello')) continue;
+      if (!selector.startsWith('.ask-hiku')) continue;
       // `:focus-visible` IS IN THE STATEFUL SET. Exempting it was the hole:
-      // `.ask-hello:focus-visible { box-shadow: … }` is (0,2,0), equal to the
+      // `.ask-hiku:focus-visible { box-shadow: … }` is (0,2,0), equal to the
       // Tailwind ring utility and later in source order, so it REPLACES the
       // ring rather than adding to it — defect 3 through a different door,
       // and green. The stylesheet has no business setting box-shadow on a
       // focus-visible selector at all; the ring is Tailwind's.
       //
-      // The base `.ask-hello` and `.ask-hello--idle` rules do set box-shadow
+      // The base `.ask-hiku` and `.ask-hiku--idle` rules do set box-shadow
       // and carry no state, so they stay exempt — at (0,1,0) they lose to the
       // ring on specificity and cannot erase it.
       const isStateful = /:hover|:active|:focus|\[aria-|\[data-/.test(selector);
       // `--tw-ring-*` IS THE RING. Tailwind compiles the ring to
       // `box-shadow: … var(--tw-ring-color)`, so
-      // `.ask-hello[aria-busy='true'] { --tw-ring-color: transparent }` is
+      // `.ask-hiku[aria-busy='true'] { --tw-ring-color: transparent }` is
       // (0,2,0), later in source order, and makes the indicator vanish for
       // the entire draft — without the string `box-shadow` appearing
       // anywhere. Gating on the property name alone read the implementation
@@ -386,7 +386,7 @@ describe('Ask Hiku — the focus indicator survives hover', () => {
   it('every hover rule that sets box-shadow carries that exclusion', () => {
     // Narrower and more direct: it is specifically `box-shadow` that collides
     // with the ring, because Tailwind implements the ring as one.
-    const rules = [...CSS.matchAll(/(\.ask-hello:hover[^{]*)\{([^}]*)\}/g)];
+    const rules = [...CSS.matchAll(/(\.ask-hiku:hover[^{]*)\{([^}]*)\}/g)];
     for (const [, selector, body] of rules) {
       if (/box-shadow/.test(body)) {
         expect(selector).toContain(':not(:focus-visible)');
@@ -400,7 +400,7 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
     // Same scaffolding rule as the CSS side: a parser that matches nothing
     // makes every assertion below pass against an empty string.
     const cls = buttonClassName();
-    expect(cls).toContain('ask-hello');
+    expect(cls).toContain('ask-hiku');
     expect(cls.length).toBeGreaterThan(80);
   });
 
@@ -512,27 +512,27 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
 
 /**
  * THE SCOREBAR'S ASK HIKU wears the same fill, so it carries the same three
- * risks — and this file only ever read `AskHelloButton.tsx`. The stylesheet
- * maths above covers every `.ask-hello` element; what it cannot see is a
+ * risks — and this file only ever read `AskHikuButton.tsx`. The stylesheet
+ * maths above covers every `.ask-hiku` element; what it cannot see is a
  * utility in THIS component's class list, which is exactly where defects 1
  * and 2 lived. So the class-list guards run here too.
  */
-describe('Ask Hiku — the Scorebar metric button (MetricAskHello)', () => {
+describe('Ask Hiku — the Scorebar metric button (MetricAskHiku)', () => {
   const SOURCE = readFileSync(
-    path.resolve(HERE, '../components/mission-control/MetricAskHello.tsx'),
+    path.resolve(HERE, '../components/mission-control/MetricAskHiku.tsx'),
     'utf8',
   );
   // Comments stripped for the reason given at `buttonClassName`.
   const CODE = SOURCE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 
   /**
-   * The `className={…}` expression of the `data-ask-hello` element, found by
+   * The `className={…}` expression of the `data-ask-hiku` element, found by
    * BRACE MATCHING rather than by a Prettier-depth delimiter: this component's
    * expression is a template literal with a nested `${…}`, and throwing on a
    * missing close is the same guard `buttonClassName` needed.
    */
   function metricClassName(): string {
-    const start = CODE.indexOf('data-ask-hello=""');
+    const start = CODE.indexOf('data-ask-hiku=""');
     if (start < 0) throw new Error('could not find the metric Ask Hiku button element');
     const open = CODE.indexOf('className={', start);
     if (open < 0) throw new Error('could not find the metric button className');
@@ -556,7 +556,7 @@ describe('Ask Hiku — the Scorebar metric button (MetricAskHello)', () => {
 
   it('finds the button and its className at all', () => {
     const cls = metricClassName();
-    expect(cls).toContain('ask-hello');
+    expect(cls).toContain('ask-hiku');
     expect(cls.length).toBeGreaterThan(80);
   });
 
@@ -580,6 +580,6 @@ describe('Ask Hiku — the Scorebar metric button (MetricAskHello)', () => {
   });
 
   it('shows "unavailable" with the MEASURED idle fill, not a fade', () => {
-    expect(metricTokens()).toContain('ask-hello--idle');
+    expect(metricTokens()).toContain('ask-hiku--idle');
   });
 });

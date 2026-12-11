@@ -296,7 +296,7 @@ describe('ScorebarSection', () => {
     await waitFor(() => expect(api.archiveScorecardMetric).toHaveBeenCalledWith('m1'));
   });
 
-  // Ask Hiku's behaviour is covered in MetricAskHello.test.tsx; these pin
+  // Ask Hiku's behaviour is covered in MetricAskHiku.test.tsx; these pin
   // only the wiring into this form.
   it('puts Ask Hiku on the create form only — the edit form carries none', async () => {
     api.listScorecardMetrics.mockResolvedValue([COMMUNICATION]);
@@ -306,12 +306,12 @@ describe('ScorebarSection', () => {
     await user.click(screen.getByRole('button', { name: 'Edit' }));
     const details = screen.getByRole('region', { name: 'Communication v3' });
     expect(within(details).getByLabelText('Name')).toHaveValue('Communication');
-    expect(details.querySelector('[data-ask-hello]')).toBeNull();
-    expect(document.querySelectorAll('[data-ask-hello]')).toHaveLength(0);
+    expect(details.querySelector('[data-ask-hiku]')).toBeNull();
+    expect(document.querySelectorAll('[data-ask-hiku]')).toHaveLength(0);
 
     const form = await openCreate(user);
-    expect(form.querySelectorAll('[data-ask-hello]')).toHaveLength(1);
-    expect(document.querySelectorAll('[data-ask-hello]')).toHaveLength(1);
+    expect(form.querySelectorAll('[data-ask-hiku]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-ask-hiku]')).toHaveLength(1);
     expect(within(form).getByRole('button', { name: /^Ask Hiku/ })).toBeInTheDocument();
   });
 
