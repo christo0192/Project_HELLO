@@ -73,7 +73,8 @@ class Settings:
     vlm_max_calls: int = 400
     #: task B4 step 4: put loop_lag_max_ms and task_failures in health rows (a contract addition the
     #: API must accept first, proposal B4-W1); off = the v1.5 health body exactly
-    health_extras: bool = False
+    #: contracts v1.7 R30/R34/R35: on by default; ``R1_WATCH_HEALTH_EXTRAS=0`` turns them off
+    health_extras: bool = True
 
 
 def _url_ok(url: str, *, allow_loopback_http: bool) -> bool:
@@ -190,7 +191,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         vlm_model=vlm_model,
         vlm_base_url=vlm_base,
         vlm_max_calls=_int_setting(env, "R1_WATCH_VLM_MAX_CALLS", 400, 1, 5000),
-        health_extras=_int_setting(env, "R1_WATCH_HEALTH_EXTRAS", 0, 0, 1) == 1,
+        health_extras=_int_setting(env, "R1_WATCH_HEALTH_EXTRAS", 1, 0, 1) == 1,
     )
 
 

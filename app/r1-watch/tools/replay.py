@@ -354,6 +354,10 @@ def write_jsonl(rows: Iterable[Mapping[str, Any]], out: TextIO) -> None:
 
 def load_messages(folder: Path) -> tuple[Iterable[dict[str, Any]], BindInfo, bool]:
     """(messages, bind, jpeg_frames) for a messages.jsonl folder or an evaluation folder."""
+    from r1_watch.evalcap import is_tombstone
+
+    if is_tombstone(str(folder)):
+        raise SystemExit("this folder is an erased call's, being deleted: there is nothing to replay")
     msgs_path = folder / "messages.jsonl"
     if msgs_path.is_file():
         lines = [json.loads(line) for line in msgs_path.read_text(encoding="utf-8").splitlines() if line.strip()]

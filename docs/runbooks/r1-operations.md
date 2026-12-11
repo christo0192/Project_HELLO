@@ -5485,8 +5485,10 @@ with the pre-wake), `jobs-store.ts`,
   post-call job of the booking (ruling R15, else 409 `unknown_job`), never ask Lexy, and are reconciled:
   the same rule overlapping or within 10 s of a live flag is one episode (`post_call_status confirmed`);
   at the end unmatched live flags inside coverage read `not_confirmed`, others `not_covered`. Their
-  stills come with `epoch: 0` and the job id (R21). Off: nothing is started; the Integrity tab reads
-  every flag as live.
+  stills come with `epoch: 0` and the job id (R21). A detection folded into a flag without being
+  recorded on it (that flag already carries another detection of the job) is answered `stills: false`
+  (contracts 1.8 R36) and the watcher sends none of its stills, so the recorded evidence is never
+  overwritten. Off: nothing is started; the Integrity tab reads every flag as live.
 - **Pinning** (`R1_MEET_PIN_CANDIDATE`, default off). **KEEP IT OFF UNTIL RECALL CONFIRMS IN WRITING** what
   pinning does on Google Meet (whether it raises the candidate's resolution, whether the candidate can
   see it). When on, the first `candidate` row of a live bot's map pins that participant once (at most two
