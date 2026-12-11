@@ -8,6 +8,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import request from 'supertest';
 import { createR1IntegrityInternalRouter } from '../routes/r1-integrity.js';
 import { createFakeIntegrity, liveBooking, type FakeIntegrity } from './support/r1-integrity-fake-store.js';
+import { createFakeJobs } from './support/r1-integrity-jobs-fake.js';
 import { R1StoreError, type R1ObjectStore } from '../lib/r1/recording/store.js';
 import type { R1RecordingConfig } from '../lib/r1/recording/config.js';
 
@@ -60,6 +61,9 @@ function app() {
       ? { enabled: true, status: 'enabled', s3: { bucket: 'ik-r1-recordings' } } as unknown as R1RecordingConfig
       : { enabled: false, status: 'disabled' } as unknown as R1RecordingConfig),
     objectStore,
+    // M044 A4: the job registry (no job registered here) and a pin port that is never reached.
+    jobs: createFakeJobs(fake).store,
+    pin: async () => undefined,
   }));
   return server;
 }
@@ -560,10 +564,16 @@ describe('POST /candidate-map, POST /health, GET /live', () => {
   });
 
   it('live: due within 10 minutes or in a call, never a booking whose mode is off', async () => {
-    const due = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a1', status: 'bot_scheduled', startAt: '2026-12-14T10:56:00.000Z', endAt: '2026-12-14T11:40:00.000Z' });
-    const later = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a2', status: 'bot_scheduled', startAt: '2026-12-14T11:30:00.000Z', endAt: '2026-12-14T12:15:00.000Z' });
-    fake.bookings.set(due.id, due);
-    fake.bookings.set(later.id, later);
+    const due = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a1', recallBotId: '7d000000-0000-4000-8000-0000000000b1', status: 'bot_scheduled', startAt: '2026-12-14T10:56:00.000Z', endAt: '2026-12-14T11:40:00.000Z' });
+    const later = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a2', recallBotId: '7d000000-0000-4000-8000-0000000000b2', status: 'bot_scheduled', startAt: '2026-12-14T11:30:00.000Z', endAt: '2026-12-14T12:15:00.000Z' });
+    // M044 A5 (contracts 3.8): a bot that does not stream to the watcher never keeps it awake: one whose
+    // stream Recall refused (recorded not streaming), and one made with integrity off (no row).
+    const refused = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a3', recallBotId: '7d000000-0000-4000-8000-0000000000b3' });
+    const unasked = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a4', recallBotId: '7d000000-0000-4000-8000-0000000000b4', status: 'bot_scheduled', startAt: '2026-12-14T10:56:00.000Z', endAt: '2026-12-14T11:40:00.000Z' });
+    for (const booking of [due, later, refused, unasked]) fake.bookings.set(booking.id, booking);
+    for (const [booking, watchStream] of [[BOOKING, true], [due, true], [later, true], [refused, false]] as const) {
+      await fake.store.recordBot({ recallBotId: booking.recallBotId!, bookingId: booking.id, watchStream, watchVideo: false });
+    }
     const res = await request(app()).get('/v1/live').set(WATCHER);
     expect(res.body).toEqual({
       bookings: [

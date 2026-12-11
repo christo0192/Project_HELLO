@@ -44,6 +44,8 @@ import {
   type R1MeetJobResult,
 } from './jobs.js';
 import { r1MeetMaintenanceDefinition } from './maintenance.js';
+import { r1IntegrityPrewakeDefinition } from './integrity/prewake.js';
+import { r1IntegrityRecheckDefinition } from './integrity/recheck.js';
 
 import { R1_MEET_ALERTS, type R1MeetFlowDeps, type R1MeetJobDefinition } from './recall-actions.js';
 import type { R1MeetReceiptFinal } from './runtime-store.js';
@@ -62,8 +64,11 @@ export const R1_MEET_DEFINITIONS: readonly R1MeetJobDefinition[] = Object.freeze
   r1MeetCalendarSyncDefinition as R1MeetJobDefinition,
   // M035 S11: the Lexy R1 Booked tag lane, registered after S05's calendar kind, so it is now the last.
   r1MeetAshbyBookedTagDefinition as R1MeetJobDefinition,
-  // Microphone and camera required (2026-12-04): the arm's media sync, last.
+  // Microphone and camera required (2026-12-04): the arm's media sync.
   r1MeetMediaSyncDefinition as R1MeetJobDefinition,
+  // M044 S03 (integrity watcher, dark): the watcher's pre-wake and the delayed ask re-check, last.
+  r1IntegrityPrewakeDefinition as R1MeetJobDefinition,
+  r1IntegrityRecheckDefinition as R1MeetJobDefinition,
 ]);
 
 /** The deferral of a job claimed just before Meet turned off. */

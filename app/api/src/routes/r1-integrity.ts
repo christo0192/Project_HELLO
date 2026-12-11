@@ -12,7 +12,8 @@
  *   POST /flags/still-url      watcher bearer   a presigned PUT for one evidence still (3.6)
  *   POST /flags/still-done     watcher bearer   the still is uploaded: verified and counted (3.6)
  *   POST /health               watcher bearer   counters per (booking, epoch) (3.7, ruling R3)
- *   GET  /live                 watcher bearer   bookings due within 10 minutes or in a call (3.8)
+ *   GET  /live                 watcher bearer   bookings due within 10 minutes or in a call whose bot
+ *                                               streams to the watcher (3.8)
  *   POST /intervention         WORKER bearer    what Lexy did about an ask (contracts 6)
  *
  * RULES THAT HOLD FOR EVERY ROUTE
@@ -33,23 +34,47 @@
  * Two answers the contract does not name, both 409 (reported to the orchestrator): `no_session` (a
  * flag for a booking whose attempt is not bound yet: there is no attempt to attach it to; the watcher
  * re-binds every 30 s until bind carries a session) and `no_recording` (a still for an attempt with
- * no recording row: there is no recording prefix whose retention and erase would remove it). A
- * post-call flag (`origin: post_call`) is 409 `unknown_job` until the post-call lane (a later slice)
- * records the jobs it starts.
+ * no recording row: there is no recording prefix whose retention and erase would remove it).
+ *
+ * POST-CALL FLAGS (M044 A4, ruling R15): `origin: post_call` is accepted only with the `job_id` of a
+ * registered, RUNNING post-call job of the same booking (`r1_integrity_jobs`, 0174), else 409
+ * `unknown_job`; it is reconciled with the live flags (lib/r1/meet/integrity/postcall.ts) and never
+ * asks Lexy (`lexy: "none"`).
+ *
+ * Stills of post-call flags (ruling R21) come with `epoch: 0` and the job's `job_id`, and are accepted
+ * only for a detection that running job's attempt stored.
+ *
+ * PINNING (M044 A4, `R1_MEET_PIN_CANDIDATE`, off by default and until Recall confirms it in writing):
+ * the first `candidate` row of a booking's bot, while the booking holds a live bot, pins that
+ * participant at Recall once, without waiting (lib/r1/meet/integrity/pin.ts).
+ *
+ * M044 S03 (ruling R17): a live flag that arrives open before its rule's `speak_after_s` is left
+ * undecided and an `integrity_recheck` job is planned on the `r1-meet` queue for the moment the time is
+ * up (integrity/recheck.ts); the queue is built on first use.
  *
  * LOGS: closed words only. Never an id, a time, a URL, a presigned URL or a measured value.
  */
 import { timingSafeEqual } from 'node:crypto';
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import type { z } from 'zod';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { workerAuth } from './r1.js';
+import { Queue } from '../lib/queue/index.js';
+import { PgAdapter } from '../lib/queue/pg-adapter.js';
 import { supabase } from '../lib/supabase.js';
 import { createLogger } from '../lib/logger.js';
 import { createR1MeetMediaPorts } from '../lib/r1/meet/media-ports.js';
 import { createR1MeetStore } from '../lib/r1/meet/runtime-store.js';
 import { r1MeetBotParticipantId } from '../lib/r1/meet/event-handler.js';
 import { getR1MeetProfile, R1_MEET_DEFAULT_PROFILE_ID } from '../lib/r1/meet/profiles.js';
-import { askR1Integrity, clearR1Integrity, type R1IntegrityLog, type R1IntegrityPush } from '../lib/r1/meet/integrity/ask.js';
+import {
+  askR1Integrity,
+  clearR1Integrity,
+  type R1IntegrityLog,
+  type R1IntegrityPush,
+  type R1IntegrityRecheck,
+} from '../lib/r1/meet/integrity/ask.js';
+import { r1IntegrityRecheckViaQueue } from '../lib/r1/meet/integrity/recheck.js';
 import {
   R1_INTEGRITY_RULESET_VERSION,
   R1_INTEGRITY_SETTINGS_INVALID,
@@ -87,6 +112,14 @@ import {
   r1IntegrityStillDoneSchema,
   r1IntegrityStillUrlSchema,
 } from '../lib/r1/meet/integrity/wire.js';
+import { createR1IntegrityJobsStore, type R1IntegrityJobsStore } from '../lib/r1/meet/integrity/jobs-store.js';
+import { acceptR1PostCallFlag } from '../lib/r1/meet/integrity/postcall.js';
+import {
+  R1_MEET_PIN_CANDIDATE_INVALID,
+  createR1PinRecallPort,
+  pinR1IntegrityCandidate,
+  r1MeetPinCandidateSwitch,
+} from '../lib/r1/meet/integrity/pin.js';
 import { getR1RecordingConfig, type R1RecordingConfig } from '../lib/r1/recording/config.js';
 import { isUnderPrefix, recordingPrefix } from '../lib/r1/recording/keys.js';
 import { getR1RecordingStore } from '../lib/r1/recording/store-factory.js';
@@ -120,6 +153,16 @@ export interface R1IntegrityRouteDeps {
   readonly recordingConfig?: () => R1RecordingConfig;
   /** The object store of an ENABLED recording config (production: the shared S3 store). */
   readonly objectStore?: (config: Extract<R1RecordingConfig, { enabled: true }>) => R1ObjectStore;
+  /**
+   * M044 S03 (ruling R17): plans the delayed ask re-check of a flag that arrived open before its
+   * rule's `speak_after_s` (production: an `integrity_recheck` job on the `r1-meet` queue, the queue
+   * built on first use).
+   */
+  readonly recheck?: R1IntegrityRecheck;
+  /** M044 A4: the watcher job registry (post-call flags are accepted only from its running jobs). */
+  readonly jobs?: R1IntegrityJobsStore;
+  /** M044 A4: pin a participant at Recall (production: pin.ts over the Meet Recall client). Never throws. */
+  readonly pin?: (botId: string, participantId: number) => Promise<unknown>;
 }
 
 class Answered extends Error {}
@@ -187,7 +230,14 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   const log: R1IntegrityLog = deps.log ?? logger;
   const recordingConfig = deps.recordingConfig ?? ((): R1RecordingConfig => getR1RecordingConfig());
   const objectStoreFor = deps.objectStore ?? getR1RecordingStore;
-  const askDeps = { store, push, now, log };
+  let queue: Queue | null = null;
+  const recheck = deps.recheck ?? r1IntegrityRecheckViaQueue(() =>
+    (queue ??= new Queue(new PgAdapter(supabase as unknown as SupabaseClient), { defaultMaxAttempts: 5 })));
+  const askDeps = { store, push, now, log, recheck };
+  const jobs = deps.jobs ?? createR1IntegrityJobsStore(supabase);
+  const pinRecall = deps.pin === undefined ? createR1PinRecallPort() : null;
+  const pin = deps.pin
+    ?? ((botId: string, participantId: number) => pinR1IntegrityCandidate({ recall: pinRecall!, log }, botId, participantId));
 
   /** The master switch's setting, with its alert. */
   function setting() {
@@ -320,7 +370,8 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     const { booking } = await bookingOf(body.booking_id, res);
     if (booking.recallBotId === null) return notFound(res);
     // Idempotent: the same decision again (the participant's latest row) writes nothing.
-    const latest = (await store.candidateMap(booking.id, booking.recallBotId)).find((row) => row.participantId === body.participant_id);
+    const map = await store.candidateMap(booking.id, booking.recallBotId);
+    const latest = map.find((row) => row.participantId === body.participant_id);
     if (latest !== undefined && latest.role === body.role && latest.decidedBy === body.decided_by
         && Date.parse(latest.at) === Date.parse(body.at)) {
       await fence(booking, body.epoch, res);
@@ -335,14 +386,45 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     });
     if (answer !== 'ok') return send(res, 409, { error: answer });
     send(res, 200, { ok: true });
+    // M044 A4: the map's FIRST candidate of this bot, while the bot is live: pin it once (never awaited).
+    if (body.role === 'candidate' && !map.some((row) => row.role === 'candidate')
+        && (R1_INTEGRITY_LIVE_STATUSES as readonly string[]).includes(booking.status)) {
+      const pinning = r1MeetPinCandidateSwitch(env());
+      if (pinning.invalid) log.error({ error_category: R1_MEET_PIN_CANDIDATE_INVALID });
+      if (pinning.on) void pin(booking.recallBotId, body.participant_id).catch(() => undefined);
+    }
   }));
 
   // ── 3.3 flags ────────────────────────────────────────────────────────────
   router.post('/flags', watcher, handle(async (req, res) => {
     const body = parse(r1IntegrityFlagSchema(now), req.body, res);
     const { booking, mode } = await bookingOf(body.booking_id, res);
-    // Post-call flags come only from a job the API started; no such job exists in this slice.
-    if (body.origin === 'post_call') return send(res, 409, { error: 'unknown_job' });
+    // Ruling R15: post-call flags come only from a registered, running post-call job of this booking.
+    if (body.origin === 'post_call') {
+      if (body.job_id === undefined) return send(res, 409, { error: 'unknown_job' });
+      const answer = await acceptR1PostCallFlag({ jobs, store }, {
+        booking,
+        mode,
+        flag: {
+          jobId: body.job_id,
+          detectionId: body.detection_id,
+          ruleId: body.rule_id,
+          ruleVersion: body.rule_version,
+          engine: body.engine,
+          participantRole: body.participant_role,
+          participantId: body.participant_id,
+          startedAt: body.started_at,
+          endedAt: body.ended_at,
+          measured: body.measured,
+          thresholds: body.thresholds,
+          vlmVerdict: body.vlm_verdict,
+        },
+      });
+      if (answer.status === 'detection_conflict') return invalid(res, 'detection_id');
+      if (answer.status !== 'ok') return send(res, 409, { error: answer.status });
+      // Contracts 3.3: a post-call flag never triggers Lexy.
+      return send(res, 200, { flag_id: answer.flagId, flag8: answer.flag8, lexy: 'none' });
+    }
     if (booking.sessionId === null || booking.roundId === null) return send(res, 409, { error: 'no_session' });
     const current = await rules();
     const stored = await store.insertFlag({
@@ -432,11 +514,36 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     return { key, objects: objectStoreFor(config) };
   }
 
+  /**
+   * The flag a still belongs to. Live (epoch >= 1): the socket's fence, then the flag of the detection.
+   * Post-call (ruling R21: epoch 0 and the job id): the job must be a registered, running post-call job
+   * of this booking (else 409 unknown_job), and the detection one that job's attempt stored: a
+   * post-call flag of its own, or the live flag it was linked to.
+   */
+  async function stillFlag(booking: R1IntegrityBooking, body: { epoch: number; job_id?: string; detection_id: string }, res: Response): Promise<R1IntegrityFlag> {
+    if (body.epoch !== 0 || body.job_id === undefined) {
+      await fence(booking, body.epoch, res);
+      return flagOf(booking, body.detection_id, res);
+    }
+    const job = await jobs.get(body.job_id);
+    if (job === null || job.kind !== 'post_call' || job.status !== 'running' || job.bookingId !== booking.id) {
+      send(res, 409, { error: 'unknown_job' });
+      throw new Answered();
+    }
+    const row = (await jobs.sessionFlags(job.sessionId)).find((candidate) => candidate.postCallDetectionId === body.detection_id
+      || (candidate.origin === 'post_call' && candidate.detectionId === body.detection_id));
+    const flag = row === undefined ? null : await store.flagByDetection(row.detectionId);
+    if (flag === null || flag.sessionId !== job.sessionId) {
+      notFound(res);
+      throw new Answered();
+    }
+    return flag;
+  }
+
   router.post('/flags/still-url', watcher, handle(async (req, res) => {
     const body = parse(r1IntegrityStillUrlSchema(), req.body, res);
     const { booking } = await bookingOf(body.booking_id, res);
-    await fence(booking, body.epoch, res);
-    const flag = await flagOf(booking, body.detection_id, res);
+    const flag = await stillFlag(booking, body, res);
     const { key, objects } = await stillTarget(flag, body.n, res);
     let url: string;
     try {
@@ -452,8 +559,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   router.post('/flags/still-done', watcher, handle(async (req, res) => {
     const body = parse(r1IntegrityStillDoneSchema(), req.body, res);
     const { booking } = await bookingOf(body.booking_id, res);
-    await fence(booking, body.epoch, res);
-    const flag = await flagOf(booking, body.detection_id, res);
+    const flag = await stillFlag(booking, body, res);
     let target: { key: string; objects: R1ObjectStore };
     try {
       target = await stillTarget(flag, body.n, res);
@@ -500,12 +606,18 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   }));
 
   // ── 3.8 live ─────────────────────────────────────────────────────────────
+  // M044 A5: only a booking whose attached bot streams to the watcher (0175 `watch_stream`, written when
+  // Recall made the bot) keeps the watcher awake; a due bot was made at booking time, so the same row
+  // says it will stream. A bot made with integrity off, or whose stream Recall refused, is never listed.
   router.get('/live', watcher, handle(async (_req, res) => {
     const nowMs = now();
     const current = setting();
     const bookings = [];
-    for (const booking of await store.liveBookings()) {
-      if (r1IntegrityEffectiveMode(current, booking.staffTrial) === 'off') continue;
+    const candidates = (await store.liveBookings())
+      .filter((booking) => booking.recallBotId !== null && r1IntegrityEffectiveMode(current, booking.staffTrial) !== 'off');
+    const streaming = new Set(candidates.length === 0 ? [] : await store.streamingBots(candidates.map((booking) => booking.recallBotId!)));
+    for (const booking of candidates) {
+      if (!streaming.has(booking.recallBotId!)) continue;
       const profile = getR1MeetProfile(booking.objectiveProfile) ?? getR1MeetProfile(R1_MEET_DEFAULT_PROFILE_ID);
       const startMs = Date.parse(booking.startAt);
       if (!Number.isFinite(startMs) || profile === null) continue;
