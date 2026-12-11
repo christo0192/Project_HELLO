@@ -334,7 +334,7 @@ describe('the R1 review for a shared viewer', () => {
     openReview('?tab=recording');
     const player = await screen.findByRole('group', { name: 'Recording player' });
     expect(within(player).getByText(
-      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made. Stored 720p.',
+      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made.',
     )).toBeInTheDocument();
     await waitFor(() => expect(h.calls).toContain('listRoundNotes'));
     expect(h.calls.filter((name) => /integrity/i.test(name))).toEqual([]);

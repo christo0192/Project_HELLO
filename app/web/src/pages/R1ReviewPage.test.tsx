@@ -1122,12 +1122,13 @@ describe('Recording: what the stored Google Meet video shows (M044, 0174)', () =
   const meet = (over: Record<string, unknown> = {}) =>
     review({ attempts: [attempt({ recording: recording({ meet_video: 'ready', meet_video_content: 'mixed_single', meet_video_width: 1280, meet_video_height: 720, ...(over as Partial<R1RecordingSummary>) }) })] });
   const player = () => screen.getByRole('group', { name: 'Recording player' });
-  const LINE = /This video|Stored \d+p/;
+  const LINE = /This video|Only one person|Stored/;
   const callsMade = () => Object.entries(mockApi).map(([name, fn]) => [name, fn.mock.calls.length]);
 
-  it('says the candidate only and the stored size, in words, after the controls and in the reading order', async () => {
-    await opened(meet(), '?tab=recording');
-    const line = within(player()).getByText('This video shows the candidate only. Stored 720p.');
+  it('says the candidate only, in words, after the controls and in the reading order, with no stored size', async () => {
+    await opened(meet({ meet_video_content: 'composite_source' }), '?tab=recording');
+    const line = within(player()).getByText('This video shows the candidate only.');
+    expect(line).toHaveTextContent(/^This video shows the candidate only\.$/);
     expect(line.tagName).toBe('P');
     // In the reading order: after Play and the strip, never only a colour or an icon.
     const play = within(player()).getByRole('button', { name: 'Play' });
@@ -1138,19 +1139,21 @@ describe('Recording: what the stored Google Meet video shows (M044, 0174)', () =
   it('says plainly, and without blame, that other people may appear in a whole-call video', async () => {
     await opened(meet({ meet_video_content: 'mixed_multi' }), '?tab=recording');
     expect(within(player()).getByText(
-      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made. Stored 720p.',
+      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made.',
     )).toBeInTheDocument();
   });
 
-  it('says the lower quality of the candidate-only file at 360p', async () => {
-    await opened(meet({ meet_video_content: 'composite_360', meet_video_width: 640, meet_video_height: 360 }), '?tab=recording');
-    expect(within(player()).getByText('This video shows the candidate only, at lower quality. Stored 360p.')).toBeInTheDocument();
+  it('says the lower quality of the candidate-only file built from the smaller parts, and never a size', async () => {
+    await opened(meet({ meet_video_content: 'composite_360' }), '?tab=recording');
+    expect(within(player()).getByText('This video shows the candidate only, at lower quality.')).toBeInTheDocument();
+    expect(within(player()).queryByText(/Stored/)).not.toBeInTheDocument();
   });
 
-  it('says nothing about what an unknown word shows, and still renders', async () => {
-    await opened(meet({ meet_video_content: 'gallery_later', meet_video_width: null }), '?tab=recording');
+  it('draws no line at all for an unknown word, and still renders', async () => {
+    await opened(meet({ meet_video_content: 'gallery_later' }), '?tab=recording');
     expect(within(player()).getByRole('button', { name: 'Play' })).toBeInTheDocument();
     expect(within(player()).queryByText(LINE)).not.toBeInTheDocument();
+    expect(player().querySelector('[data-meet-video-line]')).toBeNull();
   });
 
   it('draws nothing more and asks for nothing more without the word: every interview today', async () => {

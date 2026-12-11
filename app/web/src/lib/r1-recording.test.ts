@@ -384,8 +384,8 @@ describe('r1RecordingStateCopy: partial and ready notices by reason', () => {
 describe('meetVideoLine: what the stored Google Meet video shows (M044, 0174)', () => {
   /**
    * The API's own shape (`withMeetVideo` + `fileFacts`, recording/summary.ts): a ready Meet video makes
-   * the summary a single video and, from 0174, adds the content word and the file's size. The size is
-   * null when the facts scan did not read it or it is outside 16..8192.
+   * the summary a single video and, from 0174, adds the content word and the file's size. Every stored
+   * file is 1280x720 today, the one built from the 360p parts included (it is scaled onto that canvas).
    */
   const meetReady = (over: Record<string, unknown> = {}): R1RecordingSummary =>
     ({
@@ -397,40 +397,34 @@ describe('meetVideoLine: what the stored Google Meet video shows (M044, 0174)', 
   const TECHNICAL = /mixed|composite|recall|watcher|lane|fallback|classif|source|_/i;
   const ACCUSING = /\b(cheat\w*|suspicio\w*|fraud\w*|impersonat\w*|dishonest\w*|misconduct|intruder|lying|caught|not the candidate|fake)\b/i;
 
-  it('says the candidate only, with the stored size, for a one-person call and a candidate-only file', () => {
-    expect(meetVideoLine(meetReady())).toBe('This video shows the candidate only. Stored 720p.');
-    expect(meetVideoLine(meetReady({ meet_video_content: 'composite_source' }))).toBe('This video shows the candidate only. Stored 720p.');
+  it('says the candidate only for a one-person call and a candidate-only file', () => {
+    expect(meetVideoLine(meetReady())).toBe('This video shows the candidate only.');
+    expect(meetVideoLine(meetReady({ meet_video_content: 'composite_source' }))).toBe('This video shows the candidate only.');
   });
 
   it('says the lower quality of the last-resort candidate-only file', () => {
-    expect(meetVideoLine(meetReady({ meet_video_content: 'composite_360', meet_video_width: 640, meet_video_height: 360 }))).toBe(
-      'This video shows the candidate only, at lower quality. Stored 360p.',
-    );
+    expect(meetVideoLine(meetReady({ meet_video_content: 'composite_360' }))).toBe('This video shows the candidate only, at lower quality.');
   });
 
   it('says plainly that other people may appear when the stored file is the whole call', () => {
     expect(meetVideoLine(meetReady({ meet_video_content: 'mixed_multi' }))).toBe(
-      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made. Stored 720p.',
+      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made.',
     );
   });
 
-  it('leaves the size out unless both sides are present and sane', () => {
-    for (const [width, height] of [
-      [null, 720], [1280, null], [undefined, undefined], [0, 720], [1280, 15], [1280, 8193], [1280.5, 720], ['1280', '720'], [Number.NaN, 720], [-1280, 720],
-    ]) {
-      expect(meetVideoLine(meetReady({ meet_video_width: width, meet_video_height: height })), `${String(width)}x${String(height)}`).toBe(
-        'This video shows the candidate only.',
-      );
+  it('never says the stored size: the Integrity tab says it beside the source size', () => {
+    for (const [width, height] of [[1280, 720], [640, 360], [720, 1280], [null, null], [undefined, undefined], ['1280', '720'], [Number.NaN, 720]]) {
+      for (const content of ['mixed_single', 'mixed_multi', 'composite_source', 'composite_360']) {
+        const line = meetVideoLine(meetReady({ meet_video_content: content, meet_video_width: width, meet_video_height: height }));
+        expect(line, `${content} ${String(width)}x${String(height)}`).not.toMatch(/stored|\d+p\b|\d/i);
+      }
     }
-    // A portrait file is named by its short side, as a landscape one is.
-    expect(meetVideoLine(meetReady({ meet_video_width: 720, meet_video_height: 1280 }))).toBe('This video shows the candidate only. Stored 720p.');
   });
 
-  it('never guesses what a word it does not know shows; the size alone is still a fact', () => {
-    expect(meetVideoLine(meetReady({ meet_video_content: 'speaker_view' }))).toBe('Stored 720p.');
-    expect(meetVideoLine(meetReady({ meet_video_content: 'constructor' }))).toBe('Stored 720p.');
-    expect(meetVideoLine(meetReady({ meet_video_content: '__proto__', meet_video_width: null }))).toBeNull();
-    expect(meetVideoLine(meetReady({ meet_video_content: '', meet_video_height: null }))).toBeNull();
+  it('says nothing at all for a word it does not know: it never guesses what the picture shows', () => {
+    for (const content of ['speaker_view', 'constructor', '__proto__', 'toString', '', 'MIXED_SINGLE']) {
+      expect(meetVideoLine(meetReady({ meet_video_content: content })), content).toBeNull();
+    }
   });
 
   it('says nothing when the API sends no content word: every interview today', () => {
@@ -449,7 +443,7 @@ describe('meetVideoLine: what the stored Google Meet video shows (M044, 0174)', 
       expect(meetVideoLine(meetReady({ state })), state).toBeNull();
     }
     expect(meetVideoLine(meetReady({ has_video: false }))).toBeNull();
-    expect(meetVideoLine(meetReady({ state: 'partial' }))).toBe('This video shows the candidate only. Stored 720p.');
+    expect(meetVideoLine(meetReady({ state: 'partial' }))).toBe('This video shows the candidate only.');
   });
 
   it('never throws on anything at all', () => {

@@ -63,7 +63,10 @@ export interface R1RecordingSummary {
    * says nothing about a word this build does not know.
    */
   meet_video_content?: string | null;
-  /** The stored Meet video's own size in pixels (0155 facts scan); null when unknown. */
+  /**
+   * The stored Meet video's own size in pixels (0155 facts scan); null when unknown. Not shown on the
+   * Recording tab: every stored file is 1280x720 (the Integrity tab says the stored size beside the source).
+   */
   meet_video_width?: number | null;
   meet_video_height?: number | null;
   /** Reserved: a measured correction to the media timeline, in ms. The API omits it today. */

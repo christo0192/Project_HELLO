@@ -379,34 +379,19 @@ const MEET_VIDEO_SHOWS: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
-/** The API's own bounds for a stored file's side (recording/summary.ts `fileFacts`), re-checked here. */
-const MEET_VIDEO_SIDE_MIN = 16;
-const MEET_VIDEO_SIDE_MAX = 8192;
-
-function meetVideoSide(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= MEET_VIDEO_SIDE_MIN && value <= MEET_VIDEO_SIDE_MAX
-    ? value
-    : null;
-}
-
 /**
  * One plain line about the stored Meet video for the Recording tab, or null to show nothing (every
- * interview before 0174, whose summary carries no content word). Only while the Meet video is the one that
- * plays. A content word this build does not know says nothing about what the picture shows; the stored
- * size ("Stored 720p.", named by the short side) is said only when both sides are present and sane.
+ * interview before 0174, whose summary carries no content word, and any word this build does not know:
+ * it never guesses what the picture shows). Only while the Meet video is the one that plays.
+ *
+ * The stored size is never said here. Every stored file is 1280x720, the one built from the 360p parts
+ * included, so on its own it says nothing about quality; the Integrity tab says it beside the source size.
  */
 export function meetVideoLine(summary: R1RecordingSummary | null | undefined): string | null {
   if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) return null;
   if (summary.meet_video !== 'ready' || summary.has_video === false || !isPlayableState(viewState(summary))) return null;
   const content = summary.meet_video_content;
-  if (typeof content !== 'string') return null;
-  const width = meetVideoSide(summary.meet_video_width);
-  const height = meetVideoSide(summary.meet_video_height);
-  const line = [
-    MEET_VIDEO_SHOWS.get(content) ?? null,
-    width !== null && height !== null ? `Stored ${Math.min(width, height)}p.` : null,
-  ].filter((part): part is string => part !== null);
-  return line.length > 0 ? line.join(' ') : null;
+  return typeof content === 'string' ? (MEET_VIDEO_SHOWS.get(content) ?? null) : null;
 }
 
 /* ── Errors ───────────────────────────────────────────────────────── */
