@@ -1132,8 +1132,10 @@ describe('a provider-rejected resumed cursor (M1)', () => {
         };
       },
     };
-    await expect(runReconciliation(deps(lateFail, checkpoints, receipts)))
-      .rejects.toThrow(/logical_failure/);
+    // M045 S1: a refusal no longer throws; with no token or cursor code it
+    // blocks the stream with back-off instead (ashby-reconcile-recovery.test.ts).
+    const r = await runReconciliation(deps(lateFail, checkpoints, receipts));
+    expect(r.stop).toBe('blocked');
     // Page 1 anchored normally; the anchor moved forward, it was not dropped.
     expect(checkpoints.row.resyncCursor).toBe('cur-400');
     expect(checkpoints.resyncReasons).toHaveLength(0);

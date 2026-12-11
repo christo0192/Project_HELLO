@@ -83,19 +83,53 @@
  *    cursor is NOT advanced — the next run safely reprocesses (dedup makes it
  *    idempotent). A bounded stop still anchors the pages it fully handled.
  *
+ * RECOVERY FROM A REFUSED LIST CALL (M045 S1). From 2026-12-01 Ashby answered
+ * the first `application.list` call of every pass with HTTP 200 and
+ * `success: false`; the pass rethrew and nothing changed for ten days. A refused
+ * page fetch is now classified by Ashby's error code (see
+ * {@link classifyListFailure}):
+ *  - a token code (`sync_token_expired`, `sync_token_invalid`,
+ *    `incremental_sync_too_large`) on a request that carried a token: Ashby's
+ *    documented recovery, one full resync (stop `token_rejected`), at most once
+ *    per {@link TOKEN_RESYNC_WINDOW_MS}; a second one inside the window BLOCKS;
+ *  - a refused RESUMED cursor on the first page: the M1 path below, unchanged;
+ *  - any other refusal (unknown code, permission, a permanent 4xx): the stream
+ *    is BLOCKED with back-off (2, 4, 8, 16, 32, then 60 minutes; no Ashby call
+ *    before `next_retry_at`) until an answer succeeds (stop `blocked`);
+ *  - transient failures (5xx, 429, timeout, network) throw, as before.
+ * The first full sweep after a token recovery is capped tighter
+ * ({@link DEFAULT_RECOVERY_MAX_ENQUEUE} signal jobs, then HALT until an operator
+ * clears it), because every unhandled application it admits is imported and
+ * phoned.
+ *
+ * A stall (blocked, halted, or {@link RECONCILE_STALL_NO_PROGRESS_RUNS} runs not
+ * advancing) is ONE durable episode: written, with one audit row, on entry and
+ * on exit only (`set_ashby_reconcile_stall`), and reported through `onEpisode`.
+ *
+ * Admitted rows whose receipt is already terminal or whose signal job is still
+ * live cost no history read and no receipt call (`ReceiptStore.states`), and the
+ * activation fence has a per-row budget, so a page larger than one pass's budget
+ * still completes over consecutive passes instead of replaying forever.
+ *
+ * `mode: 'probe_first'` (switch `ASHBY_RECONCILE_MODE`) makes an idle pass one
+ * Ashby call with no lease and no database write.
+ *
  * SECURITY: sync tokens and cursors are opaque black boxes — never logged or
  * returned. Only opaque application/stage ids flow into receipts; no contact or
- * resume data is read.
+ * resume data is read. Error codes are sanitized identifiers only.
  */
 
 import { counter } from '../../lib/metrics.js';
 import { extractApplicationInfo, stageDedupId, CANDIDATE_STAGE_CHANGE_ACTION } from './extractors.js';
-import { buildSignalEnqueueSpec } from './signal-worker.js';
+import { buildSignalEnqueueSpec, signalDedupKey } from './signal-worker.js';
 import type {
+  BlockOutcome,
   CheckpointStore,
+  ReceiptState,
   ReceiptStore,
   EnabledMappingLoader,
   EnabledMappingRow,
+  SyncCheckpoint,
 } from './ports.js';
 import type { AshbyResult, ApplicationListParams, OpaqueRecord } from './types.js';
 import { admitStageAfterActivation } from './activation-admission.js';
@@ -137,6 +171,118 @@ export interface ReconcileCaps {
   sweepMaxEnqueue?: number;
   /** Sweep restarts allowed before halting (M2). */
   sweepMaxRestarts?: number;
+  /**
+   * M045 S1: the activation fence's budget for ONE row (ms). 0 = the whole
+   * pass's budget, as before. A row that runs out of its own budget is left for
+   * the next pass and the page continues; the page is not anchored.
+   */
+  historyRowMs?: number;
+  /**
+   * M045 S1: the enqueue ceiling of a RECOVERY sweep (a full sweep forced by a
+   * rejected or missing sync token), below `sweepMaxEnqueue`. Reaching it HALTS
+   * the stream (`recovery_enqueue_budget`) until an operator clears it.
+   */
+  recoveryMaxEnqueue?: number;
+}
+
+/** Ashby's sync-token error codes: discard the token and run a full sync. */
+export const TOKEN_REJECTION_CODES: ReadonlySet<string> = new Set([
+  'sync_token_expired',
+  'sync_token_invalid',
+  'incremental_sync_too_large',
+]);
+
+/** Ashby's cursor error codes: discard the cursor, restart from page 1. */
+export const CURSOR_REJECTION_CODES: ReadonlySet<string> = new Set([
+  'cursor_invalid',
+  'invalid_next_cursor',
+  'next_cursor_expired',
+]);
+
+/** At most one token-code full resync per this window; a second one blocks. */
+export const TOKEN_RESYNC_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+/** probe_first: an idle pass refreshes the stored token once it is this old. */
+export const TOKEN_REFRESH_AGE_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Consecutive non-advancing runs that make a stall episode. Shared with the
+ * health surface's `reconciliation_not_advancing` threshold.
+ */
+export const RECONCILE_STALL_NO_PROGRESS_RUNS = 3;
+
+/** Default per-row activation-fence budget (ms). */
+export const DEFAULT_HISTORY_ROW_MS = 10_000;
+
+/**
+ * Default enqueue ceiling of a recovery sweep. Evidence (design 1A): webhooks
+ * carry the intake (about 24,000 receipts in ten weeks against 40 recovered by
+ * reconcile), so a recovery sweep that needs more than this is not the expected
+ * handful of lost webhooks and a human should look before it goes on.
+ */
+export const DEFAULT_RECOVERY_MAX_ENQUEUE = 100;
+
+/** Sanitized halt code of a recovery sweep that reached its ceiling. */
+export const HALT_RECOVERY_BUDGET = 'recovery_enqueue_budget';
+
+/** Receipt statuses that mean the worker reached a decision (0030). */
+const TERMINAL_RECEIPT_STATUSES: ReadonlySet<string> = new Set(['processed', 'ignored', 'failed']);
+
+/** A sanitized code as stored and reported: an identifier, never free text. */
+const SAFE_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+function safeCode(value: unknown): string | null {
+  return typeof value === 'string' && SAFE_CODE_RE.test(value) ? value : null;
+}
+
+/**
+ * How a refused `application.list` call is handled. Structural, like
+ * {@link isCursorRejection}, so the injectable lister stays testable.
+ */
+export type ListFailureClass =
+  | { kind: 'token'; code: string }
+  | { kind: 'cursor'; code: string }
+  | { kind: 'block'; code: string }
+  | { kind: 'transient' };
+
+export function classifyListFailure(err: unknown): ListFailureClass {
+  if (typeof err !== 'object' || err === null) return { kind: 'transient' };
+  const e = err as { category?: unknown; retriable?: unknown; endpointCodes?: unknown; httpStatus?: unknown };
+  const refusal = e.category === 'logical_failure'
+    || (e.category === 'http_client_error' && e.retriable === false);
+  if (!refusal) return { kind: 'transient' };
+  const codes = Array.isArray(e.endpointCodes)
+    ? e.endpointCodes.filter((c): c is string => typeof c === 'string')
+    : [];
+  const token = codes.find((c) => TOKEN_REJECTION_CODES.has(c));
+  if (token) return { kind: 'token', code: token };
+  const cursor = codes.find((c) => CURSOR_REJECTION_CODES.has(c));
+  if (cursor) return { kind: 'cursor', code: cursor };
+  const first = codes.map(safeCode).find((c): c is string => c !== null);
+  if (first) return { kind: 'block', code: first };
+  return {
+    kind: 'block',
+    code: e.category === 'logical_failure'
+      ? 'logical_failure'
+      : `http_${typeof e.httpStatus === 'number' ? e.httpStatus : 'client_error'}`,
+  };
+}
+
+/** A stall episode transition, as reported to the caller (M045 S1). */
+export interface ReconcileEpisode {
+  kind: 'stalled' | 'recovered';
+  /** `blocked`, `halted` or `not_advancing`; on recovery, the episode's reason. */
+  reason: string | null;
+  /** Sanitized code (the blocked code, the halt reason, or the last stop). */
+  code: string | null;
+}
+
+/** The blocked state as one pass saw it (M045 S1). */
+export interface ReconcileBlockView {
+  code: string;
+  /** `entered`, `retry_scheduled`, or `waiting` (no Ashby call: before the retry time). */
+  status: string;
+  nextRetryAt: string | null;
 }
 
 /**
@@ -216,7 +362,23 @@ export type ReconcileStop =
    * per-sweep enqueue budget or its restart budget. No provider call is made
    * until an operator clears it with a forced resync.
    */
-  | 'halted';
+  | 'halted'
+  /**
+   * M045 S1: Ashby refused the stored sync token (expired, invalid, or the
+   * incremental sync was too large). A full resync was requested; the next pass
+   * sweeps the tenant in full mode. Not a failure of the pass.
+   */
+  | 'token_rejected'
+  /**
+   * M045 S1: the stream is BLOCKED on a refusal Ashby keeps giving (or this
+   * pass entered that state). No Ashby call is made before `next_retry_at`.
+   */
+  | 'blocked'
+  /**
+   * M045 S1, probe_first only: one Ashby call found nothing to admit; nothing
+   * was written and no lease was taken.
+   */
+  | 'idle';
 
 /**
  * Why an observed application.list row was NOT admitted. Counters only — no
@@ -350,6 +512,20 @@ export interface ReconcileResult {
    * stream progressing or stuck?", which `advanced` alone cannot give.
    */
   partialProgress: PartialProgress;
+  /**
+   * M045 S1: admitted rows whose receipt was already terminal or whose signal
+   * job was still live: no history read, no receipt call. Included in
+   * `admitted` and `duplicates`.
+   */
+  alreadyHandled?: number;
+  /** M045 S1: the sanitized token code when `stop` is `token_rejected`. */
+  tokenRejected?: string | null;
+  /** M045 S1: the blocked state when `stop` is `blocked`. */
+  blocked?: ReconcileBlockView | null;
+  /** M045 S1: this pass cleared a blocked state (one successful Ashby answer). */
+  unblocked?: boolean;
+  /** M045 S1: a stall episode this pass opened or closed, if any. */
+  episode?: ReconcileEpisode | null;
 }
 
 export interface ReconcileDeps {
@@ -385,6 +561,15 @@ export interface ReconcileDeps {
   nowMs?: () => number;
   /** Opaque single-flight lease owner. Never a secret. Default 'reconciler'. */
   owner?: string;
+  /**
+   * M045 S1 switch (`ASHBY_RECONCILE_MODE`). `legacy` (default): every pass
+   * takes the lease first, as before. `probe_first`: read the checkpoint and
+   * fetch page 1 WITHOUT the lease; take it only when there is admitted work,
+   * more data, an old token, or a stall to close.
+   */
+  mode?: 'legacy' | 'probe_first';
+  /** M045 S1: called once per stall episode transition. Must not throw (it is guarded). */
+  onEpisode?: (episode: ReconcileEpisode) => void;
 }
 
 /**
@@ -755,13 +940,263 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     deps.caps?.sweepMaxRestarts, DEFAULT_SWEEP_MAX_RESTARTS, 1, HARD_SWEEP_MAX_RESTARTS,
   );
 
-  const startedAt = nowMs();
+  // M045 S1: 0 keeps the pre-S1 behaviour (the fence shares the pass budget).
+  const historyRowMs = bounded(deps.caps?.historyRowMs, DEFAULT_HISTORY_ROW_MS, 0, 30 * 60_000);
+  const recoveryMaxEnqueue = bounded(
+    deps.caps?.recoveryMaxEnqueue, DEFAULT_RECOVERY_MAX_ENQUEUE, 1, HARD_SWEEP_MAX_ENQUEUE,
+  );
 
+  const startedAt = nowMs();
+  const owner = deps.owner ?? 'reconciler';
+
+  // ── What this pass learned about the stream's state (M045 S1) ───────────
+  // Read by `settleEpisode` after the pass, including after a throw.
+  let seen: SyncCheckpoint | null = null;
+  let blockedCodeNow: string | null = null;
+  let haltReasonNow: string | null = null;
+  let unblockTried = false;
+  let unblocked = false;
+
+  let advanced = false;
+  // Durable progress of ANY kind — a token install OR at least one page
+  // anchor. `endRun` resets the no-progress counter on this, not on
+  // `advanced`, so a multi-run sweep that is genuinely eating through the
+  // corpus one bounded run at a time does not look like a stuck stream.
+  let progressed = false;
+
+  if (deps.mode === 'probe_first') {
+    const probed = await probeFirst();
+    if (probed) return probed;
+  }
+  return leasedRun();
+
+  /** Note what a checkpoint read says about the stream's blocked / halted state. */
+  function observe(checkpoint: SyncCheckpoint | null): void {
+    seen = checkpoint;
+    blockedCodeNow = safeCode(checkpoint?.blockedCode) ?? (checkpoint?.blockedCode ? 'blocked' : null);
+    haltReasonNow = checkpoint?.sweepHaltedAt ? (safeCode(checkpoint.sweepHaltReason) ?? 'halted') : null;
+  }
+
+  /** True when a blocked stream may call Ashby again. */
+  function retryDue(checkpoint: SyncCheckpoint | null): boolean {
+    const at = checkpoint?.nextRetryAt ? Date.parse(checkpoint.nextRetryAt) : NaN;
+    return !Number.isFinite(at) || at <= nowMs();
+  }
+
+  /** A result for a pass that made no provider call, or stopped before paging. */
+  function bareResult(mode: 'full' | 'incremental', stop: ReconcileStop): ReconcileResult {
+    return {
+      mode, pages: 0, items: 0, observed: 0, admitted: 0,
+      skipped: emptySkips(), unclassified: 0, mappingsLoaded: 0,
+      mappingIndexTruncated: false, recovered: 0, duplicates: 0, enqueued: 0,
+      stop, advanced: false, partialProgress: noProgress(),
+    };
+  }
+
+  /** One successful Ashby answer clears a blocked state (one write). */
+  async function clearBlockOnSuccess(): Promise<void> {
+    if (unblockTried || !blockedCodeNow) return;
+    unblockTried = true;
+    if (!deps.checkpoints.unblock) { blockedCodeNow = null; return; }
+    try {
+      const r = await deps.checkpoints.unblock(checkpointKey);
+      if (r.status === 'cleared' || r.status === 'not_blocked') {
+        unblocked = r.status === 'cleared';
+        blockedCodeNow = null;
+        if (unblocked) counter('ashby_reconcile_unblocked', 1);
+      }
+    } catch { /* the next pass retries the clear; the answer itself succeeded */ }
+  }
+
+  /** Enter (or extend) the blocked state. A store failure throws, like any write. */
+  async function enterBlock(code: string): Promise<ReconcileBlockView> {
+    blockedCodeNow = code;
+    counter('ashby_reconcile_blocked', 1, { code });
+    if (!deps.checkpoints.block) return { code, status: 'entered', nextRetryAt: null };
+    const outcome: BlockOutcome = await deps.checkpoints.block({ checkpointKey, code });
+    return { code, status: outcome.status, nextRetryAt: outcome.nextRetryAt };
+  }
+
+  /**
+   * Handle a refused `application.list` call the documented way. Returns null
+   * for a failure this does not handle (the caller rethrows, as before).
+   */
+  async function recoverFromListFailure(
+    err: unknown,
+    sentToken: boolean,
+    checkpoint: SyncCheckpoint | null,
+  ): Promise<{ stop: 'token_rejected'; code: string } | { stop: 'blocked'; block: ReconcileBlockView } | null> {
+    const failure = classifyListFailure(err);
+    if (failure.kind === 'transient') return null;
+    if (failure.kind === 'token' && sentToken) {
+      const last = checkpoint?.tokenResyncAt ? Date.parse(checkpoint.tokenResyncAt) : NaN;
+      const recent = Number.isFinite(last) && nowMs() - last < TOKEN_RESYNC_WINDOW_MS;
+      if (!recent) {
+        let status = 'requested';
+        if (deps.checkpoints.requestTokenResync) {
+          status = (await deps.checkpoints.requestTokenResync({
+            checkpointKey, code: failure.code, windowSeconds: TOKEN_RESYNC_WINDOW_MS / 1000,
+          })).status;
+        } else {
+          await deps.checkpoints.requireFullResync(checkpointKey, failure.code);
+        }
+        if (status === 'requested') {
+          counter('ashby_reconcile_token_rejected', 1, { code: failure.code });
+          return { stop: 'token_rejected', code: failure.code };
+        }
+        if (status !== 'suppressed') throw new Error('ashby_token_resync_refused');
+      }
+      // The full sync this code asked for has already run (or was asked for)
+      // inside the window, and its token was refused again: asking once more
+      // would loop. Block and back off instead.
+      counter('ashby_reconcile_token_resync_suppressed', 1, { code: failure.code });
+    }
+    // A token code on a request that carried no token (a provider fault), a
+    // cursor code anywhere but a resumed first page (that is M1, handled by the
+    // caller), any other refusal, a permanent 4xx: block with back-off.
+    return { stop: 'blocked', block: await enterBlock(failure.code) };
+  }
+
+  /**
+   * Open or close the stall episode (M045 S1): durable, one write and one audit
+   * row per transition, nothing while the state is unchanged. Never throws.
+   */
+  async function settleEpisode(input: {
+    noProgressRuns: number | null;
+    stopCode: string;
+    progressed: boolean;
+  }): Promise<ReconcileEpisode | null> {
+    if (!deps.checkpoints.setStall) return null;
+    const cause: { reason: 'blocked' | 'halted' | 'not_advancing'; code: string | null } | null =
+      blockedCodeNow ? { reason: 'blocked', code: blockedCodeNow }
+        : haltReasonNow ? { reason: 'halted', code: haltReasonNow }
+          : input.noProgressRuns !== null && input.noProgressRuns >= RECONCILE_STALL_NO_PROGRESS_RUNS
+            ? { reason: 'not_advancing', code: safeCode(input.stopCode) }
+            : null;
+    const checkpoint = seen as SyncCheckpoint | null;
+    // Unknown (no checkpoint read) is treated as "not stalled" for entry, which
+    // the RPC makes idempotent, and as "nothing to close" for exit.
+    const wasStalled = Boolean(checkpoint?.stalledSince);
+    let episode: ReconcileEpisode | null = null;
+    try {
+      if (cause && !wasStalled) {
+        const r = await deps.checkpoints.setStall({
+          checkpointKey, stalled: true, reason: cause.reason, code: cause.code,
+        });
+        if (r.status === 'entered') episode = { kind: 'stalled', reason: cause.reason, code: cause.code };
+      } else if (!cause && wasStalled && input.progressed) {
+        const r = await deps.checkpoints.setStall({ checkpointKey, stalled: false });
+        if (r.status === 'cleared') {
+          episode = { kind: 'recovered', reason: safeCode(checkpoint?.stalledReason), code: null };
+        }
+      }
+    } catch { /* observability must never change the pass */ }
+    if (episode) {
+      counter(episode.kind === 'stalled' ? 'ashby_reconcile_stalled' : 'ashby_reconcile_recovered', 1);
+      try { deps.onEpisode?.(episode); } catch { /* a logger must never change the pass */ }
+    }
+    return episode;
+  }
+
+  /** The sanitized stop code of a pass that threw. */
+  function thrownCode(err: unknown): string {
+    const category = (err as { category?: unknown } | null)?.category;
+    return safeCode(category) ?? 'pass_failed';
+  }
+
+  // ── probe_first (M045 S1, switch ASHBY_RECONCILE_MODE) ──────────────────
+  // An idle pass is ONE checkpoint read and ONE Ashby call: no lease, no
+  // write. The leased pass below runs only when there is something to do: an
+  // admitted or unclassifiable row, more data, a full sweep or continuation, a
+  // token older than TOKEN_REFRESH_AGE_MS to refresh, or a stall to close.
+  async function probeFirst(): Promise<ReconcileResult | null> {
+    const checkpoint = await deps.checkpoints.get(checkpointKey);
+    observe(checkpoint);
+    const plan = resolveRunPlan(checkpoint, startedAt, {
+      anchorEnabled,
+      anchorMaxAgeMs: deps.caps?.anchorMaxAgeMs,
+    });
+
+    if (checkpoint?.sweepHaltedAt) {
+      counter('ashby_reconcile_halted', 1);
+      const r = bareResult(plan.mode, 'halted');
+      r.partialProgress = {
+        ...noProgress(),
+        sweepRestarts: safeProgress(checkpoint.sweepRestarts),
+        sweepEnqueued: safeProgress(checkpoint.sweepEnqueued),
+        halted: true,
+      };
+      r.episode = await settleEpisode({ noProgressRuns: null, stopCode: 'halted', progressed: false });
+      return r;
+    }
+    if (blockedCodeNow && !retryDue(checkpoint)) {
+      counter('ashby_reconcile_blocked_wait', 1);
+      const r = bareResult(plan.mode, 'blocked');
+      r.blocked = { code: blockedCodeNow, status: 'waiting', nextRetryAt: checkpoint?.nextRetryAt ?? null };
+      r.episode = await settleEpisode({ noProgressRuns: null, stopCode: 'blocked', progressed: false });
+      return r;
+    }
+
+    // Only a plain incremental pass can be probed. A full sweep, a resumed
+    // continuation and a forced resync are work by definition.
+    if (plan.mode !== 'incremental' || plan.resumeCursor || checkpoint?.status === 'full_resync_required') {
+      return null;
+    }
+
+    let page: AshbyResult<OpaqueRecord[]>;
+    try {
+      page = await deps.client.applicationList<OpaqueRecord[]>({ syncToken: plan.syncToken, limit: pageLimit });
+    } catch (err) {
+      const recovery = await recoverFromListFailure(err, true, checkpoint);
+      if (!recovery) throw err;
+      const r = bareResult('incremental', recovery.stop);
+      if (recovery.stop === 'token_rejected') r.tokenRejected = recovery.code;
+      else r.blocked = recovery.block;
+      r.episode = await settleEpisode({ noProgressRuns: null, stopCode: recovery.stop, progressed: false });
+      return r;
+    }
+    await clearBlockOnSuccess();
+
+    const rows = Array.isArray(page.results) ? page.results : [];
+    const issued = checkpoint?.tokenIssuedAt ? Date.parse(checkpoint.tokenIssuedAt) : NaN;
+    let needsLease = page.moreDataAvailable === true
+      || !Number.isFinite(issued) || nowMs() - issued > TOKEN_REFRESH_AGE_MS
+      || safeProgress(checkpoint?.noProgressRuns) > 0
+      || Boolean(checkpoint?.stalledSince);
+    const skipped = emptySkips();
+    let mappingsLoaded = 0;
+    if (!needsLease && rows.length > 0) {
+      const loaded = await deps.mappings.listEnabled(maxEnabledMappings);
+      const index = buildEnabledStageIndex(loaded.rows ?? []);
+      mappingsLoaded = index.size;
+      // A truncated index could skip a row a full index would admit: let the
+      // leased pass decide and report it, as it always has.
+      if (loaded.truncated === true) needsLease = true;
+      for (const raw of rows) {
+        if (needsLease) break;
+        const verdict = admitApplication(extractApplicationInfo(raw), index);
+        if (verdict.admit || verdict.reason === 'unclassified') { needsLease = true; break; }
+        skipped[verdict.reason] += 1;
+      }
+    }
+    if (needsLease) return null;
+
+    counter('ashby_reconcile_probe_idle', 1);
+    return {
+      mode: 'incremental', pages: 1, items: rows.length, observed: rows.length, admitted: 0,
+      skipped, unclassified: 0, mappingsLoaded, mappingIndexTruncated: false,
+      recovered: 0, duplicates: 0, enqueued: 0, stop: 'idle', advanced: false,
+      partialProgress: noProgress(), alreadyHandled: 0, unblocked,
+    };
+  }
+
+  // ── The leased pass ─────────────────────────────────────────────────────
+  async function leasedRun(): Promise<ReconcileResult> {
   // ── Single-flight (0032) ────────────────────────────────────────────────
   // Acquire the stream lease before ANY provider call. Two schedulers (or a
   // slow run overlapping the next tick) must never both page and both advance.
-  // The lease is released in `finally` so a throw cannot strand the stream.
-  const owner = deps.owner ?? 'reconciler';
+  // The lease is released after the pass, also when it throws, so a throw
+  // cannot strand the stream.
   let leaseHeld = false;
   if (deps.checkpoints.beginRun) {
     const begun = await deps.checkpoints.beginRun({
@@ -774,36 +1209,43 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       leaseSeconds: Math.max(1, Math.ceil(deadlineMs / 1000) + 120),
     });
     if (begun.status === 'locked') {
-      return {
-        mode: 'incremental', pages: 0, items: 0, observed: 0, admitted: 0,
-        skipped: emptySkips(), unclassified: 0, mappingsLoaded: 0,
-        mappingIndexTruncated: false, recovered: 0, duplicates: 0, enqueued: 0,
-        stop: 'locked', advanced: false, partialProgress: noProgress(),
-      };
+      return bareResult('incremental', 'locked');
     }
     leaseHeld = true;
   }
 
-  let advanced = false;
-  // Durable progress of ANY kind — a token install OR at least one page
-  // anchor. `endRun` resets the no-progress counter on this, not on
-  // `advanced`, so a multi-run sweep that is genuinely eating through the
-  // corpus one bounded run at a time does not look like a stuck stream.
-  let progressed = false;
+  let result: ReconcileResult | undefined;
+  let threw = false;
+  let thrown: unknown;
   try {
-    return await drain();
-  } finally {
-    if (leaseHeld && deps.checkpoints.endRun) {
-      // Best-effort release: a failure here must not mask the run's own error,
-      // and the lease expires on its own deadline regardless.
-      try {
-        await deps.checkpoints.endRun({ checkpointKey, owner, advanced: advanced || progressed });
-      } catch { /* lease self-expires; never mask the primary outcome */ }
-    }
+    result = await drain();
+  } catch (err) {
+    threw = true;
+    thrown = err;
+  }
+  let noProgressRuns: number | null = null;
+  if (leaseHeld && deps.checkpoints.endRun) {
+    // Best-effort release: a failure here must not mask the run's own error,
+    // and the lease expires on its own deadline regardless.
+    try {
+      const ended = await deps.checkpoints.endRun({ checkpointKey, owner, advanced: advanced || progressed });
+      noProgressRuns = typeof ended?.noProgressRuns === 'number' ? ended.noProgressRuns : null;
+    } catch { /* lease self-expires; never mask the primary outcome */ }
+  }
+  const episode = await settleEpisode({
+    noProgressRuns,
+    stopCode: threw ? thrownCode(thrown) : (result as ReconcileResult).stop,
+    progressed: advanced || progressed,
+  });
+  if (threw) throw thrown;
+  const done = result as ReconcileResult;
+  if (episode) done.episode = episode;
+  return done;
   }
 
   async function drain(): Promise<ReconcileResult> {
   const checkpoint = await deps.checkpoints.get(checkpointKey);
+  observe(checkpoint);
   const decided = resolveRunPlan(checkpoint, startedAt, {
     anchorEnabled,
     anchorMaxAgeMs: deps.caps?.anchorMaxAgeMs,
@@ -846,6 +1288,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
   /** Stop the run, durably halting the stream until an operator clears it. */
   async function haltStream(reason: string): Promise<void> {
     halted = true;
+    haltReasonNow = reason;
     if (!deps.checkpoints.haltSweep) return;   // fake store: the run still stops
     try {
       await deps.checkpoints.haltSweep({ checkpointKey, owner, reason });
@@ -871,6 +1314,40 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       },
     };
   }
+
+  // ── BLOCKED (M045 S1) ──────────────────────────────────────────────────
+  // Ashby keeps refusing this stream for a reason no automatic action fixes:
+  // no Ashby call until the back-off's retry time.
+  if (blockedCodeNow && !retryDue(checkpoint)) {
+    counter('ashby_reconcile_blocked_wait', 1);
+    return {
+      mode: decided.mode, pages: 0, items: 0, observed: 0, admitted: 0,
+      skipped: emptySkips(), unclassified: 0, mappingsLoaded,
+      mappingIndexTruncated, recovered: 0, duplicates: 0, enqueued: 0,
+      stop: 'blocked', advanced: false, partialProgress: noProgress(),
+      blocked: { code: blockedCodeNow, status: 'waiting', nextRetryAt: checkpoint?.nextRetryAt ?? null },
+    };
+  }
+
+  // ── Recovery ceiling (M045 S1) ─────────────────────────────────────────
+  // A full sweep forced by a rejected, expired or missing sync token re-drives
+  // EVERY admitted application without a finished receipt into the import,
+  // and an imported candidate is phoned. The expected number is a handful (the
+  // webhooks that were lost), so such a sweep halts far below the general
+  // per-sweep budget; an operator who has looked clears it with a forced
+  // resync under another reason, which applies the general budget.
+  // Two shapes: a sweep requested for a token code (the reason is that code),
+  // and a sweep forced by the 14-day token age (a token is still stored, no
+  // resync was requested). A stream that never had a token is not one.
+  const fullResyncReason = checkpoint?.fullResyncReason ?? null;
+  const recoverySweep = decided.mode === 'full' && (
+    (fullResyncReason !== null && TOKEN_REJECTION_CODES.has(fullResyncReason))
+    || (fullResyncReason === null && checkpoint?.status !== 'full_resync_required' && Boolean(checkpoint?.syncToken))
+  );
+  const sweepEnqueueCeiling = recoverySweep ? Math.min(sweepMaxEnqueue, recoveryMaxEnqueue) : sweepMaxEnqueue;
+  const sweepEnqueueHaltCode = recoverySweep && recoveryMaxEnqueue < sweepMaxEnqueue
+    ? HALT_RECOVERY_BUDGET
+    : HALT_ENQUEUE_BUDGET;
 
   // ── Restart budget (M2) ────────────────────────────────────────────────
   // A resume that never holds re-pages the whole corpus every run forever.
@@ -927,6 +1404,10 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
   let enqueueCapHit = false;
   let anchorConflict = false;
   let sweepAbandoned = false;
+  // M045 S1.
+  let alreadyHandled = 0;
+  let tokenRejected: string | null = null;
+  let blockedView: ReconcileBlockView | null = null;
 
   for (;;) {
     if (pages >= maxPages) { stop = 'page_cap'; break; }
@@ -955,14 +1436,18 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     // breaker only bounds a pass, and a pass fires every few seconds while a
     // sweep is in flight — so without this the guard is a rate, not a limit.
     // Exhausting it HALTS the stream rather than merely ending the run.
-    if (canAnchor && sweepEnqueued >= sweepMaxEnqueue) {
+    // M045 S1: a recovery sweep's ceiling is lower (see `sweepEnqueueCeiling`).
+    if (canAnchor && sweepEnqueued >= sweepEnqueueCeiling) {
       stop = 'halted';
-      await haltStream(HALT_ENQUEUE_BUDGET);
+      await haltStream(sweepEnqueueHaltCode);
       break;
     }
 
     // A page fetch or receipt failure throws — the cursor is NOT advanced.
+    // M045 S1: a REFUSAL (not a transient failure) no longer throws; it is
+    // recovered the documented way or blocks the stream (see the header).
     let page;
+    const sentToken = syncToken !== undefined;
     try {
       page = await deps.client.applicationList<OpaqueRecord[]>({
         cursor,
@@ -976,21 +1461,60 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       // dropped-webhook safety net being down. Invalidate it now so the very
       // next run sweeps from page 1. Only ever on the FIRST page of a resumed
       // run, and only for a non-retriable failure: a transient error must not
-      // cost a valid anchor.
-      if (resumeFrom !== null && pages === 0 && isCursorRejection(err)) {
+      // cost a valid anchor. (M045 S1: Ashby's cursor codes take this path
+      // too; a TOKEN code on a request that carried a token does not, because
+      // the token, not the cursor, is what Ashby refused.)
+      const failure = classifyListFailure(err);
+      if (resumeFrom !== null && pages === 0 && isCursorRejection(err)
+          && !(failure.kind === 'token' && sentToken)) {
         counter('ashby_reconcile_cursor_rejected', 1);
         try {
           await deps.checkpoints.requireFullResync(checkpointKey, CURSOR_REJECTED_RESYNC_REASON);
         } catch { /* the throw already prevents advancing; never mask it */ }
+        throw err;
       }
-      throw err;
+      const recovery = await recoverFromListFailure(err, sentToken, checkpoint);
+      if (!recovery) throw err;
+      stop = recovery.stop;
+      if (recovery.stop === 'token_rejected') tokenRejected = recovery.code;
+      else blockedView = recovery.block;
+      break;
     }
     pages += 1;
+    // One successful answer clears a blocked state (one write, first page only).
+    await clearBlockOnSuccess();
 
     const pageItems = Array.isArray(page.results) ? page.results : [];
     let itemCapHit = false;
     /** Applications on THIS page that reached a durable decision. */
     let pageHandled = 0;
+    /**
+     * M045 S1: a row whose own history budget ran out while the pass still had
+     * time. The rest of the page goes on; the page is not anchored.
+     */
+    let rowDeferred = false;
+    // M045 S1: one read for the page's admitted rows. A row whose receipt is
+    // terminal or whose signal job is live needs no history read and no
+    // receipt call. An unavailable lookup changes nothing: every row then goes
+    // through the fence and `record` exactly as before.
+    let pageStates: Map<string, ReceiptState> | null = null;
+    if (deps.receipts.states) {
+      const lookup: Array<{ webhookActionId: string; dedupKey: string }> = [];
+      for (const raw of pageItems) {
+        const v = admitApplication(extractApplicationInfo(raw), index);
+        if (!v.admit) continue;
+        const id = stageDedupId(v.applicationId, v.stageId);
+        lookup.push({ webhookActionId: id, dedupKey: signalDedupKey(CANDIDATE_STAGE_CHANGE_ACTION, id) });
+      }
+      if (lookup.length > 0) {
+        try {
+          pageStates = await deps.receipts.states({ action: CANDIDATE_STAGE_CHANGE_ACTION, items: lookup });
+        } catch {
+          pageStates = null;
+          counter('ashby_reconcile_receipt_lookup_failed', 1);
+        }
+      }
+    }
     for (const raw of pageItems) {
       if (!canAnchor && items >= maxItems) { itemCapHit = true; break; }
       items += 1;
@@ -1036,13 +1560,29 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
           counter('ashby_reconcile_activation_unknown', 1);
           continue;
         }
+        // M045 S1: work already done or already queued. `record` would create
+        // nothing for it (0030's re-drive rule, mirrored by the lookup), so
+        // neither the history read nor the receipt call is needed. A receipt
+        // that does not exist yet is never "handled", even with a live job:
+        // `record` still writes it, as before.
+        const state = pageStates?.get(stageDedupId(verdict.applicationId, verdict.stageId));
+        if (state && state.status !== null && (TERMINAL_RECEIPT_STATUSES.has(state.status) || state.liveJob)) {
+          duplicates += 1;
+          alreadyHandled += 1;
+          pageHandled += 1;
+          counter('ashby_reconcile_already_handled', 1);
+          continue;
+        }
         let historyVerdict: HistoryAdmissionVerdict;
+        const passDeadline = startedAt + deadlineMs;
         try {
           historyVerdict = await deps.admitByHistory({
             applicationId: verdict.applicationId,
             stageId: verdict.stageId,
             activationAt: admission.activationAt,
-            deadlineAt: startedAt + deadlineMs,
+            // M045 S1: a per-row budget, so one slow history cannot take the
+            // whole pass's time (0 = the pass budget, as before).
+            deadlineAt: historyRowMs > 0 ? Math.min(nowMs() + historyRowMs, passDeadline) : passDeadline,
             nowMs,
           });
         } catch (error) {
@@ -1067,6 +1607,14 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
           counter('ashby_reconcile_history_unavailable', 1);
           if (isDeterminateHistoryError(error)) {
             pageHandled += 1;
+            continue;
+          }
+          // M045 S1: this row ran out of ITS OWN budget while the pass still
+          // has time: leave it for the next pass and decide the page's other
+          // rows (their receipts make them "already handled" next time). The
+          // page is not anchored, exactly as for a stop.
+          if (historyRowMs > 0 && isHistoryTimeout(error) && nowMs() < passDeadline) {
+            rowDeferred = true;
             continue;
           }
           historyUnavailableStop = true;
@@ -1121,13 +1669,13 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     // replays it whole — dedup-safe, and the only ordering in which no
     // application can be skipped.
     const pageComplete = !unclassifiedAbort && !enqueueCapHit && !itemCapHit
-      && !historyUnavailableStop;
+      && !historyUnavailableStop && !rowDeferred;
     if (pageComplete) {
       handledPages += 1;
       handledItems += pageHandled;
     }
 
-    if (historyUnavailableStop) { stop = 'history_unavailable'; break; }
+    if (historyUnavailableStop || rowDeferred) { stop = 'history_unavailable'; break; }
     if (unclassifiedAbort || enqueueCapHit) break;
     if (itemCapHit) { stop = 'item_cap'; break; }
     if (!page.moreDataAvailable || !page.nextCursor) { stop = 'drained'; break; }
@@ -1239,7 +1787,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     if (anchorConflict) counter('ashby_reconcile_continuation_conflict', 1);
     if (sweepAbandoned) counter('ashby_reconcile_sweep_abandoned', 1, { stop });
     counter('ashby_reconcile_sweep_enqueued', sweepEnqueued, { stop });
-    if (halted) counter('ashby_reconcile_halted', 1, { reason: HALT_ENQUEUE_BUDGET });
+    if (halted) counter('ashby_reconcile_halted', 1, { reason: haltReasonNow ?? HALT_ENQUEUE_BUDGET });
     if (restartReason !== 'none') {
       counter('ashby_reconcile_sweep_restart', 1, { reason: restartReason });
     }
@@ -1261,9 +1809,11 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     // The drift abort calls requireFullResync, which NULLS the anchor and
     // starts a new generation — so this run leaves no continuation behind
     // either, exactly like the conflict case.
+    // M045 S1: a token recovery forced a resync, which also nulls the anchor.
     continuationPending:
       stop !== 'drained' && (anchors > 0 || resumeFrom !== null)
-      && !anchorConflict && !unclassifiedAbort && !sweepAbandoned,
+      && !anchorConflict && !unclassifiedAbort && !sweepAbandoned
+      && stop !== 'token_rejected',
     restartReason,
     sweepRestarts,
     sweepEnqueued,
@@ -1275,6 +1825,17 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     mode: decided.mode, pages, items, observed: items, admitted, skipped,
     unclassified, mappingsLoaded, mappingIndexTruncated, recovered, duplicates,
     enqueued, stop, advanced, partialProgress,
+    alreadyHandled, tokenRejected, blocked: blockedView, unblocked,
   };
   }
+}
+
+/**
+ * A history read that ran out of time (its own row budget or the client's
+ * deadline), as opposed to a provider that answered badly or failed.
+ */
+function isHistoryTimeout(error: unknown): boolean {
+  if (error instanceof Error && error.message === 'ashby_history_deadline') return true;
+  const category = (error as { category?: unknown } | null)?.category;
+  return category === 'timeout';
 }

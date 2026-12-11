@@ -34,7 +34,7 @@ import type { AshbySchedulerHandle, SchedulerLoopHealth } from './scheduler.js';
 import { isLoopStale } from '../../lib/scheduler.js';
 import { ASHBY_SIGNAL_QUEUE, ASHBY_IMPORT_QUEUE } from './signal-worker.js';
 import { ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE } from './runtime-workers.js';
-import { DEFAULT_CHECKPOINT_KEY } from './reconciliation.js';
+import { DEFAULT_CHECKPOINT_KEY, RECONCILE_STALL_NO_PROGRESS_RUNS } from './reconciliation.js';
 import {
   defaultSignatureFreshnessReader,
   type SignatureFreshnessReader,
@@ -458,7 +458,27 @@ export interface BacklogView {
   reconcileNoProgressRuns: number;
   /** Last fully-drained reconciliation, or null. */
   reconcileLastSuccessAt: string | null;
+  /**
+   * M045 S1: the sanitized Ashby code the reconcile is BLOCKED on, or null.
+   * No Ashby call is made before `reconcileNextRetryAt`.
+   */
+  reconcileBlockedCode?: string | null;
+  reconcileBlockedSince?: string | null;
+  reconcileNextRetryAt?: string | null;
+  /** M045 S1: start of the current stall episode (blocked, halted, not advancing), or null. */
+  reconcileStalledSince?: string | null;
+  /** M045 S1: `blocked`, `halted` or `not_advancing`, or null. */
+  reconcileStalledReason?: string | null;
+  /**
+   * M045 S1: the reconcile has been stalled for longer than
+   * {@link RECONCILE_SYNC_DEGRADED_AFTER_SEC}. The one boolean an admin banner
+   * needs; it reads the durable episode, so it is true on every machine.
+   */
+  reconcileSyncDegraded?: boolean;
 }
+
+/** M045 S1: how long a reconcile stall lasts before `reconcileSyncDegraded` (15 minutes). */
+export const RECONCILE_SYNC_DEGRADED_AFTER_SEC = 900;
 
 const EMPTY_BACKLOG: BacklogView = {
   queuePending: 0, dlqDepth: 0, oldestPendingAgeSec: null,
@@ -470,7 +490,28 @@ const EMPTY_BACKLOG: BacklogView = {
   ingestionFailedParse: 0,
   scannerDeferredJobs: 0, scannerDeferredOldestAgeSec: null,
   writebackPending: 0, reconcileNoProgressRuns: 0, reconcileLastSuccessAt: null,
+  reconcileBlockedCode: null, reconcileBlockedSince: null, reconcileNextRetryAt: null,
+  reconcileStalledSince: null, reconcileStalledReason: null, reconcileSyncDegraded: false,
 };
+
+/** A stored reconcile code as the health surface shows it: an identifier or null. */
+function reconcileCode(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(value) ? value : null;
+}
+
+/** A stored instant as the health surface shows it: a parseable string or null. */
+function reconcileInstant(value: unknown): string | null {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
+}
+
+/**
+ * M045 S1: whether a reconcile stall has lasted longer than
+ * {@link RECONCILE_SYNC_DEGRADED_AFTER_SEC}. Pure; the clock is a parameter.
+ */
+export function isReconcileSyncDegraded(stalledSince: string | null | undefined, nowMs: number): boolean {
+  const since = typeof stalledSince === 'string' ? Date.parse(stalledSince) : NaN;
+  return Number.isFinite(since) && nowMs - since > RECONCILE_SYNC_DEGRADED_AFTER_SEC * 1000;
+}
 
 /**
  * Minimal shape of the PostgREST count query we build. Declared explicitly so
@@ -560,12 +601,17 @@ export async function readBacklog(
 
   const { data: checkpoint, error: cpErr } = await client
     .from('ashby_sync_checkpoints')
-    .select('no_progress_runs, last_success_at')
+    .select('no_progress_runs, last_success_at, blocked_code, blocked_since, next_retry_at, stalled_since, stalled_reason')
     .eq('provider', 'ashby')
     .eq('checkpoint_key', DEFAULT_CHECKPOINT_KEY)
     .maybeSingle();
   if (cpErr) throw new Error('ashby_health_count_error');
-  const cp = checkpoint as { no_progress_runs?: number; last_success_at?: string | null } | null;
+  const cp = checkpoint as {
+    no_progress_runs?: number; last_success_at?: string | null;
+    blocked_code?: string | null; blocked_since?: string | null; next_retry_at?: string | null;
+    stalled_since?: string | null; stalled_reason?: string | null;
+  } | null;
+  const stalledSince = reconcileInstant(cp?.stalled_since);
 
   // Prerequisite/stuck counters come from ONE service-role RPC: the predicates
   // need joins across operations, links, mappings and ingestions, which a
@@ -596,6 +642,13 @@ export async function readBacklog(
     scannerDeferredJobs, scannerDeferredOldestAgeSec,
     reconcileNoProgressRuns: typeof cp?.no_progress_runs === 'number' ? cp.no_progress_runs : 0,
     reconcileLastSuccessAt: cp?.last_success_at ?? null,
+    // M045 S1. Codes and instants only: never the token, a cursor or an id.
+    reconcileBlockedCode: reconcileCode(cp?.blocked_code),
+    reconcileBlockedSince: reconcileInstant(cp?.blocked_since),
+    reconcileNextRetryAt: reconcileInstant(cp?.next_retry_at),
+    reconcileStalledSince: stalledSince,
+    reconcileStalledReason: reconcileCode(cp?.stalled_reason),
+    reconcileSyncDegraded: isReconcileSyncDegraded(stalledSince, nowMs),
   };
 }
 
@@ -803,8 +856,8 @@ export const DEGRADE_THRESHOLDS = {
   oldestPendingAgeSec: 900,
   /** Any dead-lettered Ashby job needs a human. */
   dlqDepth: 1,
-  /** Consecutive non-advancing reconciliation runs. */
-  reconcileNoProgressRuns: 3,
+  /** Consecutive non-advancing reconciliation runs (the reconcile's own stall threshold). */
+  reconcileNoProgressRuns: RECONCILE_STALL_NO_PROGRESS_RUNS,
   /**
    * A resume ingestion sitting in `queued` or `fetching` longer than this is
    * stranded, not slow. Download + scan + parse of a real resume is a
@@ -860,6 +913,11 @@ export function evaluateDegradation(input: {
   if (input.backlog.reconcileNoProgressRuns >= DEGRADE_THRESHOLDS.reconcileNoProgressRuns) {
     reasons.push('reconciliation_not_advancing');
   }
+  // M045 S1. Ashby keeps refusing the reconcile (the code is in
+  // `backlog.reconcileBlockedCode`); and a HALTED stream, which under
+  // probe_first no longer climbs the no-progress counter.
+  if (input.backlog.reconcileBlockedCode) reasons.push('reconciliation_blocked');
+  if (input.backlog.reconcileStalledReason === 'halted') reasons.push('reconciliation_halted');
   // A stranded ingestion is the failure shape the live canary produced, and it
   // had no health signal at all: the durable row sat in `queued` forever while
   // /health reported a perfectly ordinary backlog.

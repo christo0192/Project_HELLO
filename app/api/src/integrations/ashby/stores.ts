@@ -20,8 +20,12 @@ import type {
   SyncCheckpoint,
   EnabledMappingLoader,
   EnabledMappingRow,
+  ReceiptState,
 } from './ports.js';
 import type { MappingResolver, MappingActivity } from './signal-worker.js';
+
+/** `ashby_receipt_states` reads at most this many receipts per call. */
+const RECEIPT_STATES_CHUNK = 100;
 
 /**
  * Transactional-outbox receipt store backed by record_ashby_event_receipt.
@@ -58,6 +62,32 @@ export function createReceiptStore(client: SupabaseClient): ReceiptStore {
       }
       throw new Error('ashby_receipt_unexpected_status');
     },
+    async states(input): Promise<Map<string, ReceiptState>> {
+      // M045 S1, read-only. Chunks of 100 (the RPC's bound). A failure THROWS:
+      // the caller treats that as "unknown" and sends every row through the
+      // fence and `record` exactly as before, never as "handled".
+      const out = new Map<string, ReceiptState>();
+      for (let i = 0; i < input.items.length; i += RECEIPT_STATES_CHUNK) {
+        const chunk = input.items.slice(i, i + RECEIPT_STATES_CHUNK);
+        const { data, error } = await client.rpc('ashby_receipt_states', {
+          p_action: input.action,
+          p_webhook_action_ids: chunk.map((c) => c.webhookActionId),
+          p_dedup_keys: chunk.map((c) => c.dedupKey),
+        });
+        if (error) throw new Error('ashby_receipt_states_error');
+        const body = data as { status?: unknown; rows?: unknown } | null;
+        if (body?.status !== 'ok' || !Array.isArray(body.rows)) throw new Error('ashby_receipt_states_unexpected');
+        for (const raw of body.rows as Array<Record<string, unknown>>) {
+          const id = raw?.webhook_action_id;
+          if (typeof id !== 'string') continue;
+          out.set(id, {
+            status: typeof raw.status === 'string' ? raw.status : null,
+            liveJob: raw.live_job === true,
+          });
+        }
+      }
+      return out;
+    },
     async markStatus(input): Promise<void> {
       const patch: Record<string, unknown> = { status: input.status };
       if (input.status === 'processed') patch.processed_at = new Date().toISOString();
@@ -83,7 +113,7 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
     async get(checkpointKey): Promise<SyncCheckpoint | null> {
       const { data, error } = await client
         .from('ashby_sync_checkpoints')
-        .select('sync_token, status, token_issued_at, last_success_at, resync_epoch, resync_cursor, resync_cursor_epoch, resync_cursor_at, sweep_mode, sweep_restarts, sweep_enqueued, sweep_halted_at, sweep_halt_reason, resync_pages_done, resync_items_done')
+        .select('sync_token, status, token_issued_at, last_success_at, resync_epoch, resync_cursor, resync_cursor_epoch, resync_cursor_at, sweep_mode, sweep_restarts, sweep_enqueued, sweep_halted_at, sweep_halt_reason, resync_pages_done, resync_items_done, full_resync_reason, no_progress_runs, blocked_code, blocked_since, next_retry_at, token_resync_at, stalled_since, stalled_reason')
         .eq('provider', 'ashby')
         .eq('checkpoint_key', checkpointKey)
         .maybeSingle();
@@ -105,9 +135,18 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         sweep_enqueued: number | null;
         sweep_halted_at: string | null;
         sweep_halt_reason: string | null;
+        full_resync_reason?: string | null;
+        no_progress_runs?: number | null;
+        blocked_code?: string | null;
+        blocked_since?: string | null;
+        next_retry_at?: string | null;
+        token_resync_at?: string | null;
+        stalled_since?: string | null;
+        stalled_reason?: string | null;
       };
       const status: SyncCheckpoint['status'] =
         row.status === 'running' || row.status === 'full_resync_required' ? row.status : 'idle';
+      const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
       return {
         syncToken: row.sync_token,
         status,
@@ -131,6 +170,16 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         sweepEnqueued: typeof row.sweep_enqueued === 'number' ? row.sweep_enqueued : 0,
         sweepHaltedAt: row.sweep_halted_at ?? null,
         sweepHaltReason: row.sweep_halt_reason ?? null,
+        // M045 S1. Codes and instants only; the stored token never leaves here
+        // except to the Ashby request itself.
+        fullResyncReason: text(row.full_resync_reason),
+        noProgressRuns: typeof row.no_progress_runs === 'number' ? row.no_progress_runs : 0,
+        blockedCode: text(row.blocked_code),
+        blockedSince: text(row.blocked_since),
+        nextRetryAt: text(row.next_retry_at),
+        tokenResyncAt: text(row.token_resync_at),
+        stalledSince: text(row.stalled_since),
+        stalledReason: text(row.stalled_reason),
       };
     },
     async advance(input): Promise<void> {
@@ -254,6 +303,47 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         status: typeof row?.status === 'string' ? row.status : 'error',
         noProgressRuns: typeof row?.no_progress_runs === 'number' ? row.no_progress_runs : 0,
       };
+    },
+    // ── M045 S1 ───────────────────────────────────────────────────────────
+    async requestTokenResync(input) {
+      const { data, error } = await client.rpc('request_ashby_token_resync', {
+        p_checkpoint_key: input.checkpointKey,
+        p_code: input.code,
+        p_window_seconds: input.windowSeconds,
+      });
+      if (error) throw new Error('ashby_token_resync_error');
+      const row = data as Record<string, unknown> | null;
+      return { status: typeof row?.status === 'string' ? row.status : 'error' };
+    },
+    async block(input) {
+      const { data, error } = await client.rpc('block_ashby_sync', {
+        p_checkpoint_key: input.checkpointKey,
+        p_code: input.code,
+      });
+      if (error) throw new Error('ashby_sync_block_error');
+      const row = data as Record<string, unknown> | null;
+      return {
+        status: typeof row?.status === 'string' ? row.status : 'error',
+        attempts: typeof row?.attempts === 'number' ? row.attempts : 0,
+        nextRetryAt: typeof row?.next_retry_at === 'string' ? row.next_retry_at : null,
+      };
+    },
+    async unblock(checkpointKey) {
+      const { data, error } = await client.rpc('unblock_ashby_sync', { p_checkpoint_key: checkpointKey });
+      if (error) throw new Error('ashby_sync_unblock_error');
+      const row = data as Record<string, unknown> | null;
+      return { status: typeof row?.status === 'string' ? row.status : 'error' };
+    },
+    async setStall(input) {
+      const { data, error } = await client.rpc('set_ashby_reconcile_stall', {
+        p_checkpoint_key: input.checkpointKey,
+        p_stalled: input.stalled,
+        p_reason: input.reason ?? null,
+        p_code: input.code ?? null,
+      });
+      if (error) throw new Error('ashby_sync_stall_error');
+      const row = data as Record<string, unknown> | null;
+      return { status: typeof row?.status === 'string' ? row.status : 'error' };
     },
   };
 }
