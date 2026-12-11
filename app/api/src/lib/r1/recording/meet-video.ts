@@ -30,6 +30,19 @@
  *      (size, duration, height) so the first real files teach us their shape without opening them;
  *   8. `delete_media` at Recall: done, or 409 (already deleting) -> recorded; anything else -> the sweep.
  *
+ * THE CANDIDATE LANE (M044 A4, optional `deps.candidate`, lib/r1/meet/integrity/recording-lane.ts). Absent,
+ * or for a row whose bot did not record the candidate source, every step above is exactly as written.
+ * For a candidate-source row it decides at step 4 (`plan`): copy the mixed file as above with the
+ * row's `content` (one person on camera, or the `mixed` setting), or have the watcher compose a
+ * candidate-only file (the row turns `composing`; each later run is one `poll`). Every settled run (and
+ * every run on a settled row) ends in `settled`, which drops the watcher's capture and drives the
+ * after-call pass while that switch is on; it answers today's result whenever it has nothing to do.
+ * M044 A6 (the orchestrator's ruling): a Meet interview never ends with no stored video while Recall
+ * has a usable mixed MP4. A plan wait marked `free` (the per-participant list, the worker audio, a
+ * read that failed) gives its claim back, so those waits never spend the 12 attempts; they have their
+ * own 6 h deadline in the lane. Whenever the candidate-only file cannot be made, the lane answers
+ * `copy` with `mixed_multi` and the mixed file is stored as below.
+ *
  * LOGS. Closed categories and words only: never a URL, key, id, upload id or byte of the file. A
  * storage failure (create, part, complete, head) logs ONE warn `r1_meet_video_storage_failed` whose
  * type is `<step>_<R1StoreError code>[_<http status>]` (`<step>_unknown` for anything else).
@@ -115,6 +128,36 @@ export type R1MeetVideoDownload = (url: string, signal: AbortSignal) => Promise<
 }>;
 export const R1_MEET_VIDEO_MAX_REDIRECTS = 3;
 
+/** M044 A4: what the candidate lane decided for a row whose mixed video is done at Recall. */
+export type R1MeetVideoPlan =
+  /** Not a candidate-source row: today's copy, exactly. */
+  | { readonly kind: 'speaker' }
+  /** Copy the mixed file as today, and write what it shows with the ready row. */
+  | {
+      readonly kind: 'copy';
+      readonly content: 'mixed_single' | 'mixed_multi';
+      /** `unclassified` (M044 A6): neither the parts nor the candidate map could say. */
+      readonly classifiedBy: 'candidate_map' | 'recall_parts' | 'unclassified';
+    }
+  /**
+   * Not yet decidable (the per-participant list is still being made): back to awaiting. `free` (M044
+   * A6): the claim is given back, so the wait never spends the row's attempts (the lane bounds it).
+   */
+  | { readonly kind: 'wait'; readonly code: string; readonly seconds: number; readonly free?: boolean }
+  /** The lane moved the row to `composing` itself (or ended it): its answer. */
+  | { readonly kind: 'composing'; readonly result: R1MeetVideoResult };
+
+/** M044 A4: the candidate recording lane (see the header). */
+export interface R1MeetVideoCandidateLane {
+  plan(row: R1MeetVideoRow, media: RecallBotMedia): Promise<R1MeetVideoPlan>;
+  /** One poll of a `composing` row. */
+  poll(row: R1MeetVideoRow): Promise<R1MeetVideoResult>;
+  /** After a run that ended (`done`), or a run on a settled row: today's `result` when nothing is owed. */
+  settled(sessionId: string, result: R1MeetVideoResult): Promise<R1MeetVideoResult>;
+  /** Re-enqueue composing rows and running watcher jobs whose run went quiet. */
+  sweep(enqueue: (sessionId: string) => Promise<unknown>): Promise<void>;
+}
+
 export interface R1MeetVideoLog {
   info(meta: Record<string, unknown>): void;
   warn(meta: Record<string, unknown>): void;
@@ -130,6 +173,8 @@ export interface R1MeetVideoDeps {
   readonly download: R1MeetVideoDownload;
   readonly now: () => number;
   readonly log: R1MeetVideoLog;
+  /** M044 A4: the candidate lane; absent = today's lane for every row. */
+  readonly candidate?: R1MeetVideoCandidateLane;
 }
 
 export type R1MeetVideoResult =
@@ -159,16 +204,29 @@ async function end(deps: R1MeetVideoDeps, row: R1MeetVideoRow, status: 'none' | 
   return done(`${status}_${reason}`);
 }
 
-/** Back to awaiting so the sweep re-enqueues it later; the attempt is not lost. */
-async function later(deps: R1MeetVideoDeps, row: R1MeetVideoRow, code: string, seconds: number): Promise<R1MeetVideoResult> {
-  await deps.rows.update(row.session_id, ['fetching'], { status: 'awaiting', upload_id: null, updated_at: new Date(deps.now()).toISOString() });
+/**
+ * Back to awaiting so the sweep re-enqueues it later; the attempt is not lost. `free` (M044 A6): the
+ * claim this run took is given back (a wait the candidate lane bounds by its own deadline).
+ */
+async function later(deps: R1MeetVideoDeps, row: R1MeetVideoRow, code: string, seconds: number, free = false): Promise<R1MeetVideoResult> {
+  await deps.rows.update(row.session_id, ['fetching'], {
+    status: 'awaiting', upload_id: null, updated_at: new Date(deps.now()).toISOString(),
+    ...(free ? { attempts: Math.max(0, row.attempts - 1) } : {}),
+  });
   return wait(code, seconds);
 }
 
 /** One run of the job (see the header). Never throws for a Recall, download or storage failure. */
 export async function runR1MeetVideoFetch(deps: R1MeetVideoDeps, sessionId: string): Promise<R1MeetVideoResult> {
+  const result = await runFetch(deps, sessionId);
+  if (deps.candidate === undefined || result.outcome !== 'done' || result.code === 'row_missing' || result.code === 'claim_lost') return result;
+  return deps.candidate.settled(sessionId, result);
+}
+
+async function runFetch(deps: R1MeetVideoDeps, sessionId: string): Promise<R1MeetVideoResult> {
   const current = await deps.rows.get(sessionId);
   if (current === null) return done('row_missing');
+  if (current.status === 'composing' && deps.candidate !== undefined) return deps.candidate.poll(current);
   if (current.status !== 'awaiting' && current.status !== 'fetching') return done(`already_${current.status}`);
   const nowIso = new Date(deps.now()).toISOString();
   if (current.attempts >= R1_MEET_VIDEO_MAX_ATTEMPTS) {
@@ -189,6 +247,7 @@ export async function runR1MeetVideoFetch(deps: R1MeetVideoDeps, sessionId: stri
   const storage = deps.storage();
   if (recall === null || storage === null) return later(deps, row, 'unconfigured', R1_MEET_VIDEO_WAIT_SECONDS);
 
+  let plan: R1MeetVideoPlan | null = null;
   for (let refresh = 0; refresh < 2; refresh += 1) {
     let media: RecallBotMedia;
     try {
@@ -224,7 +283,14 @@ export async function runR1MeetVideoFetch(deps: R1MeetVideoDeps, sessionId: stri
       // Left at Recall for its 48 h: the sweep never deletes a host_not_allowed row's media.
       return end(deps, row, 'failed', 'host_not_allowed');
     }
-    const copied = await copyToStore(deps, row, storage, video.downloadUrl, media.recordingStartedAt, hostClass);
+    // M044 A4: the candidate lane decides once per run (an expired link re-reads only the media).
+    if (deps.candidate !== undefined && plan === null) {
+      plan = await deps.candidate.plan(row, media);
+      if (plan.kind === 'wait') return later(deps, row, plan.code, plan.seconds, plan.free === true);
+      if (plan.kind === 'composing') return plan.result;
+    }
+    const extra = plan !== null && plan.kind === 'copy' ? { content: plan.content, classified_by: plan.classifiedBy } : undefined;
+    const copied = await copyToStore(deps, row, storage, video.downloadUrl, media.recordingStartedAt, hostClass, extra);
     if (copied === 'expired') continue;
     return copied;
   }
@@ -250,6 +316,8 @@ async function copyToStore(
   url: string,
   recordingStartedAt: string | null,
   hostClass: R1MeetVideoHostClass,
+  /** M044 A4: what the candidate lane writes with the ready row (absent for every other row). */
+  extra?: Readonly<Record<string, unknown>>,
 ): Promise<R1MeetVideoResult | 'expired'> {
   const { store, bucket } = storage;
   const key = r1MeetVideoKey(row);
@@ -368,7 +436,7 @@ async function copyToStore(
   const stored = await deps.rows.update(row.session_id, ['fetching'], {
     status: 'ready', bucket, key, upload_id: null, bytes: total, sha256: hash.digest('hex'), etag, content_type: 'video/mp4',
     recording_started_at: recordingStartedAt, duration_ms: seen.durationMs, width: seen.width, height: seen.height,
-    failure_reason: null, fetched_at: nowIso, updated_at: nowIso,
+    failure_reason: null, fetched_at: nowIso, updated_at: nowIso, ...extra,
   });
   if (stored === null) {
     // An erase took the row meanwhile: our copy is under the erased prefix; remove it now.
@@ -490,6 +558,9 @@ export async function sweepR1MeetVideos(
       report.purged += 1;
     }
   } catch { /* the next run */ }
+  if (deps.candidate !== undefined) {
+    try { await deps.candidate.sweep(enqueue); } catch { /* the next run */ }
+  }
   if (report.overdue > 0) deps.log.error({ error_category: R1_MEET_VIDEO_LOGS.recallDeleteOverdue, error_type: `rows_${Math.min(report.overdue, 99)}` });
   return report;
 }

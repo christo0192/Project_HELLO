@@ -33,8 +33,10 @@ function apiCalls(relative: string): string[] {
 }
 
 describe('the API calls each integrity surface may make', () => {
-  it('the review page: the review, who is asking, and the integrity read', () => {
-    expect(apiCalls('src/pages/R1ReviewPage.tsx')).toEqual(['getMe', 'getR1Integrity', 'getR1Review']);
+  // `listR1Queue` is not an integrity call: it is "Next not reviewed" reading the queue's Not reviewed view
+  // (one page, only when no list was handed over). It is listed so that any further call still fails here.
+  it('the review page: the review, who is asking, the integrity read, and the Not reviewed view for the next round', () => {
+    expect(apiCalls('src/pages/R1ReviewPage.tsx')).toEqual(['getMe', 'getR1Integrity', 'getR1Review', 'listR1Queue']);
   });
 
   it('the Integrity tab: a frame link and a decision, nothing else', () => {

@@ -63,6 +63,8 @@ export interface ReviewHeaderProps {
   reviewerId?: string | null;
   /** The round's mark after a press, as the API answered it. */
   onReviewMark?: (mark: R1ReviewMark | null) => void;
+  /** "Next not reviewed", right after the mark; the page decides whether there is a list to walk. */
+  nextNotReviewed?: ReactNode;
 }
 
 export function ReviewHeader({
@@ -75,6 +77,7 @@ export function ReviewHeader({
   mayMarkReviewed = false,
   reviewerId = null,
   onReviewMark,
+  nextNotReviewed,
 }: ReviewHeaderProps) {
   const { round, candidate, attempts } = review;
   const labels = attemptLabels(attempts);
@@ -176,6 +179,7 @@ export function ReviewHeader({
             />
           </li>
         )}
+        {nextNotReviewed && <li className="flex items-center">{nextNotReviewed}</li>}
         {round.is_staff_dry_run && <Chip>Staff dry run</Chip>}
         {isMeetRound(round) && (
           <li>

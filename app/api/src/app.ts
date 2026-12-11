@@ -37,6 +37,7 @@ import { phoneApiRouter } from './routes/phone.js';
 import { r1Router, r1InternalRouter } from './routes/r1.js';
 import { r1RecordingInternalRouter, r1RecordingStaffRouter } from './routes/r1-recording.js';
 import { r1IntegrityInternalRouter } from './routes/r1-integrity.js';
+import { r1IntegrityStaffRouter } from './routes/r1-integrity-staff.js';
 import { r1HrRouter } from './routes/r1-hr.js';
 import { r1CandidateRouter } from './routes/r1-candidate.js';
 import { r1MeetBookingsRouter } from './routes/r1-meet-bookings.js';
@@ -590,6 +591,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // R1 recording, staff side (R1-REC): the playback mint under /api/interview-rounds (so it shares
   // that default rate bucket) and the admin health read. GET only, so viewers pass viewerReadOnly.
   app.use('/api', r1RecordingStaffRouter);
+  // M044 S03 (dark): the integrity observations of a round, staff only (never on the shared-viewer
+  // allow-list), under /api/interview-rounds; with R1_MEET_INTEGRITY off nothing of integrity is read.
+  app.use('/api', r1IntegrityStaffRouter);
   // Read-only HR read models (availability, usage); see routes/r1-hr.ts.
   app.use('/api', r1HrRouter);
   // R1 over Google Meet (M034, dark): the HR read of the Meet bookings, viewer+, under

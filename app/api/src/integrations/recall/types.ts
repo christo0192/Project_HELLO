@@ -21,7 +21,12 @@ export type RecallOperation =
   | 'bot.output_media.stop'
   // R1 Meet video (R1_MEET_VIDEO_ENABLED): the mixed MP4's state and link, and its early delete.
   | 'bot.get_media'
-  | 'bot.delete_media';
+  | 'bot.delete_media'
+  // M044 A4, the candidate recording lane: the recording id, its per-participant video list, and the
+  // pin of the established candidate (R1_MEET_PIN_CANDIDATE, off until Recall confirms it in writing).
+  | 'bot.get_recording'
+  | 'video_separate.list'
+  | 'bot.pin_participant';
 
 /** Google Meet bot machine sizes Recall offers. R1 uses `web_4_core`. */
 export const RECALL_GOOGLE_MEET_VARIANTS = Object.freeze(['web', 'web_4_core', 'web_gpu'] as const);
@@ -80,6 +85,29 @@ export interface RecallRealtimeWebhookEndpoint {
 }
 
 /**
+ * The events the integrity watcher's websocket asks for (M044 S03, contracts 4.3): the candidate's live
+ * H.264 (only with the candidate video source), the separate raw audio, joins and leaves, and screen
+ * share on and off.
+ */
+export type RecallWatchRealtimeEvent =
+  | 'video_separate_h264.data'
+  | 'audio_separate_raw.data'
+  | 'participant_events.join'
+  | 'participant_events.leave'
+  | 'participant_events.screenshare_on'
+  | 'participant_events.screenshare_off';
+
+/** The integrity watcher's realtime endpoint (M044 S03): Recall connects to it as a websocket client. */
+export interface RecallRealtimeWebsocketEndpoint {
+  readonly type: 'websocket';
+  /** `wss://<watcher host>/v1/recall/<booking id>/` (Recall needs the trailing slash). */
+  readonly url: string;
+  readonly events: readonly RecallWatchRealtimeEvent[];
+}
+
+export type RecallRealtimeEndpoint = RecallRealtimeWebhookEndpoint | RecallRealtimeWebsocketEndpoint;
+
+/**
  * The minimal recording config (S01 plan R10): no video, no transcript, no meeting metadata, only
  * participant events, retained for an hour, pushed to our realtime webhook. With the Meet video switch
  * on (`R1_MEET_VIDEO_ENABLED`): the mixed MP4 (`video_mixed_mp4: {}`) in active-speaker layout with the
@@ -94,12 +122,17 @@ export interface RecallRecordingConfigRequest {
   readonly video_mixed_layout?: 'speaker_view' | 'gallery_view_v2';
   readonly video_mixed_participant_video_when_screenshare?: 'beside' | 'overlap';
   readonly video_separate_mp4?: Readonly<Record<string, never>>;
+  /** M044 S03 (integrity, candidate video source only): the candidate's live H.264 for the watcher. */
+  readonly video_separate_h264?: Readonly<Record<string, never>>;
+  /** M044 S03 (integrity): each participant's own raw audio for the watcher. */
+  readonly audio_separate_raw?: Readonly<Record<string, never>>;
   readonly include_bot_in_recording?: { readonly audio: boolean };
   readonly meeting_metadata?: null;
   readonly participant_events?: Readonly<Record<string, never>>;
   readonly start_recording_on?: 'call_join' | 'participant_join' | 'participant_speak';
   readonly retention?: { readonly type: 'timed'; readonly hours: number };
-  readonly realtime_endpoints?: readonly RecallRealtimeWebhookEndpoint[];
+  /** Our webhook, and (M044 S03, integrity on) the watcher's websocket after it. */
+  readonly realtime_endpoints?: readonly RecallRealtimeEndpoint[];
 }
 
 export interface RecallChatOnBotJoinRequest {
@@ -181,4 +214,53 @@ export interface RecallBot {
   readonly latestStatus: string | null;
   /** At most 16 string entries. */
   readonly metadata: Readonly<Record<string, string>>;
+  /**
+   * M044 A5: what the bot's OWN `recording_config.realtime_endpoints` say about the integrity watcher:
+   * `stream` = one of them is a websocket (only the watcher's is ever sent), `video` = that websocket
+   * carries `video_separate_h264.data`. Absent when the answer has no such list. Only these two booleans
+   * are kept (never a URL or an event list). A replayed keyed create answers the bot made from the FIRST
+   * body, so this is the truth even when the switches changed in between.
+   */
+  readonly watcherStream?: { readonly stream: boolean; readonly video: boolean };
+}
+
+/**
+ * M044 A4: the bot's FIRST recording id (`recordings[0].id`), the key of its per-participant video
+ * list. Nothing else of the bot is kept.
+ */
+export interface RecallBotRecording {
+  readonly id: string;
+  /** `recordings[0].id` (a UUID, lower case), or null when the bot has no recording yet. */
+  readonly recordingId: string | null;
+}
+
+/**
+ * M044 A4: the per-participant video artifact of one recording, as `GET /api/v1/video_separate/
+ * ?recording_id=` lists it (`results[0]`). `downloadUrl` is a pre-signed https link to a JSON list of
+ * the parts (fetched with NO Authorization header; it expires) and is never logged or stored.
+ */
+export interface RecallVideoSeparate {
+  /** How many artifacts Recall listed (only the first is read). */
+  readonly count: number;
+  /** `status.code` (`processing`, `done`, `failed`, `deleted`), lower-cased, or null. */
+  readonly status: string | null;
+  readonly downloadUrl: string | null;
+  /** `format`: `mp4` (the after-call files) or `h264`, or null. */
+  readonly format: 'mp4' | 'h264' | null;
+}
+
+/**
+ * M044 A4: one part of the per-participant video list (Recall's "separate video parts" JSON). Closed:
+ * the participant's name, email, platform and extra data are DROPPED by the parser and never kept.
+ * `url` is a pre-signed https link (Secret-class: never logged, never stored).
+ */
+export interface RecallVideoSeparatePart {
+  readonly participantId: number;
+  readonly isHost: boolean | null;
+  readonly type: 'webcam' | 'screenshare';
+  /** `start_timestamp.absolute` in ms since the Unix epoch. */
+  readonly startAbsMs: number;
+  /** `duration` (seconds) in whole milliseconds. */
+  readonly durationMs: number;
+  readonly url: string;
 }

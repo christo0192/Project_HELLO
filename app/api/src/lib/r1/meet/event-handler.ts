@@ -194,6 +194,8 @@ import {
 } from './media.js';
 import { R1_MEET_CONFLICT } from './schedule-handler.js';
 import { runR1IntegrityParticipantEvent } from './integrity/participant.js';
+import { queueR1IntegrityPrewakeIfOwed } from './integrity/prewake.js';
+import { r1IntegrityRecheckVia } from './integrity/recheck.js';
 import { R1_MEET_TICKET_TAIL_SEC } from './ticket.js';
 
 // ── Knobs ───────────────────────────────────────────────────────────────────
@@ -1009,6 +1011,8 @@ async function integrityParticipantEvent(
     log: deps.log,
     now: deps.now,
     integrity: deps.integrity,
+    // M044 S03 (ruling R17): an open participant_joined flag asked only once speak_after_s has passed.
+    ...(deps.integrity === undefined ? {} : { recheck: r1IntegrityRecheckVia(deps.enqueue) }),
     booking,
     event: {
       type: job.eventType === 'participant_events.join' ? 'join' : 'leave',
@@ -1043,6 +1047,12 @@ export const r1MeetRecallEventDefinition: R1MeetJobDefinition<R1MeetRecallEventJ
       // it never throws and never changes this job's step or result.
       if (job.participant !== null && (job.eventType === 'participant_events.join' || job.eventType === 'participant_events.leave')) {
         await integrityParticipantEvent(deps, job, match.booking);
+      }
+      // M044 S03 (dark): the booking's own bot is joining or recording, and no wake of the integrity
+      // watcher is recorded for it: wake it now. Reads the switch first and returns at once, reading
+      // nothing, while the booking's mode is off; it never throws and never changes this job's result.
+      if ((job.eventType === 'bot.joining_call' || job.eventType === 'bot.in_call_recording') && HOLDS_BOT.has(match.booking.status)) {
+        await queueR1IntegrityPrewakeIfOwed(deps, match.booking);
       }
       if (job.eventType === 'bot.in_waiting_room' && HOLDS_BOT.has(match.booking.status)) {
         // D-S09-4(b), PR #449 review S09-R1: the live booking's own bot is held at the door, so the

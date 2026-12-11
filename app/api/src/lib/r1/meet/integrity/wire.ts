@@ -102,11 +102,12 @@ export function r1IntegrityFlagSchema(nowMs: () => number) {
       path: ['epoch'],
     })
     .refine((value) => value.origin === 'live' || value.job_id !== undefined, { path: ['job_id'] })
-    // Ruling R2: candidate_unclear has no participant and is provisional; every other rule has one.
+    // Ruling R2: candidate_unclear has no participant and is provisional; every other rule has one,
+    // except a post-call flag (ruling R21: the pass works on the stored file).
     .refine(
       (value) => (value.rule_id === 'candidate_unclear'
         ? value.participant_id === null && value.participant_role === 'provisional'
-        : value.participant_id !== null),
+        : value.participant_id !== null || value.origin === 'post_call'),
       { path: ['participant_id'] },
     )
     .refine((value) => value.ended_at === null || Date.parse(value.ended_at) >= Date.parse(value.started_at), {
@@ -132,28 +133,39 @@ export function r1IntegrityAfterCheckSchema() {
     .strict();
 }
 
+/**
+ * Ruling R21: a still of a POST-CALL flag is asked for with `epoch: 0` and the post-call job's
+ * `job_id`; a live one with the socket's epoch (>= 1) and no job.
+ */
+const stillEpoch = z.number().refine((value) => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000);
+const stillJob = (value: { epoch: number; job_id?: string }): boolean => (value.epoch === 0) === (value.job_id !== undefined);
+
 export function r1IntegrityStillUrlSchema() {
   return z
     .object({
       booking_id: uuid,
-      epoch,
+      epoch: stillEpoch,
+      job_id: uuid.optional(),
       detection_id: uuid,
       n: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= 3),
       bytes: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= R1_INTEGRITY_MAX_STILL_BYTES),
       sha256: z.string().regex(/^[0-9a-f]{64}$/),
     })
-    .strict();
+    .strict()
+    .refine(stillJob, { path: ['job_id'] });
 }
 
 export function r1IntegrityStillDoneSchema() {
   return z
     .object({
       booking_id: uuid,
-      epoch,
+      epoch: stillEpoch,
+      job_id: uuid.optional(),
       detection_id: uuid,
       n: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= 3),
     })
-    .strict();
+    .strict()
+    .refine(stillJob, { path: ['job_id'] });
 }
 
 /** The health counters (contracts 3.7): every one optional; missing keep their stored value. */
@@ -161,6 +173,8 @@ export const R1_INTEGRITY_HEALTH_COUNTERS = Object.freeze([
   'connects', 'frames_decoded', 'frames_analysed', 'frames_skipped', 'decode_errors', 'max_gap_s', 'lag_p95_ms',
   'speech_s', 'candidate_ambiguous_s', 'cam_src_height_p10', 'cam_src_height_p50', 'cam_src_height_max',
   'share_src_height_p50', 'share_src_height_max',
+  // Contracts 1.5 R24 (0174): the watcher's vision-AI use.
+  'vlm_calls', 'vlm_fallbacks',
 ] as const);
 
 export function r1IntegrityHealthSchema() {
@@ -178,6 +192,7 @@ export function r1IntegrityHealthSchema() {
       prewake: z.enum(['ok', 'failed', 'none']).optional(),
       first_live_frame_abs_ms: count(4_102_444_800_000).optional(),
       busy_ms: count(4_102_444_800_000).optional(),
+      vlm_tokens_in: count(4_102_444_800_000).optional(),
     })
     .strict();
 }
