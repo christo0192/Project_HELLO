@@ -247,7 +247,7 @@ interface LatestAssessment {
   /** The phone screening this scorecard is about: the one the list's review state follows (0171). */
   session_id: string | null;
   /** The assessment row itself: the one the rubric filter (0183) reads the ratings of. */
-  assessment_id: string | null;
+  assessment_id: string | null; // rubric filter (0183)
 }
 
 /**
@@ -272,7 +272,7 @@ interface LatestAssessment {
 const R1_SESSION_PAGE_SIZE = 1000;
 const R1_SESSION_MAX_PAGES = 50;
 interface LatestAssessmentRow {
-  id?: string;
+  id?: string; // rubric filter (0183)
   candidate_id: string;
   session_id?: string | null;
   overall_score: number | string | null;
@@ -392,7 +392,7 @@ async function loadAssessmentRows(candidateIds: readonly string[]): Promise<Late
         // failure signal (as in the R1 lookup above).
         const read = await readAllPages<LatestAssessmentRow>((from, to) => supabase
           .from('assessments')
-          .select('id, candidate_id, session_id, overall_score, recommendation, created_at')
+          .select('id, candidate_id, session_id, overall_score, recommendation, created_at') // rubric filter (0183)
           .in('candidate_id', chunk)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true })
@@ -424,7 +424,7 @@ async function loadAssessmentRows(candidateIds: readonly string[]): Promise<Late
  */
 function latestAssessmentByCandidate(
   rows: Array<{
-    id?: string;
+    id?: string; // rubric filter (0183)
     candidate_id: string;
     session_id?: string | null;
     overall_score: number | string | null;
@@ -446,7 +446,7 @@ function latestAssessmentByCandidate(
       overall_score: score,
       recommendation: rec,
       session_id: typeof row.session_id === 'string' && row.session_id !== '' ? row.session_id : null,
-      assessment_id: typeof row.id === 'string' && row.id !== '' ? row.id : null,
+      assessment_id: typeof row.id === 'string' && row.id !== '' ? row.id : null, // rubric filter (0183)
     });
   }
   return map;
@@ -456,8 +456,16 @@ function latestAssessmentByCandidate(
  * Rubric filter (0183): the ratings of each candidate's LATEST phone assessment (the one the row's
  * recommendation comes from), keyed by candidate id; null when the read failed (lib/candidate-rubric).
  */
-async function loadListRubrics(latest: ReadonlyMap<string, LatestAssessment>): Promise<Map<string, CandidateRubric> | null> {
-  const ids = [...latest.values()].map((la) => la.assessment_id).filter((id): id is string => id !== null);
+async function loadListRubrics(
+  latest: ReadonlyMap<string, LatestAssessment>,
+  rows: ReadonlyArray<{ id: string; decision_use_blocked_at: string | null }>,
+): Promise<Map<string, CandidateRubric> | null> {
+  // A candidate under a decision-use block shows no rubric, so its ratings are not even read.
+  const blocked = new Set(rows.filter((row) => row.decision_use_blocked_at != null).map((row) => row.id));
+  const ids = [...latest.entries()]
+    .filter(([candidateId]) => !blocked.has(candidateId))
+    .map(([, la]) => la.assessment_id)
+    .filter((id): id is string => id !== null);
   const byAssessment = await loadAssessmentRubrics(supabase as unknown as RubricRpcClient, ids);
   if (byAssessment === null) return null;
   const byCandidate = new Map<string, CandidateRubric>();
@@ -806,7 +814,7 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
-    loadListRubrics(latest), // rubric filter (0183)
+    loadListRubrics(latest, rows), // rubric filter (0183)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 

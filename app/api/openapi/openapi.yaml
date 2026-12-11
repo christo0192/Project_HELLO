@@ -14174,7 +14174,7 @@ components:
     CandidateRubricMetric:
       type: object
       additionalProperties: false
-      required: [key, name, weight_pct, retired]
+      required: [key, name, weight_pct, retired, def]
       properties:
         key:
           type: string
@@ -14191,23 +14191,26 @@ components:
         retired:
           type: boolean
           description: True when only an older version of the agent's scorecard has the metric.
+        def:
+          type: string
+          pattern: '^[0-9a-f]{12}$'
+          description: Fingerprint of the metric's definition (screening_v2.rubric_metric_def - the first 12 hex digits of md5 over the normalised instruction and the rubric text; never the weight, name or order) - the active version's, or for a retired metric the newest version's that has it. A candidate's rating for this metric counts only when its own fingerprint is equal.
     CandidateRubric:
       type: object
       additionalProperties: false
-      required: [role_id, scores]
+      required: [role_id, ratings]
       description: 0183 (rubric filter). The per-metric ratings of one phone scorecard and the role (agent) whose scorecard version scored them.
       properties:
         role_id:
           type: string
           format: uuid
-        scores:
+        ratings:
           type: object
-          description: Metric key to rating 1..4 (Poor, Average, Good, Excellent); null when the metric had not enough evidence. Mapped in the database by the result's configMetricId within the assessment's own scorecard version, never by name.
+          description: Metric key to a pair [level, def] - level 1..4 (Poor, Average, Good, Excellent), null unless the metric was scored with evidence; def the fingerprint of the definition (instruction and rubric) it was scored under (see CandidateRubricMetric.def). Mapped in the database by the result's configMetricId within the assessment's own scorecard version, never by name.
           additionalProperties:
-            type: integer
-            minimum: 1
-            maximum: 4
-            nullable: true
+            type: array
+            minItems: 2
+            maxItems: 2
     CandidateAshbyJobList:
       type: object
       additionalProperties: false

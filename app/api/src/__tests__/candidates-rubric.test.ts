@@ -76,8 +76,10 @@ const assessment = (id: string, candidateId: string, session: string, createdAt:
   id, candidate_id: candidateId, session_id: session, overall_score: 70, recommendation: rec, created_at: createdAt,
 });
 
-const RUBRIC_C1 = { role_id: ROLE_A, scores: { communication: 4, compensation_fit: 2 } };
-const RUBRIC_C2 = { role_id: ROLE_B, scores: { communication: 1, profile_relevance: null } };
+/** A definition fingerprint (12 hex digits), built from a number so no long literal sits in the file. */
+const def = (n: number) => n.toString(16).padStart(12, '0');
+const RUBRIC_C1 = { role_id: ROLE_A, ratings: { communication: [4, def(1)], compensation_fit: [2, def(2)] } };
+const RUBRIC_C2 = { role_id: ROLE_B, ratings: { communication: [1, def(3)], profile_relevance: [null, def(4)] } };
 
 /** The rpc double: answers assessment_rubrics from a map of assessment id -> rubric. */
 function rubricRpc(byId: Record<string, unknown>) {
@@ -108,7 +110,7 @@ describe('GET /api/candidates: rubric', () => {
       ]),
       call_sessions: ok([{ id: 'r1-session' }]),
     });
-    rubricRpc({ 'as-c1-new': RUBRIC_C1, 'as-c1-old': { role_id: ROLE_A, scores: { communication: 1 } }, 'as-c2': RUBRIC_C2, 'as-c3': null });
+    rubricRpc({ 'as-c1-new': RUBRIC_C1, 'as-c1-old': { role_id: ROLE_A, ratings: { communication: [1, def(1)] } }, 'as-c2': RUBRIC_C2, 'as-c3': null });
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.status).toBe(200);
     const byId: Record<string, Record<string, any>> = Object.fromEntries((res.body as Array<{ id: string }>).map((r) => [r.id, r]));
@@ -121,27 +123,37 @@ describe('GET /api/candidates: rubric', () => {
     expect(mockRpc.mock.calls.every((c) => c[0] === 'assessment_rubrics')).toBe(true);
   });
 
-  it('gives a blocked candidate no rubric, like its recommendation', async () => {
+  it('gives a blocked candidate no rubric, like its recommendation, and never reads its ratings', async () => {
     configure({
-      candidates: ok([candidate('c1', true)]),
-      assessments: ok([assessment('as-c1', 'c1', 's1', '2026-03-01T00:00:00Z')]),
+      candidates: ok([candidate('c1', true), candidate('c2')]),
+      assessments: ok([
+        assessment('as-c1', 'c1', 's1', '2026-03-01T00:00:00Z'),
+        assessment('as-c2', 'c2', 's2', '2026-03-01T00:00:00Z'),
+      ]),
       call_sessions: ok([]),
     });
-    rubricRpc({ 'as-c1': RUBRIC_C1 });
+    rubricRpc({ 'as-c1': RUBRIC_C1, 'as-c2': RUBRIC_C1 });
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
-    expect(res.body[0].latest_recommendation).toBeNull();
-    expect(res.body[0].rubric).toBeNull();
+    const byId: Record<string, Record<string, any>> = Object.fromEntries((res.body as Array<{ id: string }>).map((r) => [r.id, r]));
+    expect(byId.c1.latest_recommendation).toBeNull();
+    expect(byId.c1.rubric).toBeNull();
+    expect(byId.c2.rubric).toEqual(RUBRIC_C1);
+    const asked = mockRpc.mock.calls.flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
+    expect(asked).toEqual(['as-c2']);
   });
 
-  it('drops malformed ratings: unknown keys, out-of-range and non-integer scores', async () => {
+  it('drops malformed ratings: unknown keys, no or bad definition; out-of-range and non-integer levels are null', async () => {
     configure({
       candidates: ok([candidate('c1')]),
       assessments: ok([assessment('as-c1', 'c1', 's1', '2026-03-01T00:00:00Z')]),
       call_sessions: ok([]),
     });
-    rubricRpc({ 'as-c1': { role_id: ROLE_A, scores: { communication: 5, stability: 2.5, 'Bad Key': 3, ownership: 3 } } });
+    rubricRpc({ 'as-c1': { role_id: ROLE_A, ratings: {
+      communication: [5, def(1)], stability: [2.5, def(2)], 'Bad Key': [3, def(3)], ownership: [3, def(4)],
+      role_motivation: [3, 'not-a-def'], problem_solving: 3, technical_depth: [3],
+    } } });
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
-    expect(res.body[0].rubric).toEqual({ role_id: ROLE_A, scores: { communication: null, stability: null, ownership: 3 } });
+    expect(res.body[0].rubric).toEqual({ role_id: ROLE_A, ratings: { communication: [null, def(1)], stability: [null, def(2)], ownership: [3, def(4)] } });
   });
 
   for (const [label, failure] of [
@@ -194,6 +206,7 @@ describe('loadAssessmentRubrics', () => {
     };
     const got = await loadAssessmentRubrics(client, [...ids, ids[0]]);
     expect(got?.size).toBe(ids.length);
+    // 1,005 ids: three calls of at most 500 (the database's own bound; one row per id).
     expect(client.rpc).toHaveBeenCalledTimes(3);
     for (const call of client.rpc.mock.calls) expect((call[1].p_assessment_ids as string[]).length).toBeLessThanOrEqual(RUBRIC_BATCH_SIZE);
   });
@@ -210,6 +223,13 @@ describe('loadAssessmentRubrics', () => {
     expect(await loadAssessmentRubrics(client, ids)).toBeNull();
   });
 
+  it('distrusts an answer with more rows than ids', async () => {
+    const client = {
+      rpc: vi.fn(() => Promise.resolve({ data: [{ assessment_id: 'a', rubric: RUBRIC_C1 }, { assessment_id: 'b', rubric: RUBRIC_C1 }], error: null })),
+    };
+    expect(await loadAssessmentRubrics(client, ['a'])).toBeNull();
+  });
+
   it('asks nothing for no ids', async () => {
     const client = { rpc: vi.fn() };
     expect((await loadAssessmentRubrics(client, []))?.size).toBe(0);
@@ -221,12 +241,12 @@ describe('parseRubric', () => {
   it('keeps only the exact shape', () => {
     expect(parseRubric(null)).toBeNull();
     expect(parseRubric([])).toBeNull();
-    expect(parseRubric({ scores: {} })).toBeNull();
+    expect(parseRubric({ ratings: {} })).toBeNull();
     expect(parseRubric({ role_id: ROLE_A })).toBeNull();
-    expect(parseRubric({ role_id: ROLE_A, scores: [] })).toBeNull();
-    expect(parseRubric({ role_id: ROLE_A, scores: {} })).toEqual({ role_id: ROLE_A, scores: {} });
-    expect(parseRubric({ role_id: ROLE_A, scores: { communication: '3', stability: 0, ownership: 4 } }))
-      .toEqual({ role_id: ROLE_A, scores: { communication: null, stability: null, ownership: 4 } });
+    expect(parseRubric({ role_id: ROLE_A, ratings: [] })).toBeNull();
+    expect(parseRubric({ role_id: ROLE_A, ratings: {} })).toEqual({ role_id: ROLE_A, ratings: {} });
+    expect(parseRubric({ role_id: ROLE_A, ratings: { communication: ['3', def(1)], stability: [0, def(2)], ownership: [4, def(3)] } }))
+      .toEqual({ role_id: ROLE_A, ratings: { communication: [null, def(1)], stability: [null, def(2)], ownership: [4, def(3)] } });
   });
 });
 
@@ -241,26 +261,34 @@ describe('GET /api/candidates/ashby-jobs: rubric_metrics', () => {
     { id: JOB_B, label: 'Support', status: 'enabled', role_id: ROLE_B },
     { id: JOB_MEET, label: 'AI interview', status: 'enabled', role_id: null },
   ];
-  const METRIC_ROWS = [
-    { role_id: ROLE_A, metric_key: 'communication', name: 'Communication', weight_bps: 6000, display_order: 0, retired: false },
-    { role_id: ROLE_A, metric_key: 'compensation_fit', name: 'Compensation fit', weight_bps: 4000, display_order: 1, retired: false },
-    { role_id: ROLE_A, metric_key: 'stability', name: 'Stability', weight_bps: 3333, display_order: 1, retired: true },
-    { role_id: ROLE_B, metric_key: 'profile_relevance', name: 'Profile relevance', weight_bps: 7000, display_order: 0, retired: false },
-    { role_id: ROLE_B, metric_key: 'communication', name: 'Communication', weight_bps: 3000, display_order: 1, retired: false },
-  ];
+  const metric = (key: string, name: string, weight_bps: number, retired: boolean, n: number) =>
+    ({ key, name, weight_bps, retired, def: def(n) });
+  /** role_rubric_metrics answers ONE jsonb per call: role id -> its metrics. */
+  const BY_ROLE: Record<string, unknown[]> = {
+    [ROLE_A]: [
+      metric('communication', 'Communication', 6000, false, 11),
+      metric('compensation_fit', 'Compensation fit', 4000, false, 12),
+      metric('stability', 'Stability', 3333, true, 13),
+    ],
+    [ROLE_B]: [
+      metric('profile_relevance', 'Profile relevance', 7000, false, 21),
+      metric('communication', 'Communication', 3000, false, 22),
+    ],
+  };
+  const answerFor = (roleIds: string[]) => ok(Object.fromEntries(roleIds.filter((id) => id in BY_ROLE).map((id) => [id, BY_ROLE[id]])));
 
-  it('gives each job its role\'s metrics, in order, and a role-less job none', async () => {
+  it('gives each job its role\'s metrics with their definition, in order, and a role-less job none', async () => {
     configure({ ashby_job_mappings: ok(MAPPINGS) });
     mockRpc.mockImplementation((fn: string, args: { p_role_ids: string[] }) => Promise.resolve(
-      fn === 'role_rubric_metrics' ? ok(METRIC_ROWS.filter((m) => args.p_role_ids.includes(m.role_id))) : { data: null, error: { message: 'x' } },
+      fn === 'role_rubric_metrics' ? answerFor(args.p_role_ids) : { data: null, error: { message: 'x' } },
     ));
     const res = await request(appFor(admin)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
     expect(res.status).toBe(200);
     const byId: Record<string, Record<string, any>> = Object.fromEntries((res.body.jobs as Array<{ id: string }>).map((j) => [j.id, j]));
     const roleA = [
-      { key: 'communication', name: 'Communication', weight_pct: 60, retired: false },
-      { key: 'compensation_fit', name: 'Compensation fit', weight_pct: 40, retired: false },
-      { key: 'stability', name: 'Stability', weight_pct: 33.33, retired: true },
+      { key: 'communication', name: 'Communication', weight_pct: 60, retired: false, def: def(11) },
+      { key: 'compensation_fit', name: 'Compensation fit', weight_pct: 40, retired: false, def: def(12) },
+      { key: 'stability', name: 'Stability', weight_pct: 33.33, retired: true, def: def(13) },
     ];
     expect(byId[JOB_A].rubric_metrics).toEqual(roleA);
     expect(byId[JOB_A2].rubric_metrics).toEqual(roleA);
@@ -271,6 +299,20 @@ describe('GET /api/candidates/ashby-jobs: rubric_metrics', () => {
     expect(mockRpc.mock.calls[0][1]).toEqual({ p_role_ids: [ROLE_A, ROLE_B] });
     // Metric facts only: never an instruction or rubric text.
     expect(JSON.stringify(res.body)).not.toMatch(/instruction|rubric"/);
+  });
+
+  it('drops a metric without a recognisable definition, and treats a list answer as a failed read', async () => {
+    configure({ ashby_job_mappings: ok([MAPPINGS[0]]) });
+    mockRpc.mockImplementation(() => Promise.resolve(ok({ [ROLE_A]: [
+      { key: 'communication', name: 'Communication', weight_bps: 6000, retired: false, def: 'nope' },
+      metric('compensation_fit', 'Compensation fit', 4000, false, 12),
+    ] })));
+    let res = await request(appFor(admin)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
+    expect(res.body.jobs[0].rubric_metrics.map((m: { key: string }) => m.key)).toEqual(['compensation_fit']);
+    // The old set-returning shape (rows) is not an answer this read trusts.
+    mockRpc.mockImplementation(() => Promise.resolve(ok([{ role_id: ROLE_A, metric_key: 'communication' }])));
+    res = await request(appFor(admin)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
+    expect(res.body.jobs[0]).not.toHaveProperty('rubric_metrics');
   });
 
   it('leaves rubric_metrics off every job when the read fails, and still lists the jobs', async () => {
@@ -284,7 +326,7 @@ describe('GET /api/candidates/ashby-jobs: rubric_metrics', () => {
 
   it('reads only the roles of the interviewer\'s own jobs', async () => {
     configure({ ashby_job_mappings: ok([MAPPINGS[2]]) });
-    mockRpc.mockImplementation(() => Promise.resolve(ok(METRIC_ROWS.filter((m) => m.role_id === ROLE_B))));
+    mockRpc.mockImplementation((_fn: string, args: { p_role_ids: string[] }) => Promise.resolve(answerFor(args.p_role_ids)));
     const res = await request(appFor(interviewer)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
     expect(res.status).toBe(200);
     expect(eqCalls).toContainEqual({ table: 'ashby_job_mappings', column: 'owner_id', value: interviewer.id });
