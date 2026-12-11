@@ -47,6 +47,12 @@ const _contractVisibleEnvReads = [
   process.env.ASHBY_RECONCILE_SWEEP_MAX_PAGES,
   process.env.ASHBY_RECONCILE_SWEEP_MAX_RESTARTS,
   process.env.ASHBY_RECONCILE_ANCHOR_MAX_AGE_MS,
+  // M045 S1: the reconcile mode switch, the fence's per-row budget, and the
+  // hard cap of a recovery generation, and the receipt-lookup kill switch.
+  process.env.ASHBY_RECONCILE_MODE,
+  process.env.ASHBY_RECONCILE_HISTORY_ROW_MS,
+  process.env.ASHBY_RECONCILE_RECEIPT_LOOKUP,
+  process.env.ASHBY_RECONCILE_RECOVERY_MAX_ENQUEUE,
   // Phone-parsing intake kill switch (M017, ADR-0018).
   process.env.ASHBY_PHONE_PARSING_ENABLED,
   // Ashby progress worker (M031 S3): the switch, the pass bounds and the cadences.
@@ -205,7 +211,30 @@ export const RUNTIME_BOUNDS = {
   reconcileSweepMaxRestarts: { def: 5, min: 1, max: 1_000 },
   /** Age at which a persisted page anchor is discarded (6 h). */
   reconcileAnchorMaxAgeMs: { def: 21_600_000, min: 60_000, max: 604_800_000 },
+  /**
+   * M045 S1: the activation fence's budget for ONE application (ms). 0 = share
+   * the whole pass's budget (the pre-S1 behaviour).
+   */
+  reconcileHistoryRowMs: { def: 10_000, min: 0, max: 1_800_000 },
+  /**
+   * M045 S1: the HARD cap of a RECOVERY generation (opened by a rejected or
+   * aged sync token): rows the reconcile may hand to the receipt RPC before it
+   * HALTS for an operator, across every pass, sweep, restart and machine until a
+   * sweep drains or the operator resyncs with `operator_reviewed`. Each one can
+   * become a phoned candidate.
+   */
+  reconcileRecoveryMaxEnqueue: { def: 100, min: 1, max: 100_000 },
 } as const;
+
+/** M045 S1: the rest cadence of `probe_first` when ASHBY_RECONCILE_INTERVAL_MS is unset. */
+export const PROBE_FIRST_RECONCILE_INTERVAL_MS = 120_000;
+
+/** M045 S1 switch `ASHBY_RECONCILE_MODE`: only the literal `probe_first` turns it on. */
+export type AshbyReconcileMode = 'legacy' | 'probe_first';
+
+export function parseReconcileMode(raw: string | undefined): AshbyReconcileMode {
+  return typeof raw === 'string' && raw.trim() === 'probe_first' ? 'probe_first' : 'legacy';
+}
 
 /** Maximum number of allowlisted resume hosts accepted from configuration. */
 export const MAX_RESUME_HOSTS = 16;
@@ -247,7 +276,24 @@ export interface AshbyRuntimeConfig {
     sweepMaxPages: number;
     sweepMaxRestarts: number;
     anchorMaxAgeMs: number;
+    /** M045 S1: per-row fence budget (ms); 0 = the pass budget. Absent = the default. */
+    historyRowMs?: number;
+    /** M045 S1: the hard cap of a recovery generation. Absent = the default. */
+    recoveryMaxEnqueue?: number;
+    /**
+     * M045 S1 kill switch `ASHBY_RECONCILE_RECEIPT_LOOKUP` (default on; only the
+     * literal `off` turns it off): off = no receipt lookup and no per-row fence
+     * budget, the pre-S1 page loop. Absent = on.
+     */
+    receiptLookup?: boolean;
   };
+  /**
+   * M045 S1 switch (`ASHBY_RECONCILE_MODE`): `legacy` (default) or
+   * `probe_first` (an idle pass is one Ashby call, no lease, no write). The
+   * recovery fixes apply in both modes. Optional so a runtime built by hand
+   * (tests) without it reads as `legacy`.
+   */
+  reconcileMode?: AshbyReconcileMode;
   /**
    * KILL SWITCH (`ASHBY_RECONCILE_ANCHOR_DISABLED=true`): skip every anchor
    * read and write, reverting exactly to the pre-0034 all-or-nothing sweep.
@@ -402,6 +448,12 @@ export function loadAshbyRuntimeConfig(
 ): AshbyRuntimeConfig {
   const apiKey = typeof source.ASHBY_API_KEY === 'string' ? source.ASHBY_API_KEY : '';
   const apiKeyConfigured = apiKey.length >= MIN_API_KEY_LENGTH && apiKey !== SECRET_PLACEHOLDER;
+  const reconcileMode = parseReconcileMode(source.ASHBY_RECONCILE_MODE);
+  // probe_first's rest cadence is 2 minutes unless the interval is set
+  // explicitly (an explicit value always wins, in both modes).
+  const reconcileIntervalBound = reconcileMode === 'probe_first'
+    ? { ...RUNTIME_BOUNDS.reconcileIntervalMs, def: PROBE_FIRST_RECONCILE_INTERVAL_MS }
+    : RUNTIME_BOUNDS.reconcileIntervalMs;
   return {
     runtimeEnabled: source.ASHBY_RUNTIME_ENABLED === 'true',
     apiKeyConfigured,
@@ -409,7 +461,7 @@ export function loadAshbyRuntimeConfig(
     resumeHosts: parseResumeHosts(source.ASHBY_RESUME_HOSTS),
     signalPollMs: boundedMs(source.ASHBY_SIGNAL_POLL_MS, RUNTIME_BOUNDS.signalPollMs),
     operationPollMs: boundedMs(source.ASHBY_OPERATION_POLL_MS, RUNTIME_BOUNDS.operationPollMs),
-    reconcileIntervalMs: boundedMs(source.ASHBY_RECONCILE_INTERVAL_MS, RUNTIME_BOUNDS.reconcileIntervalMs),
+    reconcileIntervalMs: boundedMs(source.ASHBY_RECONCILE_INTERVAL_MS, reconcileIntervalBound),
     reclaimIntervalMs: boundedMs(source.ASHBY_RECLAIM_INTERVAL_MS, RUNTIME_BOUNDS.reclaimIntervalMs),
     leaseSeconds: boundedMs(source.ASHBY_LEASE_SECONDS, RUNTIME_BOUNDS.leaseSeconds),
     scannerDeferSeconds: boundedMs(
@@ -444,7 +496,15 @@ export function loadAshbyRuntimeConfig(
       anchorMaxAgeMs: boundedMs(
         source.ASHBY_RECONCILE_ANCHOR_MAX_AGE_MS, RUNTIME_BOUNDS.reconcileAnchorMaxAgeMs,
       ),
+      historyRowMs: boundedMs(
+        source.ASHBY_RECONCILE_HISTORY_ROW_MS, RUNTIME_BOUNDS.reconcileHistoryRowMs,
+      ),
+      recoveryMaxEnqueue: boundedMs(
+        source.ASHBY_RECONCILE_RECOVERY_MAX_ENQUEUE, RUNTIME_BOUNDS.reconcileRecoveryMaxEnqueue,
+      ),
+      receiptLookup: (source.ASHBY_RECONCILE_RECEIPT_LOOKUP ?? '').trim() !== 'off',
     },
+    reconcileMode,
     reconcileAnchorDisabled: source.ASHBY_RECONCILE_ANCHOR_DISABLED === 'true',
     // Opt-in: absent or anything but 'true' leaves the pre-filter off.
     stagePrefilterEnabled: source.ASHBY_STAGE_PREFILTER_ENABLED === 'true',
@@ -513,6 +573,8 @@ export function describeAshbyRuntime(
   scannerDeferDeadlineMs: number;
   reconcileSweepIntervalMs: number;
   reconcileAnchorDisabled: boolean;
+  /** M045 S1: the effective `ASHBY_RECONCILE_MODE`. */
+  reconcileMode: AshbyReconcileMode;
   stagePrefilterEnabled: boolean;
   phoneParsingEnabled: boolean;
 } {
@@ -535,6 +597,9 @@ export function describeAshbyRuntime(
     scannerDeferDeadlineMs: runtime.scannerDeferDeadlineMs,
     reconcileSweepIntervalMs: runtime.reconcileSweepIntervalMs,
     reconcileAnchorDisabled: runtime.reconcileAnchorDisabled,
+    // Read-back for the switch: the effective value is only knowable from the
+    // running process (a Fly secret overrides [env]).
+    reconcileMode: runtime.reconcileMode ?? 'legacy',
     stagePrefilterEnabled: runtime.stagePrefilterEnabled,
     // Read-back for the kill switch: a Fly secret overrides [env], so the
     // effective value is only knowable from the running process.
