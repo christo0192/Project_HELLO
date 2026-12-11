@@ -5,11 +5,17 @@
  * 0186 is set aside by exact name in the 0114 / 0125 / 0130 newest-file pins
  * (it is not in PHONE_MIGRATIONS). That is safe only while it redeclares no
  * function, CHECK or table any newest-first extractor reads, which the frame
- * block below pins: it declares exactly three NEW functions and nothing else.
+ * block below pins: it declares exactly six NEW functions and one new index,
+ * and nothing else.
+ *
+ * The dialable read copies admission's row refusals, so it is coupled to the
+ * newest definition of the admission function (0130). The coupling block
+ * fails, with a message that says what to do, the moment a later migration
+ * redeclares it, and pins every copied predicate against 0130's text.
  *
  * The behaviour (the gate against phone_backlog, the dialable read against
- * the admission function refusal by refusal, the grants) is proven on real
- * Postgres by app/supabase/tests/m045_phone_due_assert.sql.
+ * the admission function refusal by refusal, the plans, the grants) is proven
+ * on real Postgres by app/supabase/tests/m045_phone_due_assert.sql.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -40,7 +46,14 @@ const CODE = flat(SQL);
 const allFiles = (): string[] =>
   readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
 
-const NEW_FUNCTIONS = ['phone_due_gate', 'list_phone_due', 'phone_due_any'] as const;
+const NEW_FUNCTIONS = [
+  'phone_due_gate',
+  'phone_due_row_dialable',
+  'phone_due_sibling_blocked',
+  'list_phone_due',
+  'phone_due_any',
+  'phone_due_stuck_sessions',
+] as const;
 
 /** The body of one 0186 function, between its `as $$` and `$$;`. */
 function body(name: string): string {
@@ -57,7 +70,8 @@ function params(name: string): string[] {
   const start = CODE.indexOf(`create or replace function screening_v2.${name}(`);
   const open = CODE.indexOf('(', start);
   const close = CODE.indexOf(') returns', open);
-  return CODE.slice(open + 1, close).split(',').map((p) => p.trim().split(' ')[0]!);
+  const inner = CODE.slice(open + 1, close).trim();
+  return inner === '' ? [] : inner.split(',').map((p) => p.trim().split(' ')[0]!);
 }
 
 /** The single-quoted members of the first `<column> in (...)` after an anchor in a text. */
@@ -80,7 +94,7 @@ describe('0186: frame', () => {
     expect(CODE.split("notify pgrst, 'reload schema';").length - 1).toBe(1);
   });
 
-  it('declares exactly three functions, none of which any earlier migration declares', () => {
+  it('declares exactly six functions, none of which any earlier migration declares', () => {
     const declared = [...CODE.matchAll(/create (?:or replace )?function screening_v2\.([a-z0-9_]+)\s*\(/g)]
       .map((m) => m[1]);
     expect(declared).toEqual([...NEW_FUNCTIONS]);
@@ -92,10 +106,13 @@ describe('0186: frame', () => {
     }
   });
 
-  it('changes nothing else: no table, column, index, trigger, view, policy or row', () => {
+  it('adds exactly one index, idempotently, on the small suppression table, and changes nothing else', () => {
+    expect([...CODE.matchAll(/create (unique )?index[^;]*;/g)].map((m) => m[0])).toEqual([
+      'create index if not exists idx_phone_suppressions_candidate on screening_v2.phone_suppressions (candidate_id);',
+    ]);
     expect(CODE).not.toMatch(/\b(alter|drop|truncate|insert|delete)\b/);
     expect(CODE).not.toMatch(/\bupdate\b/);
-    expect(CODE).not.toMatch(/create (table|index|unique|trigger|view|policy|materialized)|\bdo \$/);
+    expect(CODE).not.toMatch(/create (table|trigger|view|policy|materialized)|\bdo \$/);
     // The raw text too (comments included): no line a newest-first extractor could take for a
     // redeclaration of an existing phone function.
     for (const existing of ['admit_phone_attempt', 'phone_backlog', 'arm_phone_test_gate', 'apply_phone_event']) {
@@ -119,14 +136,27 @@ describe('0186: frame', () => {
       expect(CODE, name).not.toMatch(new RegExp(`grant [a-z ,]+ on function screening_v2\\.${name}\\([^)]*\\) to (anon|authenticated|public)`));
     }
   });
+
+  it('the sibling block is one clearly marked predicate, and list_phone_due applies it to both batches', () => {
+    expect(SQL).toContain('SIBLING BLOCK, kept to match the legacy pass; removing it is the owner\'s decision.');
+    const list = body('list_phone_due');
+    expect(list.split('screening_v2.phone_due_sibling_blocked(').length - 1).toBe(2);
+    expect(list.split('screening_v2.phone_due_row_dialable(').length - 1).toBe(2);
+  });
+
+  it('the per-row checks run after the due rows are ordered and fenced, so the limit stops them', () => {
+    const list = body('list_phone_due');
+    expect(list).toContain('due as not materialized (');
+    expect(list).toMatch(/order by e\.updated_at asc, e\.id asc offset 0 \)/);
+  });
 });
 
 describe('0186: the API calls the functions by their declared parameter names', () => {
   const ts = lf(readFileSync(DUE_READ_TS, 'utf8'));
   const sent = (rpc: string): string[] => {
-    const at = ts.indexOf(`client.rpc('${rpc}', {`);
+    const at = ts.indexOf(`client.rpc('${rpc}'`);
     expect(at, rpc).toBeGreaterThan(-1);
-    const close = ts.indexOf('});', at);
+    const close = ts.indexOf(');', at);
     return [...ts.slice(at, close).matchAll(/\n\s+(p_[a-z_]+):/g)].map((m) => m[1]!);
   };
 
@@ -142,6 +172,11 @@ describe('0186: the API calls the functions by their declared parameter names', 
     expect(sent('list_phone_due')).toEqual(params('list_phone_due'));
   });
 
+  it('phone_due_stuck_sessions: none', () => {
+    expect(params('phone_due_stuck_sessions')).toEqual([]);
+    expect(sent('phone_due_stuck_sessions')).toEqual([]);
+  });
+
   it('phone_due_any: the dialable read with the same predicate (and nothing calls it yet)', () => {
     expect(params('phone_due_any')).toEqual(['p_now', 'p_reconnect_backoff_seconds', 'p_exclude_phone_parsing']);
     expect(body('phone_due_any')).toContain('screening_v2.list_phone_due(');
@@ -151,64 +186,123 @@ describe('0186: the API calls the functions by their declared parameter names', 
 
 describe('0186: the lists it copies cannot drift from their sources', () => {
   const list = body('list_phone_due');
+  const row = body('phone_due_row_dialable');
+  const stuck = body('phone_due_stuck_sessions');
 
-  it('the due states are the reader\'s', () => {
+  it('the due states are the reader\'s, in the read, the sibling block and the stuck count', () => {
     expect(inList(list, 'e.state in')).toEqual([...PHONE_DUE_STATES]);
+    expect(inList(body('phone_due_sibling_blocked'), 'a.state in')).toEqual([...PHONE_DUE_STATES]);
+    expect(inList(stuck, 'e.state in')).toEqual([...PHONE_DUE_STATES]);
   });
 
   it('a bound session must be in RESUMABLE_SESSION_STATUSES and mode live, as the session port requires', () => {
-    expect(inList(list, 's.status in')).toEqual([...RESUMABLE_SESSION_STATUSES]);
-    expect(list).toContain(`s.mode = '${PHONE_SESSION_MODE}'`);
+    expect(inList(row, 's.status in')).toEqual([...RESUMABLE_SESSION_STATUSES]);
+    expect(row).toContain(`s.mode = '${PHONE_SESSION_MODE}'`);
+    expect(inList(stuck, 's.status in')).toEqual([...RESUMABLE_SESSION_STATUSES]);
+    expect(stuck).toContain(`s.mode = '${PHONE_SESSION_MODE}'`);
   });
 
   it('the live appointment statuses are PHONE_LIVE_APPOINTMENT_STATUSES', () => {
-    expect(inList(list, 'a.status in')).toEqual([...PHONE_LIVE_APPOINTMENT_STATUSES]);
+    expect(inList(row, 'a.status in')).toEqual([...PHONE_LIVE_APPOINTMENT_STATUSES]);
+    expect(inList(body('phone_due_sibling_blocked'), 'ap.status in')).toEqual([...PHONE_LIVE_APPOINTMENT_STATUSES]);
+  });
+});
+
+describe('0186: coupled to the admission function (0130)', () => {
+  it('no migration after 0130 redeclares the admission function', () => {
+    const declares = (f: string): boolean =>
+      /create\s+or\s+replace\s+function\s+screening_v2\.admit_phone_attempt\s*\(/i.test(read(f));
+    // CONTROL: the pattern finds the declaration this read was derived from.
+    expect(declares('0130_ashby_phone_parsing_intake.sql')).toBe(true);
+    const after = allFiles().filter((f) => Number(f.slice(0, 4)) > 130 && f !== FILE);
+    expect(after.length).toBeGreaterThan(0);
+    const redeclaring = after.filter(declares);
+    expect(redeclaring, 'admit_phone_attempt changed: re-derive list_phone_due').toEqual([]);
   });
 
-  describe('against the newest admission body (0130)', () => {
-    const admit = functionBody('admit_phone_attempt').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').toLowerCase();
+  const admit = functionBody('admit_phone_attempt').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').toLowerCase();
+  const row = body('phone_due_row_dialable');
 
-    it('the same dialable-number pattern', () => {
-      const pattern = (text: string): string => {
-        const m = /~ '(\^\\\+91\[6-9\]\[0-9\]\{9\}\$)'/.exec(text);
-        if (m === null) throw new Error('pattern not found');
-        return m[1]!;
-      };
-      expect(pattern(list)).toBe(pattern(admit));
-    });
+  it('the same dialable-number pattern', () => {
+    const pattern = (text: string): string => {
+      const m = /~ '(\^\\\+91\[6-9\]\[0-9\]\{9\}\$)'/.exec(text);
+      if (m === null) throw new Error('pattern not found');
+      return m[1]!;
+    };
+    expect(pattern(row)).toBe(pattern(admit));
+  });
 
-    it('the same live attempt states (candidate_call_in_flight)', () => {
-      expect(inList(list, "and a.state in ('admitted'")).toEqual(
-        inList(admit, "a.state in ('admitted'"),
-      );
-    });
+  it('the application, mapping and intake gates', () => {
+    expect(admit).toContain('if v_link.terminal_state is not null then');
+    expect(row).toContain('l.terminal_state is null');
+    expect(admit).toContain("if v_link.lifecycle in ('completed','cancelled') then");
+    expect(row).toContain("l.lifecycle not in ('completed', 'cancelled')");
+    expect(admit).toContain("if not found or v_map.status <> 'enabled' then");
+    expect(row).toContain("m.id = l.job_mapping_id and m.status = 'enabled'");
+    expect(admit).toContain("if v_link.intake_type is distinct from 'phone_parsing' then");
+    expect(row).toContain("l.intake_type is distinct from 'phone_parsing'");
+    expect(admit).toContain("if v_ing_state is distinct from 'ready' then");
+    expect(row).toContain("is distinct from 'ready'");
+  });
 
-    it('the same refusals, and the same terminal and lifecycle tests', () => {
-      expect(admit).toContain("v_map.status <> 'enabled'");
-      expect(list).toContain("m.status = 'enabled'");
-      expect(admit).toContain("v_link.lifecycle in ('completed','cancelled')");
-      expect(list).toContain("d.lifecycle not in ('completed', 'cancelled')");
-      expect(admit).toContain('v_link.terminal_state is not null');
-      expect(list).toContain('d.terminal_state is null');
-      expect(admit).toContain("v_consent.status <> 'granted'");
-      expect(list).toContain("k.status = 'granted'");
-      expect(admit).toContain('order by created_at desc, id desc');
-      expect(admit).toContain('order by updated_at desc, id desc');
-      expect(list).toContain('order by cr.created_at desc, cr.id desc');
-      expect(list).toContain('order by t.updated_at desc, t.id desc');
-      // Two dials of one engagement a day, at most (0095).
-      expect(admit).toContain('if v_day_seq > 2 then');
-      expect(list).toContain('< 2)');
-      // The infra-deferred narrowing, word for word.
-      expect(admit).toContain("or a.abandon_reason is distinct from 'infra_deferred'");
-      expect(list).toContain("or a.abandon_reason is distinct from 'infra_deferred'");
-      // Suppression on the line or on the person.
-      expect(admit).toContain('where phone_sha256 = v_digest or candidate_id = v_eng.candidate_id');
-      expect(list).toContain('s1.phone_sha256 = screening_v2.sha256_hex(d.phone_e164)');
-      expect(list).toContain('s2.candidate_id = d.candidate_id');
-      // The intake gate: only resume-backed applications must have a ready ingestion.
-      expect(admit).toContain("if v_link.intake_type is distinct from 'phone_parsing' then");
-      expect(list).toContain("d.intake_type is distinct from 'phone_parsing'");
-    });
+  it('consent: the latest record, granted and unexpired, and the active template\'s set', () => {
+    expect(admit).toContain('order by created_at desc, id desc');
+    expect(admit).toContain("if v_consent.status <> 'granted' then");
+    expect(admit).toContain('if v_consent.expires_at is not null and v_consent.expires_at <= p_now then');
+    expect(admit).toContain('where is_active order by updated_at desc, id desc');
+    expect(admit).toContain('if not (v_required <@ v_consent.consents) then');
+    expect(row).toContain('order by cr.created_at desc, cr.id desc');
+    expect(row).toContain("cr.status = 'granted' and (cr.expires_at is null or cr.expires_at > p_now)");
+    expect(row).toContain('order by t.updated_at desc, t.id desc');
+    expect(row).toContain('limit 1) <@ cr.consents');
+  });
+
+  it('suppression on the line or on the person', () => {
+    expect(admit).toContain('where phone_sha256 = v_digest or candidate_id = v_eng.candidate_id');
+    expect(row).toContain('s1.phone_sha256 = screening_v2.sha256_hex(c.phone_e164)');
+    expect(row).toContain('s2.candidate_id = e.candidate_id');
+  });
+
+  it('not_yet_eligible: every kind, against p_now', () => {
+    expect(admit).toContain('if v_eng.next_eligible_at is not null and v_eng.next_eligible_at > p_now then');
+    expect(row).toContain('(e.next_eligible_at is null or e.next_eligible_at <= p_now)');
+  });
+
+  it('the no-answer budget: initial, no_answer_retry and scheduled only (a reconnect is exempt)', () => {
+    expect(admit).toContain(
+      "if p_kind in ('initial','no_answer_retry','scheduled') and v_eng.no_answer_attempts >= v_eng.no_answer_limit then",
+    );
+    expect(row).toContain("(e.state = 'reconnecting' or e.no_answer_attempts < e.no_answer_limit)");
+  });
+
+  it('the engagement\'s own day: at most two dials, the same kinds and the infra-deferred narrowing', () => {
+    expect(admit).toContain('if v_day_seq > 2 then');
+    expect(admit).toContain("and a.kind = any (array['initial','no_answer_retry','scheduled'])");
+    expect(row).toContain("and a.kind = any (array['initial', 'no_answer_retry', 'scheduled'])");
+    expect(row).toContain('< 2)');
+    expect(admit).toContain("or a.abandon_reason is distinct from 'infra_deferred'");
+    expect(row).toContain("or a.abandon_reason is distinct from 'infra_deferred'");
+  });
+
+  it('Guard A (call in flight): line-scoped, every kind, live states with an unexpired lease, other engagements only', () => {
+    // The line set: every candidate row on this number, plus this row itself.
+    expect(admit).toContain('where c.phone_e164 = v_phone or c.id = v_eng.candidate_id');
+    expect(row).toContain('where e2.candidate_id = e.candidate_id and e2.id <> e.id');
+    expect(row).toContain('where c2.phone_e164 = c.phone_e164 and e2.id <> e.id');
+    expect(admit).toContain('and a.engagement_id <> p_engagement_id');
+    const live = (text: string): string[] => inList(text, "a.state in ('admitted'");
+    expect(live(row)).toEqual(live(admit));
+    expect(admit).toContain('and a.lease_expires_at > p_now');
+    expect(row).toContain('and a.lease_expires_at > p_now');
+  });
+
+  it('Guard B (dialled today): line-scoped, only for initial and no_answer_retry (scheduled and reconnect exempt)', () => {
+    expect(admit).toContain(
+      "if p_kind in ('initial','no_answer_retry') then select e.candidate_id into v_hit_candidate",
+    );
+    expect(admit).toContain("and a.kind in ('initial','no_answer_retry','scheduled')");
+    // An eligible engagement is exactly the initial / no_answer_retry kinds (dueAttemptKind).
+    expect(row).toContain("(e.state <> 'eligible' or ( not exists");
+    expect(row.split("and a.kind in ('initial', 'no_answer_retry', 'scheduled')").length - 1).toBe(2);
   });
 });

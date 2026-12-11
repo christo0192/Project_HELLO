@@ -28,8 +28,16 @@
 --          `next_eligible_at = now()` lever included;
 --        * the order is the reader's (due reconnects first, then oldest updated_at), and the M017
 --          phone_parsing hold is the reader's (reconnects through the reservation only);
---   C. phone_due_any agrees with list_phone_due;
---   D. grants: service_role only.
+--        * the sibling block: a person's later engagement is held back while an earlier one the
+--          legacy pass would claim is dropped (and returns when it clears); an earlier one the
+--          legacy pass never claims (a paused mapping) does not hold it back;
+--   C. phone_due_any agrees with list_phone_due; phone_due_stuck_sessions counts due rows bound to
+--      a dead session, and stops counting one when it is bound to a live session again;
+--   D. grants: service_role only;
+--   E. cost: on a few thousand due rows and a day's attempts, the per-row checks read
+--      phone_call_attempts and phone_engagements through indexes only (no sequential scan in their
+--      plans), and a read with limit 3 calls the per-row check a bounded number of times, not once
+--      per due row.
 --
 -- The clock is pinned: p_now = 2031-04-15 12:00 IST, a date no other suite uses (asserted).
 -- Made-up candidates only ("m045pd-*@example.test", +91 61... numbers). Nothing here reads or
@@ -185,8 +193,12 @@ begin
    where control_key = 'default';
   update screening_v2.phone_test_gates set consumed_at = now() where consumed_at is null;
 
-  select id into v_role from screening_v2.roles order by id limit 1;
-  perform _m045pd.ok('a seed role exists', v_role is not null);
+  -- The suite's own phone-screening role (interview_kind null), never a seeded one: a seeded
+  -- role can be an R1 interview role, which no Ashby mapping may use (0115's
+  -- reject_ashby_r1_role_mapping). Rolled back with the rest.
+  insert into screening_v2.roles (title) values ('m045pd phone screening role') returning id into v_role;
+  perform _m045pd.ok('the suite role is a phone-screening role',
+    (select interview_kind is null from screening_v2.roles where id = v_role));
   select required_consents into v_req from screening_v2.consent_templates
    where is_active order by updated_at desc, id desc limit 1;
   perform _m045pd.ok('an active consent template with required consents exists',
@@ -485,8 +497,11 @@ begin
 
   update screening_v2.phone_call_attempts set lease_expires_at = v_now - interval '1 second'
    where engagement_id = _m045pd.eng('flysib');
-  perform _m045pd.ok('clears: the other call is no longer live (lease lapsed)',
-    _m045pd.in_read(_m045pd.eng('fly')) and _m045pd.admit(_m045pd.eng('fly')) = 'ok');
+  -- The live call's lease lapsed, so Guard A no longer holds; but that call was today's cold
+  -- call to the same person and line, so Guard B now does, in the read and in admission alike.
+  perform _m045pd.ok('clears: once the other call is no longer live, Guard B (dialled today) holds, in both',
+    not _m045pd.in_read(_m045pd.eng('fly')) and _m045pd.admit(_m045pd.eng('fly')) = 'candidate_daily_attempt_exists'
+    and not _m045pd.in_read(_m045pd.eng('flyline')) and _m045pd.admit(_m045pd.eng('flyline')) = 'candidate_daily_attempt_exists');
 
   perform _m045pd.ok('clears: a reconnect is due once its backoff has passed',
     _m045pd.in_read(_m045pd.eng('fresh'), 10) and not _m045pd.in_read(_m045pd.eng('fresh'), 120));
@@ -495,6 +510,81 @@ begin
   update screening_v2.phone_engagements set next_eligible_at = now() where id = _m045pd.eng('lever');
   perform _m045pd.ok('lever: next_eligible_at = now() puts the row in the read at once',
     _m045pd.in_read(_m045pd.eng('lever')) and _m045pd.admit(_m045pd.eng('lever')) = 'ok');
+end $$;
+
+-- The sibling block: kept to match the legacy pass (which claims the candidate when it examines
+-- their first due engagement); removing it is the owner's decision.
+do $$
+declare
+  v_c uuid;
+begin
+  -- A (older, application withdrawn) ahead of B (newer, dialable), one person: B is held back.
+  perform _m045pd.mk('sibA');
+  update screening_v2.ashby_application_links set terminal_state = 'withdrawn'
+   where id = (select link from _m045pd.rows where slug = 'sibA');
+  select cand into v_c from _m045pd.rows where slug = 'sibA';
+  perform _m045pd.mk('sibB', p_cand => v_c);
+  -- C (older, dialable) ahead of D (newer, withdrawn), one person: C is read.
+  perform _m045pd.mk('sibC');
+  select cand into v_c from _m045pd.rows where slug = 'sibC';
+  perform _m045pd.mk('sibD', p_cand => v_c);
+  update screening_v2.ashby_application_links set terminal_state = 'withdrawn'
+   where id = (select link from _m045pd.rows where slug = 'sibD');
+  -- E (older, paused mapping: the legacy pass predicts it and never claims) ahead of F.
+  perform _m045pd.mk('sibE', p_mapping => 'paused');
+  select cand into v_c from _m045pd.rows where slug = 'sibE';
+  perform _m045pd.mk('sibF', p_cand => v_c);
+
+  perform _m045pd.ok('sibling: A dropped (application terminal)',
+    not _m045pd.in_read(_m045pd.eng('sibA')) and _m045pd.admit(_m045pd.eng('sibA')) = 'application_terminal');
+  perform _m045pd.ok('sibling: B is held back behind A, although admission would admit it',
+    not _m045pd.in_read(_m045pd.eng('sibB')) and _m045pd.admit(_m045pd.eng('sibB')) = 'ok');
+  perform _m045pd.ok('sibling: C, ahead of its dropped sibling D, is read and admitted',
+    _m045pd.in_read(_m045pd.eng('sibC')) and _m045pd.admit(_m045pd.eng('sibC')) = 'ok'
+    and not _m045pd.in_read(_m045pd.eng('sibD')));
+  perform _m045pd.ok('sibling: an earlier sibling the legacy pass never claims (paused mapping) holds nothing back',
+    not _m045pd.in_read(_m045pd.eng('sibE')) and _m045pd.in_read(_m045pd.eng('sibF'))
+    and _m045pd.admit(_m045pd.eng('sibF')) = 'ok');
+  perform _m045pd.ok('sibling: phone_due_sibling_blocked says so directly',
+    screening_v2.phone_due_sibling_blocked(_m045pd.eng('sibB'), _m045pd.now(), 120, false)
+    and not screening_v2.phone_due_sibling_blocked(_m045pd.eng('sibC'), _m045pd.now(), 120, false)
+    and not screening_v2.phone_due_sibling_blocked(_m045pd.eng('sibF'), _m045pd.now(), 120, false));
+
+  -- The cause clears: B is back at once.
+  update screening_v2.ashby_application_links set terminal_state = null
+   where id = (select link from _m045pd.rows where slug = 'sibA');
+  perform _m045pd.ok('sibling: when A becomes dialable, both are read',
+    _m045pd.in_read(_m045pd.eng('sibA')) and _m045pd.in_read(_m045pd.eng('sibB')));
+  update screening_v2.ashby_application_links set terminal_state = 'withdrawn'
+   where id = (select link from _m045pd.rows where slug = 'sibA');
+end $$;
+
+-- C. The stuck-session count: due rows bound to a session that can never resume.
+do $$
+declare
+  v_n integer;
+  v_want integer;
+  v_sess uuid;
+begin
+  v_n := screening_v2.phone_due_stuck_sessions();
+  select count(*) into v_want
+    from screening_v2.phone_engagements e
+   where e.terminal_at is null and e.state in ('eligible', 'reconnecting', 'scheduled')
+     and e.session_id is not null
+     and not exists (select 1 from screening_v2.call_sessions s
+                      where s.id = e.session_id and s.mode = 'live'
+                        and s.status in ('created', 'waiting', 'in_progress'));
+  perform _m045pd.ok('stuck: the count is the due rows bound to a dead session', v_n = v_want and v_n >= 1,
+    format('%s vs %s', v_n, v_want));
+  -- Bind the fixture's dead-session row to a live session: one fewer.
+  select session_id into v_sess from screening_v2.phone_engagements where id = _m045pd.eng('d4');
+  begin
+    update screening_v2.phone_engagements set session_id = v_sess where id = _m045pd.eng('dead');
+    perform _m045pd.ok('stuck: a row bound to a live session again is no longer counted',
+      screening_v2.phone_due_stuck_sessions() = v_n - 1);
+    raise exception using errcode = 'MP001', message = 'm045pd_rollback';
+  exception when sqlstate 'MP001' then null;
+  end;
 end $$;
 
 -- Order and the M017 hold, as the reader has them.
@@ -549,7 +639,10 @@ begin
   foreach v_fn in array array[
     'screening_v2.phone_due_gate(timestamptz)',
     'screening_v2.list_phone_due(timestamptz,integer,integer,uuid,boolean)',
-    'screening_v2.phone_due_any(timestamptz,integer,boolean)'] loop
+    'screening_v2.phone_due_any(timestamptz,integer,boolean)',
+    'screening_v2.phone_due_row_dialable(uuid,timestamptz)',
+    'screening_v2.phone_due_sibling_blocked(uuid,timestamptz,integer,boolean)',
+    'screening_v2.phone_due_stuck_sessions()'] loop
     foreach v_role in array array['anon', 'authenticated'] loop
       if exists (select 1 from pg_roles where rolname = v_role) then
         perform _m045pd.ok('grant: ' || v_role || ' cannot execute ' || v_fn,
@@ -563,6 +656,154 @@ begin
     perform _m045pd.ok('shape: ' || v_fn || ' is STABLE and SECURITY DEFINER',
       (select p.provolatile = 's' and p.prosecdef from pg_proc p where p.oid = v_fn::regprocedure));
   end loop;
+end $$;
+
+-- E. Cost, on a few thousand due rows and a day's attempts (all rolled back at the end of the
+--    block). The plans are of the functions' own SQL with the arguments written in, so the
+--    planner sees the real values.
+create function _m045pd.plan(p_sql text) returns text language plpgsql as $$
+declare
+  r record;
+  v text := '';
+begin
+  for r in execute 'explain (costs off) ' || p_sql loop
+    v := v || r."QUERY PLAN" || E'\n';
+  end loop;
+  return v;
+end;
+$$;
+
+create function _m045pd.body(p_fn regprocedure, p_args jsonb) returns text language plpgsql as $$
+declare
+  v text := (select prosrc from pg_proc where oid = p_fn);
+  k text;
+begin
+  for k in select jsonb_object_keys(p_args) loop
+    v := regexp_replace(v, '\m' || k || '\M', p_args ->> k, 'g');
+  end loop;
+  return v;
+end;
+$$;
+
+do $$
+declare
+  v_now constant timestamptz := _m045pd.now();
+  v_ist constant date := screening_v2.phone_ist_date(_m045pd.now());
+  v_role uuid := (select v::uuid from _m045pd.cfg where k = 'role');
+  v_req screening_v2.consent_type[] := (select v::screening_v2.consent_type[] from _m045pd.cfg where k = 'required');
+  v_map uuid;
+  v_probe uuid;
+  v_plan text;
+  v_due integer;
+  v_before bigint;
+  v_after bigint;
+  v_got integer;
+  v_bulk integer;
+  v_args jsonb;
+begin
+  begin
+    insert into screening_v2.ashby_job_mappings
+      (external_job_id, role_id, owner_id, ai_screening_stage_id, ta_screening_stage_id, status, delivery_mode)
+    values ('m045pd-bulk-job', v_role, '00000000-0000-4000-8000-0000000000ad', 'm045pd-bulk-ai', 'm045pd-bulk-ta',
+            'enabled', 'manual')
+    returning id into v_map;
+    insert into screening_v2.candidates (role_id, name, email, phone_e164, phone_valid)
+    select v_role, 'm045pd bulk ' || g, 'm045pd-bulk-' || g || '@example.test',
+           '+9162' || lpad(g::text, 8, '0'), true
+      from generate_series(1, 3000) g;
+    insert into screening_v2.consent_records (candidate_id, status, consents, version, created_at)
+    select id, 'granted', v_req, '2031-01-01.1', v_now - interval '30 days'
+      from screening_v2.candidates where email like 'm045pd-bulk-%@example.test';
+    -- phone_parsing applications: no resume, so no ingestion row is needed to be dialable.
+    insert into screening_v2.ashby_application_links
+      (external_application_id, external_job_id, job_mapping_id, external_resume_file_handle,
+       candidate_id, intake_type)
+    select 'm045pd-bulk-app-' || c.id, 'm045pd-bulk-job', v_map, null, c.id, 'phone_parsing'
+      from screening_v2.candidates c where c.email like 'm045pd-bulk-%@example.test';
+    -- 3,000 due rows, older than every other due row in the database (fixtures and other
+    -- suites alike), so a short ordinary read takes them first.
+    insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, updated_at)
+    select l.id, l.candidate_id, v_role, 'eligible',
+           '2020-01-01T00:00:00Z'::timestamptz + (row_number() over (order by l.id))::integer * interval '1 second'
+      from screening_v2.ashby_application_links l where l.external_application_id like 'm045pd-bulk-app-%';
+    -- A day's attempts: one ended call today on each of 600 of them (still dialable: one dial
+    -- of two, and on their own engagement).
+    insert into screening_v2.phone_call_attempts
+      (engagement_id, attempt_seq, epoch, kind, state, outcome_class, ist_date, ist_day_seq,
+       prior_engagement_state, admitted_at, ended_at, created_at)
+    select e.id, 1, 0, 'initial', 'ended', 'completed', v_ist, 1, 'eligible',
+           v_now - interval '2 hours', v_now - interval '110 minutes', v_now - interval '2 hours'
+      from screening_v2.phone_engagements e
+      join screening_v2.ashby_application_links l on l.id = e.application_link_id
+     where l.external_application_id like 'm045pd-bulk-app-%'
+     order by e.updated_at
+     limit 600;
+    analyze screening_v2.candidates;
+    analyze screening_v2.phone_engagements;
+    analyze screening_v2.phone_call_attempts;
+    analyze screening_v2.ashby_application_links;
+    analyze screening_v2.consent_records;
+    analyze screening_v2.phone_suppressions;
+
+    select count(*) into v_due from screening_v2.phone_engagements
+     where terminal_at is null and state in ('eligible', 'reconnecting', 'scheduled');
+    perform _m045pd.ok('cost: the seeded due set is in the thousands', v_due >= 3000, v_due::text);
+    select e.id into v_probe from screening_v2.phone_engagements e
+      join screening_v2.ashby_application_links l on l.id = e.application_link_id
+     where l.external_application_id like 'm045pd-bulk-app-%' order by e.updated_at limit 1;
+
+    -- The per-row check: no sequential scan of attempts or engagements anywhere in its plan.
+    v_args := jsonb_build_object('p_engagement_id', quote_literal(v_probe) || '::uuid',
+                                 'p_now', quote_literal(v_now) || '::timestamptz');
+    v_plan := _m045pd.plan(_m045pd.body('screening_v2.phone_due_row_dialable(uuid,timestamptz)', v_args));
+    raise notice 'm045 phone due: phone_due_row_dialable plan:%', E'\n' || v_plan;
+    perform _m045pd.ok('cost: the per-row check reads attempts only through an index',
+      position('Seq Scan on phone_call_attempts' in v_plan) = 0, v_plan);
+    perform _m045pd.ok('cost: the per-row check reads engagements only through an index',
+      position('Seq Scan on phone_engagements' in v_plan) = 0, v_plan);
+    perform _m045pd.ok('cost: the per-row check reads candidates only through an index',
+      position('Seq Scan on candidates' in v_plan) = 0, v_plan);
+
+    -- The sibling block: the same.
+    v_args := v_args || jsonb_build_object('p_reconnect_backoff_seconds', '120', 'p_exclude_phone_parsing', 'false');
+    v_plan := _m045pd.plan(_m045pd.body('screening_v2.phone_due_sibling_blocked(uuid,timestamptz,integer,boolean)', v_args));
+    raise notice 'm045 phone due: phone_due_sibling_blocked plan:%', E'\n' || v_plan;
+    perform _m045pd.ok('cost: the sibling block reads engagements only through an index',
+      position('Seq Scan on phone_engagements' in v_plan) = 0, v_plan);
+
+    -- The read itself: no attempts scan at all, and the per-row functions sit under a Limit.
+    v_args := jsonb_build_object('p_now', quote_literal(v_now) || '::timestamptz', 'p_limit', '3',
+                                 'p_reconnect_backoff_seconds', '120', 'p_only_engagement_id', 'null::uuid',
+                                 'p_exclude_phone_parsing', 'false');
+    v_plan := _m045pd.plan(_m045pd.body('screening_v2.list_phone_due(timestamptz,integer,integer,uuid,boolean)', v_args));
+    raise notice 'm045 phone due: list_phone_due plan:%', E'\n' || v_plan;
+    perform _m045pd.ok('cost: the read never scans attempts itself',
+      position('phone_call_attempts' in v_plan) = 0, v_plan);
+    perform _m045pd.ok('cost: the read filters with the per-row functions under a Limit',
+      position('phone_due_row_dialable' in v_plan) > 0 and position('Limit' in v_plan) > 0, v_plan);
+
+    -- The count that matters: a read of 3 calls the per-row check a bounded number of times
+    -- (the rows returned plus the blocked rows passed over), not once per due row.
+    set local track_functions = 'all';
+    select coalesce(sum(calls), 0) into v_before from pg_stat_xact_user_functions
+     where schemaname = 'screening_v2' and funcname = 'phone_due_row_dialable';
+    select count(*) into v_got from screening_v2.list_phone_due(v_now, 3, 120, null, false);
+    select count(*) into v_bulk from screening_v2.list_phone_due(v_now, 3, 120, null, false) d
+      join screening_v2.phone_engagements e on e.id = d.id
+      join screening_v2.ashby_application_links l on l.id = e.application_link_id
+     where l.external_application_id like 'm045pd-bulk-app-%';
+    select coalesce(sum(calls), 0) into v_after from pg_stat_xact_user_functions
+     where schemaname = 'screening_v2' and funcname = 'phone_due_row_dialable';
+    raise notice 'm045 phone due: % due rows; two reads of 3 called phone_due_row_dialable % times',
+      v_due, v_after - v_before;
+    perform _m045pd.ok('cost: a read of 3 returns 3 rows, the oldest (seeded) ones in the ordinary lane',
+      v_got = 3 and v_bulk >= 1, format('%s rows, %s seeded', v_got, v_bulk));
+    perform _m045pd.ok('cost: the per-row check ran a bounded number of times, far below the due rows',
+      v_after - v_before > 0 and v_after - v_before <= 120, format('%s calls for %s due rows', v_after - v_before, v_due));
+
+    raise exception using errcode = 'MP001', message = 'm045pd_rollback';
+  exception when sqlstate 'MP001' then null;
+  end;
 end $$;
 
 do $$
