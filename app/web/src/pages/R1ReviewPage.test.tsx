@@ -1117,6 +1117,59 @@ describe('Recording: the controls', () => {
   });
 });
 
+describe('Recording: what the stored Google Meet video shows (M044, 0174)', () => {
+  /** The API's `withMeetVideo` with 0174's file facts (recording/summary.ts). */
+  const meet = (over: Record<string, unknown> = {}) =>
+    review({ attempts: [attempt({ recording: recording({ meet_video: 'ready', meet_video_content: 'mixed_single', meet_video_width: 1280, meet_video_height: 720, ...(over as Partial<R1RecordingSummary>) }) })] });
+  const player = () => screen.getByRole('group', { name: 'Recording player' });
+  const LINE = /This video|Stored \d+p/;
+  const callsMade = () => Object.entries(mockApi).map(([name, fn]) => [name, fn.mock.calls.length]);
+
+  it('says the candidate only and the stored size, in words, after the controls and in the reading order', async () => {
+    await opened(meet(), '?tab=recording');
+    const line = within(player()).getByText('This video shows the candidate only. Stored 720p.');
+    expect(line.tagName).toBe('P');
+    // In the reading order: after Play and the strip, never only a colour or an icon.
+    const play = within(player()).getByRole('button', { name: 'Play' });
+    expect(play.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line).not.toHaveAttribute('aria-hidden');
+  });
+
+  it('says plainly, and without blame, that other people may appear in a whole-call video', async () => {
+    await opened(meet({ meet_video_content: 'mixed_multi' }), '?tab=recording');
+    expect(within(player()).getByText(
+      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made. Stored 720p.',
+    )).toBeInTheDocument();
+  });
+
+  it('says the lower quality of the candidate-only file at 360p', async () => {
+    await opened(meet({ meet_video_content: 'composite_360', meet_video_width: 640, meet_video_height: 360 }), '?tab=recording');
+    expect(within(player()).getByText('This video shows the candidate only, at lower quality. Stored 360p.')).toBeInTheDocument();
+  });
+
+  it('says nothing about what an unknown word shows, and still renders', async () => {
+    await opened(meet({ meet_video_content: 'gallery_later', meet_video_width: null }), '?tab=recording');
+    expect(within(player()).getByRole('button', { name: 'Play' })).toBeInTheDocument();
+    expect(within(player()).queryByText(LINE)).not.toBeInTheDocument();
+  });
+
+  it('draws nothing more and asks for nothing more without the word: every interview today', async () => {
+    const today = await opened(review({ attempts: [attempt({ recording: recording({ meet_video: 'ready' }) })] }), '?tab=recording');
+    await waitFor(() => expect(mockApi.listRoundNotes).toHaveBeenCalled());
+    expect(within(player()).queryByText(LINE)).not.toBeInTheDocument();
+    expect(player().querySelector('[data-meet-video-line]')).toBeNull();
+    const todayCalls = callsMade();
+    today.unmount();
+
+    vi.clearAllMocks();
+    await opened(meet(), '?tab=recording');
+    await waitFor(() => expect(mockApi.listRoundNotes).toHaveBeenCalled());
+    // The line is read from the summary the page already has: no read of its own, and no mint.
+    expect(callsMade()).toEqual(todayCalls);
+    expect(mockApi.getR1Recording).not.toHaveBeenCalled();
+  });
+});
+
 describe('Recording: bringing focus in', () => {
   const picture = () => document.querySelector('[data-r1-recording-state]') as HTMLElement;
 

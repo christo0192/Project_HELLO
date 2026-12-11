@@ -57,6 +57,15 @@ export interface R1RecordingSummary {
    * the audio plays meanwhile) or `unavailable` (the audio plays instead). Absent when there is none.
    */
   meet_video?: 'pending' | 'ready' | 'unavailable';
+  /**
+   * M044 (0174): what the stored Meet video shows, sent only with a ready one, and only once the
+   * recording lane has said it. Absent for every interview before it. Read by `meetVideoLine`, which
+   * says nothing about a word this build does not know.
+   */
+  meet_video_content?: string | null;
+  /** The stored Meet video's own size in pixels (0155 facts scan); null when unknown. */
+  meet_video_width?: number | null;
+  meet_video_height?: number | null;
   /** Reserved: a measured correction to the media timeline, in ms. The API omits it today. */
   timeline_offset_ms?: number | null;
 }

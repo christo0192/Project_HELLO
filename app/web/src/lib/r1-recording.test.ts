@@ -17,6 +17,7 @@ import {
   isMintStale,
   isPlayableState,
   isSafeMediaUrl,
+  meetVideoLine,
   playbackSources,
   r1MediaErrorMessage,
   r1RecordingErrorMessage,
@@ -377,6 +378,93 @@ describe('r1RecordingStateCopy: partial and ready notices by reason', () => {
 
   it('a partial recording still has a Load action', () => {
     expect(partial({}).action).toBe('load');
+  });
+});
+
+describe('meetVideoLine: what the stored Google Meet video shows (M044, 0174)', () => {
+  /**
+   * The API's own shape (`withMeetVideo` + `fileFacts`, recording/summary.ts): a ready Meet video makes
+   * the summary a single video and, from 0174, adds the content word and the file's size. The size is
+   * null when the facts scan did not read it or it is outside 16..8192.
+   */
+  const meetReady = (over: Record<string, unknown> = {}): R1RecordingSummary =>
+    ({
+      state: 'ready', reason: null, mode: 'single', has_video: true, started_at_ms: START, duration_ms: 1_500_000,
+      camera_off_ms: null, degraded_at_ms: null, retention_until: '2027-06-01T00:00:00.000Z', deleted_at: null,
+      meet_video: 'ready', meet_video_content: 'mixed_single', meet_video_width: 1280, meet_video_height: 720, ...over,
+    }) as R1RecordingSummary;
+
+  const TECHNICAL = /mixed|composite|recall|watcher|lane|fallback|classif|source|_/i;
+  const ACCUSING = /\b(cheat\w*|suspicio\w*|fraud\w*|impersonat\w*|dishonest\w*|misconduct|intruder|lying|caught|not the candidate|fake)\b/i;
+
+  it('says the candidate only, with the stored size, for a one-person call and a candidate-only file', () => {
+    expect(meetVideoLine(meetReady())).toBe('This video shows the candidate only. Stored 720p.');
+    expect(meetVideoLine(meetReady({ meet_video_content: 'composite_source' }))).toBe('This video shows the candidate only. Stored 720p.');
+  });
+
+  it('says the lower quality of the last-resort candidate-only file', () => {
+    expect(meetVideoLine(meetReady({ meet_video_content: 'composite_360', meet_video_width: 640, meet_video_height: 360 }))).toBe(
+      'This video shows the candidate only, at lower quality. Stored 360p.',
+    );
+  });
+
+  it('says plainly that other people may appear when the stored file is the whole call', () => {
+    expect(meetVideoLine(meetReady({ meet_video_content: 'mixed_multi' }))).toBe(
+      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made. Stored 720p.',
+    );
+  });
+
+  it('leaves the size out unless both sides are present and sane', () => {
+    for (const [width, height] of [
+      [null, 720], [1280, null], [undefined, undefined], [0, 720], [1280, 15], [1280, 8193], [1280.5, 720], ['1280', '720'], [Number.NaN, 720], [-1280, 720],
+    ]) {
+      expect(meetVideoLine(meetReady({ meet_video_width: width, meet_video_height: height })), `${String(width)}x${String(height)}`).toBe(
+        'This video shows the candidate only.',
+      );
+    }
+    // A portrait file is named by its short side, as a landscape one is.
+    expect(meetVideoLine(meetReady({ meet_video_width: 720, meet_video_height: 1280 }))).toBe('This video shows the candidate only. Stored 720p.');
+  });
+
+  it('never guesses what a word it does not know shows; the size alone is still a fact', () => {
+    expect(meetVideoLine(meetReady({ meet_video_content: 'speaker_view' }))).toBe('Stored 720p.');
+    expect(meetVideoLine(meetReady({ meet_video_content: 'constructor' }))).toBe('Stored 720p.');
+    expect(meetVideoLine(meetReady({ meet_video_content: '__proto__', meet_video_width: null }))).toBeNull();
+    expect(meetVideoLine(meetReady({ meet_video_content: '', meet_video_height: null }))).toBeNull();
+  });
+
+  it('says nothing when the API sends no content word: every interview today', () => {
+    const { meet_video_content: _content, meet_video_width: _w, meet_video_height: _h, ...today } = meetReady() as unknown as Record<string, unknown>;
+    expect(meetVideoLine(today as unknown as R1RecordingSummary)).toBeNull();
+    expect(meetVideoLine(meetReady({ meet_video_content: null }))).toBeNull();
+    expect(meetVideoLine(meetReady({ meet_video_content: 7 }))).toBeNull();
+    expect(meetVideoLine(summary())).toBeNull();
+  });
+
+  it('says nothing unless the Meet video is the one that plays', () => {
+    for (const meet_video of ['pending', 'unavailable', undefined, 'later']) {
+      expect(meetVideoLine(meetReady({ meet_video })), String(meet_video)).toBeNull();
+    }
+    for (const state of ['deleted', 'failed', 'processing', 'none', 'odd']) {
+      expect(meetVideoLine(meetReady({ state })), state).toBeNull();
+    }
+    expect(meetVideoLine(meetReady({ has_video: false }))).toBeNull();
+    expect(meetVideoLine(meetReady({ state: 'partial' }))).toBe('This video shows the candidate only. Stored 720p.');
+  });
+
+  it('never throws on anything at all', () => {
+    for (const value of [null, undefined, 0, 'ready', [], {}, { state: 'ready', meet_video: 'ready', meet_video_content: {} }]) {
+      expect(() => meetVideoLine(value as unknown as R1RecordingSummary)).not.toThrow();
+      expect(meetVideoLine(value as unknown as R1RecordingSummary)).toBeNull();
+    }
+  });
+
+  it('uses plain words: nothing technical, nothing accusing', () => {
+    for (const content of ['mixed_single', 'mixed_multi', 'composite_source', 'composite_360']) {
+      const line = meetVideoLine(meetReady({ meet_video_content: content }))!;
+      expect(line, content).not.toMatch(TECHNICAL);
+      expect(line, content).not.toMatch(ACCUSING);
+    }
   });
 });
 

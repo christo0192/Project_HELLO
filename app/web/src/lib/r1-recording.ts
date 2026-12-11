@@ -360,6 +360,55 @@ export function r1RecordingStateCopy(summary: R1RecordingSummary | null | undefi
   }
 }
 
+/* ── The stored Google Meet video (M044, 0174) ────────────────────── */
+
+/**
+ * What the stored Meet video shows, by the API's closed content word (0174 `chk_r1_meet_video_content`).
+ * `mixed_multi` is the whole call: either the owner's setting keeps it, or the candidate-only file could
+ * not be made and the call's own file was stored instead. That fallback is also taken when the call could
+ * not be classified at all, so other people MAY appear: never "do appear". A Map, so a word such as
+ * `constructor` is just unknown.
+ */
+const MEET_VIDEO_SHOWS: ReadonlyMap<string, string> = new Map([
+  ['mixed_single', 'This video shows the candidate only.'],
+  ['composite_source', 'This video shows the candidate only.'],
+  ['composite_360', 'This video shows the candidate only, at lower quality.'],
+  [
+    'mixed_multi',
+    'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made.',
+  ],
+]);
+
+/** The API's own bounds for a stored file's side (recording/summary.ts `fileFacts`), re-checked here. */
+const MEET_VIDEO_SIDE_MIN = 16;
+const MEET_VIDEO_SIDE_MAX = 8192;
+
+function meetVideoSide(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= MEET_VIDEO_SIDE_MIN && value <= MEET_VIDEO_SIDE_MAX
+    ? value
+    : null;
+}
+
+/**
+ * One plain line about the stored Meet video for the Recording tab, or null to show nothing (every
+ * interview before 0174, whose summary carries no content word). Only while the Meet video is the one that
+ * plays. A content word this build does not know says nothing about what the picture shows; the stored
+ * size ("Stored 720p.", named by the short side) is said only when both sides are present and sane.
+ */
+export function meetVideoLine(summary: R1RecordingSummary | null | undefined): string | null {
+  if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) return null;
+  if (summary.meet_video !== 'ready' || summary.has_video === false || !isPlayableState(viewState(summary))) return null;
+  const content = summary.meet_video_content;
+  if (typeof content !== 'string') return null;
+  const width = meetVideoSide(summary.meet_video_width);
+  const height = meetVideoSide(summary.meet_video_height);
+  const line = [
+    MEET_VIDEO_SHOWS.get(content) ?? null,
+    width !== null && height !== null ? `Stored ${Math.min(width, height)}p.` : null,
+  ].filter((part): part is string => part !== null);
+  return line.length > 0 ? line.join(' ') : null;
+}
+
 /* ── Errors ───────────────────────────────────────────────────────── */
 
 const GENERIC_ERROR = 'Could not load the recording. Try again.';
