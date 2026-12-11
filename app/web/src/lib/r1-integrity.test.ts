@@ -51,7 +51,7 @@ const wireFlag = (over: Record<string, unknown> = {}): Record<string, unknown> =
   phase: 'icebreaker',
   excluded: false,
   calibrating: true,
-  measured: { duration_s: 42, absent_ratio: 0.96, frame_coverage: 0.9, ended_by: 'face_back' },
+  measured: { absent_ratio: 0.96, frame_coverage: 0.9, window_s: 5, duration_s: 42, ended_by: 'face_back' },
   thresholds: { absent_s: 5, min_frame_coverage: 0.7, absent_ratio: 0.9 },
   evidence_frames: 3,
   interventions: [],
@@ -238,13 +238,68 @@ describe('the other readers (9.2, 9.3)', () => {
   });
 });
 
+/**
+ * `measured` exactly as the watcher sends it, per rule: the names are the table "What `measured` carries"
+ * in app/r1-watch/README.md (contract ruling R25), and the values are the shapes its rules build
+ * (r1_watch/rules.py and continuity.py): a start's figures, merged with an end's where the episode ended.
+ * Never the client's own reading of them.
+ */
+const WATCHER: Readonly<Record<string, Record<string, number | string | boolean>>> = {
+  face_absent: { absent_ratio: 0.96, frame_coverage: 0.9, window_s: 5, duration_s: 42, ended_by: 'face_back' },
+  faces_multiple: { faces_max: 2, hits: 5, window: 6, duration_s: 14, ended_by: 'single_face' },
+  still_face_in_view: { still_s: 75, presence: 0.92, height_ratio: 0.11, duration_s: 80, ended_by: 'face_gone' },
+  head_turned_while_speaking: {
+    speech_s: 24, visible_s: 22, turned_s: 16, turned_ratio: 0.727, yaw_delta_med_deg: 34.4, pitch_delta_med_deg: 0.4, excluded_s: 0, baseline: 'ready',
+  },
+  eyes_away_while_speaking: {
+    speech_s: 30, measurable_s: 29, away_s: 18, away_ratio: 0.62, small_eye_samples: 4, blink_samples: 2, head_out_samples: 0, eye_px_med: 24, excluded_s: 0,
+    baseline: 'ready',
+  },
+  speech_without_lip_movement: { voiced_s: 12.4, measured_s: 11, lip_moving_ratio: 0.12, excluded_s: 0 },
+  voice_mismatch: {
+    sim_med: 0.21, sim_min: 0.12, bad_windows: 8, windows: 10, engine: 'ecapa', enrol: 'done', enrol_windows: 22, enrol_sim_med: 0.71,
+    enrol_sim_p10: 0.55, echo_ref: 'live', echo_dropped: 0, other_modality: 'differs', other_checks: 3, other_ok_ratio: 0,
+  },
+  face_mismatch: {
+    sim_med: 0.18, sim_min: 0.1, bad_checks: 4, face_px_med: 142, gallery_n: 8, enrol: 'done', other_modality: 'matches', other_checks: 6,
+    other_ok_ratio: 0.833,
+  },
+  identity_after_rejoin: {
+    face_result: 'differ', voice_result: 'differ', face_checks: 3, voice_windows: 9, face_sim_max: 0.19, face_px_med: 130, voice_sim_med: 0.22,
+    other_modality: 'differs',
+  },
+  candidate_unclear: { humans: 3, guests: 2, duration_s: 40 },
+  // Made by the API from the join rows (lib/r1/meet/integrity/participant.ts), not the watcher.
+  participant_joined: { is_host: false },
+  other_participant_speech: { voiced_s: 6.2, window_s: 60 },
+};
+
+/** Every threshold of the rule at its code default (contracts §7): never a figure in a sentence. */
+const THRESHOLDS: Readonly<Record<string, Record<string, number>>> = {
+  face_absent: { absent_s: 5, min_frame_coverage: 0.7, absent_ratio: 0.9 },
+  faces_multiple: { min_conf: 0.6, min_height_ratio: 0.06, hits: 5, window: 6 },
+  still_face_in_view: { still_s: 60 },
+  head_turned_while_speaking: { yaw_deg: 30, pitch_deg: 25, min_speech_s: 10, min_turned_s: 8, min_ratio: 0.6 },
+  eyes_away_while_speaking: { h_offset: 0.15, v_offset: 0.12, min_away_s: 8, min_ratio: 0.5, max_head_deg: 20, min_eye_px: 20 },
+  speech_without_lip_movement: { min_speech_s: 6, max_lip_ratio: 0.25, min_face_px: 90 },
+  voice_mismatch: { sim: 0.3, bad: 8, window: 10, clear: 6 },
+  face_mismatch: { sim: 0.3, bad: 4 },
+  identity_after_rejoin: { face_wait_s: 30, voice_speech_s: 15 },
+  candidate_unclear: {},
+  participant_joined: {},
+  other_participant_speech: { min_speech_s: 5, window_s: 60, quiet_s: 30 },
+};
+
+const sentenceOf = (rule: string, measured: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+  integrityFlagSentence(flagOf({ rule_id: rule, measured, thresholds: THRESHOLDS[rule], ...over }));
+
 describe('one sentence per rule', () => {
   it('has a name and a sentence for each of the twelve rules, none accusing', () => {
     expect(R1_INTEGRITY_RULE_IDS).toHaveLength(12);
     for (const rule of R1_INTEGRITY_RULE_IDS) {
       expect(integrityRuleName(rule)).not.toBe('Other observation');
-      for (const measured of [{}, { duration_s: 30, voiced_s: 12, speech_s: 20, turned_s: 12, away_s: 9, lip_moving_ratio: 0.1, humans: 3, guests: 2 }]) {
-        const sentence = integrityFlagSentence(flagOf({ rule_id: rule, measured, thresholds: {} }));
+      for (const measured of [{}, WATCHER[rule]]) {
+        const sentence = sentenceOf(rule, measured);
         expect(sentence, rule).toMatch(/^[A-Z0-9].*\.$/);
         expect(sentence, rule).not.toMatch(ACCUSING);
         expect(sentence, rule).not.toMatch(/undefined|null|NaN/);
@@ -252,91 +307,169 @@ describe('one sentence per rule', () => {
     }
   });
 
-  it('face_absent: how long, and how much', () => {
-    expect(integrityFlagSentence(flagOf())).toBe('No face was seen on the camera for 42 s, with no face in 96% of the frames that arrived.');
-    expect(integrityFlagSentence(flagOf({ measured: { duration_s: 125, ended_by: 'camera_off' } }))).toBe(
+  it('never prints a threshold as a measurement: with nothing measured, no rule says a figure of its own', () => {
+    for (const rule of R1_INTEGRITY_RULE_IDS) {
+      // An open flag with no measured figures, and thresholds made of odd numbers no sentence would round to.
+      const odd = Object.fromEntries(Object.keys(THRESHOLDS[rule]).map((key, index) => [key, 0.37 + index * 11.13]));
+      const sentence = integrityFlagSentence(flagOf({ rule_id: rule, measured: {}, thresholds: odd, ended_at: null }));
+      expect(sentence, rule).not.toMatch(/\d/);
+    }
+  });
+
+  it('reads every figure under the watcher’s own name, and none under a name it does not send', () => {
+    // The names this client used to guess, before the watcher's table (R25): never read.
+    const guessed = { bad: 8, window: 10, sim: 0.3 };
+    expect(sentenceOf('voice_mismatch', guessed)).toBe('The voice on the candidate’s microphone measured as different from the voice at the start of the call.');
+    expect(sentenceOf('face_mismatch', { bad: 4 })).toBe('The face on camera measured as different from the face at the start of the call.');
+  });
+
+  it('face_absent: how long, and what started it', () => {
+    expect(sentenceOf('face_absent', WATCHER.face_absent)).toBe(
+      'No face was seen on the camera for 42 s. When it began, there was no face in 96% of the frames that arrived over 5 s, ' +
+        'and 90% of the expected frames arrived. It ended when a face was back in view.',
+    );
+    expect(sentenceOf('face_absent', { duration_s: 125, ended_by: 'camera_off' })).toBe(
       'No face was seen on the camera for 2 min 5 s. It ended when the camera was turned off.',
     );
-    expect(integrityFlagSentence(flagOf({ measured: {}, ended_at: null }))).toBe('No face was seen on the camera for at least 5 s.');
-    // No measured duration: its start and end.
-    expect(integrityFlagSentence(flagOf({ measured: { ended_by: 'call_end' } }))).toBe(
-      'No face was seen on the camera for 42 s. It lasted until the call ended.',
-    );
+    // Still open, nothing measured yet: no "at least" from the threshold.
+    expect(sentenceOf('face_absent', {}, { ended_at: null })).toBe('No face was seen on the camera.');
+    // No measured duration: its own start and end.
+    expect(sentenceOf('face_absent', { ended_by: 'call_end' })).toBe('No face was seen on the camera for 42 s. It lasted until the call ended.');
   });
 
   it('faces_multiple', () => {
-    expect(integrityFlagSentence(flagOf({ rule_id: 'faces_multiple', measured: { faces_max: 2, duration_s: 14 } }))).toBe('2 faces were in view of the camera for 14 s.');
-    expect(integrityFlagSentence(flagOf({ rule_id: 'faces_multiple', measured: {}, ended_at: null }))).toBe('More than one face was in view of the camera.');
+    expect(sentenceOf('faces_multiple', WATCHER.faces_multiple)).toBe(
+      '2 faces were in view of the camera for 14 s. When it began, more than one face was seen in 5 of the last 6 frames checked. ' +
+        'It ended when one face was in view again.',
+    );
+    expect(sentenceOf('faces_multiple', { faces_max: 3, duration_s: 9, ended_by: 'call_end' })).toBe(
+      'Up to 3 faces were in view of the camera for 9 s. It lasted until the call ended.',
+    );
+    expect(sentenceOf('faces_multiple', {}, { ended_at: null })).toBe('More than one face was in view of the camera.');
   });
 
   it('still_face_in_view says it may be a picture', () => {
-    expect(integrityFlagSentence(flagOf({ rule_id: 'still_face_in_view', measured: { still_s: 75 } }))).toBe(
-      'A second face stayed in view without moving for 1 min 15 s. It may be a photo or a poster in the background.',
+    expect(sentenceOf('still_face_in_view', WATCHER.still_face_in_view)).toBe(
+      'A second face stayed in view without moving for 1 min 15 s (seen in 92% of the frames over that time). ' +
+        'It may be a photo or a poster in the background. It ended when that face was no longer seen.',
     );
+    expect(sentenceOf('still_face_in_view', {})).toBe('A second face stayed in view without moving. It may be a photo or a poster in the background.');
   });
 
-  it('head_turned_while_speaking, with the typical turn against their own usual position', () => {
-    const flag = flagOf({
-      rule_id: 'head_turned_while_speaking',
-      measured: { speech_s: 24, visible_s: 22, turned_s: 16, turned_ratio: 0.73, yaw_delta_med_deg: -34.4, pitch_delta_med_deg: 0.4 },
-    });
-    expect(integrityFlagSentence(flag)).toBe(
+  it('head_turned_while_speaking, with the typical turn against what it was measured from', () => {
+    expect(sentenceOf('head_turned_while_speaking', WATCHER.head_turned_while_speaking)).toBe(
       'During an answer of 24 s, the head was turned away from the camera for 16 s (73% of the time the face was in view). ' +
-        'Typical turn: 34° to the side, against the candidate\'s own usual position.',
+        'Typical turn: 34° to the side, against the candidate’s own usual position.',
     );
-    expect(integrityFlagSentence(flagOf({ rule_id: 'head_turned_while_speaking', measured: {}, thresholds: { min_turned_s: 8 } }))).toBe(
-      'The head was turned away from the camera for much of an answer (at least 8 s).',
+    // Only a settled reference is "their own usual position".
+    expect(sentenceOf('head_turned_while_speaking', { ...WATCHER.head_turned_while_speaking, baseline: 'provisional' })).toMatch(
+      /Typical turn: 34° to the side, against an early reading of the candidate’s usual position that had not settled yet\.$/,
     );
+    expect(sentenceOf('head_turned_while_speaking', { ...WATCHER.head_turned_while_speaking, baseline: 'none' })).toMatch(
+      /Typical turn: 34° to the side, against facing the camera straight on, because the candidate’s usual position had not been measured yet\.$/,
+    );
+    const { baseline: _b, ...noBaseline } = WATCHER.head_turned_while_speaking;
+    expect(sentenceOf('head_turned_while_speaking', noBaseline)).toMatch(/Typical turn: 34° to the side\.$/);
+    for (const baseline of ['provisional', 'none', undefined]) {
+      expect(sentenceOf('head_turned_while_speaking', { ...noBaseline, ...(baseline ? { baseline } : {}) })).not.toContain('own usual position');
+    }
+    expect(sentenceOf('head_turned_while_speaking', {})).toBe('During an answer, the head was turned away from the camera.');
   });
 
-  it('eyes_away_while_speaking', () => {
-    expect(
-      integrityFlagSentence(flagOf({ rule_id: 'eyes_away_while_speaking', measured: { speech_s: 30, away_s: 18, away_ratio: 0.62, small_eye_samples: 4 } })),
-    ).toBe(
-      'During an answer of 30 s, with the head facing the camera, the eyes were away from their usual position for 18 s ' +
-        '(62% of the time they could be measured). In some frames the eyes were too small to measure.',
+  it('eyes_away_while_speaking, against what it was measured from', () => {
+    expect(sentenceOf('eyes_away_while_speaking', WATCHER.eyes_away_while_speaking)).toBe(
+      'During an answer of 30 s, the eyes were away from their usual position for 18 s (62% of the time they could be measured). ' +
+        'In some frames the eyes were too small to measure.',
+    );
+    expect(sentenceOf('eyes_away_while_speaking', { ...WATCHER.eyes_away_while_speaking, baseline: 'none', head_out_samples: 3, small_eye_samples: 0 })).toBe(
+      'During an answer of 30 s, the eyes were away from the centre for 18 s (62% of the time they could be measured). ' +
+        'Their usual position had not been measured yet. In some frames the head was turned too far to measure the eyes.',
+    );
+    expect(sentenceOf('eyes_away_while_speaking', { ...WATCHER.eyes_away_while_speaking, baseline: 'provisional' })).toContain(
+      'away from an early reading of their usual position for 18 s (62% of the time they could be measured). That reading had not settled yet.',
     );
   });
 
   it('speech_without_lip_movement', () => {
-    expect(integrityFlagSentence(flagOf({ rule_id: 'speech_without_lip_movement', measured: { voiced_s: 12.4, lip_moving_ratio: 0.12 } }))).toBe(
-      'During 12 s of speech on the candidate’s microphone, the lips were seen moving for 12% of the time they could be measured.',
+    expect(sentenceOf('speech_without_lip_movement', WATCHER.speech_without_lip_movement)).toBe(
+      'During 12 s of speech on the candidate’s microphone, the lips were seen moving for 12% of the time they could be measured (11 s could be measured).',
     );
   });
 
-  it('the same-person rules say what measured as different, never who someone is', () => {
-    expect(integrityFlagSentence(flagOf({ rule_id: 'voice_mismatch', measured: {}, thresholds: { sim: 0.3, bad: 8, window: 10, clear: 6 } }))).toBe(
-      'The voice on the candidate’s microphone measured as different from the voice at the start of the call in 8 of 10 three-second stretches (similarity below 0.3).',
+  it('voice_mismatch: what was measured, under the watcher’s names, and the limit only as a limit', () => {
+    expect(sentenceOf('voice_mismatch', WATCHER.voice_mismatch)).toBe(
+      'The voice on the candidate’s microphone measured as different from the voice at the start of the call. ' +
+        'It differed in 8 of the last 10 three-second stretches of speech. ' +
+        'Similarity to the start of the call: median 0.21, lowest 0.12. It counts as different below 0.3.',
     );
-    expect(integrityFlagSentence(flagOf({ rule_id: 'face_mismatch', measured: {}, thresholds: { sim: 0.3, bad: 4 } }))).toBe(
-      'The face on camera measured as different from the face at the start of the call in 4 checks in a row (similarity below 0.3).',
+    // Ended when the voice matched again: the end's figures cover the whole episode.
+    expect(
+      sentenceOf('voice_mismatch', { ...WATCHER.voice_mismatch, duration_s: 50, sim_med: 0.26, sim_min: 0.12, windows: 31, ended_by: 'voice_matches' }),
+    ).toBe(
+      'The voice on the candidate’s microphone measured as different from the voice at the start of the call. ' +
+        'It began when 8 three-second stretches of speech differed. ' +
+        'Similarity to the start of the call: median 0.26, lowest 0.12, over 31 stretches. It counts as different below 0.3. ' +
+        'It ended when the voice matched the start of the call again.',
     );
-    expect(integrityFlagSentence(flagOf({ rule_id: 'identity_after_rejoin' }))).toBe(
+    // Closed at the call's end: the start's figures stand.
+    expect(sentenceOf('voice_mismatch', { ...WATCHER.voice_mismatch, duration_s: 50, ended_by: 'call_end' })).toContain(
+      'It differed in 8 of the last 10 three-second stretches of speech.',
+    );
+    // Nothing measured: the rule's own words, and no threshold in their place.
+    expect(sentenceOf('voice_mismatch', {})).toBe('The voice on the candidate’s microphone measured as different from the voice at the start of the call.');
+  });
+
+  it('face_mismatch: the checks, the similarity and the size of the face', () => {
+    expect(sentenceOf('face_mismatch', WATCHER.face_mismatch)).toBe(
+      'The face on camera measured as different from the face at the start of the call. It began when 4 checks in a row differed. ' +
+        'Similarity to the start of the call: median 0.18, lowest 0.1. It counts as different below 0.3. ' +
+        'The face was about 142 pixels tall in those checks.',
+    );
+    expect(
+      sentenceOf('face_mismatch', { ...WATCHER.face_mismatch, duration_s: 40, sim_med: 0.2, checks: 7, match_sim: 0.61, face_px_last: 150, ended_by: 'face_matches' }),
+    ).toContain('median 0.2, lowest 0.1, over 7 checks. It counts as different below 0.3. The face was about 142 pixels tall in those checks. It ended when the face matched');
+    expect(sentenceOf('face_mismatch', {})).toBe('The face on camera measured as different from the face at the start of the call.');
+  });
+
+  it('identity_after_rejoin: both results, with their figures', () => {
+    expect(sentenceOf('identity_after_rejoin', WATCHER.identity_after_rejoin)).toBe(
+      'After the candidate’s connection left the call and a participant joined again, the face measured as different from the start of the call ' +
+        '(best similarity 0.19 over 3 checks), and the voice measured as different from the start of the call (median similarity 0.22 over 9 three-second stretches).',
+    );
+    expect(sentenceOf('identity_after_rejoin', { face_result: 'none', voice_result: 'differ', face_checks: 0, voice_windows: 9, voice_sim_med: 0.22 })).toBe(
+      'After the candidate’s connection left the call and a participant joined again, the face could not be compared, and the voice measured as different ' +
+        'from the start of the call (median similarity 0.22 over 9 three-second stretches).',
+    );
+    expect(sentenceOf('identity_after_rejoin', { face_result: 'match', voice_result: 'differ' })).toBe(
+      'After the candidate’s connection left the call and a participant joined again, the face matched the start of the call, and the voice measured ' +
+        'as different from the start of the call.',
+    );
+    expect(sentenceOf('identity_after_rejoin', {})).toBe(
       'After the candidate’s connection left the call and a participant joined again, the face or voice measured as different from the start of the call.',
     );
   });
 
   it('candidate_unclear counts people and guests', () => {
-    expect(integrityFlagSentence(flagOf({ rule_id: 'candidate_unclear', participant_role: 'provisional', measured: { humans: 3, guests: 2 } }))).toBe(
+    expect(sentenceOf('candidate_unclear', WATCHER.candidate_unclear, { participant_role: 'provisional' })).toBe(
       'It was not clear which participant was the candidate: 3 people were in the call, 2 of them guests. The checks ran on every guest.',
     );
-    expect(integrityFlagSentence(flagOf({ rule_id: 'candidate_unclear', measured: {} }))).toBe(
-      'It was not clear which participant was the candidate. The checks ran on every guest.',
-    );
+    expect(sentenceOf('candidate_unclear', {})).toBe('It was not clear which participant was the candidate. The checks ran on every guest.');
   });
 
   it('participant_joined, and a host is named as one', () => {
-    expect(integrityFlagSentence(flagOf({ rule_id: 'participant_joined', participant_role: 'other', measured: {} }))).toBe('Another person joined the call and stayed 42 s.');
-    expect(integrityFlagSentence(flagOf({ rule_id: 'participant_joined', participant_role: 'host', measured: {}, ended_at: null }))).toBe('A meeting host joined the call.');
+    expect(sentenceOf('participant_joined', WATCHER.participant_joined, { participant_role: 'other' })).toBe('Another person joined the call and stayed 42 s.');
+    expect(sentenceOf('participant_joined', { is_host: true }, { participant_role: 'host', ended_at: null })).toBe('A meeting host joined the call.');
   });
 
-  it('other_participant_speech', () => {
-    expect(integrityFlagSentence(flagOf({ rule_id: 'other_participant_speech', measured: { voiced_s: 12, window_s: 60 } }))).toBe(
-      'Another participant spoke for 12 s within 1 min.',
+  it('other_participant_speech: the window that started it, or the whole episode once it went quiet', () => {
+    expect(sentenceOf('other_participant_speech', WATCHER.other_participant_speech, { ended_at: null })).toBe('Another participant spoke for 6 s within 1 min.');
+    expect(sentenceOf('other_participant_speech', { voiced_s: 14, window_s: 60, duration_s: 95, ended_by: 'quiet' })).toBe(
+      'Another participant spoke for 14 s over 1 min 35 s. It ended after a quiet stretch.',
     );
-    expect(integrityFlagSentence(flagOf({ rule_id: 'other_participant_speech', measured: {}, thresholds: { min_speech_s: 5, window_s: 60 } }))).toBe(
-      'Another participant spoke for at least 5 s within 1 min.',
+    expect(sentenceOf('other_participant_speech', { voiced_s: 6.2, window_s: 60, duration_s: 300, ended_by: 'call_end' })).toBe(
+      'Another participant spoke for 6 s within 1 min. It lasted until the call ended.',
     );
+    expect(sentenceOf('other_participant_speech', {}, { ended_at: null })).toBe('Another participant spoke.');
   });
 
   it('formats spans and shares', () => {
@@ -348,22 +481,37 @@ describe('one sentence per rule', () => {
   });
 });
 
-describe('fused same-person evidence (A7)', () => {
+describe('fused same-person evidence (A7, R12)', () => {
   it('says both differ only when the other measure differed too', () => {
-    expect(fusedSamePersonNote(flagOf({ rule_id: 'voice_mismatch', measured: { other_modality: 'differs' } }))).toEqual({
+    expect(fusedSamePersonNote(flagOf({ rule_id: 'voice_mismatch', measured: WATCHER.voice_mismatch }))).toEqual({
       short: 'Voice and face both differ',
       sentence: 'The face also measured as different over the same stretch: voice and face both differ.',
     });
-    expect(fusedSamePersonNote(flagOf({ rule_id: 'voice_mismatch', measured: { other_modality: 'matches' } }))?.short).toBe('Only the voice differs');
-    expect(fusedSamePersonNote(flagOf({ rule_id: 'face_mismatch', measured: { other_modality: false } }))?.short).toBe('Only the face differs');
-    expect(fusedSamePersonNote(flagOf({ rule_id: 'face_mismatch', measured: { other_modality: 'unknown' } }))?.sentence).toBe(
-      'The voice could not be compared over the same stretch, so only the face result is known.',
+    expect(fusedSamePersonNote(flagOf({ rule_id: 'face_mismatch', measured: WATCHER.face_mismatch }))).toEqual({
+      short: 'Only the face differs',
+      sentence: 'The voice matched over the same stretch (in 83% of 6 checks): only the face differs, which is a weaker result.',
+    });
+    expect(fusedSamePersonNote(flagOf({ rule_id: 'face_mismatch', measured: { other_modality: 'unavailable', other_checks: 0, other_ok_ratio: 0 } }))?.sentence).toBe(
+      'The voice gave no clear result over the same stretch, so only the face result is known.',
     );
   });
 
-  it('says nothing when there is nothing to fuse', () => {
+  it('fuses identity_after_rejoin from its own two results', () => {
+    expect(fusedSamePersonNote(flagOf({ rule_id: 'identity_after_rejoin', measured: WATCHER.identity_after_rejoin }))?.short).toBe('Voice and face both differ');
+    expect(
+      fusedSamePersonNote(flagOf({ rule_id: 'identity_after_rejoin', measured: { face_result: 'match', voice_result: 'differ', other_modality: 'matches' } })),
+    ).toEqual({ short: 'Only the voice differs', sentence: 'The face matched: only the voice differs, which is a weaker result.' });
+    expect(
+      fusedSamePersonNote(flagOf({ rule_id: 'identity_after_rejoin', measured: { face_result: 'none', voice_result: 'differ', other_modality: 'unavailable' } })),
+    ).toEqual({ short: 'Face not compared', sentence: 'The face could not be compared, so only the voice result is known.' });
+  });
+
+  it('says nothing when there is nothing to fuse, or a value outside the contract', () => {
     expect(fusedSamePersonNote(flagOf({ rule_id: 'voice_mismatch', measured: {} }))).toBeNull();
     expect(fusedSamePersonNote(flagOf({ measured: { other_modality: 'differs' } }))).toBeNull();
+    for (const other_modality of [true, false, 'unknown']) {
+      expect(fusedSamePersonNote(flagOf({ rule_id: 'face_mismatch', measured: { other_modality } })), String(other_modality)).toBeNull();
+    }
   });
 });
 

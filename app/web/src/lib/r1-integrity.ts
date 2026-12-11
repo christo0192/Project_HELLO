@@ -431,128 +431,256 @@ function episodeSec(flag: IntegrityFlag): number | null {
   return Number.isFinite(apart) && apart >= 0 ? apart : null;
 }
 
+/** How an episode ended, in words (the watcher's `measured.ended_by`). Unknown words say nothing. */
+const ENDED_BY_TEXT: Readonly<Record<string, string>> = {
+  face_back: ' It ended when a face was back in view.',
+  single_face: ' It ended when one face was in view again.',
+  face_gone: ' It ended when that face was no longer seen.',
+  quiet: ' It ended after a quiet stretch.',
+  voice_matches: ' It ended when the voice matched the start of the call again.',
+  face_matches: ' It ended when the face matched the start of the call again.',
+  camera_off: ' It ended when the camera was turned off.',
+  call_end: ' It lasted until the call ended.',
+  socket_lost: ' It ended when the live watch lost its connection.',
+  superseded: ' It ended when the live watch moved to a new connection.',
+  shutdown: ' It ended when the live watch stopped.',
+  reclassified: ' It ended when the watch stopped following that participant.',
+  not_candidate: ' It ended when the watch stopped following that participant.',
+};
+
 function endedBy(flag: IntegrityFlag): string {
-  switch (word(flag.measured, 'ended_by')) {
-    case 'camera_off':
-      return ' It ended when the camera was turned off.';
-    case 'call_end':
-      return ' It lasted until the call ended.';
-    default:
-      return '';
-  }
+  const ended = word(flag.measured, 'ended_by');
+  return ended !== null && Object.hasOwn(ENDED_BY_TEXT, ended) ? ENDED_BY_TEXT[ended] : '';
+}
+
+/** A whole count from the watcher, or null. */
+function whole(flat: IntegrityFlat, key: string): number | null {
+  const value = num(flat, key);
+  return value !== null && value >= 0 ? Math.round(value) : null;
+}
+
+/** A share from the watcher (0 to 1), or null for anything else. */
+function share(flat: IntegrityFlat, key: string): number | null {
+  const value = num(flat, key);
+  return value !== null && value >= 0 && value <= 1 ? value : null;
+}
+
+/** A span in seconds from the watcher, or null. */
+function seconds(flat: IntegrityFlat, key: string): number | null {
+  const value = num(flat, key);
+  return value !== null && value >= 0 ? value : null;
+}
+
+/**
+ * The similarity figures of a same-person episode, measured only: "Similarity to the start of the call:
+ * median 0.21, lowest 0.12." The rule's own limit is named as a limit, and only beside a measured figure:
+ * it is never printed as if it were one.
+ */
+function similarityText(flag: IntegrityFlag, over: string | null): string {
+  const median = num(flag.measured, 'sim_med');
+  const lowest = num(flag.measured, 'sim_min');
+  const parts: string[] = [];
+  if (median !== null) parts.push(`median ${plain(median)}`);
+  if (lowest !== null) parts.push(`lowest ${plain(lowest)}`);
+  if (parts.length === 0) return '';
+  const limit = num(flag.thresholds, 'sim');
+  const counted = over ? `, over ${over}` : '';
+  const below = limit !== null ? ` It counts as different below ${plain(limit)}.` : '';
+  return ` Similarity to the start of the call: ${parts.join(', ')}${counted}.${below}`;
+}
+
+/** What a head or eye position is compared with (`measured.baseline`, R25). */
+function baselineOf(flag: IntegrityFlag): 'ready' | 'provisional' | 'none' | null {
+  const value = word(flag.measured, 'baseline');
+  return value === 'ready' || value === 'provisional' || value === 'none' ? value : null;
 }
 
 /* ── One sentence per rule ────────────────────────────────────────── */
+
+/*
+ * Every figure below is a `measured` name from the watcher's table (app/r1-watch/README.md, contract
+ * ruling R25). A rule's thresholds are never printed as if they were measured: where a figure is absent,
+ * that part of the sentence is left out.
+ */
 
 type SentenceBuilder = (flag: IntegrityFlag) => string;
 
 const SENTENCES: Readonly<Record<R1IntegrityRuleId, SentenceBuilder>> = {
   face_absent: (flag) => {
     const sec = episodeSec(flag);
-    const ratio = num(flag.measured, 'absent_ratio');
-    const floor = num(flag.thresholds, 'absent_s');
-    const share = ratio !== null ? `, with no face in ${percentText(ratio)} of the frames that arrived` : '';
-    if (sec !== null) return `No face was seen on the camera for ${spanText(sec)}${share}.${endedBy(flag)}`;
-    return floor !== null
-      ? `No face was seen on the camera for at least ${spanText(floor)}${share}.`
-      : `No face was seen on the camera${share}.`;
+    const ratio = share(flag.measured, 'absent_ratio');
+    const coverage = share(flag.measured, 'frame_coverage');
+    const window = seconds(flag.measured, 'window_s');
+    let start = '';
+    if (ratio !== null) {
+      start = ` When it began, there was no face in ${percentText(ratio)} of the frames that arrived${window !== null ? ` over ${spanText(window)}` : ''}`;
+      if (coverage !== null) start += `, and ${percentText(coverage)} of the expected frames arrived`;
+      start += '.';
+    }
+    const head = sec !== null ? `No face was seen on the camera for ${spanText(sec)}.` : 'No face was seen on the camera.';
+    return `${head}${start}${endedBy(flag)}`;
   },
   faces_multiple: (flag) => {
-    const faces = num(flag.measured, 'faces_max');
+    const faces = whole(flag.measured, 'faces_max');
+    const hits = whole(flag.measured, 'hits');
+    const window = whole(flag.measured, 'window');
     const sec = episodeSec(flag);
-    const who = faces !== null && faces >= 2 ? `${Math.round(faces)} faces were` : 'More than one face was';
-    return `${who} in view of the camera${sec !== null ? ` for ${spanText(sec)}` : ''}.${endedBy(flag)}`;
+    const who = faces === null || faces < 2 ? 'More than one face was' : faces === 2 ? '2 faces were' : `Up to ${faces} faces were`;
+    const start =
+      hits !== null && window !== null && window > 0 && hits <= window
+        ? ` When it began, more than one face was seen in ${hits} of the last ${window} frames checked.`
+        : '';
+    return `${who} in view of the camera${sec !== null ? ` for ${spanText(sec)}` : ''}.${start}${endedBy(flag)}`;
   },
   still_face_in_view: (flag) => {
-    const still = num(flag.measured, 'still_s') ?? num(flag.thresholds, 'still_s');
+    const still = seconds(flag.measured, 'still_s');
+    const presence = share(flag.measured, 'presence');
+    const seen = presence !== null ? ` (seen in ${percentText(presence)} of the frames over that time)` : '';
     return (
-      `A second face stayed in view without moving${still !== null ? ` for ${spanText(still)}` : ''}. ` +
-      'It may be a photo or a poster in the background.'
+      `A second face stayed in view without moving${still !== null ? ` for ${spanText(still)}` : ''}${seen}. ` +
+      `It may be a photo or a poster in the background.${endedBy(flag)}`
     );
   },
   head_turned_while_speaking: (flag) => {
-    const speech = num(flag.measured, 'speech_s');
-    const turned = num(flag.measured, 'turned_s');
-    const ratio = num(flag.measured, 'turned_ratio');
+    const speech = seconds(flag.measured, 'speech_s');
+    const turned = seconds(flag.measured, 'turned_s');
+    const ratio = share(flag.measured, 'turned_ratio');
     const yaw = num(flag.measured, 'yaw_delta_med_deg');
     const pitch = num(flag.measured, 'pitch_delta_med_deg');
-    if (speech === null || turned === null) {
-      const floor = num(flag.thresholds, 'min_turned_s');
-      return `The head was turned away from the camera for much of an answer${floor !== null ? ` (at least ${spanText(floor)})` : ''}.`;
-    }
-    const share = ratio !== null ? ` (${percentText(ratio)} of the time the face was in view)` : '';
+    const lead = speech !== null ? `During an answer of ${spanText(speech)}, the head` : 'During an answer, the head';
+    const span = turned !== null ? ` for ${spanText(turned)}` : '';
+    const part = ratio !== null ? ` (${percentText(ratio)} of the time the face was in view)` : '';
     const angles: string[] = [];
     if (yaw !== null && Math.abs(yaw) >= 1) angles.push(`${Math.round(Math.abs(yaw))}° to the side`);
     if (pitch !== null && Math.abs(pitch) >= 1) angles.push(`${Math.round(Math.abs(pitch))}° up or down`);
-    const typical = angles.length > 0 ? ` Typical turn: ${angles.join(', ')}, against the candidate's own usual position.` : '';
-    return `During an answer of ${spanText(speech)}, the head was turned away from the camera for ${spanText(turned)}${share}.${typical}`;
+    // What the angles are measured from: only a settled reference is "their own usual position".
+    const against = {
+      ready: ', against the candidate’s own usual position',
+      provisional: ', against an early reading of the candidate’s usual position that had not settled yet',
+      none: ', against facing the camera straight on, because the candidate’s usual position had not been measured yet',
+    };
+    const baseline = baselineOf(flag);
+    const typical = angles.length > 0 ? ` Typical turn: ${angles.join(', ')}${baseline ? against[baseline] : ''}.` : '';
+    return `${lead} was turned away from the camera${span}${part}.${typical}`;
   },
   eyes_away_while_speaking: (flag) => {
-    const speech = num(flag.measured, 'speech_s');
-    const away = num(flag.measured, 'away_s');
-    const ratio = num(flag.measured, 'away_ratio');
-    const small = num(flag.measured, 'small_eye_samples');
-    if (speech === null || away === null) {
-      return 'With the head facing the camera, the eyes were away from their usual position for much of an answer.';
-    }
-    const share = ratio !== null ? ` (${percentText(ratio)} of the time they could be measured)` : '';
-    const tooSmall = small !== null && small > 0 ? ' In some frames the eyes were too small to measure.' : '';
-    return (
-      `During an answer of ${spanText(speech)}, with the head facing the camera, the eyes were away from ` +
-      `their usual position for ${spanText(away)}${share}.${tooSmall}`
-    );
+    const speech = seconds(flag.measured, 'speech_s');
+    const away = seconds(flag.measured, 'away_s');
+    const ratio = share(flag.measured, 'away_ratio');
+    const small = whole(flag.measured, 'small_eye_samples');
+    const headOut = whole(flag.measured, 'head_out_samples');
+    // What the eyes are measured from: only a settled reference is "their usual position".
+    const from = { ready: 'their usual position', provisional: 'an early reading of their usual position', none: 'the centre' };
+    const reference = { ready: '', provisional: ' That reading had not settled yet.', none: ' Their usual position had not been measured yet.' };
+    const baseline = baselineOf(flag);
+    const lead = speech !== null ? `During an answer of ${spanText(speech)}, the eyes` : 'During an answer, the eyes';
+    const span = away !== null ? ` for ${spanText(away)}` : '';
+    const part = ratio !== null ? ` (${percentText(ratio)} of the time they could be measured)` : '';
+    const left: string[] = [];
+    if (headOut !== null && headOut > 0) left.push('In some frames the head was turned too far to measure the eyes.');
+    if (small !== null && small > 0) left.push('In some frames the eyes were too small to measure.');
+    const note = baseline ? reference[baseline] : '';
+    return `${lead} were away from ${baseline ? from[baseline] : 'their reference position'}${span}${part}.${note}${left.length > 0 ? ` ${left.join(' ')}` : ''}`;
   },
   speech_without_lip_movement: (flag) => {
-    const voiced = num(flag.measured, 'voiced_s');
-    const ratio = num(flag.measured, 'lip_moving_ratio');
-    if (voiced === null || ratio === null) {
-      return 'Speech on the candidate’s microphone came with little lip movement on camera.';
-    }
-    return (
-      `During ${spanText(voiced)} of speech on the candidate’s microphone, the lips were seen moving for ` +
-      `${percentText(ratio)} of the time they could be measured.`
-    );
+    const voiced = seconds(flag.measured, 'voiced_s');
+    const measuredSec = seconds(flag.measured, 'measured_s');
+    const ratio = share(flag.measured, 'lip_moving_ratio');
+    if (voiced === null && ratio === null) return 'Speech on the candidate’s microphone came with little lip movement on camera.';
+    const lead = voiced !== null ? `During ${spanText(voiced)} of speech on the candidate’s microphone` : 'During speech on the candidate’s microphone';
+    const lips = ratio !== null ? `, the lips were seen moving for ${percentText(ratio)} of the time they could be measured` : ', the lips were seen moving very little';
+    const measurable = measuredSec !== null ? ` (${spanText(measuredSec)} could be measured)` : '';
+    return `${lead}${lips}${measurable}.`;
   },
   voice_mismatch: (flag) => {
-    const bad = num(flag.measured, 'bad') ?? num(flag.thresholds, 'bad');
-    const window = num(flag.measured, 'window') ?? num(flag.thresholds, 'window');
-    const sim = num(flag.thresholds, 'sim');
-    const count = bad !== null && window !== null ? ` in ${Math.round(bad)} of ${Math.round(window)} three-second stretches` : '';
-    const below = sim !== null ? ` (similarity below ${plain(sim)})` : '';
-    return `The voice on the candidate’s microphone measured as different from the voice at the start of the call${count}${below}.`;
+    const bad = whole(flag.measured, 'bad_windows');
+    const windows = whole(flag.measured, 'windows');
+    // When the voice matched again, the end replaced `windows` and the similarity figures with the whole
+    // episode's; otherwise they are still the ones from its start.
+    const matchedAgain = word(flag.measured, 'ended_by') === 'voice_matches';
+    let count = '';
+    if (bad !== null && !matchedAgain && windows !== null && windows > 0 && bad <= windows) {
+      count = ` It differed in ${bad} of the last ${windows} three-second stretches of speech.`;
+    } else if (bad !== null) {
+      count = ` It began when ${bad} three-second stretches of speech differed.`;
+    }
+    const over = matchedAgain && windows !== null && windows > 0 ? `${windows} stretches` : null;
+    return (
+      'The voice on the candidate’s microphone measured as different from the voice at the start of the call.' +
+      `${count}${similarityText(flag, over)}${endedBy(flag)}`
+    );
   },
   face_mismatch: (flag) => {
-    const bad = num(flag.measured, 'bad') ?? num(flag.thresholds, 'bad');
-    const sim = num(flag.thresholds, 'sim');
-    const count = bad !== null ? ` in ${Math.round(bad)} checks in a row` : '';
-    const below = sim !== null ? ` (similarity below ${plain(sim)})` : '';
-    return `The face on camera measured as different from the face at the start of the call${count}${below}.`;
+    const bad = whole(flag.measured, 'bad_checks');
+    const checks = whole(flag.measured, 'checks');
+    const px = num(flag.measured, 'face_px_med');
+    const matchedAgain = word(flag.measured, 'ended_by') === 'face_matches';
+    const count = bad !== null ? ` It began when ${bad} ${bad === 1 ? 'check' : 'checks in a row'} differed.` : '';
+    const over = matchedAgain && checks !== null && checks > 0 ? `${checks} ${checks === 1 ? 'check' : 'checks'}` : null;
+    const size = px !== null && px > 0 ? ` The face was about ${Math.round(px)} pixels tall in those checks.` : '';
+    return (
+      'The face on camera measured as different from the face at the start of the call.' +
+      `${count}${similarityText(flag, over)}${size}${endedBy(flag)}`
+    );
   },
-  identity_after_rejoin: () =>
-    'After the candidate’s connection left the call and a participant joined again, the face or voice measured as different from the start of the call.',
+  identity_after_rejoin: (flag) => {
+    const lead = 'After the candidate’s connection left the call and a participant joined again';
+    const face = word(flag.measured, 'face_result');
+    const voice = word(flag.measured, 'voice_result');
+    const results: string[] = [];
+    if (face === 'differ') {
+      const best = num(flag.measured, 'face_sim_max');
+      const checks = whole(flag.measured, 'face_checks');
+      const figure = best !== null ? ` (best similarity ${plain(best)}${checks !== null && checks > 0 ? ` over ${checks} ${checks === 1 ? 'check' : 'checks'}` : ''})` : '';
+      results.push(`the face measured as different from the start of the call${figure}`);
+    } else if (face === 'match') {
+      results.push('the face matched the start of the call');
+    } else if (face === 'none') {
+      results.push('the face could not be compared');
+    }
+    if (voice === 'differ') {
+      const median = num(flag.measured, 'voice_sim_med');
+      const windows = whole(flag.measured, 'voice_windows');
+      const figure =
+        median !== null ? ` (median similarity ${plain(median)}${windows !== null && windows > 0 ? ` over ${windows} three-second stretches` : ''})` : '';
+      results.push(`the voice measured as different from the start of the call${figure}`);
+    } else if (voice === 'match') {
+      results.push('the voice matched the start of the call');
+    } else if (voice === 'none') {
+      results.push('the voice could not be compared');
+    }
+    // An older watcher without the two results: the rule's own definition, and no more.
+    if (results.length === 0) return `${lead}, the face or voice measured as different from the start of the call.`;
+    return `${lead}, ${results.join(', and ')}.`;
+  },
   candidate_unclear: (flag) => {
-    const humans = num(flag.measured, 'humans');
-    const guests = num(flag.measured, 'guests');
+    const humans = whole(flag.measured, 'humans');
+    const guests = whole(flag.measured, 'guests');
     let count = '';
     if (humans !== null && humans > 0) {
-      count = `: ${Math.round(humans)} ${humans === 1 ? 'person was' : 'people were'} in the call`;
-      if (guests !== null && guests > 0 && guests <= humans) count += `, ${Math.round(guests)} of them ${guests === 1 ? 'a guest' : 'guests'}`;
+      count = `: ${humans} ${humans === 1 ? 'person was' : 'people were'} in the call`;
+      if (guests !== null && guests > 0 && guests <= humans) count += `, ${guests} of them ${guests === 1 ? 'a guest' : 'guests'}`;
     }
     return `It was not clear which participant was the candidate${count}. The checks ran on every guest.`;
   },
   participant_joined: (flag) => {
     const sec = episodeSec(flag);
-    const who = flag.participant_role === 'host' ? 'A meeting host joined the call' : 'Another person joined the call';
+    const host = flag.measured.is_host === true || flag.participant_role === 'host';
+    const who = host ? 'A meeting host joined the call' : 'Another person joined the call';
     return `${who}${sec !== null ? ` and stayed ${spanText(sec)}` : ''}.`;
   },
   other_participant_speech: (flag) => {
-    const voiced = num(flag.measured, 'voiced_s');
-    const window = num(flag.measured, 'window_s') ?? num(flag.thresholds, 'window_s');
-    if (voiced === null) {
-      const floor = num(flag.thresholds, 'min_speech_s');
-      return `Another participant spoke${floor !== null ? ` for at least ${spanText(floor)}` : ''}${window !== null ? ` within ${spanText(window)}` : ''}.`;
+    const voiced = seconds(flag.measured, 'voiced_s');
+    const window = seconds(flag.measured, 'window_s');
+    // After a quiet stretch ends it, `voiced_s` is the speech of the whole episode; before that (and when
+    // the call ends first) it is the speech in the window that started it.
+    if (word(flag.measured, 'ended_by') === 'quiet') {
+      const sec = episodeSec(flag);
+      const total = voiced !== null ? ` for ${spanText(voiced)}${sec !== null ? ` over ${spanText(sec)}` : ''}` : '';
+      return `Another participant spoke${total}.${endedBy(flag)}`;
     }
-    return `Another participant spoke for ${spanText(voiced)}${window !== null ? ` within ${spanText(window)}` : ''}.`;
+    const within = voiced !== null ? ` for ${spanText(voiced)}${window !== null ? ` within ${spanText(window)}` : ''}` : '';
+    return `Another participant spoke${within}.${endedBy(flag)}`;
   },
 };
 
@@ -564,32 +692,62 @@ export function integrityFlagSentence(flag: IntegrityFlag): string {
 }
 
 /**
- * A7: the voice and face results side by side. "Both differ" only when the other measure differed over
- * the same stretch; one alone is shown as the weaker result. Null when the API sent nothing to fuse.
+ * A7 and R12: the voice and face results side by side, from `measured.other_modality` (exactly
+ * `differs`, `matches` or `unavailable`). "Both differ" only when the other measure differed too; one
+ * alone is shown as the weaker result. Null when the API sent nothing to fuse, or a value outside the
+ * contract (never a guess).
  */
 export function fusedSamePersonNote(flag: IntegrityFlag): { short: string; sentence: string } | null {
-  if (flag.rule_id !== 'voice_mismatch' && flag.rule_id !== 'face_mismatch') return null;
   const raw = flag.measured.other_modality;
-  if (raw === undefined) return null;
+  if (raw !== 'differs' && raw !== 'matches' && raw !== 'unavailable') return null;
+  if (flag.rule_id === 'identity_after_rejoin') return fusedRejoinNote(flag, raw);
+  if (flag.rule_id !== 'voice_mismatch' && flag.rule_id !== 'face_mismatch') return null;
   const voice = flag.rule_id === 'voice_mismatch';
   const other: 'face' | 'voice' = voice ? 'face' : 'voice';
   const own: 'face' | 'voice' = voice ? 'voice' : 'face';
-  if (raw === true || raw === 'differs') {
+  if (raw === 'differs') {
     return {
       short: 'Voice and face both differ',
       sentence: `The ${other} also measured as different over the same stretch: voice and face both differ.`,
     };
   }
-  if (raw === false || raw === 'matches') {
+  if (raw === 'matches') {
+    const checks = whole(flag.measured, 'other_checks');
+    const ok = share(flag.measured, 'other_ok_ratio');
+    const figure = checks !== null && checks > 0 && ok !== null ? ` (in ${percentText(ok)} of ${checks} ${checks === 1 ? 'check' : 'checks'})` : '';
     return {
       short: `Only the ${own} differs`,
-      sentence: `The ${other} matched over the same stretch: only the ${own} differs, which is a weaker result.`,
+      sentence: `The ${other} matched over the same stretch${figure}: only the ${own} differs, which is a weaker result.`,
     };
   }
   return {
     short: `${other === 'face' ? 'Face' : 'Voice'} not compared`,
-    sentence: `The ${other} could not be compared over the same stretch, so only the ${own} result is known.`,
+    sentence: `The ${other} gave no clear result over the same stretch, so only the ${own} result is known.`,
   };
+}
+
+/** R12 for `identity_after_rejoin`: both results are in the one flag. */
+function fusedRejoinNote(flag: IntegrityFlag, raw: 'differs' | 'matches' | 'unavailable'): { short: string; sentence: string } {
+  const face = word(flag.measured, 'face_result');
+  const voice = word(flag.measured, 'voice_result');
+  if (raw === 'differs') {
+    return { short: 'Voice and face both differ', sentence: 'The face and the voice both measured as different: voice and face both differ.' };
+  }
+  const differing = face === 'differ' && voice !== 'differ' ? 'face' : voice === 'differ' && face !== 'differ' ? 'voice' : null;
+  if (raw === 'matches') {
+    return differing
+      ? {
+          short: `Only the ${differing} differs`,
+          sentence: `The ${differing === 'face' ? 'voice' : 'face'} matched: only the ${differing} differs, which is a weaker result.`,
+        }
+      : { short: 'Only one differs', sentence: 'One of the face and the voice matched: only one differs, which is a weaker result.' };
+  }
+  return differing
+    ? {
+        short: `${differing === 'face' ? 'Voice' : 'Face'} not compared`,
+        sentence: `The ${differing === 'face' ? 'voice' : 'face'} could not be compared, so only the ${differing} result is known.`,
+      }
+    : { short: 'Only one compared', sentence: 'Only one of the face and the voice could be compared, so only that result is known.' };
 }
 
 /* ── Where a flag came from ───────────────────────────────────────── */

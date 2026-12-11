@@ -45,7 +45,7 @@ const attempt = (sessionId: string, over: Partial<R1ReviewAttempt> = {}): R1Revi
 const wireFlag = (over: Record<string, unknown> = {}) => ({
   flag_id: F1, rule_id: 'face_absent', engine: 'pb', origin: 'live', post_call_status: 'none', participant_role: 'candidate',
   started_at: START, ended_at: '2026-12-14T09:42:47.000Z', offset_ms: 723_000, offset_estimated: false, phase: 'icebreaker',
-  excluded: false, calibrating: true, measured: { duration_s: 42, absent_ratio: 0.96 }, thresholds: { absent_s: 5 },
+  excluded: false, calibrating: true, measured: { absent_ratio: 0.96, frame_coverage: 0.9, window_s: 5, duration_s: 42, ended_by: 'face_back' }, thresholds: { absent_s: 5 },
   evidence_frames: 3, interventions: [], review: null, ...over,
 });
 
@@ -190,7 +190,7 @@ describe('the page of observations', () => {
   it('writes the flag: its sentence, where it came from, its phase and its tags', () => {
     open(ready(readOf([wireFlag({ origin: 'live', post_call_status: 'not_confirmed' })])));
     const flag = card('12:03, Face not in view');
-    expect(flag).toHaveTextContent('No face was seen on the camera for 42 s, with no face in 96% of the frames that arrived.');
+    expect(flag).toHaveTextContent('No face was seen on the camera for 42 s. When it began, there was no face in 96% of the frames that arrived over 5 s, and 90% of the expected frames arrived. It ended when a face was back in view.');
     expect(flag).toHaveTextContent('Seen live. Not confirmed when checked again after the call. Phase: Icebreaker.');
     expect(within(flag).getByText('Calibrating')).toBeInTheDocument();
     expect(flag).toHaveTextContent('Lexy did not speak about this.');
@@ -226,20 +226,31 @@ describe('the page of observations', () => {
   });
 
   it('notes the scenario card beside a head flag in the role-play', () => {
-    open(ready(readOf([wireFlag({ rule_id: 'head_turned_while_speaking', phase: 'roleplay', measured: { speech_s: 20, turned_s: 12 } })])));
+    open(ready(readOf([wireFlag({ rule_id: 'head_turned_while_speaking', phase: 'roleplay', measured: { speech_s: 20, visible_s: 19, turned_s: 12, turned_ratio: 0.63, baseline: 'ready' } })])));
     expect(card(/Head turned while answering/)).toHaveTextContent('Lexy’s video showed a short scenario card at this point in the role-play.');
   });
 
-  it('shows the fused same-person result, the weaker one as such', () => {
+  it('shows the fused same-person result, the weaker one as such, and what was measured under the watcher’s names', () => {
+    // `measured` as the watcher sends it (app/r1-watch/README.md, ruling R25); thresholds at their defaults.
     open(ready(readOf([
-      wireFlag({ rule_id: 'voice_mismatch', measured: { other_modality: 'differs' }, thresholds: { sim: 0.3, bad: 8, window: 10 } }),
-      wireFlag({ flag_id: F2, rule_id: 'face_mismatch', started_at: '2026-12-14T09:44:00.000Z', measured: { other_modality: 'matches' } }),
+      wireFlag({
+        rule_id: 'voice_mismatch',
+        measured: { sim_med: 0.21, sim_min: 0.12, bad_windows: 8, windows: 10, engine: 'ecapa', enrol: 'done', other_modality: 'differs', other_checks: 3, other_ok_ratio: 0 },
+        thresholds: { sim: 0.3, bad: 8, window: 10, clear: 6 },
+      }),
+      wireFlag({
+        flag_id: F2, rule_id: 'face_mismatch', started_at: '2026-12-14T09:44:00.000Z',
+        measured: { sim_med: 0.18, sim_min: 0.1, bad_checks: 4, face_px_med: 142, gallery_n: 8, enrol: 'done', other_modality: 'matches', other_checks: 6, other_ok_ratio: 0.833 },
+        thresholds: { sim: 0.3, bad: 4 },
+      }),
     ])));
     const voice = card(/Voice differs from the start/);
     expect(within(voice).getByText('Voice and face both differ')).toBeInTheDocument();
+    expect(voice).toHaveTextContent('It differed in 8 of the last 10 three-second stretches of speech. Similarity to the start of the call: median 0.21, lowest 0.12.');
     expect(voice).toHaveTextContent('voice and face both differ.');
     const face = card(/Face differs from the start/);
     expect(within(face).getByText('Only the face differs')).toBeInTheDocument();
+    expect(face).toHaveTextContent('It began when 4 checks in a row differed.');
     expect(face).toHaveTextContent('only the face differs, which is a weaker result.');
   });
 
