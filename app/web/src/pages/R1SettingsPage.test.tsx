@@ -12,7 +12,7 @@
  * Reading timestamps that must NOT be stale are built from the clock, so the
  * suite does not age into failure when the calendar month turns.
  */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,12 +52,16 @@ const SAVED = {
   runtime: { enabled: true, status: 'enabled' as const },
 };
 
-function renderPage() {
+function renderPageAt(entry: string) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <R1SettingsPage />
     </MemoryRouter>,
   );
+}
+
+function renderPage() {
+  return renderPageAt('/r1-settings');
 }
 
 async function loaded() {
@@ -929,6 +933,8 @@ describe('accessibility', () => {
 
 describe('integrity checks (M044)', () => {
   const WITH_RULES = { ...SAVED, integrity_rules: DEFAULT_RULES };
+  // S4: the section is drawn only for an address that asks for it.
+  const renderPage = () => renderPageAt('/r1-settings?integrity=1');
   // Queries stay inside the section or one rule's row, and values are set in one change where typing
   // itself is not what is tested: a role query over the whole page and a re-render per keystroke are
   // what made these slow.
@@ -1008,7 +1014,7 @@ describe('integrity checks (M044)', () => {
     expect(absent).toHaveValue('5');
     expect(absent).toHaveAccessibleDescription('1 to 600 seconds. Default 5 seconds.');
     expect(within(group).getByRole('textbox', { name: 'No face in at least' })).toHaveValue('90');
-    expect(within(group).getByRole('textbox', { name: 'Lexy speaks about this at most' })).toHaveAccessibleDescription('0 to 4 times per interview. Default 2 times per interview.');
+    expect(within(group).getByRole('textbox', { name: 'Lexy speaks about this at most' })).toHaveAccessibleDescription('0 to 10 times per interview. Default 2 times per interview.');
     expect(group).toHaveTextContent('Measured by: Purpose-built model.');
   });
 
@@ -1142,8 +1148,129 @@ describe('integrity checks (M044)', () => {
     await user.click(saveIntegrity());
     expect(await screen.findByText('The server rejected those values. Check the numbers against their limits. Nothing was changed.')).toBeInTheDocument();
     await user.click(saveIntegrity());
-    expect(await screen.findByText('The integrity checks could not be saved. Nothing was changed; try again.')).toBeInTheDocument();
+    // No answer: the save may have been recorded, so it is never "Nothing was changed".
+    expect(await screen.findByText(/^The save could not be confirmed, so the integrity checks may or may not have been saved\./)).toBeInTheDocument();
+    expect(screen.queryByText(/could not be saved\. Nothing was changed/)).not.toBeInTheDocument();
     expect(within(group).getByRole('switch', { name: 'On' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('is not drawn without the address asking for it: the page looks as it did before (S4)', async () => {
+    renderPageAt('/r1-settings');
+    await loaded();
+    expect(section()).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Integrity checks' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/integrity/i)).not.toBeInTheDocument();
+    expect(save()).toBeDisabled();
+    expect(screen.getByRole('heading', { name: 'LiveKit dashboard reading' })).toBeInTheDocument();
+  });
+
+  it('asks before a check set to speak is switched back on, and before its cap is raised from 0 (S3)', async () => {
+    api.getR1Settings.mockResolvedValue({
+      ...WITH_RULES,
+      integrity_rules: { ...DEFAULT_RULES, face_absent: { ...DEFAULT_RULES.face_absent, enabled: false }, faces_multiple: { ...DEFAULT_RULES.faces_multiple, max_per_interview: 0 } },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const face = await openRule(user, 'Face not in view');
+    await user.click(within(face).getByRole('switch', { name: 'On' }));
+    const multi = await openRule(user, 'More than one face');
+    setValue(within(multi).getByRole('textbox', { name: 'Lexy speaks about this at most' }), '1');
+    await user.click(saveIntegrity());
+    const confirm = await within(section()).findByRole('group', { name: 'Let Lexy speak?' });
+    expect(confirm).toHaveTextContent('Saving will let Lexy speak about: Face not in view, More than one face.');
+    expect(api.updateR1Settings).not.toHaveBeenCalled();
+  });
+
+  it('moves focus by keyboard from the confirmation: Keep editing to Save, a save to the section, a failure to Save (S6)', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const group = await openRule(user, 'Head turned while answering');
+    await user.click(within(group).getByRole('radio', { name: /Record and let Lexy speak/ }));
+    saveIntegrity().focus();
+    await user.keyboard('{Enter}');
+    const confirm = await within(section()).findByRole('group', { name: 'Let Lexy speak?' });
+    await waitFor(() => expect(document.activeElement).toBe(confirm));
+    within(confirm).getByRole('button', { name: 'Keep editing' }).focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement).toBe(saveIntegrity()));
+    // A failed save from the confirmation: back on Save, the edit kept.
+    api.updateR1Settings.mockRejectedValueOnce(new Error('offline'));
+    await user.keyboard('{Enter}');
+    within(await within(section()).findByRole('group', { name: 'Let Lexy speak?' })).getByRole('button', { name: 'Confirm and save' }).focus();
+    await user.keyboard('{Enter}');
+    await screen.findByText(/^The save could not be confirmed/);
+    await waitFor(() => expect(document.activeElement).toBe(saveIntegrity()));
+    // A save: the buttons it was on are gone or disabled, so focus lands on the named section.
+    await user.keyboard('{Enter}');
+    within(await within(section()).findByRole('group', { name: 'Let Lexy speak?' })).getByRole('button', { name: 'Confirm and save' }).focus();
+    await user.keyboard('{Enter}');
+    await screen.findByText('Integrity checks saved.');
+    await waitFor(() => expect(document.activeElement).toBe(section()));
+    expect(section()).toHaveAccessibleName('Integrity checks');
+  });
+
+  describe('saves landing out of order (S7)', () => {
+    /** The next PUT waits until the test lets it answer, with what the default mock would have answered. */
+    const holdNextPut = () => {
+      let release: () => void = () => undefined;
+      api.updateR1Settings.mockImplementationOnce(
+        (patch: Record<string, unknown>) =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                ...WITH_RULES,
+                ...patch,
+                integrity_rules: { ...DEFAULT_RULES, ...((patch.integrity_rules as object | undefined) ?? {}) },
+                updated_at: '2026-10-06T11:00:00.000Z',
+              });
+          }),
+      );
+      return () => release();
+    };
+
+    it('a main-form answer that started first does not undo checks saved since', async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await loaded();
+      setValue(capField(), '5000');
+      const releaseMain = holdNextPut();
+      await user.click(save());
+      await waitFor(() => expect(api.updateR1Settings).toHaveBeenCalledTimes(1));
+      const group = await openRule(user, 'Face not in view');
+      await user.click(within(group).getByRole('radio', { name: /Record only/ }));
+      await user.click(saveIntegrity());
+      await screen.findByText('Integrity checks saved.');
+      expect(rule('face_absent')).toHaveTextContent('Record only · Shown to reviewers · Calibrating');
+      // The main PUT reached the server before the checks did: its answer carries the old checks.
+      await act(async () => releaseMain());
+      await screen.findByText('Settings saved.');
+      expect(rule('face_absent')).toHaveTextContent('Record only · Shown to reviewers · Calibrating');
+      expect(within(group).getByRole('radio', { name: /Record only/ })).toBeChecked();
+      expect(saveIntegrity()).toBeDisabled();
+      expect(capField()).toHaveValue('5000');
+    });
+
+    it('a checks answer that started first does not undo the main form saved since', async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await loaded();
+      const group = await openRule(user, 'Face not in view');
+      await user.click(within(group).getByRole('radio', { name: /Record only/ }));
+      const releaseChecks = holdNextPut();
+      await user.click(saveIntegrity());
+      await waitFor(() => expect(api.updateR1Settings).toHaveBeenCalledTimes(1));
+      setValue(capField(), '5000');
+      await user.click(save());
+      await screen.findByText('Settings saved.');
+      // The checks PUT reached the server first: its answer carries the old monthly cap.
+      await act(async () => releaseChecks());
+      await screen.findByText('Integrity checks saved.');
+      expect(capField()).toHaveValue('5000');
+      expect(save()).toBeDisabled();
+      expect(rule('face_absent')).toHaveTextContent('Record only · Shown to reviewers · Calibrating');
+    });
   });
 
   it('discards its own edits only', async () => {

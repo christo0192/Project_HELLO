@@ -12,10 +12,15 @@
  *     it came, never dropped.
  *   - `candidate_unclear` has no line, so it can never be set to let Lexy speak, and has no speaking
  *     limits to edit.
- *   - The bounds are the watcher's own acceptance bounds (app/r1-watch `RULE_DEFAULTS`); the API decides
- *     in the end, and a refusal it names a field for is shown next to that field.
- *   - A share is shown and typed as a percentage and stored as a fraction (0.7 is 70%); a similarity score
- *     stays a score from 0 to 1.
+ *   - The bounds are the API's own (`THRESHOLD_BOUNDS` and `R1_INTEGRITY_RULE_BOUNDS` in
+ *     app/api/src/lib/r1/meet/integrity/rules.ts), whole numbers where it wants them, so a value this form
+ *     accepts the API accepts and the other way round (pinned by a test that walks both tables). The API
+ *     decides in the end, and a refusal it names a field for is shown next to that field.
+ *   - Only what the admin changed is checked: a stored value the API accepted never blocks a change to
+ *     another field or another rule.
+ *   - A share is shown and typed as a percentage and stored as a fraction (0.7 is 70%), converted by
+ *     moving the decimal point (8.5% is exactly 0.085, never a float division); a similarity score stays
+ *     a score from 0 to 1.
  */
 import { R1_INTEGRITY_RULE_IDS, isIntegrityRuleId } from './r1-integrity';
 import type { R1IntegrityRuleId } from './r1-integrity';
@@ -100,21 +105,27 @@ export interface IntegrityFieldSpec {
 
 type Bounds = readonly [min: number, max: number, defaultValue: number];
 
+/** Whole seconds, as the API's `SECONDS` (1 to 600, whole). */
 const seconds = (key: string, label: string, [min, max, defaultValue]: Bounds, unit = 'seconds'): IntegrityFieldSpec => ({
-  key: `t.${key}`, label, unit, kind: 'seconds', min, max, integer: false, defaultValue,
+  key: `t.${key}`, label, unit, kind: 'seconds', min, max, integer: true, defaultValue,
 });
-const percent = (key: string, label: string, [min, max, defaultValue]: Bounds, unit: string): IntegrityFieldSpec => ({
-  key: `t.${key}`, label, unit, kind: 'percent', min, max, integer: false, defaultValue,
+/** A share (the API's `RATIO`, 0 to 1), shown as 0% to 100%. */
+const percent = (key: string, label: string, defaultValue: number, unit: string): IntegrityFieldSpec => ({
+  key: `t.${key}`, label, unit, kind: 'percent', min: 0, max: 100, integer: false, defaultValue,
 });
-const count = (key: string, label: string, [min, max, defaultValue]: Bounds, unit: string): IntegrityFieldSpec => ({
-  key: `t.${key}`, label, unit, kind: 'count', min, max, integer: true, defaultValue,
+/** A whole count, as the API's `COUNT` (1 to 100, whole). */
+const count = (key: string, label: string, defaultValue: number, unit: string): IntegrityFieldSpec => ({
+  key: `t.${key}`, label, unit, kind: 'count', min: 1, max: 100, integer: true, defaultValue,
 });
-const degrees = (key: string, label: string, [min, max, defaultValue]: Bounds, unit = 'degrees'): IntegrityFieldSpec => ({
-  key: `t.${key}`, label, unit, kind: 'degrees', min, max, integer: false, defaultValue,
+/** Degrees, as the API's `DEGREES` (1 to 90, fractions allowed). */
+const degrees = (key: string, label: string, defaultValue: number, unit = 'degrees'): IntegrityFieldSpec => ({
+  key: `t.${key}`, label, unit, kind: 'degrees', min: 1, max: 90, integer: false, defaultValue,
 });
+/** Whole pixels, with the API's bounds for that field. */
 const pixels = (key: string, label: string, [min, max, defaultValue]: Bounds, unit: string): IntegrityFieldSpec => ({
   key: `t.${key}`, label, unit, kind: 'pixels', min, max, integer: true, defaultValue,
 });
+/** A similarity score (the API's `RATIO`, 0 to 1). */
 const score = (key: string, label: string, defaultValue: number): IntegrityFieldSpec => ({
   key: `t.${key}`, label, unit: 'similarity', kind: 'score', min: 0, max: 1, integer: false, defaultValue,
 });
@@ -135,59 +146,62 @@ const SPEAK_DEFAULTS: Readonly<Record<R1IntegrityRuleId, readonly [max: number, 
   other_participant_speech: [1, 600],
 };
 
-/** The speaking limits of a rule with a line. Lexy's own hard cap is 4 lines an interview, whatever these say. */
+/**
+ * The speaking limits of a rule with a line, with the API's `R1_INTEGRITY_RULE_BOUNDS` (whole numbers).
+ * Lexy's own hard cap is 4 lines an interview, whatever these say.
+ */
 export function integritySpeakFields(ruleId: R1IntegrityRuleId): readonly IntegrityFieldSpec[] {
   const [max, cooldown] = SPEAK_DEFAULTS[ruleId];
   return [
     { key: 'speak_after_s', label: 'Lexy may speak once it has lasted', unit: 'seconds', kind: 'seconds', min: 0, max: 600, integer: true, defaultValue: 0 },
-    { key: 'max_per_interview', label: 'Lexy speaks about this at most', unit: 'times per interview', kind: 'count', min: 0, max: 4, integer: true, defaultValue: max },
+    { key: 'max_per_interview', label: 'Lexy speaks about this at most', unit: 'times per interview', kind: 'count', min: 0, max: 10, integer: true, defaultValue: max },
     { key: 'cooldown_s', label: 'Time between her lines about this, at least', unit: 'seconds', kind: 'seconds', min: 0, max: 3600, integer: true, defaultValue: cooldown },
   ];
 }
 
 const SPEAK_KEYS: ReadonlySet<string> = new Set(['speak_after_s', 'max_per_interview', 'cooldown_s']);
 
-/** Each rule's thresholds, in plain words, with the watcher's bounds. */
+/** Each rule's thresholds, in plain words, with the API's bounds. */
 export const INTEGRITY_THRESHOLD_FIELDS: Readonly<Record<R1IntegrityRuleId, readonly IntegrityFieldSpec[]>> = {
   face_absent: [
     seconds('absent_s', 'Face missing for at least', [1, 600, 5]),
-    percent('absent_ratio', 'No face in at least', [50, 100, 90], '% of the frames'),
-    percent('min_frame_coverage', 'Only while video arrives at least', [10, 100, 70], '% of the time'),
+    percent('absent_ratio', 'No face in at least', 90, '% of the frames'),
+    percent('min_frame_coverage', 'Only while video arrives at least', 70, '% of the time'),
   ],
   faces_multiple: [
-    count('hits', 'Two or more faces in at least', [1, 60, 5], 'frames'),
-    count('window', 'Out of the last', [1, 60, 6], 'frames'),
-    percent('min_conf', 'Face detector confidence at least', [30, 99, 60], '%'),
-    percent('min_height_ratio', 'Each face at least', [1, 90, 6], '% of the frame height'),
+    count('hits', 'Two or more faces in at least', 5, 'frames'),
+    count('window', 'Out of the last', 6, 'frames'),
+    percent('min_conf', 'Face detector confidence at least', 60, '%'),
+    percent('min_height_ratio', 'Each face at least', 6, '% of the frame height'),
   ],
-  still_face_in_view: [seconds('still_s', 'Extra face unmoving for at least', [10, 3600, 60])],
+  still_face_in_view: [seconds('still_s', 'Extra face unmoving for at least', [1, 600, 60])],
   head_turned_while_speaking: [
-    degrees('yaw_deg', 'Turned to the side more than', [5, 89, 30]),
-    degrees('pitch_deg', 'Tilted up or down more than', [5, 89, 25]),
+    degrees('yaw_deg', 'Turned to the side more than', 30),
+    degrees('pitch_deg', 'Tilted up or down more than', 25),
     seconds('min_speech_s', 'Only answers of at least', [1, 600, 10]),
     seconds('min_turned_s', 'Turned for at least', [1, 600, 8]),
-    percent('min_ratio', 'Turned for at least', [5, 100, 60], '% of the time the face is in view'),
+    percent('min_ratio', 'Turned for at least', 60, '% of the time the face is in view'),
   ],
   eyes_away_while_speaking: [
-    percent('h_offset', 'Eyes off centre to the side by more than', [2, 100, 15], '% of the eye width'),
-    percent('v_offset', 'Eyes off centre up or down by more than', [2, 100, 12], '% of the eye width'),
+    percent('h_offset', 'Eyes off centre to the side by more than', 15, '% of the eye width'),
+    percent('v_offset', 'Eyes off centre up or down by more than', 12, '% of the eye width'),
     seconds('min_away_s', 'Away for at least', [1, 600, 8]),
-    percent('min_ratio', 'Away for at least', [5, 100, 50], '% of the time the eyes can be measured'),
-    degrees('max_head_deg', 'Only while the head is within', [1, 89, 20], 'degrees of its usual position'),
-    pixels('min_eye_px', 'Only when each eye is at least', [4, 1000, 20], 'pixels wide'),
+    percent('min_ratio', 'Away for at least', 50, '% of the time the eyes can be measured'),
+    degrees('max_head_deg', 'Only while the head is within', 20, 'degrees of its usual position'),
+    pixels('min_eye_px', 'Only when each eye is at least', [1, 1000, 20], 'pixels wide'),
   ],
   speech_without_lip_movement: [
     seconds('min_speech_s', 'Only answers of at least', [1, 600, 6]),
-    percent('max_lip_ratio', 'Lips moving in less than', [1, 100, 25], '% of the spoken time'),
-    pixels('min_face_px', 'Only when the face is at least', [10, 4000, 90], 'pixels tall'),
+    percent('max_lip_ratio', 'Lips moving in less than', 25, '% of the spoken time'),
+    pixels('min_face_px', 'Only when the face is at least', [1, 4000, 90], 'pixels tall'),
   ],
   voice_mismatch: [
     score('sim', 'Counts as different below', 0.3),
-    count('bad', 'Different in at least', [1, 100, 8], 'three-second stretches'),
-    count('window', 'Out of the last', [1, 100, 10], 'three-second stretches'),
-    count('clear', 'Ends after', [1, 100, 6], 'matching stretches'),
+    count('bad', 'Different in at least', 8, 'three-second stretches'),
+    count('window', 'Out of the last', 10, 'three-second stretches'),
+    count('clear', 'Ends after', 6, 'matching stretches'),
   ],
-  face_mismatch: [score('sim', 'Counts as different below', 0.3), count('bad', 'Different in', [1, 100, 4], 'checks in a row')],
+  face_mismatch: [score('sim', 'Counts as different below', 0.3), count('bad', 'Different in', 4, 'checks in a row')],
   identity_after_rejoin: [
     seconds('face_wait_s', 'Wait for a clear face for up to', [1, 600, 30]),
     seconds('voice_speech_s', 'Compare the voice over the first', [1, 600, 15], 'seconds of speech'),
@@ -195,9 +209,9 @@ export const INTEGRITY_THRESHOLD_FIELDS: Readonly<Record<R1IntegrityRuleId, read
   candidate_unclear: [],
   participant_joined: [],
   other_participant_speech: [
-    seconds('min_speech_s', 'Another participant speaks for at least', [0.5, 600, 5]),
-    seconds('window_s', 'Within', [5, 3600, 60]),
-    seconds('quiet_s', 'Ends after', [1, 3600, 30], 'seconds of quiet'),
+    seconds('min_speech_s', 'Another participant speaks for at least', [1, 600, 5]),
+    seconds('window_s', 'Within', [1, 600, 60]),
+    seconds('quiet_s', 'Ends after', [1, 600, 30], 'seconds of quiet'),
   ],
 };
 
@@ -295,19 +309,33 @@ export interface IntegrityRuleDraft {
 
 export type IntegrityDrafts = Readonly<Partial<Record<R1IntegrityRuleId, IntegrityRuleDraft>>>;
 
-/** A stored number as the field shows it: a fraction as its percentage, without float noise. */
-function shownValue(spec: IntegrityFieldSpec, stored: number): string {
-  const value = spec.kind === 'percent' ? stored * 100 : stored;
-  return String(Number(value.toFixed(spec.kind === 'percent' ? 2 : 4)));
+const DECIMAL = /^\d+(\.\d+)?$/;
+
+/** A plain decimal with its point moved `places` to the left ("8.5", 2 -> "0.085"), as text. */
+function shiftLeft(text: string, places: number): string {
+  const [whole, fraction = ''] = text.split('.');
+  const digits = `${whole}${fraction}`;
+  const point = whole.length - places;
+  return point <= 0 ? `0.${'0'.repeat(-point)}${digits}` : `${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
-/** A typed value as it is stored, or null when it is not a number. */
+/** A stored number as the field shows it: a fraction as its percentage, its decimal point moved exactly. */
+function shownValue(spec: IntegrityFieldSpec, stored: number): string {
+  if (spec.kind !== 'percent') return String(stored);
+  const text = String(stored);
+  // An exponent ("1e-7") is not a plain decimal: rounded instead, far below what anyone types.
+  if (!DECIMAL.test(text)) return String(Number((stored * 100).toFixed(6)));
+  const [whole, fraction = ''] = text.split('.');
+  const padded = fraction.padEnd(2, '0');
+  return String(Number(`${whole}${padded.slice(0, 2)}.${padded.slice(2) || '0'}`));
+}
+
+/** A typed value as it is stored, or null when it is not a plain number. A percentage moves exactly. */
 function storedValue(spec: IntegrityFieldSpec, typed: string): number | null {
   const text = typed.trim();
-  if (!/^\d+(\.\d+)?$/.test(text)) return null;
-  const value = Number(text);
-  if (!Number.isFinite(value)) return null;
-  return spec.kind === 'percent' ? Number((value / 100).toFixed(6)) : value;
+  if (!DECIMAL.test(text)) return null;
+  const value = Number(spec.kind === 'percent' ? shiftLeft(text, 2) : text);
+  return Number.isFinite(value) ? value : null;
 }
 
 function storedOf(setting: IntegrityRuleSetting, key: string): number | undefined {
@@ -380,27 +408,36 @@ const PART_OF_WINDOW: Readonly<Partial<Record<R1IntegrityRuleId, readonly [strin
   voice_mismatch: ['t.bad', 't.window'],
 };
 
-/** Why each field cannot be saved, by field key; empty when the rule can be. */
-export function validateRuleDraft(ruleId: R1IntegrityRuleId, draft: IntegrityRuleDraft): IntegrityFieldErrors {
+/**
+ * Why each field cannot be saved, by field key; empty when the rule can be. Given the stored setting, only
+ * fields the admin changed are checked: a stored value never blocks a change to something else (S2).
+ */
+export function validateRuleDraft(ruleId: R1IntegrityRuleId, draft: IntegrityRuleDraft, setting?: IntegrityRuleSetting): IntegrityFieldErrors {
   const errors: Record<string, string> = {};
-  for (const spec of integrityFieldsOf(ruleId)) {
-    const typed = draft.values[spec.key];
-    if (typed === undefined) continue;
-    const text = typed.trim();
-    const shown = /^\d+(\.\d+)?$/.test(text) ? Number(text) : Number.NaN;
+  const specs = integrityFieldsOf(ruleId);
+  const changed = (spec: IntegrityFieldSpec | undefined): boolean => {
+    const typed = spec === undefined ? undefined : draft.values[spec.key];
+    if (spec === undefined || typed === undefined) return false;
+    return setting === undefined || !sameAsStored(spec, storedOf(setting, spec.key), typed);
+  };
+  for (const spec of specs) {
+    if (!changed(spec)) continue;
+    const text = (draft.values[spec.key] ?? '').trim();
+    const shown = DECIMAL.test(text) ? Number(text) : Number.NaN;
     if (!Number.isFinite(shown) || shown < spec.min || shown > spec.max) {
       errors[spec.key] = spec.kind === 'score' ? `Enter a score from ${spec.min} to ${spec.max}.` : `Enter a number from ${integrityBoundsText(spec)}.`;
     } else if (spec.integer && !Number.isInteger(shown)) {
       errors[spec.key] = 'Enter a whole number.';
     }
   }
-  // A count out of a window cannot be more than the window.
+  // A count out of a window cannot be more than the window: checked when either of the two was changed.
   const pair = PART_OF_WINDOW[ruleId];
   if (pair) {
     const [part, whole] = pair;
+    const touched = changed(specs.find((spec) => spec.key === part)) || changed(specs.find((spec) => spec.key === whole));
     const a = Number(draft.values[part]);
     const b = Number(draft.values[whole]);
-    if (!errors[part] && !errors[whole] && Number.isFinite(a) && Number.isFinite(b) && a > b) {
+    if (touched && !errors[part] && !errors[whole] && Number.isFinite(a) && Number.isFinite(b) && a > b) {
       errors[part] = 'Cannot be more than the number it is out of.';
     }
   }
@@ -450,13 +487,29 @@ export function integrityRulesPatch(drafts: IntegrityDrafts, read: IntegrityRule
   return patch;
 }
 
-/** The rules this save would newly let Lexy speak about: each needs a confirmation first. */
+/**
+ * Whether a rule lets Lexy speak: on, set to speak, and allowed at least one line an interview. A cap that
+ * cannot be read counts as speaking, so a confirmation is never skipped by a typo.
+ */
+function speaks(enabled: boolean, action: IntegrityAction, maxPerInterview: number | null): boolean {
+  return enabled && action === 'record_and_speak' && (maxPerInterview === null || maxPerInterview > 0);
+}
+
+/**
+ * The rules that will speak after this save and did not before (S3): set to speak, switched back on while
+ * set to speak, or a cap raised from 0. Each needs a confirmation first.
+ */
 export function rulesTurningToSpeak(drafts: IntegrityDrafts, read: IntegrityRulesRead): R1IntegrityRuleId[] {
   if (read.state !== 'ready') return [];
   return R1_INTEGRITY_RULE_IDS.filter((id) => {
     const rule = read.rules[id];
     const draft = drafts[id];
-    return rule.state === 'ok' && draft !== undefined && ruleCanSpeak(id) && rule.setting.action !== 'record_and_speak' && draft.action === 'record_and_speak';
+    if (rule.state !== 'ok' || draft === undefined || !ruleCanSpeak(id)) return false;
+    const { setting } = rule;
+    const typed = draft.values.max_per_interview;
+    const maxSpec = integritySpeakFields(id).find((spec) => spec.key === 'max_per_interview');
+    const after = typed === undefined || maxSpec === undefined ? setting.max_per_interview : storedValue(maxSpec, typed);
+    return speaks(draft.enabled, draft.action, after) && !speaks(setting.enabled, setting.action, setting.max_per_interview);
   });
 }
 

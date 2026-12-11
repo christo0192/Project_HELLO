@@ -3,6 +3,8 @@
  * shows shares as percentages; the patch carries only the rules that changed, each whole; the bounds and
  * the confirmation rule are pinned.
  */
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { R1_INTEGRITY_RULE_IDS } from './r1-integrity';
 import type { R1IntegrityRuleId } from './r1-integrity';
@@ -18,6 +20,7 @@ import {
   integrityHintText,
   integrityRuleSummary,
   integrityRulesPatch,
+  integritySpeakFields,
   readIntegrityRules,
   ruleCanSpeak,
   ruleDraftChanged,
@@ -26,6 +29,8 @@ import {
 } from './r1-integrity-rules';
 import type { IntegrityDrafts, IntegrityRuleDraft } from './r1-integrity-rules';
 import { DEFAULT_RULES } from '../test/integrity-fixtures';
+import { API_RULE_BOUNDS, API_RULES_FILE, API_THRESHOLD_BOUNDS } from '../test/integrity-api-bounds';
+import type { ApiBound } from '../test/integrity-api-bounds';
 
 const ready = (over: Record<string, unknown> = {}) => {
   const read = readIntegrityRules({ ...DEFAULT_RULES, ...over });
@@ -103,6 +108,22 @@ describe('the draft', () => {
     expect(Object.keys(draftFromRule('face_absent', okRule(read, 'face_absent').setting).values)).not.toContain('t.absent_ratio');
   });
 
+  it('moves a percentage’s decimal point exactly, both ways', () => {
+    const read = ready({ face_absent: { ...DEFAULT_RULES.face_absent, thresholds: { absent_s: 5, min_frame_coverage: 0.1234567, absent_ratio: 0.0007 } } });
+    const drafts = draftsFromRead(read) as Record<R1IntegrityRuleId, IntegrityRuleDraft>;
+    // Shown exactly as stored, never rounded to two places.
+    expect(drafts.face_absent.values['t.min_frame_coverage']).toBe('12.34567');
+    expect(drafts.face_absent.values['t.absent_ratio']).toBe('0.07');
+    // Typed values are stored with the point moved, not divided: 0.07 / 100 is 0.0007000000000000001.
+    const typed = (values: Record<string, string>) =>
+      integrityRulesPatch({ ...drafts, face_absent: { ...drafts.face_absent, values: { ...drafts.face_absent.values, ...values } } }, read).face_absent
+        ?.thresholds as Record<string, number>;
+    expect(typed({ 't.absent_ratio': '0.14' }).absent_ratio).toBe(0.0014);
+    expect(typed({ 't.absent_ratio': '8.5', 't.min_frame_coverage': '12.345678' })).toEqual({ absent_s: 5, absent_ratio: 0.085, min_frame_coverage: 0.12345678 });
+    expect(typed({ 't.absent_ratio': '100' }).absent_ratio).toBe(1);
+    expect(typed({ 't.absent_ratio': '0' }).absent_ratio).toBe(0);
+  });
+
   it('knows when a rule changed, without float noise', () => {
     const read = ready();
     const setting = okRule(read, 'face_absent').setting;
@@ -131,9 +152,10 @@ describe('the bounds', () => {
   it('writes bounds and defaults in words', () => {
     const [absent, ratio] = INTEGRITY_THRESHOLD_FIELDS.face_absent;
     expect(integrityHintText(absent)).toBe('1 to 600 seconds. Default 5 seconds.');
-    expect(integrityHintText(ratio)).toBe('50% to 100% of the frames. Default 90% of the frames.');
+    expect(integrityHintText(ratio)).toBe('0% to 100% of the frames. Default 90% of the frames.');
     expect(integrityHintText(INTEGRITY_THRESHOLD_FIELDS.voice_mismatch[0])).toBe('A similarity score from 0 to 1. Default 0.3.');
-    expect(integrityBoundsText(INTEGRITY_THRESHOLD_FIELDS.faces_multiple[2])).toBe('30% to 99%');
+    expect(integrityBoundsText(INTEGRITY_THRESHOLD_FIELDS.faces_multiple[2])).toBe('0% to 100%');
+    expect(integrityHintText(integritySpeakFields('face_absent')[1])).toBe('0 to 10 times per interview. Default 2 times per interview.');
   });
 
   it('refuses out of range, text and fractions of a count, beside the field', () => {
@@ -141,15 +163,41 @@ describe('the bounds', () => {
     const base = draftFromRule('faces_multiple', okRule(read, 'faces_multiple').setting);
     const errors = validateRuleDraft('faces_multiple', {
       ...base,
-      values: { ...base.values, 't.min_conf': '100', 't.hits': '2.5', max_per_interview: '9', cooldown_s: 'soon' },
+      values: { ...base.values, 't.min_conf': '100.5', 't.hits': '2.5', max_per_interview: '11', cooldown_s: 'soon', speak_after_s: '1.5' },
     });
     expect(errors).toEqual({
-      't.min_conf': 'Enter a number from 30% to 99%.',
+      't.min_conf': 'Enter a number from 0% to 100%.',
       't.hits': 'Enter a whole number.',
-      max_per_interview: 'Enter a number from 0 to 4 times per interview.',
+      max_per_interview: 'Enter a number from 0 to 10 times per interview.',
       cooldown_s: 'Enter a number from 0 to 3600 seconds.',
+      speak_after_s: 'Enter a whole number.',
     });
     expect(validateRuleDraft('faces_multiple', base)).toEqual({});
+  });
+
+  it('checks only what the admin changed: a stored value never blocks another change (S2)', () => {
+    // Values stored before the bounds were what they are now: out of today's bounds, and left alone.
+    const read = ready({
+      face_absent: { ...DEFAULT_RULES.face_absent, max_per_interview: 12, thresholds: { absent_s: 2.5, min_frame_coverage: 0.7, absent_ratio: 0.9 } },
+      faces_multiple: { ...DEFAULT_RULES.faces_multiple, thresholds: { min_conf: 0.6, min_height_ratio: 0.06, hits: 7, window: 6 } },
+    });
+    const face = okRule(read, 'face_absent').setting;
+    const base = draftFromRule('face_absent', face);
+    expect(validateRuleDraft('face_absent', { ...base, values: { ...base.values, cooldown_s: '240' } }, face)).toEqual({});
+    expect(validateRuleDraft('face_absent', { ...base, enabled: false }, face)).toEqual({});
+    // Typed again as it was: still not a change. Changed: checked.
+    expect(validateRuleDraft('face_absent', { ...base, values: { ...base.values, 't.absent_s': '2.50' } }, face)).toEqual({});
+    expect(validateRuleDraft('face_absent', { ...base, values: { ...base.values, 't.absent_s': '3.5' } }, face)).toEqual({ 't.absent_s': 'Enter a whole number.' });
+    expect(validateRuleDraft('face_absent', { ...base, values: { ...base.values, max_per_interview: '11' } }, face)).toEqual({
+      max_per_interview: 'Enter a number from 0 to 10 times per interview.',
+    });
+    // A stored pair out of order is left alone until one of the two is changed.
+    const multi = okRule(read, 'faces_multiple').setting;
+    const pair = draftFromRule('faces_multiple', multi);
+    expect(validateRuleDraft('faces_multiple', { ...pair, values: { ...pair.values, 't.min_conf': '70' } }, multi)).toEqual({});
+    expect(validateRuleDraft('faces_multiple', { ...pair, values: { ...pair.values, 't.window': '5' } }, multi)).toEqual({
+      't.hits': 'Cannot be more than the number it is out of.',
+    });
   });
 
   it('never lets a count be more than the window it is out of', () => {
@@ -217,6 +265,32 @@ describe('the partial PUT', () => {
     expect(rulesTurningToSpeak(edited, read)).toEqual(['head_turned_while_speaking']);
     expect(rulesTurningToSpeak(drafts, read)).toEqual([]);
   });
+
+  it('names a rule that speaks after the save and did not before, however it gets there (S3)', () => {
+    const read = ready({
+      // Set to speak but off, and set to speak with a cap of 0: neither speaks today.
+      face_absent: { ...DEFAULT_RULES.face_absent, enabled: false },
+      faces_multiple: { ...DEFAULT_RULES.faces_multiple, max_per_interview: 0 },
+    });
+    const drafts = draftsFromRead(read) as Record<R1IntegrityRuleId, IntegrityRuleDraft>;
+    const on = { ...drafts.face_absent, enabled: true };
+    const raised = { ...drafts.faces_multiple, values: { ...drafts.faces_multiple.values, max_per_interview: '1' } };
+    expect(rulesTurningToSpeak({ ...drafts, face_absent: on }, read)).toEqual(['face_absent']);
+    expect(rulesTurningToSpeak({ ...drafts, faces_multiple: raised }, read)).toEqual(['faces_multiple']);
+    // A cap that cannot be read counts as speaking: the confirmation is never skipped by a typo.
+    expect(rulesTurningToSpeak({ ...drafts, faces_multiple: { ...raised, values: { ...raised.values, max_per_interview: 'x' } } }, read)).toEqual(['faces_multiple']);
+    // Switched on to speak with a cap of 0, or set to speak while off: still silent, so no confirmation.
+    const silent = {
+      ...drafts,
+      face_absent: { ...on, values: { ...on.values, max_per_interview: '0' } },
+      head_turned_while_speaking: { ...drafts.head_turned_while_speaking, enabled: false, action: 'record_and_speak' as const },
+    };
+    expect(rulesTurningToSpeak(silent, read)).toEqual([]);
+    // Already speaking and turned down: nothing new.
+    const speaking = ready();
+    const quiet = draftsFromRead(speaking) as Record<R1IntegrityRuleId, IntegrityRuleDraft>;
+    expect(rulesTurningToSpeak({ ...quiet, face_absent: { ...quiet.face_absent, values: { ...quiet.face_absent.values, max_per_interview: '1' } } }, speaking)).toEqual([]);
+  });
 });
 
 describe('words', () => {
@@ -243,5 +317,92 @@ describe('words', () => {
     expect(integrityRuleSummary('face_absent', drafts.face_absent)).toBe('Record and let Lexy speak · Shown to reviewers · Calibrating');
     expect(integrityRuleSummary('eyes_away_while_speaking', drafts.eyes_away_while_speaking)).toBe('Record only · Hidden from reviewers · Calibrating');
     expect(integrityRuleSummary('face_absent', { ...drafts.face_absent, enabled: false })).toBe('Off');
+  });
+});
+
+/* ── S2: the web's bounds are the API's, field by field ─────────────── */
+
+/** Reads the API's bounds out of its source text: the named bounds, `THRESHOLD_BOUNDS` and the speaking limits. */
+function parseApiBounds(text: string) {
+  const named = new Map<string, ApiBound>();
+  for (const m of text.matchAll(/const (\w+): Bound = \{ min: ([\d.]+), max: ([\d.]+)(, int: true)? \};/g)) {
+    named.set(m[1], { min: Number(m[2]), max: Number(m[3]), int: m[4] !== undefined });
+  }
+  const start = text.indexOf('const THRESHOLD_BOUNDS');
+  const block = text.slice(start, text.indexOf('});', start));
+  const thresholds: Record<string, Record<string, ApiBound>> = {};
+  for (const id of R1_INTEGRITY_RULE_IDS) {
+    const open = block.indexOf(`${id}: {`);
+    if (open < 0) continue;
+    let depth = 0;
+    let end = open + id.length + 2;
+    for (; end < block.length; end += 1) {
+      if (block[end] === '{') depth += 1;
+      if (block[end] === '}' && --depth === 0) break;
+    }
+    const body = block.slice(open + id.length + 3, end);
+    thresholds[id] = {};
+    for (const m of body.matchAll(/(\w+): (?:\{ min: ([\d.]+), max: ([\d.]+)(, int: true)? \}|([A-Z]+))/g)) {
+      thresholds[id][m[1]] = m[5] !== undefined ? named.get(m[5])! : { min: Number(m[2]), max: Number(m[3]), int: m[4] !== undefined };
+    }
+  }
+  const ruleStart = text.indexOf('R1_INTEGRITY_RULE_BOUNDS = Object.freeze({');
+  const ruleBlock = text.slice(ruleStart, text.indexOf('});', ruleStart));
+  const rules: Record<string, ApiBound> = {};
+  for (const m of ruleBlock.matchAll(/(\w+): \{ min: (\d+), max: (\d+) \}/g)) {
+    // Each speaking limit is checked with wholeNumber(...).
+    const whole = text.includes(`wholeNumber(R1_INTEGRITY_RULE_BOUNDS.${m[1]}.min, R1_INTEGRITY_RULE_BOUNDS.${m[1]}.max)`);
+    rules[m[1]] = { min: Number(m[2]), max: Number(m[3]), int: whole };
+  }
+  return { thresholds, rules };
+}
+
+/** The count-out-of-a-window pairs, each probed with the other end set wide. */
+const PAIRS: Partial<Record<R1IntegrityRuleId, Record<string, Record<string, string>>>> = {
+  faces_multiple: { 't.hits': { 't.window': '100' }, 't.window': { 't.hits': '1' } },
+  voice_mismatch: { 't.bad': { 't.window': '100' }, 't.window': { 't.bad': '1' } },
+};
+
+/** Whether the API accepts a value for a field with this bound. */
+const apiAccepts = (bound: ApiBound, value: number) => Number.isFinite(value) && value >= bound.min && value <= bound.max && (!bound.int || Number.isInteger(value));
+
+describe('the bounds are the API’s (S2)', () => {
+  const apiFile = resolve(process.cwd(), API_RULES_FILE);
+
+  it.skipIf(!existsSync(apiFile))('pins the API file’s values exactly', () => {
+    const parsed = parseApiBounds(readFileSync(apiFile, 'utf8'));
+    expect(parsed.thresholds).toEqual(API_THRESHOLD_BOUNDS);
+    expect(parsed.rules).toEqual(API_RULE_BOUNDS);
+  });
+
+  it('has a field for every threshold key the API knows, and none it does not', () => {
+    for (const id of R1_INTEGRITY_RULE_IDS) {
+      expect(INTEGRITY_THRESHOLD_FIELDS[id].map((spec) => spec.key.slice(2)).sort(), id).toEqual(Object.keys(API_THRESHOLD_BOUNDS[id]).sort());
+    }
+  });
+
+  it('accepts exactly what the API accepts, for every field of every rule', () => {
+    for (const id of R1_INTEGRITY_RULE_IDS) {
+      const setting = okRule(ready(), id).setting;
+      const base = draftFromRule(id, setting);
+      for (const spec of integrityFieldsOf(id)) {
+        const bound = spec.key.startsWith('t.') ? API_THRESHOLD_BOUNDS[id][spec.key.slice(2)] : API_RULE_BOUNDS[spec.key as keyof typeof API_RULE_BOUNDS];
+        expect(bound, `${id} ${spec.key}`).toBeDefined();
+        const scale = spec.kind === 'percent' ? 100 : 1;
+        // The shown bounds are the API's, scaled for a percentage; whole where the API wants whole.
+        expect([spec.min, spec.max, spec.integer], `${id} ${spec.key}`).toEqual([bound.min * scale, bound.max * scale, bound.int]);
+        // And at and around each edge, the form and the API agree on every value.
+        const probes = [bound.min, bound.max, bound.min + 0.5, bound.max - 0.5, bound.max + 1, bound.max + 0.5, (bound.min + bound.max) / 2 + 0.25];
+        if (bound.min > 0) probes.push(bound.min - 0.5, bound.min - 1);
+        for (const value of probes) {
+          // Typed as the form shows it; a stored fraction shown as a percentage.
+          const typed = String(Number((value * scale).toFixed(6)));
+          // A count out of a window is probed with its partner out of the way (the pair is its own check).
+          const partner = PAIRS[id]?.[spec.key];
+          const errors = validateRuleDraft(id, { ...base, values: { ...base.values, ...partner, [spec.key]: typed } }, setting);
+          expect(errors[spec.key] === undefined, `${id} ${spec.key} = ${typed}`).toBe(apiAccepts(bound, value));
+        }
+      }
+    }
   });
 });

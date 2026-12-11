@@ -16,7 +16,7 @@
  *    page cannot read is listed but cannot be changed.
  *  - Every change is audited server-side, as every other R1 setting is.
  */
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, ApiError } from '../../api';
 import { Button, Field, GlassPanel, InlineNotice, SectionHeader, Switch, TextField } from '../design';
@@ -61,13 +61,15 @@ type RuleErrors = Readonly<Partial<Record<R1IntegrityRuleId, Readonly<Record<str
 
 export interface IntegrityRulesSectionProps {
   saved: R1SettingsResponse;
+  /** A save starts: the page answers with its place in the order of saves, handed back with the answer. */
+  onSaveStart?: () => number;
   /** The PUT's answer: the page keeps it and rebases its own form onto it. */
-  onSaved: (next: R1SettingsResponse) => void;
+  onSaved: (next: R1SettingsResponse, started: number) => void;
   /** Says a result in the page's status line. */
   onNotice: (text: string | null) => void;
 }
 
-export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRulesSectionProps) {
+export function IntegrityRulesSection({ saved, onSaveStart, onSaved, onNotice }: IntegrityRulesSectionProps) {
   const uid = useId().replace(/:/g, '');
   const read = useMemo(() => readIntegrityRules(saved.integrity_rules), [saved.integrity_rules]);
   // Only what the admin changed; every other rule reads straight from what is saved.
@@ -78,6 +80,15 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<R1IntegrityRuleId[] | null>(null);
   const confirmRef = useRef<HTMLDivElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const saveRef = useRef<HTMLButtonElement | null>(null);
+  // Where focus goes once a press has redrawn the section (S6): its Save, or the section after a save.
+  const [focusTo, setFocusTo] = useState<'save' | 'section' | null>(null);
+  useEffect(() => {
+    if (focusTo === null || saving) return;
+    (focusTo === 'save' ? saveRef.current : sectionRef.current)?.focus({ preventScroll: focusTo === 'section' });
+    setFocusTo(null);
+  }, [focusTo, saving]);
 
   const headingId = `r1-integrity-${uid}`;
 
@@ -144,15 +155,17 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
   }
 
   async function persist() {
+    const started = onSaveStart?.() ?? 0;
     setSaving(true);
     setSaveError(null);
     onNotice(null);
     try {
       const next = await api.updateR1Settings({ integrity_rules: patch });
-      onSaved(next);
+      onSaved(next, started);
       setEdits({});
       setErrors({});
       setConfirming(null);
+      setFocusTo('section');
       onNotice('Integrity checks saved.');
     } catch (failure) {
       setConfirming(null);
@@ -165,14 +178,21 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
         }));
         setSaveError(`The server did not accept a value in ${INTEGRITY_RULE_NAMES[where.ruleId]}. Nothing was changed.`);
         if (where.key) showError(where.ruleId, where.key);
-        else setOpen((current) => new Set([...current, where.ruleId]));
+        else {
+          setOpen((current) => new Set([...current, where.ruleId]));
+          setFocusTo('save');
+        }
       } else {
+        setFocusTo('save');
         setSaveError(
           failure instanceof ApiError && failure.status === 400
             ? 'The server rejected those values. Check the numbers against their limits. Nothing was changed.'
             : failure instanceof ApiError && failure.status === 403
               ? 'Only an admin can change R1 settings.'
-              : 'The integrity checks could not be saved. Nothing was changed; try again.',
+              : failure instanceof ApiError && failure.status >= 400 && failure.status < 500
+                ? 'The integrity checks could not be saved. Nothing was changed; try again.'
+                : // A server error or no answer may follow a save that was recorded: never "Nothing was changed".
+                  'The save could not be confirmed, so the integrity checks may or may not have been saved. Reload the page to see what is saved before trying again.',
         );
       }
     } finally {
@@ -187,8 +207,10 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
     let first: [R1IntegrityRuleId, string] | null = null;
     for (const id of R1_INTEGRITY_RULE_IDS) {
       const draft = edits[id];
-      if (!draft) continue;
-      const own = validateRuleDraft(id, draft);
+      const rule = read.state === 'ready' ? read.rules[id] : undefined;
+      if (!draft || rule?.state !== 'ok') continue;
+      // Only what was changed is checked: a stored value never blocks an unrelated change.
+      const own = validateRuleDraft(id, draft, rule.setting);
       if (Object.keys(own).length > 0) {
         found[id] = own;
         if (!first) {
@@ -219,7 +241,7 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
   const names = (ids: readonly R1IntegrityRuleId[]) => ids.map((id) => INTEGRITY_RULE_NAMES[id]).join(', ');
 
   return (
-    <GlassPanel as="section" aria-labelledby={headingId} data-integrity-section="">
+    <GlassPanel ref={sectionRef} tabIndex={-1} as="section" aria-labelledby={headingId} data-integrity-section="">
       <SectionHeader id={headingId} level={2} title="Integrity checks" description={DESCRIPTION} />
       <form onSubmit={submit} noValidate aria-label="Integrity checks" className="mt-4 space-y-4">
         <ul className="divide-y divide-line border-y border-line">
@@ -394,7 +416,16 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
               <Button type="button" variant="primary" size="lg" loading={saving} onClick={() => void persist()}>
                 Confirm and save
               </Button>
-              <Button type="button" variant="secondary" size="lg" disabled={saving} onClick={() => setConfirming(null)}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                disabled={saving}
+                onClick={() => {
+                  setConfirming(null);
+                  setFocusTo('save');
+                }}
+              >
                 Keep editing
               </Button>
             </div>
@@ -402,7 +433,7 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
         )}
 
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" variant="primary" size="lg" disabled={!dirty || saving || confirming !== null}>
+          <Button ref={saveRef} type="submit" variant="primary" size="lg" disabled={!dirty || saving || confirming !== null}>
             Save integrity checks
           </Button>
           <Button
