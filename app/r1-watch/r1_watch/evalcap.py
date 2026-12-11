@@ -230,8 +230,9 @@ class EvalStore:
             if _folder_key(name) == key:
                 shutil.rmtree(os.path.join(self.root, name), ignore_errors=True)
                 removed += 1
+        used = self._measure()  # task B4: the walk runs outside the lock every frame's reserve takes
         with self._lock:
-            self._used = self._measure()
+            self._used = used
         return removed
 
     def _measure(self) -> int:
@@ -308,8 +309,9 @@ class EvalStore:
                     except OSError:
                         continue
                 removed += 1
+        used = self._measure()  # task B4: the walk runs outside the lock every frame's reserve takes
         with self._lock:
-            self._used = self._measure()
+            self._used = used
         return removed
 
 

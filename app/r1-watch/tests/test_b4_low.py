@@ -181,3 +181,43 @@ def test_low_no_capture_while_the_candidate_is_unclear() -> None:
     assert pipe.tracker.candidate_id == 101
     assert rec.writes and set(rec.writes) == {101}
     pipe.finish()
+
+
+# ── step 3: the evaluation store never holds its lock across a disk walk ──────
+
+
+def test_s3_eval_sweep_does_not_block_the_calls_writing_frames(tmp_path: Path) -> None:
+    import threading
+
+    from r1_watch.evalcap import EvalStore
+    from r1_watch.testing import default_bind
+
+    store = EvalStore(str(tmp_path / "eval"), call_bytes=10**9, total_bytes=10**9, min_free_bytes=0, encode=lambda f: b"x")
+    writer = store.open(__import__("dataclasses").replace(default_bind(), capture=True))
+    assert writer is not None
+    walking = threading.Event()
+    release = threading.Event()
+    real = store._measure
+
+    def slow_measure() -> int:
+        walking.set()
+        release.wait(5)
+        return real()
+
+    store._measure = slow_measure  # type: ignore[method-assign]
+    sweeper = threading.Thread(target=store.sweep)
+    sweeper.start()
+    assert walking.wait(5)
+    took = {}
+
+    def reserve() -> None:
+        took["ok"] = store.reserve(writer, 10)
+
+    t = threading.Thread(target=reserve)
+    t.start()
+    t.join(1.0)
+    alive = t.is_alive()
+    release.set()
+    sweeper.join(5)
+    t.join(5)
+    assert not alive and took["ok"]  # a call's frame was not held up by the walk
