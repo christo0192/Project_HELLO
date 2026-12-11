@@ -129,6 +129,9 @@ describe('0140 shape', () => {
       // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
       // it touches nothing this test pins.
       '0173_r1_integrity_data.sql',
+      // 0180_ashby_reconcile_recovery.sql (M045 S1) adds reconcile state columns to ashby_sync_checkpoints
+      // and five reconcile functions; it touches nothing this test pins.
+      '0180_ashby_reconcile_recovery.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

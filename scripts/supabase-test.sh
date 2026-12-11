@@ -877,6 +877,22 @@ fi
 log 'M035: PASS — R1 Meet public booking rehearsal ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# M045 S1: Ashby reconcile recovery (migration *_ashby_reconcile_recovery):
+# receipt states against the receipt RPC's own re-drive decision, the
+# blocked back-off, the token-resync loop guard and the stall episode.
+# One rolled-back transaction.
+# =====================================================================
+log 'M045 S1: Ashby reconcile recovery assertions...'
+docker cp app/supabase/tests/ashby_reconcile_recovery_assert.sql "$SUPABASE_DB_CONTAINER:/tmp/ashby_reconcile_recovery_assert.sql"
+docker exec "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  -f /tmp/ashby_reconcile_recovery_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: M045 S1 Ashby reconcile recovery assertions FAILED.'
+  exit 1
+fi
+log 'M045 S1: PASS — Ashby reconcile recovery assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
