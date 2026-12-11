@@ -7,8 +7,13 @@
  * The contract as the API builds it (routes/candidate-list.ts, routes/dashboard.ts, routes/r1.ts):
  *   - every route answers 404 `{ error: 'not_found' }` unless `db.me.serverCandidateList` is true
  *     (the switch), or while `serverListOf(db).off` is set (the API switched back mid-session);
- *   - an unknown key (the rubric filter's `rubric` among them) answers 422 `unsupported_filter`
- *     before anything else is checked; so does a key named in `serverListOf(db).unsupported`;
+ *   - an unknown key answers 422 `unsupported_filter` with `keys` (sorted) before anything else is
+ *     checked; so does a key named in `serverListOf(db).unsupported`; `rubric_group` is known on facets
+ *     only (`0` skips the group, `1` or absent counts it, anything else a 400); an API before 0194
+ *     (`noRubricCounts`) knows neither `rubric` nor `rubric_group` and leaves `rubric` out of facets;
+ *   - `rubric` over 2,048 characters is a 400; the first 50 choices are kept; a tick on a metric the
+ *     agent does not offer in the scope (a retired one nobody there rated) is ignored;
+ *   - a failed counts read is 503 `service_unavailable` (`rubricReadFails`);
  *   - a request carrying search text (`q`) is a POST with the keys in a JSON body, and a GET with `q`
  *     is a 400; a repeated key is a 400; `role` must be a UUID;
  *   - a page number at or past row 2,000 answers `capped` with `total: null`;
@@ -214,6 +219,8 @@ function paramsOf(req: Req, routeKeys: readonly string[] = [], known: readonly s
 function refused(db: Dataset, params: URLSearchParams): Res | null {
   const role = params.get('role');
   if (role && role.trim() !== '' && !UUID.test(role.trim())) return invalid('Query parameter validation failed');
+  // The API's bound on the rubric value (S10b): over 2,048 characters is a 400.
+  if ((params.get('rubric') ?? '').length > 2048) return invalid('Query parameter validation failed');
   const keys = (serverListOf(db).unsupported ?? []).filter((key) => params.has(key));
   return keys.length > 0 ? { status: 422, json: { error: 'unsupported_filter', keys } } : null;
 }
@@ -229,20 +236,23 @@ function listOf(db: Dataset, rows: Rows, metricsOf: Metrics, params: URLSearchPa
   const jobRole = filters.jobId ? db.ashby.mappings.find((m) => m.id === filters.jobId)?.roleId || null : null;
   const metrics = jobRole ? metricsOf(db, jobRole) : [];
   const scope = jobRole && metrics.length > 0 ? rubricScopeOf(jobRole, metrics) : null;
-  const ticks = scope ? pruneRubricSelection(parseRubricParam(params.get('rubric')), metrics) : [];
-  const rubricOk = (c: Candidate) => matchesRubricFilter(c, ticks, scope);
   const roleById = new Map<string, FilterableRole>();
   const jobScoped = filters.jobId ? raw.filter((c) => c.ashby_job_id === filters.jobId) : raw;
   const candidates = filters.jobState
     ? jobScoped.filter((c) => candidateMatchesJobState(c, filters.jobState!, true, roleById))
     : jobScoped;
+  // The ticks applied (0194 candidate_list_rubric_resolve): the first 50 choices, only on metrics the
+  // agent OFFERS in this scope (owner, role, job, job state). A tick on a retired metric nobody in the
+  // scope has a counted rating for is ignored, not answered with no rows.
+  const offered = jobRole && scope ? offeredRubricMetrics(metrics, candidates, jobRole) : [];
+  const ticks = scope ? pruneRubricSelection(parseRubricParam(params.get('rubric')).slice(0, 50), offered) : [];
+  const rubricOk = (c: Candidate) => matchesRubricFilter(c, ticks, scope);
   const review = filters.review;
   const keepArrivals = filters.arriving || filters.resumeReview.length > 0 || filters.query !== '';
   const visible = candidates.filter((c) => matchesList(c, filters, review) && rubricOk(c) && matchesCandidateSearch(c, filters.query));
   const ordered = orderList(visible, view, keepArrivals);
   const reviewBase = candidates.filter((c) => matchesList(c, filters, null) && rubricOk(c) && matchesCandidateSearch(c, filters.query));
   // The Rubric group, over the scope only (owner, role, job, job state): never narrowed by the ticks.
-  const offered = jobRole && scope ? offeredRubricMetrics(metrics, candidates, jobRole) : [];
   const rubricGroup = jobRole && scope
     ? {
         role_id: jobRole,
@@ -316,6 +326,11 @@ function facets(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
   if (!(params instanceof URLSearchParams)) return params;
   const refusal = refused(db, params);
   if (refusal) return refusal;
+  const group = params.get('rubric_group');
+  if (group !== null && group !== '0' && group !== '1') return invalid('Query parameter validation failed');
+  // A failed counts read (the legacy fake's `rubricReadFails`, here as the API really answers one): a
+  // 503. The API has no "ratings read failed" answer of its own: its counts read stored facts only.
+  if ((db as { rubricReadFails?: boolean }).rubricReadFails) return { status: 503, json: { error: 'service_unavailable' } };
   const { candidates, jobScoped, roleById, visible, reviewBase, rubricGroup } = listOf(db, rows, metricsOf, params);
   const arrivals = visible.filter(isShell);
   const oldest = arrivals.reduce<string | null>((o, c) => (o === null || c.created_at < o ? c.created_at : o), null);
@@ -344,9 +359,9 @@ function facets(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
     search_capped: serverListOf(db).capped === true && params.get('q') !== null,
     facts_as_of: NOW(),
     pending_refresh: serverListOf(db).pending ?? 0,
-    // An API before 0194, or (the legacy fake's `rubricReadFails`) one whose ratings read failed: no
-    // `rubric` field, so rubric views are the legacy list's, whose own ratings read then decides.
-    ...(serverListOf(db).noRubricCounts || (db as { rubricReadFails?: boolean }).rubricReadFails
+    // Always present from an API with this slice (null, the group, or the skipped form); only an API
+    // before 0194 leaves it out.
+    ...(serverListOf(db).noRubricCounts
       ? {}
       : { rubric: rubricGroup && params.get('rubric_group') === '0' ? { role_id: rubricGroup.role_id, skipped: true } : rubricGroup }),
   });
