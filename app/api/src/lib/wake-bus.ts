@@ -33,7 +33,10 @@
  * through the bus.
  */
 
-import { counter } from './metrics.js';
+// NO IMPORTS, on purpose: `Queue` (lib/queue/index.ts) imports this module,
+// and the phone Canary-1 CLI's import closure reaches `Queue` and must stay
+// free of the API's runtime packages (phone-canary1-import-closure.test.ts).
+// So no metrics counter either (its sink is a no-op in production anyway).
 
 // The env-contract checker scans for `process.env.<VAR>` literals.
 const _contractVisibleEnvReads = [process.env.LOOP_WAKE_MODE];
@@ -161,7 +164,6 @@ export function wake(key: WakeKey): boolean {
       const nowMs = clock();
       const last = lastDeliveredAt.get(key);
       if (last !== undefined && nowMs - last < gap) {
-        counter('wake_bus_throttled', 1, { key });
         return false;
       }
       lastDeliveredAt.set(key, nowMs);
@@ -175,7 +177,6 @@ export function wake(key: WakeKey): boolean {
         // A subscriber must never break the writer that woke it.
       }
     }
-    if (delivered) counter('wake_bus_delivered', 1, { key });
     return delivered;
   } catch {
     return false;
