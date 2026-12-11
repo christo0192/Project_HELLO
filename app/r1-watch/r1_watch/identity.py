@@ -378,8 +378,13 @@ class CandidateTracker:
         return None
 
     def analysis_targets(self) -> set[int]:
-        """Participants whose camera and voice the visual rules watch."""
+        """Participants whose camera and voice the visual rules watch.
+
+        Nobody while no candidate is established AND the bot's own id is unknown (H2): the bot's
+        tile (Lexy, no face) would otherwise be watched as a provisional guest and raise flags."""
         if self.candidate_id is None:
+            if not self.bot_known:
+                return set()
             guests = {p for p, h in self._present.items() if not h}
             if self._pending is not None:
                 return {self._pending[0]}

@@ -234,3 +234,34 @@ def test_s8_pipeline_restarts_enrolment_after_the_bot_was_taken_back() -> None:
     rows = [(m.participant_id, m.role) for m in maps(outs)]
     assert (BOT_PID, "other") in rows and (101, "candidate") in rows
     assert rows.index((BOT_PID, "other")) < rows.index((101, "candidate"))
+
+
+# ── 3b. the bot's tile is never watched while its id is unknown (H2) ─────────
+
+
+def _bot_tile_call(bot: str, seconds: int) -> list[dict]:
+    """The bot alone, its tile (Lexy, no face) on video and its voice on audio, from 0 s."""
+    from fake_recall import audio_message, participant_event, video_message
+
+    from r1_watch.testing import fake_video_payload, silence_pcm, tone_pcm
+
+    msgs = [participant_event(bot, "join", BOT_PID, T0)]
+    for i in range(seconds * 10):
+        t = T0 + i * 100
+        msgs.append(video_message(bot, BOT_PID, t, fake_video_payload(faces=[], key=(i % 20 == 0))))
+        msgs.append(audio_message(bot, BOT_PID, t, tone_pcm(100, freq=400) if (i // 50) % 2 else silence_pcm(100)))
+    return msgs
+
+
+def test_s3b_the_bot_tile_raises_nothing_while_its_id_is_unknown() -> None:
+    bind = replace(build()[2], bot_participant_id=None)
+    pipe, outs, bind = build(bind)
+    assert pipe.tracker.analysis_targets() == set()
+    drive(pipe, _bot_tile_call(bind.recall_bot_id, 90), finish=False)
+    # 90 s of a faceless tile: no face_absent (or any other) episode, no map row, nobody watched
+    assert flags(outs) == [] and maps(outs) == []
+    assert pipe.tracker.analysis_targets() == set() and pipe.frames_analysed == 0
+    pipe.update_bind(replace(bind, bot_participant_id=BOT_PID))
+    assert BOT_PID not in pipe._people  # noqa: SLF001 - its decoder and feeder are gone
+    pipe.finish()
+    assert flags(outs) == [] and maps(outs) == []

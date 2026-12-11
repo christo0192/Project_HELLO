@@ -211,11 +211,16 @@ class CallPipeline:
     def update_bind(self, bind: BindInfo) -> None:
         """A re-bind (every 30 s for the whole socket): the bot's id may arrive now (H2), same rules."""
         self.bind = bind
+        known_before = self.tracker.bot_participant_id
         outputs = self.tracker.set_bot_participant(bind.bot_participant_id, self.media_now or 0)
         if self.media_now is None:
             self._early.extend(outputs)
         else:
             self._emit_tracker(outputs)
+            bot = self.tracker.bot_participant_id
+            if bot is not None and bot != known_before and bot in self._people:
+                # whatever was kept for the bot as a participant (decoder, audio feeder) goes
+                self._drop_person(bot, self.media_now, "not_candidate")
 
     def _emit_early(self) -> None:
         if not self._early or self.media_now is None:

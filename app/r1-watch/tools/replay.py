@@ -81,12 +81,18 @@ def apply_config(bind: BindInfo, config: Mapping[str, Any] | None) -> BindInfo:
     return dataclasses.replace(bind, rules=effective_rules(raw))
 
 
+#: a folder without ``bind.json`` does not say which participant is the bot; the live tracker
+#: establishes nobody while the bot's id is unknown (review H2), so a replay states "none of these
+#: participants is the bot" with an id no participant can have
+NO_BOT_PARTICIPANT = -1
+
+
 def default_bind(bot_id: str = "") -> BindInfo:
     return BindInfo(
         booking_id="00000000-0000-4000-8000-000000000000",
         epoch=1,
         recall_bot_id=bot_id.lower(),
-        bot_participant_id=None,
+        bot_participant_id=NO_BOT_PARTICIPANT,
         session_id=None,
         round_id=None,
         mode="observe",
