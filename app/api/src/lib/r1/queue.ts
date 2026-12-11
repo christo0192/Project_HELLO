@@ -85,8 +85,10 @@
  * THE SEARCH IN SQL (M045 S13, migration 0185, `R1_QUEUE_SEARCH_MODE=sql`, default off). One call of
  * `r1_queue_search` applies the same view, who-sees-what and dry-run rules in SQL and returns, in page
  * order, the rounds whose candidate name contains the search under a case fold that matches at least
- * everything `toLowerCase().includes` matches (a superset; see the migration's FOLD). The exact match
- * below is then applied to that list here, so what a search finds cannot change; the list is paged
+ * everything `toLowerCase().includes` matches: a superset for characters whose case mapping exists in
+ * Unicode 15.1 (Postgres 17's case tables); newer case pairs (Unicode 16.0, e.g. U+A7CB) are matched
+ * by the scan only (see the migration's FOLD). The exact match below is then applied to that list
+ * here, so the SQL search never finds more than the scan; the list is paged
  * here and only the page's rows are read, by id, through the same filters as a page. The name goes in
  * the body of the call, never a URL. A failed call is logged (`db_error`, `r1_queue_search_rpc`) and
  * the search is read the old way. More than `SEARCH_MAX_ROUNDS` candidates fails the search, as the
@@ -373,7 +375,7 @@ async function searchRoundsWindow(reads: ReturnType<typeof roundsRead>, query: R
 /**
  * What a search finds: the candidate's name contains the search, in any case (JavaScript's
  * `toLowerCase`, no accent folding). The ONE rule for both the scan and the SQL search (0185), whose
- * SQL only narrows the list to a superset of it.
+ * SQL only narrows the list to a superset of it (for Unicode 15.1 case pairs; see the header).
  */
 export function nameMatches(name: string | null | undefined, search: string): boolean {
   return typeof name === 'string' && name.toLowerCase().includes(search.toLowerCase());

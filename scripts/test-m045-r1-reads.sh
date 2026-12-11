@@ -4,8 +4,8 @@
 #
 # app/supabase/tests/m045_r1_reads_assert.sql proves:
 #   * idx_interview_rounds_created_at_id serves the R1 queue's page statements (All both ways,
-#     Reviewed, In progress and an interviewer's All, newest first) on a 20,000-round queue, as
-#     `explain` shows after ANALYZE;
+#     Reviewed and an interviewer's All, newest first) on a 20,000-round queue, as `explain` shows
+#     after ANALYZE; In progress answers the right page with a bounded plan;
 #   * r1_queue_search answers every view on both review-mark paths, who-sees-what, dry runs and the
 #     lapse instant exactly as the queue's PostgREST filters do today, and its name match is a
 #     case-folded superset of the JavaScript match (no accent folding, literal wildcards);

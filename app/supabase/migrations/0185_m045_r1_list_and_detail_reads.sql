@@ -19,7 +19,8 @@
 --     partial index: the default view (To review) is not a status set (finished = completed, or a
 --     counted attempt behind a cancelled or lapsed link, which depends on the clock), so no fixed
 --     predicate could be proven by the planner. Proven with `explain` on 20,000 rounds: All (both
---     sorts), Reviewed, In progress and an interviewer's All read it. To review (marks path) does
+--     sorts), Reviewed and an interviewer's All read it (In progress may as well take another
+--     index: its rows are few and newest). To review (marks path) does
 --     not: PostgREST's "no mark" filter (a left join tested IS NULL) is not estimated as an
 --     anti-join, so that view keeps a hash join and a top-25 sort, index or not.
 --   r1_queue_search(...)                the search's candidates, in one statement: the rounds of
@@ -28,10 +29,12 @@
 --     candidate name contains the search under a case fold. It returns a SUPERSET of today's
 --     matches with each name; the API then applies today's exact rule (JavaScript
 --     `name.toLowerCase().includes(search.toLowerCase())`) to that list, pages it and reads the
---     page's rows by id through the same filters. So what matches cannot change (see FOLD).
+--     page's rows by id through the same filters. So what matches cannot change, for characters
+--     whose case mapping exists in Unicode 15.1 (see FOLD for the newer case pairs).
 --   candidate_session_word_counts(id)    per session of the candidate: its non-gate transcript turn
 --     count and the candidate's word count, computed here with the TypeScript split rule (see
---     WORDS), so the page no longer transfers the turns.
+--     WORDS), so the page no longer transfers the turns. One jsonb array, not a set (PostgREST's
+--     max-rows cannot cut it).
 --
 -- FOLD. Today's rule is JavaScript's `toLowerCase`: the Unicode default full lowercase mapping, the
 -- same on every machine, no accent folding. Postgres `lower()` under the builtin `pg_c_utf8`
@@ -41,8 +44,12 @@
 -- word-final capital sigma lowers to U+03C2 in JavaScript and U+03C3 here. The fold below lowers
 -- with `pg_c_utf8`, then maps U+03C2 to U+03C3 and deletes U+0307. That map acts character by
 -- character, so it keeps every "contains"; and it sends both lowercasings to the same string. So
--- every name JavaScript matches is matched here too (a superset); the exact JavaScript test in the
--- API removes the rest (a name with a U+0307 or a final sigma that JavaScript would not match).
+-- every name JavaScript matches is matched here too (a superset), FOR CHARACTERS WHOSE CASE MAPPING
+-- EXISTS IN UNICODE 15.1, the version of Postgres 17's case tables. Node's ICU can be newer: a case
+-- pair added after 15.1 (Unicode 16.0, for example U+A7CB and U+1C89) lowers in JavaScript and not
+-- here, so a search that needs such a pair to match is matched by the scan only (the default,
+-- R1_QUEUE_SEARCH_MODE=scan). The exact JavaScript test in the API removes the rest (a name with a
+-- U+0307 or a final sigma that JavaScript would not match).
 -- No extension is used (pg_trgm and unaccent are not installed here).
 --
 -- WORDS. The TypeScript rule is `(text ?? '').trim().split(/\s+/).filter(Boolean).length`: the
@@ -179,28 +186,36 @@ $$;
 comment on function screening_v2.r1_queue_search(text, text, text, boolean, uuid, boolean, boolean, timestamptz, integer) is
   '0185 (M045 S13): the rounds of an R1 queue view this person may see whose candidate name contains '
   'the search under a case fold, in page order, with each name: a superset of the JavaScript match '
+  '(for Unicode 15.1 case pairs) '
   'the API applies after. {"rows": [[id, name]...], "more": more than p_limit matched}.';
 
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
 -- Per session of the candidate: non-gate transcript turns and the candidate's words.
--- A session with no non-gate turn has no row (the page reports no count for it, as today).
+-- A session with no non-gate turn has no entry (the page reports no count for it, as today).
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
+-- Returns one jsonb array ([{session_id, turns, candidate_words}, ...]), not a set: PostgREST cuts a
+-- set at max-rows (1,000) without saying so, and one value cannot be cut.
 create or replace function screening_v2.candidate_session_word_counts(p_candidate_id uuid)
-returns table (session_id uuid, turns bigint, candidate_words bigint)
+returns jsonb
 language sql
 stable
 set search_path = pg_catalog
 as $$
+  select coalesce(jsonb_agg(jsonb_build_object('session_id', w.session_id, 'turns', w.turns,
+                                               'candidate_words', w.candidate_words)
+                            order by w.session_id), '[]'::jsonb)
+  from (
   select t.session_id,
-         count(*)::bigint,
+         count(*)::bigint as turns,
          coalesce(sum(regexp_count(t.text,
                     '[^\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+'))
-                  filter (where t.speaker = 'candidate'), 0)::bigint
+                  filter (where t.speaker = 'candidate'), 0)::bigint as candidate_words
     from screening_v2.call_sessions s
     join screening_v2.transcript_turns t on t.session_id = s.id
    where s.candidate_id = p_candidate_id
      and t.is_gate is not true
    group by t.session_id
+  ) w
 $$;
 
 comment on function screening_v2.candidate_session_word_counts(uuid) is

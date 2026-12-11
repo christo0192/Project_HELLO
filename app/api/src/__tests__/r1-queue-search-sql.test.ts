@@ -5,7 +5,8 @@
  * this pins:
  *   1. every search case of r1-queue-route.test.ts answers the same in this mode (the views on both
  *      review-mark paths, who sees what, dry runs, wildcards, case, paging, a stale page, the rows);
- *   2. the SQL answer is a superset and the exact JavaScript match is applied after it, so a name the
+ *   2. the SQL answer is a superset (for case pairs in Unicode 15.1, Postgres 17's tables; newer pairs
+ *      are matched by the scan only) and the exact JavaScript match is applied after it, so a name the
  *      SQL fold lets through but JavaScript does not is never found (U+0130, final sigma);
  *   3. a failed call reads the search the old way, and logs it once; more candidates than the bound
  *      fails the search (503), never a short answer;
@@ -385,6 +386,8 @@ describe('the match rule, against the pairs the SQL test checks', () => {
     ['Zo\u00eb Ng', 'zo\u00eb', true, true],
     ['ANANYA SHARMA', 'ananya sharma', true, true],
     ['ANANYA SHARMA', 'nya sh', true, true],
+    // Georgian Mtavruli: a case pair since Unicode 11, inside Postgres 17's 15.1 tables (folds in SQL).
+    ['\u1c90\u1c91\u1c92 Test', '\u10d0\u10d1\u10d2', true, true],
     ['\u0905\u0928\u0928\u094d\u092f\u093e \u0936\u0930\u094d\u092e\u093e', '\u0936\u0930\u094d\u092e\u093e', true, true],
   ];
 
@@ -395,10 +398,24 @@ describe('the match rule, against the pairs the SQL test checks', () => {
     if (js) expect(sql).toBe(true);
   });
 
-  it('the fold keeps every JavaScript match over every BMP letter pair (superset)', () => {
+  /**
+   * Case pairs Unicode added after 15.1 (16.0), in the BMP: uppercase letters whose lowercase JavaScript
+   * knows on a newer ICU while Postgres 17 (Unicode 15.1) leaves them as they are. A search that needs
+   * one to match is matched by the scan only (migration 0185, FOLD); the SQL assert pins U+A7CB.
+   */
+  const POST_UNICODE_15_1_UPPERCASE = new Set([0x1c89, 0xa7cb, 0xa7cc, 0xa7da, 0xa7dc]);
+
+  it('the fold\'s map reconciles JavaScript\'s two full-case exceptions, given the same per-character tables', () => {
+    // WHAT THIS PROVES, AND WHAT IT DOES NOT. `sqlFold` stands in for Postgres `lower()` with
+    // JavaScript's own per-character `toLowerCase`, so this cannot test Postgres's case tables: it
+    // proves only that, where the two engines' per-character (simple) mappings agree, the fold's own
+    // map (U+03C2 to U+03C3, U+0307 dropped) turns every JavaScript match into a SQL match, despite
+    // JavaScript's full mapping of U+0130 and of word-final sigma. Where the tables differ (the
+    // post-15.1 pairs, excluded by name) it claims nothing; the real-SQL pairs live in
+    // m045_r1_reads_assert.sql section 3.
     const missed: number[] = [];
     for (let c = 0; c <= 0xffff; c += 1) {
-      if (c >= 0xd800 && c <= 0xdfff) continue;
+      if ((c >= 0xd800 && c <= 0xdfff) || POST_UNICODE_15_1_UPPERCASE.has(c)) continue;
       const ch = String.fromCharCode(c);
       for (const name of [`x${ch}`, `${ch}x`, `A${ch}${ch} `]) {
         const search = name.toLowerCase().slice(0, 2);

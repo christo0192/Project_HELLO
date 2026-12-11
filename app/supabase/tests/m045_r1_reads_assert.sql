@@ -23,10 +23,10 @@
 --      counts (the same strings and numbers as the API test candidate-words-sql).
 --   5. On a production-shaped queue (20,000 rounds) after ANALYZE, `explain` of the queue's page
 --      statements (written as PostgREST writes them: an inner lateral join to candidates, a left
---      lateral join to r1_review_marks) of All (both sorts), Reviewed, In progress and an
---      interviewer's All names the new index and scans no whole table. To review on the marks path
---      is the one view whose plan the index does not change (see section 5). No planner switch is
---      turned off.
+--      lateral join to r1_review_marks) of All (both sorts), Reviewed and an interviewer's All
+--      names the new index and scans no whole table. In progress is checked for a bounded plan and
+--      the right rows only (its index choice may vary). To review on the marks path is the one view
+--      whose plan the index does not change (see section 5). No planner switch is turned off.
 --
 -- The clock is pinned: p_now = 2026-12-11 00:00 UTC. Every row is made up; nothing here reads a
 -- real candidate.
@@ -95,6 +95,14 @@ begin
   end if;
   return v_round;
 end;
+$$;
+
+-- candidate_session_word_counts as rows (it answers one jsonb array, which PostgREST cannot cut).
+create function _m045_s13.words(p_candidate uuid)
+returns table (session_id uuid, turns bigint, candidate_words bigint) language sql as $$
+  select x.session_id, x.turns, x.candidate_words
+    from jsonb_to_recordset(screening_v2.candidate_session_word_counts(p_candidate))
+         as x(session_id uuid, turns bigint, candidate_words bigint)
 $$;
 
 -- The round numbers r1_queue_search answers, in its order.
@@ -310,6 +318,12 @@ begin
   perform _m045_s13.round(6, 'completed', 'hold_flag', 1, '2099-01-01T00:00:00Z', p_name => 'Zoë Ng', p_kind => 2);
   perform _m045_s13.round(7, 'completed', 'hold_flag', 1, '2099-01-01T00:00:00Z', p_name => 'ANANYA SHARMA', p_kind => 2);
   perform _m045_s13.round(8, 'completed', 'hold_flag', 1, '2099-01-01T00:00:00Z', p_name => 'अनन्या शर्मा', p_kind => 2);
+  -- The Unicode-version boundary of the fold (FOLD in 0185): Georgian Mtavruli, a case pair since
+  -- Unicode 11, inside Postgres 17's 15.1 tables, folds. A pair added in Unicode 16.0 (U+A7CB, its
+  -- lowercase U+0264) is NOT asserted either way: it depends on the server's case tables (the local
+  -- PGlite harness already folds it, Postgres 17 does not), which is why such pairs are documented as
+  -- matched by the scan only. U+0130 and final sigma, which the fold's own map handles, are above.
+  perform _m045_s13.round(9, 'completed', 'hold_flag', 1, '2099-01-01T00:00:00Z', p_name => U&'\1C90\1C91\1C92 Test', p_kind => 2);
 
   for pair in
     select * from (values
@@ -333,7 +347,9 @@ begin
       ('zoë', array[6]),
       ('ananya sharma', array[7]),
       ('nya sh', array[7]),
-      ('शर्मा', array[8])
+      ('शर्मा', array[8]),
+      (U&'\10D0\10D1\10D2', array[9]),        -- a 15.1 case pair folds (JavaScript: yes too)
+      (U&'\1C90\1C91', array[9])
     ) as t(search, expected)
   loop
     perform _m045_s13.ok('the name match for ' || pair.search,
@@ -407,17 +423,20 @@ begin
          (other_s, 0, 'candidate', 'not this candidate', false);
 
   perform _m045_s13.ok('session 1: the candidate''s words, each awkward string as JavaScript counts it',
-    (select candidate_words from screening_v2.candidate_session_word_counts(v_cand) where session_id = s1)
+    (select candidate_words from _m045_s13.words(v_cand) where session_id = s1)
       = 3 + 2 + 6 + 0 + 0 + 3 + 2 + 1 + 1 + 1 + 10 + 2 + 1 + 3 + 1,
-    (select candidate_words::text from screening_v2.candidate_session_word_counts(v_cand) where session_id = s1));
+    (select candidate_words::text from _m045_s13.words(v_cand) where session_id = s1));
   perform _m045_s13.ok('session 1: every non-gate turn is a transcript turn, the bot''s included',
-    (select turns from screening_v2.candidate_session_word_counts(v_cand) where session_id = s1) = 16);
+    (select turns from _m045_s13.words(v_cand) where session_id = s1) = 16);
   perform _m045_s13.ok('session 2: a transcript where the candidate said nothing is zero words, not no row',
-    (select (turns, candidate_words) = (1::bigint, 0::bigint) from screening_v2.candidate_session_word_counts(v_cand) where session_id = s2));
+    (select (turns, candidate_words) = (1::bigint, 0::bigint) from _m045_s13.words(v_cand) where session_id = s2));
   perform _m045_s13.ok('sessions 3 and 4: only gate turns, or none, is no row (no count on the page)',
-    not exists (select 1 from screening_v2.candidate_session_word_counts(v_cand) where session_id in (s3, s4)));
+    not exists (select 1 from _m045_s13.words(v_cand) where session_id in (s3, s4)));
   perform _m045_s13.ok('another candidate''s session is never counted',
-    (select count(*) from screening_v2.candidate_session_word_counts(v_cand)) = 2);
+    (select count(*) from _m045_s13.words(v_cand)) = 2);
+  perform _m045_s13.ok('the counts come back as one jsonb array (PostgREST cannot cut one value)',
+    jsonb_typeof(screening_v2.candidate_session_word_counts(v_cand)) = 'array'
+    and screening_v2.candidate_session_word_counts(_m045_s13.id(61, 9)) = '[]'::jsonb);
 end;
 $$;
 
@@ -446,7 +465,7 @@ begin
     values (v_sess, v_cand, _m045_s13.id(3, 1), 'live', 'livekit', 'm045-s13-' || v_sess::text, 'created');
     insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text, is_gate)
     values (v_sess, 0, 'candidate', pair.txt, false);
-    select candidate_words into got from screening_v2.candidate_session_word_counts(v_cand) where session_id = v_sess;
+    select candidate_words into got from _m045_s13.words(v_cand) where session_id = v_sess;
     perform _m045_s13.ok('words in string ' || i, got = pair.expected, coalesce(got::text, 'null') || ' <> ' || pair.expected);
   end loop;
 end;
@@ -506,6 +525,9 @@ declare
     ' and (r.status = ''completed'' or (r.attempts_counted > 0 and (r.status = ''cancelled'' or r.status = ''expired'' '
     || 'or (r.status = any (''{invited,in_progress}'') and r.expires_at <= ''2026-12-11T00:00:00Z''))))';
   p text;
+  stmt text;
+  got uuid[];
+  want uuid[];
 begin
   -- All, oldest first: the index walked forwards, no sort at all.
   p := _m045_s13.plan(format(head, '', '', 'asc'));
@@ -527,10 +549,25 @@ begin
   perform _m045_s13.ok('an interviewer''s All, newest first: the page reads idx_interview_rounds_created_at_id backwards',
     p like '%Index Scan Backward using idx_interview_rounds_created_at_id%' and p not like '%Seq Scan on interview_rounds%', p);
 
-  p := _m045_s13.plan(format(head, '',
-         ' and r.status = any (''{invited,in_progress}'') and r.expires_at > ''2026-12-11T00:00:00Z''', 'desc'));
-  perform _m045_s13.ok('In progress, newest first: the page reads idx_interview_rounds_created_at_id backwards',
-    p like '%Index Scan Backward using idx_interview_rounds_created_at_id%' and p not like '%Seq Scan on interview_rounds%', p);
+  -- In progress, newest first: WHICH index is not asserted. Its few matching rounds (about 70 here)
+  -- all sit at the newest end, so a planner may as rightly take this index backwards, the partial
+  -- uq_interview_rounds_candidate_kind_live (its predicate covers the open statuses), or a scan with a
+  -- top-25 sort; CI's Postgres and this harness may choose differently. Asserted instead: the plan is
+  -- a bounded page (a Limit), and the statement answers exactly the newest 25 in-progress rounds.
+  stmt := format(head, '',
+         ' and r.status = any (''{invited,in_progress}'') and r.expires_at > ''2026-12-11T00:00:00Z''', 'desc');
+  p := _m045_s13.plan(stmt);
+  execute 'select array_agg(q.id order by q.created_at desc, q.id) from (' || stmt || ') q' into got;
+  select array_agg(x.id order by x.created_at desc, x.id) into want from (
+    select r.id, r.created_at
+      from screening_v2.interview_rounds r
+      join screening_v2.candidates c on c.id = r.candidate_id
+     where r.consent_locale <> 'en-IN-x-staff'
+       and r.status in ('invited', 'in_progress') and r.expires_at > '2026-12-11T00:00:00Z'
+     order by r.created_at desc, r.id
+     limit 25) x;
+  perform _m045_s13.ok('In progress, newest first: a bounded page plan, answering exactly the newest 25 in-progress rounds',
+    p like '%Limit%' and cardinality(got) = 25 and got = want, p);
 
   -- NOT asserted, on purpose: To review (marks path). PostgREST writes "no mark" as a left lateral
   -- join filtered `IS NULL` on the joined row, which the planner cannot estimate as an anti-join; on
