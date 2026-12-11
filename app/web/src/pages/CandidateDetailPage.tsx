@@ -56,6 +56,7 @@ import {
 } from "../components/talent/status";
 import { CandidateHeadlineFacts } from "../components/talent/CandidateHeadlineFacts";
 import { IntakeBadge } from "../components/talent/ResumeReviewBadge";
+import { ashbyWorkflowOf, type AshbyWorkflowRead } from "../components/talent/ashbyWorkflowRead";
 import { ExportReportButton } from "../components/talent/ExportReportButton";
 import { PhoneReviewMark } from "../components/review/PhoneReviewMark";
 import { sessionsCarryReviewMark } from "../lib/review-marks";
@@ -295,12 +296,19 @@ export function CandidateDetailPage() {
    * candidate page is worse than no role at all.
    */
   const roleId = detail?.candidate.role_id ?? null;
+  // M045 S13: a newer API answers the title with the candidate (`role_title`, by the roles list's own
+  // rule, null when this person may not see it); an older API leaves it out, and the list is read.
+  const answeredRoleTitle = (detail as { role_title?: unknown } | null)?.role_title;
   const [roleTitle, setRoleTitle] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     // M039: the roles list is not a read a shared viewer may make, so the title is left out for them.
     if (!roleId || shared) {
       setRoleTitle(null);
+      return;
+    }
+    if (answeredRoleTitle !== undefined) {
+      setRoleTitle(typeof answeredRoleTitle === "string" ? answeredRoleTitle : null);
       return;
     }
     // GUARDED THE SAME WAY `getMe` is, twenty lines up, and for the same
@@ -329,25 +337,27 @@ export function CandidateDetailPage() {
     return () => {
       live = false;
     };
-  }, [roleId, shared]);
+  }, [roleId, shared, answeredRoleTitle]);
 
   // The candidate's Ashby workflow, for the Phone screening tab's log header and
   // its one action. `null` only when the read says there is no Ashby link.
   // `undefined` while it is unknown, reading or failed: the page then offers no
   // Ashby action, and the log header must not say "Not linked". Guarded as
-  // `listRoles` is above.
-  const [ashbyWorkflow, setAshbyWorkflow] = useState<AshbyCandidateWorkflow | null | undefined>(undefined);
+  // `listRoles` is above. M045 S13: the Profile tab's card shows this same read (`ashbyRead`), so the
+  // page asks once, not twice.
+  const [ashbyRead, setAshbyRead] = useState<AshbyWorkflowRead>({ phase: "loading" });
+  const ashbyWorkflow: AshbyCandidateWorkflow | null | undefined = ashbyWorkflowOf(ashbyRead);
   useEffect(() => {
     let live = true;
     if (!id) return;
-    setAshbyWorkflow(undefined);
+    setAshbyRead({ phase: "loading" });
     Promise.resolve()
       .then(() => (typeof api.getCandidateAshbyWorkflow === "function" ? api.getCandidateAshbyWorkflow(id) : null))
       .then((result) => {
-        if (live) setAshbyWorkflow(result ? (result.workflow ?? null) : undefined);
+        if (live) setAshbyRead(result ? { phase: "answered", response: result } : { phase: "unsupported" });
       })
-      .catch(() => {
-        if (live) setAshbyWorkflow(undefined);
+      .catch((e: unknown) => {
+        if (live) setAshbyRead({ phase: "failed", error: e });
       });
     return () => {
       live = false;
@@ -709,6 +719,7 @@ export function CandidateDetailPage() {
                   phoneRole={me.role}
                   legacyBrowserScreening={me.legacyBrowserScreeningEnabled !== false}
                   phoneAttempts={phoneAttempts}
+                  ashbyRead={ashbyRead}
                   showPhoneAttempts={tab === "profile"}
                   onSessionCompleted={refresh}
                   callInHeader={!reviewable}
@@ -807,6 +818,7 @@ function ProfileTab({
   phoneRole,
   legacyBrowserScreening,
   phoneAttempts,
+  ashbyRead,
   showPhoneAttempts,
   onSessionCompleted,
   callInHeader,
@@ -827,6 +839,8 @@ function ProfileTab({
   legacyBrowserScreening: boolean;
   /** The page's shared attempt list (see `usePhoneAttemptHistory`). */
   phoneAttempts: PhoneAttemptHistorySource;
+  /** M045 S13: the page's read of the Ashby workflow, shown by the card (no second request). */
+  ashbyRead: AshbyWorkflowRead;
   /** False while another tab is open: unmounts the player (see the page). */
   showPhoneAttempts: boolean;
   onSessionCompleted?: () => void;
@@ -928,7 +942,7 @@ function ProfileTab({
 
         {/* Read-only Ashby pipeline status. Renders nothing for a candidate
             with no Ashby application link. */}
-        <AshbyWorkflowCard source={{ kind: "candidate", candidateId: candidate.id }} />
+        <AshbyWorkflowCard source={{ kind: "candidate", candidateId: candidate.id }} read={ashbyRead} />
 
         <AppealsSection candidateId={candidate.id} sessions={sessions} />
       </div>
