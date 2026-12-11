@@ -10,17 +10,26 @@
  *  3. `/phone-attempts`: the page's history (all calls) and the Phone screening tab's legs of the
  *     selected session are two different reads (the legs carry a `session_id` filter the server
  *     binds by consent or recording evidence); each is made once.
+ *
+ * Who is asking comes from the sign-in check (`signedIn.me`, M045 S8 / #557); the page never asks
+ * GET /api/me itself, and every test here checks that.
  */
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CandidateDetailPage } from './CandidateDetailPage';
 import { mockCandidateDetail, mockSessionDetail } from '../test/helpers';
+import { ADMIN, INTERVIEWER, SHARED_VIEWER, VIEWER, signedIn } from '../test/signed-in';
 
 const mockApi = {
   getCandidate: vi.fn(),
+  // Never called: the page reads who is asking from the sign-in check (asserted after each test).
   getMe: vi.fn(),
   listRoles: vi.fn(),
+  // The Profile tab's phone card (staff above viewer) reads these.
+  getCandidatePhoneScreenings: vi.fn(),
+  getPhoneSlots: vi.fn(),
+  listSessionNotes: vi.fn(),
   getRecordingDownloadUrl: vi.fn(),
   listNotes: vi.fn(),
   addNote: vi.fn(),
@@ -51,6 +60,11 @@ vi.mock('../api', () => ({
     }
   },
 }));
+
+// M045 S8: who is asking, from the sign-in check (lib/auth hooks derived from `signedIn.me`).
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
 
 vi.mock('../lib/supabase', () => {
   const makeChannel = () => {
@@ -92,7 +106,10 @@ function renderPage(search = '') {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockApi.getMe.mockResolvedValue({ userId: 'user-1', email: 'hr@example.com', role: 'viewer', active: true });
+  signedIn.me = VIEWER;
+  mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ok: true, enabled: true, cycles: [], current_cycle: null });
+  mockApi.getPhoneSlots.mockResolvedValue({ ok: true, enabled: false, slots: [] });
+  mockApi.listSessionNotes.mockResolvedValue({ notes: [] });
   mockApi.listRoles.mockResolvedValue([{ id: 'role-1', title: 'Sales Advisor (from the list)' }]);
   mockApi.getCandidate.mockResolvedValue(mockCandidateDetail);
   mockApi.getSession.mockResolvedValue(mockSessionDetail);
@@ -105,13 +122,24 @@ beforeEach(() => {
   mockApi.startLiveKitScreening.mockRejectedValue(new Error('mock'));
 });
 
-describe('the role title', () => {
+afterEach(() => {
+  expect(mockApi.getMe).not.toHaveBeenCalled();
+  signedIn.me = null;
+});
+
+const withRole = (extra: Record<string, unknown>) => ({
+  ...mockCandidateDetail,
+  candidate: { ...mockCandidateDetail.candidate, role_id: 'role-1' },
+  ...extra,
+});
+
+describe.each([['admin', ADMIN], ['interviewer', INTERVIEWER]] as const)('the role title, signed in as %s', (_name, me) => {
+  beforeEach(() => {
+    signedIn.me = me;
+  });
+
   it('uses role_title from the candidate answer and never reads the roles list', async () => {
-    mockApi.getCandidate.mockResolvedValue({
-      ...mockCandidateDetail,
-      candidate: { ...mockCandidateDetail.candidate, role_id: 'role-1' },
-      role_title: 'Sales Advisor',
-    });
+    mockApi.getCandidate.mockResolvedValue(withRole({ role_title: 'Sales Advisor' }));
     renderPage('?tab=profile');
     expect(await screen.findByText('Sales Advisor', { ignore: 'dd' })).toBeInTheDocument();
     expect(screen.queryByText('Sales Advisor (from the list)')).not.toBeInTheDocument();
@@ -119,26 +147,40 @@ describe('the role title', () => {
   });
 
   it('reads the roles list, as before, from an older API that does not answer role_title', async () => {
-    mockApi.getCandidate.mockResolvedValue({
-      ...mockCandidateDetail,
-      candidate: { ...mockCandidateDetail.candidate, role_id: 'role-1' },
-    });
+    mockApi.getCandidate.mockResolvedValue(withRole({}));
     renderPage('?tab=profile');
     expect(await screen.findByText('Sales Advisor (from the list)', { ignore: 'dd' })).toBeInTheDocument();
     expect(mockApi.listRoles).toHaveBeenCalledTimes(1);
   });
 
   it('shows no role, and reads no list, when the API says this person may not see it (null)', async () => {
-    mockApi.getCandidate.mockResolvedValue({
-      ...mockCandidateDetail,
-      candidate: { ...mockCandidateDetail.candidate, role_id: 'role-1' },
-      role_title: null,
-    });
+    mockApi.getCandidate.mockResolvedValue(withRole({ role_title: null }));
     renderPage('?tab=profile');
     await screen.findByText('Jane Doe');
     await waitFor(() => expect(mockApi.getCandidateAshbyWorkflow).toHaveBeenCalled());
     expect(screen.queryByText(/Sales Advisor/)).not.toBeInTheDocument();
     expect(mockApi.listRoles).not.toHaveBeenCalled();
+  });
+});
+
+describe('the role title for a shared viewer (M039)', () => {
+  beforeEach(() => {
+    signedIn.me = SHARED_VIEWER;
+  });
+
+  it.each([
+    ['answered', { role_title: 'Sales Advisor' }],
+    ['null', { role_title: null }],
+    ['absent (an older API)', {}],
+  ])('shows no role and reads no roles list when role_title is %s', async (_case, extra) => {
+    mockApi.getCandidate.mockResolvedValue(withRole(extra));
+    renderPage('?tab=phone');
+    await screen.findByText('Jane Doe');
+    await waitFor(() => expect(mockApi.getCandidateAshbyWorkflow).toHaveBeenCalled());
+    expect(screen.queryByText(/Sales Advisor/)).not.toBeInTheDocument();
+    expect(mockApi.listRoles).not.toHaveBeenCalled();
+    // No Profile tab for a shared viewer.
+    expect(screen.queryByRole('tab', { name: 'Profile' })).not.toBeInTheDocument();
   });
 });
 
