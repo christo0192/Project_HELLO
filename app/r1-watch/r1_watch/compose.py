@@ -524,7 +524,7 @@ async def run_compose(job: Any, req: ComposeRequest, ctx: Any) -> dict[str, Any]
             try:
                 for i, part in enumerate(req.fallback_parts):
                     path = os.path.join(work, f"part{i}.mp4")
-                    await download(ctx.http, part.url, path, ctx.allowed_hosts, budget, ctx.limits)
+                    await download(ctx.http, part.url, path, ctx.allowed_hosts, budget, ctx.limits, recall_media=True)
                     part_paths[i] = path
             except TransferError as exc:
                 raise JobFailed(exc.word) from None

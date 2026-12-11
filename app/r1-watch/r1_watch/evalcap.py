@@ -5,7 +5,8 @@ real candidate) the watcher ALSO keeps what its analysis saw, so the same call c
 through any engine configuration (``tools/replay.py``) and scored (``tools/score.py``):
 
     <root>/<YYYYMMDD>-<sha256(booking_id)[:12]>-e<epoch>/
-        bind.json                        the bind answer's rules and ids (replay needs them)
+        bind.json                        the bind answer's rules (replay needs them); no id in clear:
+                                         the booking's hash as ``booking_key``, placeholder ids
         meta.json                        {"created_s": <unix seconds>, "staff_trial": true}
         frames/p<participant_id>/<abs_ms>.jpg   every frame the face analysis was given, whole, at
                                          the source resolution (JPEG quality 90)
@@ -30,6 +31,7 @@ import hashlib
 import io
 import json
 import os
+import secrets
 import shutil
 import struct
 import threading
@@ -48,15 +50,25 @@ JPEG_QUALITY = 90
 DAY_S = 24 * 3600
 
 
+#: ``bind.json`` keeps no id in clear (like the capture layout): these stand in for them. The replay
+#: (``tools/replay.py``) reads the file back with ``parse_bind`` and rebuilds the messages with the
+#: same placeholder bot id, so nothing it needs is lost.
+PLACEHOLDER_BOOKING_ID = "00000000-0000-4000-8000-000000000000"
+PLACEHOLDER_BOT_ID = "00000000-0000-4000-8000-0000000000b0"
+
+
 def bind_json(bind: BindInfo) -> dict[str, Any]:
-    """The bind answer again (``parse_bind`` reads it back), rules as their effective values."""
+    """The bind answer again (``parse_bind`` reads it back), rules as their effective values. The
+    booking appears only as its hash (``booking_key``, the folder name's); its bot, attempt and round
+    ids not at all."""
     return {
-        "booking_id": bind.booking_id,
+        "booking_id": PLACEHOLDER_BOOKING_ID,
+        "booking_key": EvalStore.booking_key(bind.booking_id),
         "epoch": bind.epoch,
-        "recall_bot_id": bind.recall_bot_id,
+        "recall_bot_id": PLACEHOLDER_BOT_ID,
         "bot_participant_id": bind.bot_participant_id,
-        "session_id": bind.session_id,
-        "round_id": bind.round_id,
+        "session_id": None,
+        "round_id": None,
         "mode": bind.mode,
         "video": bind.video,
         "capture": bind.capture,
@@ -99,21 +111,31 @@ class EvalWriter:
     def frame(self, pid: int, frame: DecodedFrame) -> None:
         if self.closed or self.capped:
             return
-        jpeg = self._encode(frame)
-        if not jpeg or not self._reserve(len(jpeg)):
+        jpeg = self._encode(frame)  # outside the lock: the slow part
+        if not jpeg:
             return
-        folder = os.path.join(self.path, "frames", f"p{int(pid)}")
-        try:
-            os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, f"{int(frame.t_ms)}.jpg"), "wb") as fh:
-                fh.write(jpeg)
-            self.frames += 1
-        except OSError:
-            pass
+        # The erased check (in ``_reserve``), the folder and the write happen under the store's I/O
+        # lock, which ``erase`` holds while it deletes: an erase can never be followed by a write that
+        # brings the folder back (review LOW: the erase / frame-write race).
+        with self.store.io_lock:
+            if not self._reserve(len(jpeg)):
+                return
+            folder = os.path.join(self.path, "frames", f"p{int(pid)}")
+            try:
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, f"{int(frame.t_ms)}.jpg"), "wb") as fh:
+                    fh.write(jpeg)
+                self.frames += 1
+            except OSError:
+                pass
 
     def audio(self, track: str, t_ms: int, pcm: bytes) -> None:
         if self.closed or self.capped or not pcm:
             return
+        with self.store.io_lock:
+            self._audio_locked(track, t_ms, pcm)
+
+    def _audio_locked(self, track: str, t_ms: int, pcm: bytes) -> None:
         if not self._reserve(len(pcm) + AUDIO_RECORD.size):
             return
         entry = self._audio.get(track)
@@ -142,25 +164,28 @@ class EvalWriter:
             "t": int(t_ms),
         }
         line = json.dumps(row, separators=(",", ":")) + "\n"
-        if not self._reserve(len(line)):
-            return
-        try:
-            with open(os.path.join(self.path, "events.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
-                fh.write(line)
-        except OSError:
-            pass
+        with self.store.io_lock:
+            if not self._reserve(len(line)):
+                return
+            try:
+                with open(os.path.join(self.path, "events.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(line)
+            except OSError:
+                pass
 
     def close(self) -> None:
-        if self.closed:
-            return
-        self.closed = True
-        for data, index, _off in self._audio.values():
-            for fh in (data, index):
-                try:
-                    fh.close()
-                except OSError:
-                    pass
-        self._audio.clear()
+        with self.store.io_lock:
+            if self.closed:
+                return
+            self.closed = True
+            for data, index, _off in self._audio.values():
+                for fh in (data, index):
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
+            self._audio.clear()
+            self.store.forget(self)
 
 
 def jpeg_encoder(quality: int = JPEG_QUALITY) -> Callable[[DecodedFrame], bytes | None]:
@@ -178,8 +203,19 @@ def jpeg_encoder(quality: int = JPEG_QUALITY) -> Callable[[DecodedFrame], bytes 
     return encode
 
 
+#: an erased call's folder is renamed to this prefix + a random hex under the store lock and deleted
+#: after the lock is released; one a crash left behind is removed by the sweeper (never a call's folder)
+TOMBSTONE_PREFIX = ".erased."
+
+
+def is_tombstone(path: str) -> bool:
+    return os.path.basename(path).startswith(TOMBSTONE_PREFIX)
+
+
 def _folder_key(path: str) -> str | None:
     """The booking key of an evaluation folder name ``<YYYYMMDD>-<key>-e<epoch>``."""
+    if is_tombstone(path):
+        return None
     parts = os.path.basename(path).split("-")
     return parts[1] if len(parts) == 3 else None
 
@@ -206,6 +242,11 @@ class EvalStore:
         self._free = free_bytes or (lambda p: shutil.disk_usage(p).free)
         self._encode = encode or jpeg_encoder()
         self._lock = threading.Lock()
+        #: held around every writer's erased check + folder + write, and by ``erase`` while it closes
+        #: the booking's writers and deletes (lock order: ``io_lock`` before ``_lock``)
+        self.io_lock = threading.RLock()
+        #: the open writers, so an erase can close their audio files before it deletes
+        self._writers: set[EvalWriter] = set()
         #: M9: bookings the API erased (hashed like the folder names): no writer reserves again
         self._erased: set[str] = set()
         os.makedirs(root, mode=0o700, exist_ok=True)
@@ -217,19 +258,37 @@ class EvalStore:
 
     def erase(self, booking_id: str) -> int:
         """M9: an ``erased`` answer: stop the booking's writers and delete its folders (every epoch,
-        every day). Idempotent. Returns how many folders were removed."""
+        every day). Idempotent. Returns how many folders were removed.
+
+        Under the store's I/O lock: mark the booking erased, close its writers and RENAME each folder
+        to a tombstone (instant). The delete itself (up to a call's 1.5 GB) runs after the lock is
+        released, so other calls' writes never wait for it. A rename that fails (on Windows a file in
+        the folder still open elsewhere) deletes in place under the lock, as before."""
         key = self.booking_key(booking_id)
-        with self._lock:
-            self._erased.add(key)
         removed = 0
-        try:
-            names = os.listdir(self.root)
-        except OSError:
-            return 0
-        for name in names:
-            if _folder_key(name) == key:
-                shutil.rmtree(os.path.join(self.root, name), ignore_errors=True)
+        stones: list[str] = []
+        with self.io_lock:  # no writer is between its erased check and its write while this runs
+            with self._lock:
+                self._erased.add(key)
+            for writer in [w for w in self._writers if _folder_key(w.path) == key]:
+                writer.close()  # its audio files: an open file cannot be renamed or deleted everywhere
+            try:
+                names = os.listdir(self.root)
+            except OSError:
+                return 0
+            for name in names:
+                if _folder_key(name) != key:
+                    continue
+                path = os.path.join(self.root, name)
+                stone = os.path.join(self.root, TOMBSTONE_PREFIX + secrets.token_hex(8))
+                try:
+                    os.rename(path, stone)
+                    stones.append(stone)
+                except OSError:
+                    shutil.rmtree(path, ignore_errors=True)
                 removed += 1
+        for stone in stones:  # outside the lock; what a failure leaves is swept later
+            shutil.rmtree(stone, ignore_errors=True)
         used = self._measure()  # task B4: the walk runs outside the lock every frame's reserve takes
         with self._lock:
             self._used = used
@@ -237,7 +296,9 @@ class EvalStore:
 
     def _measure(self) -> int:
         total = 0
-        for dirpath, _dirs, files in os.walk(self.root):
+        for dirpath, dirs, files in os.walk(self.root):
+            if dirpath == self.root:
+                dirs[:] = [d for d in dirs if not is_tombstone(d)]  # being deleted: not a call's folder
             for name in files:
                 try:
                     total += os.path.getsize(os.path.join(dirpath, name))
@@ -250,23 +311,30 @@ class EvalStore:
         if not bind.capture:
             return None
         key = self.booking_key(bind.booking_id)
-        with self._lock:
-            if key in self._erased:
-                return None
         day = time.strftime("%Y%m%d", time.gmtime(self._wall()))
         name = f"{day}-{key}-e{int(bind.epoch)}"
         path = os.path.join(self.root, name)
-        try:
-            os.makedirs(path, mode=0o700, exist_ok=True)
-            with open(os.path.join(path, "bind.json"), "w", encoding="utf-8") as fh:
-                json.dump(bind_json(bind), fh)
-            meta = os.path.join(path, "meta.json")
-            if not os.path.exists(meta):
-                with open(meta, "w", encoding="utf-8") as fh:
-                    json.dump({"created_s": int(self._wall()), "staff_trial": True}, fh)
-        except OSError:
-            return None
-        return EvalWriter(self, path, self._encode)
+        with self.io_lock:
+            with self._lock:
+                if key in self._erased:
+                    return None
+            try:
+                os.makedirs(path, mode=0o700, exist_ok=True)
+                with open(os.path.join(path, "bind.json"), "w", encoding="utf-8") as fh:
+                    json.dump(bind_json(bind), fh)
+                meta = os.path.join(path, "meta.json")
+                if not os.path.exists(meta):
+                    with open(meta, "w", encoding="utf-8") as fh:
+                        json.dump({"created_s": int(self._wall()), "staff_trial": True}, fh)
+            except OSError:
+                return None
+            writer = EvalWriter(self, path, self._encode)
+            self._writers.add(writer)
+            return writer
+
+    def forget(self, writer: EvalWriter) -> None:
+        """A writer closed (called under ``io_lock``)."""
+        self._writers.discard(writer)
 
     def reserve(self, writer: EvalWriter, n: int) -> bool:
         with self._lock:
@@ -299,6 +367,10 @@ class EvalStore:
             return 0
         for name in names:
             path = os.path.join(self.root, name)
+            if is_tombstone(name):  # an erase's delete a crash interrupted: whatever its age
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+                continue
             age = now - self._created_s(path)
             if age >= self.max_age_s:
                 if os.path.isdir(path):
