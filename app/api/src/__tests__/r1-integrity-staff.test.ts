@@ -73,7 +73,7 @@ function flagRow(overrides: Partial<R1IntegrityStaffFlagRow>): R1IntegrityStaffF
     ruleId: 'face_absent', engine: 'pb', participantRole: 'candidate',
     startedAt: '2026-12-14T10:42:03.000+00:00', endedAt: '2026-12-14T10:42:15.120+00:00',
     measured: { duration_s: 12, absent_ratio: 0.96 }, thresholds: { absent_s: 5 },
-    postCallDetectionId: null, postCallStatus: 'none', evidenceMask: 3, evidenceFrames: 2,
+    postCallDetectionId: null, postCallStatus: 'none', evidenceMask: 3,
     ...overrides,
   };
 }
@@ -124,11 +124,11 @@ function seed(): Data {
       // Hidden from reviewers by default (eyes_away_while_speaking visible_to_reviewers false).
       flagRow({ id: F_EYES, ruleId: 'eyes_away_while_speaking', detectionId: '60000000-0000-4000-8000-abcdef000002', startedAt: '2026-12-14T10:44:00.000Z', endedAt: '2026-12-14T10:44:20.000Z' }),
       // In the transition phase: excluded.
-      flagRow({ id: F_HEAD, ruleId: 'head_turned_while_speaking', detectionId: '60000000-0000-4000-8000-abcdef000003', startedAt: '2026-12-14T10:46:00.000Z', endedAt: '2026-12-14T10:46:30.000Z', postCallStatus: 'pending', postCallDetectionId: '60000000-0000-4000-8000-abcdef000099', evidenceMask: 0, evidenceFrames: 0, measured: {}, thresholds: {} }),
+      flagRow({ id: F_HEAD, ruleId: 'head_turned_while_speaking', detectionId: '60000000-0000-4000-8000-abcdef000003', startedAt: '2026-12-14T10:46:00.000Z', endedAt: '2026-12-14T10:46:30.000Z', postCallStatus: 'pending', postCallDetectionId: '60000000-0000-4000-8000-abcdef000099', evidenceMask: 0, measured: {}, thresholds: {} }),
       // The post-call detection matched to F_HEAD: shown on F_HEAD, not twice.
-      flagRow({ id: F_PC, origin: 'post_call', ruleId: 'head_turned_while_speaking', detectionId: '60000000-0000-4000-8000-abcdef000099', startedAt: '2026-12-14T10:46:01.000Z', evidenceMask: 0, evidenceFrames: 0 }),
+      flagRow({ id: F_PC, origin: 'post_call', ruleId: 'head_turned_while_speaking', detectionId: '60000000-0000-4000-8000-abcdef000099', startedAt: '2026-12-14T10:46:01.000Z', evidenceMask: 0 }),
       // Confirmed by the post-call pass: origin both.
-      flagRow({ id: F_JOIN, ruleId: 'participant_joined', engine: 'events', participantRole: 'other', detectionId: '60000000-0000-4000-8000-abcdef000005', startedAt: '2026-12-14T10:40:00.000Z', endedAt: null, postCallStatus: 'confirmed', evidenceMask: 0, evidenceFrames: 0, measured: { is_host: false }, thresholds: {} }),
+      flagRow({ id: F_JOIN, ruleId: 'participant_joined', engine: 'events', participantRole: 'other', detectionId: '60000000-0000-4000-8000-abcdef000005', startedAt: '2026-12-14T10:40:00.000Z', endedAt: null, postCallStatus: 'confirmed', evidenceMask: 0, measured: { is_host: false }, thresholds: {} }),
     ],
     interventions: [
       { sessionId: S1, flagId: F_FACE, outcome: 'spoken', lineTurnIndex: 41, replyTurnIndexes: [42, 43], spokenAt: '2026-12-14T10:42:05.000+00:00', neutralAnswerUsed: false, afterCheck: 'resolved', livenessResponse: null },
@@ -339,8 +339,7 @@ describe('9.1 the read: the exact shape', () => {
     ];
     for (const [mask, numbers] of cases) {
       data = seed();
-      // evidenceFrames deliberately disagrees: the mask is the one source.
-      data.flags = [flagRow({ evidenceMask: mask, evidenceFrames: 9 })];
+      data.flags = [flagRow({ evidenceMask: mask })];
       const flag = (await request(app(admin)).get(READ)).body.attempts[0].flags[0];
       expect([flag.evidence_frame_numbers, flag.evidence_frames], `mask ${mask}`).toEqual([numbers, numbers.length]);
     }

@@ -70,8 +70,8 @@ export interface R1IntegrityStaffFlagRow {
   readonly thresholds: unknown;
   readonly postCallDetectionId: string | null;
   readonly postCallStatus: string;
+  /** The stills that exist (bit 0 = still 1); the read derives their numbers and count (R31). */
   readonly evidenceMask: number;
-  readonly evidenceFrames: number;
 }
 
 export interface R1IntegrityStaffInterventionRow {

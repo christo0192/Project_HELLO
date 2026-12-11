@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createR1IntegrityStore, R1IntegrityStoreError } from '../lib/r1/meet/integrity/store.js';
+import { createR1IntegrityStaffStore } from '../lib/r1/meet/integrity/staff-store.js';
 
 type Answer = { data: unknown; error: unknown };
 
@@ -114,5 +115,15 @@ describe('upsertHealth keeps the maximum loop_lag_max_ms in the one update (cont
       { data: [], error: null }, { data: [{ reports: 1, loop_lag_max_ms: 1 }], error: null }, { data: null, error: { code: '42703', message: 'x' } },
     ]);
     await expect(createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 9 }))).rejects.toBeInstanceOf(R1IntegrityStoreError);
+  });
+});
+
+describe('the staff flag read selects the evidence mask only (contracts 1.6 R31: the count derives from it)', () => {
+  it('flag(id) asks for evidence_mask and no longer for the stored evidence_frames', async () => {
+    const { db, log } = client([{ data: [], error: null }]);
+    expect(await createR1IntegrityStaffStore(db).flag('7d000000-0000-4000-8000-0000000000f1')).toBeNull();
+    const columns = String(log[0]!.find((c) => c.op === 'select')!.args[0]).split(',').map((c) => c.trim());
+    expect(columns).toContain('evidence_mask');
+    expect(columns).not.toContain('evidence_frames');
   });
 });
