@@ -1259,27 +1259,35 @@ describe('integrity checks (M044)', () => {
 
   it('moves focus by keyboard from the confirmation: Keep editing to Save, a save to the section, a failure to Save (S6)', async () => {
     const user = userEvent.setup();
+    /**
+     * The confirmation, once the page has moved focus to it. It does that in the next animation
+     * frame: a button focused before that frame loses the focus to it, and the key then does nothing.
+     */
+    const confirmation = async (): Promise<HTMLElement> => {
+      const asked = await within(section()).findByRole('group', { name: 'Let Lexy speak?' });
+      await waitFor(() => expect(document.activeElement).toBe(asked));
+      return asked;
+    };
     renderPage();
     await loaded();
     const group = await openRule(user, 'Head turned while answering');
     await user.click(within(group).getByRole('radio', { name: /Record and let Lexy speak/ }));
     saveIntegrity().focus();
     await user.keyboard('{Enter}');
-    const confirm = await within(section()).findByRole('group', { name: 'Let Lexy speak?' });
-    await waitFor(() => expect(document.activeElement).toBe(confirm));
+    const confirm = await confirmation();
     within(confirm).getByRole('button', { name: 'Keep editing' }).focus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(document.activeElement).toBe(saveIntegrity()));
     // A failed save from the confirmation: back on Save, the edit kept.
     api.updateR1Settings.mockRejectedValueOnce(new Error('offline'));
     await user.keyboard('{Enter}');
-    within(await within(section()).findByRole('group', { name: 'Let Lexy speak?' })).getByRole('button', { name: 'Confirm and save' }).focus();
+    within(await confirmation()).getByRole('button', { name: 'Confirm and save' }).focus();
     await user.keyboard('{Enter}');
     await screen.findByText(/^The save could not be confirmed/);
     await waitFor(() => expect(document.activeElement).toBe(saveIntegrity()));
     // A save: the buttons it was on are gone or disabled, so focus lands on the named section.
     await user.keyboard('{Enter}');
-    within(await within(section()).findByRole('group', { name: 'Let Lexy speak?' })).getByRole('button', { name: 'Confirm and save' }).focus();
+    within(await confirmation()).getByRole('button', { name: 'Confirm and save' }).focus();
     await user.keyboard('{Enter}');
     await screen.findByText('Integrity checks saved.');
     await waitFor(() => expect(document.activeElement).toBe(section()));
