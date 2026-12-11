@@ -248,3 +248,25 @@ def test_m3_fly_proxy_counts_requests_and_the_app_keeps_its_own_cap() -> None:
     assert concurrency["type"] == "requests"
     assert concurrency["soft_limit"] == 12 and concurrency["hard_limit"] >= 48
     assert Settings.__dataclass_fields__["max_sockets"].default == 12
+
+
+# ── M5: one connection per health row ────────────────────────────────────────
+
+
+def test_m5_a_takeover_row_counts_one_connection() -> None:
+    async def body() -> None:
+        async with world() as w:
+            _w1, url1, _l1 = await w.add_watcher(health_every_s=0.2)
+            _w2, url2, _l2 = await w.add_watcher(health_every_s=0.2)
+            assert w.http is not None
+            a = await w.http.ws_connect(ws_url(url1), headers=signed_headers(TEST_SECRET))
+            await until(lambda: w.api.epochs.get(BOOKING) == 1)
+            b = await w.http.ws_connect(ws_url(url2), headers=signed_headers(TEST_SECRET))
+            await until(lambda: any(h["epoch"] == 2 for h in w.api.health))
+            await b.close()
+            await until(lambda: any(h["epoch"] == 2 and h["status"] in ("ended", "lost") for h in w.api.health))
+            # R3: the API sums rows across epochs, so each row says 1 (1 + 1 = 2 sockets, not 1 + 2)
+            assert {h["connects"] for h in w.api.health if "connects" in h} == {1}
+            await a.close()
+
+    run_plain(body())

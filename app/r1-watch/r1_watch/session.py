@@ -394,9 +394,9 @@ class LiveSession:
             "booking_id": self.booking_id,
             "epoch": self.bind.epoch,
             "status": status,
-            # every new socket bind raises the epoch by one, so the epoch counts the connects of
-            # this booking across both machines (a per-machine counter would be overwritten)
-            "connects": self.bind.epoch,
+            # M5 (ruling R3): the API keeps one row per (booking, epoch) and sums them; a row is one
+            # socket connection (sending the epoch would count 1 + 2 + 3 for three sockets)
+            "connects": 1,
             "pool_busy_pct_max": int(self._pool_busy()),
             "face_enrol": face_enrol,
             "voice_enrol": voice_enrol,
