@@ -45,6 +45,7 @@ def req(**over: Any) -> Any:
         "audio_url": "https://x/a",
         "rules": {},
         "candidate_only_inputs": None,
+        "audio_started_at_ms": T0,
     }
     body.update(over)
     return parse_postcall(body)
@@ -103,7 +104,9 @@ def test_postcall_runs_the_live_rules_at_five_frames_a_second(tmp_path: Path) ->
 
 
 def test_offsets_are_measured_from_the_live_energy_the_capture_kept(tmp_path: Path) -> None:
-    """The file really starts 1.234 s after ``recording_started_at``; the OGG 2.5 s after the file."""
+    """The file really starts 1.234 s after ``recording_started_at``; the OGG 2.5 s after the file,
+    i.e. 0.734 s after the ``audio_started_at_ms`` the API sent (T0 + 3 s): R20's
+    ``offset_audio_ms`` is added to that nominal start."""
     rng = np.random.default_rng(7)
     pattern = [(float(rng.uniform(0.3, 2.0)), bool(i % 2 == 0)) for i in range(80)]
     voice = bursts(pattern, amp=0.25)[: 48_000 * 90]
@@ -122,7 +125,7 @@ def test_offsets_are_measured_from_the_live_energy_the_capture_kept(tmp_path: Pa
     reader = store.acquire(BOOKING)
     try:
         result = analyse(
-            req(),
+            req(audio_started_at_ms=T0 + 3_000),
             deps(tmp_path),
             video_path=str(tmp_path / "v.mp4"),
             audio_path=str(tmp_path / "a.ogg"),
@@ -133,7 +136,7 @@ def test_offsets_are_measured_from_the_live_energy_the_capture_kept(tmp_path: Pa
     finally:
         store.release(BOOKING)
     assert result.offset_file.confidence == "good" and abs(result.offset_file.offset_ms - 1234) <= 40, result.offset_file
-    assert result.offset_audio.confidence == "good" and abs(result.offset_audio.offset_ms - 2500) <= 40, result.offset_audio
+    assert result.offset_audio.confidence == "good" and abs(result.offset_audio.offset_ms - 734) <= 40, result.offset_audio
     assert result.participant_id == 101  # known from the capture's map rows
 
 
@@ -169,7 +172,7 @@ def test_candidate_only_capture_never_counts_another_persons_face(tmp_path: Path
     reader = store.acquire(BOOKING)
     try:
         only = analyse(
-            req(audio_url=None, candidate_only_inputs={"capture": True}),
+            req(audio_url=None, candidate_only_inputs={"capture": True, "parts": []}),
             deps(tmp_path),
             video_path=video,
             audio_path=None,
@@ -183,7 +186,7 @@ def test_candidate_only_capture_never_counts_another_persons_face(tmp_path: Path
     assert only.coverage.frames_analysed >= 90
     # asked for candidate-only inputs that are not here: the video rules do not run at all
     gone = analyse(
-        req(audio_url=None, candidate_only_inputs={"capture": True}),
+        req(audio_url=None, candidate_only_inputs={"capture": True, "parts": []}),
         deps(tmp_path),
         video_path=video,
         audio_path=None,
@@ -310,6 +313,7 @@ def test_postcall_job_over_the_routes_posts_post_call_flags(tmp_path: Path) -> N
                 "audio_url": furl + "/f/a.ogg",
                 "rules": {},
                 "candidate_only_inputs": None,
+                "audio_started_at_ms": T0,
             }
             async with w.http.post(url + "/v1/postcall", json=payload, headers=AUTH) as r:
                 assert r.status == 202 and await r.json() == {"job_id": JOB}
@@ -322,6 +326,9 @@ def test_postcall_job_over_the_routes_posts_post_call_flags(tmp_path: Path) -> N
                 "coverage": {"video_s": status["coverage"]["video_s"], "audio_s": 40, "eyes_small_frames": 0},
                 "offset_file_ms": 0,
                 "offset_file_confidence": "none",
+                "offset_audio_ms": 0,
+                "offset_audio_confidence": "none",
+                "source": "file",
                 "error": None,
             }
             assert 34 <= status["coverage"]["video_s"] <= 37
@@ -337,6 +344,10 @@ def test_postcall_job_over_the_routes_posts_post_call_flags(tmp_path: Path) -> N
                 )
                 assert f["ended_at"] is not None and f["vlm_verdict"] is None and f["engine"] == "pb"
             assert len(w.api.still_done) >= 5 and not [p for p, _ in w.api.requests if p == "/flags/end"]
+            # M1 (contracts v1.5 R21): every still request names the job, like its flag
+            still_bodies = [b for p, b in w.api.requests if p.startswith("/flags/still")]
+            assert still_bodies and all(b["job_id"] == JOB and b["epoch"] == 0 for b in still_bodies)
+            assert w.api.unknown_field_errors == 0
             async with w.http.get(url + "/v1/postcall/" + JOB2, headers=AUTH) as r:
                 assert r.status == 404 and await r.json() == {"error": "not_found"}
             async with w.http.get(url + "/v1/compose/" + JOB, headers=AUTH) as r:  # another kind's id
@@ -377,6 +388,7 @@ def test_postcall_job_failures_end_with_a_closed_word(tmp_path: Path, video: str
                 "audio_url": furl + "/f/a.ogg",
                 "rules": {},
                 "candidate_only_inputs": None,
+                "audio_started_at_ms": T0,
             }
             assert w.http is not None
             async with w.http.post(url + "/v1/postcall", json=payload, headers=AUTH) as r:
@@ -398,6 +410,7 @@ def _compose_payload(furl: str, parts: list[dict[str, Any]], job: str = JOB, aud
         "upload": {"upload_id": "up-1", "part_urls": [furl + f"/part/{n}" for n in range(1, 5)], "part_bytes": 5 * 1024 * 1024},
         "fallback_parts": parts,
         "av_offset_ms": 0,
+        "audio_started_at_ms": T0,
     }
 
 
@@ -519,7 +532,7 @@ def test_capture_reader_coverage_and_delete_waits_for_a_reader(tmp_path: Path) -
     assert os.path.isdir(reader.path)  # ... but the job reading it keeps its files until release
     store.release(BOOKING)
     assert not os.path.isdir(reader.path)
-    assert store.status(BOOKING) == {"held": False}
+    assert store.status(BOOKING) == {"held": False, "live": False, "webcam_s": 0, "share_s": 0, "complete": False}
 
 
 def test_compose_request_is_strict(tmp_path: Path) -> None:
@@ -534,6 +547,8 @@ def test_compose_request_is_strict(tmp_path: Path) -> None:
         (lambda b: b["upload"].update(part_urls=[]), "upload"),
         (lambda b: b.update(fallback_parts=[{"participant_id": 1}]), "fallback_parts"),
         (lambda b: b.update(av_offset_ms=True), "av_offset_ms"),
+        (lambda b: b.update(audio_started_at_ms="1"), "audio_started_at_ms"),
+        (lambda b: b.update(audio_started_at_ms=-1), "audio_started_at_ms"),
         (lambda b: b.update(job_id="x"), "job_id"),
     ):
         body = _compose_payload("https://r2.example", [])
@@ -541,3 +556,118 @@ def test_compose_request_is_strict(tmp_path: Path) -> None:
         with pytest.raises(RequestError) as exc:
             parse_compose(body)
         assert exc.value.field == field
+
+
+# ── task B4: contracts v1.5 conformance (H3, M1, M6) ────────────────────────
+
+
+def test_h3_postcall_request_follows_r19() -> None:
+    from r1_watch.postcall import RequestError
+
+    assert req().audio_started_ms == T0 and req(audio_started_at_ms=T0 + 5).audio_nominal_ms == T0 + 5
+    assert req(audio_started_at_ms=None).audio_nominal_ms == T0  # an API older than v1.5
+    parts = [{"participant_id": 101, "type": "webcam", "start_abs_ms": T0, "duration_ms": 1000, "url": "https://x/p"}]
+    assert req(candidate_only_inputs={"capture": False, "parts": parts}).candidate_only.parts[0].participant_id == 101
+    for over, field in (
+        ({"audio_started_at_ms": "x"}, "audio_started_at_ms"),
+        ({"audio_started_at_ms": True}, "audio_started_at_ms"),
+        ({"candidate_only_inputs": {"capture": True}}, "candidate_only_inputs"),
+        ({"candidate_only_inputs": {"parts": []}}, "candidate_only_inputs"),
+        ({"candidate_only_inputs": {"capture": True, "parts": [], "x": 1}}, "candidate_only_inputs"),
+        ({"video_url": None, "audio_url": None}, "audio_url"),
+    ):
+        with pytest.raises(RequestError) as exc:
+            req(**over)
+        assert exc.value.field == field
+
+
+def test_h3_the_worker_audio_is_placed_at_audio_started_at_ms(tmp_path: Path) -> None:
+    """The OGG's nominal start is ``audio_started_at_ms`` (R19), not ``recording_started_at``: the
+    same OGG two seconds later moves every speech-gated episode two seconds later."""
+    video, audio = write_call(tmp_path)
+
+    def head_start(audio_started: int) -> int:
+        result = analyse(
+            req(audio_started_at_ms=audio_started),
+            deps(tmp_path),
+            video_path=video,
+            audio_path=audio,
+            part_paths={},
+            reader=None,
+            cancel=None,
+        )
+        assert result.offset_audio.confidence == "none"  # nothing to measure against: nominal
+        heads = [f.episode for f in result.findings if f.episode.rule_id == "head_turned_while_speaking"]
+        assert len(heads) == 1
+        return heads[0].started_ms
+
+    assert abs(head_start(T0 + 2_000) - head_start(T0) - 2_000) <= 250
+
+
+def test_h3_compose_places_parts_by_r22() -> None:
+    from r1_watch.compose import nominal_audio_start, parse_compose
+
+    body = _compose_payload("https://r2.example", [])
+    body.update(audio_started_at_ms=T0 + 3_000, av_offset_ms=500)
+    request = parse_compose(body)
+    # a frame of absolute time t sits at t - audio_started_at_ms + av_offset_ms in the output
+    zero = nominal_audio_start(request, first_cam=T0)
+    t = T0 + 10_000
+    assert t - zero == t - (T0 + 3_000) + 500
+    # an API older than v1.5: the earliest camera time
+    body.pop("audio_started_at_ms")
+    body["av_offset_ms"] = 0
+    assert nominal_audio_start(parse_compose(body), first_cam=T0 + 7) == T0 + 7
+
+
+def test_m6_capture_status_has_every_r23_field_when_nothing_is_held(tmp_path: Path) -> None:
+    async def body() -> None:
+        store = CaptureStore(str(tmp_path / "cap"), min_free_bytes=0)
+        w, api_runner, url, _files, _furl, _watcher = await _jobs_world(tmp_path, store)
+        try:
+            assert w.http is not None
+            async with w.http.get(url + f"/v1/capture/{BOOKING}", headers=AUTH) as r:
+                got = await r.json()
+            assert got == {"held": False, "live": False, "webcam_s": 0, "share_s": 0, "complete": False, "machine": "local"}
+        finally:
+            await _close(w, api_runner)
+
+    run(body())
+
+
+def test_m10_the_fake_api_refuses_a_post_call_still_without_its_job() -> None:
+    async def body() -> None:
+        w = World()
+        runner, api_url = await start(w.api.app())
+        w.api.jobs.add(JOB)
+        flag = {
+            "booking_id": BOOKING,
+            "epoch": 0,
+            "origin": "post_call",
+            "detection_id": "d1",
+            "rule_id": "face_absent",
+            "rule_version": "r1-integrity-v1",
+            "engine": "pb",
+            "participant_role": "candidate",
+            "participant_id": None,
+            "started_at": iso_ms(T0),
+            "ended_at": iso_ms(T0 + 1000),
+            "measured": {},
+            "thresholds": {},
+            "vlm_verdict": None,
+            "job_id": JOB,
+        }
+        base = "/api/internal/r1/integrity/v1"
+        try:
+            async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {w.api.secret}"}) as http:
+                async with http.post(api_url + base + "/flags", json=flag) as r:
+                    assert r.status == 200
+                still = {"booking_id": BOOKING, "epoch": 0, "detection_id": "d1", "n": 1, "bytes": 1, "sha256": "0" * 64}
+                async with http.post(api_url + base + "/flags/still-url", json=still) as r:
+                    assert r.status == 400 and (await r.json())["field"] == "job_id"
+                async with http.post(api_url + base + "/flags/still-url", json={**still, "job_id": JOB}) as r:
+                    assert r.status == 200
+        finally:
+            await runner.cleanup()
+
+    run(body())

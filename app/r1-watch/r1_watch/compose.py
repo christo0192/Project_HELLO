@@ -23,11 +23,13 @@ Which ids are the candidate: the participant ids in ``fallback_parts`` (the API'
 no parts, the ids whose latest capture map row is ``candidate``. Streams of any other id are never
 read, so no other participant can appear.
 
-Clock: ``av_offset_ms`` places the audio: the audio's first sample is at the earliest camera time
-known (the first webcam part's ``start_abs_ms``, else the capture's first camera time) plus
-``av_offset_ms`` (a wire detail contracts 4.5 leaves open; see the README). When the capture holds
-the live energy envelopes, the audio is MEASURED against them (design 1.7) and a good or low
-measurement replaces the nominal placement.
+Clock (contracts v1.5 R22): the worker's audio is the master timeline and its first sample is at
+``audio_started_at_ms`` (absolute); a camera or share frame of absolute time ``t`` is placed at
+``t - audio_started_at_ms + av_offset_ms`` in the output (``av_offset_ms`` is only the calibration
+constant, default 0). When the capture holds the live energy envelopes, the audio is MEASURED
+against them (design 1.7) and a good or low measurement replaces the nominal placement. A request
+without ``audio_started_at_ms`` (an API older than v1.5) falls back to the earliest camera time
+known (the first webcam part's ``start_abs_ms``, else the capture's first camera time).
 
 The file is written to the job's disk folder, hashed (sha256), uploaded in equal parts of
 ``part_bytes`` (the last shorter) to the presigned part URLs, and deleted; the etags go back to the
@@ -61,7 +63,7 @@ AUDIO_RATE = 48_000
 AAC_FRAME = 1024
 COMPOSE_DEADLINE_S = 60 * 60
 MAX_DURATION_MS = 4 * 3600 * 1000
-FIELDS = frozenset({"job_id", "booking_id", "session_id", "audio_url", "upload", "fallback_parts", "av_offset_ms"})
+FIELDS = frozenset({"job_id", "booking_id", "session_id", "audio_url", "upload", "fallback_parts", "av_offset_ms", "audio_started_at_ms"})
 UPLOAD_FIELDS = frozenset({"upload_id", "part_urls", "part_bytes"})
 CARD_BG = (24, 24, 28)
 CARD_FG = (200, 200, 205)
@@ -78,6 +80,8 @@ class ComposeRequest:
     part_bytes: int
     fallback_parts: tuple[Part, ...]
     av_offset_ms: int
+    #: contracts v1.5 R22: absolute time of the audio's first sample (None: an API older than v1.5)
+    audio_started_ms: int | None = None
 
 
 def parse_compose(body: object) -> ComposeRequest:
@@ -110,7 +114,10 @@ def parse_compose(body: object) -> ComposeRequest:
     offset = body.get("av_offset_ms", 0)
     if isinstance(offset, bool) or not isinstance(offset, int) or abs(offset) > 24 * 3600 * 1000:
         raise RequestError("av_offset_ms")
-    return ComposeRequest(job_id, booking_id, session_id, audio_url, upload_id, tuple(urls), part_bytes, parts, offset)
+    started = body.get("audio_started_at_ms")
+    if started is not None and (isinstance(started, bool) or not isinstance(started, int) or not 0 <= started <= 2**53):
+        raise RequestError("audio_started_at_ms")
+    return ComposeRequest(job_id, booking_id, session_id, audio_url, upload_id, tuple(urls), part_bytes, parts, offset, started)
 
 
 def compose_status_body(job: Any, result: dict[str, Any] | None) -> dict[str, Any]:
@@ -157,6 +164,22 @@ def choose_source(req: ComposeRequest, reader: CaptureReader | None) -> Plan | N
     if cam_parts:
         return Plan("composite_360", parts_pids, 0.0)
     return None
+
+
+def nominal_audio_start(req: ComposeRequest, first_cam: int | None) -> int:
+    """The absolute time the output's 0 stands for. R22: a frame of absolute time ``t`` is placed at
+    ``t - audio_started_at_ms + av_offset_ms``, so the output's 0 is ``audio_started_at_ms -
+    av_offset_ms``. Without the field (an API older than v1.5): the earliest camera time known."""
+    from .mediafile import MediaError
+
+    if req.audio_started_ms is not None:
+        return req.audio_started_ms - req.av_offset_ms
+    anchor = min((p.start_abs_ms for p in req.fallback_parts if p.type == "webcam"), default=None)
+    if anchor is None:
+        anchor = first_cam
+    if anchor is None:
+        raise MediaError("no_video_source")
+    return anchor - req.av_offset_ms
 
 
 # ── drawing ─────────────────────────────────────────────────────────────────
@@ -426,7 +449,6 @@ def build(
     plan = choose_source(req, reader)
     if plan is None:
         raise MediaError("no_video_source")
-    cam_parts = [p for p in req.fallback_parts if p.type == "webcam"]
     share_parts = [p for p in req.fallback_parts if p.type == "screenshare"]
     cam_iter: Iterator[DecodedFrame] | None
     share_iter: Iterator[DecodedFrame] | None
@@ -462,12 +484,7 @@ def build(
         )
         share_on = merge_intervals([(p.start_abs_ms, p.start_abs_ms + p.duration_ms) for p in share_parts])
         first_cam = None
-    anchor = min((p.start_abs_ms for p in cam_parts), default=None)
-    if anchor is None:
-        anchor = first_cam
-    if anchor is None:
-        raise MediaError("no_video_source")
-    audio_abs0 = anchor + req.av_offset_ms
+    audio_abs0 = nominal_audio_start(req, first_cam)
     measured = "none"
     if reader is not None:
         from .postcall import _energy_from_audio, _live_envelopes

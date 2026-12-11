@@ -42,8 +42,9 @@ ALLOWED_FIELDS = {
     },
     "/flags/end": {"booking_id", "epoch", "detection_id", "ended_at", "measured"},
     "/flags/after-check": {"booking_id", "epoch", "flag8", "after_check", "liveness_response"},
-    "/flags/still-url": {"booking_id", "epoch", "detection_id", "n", "bytes", "sha256"},
-    "/flags/still-done": {"booking_id", "epoch", "detection_id", "n"},
+    # contracts v1.5 R21: a post-call still also carries its job's ``job_id`` (refused on live ones)
+    "/flags/still-url": {"booking_id", "epoch", "detection_id", "n", "bytes", "sha256", "job_id"},
+    "/flags/still-done": {"booking_id", "epoch", "detection_id", "n", "job_id"},
     "/health": {
         "booking_id",
         "epoch",
@@ -69,6 +70,10 @@ ALLOWED_FIELDS = {
         "prewake",
         "first_live_frame_abs_ms",
         "busy_ms",
+        # contracts v1.5 R24 (optional)
+        "vlm_calls",
+        "vlm_fallbacks",
+        "vlm_tokens_in",
     },
 }
 
@@ -122,7 +127,8 @@ class FakeApi:
         self.no_session: set[str] = set()
         #: still-url answers 409 no_recording
         self.no_recording = False
-        self.post_call_dets: set[str] = set()
+        #: post-call detection id -> the job that stored it (R21: its stills must name that job)
+        self.post_call_dets: dict[str, str] = {}
         #: the store's answer to every still upload (None = check and accept); PUTs are counted
         self.put_status: int | None = None
         self.puts = 0
@@ -210,7 +216,10 @@ class FakeApi:
             if path == "/flags":
                 if body.get("job_id") not in self.jobs:
                     return web.json_response({"error": "unknown_job"}, status=409)
-                self.post_call_dets.add(body["detection_id"])
+                self.post_call_dets[body["detection_id"]] = body["job_id"]
+            elif body.get("job_id") != self.post_call_dets.get(body.get("detection_id")):
+                # R21: the API accepts post-call stills only with the job that stored the detection
+                return web.json_response({"error": "invalid_request", "field": "job_id"}, status=400)
             return self._answer(path, body)
         if "job_id" in body:
             return web.json_response({"error": "invalid_request", "field": "job_id"}, status=400)

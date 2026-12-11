@@ -119,8 +119,21 @@ POSTCALL_RULE_IDS = (
     "face_mismatch",
 )
 FIELDS = frozenset(
-    {"job_id", "booking_id", "session_id", "round_id", "recording_started_at", "video_url", "audio_url", "rules", "candidate_only_inputs"}
+    {
+        "job_id",
+        "booking_id",
+        "session_id",
+        "round_id",
+        "recording_started_at",
+        "video_url",
+        "audio_url",
+        "rules",
+        "candidate_only_inputs",
+        "audio_started_at_ms",
+    }
 )
+#: contracts v1.5 R20: the ``source`` word of the status answer, from the job's own source word
+SOURCE_WORDS = {"file": "file", "capture": "candidate_inputs", "parts": "candidate_inputs", "audio_only": "audio_only"}
 PART_FIELDS = frozenset({"participant_id", "type", "start_abs_ms", "duration_ms", "url"})
 
 
@@ -146,7 +159,7 @@ class Part:
 
 @dataclass(frozen=True)
 class CandidateOnly:
-    """PROPOSED shape of ``candidate_only_inputs`` (contracts 4.4 shows only null)."""
+    """``candidate_only_inputs`` (contracts v1.5 R19): ``{"capture": bool, "parts": [...]}``."""
 
     capture: bool
     parts: tuple[Part, ...]
@@ -163,6 +176,13 @@ class PostCallRequest:
     audio_url: str | None
     rules: Mapping[str, RuleSettings]
     candidate_only: CandidateOnly | None
+    #: contracts v1.5 R19: absolute time of the first sample of the worker's audio (the OGG's
+    #: nominal start); None only from an API older than v1.5 (then ``recording_started_ms``)
+    audio_started_ms: int | None = None
+
+    @property
+    def audio_nominal_ms(self) -> int:
+        return self.audio_started_ms if self.audio_started_ms is not None else self.recording_started_ms
 
 
 def _int(value: object, lo: int = 0, hi: int = 2**53) -> int | None:
@@ -217,18 +237,22 @@ def parse_postcall(body: object) -> PostCallRequest:
         urls[key] = value
     if urls["video_url"] is None and urls["audio_url"] is None:
         raise RequestError("audio_url")
+    audio_started = body.get("audio_started_at_ms")
+    if audio_started is not None and _int(audio_started) is None:
+        raise RequestError("audio_started_at_ms")
     rules = body.get("rules")
     if not isinstance(rules, Mapping):
         raise RequestError("rules")
     cand = body.get("candidate_only_inputs")
     only: CandidateOnly | None = None
     if cand is not None:
-        if not isinstance(cand, Mapping) or set(cand) - {"capture", "parts"}:
+        # R19: exactly {"capture": true|false, "parts": [<4.5 fallback_parts rows>]}
+        if not isinstance(cand, Mapping) or set(cand) != {"capture", "parts"}:
             raise RequestError("candidate_only_inputs")
-        capture = cand.get("capture", False)
+        capture = cand.get("capture")
         if not isinstance(capture, bool):
             raise RequestError("candidate_only_inputs")
-        parts = parse_parts(cand.get("parts", []), "candidate_only_inputs")
+        parts = parse_parts(cand.get("parts"), "candidate_only_inputs")
         only = CandidateOnly(capture, parts)
     return PostCallRequest(
         job_id,
@@ -240,6 +264,7 @@ def parse_postcall(body: object) -> PostCallRequest:
         urls["audio_url"],
         effective_rules(rules),
         only,
+        audio_started,
     )
 
 
@@ -752,20 +777,24 @@ def analyse(
         file_env, _l, _r, _end = _energy_from_audio(video_path, cancel)
         offset_file = align.measure(live_mix, file_env, nominal_ms=req.recording_started_ms, max_lag_ms=FILE_LIVE_MAX_LAG_MS)
     file_abs0 = req.recording_started_ms + offset_file.offset_ms
+    # The OGG's nominal start is ``audio_started_at_ms`` (contracts v1.5 R19); a measurement
+    # replaces it. ``offset_audio.offset_ms`` is always "add to the nominal start" (R20).
+    audio_nominal = req.audio_nominal_ms
     offset_audio = align.NONE
-    ogg_abs0 = req.recording_started_ms
+    ogg_abs0 = audio_nominal
     if audio_path is not None:
         ogg_mix, ogg_left, _ogg_right, _ogg_end = _energy_from_audio(audio_path, cancel)
         if file_env is not None:
-            rel = align.measure(file_env, ogg_mix, nominal_ms=0, max_lag_ms=OGG_MAX_LAG_MS)
+            # the file's envelope starts at 0 = file_abs0
+            rel = align.measure(file_env, ogg_mix, nominal_ms=audio_nominal - file_abs0, max_lag_ms=OGG_MAX_LAG_MS)
             if rel.confidence != "none":
                 offset_audio = rel
-                ogg_abs0 = file_abs0 + rel.offset_ms
+                ogg_abs0 = audio_nominal + rel.offset_ms
         if offset_audio.confidence == "none" and live_cand is not None:
-            rel = align.measure(live_cand, ogg_left, nominal_ms=req.recording_started_ms, max_lag_ms=OGG_MAX_LAG_MS)
+            rel = align.measure(live_cand, ogg_left, nominal_ms=audio_nominal, max_lag_ms=OGG_MAX_LAG_MS)
             if rel.confidence != "none":
                 offset_audio = rel
-                ogg_abs0 = req.recording_started_ms + rel.offset_ms
+                ogg_abs0 = audio_nominal + rel.offset_ms
 
     # 2. the video source
     source: VideoSource | None = None
@@ -982,13 +1011,17 @@ def flag_body(req: PostCallRequest, finding: Finding, participant_id: int | None
 
 
 def status_body(job: Any, result: dict[str, Any] | None) -> dict[str, Any]:
-    """``GET /v1/postcall/<id>`` (contracts 4.4)."""
+    """``GET /v1/postcall/<id>`` (contracts 4.4 with v1.5 R20). ``source`` is null until the job is
+    done (R20 lists only file | candidate_inputs | audio_only, so nothing is invented before)."""
     r = result or {}
     return {
         "status": job.status,
         "coverage": r.get("coverage", {"video_s": 0, "audio_s": 0, "eyes_small_frames": 0}),
         "offset_file_ms": int(r.get("offset_file_ms", 0)),
         "offset_file_confidence": r.get("offset_file_confidence", "none"),
+        "offset_audio_ms": int(r.get("offset_audio_ms", 0)),
+        "offset_audio_confidence": r.get("offset_audio_confidence", "none"),
+        "source": r.get("source"),
         "error": job.error,
     }
 
@@ -1056,6 +1089,11 @@ async def run_postcall(job: Any, req: PostCallRequest, ctx: JobContext) -> dict[
             raise JobFailed("video_unusable")
         if audio_path is not None and result.coverage.audio_ms == 0:
             raise JobFailed("audio_unusable")
+        source = SOURCE_WORDS.get(result.source_word)
+        if source is None:
+            # video only, and the candidate-only inputs it asked for are not here: nothing could be
+            # checked without counting other people's faces (design 1.8 scope limits)
+            raise JobFailed("no_candidate_video")
 
         outbox = FlagOutbox(ctx.api, ctx.allowed_hosts, ctx.log, on_stale=lambda: None, drain_s=600.0)
         outbox.start()
@@ -1066,7 +1104,9 @@ async def run_postcall(job: Any, req: PostCallRequest, ctx: JobContext) -> dict[
             det = finding.episode.detection_id
             outbox.put(Op("start", flag_body(req, finding, result.participant_id), detection_id=det))
             for n, jpeg in stills_by_det.get(det, []):
-                outbox.put(Op("still", {"booking_id": req.booking_id, "epoch": 0, "detection_id": det}, detection_id=det, n=n, jpeg=jpeg))
+                # contracts v1.5 R21: a post-call still carries the job's id, like its flag (M1)
+                body = {"booking_id": req.booking_id, "epoch": 0, "detection_id": det, "job_id": req.job_id}
+                outbox.put(Op("still", body, detection_id=det, n=n, jpeg=jpeg))
         outbox.close()
         drained = await outbox.wait_drained(660.0)
         if outbox.erased:
@@ -1085,8 +1125,10 @@ async def run_postcall(job: Any, req: PostCallRequest, ctx: JobContext) -> dict[
             },
             "offset_file_ms": int(result.offset_file.offset_ms),
             "offset_file_confidence": result.offset_file.confidence if video_path is not None else "none",
+            "offset_audio_ms": int(result.offset_audio.offset_ms),
+            "offset_audio_confidence": result.offset_audio.confidence if audio_path is not None else "none",
             "flags": len(result.findings),
-            "source": result.source_word,
+            "source": source,
         }
     finally:
         if reader is not None and ctx.capture is not None:

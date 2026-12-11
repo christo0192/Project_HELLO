@@ -237,6 +237,10 @@ class CallCapture:
                 pass
 
 
+#: contracts v1.5 R23: every field is present in every answer (the route adds ``machine``)
+NOT_HELD: dict[str, object] = {"held": False, "live": False, "webcam_s": 0, "share_s": 0, "complete": False}
+
+
 class CaptureStore:
     """All captures on this machine: caps, deletion and the 24 h sweeper. Thread-safe."""
 
@@ -384,11 +388,11 @@ class CaptureStore:
             live = name in self._open
             gone = name in self._deleted
         if gone or not os.path.isdir(path):
-            return {"held": False}
+            return dict(NOT_HELD)
         try:
             reader = CaptureReader(path)
         except OSError:
-            return {"held": False}
+            return dict(NOT_HELD)
         cam = reader.span_ms("webcam")
         share = reader.span_ms("screenshare")
         return {

@@ -356,6 +356,10 @@ class LiveSession:
             "face_enrol": face_enrol,
             "voice_enrol": voice_enrol,
             "prewake": self._prewake,
+            # contracts v1.5 R24: the vision AI is never called live; rules set to it ran pb
+            "vlm_calls": 0,
+            "vlm_fallbacks": int(self._pipeline.vlm_live_fallbacks),
+            "vlm_tokens_in": 0,
         }
         body.update(fields)
         return body

@@ -11,8 +11,8 @@ Routes:
 - ``GET /v1/recall/<booking_id>/`` websocket: rate limit -> Recall signature (empty payload, +-5 min)
   -> lowercase UUID -> engines ready -> capacity (12) -> bind (new socket, epoch fence) -> upgrade
 - ``POST /v1/capture/delete`` (bearer): deletes the booking's temporary capture (idempotent)
-- ``GET /v1/capture/<booking_id>`` (bearer; PROPOSED): what this machine holds for the booking, so
-  the API can route a compose job to the holder with ``fly-force-instance-id``
+- ``GET /v1/capture/<booking_id>`` (bearer; contracts v1.5 R23): what this machine holds for the
+  booking (every field in every answer), so the API can route a compose job to the holder
 - ``POST /v1/postcall`` -> 202 ``{"job_id"}``; ``GET /v1/postcall/<job_id>`` (bearer; contracts 4.4)
 - ``POST /v1/compose`` -> 202 ``{"job_id"}``; ``GET /v1/compose/<job_id>`` (bearer; contracts 4.5)
   Jobs are idempotent on ``job_id`` and run one at a time; an unknown job id is 404 ``not_found``
@@ -34,7 +34,7 @@ import aiohttp
 from aiohttp import web
 
 from .api_client import ApiClient
-from .capture import CaptureStore
+from .capture import NOT_HELD, CaptureStore
 from .config import Settings
 from .contracts import UUID_RE, BindInfo, BindParseError, parse_bind
 from .engines import EngineSet
@@ -299,13 +299,13 @@ class Watcher:
         return await self._status(request, "compose")
 
     async def capture_status(self, request: web.Request) -> web.Response:
-        """PROPOSED (B3 report): which machine holds a booking's capture, and how complete it is."""
+        """Contracts v1.5 R23: which machine holds a booking's capture, and how complete it is."""
         if not self._authorized(request):
             return web.Response(status=401)
         booking_id = request.match_info.get("booking_id", "")
         if not UUID_RE.match(booking_id):
             return web.json_response({"error": "not_found"}, status=404)
-        held: dict[str, Any] = {"held": False}
+        held: dict[str, Any] = dict(NOT_HELD)
         if self.capture is not None:
             held = await asyncio.to_thread(self.capture.status, booking_id)
         return web.json_response({**held, "machine": self.settings.machine_id}, headers={"Cache-Control": "no-store"})

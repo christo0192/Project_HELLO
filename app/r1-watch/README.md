@@ -150,9 +150,9 @@ Bookkeeping added in B3 (all in the same folder, nothing biometric):
   16 bytes, never the audio): used only to MEASURE the stored file's and the worker audio's clock
   offsets (design 1.7);
 - coverage: `CaptureReader.intervals` (rows closer than 2 s join) against the camera-on time;
-- `GET /v1/capture/<booking_id>` (PROPOSED route, bearer): `{"held","live","webcam_s","share_s",
-  "complete","machine"}` so the API can send a compose job to the machine that holds the capture
-  (`fly-force-instance-id`);
+- `GET /v1/capture/<booking_id>` (contracts v1.5 R23, bearer): `{"held","live","webcam_s","share_s",
+  "complete","machine"}`, every field in every answer (zeros and false when nothing is held), so the
+  API can send a compose job to the machine that holds the capture (`fly-force-instance-id`);
 - deletion: `POST /v1/capture/delete`, after a successful compose upload, or the 24 h sweeper. A
   delete during a job waits until the job releases its reader (new readers are refused at once).
 
@@ -173,8 +173,9 @@ watcher depends on it; stills and flags work from the live path alone.
    energy is cross-correlated with the live candidate + bot energy to MEASURE `offset_file_ms`
    (abs = `recording_started_at` + file time + `offset_file_ms`); the OGG is placed against the
    file's audio (or the live energy). Confidence: `good` (peak correlation >= 0.6, 60 s overlap, a
-   clear peak), `low` (>= 0.3, 20 s), `none` (nominal clock, offset 0). Without a file the OGG's
-   start is taken as `recording_started_at`.
+   clear peak), `low` (>= 0.3, 20 s), `none` (nominal clock, offset 0). The OGG's nominal start is
+   the request's `audio_started_at_ms` (contracts v1.5 R19; `recording_started_at` only from an API
+   older than v1.5); `offset_audio_ms` (R20) is added to it.
 3. Runs the SAME rule state machines as live: presence, count and head at 5 frames a second; eye and
    lip measures on full-resolution face crops at up to 10 a second while the candidate speaks;
    `faces_multiple`'s frame counts scaled to the same span of time as live (5 of 6 at 2 fps =
@@ -184,7 +185,11 @@ watcher depends on it; stills and flags work from the live path alone.
 4. Sends every episode as ONE complete flag (`origin: "post_call"`, `epoch: 0`, the request's
    `job_id`, `ended_at` set, `participant_role: "candidate"`), then up to three stills per visual
    episode cut from the same frames the rules saw (the stored file by seeking; the candidate-only
-   inputs by a second pass). Files and templates are deleted with the job.
+   inputs by a second pass); each still request (`still-url` and `still-done`) carries `epoch: 0`
+   and the same `job_id` (R21). Stills have their own bounded queue (see "Delivery"). Files and
+   templates are deleted with the job.
+5. Answers `GET /v1/postcall/<job_id>` with R20's `offset_audio_ms`, `offset_audio_confidence` and
+   `source` (`file`, `candidate_inputs` for the capture or the parts, `audio_only`; null until done).
 
 Scope (design 1.8): `video_url` is treated as a CANDIDATE-ONLY file (one-person `gallery_view_v2`, or
 a composite); the API sends null for `speaker_view`. When candidate-only inputs are given, the video
@@ -197,7 +202,8 @@ carry `channel: mixed_left` (the left channel holds every non-bot voice: "partia
 
 Failure words: `host_not_allowed`, `redirect_refused`, `download_refused`, `download_failed`,
 `download_timeout`, `download_truncated`, `download_empty`, `file_too_large`, `job_too_large`,
-`disk_full`, `media_unusable`, `video_unusable`, `audio_unusable`, `erased`, `unknown_job`,
+`disk_full`, `media_unusable`, `video_unusable`, `audio_unusable`, `no_candidate_video` (video only,
+and the candidate-only inputs it asked for are not on this machine), `erased`, `unknown_job`,
 `api_unavailable`, `cancelled`, `timeout` (45 min), `shutdown`, `internal_error`.
 
 ## Candidate-only composite (task B3; design 1.3 and 1.5, contracts 4.5)
@@ -213,10 +219,11 @@ no camera picture; the worker's audio (both channels mixed to mono) is the maste
   `no_video_source`. No or unreadable audio: failed `audio_unusable` (never a video without audio).
 - Only the ids in `fallback_parts` (or, without parts, the ids whose last capture map row is
   `candidate`) are ever read: no other participant can appear.
-- `av_offset_ms` (contracts 4.5 leaves its reference open; see "Contract notes"): the audio's first
-  sample is placed at the earliest webcam part start (else the capture's first camera time) plus
-  `av_offset_ms`; when the capture holds the live energy envelopes, the placement is MEASURED instead
-  (good or low confidence).
+- Clock (contracts v1.5 R22): a camera or share frame of absolute time `t` is placed at
+  `t - audio_started_at_ms + av_offset_ms` (`av_offset_ms` is only the calibration constant, default
+  0); when the capture holds the live energy envelopes, the placement is MEASURED instead (good or
+  low confidence). A request without `audio_started_at_ms` (an API older than v1.5) places the audio
+  at the earliest webcam part start (else the capture's first camera time).
 - Uploaded in parts of exactly `part_bytes` (the last shorter; 5 MiB to 256 MiB) to the first
   `ceil(bytes / part_bytes)` part URLs; the answer lists `{n, etag}` per part plus `bytes`, `sha256`,
   `duration_ms`, `width`, `height`, `content`. The capture is deleted after a successful upload and
@@ -293,26 +300,22 @@ Every value is a number, a boolean or a closed word. Names never change once shi
 | same-person fusion (R12) | `other_modality` = exactly `differs`, `matches` or `unavailable`; `other_checks`, `other_ok_ratio` |
 | post-call flags (all) | `pass_fps` (5), `clock` (`good`, `low`, `none`, or `absolute` for capture / parts frames), `audio_clock` (`good`, `low`, `none`); visual rules: `source` (`file`, `capture`, `parts`), `share_known` (file only); `voice_mismatch`: `channel` = `mixed_left` |
 
-## Contract notes and proposals (B3)
+## Contract notes (v1.5)
 
-- 4.4 `candidate_only_inputs` (PROPOSED shape; null is the contract today): `{"capture": true|false,
-  "parts": [<rows as in 4.5 fallback_parts>]}`. `capture: true` = analyse this machine's capture of
-  the candidate's camera (the API routes the job to the holder); `parts` = Recall's 360p parts of the
-  candidate's ids (webcam parts analysed, screen-share parts used for their times). With null, the
-  video rules run on `video_url`, which the API must keep candidate-only.
-- 4.4 `audio_url` may also be null (video-only run; at least one of the two URLs).
-- 3.3 post-call `participant_id`: null unless the job knows the candidate's id (capture map rows,
-  candidate-only parts); a stored file has no participant ids. PROPOSED: nullable for `origin:
-  "post_call"` (like ruling R2 for `candidate_unclear`).
-- 3.6 stills of post-call flags are sent with `epoch: 0` and no `job_id` (3.6 has no such field):
-  the API should accept them for a detection it stored as `post_call`.
-- 4.5 `av_offset_ms` has no stated reference; implemented as above (earliest webcam part start +
-  offset; measured when possible). PROPOSED: add `recording_started_at` and define
-  `av_offset_ms` = worker audio start minus `recording_started_at`.
-- PROPOSED `GET /v1/capture/<booking_id>` (above) and, in 4.4's answer, `offset_audio_ms` +
-  `offset_audio_confidence` (the second measured offset of design 1.7) and `source`.
-- PROPOSED health (3.7) counters: `vlm_calls`, `vlm_fallbacks`, `vlm_tokens_in` (today they are in
-  the replay summary and the `r1_watch_vlm_fallback` log line only).
+The B3 proposals were accepted as contracts v1.5 R19 to R25 and are built (task B4):
+- R19: 4.4 `candidate_only_inputs` is null or exactly `{"capture": true|false, "parts": [<rows as
+  in 4.5 fallback_parts>]}` (both keys; anything else is 400 with the field). `capture: true` =
+  analyse this machine's capture of the candidate's camera (the API routes the job to the holder);
+  `parts` = Recall's 360p parts of the candidate's ids (webcam parts analysed, screen-share parts
+  used for their times). With null, the video rules run on `video_url`, which the API must keep
+  candidate-only. At least one of `video_url` and `audio_url`. `audio_started_at_ms` is the OGG's
+  nominal start (accepted as absent or null only from an API older than v1.5).
+- R20: the post-call status answer carries `offset_audio_ms`, `offset_audio_confidence`, `source`.
+- R21: a post-call flag's `participant_id` may be null; its stills carry `epoch: 0` and its `job_id`.
+- R22: compose placement as above.
+- R23: `GET /v1/capture/<booking_id>`, every field in every answer.
+- R24: health `vlm_calls`, `vlm_fallbacks`, `vlm_tokens_in` (live: always 0 calls, the vision AI
+  is not called live; fallbacks = rules set to a vision-AI engine that ran purpose-built).
 
 ## Routes (contracts section 4)
 
@@ -323,9 +326,9 @@ Every value is a number, a boolean or a closed word. Names never change once shi
 | `GET /v1/ready` | bearer | `{"ready","version","machine","engines":{pb_face,pb_vad,pb_identity_face,pb_identity_voice}}` |
 | `GET /v1/recall/<booking_id>/` | Recall signature + bind | websocket, 4 MiB message cap, 30 s heartbeat |
 | `POST /v1/capture/delete` | bearer | deletes the booking's capture; `{"deleted":true}` (idempotent) |
-| `GET /v1/capture/<booking_id>` (PROPOSED) | bearer | `{"held","live","webcam_s","share_s","complete","machine"}` |
+| `GET /v1/capture/<booking_id>` (contracts v1.5 R23) | bearer | `{"held","live","webcam_s","share_s","complete","machine"}` |
 | `POST /v1/postcall` | bearer | `202 {"job_id"}` (contracts 4.4); `400 invalid_request` + field; `503 not_ready` / `busy` with Retry-After |
-| `GET /v1/postcall/<job_id>` | bearer | `{"status","coverage":{"video_s","audio_s","eyes_small_frames"},"offset_file_ms","offset_file_confidence","error"}`; 404 `not_found` |
+| `GET /v1/postcall/<job_id>` | bearer | `{"status","coverage":{"video_s","audio_s","eyes_small_frames"},"offset_file_ms","offset_file_confidence","offset_audio_ms","offset_audio_confidence","source","error"}`; 404 `not_found` |
 | `POST /v1/compose` | bearer | `202 {"job_id"}` (contracts 4.5) |
 | `GET /v1/compose/<job_id>` | bearer | `{"status","content","bytes","sha256","duration_ms","width","height","parts":[{"n","etag"}],"error"}`; 404 `not_found` |
 
