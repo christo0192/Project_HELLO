@@ -145,7 +145,7 @@ class LiveSession:
         interventions: InterventionFeed | None = None,
         on_erased: Callable[[], None] | None = None,
         supervisor: Supervisor | None = None,
-        health_extras: bool = False,
+        health_extras: bool = True,
     ) -> None:
         self.booking_id = bind.booking_id
         self._supervisor = supervisor or Supervisor(log)

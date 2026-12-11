@@ -17,9 +17,9 @@
   synchronous call or a deadlock, as C1 was): ``r1_watch_loop_blocked`` once per stall, with how long
   it has been blocked, and ``stalls`` counted. A blocked loop cannot log for itself.
 
-The health rows carry ``loop_lag_max_ms`` and ``task_failures`` only when ``R1_WATCH_HEALTH_EXTRAS``
-is on: both are additions the contract does not have yet (README "Contract notes", proposal B4-W1),
-and the API refuses unknown health fields. The counters and the log lines are there either way.
+The health rows carry ``loop_lag_max_ms`` and ``task_failures`` (contracts v1.7 R30, R34, R35) unless
+``R1_WATCH_HEALTH_EXTRAS=0``: an API older than R30 refuses them as unknown health fields, so that
+switch is the way back while such an API is live. The counters and the log lines are there either way.
 """
 
 from __future__ import annotations

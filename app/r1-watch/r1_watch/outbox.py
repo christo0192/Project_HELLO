@@ -22,6 +22,10 @@
   (dropped at once). The still queue is bounded by bytes (``max_still_bytes``) and count; past either
   bound the oldest still is dropped. ``stale_epoch`` and ``erased`` on a still stop everything, as on
   any other route.
+- Contracts v1.8 R36: a flag answer with ``"stills": false`` (exactly false) means the API folded the
+  detection into a flag WITHOUT recording it there; that detection's stills are dropped quietly, never
+  asked for (no still-url, no still-done), not counted as failed, and logged at most once per outbox
+  (``r1_watch_stills_skipped``, a closed word, no ids). A missing field or any other value: as before.
 """
 
 from __future__ import annotations
@@ -100,6 +104,10 @@ class FlagOutbox:
         self._still_task: asyncio.Task[None] | None = None
         #: detections whose start (or complete) the API accepted: their stills may go
         self._started: set[str] = set()
+        #: R36: detections the API answered ``stills: false``: their stills never go
+        self._no_stills: set[str] = set()
+        #: R36: stills dropped because their detection was answered ``stills: false`` (not a failure)
+        self.stills_skipped = 0
         self._closed_at: float | None = None
         self._dead: set[str] = set()
         self._stopped = False
@@ -123,6 +131,9 @@ class FlagOutbox:
             return
         if op.detection_id is not None and op.detection_id in self._dead:
             self.dropped += 1
+            return
+        if op.kind == "still" and op.detection_id in self._no_stills:
+            self.stills_skipped += 1
             return
         if op.kind == "still":
             self._put_still(op)
@@ -301,6 +312,11 @@ class FlagOutbox:
 
     def _next_still(self) -> Op | None:
         for op in list(self._stills):
+            if op.detection_id in self._no_stills:
+                self._stills.remove(op)
+                self._still_bytes -= len(op.jpeg)
+                self.stills_skipped += 1
+                continue
             if op.detection_id in self._dead:
                 self._stills.remove(op)
                 self._still_bytes -= len(op.jpeg)
@@ -379,6 +395,11 @@ class FlagOutbox:
                 flag8 = res.body.get("flag8") if isinstance(res.body, dict) else None
                 if self._on_ack is not None and op.detection_id is not None and is_flag8(flag8):
                     self._on_ack(op.detection_id, flag8)
+                if isinstance(res.body, dict) and res.body.get("stills") is False and op.detection_id is not None:
+                    # R36: the API did not record this detection on the flag: its stills never go
+                    if not self._no_stills:
+                        self._log.info("r1_watch_stills_skipped", reason="not_recorded")
+                    self._no_stills.add(op.detection_id)
                 self._log.info(
                     "r1_watch_flag",
                     rule=op.body.get("rule_id"),
