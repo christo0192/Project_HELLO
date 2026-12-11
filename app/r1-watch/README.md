@@ -283,7 +283,11 @@ Only when bind says `capture: true` (the API sets it for `staff_trial` bookings,
 candidate) the watcher also keeps what its analysis saw, for `tools/replay.py`:
 `R1_WATCH_EVAL_DIR/<YYYYMMDD>-<sha256(booking)[:12]>-e<epoch>/` with `bind.json`, `meta.json`,
 `frames/p<id>/<abs_ms>.jpg` (every analysed frame, source resolution, JPEG 90),
-`audio/<p<id>|bot>.pcm` + `.idx` (16 kHz as received) and `events.jsonl`. **These folders hold
+`audio/<p<id>|bot>.pcm` + `.idx` (16 kHz as received) and `events.jsonl`. `bind.json` keeps the
+rules and no id in clear: the booking only as its hash (`booking_key`), the bot, attempt and round
+ids as placeholders. An erase (the API's `erased` answer) closes the call's open files and deletes
+its folders under the same lock every write takes, so a late write can never bring a folder back.
+**These folders hold
 recordings of staff faces and voices.** They are never uploaded or logged, are capped
 (`R1_WATCH_EVAL_CALL_MB` 1536 per call, `R1_WATCH_EVAL_TOTAL_MB` 8192 in all, plus the capture's
 free-disk floor) and deleted by a sweeper 30 days after they were made (`R1_WATCH_EVAL_DAYS`, at

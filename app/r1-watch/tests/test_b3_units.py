@@ -500,6 +500,108 @@ def test_eval_capture_only_for_staff_trials_with_caps_and_a_30_day_sweeper(tmp_p
     assert store.sweep() == 1 and not folder.exists()
 
 
+def _eval_store(tmp_path: Path) -> EvalStore:
+    return EvalStore(
+        str(tmp_path / "eval"), call_bytes=1_000_000, total_bytes=10_000_000, min_free_bytes=0, encode=lambda f: b"\xff\xd8" + b"j" * 500
+    )
+
+
+def test_eval_bind_json_keeps_no_id_in_clear_and_the_replay_still_reads_it(tmp_path: Path) -> None:
+    """Review LOW (B5): ``bind.json`` wrote the booking, bot, attempt and round ids in clear. Now the
+    booking is its hash (the folder name's), the others placeholders; the replay reads it back."""
+    import dataclasses
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    from replay import load_messages
+
+    from r1_watch.evalcap import PLACEHOLDER_BOT_ID
+    from r1_watch.media import DecodedFrame
+
+    session, round_id = "5e551011-aaaa-4bbb-8ccc-000000000001", "70a1d000-aaaa-4bbb-8ccc-000000000002"
+    bind = dataclasses.replace(default_bind(), capture=True, session_id=session, round_id=round_id)
+    store = _eval_store(tmp_path)
+    writer = store.open(bind)
+    assert writer is not None
+    writer.event("participant_events.join", 101, False, False, T0)
+    writer.frame(101, DecodedFrame(T0 + 500, 64, 36, True, FakeImage(64, 36, [])))
+    writer.close()
+    folder = Path(writer.path)
+    text = (folder / "bind.json").read_text(encoding="utf-8")
+    for value in (bind.booking_id, bind.recall_bot_id, session, round_id):
+        assert value not in text
+    body = json.loads(text)
+    assert body["booking_key"] == EvalStore.booking_key(bind.booking_id) and body["booking_key"] in folder.name
+    msgs, again, jpeg = load_messages(folder)
+    msgs = list(msgs)
+    assert jpeg and again.recall_bot_id == PLACEHOLDER_BOT_ID and again.capture is True
+    values = lambda rules: {k: (v.enabled, v.engine, v.action, dict(v.thresholds)) for k, v in rules.items()}  # noqa: E731
+    assert values(again.rules) == values(bind.rules) and again.bot_participant_id == bind.bot_participant_id
+    assert all(m["data"]["bot"]["id"] == PLACEHOLDER_BOT_ID for m in msgs) and len(msgs) == 2
+
+
+def test_eval_erase_during_a_frame_write_never_leaves_a_folder_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review LOW (B5): a writer past its erased check could recreate the folder an erase had just
+    deleted. Now the check, the folder and the write share one lock with the erase. The erase is
+    started at the worst moment (the writer between its check and its first folder) and must wait."""
+    import dataclasses
+    import os
+    import threading
+
+    from r1_watch import evalcap
+    from r1_watch.media import DecodedFrame
+
+    bind = dataclasses.replace(default_bind(), capture=True)
+    store = _eval_store(tmp_path)
+    writer = store.open(bind)
+    assert writer is not None
+    real = os.makedirs
+    erased: list[int] = []
+    finished = threading.Event()
+    eraser: list[threading.Thread] = []
+
+    def erase() -> None:
+        erased.append(store.erase(bind.booking_id))
+        finished.set()
+
+    def makedirs(path: Any, *a: Any, **k: Any) -> None:
+        if "frames" in str(path) and not eraser:
+            eraser.append(threading.Thread(target=erase))
+            eraser[0].start()
+            # before the fix the erase finished here and the write below brought the folder back
+            assert not finished.wait(0.5)
+        real(path, *a, **k)
+
+    monkeypatch.setattr(evalcap.os, "makedirs", makedirs)
+    writer.frame(101, DecodedFrame(T0, 64, 36, True, FakeImage(64, 36, [])))
+    eraser[0].join(5)
+    monkeypatch.setattr(evalcap.os, "makedirs", real)
+    assert erased == [1] and not os.path.exists(writer.path)
+    assert writer.closed and store.open(bind) is None  # erased stays erased
+    writer.frame(101, DecodedFrame(T0 + 500, 64, 36, True, FakeImage(64, 36, [])))
+    writer.audio("p101", T0, b"\x01\x00" * 160)
+    assert not os.path.exists(writer.path)
+
+
+def test_eval_erase_closes_the_writers_open_audio_files_first(tmp_path: Path) -> None:
+    """An erase while the call is still writing audio: the writer's open files are closed first (an
+    open file cannot be deleted on every system), the folder goes, and nothing writes again."""
+    import dataclasses
+    import os
+
+    bind = dataclasses.replace(default_bind(), capture=True)
+    store = _eval_store(tmp_path)
+    writer = store.open(bind)
+    assert writer is not None
+    writer.audio("p101", T0, b"\x01\x00" * 160)
+    writer.audio("bot", T0 + 10, b"\x02\x00" * 160)
+    assert store.erase(bind.booking_id) == 1
+    assert writer.closed and not os.path.exists(writer.path) and os.listdir(store.root) == []
+    writer.audio("p101", T0 + 20, b"\x01\x00" * 160)
+    writer.event("participant_events.leave", 101, False, False, T0 + 30)
+    assert os.listdir(store.root) == []
+
+
 # ── scoring ────────────────────────────────────────────────────────────────
 
 
