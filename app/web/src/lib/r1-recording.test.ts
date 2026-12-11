@@ -397,8 +397,14 @@ describe('meetVideoLine: what the stored Google Meet video shows (M044, 0174)', 
   const TECHNICAL = /mixed|composite|recall|watcher|lane|fallback|classif|source|_/i;
   const ACCUSING = /\b(cheat\w*|suspicio\w*|fraud\w*|impersonat\w*|dishonest\w*|misconduct|intruder|lying|caught|not the candidate|fake)\b/i;
 
-  it('says the candidate only for a one-person call and a candidate-only file', () => {
-    expect(meetVideoLine(meetReady())).toBe('This video shows the candidate only.');
+  it('says only one person was on camera when the call\'s own file had at most one camera, never who it was', () => {
+    // Without a participant map that one person is assumed, not known, to be the candidate, and a
+    // camera-off participant's name card can still be in the picture.
+    expect(meetVideoLine(meetReady())).toBe('Only one person was on camera in this call.');
+    expect(meetVideoLine(meetReady())).not.toMatch(/candidate|only shows|shows only/i);
+  });
+
+  it('says the candidate only for a file built of the candidate alone', () => {
     expect(meetVideoLine(meetReady({ meet_video_content: 'composite_source' }))).toBe('This video shows the candidate only.');
   });
 
@@ -443,7 +449,7 @@ describe('meetVideoLine: what the stored Google Meet video shows (M044, 0174)', 
       expect(meetVideoLine(meetReady({ state })), state).toBeNull();
     }
     expect(meetVideoLine(meetReady({ has_video: false }))).toBeNull();
-    expect(meetVideoLine(meetReady({ state: 'partial' }))).toBe('This video shows the candidate only.');
+    expect(meetVideoLine(meetReady({ state: 'partial' }))).toBe('Only one person was on camera in this call.');
   });
 
   it('never throws on anything at all', () => {

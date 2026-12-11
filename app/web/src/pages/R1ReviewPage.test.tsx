@@ -1136,6 +1136,12 @@ describe('Recording: what the stored Google Meet video shows (M044, 0174)', () =
     expect(line).not.toHaveAttribute('aria-hidden');
   });
 
+  it('says only one person was on camera for the call\'s own file with one camera, and not who', async () => {
+    await opened(meet(), '?tab=recording');
+    const line = within(player()).getByText('Only one person was on camera in this call.');
+    expect(line).toHaveTextContent(/^Only one person was on camera in this call\.$/);
+  });
+
   it('says plainly, and without blame, that other people may appear in a whole-call video', async () => {
     await opened(meet({ meet_video_content: 'mixed_multi' }), '?tab=recording');
     expect(within(player()).getByText(

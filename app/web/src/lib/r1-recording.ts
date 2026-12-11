@@ -364,13 +364,16 @@ export function r1RecordingStateCopy(summary: R1RecordingSummary | null | undefi
 
 /**
  * What the stored Meet video shows, by the API's closed content word (0174 `chk_r1_meet_video_content`).
- * `mixed_multi` is the whole call: either the owner's setting keeps it, or the candidate-only file could
+ * `mixed_single` is the call's own file when at most one participant had a camera video: without a
+ * participant map that one person is assumed, not known, to be the candidate, and a camera-off
+ * participant's name card can still be in the picture, so it says how many, never who. The two composite
+ * words are files built of the candidate alone. `mixed_multi` is the whole call: either the owner's setting keeps it, or the candidate-only file could
  * not be made and the call's own file was stored instead. That fallback is also taken when the call could
  * not be classified at all, so other people MAY appear: never "do appear". A Map, so a word such as
  * `constructor` is just unknown.
  */
 const MEET_VIDEO_SHOWS: ReadonlyMap<string, string> = new Map([
-  ['mixed_single', 'This video shows the candidate only.'],
+  ['mixed_single', 'Only one person was on camera in this call.'],
   ['composite_source', 'This video shows the candidate only.'],
   ['composite_360', 'This video shows the candidate only, at lower quality.'],
   [
