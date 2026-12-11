@@ -28,6 +28,11 @@ export interface NotificationIntentResponse {
   candidate_id: string | null;
   consent_verified: boolean;
   created_at: string;
+  /**
+   * M045 S10: the candidate's name, only while CANDIDATE_LIST_MODE=server (the Dashboard's work queue then
+   * no longer loads the whole list); null with no candidate or no name. Absent in legacy mode.
+   */
+  candidate_name?: string | null;
 }
 
 export interface NotificationIntentListResponse {

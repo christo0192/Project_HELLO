@@ -42,6 +42,8 @@ interface IntentRow {
   candidate_id: string | null;
   consent_verified: boolean | null;
   created_at: string;
+  /** Server mode only: the embedded candidate (its name). */
+  candidates?: { name?: unknown } | Array<{ name?: unknown }> | null;
 }
 
 /** Newest first; `id` breaks a tie on `created_at` so the order is total. */
@@ -97,15 +99,17 @@ notificationsRouter.get('/', requireInterviewer, async (req, res, next) => {
     const user = req.authUser!;
     let data: IntentRow[];
 
-    if (user.appRole === 'interviewer' && serverCandidateListOn()) {
+    const server = serverCandidateListOn();
+    if (user.appRole === 'interviewer' && server) {
       // M045 S10 (design 3g), with CANDIDATE_LIST_MODE=server: ONE read that joins the intents to
       // their candidate and keeps the interviewer's own, in SQL, instead of reading every owned
       // candidate id and then the intents in batches. Same rows, same order, same limit: the newest
       // INTENT_LIMIT intents of candidates this interviewer owns (an intent with no candidate is in
-      // neither). The embedded owner is only a filter; it is not answered.
+      // neither). The embedded owner is only a filter; the name is answered as `candidate_name` (the
+      // Dashboard's work queue, which no longer loads the whole list in server mode).
       const { data: rows, error } = await supabase
         .from('notification_intents')
-        .select(`${INTENT_COLUMNS}, candidates!inner(owner_id)`)
+        .select(`${INTENT_COLUMNS}, candidates!inner(owner_id, name)`)
         .eq('candidates.owner_id', user.id)
         .order('created_at', { ascending: false })
         .order('id', { ascending: true })
@@ -132,22 +136,29 @@ notificationsRouter.get('/', requireInterviewer, async (req, res, next) => {
       if (!newest) return next(new Error('failed to list notification intents'));
       data = newest;
     } else {
+      // Server mode adds the candidate's name (an admin sees every candidate's name on the list).
       const { data: rows, error } = await supabase
         .from('notification_intents')
-        .select(INTENT_COLUMNS)
+        .select(server ? `${INTENT_COLUMNS}, candidates(name)` : INTENT_COLUMNS)
         .order('created_at', { ascending: false })
         .order('id', { ascending: true })
         .limit(INTENT_LIMIT);
       if (error) return next(new Error('failed to list notification intents'));
-      data = (rows ?? []) as IntentRow[];
+      data = (rows ?? []) as unknown as IntentRow[];
     }
 
+    const nameOf = (i: IntentRow): string | null => {
+      const embedded = Array.isArray(i.candidates) ? i.candidates[0] : i.candidates;
+      return embedded && typeof embedded.name === 'string' ? embedded.name : null;
+    };
     const intents: NotificationIntentResponse[] = data.map((i) => ({
       id: i.id,
       kind: i.kind,
       candidate_id: i.candidate_id,
       consent_verified: i.consent_verified === true,
       created_at: i.created_at,
+      // M045 S10, server mode only: the legacy answer is unchanged (no such field).
+      ...(server ? { candidate_name: i.candidate_id ? nameOf(i) : null } : {}),
     }));
     const body: NotificationIntentListResponse = { intents };
     res.json(body);

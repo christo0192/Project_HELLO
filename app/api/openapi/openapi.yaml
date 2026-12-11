@@ -64,7 +64,7 @@ paths:
       tags: [r1]
       operationId: getR1ReviewNext
       summary: Next not reviewed on the R1 review page (viewer+; scoped like the R1 queue)
-      description: "M045 S10. From the R1 list's query (view, sort, page, dry_runs) and current: the queue's Not reviewed view, one page of 50 rounds (the page holding the list page the reviewer came from, when they came from that view; otherwise the first, oldest first), walked as pull request #551 walked it in the browser. next_id wraps once, never current; others_not_reviewed counts the open rounds on the page and those beyond it; at_least when rounds lie beyond and current is not on the page; beyond when more lie on other pages. available is false when the queue answered no counts (marks unavailable): no walk. 404 unless CANDIDATE_LIST_MODE=server. Unaudited, like the queue."
+      description: "M045 S10. From the R1 list's query (view, sort, page, dry_runs) and current: the queue's Not reviewed view, one page of 50 rounds (the page holding the list page the reviewer came from, when they came from that view; otherwise the first, oldest first), walked as pull request #551 walked it in the browser, except that past the last open round of a block the walk continues on the view's next block and wraps to its first only at the true end. next_id is never current; others_not_reviewed counts the open rounds on the page and those beyond it; at_least when rounds lie beyond and current is not on the page; beyond when more lie on other pages. available is false when the queue answered no counts (marks unavailable): no walk. 404 unless CANDIDATE_LIST_MODE=server. Unaudited, like the queue."
       parameters:
         - name: current
           in: query
@@ -99,7 +99,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [available, next_id, others_not_reviewed, at_least, beyond]
+                required: [available, next_id, others_not_reviewed, at_least, beyond, current_open]
                 properties:
                   available:
                     type: boolean
@@ -113,6 +113,9 @@ paths:
                     type: boolean
                   beyond:
                     type: boolean
+                  current_open:
+                    type: boolean
+                    description: The current round is itself in the Not reviewed view (on the block read; exact whenever no other round is left). False for a round the caller cannot see.
                 additionalProperties: false
         '400':
           description: current is not a UUID, or a list key is malformed.
@@ -127,7 +130,7 @@ paths:
               schema:
                 type: object
         '404':
-          description: CANDIDATE_LIST_MODE is not server.
+          description: CANDIDATE_LIST_MODE is not server, or the read model is not ready.
           content:
             application/json:
               schema:
@@ -4461,18 +4464,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
 
-  # ── M045 S10: the server-side Candidates list (404 unless CANDIDATE_LIST_MODE=server) ──
+  # ── M045 S10: the server-side Candidates list (404 unless CANDIDATE_LIST_MODE=server and ready) ──
   /api/candidates/page:
     get:
       tags: [candidates]
       operationId: getCandidateListPage
-      summary: One page of the Candidates list, filtered, searched and ordered by the server (viewer+; interviewer scoped to own candidates)
-      description: "M045 S10. The query is the Candidates page's own address. Rows carry exactly the GET /api/candidates row fields, in its order (phone_e164 admin-only, phone_state_reason interviewer+). The meaning of every filter, the search and the order is the page's (pinned by the parity test against the web's functions). Page numbers reach row 2,000; past it the answer has no rows and capped=true, and the list continues by keyset with after / before (a candidate id: the rows after or before that candidate's place in the order). pending_refresh is how many candidates in the caller's scope are still being refreshed (their rows show the last known facts). One database call (plus a read repair of at most 150 ms when rows are dirty). Unaudited, like the legacy list. Cache-Control no-store. Not open to a shared viewer."
+      summary: One page of the Candidates list, without search text (viewer+; interviewer scoped to own candidates)
+      description: "M045 S10. The query is the Candidates page's own address. Rows carry exactly the GET /api/candidates row fields, in its order (phone_e164 admin-only, phone_state_reason interviewer+). The meaning of every filter, the search and the order is the page's (pinned by the parity test against the web's functions). Page numbers reach row 2,000; past it the answer has no rows, capped=true and total null, and the list continues by keyset with after / before (a candidate id: the rows after or before that candidate's place in the order). One database call (plus a shared read repair of at most 150 ms when rows in scope can be repaired). Unaudited, like the legacy list. Cache-Control no-store. Not open to a shared viewer. 404 unless CANDIDATE_LIST_MODE=server and the read model is ready."
       parameters:
         - name: status
           in: query
           required: false
-          description: "Comma-separated display status keys (the Candidates pages own vocabulary); unknown keys are dropped."
+          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped."
           schema:
             type: string
         - name: recommendation
@@ -4520,7 +4523,7 @@ paths:
         - name: job
           in: query
           required: false
-          description: "An Ashby job mapping id (canonical lower-case UUID; anything else is ignored)."
+          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status, another interviewer's) filters nothing."
           schema:
             type: string
         - name: review
@@ -4529,16 +4532,10 @@ paths:
           description: "reviewed or not_reviewed."
           schema:
             type: string
-        - name: q
-          in: query
-          required: false
-          description: "Search: every whitespace-separated token in the folded name or email; for admins only, phone digits too. At most 100 characters are kept."
-          schema:
-            type: string
         - name: page
           in: query
           required: false
-          description: "Page number (1 default). A page past row 2,000 answers no rows and capped=true."
+          description: "Page number (1 default). A page past row 2,000 answers no rows, capped=true and total null, without a database read."
           schema:
             type: string
         - name: size
@@ -4550,13 +4547,19 @@ paths:
         - name: sort
           in: query
           required: false
-          description: "score or waiting; none = the lists own order (arrivals after named rows unless asked for)."
+          description: "score or waiting; none = the list's own order (arrivals after named rows unless asked for)."
           schema:
             type: string
         - name: dir
           in: query
           required: false
           description: "asc with a sort; desc otherwise."
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          description: "Not in a URL: a GET whose q holds search text is a 400 that says to POST it in the body."
           schema:
             type: string
         - name: after
@@ -4594,6 +4597,8 @@ paths:
                     type: integer
                   total:
                     type: integer
+                    nullable: true
+                    description: Null only for a page number past row 2,000 (answered without a database read).
                   total_capped:
                     type: boolean
                     description: A search matched more than 50,000 rows; total is that bound.
@@ -4611,21 +4616,166 @@ paths:
                     nullable: true
                   pending_refresh:
                     type: integer
+                    description: Candidates in the caller's scope still being refreshed, counted up to 1,000.
                 additionalProperties: false
         '400':
-          description: A query value failed validation (a repeated key, a role or id that is not a UUID, a value too long).
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
           content:
             application/json:
               schema:
                 type: object
         '404':
-          description: CANDIDATE_LIST_MODE is not server; the route is as good as unmounted ({"error":"not_found"}).
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
           content:
             application/json:
               schema:
                 type: object
+        '422':
+          description: A key the server does not understand (a filter such as rubric); never ignored. The web uses the legacy list for this query.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, keys]
+                properties:
+                  error:
+                    type: string
+                    enum: [unsupported_filter]
+                  keys:
+                    type: array
+                    items:
+                      type: string
+                additionalProperties: false
         '503':
-          description: The read failed ({"error":"service_unavailable"}); never an empty answer.
+          description: 'The read failed: {"error":"service_unavailable"}; never an empty answer.'
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags: [candidates]
+      operationId: postCandidateListPage
+      summary: One page of the Candidates list, with search text in the body (viewer+; a read, unaudited)
+      description: "M045 S10. The query is the Candidates page's own address. Rows carry exactly the GET /api/candidates row fields, in its order (phone_e164 admin-only, phone_state_reason interviewer+). The meaning of every filter, the search and the order is the page's (pinned by the parity test against the web's functions). Page numbers reach row 2,000; past it the answer has no rows, capped=true and total null, and the list continues by keyset with after / before (a candidate id: the rows after or before that candidate's place in the order). One database call (plus a shared read repair of at most 150 ms when rows in scope can be repaired). Unaudited, like the legacy list. Cache-Control no-store. Not open to a shared viewer. 404 unless CANDIDATE_LIST_MODE=server and the read model is ready. The same answer as the GET; the keys come in a JSON body so search text goes in no URL."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: The list's keys, as in the GET query string, plus q. Any other key is a 422.
+              properties:
+                status:
+                  type: string
+                recommendation:
+                  type: string
+                resume:
+                  type: string
+                intake:
+                  type: string
+                arriving:
+                  type: string
+                assessed:
+                  type: string
+                role:
+                  type: string
+                ashby:
+                  type: string
+                job:
+                  type: string
+                review:
+                  type: string
+                sort:
+                  type: string
+                dir:
+                  type: string
+                page:
+                  description: Digits or a whole number.
+                size:
+                  description: Digits or a whole number.
+                q:
+                  type: string
+                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins only, phone digits too.
+                after:
+                  type: string
+                  format: uuid
+                  description: "Keyset: the rows after this candidate."
+                before:
+                  type: string
+                  format: uuid
+                  description: "Keyset: the rows before this candidate."
+      responses:
+        '200':
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows, page, size, total, total_capped, has_more, capped, page_limit, anchor_missing, facts_as_of, pending_refresh]
+                properties:
+                  rows:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CandidateListItem'
+                  page:
+                    type: integer
+                    nullable: true
+                    description: The page number asked for; null for a keyset page.
+                  size:
+                    type: integer
+                  total:
+                    type: integer
+                    nullable: true
+                    description: Null only for a page number past row 2,000 (answered without a database read).
+                  total_capped:
+                    type: boolean
+                    description: A search matched more than 50,000 rows; total is that bound.
+                  has_more:
+                    type: boolean
+                  capped:
+                    type: boolean
+                    description: The page number reaches past row 2,000; continue with after.
+                  page_limit:
+                    type: integer
+                  anchor_missing:
+                    type: boolean
+                  facts_as_of:
+                    type: string
+                    nullable: true
+                  pending_refresh:
+                    type: integer
+                    description: Candidates in the caller's scope still being refreshed, counted up to 1,000.
+                additionalProperties: false
+        '400':
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '422':
+          description: A key the server does not understand (a filter such as rubric); never ignored. The web uses the legacy list for this query.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, keys]
+                properties:
+                  error:
+                    type: string
+                    enum: [unsupported_filter]
+                  keys:
+                    type: array
+                    items:
+                      type: string
+                additionalProperties: false
+        '503':
+          description: 'The read failed: {"error":"service_unavailable"}; never an empty answer.'
           content:
             application/json:
               schema:
@@ -4635,13 +4785,13 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidateListFacets
-      summary: Every count the Candidates page shows, by the page's own rules (viewer+; interviewer scoped)
-      description: "M045 S10. total, status, recommendation, resume_review, intake_type, assessed_total and assessed count the SCOPE (role, job, Ashby job state and owner), as the page's Filters panel and pipeline bar do; job_state counts the role and job for every job state; review counts every other filter and the search; visible and arriving are the rows the table shows. Without a search all of it comes from the read model's incremental counts; with one, the review counts, visible and arriving are counted over the matched rows, at most 50,000 (search_capped). One database call. Unaudited. Not open to a shared viewer."
+      summary: Every count the Candidates page shows, without search text (viewer+; interviewer scoped)
+      description: "M045 S10. total, status, recommendation, resume_review, intake_type, assessed_total and assessed count the SCOPE (role, job, Ashby job state and owner), as the page's Filters panel and pipeline bar do; job_state counts the role and job for every job state; review counts every other filter and the search; visible and arriving are the rows the table shows. Without a search all of it comes from the read model's incremental counts; with one, the review counts, visible and arriving come from one pass over the matched rows, at most 50,000 (search_capped). One database call. Unaudited."
       parameters:
         - name: status
           in: query
           required: false
-          description: "Comma-separated display status keys (the Candidates pages own vocabulary); unknown keys are dropped."
+          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped."
           schema:
             type: string
         - name: recommendation
@@ -4689,7 +4839,7 @@ paths:
         - name: job
           in: query
           required: false
-          description: "An Ashby job mapping id (canonical lower-case UUID; anything else is ignored)."
+          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status, another interviewer's) filters nothing."
           schema:
             type: string
         - name: review
@@ -4698,16 +4848,10 @@ paths:
           description: "reviewed or not_reviewed."
           schema:
             type: string
-        - name: q
-          in: query
-          required: false
-          description: "Search: every whitespace-separated token in the folded name or email; for admins only, phone digits too. At most 100 characters are kept."
-          schema:
-            type: string
         - name: page
           in: query
           required: false
-          description: "Page number (1 default). A page past row 2,000 answers no rows and capped=true."
+          description: "Page number (1 default). A page past row 2,000 answers no rows, capped=true and total null, without a database read."
           schema:
             type: string
         - name: size
@@ -4719,13 +4863,19 @@ paths:
         - name: sort
           in: query
           required: false
-          description: "score or waiting; none = the lists own order (arrivals after named rows unless asked for)."
+          description: "score or waiting; none = the list's own order (arrivals after named rows unless asked for)."
           schema:
             type: string
         - name: dir
           in: query
           required: false
           description: "asc with a sort; desc otherwise."
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          description: "Not in a URL: a GET whose q holds search text is a 400 that says to POST it in the body."
           schema:
             type: string
       responses:
@@ -4777,20 +4927,165 @@ paths:
                     nullable: true
                   pending_refresh:
                     type: integer
+                additionalProperties: false
         '400':
-          description: A query value failed validation (a repeated key, a role or id that is not a UUID, a value too long).
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
           content:
             application/json:
               schema:
                 type: object
         '404':
-          description: CANDIDATE_LIST_MODE is not server; the route is as good as unmounted ({"error":"not_found"}).
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
           content:
             application/json:
               schema:
                 type: object
+        '422':
+          description: A key the server does not understand (a filter such as rubric); never ignored. The web uses the legacy list for this query.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, keys]
+                properties:
+                  error:
+                    type: string
+                    enum: [unsupported_filter]
+                  keys:
+                    type: array
+                    items:
+                      type: string
+                additionalProperties: false
         '503':
-          description: The read failed ({"error":"service_unavailable"}); never an empty answer.
+          description: 'The read failed: {"error":"service_unavailable"}; never an empty answer.'
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags: [candidates]
+      operationId: postCandidateListFacets
+      summary: Every count the Candidates page shows, with search text in the body (viewer+; a read, unaudited)
+      description: "M045 S10. total, status, recommendation, resume_review, intake_type, assessed_total and assessed count the SCOPE (role, job, Ashby job state and owner), as the page's Filters panel and pipeline bar do; job_state counts the role and job for every job state; review counts every other filter and the search; visible and arriving are the rows the table shows. Without a search all of it comes from the read model's incremental counts; with one, the review counts, visible and arriving come from one pass over the matched rows, at most 50,000 (search_capped). One database call. Unaudited."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: The list's keys, as in the GET query string, plus q. Any other key is a 422.
+              properties:
+                status:
+                  type: string
+                recommendation:
+                  type: string
+                resume:
+                  type: string
+                intake:
+                  type: string
+                arriving:
+                  type: string
+                assessed:
+                  type: string
+                role:
+                  type: string
+                ashby:
+                  type: string
+                job:
+                  type: string
+                review:
+                  type: string
+                sort:
+                  type: string
+                dir:
+                  type: string
+                page:
+                  description: Digits or a whole number.
+                size:
+                  description: Digits or a whole number.
+                q:
+                  type: string
+                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins only, phone digits too.
+      responses:
+        '200':
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  status:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  recommendation:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  resume_review:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  intake_type:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  assessed_total:
+                    type: integer
+                  assessed:
+                    type: integer
+                  job_state:
+                    type: object
+                  review:
+                    type: object
+                  visible:
+                    type: integer
+                  arriving:
+                    type: object
+                  phone_progress_unknown:
+                    type: boolean
+                  phone_searchable:
+                    type: boolean
+                  search_capped:
+                    type: boolean
+                  facts_as_of:
+                    type: string
+                    nullable: true
+                  pending_refresh:
+                    type: integer
+                additionalProperties: false
+        '400':
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '422':
+          description: A key the server does not understand (a filter such as rubric); never ignored. The web uses the legacy list for this query.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, keys]
+                properties:
+                  error:
+                    type: string
+                    enum: [unsupported_filter]
+                  keys:
+                    type: array
+                    items:
+                      type: string
+                additionalProperties: false
+        '503':
+          description: 'The read failed: {"error":"service_unavailable"}; never an empty answer.'
           content:
             application/json:
               schema:
@@ -4800,13 +5095,13 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidateReviewNext
-      summary: Next not reviewed over the Candidates list's query (viewer+; interviewer scoped)
-      description: "M045 S10, replacing the id arrays #551 handed over in router state. The next candidate after current in the list's order (current's place is read even when the filters no longer hold it, e.g. it was just marked) whose review state is not_reviewed, wrapping once to the start, never current; a candidate with nothing to review is never a target or counted. others_not_reviewed is exact (with a search, at most 50,000: search_capped). One database call. Unaudited."
+      summary: Next not reviewed over the Candidates list's keys, without search text (viewer+; interviewer scoped)
+      description: "M045 S10, replacing the id arrays #551 handed over in router state. The next candidate after current in the list's order (current's place is read even when the filters no longer hold it, e.g. it was just marked) whose review state is not_reviewed and whose latest screening holds no review mark now, wrapping once to the start, never current; a candidate with nothing to review is never a target or counted. others_not_reviewed is exact (with a search, at most 50,000: search_capped). One database call. Unaudited."
       parameters:
         - name: status
           in: query
           required: false
-          description: "Comma-separated display status keys (the Candidates pages own vocabulary); unknown keys are dropped."
+          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped."
           schema:
             type: string
         - name: recommendation
@@ -4854,7 +5149,7 @@ paths:
         - name: job
           in: query
           required: false
-          description: "An Ashby job mapping id (canonical lower-case UUID; anything else is ignored)."
+          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status, another interviewer's) filters nothing."
           schema:
             type: string
         - name: review
@@ -4863,16 +5158,10 @@ paths:
           description: "reviewed or not_reviewed."
           schema:
             type: string
-        - name: q
-          in: query
-          required: false
-          description: "Search: every whitespace-separated token in the folded name or email; for admins only, phone digits too. At most 100 characters are kept."
-          schema:
-            type: string
         - name: page
           in: query
           required: false
-          description: "Page number (1 default). A page past row 2,000 answers no rows and capped=true."
+          description: "Page number (1 default). A page past row 2,000 answers no rows, capped=true and total null, without a database read."
           schema:
             type: string
         - name: size
@@ -4884,13 +5173,19 @@ paths:
         - name: sort
           in: query
           required: false
-          description: "score or waiting; none = the lists own order (arrivals after named rows unless asked for)."
+          description: "score or waiting; none = the list's own order (arrivals after named rows unless asked for)."
           schema:
             type: string
         - name: dir
           in: query
           required: false
           description: "asc with a sort; desc otherwise."
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          description: "Not in a URL: a GET whose q holds search text is a 400 that says to POST it in the body."
           schema:
             type: string
         - name: current
@@ -4907,7 +5202,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [next_id, others_not_reviewed, search_capped, facts_as_of, pending_refresh]
+                required: [next_id, others_not_reviewed, current_open, search_capped, facts_as_of, pending_refresh]
                 properties:
                   next_id:
                     type: string
@@ -4915,6 +5210,9 @@ paths:
                     nullable: true
                   others_not_reviewed:
                     type: integer
+                  current_open:
+                    type: boolean
+                    description: The current candidate is itself one of the list's not-reviewed ones now (false when outside the list, reviewed, or not visible to the caller, exactly as for an id that does not exist).
                   search_capped:
                     type: boolean
                   facts_as_of:
@@ -4924,19 +5222,144 @@ paths:
                     type: integer
                 additionalProperties: false
         '400':
-          description: A query value failed validation (a repeated key, a role or id that is not a UUID, a value too long).
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
           content:
             application/json:
               schema:
                 type: object
         '404':
-          description: CANDIDATE_LIST_MODE is not server; the route is as good as unmounted ({"error":"not_found"}).
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
           content:
             application/json:
               schema:
                 type: object
+        '422':
+          description: A key the server does not understand (a filter such as rubric); never ignored. The web uses the legacy list for this query.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, keys]
+                properties:
+                  error:
+                    type: string
+                    enum: [unsupported_filter]
+                  keys:
+                    type: array
+                    items:
+                      type: string
+                additionalProperties: false
         '503':
-          description: The read failed ({"error":"service_unavailable"}); never an empty answer.
+          description: 'The read failed: {"error":"service_unavailable"}; never an empty answer.'
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags: [candidates]
+      operationId: postCandidateReviewNext
+      summary: Next not reviewed over the Candidates list's keys, with search text in the body (viewer+; a read, unaudited)
+      description: "M045 S10, replacing the id arrays #551 handed over in router state. The next candidate after current in the list's order (current's place is read even when the filters no longer hold it, e.g. it was just marked) whose review state is not_reviewed and whose latest screening holds no review mark now, wrapping once to the start, never current; a candidate with nothing to review is never a target or counted. others_not_reviewed is exact (with a search, at most 50,000: search_capped). One database call. Unaudited."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current]
+              description: The list's keys, as in the GET query string, plus q. Any other key is a 422.
+              properties:
+                status:
+                  type: string
+                recommendation:
+                  type: string
+                resume:
+                  type: string
+                intake:
+                  type: string
+                arriving:
+                  type: string
+                assessed:
+                  type: string
+                role:
+                  type: string
+                ashby:
+                  type: string
+                job:
+                  type: string
+                review:
+                  type: string
+                sort:
+                  type: string
+                dir:
+                  type: string
+                page:
+                  description: Digits or a whole number.
+                size:
+                  description: Digits or a whole number.
+                q:
+                  type: string
+                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins only, phone digits too.
+                current:
+                  type: string
+                  format: uuid
+                  description: "The candidate on screen (a UUID)."
+      responses:
+        '200':
+          description: The next candidate and the count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [next_id, others_not_reviewed, current_open, search_capped, facts_as_of, pending_refresh]
+                properties:
+                  next_id:
+                    type: string
+                    format: uuid
+                    nullable: true
+                  others_not_reviewed:
+                    type: integer
+                  current_open:
+                    type: boolean
+                    description: The current candidate is itself one of the list's not-reviewed ones now (false when outside the list, reviewed, or not visible to the caller, exactly as for an id that does not exist).
+                  search_capped:
+                    type: boolean
+                  facts_as_of:
+                    type: string
+                    nullable: true
+                  pending_refresh:
+                    type: integer
+                additionalProperties: false
+        '400':
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '422':
+          description: A key the server does not understand (a filter such as rubric); never ignored. The web uses the legacy list for this query.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, keys]
+                properties:
+                  error:
+                    type: string
+                    enum: [unsupported_filter]
+                  keys:
+                    type: array
+                    items:
+                      type: string
+                additionalProperties: false
+        '503':
+          description: 'The read failed: {"error":"service_unavailable"}; never an empty answer.'
           content:
             application/json:
               schema:
@@ -4945,23 +5368,45 @@ paths:
   /api/candidates/pick:
     get:
       tags: [candidates]
+      operationId: pickCandidatesByGet
+      summary: Always 400 - the pick's search text goes in the body of the POST
+      responses:
+        '400':
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
+          content:
+            application/json:
+              schema:
+                type: object
+        '403':
+          description: Below the route's role.
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags: [candidates]
       operationId: pickCandidates
-      summary: The phone booking panel's candidate type-ahead (interviewer+; interviewer scoped)
-      description: "M045 S10. Candidates whose folded name or email holds every token of q (never the phone number), newest first, at most limit (default 20, at most 50). id, name, role and display status key only: never an email or a number. One database call. Unaudited."
-      parameters:
-        - name: q
-          in: query
-          required: true
-          description: At least 3 characters after trimming.
-          schema:
-            type: string
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 50
+      summary: The phone booking panel's candidate type-ahead (admin only, the panel's floor)
+      description: "M045 S10. Candidates whose folded name or email holds every term of q (never the phone number), newest first, at most limit (default 20, at most 50). q must hold at least 3 characters after trimming and one term of at least 3. id, name, role and display status key only: never an email or a number. One database call. Unaudited."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [q]
+              properties:
+                q:
+                  type: string
+                limit:
+                  description: Digits or a whole number, 1 to 50.
+              additionalProperties: false
       responses:
         '200':
           description: The matching candidates.
@@ -4992,26 +5437,26 @@ paths:
                           nullable: true
                       additionalProperties: false
                 additionalProperties: false
-        '403':
-          description: Below interviewer.
+        '400':
+          description: A value failed validation (a repeated key, a role or id that is not a UUID, a NUL character, a phone search over 64 digits, search text in a GET URL, a value the database refuses).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorBody'
-        '400':
-          description: A query value failed validation (a repeated key, a role or id that is not a UUID, a value too long).
+                type: object
+        '403':
+          description: Below the route's role.
           content:
             application/json:
               schema:
                 type: object
         '404':
-          description: CANDIDATE_LIST_MODE is not server; the route is as good as unmounted ({"error":"not_found"}).
+          description: 'CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing: {"error":"not_found"}; the web uses the legacy list.'
           content:
             application/json:
               schema:
                 type: object
         '503':
-          description: The read failed ({"error":"service_unavailable"}); never an empty answer.
+          description: 'The read failed: {"error":"service_unavailable"}; never an empty answer.'
           content:
             application/json:
               schema:
@@ -5022,7 +5467,7 @@ paths:
       tags: [candidates]
       operationId: getDashboardSummary
       summary: The Dashboard's numbers in one answer (viewer+; interviewer scoped)
-      description: "M045 S10 (design 3f). total, arriving, status (count per display status key), recommendation_distribution, assessed_count and average_score (candidates without a decision block, rounded to one decimal, as GET /api/candidates/summary), recent (the five newest list rows, redacted as the list), facts_as_of and pending_refresh. One database call. Unaudited. GET /api/candidates/summary stays for older webs."
+      description: "M045 S10 (design 3f). total, arriving, status (count per display status key), recommendation_distribution, assessed_count and average_score (candidates without a decision block, rounded to one decimal, as GET /api/candidates/summary), added_per_day (14 UTC days ending today), phone_progress_unknown, recent (the five newest list rows, redacted as the list), facts_as_of and pending_refresh. One database call. Unaudited. GET /api/candidates/summary stays for older webs."
       responses:
         '200':
           description: The Dashboard numbers.
@@ -5030,7 +5475,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [total, arriving, status, recommendation_distribution, assessed_count, average_score, recent, facts_as_of, pending_refresh]
+                required: [total, arriving, status, recommendation_distribution, assessed_count, average_score, added_per_day, phone_progress_unknown, recent, facts_as_of, pending_refresh]
                 properties:
                   total:
                     type: integer
@@ -5047,6 +5492,22 @@ paths:
                   average_score:
                     type: number
                     nullable: true
+                  added_per_day:
+                    type: array
+                    description: Candidates added per UTC day, the 14 days ending today (the API's UTC date), oldest first, every day present (the Dashboard's countPerDay).
+                    items:
+                      type: object
+                      required: [day, count]
+                      properties:
+                        day:
+                          type: string
+                          description: YYYY-MM-DD
+                        count:
+                          type: integer
+                      additionalProperties: false
+                  phone_progress_unknown:
+                    type: boolean
+                    description: As GET /api/candidates/facets, over the caller's scope.
                   recent:
                     type: array
                     items:
@@ -5058,7 +5519,7 @@ paths:
                     type: integer
                 additionalProperties: false
         '404':
-          description: CANDIDATE_LIST_MODE is not server.
+          description: CANDIDATE_LIST_MODE is not server, the read model is not ready, or a 0191 function is missing.
           content:
             application/json:
               schema:
@@ -18428,6 +18889,10 @@ components:
         created_at:
           type: string
           format: date-time
+        candidate_name:
+          type: string
+          nullable: true
+          description: "M045 S10: the candidate's name, only while CANDIDATE_LIST_MODE=server (owner-scoped as the intent itself); null with no candidate or no name; absent in legacy mode."
       additionalProperties: false
 
     NotificationIntentListResponse:

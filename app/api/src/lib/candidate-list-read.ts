@@ -1,32 +1,44 @@
 /**
  * lib/candidate-list-read.ts — the server-side Candidates list reads (M045 S10): one database round
- * trip per answer, read repair first when the read model is behind.
+ * trip per answer, a shared read repair when the read model is behind, and the readiness guard.
  *
- * Each read is ONE call of a 0187 function (candidate_list_page, _facets, _review_next, _pick,
- * candidate_dashboard_summary), which answers the rows or counts AND `pending_refresh`, the number of
- * candidates in the caller's scope whose facts are marked dirty. When that is 0 (the steady state) the
- * answer goes out as it is: one round trip. When it is not, the read repairs (design 3m): it refreshes
- * dirty rows with the read model's own refresher for at most LIST_READ_REPAIR_MS (150 ms), in batches
- * of 50, scoped to the interviewer's own candidates, and if anything was refreshed reads once more. A
- * row still dirty after the budget is answered with its last known facts (never hidden), and the
- * answer says how many are pending. The pick reads `candidates` itself and does not repair.
+ * Each read is ONE call of a 0191 function (candidate_list_page, _facets, _review_next, _pick,
+ * candidate_dashboard_summary), which answers the rows or counts, `pending_refresh` (how many candidates
+ * in the caller's scope hold a dirty mark, counted up to 1,000) and, for this module only,
+ * `repair_claimable` (a mark a read repair could claim exists). When nothing is claimable the answer goes
+ * out as it is: one round trip, even while the background refresher is working through marks it holds.
+ *
+ * READ REPAIR (design 3m), ONE PER SCOPE PER PROCESS. When marks are claimable, the read joins the repair
+ * of its scope (every candidate for staff, an interviewer's own for an interviewer, who joins a running
+ * all-candidates repair rather than start one), or starts it: passes of the read model's own refresher
+ * (refreshOnce, batches of 50) until nothing is claimed, for at most REPAIR_SESSION_MAX_MS. The read
+ * waits for it at most LIST_READ_REPAIR_MS (150 ms), then answers; if the repair refreshed anything
+ * while it waited, it reads once more. A repair that outlives one read's budget is the one the next
+ * reads join: page and facets fired together, or ten reads at once, run one repair, never ten.
+ *
+ * READINESS. `candidateListReady()` asks candidate_list_readiness at most once a minute per process (a
+ * failed check, or the function missing, is "not ready", kept 15 seconds): every facts row of the current
+ * facts version, and no candidate without a facts row but a fresh, marked arrival. Until it says ready
+ * the routes answer 404 and /api/me says nothing, so the web keeps the legacy list.
  *
  * Rows leave in the legacy list's shape and key order (routes/candidates.ts LIST_CANDIDATE_COLUMNS,
  * then the enrichment fields), so the table renders them unchanged. The SQL already withholds the
  * phone number from everyone but admins and the phone reason from viewers; both are withheld here a
  * second time, by the legacy list's own functions, so no change to one layer alone can leak them.
  *
- * Never rejects. A failed read answers null; the route answers 503, as the legacy list does when its
- * enrichment cannot be read. No error text, id or value is logged.
+ * Never rejects. Outcomes: `ok`; `missing` (a 0191 function is not there: the route answers 404, so the
+ * web falls back); `invalid` (the database refused a value as out of bounds, SQLSTATE 22023: 400);
+ * `failed` (anything else: 503). No error text, id or value is logged.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from './logger.js';
 import { redactCandidatePhone } from './candidate-phone.js';
 import { factsVersion, loadCandidateFactsConfig, type CandidateFactsConfig } from './candidate-facts/config.js';
 import { createCandidateFactsStore, type CandidateFactsStore } from './candidate-facts/store.js';
-import { repairDirty, type RepairOutcome } from './candidate-facts/refresher.js';
+import { refreshOnce, type PassOutcome } from './candidate-facts/refresher.js';
 import {
   buildCandidateListQuery,
+  LIST_OFFSET_CAP,
   NO_CANDIDATE_FILTERS,
   type CandidateListFilters,
   type CandidateListPrincipal,
@@ -51,16 +63,33 @@ interface RpcClient {
   rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }>;
 }
 
+/** How long one repair keeps passing over claimable marks before it stops (the next read starts another). */
+export const REPAIR_SESSION_MAX_MS = 5_000;
+
+export type RefreshPass = (opts: { limit: number; ownerId: string | null }) => Promise<PassOutcome>;
+
 export interface CandidateListReaderDeps {
   client: RpcClient;
   store?: CandidateFactsStore;
   config?: () => CandidateFactsConfig;
   version?: () => number;
-  repair?: typeof repairDirty;
+  /** One refresher pass (test seam; the read model's refreshOnce in production). */
+  refresh?: RefreshPass;
 }
+
+export type ReadResult<T> =
+  | { kind: 'ok'; body: T }
+  | { kind: 'missing' }
+  | { kind: 'invalid' }
+  | { kind: 'failed' };
 
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number(v ?? 0) || 0);
+
+/** A 0191 function that is not there (PostgREST's "no such function", or Postgres's undefined function). */
+const MISSING_CODES = new Set(['PGRST202', '42883']);
+/** A value the database refused as out of its bounds (the functions raise 22023). */
+const INVALID_CODES = new Set(['22023', '22P02']);
 
 /** One row in the legacy key order, with the role's redactions applied once more. */
 export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole']): ListRow {
@@ -80,7 +109,8 @@ export interface ListPageAnswer {
   /** The page number asked for; null for a keyset page (after / before). */
   page: number | null;
   size: number;
-  total: number;
+  /** Null only for a page number past row 2,000, answered without reading anything. */
+  total: number | null;
   /** A search matched more than 50,000 rows: `total` is that bound. */
   total_capped: boolean;
   /** Another page follows (or, for `before`, precedes). */
@@ -98,6 +128,8 @@ export interface ListPageAnswer {
 export interface ReviewNextAnswer {
   next_id: string | null;
   others_not_reviewed: number;
+  /** The current candidate is itself one of the list's not-reviewed ones (false when unseen, as when absent). */
+  current_open: boolean;
   search_capped: boolean;
   facts_as_of: string | null;
   pending_refresh: number;
@@ -114,6 +146,9 @@ export interface DashboardSummaryAnswer {
   recommendation_distribution: { advance: number; hold: number; reject: number };
   assessed_count: number;
   average_score: number | null;
+  /** Candidates added per UTC day, the 14 days ending today, oldest first, every day present. */
+  added_per_day: Array<{ day: string; count: number }>;
+  phone_progress_unknown: boolean;
   recent: ListRow[];
   facts_as_of: string | null;
   pending_refresh: number;
@@ -125,53 +160,156 @@ function counts(value: unknown): Record<string, number> {
   return out;
 }
 
+// ── The shared repair (module state: one per scope per process) ─────────────────────────────────
+
+interface RepairSlot {
+  /** Candidates refreshed by this repair so far. */
+  refreshed: number;
+  done: Promise<void>;
+}
+
+const repairs = new Map<string, RepairSlot>();
+let repairsStarted = 0;
+
+/** Tests: forget every running repair, and how many were started. */
+export function resetCandidateListRepairs(): void {
+  repairs.clear();
+  repairsStarted = 0;
+}
+
+/** Tests: how many repairs this process has started. */
+export function candidateListRepairsStarted(): number {
+  return repairsStarted;
+}
+
+function joinRepair(ownerId: string | null, refresh: RefreshPass, batchSize: number, now: () => number = Date.now): RepairSlot {
+  // A repair of every candidate covers an interviewer's too: join it rather than start one.
+  const running = repairs.get('*') ?? repairs.get(ownerId ?? '*');
+  if (running) return running;
+  const key = ownerId ?? '*';
+  const slot: RepairSlot = { refreshed: 0, done: Promise.resolve() };
+  repairsStarted += 1;
+  repairs.set(key, slot);
+  slot.done = (async () => {
+    const started = now();
+    try {
+      while (now() - started < REPAIR_SESSION_MAX_MS) {
+        const outcome = await refresh({ limit: batchSize, ownerId });
+        slot.refreshed += Math.max(0, outcome.claimed - outcome.failedCandidates);
+        if (outcome.claimed === 0 || outcome.failed) break;
+      }
+    } catch {
+      // refreshOnce never rejects; a seam that does ends the repair.
+    } finally {
+      if (repairs.get(key) === slot) repairs.delete(key);
+    }
+  })();
+  return slot;
+}
+
+// ── Readiness (module state: one cached answer per process) ──────────────────────────────────────
+
+export const READINESS_TTL_MS = 60_000;
+export const READINESS_FAILED_TTL_MS = 15_000;
+
+let readiness: { ready: boolean; until: number } | null = null;
+let readinessInFlight: Promise<boolean> | null = null;
+
+/** Tests: forget the cached readiness. */
+export function resetCandidateListReadiness(): void {
+  readiness = null;
+  readinessInFlight = null;
+}
+
+/**
+ * Whether the read model can answer, asked of the database at most once a minute per process. Never
+ * rejects: a failed or missing check is "not ready".
+ */
+export async function candidateListReady(
+  client: RpcClient,
+  opts: { now?: () => number; version?: () => number } = {},
+): Promise<boolean> {
+  const now = opts.now ?? Date.now;
+  if (readiness && now() < readiness.until) return readiness.ready;
+  if (readinessInFlight) return readinessInFlight;
+  readinessInFlight = (async () => {
+    let ready = false;
+    try {
+      const { data, error } = await client.rpc('candidate_list_readiness', { p_version: (opts.version ?? (() => factsVersion()))() });
+      ready = !error && isRecord(data) && data.other_version === false && data.missing === false;
+      if (error) logger.warn('db_error', { error_category: 'candidate_list_read', error_type: 'readiness_failed' });
+    } catch {
+      ready = false;
+    }
+    readiness = { ready, until: now() + (ready ? READINESS_TTL_MS : READINESS_FAILED_TTL_MS) };
+    readinessInFlight = null;
+    return ready;
+  })();
+  return readinessInFlight;
+}
+
+// ── The reader ───────────────────────────────────────────────────────────────────────────────────
+
 export function createCandidateListReader(deps: CandidateListReaderDeps) {
   const config = deps.config ?? loadCandidateFactsConfig;
   const version = deps.version ?? (() => factsVersion());
-  const repair = deps.repair ?? repairDirty;
   let store = deps.store;
   const storeOf = (): CandidateFactsStore => {
     store ??= createCandidateFactsStore(deps.client as unknown as SupabaseClient);
     return store;
   };
+  const refresh: RefreshPass = deps.refresh ?? ((opts) =>
+    refreshOnce({ store: storeOf(), version, leaseSeconds: config().leaseSeconds }, opts));
 
-  const call = async (name: string, args: Record<string, unknown>): Promise<Json | null> => {
+  const call = async (name: string, args: Record<string, unknown>): Promise<ReadResult<Json>> => {
     try {
       const { data, error } = await deps.client.rpc(name, args);
-      if (error || !isRecord(data)) {
+      if (error) {
+        const code = String((error as { code?: unknown }).code ?? '');
+        if (MISSING_CODES.has(code)) return { kind: 'missing' };
+        if (INVALID_CODES.has(code)) return { kind: 'invalid' };
         logger.warn('db_error', { error_category: 'candidate_list_read', error_type: name });
-        return null;
+        return { kind: 'failed' };
       }
-      return data;
+      if (!isRecord(data)) {
+        logger.warn('db_error', { error_category: 'candidate_list_read', error_type: name });
+        return { kind: 'failed' };
+      }
+      return { kind: 'ok', body: data };
     } catch {
       logger.warn('db_error', { error_category: 'candidate_list_read', error_type: name });
-      return null;
+      return { kind: 'failed' };
     }
   };
 
-  /** The read, after a bounded read repair when the answer says rows in scope are dirty. */
-  const read = async (name: string, args: Record<string, unknown>, ownerId: string | null): Promise<Json | null> => {
+  /** The read, after joining the scope's repair when a claimable mark exists. */
+  const read = async (name: string, args: Record<string, unknown>, ownerId: string | null): Promise<ReadResult<Json>> => {
     const first = await call(name, args);
-    if (!first) return null;
+    if (first.kind !== 'ok') return first;
     const cfg = config();
-    if (count(first.pending_refresh) === 0 || cfg.readRepairMs <= 0) return first;
-    let outcome: RepairOutcome;
-    try {
-      outcome = await repair(
-        { store: storeOf(), version, leaseSeconds: cfg.leaseSeconds },
-        { budgetMs: cfg.readRepairMs, batchSize: cfg.readRepairBatchSize, ownerId },
-      );
-    } catch {
-      return first;
-    }
-    if (outcome.refreshed > 0) {
+    if (first.body.repair_claimable !== true || cfg.readRepairMs <= 0) return first;
+    const slot = joinRepair(ownerId, refresh, cfg.readRepairBatchSize);
+    const before = slot.refreshed;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      slot.done,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, cfg.readRepairMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (slot.refreshed > before) {
       const second = await call(name, args);
-      if (second) return second;
+      if (second.kind === 'ok') return second;
     }
-    return outcome.pending === null ? first : { ...first, pending_refresh: outcome.pending };
+    return first;
   };
 
   const ownerOf = (p: CandidateListPrincipal): string | null => (p.appRole === 'interviewer' ? p.id : null);
+  const map = <T>(r: ReadResult<Json>, f: (body: Json) => T): ReadResult<T> =>
+    (r.kind === 'ok' ? { kind: 'ok', body: f(r.body) } : r);
+  const asOf = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 
   return {
     async page(
@@ -179,17 +317,28 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       filters: CandidateListFilters,
       view: CandidateListView,
       anchor: { after?: string | null; before?: string | null } = {},
-    ): Promise<ListPageAnswer | null> {
+    ): Promise<ReadResult<ListPageAnswer>> {
       const keyset = Boolean(anchor.after || anchor.before);
-      const data = await read('candidate_list_page', {
+      const pageLimit = Math.floor(LIST_OFFSET_CAP / view.size);
+      const offset = (view.page - 1) * view.size;
+      if (!keyset && !(offset < LIST_OFFSET_CAP)) {
+        // A page number past row 2,000 (design 3m): answered without reading anything.
+        return {
+          kind: 'ok',
+          body: {
+            rows: [], page: view.page, size: view.size, total: null, total_capped: false, has_more: false,
+            capped: true, page_limit: pageLimit, anchor_missing: false, facts_as_of: null, pending_refresh: 0,
+          },
+        };
+      }
+      const r = await read('candidate_list_page', {
         p_query: buildCandidateListQuery(principal, filters, view),
         p_limit: view.size,
-        p_offset: keyset ? 0 : (view.page - 1) * view.size,
+        p_offset: keyset ? 0 : offset,
         p_after: anchor.after ?? null,
         p_before: anchor.before ?? null,
       }, ownerOf(principal));
-      if (!data) return null;
-      return {
+      return map(r, (data) => ({
         rows: rowsOf(data.rows, principal.appRole),
         page: keyset ? null : view.page,
         size: view.size,
@@ -197,40 +346,38 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
         total_capped: data.total_capped === true,
         has_more: data.has_more === true,
         capped: data.capped === true,
-        page_limit: Math.floor(2000 / view.size),
+        page_limit: pageLimit,
         anchor_missing: data.anchor_missing === true,
-        facts_as_of: typeof data.facts_as_of === 'string' ? data.facts_as_of : null,
+        facts_as_of: asOf(data.facts_as_of),
         pending_refresh: count(data.pending_refresh),
-      };
+      }));
     },
 
-    async facets(principal: CandidateListPrincipal, filters: CandidateListFilters, view: CandidateListView): Promise<Json | null> {
-      const data = await read('candidate_list_facets', { p_query: buildCandidateListQuery(principal, filters, view) }, ownerOf(principal));
-      if (!data) return null;
-      const review = isRecord(data.review) ? data.review : {};
-      const jobs = isRecord(data.job_state) ? data.job_state : {};
-      const arriving = isRecord(data.arriving) ? data.arriving : {};
-      return {
-        total: count(data.total),
-        status: counts(data.status),
-        recommendation: counts(data.recommendation),
-        resume_review: counts(data.resume_review),
-        intake_type: counts(data.intake_type),
-        assessed_total: count(data.assessed_total),
-        assessed: count(data.assessed),
-        job_state: { all: count(jobs.all), active: count(jobs.active), paused: count(jobs.paused) },
-        review: { all: count(review.all), not_reviewed: count(review.not_reviewed), reviewed: count(review.reviewed) },
-        visible: count(data.visible),
-        arriving: {
-          count: count(arriving.count),
-          oldest_created_at: typeof arriving.oldest_created_at === 'string' ? arriving.oldest_created_at : null,
-        },
-        phone_progress_unknown: data.phone_progress_unknown === true,
-        phone_searchable: data.phone_searchable === true,
-        search_capped: data.search_capped === true,
-        facts_as_of: typeof data.facts_as_of === 'string' ? data.facts_as_of : null,
-        pending_refresh: count(data.pending_refresh),
-      };
+    async facets(principal: CandidateListPrincipal, filters: CandidateListFilters, view: CandidateListView): Promise<ReadResult<Json>> {
+      const r = await read('candidate_list_facets', { p_query: buildCandidateListQuery(principal, filters, view) }, ownerOf(principal));
+      return map(r, (data) => {
+        const review = isRecord(data.review) ? data.review : {};
+        const jobs = isRecord(data.job_state) ? data.job_state : {};
+        const arriving = isRecord(data.arriving) ? data.arriving : {};
+        return {
+          total: count(data.total),
+          status: counts(data.status),
+          recommendation: counts(data.recommendation),
+          resume_review: counts(data.resume_review),
+          intake_type: counts(data.intake_type),
+          assessed_total: count(data.assessed_total),
+          assessed: count(data.assessed),
+          job_state: { all: count(jobs.all), active: count(jobs.active), paused: count(jobs.paused) },
+          review: { all: count(review.all), not_reviewed: count(review.not_reviewed), reviewed: count(review.reviewed) },
+          visible: count(data.visible),
+          arriving: { count: count(arriving.count), oldest_created_at: asOf(arriving.oldest_created_at) },
+          phone_progress_unknown: data.phone_progress_unknown === true,
+          phone_searchable: data.phone_searchable === true,
+          search_capped: data.search_capped === true,
+          facts_as_of: asOf(data.facts_as_of),
+          pending_refresh: count(data.pending_refresh),
+        };
+      });
     },
 
     async reviewNext(
@@ -238,58 +385,61 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       filters: CandidateListFilters,
       view: CandidateListView,
       current: string,
-    ): Promise<ReviewNextAnswer | null> {
-      const data = await read('candidate_list_review_next', {
+    ): Promise<ReadResult<ReviewNextAnswer>> {
+      const r = await read('candidate_list_review_next', {
         p_query: buildCandidateListQuery(principal, filters, view),
         p_current: current,
       }, ownerOf(principal));
-      if (!data) return null;
-      return {
+      return map(r, (data) => ({
         next_id: typeof data.next_id === 'string' ? data.next_id : null,
         others_not_reviewed: count(data.others_not_reviewed),
+        current_open: data.current_open === true,
         search_capped: data.search_capped === true,
-        facts_as_of: typeof data.facts_as_of === 'string' ? data.facts_as_of : null,
+        facts_as_of: asOf(data.facts_as_of),
         pending_refresh: count(data.pending_refresh),
-      };
+      }));
     },
 
-    async pick(principal: CandidateListPrincipal, query: string, limit: number): Promise<PickAnswer | null> {
-      const data = await call('candidate_list_pick', {
+    async pick(principal: CandidateListPrincipal, query: string, limit: number): Promise<ReadResult<PickAnswer>> {
+      const r = await call('candidate_list_pick', {
         p_query: buildCandidateListQuery(principal, { ...NO_CANDIDATE_FILTERS, query }, { sort: null, dir: 'desc' }),
         p_limit: limit,
       });
-      if (!data) return null;
-      const rows = (Array.isArray(data.candidates) ? data.candidates : []).filter(isRecord);
-      return {
-        candidates: rows.map((r) => ({
-          id: String(r.id),
-          name: typeof r.name === 'string' ? r.name : null,
-          role_id: typeof r.role_id === 'string' ? r.role_id : null,
-          status_key: typeof r.status_key === 'string' ? r.status_key : null,
+      return map(r, (data) => ({
+        candidates: (Array.isArray(data.candidates) ? data.candidates : []).filter(isRecord).map((row) => ({
+          id: String(row.id),
+          name: typeof row.name === 'string' ? row.name : null,
+          role_id: typeof row.role_id === 'string' ? row.role_id : null,
+          status_key: typeof row.status_key === 'string' ? row.status_key : null,
         })),
-      };
+      }));
     },
 
-    async dashboard(principal: CandidateListPrincipal): Promise<DashboardSummaryAnswer | null> {
-      const data = await read('candidate_dashboard_summary', {
-        p_query: buildCandidateListQuery(principal, NO_CANDIDATE_FILTERS, { sort: null, dir: 'desc' }),
+    async dashboard(principal: CandidateListPrincipal, now: Date = new Date()): Promise<ReadResult<DashboardSummaryAnswer>> {
+      const r = await read('candidate_dashboard_summary', {
+        // `today`: the last UTC day of the added-per-day window (the Dashboard's countPerDay).
+        p_query: { ...buildCandidateListQuery(principal, NO_CANDIDATE_FILTERS, { sort: null, dir: 'desc' }), today: now.toISOString().slice(0, 10) },
       }, ownerOf(principal));
-      if (!data) return null;
-      const dist = isRecord(data.recommendation_distribution) ? data.recommendation_distribution : {};
-      const assessed = count(data.assessed_count);
-      const scoreSum = count(data.score_sum);
-      return {
-        total: count(data.total),
-        arriving: count(data.arriving),
-        status: counts(data.status),
-        recommendation_distribution: { advance: count(dist.advance), hold: count(dist.hold), reject: count(dist.reject) },
-        assessed_count: assessed,
-        // /api/candidates/summary's rounding, to one decimal.
-        average_score: assessed > 0 ? Math.round((scoreSum / assessed) * 10) / 10 : null,
-        recent: rowsOf(data.recent, principal.appRole),
-        facts_as_of: typeof data.facts_as_of === 'string' ? data.facts_as_of : null,
-        pending_refresh: count(data.pending_refresh),
-      };
+      return map(r, (data) => {
+        const dist = isRecord(data.recommendation_distribution) ? data.recommendation_distribution : {};
+        const assessed = count(data.assessed_count);
+        const scoreSum = count(data.score_sum);
+        return {
+          total: count(data.total),
+          arriving: count(data.arriving),
+          status: counts(data.status),
+          recommendation_distribution: { advance: count(dist.advance), hold: count(dist.hold), reject: count(dist.reject) },
+          assessed_count: assessed,
+          // /api/candidates/summary's rounding, to one decimal.
+          average_score: assessed > 0 ? Math.round((scoreSum / assessed) * 10) / 10 : null,
+          added_per_day: (Array.isArray(data.added_per_day) ? data.added_per_day : []).filter(isRecord)
+            .map((d) => ({ day: String(d.day), count: count(d.count) })),
+          phone_progress_unknown: data.phone_progress_unknown === true,
+          recent: rowsOf(data.recent, principal.appRole),
+          facts_as_of: asOf(data.facts_as_of),
+          pending_refresh: count(data.pending_refresh),
+        };
+      });
     },
   };
 }

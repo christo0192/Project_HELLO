@@ -1,30 +1,39 @@
 /**
  * lib/candidate-list-query.ts — the Candidates list's URL, read on the server (M045 S10).
  *
- * The server-side list endpoints (routes/candidate-list.ts) take the SAME query string the Candidates
- * page writes to its own address (web/src/components/talent/candidateFilters.ts: status,
- * recommendation, resume, intake, arriving, assessed, role, ashby, job, review, q, then page, size,
- * sort, dir), so a list address, the "Next not reviewed" hand-over and a server request are one thing.
- * This module reads it EXACTLY as the page reads it (`parseCandidateFilters`, `parseCandidateListView`,
- * `normalizeCandidateQuery`, `candidateSearchTokens`): unknown values inside a known key are dropped,
- * as the page drops them, so the server answers what the page would have shown. The vocabularies below
- * are copies of the web's (the API may not import the web's source); the parity test
+ * The server-side list endpoints (routes/candidate-list.ts) take the SAME keys the Candidates page
+ * writes to its own address (web/src/components/talent/candidateFilters.ts: status, recommendation,
+ * resume, intake, arriving, assessed, role, ashby, job, review, q, then page, size, sort, dir), so a
+ * list address, the "Next not reviewed" hand-over and a server request are one thing. GET carries them
+ * in the query string WITHOUT `q`; a request with search text is a POST with the same keys in a JSON
+ * body (a name goes in no URL: lib/r1/queue.ts says why). This module reads them EXACTLY as the page
+ * reads its address (`parseCandidateFilters`, `parseCandidateListView`, `normalizeCandidateQuery`):
+ * unknown values inside a known key are dropped, as the page drops them. The vocabularies below are
+ * copies of the web's (the API may not import the web's source); the parity test
  * (candidate-list-server-parity.test.ts) checks this reading against the web's own on every case of the
  * oracle file the web writes (web/src/lib/candidate-list-server-oracle.test.ts).
  *
+ * A KEY THE SERVER DOES NOT UNDERSTAND IS NEVER IGNORED: it may be a filter (the rubric metrics of pull
+ * request #567 are one), and answering unfiltered rows under an active filter chip would be wrong. Such
+ * a request is answered 422 `{ error: 'unsupported_filter', keys }` and the web uses the legacy list for
+ * that query (`unsupportedListKeys`). No key is deliberately ignorable today (IGNORABLE_LIST_KEYS).
+ *
  * Validation, before any meaning: every key is a single string of bounded length (a repeated key is a
- * 400), unknown keys are ignored (an older or newer web may send one), `role` must be a UUID (the
- * legacy list refuses any other role id with a 400 too). Nothing here reads the database.
+ * 400), no value holds a NUL character, `role` must be a UUID (the legacy list refuses any other role
+ * id with a 400 too), a phone search holds at most 64 digits. Nothing here reads the database.
+ *
+ * The search text is split on whitespace here and NOT folded: the SQL folds each term with the fold of
+ * the stored text (0191 candidate_list_params), so both sides are folded alike.
  *
  * Then `buildCandidateListQuery` turns the reading and the AUTHENTICATED principal into the query
- * object every SQL read of migration 0187 takes: the owner scope (interviewers), `staff` (the phone
+ * object every SQL read of migration 0191 takes: the owner scope (interviewers), `staff` (the phone
  * reason and the staff status key) and `with_phone` (admins only: phone numbers and phone-digit
  * search) come from the principal, never from the request.
  *
- * ONE MORE FILTER (the rubric metrics, `rubric=<key>:<levels>;...`, being added to the legacy list):
- * a key in `candidateListQuerySchema`, a field in `CandidateListFilters` read in
- * `parseCandidateListQuery`, a key in `buildCandidateListQuery`, then 0187's candidate_list_params and
- * candidate_list_where_sql (see there).
+ * ONE MORE FILTER (the rubric metrics, `rubric=<key>:<levels>;...`): a key in LIST_FILTER_KEYS and
+ * `candidateListQuerySchema`, a field in `CandidateListFilters` read in `parseCandidateListQuery`, a key
+ * in `buildCandidateListQuery`, then 0191's candidate_list_params and candidate_list_where_sql (see
+ * there). Until then `rubric` is answered 422.
  */
 import { z } from 'zod';
 
@@ -53,11 +62,31 @@ const PHONE_TOKEN = /^[\d\s+().-]+$/;
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ANY_CASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const text = (max: number) => z.string().max(max).optional();
+/** No value may hold a NUL character (Postgres text cannot). */
+const NO_NUL = (v: string | undefined) => v === undefined || !v.includes('\u0000');
+const text = (max: number) => z.string().max(max).refine(NO_NUL, 'must not hold a NUL character').optional();
+
+/** The list keys the server understands (the page's own address keys). */
+export const LIST_FILTER_KEYS = [
+  'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q',
+  'page', 'size', 'sort', 'dir',
+] as const;
+
+/** Keys that change nothing about which rows, counts or walk are answered, and may be ignored: none today. */
+export const IGNORABLE_LIST_KEYS: readonly string[] = [];
 
 /**
- * The list's keys, each one string of bounded length. Unknown keys are dropped, not refused: the
- * page's address may carry keys a newer web added. A key sent twice is an array and is refused.
+ * The keys of a request the server does not understand (sorted), given the extra keys its route takes
+ * (`after`, `before`, `current`). Every one of them is a possible filter: never ignored (422).
+ */
+export function unsupportedListKeys(raw: Record<string, unknown>, routeKeys: readonly string[] = []): string[] {
+  const known = new Set<string>([...LIST_FILTER_KEYS, ...IGNORABLE_LIST_KEYS, ...routeKeys]);
+  return Object.keys(raw).filter((key) => !known.has(key)).sort();
+}
+
+/**
+ * The list's keys, each one string of bounded length. A key sent twice is an array and is refused.
+ * Unknown keys are refused before this runs (`unsupportedListKeys`, 422).
  */
 export const candidateListQuerySchema = z.object({
   status: text(1024),
@@ -72,7 +101,7 @@ export const candidateListQuerySchema = z.object({
   job: text(64),
   review: text(32),
   q: text(1000),
-  page: text(16),
+  page: text(32),
   size: text(8),
   sort: text(16),
   dir: text(8),
@@ -108,11 +137,6 @@ export function normalizeCandidateQuery(raw: string | null | undefined): string 
   if (!raw) return '';
   const collapsed = raw.replace(/\s+/g, ' ').trim();
   return Array.from(collapsed).slice(0, CANDIDATE_QUERY_MAX).join('').trim();
-}
-
-/** Case- and accent-insensitive match key (NFD, strip marks, lowercase), the page's fold. */
-export function foldSearchText(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
 function digitsOf(value: string): string {
@@ -167,7 +191,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
   };
 }
 
-/** The search as the SQL takes it: the page's tokens, each one's phone digits, the whole query's. */
+/** The search as the SQL takes it: the page's terms (unfolded), each one's phone digits, the whole query's. */
 export interface CandidateListSearch {
   tokens: string[];
   phoneTokens: Array<string | null>;
@@ -175,9 +199,27 @@ export interface CandidateListSearch {
 }
 
 export function candidateListSearch(query: string): CandidateListSearch {
-  const tokens = foldSearchText(query).split(/\s+/).filter(Boolean);
+  // Split as the page splits (whitespace), but not folded: the SQL folds each term with the stored
+  // text's fold. Folding never changes whitespace or digits, so the terms and their phone digits are
+  // the page's.
+  const tokens = query.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return { tokens: [], phoneTokens: [], wholePhone: null };
   return { tokens, phoneTokens: tokens.map(phoneDigitsOf), wholePhone: phoneDigitsOf(query.trim()) };
+}
+
+/** Most digits a phone search may hold (the SQL refuses more). */
+export const PHONE_MAX_DIGITS = 64;
+
+/** True when a phone search would hold more digits than the SQL takes (answered 400). */
+export function phoneSearchTooLong(search: CandidateListSearch): boolean {
+  return [search.wholePhone, ...search.phoneTokens].some((d) => typeof d === 'string' && d.length > PHONE_MAX_DIGITS);
+}
+
+/** The booking pick's rule: at least 3 characters after trimming, and a term of at least 3. */
+export function pickQueryUsable(query: string): boolean {
+  const normalized = normalizeCandidateQuery(query);
+  if (Array.from(normalized).length < PICK_MIN_CHARS) return false;
+  return normalized.split(/\s+/).some((term) => Array.from(term).length >= PICK_MIN_CHARS);
 }
 
 export type CandidateListOrder =
@@ -201,7 +243,7 @@ export interface CandidateListPrincipal {
   appRole: 'admin' | 'interviewer' | 'viewer';
 }
 
-/** The query object of every 0187 read. */
+/** The query object of every 0191 read. */
 export interface CandidateListSqlQuery {
   owner_id: string | null;
   staff: boolean;
