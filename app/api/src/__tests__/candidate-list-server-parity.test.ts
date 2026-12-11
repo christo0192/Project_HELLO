@@ -36,6 +36,7 @@ import {
   buildCandidateListQuery,
   candidateListQuerySchema,
   parseCandidateListQuery,
+  unsupportedListKeys,
   type CandidateListPrincipal,
 } from '../lib/candidate-list-query.js';
 
@@ -60,6 +61,7 @@ const NOT_A_CANDIDATE = '0d000000-0000-4000-8000-000000000999';
 interface OracleCase {
   name: string;
   role: Role;
+  group: 'base' | 'extra';
   search: string;
   parsed: { filters: Record<string, unknown>; view: { page: number; size: number; sort: string | null; dir: string } };
   page: { ids: string[]; total: number };
@@ -67,8 +69,37 @@ interface OracleCase {
   review_next: Array<{ current: string; next_id: string | null; others_not_reviewed: number }>;
 }
 
+interface ExtraCandidate { id: string; from: number; name: string; email: string; created_at: string }
+
+interface DashboardCase { role: Role; today: string; added_per_day: Array<{ day: string; count: number }>; phone_progress_unknown: boolean }
+
+function oracleFile(): { cases: OracleCase[]; extra_candidates: ExtraCandidate[]; dashboards: DashboardCase[] } {
+  return JSON.parse(readFileSync(CASES_FILE, 'utf8')) as { cases: OracleCase[]; extra_candidates: ExtraCandidate[]; dashboards: DashboardCase[] };
+}
+
 function oracleCases(): OracleCase[] {
-  return (JSON.parse(readFileSync(CASES_FILE, 'utf8')) as { cases: OracleCase[] }).cases;
+  return oracleFile().cases;
+}
+
+/**
+ * Where the server's search matches MORE than the page, accepted by the review (M045 S10 item 8):
+ * Postgres's unaccent folds letters that have no Unicode decomposition (ł, ø, æ, ß), which the page's
+ * NFD fold keeps. For these cases the SQL must answer these rows (the page's answer is in cases.json).
+ * Each entry names the case and the server's rows; every other case must equal the page exactly.
+ */
+const SERVER_MATCHES_MORE: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
+  (['admin', 'viewer', 'interviewer'] as const).flatMap((role) => [
+    // 'Łukasz Nowak': unaccent folds ł to l; NFD leaves ł.
+    [`extra ${role} ?q=lukasz`, [xid(3)]],
+    // 'Søren Ærø': ø to o, and Æ to AE.
+    [`extra ${role} ?q=soren`, [xid(4)]],
+    [`extra ${role} ?q=aero`, [xid(4)]],
+    // 'Anna Strauß': ß to ss.
+    [`extra ${role} ?q=strauss`, [xid(5)]],
+  ]),
+);
+function xid(i: number): string {
+  return `0d000000-0000-4000-8000-${String(100 + i).padStart(12, '0')}`;
 }
 
 function legacyRows(role: Role): Row[] {
@@ -148,13 +179,54 @@ function casesSql(cases: OracleCase[]): string {
   const values = cases.map((c, i) => {
     const parsed = readCase(c);
     const q = buildCandidateListQuery(PRINCIPALS[c.role], parsed.filters, parsed.view);
-    const exp = { ids: c.page.ids, total: c.page.total, facets: c.facets, review_next: c.review_next };
-    return `(${i + 1}, ${lit(c.name)}, ${lit(c.role)}, ${jsonLit(q)}, ${parsed.view.size}, ${(parsed.view.page - 1) * parsed.view.size}, ${jsonLit(exp)})`;
+    const server = SERVER_MATCHES_MORE[c.name];
+    const exp = {
+      ids: server ? [...server] : c.page.ids,
+      total: server ? server.length : c.page.total,
+      facets: c.facets,
+      review_next: c.review_next,
+    };
+    return `(${i + 1}, ${lit(c.name)}, ${lit(c.group)}, ${lit(c.role)}, ${jsonLit(q)}, ${parsed.view.size}, ${(parsed.view.page - 1) * parsed.view.size}, ${jsonLit(exp)})`;
   });
-  return `create table _clr_tests.cases (n integer primary key, name text not null, role text not null, q jsonb not null,
-  lim integer not null, off integer not null, exp jsonb not null);
-insert into _clr_tests.cases (n, name, role, q, lim, off, exp) values
+  return `create table _clr_tests.cases (n integer primary key, name text not null, grp text not null, role text not null,
+  q jsonb not null, lim integer not null, off integer not null, exp jsonb not null);
+insert into _clr_tests.cases (n, name, grp, role, q, lim, off, exp) values
 ${values.join(',\n')};`;
+}
+
+/** The extra candidates of the EXTRA cases: copies of fixture candidates (row and facts), new id, name, email, time. */
+function extrasSql(extras: ExtraCandidate[]): string {
+  const insertCandidates = extras.map((x) => `insert into screening_v2.candidates
+    (id, name, email, phone_e164, phone_valid, skills, experience_years, status, role_id, owner_id, created_at, decision_use_blocked_at)
+  select ${lit(x.id)}, ${lit(x.name)}, ${lit(x.email)}, c.phone_e164, c.phone_valid, c.skills, c.experience_years, c.status, c.role_id,
+         c.owner_id, ${lit(x.created_at)}, c.decision_use_blocked_at
+    from screening_v2.candidates c where c.id = ${lit(fcid(x.from))};
+  insert into screening_v2.candidate_list_facts
+    (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked, latest_session_id,
+     latest_recommendation, latest_score, resume_review, intake_type, ashby_job_mapping_id, dial_count, phone_state,
+     phone_state_reason, last_dialed_at, review_state, reviewed_at, reviewed_by, in_flight_shell, waiting_since,
+     facts_version, source_stamp, source_claimed_at)
+  select ${lit(x.id)},
+         f.role_id, f.owner_id, ${lit(x.created_at)}, f.status,
+         f.status_key, f.status_key_viewer, f.decision_blocked,
+         f.latest_session_id, f.latest_recommendation, f.latest_score, f.resume_review, f.intake_type, f.ashby_job_mapping_id,
+         f.dial_count, f.phone_state, f.phone_state_reason, f.last_dialed_at, f.review_state, f.reviewed_at, f.reviewed_by,
+         f.in_flight_shell, case when f.waiting_since is null then null else ${lit(x.created_at)}::timestamptz end,
+         f.facts_version, f.source_stamp, f.source_claimed_at
+    from screening_v2.candidate_list_facts f where f.candidate_id = ${lit(fcid(x.from))};`).join('\n  ');
+  const ids = extras.map((x) => lit(x.id)).join(', ');
+  return `create function _clr_tests.add_extras() returns void language plpgsql as $x$
+begin
+  ${insertCandidates}
+  delete from screening_v2.candidate_list_dirty;
+end;
+$x$;
+create function _clr_tests.drop_extras() returns void language plpgsql as $x$
+begin
+  delete from screening_v2.candidates where id in (${ids});
+  delete from screening_v2.candidate_list_dirty;
+end;
+$x$;`;
 }
 
 function legacyRowsSql(): string {
@@ -171,8 +243,8 @@ ${values.join(',\n')};`;
 }
 
 function dashboardSql(): string {
-  const values = (['admin', 'viewer', 'interviewer'] as const).map((role) => {
-    const rows = legacyRows(role);
+  const values = oracleFile().dashboards.map((dc) => {
+    const rows = legacyRows(dc.role);
     const scored = rows.filter((r) => typeof r.latest_score === 'number');
     const exp = {
       recent: rows.slice(0, 5).map((r) => r.id),
@@ -183,9 +255,12 @@ function dashboardSql(): string {
         hold: rows.filter((r) => r.latest_recommendation === 'hold').length,
         reject: rows.filter((r) => r.latest_recommendation === 'reject').length,
       },
+      // From the web: the Dashboard's countPerDay and anyPhoneProgressUnknown over the same rows.
+      added_per_day: dc.added_per_day,
+      phone_progress_unknown: dc.phone_progress_unknown,
     };
-    const q = buildCandidateListQuery(PRINCIPALS[role], parseOk('').filters, parseOk('').view);
-    return `(${lit(role)}, ${jsonLit(q)}, ${jsonLit(exp)})`;
+    const q = { ...buildCandidateListQuery(PRINCIPALS[dc.role], parseOk('').filters, parseOk('').view), today: dc.today };
+    return `(${lit(`${dc.role} ${dc.today}`)}, ${jsonLit(q)}, ${jsonLit(exp)})`;
   });
   return `create table _clr_tests.dashboard (role text primary key, q jsonb not null, exp jsonb not null);
 insert into _clr_tests.dashboard (role, q, exp) values
@@ -211,13 +286,18 @@ function renderSql(candidates: Row[], facts: CandidateFactsRow[], cases: OracleC
   return TEMPLATE
     .replace('@@SEED@@', seedSql(candidates, facts))
     .replace('@@CASES@@', casesSql(cases))
+    .replace('@@EXTRAS@@', extrasSql(oracleFile().extra_candidates))
     .replace('@@LEGACY@@', legacyRowsSql())
     .replace('@@DASHBOARD@@', dashboardSql())
     .replace(/@@ADMIN_Q@@/g, admin())
     .replace(/@@VIEWER_Q@@/g, viewer())
     .replace(/@@INTERVIEWER_Q@@/g, interviewer())
     .replace(/@@C\((\d+)\)@@/g, (_m, n: string) => lit(fcid(Number(n))))
-    .replace(/@@NOT_A_CANDIDATE@@/g, lit(NOT_A_CANDIDATE));
+    .replace(/@@NOT_A_CANDIDATE@@/g, lit(NOT_A_CANDIDATE))
+    .replace(/@@OWNER@@/g, lit(FIXTURE_OWNER))
+    .replace(/@@OTHER_OWNER@@/g, lit(FIXTURE_OTHER_OWNER))
+    .replace(/@@ROLE@@/g, lit(FIXTURE_ROLE))
+    .replace(/@@VERSION@@/g, String(factsVersion(true)));
 }
 
 // ── The tests ─────────────────────────────────────────────────────────────────
@@ -268,8 +348,10 @@ describe('the server reads the list address exactly as the page does', () => {
     expect(candidateListQuerySchema.safeParse({ role: 'not-a-uuid' }).success).toBe(false);
     expect(candidateListQuerySchema.safeParse({ status: ['queued', 'new'] }).success).toBe(false);
     expect(candidateListQuerySchema.safeParse({ q: 'x'.repeat(1001) }).success).toBe(false);
-    // Unknown keys are dropped (a newer web may send one), not refused.
-    expect(candidateListQuerySchema.safeParse({ rubric: 'x:1', current: 'y' }).success).toBe(true);
+    // A key the server does not understand is never ignored (the route answers 422): it may be a filter.
+    expect(unsupportedListKeys({ rubric: 'x:1', status: 'new', zz: '1' })).toEqual(['rubric', 'zz']);
+    expect(unsupportedListKeys({ current: 'x', page: '2' }, ['current'])).toEqual([]);
+    expect(candidateListQuerySchema.safeParse({ q: 'a\u0000b' }).success).toBe(false);
   });
 });
 
@@ -280,13 +362,24 @@ describe('the SQL assertion file is the rendering of the oracle', () => {
     expect(readFileSync(SQL_FILE, 'utf8')).toBe(text);
   });
 
+  it('each accepted difference names a real case, where the server finds MORE than the page, never less', () => {
+    const byName = new Map(oracleCases().map((c) => [c.name, c]));
+    expect(Object.keys(SERVER_MATCHES_MORE)).toHaveLength(12);
+    for (const [name, ids] of Object.entries(SERVER_MATCHES_MORE)) {
+      const c = byName.get(name);
+      expect(c, name).toBeDefined();
+      for (const id of c!.page.ids) expect(ids, name).toContain(id);
+      expect(ids.length).toBeGreaterThan(c!.page.ids.length);
+    }
+  });
+
   it('the seeded facts are the refresher\'s own, for every fixture candidate', () => {
     expect(facts.length).toBe(27);
     expect(new Set(facts.map((f) => f.candidate_id))).toEqual(new Set(candidates.map((c) => c.id as string)));
   });
 });
 
-const TEMPLATE = `-- 0187 (M045 S10): the server-side Candidates list reads, run for real against the meaning of the page.
+const TEMPLATE = `-- 0191 (M045 S10): the server-side Candidates list reads, run for real against the meaning of the page.
 --
 -- GENERATED by app/api/src/__tests__/candidate-list-server-parity.test.ts from
 -- fixtures/candidate-list-server/cases.json (written by the WEB, with the Candidates page's own
@@ -298,21 +391,32 @@ const TEMPLATE = `-- 0187 (M045 S10): the server-side Candidates list reads, run
 -- raises and stops psql (ON_ERROR_STOP=1).
 --
 -- Sections:
---   R1 catalog posture: the five reads are executable by service_role only; the helpers by nobody but
---      their owner; every function is SECURITY DEFINER with a pinned search_path, the reads STABLE.
+--   R1 catalog posture: the six reads are executable by service_role only; the helpers by nobody but
+--      their owner; every function is SECURITY DEFINER with a pinned search_path, the reads STABLE; the
+--      search table has RLS on and no grant.
 --   R2 every case of the oracle (each role, filter value, search, sort, page size, page): the page's
---      rows in order and its total, every count, and the "Next not reviewed" walk from each start.
+--      rows in order and its total, every count, and the "Next not reviewed" walk from each start. Then
+--      the EXTRA cases (names in Devanagari, with a combining mark, with ł, ø, æ, ß; equal scores with
+--      equal times) over the fixture plus copies: rows and total, the page's or, where the server is
+--      accepted to match more, the server's.
 --   R3 every field of every row equals the legacy list's row for that role (the phone number to admins
 --      only, the phone reason to staff only).
 --   R4 keyset: \`after\` and \`before\` reproduce the numbered pages, in every order.
 --   R5 bounds: the offset cap, the limits, a missing anchor, a malformed query object.
 --   R6 privacy: phone search only with with_phone; an interviewer cannot anchor on, walk to or count
 --      another owner's candidate; "next" after a candidate the filters no longer hold (just marked).
---   R7 pending_refresh counts the marks in the caller's scope.
+--   R7 pending_refresh counts the marks in the caller's scope; repair_claimable only for claimable ones.
 --   R8 the pick.
---   R9 the Dashboard summary.
---   R10 scale: on 30,000 generated rows, EXPLAIN of page 1 (and page 200, and a search) reads no table
---       of candidates sequentially, and the search uses 0189's trigram index.
+--   R9 the Dashboard summary (with the added-per-day window and the phone-progress notice, from the web).
+--   R10 scale, on 50,000 generated candidates: every order x direction, page 1 and page 200, for staff
+--       and for an interviewer, EXPLAIN ANALYZE reads no candidates sequentially, sorts no more than the
+--       bounded rows (2,011) and reads at most that many facts keys; a search uses the stored text's
+--       trigram index; timings (NOTICE) of short, common and rare terms, stored text against 0189's
+--       expression, and of the facets with a search (one pass).
+--   R11 a review mark newer than the facts: the walk never targets that candidate and does not count it.
+--   R12 an ownership change before the facts refresh: an interviewer's counts agree with their rows.
+--   R13 readiness.
+--   R14 an interviewer's notifications read their candidates' intents by index.
 --
 -- Fixture: made-up names, emails and numbers in an invalid range; ids in 0d000000-... and 0c000000-...
 
@@ -389,6 +493,8 @@ $$;
 
 @@DASHBOARD@@
 
+@@EXTRAS@@
+
 -- ═══ R1 catalog posture ══════════════════════════════════════════════════════
 do $$
 declare
@@ -397,7 +503,8 @@ declare
 begin
   foreach f in array array[
     'candidate_list_page(jsonb,integer,integer,uuid,uuid)', 'candidate_list_facets(jsonb)',
-    'candidate_list_review_next(jsonb,uuid)', 'candidate_list_pick(jsonb,integer)', 'candidate_dashboard_summary(jsonb)'] loop
+    'candidate_list_review_next(jsonb,uuid)', 'candidate_list_pick(jsonb,integer)', 'candidate_dashboard_summary(jsonb)',
+    'candidate_list_readiness(smallint)'] loop
     perform _clr_tests.assert('R1 service_role may execute ' || f, has_function_privilege('service_role', 'screening_v2.' || f, 'execute'));
     foreach r in array array['anon', 'authenticated'] loop
       perform _clr_tests.assert('R1 ' || r || ' may not execute ' || f, not has_function_privilege(r, 'screening_v2.' || f, 'execute'));
@@ -411,13 +518,25 @@ begin
     'candidate_list_codes(jsonb,integer)', 'candidate_list_flag(jsonb)', 'candidate_list_uuid(jsonb)',
     'candidate_list_like_escape(text)', 'candidate_list_params(jsonb)', 'candidate_list_search_sql(integer,boolean)',
     'candidate_list_where_sql(text,text[],integer,boolean)', 'candidate_list_order_sql(text,boolean)',
-    'candidate_list_after_sql(text)', 'candidate_list_from_sql(text)', 'candidate_list_row_sql()',
-    'candidate_list_rows_sql(text,integer,boolean,text)', 'candidate_list_total_sql(integer,boolean)'] loop
+    'candidate_list_after_sql(text)', 'candidate_list_from_sql(text,boolean)', 'candidate_list_row_sql()',
+    'candidate_list_rows_sql(text,integer,boolean,text)', 'candidate_list_total_sql(integer,boolean)',
+    'candidate_list_pending_sql()', 'candidate_list_search_sync()', 'candidate_list_moved_sql()'] loop
     foreach r in array array['anon', 'authenticated', 'service_role'] loop
       perform _clr_tests.assert('R1 ' || r || ' may not execute the helper ' || f,
         not has_function_privilege(r, 'screening_v2.' || f, 'execute'));
     end loop;
   end loop;
+  foreach r in array array['anon', 'authenticated', 'service_role'] loop
+    perform _clr_tests.assert('R1 ' || r || ' may not read the search table',
+      not has_table_privilege(r, 'screening_v2.candidate_list_search', 'select'));
+  end loop;
+  perform _clr_tests.assert('R1 the search table has row level security',
+    (select relrowsecurity from pg_class where oid = 'screening_v2.candidate_list_search'::regclass));
+  perform _clr_tests.assert('R1 the search table holds every candidate, folded as 0189 indexes it',
+    not exists (select 1 from screening_v2.candidates c
+                 left join screening_v2.candidate_list_search s on s.candidate_id = c.id
+                 where s.search_text is distinct from screening_v2.fold_search_text(coalesce(c.name, '') || E'\\n' || coalesce(c.email, ''))
+                    or s.phone_digits is distinct from regexp_replace(coalesce(c.phone_e164, ''), '\\D', '', 'g')));
 end;
 $$;
 
@@ -432,7 +551,7 @@ declare
   got jsonb;
   k text;
 begin
-  for c in select * from _clr_tests.cases order by n loop
+  for c in select * from _clr_tests.cases where grp = 'base' order by n loop
     e := c.exp;
     v := screening_v2.candidate_list_page(c.q, c.lim, c.off);
     perform _clr_tests.assert('R2 rows ' || c.name, _clr_tests.ids(v) = _clr_tests.texts(e->'ids'),
@@ -455,10 +574,33 @@ begin
       got := screening_v2.candidate_list_review_next(c.q, (rn->>'current')::uuid);
       perform _clr_tests.assert('R2 next from ' || (rn->>'current') || ' ' || c.name,
         (got->>'next_id') is not distinct from (rn->>'next_id')
-        and (got->>'others_not_reviewed')::bigint = (rn->>'others_not_reviewed')::bigint,
+        and (got->>'others_not_reviewed')::bigint = (rn->>'others_not_reviewed')::bigint
+        and (got->'current_open') = (rn->'current_open'),
         got::text || ' expected ' || rn::text);
     end loop;
   end loop;
+end;
+$$;
+
+-- ═══ R2 (extra) search folding and the last ties, over the fixture plus copies ═══════════
+do $$
+declare
+  c record;
+  v jsonb;
+begin
+  perform _clr_tests.add_extras();
+  for c in select * from _clr_tests.cases where grp = 'extra' order by n loop
+    v := screening_v2.candidate_list_page(c.q, c.lim, c.off);
+    perform _clr_tests.assert('R2x rows ' || c.name, _clr_tests.ids(v) = _clr_tests.texts(c.exp->'ids'),
+      array_to_string(_clr_tests.ids(v), ' ') || ' expected ' || array_to_string(_clr_tests.texts(c.exp->'ids'), ' '));
+    perform _clr_tests.assert('R2x total ' || c.name, (v->>'total')::bigint = (c.exp->>'total')::bigint, v->>'total');
+  end loop;
+  -- A renamed candidate is found by its new name at once (the search table follows the row).
+  update screening_v2.candidates set name = 'Renamed Person' where id = @@C(1)@@;
+  v := screening_v2.candidate_list_page(@@ADMIN_Q@@ || '{"terms": ["renamed"], "phone_terms": [null]}', 10, 0);
+  perform _clr_tests.assert('R2x a rename is searchable at once', _clr_tests.ids(v) = array[@@C(1)@@]::text[], v::text);
+  update screening_v2.candidates set name = 'Made Up 1' where id = @@C(1)@@;
+  perform _clr_tests.drop_extras();
 end;
 $$;
 
@@ -543,6 +685,12 @@ begin
     format('select screening_v2.candidate_list_page(%L::jsonb, 5, 0)', @@VIEWER_Q@@ || '{"with_phone": true}'), '22023');
   perform _clr_tests.raises('R5 a pick without a search',
     format('select screening_v2.candidate_list_pick(%L::jsonb, 5)', @@ADMIN_Q@@), '22023');
+  perform _clr_tests.raises('R5 a term longer than 200 characters once folded',
+    format('select screening_v2.candidate_list_page(%L::jsonb, 5, 0)', @@ADMIN_Q@@ || jsonb_build_object('terms', jsonb_build_array(repeat(chr(188), 200)), 'phone_terms', jsonb_build_array(null))), '22023');
+  perform _clr_tests.raises('R5 a phone pattern of more than 64 digits',
+    format('select screening_v2.candidate_list_page(%L::jsonb, 5, 0)', @@ADMIN_Q@@ || jsonb_build_object('terms', jsonb_build_array(repeat('1', 65)), 'phone_terms', jsonb_build_array(repeat('1', 65)))), '22023');
+  perform _clr_tests.raises('R5 a pick whose longest term is under 3',
+    format('select screening_v2.candidate_list_pick(%L::jsonb, 5)', @@ADMIN_Q@@ || '{"terms": ["a", "b"], "phone_terms": [null, null]}'), '22023');
   perform _clr_tests.raises('R5 review-next without a current one',
     format('select screening_v2.candidate_list_review_next(%L::jsonb, null)', @@ADMIN_Q@@), '22023');
 end;
@@ -593,6 +741,13 @@ begin
     (screening_v2.candidate_list_review_next(@@INTERVIEWER_Q@@, @@C(3)@@::uuid)->>'pending_refresh')::integer = 1);
   perform _clr_tests.assert('R7 every mark counts for an admin',
     (screening_v2.candidate_dashboard_summary(@@ADMIN_Q@@)->>'pending_refresh')::integer = 2);
+  perform _clr_tests.assert('R7 unclaimed marks are claimable',
+    (screening_v2.candidate_list_page(@@ADMIN_Q@@, 10, 0)->>'repair_claimable')::boolean);
+  -- The background refresher holds them: still pending, no longer for a read to repair.
+  perform screening_v2.candidate_list_claim_dirty(10, 60, null);
+  perform _clr_tests.assert('R7 marks under a live claim are pending but not claimable',
+    (screening_v2.candidate_list_page(@@ADMIN_Q@@, 10, 0)->>'pending_refresh')::integer = 2
+    and not (screening_v2.candidate_list_page(@@ADMIN_Q@@, 10, 0)->>'repair_claimable')::boolean);
   delete from screening_v2.candidate_list_dirty;
 end;
 $$;
@@ -637,6 +792,9 @@ begin
     perform _clr_tests.assert('R9 recent rows ' || d.role,
       (select array_agg(x->>'id' order by i) from jsonb_array_elements(v->'recent') with ordinality t(x, i)) = _clr_tests.texts(d.exp->'recent'), (v->'recent')::text);
     perform _clr_tests.assert('R9 recommendation distribution ' || d.role, (v->'recommendation_distribution') = (d.exp->'distribution'), v::text);
+    perform _clr_tests.assert('R9 added per day ' || d.role, (v->'added_per_day') = (d.exp->'added_per_day'),
+      (v->'added_per_day')::text || ' expected ' || (d.exp->'added_per_day')::text);
+    perform _clr_tests.assert('R9 phone progress unknown ' || d.role, (v->'phone_progress_unknown') = (d.exp->'phone_progress_unknown'), v::text);
     perform _clr_tests.assert('R9 assessed count and score sum ' || d.role,
       (v->>'assessed_count')::integer = (d.exp->>'assessed_count')::integer
       and (v->>'score_sum')::numeric = (d.exp->>'score_sum')::numeric, v::text);
@@ -644,62 +802,228 @@ begin
 end;
 $$;
 
--- ═══ R10 scale: the plans at 30,000 rows ═════════════════════════════════════
+-- ═══ R11 a review mark newer than the facts ═════════════════════════════════════
+do $$
+declare
+  v jsonb;
+  sid uuid;
+begin
+  -- Not reviewed, in the default order: 17, then 10, then 4. Candidate 10 is marked now; its facts
+  -- still say not_reviewed (the refresher has not run), and it holds a dirty mark, as the mark's
+  -- writer leaves it.
+  select latest_session_id into sid from screening_v2.candidate_list_facts where candidate_id = @@C(10)@@;
+  insert into screening_v2.phone_review_marks (session_id, candidate_id, reviewed_by) values (sid, @@C(10)@@, @@OWNER@@);
+  perform screening_v2.candidate_list_mark_dirty(array[@@C(10)@@::uuid]);
+  v := screening_v2.candidate_list_review_next(@@ADMIN_Q@@ || '{"review": "not_reviewed"}', @@C(17)@@::uuid);
+  perform _clr_tests.assert('R11 a candidate marked a moment ago is never the target', v->>'next_id' = @@C(4)@@, v::text);
+  perform _clr_tests.assert('R11 nor counted', (v->>'others_not_reviewed')::integer = 1, v::text);
+  v := screening_v2.candidate_list_review_next(@@ADMIN_Q@@ || '{"terms": ["made"], "phone_terms": [null]}', @@C(17)@@::uuid);
+  perform _clr_tests.assert('R11 with a search too', v->>'next_id' = @@C(4)@@ and (v->>'others_not_reviewed')::integer = 1, v::text);
+  v := screening_v2.candidate_list_review_next(@@ADMIN_Q@@, @@C(10)@@::uuid);
+  perform _clr_tests.assert('R11 from the marked one itself, the walk goes on and counts the others, and it is not open',
+    v->>'next_id' = @@C(4)@@ and (v->>'others_not_reviewed')::integer = 2 and v->>'current_open' = 'false', v::text);
+  v := screening_v2.candidate_list_review_next(@@ADMIN_Q@@, @@C(17)@@::uuid);
+  perform _clr_tests.assert('R11 an unmarked not-reviewed current one is open', v->>'current_open' = 'true', v::text);
+  v := screening_v2.candidate_list_review_next(@@INTERVIEWER_Q@@, @@C(22)@@::uuid);
+  perform _clr_tests.assert('R11 another owner''s candidate is never open (as an id that does not exist)',
+    v->>'current_open' = 'false', v::text);
+  delete from screening_v2.phone_review_marks where session_id = sid;
+  delete from screening_v2.candidate_list_dirty;
+end;
+$$;
+
+-- ═══ R12 an ownership change before the facts refresh ═══════════════════════════
+do $$
+declare
+  v jsonb;
+  f jsonb;
+  d jsonb;
+begin
+  update screening_v2.candidates set owner_id = @@OTHER_OWNER@@ where id = @@C(3)@@;
+  v := screening_v2.candidate_list_page(@@INTERVIEWER_Q@@, 50, 0);
+  f := screening_v2.candidate_list_facets(@@INTERVIEWER_Q@@);
+  d := screening_v2.candidate_dashboard_summary(@@INTERVIEWER_Q@@);
+  perform _clr_tests.assert('R12 the old owner no longer sees the row', not (@@C(3)@@ = any(_clr_tests.ids(v))), v::text);
+  perform _clr_tests.assert('R12 and the counts agree with the rows',
+    jsonb_array_length(v->'rows') = 25 and (v->>'total')::integer = 25 and (f->>'total')::integer = 25
+    and (d->>'total')::integer = 25
+    and (select sum(x.value::integer) from jsonb_each_text(f->'status') x) = 25, f::text);
+  update screening_v2.candidates set owner_id = @@OWNER@@ where id = @@C(3)@@;
+  delete from screening_v2.candidate_list_dirty;
+end;
+$$;
+
+-- ═══ R13 readiness ═══════════════════════════════════════════════════════════════
+do $$
+declare
+  v jsonb;
+begin
+  v := screening_v2.candidate_list_readiness(@@VERSION@@::smallint);
+  perform _clr_tests.assert('R13 ready on the consistent fixture',
+    v->>'other_version' = 'false' and v->>'missing' = 'false', v::text);
+  v := screening_v2.candidate_list_readiness((@@VERSION@@ + 2)::smallint);
+  perform _clr_tests.assert('R13 not ready when the facts are of another version', v->>'other_version' = 'true', v::text);
+  insert into screening_v2.candidates (id, name, status, created_at)
+    values ('0d000000-0000-4000-8000-000000000901', 'Arriving now', 'new', now());
+  v := screening_v2.candidate_list_readiness(@@VERSION@@::smallint);
+  perform _clr_tests.assert('R13 a fresh arrival with its mark does not stop readiness', v->>'missing' = 'false', v::text);
+  delete from screening_v2.candidate_list_dirty;
+  v := screening_v2.candidate_list_readiness(@@VERSION@@::smallint);
+  perform _clr_tests.assert('R13 a candidate with no facts row and no mark does', v->>'missing' = 'true', v::text);
+  delete from screening_v2.candidates where id = '0d000000-0000-4000-8000-000000000901';
+  insert into screening_v2.candidates (id, name, status, created_at)
+    values ('0d000000-0000-4000-8000-000000000902', 'Arrived long ago', 'new', now() - interval '1 hour');
+  v := screening_v2.candidate_list_readiness(@@VERSION@@::smallint);
+  perform _clr_tests.assert('R13 an old arrival with no facts row does, even with its mark', v->>'missing' = 'true', v::text);
+  delete from screening_v2.candidates where id = '0d000000-0000-4000-8000-000000000902';
+  delete from screening_v2.candidate_list_dirty;
+end;
+$$;
+
+-- ═══ R10 scale: plans and timings at 50,000 candidates ═══════════════════════════
+create function _clr_tests.timed(p_label text, p_sql text) returns numeric language plpgsql as $t$
+declare
+  t0 timestamptz := clock_timestamp();
+  ms numeric;
+begin
+  execute p_sql;
+  ms := round(extract(epoch from clock_timestamp() - t0) * 1000, 1);
+  raise notice 'CANDIDATE LIST TIMING %: % ms', p_label, ms;
+  return ms;
+end;
+$t$;
+
 do $$
 declare
   v_plan jsonb;
   v_types constant text := '(uuid, boolean, text[], text[], text[], text[], boolean, boolean, uuid, uuid, text, text, '
     || 'text[], text[], text, boolean, integer, integer, boolean, numeric, timestamptz, timestamptz, uuid, uuid, integer)';
-  v_args text;
   v_seq constant jsonpath := '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "candidates")';
+  v_big_sort constant jsonpath := '$.** ? ((@."Node Type" == "Sort" || @."Node Type" == "Incremental Sort") && @."Actual Rows" > 2011)';
+  v_topn constant jsonpath := '$.** ? (@."Sort Method" == "top-N heapsort")';
+  v_facts_wide constant jsonpath := '$.** ? (@."Relation Name" == "candidate_list_facts" && @."Actual Rows" > 2011)';
+  v_cand_wide constant jsonpath := '$.** ? (@."Relation Name" == "candidates" && (@."Actual Rows" > 2011 || @."Node Type" == "Bitmap Heap Scan"))';
+  v_fold_per_row constant jsonpath := '$.** ? (@."Filter" like_regex "fold_search_text")';
+  o text;
+  w text;
+  v_off integer;
+  v_args text;
+  v_label text;
+  v_q jsonb;
+  v_term text;
 begin
   insert into screening_v2.candidates (id, name, email, status, role_id, owner_id, created_at)
   select ('0f100000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'scale cand-' || lpad(n::text, 5, '0'),
-         'scale.' || n || '@example.test', 'queued', ${lit(FIXTURE_ROLE)}::uuid, ${lit(FIXTURE_OWNER)}::uuid,
-         timestamptz '2026-01-01' + make_interval(mins => n)
-    from generate_series(1, 30000) n;
+         'scale.' || n || '@gmail.example', 'queued', @@ROLE@@::uuid,
+         case n % 3 when 0 then @@OWNER@@::uuid when 1 then @@OTHER_OWNER@@::uuid end,
+         timestamptz '2026-01-01' + make_interval(secs => n * 37)
+    from generate_series(1, 50000) n;
   insert into screening_v2.candidate_list_facts
-    (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked,
+    (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked, dial_count,
      latest_score, latest_recommendation, review_state, in_flight_shell, waiting_since, facts_version, source_stamp, source_claimed_at)
   select c.id, c.role_id, c.owner_id, c.created_at, 'queued', 'queued', 'queued', false,
+         case when random() < 0.005 then null else 1 end,
          case when random() < 0.3 then round((random() * 100)::numeric, 1) end, null,
-         case when random() < 0.5 then 'not_reviewed' end, random() < 0.01, c.created_at, 2, md5(c.id::text), now()
+         case when random() < 0.5 then 'not_reviewed' end, random() < 0.01,
+         case when random() < 0.6 then c.created_at end, @@VERSION@@, md5(c.id::text), now()
     from screening_v2.candidates c where c.id::text like '0f100000-%';
   delete from screening_v2.candidate_list_dirty;
+  -- The hourly compaction of the cube's deltas (0188), as in the steady state.
+  perform screening_v2.candidate_list_cube_rebuild();
   analyze screening_v2.candidates;
   analyze screening_v2.candidate_list_facts;
+  analyze screening_v2.candidate_list_search;
+  analyze screening_v2.candidate_list_cube;
 
-  -- Page 1 of the default order, as an admin, no filter.
-  execute 'prepare clr_page_default ' || v_types || ' as '
-    || screening_v2.candidate_list_rows_sql('default', 0, true, 'offset');
-  v_args := 'null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, ''{}'', ''{}'', null, true, ';
-  execute 'explain (format json) execute clr_page_default(' || v_args || '11, 0, null, null, null, null, null, null, 10)' into v_plan;
-  perform _clr_tests.assert('R10 page 1 reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
-  perform _clr_tests.assert('R10 page 1 reads the facts by an index',
-    jsonb_path_exists(v_plan, '$.** ? (@."Relation Name" == "candidate_list_facts" && @."Node Type" like_regex "Index")'), v_plan::text);
-  execute 'explain (format json) execute clr_page_default(' || v_args || '11, 1990, null, null, null, null, null, null, 10)' into v_plan;
-  perform _clr_tests.assert('R10 page 200 reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
-  deallocate clr_page_default;
+  -- Every order x direction, page 1 and page 200, staff and an interviewer.
+  foreach o in array array['default', 'arrivals_in_place', 'score_desc', 'score_asc', 'waiting_desc', 'waiting_asc'] loop
+    foreach w in array array['staff', 'interviewer'] loop
+      execute 'prepare clr_page ' || v_types || ' as '
+        || screening_v2.candidate_list_rows_sql(o, 0, w = 'staff', 'offset');
+      foreach v_off in array array[0, 1990] loop
+        v_args := case w when 'staff' then 'null, true' else quote_literal(@@OWNER@@) || ', true' end
+          || ', ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, ''{}'', ''{}'', null, '
+          || case w when 'staff' then 'true' else 'false' end || ', 11, ' || v_off || ', null, null, null, null, null, null, 10';
+        execute 'explain (analyze, format json) execute clr_page(' || v_args || ')' into v_plan;
+        v_label := format('R10 %s, %s, offset %s', o, w, v_off);
+        perform _clr_tests.assert(v_label || ': no sequential read of candidates', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
+        perform _clr_tests.assert(v_label || ': no sort of more than the bounded rows',
+          not jsonb_path_exists(v_plan, v_big_sort) and not jsonb_path_exists(v_plan, v_topn), v_plan::text);
+        perform _clr_tests.assert(v_label || ': at most the bounded facts keys read', not jsonb_path_exists(v_plan, v_facts_wide), v_plan::text);
+        perform _clr_tests.assert(v_label || ': at most the bounded candidates read', not jsonb_path_exists(v_plan, v_cand_wide), v_plan::text);
+        raise notice 'CANDIDATE LIST PLAN %: % ms', v_label, v_plan->0->'Execution Time';
+        if o = 'default' and w = 'interviewer' and v_off = 0 then
+          raise notice 'CANDIDATE LIST PLAN SHAPE %: %', v_label, v_plan::text;
+        end if;
+      end loop;
+      deallocate clr_page;
+    end loop;
+  end loop;
 
-  -- An interviewer's page 1.
-  execute 'prepare clr_page_owner ' || v_types || ' as '
-    || screening_v2.candidate_list_rows_sql('default', 0, false, 'offset');
-  execute 'explain (format json) execute clr_page_owner(' || ${lit(`'${FIXTURE_OWNER}'`)}
-    || ', true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, ''{}'', ''{}'', null, false, 11, 0, null, null, null, null, null, null, 10)'
-    into v_plan;
-  perform _clr_tests.assert('R10 an interviewer''s page 1 reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
-  deallocate clr_page_owner;
-
-  -- A search of one token of 3 or more characters: 0189's trigram index.
-  execute 'prepare clr_page_search ' || v_types || ' as '
+  -- A search of one term of 3 or more characters reads the stored text's trigram index.
+  execute 'prepare clr_search ' || v_types || ' as '
     || screening_v2.candidate_list_rows_sql('arrivals_in_place', 1, true, 'offset');
-  execute 'explain (format json) execute clr_page_search(null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, '
+  execute 'explain (analyze, format json) execute clr_search(null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, '
     || '''{%cand-01999%}'', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10)'
     into v_plan;
-  perform _clr_tests.assert('R10 a search reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
-  perform _clr_tests.assert('R10 a search uses the trigram index',
-    jsonb_path_exists(v_plan, '$.** ? (@."Index Name" == "idx_candidates_search_text_trgm")'), v_plan::text);
-  deallocate clr_page_search;
+  perform _clr_tests.assert('R10 a rare search reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
+  -- The planner picks the stored text's trigram index or a read of that narrow table by cost; either
+  -- way no row calls the fold (0189's expression did, once per candidate).
+  perform _clr_tests.assert('R10 a rare search folds no row', not jsonb_path_exists(v_plan, v_fold_per_row), v_plan::text);
+  raise notice 'CANDIDATE LIST PLAN rare search uses the trigram index: %',
+    jsonb_path_exists(v_plan, '$.** ? (@."Index Name" == "idx_candidate_list_search_text_trgm")');
+  raise notice 'CANDIDATE LIST PLAN rare search page: % ms', v_plan->0->'Execution Time';
+  foreach v_term in array array['e', 'ga', 'gmail', 'cand-01999'] loop
+    execute 'explain (analyze, format json) execute clr_search(null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, '
+      || quote_literal('{%' || v_term || '%}') || ', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10)'
+      into v_plan;
+    perform _clr_tests.assert('R10 search ' || v_term || ' reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
+    perform _clr_tests.assert('R10 search ' || v_term || ' folds no row', not jsonb_path_exists(v_plan, v_fold_per_row), v_plan::text);
+    perform _clr_tests.assert('R10 search ' || v_term || ' reads at most the bounded candidates', not jsonb_path_exists(v_plan, v_cand_wide), v_plan::text);
+    raise notice 'CANDIDATE LIST PLAN search page "%": % ms', v_term, v_plan->0->'Execution Time';
+  end loop;
+  deallocate clr_search;
+
+  -- Timings: the stored text against 0189's expression, and whole reads with a search.
+  foreach v_term in array array['e', 'ga', 'gmail', 'cand-01999'] loop
+    perform _clr_tests.timed('match count "' || v_term || '", 0189 expression on candidates',
+      format('select count(*) from screening_v2.candidates c where screening_v2.fold_search_text(coalesce(c.name, %L) || E%L || coalesce(c.email, %L)) like %L',
+             '', '\n', '', '%' || v_term || '%'));
+    perform _clr_tests.timed('match count "' || v_term || '", stored text',
+      format('select count(*) from screening_v2.candidate_list_search s where s.search_text like %L', '%' || v_term || '%'));
+    v_q := @@ADMIN_Q@@ || jsonb_build_object('terms', jsonb_build_array(v_term), 'phone_terms', jsonb_build_array(null));
+    perform _clr_tests.timed('candidate_list_page "' || v_term || '"', format('select screening_v2.candidate_list_page(%L::jsonb, 10, 0)', v_q));
+    perform _clr_tests.timed('candidate_list_facets "' || v_term || '"', format('select screening_v2.candidate_list_facets(%L::jsonb)', v_q));
+    perform _clr_tests.timed('candidate_list_review_next "' || v_term || '"',
+      format('select screening_v2.candidate_list_review_next(%L::jsonb, %L::uuid)', v_q, '0f100000-0000-4000-8000-000000000007'));
+  end loop;
+  perform _clr_tests.timed('candidate_list_page no search', format('select screening_v2.candidate_list_page(%L::jsonb, 10, 0)', @@ADMIN_Q@@));
+  perform _clr_tests.timed('candidate_list_facets no search', format('select screening_v2.candidate_list_facets(%L::jsonb)', @@ADMIN_Q@@));
+  perform _clr_tests.timed('candidate_list_page interviewer score asc page 200',
+    format('select screening_v2.candidate_list_page(%L::jsonb, 10, 1990)', @@INTERVIEWER_Q@@ || '{"order": "score_asc"}'));
+  perform _clr_tests.timed('candidate_list_review_next interviewer',
+    format('select screening_v2.candidate_list_review_next(%L::jsonb, %L::uuid)', @@INTERVIEWER_Q@@, '0f100000-0000-4000-8000-000000000003'));
+  perform _clr_tests.timed('candidate_dashboard_summary', format('select screening_v2.candidate_dashboard_summary(%L::jsonb)', @@ADMIN_Q@@));
+  perform _clr_tests.timed('candidate_list_readiness', format('select screening_v2.candidate_list_readiness(%s::smallint)', @@VERSION@@));
+end;
+$$;
+
+-- ═══ R14 an interviewer's notifications by index ══════════════════════════════════
+do $$
+declare
+  v_plan jsonb;
+begin
+  insert into screening_v2.notification_intents (kind, candidate_id, idempotency_key, created_at)
+  select 'assessment_ready', ('0f100000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'clr-intent-' || n,
+         timestamptz '2026-02-01' + make_interval(mins => n)
+    from generate_series(1, 50000, 2) n;
+  analyze screening_v2.notification_intents;
+  execute format('explain (analyze, format json) select ni.id from screening_v2.notification_intents ni '
+    || 'join screening_v2.candidates c on c.id = ni.candidate_id where c.owner_id = %L '
+    || 'order by ni.created_at desc, ni.id limit 100', @@OWNER@@) into v_plan;
+  raise notice 'CANDIDATE LIST PLAN notifications join: % ms', v_plan->0->'Execution Time';
+  perform _clr_tests.assert('R14 the intents are not read sequentially',
+    not jsonb_path_exists(v_plan, '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "notification_intents")'), v_plan::text);
 end;
 $$;
 

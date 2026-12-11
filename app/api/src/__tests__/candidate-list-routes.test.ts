@@ -1,27 +1,36 @@
 /**
  * M045 S10: the server-side list routes over HTTP (routes/candidate-list.ts, routes/dashboard.ts,
- * the R1 walk in routes/r1.ts, /api/me and the notifications join): the switch, the principal's
- * scope and redactions as the SQL is asked for them, the second redaction of every row, validation,
- * the read repair, failures, no audit row, and the shared viewer kept out.
+ * the R1 walk in routes/r1.ts, /api/me and the notifications join): the switch and the readiness
+ * guard, the principal's scope and redactions as the SQL is asked for them, the second redaction of
+ * every row, search text only in POST bodies, unsupported filters (422), validation (400, never 503),
+ * a missing function (404), the shared read repair, no audit row, and the shared viewer kept out.
  *
  * What the SQL answers for a query is proven against the page's own functions in Postgres
  * (candidate-list-server-parity.test.ts renders candidate_list_reads_assert.sql); here the database
  * is the in-memory PostgREST double, its rpc stubbed.
  */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app.js';
 import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
 import { scaleDb as engine } from './support/scale-db.js';
 import { isSharedViewerRoute } from '../lib/shared-viewer-routes.js';
-import { createCandidateListReader, LIST_ROW_KEYS, shapeListRow } from '../lib/candidate-list-read.js';
+import {
+  candidateListReady,
+  candidateListRepairsStarted,
+  createCandidateListReader,
+  LIST_ROW_KEYS,
+  resetCandidateListReadiness,
+  resetCandidateListRepairs,
+  shapeListRow,
+} from '../lib/candidate-list-read.js';
 import { NO_CANDIDATE_FILTERS } from '../lib/candidate-list-query.js';
 import { loadCandidateFactsConfig } from '../lib/candidate-facts/config.js';
-import type { RepairOutcome } from '../lib/candidate-facts/refresher.js';
+import type { PassOutcome } from '../lib/candidate-facts/refresher.js';
 import type { CandidateFactsStore } from '../lib/candidate-facts/store.js';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseYamlDocument, validateSchema, type YMap } from './support/openapi-schema.js';
 
 vi.mock('../lib/supabase.js', async () => {
@@ -41,6 +50,7 @@ const C2 = '0d000000-0000-4000-8000-000000000002';
 
 let audits: unknown[] = [];
 let calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+let ready: unknown = { other_version: false, missing: false };
 
 function appFor(u: AuthUser) {
   return createApp({
@@ -52,6 +62,8 @@ function appFor(u: AuthUser) {
 }
 
 const get = (u: AuthUser, path: string) => request(appFor(u)).get(path).set('Authorization', `Bearer ${JWT}`).timeout(5000);
+const post = (u: AuthUser, path: string, body: unknown) =>
+  request(appFor(u)).post(path).set('Authorization', `Bearer ${JWT}`).send(body as object).timeout(5000);
 
 /** A row as the SQL answers it (jsonb: keys in any order), carrying fields a role must not get. */
 function sqlRow(id: string): Record<string, unknown> {
@@ -65,22 +77,28 @@ function sqlRow(id: string): Record<string, unknown> {
   };
 }
 
-const PAGE = { rows: [sqlRow(C1)], has_more: false, total: 1, total_capped: false, capped: false, anchor_missing: false, facts_as_of: '2026-12-11T00:00:00+00:00', pending_refresh: 0 };
+const PAGE = {
+  rows: [sqlRow(C1)], has_more: false, total: 1, total_capped: false, capped: false, anchor_missing: false,
+  facts_as_of: '2026-12-11T00:00:00+00:00', pending_refresh: 0, repair_claimable: false,
+};
 
 function answer(name: string): unknown {
   switch (name) {
+    case 'candidate_list_readiness': return ready;
     case 'candidate_list_page': return PAGE;
     case 'candidate_list_facets': return {
       total: 27, status: { queued: 10 }, recommendation: { advance: 3 }, resume_review: { ready: 3 }, intake_type: {},
       assessed_total: 5, assessed: 5, job_state: { all: 27, active: 10, paused: 1 }, review: { all: 27, not_reviewed: 3, reviewed: 2 },
       visible: 27, arriving: { count: 2, oldest_created_at: '2026-11-20T17:13:00+00:00' }, phone_progress_unknown: true,
-      phone_searchable: true, search_capped: false, facts_as_of: '2026-12-11T00:00:00+00:00', pending_refresh: 0,
+      phone_searchable: true, search_capped: false, facts_as_of: '2026-12-11T00:00:00+00:00', pending_refresh: 0, repair_claimable: false,
     };
-    case 'candidate_list_review_next': return { next_id: C2, others_not_reviewed: 2, search_capped: false, facts_as_of: 'x', pending_refresh: 0 };
+    case 'candidate_list_review_next': return { next_id: C2, others_not_reviewed: 2, current_open: true, search_capped: false, facts_as_of: 'x', pending_refresh: 0, repair_claimable: false };
     case 'candidate_list_pick': return { candidates: [{ id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued' }] };
     case 'candidate_dashboard_summary': return {
       total: 27, arriving: 2, status: { queued: 10 }, recommendation_distribution: { advance: 3, hold: 2, reject: 0 },
-      assessed_count: 3, score_sum: 191.5, recent: [sqlRow(C1)], facts_as_of: 'x', pending_refresh: 0,
+      assessed_count: 3, score_sum: 191.5, recent: [sqlRow(C1)], facts_as_of: 'x', pending_refresh: 0, repair_claimable: false,
+      added_per_day: Array.from({ length: 14 }, (_, i) => ({ day: `2026-12-${String(i + 1).padStart(2, '0')}`, count: i === 13 ? 4 : 0 })),
+      phone_progress_unknown: true,
     };
     default: return null;
   }
@@ -90,6 +108,9 @@ beforeEach(() => {
   engine.reset();
   audits = [];
   calls = [];
+  ready = { other_version: false, missing: false };
+  resetCandidateListReadiness();
+  resetCandidateListRepairs();
   vi.stubEnv('CANDIDATE_LIST_MODE', 'server');
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   engine.rpc = (name, args) => {
@@ -103,23 +124,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const ROUTES = [
+const listCalls = () => calls.filter((c) => c.name !== 'candidate_list_readiness');
+
+const GET_ROUTES = [
   '/api/candidates/page',
   '/api/candidates/facets',
   `/api/candidates/review-next?current=${C1}`,
-  '/api/candidates/pick?q=made',
   '/api/dashboard/summary',
   `/api/interview-rounds/review-next?current=${C1}`,
 ];
+const POST_ROUTES: Array<[string, unknown]> = [
+  ['/api/candidates/page', { q: 'made' }],
+  ['/api/candidates/facets', { q: 'made' }],
+  ['/api/candidates/review-next', { q: 'made', current: C1 }],
+  ['/api/candidates/pick', { q: 'made' }],
+];
 
-describe('the switch: CANDIDATE_LIST_MODE', () => {
+describe('the switch and the readiness guard', () => {
   for (const mode of ['', 'legacy', 'shadow', 'Server-ish']) {
     it(`"${mode}": every new route answers 404 and calls nothing; /api/me says nothing`, async () => {
       vi.stubEnv('CANDIDATE_LIST_MODE', mode);
-      for (const path of ROUTES) {
+      for (const path of GET_ROUTES) {
         const res = await get(ADMIN, path);
         expect(res.status, path).toBe(404);
         expect(res.body).toEqual({ error: 'not_found' });
+      }
+      for (const [path, body] of POST_ROUTES) {
+        expect((await post(ADMIN, path, body)).status, path).toBe(404);
       }
       expect(calls).toEqual([]);
       const me = await get(ADMIN, '/api/me');
@@ -128,49 +159,107 @@ describe('the switch: CANDIDATE_LIST_MODE', () => {
     });
   }
 
-  it('server: /api/me says so, for every staff role', async () => {
+  it('server and ready: /api/me says so, for every staff role', async () => {
     for (const u of [ADMIN, INTERVIEWER, VIEWER]) {
       const me = await get(u, '/api/me');
       expect(me.body.serverCandidateList).toBe(true);
     }
   });
 
+  for (const [label, answerOf] of [
+    ['facts of another version', () => ({ data: { other_version: true, missing: false }, error: null })],
+    ['a candidate without facts', () => ({ data: { other_version: false, missing: true }, error: null })],
+    ['a failed check', () => ({ data: null, error: { message: 'x', code: 'XX000' } })],
+    ['the function missing (0191 not applied)', () => ({ data: null, error: { message: 'x', code: 'PGRST202' } })],
+  ] as const) {
+    it(`server but not ready (${label}): legacy, routes 404, /api/me says nothing`, async () => {
+      engine.rpc = (name, args) => {
+        calls.push({ name, args: args as Record<string, unknown> });
+        return name === 'candidate_list_readiness' ? answerOf() : { data: answer(name), error: null };
+      };
+      for (const path of GET_ROUTES) expect((await get(ADMIN, path)).status, path).toBe(404);
+      expect((await post(ADMIN, '/api/candidates/page', { q: 'made' })).status).toBe(404);
+      expect('serverCandidateList' in (await get(ADMIN, '/api/me')).body).toBe(false);
+      expect(listCalls()).toEqual([]);
+    });
+  }
+
+  it('the readiness check runs at most once a minute per process (a failure is kept 15 s)', async () => {
+    let t = 1_000;
+    const rpc = vi.fn(async () => ({ data: { other_version: false, missing: false }, error: null }));
+    resetCandidateListReadiness();
+    expect(await candidateListReady({ rpc }, { now: () => t, version: () => 3 })).toBe(true);
+    t += 59_000;
+    expect(await candidateListReady({ rpc }, { now: () => t, version: () => 3 })).toBe(true);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    t += 2_000;
+    await candidateListReady({ rpc }, { now: () => t, version: () => 3 });
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(rpc).toHaveBeenCalledWith('candidate_list_readiness', { p_version: 3 });
+    const failing = vi.fn(async () => ({ data: null, error: { code: 'XX000' } }));
+    resetCandidateListReadiness();
+    expect(await candidateListReady({ rpc: failing }, { now: () => t })).toBe(false);
+    t += 16_000;
+    await candidateListReady({ rpc: failing }, { now: () => t });
+    expect(failing).toHaveBeenCalledTimes(2);
+  });
+
+  it('a list function missing although the check passed answers 404, so the web falls back', async () => {
+    engine.rpc = (name) => (name === 'candidate_list_readiness'
+      ? { data: ready, error: null }
+      : { data: null, error: { message: 'x', code: 'PGRST202' } });
+    expect((await get(ADMIN, '/api/candidates/page')).status).toBe(404);
+    expect((await post(ADMIN, '/api/candidates/facets', { q: 'made' })).status).toBe(404);
+    expect((await get(ADMIN, '/api/dashboard/summary')).status).toBe(404);
+  });
+
   it('the legacy list and summary are untouched in server mode (they call no read model function)', async () => {
     engine.tables.candidates = [];
-    const list = await get(ADMIN, '/api/candidates');
-    expect(list.status).toBe(200);
-    const summary = await get(ADMIN, '/api/candidates/summary');
-    expect(summary.status).toBe(200);
+    expect((await get(ADMIN, '/api/candidates')).status).toBe(200);
+    expect((await get(ADMIN, '/api/candidates/summary')).status).toBe(200);
     expect(calls.map((c) => c.name).filter((n) => n.startsWith('candidate_list_') || n.startsWith('candidate_dashboard'))).toEqual([]);
   });
 });
 
-describe('GET /api/candidates/page', () => {
-  it('as an admin: one database call, the query from the address, the first page', async () => {
-    const res = await get(ADMIN, '/api/candidates/page?status=queued,bogus&q=Made%20Up&sort=score&dir=asc&size=25&page=3&rubric=x');
+describe('GET and POST /api/candidates/page', () => {
+  it('as an admin, POST with search text: one call, the query from the body, the terms unfolded', async () => {
+    const res = await post(ADMIN, '/api/candidates/page', {
+      status: 'queued,bogus', q: 'Made Up', sort: 'score', dir: 'asc', size: 25, page: 3,
+    });
     expect(res.status).toBe(200);
-    expect(calls.map((c) => c.name)).toEqual(['candidate_list_page']);
-    const args = calls[0]!.args;
+    expect(listCalls().map((c) => c.name)).toEqual(['candidate_list_page']);
+    const args = listCalls()[0]!.args;
     expect(args).toMatchObject({ p_limit: 25, p_offset: 50, p_after: null, p_before: null });
     expect(args.p_query).toMatchObject({
-      owner_id: null, staff: true, with_phone: true, statuses: ['queued'], terms: ['made', 'up'], order: 'score_asc',
+      owner_id: null, staff: true, with_phone: true, statuses: ['queued'], terms: ['Made', 'Up'], order: 'score_asc',
     });
     expect(res.body).toMatchObject({ page: 3, size: 25, total: 1, page_limit: 80, capped: false, pending_refresh: 0 });
+    expect('repair_claimable' in res.body).toBe(false);
     expect(Object.keys(res.body.rows[0])).toEqual([...LIST_ROW_KEYS]);
     expect(res.body.rows[0].phone_e164).toBe('+910000000001');
     expect(res.headers['cache-control']).toBe('no-store');
   });
 
+  it('a GET carrying search text is a 400 that says to POST; a GET without it is answered', async () => {
+    const res = await get(ADMIN, '/api/candidates/page?q=Made');
+    expect(res.status).toBe(400);
+    expect(res.body.error.type).toBe('validation_error');
+    expect(JSON.stringify(res.body)).toContain('POST');
+    expect((await get(ADMIN, '/api/candidates/page?q=%20%20&status=new')).status).toBe(200);
+    expect(listCalls()).toHaveLength(1);
+  });
+
   it('as an interviewer: their own candidates, no phone number even if the database answered one', async () => {
     const res = await get(INTERVIEWER, '/api/candidates/page');
-    expect(calls[0]!.args.p_query).toMatchObject({ owner_id: INTERVIEWER.id, staff: true, with_phone: false });
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ owner_id: INTERVIEWER.id, staff: true, with_phone: false });
     expect(res.body.rows[0].phone_e164).toBeNull();
     expect(res.body.rows[0].phone_state_reason).toBe('no_answer_budget_exhausted');
   });
 
-  it('as a viewer: no phone number, no phone reason, no phone-digit search', async () => {
-    const res = await get(VIEWER, '/api/candidates/page?q=%2B91%2000000%2000025');
-    expect(calls[0]!.args.p_query).toMatchObject({
+  it('as a viewer (a POST is a read a viewer may make): no phone number, no phone reason, no phone search', async () => {
+    const res = await post(VIEWER, '/api/candidates/page', { q: '+91 00000 00025' });
+    expect(res.status).toBe(200);
+    expect(listCalls()[0]!.args.p_query).toMatchObject({
       owner_id: null, staff: false, with_phone: false, whole_phone: null, phone_terms: [null, null, null],
     });
     expect(res.body.rows[0].phone_e164).toBeNull();
@@ -180,60 +269,113 @@ describe('GET /api/candidates/page', () => {
   it('keyset: after a candidate, no offset, no page number', async () => {
     const res = await get(ADMIN, `/api/candidates/page?after=${C1.toUpperCase()}&page=7`);
     expect(res.status).toBe(200);
-    expect(calls[0]!.args).toMatchObject({ p_offset: 0, p_after: C1, p_before: null });
+    expect(listCalls()[0]!.args).toMatchObject({ p_offset: 0, p_after: C1, p_before: null });
     expect(res.body.page).toBeNull();
   });
 
-  it('refuses a repeated key, a role that is not a UUID, after with before, an anchor that is not a UUID', async () => {
+  it('a page number past row 2,000 answers capped without reading anything', async () => {
+    for (const path of ['/api/candidates/page?page=201', '/api/candidates/page?page=99999999999999999999&size=50']) {
+      const res = await get(ADMIN, path);
+      expect(res.status, path).toBe(200);
+      expect(res.body).toMatchObject({ rows: [], capped: true, total: null, has_more: false });
+    }
+    expect(listCalls()).toEqual([]);
+  });
+
+  it('bad input is a 400, never a 503', async () => {
     for (const path of [
       '/api/candidates/page?status=queued&status=new',
       '/api/candidates/page?role=not-a-role',
       `/api/candidates/page?after=${C1}&before=${C2}`,
       '/api/candidates/page?after=nope',
-      `/api/candidates/page?q=${'x'.repeat(1001)}`,
+      '/api/candidates/page?status=new%00',
     ]) {
-      const res = await get(ADMIN, path);
-      expect(res.status, path).toBe(400);
+      expect((await get(ADMIN, path)).status, path).toBe(400);
     }
-    expect(calls).toEqual([]);
+    for (const body of [
+      { q: '1'.repeat(65) },
+      { q: `made ${'9'.repeat(70)}` },
+      { q: 'made\u0000' },
+      [1, 2],
+      { page: { x: 1 } },
+    ]) {
+      expect((await post(ADMIN, '/api/candidates/page', body)).status, JSON.stringify(body).slice(0, 40)).toBe(400);
+    }
+    expect(listCalls()).toEqual([]);
+    engine.rpc = (name) => (name === 'candidate_list_readiness'
+      ? { data: ready, error: null }
+      : { data: null, error: { message: 'x', code: '22023' } });
+    expect((await post(ADMIN, '/api/candidates/page', { q: 'made' })).status).toBe(400);
   });
 
   it('a database error is a 503, never an empty list', async () => {
-    engine.rpc = () => ({ data: null, error: { message: 'boom', code: 'XX000' } });
+    engine.rpc = (name) => (name === 'candidate_list_readiness'
+      ? { data: ready, error: null }
+      : { data: null, error: { message: 'boom', code: 'XX000' } });
     const res = await get(ADMIN, '/api/candidates/page');
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ error: 'service_unavailable' });
   });
 });
 
-describe('GET /api/candidates/facets, /review-next, /pick and /api/dashboard/summary', () => {
+describe('a filter the server does not understand is never ignored (422)', () => {
+  it('rubric, or any other unknown key, on page, facets and review-next, by GET and by POST', async () => {
+    for (const path of [
+      '/api/candidates/page?rubric=comm:3,4',
+      '/api/candidates/facets?rubric=comm:3',
+      `/api/candidates/review-next?current=${C1}&rubric=comm:3`,
+      '/api/candidates/page?status=new&zz=1',
+    ]) {
+      const res = await get(ADMIN, path);
+      expect(res.status, path).toBe(422);
+      expect(res.body.error).toBe('unsupported_filter');
+    }
+    const res = await post(ADMIN, '/api/candidates/facets', { q: 'made', rubric: 'comm:3', tags: 'x' });
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['rubric', 'tags'] });
+    expect((await post(ADMIN, '/api/candidates/review-next', { current: C1, rubric: 'x' })).status).toBe(422);
+    expect(listCalls()).toEqual([]);
+  });
+
+  it('the route keys are understood where they belong only', async () => {
+    expect((await get(ADMIN, `/api/candidates/facets?after=${C1}`)).status).toBe(422);
+    expect((await get(ADMIN, `/api/candidates/page?current=${C1}`)).status).toBe(422);
+  });
+});
+
+describe('facets, review-next, pick and the Dashboard', () => {
   it('facets: the counts the page shows, one call', async () => {
     const res = await get(VIEWER, '/api/candidates/facets?review=not_reviewed&ashby=active');
     expect(res.status).toBe(200);
-    expect(calls.map((c) => c.name)).toEqual(['candidate_list_facets']);
-    expect(calls[0]!.args.p_query).toMatchObject({ review: 'not_reviewed', job_state: 'enabled', staff: false });
+    expect(listCalls().map((c) => c.name)).toEqual(['candidate_list_facets']);
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ review: 'not_reviewed', job_state: 'enabled', staff: false });
     expect(res.body).toMatchObject({ total: 27, review: { all: 27, not_reviewed: 3, reviewed: 2 }, job_state: { all: 27, active: 10, paused: 1 } });
+    expect('repair_claimable' in res.body).toBe(false);
   });
 
-  it('review-next: a UUID current is required (#551: ids are UUIDs), any case', async () => {
+  it('review-next: a UUID current is required (#551: ids are UUIDs), any case; POST carries search text', async () => {
     expect((await get(ADMIN, '/api/candidates/review-next')).status).toBe(400);
     expect((await get(ADMIN, '/api/candidates/review-next?current=not-a-uuid')).status).toBe(400);
     const res = await get(ADMIN, `/api/candidates/review-next?review=not_reviewed&current=${C1.toUpperCase()}`);
     expect(res.status).toBe(200);
-    expect(calls[0]!.args).toMatchObject({ p_current: C1 });
-    expect(res.body).toEqual({ next_id: C2, others_not_reviewed: 2, search_capped: false, facts_as_of: 'x', pending_refresh: 0 });
+    expect(listCalls()[0]!.args).toMatchObject({ p_current: C1 });
+    expect(res.body).toEqual({ next_id: C2, others_not_reviewed: 2, current_open: true, search_capped: false, facts_as_of: 'x', pending_refresh: 0 });
+    expect((await get(ADMIN, `/api/candidates/review-next?current=${C1}&q=made`)).status).toBe(400);
+    expect((await post(ADMIN, '/api/candidates/review-next', { current: C1, q: 'made' })).status).toBe(200);
   });
 
-  it('pick: interviewer and above, at least 3 characters, at most 50 rows', async () => {
-    expect((await get(VIEWER, '/api/candidates/pick?q=made')).status).toBe(403);
-    expect((await get(ADMIN, '/api/candidates/pick?q=%20ma%20')).status).toBe(400);
-    expect((await get(ADMIN, '/api/candidates/pick?q=made&limit=51')).status).toBe(400);
-    expect((await get(ADMIN, '/api/candidates/pick?q=made&limit=0')).status).toBe(400);
-    expect(calls).toEqual([]);
-    const res = await get(INTERVIEWER, '/api/candidates/pick?q=Made%20Up&limit=5');
+  it('pick: admin only, POST only, at least 3 characters and a word of 3, at most 50 rows', async () => {
+    expect((await post(INTERVIEWER, '/api/candidates/pick', { q: 'made' })).status).toBe(403);
+    expect((await post(VIEWER, '/api/candidates/pick', { q: 'made' })).status).toBe(403);
+    expect((await get(ADMIN, '/api/candidates/pick?q=made')).status).toBe(400);
+    for (const body of [{ q: ' ma ' }, { q: 'a b' }, { q: 'ab cd' }, { q: 'made', limit: 51 }, { q: 'made', limit: 0 }, { q: 'made', zz: 1 }]) {
+      expect((await post(ADMIN, '/api/candidates/pick', body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(listCalls()).toEqual([]);
+    const res = await post(ADMIN, '/api/candidates/pick', { q: 'Made Up', limit: 5 });
     expect(res.status).toBe(200);
-    expect(calls[0]!.args).toMatchObject({ p_limit: 5 });
-    expect(calls[0]!.args.p_query).toMatchObject({ owner_id: INTERVIEWER.id, terms: ['made', 'up'], with_phone: false });
+    expect(listCalls()[0]!.args).toMatchObject({ p_limit: 5 });
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ owner_id: null, terms: ['Made', 'Up'], with_phone: true });
     expect(res.body).toEqual({ candidates: [{ id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued' }] });
   });
 
@@ -241,6 +383,12 @@ describe('GET /api/candidates/facets, /review-next, /pick and /api/dashboard/sum
     const res = await get(VIEWER, '/api/dashboard/summary');
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ total: 27, assessed_count: 3, average_score: 63.8, recommendation_distribution: { advance: 3, hold: 2, reject: 0 } });
+    expect(res.body.added_per_day).toHaveLength(14);
+    expect(res.body.added_per_day[13]).toEqual({ day: '2026-12-14', count: 4 });
+    expect(res.body.phone_progress_unknown).toBe(true);
+    // The window ends on the API's UTC date, sent in the query object.
+    expect(listCalls().find((c) => c.name === 'candidate_dashboard_summary')!.args.p_query)
+      .toMatchObject({ today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
     expect(res.body.recent[0].phone_e164).toBeNull();
     expect(res.body.recent[0].phone_state_reason).toBeNull();
   });
@@ -253,7 +401,8 @@ describe('GET /api/candidates/facets, /review-next, /pick and /api/dashboard/sum
   });
 
   it('none of the new reads writes an audit row', async () => {
-    for (const path of ROUTES.slice(0, 5)) await get(ADMIN, path);
+    for (const path of GET_ROUTES.slice(0, 4)) await get(ADMIN, path);
+    for (const [path, body] of POST_ROUTES) await post(ADMIN, path, body);
     expect(audits).toEqual([]);
   });
 
@@ -261,63 +410,85 @@ describe('GET /api/candidates/facets, /review-next, /pick and /api/dashboard/sum
     for (const path of ['/api/candidates/page', '/api/candidates/facets', '/api/candidates/review-next', '/api/candidates/pick',
       '/api/dashboard/summary', '/api/interview-rounds/review-next']) {
       expect(isSharedViewerRoute('GET', path), path).toBe(false);
+      expect(isSharedViewerRoute('POST', path), path).toBe(false);
     }
   });
 });
 
-describe('the read repair (design 3m)', () => {
+describe('the read repair: one per scope per process (design 3m)', () => {
   const store = {} as CandidateFactsStore;
   const config = () => ({ ...loadCandidateFactsConfig(), readRepairMs: 150 });
+  const page = { page: 1, size: 10, sort: null, dir: 'desc' as const };
+  const claimed = (n: number): PassOutcome => ({ claimed: n, written: n, unchanged: 0, failedCandidates: 0, failed: false });
 
-  it('nothing dirty: one call, no repair', async () => {
-    const repair = vi.fn();
-    const rpc = vi.fn(async () => ({ data: { ...PAGE, pending_refresh: 0 }, error: null }));
-    const reader = createCandidateListReader({ client: { rpc }, store, config, repair });
-    const out = await reader.page({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, { page: 1, size: 10, sort: null, dir: 'desc' });
-    expect(out?.pending_refresh).toBe(0);
+  it('nothing claimable (nothing dirty, or the background refresher holds the marks): one call, no repair', async () => {
+    const refresh = vi.fn();
+    const rpc = vi.fn(async () => ({ data: { ...PAGE, pending_refresh: 40, repair_claimable: false }, error: null }));
+    const reader = createCandidateListReader({ client: { rpc }, store, config, refresh });
+    const out = await reader.page({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, page);
+    expect(out).toMatchObject({ kind: 'ok', body: { pending_refresh: 40 } });
     expect(rpc).toHaveBeenCalledTimes(1);
-    expect(repair).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(candidateListRepairsStarted()).toBe(0);
   });
 
-  it('dirty rows in scope: repairs for at most 150 ms in batches of 50, scoped to the owner, then reads again', async () => {
-    const repair = vi.fn(async (): Promise<RepairOutcome> => ({ refreshed: 2, pending: 0, timedOut: false }));
-    const rpc = vi.fn()
-      .mockResolvedValueOnce({ data: { ...PAGE, pending_refresh: 2 }, error: null })
-      .mockResolvedValueOnce({ data: { ...PAGE, pending_refresh: 0 }, error: null });
-    const reader = createCandidateListReader({ client: { rpc }, store, config, repair });
-    const out = await reader.page({ id: INTERVIEWER.id, appRole: 'interviewer' }, NO_CANDIDATE_FILTERS, { page: 1, size: 10, sort: null, dir: 'desc' });
-    expect(repair).toHaveBeenCalledWith(
-      expect.objectContaining({ store, leaseSeconds: 120 }),
-      { budgetMs: 150, batchSize: 50, ownerId: INTERVIEWER.id },
-    );
-    expect(rpc).toHaveBeenCalledTimes(2);
-    expect(out?.pending_refresh).toBe(0);
+  it('ten concurrent reads with claimable marks start exactly one repair, and read again once it refreshed', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const refresh = vi.fn()
+      .mockImplementationOnce(async () => { await gate; return claimed(7); })
+      .mockImplementation(async () => claimed(0));
+    let n = 0;
+    const rpc = vi.fn(async () => {
+      n += 1;
+      return { data: { ...PAGE, pending_refresh: n <= 10 ? 7 : 0, repair_claimable: n <= 10 }, error: null };
+    });
+    const reader = createCandidateListReader({ client: { rpc }, store, config, refresh });
+    const reads = Array.from({ length: 10 }, (_, i) =>
+      (i % 2 ? reader.facets({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, page)
+        : reader.page({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, page)));
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    const outs = await Promise.all(reads);
+    expect(candidateListRepairsStarted()).toBe(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenNthCalledWith(1, { limit: 50, ownerId: null });
+    expect(rpc).toHaveBeenCalledTimes(20);
+    for (const out of outs) expect(out).toMatchObject({ kind: 'ok', body: { pending_refresh: 0 } });
   });
 
-  it('nothing refreshed within the budget: answers at once with the rows it has and the pending count', async () => {
-    const repair = vi.fn(async (): Promise<RepairOutcome> => ({ refreshed: 0, pending: 7, timedOut: true }));
-    const rpc = vi.fn(async () => ({ data: { ...PAGE, pending_refresh: 9 }, error: null }));
-    const reader = createCandidateListReader({ client: { rpc }, store, config, repair });
-    const out = await reader.facets({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, { page: 1, size: 10, sort: null, dir: 'desc' });
-    expect(rpc).toHaveBeenCalledTimes(1);
-    expect(out?.pending_refresh).toBe(7);
+  it('a repair that outlives a read\'s budget is joined by the next reads, never multiplied', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const refresh = vi.fn().mockImplementationOnce(async () => { await gate; return claimed(0); });
+    const rpc = vi.fn(async () => ({ data: { ...PAGE, pending_refresh: 3, repair_claimable: true }, error: null }));
+    const reader = createCandidateListReader({ client: { rpc }, store, config: () => ({ ...config(), readRepairMs: 20 }), refresh });
+    const first = await reader.page({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, page);
+    expect(first).toMatchObject({ kind: 'ok', body: { pending_refresh: 3 } });
+    await reader.page({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, page);
+    // An interviewer joins the running all-candidates repair rather than start their own.
+    await reader.page({ id: INTERVIEWER.id, appRole: 'interviewer' }, NO_CANDIDATE_FILTERS, page);
+    expect(candidateListRepairsStarted()).toBe(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    release();
   });
 
-  it('LIST_READ_REPAIR_MS=0 turns the repair off', async () => {
-    const repair = vi.fn();
-    const rpc = vi.fn(async () => ({ data: { ...PAGE, pending_refresh: 3 }, error: null }));
-    const reader = createCandidateListReader({ client: { rpc }, store, config: () => ({ ...config(), readRepairMs: 0 }), repair });
-    const out = await reader.page({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, { page: 1, size: 10, sort: null, dir: 'desc' });
-    expect(repair).not.toHaveBeenCalled();
-    expect(out?.pending_refresh).toBe(3);
+  it('an interviewer\'s repair is scoped to their own candidates', async () => {
+    const refresh = vi.fn(async () => claimed(0));
+    const rpc = vi.fn(async () => ({ data: { ...PAGE, repair_claimable: true }, error: null }));
+    const reader = createCandidateListReader({ client: { rpc }, store, config, refresh });
+    await reader.reviewNext({ id: INTERVIEWER.id, appRole: 'interviewer' }, NO_CANDIDATE_FILTERS, page, C1);
+    expect(refresh).toHaveBeenCalledWith({ limit: 50, ownerId: INTERVIEWER.id });
   });
 
-  it('the pick never repairs (it reads candidates itself)', async () => {
-    const repair = vi.fn();
-    const rpc = vi.fn(async () => ({ data: { candidates: [], pending_refresh: 4 }, error: null }));
-    const reader = createCandidateListReader({ client: { rpc }, store, config, repair });
-    await reader.pick({ id: ADMIN.id, appRole: 'admin' }, 'made', 20);
-    expect(repair).not.toHaveBeenCalled();
+  it('LIST_READ_REPAIR_MS=0 turns the repair off; the pick never repairs', async () => {
+    const refresh = vi.fn();
+    const rpc = vi.fn(async () => ({ data: { ...PAGE, candidates: [], repair_claimable: true }, error: null }));
+    const reader = createCandidateListReader({ client: { rpc }, store, config: () => ({ ...config(), readRepairMs: 0 }), refresh });
+    await reader.page({ id: ADMIN.id, appRole: 'admin' }, NO_CANDIDATE_FILTERS, page);
+    const picker = createCandidateListReader({ client: { rpc }, store, config, refresh });
+    await picker.pick({ id: ADMIN.id, appRole: 'admin' }, 'made', 20);
+    expect(refresh).not.toHaveBeenCalled();
   });
 });
 
@@ -341,47 +512,62 @@ describe('notifications: one join for an interviewer in server mode (design 3g)'
   });
 
   beforeEach(() => {
-    engine.tables.candidates = [{ id: OWN, owner_id: INTERVIEWER.id }, { id: OTHER, owner_id: ADMIN.id }];
+    engine.tables.candidates = [{ id: OWN, owner_id: INTERVIEWER.id, name: 'Own Person' }, { id: OTHER, owner_id: ADMIN.id, name: 'Other Person' }];
     engine.tables.notification_intents = [intent(1, OWN), intent(2, OTHER), intent(3, OWN), intent(4, null)];
   });
 
-  it('the same intents, newest first, as the legacy path, in one read', async () => {
+  it('the same intents, newest first, as the legacy path, in one read, with the candidate\'s name', async () => {
     vi.stubEnv('CANDIDATE_LIST_MODE', 'legacy');
     const legacy = await get(INTERVIEWER, '/api/notifications');
+    expect(legacy.body.intents.every((i: object) => !('candidate_name' in i))).toBe(true);
     vi.stubEnv('CANDIDATE_LIST_MODE', 'server');
     engine.queries.length = 0;
     const joined = await get(INTERVIEWER, '/api/notifications');
     expect(joined.status).toBe(200);
-    expect(joined.body).toEqual(legacy.body);
+    expect(joined.body.intents.map(({ candidate_name: _n, ...rest }: Record<string, unknown>) => rest)).toEqual(legacy.body.intents);
+    expect(joined.body.intents.map((i: { candidate_name: unknown }) => i.candidate_name)).toEqual(['Own Person', 'Own Person']);
     expect(joined.body.intents.map((i: { candidate_id: string }) => i.candidate_id)).toEqual([OWN, OWN]);
     expect(engine.queries.map((q) => q.table)).toEqual(['notification_intents']);
   });
 
-  it('an admin reads as before', async () => {
+  it('an admin reads every intent, with the name in server mode only (null with no candidate)', async () => {
     const res = await get(ADMIN, '/api/notifications');
     expect(res.body.intents).toHaveLength(4);
+    expect(res.body.intents.map((i: { candidate_name: unknown }) => i.candidate_name)).toEqual([null, 'Own Person', 'Other Person', 'Own Person']);
+    vi.stubEnv('CANDIDATE_LIST_MODE', 'legacy');
+    const legacy = await get(ADMIN, '/api/notifications');
+    expect(legacy.body.intents.every((i: object) => !('candidate_name' in i))).toBe(true);
   });
 });
 
 describe('the answers match their OpenAPI documents', () => {
   const spec = parseYamlDocument(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'openapi', 'openapi.yaml'), 'utf8'));
-  const schemaOf = (path: string) =>
-    ((((((spec.paths as YMap)[path] as YMap).get as YMap).responses as YMap)['200'] as YMap).content as YMap)['application/json'] as YMap;
+  const schemaOf = (path: string, method: 'get' | 'post' = 'get', status = '200') =>
+    ((((((spec.paths as YMap)[path] as YMap)[method] as YMap).responses as YMap)[status] as YMap).content as YMap)['application/json'] as YMap;
 
-  for (const [path, url, u] of [
-    ['/api/candidates/page', '/api/candidates/page', ADMIN],
-    ['/api/candidates/page', `/api/candidates/page?after=${C1}`, VIEWER],
-    ['/api/candidates/facets', '/api/candidates/facets', ADMIN],
-    ['/api/candidates/review-next', `/api/candidates/review-next?current=${C1}`, INTERVIEWER],
-    ['/api/candidates/pick', '/api/candidates/pick?q=made', ADMIN],
-    ['/api/dashboard/summary', '/api/dashboard/summary', VIEWER],
+  for (const [path, method, url, body, u] of [
+    ['/api/candidates/page', 'get', '/api/candidates/page', null, ADMIN],
+    ['/api/candidates/page', 'get', `/api/candidates/page?after=${C1}`, null, VIEWER],
+    ['/api/candidates/page', 'get', '/api/candidates/page?page=300', null, ADMIN],
+    ['/api/candidates/page', 'post', '/api/candidates/page', { q: 'made' }, ADMIN],
+    ['/api/candidates/facets', 'get', '/api/candidates/facets', null, ADMIN],
+    ['/api/candidates/facets', 'post', '/api/candidates/facets', { q: 'made' }, VIEWER],
+    ['/api/candidates/review-next', 'get', `/api/candidates/review-next?current=${C1}`, null, INTERVIEWER],
+    ['/api/candidates/review-next', 'post', '/api/candidates/review-next', { current: C1, q: 'made' }, INTERVIEWER],
+    ['/api/candidates/pick', 'post', '/api/candidates/pick', { q: 'made' }, ADMIN],
+    ['/api/dashboard/summary', 'get', '/api/dashboard/summary', null, VIEWER],
   ] as const) {
-    it(`${url}`, async () => {
-      const res = await get(u, url);
+    it(`${method.toUpperCase()} ${url}`, async () => {
+      const res = method === 'get' ? await get(u, url) : await post(u, url, body);
       expect(res.status).toBe(200);
-      expect(validateSchema(res.body, schemaOf(path).schema, spec)).toEqual([]);
+      expect(validateSchema(res.body, schemaOf(path, method).schema, spec)).toEqual([]);
     });
   }
+
+  it('the 422 answer is documented', async () => {
+    const res = await get(ADMIN, '/api/candidates/page?rubric=x');
+    expect(validateSchema(res.body, schemaOf('/api/candidates/page', 'get', '422').schema, spec)).toEqual([]);
+  });
 
   it('an extra field is a contract break (additionalProperties false)', async () => {
     const res = await get(ADMIN, '/api/candidates/page');
