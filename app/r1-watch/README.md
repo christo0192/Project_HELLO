@@ -286,8 +286,11 @@ candidate) the watcher also keeps what its analysis saw, for `tools/replay.py`:
 `frames/p<id>/<abs_ms>.jpg` (every analysed frame, source resolution, JPEG 90),
 `audio/<p<id>|bot>.pcm` + `.idx` (16 kHz as received) and `events.jsonl`. `bind.json` keeps the
 rules and no id in clear: the booking only as its hash (`booking_key`), the bot, attempt and round
-ids as placeholders. An erase (the API's `erased` answer) closes the call's open files and deletes
-its folders under the same lock every write takes, so a late write can never bring a folder back.
+ids as placeholders. An erase (the API's `erased` answer) closes the call's open files and renames
+its folders to tombstones (`.erased.<hex>`) under the same lock every write takes, so a late write can
+never bring a folder back; the delete itself runs after the lock is released, so other calls never
+wait for it (a rename the system refuses deletes in place under the lock). A tombstone a crash leaves
+is removed by the sweeper, is never counted against the caps and is never replayed.
 **These folders hold
 recordings of staff faces and voices.** They are never uploaded or logged, are capped
 (`R1_WATCH_EVAL_CALL_MB` 1536 per call, `R1_WATCH_EVAL_TOTAL_MB` 8192 in all, plus the capture's

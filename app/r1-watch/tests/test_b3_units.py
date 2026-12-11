@@ -602,6 +602,103 @@ def test_eval_erase_closes_the_writers_open_audio_files_first(tmp_path: Path) ->
     assert os.listdir(store.root) == []
 
 
+def test_eval_erase_deletes_outside_the_store_lock_so_other_calls_keep_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review (B6): the delete of up to 1.5 GB ran under the store-wide I/O lock, so every other call's
+    analysis thread blocked on its next write. Now the folder is renamed to a tombstone under the lock
+    and deleted after it is released: ANOTHER booking's write completes while the delete is held."""
+    import dataclasses
+    import os
+    import shutil
+    import threading
+
+    from r1_watch import evalcap
+    from r1_watch.media import DecodedFrame
+
+    store = _eval_store(tmp_path)
+    erased = dataclasses.replace(default_bind(), capture=True)
+    other = dataclasses.replace(default_bind(booking_id="22222222-3333-4444-8555-666666666666"), capture=True)
+    gone = store.open(erased)
+    keep = store.open(other)
+    assert gone is not None and keep is not None
+    gone.audio("p101", T0, b"\x01\x00" * 160)
+    gone_path = gone.path
+    real = shutil.rmtree
+    deleting, release = threading.Event(), threading.Event()
+
+    def slow_rmtree(path: Any, *a: Any, **k: Any) -> None:
+        deleting.set()
+        assert release.wait(10), "the test never released the delete"
+        real(path, *a, **k)
+
+    monkeypatch.setattr(evalcap.shutil, "rmtree", slow_rmtree)
+    result: list[int] = []
+    eraser = threading.Thread(target=lambda: result.append(store.erase(erased.booking_id)))
+    eraser.start()
+    try:
+        assert deleting.wait(10)
+        # the erased folder is already out of place (a tombstone), and nothing can bring it back
+        assert not os.path.exists(gone_path) and store.open(erased) is None
+        gone.audio("p101", T0 + 20, b"\x01\x00" * 160)
+        assert not os.path.exists(gone_path)
+        done = threading.Event()
+        writer = threading.Thread(target=lambda: (keep.frame(101, DecodedFrame(T0, 64, 36, True, FakeImage(64, 36, []))), done.set()))
+        writer.start()
+        assert done.wait(5), "another booking's write waited for the erase's delete"
+        assert keep.frames == 1
+    finally:
+        release.set()
+        eraser.join(10)
+    monkeypatch.setattr(evalcap.shutil, "rmtree", real)
+    assert result == [1] and not os.path.exists(gone_path)
+    assert sorted(os.listdir(store.root)) == [os.path.basename(keep.path)]  # no tombstone left
+
+
+def test_eval_a_leftover_tombstone_is_swept_and_never_counted_or_replayed(tmp_path: Path) -> None:
+    """A crash between the rename and the delete leaves a tombstone: the sweeper removes it at start and
+    on idle ticks whatever its age, the size accounting never counts it, and the replay refuses it."""
+    import os
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    from replay import load_messages
+
+    from r1_watch.evalcap import TOMBSTONE_PREFIX
+
+    root = tmp_path / "eval"
+    stone = root / (TOMBSTONE_PREFIX + "0123456789abcdef")
+    (stone / "frames" / "p101").mkdir(parents=True)
+    (stone / "frames" / "p101" / "1800000000000.jpg").write_bytes(b"\xff\xd8" + b"j" * 5000)
+    (stone / "meta.json").write_text('{"created_s": 4102444800, "staff_trial": true}', encoding="utf-8")  # not old
+    store = _eval_store(tmp_path)
+    assert store._used == 0  # noqa: SLF001 - a tombstone is not a call's folder
+    with pytest.raises(SystemExit):
+        load_messages(stone)
+    assert store.sweep() == 1 and not stone.exists() and os.listdir(root) == []
+
+
+def test_eval_erase_falls_back_to_deleting_under_the_lock_when_the_rename_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows refuses to rename a folder while a file in it is open (another process): the erase then
+    deletes in place under the lock, as before."""
+    import dataclasses
+    import os
+
+    from r1_watch import evalcap
+
+    store = _eval_store(tmp_path)
+    bind = dataclasses.replace(default_bind(), capture=True)
+    writer = store.open(bind)
+    assert writer is not None
+    writer.audio("p101", T0, b"\x01\x00" * 160)
+
+    def refuse(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(evalcap.os, "rename", refuse)
+    assert store.erase(bind.booking_id) == 1
+    assert not os.path.exists(writer.path) and os.listdir(store.root) == []
+    assert store.open(bind) is None
+
+
 # ── scoring ────────────────────────────────────────────────────────────────
 
 

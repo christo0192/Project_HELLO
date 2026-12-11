@@ -31,6 +31,7 @@ import hashlib
 import io
 import json
 import os
+import secrets
 import shutil
 import struct
 import threading
@@ -202,8 +203,19 @@ def jpeg_encoder(quality: int = JPEG_QUALITY) -> Callable[[DecodedFrame], bytes 
     return encode
 
 
+#: an erased call's folder is renamed to this prefix + a random hex under the store lock and deleted
+#: after the lock is released; one a crash left behind is removed by the sweeper (never a call's folder)
+TOMBSTONE_PREFIX = ".erased."
+
+
+def is_tombstone(path: str) -> bool:
+    return os.path.basename(path).startswith(TOMBSTONE_PREFIX)
+
+
 def _folder_key(path: str) -> str | None:
     """The booking key of an evaluation folder name ``<YYYYMMDD>-<key>-e<epoch>``."""
+    if is_tombstone(path):
+        return None
     parts = os.path.basename(path).split("-")
     return parts[1] if len(parts) == 3 else None
 
@@ -246,22 +258,37 @@ class EvalStore:
 
     def erase(self, booking_id: str) -> int:
         """M9: an ``erased`` answer: stop the booking's writers and delete its folders (every epoch,
-        every day). Idempotent. Returns how many folders were removed."""
+        every day). Idempotent. Returns how many folders were removed.
+
+        Under the store's I/O lock: mark the booking erased, close its writers and RENAME each folder
+        to a tombstone (instant). The delete itself (up to a call's 1.5 GB) runs after the lock is
+        released, so other calls' writes never wait for it. A rename that fails (on Windows a file in
+        the folder still open elsewhere) deletes in place under the lock, as before."""
         key = self.booking_key(booking_id)
         removed = 0
+        stones: list[str] = []
         with self.io_lock:  # no writer is between its erased check and its write while this runs
             with self._lock:
                 self._erased.add(key)
             for writer in [w for w in self._writers if _folder_key(w.path) == key]:
-                writer.close()  # its audio files: an open file cannot be deleted on every system
+                writer.close()  # its audio files: an open file cannot be renamed or deleted everywhere
             try:
                 names = os.listdir(self.root)
             except OSError:
                 return 0
             for name in names:
-                if _folder_key(name) == key:
-                    shutil.rmtree(os.path.join(self.root, name), ignore_errors=True)
-                    removed += 1
+                if _folder_key(name) != key:
+                    continue
+                path = os.path.join(self.root, name)
+                stone = os.path.join(self.root, TOMBSTONE_PREFIX + secrets.token_hex(8))
+                try:
+                    os.rename(path, stone)
+                    stones.append(stone)
+                except OSError:
+                    shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        for stone in stones:  # outside the lock; what a failure leaves is swept later
+            shutil.rmtree(stone, ignore_errors=True)
         used = self._measure()  # task B4: the walk runs outside the lock every frame's reserve takes
         with self._lock:
             self._used = used
@@ -269,7 +296,9 @@ class EvalStore:
 
     def _measure(self) -> int:
         total = 0
-        for dirpath, _dirs, files in os.walk(self.root):
+        for dirpath, dirs, files in os.walk(self.root):
+            if dirpath == self.root:
+                dirs[:] = [d for d in dirs if not is_tombstone(d)]  # being deleted: not a call's folder
             for name in files:
                 try:
                     total += os.path.getsize(os.path.join(dirpath, name))
@@ -338,6 +367,10 @@ class EvalStore:
             return 0
         for name in names:
             path = os.path.join(self.root, name)
+            if is_tombstone(name):  # an erase's delete a crash interrupted: whatever its age
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+                continue
             age = now - self._created_s(path)
             if age >= self.max_age_s:
                 if os.path.isdir(path):
