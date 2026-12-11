@@ -277,6 +277,70 @@ describe('contracts 1.8 R36: stills false only for a detection the flag does not
   });
 });
 
+describe('R36 under a re-sent flag: a recorded detection never reads stills false', () => {
+  /**
+   * The watcher re-sends POST /flags after its 10 s timeout while the first copy is still running. Copy
+   * A links the live flag to detection D and its answer is lost; copy B read the session's flags before
+   * A's link, so its link attempt fails (already linked, or the detection's unique link clashes) and it
+   * reaches the fallback. D IS recorded: B must answer that flag without `stills: false`.
+   */
+  async function resend(liveFlags: number): Promise<{ first: request.Response; second: request.Response; linked: string }> {
+    await registerJob();
+    await liveFlag('2026-12-14T10:44:50.000Z', '2026-12-14T10:45:00.000Z');
+    if (liveFlags > 1) await liveFlag('2026-12-14T10:45:02.000Z', '2026-12-14T10:45:25.000Z', '7d000000-0000-4000-8000-0000000000d3');
+    const stale = await jobs.store.sessionFlags(BOOKING.sessionId!); // copy B's snapshot, before copy A
+    const first = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag()); // copy A
+    const real = jobs.store.sessionFlags.bind(jobs.store);
+    let reads = 0;
+    jobs.store.sessionFlags = async (sessionId) => (reads++ === 0 ? stale : real(sessionId));
+    const second = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag()); // copy B
+    const linked = fake.flags.find((f) => jobs.post(f).postCallDetectionId === PC_DET)!.id;
+    return { first, second, linked };
+  }
+
+  it('one live flag: copy B answers the linked flag with no stills field', async () => {
+    const { first, second, linked } = await resend(1);
+    expect(first.body).toEqual({ flag_id: linked, flag8: fake.flags.find((f) => f.id === linked)!.flag8, lexy: 'none' });
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual(first.body);
+    expect(second.body).not.toHaveProperty('stills');
+    // the stills the watcher keeps are accepted
+    const still = { booking_id: BOOKING.id, epoch: 0, job_id: JOB, detection_id: PC_DET, n: 1, bytes: 1000, sha256: 'a'.repeat(64) };
+    expect((await request(app()).post('/v1/flags/still-url').set(WATCHER).send(still)).status).toBe(200);
+  });
+
+  it('two live flags (the second link clashes on the detection): copy B answers the linked flag with no stills field', async () => {
+    const { first, second, linked } = await resend(2);
+    expect(second.status).toBe(200);
+    expect(second.body.flag_id).toBe(linked);
+    expect(second.body).toEqual(first.body);
+    expect(second.body).not.toHaveProperty('stills');
+    expect(fake.flags.filter((f) => jobs.post(f).postCallDetectionId === PC_DET)).toHaveLength(1);
+  });
+
+  it('the genuine fallback (the live flag carries ANOTHER detection) still answers stills false', async () => {
+    await registerJob();
+    const id = await liveFlag('2026-12-14T10:45:00.000Z', '2026-12-14T10:45:30.000Z');
+    await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    const other = await request(app()).post('/v1/flags').set(WATCHER)
+      .send(postCallFlag({ detection_id: '7d000000-0000-4000-8000-0000000000e6', started_at: '2026-12-14T10:45:10.000Z' }));
+    expect(other.body).toMatchObject({ flag_id: id, stills: false });
+  });
+
+  it('a re-sent post-call-only detection (copy B misses copy A\'s insert) answers the same flag with no stills field', async () => {
+    await registerJob();
+    const stale = await jobs.store.sessionFlags(BOOKING.sessionId!);
+    const first = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    const real = jobs.store.sessionFlags.bind(jobs.store);
+    let reads = 0;
+    jobs.store.sessionFlags = async (sessionId) => (reads++ === 0 ? stale : real(sessionId));
+    const second = await request(app()).post('/v1/flags').set(WATCHER).send(postCallFlag());
+    expect(second.body).toEqual(first.body);
+    expect(second.body).not.toHaveProperty('stills');
+    expect(fake.flags).toHaveLength(1);
+  });
+});
+
 describe('ruling R24: the vision-AI health counters', () => {
   it('vlm_calls, vlm_fallbacks and vlm_tokens_in are accepted, bounded and kept', async () => {
     const live = liveBooking();

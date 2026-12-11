@@ -121,12 +121,21 @@ export async function acceptR1PostCallFlag(
       if (row !== linked) await deps.jobs.setPostCallStatus(row.id, ['none', 'pending'], 'confirmed');
     }
     if (linked !== null) return { status: 'ok', flagId: linked.id, flag8: linked.flag8 };
+    // A re-sent copy of this detection (the watcher retries after its timeout while the first copy is
+    // still running) may have read the flags before that copy linked it: the link then fails here
+    // although the detection IS recorded. Read again; a recorded detection answers its flag with no
+    // `stills` field, so its stills are not dropped.
+    const recorded = (await deps.jobs.sessionFlags(job.sessionId))
+      .find((row) => row.postCallDetectionId === flag.detectionId || (row.origin === 'post_call' && row.detectionId === flag.detectionId));
+    if (recorded !== undefined) return { status: 'ok', flagId: recorded.id, flag8: recorded.flag8 };
     // R36: every matching live flag already carries another detection of the job; this one is not recorded
     const fallback = live[0]!;
     return { status: 'ok', flagId: fallback.id, flag8: fallback.flag8, stills: false };
   }
   const earlier = sameRule.find((row) => row.origin === 'post_call');
-  // R36: the episode's post-call flag already exists with its own detection; this one is not recorded
+  // R36: the episode's post-call flag already exists with its own detection; this one is not recorded.
+  // No re-read is needed here: a re-sent copy whose first copy inserted the episode's flag read no
+  // `earlier` row and reaches insertFlag, which is idempotent on the detection id (no `stills` field).
   if (earlier !== undefined) return { status: 'ok', flagId: earlier.id, flag8: earlier.flag8, stills: false };
 
   const row: R1IntegrityNewFlag = {
