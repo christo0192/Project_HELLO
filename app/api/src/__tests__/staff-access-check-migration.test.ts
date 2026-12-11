@@ -1,9 +1,10 @@
 /**
  * Migration 0182 (M045 S7, dark): staff_access_check, the read-only twin of resolve_allowlist_access.
- * Text-level pins of its posture. The behaviour, state by state against resolve_allowlist_access, and
- * "no row locks", is proven by app/supabase/tests/staff_access_check_assert.sql, which runs on
- * Postgres with the migration chain applied (run with the local PGlite harness for M045 S7; it is
- * not yet wired into a CI job).
+ * Text-level pins of its posture. The behaviour is proven on the real Supabase stack in CI by
+ * scripts/test-staff-access-check.sh (from scripts/supabase-test.sh): the state matrix against
+ * resolve_allowlist_access and the real grants (app/supabase/tests/staff_access_check_assert.sql), and
+ * two real sessions showing it answers while another transaction holds FOR UPDATE on the row. These
+ * pins keep that wiring in place.
  */
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -107,9 +108,58 @@ describe('0182: copies, not paraphrases', () => {
     expect(CHECK).toContain("v_slow constant jsonb := jsonb_build_object('status', 'slow');");
   });
 
-  it('the behavioural SQL proof exists', () => {
+  it('the behavioural SQL proof exists, rolls itself back and never creates what auth already has', () => {
     const sql = read('app/supabase/tests/staff_access_check_assert.sql');
     expect(sql).toContain('screening_v2.staff_access_check(');
     expect(sql).toContain('screening_v2.resolve_allowlist_access(');
+    const code = sql.replace(/^\s*--.*$/gm, '').trim();
+    expect(code.startsWith('begin;')).toBe(true);
+    expect(code.endsWith('rollback;')).toBe(true);
+    expect(code).not.toMatch(/\bcommit\b/i);
+    // The only auth DDL is the guarded column the PGlite stand-in lacks.
+    expect(code.match(/alter table auth\./g)).toHaveLength(1);
+    expect(code).toContain("column_name = 'is_anonymous'");
+    expect(code).not.toMatch(/create (table|schema|function) auth\./i);
+    expect(code).toContain("has_function_privilege('service_role', 'screening_v2.staff_access_check(uuid, uuid, text)', 'execute')");
+    expect(code).toContain("has_table_privilege(v_proc.proowner, 'auth.sessions', 'select')");
+  });
+});
+
+describe('0182: CI runs the proof on the real Supabase stack', () => {
+  const runner = read('scripts/test-staff-access-check.sh');
+  const suite = read('scripts/supabase-test.sh');
+  const ci = read('.github/workflows/supabase-ci.yml');
+
+  it('supabase-test.sh runs the runner, before the partner suite (which stays last)', () => {
+    const mine = suite.indexOf('bash scripts/test-staff-access-check.sh');
+    const partner = suite.indexOf('bash scripts/test-ashby-partner.sh');
+    expect(mine).toBeGreaterThan(0);
+    expect(partner).toBeGreaterThan(mine);
+    // No other suite runs after the partner suite.
+    expect(suite.slice(partner)).not.toMatch(/bash scripts\/test-(?!ashby-partner\.sh)[a-z0-9-]+\.sh/);
+  });
+
+  it('the production drift check pins it on a token only its body contains', () => {
+    const drift = read('scripts/verify-prod-function-drift.sh');
+    expect(drift).toContain('"screening_v2.staff_access_check(uuid,uuid,text)|v_member_active"');
+    expect(CHECK).toContain('v_member_active');
+    for (const f of readdirSync(path.join(repo, MIGRATIONS)).filter((n) => n.endsWith('.sql') && n !== FILE)) {
+      expect(read(`${MIGRATIONS}/${f}`), f).not.toContain('v_member_active');
+    }
+  });
+
+  it('both CI path filters list the runner', () => {
+    expect(ci.match(/- 'scripts\/test-staff-access-check\.sh'/g)).toHaveLength(2);
+  });
+
+  it('the runner runs the assert file and the two-session lock proof, and cleans up', () => {
+    expect(runner).toContain('< "$TESTS/staff_access_check_assert.sql"');
+    expect(runner).toContain("for update;\nselect pg_sleep(60);");
+    expect(runner).toContain("set lock_timeout = '1s';");
+    expect(runner).toContain("screening_v2.staff_access_check('${LOCK_USER}', '${LOCK_SESSION}', '${LOCK_EMAIL}')");
+    expect(runner).toContain("perform screening_v2.resolve_allowlist_access('${LOCK_USER}', '${LOCK_EMAIL}');");
+    expect(runner).toContain('exception when lock_not_available then');
+    expect(runner).toContain('trap cleanup EXIT INT TERM');
+    expect(runner).toContain("fail 'the two-session fixture was not removed'");
   });
 });

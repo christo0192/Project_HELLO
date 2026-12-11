@@ -8,9 +8,12 @@
 -- expected answer is pinned too. Everything runs in one transaction that is rolled back: nothing is
 -- left behind.
 --
--- Runs on the local PGlite harness (C:/tmp/m042/pgcheck: Supabase roles and auth tables are
--- stand-ins there) and on plain Postgres with the migration chain applied. What a single session
--- cannot show: a second transaction holding FOR UPDATE while this one reads. Shown here instead:
+-- Runs in CI on the local Supabase stack (scripts/test-staff-access-check.sh, inside
+-- scripts/supabase-test.sh): the real auth.users / auth.sessions / auth.identities tables and the
+-- real role grants. It also runs on the local PGlite harness, whose Supabase roles and auth tables
+-- are stand-ins. Nothing in `auth` is created or altered when it already exists (only the PGlite
+-- stand-in lacks auth.users.is_anonymous). A single session cannot show a second transaction holding
+-- FOR UPDATE while this one reads: the runner proves that with two real sessions. Shown here too:
 -- Postgres refuses FOR UPDATE inside a STABLE function, and the row's xmax is untouched by the check.
 
 begin;
@@ -31,10 +34,10 @@ create schema _sac;
 -- ── Fixture helpers ──────────────────────────────────────────────────
 
 create function _sac.uid(p_n int) returns uuid language sql immutable as $$
-  select ('00000000-0000-4000-8000-' || lpad(p_n::text, 12, '0'))::uuid
+  select ('01820000-0000-4000-a000-' || lpad(p_n::text, 12, '0'))::uuid
 $$;
 create function _sac.sid(p_n int) returns uuid language sql immutable as $$
-  select ('5e5e5e5e-0000-4000-8000-' || lpad(p_n::text, 12, '0'))::uuid
+  select ('01820000-0000-4000-b000-' || lpad(p_n::text, 12, '0'))::uuid
 $$;
 
 -- A confirmed, live login with one live session (both numbered p_n).
@@ -61,10 +64,11 @@ $$;
 
 -- A Google Workspace identity proving p_email for the login (0133's predicate).
 create function _sac.google(p_user uuid, p_email text) returns void language sql as $$
-  insert into auth.identities (user_id, provider, provider_id, identity_data)
-  values (p_user, 'google', p_user::text,
+  insert into auth.identities (id, user_id, provider, provider_id, identity_data, created_at, updated_at)
+  values (gen_random_uuid(), p_user, 'google', 'sac-' || p_user::text,
           jsonb_build_object('email', p_email, 'email_verified', 'true',
-                             'custom_claims', jsonb_build_object('hd', split_part(p_email, '@', 2))));
+                             'custom_claims', jsonb_build_object('hd', split_part(p_email, '@', 2))),
+          now(), now());
 $$;
 
 -- Everything the locking resolver can write.
@@ -315,7 +319,7 @@ declare
   v_xmax_before xid;
   v_xmax_after xid;
 begin
-  select p.provolatile, p.prosecdef, p.proconfig, p.proacl
+  select p.provolatile, p.prosecdef, p.proconfig, p.proacl, p.proowner
     into v_proc
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
    where n.nspname = 'screening_v2' and p.proname = 'staff_access_check';
@@ -330,6 +334,11 @@ begin
   end if;
   if v_proc.proacl is null or exists (select 1 from aclexplode(v_proc.proacl) a where a.grantee = 0) then
     raise exception 'privileges: PUBLIC may execute';
+  end if;
+  -- The function runs as its owner: the owner must be able to read the login and its sessions.
+  if not has_table_privilege(v_proc.proowner, 'auth.users', 'select')
+     or not has_table_privilege(v_proc.proowner, 'auth.sessions', 'select') then
+    raise exception 'privileges: the owner (%) cannot read auth.users and auth.sessions', pg_get_userbyid(v_proc.proowner);
   end if;
 
   -- No row lock: the allowlist row's xmax is untouched by the check (a FOR UPDATE would set it).
@@ -351,7 +360,7 @@ begin
   exception when others then
     if sqlerrm is distinct from '_sac_undo' then raise; end if;
   end;
-  raise notice 'staff_access_check: STABLE, SECURITY DEFINER, fixed search_path, service_role only, no row lock';
+  raise notice 'staff_access_check: STABLE, SECURITY DEFINER, fixed search_path, service_role only, owner % reads auth.users and auth.sessions, no row lock', pg_get_userbyid(v_proc.proowner);
 end $$;
 
 -- Postgres itself refuses a row lock or a write inside a STABLE function (what makes the above hold
