@@ -1,6 +1,6 @@
 /**
  * Reviewed / Not reviewed (0171) in a real browser: the candidate page's one-press mark and its phone
- * Notes, the Candidates list's review row and tick, the R1 review page's mark and the R1 list's words.
+ * Notes, the Candidates list's review row and Review column, the R1 review page's mark and the R1 list's words.
  *
  * The fixture API answers marks only when a spec turns them on (`app.db.reviewMarks.enabled`), so every
  * older spec sees the pages as an older API leaves them; the last block pins that here too.
@@ -79,25 +79,105 @@ test.describe('the candidate page', () => {
 });
 
 test.describe('the Candidates list', () => {
-  test('filters on the review mark in one press, with counts, and ticks a reviewed row', async ({ app, page }, testInfo) => {
+  test('filters on the review mark in one press, with counts, and its Review column says Reviewed', async ({ app, page }, testInfo) => {
     app.db.reviewMarks.enabled = true;
     await app.goto('/candidates');
     const control = page.getByRole('group', { name: /filter by review mark/i });
     await expect(control).toBeVisible();
     await expect(control.getByRole('button')).toHaveText([/^All\d+$/, /^Not reviewed\d+$/, /^Reviewed0$/]);
+    const desk = testInfo.project.name === 'desktop';
+    // A desk window has the Review column; a phone says the same words under Status.
+    await expect(page.getByRole('columnheader', { name: 'Review' })).toHaveCount(desk ? 1 : 0);
+    await expect(page.locator('[data-review-state="not_reviewed"]').first()).toHaveText('Not reviewed');
     // Mark the star candidate's latest screening from its page, then come back.
     await app.goto(`/candidates/${STAR_CANDIDATE_ID}`);
     await page.getByRole('button', { name: 'Mark reviewed' }).click();
     await expect(page.getByText(/^Reviewed by you · /)).toBeVisible();
     await app.goto('/candidates');
     await expect(control.getByRole('button', { name: /^Reviewed/ })).toHaveText('Reviewed1');
+    // One tick, in the Review column (under Status on a phone), never beside the name.
     await expect(page.locator('[data-reviewed-tick]')).toHaveCount(1);
+    const column = await page.getByRole('table').evaluate((table) => {
+      const heads = Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent);
+      const cell = table.querySelector('[data-reviewed-tick]')!.closest('td')!;
+      return { header: heads[Array.from(cell.parentElement!.children).indexOf(cell)] };
+    });
+    expect(column.header).toBe(desk ? 'Review' : 'Status');
     await look(page, 'candidates-list', testInfo.project.name);
     await control.getByRole('button', { name: /^Not reviewed/ }).click();
     await expect(page).toHaveURL(/review=not_reviewed/);
     await expect(page.locator('[data-reviewed-tick]')).toHaveCount(0);
     await noSideways(app);
     await auditA11y(page, testInfo, 'review-marks-candidates', { strict: true });
+    app.expectHealthy();
+  });
+});
+
+/** Marks every third candidate with a scored phone screening reviewed, so a page shows all three states. */
+function markEveryThird(app: AppHarness) {
+  app.db.reviewMarks.enabled = true;
+  let n = 0;
+  for (const c of app.db.candidates) {
+    const session = app.db.candidateDetail(c.id)?.sessions.find((s) => s.status === 'completed' && s.interview_round_id == null);
+    if (!session || (c.latest_score == null && c.latest_recommendation == null)) continue;
+    n += 1;
+    if (n % 3 === 1) app.db.reviewMarks.phone[session.id] = { reviewed_at: '2026-12-10T09:00:00.000Z', reviewed_by: app.db.me.userId };
+  }
+}
+
+/** The Candidates table against the box it scrolls in, in that box's own pixels. */
+const tableBox = (page: Page) =>
+  page.getByRole('table').evaluate((table) => {
+    const scroller = table.parentElement!;
+    return { table: table.scrollWidth, panel: scroller.clientWidth, scrolled: scroller.scrollWidth };
+  });
+
+test.describe('the Candidates list Review column, by width', () => {
+  // One rule (useReviewColumn): its own column from 1060px wide, a line under Status narrower. Measured
+  // against the panel, never in pixel constants: wherever the column is drawn the table fits its panel.
+  // 1059 and 1060 are the two sides of the switch: the line at 1059, the column at 1060.
+  for (const width of [1024, 1059, 1060, 1100, 1280, 1366, 1440]) {
+    test(`at ${width} the review state shows and the table does not scroll sideways`, async ({ app, page }, testInfo) => {
+      test.skip(testInfo.project.name !== 'desktop', 'desk widths');
+      markEveryThird(app);
+      // The widest status label `status.ts` has, on the first row: the worst case for the Status column.
+      Object.assign(app.db.candidates[0], { status: 'screening', phone_state: 'failed', phone_state_reason: 'screening_abandoned' });
+      await page.setViewportSize({ width, height: 900 });
+      await app.goto('/candidates');
+      await expect(page.getByRole('table').getByText('Abandoned: dropped before screening')).toBeVisible();
+      await expect(page.getByRole('columnheader', { name: 'Agent' })).toHaveCount(0);
+      await expect(page.getByRole('columnheader', { name: 'Role' })).toBeVisible();
+
+      const header = page.getByRole('columnheader', { name: 'Review' });
+      if (width >= 1060) {
+        await expect(header).toBeVisible();
+        await expect(page.locator('td [data-review-state="not_reviewed"]').first()).toBeVisible();
+      } else {
+        await expect(header).toHaveCount(0);
+        // The same words, under the Status badge.
+        const statusIndex = await page.locator('thead th').evaluateAll((ths) => ths.findIndex((th) => th.textContent === 'Status'));
+        const line = page.locator(`tbody tr td:nth-child(${statusIndex + 1}) [data-review-state="not_reviewed"]`).first();
+        await expect(line).toHaveText('Not reviewed');
+      }
+      await expect(page.locator('[data-reviewed-tick]').first()).toBeVisible();
+
+      const box = await tableBox(page);
+      expect(box.table, 'the table against its panel').toBeLessThanOrEqual(box.panel);
+      expect(box.scrolled, 'no sideways scroll in the panel').toBeLessThanOrEqual(box.panel);
+      await noSideways(app);
+      app.expectHealthy();
+    });
+  }
+
+  test('on a phone the state sits under Status, inside the table that scrolls in its own box', async ({ app, page }, testInfo) => {
+    test.skip(testInfo.project.name === 'desktop', 'phone width');
+    markEveryThird(app);
+    await app.goto('/candidates');
+    await expect(page.getByRole('columnheader', { name: 'Review' })).toHaveCount(0);
+    const statusIndex = await page.locator('thead th').evaluateAll((ths) => ths.findIndex((th) => th.textContent === 'Status'));
+    await expect(page.locator(`tbody tr td:nth-child(${statusIndex + 1}) [data-review-state="not_reviewed"]`).first()).toHaveText('Not reviewed');
+    await expect(page.locator(`tbody tr td:nth-child(${statusIndex + 1}) [data-reviewed-tick]`).first()).toHaveText(/Reviewed/);
+    await noSideways(app);
     app.expectHealthy();
   });
 });
@@ -142,6 +222,7 @@ test.describe('against an API that does not answer marks', () => {
     await expect(page.getByRole('tablist', { name: 'Transcript and notes' })).toHaveCount(0);
     await app.goto('/candidates');
     await expect(page.getByRole('group', { name: /filter by review mark/i })).toHaveCount(0);
+    await expect(page.getByRole('columnheader', { name: 'Review' })).toHaveCount(0);
     await app.goto('/interviews');
     await expect(page.getByRole('group', { name: 'Interviews to show' }).getByRole('button').first()).toHaveText('To review');
     await app.goto(`/interviews/${R1_ROUND_ID}`);

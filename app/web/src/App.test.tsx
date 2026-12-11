@@ -62,9 +62,12 @@ vi.mock('./api', () => ({
 vi.mock('./pages/DashboardPage', () => ({
   DashboardPage: () => <div data-testid="page-dashboard">Dashboard</div>,
 }));
-vi.mock('./pages/CandidateDetailPage', () => ({
-  CandidateDetailPage: () => <div data-testid="page-candidate-detail">Candidate detail</div>,
-}));
+// The staff route mounts the module's keyed wrapper (one page per candidate); the shared viewer's shell
+// mounts the page itself. The stub stands in for both.
+vi.mock('./pages/CandidateDetailPage', () => {
+  const Stub = () => <div data-testid="page-candidate-detail">Candidate detail</div>;
+  return { CandidateDetailPage: Stub, CandidateDetailRoute: Stub };
+});
 vi.mock('./pages/SessionDetailPage', () => ({
   SessionDetailPage: () => <div data-testid="page-session-detail">Session detail</div>,
 }));
@@ -83,9 +86,11 @@ vi.mock('./pages/BusinessImpactPage', () => ({
 vi.mock('./pages/R1MeetBookingsPage', () => ({
   R1MeetBookingsPage: () => <div data-testid="page-meet-bookings">Meet bookings</div>,
 }));
-vi.mock('./pages/R1ReviewPage', () => ({
-  R1ReviewPage: () => <div data-testid="page-r1-review">R1 review</div>,
-}));
+// As above: the staff route mounts the keyed wrapper (one page per round), the shared shell the page.
+vi.mock('./pages/R1ReviewPage', () => {
+  const Stub = () => <div data-testid="page-r1-review">R1 review</div>;
+  return { R1ReviewPage: Stub, R1ReviewRoute: Stub };
+});
 
 function renderApp(initialEntry = '/dashboard') {
   // App owns its <BrowserRouter>; drive the URL through the history API.

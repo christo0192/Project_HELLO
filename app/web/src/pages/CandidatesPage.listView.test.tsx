@@ -139,7 +139,8 @@ describe('the way back', () => {
     const link = await screen.findByRole('link', { name: 'Person 10' });
     await userEvent.setup().click(link);
     await waitFor(() =>
-      expect(screen.getByTestId('state').textContent).toBe(JSON.stringify({ listSearch: '?status=new&page=2' })),
+      // The queue for "Next not reviewed" travels with it: none here, the rows carry no review states.
+      expect(screen.getByTestId('state').textContent).toBe(JSON.stringify({ listSearch: '?status=new&page=2', reviewQueue: null })),
     );
   });
 
@@ -150,7 +151,7 @@ describe('the way back', () => {
     await userEvent.setup().click(link);
     await waitFor(() =>
       expect(screen.getByTestId('state').textContent).toBe(
-        JSON.stringify({ listSearch: '?status=screened&sort=score' }),
+        JSON.stringify({ listSearch: '?status=screened&sort=score', reviewQueue: null }),
       ),
     );
   });

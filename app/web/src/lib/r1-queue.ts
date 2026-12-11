@@ -61,6 +61,11 @@ export function queuePageFrom(param: string | null): number {
   return param !== null && /^[1-9]\d{0,5}$/.test(param) ? Number(param) : 1;
 }
 
+/** The list's page: the API's default page size, which the list never changes. */
+export const R1_QUEUE_LIST_PAGE_SIZE = 25;
+/** The API's largest page (`app/api/src/lib/r1/queue.ts`). */
+export const R1_QUEUE_MAX_PAGE_SIZE = 50;
+
 const VIEW_WORDS: Readonly<Record<R1QueueView, string>> = {
   'to-review': ' to review',
   'in-progress': ' in progress',
