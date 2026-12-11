@@ -212,7 +212,8 @@ describe('the page of observations', () => {
     open(ready(readOf([wireFlag({ offset_estimated: true })])));
     const flag = card('about 12:03, Face not in view');
     expect(within(flag).getByRole('heading')).toHaveTextContent('≈12:03');
-    expect(within(flag).getByRole('button', { name: 'Play from about 12:00' })).toHaveTextContent('Play from ≈12:00');
+    // The visible words are the button's name (WCAG 2.5.3 label in name).
+    expect(within(flag).getByRole('button', { name: 'Play from about 12:00' })).toHaveTextContent(/^Play from about 12:00$/);
   });
 
   it('places a moment with no recording position by its India time, with no Play', () => {
@@ -340,7 +341,8 @@ describe('camera frames', () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    mockApi.getR1IntegrityFrame.mockResolvedValue({ url: 'https://storage.example/f.jpg', expiresInSec: 300 });
+    mockApi.getR1IntegrityFrame.mockImplementation((_r: string, _f: string, n: number) =>
+      n === 1 ? Promise.resolve({ url: 'https://storage.example/f.jpg', expiresInSec: 300 }) : Promise.reject(Object.assign(new Error('x'), { status: 404 })));
     open(ready(readOf([wireFlag({ evidence_frames: 1 })])));
     fireEvent.click(screen.getByRole('button', { name: 'Show the camera frame' }));
     expect(await screen.findByRole('img', { name: 'Camera frame 1 of 1 at 12:03' })).toBeInTheDocument();
@@ -355,19 +357,52 @@ describe('camera frames', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Show them again' }));
     expect(await screen.findByRole('img')).toBeInTheDocument();
-    expect(mockApi.getR1IntegrityFrame).toHaveBeenCalledTimes(2);
+    // All three stills are asked for each time: the mask may set any of them.
+    expect(mockApi.getR1IntegrityFrame).toHaveBeenCalledTimes(6);
   });
 
-  it('says a frame that could not be made, and a set that is gone', async () => {
+  it('says a frame that could not be made, and drops one that is not there quietly', async () => {
     mockApi.getR1IntegrityFrame
       .mockResolvedValueOnce({ url: 'https://storage.example/1.jpg', expiresInSec: 300 })
       .mockRejectedValueOnce(Object.assign(new Error('x'), { status: 404 }))
       .mockRejectedValueOnce(Object.assign(new Error('x'), { status: 503 }));
     open(ready(readOf([wireFlag()])));
     await userEvent.click(screen.getByRole('button', { name: 'Show 3 camera frames' }));
-    expect(await screen.findByText('Frame 2 is no longer available.')).toBeInTheDocument();
-    expect(screen.getByText('Frame 3 could not be shown.')).toBeInTheDocument();
-    expect(screen.getAllByRole('img')).toHaveLength(1);
+    expect(await screen.findByText('Frame 2 of 2 could not be shown.')).toBeInTheDocument();
+    expect(screen.getByRole('img')).toHaveAccessibleName('Camera frame 1 of 2 at 12:03');
+    expect(screen.queryByText(/no longer available/)).not.toBeInTheDocument();
+  });
+
+  it('shows the stills a mask kept, in order, numbered as shown: mask 5 is stills 1 and 3 (S1)', async () => {
+    // `evidence_frames` is the count of set bits, not the highest still: 2 here, with still 2 absent.
+    mockApi.getR1IntegrityFrame.mockImplementation((_r: string, _f: string, n: number) =>
+      n === 2 ? Promise.reject(Object.assign(new Error('x'), { status: 404 })) : Promise.resolve({ url: `https://storage.example/f${n}.jpg`, expiresInSec: 300 }));
+    open(ready(readOf([wireFlag({ evidence_frames: 2 })])));
+    await userEvent.click(screen.getByRole('button', { name: 'Show 2 camera frames' }));
+    const images = await screen.findAllByRole('img');
+    expect(mockApi.getR1IntegrityFrame.mock.calls).toEqual([[ROUND, F1, 1], [ROUND, F1, 2], [ROUND, F1, 3]]);
+    expect(images.map((image) => image.getAttribute('src'))).toEqual(['https://storage.example/f1.jpg', 'https://storage.example/f3.jpg']);
+    expect(images.map((image) => image.getAttribute('alt'))).toEqual(['Camera frame 1 of 2 at 12:03', 'Camera frame 2 of 2 at 12:03']);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be shown|no longer available/)).not.toBeInTheDocument();
+  });
+
+  it('moves focus with the frames, by keyboard alone (S6)', async () => {
+    mockApi.getR1IntegrityFrame.mockImplementation((_r: string, _f: string, n: number) =>
+      n === 1 ? Promise.resolve({ url: 'https://storage.example/f1.jpg', expiresInSec: 300 }) : Promise.reject(Object.assign(new Error('x'), { status: 404 })));
+    open(ready(readOf([wireFlag({ evidence_frames: 1 })])));
+    screen.getByRole('button', { name: 'Show the camera frame' }).focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('list', { name: 'Camera frames' })));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide camera frames' }));
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show the camera frame' })));
+    // A set that cannot be shown: focus waits on its Try again.
+    mockApi.getR1IntegrityFrame.mockReset();
+    mockApi.getR1IntegrityFrame.mockRejectedValue(Object.assign(new Error('x'), { status: 503 }));
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' })));
   });
 
   it('says when every frame is gone, and offers Try again when they failed', async () => {
@@ -392,6 +427,15 @@ describe('the moment on the recording', () => {
     const { onPlay } = open(ready(readOf([wireFlag()])));
     await userEvent.click(screen.getByRole('button', { name: 'Play from 12:00' }));
     expect(onPlay).toHaveBeenCalledWith(S1, 720, false);
+  });
+
+  it('clamps a moment past the end of the recording before it plays, and says so', async () => {
+    // The recording is 25 min (1500 s); the moment is at 26:40.
+    const { onPlay } = open(ready(readOf([wireFlag({ offset_ms: 1_600_000 })])));
+    const flag = card(/Face not in view/);
+    expect(flag).toHaveTextContent('This moment is after the end of the recording, so Play starts at its last seconds.');
+    await userEvent.click(within(flag).getByRole('button', { name: 'Play from 24:57' }));
+    expect(onPlay).toHaveBeenCalledWith(S1, 1497, false);
   });
 
   it('offers no Play where the recording cannot play, and says why', () => {
@@ -450,17 +494,36 @@ describe('the decision', () => {
   });
 
   it.each([
-    [403, 'Your role cannot record a decision on this interview.'],
-    [404, 'This observation is no longer available, so the decision was not saved.'],
-    [500, 'The decision could not be saved. Nothing was changed; try again.'],
-  ])('says a failed save (%s) and keeps the choice', async (status, text) => {
+    [403, 'Your role cannot record a decision on this interview.', false],
+    [404, 'This observation is no longer available, so the decision was not saved.', false],
+    [409, 'The decision could not be saved. Nothing was changed; try again.', false],
+    // A server error may come after the decision was recorded: never "Nothing was changed", and the
+    // decisions are read again so the latest one on screen is the truth.
+    [500, 'The save could not be confirmed, so the decision may or may not have been recorded.', true],
+    [undefined, 'The save could not be confirmed, so the decision may or may not have been recorded.', true],
+  ])('says a failed save (%s), keeps the choice, and puts focus back on Save', async (status, text, readsAgain) => {
     mockApi.saveR1IntegrityReview.mockRejectedValue(Object.assign(new Error('x'), { status }));
-    const { announce } = open(ready(readOf([wireFlag()])));
+    const { announce, onRetry } = open(ready(readOf([wireFlag()])));
     await userEvent.click(screen.getByRole('radio', { name: 'No concern' }));
     await userEvent.click(screen.getByRole('button', { name: 'Save decision' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(text);
+    if (readsAgain) expect(screen.getByRole('alert')).not.toHaveTextContent('Nothing was changed');
+    expect(onRetry).toHaveBeenCalledTimes(readsAgain ? 1 : 0);
     expect(screen.getByRole('radio', { name: 'No concern' })).toBeChecked();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save decision' })));
     expect(announce).not.toHaveBeenCalled();
+  });
+
+  it('puts focus on the saved choice once a decision is saved by keyboard (S6)', async () => {
+    mockApi.saveR1IntegrityReview.mockResolvedValue({ decision: 'unclear', note: '', reviewer_label: 'You', at: '2026-12-14T10:30:00.000Z' });
+    open(ready(readOf([wireFlag()])));
+    screen.getByRole('radio', { name: 'No concern' }).focus();
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}');
+    expect(screen.getByRole('radio', { name: 'Unclear' })).toBeChecked();
+    screen.getByRole('button', { name: 'Save decision' }).focus();
+    await userEvent.keyboard('{Enter}');
+    await screen.findByText(/^Latest decision: Unclear, by you, /);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Unclear' })));
   });
 
   it('is disabled, with the reason, for a reader who may not decide', () => {

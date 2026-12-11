@@ -55,6 +55,7 @@ function AttemptSection({
   canReview,
   onPlay,
   onReviewSaved,
+  onRefresh,
   announce,
 }: {
   roundId: string;
@@ -64,8 +65,10 @@ function AttemptSection({
   canReview: boolean;
   onPlay: IntegrityPanelProps['onPlay'];
   onReviewSaved: IntegrityPanelProps['onReviewSaved'];
+  onRefresh: () => void;
   announce: IntegrityPanelProps['announce'];
 }) {
+  const durationMs = attempt?.recording.duration_ms ?? null;
   const headingId = useId();
   const counted = entry.flags.filter((flag) => !flag.excluded).length;
   const notCounted = entry.flags.length - counted;
@@ -96,8 +99,10 @@ function AttemptSection({
                 flag={flag}
                 canReview={canReview}
                 playBlocked={playBlockedFor(attempt)}
+                recordingSec={durationMs !== null && durationMs > 0 ? durationMs / 1000 : null}
                 onPlay={onPlay}
                 onReviewSaved={onReviewSaved}
+                onRefresh={onRefresh}
                 announce={announce}
               />
             </li>
@@ -168,6 +173,7 @@ export function IntegrityPanel({ roundId, load, stale = false, attempts, labels,
             canReview={canReview}
             onPlay={onPlay}
             onReviewSaved={onReviewSaved}
+            onRefresh={onRetry}
             announce={announce}
           />
         );

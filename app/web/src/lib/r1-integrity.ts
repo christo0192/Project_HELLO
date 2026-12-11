@@ -934,10 +934,15 @@ export function integrityFlagSec(flag: Pick<IntegrityFlag, 'offset_ms'>): number
   return flag.offset_ms === null ? null : flag.offset_ms / 1000;
 }
 
-/** Where "Play from" starts: three seconds before the moment, never before the start. */
-export function integrityPlaySec(flag: Pick<IntegrityFlag, 'offset_ms'>): number | null {
+/**
+ * Where "Play from" starts: three seconds before the moment, never before the start, and never past the
+ * end of the recording when its length is known (a moment after the end plays the last seconds).
+ */
+export function integrityPlaySec(flag: Pick<IntegrityFlag, 'offset_ms'>, endSec: number | null = null): number | null {
   const sec = integrityFlagSec(flag);
-  return sec === null ? null : Math.max(0, sec - INTEGRITY_PLAY_LEAD_SEC);
+  if (sec === null) return null;
+  const within = endSec !== null && Number.isFinite(endSec) && endSec > 0 ? Math.min(sec, endSec) : sec;
+  return Math.max(0, within - INTEGRITY_PLAY_LEAD_SEC);
 }
 
 /** "12:03", or "≈12:03" when the position is an estimate. */
@@ -958,11 +963,24 @@ export function integrityReviewerText(label: string): string {
   return label === 'You' ? 'you' : label;
 }
 
-/** Why a decision could not be saved, in words. Nothing is changed by a failed save. */
+/**
+ * Whether a failed save may still have been recorded: a server error or no answer at all. A refusal (4xx)
+ * changed nothing.
+ */
+export function integrityReviewUncertain(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return !(typeof status === 'number' && status >= 400 && status < 500);
+}
+
+/**
+ * Why a decision could not be saved, in words. "Nothing was changed" only where that is known: after a
+ * server error the decision may have been recorded, so the page reads it again instead.
+ */
 export function integrityReviewErrorText(error: unknown): string {
   const status = (error as { status?: unknown } | null)?.status;
   if (status === 403) return 'Your role cannot record a decision on this interview.';
   if (status === 404) return 'This observation is no longer available, so the decision was not saved.';
   if (status === 400) return 'The decision was not accepted. Check the note is at most 1000 characters and try again.';
-  return 'The decision could not be saved. Nothing was changed; try again.';
+  if (!integrityReviewUncertain(error)) return 'The decision could not be saved. Nothing was changed; try again.';
+  return 'The save could not be confirmed, so the decision may or may not have been recorded. The latest decision below is read again; save again if it is not yours.';
 }

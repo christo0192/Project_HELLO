@@ -36,6 +36,7 @@ import {
   integrityOriginText,
   integrityPlaySec,
   integrityReviewErrorText,
+  integrityReviewUncertain,
   integrityReviewerText,
   integrityRuleName,
 } from '../../lib/r1-integrity';
@@ -51,8 +52,12 @@ export interface IntegrityFlagCardProps {
   canReview: boolean;
   /** Why the moment cannot be played, or null when it can. */
   playBlocked: string | null;
+  /** How long the attempt's recording is, in seconds, when known: a moment past it plays its last seconds. */
+  recordingSec?: number | null;
   onPlay: (sessionId: string, sec: number, estimated: boolean) => void;
   onReviewSaved: (flagId: string, review: IntegrityReview) => void;
+  /** Reads the observations again (a decision save whose outcome is unknown). */
+  onRefresh?: () => void;
   /** Says something through the page's one polite live region. */
   announce: (text: string) => void;
   /** The heading level of the card's title: one under its attempt's. */
@@ -72,12 +77,18 @@ function momentText(flag: IntegrityFlag): { shown: string; spoken: string } {
 
 /* ── Camera frames ────────────────────────────────────────────────── */
 
-/** `missing`: the API has no such frame (404); `failed`: its link could not be made; `broken`: it did not load. */
+/**
+ * The frames kept for a flag are a mask of up to three stills (`evidence_frames` is how many are set), so
+ * they can be any of 1, 2 and 3: all three are asked for, a 404 is dropped quietly, and the ones that
+ * exist are shown in order. `failed`: a still whose link could not be made; `broken`: one that did not load.
+ */
 interface Frame {
   n: number;
   url: string | null;
-  state: 'ok' | 'broken' | 'missing' | 'failed';
+  state: 'ok' | 'broken' | 'failed';
 }
+
+const STILL_NUMBERS = [1, 2, 3] as const;
 
 type Stills =
   | { status: 'idle' }
@@ -86,10 +97,15 @@ type Stills =
   | { status: 'expired' }
   | { status: 'failed'; message: string };
 
+/** Where focus goes once the frames change by a press: the frames, or the one button left (S6). */
+type StillsFocus = 'frames' | 'button' | null;
+
 function Stills({ roundId, flag, moment }: { roundId: string; flag: IntegrityFlag; moment: string }) {
   const [stills, setStills] = useState<Stills>({ status: 'idle' });
+  const [focusTo, setFocusTo] = useState<StillsFocus>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runRef = useRef(0);
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const count = flag.evidence_frames;
 
   const clearTimer = () => {
@@ -104,32 +120,52 @@ function Stills({ roundId, flag, moment }: { roundId: string; flag: IntegrityFla
     [],
   );
 
+  useEffect(() => {
+    if (focusTo === null || stills.status === 'loading') return;
+    const box = boxRef.current;
+    const target = focusTo === 'frames' ? box?.querySelector<HTMLElement>('[data-integrity-frames]') : box?.querySelector<HTMLElement>('button');
+    target?.focus({ preventScroll: true });
+    setFocusTo(null);
+  }, [focusTo, stills]);
+
   const show = useCallback(() => {
     const run = (runRef.current += 1);
     clearTimer();
     setStills({ status: 'loading' });
-    const numbers = Array.from({ length: count }, (_, index) => index + 1);
-    void Promise.allSettled(numbers.map((n) => api.getR1IntegrityFrame(roundId, flag.flag_id, n))).then((results) => {
+    void Promise.allSettled(STILL_NUMBERS.map((n) => api.getR1IntegrityFrame(roundId, flag.flag_id, n))).then((results) => {
       if (runRef.current !== run) return;
-      const frames: Frame[] = results.map((result, index) =>
-        result.status === 'fulfilled'
-          ? { n: index + 1, url: result.value.url, state: 'ok' }
-          : { n: index + 1, url: null, state: (result.reason as { status?: unknown } | null)?.status === 404 ? 'missing' : 'failed' },
+      const found = results.flatMap((result, index) =>
+        result.status === 'fulfilled' ? [{ n: index + 1, url: result.value.url, life: result.value.expiresInSec }] : [],
       );
-      if (frames.every((frame) => frame.url === null)) {
-        const gone = frames.every((frame) => frame.state === 'missing');
+      // A failure other than 404 may be a still that exists: shown as one that could not be, but never
+      // more of them than the stills that are kept and not found.
+      const room = Math.max(0, count - found.length);
+      const failed = results
+        .map((result, index) => ({ result, n: index + 1 }))
+        .filter(({ result }) => result.status === 'rejected' && (result.reason as { status?: unknown } | null)?.status !== 404)
+        .slice(0, room)
+        .map(({ n }) => n);
+      if (found.length === 0) {
         setStills({
           status: 'failed',
-          message: gone ? 'These camera frames are no longer available.' : 'The camera frames could not be loaded.',
+          message: failed.length === 0 ? 'These camera frames are no longer available.' : 'The camera frames could not be loaded.',
         });
+        setFocusTo('button');
         return;
       }
+      const frames: Frame[] = [
+        ...found.map(({ n, url }) => ({ n, url, state: 'ok' as const })),
+        ...failed.map((n) => ({ n, url: null, state: 'failed' as const })),
+      ].sort((a, b) => a.n - b.n);
       setStills({ status: 'shown', frames });
+      setFocusTo('frames');
       // The shortest link decides: past it a frame may no longer load, so all are dropped together.
-      const lives = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value.expiresInSec] : []));
-      const life = Math.max(1, Math.min(...lives));
+      const life = Math.max(1, Math.min(...found.map((item) => item.life)));
       timerRef.current = setTimeout(() => {
-        if (runRef.current === run) setStills({ status: 'expired' });
+        if (runRef.current !== run) return;
+        // Focus that was on the frames moves to "Show them again"; focus elsewhere is left alone.
+        if (boxRef.current?.contains(document.activeElement)) setFocusTo('button');
+        setStills({ status: 'expired' });
       }, life * 1000);
     });
   }, [count, flag.flag_id, roundId]);
@@ -138,22 +174,24 @@ function Stills({ roundId, flag, moment }: { roundId: string; flag: IntegrityFla
     runRef.current += 1;
     clearTimer();
     setStills({ status: 'idle' });
+    setFocusTo('button');
   };
 
   if (count === 0) return <p className="text-meta text-ink-tertiary">No camera frames were kept for this moment.</p>;
 
   const label = count === 1 ? 'Show the camera frame' : `Show ${count} camera frames`;
   return (
-    <div className="space-y-2" data-integrity-stills={stills.status}>
+    <div ref={boxRef} className="space-y-2" data-integrity-stills={stills.status}>
       {stills.status === 'shown' ? (
         <>
-          <ul className="flex flex-wrap gap-2" aria-label="Camera frames">
-            {stills.frames.map((frame) => (
+          {/* Numbered as shown, so "1 of 2" is true of what is on screen. */}
+          <ul data-integrity-frames="" tabIndex={-1} className="flex flex-wrap gap-2 outline-none" aria-label="Camera frames">
+            {stills.frames.map((frame, index) => (
               <li key={frame.n}>
                 {frame.url !== null && frame.state === 'ok' ? (
                   <img
                     src={frame.url}
-                    alt={`Camera frame ${frame.n} of ${count} at ${moment}`}
+                    alt={`Camera frame ${index + 1} of ${stills.frames.length} at ${moment}`}
                     referrerPolicy="no-referrer"
                     className="block max-h-44 w-auto rounded-control border border-line"
                     onError={() =>
@@ -166,7 +204,7 @@ function Stills({ roundId, flag, moment }: { roundId: string; flag: IntegrityFla
                   />
                 ) : (
                   <p className="rounded-control border border-dashed border-line-strong px-3 py-2 text-meta text-ink-secondary">
-                    {frame.state === 'missing' ? `Frame ${frame.n} is no longer available.` : `Frame ${frame.n} could not be shown.`}
+                    {`Frame ${index + 1} of ${stills.frames.length} could not be shown.`}
                   </p>
                 )}
               </li>
@@ -200,12 +238,15 @@ function Decision({
   flag,
   canReview,
   onSaved,
+  onUncertain,
   announce,
 }: {
   roundId: string;
   flag: IntegrityFlag;
   canReview: boolean;
   onSaved: (flagId: string, review: IntegrityReview) => void;
+  /** A save whose outcome is unknown (a server error, no answer): the page reads the decisions again. */
+  onUncertain: () => void;
   announce: (text: string) => void;
 }) {
   const uid = useId().replace(/:/g, '');
@@ -215,11 +256,26 @@ function Decision({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // The fieldset is disabled while a save is out, which drops focus from Save: it is put back on the
+  // choice that was saved, or on Save after a failure (S6).
+  const [focusAfter, setFocusAfter] = useState<'choice' | 'save' | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
   const noteId = `integrity-note-${uid}`;
   const countId = `${noteId}-count`;
   const reasonId = `${noteId}-reason`;
 
   const unchanged = latest !== null && decision === latest.decision && note === latest.note;
+
+  useEffect(() => {
+    if (focusAfter === null || saving) return;
+    const form = formRef.current;
+    const target =
+      focusAfter === 'choice'
+        ? form?.querySelector<HTMLElement>('input[type="radio"]:checked')
+        : form?.querySelector<HTMLButtonElement>('button[type="submit"]:not(:disabled)');
+    target?.focus({ preventScroll: true });
+    setFocusAfter(null);
+  }, [focusAfter, saving]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -233,16 +289,20 @@ function Decision({
       setDecision(review.decision);
       setNote(review.note);
       setSaved(true);
+      setFocusAfter('choice');
       announce(`Decision saved: ${INTEGRITY_DECISION_LABELS[review.decision]}.`);
     } catch (failure) {
       setError(integrityReviewErrorText(failure));
+      setFocusAfter('save');
+      // Whether it was recorded is not known: the latest decision is read again rather than guessed.
+      if (integrityReviewUncertain(failure)) onUncertain();
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <form onSubmit={(event) => void submit(event)} noValidate className="space-y-3 border-t border-line pt-3">
+    <form ref={formRef} onSubmit={(event) => void submit(event)} noValidate className="space-y-3 border-t border-line pt-3">
       <fieldset disabled={!canReview || saving} aria-describedby={canReview ? undefined : reasonId} className="space-y-2">
         <legend className="form-label">Your decision</legend>
         <div className="flex flex-wrap gap-x-5 gap-y-2">
@@ -319,8 +379,10 @@ export function IntegrityFlagCard({
   flag,
   canReview,
   playBlocked,
+  recordingSec = null,
   onPlay,
   onReviewSaved,
+  onRefresh,
   announce,
   headingLevel = 3,
 }: IntegrityFlagCardProps) {
@@ -333,7 +395,9 @@ export function IntegrityFlagCard({
   const fused = fusedSamePersonNote(flag);
   const card = integrityCardNote(flag);
   const phase = phaseLabel(flag.phase as R1TurnPhase | null);
-  const playSec = integrityPlaySec(flag);
+  const playSec = integrityPlaySec(flag, recordingSec);
+  const flagSec = integrityFlagSec(flag);
+  const pastEnd = flagSec !== null && recordingSec !== null && recordingSec > 0 && flagSec > recordingSec;
   const Heading = headingLevel === 4 ? 'h4' : 'h3';
   const spokenLines = flag.interventions.filter((item) => item.outcome === 'spoken');
   const line = spokenLines.length > 0 ? integrityLine(flag.rule_id) : null;
@@ -406,20 +470,27 @@ export function IntegrityFlagCard({
 
         <div className="flex flex-wrap items-center gap-3">
           {playSec !== null && playBlocked === null ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => onPlay(sessionId, playSec, flag.offset_estimated)}
-              aria-label={`Play from ${flag.offset_estimated ? 'about ' : ''}${integrityClock(playSec, false)}`}
-            >
-              Play from {integrityClock(playSec, flag.offset_estimated)}
-            </Button>
+            <>
+              {/* The words on the button are its name (WCAG 2.5.3): "about", not a symbol read aloud. */}
+              <Button size="sm" variant="secondary" onClick={() => onPlay(sessionId, playSec, flag.offset_estimated)}>
+                Play from {flag.offset_estimated ? 'about ' : ''}
+                {integrityClock(playSec, false)}
+              </Button>
+              {pastEnd && <p className="text-meta text-ink-tertiary">This moment is after the end of the recording, so Play starts at its last seconds.</p>}
+            </>
           ) : (
             <p className="text-meta text-ink-tertiary">{playSec === null ? 'This moment is not placed on the recording.' : playBlocked}</p>
           )}
         </div>
 
-        <Decision roundId={roundId} flag={flag} canReview={canReview} onSaved={onReviewSaved} announce={announce} />
+        <Decision
+          roundId={roundId}
+          flag={flag}
+          canReview={canReview}
+          onSaved={onReviewSaved}
+          onUncertain={onRefresh ?? (() => undefined)}
+          announce={announce}
+        />
       </div>
     </article>
   );

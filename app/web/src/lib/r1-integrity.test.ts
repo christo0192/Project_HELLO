@@ -637,6 +637,10 @@ describe('the moment, and the decision', () => {
     expect(integrityPlaySec({ offset_ms: 723_000 })).toBe(720);
     expect(integrityPlaySec({ offset_ms: 1_000 })).toBe(0);
     expect(integrityPlaySec({ offset_ms: null })).toBeNull();
+    // Past the end of a 1500 s recording: its last seconds, never a seek past the end.
+    expect(integrityPlaySec({ offset_ms: 1_600_000 }, 1500)).toBe(1497);
+    expect(integrityPlaySec({ offset_ms: 723_000 }, 1500)).toBe(720);
+    expect(integrityPlaySec({ offset_ms: 723_000 }, null)).toBe(720);
     expect(integrityClock(720, true)).toBe('≈12:00');
     expect(integrityClock(720, false)).toBe('12:00');
   });
@@ -650,6 +654,11 @@ describe('the moment, and the decision', () => {
     expect(integrityReviewErrorText({ status: 403 })).toMatch(/role cannot record/);
     expect(integrityReviewErrorText({ status: 404 })).toMatch(/no longer available/);
     expect(integrityReviewErrorText({ status: 400 })).toMatch(/1000 characters/);
-    expect(integrityReviewErrorText(new Error('x'))).toBe('The decision could not be saved. Nothing was changed; try again.');
+    expect(integrityReviewErrorText({ status: 429 })).toBe('The decision could not be saved. Nothing was changed; try again.');
+    // A server error or no answer may follow a save that was recorded: never "Nothing was changed".
+    for (const failure of [new Error('x'), { status: 500 }, { status: 503 }]) {
+      expect(integrityReviewErrorText(failure)).not.toMatch(/Nothing was changed/);
+      expect(integrityReviewErrorText(failure)).toMatch(/could not be confirmed/);
+    }
   });
 });
