@@ -27,7 +27,8 @@ import type {
   R1WatchAnswer,
   R1WatchJobError,
   R1WatchJobsClient,
-} from '../../lib/r1/meet/integrity/watch-jobs-client.js';
+} from '../../lib/r1/meet/integrity/watch-client.js';
+import { parseR1WatchMachineIds } from '../../lib/r1/meet/integrity/watch-client.js';
 import { deleteAtRecall, type R1MeetVideoDeps, type R1MeetVideoDownload } from '../../lib/r1/recording/meet-video.js';
 import { BOOKING, BOT, ROUND, SESSION, T0, createMeetVideoWorld } from './r1-meet-video-world.js';
 import { box, mvhd, syntheticMp4 } from './r1-mp4-fixture.js';
@@ -186,6 +187,12 @@ export function createCandidateLaneWorld(opts: { videoSource?: 'candidate' | 'sp
   const fail = (error: R1WatchJobError): R1WatchAnswer<never> => ({ ok: false, error });
   const watchClient: R1WatchJobsClient = {
     configured: () => watcher.configured,
+    // As the real client: the parsed R1_WATCH_MACHINE_IDS, or [null] (the base URL once); [] while unconfigured.
+    machines: () => {
+      const listed = parseR1WatchMachineIds(env.R1_WATCH_MACHINE_IDS);
+      if (!watcher.configured || !listed.ok) return [];
+      return listed.ids.length > 0 ? listed.ids : [null];
+    },
     async startCompose(body, machine) {
       watcher.composeBodies.push(body);
       watcher.composeMachines.push(machine);

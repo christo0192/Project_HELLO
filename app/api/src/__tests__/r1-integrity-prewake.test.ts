@@ -107,15 +107,15 @@ function watcher(machines: Record<string, Machine>): Watcher {
     const id = init.headers['fly-force-instance-id'] ?? 'base';
     const machine = map.get(id);
     if (machine === undefined || machine.unreachable) throw new TypeError('fetch failed');
-    if (init.headers.authorization !== `Bearer ${SECRET}`) return { status: 401, json: async () => null };
-    if (machine.status !== undefined) return { status: machine.status, json: async () => null };
-    if (url.endsWith('/v1/wake')) return { status: 202, json: async () => ({ waking: true }) };
+    if (init.headers.authorization !== `Bearer ${SECRET}`) return { status: 401, text: async () => 'null' };
+    if (machine.status !== undefined) return { status: machine.status, text: async () => 'null' };
+    if (url.endsWith('/v1/wake')) return { status: 202, text: async () => JSON.stringify({ waking: true }) };
     if (url.endsWith('/v1/ready')) {
       const ready = machine.notReadyFor <= 0;
       machine.notReadyFor -= 1;
-      return { status: 200, json: async () => ({ ready, version: 'b1', machine: machine.answerAs ?? id, engines: { pb_face: ready, pb_vad: ready, pb_identity_face: false, pb_identity_voice: false } }) };
+      return { status: 200, text: async () => JSON.stringify({ ready, version: 'b1', machine: machine.answerAs ?? id, engines: { pb_face: ready, pb_vad: ready, pb_identity_face: false, pb_identity_voice: false } }) };
     }
-    return { status: 404, json: async () => null };
+    return { status: 404, text: async () => 'null' };
   };
   return { fetch, calls, machines: map };
 }
@@ -126,7 +126,7 @@ describe('the client', () => {
     const w = watcher({ [M1]: { notReadyFor: 0 } });
     await expect(createR1WatchClient(config, { fetch: w.fetch }).wake(M1)).resolves.toBe('waking');
     expect(w.calls).toEqual([{
-      url: 'https://watch.example.test/v1/wake', method: 'POST', body: '{}', redirect: 'error',
+      url: 'https://watch.example.test/v1/wake', method: 'POST', body: '{}', redirect: 'manual',
       headers: { authorization: `Bearer ${SECRET}`, accept: 'application/json', 'fly-force-instance-id': M1, 'content-type': 'application/json' },
     }]);
   });
@@ -154,7 +154,7 @@ describe('the client', () => {
     await expect(wrongSecret.ready(M1)).resolves.toBe('refused');
     const throwing = createR1WatchClient(config, { fetch: async () => { throw new Error('boom'); } });
     await expect(throwing.ready(M1)).resolves.toBe('unreachable');
-    const badJson = createR1WatchClient(config, { fetch: async () => ({ status: 200, json: async () => { throw new SyntaxError('x'); } }) });
+    const badJson = createR1WatchClient(config, { fetch: async () => ({ status: 200, text: async () => 'not json' }) });
     await expect(badJson.ready(M1)).resolves.toBe('not_ready');
   });
   it('a real timeout aborts a call that hangs', async () => {

@@ -31,7 +31,7 @@ import { createR1MeetVideoStore } from './meet-video-store.js';
 import type { R1ObjectStore } from './store.js';
 import { createR1IntegrityJobsStore, type R1IntegrityJobsStore } from '../meet/integrity/jobs-store.js';
 import { createR1CandidateLane, type R1CandidateRecallPort } from '../meet/integrity/recording-lane.js';
-import { createR1WatchJobsClient, type R1WatchJobsClient } from '../meet/integrity/watch-jobs-client.js';
+import { createR1WatchJobsClient, type R1WatchJobsClient } from '../meet/integrity/watch-client.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

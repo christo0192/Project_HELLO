@@ -85,7 +85,7 @@ import { finalizeR1PostCallCoverage, markR1PostCallPending } from './postcall.js
 import { R1_INTEGRITY_SETTINGS_INVALID, r1IntegrityRulesForWatcher, resolveR1IntegrityRules } from './rules.js';
 import type { R1IntegrityCandidateRow } from './store.js';
 import { R1_MEET_INTEGRITY_POSTCALL_INVALID, R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegrityPostcallSwitch, r1IntegritySwitch } from './switch.js';
-import type { R1ComposeRequest, R1ComposeStatus, R1PostcallRequest, R1WatchJobsClient, R1WatchPart } from './watch-jobs-client.js';
+import type { R1ComposeRequest, R1ComposeStatus, R1PostcallRequest, R1WatchJobsClient, R1WatchPart } from './watch-client.js';
 
 export const R1_LANE_POLL_SECONDS = 60;
 export const R1_LANE_WAIT_SECONDS = 300;
@@ -299,10 +299,7 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
    * not holding it.
    */
   async function locateCapture(bookingId: string): Promise<{ readonly held: boolean; readonly machine: string | null }> {
-    const listed = deps.env().R1_WATCH_MACHINE_IDS;
-    const machines = typeof listed === 'string' && listed.trim() !== ''
-      ? listed.split(',').map((id) => id.trim().toLowerCase()).filter((id) => id !== '').slice(0, 4)
-      : [null];
+    const machines = deps.watcher.machines();
     for (const machine of machines) {
       const answer = await deps.watcher.captureStatus(bookingId, machine);
       if (answer.ok && answer.value.held) return { held: true, machine: machine ?? answer.value.machine };
@@ -614,10 +611,7 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
 
   async function deleteCapture(bookingId: string): Promise<void> {
     if (!deps.watcher.configured()) return;
-    const listed = deps.env().R1_WATCH_MACHINE_IDS;
-    const machines = typeof listed === 'string' && listed.trim() !== ''
-      ? listed.split(',').map((id) => id.trim().toLowerCase()).filter((id) => id !== '').slice(0, 4)
-      : [null];
+    const machines = deps.watcher.machines();
     for (const machine of machines) {
       const answer = await deps.watcher.deleteCapture(bookingId, machine);
       if (!answer.ok) deps.log.warn({ error_category: R1_CANDIDATE_LANE_LOGS.captureDeleteFailed, error_type: answer.error });

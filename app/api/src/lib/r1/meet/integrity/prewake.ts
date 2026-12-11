@@ -51,7 +51,7 @@ import type { R1MeetFlowDeps, R1MeetJobDefinition } from '../recall-actions.js';
 import type { R1MeetBooking } from '../runtime-store.js';
 import { R1_INTEGRITY_LIVE_STATUSES, type R1IntegrityPrewakeReason } from './store.js';
 import { R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegritySwitch } from './switch.js';
-import { createR1WatchClient, r1WatchConfig, type R1WatchClient } from './watch-client.js';
+import { createR1WatchClient, r1WatchConfig, r1WatchMachineTargets, type R1WatchClient } from './watch-client.js';
 
 export const R1_INTEGRITY_WATCHER_NOT_READY = 'r1_integrity_watcher_not_ready';
 export const R1_INTEGRITY_PREWAKE_ENQUEUE_FAILED = 'r1_integrity_prewake_enqueue_failed';
@@ -165,7 +165,7 @@ export const r1IntegrityPrewakeDefinition: R1MeetJobDefinition<R1MeetIntegrityPr
       config,
       deps.integrity.watchFetch === undefined ? {} : { fetch: deps.integrity.watchFetch },
     );
-    const targets: readonly (string | null)[] = config.machineIds.length > 0 ? config.machineIds : [null];
+    const targets = r1WatchMachineTargets(config);
     let ready = 0;
     let answered = 0;
     for (const machine of targets) {

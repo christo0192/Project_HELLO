@@ -195,10 +195,10 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/config.js',
     // M044 A4: the candidate recording lane (a candidate-source bot only; with R1_MEET_INTEGRITY off its
     // after-step reads nothing; r1-meet-video-candidate-lane.test.ts), its job registry and the watcher
-    // client.
+    // client (watch-client.ts, the one client of the watcher's routes, shared with the S03 pre-wake).
     'app/api/src/lib/r1/meet/integrity/jobs-store.js',
     'app/api/src/lib/r1/meet/integrity/recording-lane.js',
-    'app/api/src/lib/r1/meet/integrity/watch-jobs-client.js',
+    'app/api/src/lib/r1/meet/integrity/watch-client.js',
   ],
   'app/api/src/lib/r1/recording/meet-video.ts': [
     'app/api/src/integrations/recall/errors.js',
