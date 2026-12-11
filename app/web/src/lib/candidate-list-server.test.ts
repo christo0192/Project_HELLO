@@ -44,7 +44,7 @@ import {
   LIST_QUERY_MAX,
 } from './candidate-list-server';
 import { EMPTY_CANDIDATE_FILTERS, DEFAULT_CANDIDATE_VIEW } from '../components/talent/candidateFilters';
-import { serverRubricCapability, isFullRubricGroup } from './candidate-list-server';
+import { serverRubricCapability, serverRubricFits, isFullRubricGroup } from './candidate-list-server';
 
 const ROLE = '0b000000-0000-4000-8000-000000000001';
 const JOB = '0c000000-0000-4000-8000-000000000001';
@@ -292,7 +292,7 @@ describe('S11b: the Rubric group, the capability and the pick fields', () => {
     request.mockResolvedValueOnce({ rubric: { role_id: 'r1', skipped: true } });
     await fetchCandidateFacets(new URLSearchParams('job=j'), undefined, { skipGroup: true });
     expect(request.mock.calls[0]![0]).toBe('/api/candidates/facets?job=j&rubric_group=0');
-    request.mockRejectedValueOnce(new ApiError('unsupported_filter', 422, 'unsupported_filter')).mockResolvedValueOnce({ rubric: group });
+    request.mockRejectedValueOnce(new ApiError('unsupported_filter', 422, 'unsupported_filter', null, ['rubric_group'])).mockResolvedValueOnce({ rubric: group });
     const answer = await fetchCandidateFacets(new URLSearchParams('job=j'), undefined, { skipGroup: true });
     expect(request.mock.calls[2]![0]).toBe('/api/candidates/facets?job=j');
     expect(answer.rubric).toEqual(group);
@@ -300,6 +300,16 @@ describe('S11b: the Rubric group, the capability and the pick fields', () => {
     await fetchCandidateFacets(new URLSearchParams('job=j'), undefined, { skipGroup: true });
     expect(request.mock.calls[3]![0]).toBe('/api/candidates/facets?job=j');
     expect(serverListFellBack()).toBe(false);
+  });
+
+  it('knows the server\'s rubric bounds: 50 choices and 2,048 characters', () => {
+    const choice = (i: number, levels: Array<1 | 2 | 3 | 4> = [4]) => ({ key: `metric_${String(i).padStart(3, '0')}`, levels });
+    expect(serverRubricFits(Array.from({ length: 50 }, (_, i) => choice(i)))).toBe(true);
+    expect(serverRubricFits(Array.from({ length: 51 }, (_, i) => choice(i)))).toBe(false);
+    // 40 choices of 'metric_NNN:1.2.3.4' (18 characters) and 39 separators: 759, fits; long keys do not.
+    expect(serverRubricFits(Array.from({ length: 40 }, (_, i) => choice(i, [1, 2, 3, 4])))).toBe(true);
+    const long = (i: number) => ({ key: `m${String(i).padStart(2, '0')}_${'x'.repeat(58)}`, levels: [1, 2, 3, 4] as Array<1 | 2 | 3 | 4> });
+    expect(serverRubricFits(Array.from({ length: 30 }, (_, i) => long(i)))).toBe(false);
   });
 
   it('keeps rubric in a handed list address', () => {
@@ -316,18 +326,48 @@ describe('S11b: the Rubric group, the capability and the pick fields', () => {
     expect('status' in older!).toBe(false);
   });
 
-  it('a new /api/me answer decides the capability again (a deploy may have finished)', async () => {
+  it('another 422 with the flag on is the caller\'s, and the flag stays on', async () => {
+    request.mockRejectedValueOnce(new ApiError('unsupported_filter', 422, 'unsupported_filter', null, ['ashby']));
+    await expect(fetchCandidateFacets(new URLSearchParams('job=j&ashby=x'), undefined, { skipGroup: true })).rejects.toBeInstanceOf(ServerListUnsupported);
+    expect(request).toHaveBeenCalledTimes(1);
+    request.mockResolvedValueOnce({ rubric: { role_id: 'r1', skipped: true } });
+    await fetchCandidateFacets(new URLSearchParams('job=j'), undefined, { skipGroup: true });
+    expect(request.mock.calls[1]![0]).toBe('/api/candidates/facets?job=j&rubric_group=0');
+    // A refusal that names no keys is not the flag's either.
+    request.mockRejectedValueOnce(new ApiError('unsupported_filter', 422, 'unsupported_filter'));
+    await expect(fetchCandidateFacets(new URLSearchParams('job=j'), undefined, { skipGroup: true })).rejects.toBeInstanceOf(ServerListUnsupported);
+    request.mockResolvedValueOnce({ rubric: { role_id: 'r1', skipped: true } });
+    await fetchCandidateFacets(new URLSearchParams('job=j'), undefined, { skipGroup: true });
+    expect(request.mock.calls[3]![0]).toBe('/api/candidates/facets?job=j&rubric_group=0');
+  });
+
+  it('the capability recovers: a later answer with the field upgrades, two without it downgrade', async () => {
     const { renderHook } = await import('@testing-library/react');
-    auth.me = { userId: 'user-a', serverCandidateList: true };
+    // The provider keeps the SAME object while /api/me's content is the same (sameMe), so nothing
+    // resets on a re-check: the answers themselves move the capability.
+    const me = { userId: 'user-a', serverCandidateList: true as const };
+    auth.me = me;
     const { rerender } = renderHook(() => useServerCandidateListMode());
     request.mockResolvedValueOnce({ total: 1 });
     await fetchCandidateFacets(new URLSearchParams());
     expect(serverRubricCapability()).toBe('no');
     rerender();
     expect(serverRubricCapability()).toBe('no');
-    auth.me = { userId: 'user-a', serverCandidateList: true };
-    rerender();
-    expect(serverRubricCapability()).toBe('unknown');
+    request.mockResolvedValueOnce({ total: 1, rubric: null });
+    await fetchCandidateFacets(new URLSearchParams());
+    expect(serverRubricCapability()).toBe('yes');
+    request.mockResolvedValueOnce({ total: 1 });
+    await fetchCandidateFacets(new URLSearchParams());
+    expect(serverRubricCapability()).toBe('yes');
+    request.mockResolvedValueOnce({ total: 1, rubric: null });
+    await fetchCandidateFacets(new URLSearchParams());
+    request.mockResolvedValueOnce({ total: 1 });
+    await fetchCandidateFacets(new URLSearchParams());
+    expect(serverRubricCapability()).toBe('yes');
+    request.mockResolvedValueOnce({ total: 1 });
+    await fetchCandidateFacets(new URLSearchParams());
+    expect(serverRubricCapability()).toBe('no');
     auth.me = null;
   });
+
 });

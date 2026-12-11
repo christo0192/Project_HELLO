@@ -44,6 +44,7 @@ import {
   type CandidateListView,
 } from '../components/talent/candidateFilters';
 import { isReviewId } from './review-queue';
+import { formatRubricParam, type RubricSelection } from '../components/talent/rubricFilter';
 
 /* ── Mode and fallback ────────────────────────────────────────────────── */
 
@@ -73,6 +74,7 @@ export function resetServerListForTests(): void {
   boundUser = undefined;
   boundMe = undefined;
   rubricCapability = 'unknown';
+  missingInARow = 0;
   groupFlagRefused = false;
   anchorStore.clear();
   unsupportedQueries.clear();
@@ -93,11 +95,10 @@ export function serverListOn(me: { serverCandidateList?: unknown } | null | unde
 export function useServerCandidateListMode(): boolean {
   const me = useAuthMe();
   forgetOnUserChange(me?.userId ?? null);
-  // A new /api/me answer (a quiet re-check after a deploy, a change of user) decides the rubric
-  // capability again from the next counts answer. No listener is told: this render reads it anyway.
+  // A change of user (or a changed /api/me answer: the provider keeps the same object while the
+  // content is the same) lets the flag refusal go; the capability itself follows every counts answer.
   if (me !== boundMe) {
     boundMe = me;
-    rubricCapability = 'unknown';
     groupFlagRefused = false;
   }
   const backed = useSyncExternalStore(subscribeFallback, serverListFellBack, serverListFellBack);
@@ -121,6 +122,8 @@ function forgetOnUserChange(userId: string | null): void {
     anchorStore.clear();
     unsupportedQueries.clear();
     unsupportedVersion += 1;
+    rubricCapability = 'unknown';
+    missingInARow = 0;
   }
   boundUser = userId;
 }
@@ -157,9 +160,12 @@ export class ServerListMalformed extends Error {
  * server again. Never shown.
  */
 export class ServerListUnsupported extends Error {
-  constructor() {
+  /** The keys the server named (empty when it named none). */
+  readonly keys: readonly string[];
+  constructor(keys: readonly string[] = []) {
     super('unsupported filter');
     this.name = 'ServerListUnsupported';
+    this.keys = keys;
   }
 }
 
@@ -195,7 +201,7 @@ async function read<T>(path: string, params: URLSearchParams | null, signal: Abo
       throw new ServerListOff();
     }
     if (error instanceof ApiError && error.status === 422 && error.code === 'unsupported_filter') {
-      throw new ServerListUnsupported();
+      throw new ServerListUnsupported(error.keys ?? []);
     }
     throw error;
   }
@@ -260,6 +266,18 @@ export const PICK_LIMIT = 20;
 export const pageLimitOf = (size: number): number => Math.floor(LIST_OFFSET_CAP / size);
 
 /** The filters as the server reads them: the page's canonical URL, without the view. */
+/** The API's bounds on `rubric` (S10b): at most 2,048 characters (a 400 beyond) and 50 choices (the rest dropped). */
+export const SERVER_RUBRIC_MAX_CHARS = 2048;
+export const SERVER_RUBRIC_MAX_CHOICES = 50;
+
+/**
+ * Whether the server can apply these ticks exactly as the page does. Beyond either bound it would
+ * refuse the query or drop ticks the page keeps, so that query is the legacy list's (as on main).
+ */
+export function serverRubricFits(selection: RubricSelection): boolean {
+  return selection.length <= SERVER_RUBRIC_MAX_CHOICES && formatRubricParam(selection).length <= SERVER_RUBRIC_MAX_CHARS;
+}
+
 export function serverFilterParams(filters: CandidateFilters): URLSearchParams {
   return buildCandidateSearch(filters);
 }
@@ -517,6 +535,28 @@ function rubricGroupOf(value: unknown): ServerRubricGroup | ServerRubricSkipped 
 let rubricCapability: 'unknown' | 'yes' | 'no' = 'unknown';
 const rubricListeners = new Set<() => void>();
 
+/** Counts answers in a row without the field, on a session that had seen it. */
+let missingInARow = 0;
+
+/**
+ * Every counts answer says whether the server counts ratings. The first decides; any later answer
+ * WITH the field upgrades 'no' to 'yes' (a rolling deploy reached this tab's machine); answers without
+ * it downgrade 'yes' only after two in a row (one older machine during a deploy is not enough).
+ */
+function noteRubricField(present: boolean): void {
+  if (present) {
+    missingInARow = 0;
+    setRubricCapability('yes');
+    return;
+  }
+  if (rubricCapability === 'unknown') {
+    setRubricCapability('no');
+    return;
+  }
+  missingInARow += 1;
+  if (missingInARow >= 2) setRubricCapability('no');
+}
+
 function setRubricCapability(next: 'unknown' | 'yes' | 'no'): void {
   if (rubricCapability === next) return;
   rubricCapability = next;
@@ -671,13 +711,15 @@ export async function fetchCandidateFacets(
   try {
     raw = await read<unknown>('/api/candidates/facets', query, signal);
   } catch (error) {
-    if (!(flagged && error instanceof ServerListUnsupported)) throw error;
+    // Only a refusal that names the flag turns it off (this session) and asks again without it; any
+    // other 422 is the caller's, as before, and the flag stays on.
+    if (!(flagged && error instanceof ServerListUnsupported && error.keys.includes('rubric_group'))) throw error;
     groupFlagRefused = true;
     query.delete('rubric_group');
     raw = await read<unknown>('/api/candidates/facets', query, signal);
   }
   const answer = readFacetsAnswer(raw);
-  if (rubricCapability === 'unknown') setRubricCapability(answer.rubric === undefined ? 'no' : 'yes');
+  noteRubricField(answer.rubric !== undefined);
   return answer;
 }
 
