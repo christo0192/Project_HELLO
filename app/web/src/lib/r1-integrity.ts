@@ -917,14 +917,15 @@ export const INTEGRITY_NOT_RUN_TEXT = 'The integrity checks did not run for this
 
 /**
  * Whether the integrity checks did not run for an attempt at all (R32): the live checks never connected,
- * nothing was flagged, and no check after the call ran or is running either. Such an attempt is shown
+ * nothing was flagged, and no check after the call ran (verified or failed) or is running either. Such an attempt is shown
  * with `INTEGRITY_NOT_RUN_TEXT` alone: no coverage, no observations, no frames, no decision. One the
  * live checks missed but that has a flag, or a check after the call, is shown as every other attempt is.
  */
 export function integrityChecksDidNotRun(attempt: Pick<IntegrityAttempt, 'health' | 'flags'>): boolean {
   const { health, flags } = attempt;
   if (health === null || health.status !== NEVER_CONNECTED || flags.length > 0) return false;
-  return health.post_call !== 'verified' && health.post_call !== 'pending';
+  // A check after the call that failed did run: the attempt is shown as usual, with the line that says so.
+  return health.post_call !== 'verified' && health.post_call !== 'pending' && health.post_call !== 'failed';
 }
 
 /** The attempt's coverage, as plain lines. A2: reads correctly with the after-call check off. */

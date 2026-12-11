@@ -697,7 +697,6 @@ describe('checks that never ran (R32 `never_connected`)', () => {
     ['nothing else reported', {}],
     ['zeros where an API sends them', { call_s: 1440, live_watched_s: 0, post_call_video_s: 0 }],
     ['the check after the call off', { post_call: 'off' }],
-    ['the check after the call failed', { post_call: 'failed' }],
     ['an unknown after-call word', { post_call: 'later' }],
   ])('did not run with %s and no flag', (_label, over) => {
     expect(integrityChecksDidNotRun(attemptOf(over))).toBe(true);
@@ -707,6 +706,10 @@ describe('checks that never ran (R32 `never_connected`)', () => {
     expect(integrityChecksDidNotRun(attemptOf({}, [wireFlag({ origin: 'post_call' })]))).toBe(false);
     expect(integrityChecksDidNotRun(attemptOf({ post_call: 'verified', post_call_video_s: 1440 }))).toBe(false);
     expect(integrityChecksDidNotRun(attemptOf({ post_call: 'pending' }))).toBe(false);
+    // A check after the call that ran and failed is not "did not run": the reader is told it could not be completed.
+    const failed = attemptOf({ post_call: 'failed' });
+    expect(integrityChecksDidNotRun(failed)).toBe(false);
+    expect(integrityHealthLines(failed.health)).toContain('The check after the call could not be completed.');
   });
 
   it('is never said of an attempt with real health, or with none', () => {
