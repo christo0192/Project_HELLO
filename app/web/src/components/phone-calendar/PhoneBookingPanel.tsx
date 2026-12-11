@@ -27,6 +27,8 @@ import { formatIstLongDayLabel, formatIstTimeRange, type IstDate } from '../../l
 import { candidateDisplayStatus } from '../talent/status';
 import { PhoneCloseButton } from './PhoneCloseButton';
 import { PhoneSlotPicker } from './PhoneSlotPicker';
+import { CandidatePicker } from './CandidatePicker';
+import { useServerCandidateListMode, type CandidatePickRow } from '../../lib/candidate-list-server';
 
 export interface PhoneBookingPanelProps {
   /** Returns whether the candidate-scoped booking was accepted. */
@@ -51,10 +53,17 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
   const [candidateId, setCandidateId] = useState('');
   const [slotDate, setSlotDate] = useState<IstDate>(today);
   const [slot, setSlot] = useState<PhoneSlot | null>(null);
+  /**
+   * M045 S11, SERVER MODE (design 3g): a type-ahead on `/api/candidates/pick` instead of reading every
+   * candidate to fill this one list. Legacy mode is unchanged.
+   */
+  const serverMode = useServerCandidateListMode();
+  const [picked, setPicked] = useState<CandidatePickRow | null>(null);
 
   // One candidate read per opening (the panel mounts when it opens), and one
-  // more for each Try again.
+  // more for each Try again. Legacy mode only.
   useEffect(() => {
+    if (serverMode) return undefined;
     let live = true;
     setCandidateError(null);
     api
@@ -64,9 +73,11 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
         if (live) setCandidateError(`The candidate list couldn't load. ${plainErrorText(error.message)}`);
       });
     return () => { live = false; };
-  }, [candidateRead]);
+  }, [candidateRead, serverMode]);
 
-  const selected = candidates?.find((candidate) => candidate.id === candidateId);
+  const selected: { id: string; name: string | null } | undefined = serverMode
+    ? picked ?? undefined
+    : candidates?.find((candidate) => candidate.id === candidateId);
   const ready = selected !== undefined && slot !== null;
 
   return (
@@ -90,7 +101,15 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
           >
             Candidate
           </label>
-          {candidateError ? (
+          {serverMode ? (
+            <CandidatePicker
+              id={candidateFieldId}
+              labelId={`${candidateFieldId}-label`}
+              value={picked}
+              onChange={(next) => { setPicked(next); setSlot(null); }}
+              className="mt-1.5"
+            />
+          ) : candidateError ? (
             <ErrorPanel
               compact
               className="mt-1.5"
@@ -139,7 +158,7 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
             onDateChange={(date) => { setSlotDate(date); setSlot(null); }}
             value={slot?.starts_at ?? null}
             onChange={setSlot}
-            disabled={candidates === null || candidates.length === 0}
+            disabled={!serverMode && (candidates === null || candidates.length === 0)}
           />
         </div>
       </div>
@@ -161,6 +180,7 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
           });
           if (!created) return;
           setCandidateId('');
+          setPicked(null);
           setSlot(null);
         }}
       />
