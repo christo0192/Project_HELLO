@@ -151,8 +151,14 @@ $$;
 -- The facts equal the view: nothing missing, nothing extra, nothing different.
 create function _impact_tests.same(p_label text) returns void language plpgsql as $$
 declare
-  r jsonb := screening_v2.impact_facts_compare();
+  r jsonb;
 begin
+  -- Asked through EXECUTE, never as a bare expression: this helper runs before and after G9's disarm and
+  -- re-arm in ONE transaction. A bare call keeps the SQL-language function's plan for the whole
+  -- transaction, and that plan can read through an index the disarm dropped ("could not open relation
+  -- with OID ..."). EXECUTE plans the statement, and with it the function's body, on every call.
+  -- (Production never does both in one transaction: every API call is its own statement.)
+  execute 'select screening_v2.impact_facts_compare()' into r;
   perform _impact_tests.ok(p_label,
     (r->>'missing')::integer = 0 and (r->>'extra')::integer = 0 and (r->>'mismatched_rows')::integer = 0
     and r->'columns' = '{}'::jsonb and (r->>'view_rows')::integer = (r->>'facts_rows')::integer,
