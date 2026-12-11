@@ -461,13 +461,22 @@ describe('9.1 the read: the exact shape', () => {
     expect((await request(app(admin)).get(READ)).body).toEqual({ round_id: ROUND, can_review: true, attempts: [] });
   });
 
-  it('the switch off: the round with attempts [], having read nothing of integrity', async () => {
+  it('the switch off (review 552 S2): 404 on all three routes before anything is read or written, no audit row', async () => {
     for (const env of [{}, { R1_MEET_INTEGRITY: 'off' }, { R1_MEET_INTEGRITY: 'bogus' }]) {
-      reads = [];
-      const response = await request(app(admin, env)).get(READ);
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ round_id: ROUND, can_review: true, attempts: [] });
-      expect(reads).toEqual(['round', 'candidateOwner']);
+      for (const who of [admin, owner, other, viewer]) {
+        reads = [];
+        audits = [];
+        const label = `${JSON.stringify(env)} ${who.appRole}`;
+        const read = await request(app(who, env)).get(READ);
+        expect([read.status, read.body], label).toEqual([404, { error: 'not_found' }]);
+        expect((await request(app(who, env)).get(frame(F_FACE, 1))).status, label).toBe(404);
+        if (who.appRole !== 'viewer') {
+          expect((await request(app(who, env)).post(review()).send({ decision: 'concern', note: '' })).status, label).toBe(404);
+        }
+        expect(reads, label).toEqual([]);
+        expect(audits, label).toEqual([]);
+        expect(presigned, label).toEqual([]);
+      }
     }
   });
 

@@ -10,9 +10,9 @@
  * review write) is admin, or the interviewer who owns the candidate; never a viewer. Shared viewers
  * never reach these routes (not on lib/shared-viewer-routes.ts's allow-list).
  *
- * THE SWITCH. While `R1_MEET_INTEGRITY` is off (unset, `off`, malformed) nothing of integrity is read:
- * the read answers the round with no attempts (the review page then draws no tab), the still and the
- * review answer 404.
+ * THE SWITCH. While `R1_MEET_INTEGRITY` is off (unset, `off`, malformed) the three routes answer 404
+ * having read nothing at all and written no audit row: the switch is checked before the round and the
+ * access check (review 552 S2). The review page reads a 404 as "no integrity data" and draws no tab.
  *
  * WHAT IS SHOWN (contracts 9.1, field names and value sets exactly):
  *  - attempts in the order they started, each only when it has integrity data (a watcher report, a
@@ -500,11 +500,12 @@ export async function readR1IntegrityForStaff(
   actor: R1IntegrityStaffActor,
   roundId: string,
 ): Promise<R1IntegrityStaffReadResult> {
+  // The kill switch FIRST (review 552 S2): off answers not_found having read nothing at all (not even
+  // the round or the access check), so the route writes no audit row either.
+  if (r1IntegritySwitch(deps.env).setting === 'off') return { kind: 'not_found' };
   const access = await r1IntegrityStaffAccess(deps.store, actor, roundId);
   if (access.kind !== 'ok') return access;
   const empty = { round_id: access.roundId, can_review: access.canReview, attempts: [] as Record<string, unknown>[] };
-  // The kill switch: nothing of integrity is read.
-  if (r1IntegritySwitch(deps.env).setting === 'off') return { kind: 'ok', body: empty, flagCount: 0 };
 
   const id = access.roundId;
   const [attempts, sessions, recordings, meetVideos, cutoff, flagRows, interventions, reviews, rules] = await Promise.all([
@@ -657,9 +658,10 @@ export async function r1IntegrityStaffFlag(
   roundId: string,
   flagId: string,
 ): Promise<R1IntegrityStaffFlagResult> {
+  // The kill switch FIRST (review 552 S2): nothing read, nothing audited.
+  if (r1IntegritySwitch(deps.env).setting === 'off') return { kind: 'not_found' };
   const access = await r1IntegrityStaffAccess(deps.store, actor, roundId);
   if (access.kind !== 'ok') return access;
-  if (r1IntegritySwitch(deps.env).setting === 'off') return { kind: 'not_found' };
   const flag = await deps.store.flag(flagId);
   if (flag === null || flag.roundId !== access.roundId) return { kind: 'not_found' };
   const rules = await currentRules(deps);
