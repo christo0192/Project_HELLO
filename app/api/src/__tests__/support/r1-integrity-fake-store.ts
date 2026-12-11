@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   R1IntegrityAskEvent,
   R1IntegrityBooking,
+  R1IntegrityBot,
   R1IntegrityCandidateRow,
   R1IntegrityFlag,
   R1IntegrityNewFlag,
@@ -29,6 +30,8 @@ export interface FakeIntegrity {
   readonly recordings: Map<string, R1IntegrityRecording>;
   /** Sessions whose recording is erased (or asked to be): every insert is refused. */
   readonly erased: Set<string>;
+  /** M044 S03 (0175): the bots, by Recall bot id, with 0175's rules (insert once, `ok` final). */
+  readonly bots: Map<string, Mutable<R1IntegrityBot>>;
   storedRules: unknown;
   /** Every store method called, in order. */
   readonly calls: string[];
@@ -49,6 +52,7 @@ export function createFakeIntegrity(): FakeIntegrity {
     health: new Map(),
     recordings: new Map(),
     erased: new Set(),
+    bots: new Map(),
     storedRules: null,
     calls: [],
     failWith: null,
@@ -260,6 +264,48 @@ export function createFakeIntegrity(): FakeIntegrity {
         return 'duplicate';
       }
       Object.assign(row, { after_check: check.afterCheck, liveness_response: check.livenessResponse });
+      return 'ok';
+    },
+    async flagById(flagId) {
+      call('flagById');
+      const flag = fake.flags.find((f) => f.id === flagId);
+      return flag === undefined ? null : freeze(flag);
+    },
+    async recordBot(input) {
+      call('recordBot');
+      if (input.watchVideo && !input.watchStream) throw new Error('chk_r1_integrity_bots_video');
+      if (fake.bots.has(input.recallBotId)) return;
+      fake.bots.set(input.recallBotId, {
+        recallBotId: input.recallBotId,
+        bookingId: input.bookingId,
+        watchStream: input.watchStream,
+        watchVideo: input.watchVideo,
+        prewake: 'none',
+        prewakeReason: null,
+        prewakeRuns: 0,
+        prewakeAt: null,
+      });
+    },
+    async bot(recallBotId) {
+      call('bot');
+      const bot = fake.bots.get(recallBotId);
+      return bot === undefined ? null : Object.freeze({ ...bot });
+    },
+    async streamingBots(recallBotIds) {
+      call('streamingBots');
+      return [...fake.bots.values()].filter((bot) => bot.watchStream && recallBotIds.includes(bot.recallBotId)).map((bot) => bot.recallBotId);
+    },
+    async markPrewake(input) {
+      call('markPrewake');
+      const bot = fake.bots.get(input.recallBotId);
+      if (bot === undefined) return 'not_found';
+      if (!bot.watchStream) return 'no_stream';
+      if (bot.prewake === 'ok') return 'kept';
+      if (input.status === 'running') {
+        Object.assign(bot, { prewake: 'running', prewakeReason: null, prewakeRuns: Math.min(bot.prewakeRuns + 1, 100), prewakeAt: input.nowIso });
+      } else {
+        Object.assign(bot, { prewake: input.status, prewakeReason: input.reason, prewakeAt: input.nowIso });
+      }
       return 'ok';
     },
     async upsertHealth(input) {

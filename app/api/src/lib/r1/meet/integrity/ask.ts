@@ -12,8 +12,10 @@
  *   - the booking is `in_call` with this flag's attempt bound [none];
  *   - `speak_after_s` has passed: the episode (to its end, or to now while it is open) has lasted
  *     at least that long. An open flag that has not lasted long enough yet is left UNDECIDED (no
- *     word stored; the answer is `none`): this slice re-evaluates it at no later time (see the
- *     runbook; every default is 0);
+ *     word stored; the answer is `none`) and, when the caller passes `recheck` (M044 S03, ruling
+ *     R17), a delayed re-check is planned for the moment `speak_after_s` elapses
+ *     (recheck.ts: a no-op if the flag has ended or was decided by then). A failure to plan it is
+ *     one closed alert `r1_integrity_recheck_enqueue_failed`; the flag is kept;
  *   - not stale: a complete flag whose end is more than 120 s old, or an open flag that started more
  *     than 30 minutes ago (a replay after an outage) [stale];
  *   - under `max_per_interview` and past `cooldown_s` of this rule, counting every ask already
@@ -38,6 +40,7 @@ import { R1_INTEGRITY_NEVER_ASKED, type R1IntegrityRule } from './rules.js';
 import type { R1IntegrityAskEvent, R1IntegrityBooking, R1IntegrityFlag, R1IntegrityLexy, R1IntegrityStore } from './store.js';
 
 export const R1_INTEGRITY_PUSH_FAILED = 'r1_integrity_push_failed';
+export const R1_INTEGRITY_RECHECK_ENQUEUE_FAILED = 'r1_integrity_recheck_enqueue_failed';
 export const R1_INTEGRITY_ATTRIBUTE_PREFIX = 'r1_meet_int_';
 /** A complete flag whose end is older than this is stale. */
 export const R1_INTEGRITY_ASK_MAX_END_AGE_MS = 120_000;
@@ -57,11 +60,16 @@ export type R1IntegrityPush = (
   attributes: Readonly<Record<string, string>>,
 ) => Promise<R1MeetMediaPushAnswer>;
 
+/** Plan the delayed re-check of an undecided open flag at `atMs` (epoch ms; recheck.ts). */
+export type R1IntegrityRecheck = (flagId: string, atMs: number) => Promise<void>;
+
 export interface R1IntegrityAskDeps {
   readonly store: R1IntegrityStore;
   readonly push: R1IntegrityPush;
   readonly now: () => number;
   readonly log: R1IntegrityLog;
+  /** M044 S03 (ruling R17): absent = an undecided flag is not re-checked (as before). */
+  readonly recheck?: R1IntegrityRecheck;
 }
 
 /** The attribute key of a rule. */
@@ -148,7 +156,16 @@ export async function askR1Integrity(
   const nowMs = deps.now();
   const nowIso = new Date(nowMs).toISOString();
   const block = r1IntegrityAskBlock(flag, booking, rule, nowMs);
-  if (block === 'undecided') return 'none';
+  if (block === 'undecided') {
+    if (deps.recheck !== undefined) {
+      try {
+        await deps.recheck(flag.id, Date.parse(flag.startedAt) + rule.speak_after_s * 1000);
+      } catch {
+        deps.log.error({ error_category: R1_INTEGRITY_RECHECK_ENQUEUE_FAILED });
+      }
+    }
+    return 'none';
+  }
   if (block !== null) {
     await deps.store.setLexy(flag.id, block, nowIso);
     return block;

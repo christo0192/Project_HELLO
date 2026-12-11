@@ -129,22 +129,32 @@ describe('the admin patch (contracts 9.4)', () => {
     expect(parsed).toEqual({ ok: true, patch: { faces_multiple: { ...rule, calibrating: false } } });
   });
 
-  it('refuses an unknown rule id, a missing or unknown field, and values out of range', () => {
+  it('refuses an unknown rule id, a missing or unknown field, and values out of range, naming the path (ruling R11)', () => {
     const cases: ReadonlyArray<readonly [unknown, string]> = [
       [{}, 'integrity_rules'],
       [[], 'integrity_rules'],
-      [{ made_up: rule }, 'integrity_rules'],
-      [{ faces_multiple: { ...rule, extra: 1 } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, calibrating: undefined } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, max_per_interview: 11 } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, cooldown_s: -1 } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, speak_after_s: 1.5 } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, thresholds: { ...rule.thresholds, min_conf: 1.2 } } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, thresholds: { ...rule.thresholds, hits: 7, window: 6 } } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, thresholds: { min_conf: 0.6 } } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule, engine: 'events' } }, 'integrity_rules.faces_multiple'],
-      [{ candidate_unclear: { ...R1_INTEGRITY_DEFAULT_RULES.candidate_unclear, action: 'record_and_speak' } }, 'integrity_rules.candidate_unclear'],
-      [{ participant_joined: { ...R1_INTEGRITY_DEFAULT_RULES.participant_joined, engine: 'pb' } }, 'integrity_rules.participant_joined'],
+      [null, 'integrity_rules'],
+      [{ made_up: rule }, 'integrity_rules.made_up'],
+      // An id that is not a short snake case word is never echoed.
+      [{ 'Made Up!': rule }, 'integrity_rules'],
+      [{ ['x'.repeat(60)]: rule }, 'integrity_rules'],
+      [{ faces_multiple: 'on' }, 'integrity_rules.faces_multiple'],
+      [{ faces_multiple: { ...rule, extra: 1 } }, 'integrity_rules.faces_multiple.extra'],
+      [{ faces_multiple: { ...rule, calibrating: undefined } }, 'integrity_rules.faces_multiple.calibrating'],
+      [{ faces_multiple: { ...rule, max_per_interview: 11 } }, 'integrity_rules.faces_multiple.max_per_interview'],
+      [{ faces_multiple: { ...rule, cooldown_s: -1 } }, 'integrity_rules.faces_multiple.cooldown_s'],
+      [{ faces_multiple: { ...rule, speak_after_s: 1.5 } }, 'integrity_rules.faces_multiple.speak_after_s'],
+      [{ faces_multiple: { ...rule, enabled: 'yes' } }, 'integrity_rules.faces_multiple.enabled'],
+      [{ faces_multiple: { ...rule, thresholds: { ...rule.thresholds, min_conf: 1.2 } } }, 'integrity_rules.faces_multiple.thresholds.min_conf'],
+      [{ faces_multiple: { ...rule, thresholds: { ...rule.thresholds, hits: 7, window: 6 } } }, 'integrity_rules.faces_multiple.thresholds.hits'],
+      [{ faces_multiple: { ...rule, thresholds: { min_conf: 0.6 } } }, 'integrity_rules.faces_multiple.thresholds.min_height_ratio'],
+      [{ faces_multiple: { ...rule, thresholds: { ...rule.thresholds, bogus: 1 } } }, 'integrity_rules.faces_multiple.thresholds.bogus'],
+      [{ faces_multiple: { ...rule, thresholds: { ...rule.thresholds, 'Bad Key': 1 } } }, 'integrity_rules.faces_multiple.thresholds'],
+      [{ faces_multiple: { ...rule, engine: 'events' } }, 'integrity_rules.faces_multiple.engine'],
+      [{ candidate_unclear: { ...R1_INTEGRITY_DEFAULT_RULES.candidate_unclear, action: 'record_and_speak' } }, 'integrity_rules.candidate_unclear.action'],
+      [{ participant_joined: { ...R1_INTEGRITY_DEFAULT_RULES.participant_joined, engine: 'pb' } }, 'integrity_rules.participant_joined.engine'],
+      // The first rule at fault decides, in the order sent.
+      [{ face_absent: R1_INTEGRITY_DEFAULT_RULES.face_absent, faces_multiple: { ...rule, cooldown_s: 4000 } }, 'integrity_rules.faces_multiple.cooldown_s'],
     ];
     for (const [value, field] of cases) expect(parseR1IntegrityRulesPatch(value), JSON.stringify(value)).toEqual({ ok: false, field });
   });
