@@ -11,6 +11,7 @@
  *   GET    /calendar/slots?date=      interviewer+  one IST day's slot grid
  *   GET    /engagements/:id           interviewer+  one engagement, sanitized
  *   GET    /health                    interviewer+  backlog, halt, window, concurrency
+ *   GET    /halt-state                interviewer+  the halt switch only (0186), unaudited
  *   POST   /appointments              admin         book a slot
  *   PATCH  /appointments/:id          admin         reschedule (atomic supersede)
  *   DELETE /appointments/:id          admin         cancel
@@ -96,6 +97,10 @@ import {
   phoneRuntimeView,
   phoneRuntimeDegradeReasons,
 } from '../lib/phone-runtime/health.js';
+import {
+  createPhoneDueRpcReader,
+  type PhoneDueGateAnswer,
+} from '../lib/phone-runtime/due-read.js';
 
 // ═══════════════════════════════════════════════════════════════════════
 // Bounds
@@ -265,6 +270,8 @@ export interface PhoneApiDeps {
   configSource?: NodeJS.ProcessEnv;
   /** Injected clock. Every RPC is handed `p_now` explicitly. */
   now?: () => Date;
+  /** M045 S5a. Injected `phone_due_gate` read for `/halt-state`. Production builds one lazily. */
+  dueGate?: (input: { now: Date }) => Promise<PhoneDueGateAnswer>;
 }
 
 export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
@@ -280,6 +287,16 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
   const writeStore = (): PhoneStores => {
     if (!cachedWrite) cachedWrite = createPhoneStores(supabase as never);
     return cachedWrite;
+  };
+
+  let cachedDueGate: ((input: { now: Date }) => Promise<PhoneDueGateAnswer>) | undefined =
+    deps.dueGate;
+  const dueGate = (): ((input: { now: Date }) => Promise<PhoneDueGateAnswer>) => {
+    if (!cachedDueGate) {
+      const reader = createPhoneDueRpcReader(supabase as never);
+      cachedDueGate = (input) => reader.dueGate(input);
+    }
+    return cachedDueGate;
   };
 
   const config = () => loadPhoneScreeningConfig(deps.configSource ?? process.env);
@@ -789,6 +806,50 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
       runtime: runtimeBlock,
     });
   }
+
+  // ══════════════════════════════════════════════════════════════════
+  //  GET /halt-state (M045 S5a)
+  // ══════════════════════════════════════════════════════════════════
+  //
+  // The calling-halt switch and nothing else, for the app shell's halt
+  // banner, which asks on every page change. `/health` answers the same three
+  // fields but counts whole tables to do it (`phone_backlog`) and writes an
+  // audit row per call; this reads one row through `phone_due_gate` (0186)
+  // and writes NO audit row, because it reads no candidate data: the halt
+  // switch is one fleet-wide row (a time, a reason code, an actor), and the
+  // test gate the same function returns is dropped here, never sent.
+  //
+  // It agrees with `/health` field for field, and a test holds it to that for
+  // every control-row state: `enabled` is the screening flag; `admission` is
+  // null when phone screening is off or the switch cannot be read, and is
+  // otherwise `{ control_present, halted, halt_reason }`, where a missing
+  // control row reads halted with `halt_unreadable`, exactly as `/health`
+  // reports it. `/health` itself is unchanged and stays audited.
+  router.get('/halt-state', requireRole('interviewer'), async (_req: Request, res: Response) => {
+    try {
+      // Off: answered with ZERO database work, as every read here is.
+      if (!config().screeningEnabled) {
+        res.json({ ok: true, enabled: false, admission: null });
+        return;
+      }
+      let admission: { control_present: boolean; halted: boolean; halt_reason: string | null } | null;
+      try {
+        const answer = await dueGate()({ now: now() });
+        admission = {
+          control_present: answer.controlPresent,
+          halted: answer.halted,
+          halt_reason: answer.haltReason,
+        };
+      } catch {
+        // "Could not read the switch" is null, as `/health` reports an
+        // unreadable backlog: never a healthy-looking false.
+        admission = null;
+      }
+      res.json({ ok: true, enabled: true, admission });
+    } catch {
+      res.status(500).json({ ok: false, error: 'phone_read_error' });
+    }
+  });
 
   // ══════════════════════════════════════════════════════════════════
   //  POST /appointments — book

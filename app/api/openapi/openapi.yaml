@@ -11260,6 +11260,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
+  /api/phone/halt-state:
+    get:
+      tags: [phone]
+      operationId: getPhoneHaltState
+      summary: The phone calling-halt switch only, for the app shell
+      description: Interviewer role or above. M045 S5a. Answers only what the shell's halt banner needs, from one phone_due_gate read (migration 0186) instead of the whole-table phone_backlog counts, and writes NO audit row because it reads no candidate data. enabled and admission agree field for field with GET /api/phone/health; a missing phone_control singleton reads halted with halt_unreadable; admission is null when phone screening is off (answered with no database work) or the switch cannot be read. GET /api/phone/health is unchanged and stays audited.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The switch, or null when it is off or unreadable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneHaltStateResponse'
+        '500':
+          description: phone_read_error. The handler itself failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneApiError'
+        '401':
+          description: No bearer token, or a token the server could not validate. Emitted by the global auth middleware before the router is reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: Authenticated but insufficiently privileged — reads need interviewer or above.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '429':
+          description: Per-user rate limit exceeded. NOT a halt signal — retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
   /api/phone/appointments:
     post:
       tags: [phone]
@@ -18294,6 +18333,21 @@ components:
         halt_reason:
           type: string
           nullable: true
+      additionalProperties: false
+
+    PhoneHaltStateResponse:
+      description: M045 S5a. The halt switch only, from phone_due_gate (migration 0186). enabled and admission agree field for field with GET /api/phone/health; admission is null when phone screening is off or the switch cannot be read. No other field, and never the test gate.
+      type: object
+      required: [ok, enabled, admission]
+      properties:
+        ok:
+          type: boolean
+        enabled:
+          type: boolean
+        admission:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/PhoneAdmissionState'
       additionalProperties: false
 
     PhoneConcurrencyState:

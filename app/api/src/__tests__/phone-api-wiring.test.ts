@@ -199,6 +199,8 @@ describe('laziness', () => {
       ['get', '/api/phone/calendar/slots?date=2026-08-24', undefined],
       ['get', `/api/phone/engagements/${ENGAGEMENT_ID}`, undefined],
       ['get', '/api/phone/health', undefined],
+      // M045 S5a: the halt-state read does no database work while disabled either.
+      ['get', '/api/phone/halt-state', undefined],
       ['post', '/api/phone/appointments', {
         engagement_id: ENGAGEMENT_ID,
         starts_at: '2026-08-24T04:00:00Z',
