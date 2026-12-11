@@ -33,6 +33,13 @@ import { logReviewMarksUnavailable, phoneReviewState, readPhoneMarks, type Revie
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../lib/id-batches.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import {
+  loadAssessmentRubrics,
+  loadRoleRubricMetrics,
+  type CandidateRubric,
+  type RubricMetric,
+  type RubricRpcClient,
+} from '../lib/candidate-rubric.js';
+import {
   isR1PublicBookingEngagementRefusal,
   type AshbyScreeningIntakeType,
 } from '../integrations/ashby/orchestration.js';
@@ -239,6 +246,8 @@ interface LatestAssessment {
   recommendation: Recommendation | null;
   /** The phone screening this scorecard is about: the one the list's review state follows (0171). */
   session_id: string | null;
+  /** The assessment row itself: the one the rubric filter (0183) reads the ratings of. */
+  assessment_id: string | null; // rubric filter (0183)
 }
 
 /**
@@ -263,6 +272,7 @@ interface LatestAssessment {
 const R1_SESSION_PAGE_SIZE = 1000;
 const R1_SESSION_MAX_PAGES = 50;
 interface LatestAssessmentRow {
+  id?: string; // rubric filter (0183)
   candidate_id: string;
   session_id?: string | null;
   overall_score: number | string | null;
@@ -382,7 +392,7 @@ async function loadAssessmentRows(candidateIds: readonly string[]): Promise<Late
         // failure signal (as in the R1 lookup above).
         const read = await readAllPages<LatestAssessmentRow>((from, to) => supabase
           .from('assessments')
-          .select('candidate_id, session_id, overall_score, recommendation, created_at')
+          .select('id, candidate_id, session_id, overall_score, recommendation, created_at') // rubric filter (0183)
           .in('candidate_id', chunk)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true })
@@ -414,6 +424,7 @@ async function loadAssessmentRows(candidateIds: readonly string[]): Promise<Late
  */
 function latestAssessmentByCandidate(
   rows: Array<{
+    id?: string; // rubric filter (0183)
     candidate_id: string;
     session_id?: string | null;
     overall_score: number | string | null;
@@ -435,9 +446,48 @@ function latestAssessmentByCandidate(
       overall_score: score,
       recommendation: rec,
       session_id: typeof row.session_id === 'string' && row.session_id !== '' ? row.session_id : null,
+      assessment_id: typeof row.id === 'string' && row.id !== '' ? row.id : null, // rubric filter (0183)
     });
   }
   return map;
+}
+
+/**
+ * Rubric filter (0183): the ratings of each candidate's LATEST phone assessment (the one the row's
+ * recommendation comes from), keyed by candidate id; null when the read failed (lib/candidate-rubric).
+ */
+async function loadListRubrics(
+  latest: ReadonlyMap<string, LatestAssessment>,
+  rows: ReadonlyArray<{ id: string; decision_use_blocked_at: string | null }>,
+): Promise<Map<string, CandidateRubric> | null> {
+  // A candidate under a decision-use block shows no rubric, so its ratings are not even read.
+  const blocked = new Set(rows.filter((row) => row.decision_use_blocked_at != null).map((row) => row.id));
+  const ids = [...latest.entries()]
+    .filter(([candidateId]) => !blocked.has(candidateId))
+    .map(([, la]) => la.assessment_id)
+    .filter((id): id is string => id !== null);
+  const byAssessment = await loadAssessmentRubrics(supabase as unknown as RubricRpcClient, ids);
+  if (byAssessment === null) return null;
+  const byCandidate = new Map<string, CandidateRubric>();
+  for (const [candidateId, la] of latest) {
+    const rubric = la.assessment_id ? byAssessment.get(la.assessment_id) : undefined;
+    if (rubric) byCandidate.set(candidateId, rubric);
+  }
+  return byCandidate;
+}
+
+/**
+ * A list row's `rubric`: on every row (null when its latest phone assessment has no four-level role
+ * scorecard, or a decision-use block hides its recommendation) or, when the read failed, on none,
+ * so the page can tell "unrated" from "unknown" and hide the filter instead of showing zeros.
+ */
+function rubricFields(
+  rubrics: ReadonlyMap<string, CandidateRubric> | null,
+  candidateId: string,
+  blocked: boolean,
+): { rubric?: CandidateRubric | null } {
+  if (rubrics === null) return {};
+  return { rubric: blocked ? null : rubrics.get(candidateId) ?? null };
 }
 
 /**
@@ -759,10 +809,12 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // marks). One id-batched read of the marks. A failed read leaves the three review fields off EVERY row,
   // so the web shows no review filter rather than a list where everything looks unreviewed.
   const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
-  const [, phoneProgress, reviewMarks] = await Promise.all([
+  // rubric filter (0183): `rubrics` rides on the same round trip.
+  const [, phoneProgress, reviewMarks, rubrics] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
+    loadListRubrics(latest, rows), // rubric filter (0183)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
@@ -808,6 +860,7 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
       ...(reviewMarks
         ? phoneReviewState({ blocked, latestSessionId: la?.session_id, marks: reviewMarks })
         : {}),
+      ...rubricFields(rubrics, row.id, blocked), // rubric filter (0183)
     };
   });
 
@@ -869,6 +922,12 @@ export interface CandidateAshbyJob {
   status: AshbyJobStatus;
   /** The HELLO role the job screens for; null for a role-less (AI Interview) mapping. */
   role_id: string | null;
+  /**
+   * Rubric filter (0183): the metrics this job's agent (role) rates, the active scorecard's first in
+   * display order, then retired ones (only older versions have them). Empty for a role-less job.
+   * Present on every job or, when the read failed, on none.
+   */
+  rubric_metrics?: RubricMetric[];
 }
 
 /**
@@ -934,7 +993,16 @@ candidatesRouter.get('/ashby-jobs', requireRole('viewer'), async (req, res, next
     seen.add(job.id);
     jobs.push(job);
   }
-  res.json({ jobs });
+  // Rubric filter (0183): metric keys, names and weights only (never instructions or rubric text),
+  // the same metric facts every scorecard on the candidate page already shows to viewer and above.
+  // A failed read leaves the field off every job; the page then shows no rubric filter.
+  const roleIds = [...new Set(jobs.map((job) => job.role_id).filter((id): id is string => id !== null))];
+  const metrics = await loadRoleRubricMetrics(supabase as unknown as RubricRpcClient, roleIds);
+  res.json({
+    jobs: metrics === null
+      ? jobs
+      : jobs.map((job) => ({ ...job, rubric_metrics: job.role_id ? metrics.get(job.role_id) ?? [] : [] })),
+  });
 });
 
 // Manual phone request — interviewer/admin. This route only creates/adopts the

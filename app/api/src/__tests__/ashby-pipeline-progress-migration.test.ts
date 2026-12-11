@@ -172,6 +172,9 @@ describe('0138 shape', () => {
       // 0182_staff_access_check.sql (M045 S7) adds one read-only access function over the allowlist,
       // the memberships and the auth login and session; it touches nothing this test pins.
       '0182_staff_access_check.sql',
+      // 0183_candidates_rubric_filter.sql (rubric filter) adds three read-only scorecard functions; no
+      // column, row or function of these tables changes.
+      '0183_candidates_rubric_filter.sql',
     ]);
   });
 

@@ -45,6 +45,7 @@ import type { R1MeetBooking, R1MeetBookingsBody } from '../../src/lib/r1-meet-bo
 import { ADMIN_USER_ID, PHONE_WINDOW, R1_CANDIDATE_ID, R1_ROUND_ID, SCOPED_REVIEW_LINK_ID, SEEK_ATTEMPT_IDS, SEEK_LEGLESS_SESSION_ID, STAR_CANDIDATE_ID, funnelSummary, phoneSlots, type Dataset } from './data';
 import { FROZEN_NOW_MS } from './env';
 import { impactCandidates, impactSummary } from './impact';
+import { fixtureDef } from './rubric';
 
 export interface MockRequest {
   method: string;
@@ -105,6 +106,40 @@ function r1QueuePage(query: URLSearchParams, search: string, db: Dataset): MockR
 /** A list row's mark: who and when, without the R1 attempt facts the review page alone carries. */
 function reviewMarkOf(mark: { reviewed_at: string; reviewed_by: string } | undefined) {
   return mark ? { reviewed_at: mark.reviewed_at, reviewed_by: mark.reviewed_by } : null;
+}
+
+/**
+ * 0183: a candidate list row's `rubric`, as the API reads it: the per-metric ratings of the latest phone
+ * assessment, mapped by configMetricId within that assessment's own scorecard version, with the role
+ * that owns the version; null for a v1 or five-point assessment, or none. A row that carries its own
+ * `rubric` (a test's made-up cohort) keeps it.
+ */
+function rubricOf(db: Dataset, candidate: Dataset['candidates'][number]) {
+  if (candidate.rubric !== undefined) return candidate.rubric;
+  const latest = db.candidateDetail(candidate.id)?.assessments?.[0] as
+    | { schema_version?: number; score_scale_max?: number; scorecard_version_id?: string | null; metric_results?: Array<{ configMetricId: string; score: number | null }> }
+    | undefined;
+  if (!latest || latest.schema_version !== 2 || latest.score_scale_max !== 4 || !Array.isArray(latest.metric_results)) return null;
+  const card = Object.values(db.roleScorecards).find((v) => v.id === latest.scorecard_version_id);
+  if (!card) return null;
+  const ratings: Record<string, [1 | 2 | 3 | 4 | null, string]> = {};
+  for (const r of latest.metric_results) {
+    const metric = card.metrics.find((m) => m.id === r.configMetricId);
+    if (metric) {
+      const level = r.score === 1 || r.score === 2 || r.score === 3 || r.score === 4 ? r.score : null;
+      ratings[metric.key] = [level, fixtureDef(metric.instruction, metric.rubric)];
+    }
+  }
+  return { role_id: card.roleId, ratings };
+}
+
+/** 0183: a job's `rubric_metrics`, from its role's scorecard (the fixture keeps one version per role). */
+function rubricMetricsOf(db: Dataset, roleId: string | null) {
+  const card = roleId ? db.roleScorecards[roleId] : undefined;
+  if (!card) return [];
+  return [...card.metrics]
+    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .map((m) => ({ key: m.key, name: m.name, weight_pct: m.weightBps / 100, retired: false, def: fixtureDef(m.instruction, m.rubric) }));
 }
 
 /**
@@ -455,11 +490,14 @@ const ROUTES: Array<[string, string, Handler]> = [
     const mappingOf = (roleKey: string | null) => db.ashby.mappings.find((m) => m.roleId === roleKey) ?? null;
     return ok(rows.map((c) => {
       const mapping = c.role_id ? mappingOf(c.role_id) : null;
+      const { rubric: _own, ...row } = c;
       return {
-        ...c,
+        ...row,
         ashby_job_status: mapping?.status ?? null,
         ashby_job_id: mapping?.id ?? null,
         ...(db.reviewMarks.enabled ? phoneReviewFields(db, c) : {}),
+        // A test can make the ratings read fail: then the field is off every row, as the API leaves it.
+        ...((db as { rubricReadFails?: boolean }).rubricReadFails ? {} : { rubric: rubricOf(db, c) }),
       };
     }));
   }],
@@ -471,6 +509,7 @@ const ROUTES: Array<[string, string, Handler]> = [
       name: m.label?.trim() || null,
       status: m.status,
       role_id: m.roleId || null,
+      rubric_metrics: rubricMetricsOf(db, m.roleId || null),
     })),
   })],
   ['GET', '/api/candidates/:id', ({ params }, db) => {
