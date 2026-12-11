@@ -322,3 +322,32 @@ describe('0189 shape (search for S10)', () => {
     expect(SEARCH_SQL).toMatch(/Dropping or altering the unaccent extension/);
   });
 });
+
+describe('0194 (the stored rubric): the assessments trigger and the stamp cover what the ratings are read from', () => {
+  const RUBRIC_FILE = '0194_candidate_list_rubric.sql';
+  const code = readFileSync(path.join(MIGRATIONS, RUBRIC_FILE), 'utf8').replace(/\r\n/g, '\n').replace(/--[^\n]*/g, '');
+  // 0183's assessment_rubric reads these columns of the assessment row.
+  const RUBRIC_INPUTS = ['schema_version', 'score_scale_max', 'scorecard_version_id', 'metric_results'];
+
+  it('replaces the assessments UPDATE trigger with 0188\'s columns and the rubric inputs', () => {
+    const at = code.indexOf('create trigger trg_candidate_list_dirty_upd\n  after update on screening_v2.assessments\n');
+    expect(at).toBeGreaterThan(-1);
+    const clause = code.slice(at, code.indexOf('execute function', at));
+    const watched = new Set([...clause.matchAll(/\bold\.([a-z_]+)/g)].map((m) => m[1]));
+    for (const c of [...watchedColumns('assessments'), ...RUBRIC_INPUTS]) expect(watched.has(c), c).toBe(true);
+  });
+
+  it('stamps each assessment\'s updated_at, so a re-scored one is never taken for unchanged', () => {
+    const stamp = code.slice(code.indexOf('function screening_v2.candidate_list_source_stamps'), code.indexOf('$$;', code.indexOf('function screening_v2.candidate_list_source_stamps')));
+    expect(stamp).toContain('a.updated_at');
+    // Everything 0188's stamp held is still there.
+    const old = CODE_SQL.slice(CODE_SQL.indexOf('function screening_v2.candidate_list_source_stamps'), CODE_SQL.indexOf('function screening_v2.candidate_list_claim_dirty'));
+    for (const t of TRIGGER_TABLES) expect(stamp, t).toContain(`screening_v2.${t}`);
+    expect(old.length).toBeGreaterThan(100);
+  });
+
+  it('adds the column, nullable, in no index', () => {
+    expect(code).toContain('alter table screening_v2.candidate_list_facts add column if not exists rubric jsonb null;');
+    expect(code).not.toMatch(/create (unique )?index[^;]*rubric/);
+  });
+});

@@ -11,6 +11,7 @@
  * every row), and a degraded legacy value says nothing about the stored one.
  */
 import type { AshbyJobStatus } from '../candidate-list-enrichment.js';
+import type { CandidateRubric } from '../candidate-rubric.js';
 import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from './status-key.js';
 
 /** One stored row as the refresher writes it (the apply RPC adds version and times). */
@@ -38,6 +39,11 @@ export interface CandidateFactsRow {
   reviewed_by: string | null;
   in_flight_shell: boolean;
   waiting_since: string | null;
+  /**
+   * The legacy row's `rubric` (0183, 0194): the latest non-R1 assessment's ratings, or null when that
+   * assessment is not a four-level role scorecard or a decision-use block hides it.
+   */
+  rubric: CandidateRubric | null;
 }
 
 /** A row ready to apply: the facts and the source stamp taken when its mark was claimed. */
@@ -57,7 +63,7 @@ export const FACTS_COLUMNS = [
   'candidate_id', 'role_id', 'owner_id', 'created_at', 'status', 'status_key', 'status_key_viewer',
   'decision_blocked', 'latest_session_id', 'latest_recommendation', 'latest_score', 'resume_review',
   'intake_type', 'ashby_job_mapping_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
-  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'source_stamp',
+  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric', 'source_stamp',
   'facts_version', 'source_claimed_at', 'refreshed_at',
 ].join(',');
 
@@ -65,7 +71,7 @@ export const FACTS_COLUMNS = [
 export const COMPARED_FIELDS = [
   'status', 'role_id', 'status_key', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type',
   'ashby_job_status', 'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
-  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since',
+  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric',
 ] as const;
 export type ComparedField = (typeof COMPARED_FIELDS)[number];
 
@@ -80,9 +86,9 @@ export const PASSTHROUGH_FIELDS: ReadonlySet<string> = new Set([
 /**
  * Derived fields of a legacy list row that the stored facts deliberately do NOT hold, so they are not
  * compared: an explicit list, counted per field in the tally's `not_compared`, never a silent skip.
- *   rubric  the rubric filter's ratings (0183): read at query time, not stored in candidate_list_facts.
+ * Empty since 0194 stores `rubric` (it is compared).
  */
-export const NOT_COMPARED_FIELDS: ReadonlySet<string> = new Set(['rubric']);
+export const NOT_COMPARED_FIELDS: ReadonlySet<string> = new Set<string>();
 
 const KNOWN_FIELDS: ReadonlySet<string> = new Set([...COMPARED_FIELDS, ...PASSTHROUGH_FIELDS, ...NOT_COMPARED_FIELDS]);
 
@@ -95,6 +101,21 @@ function sameText(a: unknown, b: unknown): boolean {
 function sameNumber(a: unknown, b: unknown): boolean {
   if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);
   return Number(a) === Number(b);
+}
+
+/** A value with every object's keys in one order, so two equal JSON values print alike. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value as Record<string, unknown>).sort()
+      .map((k) => [k, canonical((value as Record<string, unknown>)[k])]));
+  }
+  return value ?? null;
+}
+
+/** Two rubrics as values (key order does not matter; absent and null are both "none"). */
+function sameRubric(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonical(a ?? null)) === JSON.stringify(canonical(b ?? null));
 }
 
 /** Two timestamps as instants (PostgREST writes `+00:00`, JavaScript writes `Z`). */
@@ -177,6 +198,8 @@ export function compareListRowWithFacts(
 
   check('in_flight_shell', isInFlightShellOf(legacy) === facts.in_flight_shell, linksVouched);
   check('waiting_since', sameInstant(waitingSinceOf(legacyKey, legacy.created_at), facts.waiting_since), phoneVouched);
+  // The legacy list leaves `rubric` off every row when its ratings read failed: then it vouches for nothing.
+  check('rubric', sameRubric(legacy.rubric, facts.rubric), 'rubric' in legacy);
   return { missing: false, mismatched, skipped, notCompared, unlisted };
 }
 

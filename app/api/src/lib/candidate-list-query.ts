@@ -3,7 +3,7 @@
  *
  * The server-side list endpoints (routes/candidate-list.ts) take the SAME keys the Candidates page
  * writes to its own address (web/src/components/talent/candidateFilters.ts: status, recommendation,
- * resume, intake, arriving, assessed, role, ashby, job, review, q, then page, size, sort, dir), so a
+ * resume, intake, arriving, assessed, role, ashby, job, review, rubric, q, then page, size, sort, dir), so a
  * list address, the "Next not reviewed" hand-over and a server request are one thing. GET carries them
  * in the query string WITHOUT `q`; a request with search text is a POST with the same keys in a JSON
  * body (a name goes in no URL: lib/r1/queue.ts says why). This module reads them EXACTLY as the page
@@ -13,10 +13,10 @@
  * (candidate-list-server-parity.test.ts) checks this reading against the web's own on every case of the
  * oracle file the web writes (web/src/lib/candidate-list-server-oracle.test.ts).
  *
- * A KEY THE SERVER DOES NOT UNDERSTAND IS NEVER IGNORED: it may be a filter (the rubric metrics of pull
- * request #567 are one), and answering unfiltered rows under an active filter chip would be wrong. Such
- * a request is answered 422 `{ error: 'unsupported_filter', keys }` and the web uses the legacy list for
- * that query (`unsupportedListKeys`). No key is deliberately ignorable today (IGNORABLE_LIST_KEYS).
+ * A KEY THE SERVER DOES NOT UNDERSTAND IS NEVER IGNORED: it may be a filter, and answering unfiltered
+ * rows under an active filter chip would be wrong. Such a request is answered 422
+ * `{ error: 'unsupported_filter', keys }` and the web uses the legacy list for that query
+ * (`unsupportedListKeys`). No key is deliberately ignorable today (IGNORABLE_LIST_KEYS).
  *
  * Validation, before any meaning: every key is a single string of bounded length (a repeated key is a
  * 400), no value holds a NUL character, `role` must be a UUID (the legacy list refuses any other role
@@ -30,10 +30,11 @@
  * reason and the staff status key) and `with_phone` (admins only: phone numbers and phone-digit
  * search) come from the principal, never from the request.
  *
- * ONE MORE FILTER (the rubric metrics, `rubric=<key>:<levels>;...`): a key in LIST_FILTER_KEYS and
- * `candidateListQuerySchema`, a field in `CandidateListFilters` read in `parseCandidateListQuery`, a key
- * in `buildCandidateListQuery`, then 0191's candidate_list_params and candidate_list_where_sql (see
- * there). Until then `rubric` is answered 422.
+ * THE RUBRIC FILTER (0194, `rubric=<key>:<levels>;<key>:<levels>`, levels 1..4 joined by `.`) is read
+ * exactly as the page reads it (rubricFilter.ts parseRubricParam): a malformed entry, an unknown level or
+ * a repeated key is dropped, never refused. The SQL then keeps only the metrics the applied job's agent
+ * offers and fills in each one's current definition (0194 candidate_list_rubric_resolve); with no job the
+ * ticks change nothing, as on the page.
  */
 import { z } from 'zod';
 
@@ -68,8 +69,8 @@ const text = (max: number) => z.string().max(max).refine(NO_NUL, 'must not hold 
 
 /** The list keys the server understands (the page's own address keys). */
 export const LIST_FILTER_KEYS = [
-  'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q',
-  'page', 'size', 'sort', 'dir',
+  'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric',
+  'q', 'page', 'size', 'sort', 'dir',
 ] as const;
 
 /** Keys that change nothing about which rows, counts or walk are answered, and may be ignored: none today. */
@@ -100,6 +101,7 @@ export const candidateListQuerySchema = z.object({
   ashby: text(16),
   job: text(64),
   review: text(32),
+  rubric: text(2048),
   q: text(1000),
   page: text(32),
   size: text(8),
@@ -120,7 +122,44 @@ export interface CandidateListFilters {
   jobState: 'active' | 'paused' | null;
   jobId: string | null;
   review: 'reviewed' | 'not_reviewed' | null;
+  /** The ticked rubric ratings (0194), as the page reads them; empty when none is ticked. */
+  rubric: RubricChoice[];
   query: string;
+}
+
+export type RubricLevel = 1 | 2 | 3 | 4;
+
+/** One metric's ticked ratings: levels ascending, never empty (rubricFilter.ts RubricChoice). */
+export interface RubricChoice {
+  key: string;
+  levels: RubricLevel[];
+}
+
+/** Most ticked metrics the server takes; more than any agent has (the SQL refuses more than 64). */
+export const RUBRIC_MAX_CHOICES = 50;
+const METRIC_KEY_RE = /^[a-z][a-z0-9_]{1,62}$/;
+const RUBRIC_LEVELS: ReadonlySet<string> = new Set(['1', '2', '3', '4']);
+
+/**
+ * The `rubric` value as the page reads it (rubricFilter.ts parseRubricParam): entries split on `;`, each
+ * `<key>:<levels>`; an entry without `:`, with a malformed key, a repeated key, or any level outside 1..4
+ * is dropped; levels are deduplicated and sorted. Never throws. At most RUBRIC_MAX_CHOICES are kept.
+ */
+export function parseRubricParam(raw: string | null | undefined): RubricChoice[] {
+  if (!raw) return [];
+  const out: RubricChoice[] = [];
+  for (const entry of raw.split(';')) {
+    const at = entry.indexOf(':');
+    if (at < 0) continue;
+    const key = entry.slice(0, at).trim();
+    if (!METRIC_KEY_RE.test(key) || out.some((c) => c.key === key)) continue;
+    const parts = entry.slice(at + 1).split('.').map((x) => x.trim());
+    if (parts.some((x) => !RUBRIC_LEVELS.has(x))) continue;
+    const levels = [...new Set(parts.map(Number))].sort((a, b) => a - b) as RubricLevel[];
+    if (levels.length > 0) out.push({ key, levels });
+    if (out.length >= RUBRIC_MAX_CHOICES) break;
+  }
+  return out;
 }
 
 export interface CandidateListView {
@@ -180,6 +219,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
       jobState: raw.ashby === 'active' || raw.ashby === 'paused' ? raw.ashby : null,
       jobId: raw.job && CANONICAL_UUID.test(raw.job) ? raw.job : null,
       review: raw.review === 'reviewed' || raw.review === 'not_reviewed' ? raw.review : null,
+      rubric: parseRubricParam(raw.rubric),
       query: normalizeCandidateQuery(raw.q),
     },
     view: {
@@ -258,6 +298,8 @@ export interface CandidateListSqlQuery {
   job_id: string | null;
   job_state: 'enabled' | 'paused' | null;
   review: 'reviewed' | 'not_reviewed' | null;
+  /** The ticked rubric ratings (0194): the SQL keeps those the applied job's agent offers. */
+  rubric: RubricChoice[];
   /** The search terms (the page's tokens). Named `terms` in the query object. */
   terms: string[];
   phone_terms: Array<string | null>;
@@ -289,6 +331,7 @@ export function buildCandidateListQuery(
     job_id: filters.jobId,
     job_state: filters.jobState === 'active' ? 'enabled' : filters.jobState === 'paused' ? 'paused' : null,
     review: filters.review,
+    rubric: filters.rubric.map((c) => ({ key: c.key, levels: [...c.levels] })),
     terms: search.tokens,
     phone_terms: withPhone ? search.phoneTokens : search.tokens.map(() => null),
     whole_phone: withPhone ? search.wholePhone : null,
@@ -299,7 +342,7 @@ export function buildCandidateListQuery(
 /** The empty reading (no filter, the first page): the Dashboard's and the pick's base. */
 export const NO_CANDIDATE_FILTERS: CandidateListFilters = Object.freeze({
   statuses: [], recommendations: [], resumeReview: [], intakeType: [], arriving: false, assessed: false,
-  roleId: null, jobState: null, jobId: null, review: null, query: '',
+  roleId: null, jobState: null, jobId: null, review: null, rubric: [], query: '',
 }) as CandidateListFilters;
 
 /** A candidate or round id as the review walk takes it: any case, answered lower-case; null otherwise. */

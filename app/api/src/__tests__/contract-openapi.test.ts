@@ -958,7 +958,9 @@ describe('OpenAPI document integrity', () => {
     // The rubric filter (0183) adds TWO: one job metric (CandidateRubricMetric: key, name, weight_pct,
     //   retired - never instructions or rubric text) and one list row's ratings (CandidateRubric:
     //   role_id, scores). Both additionalProperties:false. 302 + 2 = 304.
-    expect(Object.keys(schemas).length).toBe(304);
+    // M045 S10b (0194): + CandidateListRubricGroup, the Rubric group of /api/candidates/facets
+    //   (role_id, rated_total, earlier_version, metrics), additionalProperties:false. 304 + 1 = 305.
+    expect(Object.keys(schemas).length).toBe(305);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

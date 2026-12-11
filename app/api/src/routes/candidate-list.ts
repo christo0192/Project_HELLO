@@ -13,9 +13,10 @@
  * carries `q` is a 400 that says so. The POSTs are reads like the R1 queue's search POST: no audit row,
  * nothing changes, a viewer may call them (lib/rbac.ts VIEWER_READ_POSTS), the same rate bucket.
  *
- * A KEY THE SERVER DOES NOT UNDERSTAND (a filter added to the page before the server knows it, such as
- * the rubric metrics) is answered 422 `{ error: 'unsupported_filter', keys }` on page, facets and
- * review-next, never ignored: the web then uses the legacy list for that query.
+ * A KEY THE SERVER DOES NOT UNDERSTAND (a filter added to the page before the server knows it) is
+ * answered 422 `{ error: 'unsupported_filter', keys }` on page, facets and review-next, never ignored:
+ * the web then uses the legacy list for that query. The rubric filter (`rubric`, 0194) is understood:
+ * its ticks filter the rows, the totals and the walk, and /facets answers the Rubric group.
  *
  * SWITCH AND READINESS. All of them answer 404 `{ error: 'not_found' }` unless CANDIDATE_LIST_MODE=server
  * (read on every request) AND the read model is ready (lib/candidate-list-read.ts candidateListReady,
