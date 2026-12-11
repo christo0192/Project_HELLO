@@ -17,6 +17,7 @@ import { DashboardPage } from './DashboardPage';
 import { candidatesHref } from '../components/talent';
 import { ApiError } from '../lib/api-client';
 import { API_ERROR_COPY } from '../lib/api-error-copy';
+import { signedIn } from '../test/signed-in';
 import {
   stubMatchMedia,
   stubResizeObserver,
@@ -71,8 +72,14 @@ const EMPTY_FUNNEL = {
   },
 };
 
+// M045 S8: who is asking comes from the sign-in check, never a read of the page's own.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+
 vi.mock('../api', () => ({
   api: {
+    // Kept so a call would be seen: the page must never make it (see `afterEach`).
     getMe: (...args: any[]) => getMe(...args),
     // The screening scoreboard loads these on mount. Unmocked they reject,
     // which renders a SECOND "Try again" button and makes the page-level
@@ -158,6 +165,7 @@ describe('DashboardPage', () => {
     stubMatchMedia(true, '(prefers-reduced-motion: reduce)');
     allowEchartsInitWarnings();
     vi.clearAllMocks();
+    signedIn.me = ADMIN_ME;
     getMe.mockResolvedValue(ADMIN_ME);
     listCandidates.mockResolvedValue(CANDIDATES);
     listNotificationIntents.mockResolvedValue({ intents: [] });
@@ -168,6 +176,8 @@ describe('DashboardPage', () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    // M045 S8: the page never asks who is asking; the sign-in check already knows.
+    expect(getMe).not.toHaveBeenCalled();
   });
 
   it('loads the phone schedule only for recruiter roles', async () => {
@@ -176,16 +186,91 @@ describe('DashboardPage', () => {
     expect(getPhoneCalendar).toHaveBeenCalledTimes(1);
 
     getPhoneCalendar.mockClear();
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     await screen.findByRole('link', { name: 'Candidates: 4' });
     expect(getPhoneCalendar).not.toHaveBeenCalled();
   });
 
-  it('shows a loading state until it knows who is asking', () => {
-    getMe.mockReturnValue(new Promise(() => {}));
-    renderDashboard();
-    expect(screen.getByText('Loading dashboard…')).toBeInTheDocument();
+  describe('M045 S8: every read starts at mount, and each panel draws as its answer arrives', () => {
+    const never = () => new Promise(() => {});
+
+    it('starts every read at once, before any answers, and draws the page around them', () => {
+      for (const read of [listCandidates, getCandidatesSummary, listNotificationIntents, getPhoneCalendar, getScreeningFunnel]) {
+        read.mockReturnValue(never());
+      }
+      renderDashboard();
+      // Nothing has answered, and every read is already out: none waited for another.
+      for (const read of [listCandidates, getCandidatesSummary, listNotificationIntents, getPhoneCalendar, getScreeningFunnel]) {
+        expect(read).toHaveBeenCalledTimes(1);
+      }
+      // No page-wide spinner in front of it: the header and every panel, each in its own loading state.
+      expect(screen.queryByText('Loading dashboard…')).not.toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Dashboard', level: 1 })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Mission Control' })).toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Assessments' })).toHaveTextContent('Loading assessments…');
+      expect(screen.getByRole('region', { name: 'Action queue' })).toHaveTextContent('Loading action items…');
+      expect(screen.getByRole('region', { name: 'Phone schedule' })).toHaveTextContent('Loading schedule…');
+      expect(screen.getByRole('region', { name: 'Recent candidates' })).toHaveTextContent('Loading candidates…');
+    });
+
+    it('draws a fast panel while a slow read is still out', async () => {
+      listCandidates.mockReturnValue(never());
+      listNotificationIntents.mockReturnValue(never());
+      getPhoneCalendar.mockReturnValue(never());
+      renderDashboard();
+      const assessments = screen.getByRole('region', { name: 'Assessments' });
+      expect(await within(assessments).findByRole('link', { name: /average assessment score 64/i })).toBeInTheDocument();
+      // The slow ones still say they are loading, beside it.
+      expect(screen.getByRole('region', { name: 'Action queue' })).toHaveTextContent('Loading action items…');
+      expect(screen.getByRole('region', { name: 'Phone schedule' })).toHaveTextContent('Loading schedule…');
+      expect(within(pipeline()).getAllByText('Loading')).toHaveLength(4);
+    });
+
+    const pipeline = () => screen.getByRole('group', { name: 'Pipeline' });
+
+    it.each([
+      ['admin', ADMIN_ME, { missionControl: true, work: true }],
+      ['interviewer', INTERVIEWER_ME, { missionControl: false, work: true }],
+      ['viewer', VIEWER_ME, { missionControl: false, work: false }],
+    ] as const)('draws the %s panels from the first paint, no others', async (_name, me, expected) => {
+      signedIn.me = me;
+      renderDashboard();
+      // First paint, before any answer: the role-dependent panels are already decided.
+      expect(screen.queryByRole('link', { name: 'Mission Control' }) !== null).toBe(expected.missionControl);
+      expect(screen.queryByRole('region', { name: 'Phone schedule' }) !== null).toBe(expected.work);
+      expect(screen.queryByText(/Action items require interviewer or admin access/) === null).toBe(expected.work);
+      await screen.findByRole('link', { name: 'Candidates: 4' });
+      expect(screen.queryByRole('heading', { name: 'Screening performance' }) !== null).toBe(expected.work);
+      expect(listNotificationIntents).toHaveBeenCalledTimes(expected.work ? 1 : 0);
+      expect(getPhoneCalendar).toHaveBeenCalledTimes(expected.work ? 1 : 0);
+      expect(getScreeningFunnel).toHaveBeenCalledTimes(expected.work ? 1 : 0);
+      expect(listCandidates).toHaveBeenCalledTimes(1);
+      expect(getCandidatesSummary).toHaveBeenCalledTimes(1);
+    });
+
+    it('Refresh reads every panel again at once, without a page-wide spinner', async () => {
+      renderDashboard();
+      await screen.findByRole('link', { name: 'Candidates: 4' });
+      listCandidates.mockReturnValue(never());
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(screen.queryByText('Loading dashboard…')).not.toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Dashboard', level: 1 })).toBeInTheDocument();
+      for (const read of [listCandidates, getCandidatesSummary, listNotificationIntents, getPhoneCalendar]) {
+        expect(read).toHaveBeenCalledTimes(2);
+      }
+    });
+
+    it('outside the sign-in check (no role known) draws no role-gated panel and makes no role-gated read', () => {
+      signedIn.me = null;
+      renderDashboard();
+      expect(screen.getByText('Loading dashboard…')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Phone schedule' })).not.toBeInTheDocument();
+      expect(listNotificationIntents).not.toHaveBeenCalled();
+      expect(getPhoneCalendar).not.toHaveBeenCalled();
+      expect(getScreeningFunnel).not.toHaveBeenCalled();
+    });
   });
 
   describe('a read that fails stays in its own panels', () => {
@@ -275,7 +360,7 @@ describe('DashboardPage', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(screen.getByRole('table', { name: 'Pipeline by stage data' })).toBeInTheDocument();
         expect(listCandidates).toHaveBeenCalledTimes(2);
-        for (const other of [getMe, getCandidatesSummary, listNotificationIntents, getPhoneCalendar, getScreeningFunnel]) {
+        for (const other of [getCandidatesSummary, listNotificationIntents, getPhoneCalendar, getScreeningFunnel]) {
           expect(other).toHaveBeenCalledTimes(1);
         }
         await expectTheOtherPanelsKeepTheirData();
@@ -383,7 +468,7 @@ describe('DashboardPage', () => {
       expect(await within(panel).findByRole('link', { name: /average assessment score 64/i })).toBeInTheDocument();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(getCandidatesSummary).toHaveBeenCalledTimes(2);
-      for (const other of [getMe, listCandidates, listNotificationIntents, getPhoneCalendar, getScreeningFunnel]) {
+      for (const other of [listCandidates, listNotificationIntents, getPhoneCalendar, getScreeningFunnel]) {
         expect(other).toHaveBeenCalledTimes(1);
       }
       // It never went back to the page-level spinner on the way.
@@ -403,7 +488,7 @@ describe('DashboardPage', () => {
 
       expect(await within(panel).findByText('Screening ready for review')).toBeInTheDocument();
       expect(listNotificationIntents).toHaveBeenCalledTimes(2);
-      for (const other of [getMe, listCandidates, getCandidatesSummary, getPhoneCalendar]) {
+      for (const other of [listCandidates, getCandidatesSummary, getPhoneCalendar]) {
         expect(other).toHaveBeenCalledTimes(1);
       }
     });
@@ -423,7 +508,7 @@ describe('DashboardPage', () => {
       expect(await within(panel).findByRole('list', { name: 'Next phone appointments' })).toHaveTextContent('Jane Doe');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(getPhoneCalendar).toHaveBeenCalledTimes(2);
-      for (const other of [getMe, listCandidates, getCandidatesSummary, listNotificationIntents, getScreeningFunnel]) {
+      for (const other of [listCandidates, getCandidatesSummary, listNotificationIntents, getScreeningFunnel]) {
         expect(other).toHaveBeenCalledTimes(1);
       }
       // It never left the page for the loading panel on the way.
@@ -459,34 +544,9 @@ describe('DashboardPage', () => {
       });
     });
 
-    it('a failed /api/me is still the full page: without identity nothing can be gated', async () => {
-      getMe.mockRejectedValueOnce(LIST_503);
-      renderDashboard();
-
-      const alert = await screen.findByRole('alert');
-      expect(alert).toHaveTextContent(API_ERROR_COPY.service_unavailable);
-      expect(document.body).not.toHaveTextContent('service_unavailable');
-      expect(screen.queryByRole('heading', { name: 'Dashboard' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('region', { name: 'Assessments' })).not.toBeInTheDocument();
-      // A role-gated read was never attempted without a role.
-      expect(listNotificationIntents).not.toHaveBeenCalled();
-      expect(getPhoneCalendar).not.toHaveBeenCalled();
-
-      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
-
-      expect(await screen.findByRole('heading', { name: 'Dashboard', level: 1 })).toBeInTheDocument();
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-      expect(getMe).toHaveBeenCalledTimes(2);
-      await expectTheOtherPanelsKeepTheirData();
-    });
-
-    it('shows one full-page error, not two, when /api/me and the list both fail', async () => {
-      getMe.mockRejectedValueOnce(LIST_503);
-      listCandidates.mockRejectedValueOnce(LIST_503);
-      renderDashboard();
-      expect(await screen.findAllByRole('alert')).toHaveLength(1);
-      expect(screen.queryByRole('heading', { name: 'Dashboard' })).not.toBeInTheDocument();
-    });
+    // M045 S8: a failed /api/me no longer reaches this page. The sign-in check answers it before any
+    // page renders: `ProtectedRoute` shows "We couldn't check your access." with a Retry (or sends a
+    // denial to /unauthorized), and nothing of this page is drawn. ProtectedRoute.test.tsx covers it.
 
     it('never lets a slow, stale list failure overwrite a newer answer', async () => {
       let rejectFirst: (reason: unknown) => void = () => {};
@@ -536,7 +596,7 @@ describe('DashboardPage', () => {
   });
 
   it('renders KPI drill-down links for every stage (any role)', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
 
     const total = await screen.findByRole('link', { name: 'Candidates: 4' });
@@ -555,7 +615,7 @@ describe('DashboardPage', () => {
   });
 
   it('derives the stage bars (a captioned table) from candidate statuses', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     const table = await screen.findByRole('table', { name: 'Pipeline by stage data' });
     // Pipeline order, not size order, with the count and share on each row.
@@ -569,7 +629,7 @@ describe('DashboardPage', () => {
   });
 
   it('drills down when a KPI link is clicked (URL filter applied)', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     const link = await screen.findByRole('link', { name: /^Awaiting decision:/ });
     fireEvent.click(link);
@@ -577,7 +637,7 @@ describe('DashboardPage', () => {
   });
 
   it('exposes the funnel legend stages as navigable links', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     const legendLink = await screen.findByRole('link', {
       name: /New:.*View these candidates/i,
@@ -586,7 +646,7 @@ describe('DashboardPage', () => {
   });
 
   it('shows completion and the outcome drill-down links', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     // 1 decided (advanced) of 4 considered = 25%
     expect(await screen.findByText(/1 of 4 decided/i)).toBeInTheDocument();
@@ -611,7 +671,7 @@ describe('DashboardPage', () => {
     ];
 
     it('counts only live screening as "In screening" and badges the recent list', async () => {
-      getMe.mockResolvedValue(VIEWER_ME);
+      signedIn.me = VIEWER_ME;
       listCandidates.mockResolvedValue(PHONE_CANDIDATES);
       renderDashboard();
       const hero = await screen.findByRole('group', { name: 'Pipeline' });
@@ -624,7 +684,7 @@ describe('DashboardPage', () => {
     });
 
     it('says so when phone progress is unknown for some candidates, and not otherwise', async () => {
-      getMe.mockResolvedValue(VIEWER_ME);
+      signedIn.me = VIEWER_ME;
       listCandidates.mockResolvedValue([
         ...PHONE_CANDIDATES,
         { ...CANDIDATES[0], id: 'p9', name: 'Unknown Uma', status: 'queued', dial_count: null, phone_state: null },
@@ -640,7 +700,7 @@ describe('DashboardPage', () => {
     });
 
     it('draws "Abandoned: no answer" as its own drill-down stage', async () => {
-      getMe.mockResolvedValue(VIEWER_ME);
+      signedIn.me = VIEWER_ME;
       listCandidates.mockResolvedValue(PHONE_CANDIDATES);
       renderDashboard();
       const link = await screen.findByRole('link', {
@@ -650,7 +710,7 @@ describe('DashboardPage', () => {
     });
 
     it('drops ended-unreachable cycles from the completion denominator, keeps failed', async () => {
-      getMe.mockResolvedValue(VIEWER_ME);
+      signedIn.me = VIEWER_ME;
       listCandidates.mockResolvedValue(PHONE_CANDIDATES);
       renderDashboard();
       // 8 loaded − Abe (no answer) − Otto (opted out) = 6; Fay (failed) stays
@@ -660,7 +720,7 @@ describe('DashboardPage', () => {
     });
 
     it('M013 S02: a dropped-before-screening cycle leaves "In screening", is its own stage, and stays considered', async () => {
-      getMe.mockResolvedValue(VIEWER_ME);
+      signedIn.me = VIEWER_ME;
       listCandidates.mockResolvedValue([
         // Newest first (the list API's order), so she is in the recent list.
         // The 0125 relabel leaves the candidate `screening`, never `queued`.
@@ -683,7 +743,7 @@ describe('DashboardPage', () => {
   });
 
   it('renders the average score linking to the assessed cohort', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     const link = await screen.findByRole('link', { name: /average assessment score 64/i });
     expect(link).toHaveAttribute('href', candidatesHref({ assessed: true }));
@@ -692,7 +752,7 @@ describe('DashboardPage', () => {
   });
 
   it('shows a truthful empty state when there is no average score', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     getCandidatesSummary.mockResolvedValue({
       assessed_count: 0,
       average_score: null,
@@ -704,7 +764,7 @@ describe('DashboardPage', () => {
   });
 
   it('renders the recommendation distribution with navigable segments', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     const table = await screen.findByRole('table', { name: 'Recommendation distribution data' });
     expect(within(table).getByRole('rowheader', { name: /Select/ })).toBeInTheDocument();
@@ -721,7 +781,7 @@ describe('DashboardPage', () => {
   });
 
   it('renders a candidate intake trend from created_at', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     expect(
       await screen.findByRole('table', { name: 'Candidates added per day data' }),
@@ -729,7 +789,7 @@ describe('DashboardPage', () => {
   });
 
   it('renders the prioritized work queue from intents joined to candidates', async () => {
-    getMe.mockResolvedValue(INTERVIEWER_ME);
+    signedIn.me = INTERVIEWER_ME;
     listNotificationIntents.mockResolvedValue({ intents: INTENTS });
     renderDashboard();
 
@@ -742,7 +802,7 @@ describe('DashboardPage', () => {
   });
 
   it('gates the work queue for viewers and never fetches intents', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     await screen.findByText('Recent candidates');
     expect(listNotificationIntents).not.toHaveBeenCalled();
@@ -761,7 +821,7 @@ describe('DashboardPage', () => {
   });
 
   it('handles a completely empty pipeline truthfully', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     listCandidates.mockResolvedValue([]);
     renderDashboard();
     expect(await screen.findByText('No candidates yet')).toBeInTheDocument();
@@ -769,7 +829,7 @@ describe('DashboardPage', () => {
   });
 
   it('leads with the four pipeline figures on one surface, in the order work happens', async () => {
-    getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderDashboard();
     const hero = await screen.findByRole('group', { name: 'Pipeline' });
     // Each name STARTS with the visible label (WCAG 2.5.3 label in name);
@@ -987,7 +1047,7 @@ describe('DashboardPage', () => {
   });
 
   it('has no axe violations on a populated interviewer view', async () => {
-    getMe.mockResolvedValue(INTERVIEWER_ME);
+    signedIn.me = INTERVIEWER_ME;
     listNotificationIntents.mockResolvedValue({ intents: INTENTS });
     const { container } = renderDashboard();
     await screen.findByText('Recent candidates');

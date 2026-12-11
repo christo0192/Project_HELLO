@@ -55,9 +55,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
-import { plainErrorText } from '../lib/api-error-copy';
+import { useAuthRole } from '../lib/auth';
 import type {
-  MeResponse,
   PhoneAppointmentCancelInput,
   PhoneCandidateAppointmentCreateInput,
   PhoneAppointmentPatchInput,
@@ -185,8 +184,8 @@ function otherAgentsHint(
 }
 
 export function PhoneCalendarPage() {
-  const [me, setMe] = useState<MeResponse | null>(null);
-  const [meError, setMeError] = useState<string | null>(null);
+  // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8).
+  const role = useAuthRole();
 
   const [data, setData] = useState<PhoneCalendarResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -274,20 +273,8 @@ export function PhoneCalendarPage() {
    */
   const view = searchParams.has('view') ? filters.view : narrow ? 'queue' : 'week';
 
-  const role = me?.role ?? null;
   const canRead = role === 'admin' || role === 'interviewer';
   const canWrite = role === 'admin';
-
-  const loadMe = useCallback(() => {
-    setMeError(null);
-    setMe(null);
-    api
-      .getMe()
-      .then(setMe)
-      .catch((e: ApiError) => setMeError(`We couldn't check your access. ${plainErrorText(e.message)}`));
-  }, []);
-
-  useEffect(loadMe, [loadMe]);
 
   const retryRoles = useCallback(() => {
     setRolesState({ status: 'loading' });
@@ -501,8 +488,8 @@ export function PhoneCalendarPage() {
 
   // ── Gates before any phone data is requested or rendered ────────────
 
-  if (meError) return <ErrorPanel message={meError} onRetry={loadMe} />;
-  if (!me) return <LoadingPanel label="Checking access…" />;
+  // Only outside a `ProtectedRoute`, which renders nothing until the role is known.
+  if (role === null) return <LoadingPanel label="Checking access…" />;
 
   if (!canRead) {
     return (

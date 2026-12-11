@@ -17,16 +17,19 @@ import { MemoryRouter } from 'react-router-dom';
 import { missionApi, apiFns } from '../components/mission-control/__tests__/apiMock';
 import { chartStubs } from '../components/mission-control/__tests__/renderHelpers';
 import { MissionControlPage } from './MissionControlPage';
+import { signedIn } from '../test/signed-in';
 
 vi.mock('../api', () => ({
   api: missionApi.api,
   ApiError: missionApi.ApiError,
 }));
 
-// The halt control re-checks the role itself (defence in depth), through the
-// auth context the real app provides.
+// M045 S8: the page reads who is asking from the sign-in check (`signedIn.me`), never a `getMe` of its
+// own. The halt control re-checks the role itself (defence in depth) through `useAuth`, kept apart here
+// (`authState`) so a test can make the two disagree.
 const authState = vi.hoisted(() => ({ role: 'admin' as 'admin' | 'interviewer' | 'viewer' | null }));
-vi.mock('../lib/auth', () => ({
+vi.mock('../lib/auth', async (importOriginal) => ({
+  ...(await import('../test/signed-in')).authModuleWith(await importOriginal()),
   useAuth: () => ({ role: authState.role }),
 }));
 
@@ -82,6 +85,7 @@ describe('MissionControlPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     chartStubs();
+    signedIn.me = ADMIN_ME;
     apiFns.getMe.mockResolvedValue(ADMIN_ME);
     apiFns.status.mockResolvedValue(OK_STATUS);
     apiFns.listAdminSessions.mockResolvedValue({ sessions: [] });
@@ -92,30 +96,30 @@ describe('MissionControlPage', () => {
     authState.role = 'admin';
   });
   afterEach(() => {
+    // M045 S8: neither the page nor any section asks who is asking.
+    expect(apiFns.getMe).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it('shows a loading state while checking access', () => {
-    apiFns.getMe.mockReturnValue(new Promise(() => {}));
+  // M045 S8: a failed access check no longer reaches this page: `ProtectedRoute` answers it before any
+  // page renders ("We couldn't check your access." with a Retry; ProtectedRoute.test.tsx).
+  it('shows its loading state, and calls nothing, while no role is known', () => {
+    signedIn.me = null;
     renderPage();
     expect(screen.getByText('Checking access…')).toBeInTheDocument();
+    expect(apiFns.status).not.toHaveBeenCalled();
+    expect(apiFns.getPhoneHealth).not.toHaveBeenCalled();
   });
 
-  it('shows an error state with retry when access cannot be checked', async () => {
-    apiFns.getMe.mockRejectedValue(new missionApi.ApiError('unauthorized', 403));
+  it('draws the sections at first paint for an admin, with no access check in front', () => {
     renderPage();
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /^We couldn't check your access\. Your session has ended/,
-    );
-    expect(screen.queryByText('unauthorized')).not.toBeInTheDocument();
-    apiFns.getMe.mockResolvedValue(ADMIN_ME);
-    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
-    expect(await screen.findByRole('tablist', { name: 'Mission Control sections' })).toBeInTheDocument();
+    expect(screen.queryByText('Checking access…')).not.toBeInTheDocument();
+    expect(screen.getByRole('tablist', { name: 'Mission Control sections' })).toBeInTheDocument();
   });
 
   it('gates non-admins with a truthful panel and makes ZERO admin API calls', async () => {
-    apiFns.getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderPage();
     expect(await screen.findByText('Admin access required')).toBeInTheDocument();
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
@@ -163,14 +167,13 @@ describe('MissionControlPage', () => {
       expect(apiFns.listAdminAudit).toHaveBeenCalledTimes(1);
     });
     // Unvisited sections do not mount, so their own loads never run.
-    expect(apiFns.getMe).toHaveBeenCalledTimes(1); // page gate only
 
     fireEvent.click(screen.getByRole('tab', { name: 'Access' }));
     expect(await screen.findByText('Access entries')).toBeInTheDocument();
     // AccessSection mounts and performs its own read (settle its mount effect
     // before asserting the exact counts, same passive-effect reason as above).
+    // Who is asking comes from the sign-in check: no /api/me (M045 S8).
     await waitFor(() => {
-      expect(apiFns.getMe).toHaveBeenCalledTimes(2);
       expect(apiFns.listAdminAllowlist).toHaveBeenCalledTimes(2);
     });
 
@@ -267,7 +270,7 @@ describe('MissionControlPage', () => {
   });
 
   it('never reads the stage catalogue for a non-admin', async () => {
-    apiFns.getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderPage();
     expect(await screen.findByText('Admin access required')).toBeInTheDocument();
     expect(apiFns.listAshbyStageCatalog).not.toHaveBeenCalled();
@@ -310,6 +313,7 @@ describe('Mission Control header', () => {
     vi.clearAllMocks();
     chartStubs();
     authState.role = 'admin';
+    signedIn.me = ADMIN_ME;
     apiFns.getMe.mockResolvedValue(ADMIN_ME);
     apiFns.status.mockResolvedValue(OK_STATUS);
     apiFns.listAdminSessions.mockResolvedValue({ sessions: [] });
@@ -318,7 +322,10 @@ describe('Mission Control header', () => {
     apiFns.listAdminAudit.mockResolvedValue({ audit: [] });
     apiFns.getPhoneHealth.mockResolvedValue(LIVE_HEALTH);
   });
-  afterEach(() => { vi.clearAllMocks(); });
+  afterEach(() => {
+    expect(apiFns.getMe).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+  });
 
   const renderAdmin = () =>
     render(
@@ -371,14 +378,14 @@ describe('Mission Control header', () => {
   });
 
   it('is NOT shown to a non-admin, who still sees the truthful gate', async () => {
-    apiFns.getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderAdmin();
     expect(await screen.findByText(/Admin access required/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /calling/i })).toBeNull();
     expect(apiFns.getPhoneHealth).not.toHaveBeenCalled();
   });
 
-  it('is not rendered when the auth context disagrees with /me (defence in depth)', async () => {
+  it("is not rendered when the halt control's own role check says not admin (defence in depth)", async () => {
     authState.role = 'interviewer';
     renderAdmin();
     await screen.findByRole('tablist', { name: 'Mission Control sections' });

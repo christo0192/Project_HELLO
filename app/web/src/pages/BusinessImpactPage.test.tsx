@@ -19,8 +19,14 @@ const fetchCandidates = vi.hoisted(() => vi.fn());
 
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api-client')>('../lib/api-client');
+  // `getMe` is kept so a call would be seen: the page must never make it (M045 S8, see `afterEach`).
   return { api: { getMe: (...args: unknown[]) => getMe(...args) }, ApiError: actual.ApiError };
 });
+
+// M045 S8: who is asking comes from the sign-in check, never a read of the page's own.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
 
 vi.mock('../lib/impact', async () => {
   const actual = await vi.importActual<typeof import('../lib/impact')>('../lib/impact');
@@ -32,6 +38,7 @@ vi.mock('../lib/impact', async () => {
 });
 
 import { BusinessImpactPage } from './BusinessImpactPage';
+import { signedIn } from '../test/signed-in';
 
 const ME = (role: 'admin' | 'interviewer' | 'viewer') => ({ userId: 'u-1', email: 'reader@example.com', role, active: true });
 
@@ -62,6 +69,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-09-16T06:30:00.000Z'));
   stubMatchMedia(false, '(max-width: 639px)');
+  signedIn.me = ME('admin');
   getMe.mockResolvedValue(ME('admin'));
   fetchSummary.mockResolvedValue(impactSummary());
   fetchCandidates.mockResolvedValue(candidatesPage());
@@ -69,13 +77,14 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  expect(getMe).not.toHaveBeenCalled();
 });
 
 const sectionNamed = (name: string | RegExp) => screen.getByRole('region', { name });
 
 describe('who sees it', () => {
   it('shows a viewer a truthful panel and never asks the impact API anything', async () => {
-    getMe.mockResolvedValue(ME('viewer'));
+    signedIn.me = ME('viewer');
     renderPage();
     expect(await screen.findByText('Not available to your role')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Business impact' })).toBeInTheDocument();
@@ -83,19 +92,23 @@ describe('who sees it', () => {
   });
 
   it.each(['admin', 'interviewer'] as const)('reads the summary for an %s', async (role) => {
-    getMe.mockResolvedValue(ME(role));
+    signedIn.me = ME(role);
     renderPage();
+    // M045 S8: the summary read starts at mount, with no access check of the page's own in front of it.
+    expect(fetchSummary).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Checking access…')).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'The pipeline' })).toBeInTheDocument();
     expect(fetchSummary).toHaveBeenCalledTimes(1);
   });
 
-  it('says so when the access check fails, and checks again on Retry', async () => {
-    getMe.mockRejectedValueOnce(new ApiError('Could not reach the server.', 0));
+  // M045 S8: a failed access check no longer reaches this page: `ProtectedRoute` answers it before any
+  // page renders ("We couldn't check your access." with a Retry; ProtectedRoute.test.tsx). Outside that
+  // guard, with no role known, the page shows its loading state and reads nothing.
+  it('reads nothing and shows its loading state while no role is known', () => {
+    signedIn.me = null;
     renderPage();
-    expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't check your access.");
+    expect(screen.getByText('Checking access…')).toBeInTheDocument();
     expect(fetchSummary).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('heading', { name: 'The pipeline' })).toBeInTheDocument();
   });
 });
 

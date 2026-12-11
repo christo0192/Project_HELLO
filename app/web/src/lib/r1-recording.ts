@@ -360,6 +360,43 @@ export function r1RecordingStateCopy(summary: R1RecordingSummary | null | undefi
   }
 }
 
+/* ── The stored Google Meet video (M044, 0174) ────────────────────── */
+
+/**
+ * What the stored Meet video shows, by the API's closed content word (0174 `chk_r1_meet_video_content`).
+ * `mixed_single` is the call's own file when at most one participant had a camera video: without a
+ * participant map that one person is assumed, not known, to be the candidate, and a camera-off
+ * participant's name card can still be in the picture, so it says how many, never who. The two composite
+ * words are files built of the candidate alone. `mixed_multi` is the whole call: either the owner's setting keeps it, or the candidate-only file could
+ * not be made and the call's own file was stored instead. That fallback is also taken when the call could
+ * not be classified at all, so other people MAY appear: never "do appear". A Map, so a word such as
+ * `constructor` is just unknown.
+ */
+const MEET_VIDEO_SHOWS: ReadonlyMap<string, string> = new Map([
+  ['mixed_single', 'Only one person was on camera in this call.'],
+  ['composite_source', 'This video shows the candidate only.'],
+  ['composite_360', 'This video shows the candidate only, at lower quality.'],
+  [
+    'mixed_multi',
+    'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made.',
+  ],
+]);
+
+/**
+ * One plain line about the stored Meet video for the Recording tab, or null to show nothing (every
+ * interview before 0174, whose summary carries no content word, and any word this build does not know:
+ * it never guesses what the picture shows). Only while the Meet video is the one that plays.
+ *
+ * The stored size is never said here. Every stored file is 1280x720, the one built from the 360p parts
+ * included, so on its own it says nothing about quality; the Integrity tab says it beside the source size.
+ */
+export function meetVideoLine(summary: R1RecordingSummary | null | undefined): string | null {
+  if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) return null;
+  if (summary.meet_video !== 'ready' || summary.has_video === false || !isPlayableState(viewState(summary))) return null;
+  const content = summary.meet_video_content;
+  return typeof content === 'string' ? (MEET_VIDEO_SHOWS.get(content) ?? null) : null;
+}
+
 /* ── Errors ───────────────────────────────────────────────────────── */
 
 const GENERIC_ERROR = 'Could not load the recording. Try again.';
