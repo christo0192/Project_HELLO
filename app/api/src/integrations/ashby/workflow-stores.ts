@@ -37,6 +37,8 @@ import { parseEvidenceGrade, readAssessmentEvidenceGrade } from '../../lib/score
 import { toCandidateColumns } from '../../lib/candidate-phone.js';
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../../lib/id-batches.js';
 import { recommendationTagsEnabled } from './recommendation-tags.js';
+// M045 S3: wake the operation pass after an operation row is written.
+import { wake } from '../../lib/wake-bus.js';
 
 /**
  * The assessment columns BOTH scorecard build sites read. One list, so the
@@ -274,6 +276,7 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
         p_actor_id: actorId,
       });
       if (error) throw new Error('ashby_operation_enqueue_error');
+      wake('ashby:operation');
       return { status: statusOf(data), id: (data as { id?: string } | null)?.id };
     },
     async completeOperation(id, leaseToken, externalAnchor, marker): Promise<'ok' | 'not_owned'> {
@@ -744,6 +747,7 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
         p_now: new Date().toISOString(),
       });
       if (result.error) throw new Error('ashby_scorecard_enqueue_error');
+      wake('ashby:operation');
       return { status: statusOf(result.data) };
     },
     async enqueueRecommendationTag(applicationLinkId, sessionId): Promise<{ status: string }> {
@@ -759,6 +763,7 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
         p_now: new Date().toISOString(),
       });
       if (error) throw new Error('ashby_recommendation_tag_enqueue_error');
+      wake('ashby:operation');
       return { status: statusOf(data) };
     },
   };

@@ -52,6 +52,7 @@ import {
   phoneIngressHealth,
   type PhoneIngressHealth,
 } from '../integrations/livekit-phone/ingress.js';
+import { wake } from '../lib/wake-bus.js';
 
 /** Transport ceiling. The SEMANTIC bound is `PHONE_WEBHOOK_MAX_BYTES`. */
 const TRANSPORT_BODY_LIMIT = '1mb';
@@ -167,7 +168,15 @@ export function createPhoneWebhookRouter(deps: PhoneWebhookRouterDeps = {}): Rou
         }
 
         if (outcome.httpStatus === 200) {
-          return res.status(200).json({ ok: true, status: outcome.code });
+          res.status(200).json({ ok: true, status: outcome.code });
+          // M045 S3: a recorded LiveKit verdict can end an attempt (free a
+          // fleet slot) or need finalizing. After the answer; synchronous,
+          // never throws, a no-op unless LOOP_WAKE_MODE=on.
+          if (outcome.recorded && outcome.code === 'applied') {
+            wake('phone:due');
+            wake('phone:finalize');
+          }
+          return;
         }
         return res.status(outcome.httpStatus).json({ ok: false, error: outcome.code });
       } catch {
