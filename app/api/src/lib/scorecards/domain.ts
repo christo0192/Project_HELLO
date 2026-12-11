@@ -420,9 +420,9 @@ export function weightedScoreToOverall(score: number | null, scaleMax: number = 
   return Math.round(((score - SCORE_MIN) / (scaleMax - SCORE_MIN)) * 100);
 }
 
-/** Lowest 0–100 overall that is an `advance` (HIKU "Select"). */
+/** Lowest 0–100 overall that is an `advance` (HELLO "Select"). */
 export const RECOMMENDATION_ADVANCE_MIN = 65 as const;
-/** Lowest 0–100 overall that is a `hold` (HIKU "Borderline"); below it is `reject`. */
+/** Lowest 0–100 overall that is a `hold` (HELLO "Borderline"); below it is `reject`. */
 export const RECOMMENDATION_HOLD_MIN = 45 as const;
 
 export function recommendationForOverall(overall: number | null): 'advance' | 'hold' | 'reject' | 'human_review' {
