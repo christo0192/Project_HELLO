@@ -135,6 +135,20 @@ import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
 import { VerdictMark } from "../components/session/VerdictMark";
 import { CandidateFiltersButton } from "../components/talent/CandidateFiltersPanel";
+import type { RubricGroupProps } from "../components/talent/CandidateFiltersPanel";
+import {
+  formatWeightPct,
+  offeredRubricMetrics,
+  pruneRubricSelection,
+  removeRubricMetric,
+  rowsCarryRubric,
+  rubricChipLabel,
+  rubricLevelCounts,
+  rubricScoredCount,
+  toggleRubricLevel,
+  type RubricLevel,
+  type RubricSelection,
+} from "../components/talent/rubricFilter";
 import {
   STATUS_STAGE_GROUPS,
   offeredStatuses,
@@ -392,6 +406,8 @@ export function CandidatesPage() {
   ): URLSearchParams => {
     const current = parseCandidateFilters(base);
     const next = { ...current, ...(typeof change === "function" ? change(current) : change) };
+    // 0183: the rubric ticks belong to the job's agent, so another job (or none) clears them.
+    if (next.jobId !== current.jobId) next.rubric = [];
     return applyCandidateListView(buildCandidateSearch(next), { ...parseCandidateListView(base), page: 1 });
   };
 
@@ -642,7 +658,7 @@ export function CandidatesPage() {
   // the panel holds. The "Active filters" line's Clear all still clears every filter, as before.
   const filterRowRef = useRef<HTMLDivElement>(null);
   const clearPanelFilters = useCallback(
-    () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [] }),
+    () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [] }),
     [applyFilters],
   );
 
@@ -766,6 +782,50 @@ export function CandidatesPage() {
     return jobId ? rawCandidates.filter((c) => c.ashby_job_id === jobId) : rawCandidates;
   }, [rawCandidates, jobId]);
 
+  /**
+   * THE RUBRIC FILTER (0183, owner-approved picture "Variant A, pick a job first"). Offered only when the
+   * API sent both halves (every loaded row carries `rubric`, every job carries `rubric_metrics`) and the
+   * job dropdown is in use; then, with no job chosen, a quiet line, and with a job whose agent has a
+   * rubric, that agent's metrics. Its ticks are read against that agent alone (rubricFilter.ts). A tick
+   * the chosen job cannot offer (an old link, another job's key, or no rubric data at all) is dropped
+   * from the URL once that is known, by REPLACE, like an unusable job.
+   */
+  const rubricSupported =
+    jobMode && rawCandidates !== null && rowsCarryRubric(rawCandidates) && jobs.every((job) => Array.isArray(job.rubric_metrics));
+  const rubricJob = selectedJob ? jobs.find((job) => job.id === selectedJob.id) : undefined;
+  const rubricRoleId = rubricSupported && rubricJob?.role_id && (rubricJob.rubric_metrics?.length ?? 0) > 0 ? rubricJob.role_id : null;
+  const rubricMetrics = useMemo(
+    () => (rubricRoleId && rubricJob?.rubric_metrics ? offeredRubricMetrics(rubricJob.rubric_metrics, jobScoped ?? [], rubricRoleId, filters.rubric ?? []) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rubricRoleId, rubricJob, jobScoped, filterKey],
+  );
+  const rubric: RubricSelection = useMemo(
+    () => (rubricRoleId ? pruneRubricSelection(filters.rubric ?? [], rubricMetrics) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rubricRoleId, rubricMetrics, filterKey],
+  );
+  const rubricSettled = jobsSettled && rawCandidates !== null && !awaitingJobs;
+  const dropUnusableRubric = rubricSettled && (filters.rubric?.length ?? 0) !== rubric.length;
+  useEffect(() => {
+    if (!dropUnusableRubric) return;
+    writeSearch((base) => withFilters(base, { rubric }), { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dropUnusableRubric, filterKey, writeSearch]);
+  const toggleRubric = useCallback(
+    (key: string, level: RubricLevel) =>
+      applyFilters((current) => ({
+        rubric: toggleRubricLevel(current.rubric ?? [], key, level, rubricMetrics.map((m) => m.key)),
+      })),
+    [applyFilters, rubricMetrics],
+  );
+  const removeRubric = useCallback(
+    (key: string) => applyFilters((current) => ({ rubric: removeRubricMetric(current.rubric ?? [], key) })),
+    [applyFilters],
+  );
+  /** The filters as they apply: the rubric ticks the chosen job can offer, and no others. */
+  const appliedFilters: CandidateFilters = { ...filters, rubric };
+  const rubricContext = { jobRoleId: rubricRoleId };
+
   /** Roles in the scope: feeds the Pipeline-by-role panel (a role-level funnel). */
   const scopedRoles = useMemo(
     () => (jobState && roleStatusesAvailable ? roles.filter((r) => roleMatchesJobState(r, jobState)) : roles),
@@ -834,10 +894,10 @@ export function CandidatesPage() {
   const visible = useMemo(
     () =>
       (candidates ?? []).filter(
-        (c) => matchesCandidateFilters(c, { ...filters, review }) && matchesCandidateSearch(c, filters.query),
+        (c) => matchesCandidateFilters(c, { ...appliedFilters, review }, rubricContext) && matchesCandidateSearch(c, filters.query),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [candidates, filterKey, review],
+    [candidates, filterKey, review, rubric, rubricRoleId],
   );
   /**
    * Per-choice counts for the review control: over the rows every OTHER filter and the search let through,
@@ -846,7 +906,7 @@ export function CandidatesPage() {
   const reviewCounts = useMemo(() => {
     if (!reviewAvailable || !candidates) return null;
     const base = candidates.filter(
-      (c) => matchesCandidateFilters(c, { ...filters, review: null }) && matchesCandidateSearch(c, filters.query),
+      (c) => matchesCandidateFilters(c, { ...appliedFilters, review: null }, rubricContext) && matchesCandidateSearch(c, filters.query),
     );
     return {
       all: base.length,
@@ -854,7 +914,7 @@ export function CandidatesPage() {
       reviewed: base.filter((c) => c.review_state === "reviewed").length,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, filterKey, reviewAvailable]);
+  }, [candidates, filterKey, reviewAvailable, rubric, rubricRoleId]);
 
   /**
    * Phone is searchable only where the payload carries it: the list API nulls
@@ -988,9 +1048,9 @@ export function CandidatesPage() {
 
   // From the EFFECTIVE scope and job, so an unusable `?ashby=` or `?job=` never
   // leaves a chip-less row.
-  const active = hasActiveFilters({ ...filters, jobState, jobId, review });
+  const active = hasActiveFilters({ ...appliedFilters, jobState, jobId, review });
   /** Active filters other than the Ashby scope, which re-bases the figures instead of narrowing them. */
-  const narrowed = hasActiveFilters({ ...filters, jobState: null, jobId, review });
+  const narrowed = hasActiveFilters({ ...appliedFilters, jobState: null, jobId, review });
   const jobStateLabel = jobState === "active" ? "Active" : jobState === "paused" ? "Paused" : null;
   const roleTitle = roles.find((r) => r.id === roleId)?.title;
   /** The job's name stands where the role title stood (the loaded cohort's name). */
@@ -1062,6 +1122,29 @@ export function CandidatesPage() {
     () => (candidates ?? []).filter((c) => Boolean(c.latest_recommendation)).length,
     [candidates],
   );
+
+  /** The Rubric group (0183): counts over the same loaded set as every other count in the panel. */
+  const rubricGroup = useMemo<RubricGroupProps | null>(() => {
+    if (!rubricSupported) return null;
+    if (!selectedJob) return { agent: null, metrics: [], scoredTotal: 0, onToggle: toggleRubric };
+    if (!rubricRoleId) return null;
+    const role = roleById.get(rubricRoleId);
+    const agent = role?.agent_name?.trim() || role?.title?.trim() || selectedJob.label;
+    const keys = rubricMetrics.map((m) => m.key);
+    const counts = rubricLevelCounts(candidates ?? [], keys, rubricRoleId);
+    return {
+      agent,
+      metrics: rubricMetrics.map((m) => ({
+        key: m.key,
+        name: m.name,
+        weight: formatWeightPct(m.weight_pct),
+        counts: counts.get(m.key) ?? [0, 0, 0, 0],
+        selected: rubric.find((c) => c.key === m.key)?.levels ?? [],
+      })),
+      scoredTotal: rubricScoredCount(candidates ?? [], rubricRoleId),
+      onToggle: toggleRubric,
+    };
+  }, [rubricSupported, selectedJob, rubricRoleId, roleById, rubricMetrics, candidates, rubric, toggleRubric]);
 
   // The facet is only meaningful where the signal exists. A deep link keeps
   // it visible so its own toggles stay reachable and removable.
@@ -1255,7 +1338,7 @@ export function CandidatesPage() {
             <CandidateFiltersButton
               rowRef={filterRowRef}
               syncToken={location}
-              activeCount={panelFilterCount(filters)}
+              activeCount={panelFilterCount(appliedFilters)}
               onClearAll={clearPanelFilters}
               stage={STATUS_STAGE_GROUPS.map((group) => ({
                 id: group.id,
@@ -1300,6 +1383,7 @@ export function CandidatesPage() {
                 selected: filters.resumeReview,
                 onToggle: toggleResumeReview,
               } : null}
+              rubric={rubricGroup}
             />
           </div>
         )}
@@ -1359,6 +1443,14 @@ export function CandidatesPage() {
                 key={r}
                 label={`Rec: ${recommendationLabel(r)}`}
                 onRemove={() => removeRecommendation(r)}
+              />
+            ))}
+            {rubric.map((choice) => (
+              <FilterChip
+                keepFocus={keepFocus}
+                key={`rubric-${choice.key}`}
+                label={rubricChipLabel(rubricMetrics.find((m) => m.key === choice.key)?.name ?? choice.key, choice.levels)}
+                onRemove={() => removeRubric(choice.key)}
               />
             ))}
             {filters.intakeType.map((t) => (

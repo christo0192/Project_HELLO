@@ -174,6 +174,27 @@ export interface CandidateAshbyJob {
   status: 'enabled' | 'paused' | 'drift';
   /** The HELLO role the job screens for; null for an AI Interview mapping. */
   role_id: string | null;
+  /**
+   * Rubric filter (0183): the metrics the job's agent rates, the active scorecard's first in display
+   * order, then retired ones. Empty for a role-less job. ABSENT on an older API or a failed read.
+   */
+  rubric_metrics?: RubricMetric[];
+}
+
+/** One rubric metric a job's agent rates (`GET /api/candidates/ashby-jobs`, 0183). */
+export interface RubricMetric {
+  key: string;
+  name: string;
+  /** Percent of the scorecard. */
+  weight_pct: number;
+  /** Only an older version of the agent's scorecard has it. */
+  retired: boolean;
+}
+
+/** A candidate's latest phone scorecard as the rubric filter reads it (0183). */
+export interface CandidateRubric {
+  role_id: string;
+  scores: Record<string, 1 | 2 | 3 | 4 | null>;
 }
 
 export interface Role {
@@ -462,6 +483,14 @@ export interface Candidate {
   review_state?: ReviewState | null;
   reviewed_at?: string | null;
   reviewed_by?: string | null;
+  /**
+   * Rubric filter (0183, list only): the per-metric ratings (1..4, null = not enough evidence) of the
+   * SAME phone scorecard the row's recommendation comes from, and the role (agent) whose rubric scored
+   * them. null: no four-level role scorecard (an older or legacy screening, or none yet), or a
+   * decision-use block. ABSENT on an API that predates it, or when the ratings could not be read: the
+   * rubric filter is then not shown at all.
+   */
+  rubric?: CandidateRubric | null;
   /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.
