@@ -61,6 +61,8 @@ import { ExportReportButton } from "../components/talent/ExportReportButton";
 import { PhoneReviewMark } from "../components/review/PhoneReviewMark";
 import { sessionsCarryReviewMark } from "../lib/review-marks";
 import { nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark } from "../lib/review-queue";
+import { listQueryFrom, useServerCandidateListMode } from "../lib/candidate-list-server";
+import { CandidateServerNextNotReviewed } from "../components/review/ServerNextNotReviewed";
 import { NextNotReviewed } from "../components/review/NextNotReviewed";
 import { headlineCallFacts } from "../components/talent/sessionLegs";
 import { latestScreeningAssessment } from "../lib/latest-screening-assessment";
@@ -196,6 +198,8 @@ export function CandidateDetailPage() {
   // M039: a shared viewer (organisation account, no app role) reads this page: the Phone screening and R1
   // interview tabs only, no write control, no link out of the candidate page and the R1 review.
   const shared = useIsSharedViewer();
+  // M045 S11: "Next not reviewed" asks the server when the list handed over its query (server mode).
+  const serverListMode = useServerCandidateListMode();
   // The tab a bare link lands on, decided ONCE per load. Re-deciding on a
   // silent refresh would yank the reader from Profile to Phone screening the
   // moment a live call finishes under them.
@@ -533,6 +537,10 @@ export function CandidateDetailPage() {
   const nextReviewId = reviewQueue ? nextNotReviewed(reviewQueue, candidate.id) : null;
   const othersLeft = reviewQueue ? othersNotReviewed(reviewQueue, candidate.id) : { count: 0, atLeast: false };
   const listState = { listSearch: typeof listSearch === "string" ? listSearch : undefined, reviewQueue };
+  // Server mode (design 3d): the list handed over its query, not its ids. A history entry that still
+  // holds the id lists (pull request 551's shape) keeps the walk above; with neither there is no link, as before.
+  const handedListQuery = shared || handedQueue ? null : listQueryFrom(location.state);
+  const serverWalk = serverListMode && handedListQuery !== null && marksShown;
 
   // `type-dense`: every text on this page one step down the type scale (index.css), owner 2026-12-08.
   // The 80% look (owner, 2026-12-08) now comes from the shell the page sits in (`.app-scale-80`, index.css,
@@ -583,6 +591,15 @@ export function CandidateDetailPage() {
                 others={othersLeft.count}
                 othersAtLeast={othersLeft.atLeast}
                 currentOpen={reviewQueue.open.includes(candidate.id)}
+                list={{ to: backToList }}
+              />
+            )}
+            {tab === "phone" && serverWalk && handedListQuery !== null && (
+              <CandidateServerNextNotReviewed
+                listQuery={handedListQuery}
+                listSearch={typeof listSearch === "string" ? listSearch : undefined}
+                currentId={candidate.id}
+                refreshKey={`${currentReviewable}:${currentReviewed}`}
                 list={{ to: backToList }}
               />
             )}

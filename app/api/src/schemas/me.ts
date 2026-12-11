@@ -20,4 +20,10 @@ export interface MeResponse {
    * `viewer`, limited to the shared candidate and R1 review pages); `staff` for everyone else.
    */
   principal: 'staff' | 'shared_viewer';
+  /**
+   * M045 S10: present (true) only while CANDIDATE_LIST_MODE=server for a staff principal; the web then
+   * reads the Candidates list, its counts, the Dashboard numbers and the booking pick from the server.
+   * Absent means the legacy list.
+   */
+  serverCandidateList?: true;
 }

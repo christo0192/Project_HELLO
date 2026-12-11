@@ -25,7 +25,7 @@
  * A builder method this double does not model is recorded in `unsupported`
  * and throws, so a route can never pass a test because a filter was silently
  * ignored. An embed spelled `candidates!inner(...)` joins on `candidate_id` and
- * drops a row with no match. A REVERSE embed (a child table keyed to this row,
+ * drops a row with no match; `candidates(...)` without `!inner` keeps the row with null. A REVERSE embed (a child table keyed to this row,
  * `REVERSE_EMBEDS`: `r1_review_marks(...)`) attaches the child row or null, and
  * with `!inner` drops a row with none; `.is('r1_review_marks', null)` then keeps
  * the rows with no child, as PostgREST's null filter on an embed does, dotted columns (`candidates.owner_id`) filter on
@@ -316,6 +316,7 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
     const filters: Array<(r: Row) => boolean> = [];
     const orderSpecs: Array<{ column: string; ascending: boolean; nullsFirst?: boolean }> = [];
     const innerEmbeds: string[] = [];
+    const outerEmbeds: string[] = [];
     const reverseEmbeds: Array<{ name: string; inner: boolean }> = [];
     let single: 'single' | 'maybeSingle' | null = null;
     let countRequested = false;
@@ -337,6 +338,8 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
       for (const embed of (columns ?? '').matchAll(/(\w+)(!inner)?\(/g)) {
         if (embed[1] in REVERSE_EMBEDS) reverseEmbeds.push({ name: embed[1], inner: embed[2] !== undefined });
         else if (embed[2] !== undefined) innerEmbeds.push(embed[1]);
+        // A forward embed of `candidates` without `!inner` (M045 S10): a left join, the row kept with null.
+        else if (embed[1] === 'candidates') outerEmbeds.push(embed[1]);
       }
     });
     b.eq = chain((column: string, value: unknown) => {
@@ -445,6 +448,12 @@ export function createScaleDb(options: ScaleDbOptions = {}): ScaleDb {
         const byId = new Map((engine.tables[embed] ?? []).map((row) => [row.id, row]));
         const key = `${embed.replace(/s$/, '')}_id`;
         joined = joined.flatMap((row) => (byId.has(row[key]) ? [{ ...row, [embed]: byId.get(row[key]) }] : []));
+      }
+      // A forward embed without `!inner`: the parent row, or null.
+      for (const embed of outerEmbeds) {
+        const byId = new Map((engine.tables[embed] ?? []).map((row) => [row.id, row]));
+        const key = `${embed.replace(/s$/, '')}_id`;
+        joined = joined.map((row) => ({ ...row, [embed]: byId.get(row[key]) ?? null }));
       }
       // The reverse embeds: the child keyed to this row's id, or null; `!inner` drops a row with none.
       for (const { name, inner } of reverseEmbeds) {

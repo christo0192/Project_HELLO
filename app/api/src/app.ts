@@ -24,6 +24,7 @@ import { notesRouter } from './routes/notes.js';
 import { reviewMarksRouter } from './routes/review-marks.js';
 import { candidateConsentRouter } from './routes/candidate-consent.js';
 import { notificationsRouter } from './routes/notifications.js';
+import { dashboardRouter } from './routes/dashboard.js';
 import { exportRouter } from './routes/export.js';
 import { appealsRouter } from './routes/appeals.js';
 import { ashbyWebhookRouter } from './routes/ashby-webhook.js';
@@ -592,6 +593,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   }));
   app.use('/api/candidate-consent', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'candidate-consent:', useUserKey: true }));
   app.use('/api/notifications', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'notifications:', useUserKey: true }));
+  // M045 S10: the Dashboard's numbers in one read (404 unless CANDIDATE_LIST_MODE=server).
+  app.use('/api/dashboard', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'dashboard:', useUserKey: true }));
   app.use('/api/export', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'export:', useUserKey: true }));
   app.use('/api/appeals', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'appeals:', useUserKey: true }));
   // Ashby Mission Control (recruiter/admin-authenticated; distinct from the
@@ -688,6 +691,7 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/scorecards', scorecardsRouter);
   app.use('/api/candidate-consent', candidateConsentRouter);
   app.use('/api/notifications', notificationsRouter);
+  app.use('/api/dashboard', dashboardRouter);
   app.use('/api/export', exportRouter);
   app.use('/api/appeals', appealsRouter);
   app.use('/api/integrations/ashby/mission-control', ashbyMissionControlRouter);

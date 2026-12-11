@@ -153,6 +153,7 @@ import {
   type RubricSelection,
 } from "../components/talent/rubricFilter";
 import {
+  CANDIDATE_STATUS_ORDER,
   STATUS_STAGE_GROUPS,
   offeredStatuses,
   panelFilterCount,
@@ -164,6 +165,15 @@ import { reviewQueueOf, type ReviewQueue } from "../lib/review-queue";
 import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
 import type { ReviewFilter } from "../lib/review-marks";
 import { useAuthUserId } from "../lib/auth";
+import type { PageSize, PaginationState } from "../components/design/Pagination";
+import {
+  LIST_OFFSET_CAP,
+  listQueryForState,
+  serverFilterParams,
+  useServerCandidateListMode,
+  useUnsupportedListQuery,
+} from "../lib/candidate-list-server";
+import { useServerCandidateList } from "../lib/useServerCandidateList";
 
 /**
  * This bar takes verdict colour: Reject is closed, never crimson. A row's own verdict
@@ -311,17 +321,17 @@ function NextActionCell({
   candidateName,
   status,
   next,
-  listSearch,
-  reviewQueue,
+  linkState,
 }: {
   candidateId: string;
   candidateName: string;
   status: string | null | undefined;
   next: { label: string; emphasis: boolean };
-  /** The list's address, so the record's Back link can return to it. */
-  listSearch: string;
-  /** The list's order and its not-reviewed rows, for the record's "Next not reviewed". */
-  reviewQueue: ReviewQueue | null;
+  /**
+   * Router state for the record: the list's address (so its Back link can return to it) and, for its
+   * "Next not reviewed", the list's order and not-reviewed rows (legacy) or the list's query (server).
+   */
+  linkState: { listSearch: string; reviewQueue?: ReviewQueue | null; listQuery?: string };
 }) {
   if (next.emphasis) {
     // `status` is the DISPLAY key (candidateStatusKey), the same one the
@@ -330,7 +340,7 @@ function NextActionCell({
     return (
       <Link
         to={`/candidates/${candidateId}${isReview ? "?tab=phone" : ""}`}
-        state={{ listSearch, reviewQueue }}
+        state={linkState}
         // The compact size with a 36px floor (`min-h-9`, the design
         // system's control minimum): the md size's wider padding alone would
         // push this column, and so the table, past its panel.
@@ -358,6 +368,17 @@ export function CandidatesPage() {
   const filterKey = buildCandidateSearch(filters).toString();
   const { roleId, jobId: urlJobId } = filters;
   const view = parseCandidateListView(searchParams);
+  /**
+   * M045 S11: the server-side list (design 3d), when `/api/me` says the API runs it and this tab has
+   * not fallen back to the legacy list. Every legacy code path below stays as it was; where a value
+   * comes from the server instead, its declaration says so.
+   */
+  const serverSession = useServerCandidateListMode();
+  /**
+   * A query the server answered 422 `unsupported_filter` for (a filter it cannot apply yet) is shown
+   * from the legacy list, that query only: the next one asks the server again.
+   */
+  const serverUnsupported = useUnsupportedListQuery(filterKey);
   /**
    * EVERY WRITE TO THE URL GOES THROUGH `writeSearch`, and builds on the URL last asked for.
    *
@@ -438,10 +459,10 @@ export function CandidatesPage() {
     const t = window.setTimeout(() => {
       committed.current = next;
       writeSearch((base) => withFilters(base, { query: next }), { replace: true });
-    }, SEARCH_COMMIT_MS);
+    }, serverSession ? SERVER_SEARCH_COMMIT_MS : SEARCH_COMMIT_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, filterKey, writeSearch]);
+  }, [draft, filterKey, writeSearch, serverSession]);
 
   const [roles, setRoles] = useState<Role[]>([]);
   const [rawCandidates, setCandidates] = useState<Candidate[] | null>(null);
@@ -578,9 +599,32 @@ export function CandidatesPage() {
     };
   }, []);
 
+  /**
+   * THE RUBRIC FILTER IN SERVER MODE. The server cannot apply a rubric rating (it answers 422 for
+   * `rubric`), and the Filters panel's rubric counts are counted over the loaded rows. So a query with
+   * rubric ticks, or one whose chosen job's agent HAS a rubric (its counts and ticks need the rows' own
+   * ratings), is shown from the legacy list, exactly as on main; any other query from the server. Known
+   * from the URL and the jobs read before anything is asked, so no 422 round trip is spent on it.
+   */
+  const urlRubricJob = filters.jobId !== null ? jobs.find((job) => job.id === filters.jobId) : undefined;
+  const rubricNeedsLegacy = (filters.rubric?.length ?? 0) > 0 || (urlRubricJob?.rubric_metrics?.length ?? 0) > 0;
+  /** This query's mode: the server list, unless it cannot answer this query (422, or a rubric view). */
+  const serverMode = serverSession && !serverUnsupported && !rubricNeedsLegacy;
+
+  // The whole list, in legacy mode only (server mode reads one page and the counts below).
+  // In a server session the legacy list serves only some views (a rubric view, a query the server
+  // refused): once it is held for this role it is reused between them, as the legacy page reuses it
+  // between filter changes, and reloaded on what reloads it there (a role change, Retry, an upload, a
+  // failed read). Outside a server session this is exactly the legacy effect.
+  const heldListRole = useRef<string | null | undefined>(undefined);
+  const listErrorRef = useRef(error);
+  listErrorRef.current = error;
   useEffect(() => {
+    if (serverMode) return;
+    if (serverSession && heldListRole.current === (roleId ?? null) && listErrorRef.current === null) return;
+    heldListRole.current = roleId ?? null;
     loadCandidates(roleId);
-  }, [roleId, loadCandidates]);
+  }, [roleId, loadCandidates, serverMode, serverSession]);
 
   // Every mutation rebuilds the full filter set from the current URL so no
   // dimension (status / recommendation / resume review / intake / assessed /
@@ -703,9 +747,10 @@ export function CandidatesPage() {
     for (const r of roles) byId.set(r.id, r);
     return byId;
   }, [roles]);
+  // Server mode: every row carries its own job status, and the server applies the scope.
   const perCandidate = useMemo(
-    () => (rawCandidates ? candidatesCarryJobStatus(rawCandidates) : false),
-    [rawCandidates],
+    () => (serverSession ? true : rawCandidates ? candidatesCarryJobStatus(rawCandidates) : false),
+    [rawCandidates, serverSession],
   );
   const roleStatusesAvailable = rolesLoaded && hasMappingStatuses(roles);
   const statusesAvailable = perCandidate || roleStatusesAvailable;
@@ -737,8 +782,10 @@ export function CandidatesPage() {
   // dropdown is shown exactly as before and a `job` in the URL is dropped
   // (REPLACE) once that is known. The "rows lack it" verdict is kept across a
   // reload, so the control does not flip while a role reloads the list.
-  const rowsLackJobIdNow =
-    rawCandidates && rawCandidates.length > 0 ? !candidatesCarryJobId(rawCandidates) : null;
+  // Server mode: every row carries `ashby_job_id`.
+  const rowsLackJobIdNow = serverSession
+    ? false
+    : rawCandidates && rawCandidates.length > 0 ? !candidatesCarryJobId(rawCandidates) : null;
   const rowsLackJobIdRef = useRef(false);
   if (rowsLackJobIdNow !== null) rowsLackJobIdRef.current = rowsLackJobIdNow;
   const rowsLackJobId = rowsLackJobIdNow ?? rowsLackJobIdRef.current;
@@ -779,6 +826,35 @@ export function CandidatesPage() {
     writeSearch((base) => withFilters(base, { jobId: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetJob, filterKey, writeSearch]);
+  /**
+   * M045 S11, SERVER MODE: one page of rows (`/api/candidates/page`) and every count
+   * (`/api/candidates/facets`), asked in parallel from the URL's filters and view. The job is the one
+   * the page applies (`jobId`: a job in the URL waits for the jobs read, an unknown one is dropped as
+   * above). `sf` / `sp` are the latest answers, kept while a newer read is out.
+   */
+  const serverUserKey = useAuthUserId();
+  const serverFilterQuery = serverFilterParams({ ...filters, jobId }).toString();
+  const server = useServerCandidateList({
+    enabled: serverSession && !rubricNeedsLegacy && !awaitingJobs,
+    filterQuery: serverFilterQuery,
+    view,
+    userKey: serverUserKey,
+    unsupportedKey: filterKey,
+  });
+  const sf = serverMode ? server.facets.answer : null;
+  const sp = serverMode ? server.page.answer : null;
+  /** The counts for the URL as it is now (not the last one's), for what is announced. */
+  const sfCurrent = sf && server.facets.answerKey === server.facetsKey ? sf : null;
+  /**
+   * Server mode's "no candidates at all" (legacy: the role's load came back empty): nothing in the
+   * caller's scope for this role (`job_state.all` counts owner, role and job, before Active / Paused).
+   * With a job chosen the role may still hold candidates, so that is "nothing matches" instead. Before
+   * the counts answer, an unfiltered empty page says the same.
+   */
+  const serverRawEmpty = sf
+    ? sf.job_state.all === 0 && jobId === null
+    : sp !== null && sp.total === 0 && !hasActiveFilters({ ...filters, roleId: null });
+
   /** The loaded rows inside the chosen job (all of them with none). Client-side only. */
   const jobScoped = useMemo(() => {
     if (!rawCandidates) return null;
@@ -793,10 +869,11 @@ export function CandidatesPage() {
   );
   /** Candidates inside the Ashby job scope; the rest of the page reads this. */
   const candidates = useMemo(() => {
-    if (!jobScoped || awaitingRoles || awaitingJobs) return null;
+    // Server mode loads no list: everything below that reads it reads the server's answers instead.
+    if (serverMode || !jobScoped || awaitingRoles || awaitingJobs) return null;
     if (!jobState) return jobScoped;
     return jobScoped.filter((c) => candidateMatchesJobState(c, jobState, perCandidate, roleById));
-  }, [jobScoped, awaitingRoles, awaitingJobs, jobState, perCandidate, roleById]);
+  }, [serverMode, jobScoped, awaitingRoles, awaitingJobs, jobState, perCandidate, roleById]);
 
   /**
    * THE RUBRIC FILTER (0183, owner-approved picture "Variant A, pick a job first"). Needs both halves
@@ -861,11 +938,13 @@ export function CandidatesPage() {
    * exactly the rows it shows.
    */
   const jobStateCounts = useMemo(() => {
+    // Server mode: counted over the same scope (owner, role, job) by the server.
+    if (serverMode) return sf && (!serverRawEmpty || roleStatusesAvailable) ? sf.job_state : null;
     if (!jobScoped || !statusesAvailable) return null;
     const count = (state: "active" | "paused") =>
       jobScoped.filter((c) => candidateMatchesJobState(c, state, perCandidate, roleById)).length;
     return { all: jobScoped.length, active: count("active"), paused: count("paused") };
-  }, [jobScoped, statusesAvailable, perCandidate, roleById]);
+  }, [jobScoped, statusesAvailable, perCandidate, roleById, serverMode, sf, serverRawEmpty, roleStatusesAvailable]);
   // The dropdown lists ALL mapped roles whatever the scope; the scope and the
   // role intersect.
   const roleOptions = useMemo(() => roleFilterOptions(roles), [roles]);
@@ -900,7 +979,12 @@ export function CandidatesPage() {
 
   // 0171: the review filter shows only when the API answered review states for the rows (an older API, or
   // a failed marks read, leaves them off); a `review` in the URL then filters nothing.
-  const reviewAvailable = rawCandidates ? rowsCarryReviewState(rawCandidates) : false;
+  // Server mode: the read model carries every row's review state, so the filter is there whenever the
+  // scope holds a candidate (legacy: whenever the loaded rows carry it).
+  const reviewAvailable = serverMode
+    ? (sf !== null ? !serverRawEmpty : sp !== null && sp.rows.length > 0) &&
+      (sp === null || sp.rows.length === 0 || rowsCarryReviewState(sp.rows))
+    : rawCandidates ? rowsCarryReviewState(rawCandidates) : false;
   const review = reviewAvailable ? (filters.review ?? null) : null;
   const reviewerId = useAuthUserId();
   // Each row's review state: its own Review column on a wide window, a line under the Status badge on a
@@ -921,6 +1005,8 @@ export function CandidatesPage() {
    * with the same predicate, so a choice's number is exactly the rows it shows.
    */
   const reviewCounts = useMemo(() => {
+    // Server mode: the same rule, counted by the server.
+    if (serverMode) return reviewAvailable && sf ? sf.review : null;
     if (!reviewAvailable || !candidates) return null;
     const base = candidates.filter(
       (c) => matchesCandidateFilters(c, { ...appliedFilters, review: null }, rubricContext) && matchesCandidateSearch(c, filters.query),
@@ -931,7 +1017,24 @@ export function CandidatesPage() {
       reviewed: base.filter((c) => c.review_state === "reviewed").length,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope]);
+  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope, serverMode, sf]);
+  /**
+   * Server mode, a search matching more than 50,000 candidates: the server counts the first 50,000, so
+   * the counts that follow the search are floors. The Review choices then show no number, and the
+   * figures that do show say "+".
+   */
+  const searchCapped = serverMode && sf !== null && sf.search_capped;
+  /**
+   * Server mode, the counts have not answered (their read failed): the controls stay, with no numbers
+   * (the notice below says why and offers Try again). Legacy never draws a control without its rows.
+   */
+  const countsUnknown = serverMode && sf === null;
+  /**
+   * Server mode, the counts on screen answer an earlier address than the one now asked (a newer read is
+   * out): the heading, the strip and the filter row are marked busy until they catch up. The heading's
+   * "N of M" is composed from ONE counts answer only, never from the rows' read.
+   */
+  const facetsStale = serverMode && sf !== null && server.facets.answerKey !== server.facetsKey;
 
   /**
    * Phone is searchable only where the payload carries it: the list API nulls
@@ -939,8 +1042,8 @@ export function CandidatesPage() {
    * advertises a search this viewer cannot run.
    */
   const phoneSearchable = useMemo(
-    () => (candidates ?? []).some((c) => Boolean(c.phone_e164)),
-    [candidates],
+    () => (serverMode ? sf?.phone_searchable === true : (candidates ?? []).some((c) => Boolean(c.phone_e164))),
+    [candidates, serverMode, sf],
   );
 
   /**
@@ -957,7 +1060,11 @@ export function CandidatesPage() {
   useEffect(() => {
     if (filterKey !== firstFilterKey.current) setFiltersChanged(true);
   }, [filterKey]);
-  const searchResultCount = candidates && (filters.query || filtersChanged) ? visible.length : null;
+  // Server mode: once the counts for THIS URL have answered (not the last URL's, still on screen).
+  const searchResultCount = serverMode
+    ? sfCurrent && (filters.query || filtersChanged) ? sfCurrent.visible : null
+    : candidates && (filters.query || filtersChanged) ? visible.length : null;
+  const searchResultCapped = serverMode && sfCurrent !== null && sfCurrent.search_capped;
   useEffect(() => {
     if (searchResultCount === null) {
       setSearchAnnouncement("");
@@ -966,12 +1073,14 @@ export function CandidatesPage() {
     const next =
       searchResultCount === 0
         ? "No candidates match"
-        : `${searchResultCount} ${searchResultCount === 1 ? "candidate matches" : "candidates match"}`;
+        : searchResultCapped
+          ? `More than ${searchResultCount.toLocaleString()} candidates match`
+          : `${searchResultCount} ${searchResultCount === 1 ? "candidate matches" : "candidates match"}`;
     // Emptied first, so the same count after a different filter is still announced.
     setSearchAnnouncement("");
     const t = window.setTimeout(() => setSearchAnnouncement(next), 400);
     return () => window.clearTimeout(t);
-  }, [searchResultCount, filterKey]);
+  }, [searchResultCount, filterKey, searchResultCapped]);
 
   // Puts the keyboard back where a chip or "Clear all" left it (see `keepFocus`), once the row is drawn
   // again after a reload. Runs after every commit; done when the URL asked for has landed, the list is
@@ -979,8 +1088,10 @@ export function CandidatesPage() {
   useLayoutEffect(() => {
     const want = focusWantRef.current;
     if (want === undefined) return;
-    if (candidates === null) want.sawReload = true;
-    const settled = candidates !== null && askedRef.current === null && (!want.reloads || want.sawReload);
+    // Server mode keeps the row drawn while a newer read is out: there is no reload to wait for.
+    const drawn = serverMode ? sf !== null : candidates !== null;
+    if (!drawn) want.sawReload = true;
+    const settled = drawn && askedRef.current === null && (!want.reloads || want.sawReload || serverMode);
     const active = document.activeElement;
     const lost = !active || active === document.body || active === document.documentElement;
     if (lost) {
@@ -1012,7 +1123,19 @@ export function CandidatesPage() {
 
   // "Next not reviewed" on a candidate's page walks this list in this order (all pages, the filters as they
   // are). Handed over in router state; none when the rows do not carry review states.
-  const reviewQueue = useMemo(() => (reviewAvailable ? reviewQueueOf(ordered) : null), [ordered, reviewAvailable]);
+  const reviewQueue = useMemo(
+    () => (!serverMode && reviewAvailable ? reviewQueueOf(ordered) : null),
+    [ordered, reviewAvailable, serverMode],
+  );
+  /**
+   * The record's router state. Legacy: the list's order and not-reviewed rows (pull request 551). Server mode: the
+   * list's query instead (design 3d, at most 2 KB), from which the record asks the server for the next
+   * one; none when the list shows no review states, as legacy hands no queue then.
+   */
+  const serverListQuery = serverMode && reviewAvailable ? listQueryForState(listSearch) : null;
+  const linkState = serverMode
+    ? { listSearch, ...(serverListQuery !== null ? { listQuery: serverListQuery } : {}) }
+    : { listSearch, reviewQueue };
 
   /**
    * The page and its size live in the URL, with REPLACE: a page is a place in
@@ -1020,22 +1143,67 @@ export function CandidatesPage() {
    * here. A new page starts at the top of the table.
    */
   const tableTopRef = useRef<HTMLDivElement | null>(null);
-  const page = usePagination(ordered, 10, undefined, {
+  const writePage = (next: { page: number; pageSize: PageSize }) => {
+    writeSearch(
+      (base) =>
+        applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), {
+          ...parseCandidateListView(base),
+          page: next.page,
+          size: next.pageSize,
+        }),
+      { replace: true },
+    );
+    tableTopRef.current?.scrollIntoView?.({ block: "start" });
+  };
+  const legacyPage = usePagination(ordered, 10, undefined, {
     page: view.page,
     pageSize: view.size,
-    onChange: (next) => {
-      writeSearch(
-        (base) =>
-          applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), {
-            ...parseCandidateListView(base),
-            page: next.page,
-            size: next.pageSize,
-          }),
-        { replace: true },
-      );
-      tableTopRef.current?.scrollIntoView?.({ block: "start" });
-    },
+    onChange: writePage,
   });
+  /**
+   * Server mode's pager: the server's page, in the same shape. Page numbers to row 2,000, then each
+   * Next reads the page after the last row shown (the reads keep those anchors): `has_more` says one
+   * more page follows, so Next stays on past the numbered pages.
+   */
+  const serverPageShown = serverMode ? server.page.effectivePage : view.page;
+  const serverRows = sp?.rows ?? [];
+  const serverPageCount = sp
+    ? Math.max(1, Math.ceil((sp.total ?? 0) / view.size), serverPageShown + (sp.has_more ? 1 : 0))
+    : 1;
+  const serverFrom = serverRows.length > 0 ? (serverPageShown - 1) * view.size + 1 : 0;
+  const serverPager: PaginationState<Candidate> = {
+    page: serverPageShown,
+    pageSize: view.size,
+    pageCount: serverPageCount,
+    total: sp?.total ?? 0,
+    from: serverFrom,
+    to: serverRows.length > 0 ? serverFrom + serverRows.length - 1 : 0,
+    items: serverRows,
+    setPage: (next) => writePage({ page: Math.max(1, next), pageSize: view.size }),
+    setPageSize: (size) => writePage({ page: 1, pageSize: size }),
+  };
+  const page = serverMode ? serverPager : legacyPage;
+  /**
+   * Server mode: when the read for this address settled on another page (past the end, or past row
+   * 2,000 with no way to reach that page after a reload), the address is rewritten to the page shown
+   * (REPLACE), so the pager and the address always agree and Next always moves.
+   */
+  const settledPage =
+    serverMode && server.page.answerKey === server.pageKey && !server.page.loading ? server.page.effectivePage : null;
+  useEffect(() => {
+    if (settledPage === null || settledPage === view.page) return;
+    writeSearch(
+      (base) =>
+        applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), {
+          ...parseCandidateListView(base),
+          page: settledPage,
+        }),
+      { replace: true },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settledPage, view.page, writeSearch]);
+  /** Server mode, past the numbered pages: the pager says how the rest of the list is reached. */
+  const pastNumberedPages = serverMode && sp !== null && (sp.total ?? 0) > LIST_OFFSET_CAP && serverPageShown >= sp.page_limit;
 
   /** One press orders the column, the next flips it, the third hands it back. */
   const toggleSort = (key: CandidateSortKey) => {
@@ -1062,6 +1230,13 @@ export function CandidatesPage() {
     (oldest, c) => (oldest === null || c.created_at < oldest ? c.created_at : oldest),
     null,
   );
+  // Server mode: the arrivals among every matching row, counted by the server.
+  const arrivalCount = serverMode ? (sf?.arriving.count ?? 0) : arrivals.length;
+  const arrivalOldest = serverMode ? (sf?.arriving.oldest_created_at ?? null) : oldestArrival;
+  /** The heading's figures: the scope ("27") and, narrowed, the matching rows ("3 of 27"). */
+  const scopeTotal: number | null = serverMode ? (sf ? sf.total : null) : candidates ? candidates.length : null;
+  const visibleCount = serverMode ? (sf?.visible ?? sp?.total ?? 0) : visible.length;
+  const visibleText = searchCapped ? `${visibleCount.toLocaleString()}+` : String(visibleCount);
 
   // From the EFFECTIVE scope and job, so an unusable `?ashby=` or `?job=` never
   // leaves a chip-less row.
@@ -1074,23 +1249,26 @@ export function CandidatesPage() {
   const cohortTitle = selectedJob?.label ?? roleTitle;
 
   const phoneProgressUnknown = useMemo(
-    () => anyPhoneProgressUnknown(candidates ?? []),
-    [candidates],
+    () => (serverMode ? sf?.phone_progress_unknown === true : anyPhoneProgressUnknown(candidates ?? [])),
+    [candidates, serverMode, sf],
   );
 
   // Live count per DISPLAY status from the currently loaded set (scoped by
   // role, Ashby job and Active / Paused): the same key the row badge and the status filter use.
+  // Server mode: the same counts over the same scope, from the server (every count below too).
   const statusCounts = useMemo(() => {
+    if (serverMode) return countMap(sf?.status);
     const counts = new Map<string, number>();
     for (const c of candidates ?? []) {
       const key = candidateStatusKey(c);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return counts;
-  }, [candidates]);
+  }, [candidates, serverMode, sf]);
 
   // Live count per recommendation from the currently loaded set.
   const recommendationCounts = useMemo(() => {
+    if (serverMode) return countMap(sf?.recommendation);
     const counts = new Map<string, number>();
     for (const c of candidates ?? []) {
       if (c.latest_recommendation) {
@@ -1101,11 +1279,12 @@ export function CandidatesPage() {
       }
     }
     return counts;
-  }, [candidates]);
+  }, [candidates, serverMode, sf]);
 
   // Live count per resume-review state from the currently loaded set. Derived
   // from the same one response the list already has — no extra request.
   const resumeReviewCounts = useMemo(() => {
+    if (serverMode) return countMap(sf?.resume_review);
     const counts = new Map<string, number>();
     for (const c of candidates ?? []) {
       if (c.resume_review) {
@@ -1113,11 +1292,12 @@ export function CandidatesPage() {
       }
     }
     return counts;
-  }, [candidates]);
+  }, [candidates, serverMode, sf]);
 
   // Live count per intake type, from the same loaded set and the same field
   // the row badge reads.
   const intakeTypeCounts = useMemo(() => {
+    if (serverMode) return countMap(sf?.intake_type);
     const counts = new Map<string, number>();
     for (const c of candidates ?? []) {
       if (c.intake_type) {
@@ -1125,7 +1305,7 @@ export function CandidatesPage() {
       }
     }
     return counts;
-  }, [candidates]);
+  }, [candidates, serverMode, sf]);
 
   /**
    * How many loaded candidates carry a recommendation at all.
@@ -1136,12 +1316,19 @@ export function CandidatesPage() {
    * were not recommended" when it means "most have not been screened yet".
    */
   const assessedTotal = useMemo(
-    () => (candidates ?? []).filter((c) => Boolean(c.latest_recommendation)).length,
-    [candidates],
+    () => (serverMode ? (sf?.assessed_total ?? 0) : (candidates ?? []).filter((c) => Boolean(c.latest_recommendation)).length),
+    [candidates, serverMode, sf],
   );
 
   /** The Rubric group (0183): counts over the same loaded set as every other count in the panel. */
   const rubricGroup = useMemo<RubricGroupProps | null>(() => {
+    // Server mode never has a job whose agent has a rubric (that view is the legacy list's): only the
+    // group's lines, from the jobs read.
+    if (serverMode) {
+      if (!jobMode || !jobsSettled) return null;
+      if (!rubricJobsPresent) return { kind: "note", note: "unavailable" };
+      return { kind: "note", note: selectedJob ? "no_rubric" : "no_job" };
+    }
     if (!jobMode || !rubricSettled) return null;
     if (rubricUnavailable) return { kind: "note", note: "unavailable" };
     if (!selectedJob) return { kind: "note", note: "no_job" };
@@ -1164,7 +1351,7 @@ export function CandidatesPage() {
       earlierTotal: earlierDefinitionCount(candidates ?? [], keys, rubricScope),
       onToggle: toggleRubric,
     };
-  }, [jobMode, rubricSettled, rubricUnavailable, selectedJob, rubricRoleId, rubricScope, roleById, rubricMetrics, candidates, rubric, toggleRubric]);
+  }, [jobMode, rubricSettled, rubricUnavailable, selectedJob, rubricRoleId, rubricScope, roleById, rubricMetrics, candidates, rubric, toggleRubric, serverMode, jobsSettled, rubricJobsPresent]);
 
   // The facet is only meaningful where the signal exists. A deep link keeps
   // it visible so its own toggles stay reachable and removable.
@@ -1178,9 +1365,25 @@ export function CandidatesPage() {
    * The list panel stays mounted across reloads once a list has loaded, so a
    * reload does not tear it down and the page does not jump.
    */
-  const showListPanel =
-    !error &&
-    (rawCandidates !== null ? rawCandidates.length > 0 || filters.query !== "" : everLoaded);
+  // Server mode: the page's rows failing is the list failing (as legacy); the counts failing is said in
+  // the filter bar and leaves the rows alone.
+  const listError = serverMode
+    ? server.page.error ? `The candidate list couldn't load. ${server.page.error}` : null
+    : error;
+  // A Retry or an upload in server mode also lets go of a held legacy list, so a rubric view after it
+  // reads afresh (as the legacy page would have reloaded).
+  const retryList = serverMode
+    ? () => {
+        heldListRole.current = undefined;
+        server.reload();
+      }
+    : () => loadCandidates(roleId);
+  /** Server mode: the counts or the rows have answered, so there is a list to draw. */
+  const serverKnown = sf !== null || sp !== null;
+  const showListPanel = serverMode
+    ? !listError && serverKnown && (!serverRawEmpty || filters.query !== "")
+    : !error &&
+      (rawCandidates !== null ? rawCandidates.length > 0 || filters.query !== "" : everLoaded);
 
   return (
     <CandidateShell variant="inset">
@@ -1206,7 +1409,7 @@ export function CandidatesPage() {
         panelRef={uploadPanelRef}
         open={uploadOpen}
         roles={roles}
-        onUploaded={() => loadCandidates(roleId)}
+        onUploaded={retryList}
       />
 
       {/* Pipeline by role. Placed ABOVE the filter bar because it answers the
@@ -1223,11 +1426,11 @@ export function CandidatesPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-section text-[var(--c-ink)]">
             All candidates
-            {candidates && (
-              <span className="ml-2 font-normal text-[var(--c-ink-secondary)]">
+            {scopeTotal !== null && (
+              <span aria-busy={facetsStale || undefined} className="ml-2 font-normal text-[var(--c-ink-secondary)]">
                 {narrowed
-                  ? `${visible.length} of ${candidates.length}`
-                  : candidates.length}
+                  ? `${visibleText} of ${scopeTotal}`
+                  : scopeTotal}
               </span>
             )}
           </h2>
@@ -1335,9 +1538,9 @@ export function CandidatesPage() {
         {/* The toolbar's second row (owner-approved picture "Filter A", 2026-12-10): the Review control
             (0171), a thin divider, then ONE "Filters" button. Every chip row that used to sit on the page
             (statuses, recommendations, Intake, Resume) is in its panel now. */}
-        {candidates && (
-          <div ref={filterRowRef} data-filter-row="" className="relative mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-            {reviewCounts && (
+        {(serverMode ? sf !== null || sp !== null : candidates) && (
+          <div ref={filterRowRef} data-filter-row="" aria-busy={facetsStale || undefined} className="relative mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+            {(reviewCounts || (serverMode && reviewAvailable)) && (
               <div data-review-filter="" className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
                 <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
                   {REVIEW_WORDS.filterLabel}
@@ -1347,9 +1550,11 @@ export function CandidatesPage() {
                   value={review ?? "all"}
                   onChange={setReview}
                   options={[
-                    { value: "all", label: REVIEW_WORDS.all, count: reviewCounts.all },
-                    { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: reviewCounts.not_reviewed },
-                    { value: "reviewed", label: REVIEW_WORDS.reviewed, count: reviewCounts.reviewed },
+                    // A search past 50,000 matches counts only the first 50,000: no number rather than a wrong one.
+                    // Counts that could not be read: no number either.
+                    { value: "all", label: REVIEW_WORDS.all, count: searchCapped ? undefined : reviewCounts?.all },
+                    { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: searchCapped ? undefined : reviewCounts?.not_reviewed },
+                    { value: "reviewed", label: REVIEW_WORDS.reviewed, count: searchCapped ? undefined : reviewCounts?.reviewed },
                   ]}
                 />
                 <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--c-control-border)] sm:ml-1 sm:inline-block" />
@@ -1363,12 +1568,13 @@ export function CandidatesPage() {
               stage={STATUS_STAGE_GROUPS.map((group) => ({
                 id: group.id,
                 label: group.label,
-                options: offeredStatuses(statusCounts, filters.statuses)
+                // Counts unknown (server mode): every stage is offered, without a number.
+                options: (countsUnknown ? [...CANDIDATE_STATUS_ORDER] : offeredStatuses(statusCounts, filters.statuses))
                   .filter((status) => statusStageGroup(status) === group.id)
                   .map((status) => ({
                     key: status,
                     label: candidateStatusLabel(status),
-                    count: statusCounts.get(status) ?? 0,
+                    count: countsUnknown ? null : statusCounts.get(status) ?? 0,
                     tone: candidateStatusMark(status),
                   })),
                 selected: filters.statuses,
@@ -1380,7 +1586,7 @@ export function CandidatesPage() {
                 options: RECOMMENDATION_ORDER.map((rec) => ({
                   key: rec,
                   label: recommendationLabel(rec),
-                  count: recommendationCounts.get(rec) ?? 0,
+                  count: countsUnknown ? null : recommendationCounts.get(rec) ?? 0,
                   tone: RECOMMENDATION_BAR_TONE[rec] ?? "neutral",
                 })),
                 selected: filters.recommendations,
@@ -1389,17 +1595,17 @@ export function CandidatesPage() {
               assessedTotal={assessedTotal}
               // Intake and Resume only where the loaded rows carry them, or a link selected one: the rule the
               // chip rows had.
-              intake={showIntakeFacet ? {
+              intake={showIntakeFacet || countsUnknown ? {
                 id: "intake",
                 label: "Intake",
-                options: INTAKE_TYPE_ORDER.map((value) => ({ key: value, label: intakeTypeLabel(value) ?? value, count: intakeTypeCounts.get(value) ?? 0 })),
+                options: INTAKE_TYPE_ORDER.map((value) => ({ key: value, label: intakeTypeLabel(value) ?? value, count: countsUnknown ? null : intakeTypeCounts.get(value) ?? 0 })),
                 selected: filters.intakeType,
                 onToggle: toggleIntakeType,
               } : null}
-              resume={showResumeFacet ? {
+              resume={showResumeFacet || countsUnknown ? {
                 id: "resume",
                 label: "Resume",
-                options: RESUME_REVIEW_ORDER.map((value) => ({ key: value, label: resumeReviewLabel(value) ?? value, count: resumeReviewCounts.get(value) ?? 0 })),
+                options: RESUME_REVIEW_ORDER.map((value) => ({ key: value, label: resumeReviewLabel(value) ?? value, count: countsUnknown ? null : resumeReviewCounts.get(value) ?? 0 })),
                 selected: filters.resumeReview,
                 onToggle: toggleResumeReview,
               } : null}
@@ -1528,13 +1734,13 @@ export function CandidatesPage() {
         {/* The stage colour bar stays on the page as a slim strip, with its hover bubbles and its note; its
             toggles are the Stage checkboxes in the Filters panel now. Its legend is kept for assistive tech
             only. Rendered whenever candidates have loaded, empty list or not. */}
-        {candidates && (
-          <div data-status-strip="" className="mt-3">
+        {scopeTotal !== null && (
+          <div data-status-strip="" aria-busy={facetsStale || undefined} className="mt-3">
             <PipelineBar
               label="Candidates by status"
               legend="hidden"
               size="slim"
-              total={candidates.length}
+              total={scopeTotal}
               segments={offeredStatuses(statusCounts, filters.statuses).map((status) => ({
                 key: status,
                 label: candidateStatusLabel(status),
@@ -1547,7 +1753,7 @@ export function CandidatesPage() {
                 // because the heading a few pixels above can read "1 of 3" and a
                 // picture under it is taken to be a picture of the 1.
                 narrowed
-                  ? `Across all ${candidates.length.toLocaleString()} loaded candidates${
+                  ? `Across all ${scopeTotal.toLocaleString()} loaded candidates${
                       cohortTitle ? ` in ${cohortTitle}` : ''
                     }${jobStateLabel ? ` (${jobStateLabel} Ashby jobs)` : ''}, not the current filter.`
                   : jobStateLabel
@@ -1579,29 +1785,67 @@ export function CandidatesPage() {
             tone="warning"
             role="none"
             className="mt-3"
-            action={<RetryButton onRetry={() => loadCandidates(roleId)} />}
+            action={<RetryButton onRetry={retryList} />}
           >
             Phone progress couldn't load for some candidates. Their status shows the stored
             value, so a finished phone outcome (such as “Abandoned: no answer”) may read as
             “Queued”.
           </InlineNotice>
         )}
+
+        {/* Server mode only: the counts are their own read. Its failure is said here, and the rows stay. */}
+        {serverMode && server.facets.error && (
+          <InlineNotice
+            tone="warning"
+            role="alert"
+            className="mt-3"
+            action={<RetryButton onRetry={server.reloadFacets} />}
+          >
+            {sf
+              ? "The filter counts couldn't refresh, so they may be out of date."
+              : "The filter counts couldn't load."}
+          </InlineNotice>
+        )}
+        {/* Server mode only: candidates changed a moment ago whose new facts are still being worked out.
+            The server's figure covers the whole scope, not this view, so no number is printed. The reads
+            are asked once more after two seconds; if they still say so, a quiet line with a Refresh. */}
+        {serverMode && server.pendingState === "updating" && (
+          <p data-pending-refresh="" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
+            Updating counts…
+          </p>
+        )}
+        {serverMode && server.pendingState === "behind" && (
+          <p data-pending-refresh="" className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-[var(--c-ink-secondary)]">
+            <span>Counts may be a few seconds behind.</span>
+            <button
+              type="button"
+              onClick={server.reload}
+              className="textlink inline-flex min-h-6 items-center rounded px-1.5 font-medium text-[var(--c-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
+            >
+              Refresh
+            </button>
+          </p>
+        )}
       </GlassPanel>
 
       {/* Body states */}
       <div className="mt-4">
-        {error && (
+        {listError && (
           <ErrorPanel
-            message={error}
-            onRetry={() => loadCandidates(roleId)}
+            message={listError}
+            onRetry={retryList}
           />
         )}
         {/* While the list panel is mounted it carries its own loading state, so
             its header (search + live region) is not torn down by a reload. */}
-        {!error && candidates === null && !showListPanel && (
+        {!listError && (serverMode ? !serverKnown : candidates === null) && !showListPanel && (
           <LoadingPanel label="Loading candidates…" />
         )}
-        {!error && candidates !== null && rawCandidates !== null && rawCandidates.length === 0 && !filters.query && (
+        {!listError &&
+          (serverMode
+            ? serverKnown && serverRawEmpty
+            : candidates !== null && rawCandidates !== null && rawCandidates.length === 0) &&
+          !filters.query && (
           <EmptyPanel
             title="No candidates yet"
             // The upload form is collapsed by default now, so prose telling a
@@ -1635,15 +1879,15 @@ export function CandidatesPage() {
             {/* Arrivals, in one line, so the rows below start at a named person.
                 A shell that sits here for hours is a stuck one, so the age is
                 the oldest row's, and the link shows every one of them. */}
-            {arrivals.length > 0 && oldestArrival && !filters.arriving && filters.resumeReview.length === 0 && (
+            {arrivalCount > 0 && arrivalOldest && !filters.arriving && filters.resumeReview.length === 0 && (
               <p
                 data-arrivals=""
                 className="flex flex-wrap items-baseline gap-x-2 border-b border-[var(--c-border)] py-2 text-label text-[var(--c-ink-secondary)]"
               >
                 <span>
-                  Arriving from Ashby: {arrivals.length}{" "}
-                  {arrivals.length === 1 ? "candidate" : "candidates"} being read, oldest{" "}
-                  {formatWaiting(oldestArrival, now)}.
+                  Arriving from Ashby: {arrivalCount}{searchCapped ? "+" : ""}{" "}
+                  {arrivalCount === 1 ? "candidate" : "candidates"} being read, oldest{" "}
+                  {formatWaiting(arrivalOldest, now)}.
                 </span>
                 <button
                   type="button"
@@ -1657,19 +1901,20 @@ export function CandidatesPage() {
 
           {/* The list API stops at PostgREST's 1,000-row cap; a search over a
               capped list would silently miss the older rows. */}
-          {(filters.query || jobState) && rawCandidates && rawCandidates.length >= 1000 && (
+          {!serverMode && (filters.query || jobState) && rawCandidates && rawCandidates.length >= 1000 && (
             <InlineNotice tone="warning" className="mt-3">
               Showing the newest {rawCandidates.length.toLocaleString()} candidates; search and the
               Active / Paused counts cover only these.
             </InlineNotice>
           )}
 
-            {candidates === null && (
+            {(serverMode ? sp === null : candidates === null) && (
               <div className="mt-3"><LoadingPanel label="Loading candidates…" /></div>
             )}
 
-            {visible.length > 0 && (
-              <div ref={tableTopRef} className="scroll-mt-4">
+            {(serverMode ? serverRows.length > 0 : visible.length > 0) && (
+              // Server mode keeps the rows on screen while the next page or filter is read: busy, not blank.
+              <div ref={tableTopRef} className="scroll-mt-4" aria-busy={serverMode && server.page.loading ? true : undefined}>
                 {/* COLUMN WIDTHS. Every cell states the width it needs, so the
                     table's own min-content width is a real layout rather than
                     whatever the browser squeezes out of nine auto columns: from
@@ -1737,7 +1982,7 @@ export function CandidatesPage() {
                           <Td className="py-2">
                             <Link
                               to={`/candidates/${c.id}`}
-                              state={{ listSearch, reviewQueue }}
+                              state={linkState}
                               className="font-medium text-[var(--c-accent)] underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
                             >
                               {displayName}
@@ -1840,8 +2085,7 @@ export function CandidatesPage() {
                               candidateName={candidateDisplayName(c.name)}
                               status={ds.key}
                               next={next}
-                              listSearch={listSearch}
-                              reviewQueue={reviewQueue}
+                              linkState={linkState}
                             />
                           </Td>
                         </Tr>
@@ -1849,17 +2093,31 @@ export function CandidatesPage() {
                     })}
                   </TBody>
                 </Table>
-                <Pagination state={page} noun="candidates" className="px-0" />
+                <Pagination
+                  state={page}
+                  noun="candidates"
+                  className="px-0"
+                  // Server mode: a search matching more than 50,000 is counted to 50,000, said as such.
+                  totalText={serverMode && sp?.total_capped ? `${(sp.total ?? 0).toLocaleString()}+` : undefined}
+                />
+                {pastNumberedPages && (
+                  <p data-past-numbered-pages="" className="px-0 pt-2 text-label text-[var(--c-ink-secondary)]">
+                    Past row {LIST_OFFSET_CAP.toLocaleString()}, pages open one at a time with Next and Previous.
+                    Use filters or search to narrow the list.
+                  </p>
+                )}
               </div>
             )}
           </GlassPanel>
         )}
 
-        {!error &&
-          candidates !== null &&
-          rawCandidates !== null &&
-          (rawCandidates.length > 0 || filters.query !== "") &&
-          visible.length === 0 &&
+        {!listError &&
+          (serverMode
+            ? sp !== null && (!serverRawEmpty || filters.query !== "") && sp.total === 0
+            : candidates !== null &&
+              rawCandidates !== null &&
+              (rawCandidates.length > 0 || filters.query !== "") &&
+              visible.length === 0) &&
           (filters.query && !hasActiveFilters({ ...filters, query: "" }) ? (
             <EmptyPanel
               title={`No candidates match “${filters.query}”`}
@@ -1892,6 +2150,13 @@ export function CandidatesPage() {
 
 /** How long typing settles before the search is written to the URL. */
 const SEARCH_COMMIT_MS = 200;
+/** Server mode (design 3d): each commit is a request, so typing settles a little longer. */
+const SERVER_SEARCH_COMMIT_MS = 250;
+
+/** A server count map (only non-zero keys) as the page's count maps. */
+function countMap(counts: Record<string, number> | undefined): Map<string, number> {
+  return new Map(Object.entries(counts ?? {}));
+}
 
 function FilterChip({
   label,

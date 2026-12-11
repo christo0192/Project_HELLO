@@ -50,7 +50,8 @@ import { RUBRIC_LEVELS, RUBRIC_NOTES, type RubricLevel, type RubricNote } from '
 export interface FilterOption {
   key: string;
   label: string;
-  count: number;
+  /** Null: the count could not be read (the option is offered without a number). */
+  count: number | null;
   /** The colour square. Absent: no square (Intake, Resume). */
   tone?: MarkTone;
 }
@@ -311,7 +312,7 @@ function FiltersPanel({
                 segments={recommendation.options.map((option) => ({
                   key: option.key,
                   label: option.label,
-                  value: option.count,
+                  value: option.count ?? 0,
                   tone: option.tone ?? 'neutral',
                 }))}
               />
@@ -432,7 +433,7 @@ function Options({ group, sheet, syncToken }: { group: FilterGroup; sheet: boole
               <input
                 type="checkbox"
                 checked={checked}
-                aria-describedby={descId}
+                aria-describedby={option.count === null ? undefined : descId}
                 onChange={(event) => {
                   const next = event.currentTarget.checked;
                   setTicked((was) => ({ ...was, [option.key]: next }));
@@ -449,13 +450,17 @@ function Options({ group, sheet, syncToken }: { group: FilterGroup; sheet: boole
                 />
               )}
               <span className="min-w-0 flex-1">{option.label}</span>
-              <span aria-hidden="true" className="tabular-nums font-semibold text-ink" data-option-count={option.key}>
-                {option.count.toLocaleString()}
-              </span>
+              {option.count !== null && (
+                <span aria-hidden="true" className="tabular-nums font-semibold text-ink" data-option-count={option.key}>
+                  {option.count.toLocaleString()}
+                </span>
+              )}
             </label>
-            <span id={descId} hidden>
-              {option.count.toLocaleString()} {option.count === 1 ? 'candidate' : 'candidates'}
-            </span>
+            {option.count !== null && (
+              <span id={descId} hidden>
+                {option.count.toLocaleString()} {option.count === 1 ? 'candidate' : 'candidates'}
+              </span>
+            )}
           </li>
         );
       })}

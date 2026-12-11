@@ -1,0 +1,265 @@
+/**
+ * M045 S11: the web's one door to the server-side Candidates list. The query mapping for every URL
+ * key, GET without a search and POST with one, the switch back on a 404 (and on an older API's path
+ * refusal), the per-query legacy answer on a 422, cancellation, and the answers' checks.
+ *
+ * Every id and name here is made up.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from './api-client';
+
+const request = vi.fn();
+const auth = vi.hoisted(() => ({ me: null as { userId: string; serverCandidateList: true } | null }));
+vi.mock('./auth', async () => {
+  const actual = await vi.importActual<typeof import('./auth')>('./auth');
+  return { ...actual, useAuthMe: () => auth.me };
+});
+vi.mock('./api-client', async () => {
+  const actual = await vi.importActual<typeof import('./api-client')>('./api-client');
+  return { ...actual, apiClient: { ...actual.apiClient, request: (...args: unknown[]) => request(...args) } };
+});
+
+import {
+  fetchCandidateFacets,
+  fetchCandidatePage,
+  fetchCandidatePick,
+  fetchCandidateReviewNext,
+  fetchDashboardSummary,
+  fetchR1ReviewNext,
+  isUnsupportedListQuery,
+  listQueryFrom,
+  markUnsupportedListQuery,
+  pickable,
+  readFacetsAnswer,
+  readPageAnswer,
+  resetServerListForTests,
+  sanitizeListQuery,
+  serverListFellBack,
+  serverListOn,
+  serverListParams,
+  useServerCandidateListMode,
+  ServerListAborted,
+  ServerListOff,
+  ServerListUnsupported,
+  LIST_QUERY_MAX,
+} from './candidate-list-server';
+import { EMPTY_CANDIDATE_FILTERS, DEFAULT_CANDIDATE_VIEW } from '../components/talent/candidateFilters';
+
+const ROLE = '0b000000-0000-4000-8000-000000000001';
+const JOB = '0c000000-0000-4000-8000-000000000001';
+const C1 = '0d000000-0000-4000-8000-000000000001';
+const C2 = '0d000000-0000-4000-8000-000000000002';
+
+const PAGE = { rows: [], page: 1, size: 10, total: 0, total_capped: false, has_more: false, capped: false, page_limit: 200, anchor_missing: false, facts_as_of: null, pending_refresh: 0 };
+
+beforeEach(() => {
+  request.mockReset();
+  resetServerListForTests();
+});
+afterEach(() => resetServerListForTests());
+
+describe('the page URL, as the server takes it', () => {
+  it('maps every list key, in the page\'s canonical order, and the view last', () => {
+    const params = serverListParams(
+      {
+        statuses: ['screened', 'queued'],
+        recommendations: ['hold', 'advance'],
+        resumeReview: ['needs_review'],
+        intakeType: ['phone_parsing'],
+        arriving: true,
+        assessed: true,
+        roleId: ROLE,
+        jobState: 'paused',
+        jobId: JOB,
+        review: 'not_reviewed',
+        query: '  made   up ',
+      },
+      { page: 3, size: 25, sort: 'score', dir: 'asc' },
+    );
+    expect([...params.keys()]).toEqual(['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'sort', 'dir', 'size', 'page']);
+    expect(params.get('status')).toBe('queued,screened');
+    expect(params.get('recommendation')).toBe('advance,hold');
+    expect(params.get('q')).toBe('made up');
+    expect(params.get('page')).toBe('3');
+  });
+
+  it('writes nothing for the defaults', () => {
+    expect(serverListParams(EMPTY_CANDIDATE_FILTERS, DEFAULT_CANDIDATE_VIEW).toString()).toBe('');
+  });
+
+  it('sanitizes a handed-over list query: list keys only, each once, a UUID role, at most 2 KB', () => {
+    expect(sanitizeListQuery('?status=screened&x=1&status=new&page=2')).toBe('status=screened&page=2');
+    expect(sanitizeListQuery(`?role=not-a-uuid&review=not_reviewed`)).toBe('review=not_reviewed');
+    expect(sanitizeListQuery(`?role=${ROLE}`)).toBe(`role=${ROLE}`);
+    expect(sanitizeListQuery('')).toBe('');
+    expect(sanitizeListQuery('status=new')).toBeNull();
+    // The rubric key travels on: the server answers 422 for it, and that list is the legacy list's.
+    expect(sanitizeListQuery('?rubric=m1:3&status=new')).toBe('rubric=m1%3A3&status=new');
+    expect(sanitizeListQuery(`?q=${'a'.repeat(LIST_QUERY_MAX)}`)).toBeNull();
+    expect(sanitizeListQuery(42)).toBeNull();
+    expect(listQueryFrom({ listSearch: '?a=1' })).toBeNull();
+    expect(listQueryFrom({ listQuery: '?review=not_reviewed' })).toBe('review=not_reviewed');
+  });
+});
+
+describe('the reads', () => {
+  it('GETs a read without search text, with its keys in the address', async () => {
+    request.mockResolvedValue(PAGE);
+    await fetchCandidatePage(new URLSearchParams('status=new&page=2'));
+    const [path, init] = request.mock.calls[0]!;
+    expect(path).toBe('/api/candidates/page?status=new&page=2');
+    expect((init as RequestInit).method).toBeUndefined();
+  });
+
+  it('POSTs a read with search text, the keys in a JSON body and none in the address', async () => {
+    request.mockResolvedValue(PAGE);
+    await fetchCandidatePage(new URLSearchParams('q=made up&status=new'));
+    const [path, init] = request.mock.calls[0]!;
+    expect(path).toBe('/api/candidates/page');
+    expect((init as RequestInit).method).toBe('POST');
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ q: 'made up', status: 'new' });
+  });
+
+  it('reads a keyset page after a candidate, without its page number', async () => {
+    request.mockResolvedValue({ ...PAGE, page: null });
+    await fetchCandidatePage(new URLSearchParams('page=201&size=10'), { after: C1 });
+    expect(request.mock.calls[0]![0]).toBe(`/api/candidates/page?size=10&after=${C1}`);
+  });
+
+  it('asks for counts without the view', async () => {
+    request.mockResolvedValue({});
+    await fetchCandidateFacets(new URLSearchParams('status=new&page=3&size=25&sort=score&dir=asc'));
+    expect(request.mock.calls[0]![0]).toBe('/api/candidates/facets?status=new');
+  });
+
+  it('asks review-next with the sanitized list query and the current id', async () => {
+    request.mockResolvedValue({ next_id: C2, others_not_reviewed: 3, current_open: true });
+    const answer = await fetchCandidateReviewNext('review=not_reviewed&bogus=1', C1);
+    expect(request.mock.calls[0]![0]).toBe(`/api/candidates/review-next?review=not_reviewed&current=${C1}`);
+    expect(answer).toMatchObject({ next_id: C2, others_not_reviewed: 3, current_open: true });
+    request.mockResolvedValue({ next_id: null, others_not_reviewed: 0 });
+    expect((await fetchCandidateReviewNext('', C1)).current_open).toBe(false);
+  });
+
+  it('asks the R1 review-next with the R1 list keys only', async () => {
+    request.mockResolvedValue({ available: true, next_id: C2, others_not_reviewed: 1, at_least: false, beyond: false, current_open: true });
+    const answer = await fetchR1ReviewNext('?view=to-review&sort=newest&page=2&q=x', C1);
+    expect(answer.current_open).toBe(true);
+    expect(request.mock.calls[0]![0]).toBe(`/api/interview-rounds/review-next?view=to-review&sort=newest&page=2&current=${C1}`);
+  });
+
+  it('always POSTs the pick, and only a word of 3 characters is worth sending', async () => {
+    request.mockResolvedValue({ candidates: [{ id: C1, name: 'Made Up', role_id: null, status_key: 'new' }] });
+    const rows = await fetchCandidatePick('mad');
+    const [path, init] = request.mock.calls[0]!;
+    expect(path).toBe('/api/candidates/pick');
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ q: 'mad', limit: '20' });
+    expect(rows).toEqual([{ id: C1, name: 'Made Up', role_id: null, status_key: 'new' }]);
+    expect(pickable('ab cd')).toBe(false);
+    expect(pickable('ab cde')).toBe(true);
+    expect(pickable('  ')).toBe(false);
+  });
+
+  it('reads the Dashboard summary', async () => {
+    request.mockResolvedValue({
+      total: 4, arriving: 1, status: { new: 3, screened: 1, zero: 0 }, recommendation_distribution: { advance: 1 }, assessed_count: 1,
+      average_score: 71.5, recent: [{ id: C1, status: 'new', skills: null }], phone_progress_unknown: true,
+      added_per_day: [{ day: '2026-12-11', count: 2 }, { day: 7 }, { day: '2026-12-12', count: 'x' }],
+    });
+    const answer = await fetchDashboardSummary();
+    expect(answer.added_per_day).toEqual([{ day: '2026-12-11', count: 2 }, { day: '2026-12-12', count: 0 }]);
+    expect(answer.phone_progress_unknown).toBe(true);
+    expect(request.mock.calls[0]![0]).toBe('/api/dashboard/summary');
+    expect(answer.status).toEqual({ new: 3, screened: 1 });
+    expect(answer.recommendation_distribution).toEqual({ advance: 1, hold: 0, reject: 0 });
+    expect(answer.recent[0]!.skills).toEqual([]);
+  });
+});
+
+describe('a different signed-in user starts from nothing', () => {
+  it('lets go of the fallback flag and the refused queries (which hold search text) on a change of user', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    auth.me = { userId: 'user-a', serverCandidateList: true };
+    const { result, rerender } = renderHook(() => useServerCandidateListMode());
+    expect(result.current).toBe(true);
+    request.mockRejectedValue(new ApiError('not_found', 404, 'not_found'));
+    await expect(fetchCandidateFacets(new URLSearchParams())).rejects.toBeInstanceOf(ServerListOff);
+    markUnsupportedListQuery('q=made up&rubric=x');
+    rerender();
+    expect(result.current).toBe(false);
+    auth.me = { userId: 'user-b', serverCandidateList: true };
+    rerender();
+    expect(result.current).toBe(true);
+    expect(serverListFellBack()).toBe(false);
+    expect(isUnsupportedListQuery('q=made up&rubric=x')).toBe(false);
+    auth.me = null;
+  });
+});
+
+describe('the switch back, and the queries the server cannot filter', () => {
+  it('a 404 switches the tab to the legacy list', async () => {
+    request.mockRejectedValue(new ApiError('not_found', 404, 'not_found'));
+    expect(serverListOn({ serverCandidateList: true })).toBe(true);
+    await expect(fetchCandidateFacets(new URLSearchParams())).rejects.toBeInstanceOf(ServerListOff);
+    expect(serverListFellBack()).toBe(true);
+    expect(serverListOn({ serverCandidateList: true })).toBe(false);
+  });
+
+  it('an older API reading `page` as a candidate id switches back too', async () => {
+    request.mockRejectedValue(new ApiError('Path parameter validation failed', 400, 'validation_error'));
+    await expect(fetchCandidatePage(new URLSearchParams())).rejects.toBeInstanceOf(ServerListOff);
+    expect(serverListFellBack()).toBe(true);
+  });
+
+  it('a 422 unsupported_filter is that query only, never the session', async () => {
+    request.mockRejectedValue(new ApiError('unsupported_filter', 422, 'unsupported_filter'));
+    await expect(fetchCandidatePage(new URLSearchParams('rubric=x'))).rejects.toBeInstanceOf(ServerListUnsupported);
+    expect(serverListFellBack()).toBe(false);
+    markUnsupportedListQuery('rubric=x');
+    expect(isUnsupportedListQuery('rubric=x')).toBe(true);
+    expect(isUnsupportedListQuery('status=new')).toBe(false);
+  });
+
+  it('any other failure is the caller\'s to show (a query refusal and an outage alike)', async () => {
+    request.mockRejectedValue(new ApiError('service_unavailable', 503, 'service_unavailable'));
+    await expect(fetchCandidatePage(new URLSearchParams())).rejects.toBeInstanceOf(ApiError);
+    request.mockRejectedValue(new ApiError('Query parameter validation failed', 400, 'validation_error'));
+    await expect(fetchCandidatePage(new URLSearchParams())).rejects.toBeInstanceOf(ApiError);
+    expect(serverListFellBack()).toBe(false);
+  });
+
+  it('a cancelled read is never an error to show', async () => {
+    const controller = new AbortController();
+    request.mockImplementation(() => {
+      controller.abort();
+      return Promise.reject(new ApiError('Could not reach the server.', 0));
+    });
+    await expect(fetchCandidatePage(new URLSearchParams(), {}, controller.signal)).rejects.toBeInstanceOf(ServerListAborted);
+    await expect(fetchCandidatePage(new URLSearchParams(), {}, controller.signal)).rejects.toBeInstanceOf(ServerListAborted);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the answers', () => {
+  it('checks every field the table prints as text: another type is null, never a crash', () => {
+    const [row] = readPageAnswer({ ...PAGE, rows: [{ id: C1, status: 'new', name: 7, email: { x: 1 }, phone_e164: [], created_at: 3, skills: ['a', 2, null] }] }).rows;
+    expect(row).toMatchObject({ id: C1, status: 'new', name: null, email: null, phone_e164: null, created_at: '', skills: ['a'] });
+  });
+
+  it('keeps a capped search total as a bound and only rows with an id', () => {
+    const answer = readPageAnswer({ ...PAGE, rows: [{ id: C1, status: 'new', skills: ['x'] }, { name: 'no id', status: 'new' }, { id: C2 }, 3], total: 50000, total_capped: true });
+    expect(answer.rows.map((r) => r.id)).toEqual([C1]);
+    expect(answer).toMatchObject({ total: 50000, total_capped: true });
+    // Past row 2,000 the server answers without counting.
+    expect(readPageAnswer({ ...PAGE, capped: true, total: null }).total).toBeNull();
+    expect(() => readPageAnswer({ rows: 'x' })).toThrow();
+  });
+
+  it('reads counts with only non-zero keys and every block present', () => {
+    const answer = readFacetsAnswer({ total: 2, status: { new: 2, gone: 0 }, search_capped: true });
+    expect(answer.status).toEqual({ new: 2 });
+    expect(answer.review).toEqual({ all: 0, not_reviewed: 0, reviewed: 0 });
+    expect(answer.arriving).toEqual({ count: 0, oldest_created_at: null });
+    expect(answer.search_capped).toBe(true);
+  });
+});

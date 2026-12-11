@@ -16,6 +16,13 @@ import { loopWakeMode, phoneWakeMode } from './wake-bus.js';
 import { DRAIN_PASSES_PER_SECOND, queueDrainMinGapMs, queueDrainMode } from './queue/runner.js';
 import { loadAshbyDrainConfig } from '../integrations/ashby/config.js';
 import type { createLogger } from './logger.js';
+// M045 S4: the work-probe switches and knobs (a second boot line; the first stays as S3 pinned it).
+import {
+  PROBE_RUNTIMES,
+  loadWorkProbeConfig,
+  probeSwitch,
+  unrecognisedProbeSwitches,
+} from './work-probe/config.js';
 
 /** Each switch and the values it recognises (besides unset / empty). */
 export const SCHEDULER_SWITCHES: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -67,6 +74,25 @@ export function describeSchedulerModes(source: NodeJS.ProcessEnv = process.env):
   };
 }
 
+/**
+ * M045 S4. The work probe's line: each runtime's switch and the two knobs, plus the probe switches
+ * set to a value they do not recognise (exactly `on` / `off`; anything else means off).
+ */
+export function describeWorkProbeModes(source: NodeJS.ProcessEnv = process.env): {
+  line: { error_category: 'work_probe_modes'; error_type: string; schema: string };
+  unrecognised: string[];
+} {
+  const config = loadWorkProbeConfig(source);
+  return {
+    line: {
+      error_category: 'work_probe_modes',
+      error_type: PROBE_RUNTIMES.map((r) => `${r}_${probeSwitch(r, source)}`).join('.'),
+      schema: `probe_ms_${config.probeMs}.safety_net_ms_${config.safetyNetMs}`,
+    },
+    unrecognised: unrecognisedProbeSwitches(source),
+  };
+}
+
 /** Log the boot line, and one warn line per unrecognised switch value. Never throws. */
 export function logSchedulerModes(
   logger: Pick<ReturnType<typeof createLogger>, 'info' | 'warn'>,
@@ -77,6 +103,16 @@ export function logSchedulerModes(
     logger.info('unknown_event', { ...line });
     for (const name of unrecognised) {
       // The NAME only, never the value (an operator typo can hold anything).
+      logger.warn('unknown_event', { error_category: 'scheduler_mode_unrecognised', error_type: name });
+    }
+  } catch {
+    // A boot line must never stop a boot.
+  }
+  // M045 S4: the work probe's line, in its own try (a failure of one line never hides the other).
+  try {
+    const probe = describeWorkProbeModes(source);
+    logger.info('unknown_event', { ...probe.line });
+    for (const name of probe.unrecognised) {
       logger.warn('unknown_event', { error_category: 'scheduler_mode_unrecognised', error_type: name });
     }
   } catch {

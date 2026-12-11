@@ -53,6 +53,8 @@ import {
 } from './integrations/ashby-partner/runtime.js';
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
 import { warmQuestionPartsCache } from './lib/question-parts-attach.js';
+// M045 S4: the work probe (every *_PROBE switch off by default: nothing is built).
+import { createWorkProbe, registerWorkProbe, workProbeLog, type WorkProbeHandle } from './lib/work-probe/index.js';
 
 const startupLogger = createLogger('startup');
 const app = createApp();
@@ -233,6 +235,32 @@ try {
   ashbyPartnerRuntime = null;
 }
 
+// ── M045 S4: the work probe (disabled by default) ────────────────────────────
+// A NINTH independent try/catch. `createWorkProbe` returns null unless one of ASHBY_PROBE, R1_PROBE,
+// RECORDING_PROBE or WORKER_ORCH_PROBE is exactly `on` in a runtime that was built, so with the
+// shipped defaults nothing is constructed: no loop, no timer, no request. Built after the runtimes
+// whose gates it drives, started after them, stopped BEFORE them. If it cannot be built, every gate
+// is put in its degraded fallback, so each runtime keeps today's cadence.
+let workProbe: WorkProbeHandle | null = null;
+const probeGates = [
+  ashbyWorkers?.probeGate,
+  recordingRuntime?.probeGate,
+  workerOrchestrationRuntime?.probeGate,
+  r1Runtime?.probeGate ?? r1StorageRuntime?.probeGate,
+];
+try {
+  workProbe = createWorkProbe({
+    gates: probeGates,
+    rpc: (body) => supabase.rpc('work_probe', body),
+    log: workProbeLog,
+  });
+} catch {
+  // Sanitized: the error is not logged verbatim because it can carry config text.
+  startupLogger.warn('unknown_event', { error_category: 'work_probe_start_failed' });
+  workProbe = null;
+  for (const gate of probeGates) gate?.setDegraded(true);
+}
+
 server.listen(env.port, () => {
   // Fix round 2 (G1): warm the auto-question-parts cache off the request path,
   // so a call start serves the parts from memory. No-op with the switch off;
@@ -304,6 +332,12 @@ server.listen(env.port, () => {
     // invitation expiry loop.
     ashbyPartnerRuntime.scheduler.start();
   }
+  if (workProbe) {
+    // M045 S4: only present when a probe switch is on. Started after the runtimes it wakes, and
+    // registered for the staff health surface (Ashby Mission Control health, `workProbe`).
+    workProbe.start();
+    registerWorkProbe(workProbe);
+  }
   startupLogger.info('startup_listen', {
     port: env.port,
     model: env.deepseekModel,
@@ -321,6 +355,15 @@ server.listen(env.port, () => {
 // `lib/shutdown.ts` exposes no drain hook, so the sequencing lives here rather
 // than widening that module (and its dedicated suite).
 shutdown.boot(server).then(async (code) => {
+  if (workProbe) {
+    try {
+      // M045 S4: FIRST, so no probe wake reaches a runtime once its stop has begun. It holds no
+      // lease, row or lock; an in-flight probe (one read) is awaited.
+      await workProbe.stop();
+    } catch {
+      // Never let a stop failure change the process exit code.
+    }
+  }
   if (ashbyWorkers) {
     try {
       clearAshbySchedulerRegistration();

@@ -134,6 +134,8 @@ export async function installHarness(
 ): Promise<AppHarness> {
   const { signedIn = true, api = routeApi } = options;
   const db = createDataset();
+  // M045 S11: E2E_LIST_MODE=server runs any spec against the server-side Candidates list.
+  if (process.env.E2E_LIST_MODE === 'server') db.me = { ...db.me, serverCandidateList: true };
   const calls: RecordedCall[] = [];
   const unmocked: RecordedCall[] = [];
   const external: string[] = [];

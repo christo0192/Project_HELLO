@@ -49,6 +49,7 @@ import {
   type Recommendation,
 } from '../lib/candidate-list-enrichment.js';
 import { scheduleCandidateFactsShadow } from '../lib/candidate-facts/shadow.js';
+import { registerCandidateListRoutes } from './candidate-list.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
 import { candidateWordCountMode } from '../lib/read-paths-config.js';
@@ -555,6 +556,11 @@ candidatesRouter.get('/ashby-jobs', requireRole('viewer'), async (req, res, next
       : jobs.map((job) => ({ ...job, rubric_metrics: job.role_id ? metrics.get(job.role_id) ?? [] : [] })),
   });
 });
+
+// M045 S10: the server-side list (`/page`, `/facets`, `/review-next`, `/pick`), 404 unless
+// CANDIDATE_LIST_MODE=server. Registered here, before `/:id`, whose uuid check would otherwise answer
+// them 400 (routes/candidate-list.ts).
+registerCandidateListRoutes(candidatesRouter);
 
 // Manual phone request — interviewer/admin. This route only creates/adopts the
 // application-scoped engagement. The due pass and `admit_phone_attempt` remain

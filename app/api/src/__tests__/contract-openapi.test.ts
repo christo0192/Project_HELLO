@@ -812,7 +812,10 @@ describe('OpenAPI document integrity', () => {
     //   evidence still and the review decision (inline bodies, no new schema). 221 + 3 = 224.
     // M045 S5a adds ONE interviewer read: GET /api/phone/halt-state (the halt switch only, from
     //   phone_due_gate, unaudited; PhoneHaltStateResponse). 224 + 1 = 225.
-    expect(Object.keys(paths).length).toBe(225);
+    // M045 S10 (dark, 404 unless CANDIDATE_LIST_MODE=server) adds SIX reads: GET /api/candidates/page,
+    //   /facets, /review-next and /pick, GET /api/dashboard/summary and GET
+    //   /api/interview-rounds/review-next (inline bodies, no new schema). 225 + 6 = 231.
+    expect(Object.keys(paths).length).toBe(231);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

@@ -920,6 +920,18 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0182: PASS — staff_access_check assertions ran against the complete migration chain in supabase-check.'
+# 0192 (M045 S4): work_probe, the one read-only "is there work?" question —
+# key by key against the real claims and sweeps in every fixture state (probe
+# false => the claim finds nothing and changes nothing), read-only, and no
+# sequential scan of the big tables, in one rolled-back transaction.
+# =====================================================================
+log '0192: work probe parity, read-only and plan assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-work-probe.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0192 work probe assertions FAILED.'
+  exit 1
+fi
+log '0192: PASS — work probe assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0183 (M045 rubric filter): the read-only scorecard functions behind the
@@ -948,6 +960,18 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0188: PASS — Candidates list read model assertions ran against the complete migration chain in supabase-check.'
+# 0191 (M045 S10): the server-side Candidates list reads — every case of
+# the Candidates page's own oracle (rows, counts, the review walk), every
+# row field, keyset, bounds, privacy, the pick, the Dashboard summary and
+# the plans on 30,000 rows, in one rolled-back transaction.
+# =====================================================================
+log '0191: server-side Candidates list read assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-reads.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0191 server-side Candidates list read assertions FAILED.'
+  exit 1
+fi
+log '0191: PASS — server-side Candidates list read assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0184 (M045 S6): refresh_funnel_rollup_diff — value-for-value parity
@@ -987,6 +1011,20 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0186: PASS — phone due assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0190 Business impact read model (M045 S12) — posture, coverage from the
+# view's own dependencies, v2 = v1 parity over every page parameter, marks,
+# repair, refresh and back-off in one rolled-back transaction, then three
+# two-session properties (held mark, writer never waits, busy refresh).
+# =====================================================================
+log '0190: Business impact read model assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-impact-application-facts.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0190 Business impact read model assertions FAILED.'
+  exit 1
+fi
+log '0190: PASS — Business impact read model assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
