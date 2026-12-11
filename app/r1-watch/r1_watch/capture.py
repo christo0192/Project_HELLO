@@ -99,9 +99,15 @@ class CallCapture:
     energy_files: dict[str, object] = field(default_factory=dict)
     first_t: int | None = None
     last_t: int | None = None
+    #: serialises the call's worker thread (writes) against a close from another thread (a newer
+    #: socket for the same booking, a capture delete, an erased answer). Lock order: this lock, then
+    #: the store's; the store never calls into a capture while it holds its own lock.
+    _io: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def mark(self, t_ms: int) -> None:
         """Media time seen by this socket (the session span written at close)."""
+        if self.closed:
+            return
         if self.first_t is None or t_ms < self.first_t:
             self.first_t = int(t_ms)
         if self.last_t is None or t_ms > self.last_t:
@@ -109,17 +115,18 @@ class CallCapture:
 
     def role(self, pid: int, role: str, t_ms: int) -> None:
         """A candidate-map write: compose keeps only the streams of the candidate's ids."""
-        if self.closed or role not in ("candidate", "other", "host", "provisional"):
+        if role not in ("candidate", "other", "host", "provisional"):
             return
         line = json.dumps({"p": int(pid), "role": role, "t": int(t_ms)}, separators=(",", ":")) + "\n"
-        if not self.store.reserve(self, len(line)):
-            return
-        try:
-            with open(os.path.join(self.path, "roles.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
-                fh.write(line)
-            self.bytes += len(line)
-        except OSError:
-            self.write_errors += 1
+        with self._io:
+            if self.closed or not self.store.reserve(self, len(line)):
+                return
+            try:
+                with open(os.path.join(self.path, "roles.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(line)
+                self.bytes += len(line)
+            except (OSError, ValueError):
+                self.write_errors += 1
 
     def energy(self, track: str, t_ms: int, pcm_s16le: bytes) -> None:
         """One audio chunk's energy (``track`` = ``p<id>`` or ``bot``); never the samples."""
@@ -127,6 +134,12 @@ class CallCapture:
             return
         n, ms = _mean_square(pcm_s16le)
         if n == 0:
+            return
+        with self._io:
+            self._energy_locked(track, t_ms, n, ms)
+
+    def _energy_locked(self, track: str, t_ms: int, n: int, ms: float) -> None:
+        if self.closed or self.capped:
             return
         fh = self.energy_files.get(track)
         if fh is None:
@@ -145,11 +158,17 @@ class CallCapture:
         try:
             fh.write(ENERGY.pack(int(t_ms), n, ms))  # type: ignore[attr-defined]
             self.bytes += ENERGY.size
-        except OSError:
+        except (OSError, ValueError):
             self.write_errors += 1
 
     def write(self, pid: int, kind: str, t_ms: int, data: bytes) -> None:
         if self.closed or self.capped or kind not in KINDS or not data:
+            return
+        with self._io:
+            self._write_locked(pid, kind, t_ms, data)
+
+    def _write_locked(self, pid: int, kind: str, t_ms: int, data: bytes) -> None:
+        if self.closed or self.capped:
             return
         key = (pid, kind)
         stream = self.streams.get(key)
@@ -177,7 +196,7 @@ class CallCapture:
         try:
             stream.data.write(data)  # type: ignore[attr-defined]
             stream.index.write(RECORD.pack(int(t_ms), stream.offset, len(data)))  # type: ignore[attr-defined]
-        except OSError:
+        except (OSError, ValueError):
             self.write_errors += 1
             stream.need_key = True
             return
@@ -187,14 +206,21 @@ class CallCapture:
 
     def gap(self, pid: int, kind: str) -> None:
         """Packets were dropped: the stream resumes at its next IDR."""
-        stream = self.streams.get((pid, kind))
-        if stream is not None:
-            stream.need_key = True
+        with self._io:
+            stream = self.streams.get((pid, kind))
+            if stream is not None:
+                stream.need_key = True
 
     def close(self) -> None:
-        if self.closed:
-            return
-        self.closed = True
+        """Flush and close every file (idempotent; safe from any thread)."""
+        with self._io:
+            if self.closed:
+                return
+            self.closed = True
+            self._close_files()
+        self.store.closed(self)
+
+    def _close_files(self) -> None:
         handles = [h for stream in self.streams.values() for h in (stream.data, stream.index)]
         handles += list(self.energy_files.values())
         for fh in handles:
@@ -209,7 +235,6 @@ class CallCapture:
                     fh.write(json.dumps({"from": self.first_t, "to": self.last_t}, separators=(",", ":")) + "\n")
             except OSError:
                 pass
-        self.store.closed(self)
 
 
 class CaptureStore:
@@ -256,22 +281,28 @@ class CaptureStore:
     def open(self, booking_id: str, is_key: Callable[[bytes], bool] = h264_has_idr) -> CallCapture | None:
         name = folder_name(booking_id)
         path = os.path.join(self.root, name)
+        # C1: the old writer (a newer socket for the same booking supersedes it) is taken out under
+        # the lock and closed AFTER the lock is released: its close needs the store lock too.
         with self._lock:
             self._deleted.discard(name)
-            old = self._open.get(name)
-            if old is not None:
-                old.close()
-            try:
-                os.makedirs(path, mode=0o700, exist_ok=True)
-                meta = os.path.join(path, "meta.json")
-                if not os.path.exists(meta):
-                    with open(meta, "w", encoding="utf-8") as fh:
-                        json.dump({"created_ms": int(self._wall() * 1000), "v": 1}, fh)
-            except OSError:
-                return None
-            cap = CallCapture(self, booking_id, path, is_key=is_key)
+            old = self._open.pop(name, None)
+        if old is not None:
+            old.close()
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            meta = os.path.join(path, "meta.json")
+            if not os.path.exists(meta):
+                with open(meta, "w", encoding="utf-8") as fh:
+                    json.dump({"created_ms": int(self._wall() * 1000), "v": 1}, fh)
+        except OSError:
+            return None
+        cap = CallCapture(self, booking_id, path, is_key=is_key)
+        with self._lock:
+            stale = self._open.get(name)
             self._open[name] = cap
-            return cap
+        if stale is not None:  # two opens raced: the later one wins, like the sockets
+            stale.close()
+        return cap
 
     def reserve(self, cap: CallCapture, n: int) -> bool:
         with self._lock:

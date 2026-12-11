@@ -411,7 +411,8 @@ class Watcher:
 
         deps = self._deps_factory(bind)
         if self.capture is not None and bind.video and deps.capture is None:
-            deps.capture = self.capture.open(booking_id)
+            # off the loop: it touches the disk and closes a superseded writer (C1)
+            deps.capture = await asyncio.to_thread(self.capture.open, booking_id)
         if self.evals is not None and bind.capture and deps.eval_capture is None:
             deps.eval_capture = await asyncio.to_thread(self.evals.open, bind)
         session = LiveSession(
