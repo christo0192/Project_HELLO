@@ -1199,6 +1199,7 @@ declare
   v_size integer;
   v_q jsonb;
   v_args text;
+  v_work_mem constant text := current_setting('work_mem');
 begin
   insert into screening_v2.ashby_job_mappings
     (id, external_job_id, role_id, owner_id, ai_screening_stage_id, ta_screening_stage_id, status, delivery_mode, screening_mode, archived_at)
@@ -1236,11 +1237,17 @@ begin
   foreach v_size in array array[5000, 20000] loop
     v_job := case v_size when 5000 then '0c100000-0000-4000-8000-000000000001'::uuid else '0c100000-0000-4000-8000-000000000002'::uuid end;
     v_args := 'null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, ' || quote_literal(v_job) || ', null, null, ''{}'', ''{}'', null, true, ';
-    execute 'explain (analyze, format json) execute clr_group(' || v_args || 'null, null, null, null, null, null, null, null, null, '
+    -- Bounded memory: under a work_mem of 2 MB the pass writes no temporary file.
+    perform set_config('work_mem', '2MB', true);
+    execute 'explain (analyze, buffers, format json) execute clr_group(' || v_args || 'null, null, null, null, null, null, null, null, null, '
       || quote_literal('[]') || ', ' || quote_literal(@@ROLE@@) || ', ' || quote_literal(v_scope.metrics::text) || ')' into v_plan;
+    perform set_config('work_mem', v_work_mem, true);
     perform _clr_tests.assert(format('R15 the Rubric group of a job of %s reads no candidates', v_size), not jsonb_path_exists(v_plan, v_seq_cand), v_plan::text);
-    raise notice 'CANDIDATE LIST PLAN Rubric group, job of %: % ms; job index: %; sequential facts read: %', v_size,
-      v_plan->0->'Execution Time', jsonb_path_exists(v_plan, v_job_index), jsonb_path_exists(v_plan, v_seq_facts);
+    perform _clr_tests.assert(format('R15 the Rubric group of a job of %s writes no temporary file under 2 MB of work_mem', v_size),
+      not jsonb_path_exists(v_plan, '$.** ? (@."Temp Written Blocks" > 0)'), v_plan::text);
+    raise notice 'CANDIDATE LIST PLAN Rubric group, job of %: % ms; job index: %; sequential facts read: %; temp blocks written: %', v_size,
+      v_plan->0->'Execution Time', jsonb_path_exists(v_plan, v_job_index), jsonb_path_exists(v_plan, v_seq_facts),
+      coalesce((select sum((x #>> '{}')::bigint) from jsonb_path_query(v_plan, '$.**."Temp Written Blocks"') x), 0);
     execute 'explain (analyze, format json) execute clr_rpage(' || v_args || '11, 0, null, null, null, null, null, null, 10, '
       || quote_literal(v_ticks::text) || ', ' || quote_literal(@@ROLE@@) || ', null)' into v_plan;
     perform _clr_tests.assert(format('R15 a ticked page of a job of %s reads no candidates sequentially', v_size), not jsonb_path_exists(v_plan, v_seq_cand), v_plan::text);
@@ -1256,6 +1263,8 @@ begin
       format('select screening_v2.candidate_list_facets(%L::jsonb)', v_q));
     v_q := v_q || jsonb_build_object('rubric', '[{"key": "communication", "levels": [3, 4]}]'::jsonb);
     perform _clr_tests.timed(format('candidate_list_facets job of %s, ticked', v_size), format('select screening_v2.candidate_list_facets(%L::jsonb)', v_q));
+    perform _clr_tests.timed(format('candidate_list_facets job of %s, ticked, rubric_group false', v_size),
+      format('select screening_v2.candidate_list_facets(%L::jsonb)', v_q || '{"rubric_group": false}'));
     perform _clr_tests.timed(format('candidate_list_page job of %s, ticked', v_size), format('select screening_v2.candidate_list_page(%L::jsonb, 10, 0)', v_q));
     perform _clr_tests.timed(format('candidate_list_page job of %s, ticked, page 100', v_size), format('select screening_v2.candidate_list_page(%L::jsonb, 10, 990)', v_q));
     perform _clr_tests.timed(format('candidate_list_review_next job of %s, ticked', v_size),

@@ -78,11 +78,13 @@ const LEVELS = (tag: string): Record<string, string> => ({
   '1': `Poor ${tag}.`, '2': `Average ${tag}.`, '3': `Good ${tag}.`, '4': `Excellent ${tag}.`,
 });
 interface MetricDefinition { instruction: string; rubric: Record<string, string> }
-const DEFINITIONS: Record<'communication_earlier' | 'communication' | 'compensation_fit' | 'stability', MetricDefinition> = {
+const DEFINITIONS: Record<'communication_earlier' | 'communication' | 'compensation_fit' | 'stability' | 'stability_earlier', MetricDefinition> = {
   communication_earlier: { instruction: 'Rate how clearly the candidate communicates (earlier wording).', rubric: LEVELS('communication, earlier') },
   communication: { instruction: 'Rate how clearly the candidate communicates.', rubric: LEVELS('communication') },
   compensation_fit: { instruction: 'Rate how well the expected pay fits the role.', rubric: LEVELS('compensation fit') },
   stability: { instruction: 'Rate how long the candidate stayed in past roles.', rubric: LEVELS('stability') },
+  // A wording of stability no seeded version has: a rating under it is under an EARLIER definition.
+  stability_earlier: { instruction: 'Rate how long the candidate stayed in past roles (first wording).', rubric: LEVELS('stability, first') },
 };
 /** jsonb's text of a flat object of strings: keys by length then bytes, `"k": "v"` joined by `, `. */
 function jsonbText(value: Record<string, string>): string {
@@ -145,6 +147,11 @@ export const RUBRIC_CANDIDATES: ReadonlyArray<{
   { id: rid(7), from: 9, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [1, DEF.communication], compensation_fit: [4, DEF.compensation_fit] }) },
   { id: rid(8), from: 4, job: MAP_DRIFT, job_status: 'drift', rubric: rated(ROLE, { communication: [3, DEF.communication] }) },
   { id: rid(9), from: 17, job: MAP_PAUSED, job_status: 'paused', rubric: rated(ROLE, { stability: [2, DEF.stability] }) },
+  // 10: a rating under an EARLIER definition of the RETIRED metric: counted as earlier only where stability
+  // is offered (the admin's scope, by candidate 4's rating), never in the interviewer's, where it is not.
+  { id: rid(10), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { stability: [3, DEF.stability_earlier] }) },
+  // 11: an EARLIER definition with a null level: never counted as earlier.
+  { id: rid(11), from: 17, job: MAP_ENABLED, job_status: 'enabled', rubric: rated(ROLE, { communication: [null, DEF.communication_earlier] }) },
 ].map((x, i) => ({ ...x, name: `Rubric Extra ${i + 1}`, email: `rubric.extra.${i + 1}@example.test`, created_at: `2026-11-20T15:${String(10 + i).padStart(2, '0')}:00.000Z` }));
 function rid(i: number): string {
   return `0d000000-0000-4000-8000-${String(200 + i).padStart(12, '0')}`;
@@ -517,7 +524,12 @@ describe('the server-side Candidates list oracle (computed by the page\'s own fu
     expect(byName.get(`rubric admin ?job=${MAP_DRIFT}&rubric=communication:3`)!.facets.rubric).toBeNull();
     expect(rubric.some((c) => c.review_next.some((r) => r.next_id !== null))).toBe(true);
     // Every definition differs from the others.
-    expect(new Set(Object.values(DEF)).size).toBe(4);
+    expect(new Set(Object.values(DEF)).size).toBe(5);
+    // The two gaps: candidate 10's earlier stability rating counts for the admin (stability offered there)
+    // and not for the interviewer (not offered); candidate 11's null-level earlier rating never counts.
+    const earlier = (c: OracleCase) => (c.facets.rubric as { earlier_version: number }).earlier_version;
+    expect(earlier(all)).toBe(2); // 3 (communication, earlier) and 10 (stability, earlier)
+    expect(earlier(byName.get(`rubric interviewer ?job=${MAP_ENABLED}`)!)).toBe(1); // 3 only
   });
 
   it('matches the recorded oracle file (UPDATE_CANDIDATE_LIST_ORACLE=1 rewrites it)', () => {
