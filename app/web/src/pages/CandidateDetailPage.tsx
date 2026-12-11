@@ -528,7 +528,7 @@ export function CandidateDetailPage() {
   const othersLeft = reviewQueue ? othersNotReviewed(reviewQueue, candidate.id) : { count: 0, atLeast: false };
   const listState = { listSearch: typeof listSearch === "string" ? listSearch : undefined, reviewQueue };
   // Server mode (design 3d): the list handed over its query, not its ids. A history entry that still
-  // holds the id lists (#551's shape) keeps the walk above; with neither there is no link, as before.
+  // holds the id lists (pull request 551's shape) keeps the walk above; with neither there is no link, as before.
   const handedListQuery = shared || handedQueue ? null : listQueryFrom(location.state);
   const serverWalk = serverListMode && handedListQuery !== null && marksShown;
 
