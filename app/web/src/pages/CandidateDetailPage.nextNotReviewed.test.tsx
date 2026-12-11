@@ -11,15 +11,15 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CandidateDetailRoute } from './CandidateDetailPage';
 import { mockAssessment, mockCandidate, mockCandidateDetail, mockSession, mockSessionDetail } from '../test/helpers';
+import { ADMIN, SHARED_VIEWER, signedIn } from '../test/signed-in';
 
-const shared = vi.hoisted(() => ({ on: false }));
-vi.mock('../lib/auth', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/auth')>()),
-  useIsSharedViewer: () => shared.on,
-}));
+// M045 S8: who is asking (and whether they are a shared viewer) comes from the sign-in check.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
 
 const mockApi = {
   markPhoneReviewed: vi.fn(),
@@ -223,12 +223,17 @@ const showing = () => document.querySelector('[data-next-not-reviewed]')?.getAtt
 
 beforeEach(() => {
   vi.clearAllMocks();
-  shared.on = false;
+  signedIn.me = ADMIN;
   mockApi.listRoles.mockResolvedValue([]);
-  mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
   mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ok: true, enabled: true, cycles: [], current_cycle: null });
   mockApi.getSession.mockResolvedValue(mockSessionDetail);
   mockApi.getCandidate.mockImplementation((id: string) => Promise.resolve(id === C1 ? detailWith() : otherDetail(id, 'Ben Sample')));
+});
+
+// M045 S8: each candidate is its own page (`CandidateDetailRoute` keys it by id), so its effects run again
+// on every press. None of them may ask who is asking.
+afterEach(() => {
+  expect(mockApi.getMe).not.toHaveBeenCalled();
 });
 
 describe('Next not reviewed on the candidate page', () => {
@@ -303,7 +308,7 @@ describe('Next not reviewed on the candidate page', () => {
   });
 
   it('shows no link for a shared viewer', async () => {
-    shared.on = true;
+    signedIn.me = SHARED_VIEWER;
     renderWith(queue([C1, C2], [C1, C2]));
     await screen.findByRole('tab', { name: 'Phone screening' });
     expect(nextLink()).toBeNull();
@@ -374,6 +379,20 @@ describe('a Next press opens the next candidate on a page of its own', () => {
     await userEvent.click(await screen.findByRole('link', { name: /^Next not reviewed/ }));
     expect(seen.path).toBe(`/candidates/${C2}?tab=phone`);
   }
+
+  it('M045 S8: a press reads the next candidate and nothing about who is asking', async () => {
+    renderWith(queue([C1, C2, C3], [C1, C2, C3]));
+    await userEvent.click(await screen.findByRole('link', { name: /^Next not reviewed/ }));
+    expect(seen.path).toBe(`/candidates/${C2}?tab=phone`);
+    expect((await screen.findAllByText('Ben Sample')).length).toBeGreaterThan(0);
+    // The new page offers the admin's controls at once, from the answer the sign-in check holds.
+    expect(await screen.findByRole('button', { name: 'Mark reviewed' })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('link', { name: /^Next not reviewed/ }));
+    expect(seen.path).toBe(`/candidates/${C3}?tab=phone`);
+    await screen.findByRole('button', { name: 'Mark reviewed' });
+    expect(mockApi.getCandidate.mock.calls.map(([id]) => id)).toEqual([C1, C2, C3]);
+    expect(mockApi.getMe).not.toHaveBeenCalled();
+  });
 
   it('shows the next candidate loading while its read is out, with nothing of the one before', async () => {
     const next = pending();

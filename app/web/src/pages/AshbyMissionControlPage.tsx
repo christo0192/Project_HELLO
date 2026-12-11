@@ -38,6 +38,7 @@ import { SegmentedControl } from '../components/design/SegmentedControl';
 import { AshbyInterviewMappings } from '../components/mission-control/AshbyInterviewMappings';
 import type { OverflowMenuItem } from '../components/design/OverflowMenu';
 import { apiErrorCopy } from '../lib/api-error-copy';
+import { useAuthMe } from '../lib/auth';
 import { humanizeEnum } from '../lib/humanize';
 // A failed operation's sanitized code, in words (a `:suffix` falls back to its prefix).
 import { ashbyErrorCodeLabel } from '../lib/ashby-labels';
@@ -398,12 +399,13 @@ export function AshbyMissionControlPage() {
    * PR-L: false once the API reports the legacy browser screening lane retired
    * (`/api/me` `legacyBrowserScreeningEnabled: false`). Hides every invite
    * action on a workflow row, because each one mints a legacy browser invite.
-   * Starts true and only an explicit `false` flips it: a missing `getMe`, a
-   * failed lookup or an older API without the field all mean "still enabled",
-   * as on CandidateDetailPage. The 410 handling in `deliverInvite` stays as the
+   * Only an explicit `false` turns it off: no answer held, or an older API
+   * without the field, both mean "still enabled", as on CandidateDetailPage.
+   * The answer is the one the sign-in check already holds (M045 S8), not a
+   * read of this page's own. The 410 handling in `deliverInvite` stays as the
    * backstop for a lane retired while this page is open.
    */
-  const [legacyInvitesEnabled, setLegacyInvitesEnabled] = useState(true);
+  const legacyInvitesEnabled = useAuthMe()?.legacyBrowserScreeningEnabled !== false;
   /**
    * Discovered feedback-form schema for ONE mapping, held in component state
    * only. Never persisted, never logged, never sent to analytics — these are
@@ -485,19 +487,6 @@ export function AshbyMissionControlPage() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    let live = true;
-    Promise.resolve()
-      .then(() => (typeof api.getMe === 'function' ? api.getMe() : undefined))
-      .then((me) => {
-        if (live && me?.legacyBrowserScreeningEnabled === false) setLegacyInvitesEnabled(false);
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, []);
 
   /**
    * Read every role. Best effort: a failure costs the rows their role names
