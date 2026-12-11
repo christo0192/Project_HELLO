@@ -55,7 +55,17 @@ export interface R1PostCallFlagInput {
 }
 
 export type R1PostCallFlagAnswer =
-  | { readonly status: 'ok'; readonly flagId: string; readonly flag8: string }
+  | {
+      readonly status: 'ok';
+      readonly flagId: string;
+      readonly flag8: string;
+      /**
+       * Contracts v1.8 R36: `false` only when the detection was folded into a flag WITHOUT being recorded
+       * on it (the `live[0]` fallback, or an earlier post-call flag of the same episode): its stills would
+       * overwrite the recorded detection's evidence, so the watcher sends none. Absent everywhere else.
+       */
+      readonly stills?: false;
+    }
   | { readonly status: 'unknown_job' | 'erased' | 'detection_conflict' };
 
 /** The window of a flag or detection: an open one is its start. */
@@ -110,11 +120,14 @@ export async function acceptR1PostCallFlag(
     for (const row of live) {
       if (row !== linked) await deps.jobs.setPostCallStatus(row.id, ['none', 'pending'], 'confirmed');
     }
-    const answer = linked ?? live[0]!;
-    return { status: 'ok', flagId: answer.id, flag8: answer.flag8 };
+    if (linked !== null) return { status: 'ok', flagId: linked.id, flag8: linked.flag8 };
+    // R36: every matching live flag already carries another detection of the job; this one is not recorded
+    const fallback = live[0]!;
+    return { status: 'ok', flagId: fallback.id, flag8: fallback.flag8, stills: false };
   }
   const earlier = sameRule.find((row) => row.origin === 'post_call');
-  if (earlier !== undefined) return { status: 'ok', flagId: earlier.id, flag8: earlier.flag8 };
+  // R36: the episode's post-call flag already exists with its own detection; this one is not recorded
+  if (earlier !== undefined) return { status: 'ok', flagId: earlier.id, flag8: earlier.flag8, stills: false };
 
   const row: R1IntegrityNewFlag = {
     sessionId: job.sessionId,
