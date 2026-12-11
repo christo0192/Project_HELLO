@@ -45,6 +45,9 @@ import { isStagedAttempt } from '../lib/r1-staged-review';
 import { clearReturnTo } from '../lib/return-to';
 import { useIsSharedViewer } from '../lib/auth';
 import { apiErrorCopy } from '../lib/api-error-copy';
+import { NextNotReviewed } from '../components/review/NextNotReviewed';
+import { defaultQueueSort, queueSortFrom, queueViewFrom } from '../lib/r1-queue';
+import { nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark, type ReviewQueue } from '../lib/review-queue';
 import type { R1ReviewResponse } from '../lib/r1-types';
 import type { MeResponse } from '../types';
 
@@ -154,6 +157,48 @@ export function R1ReviewPage() {
   const nonceRef = useRef(0);
 
   const review = load.status === 'ready' ? load.review : null;
+
+  /*
+   * "Next not reviewed" (owner-approved sample, 2026-12-10): the next round in the queue's Not reviewed view,
+   * in that view's order (the list's sort when the reviewer came from that view, else oldest first).
+   * READS: a Next press hands the queue on in router state, so the next page reads nothing; the view is read
+   * once (its first page, the queue's own paging) only when no queue was handed over, or the handed one has
+   * no other round left (to check against the list as it is now). Never for a shared viewer, nor on an API
+   * that does not answer marks (no `review_mark` on the round, or no `counts` on the view).
+   */
+  const handedListSearch = (routerState as { listSearch?: unknown } | null)?.listSearch;
+  const handedQueue = useMemo(() => (shared ? null : reviewQueueFrom(routerState)), [routerState, shared]);
+  const marksAvailable = review !== null && review.round.review_mark !== undefined;
+  const queueSort = useMemo(() => {
+    const params = new URLSearchParams(typeof handedListSearch === 'string' ? handedListSearch : '');
+    return queueViewFrom(params.get('view')) === 'to-review' ? queueSortFrom(params.get('sort'), 'to-review') : defaultQueueSort('to-review');
+  }, [handedListSearch]);
+  const handedHasNext = handedQueue !== null && nextNotReviewed(handedQueue, roundId) !== null;
+  const needsRead = marksAvailable && !shared && !handedHasNext;
+  const [readQueue, setReadQueue] = useState<{ roundId: string; queue: ReviewQueue | null } | null>(null);
+  useEffect(() => {
+    if (!needsRead) return undefined;
+    let live = true;
+    Promise.resolve()
+      .then(() => api.listR1Queue({ view: 'to-review', sort: queueSort }))
+      .then((answer) => {
+        if (!live) return;
+        // No `counts`: this view is not "Not reviewed" on this API, so there is no list to walk.
+        const ids = answer.counts == null ? null : answer.rounds.map((one) => one.id);
+        setReadQueue({ roundId, queue: ids ? { order: ids, open: ids } : null });
+      })
+      .catch(() => {
+        if (live) setReadQueue({ roundId, queue: null });
+      });
+    return () => {
+      live = false;
+    };
+  }, [needsRead, roundId, queueSort]);
+  const baseQueue = handedHasNext ? handedQueue : readQueue?.roundId === roundId ? readQueue.queue : null;
+  const roundReviewed = Boolean(review?.round.review_mark && !review.round.review_mark.stale);
+  const r1Queue = baseQueue && review ? withReviewMark(baseQueue, roundId, roundReviewed) : null;
+  const nextRoundId = r1Queue ? nextNotReviewed(r1Queue, roundId) : null;
+
   const attempts = review?.attempts;
   const assessment = review?.assessment ?? null;
   const attempt = useMemo(
@@ -277,6 +322,16 @@ export function R1ReviewPage() {
         onChanged={reread}
         mayMarkReviewed={mayAddNotes}
         reviewerId={me?.userId ?? null}
+        nextNotReviewed={
+          r1Queue && marksAvailable && !shared ? (
+            <NextNotReviewed
+              next={nextRoundId ? { to: `/interviews/${nextRoundId}`, state: { listSearch: handedListSearch, reviewQueue: r1Queue } } : null}
+              others={othersNotReviewed(r1Queue, roundId)}
+              currentReviewed={roundReviewed}
+              list={{ to: typeof handedListSearch === 'string' && handedListSearch.startsWith('?') ? `/interviews${handedListSearch}` : '/interviews' }}
+            />
+          ) : null
+        }
         onReviewMark={(mark) =>
           setLoad((current) =>
             current.status === 'ready' ? { ...current, review: { ...current.review, round: { ...current.review.round, review_mark: mark } } } : current,

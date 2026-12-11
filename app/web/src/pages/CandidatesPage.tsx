@@ -143,6 +143,7 @@ import {
   statusStageGroup,
 } from "../components/talent/candidateFilters";
 import { ReviewedTick } from "../components/review/ReviewedTick";
+import { reviewQueueOf, type ReviewQueue } from "../lib/review-queue";
 import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
 import type { ReviewFilter } from "../lib/review-marks";
 import { useAuthUserId } from "../lib/auth";
@@ -312,6 +313,7 @@ function NextActionCell({
   status,
   next,
   listSearch,
+  reviewQueue,
 }: {
   candidateId: string;
   candidateName: string;
@@ -319,6 +321,8 @@ function NextActionCell({
   next: { label: string; emphasis: boolean };
   /** The list's address, so the record's Back link can return to it. */
   listSearch: string;
+  /** The list's order and its not-reviewed rows, for the record's "Next not reviewed". */
+  reviewQueue: ReviewQueue | null;
 }) {
   if (next.emphasis) {
     // `status` is the DISPLAY key (candidateStatusKey), the same one the
@@ -327,7 +331,7 @@ function NextActionCell({
     return (
       <Link
         to={`/candidates/${candidateId}${isReview ? "?tab=phone" : ""}`}
-        state={{ listSearch }}
+        state={{ listSearch, reviewQueue }}
         // The compact size with a 36px floor (`min-h-9`, the design
         // system's control minimum): the md size's wider padding alone would
         // push this column, and so the table, past its panel.
@@ -941,6 +945,10 @@ export function CandidatesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [visible, view.sort, view.dir, filterKey],
   );
+
+  // "Next not reviewed" on a candidate's page walks this list in this order (all pages, the filters as they
+  // are). Handed over in router state; none when the rows do not carry review states.
+  const reviewQueue = useMemo(() => (reviewAvailable ? reviewQueueOf(ordered) : null), [ordered, reviewAvailable]);
 
   /**
    * The page and its size live in the URL, with REPLACE: a page is a place in
@@ -1614,7 +1622,7 @@ export function CandidatesPage() {
                           <Td className="py-2">
                             <Link
                               to={`/candidates/${c.id}`}
-                              state={{ listSearch }}
+                              state={{ listSearch, reviewQueue }}
                               className="font-medium text-[var(--c-accent)] underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
                             >
                               {displayName}
@@ -1710,6 +1718,7 @@ export function CandidatesPage() {
                               status={ds.key}
                               next={next}
                               listSearch={listSearch}
+                              reviewQueue={reviewQueue}
                             />
                           </Td>
                         </Tr>

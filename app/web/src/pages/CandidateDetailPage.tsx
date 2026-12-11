@@ -59,6 +59,8 @@ import { IntakeBadge } from "../components/talent/ResumeReviewBadge";
 import { ExportReportButton } from "../components/talent/ExportReportButton";
 import { PhoneReviewMark } from "../components/review/PhoneReviewMark";
 import { sessionsCarryReviewMark } from "../lib/review-marks";
+import { nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark } from "../lib/review-queue";
+import { NextNotReviewed } from "../components/review/NextNotReviewed";
 import { headlineCallFacts } from "../components/talent/sessionLegs";
 import { latestScreeningAssessment } from "../lib/latest-screening-assessment";
 import { evidenceHoldReason, isEvidenceInsufficient } from "../lib/evidence-hold";
@@ -494,6 +496,19 @@ export function CandidateDetailPage() {
     ? `/candidates${listSearch}`
     : "/candidates";
 
+  // "Next not reviewed" (owner-approved sample, 2026-12-10): the list the reviewer came from, as it handed
+  // it over in router state (none from a bare link, and then no link). This candidate's own state is the
+  // page's, so a mark made here counts at once and travels on to the next page.
+  const handedQueue = shared ? null : reviewQueueFrom(location.state);
+  const marksShown = sessionsCarryReviewMark(sessions);
+  const listJudged = latestAssessment ? sessions.find((session) => session.id === latestAssessment.session_id) : undefined;
+  const currentReviewed = Boolean(listJudged?.review_mark);
+  const reviewQueue = handedQueue && marksShown && listJudged
+    ? withReviewMark(handedQueue, candidate.id, currentReviewed)
+    : handedQueue;
+  const nextReviewId = reviewQueue ? nextNotReviewed(reviewQueue, candidate.id) : null;
+  const listState = { listSearch: typeof listSearch === "string" ? listSearch : undefined, reviewQueue };
+
   // `type-dense`: every text on this page one step down the type scale (index.css), owner 2026-12-08.
   // The 80% look (owner, 2026-12-08) now comes from the shell the page sits in (`.app-scale-80`, index.css,
   // 2026-12-10), which caps the column where this page's own cap was. `data-page-scale` marks the column.
@@ -535,6 +550,14 @@ export function CandidateDetailPage() {
                 reviewerId={me.userId || null}
                 canMark={!shared && me.role !== "viewer"}
                 onChange={takeReviewMark}
+              />
+            )}
+            {tab === "phone" && reviewQueue && marksShown && (
+              <NextNotReviewed
+                next={nextReviewId ? { to: `/candidates/${nextReviewId}?tab=phone`, state: listState } : null}
+                others={othersNotReviewed(reviewQueue, candidate.id)}
+                currentReviewed={currentReviewed}
+                list={{ to: backToList }}
               />
             )}
             {/* The tooltip's phone facts as visible text: why the cycle ended,
