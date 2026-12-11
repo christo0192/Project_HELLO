@@ -43,12 +43,14 @@ import type { LoopSchedulerHandle, SchedulerLoopConfig } from '../scheduler.js';
 import {
   PHONE_BEAT_LOOPS,
   PHONE_PROBE_LOOPS,
-  loadWorkProbeConfig,
+  phoneLaneRuns,
   phoneProbeWork,
   probeGateFor,
   probeSwitch,
   type ProbeGate,
   type ProbeGateLog,
+  type ProbeWork,
+  type WorkProbeAnswer,
   type WorkProbeParams,
 } from '../work-probe/index.js';
 
@@ -111,6 +113,22 @@ export interface PhoneProbeOptions {
   reconcileActive: () => boolean;
   /** The knobs the phone keys need (computed only when the switch is on). */
   params: () => WorkProbeParams;
+  /**
+   * Whether the health state the due pass last published is stale against the probe's copy of the
+   * switch (`laneHalted`: the pass would answer `halted` now), or a starvation episode is open. When
+   * true and no due work is reported, the due pass is woken once so it re-reads the halt itself (fail
+   * closed) and refreshes `last_due` and the starvation state (health must not go stale while the
+   * pass sleeps).
+   */
+  dueNeedsRefresh?: (laneHalted: boolean) => boolean;
+  /**
+   * Whether this loop's last run left a fault on the health surface (a sweep or claim answering
+   * non-ok). Such a run counts as work for the gate, so the loop retries at today's cadence (its
+   * error back-off) until it answers ok, instead of waiting for the probe with a stale fault shown.
+   */
+  notOk?: (loop: string) => boolean;
+  /** The overall bound on the release calls at stop (default 2 s). */
+  releaseDeadlineMs?: number;
   now?: () => number;
   log?: ProbeGateLog;
 }
@@ -132,20 +150,35 @@ export function createPhoneProbe(options: PhoneProbeOptions): PhoneProbe {
     return { ...INERT, wrap: (loops) => loops };
   }
 
-  const config = loadWorkProbeConfig(source);
+  const map = phoneProbeWork({
+    queues: options.queues,
+    windowOpen: options.windowOpen,
+    reconcileActive: options.reconcileActive(),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  let refreshes = 0;
+  const workOf = (answer: WorkProbeAnswer): ProbeWork => {
+    const work = map(answer);
+    const p = answer.phone;
+    const due = work.get('phone-due');
+    if (p !== undefined && (due === null || due === false || due === undefined)
+      && options.dueNeedsRefresh?.(!phoneLaneRuns(p)) === true) {
+      refreshes += 1;
+      const out = new Map(work);
+      out.set('phone-due', { sig: `refresh.${refreshes}`, fresh: true });
+      return out;
+    }
+    return work;
+  };
   const gate = probeGateFor('phone', {
     loops: PHONE_PROBE_LOOPS,
     queueNames: options.queues,
     ...(options.busyOf ? { busyOf: options.busyOf } : {}),
     // The seven sweeps that claim a lease (a write) take their safety runs on the shared beat.
     beatLoops: PHONE_BEAT_LOOPS,
-    workOf: phoneProbeWork({
-      queues: options.queues,
-      windowOpen: options.windowOpen,
-      reconcileActive: options.reconcileActive(),
-      bucketMs: config.probeMs,
-      ...(options.now ? { now: options.now } : {}),
-    }),
+    // ...but a sweep whose safety floor has passed runs at its next tick, beat or not (N1).
+    floorOutsideBeat: true,
+    workOf,
     params: options.params(),
     source,
     ...(options.now ? { now: options.now } : {}),
@@ -169,6 +202,8 @@ export function createPhoneProbe(options: PhoneProbeOptions): PhoneProbe {
         ran = true;
         recorded.delete(loop.name);
         answer = await inner();
+        // A run that left a fault on the health surface retries at today's cadence (S2b).
+        if (options.notOk?.(loop.name) === true) return true;
         // What the run really did, for the gate; a loop that records nothing did what it told the
         // scheduler (the dial queue: a job claimed).
         return recorded.get(loop.name) ?? answer;
@@ -201,18 +236,30 @@ export function createPhoneProbe(options: PhoneProbeOptions): PhoneProbe {
       held.clear();
       const client = options.client as Partial<Pick<SupabaseClient, 'rpc'>> | null;
       if (sweeps.length === 0 || client === null || typeof client?.rpc !== 'function') return 0;
-      const settled = await Promise.allSettled(
+      // One overall deadline (default 2 s): supabase-js has no request timeout of its own, and a hung
+      // database must not hold up the stops of the runtimes after this one. The abort signal also
+      // cancels each request where the client supports it.
+      const signal = AbortSignal.timeout(Math.max(1, options.releaseDeadlineMs ?? 2_000));
+      let released = 0;
+      const calls = Promise.allSettled(
         sweeps.map(async (sweep) => {
-          const { data, error } = await (client as Pick<SupabaseClient, 'rpc'>).rpc('release_phone_sweep', {
+          const request = (client as Pick<SupabaseClient, 'rpc'>).rpc('release_phone_sweep', {
             p_sweep: sweep,
             p_owner: options.owner,
-          });
-          return !error && (data as { released?: unknown } | null)?.released === true;
+          }) as unknown as PromiseLike<{ data: unknown; error: unknown }> & { abortSignal?: (s: AbortSignal) => unknown };
+          const pending = typeof request.abortSignal === 'function'
+            ? (request.abortSignal(signal) as PromiseLike<{ data: unknown; error: unknown }>)
+            : request;
+          const { data, error } = await pending;
+          if (!error && (data as { released?: unknown } | null)?.released === true) released += 1;
         }),
       );
-      return settled
-        .filter((s): s is PromiseFulfilledResult<boolean> => s.status === 'fulfilled')
-        .filter(({ value: released }) => released).length;
+      const deadline = new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      await Promise.race([calls, deadline]);
+      return released;
     },
   };
 }

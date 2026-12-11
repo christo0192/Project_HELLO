@@ -31,12 +31,19 @@ import type { DuePhoneEngagement, PhoneRuntimeReader } from '../lib/phone-runtim
 import { wrapDialableNumber } from '../integrations/livekit-phone-dial/dialable-number.js';
 import type { Queue } from '../lib/queue/index.js';
 import {
+  clearPhoneRuntimeRegistration,
+  phoneRuntimeDegradeReasons,
+  phoneRuntimeView,
+  registerPhoneRuntime,
+} from '../lib/phone-runtime/health.js';
+import {
   PHONE_PROBE_LOOPS,
   PHONE_PROBE_SWEEPS,
   createWorkProbe,
   parsePhoneProbeAnswer,
   parseWorkProbeAnswer,
   phoneProbeWork,
+  probeGateFor,
   probeRequestBody,
   RUNTIME_GROUPS,
   type WorkProbeAnswer,
@@ -94,11 +101,15 @@ interface World {
   reclaimable: number;
   /** When true, every other reclaim finds a lease (a predicate that has drifted from the probe's). */
   reclaimAlternate: boolean;
+  /** How long the due read takes (ms of fake time). */
+  dueReadMs: number;
+  /** Sweep runs that still answer a non-ok status, per sweep. */
+  sweepFailures: Record<string, number>;
   gate: boolean;
 }
 
 function world(): World {
-  return { due: [], halted: false, sweepWork: {}, reclaimable: 0, reclaimAlternate: false, gate: false };
+  return { due: [], halted: false, sweepWork: {}, reclaimable: 0, reclaimAlternate: false, dueReadMs: 0, sweepFailures: {}, gate: false };
 }
 
 function makeReader(w: World, c: Calls): PhoneRuntimeReader {
@@ -107,7 +118,12 @@ function makeReader(w: World, c: Calls): PhoneRuntimeReader {
       c.gateReads.push(Date.now());
       return w.gate ? { id: 'GATE', candidateId: 'CAND-1', engagementId: 'ENG-1', expiresAt: '2099-01-01T00:00:00.000Z' } : null;
     },
-    async listDueEngagements() { c.due.push(Date.now()); return w.due; },
+    async listDueEngagements() {
+      c.due.push(Date.now());
+      const rows = w.due;
+      if (w.dueReadMs > 0) await new Promise((r) => setTimeout(r, w.dueReadMs));
+      return rows;
+    },
     async listDialableNumbers(input) {
       return new Map(input.candidateIds.map((id) => [id, wrapDialableNumber(DIALABLE)] as const));
     },
@@ -126,6 +142,10 @@ function makeReader(w: World, c: Calls): PhoneRuntimeReader {
 function makeStores(w: World, c: Calls): PhoneStores {
   const sweep = (name: string, key: string) => async () => {
     c.sweeps[name] = (c.sweeps[name] ?? 0) + 1;
+    if ((w.sweepFailures[name] ?? 0) > 0) {
+      w.sweepFailures[name] = (w.sweepFailures[name] ?? 1) - 1;
+      return { status: 'unknown' as const };
+    }
     const n = w.sweepWork[name] ?? 0;
     return { status: 'ok' as const, examined: n, skipped: 0, [key]: n, sessions: [] };
   };
@@ -205,10 +225,14 @@ interface PhoneAnswerOverrides {
   control_present?: boolean; halted?: boolean; halt_reason?: string | null; test_gate?: boolean;
   due_exists?: boolean; expired_attempt_leases?: boolean; appointments_overdue?: boolean;
   sweeps?: Partial<Record<(typeof PHONE_PROBE_SWEEPS)[number], boolean>>; live_attempts?: boolean;
+  /** An ordinary (not `full`) probe: the five long-grace sweep keys answer null. */
+  notFull?: boolean;
 }
 
 function rawAnswer(p: PhoneAnswerOverrides = {}, queues: string[] = []): Record<string, unknown> {
-  const sweeps = Object.fromEntries(PHONE_PROBE_SWEEPS.map((s) => [s, p.sweeps?.[s] ?? false]));
+  // Without `full` the five long-grace sweeps are not looked at (null); partialfin always is.
+  const sweeps = Object.fromEntries(PHONE_PROBE_SWEEPS.map((s) => [s,
+    p.notFull && s !== 'partialfin' ? null : p.sweeps?.[s] ?? false]));
   return {
     v: 1, queues, queues_fresh: [], expired_job_leases: false,
     phone: {
@@ -249,6 +273,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  clearPhoneRuntimeRegistration();
   while (live.length > 0) await live.shift()!.stop();
   vi.useRealTimers();
 });
@@ -321,7 +346,7 @@ describe('B. the phone answer and which key wakes which loop', () => {
   it('every loop of the runtime is under the probe; each sweep key wakes its own sweep', () => {
     expect([...PHONE_PROBE_LOOPS].sort()).toEqual(Object.keys(PHONE_LOOP_IDLE_ANSWER).sort());
     let now = Date.parse('2026-08-24T06:00:00.000Z');
-    const work = phoneProbeWork({ queues: [PHONE_DIAL_QUEUE, PHONE_ASSESSMENT_QUEUE], windowOpen: () => true, reconcileActive: true, bucketMs: 10_000, now: () => now });
+    const work = phoneProbeWork({ queues: [PHONE_DIAL_QUEUE, PHONE_ASSESSMENT_QUEUE], windowOpen: () => true, reconcileActive: true, now: () => now });
     const read = (p: PhoneAnswerOverrides, q: string[] = []) => work(parseWorkProbeAnswer(rawAnswer(p, q), ['queues', 'phone']) as WorkProbeAnswer);
     const idle = read({});
     for (const name of PHONE_PROBE_LOOPS) expect(idle.get(name), name).toBeNull();
@@ -330,8 +355,8 @@ describe('B. the phone answer and which key wakes which loop', () => {
       sweeps: { dayroll: true, sameday: true, orphansess: true, stranded: true, recstrand: true, partialfin: true },
     }, [PHONE_ASSESSMENT_QUEUE, 'ashby.signal']);
     expect(busy.get('phone-dial')).toEqual({ sig: PHONE_ASSESSMENT_QUEUE, fresh: false });
-    expect(busy.get('phone-due')).toMatch(/^due\.\d+$/);
-    expect(busy.get('phone-reclaim')).toMatch(/^expired_attempt_leases\.\d+$/);
+    expect(busy.get('phone-due')).toEqual({ sig: expect.stringMatching(/^due\.\d+$/), fresh: true });
+    expect(busy.get('phone-reclaim')).toEqual({ sig: expect.stringMatching(/^expired_attempt_leases\.\d+$/), fresh: true });
     expect(busy.get('phone-maintain')).toBe('appointments_overdue');
     expect(busy.get('phone-dayroll')).toBe('dayroll');
     expect(busy.get('phone-sameday')).toBe('sameday');
@@ -340,23 +365,29 @@ describe('B. the phone answer and which key wakes which loop', () => {
     expect(busy.get('phone-recstrand')).toBe('recstrand');
     expect(busy.get('phone-partial-finalize')).toBe('partialfin');
     expect(busy.get('phone-reconcile')).toBe('live_attempts');
-    // The due and reclaim signatures change every interval (no over-report cool-down can hold them).
-    const first = read({ due_exists: true }).get('phone-due');
-    now += 10_000;
-    expect(read({ due_exists: true }).get('phone-due')).not.toBe(first);
+    // The due and reclaim signatures change with every answer (no over-report cool-down can hold them).
+    const first = read({ due_exists: true }).get('phone-due') as { sig: string };
+    expect((read({ due_exists: true }).get('phone-due') as { sig: string }).sig).not.toBe(first.sig);
+    // Without `full` the five long-grace sweeps wait (false); partialfin is still read.
+    const ordinary = read({ notFull: true, sweeps: { partialfin: true } });
+    for (const loop of ['phone-dayroll', 'phone-sameday', 'phone-orphansess', 'phone-stranded', 'phone-recstrand']) {
+      expect(ordinary.get(loop), loop).toBe(false);
+    }
+    expect(ordinary.get('phone-partial-finalize')).toBe('partialfin');
+    void now;
     // The reconcile is not woken when it is not configured to run at all.
-    const quiet = phoneProbeWork({ queues: [], windowOpen: () => true, reconcileActive: false, bucketMs: 10_000 });
+    const quiet = phoneProbeWork({ queues: [], windowOpen: () => true, reconcileActive: false});
     expect(quiet(parseWorkProbeAnswer(rawAnswer({ live_attempts: true }), ['queues', 'phone']) as WorkProbeAnswer).get('phone-reconcile')).toBeNull();
   });
 
   it('the due pass is woken only as it would run: window open, lane running (or a test gate under an operator pause)', () => {
     let open = true;
-    const work = phoneProbeWork({ queues: [], windowOpen: () => open, reconcileActive: true, bucketMs: 10_000 });
+    const work = phoneProbeWork({ queues: [], windowOpen: () => open, reconcileActive: true});
     const due = (p: PhoneAnswerOverrides) => work(parseWorkProbeAnswer(rawAnswer({ due_exists: true, ...p }), ['queues', 'phone']) as WorkProbeAnswer).get('phone-due');
-    expect(due({})).toMatch(/^due\./);
+    expect(due({})).toMatchObject({ sig: expect.stringMatching(/^due\./) });
     expect(due({ halted: true, halt_reason: 'operator_pause' })).toBeNull();
     expect(due({ halted: true, halt_reason: 'legal_hold', test_gate: true })).toBeNull();
-    expect(due({ halted: true, halt_reason: 'operator_pause', test_gate: true })).toMatch(/^due\./);
+    expect(due({ halted: true, halt_reason: 'operator_pause', test_gate: true })).toMatchObject({ sig: expect.stringMatching(/^due\./) });
     expect(due({ test_gate: true })).toBeNull(); // a gate while running freezes the lane (the pass answers halted)
     expect(due({ control_present: false, halted: true, halt_reason: 'halt_unreadable' })).toBeNull();
     expect(due({ due_exists: false })).toBeNull();
@@ -519,13 +550,20 @@ describe('D. silent when idle', () => {
     w.sweepWork.dayroll = 0;
     // It did work, so it runs again at its own cadence (<= 60 s), finds nothing, and stops claiming.
     await vi.advanceTimersByTimeAsync(60_000);
-    const settled = c.claims.length;
+    const dayrolls = (): number => c.claims.filter((x) => x.sweep === 'dayroll').length;
+    const settled = dayrolls();
     expect(c.claims.slice(boot).every((x) => x.sweep === 'dayroll')).toBe(true);
     // The probe keeps over-reporting: the S4 cool-down (10, 20, 40 s, then 50 s) spaces the claims to
     // about today's rate (one every 45 s at this jitter: about 13 in ten minutes), never a hot loop.
+    const before = Date.now();
     await vi.advanceTimersByTimeAsync(600_000);
-    expect(c.claims.length - settled).toBeLessThanOrEqual(15);
-    expect(c.claims.slice(boot).every((x) => x.sweep === 'dayroll')).toBe(true);
+    expect(dayrolls() - settled).toBeLessThanOrEqual(15);
+    // Every other sweep claims only at its safety floor (10.5 min after its last run, at its next tick
+    // whether or not the beat window is open: N1), so at most once in these ten minutes.
+    const others = c.claims.filter((x) => x.sweep !== 'dayroll' && x.at > before);
+    for (const name of new Set(others.map((x) => x.sweep))) {
+      expect(others.filter((x) => x.sweep === name).length, name).toBeLessThanOrEqual(1);
+    }
   });
 
   it('stop() releases every sweep lease this process claimed, after the scheduler has stopped', async () => {
@@ -661,5 +699,212 @@ describe('F. the due pass reads the test gate once a pass with the switch on (tw
       expect(tableReads > 0).toBe(extraTableReads);
       while (live.length > 0) await live.shift()!.stop();
     }
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// G. Review round (S1 to N3)
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe('G. review round', () => {
+  /** The start instants of the passes that offered a row (dialled or refused at admission). */
+  const offering = (c: Calls, from: number): number[] => c.due.filter((t) => t >= from);
+
+  it('S3: real passes (a 12 s due read), idle to busy to idle to busy: every pass after the first starts one read plus today\'s base delay after the previous, exactly as with the switch off; never 0.2 s', async () => {
+    const run = async (source: NodeJS.ProcessEnv): Promise<{ starts: number[]; t0: number }> => {
+      vi.setSystemTime(new Date('2026-08-24T06:00:00.000Z'));
+      const t0 = Date.now();
+      const w = world();
+      w.dueReadMs = 12_000;
+      const c = calls();
+      const rt = build({ w, c, source });
+      let due = false;
+      if (source.PHONE_PROBE === 'on') probeOf(rt, () => rawAnswer({ due_exists: due })).handle.start();
+      rt.scheduler.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const starts: number[] = [];
+      for (const phase of [0, 1]) {
+        const from = Date.now();
+        due = true;
+        w.due = [dueRow(1), dueRow(2), dueRow(3)];
+        await vi.advanceTimersByTimeAsync(150_000);
+        // Busy: the passes that read rows, from the first after the work appeared.
+        starts.push(...offering(c, from).filter((t) => t < Date.now()));
+        due = false;
+        w.due = [];
+        await vi.advanceTimersByTimeAsync(90_000 + phase * 7_000);
+      }
+      while (live.length > 0) await live.shift()!.stop();
+      return { starts, t0 };
+    };
+    const off = await run(OFF);
+    const on = await run(ON);
+    const gaps = (xs: number[]): number[] => xs.slice(1).map((x, i) => x - xs[i]!).filter((g) => g < 60_000);
+    // Off: one 12 s read plus 11.25 s (15 s x 0.75) between starts.
+    expect(gaps(off.starts).every((g) => g === 23_250)).toBe(true);
+    // On: the same spacing once the lane is busy; no pass ever starts 0.2 s after the previous ended.
+    const onGaps = gaps(on.starts);
+    expect(onGaps.length).toBeGreaterThanOrEqual(8);
+    expect(onGaps.every((g) => g === 23_250), onGaps.join(',')).toBe(true);
+  }, 120_000);
+
+  it('S4: 1,000 answers 9 to 10 s apart, every one a due row the woken pass could not offer: every answer wakes it (no wake later than one interval)', async () => {
+    let now = Date.parse('2026-08-24T06:00:00.000Z');
+    const wakes: number[] = [];
+    let pendingWake = false;
+    const gate = probeGateFor('phone', {
+      loops: ['phone-due'],
+      workOf: phoneProbeWork({ queues: [], windowOpen: () => true, reconcileActive: true, now: () => now }),
+      source: ON,
+      now: () => now,
+      log: () => {},
+    });
+    const loop = gate.wrap({ name: 'phone-due', intervalMs: 15_000, tick: async () => false });
+    gate.bind({ wake: () => { wakes.push(now); pendingWake = true; return true; } });
+    await loop.tick(); // boot
+    let random = 7;
+    const answer = parseWorkProbeAnswer(rawAnswer({ due_exists: true }), ['queues', 'phone']) as WorkProbeAnswer;
+    for (let i = 0; i < 1_000; i += 1) {
+      random = (random * 1103515245 + 12345) % 2147483648;
+      now += 9_000 + (random % 1_000);
+      gate.onAnswer(answer, now);
+      if (pendingWake) {
+        pendingWake = false;
+        now += 200;
+        await loop.tick(); // found nothing: an over-report, which sets the cool-down for THAT signature
+      }
+    }
+    expect(wakes.length).toBe(1_000);
+    const worst = Math.max(...wakes.slice(1).map((w, i) => w - wakes[i]!));
+    expect(worst).toBeLessThanOrEqual(10_200);
+  });
+
+  it('S2a: an operator resume with nothing due clears the "holding" state within one probe interval plus the wake; a pause shows within the same', async () => {
+    const w = world();
+    w.halted = true;
+    const c = calls();
+    const rt = build({ w, c, source: ON });
+    registerPhoneRuntime(rt);
+    let halted = true;
+    probeOf(rt, () => rawAnswer({ halted, halt_reason: halted ? 'operator_pause' : null })).handle.start();
+    rt.scheduler.start();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(phoneRuntimeDegradeReasons(phoneRuntimeView())).toContain('phone_due_halted');
+    // Resume: nothing is due, so only the refresh can run the pass.
+    halted = false;
+    w.halted = false;
+    const t0 = Date.now();
+    while (phoneRuntimeDegradeReasons(phoneRuntimeView()).includes('phone_due_halted') && Date.now() - t0 < 120_000) {
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(Date.now() - t0).toBeLessThanOrEqual(10_300);
+    // Pause again: shown within the same bound.
+    await vi.advanceTimersByTimeAsync(60_000);
+    halted = true;
+    w.halted = true;
+    const t1 = Date.now();
+    while (!phoneRuntimeDegradeReasons(phoneRuntimeView()).includes('phone_due_halted') && Date.now() - t1 < 120_000) {
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(Date.now() - t1).toBeLessThanOrEqual(10_300);
+    // And it does not keep waking the pass once health agrees with the switch.
+    const before = rt.probeGate!.snapshot().loops.find((l) => l.name === 'phone-due')!.realTicks;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(rt.probeGate!.snapshot().loops.find((l) => l.name === 'phone-due')!.realTicks - before).toBeLessThanOrEqual(1);
+  });
+
+  it('S2b: a sweep that fails retries at today\'s cadence and clears its fault within today\'s bound (60 s)', async () => {
+    const w = world();
+    const c = calls();
+    const rt = build({ w, c, source: ON });
+    registerPhoneRuntime(rt);
+    let dayroll = false;
+    probeOf(rt, () => rawAnswer({ sweeps: { dayroll } })).handle.start();
+    rt.scheduler.start();
+    await vi.advanceTimersByTimeAsync(61_000);
+    w.sweepFailures.dayroll = 1;
+    dayroll = true;
+    await vi.advanceTimersByTimeAsync(11_000);
+    dayroll = false; // the probe no longer reports it: only the fault keeps the sweep running
+    expect(rt.snapshot().sweepNotOk.dayroll).toBe(true);
+    expect(phoneRuntimeView().sweeps_not_ok).toContain('dayroll');
+    const t0 = Date.now();
+    while (rt.snapshot().sweepNotOk.dayroll && Date.now() - t0 < 600_000) await vi.advanceTimersByTimeAsync(500);
+    expect(Date.now() - t0).toBeLessThanOrEqual(60_000);
+    expect(phoneRuntimeView().sweeps_not_ok).not.toContain('dayroll');
+  });
+
+  it('S2c: idle for 20 minutes, at night and by day: no false stale loop, no false starvation', async () => {
+    for (const at of ['2026-12-14T16:00:00.000Z', '2026-12-14T06:00:00.000Z']) {
+      vi.setSystemTime(new Date(at));
+      const w = world();
+      const c = calls();
+      const rt = build({ w, c, source: ON });
+      registerPhoneRuntime(rt);
+      probeOf(rt, () => rawAnswer({ notFull: true })).handle.start();
+      rt.scheduler.start();
+      for (let m = 0; m < 20; m += 1) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        const reasons = phoneRuntimeDegradeReasons(phoneRuntimeView());
+        expect(reasons, `${at} +${m + 1} min`).not.toContain('phone_loop_stale');
+        expect(reasons, `${at} +${m + 1} min`).not.toContain('phone_due_starved');
+      }
+      clearPhoneRuntimeRegistration();
+      while (live.length > 0) await live.shift()!.stop();
+    }
+  });
+
+  it('S2: the refresh rule: an open starvation episode, or a published halt that disagrees with the switch, wakes the idle due pass once', async () => {
+    let now = Date.parse('2026-08-24T06:00:00.000Z');
+    let stale = true;
+    const probe = createPhoneProbe({
+      source: ON, client: {}, owner: 'o', queues: [], windowOpen: () => true, reconcileActive: () => true,
+      params: () => ({}), now: () => now, dueNeedsRefresh: () => stale,
+    });
+    const wakes: string[] = [];
+    const [loop] = probe.wrap([{ name: 'phone-due', intervalMs: 15_000, tick: async () => false }]);
+    probe.bind({ wake: (n) => { wakes.push(n); return true; } });
+    await loop!.tick(); // boot
+    const idle = parseWorkProbeAnswer(rawAnswer({}), ['queues', 'phone']) as WorkProbeAnswer;
+    probe.gate!.onAnswer(idle, now);
+    expect(wakes).toEqual(['phone-due']);
+    await loop!.tick();
+    stale = false;
+    now += 10_000;
+    probe.gate!.onAnswer(idle, now);
+    expect(wakes).toEqual(['phone-due']);
+  });
+
+  it('N1: a lease-claiming sweep whose safety floor has passed runs at its next tick even outside the beat window', async () => {
+    vi.setSystemTime(new Date('2026-08-24T06:22:00.000Z')); // boot about 06:23, floor about 06:33:30: outside 06:30-06:32
+    const w = world();
+    const c = calls();
+    const rt = build({ w, c, source: ON });
+    probeOf(rt, () => rawAnswer({ notFull: true })).handle.start(); // the sweep keys are never looked at
+    rt.scheduler.start();
+    await vi.advanceTimersByTimeAsync(61_000);
+    const boot = c.claims.filter((x) => x.sweep === 'dayroll').length;
+    const bootAt = Date.now();
+    await vi.advanceTimersByTimeAsync(12 * 60_000); // to about 06:35, before the 06:45 beat
+    const later = c.claims.filter((x) => x.sweep === 'dayroll');
+    expect(later.length).toBeGreaterThan(boot);
+    const first = later[boot]!.at;
+    expect(first - bootAt).toBeLessThanOrEqual(630_000 + 60_000);
+    expect(new Date(first).getUTCMinutes()).toBeGreaterThanOrEqual(32); // not waiting for the beat
+  });
+
+  it('N3: the lease release on stop gives up after its deadline when the database hangs', async () => {
+    vi.useRealTimers();
+    const probe = createPhoneProbe({
+      source: ON, owner: 'o', queues: [], windowOpen: () => true, reconcileActive: () => true, params: () => ({}),
+      client: { rpc: () => ({ then: () => undefined }) }, // a request that never answers
+      releaseDeadlineMs: 50,
+    });
+    probe.noteSweepHeld('dayroll');
+    probe.noteSweepHeld('stranded');
+    const t0 = Date.now();
+    await expect(probe.releaseHeldSweeps()).resolves.toBe(0);
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    vi.useFakeTimers();
   });
 });

@@ -258,14 +258,14 @@ describe('key to loop', () => {
       [RECORDING_PROBE_LOOPS, recordingProbeWork({ finalizeQueue: RECORDING_FINALIZE_QUEUE })(base())],
       [WORKER_ORCH_PROBE_LOOPS, workerOrchProbeWork({ apps: [PHONE_FLY_APP] })(base())],
       // M045 S5b: the phone loops, with the phone group answered and without it.
-      [PHONE_PROBE_LOOPS, phoneProbeWork({ queues: ['phone.dial', 'phone.assessment'], windowOpen: () => true, reconcileActive: true, bucketMs: 10_000 })(base({
+      [PHONE_PROBE_LOOPS, phoneProbeWork({ queues: ['phone.dial', 'phone.assessment'], windowOpen: () => true, reconcileActive: true})(base({
         phone: {
           controlPresent: true, halted: false, haltReason: null, testGate: false, dueExists: false, expiredAttemptLeases: false,
           appointmentsOverdue: false, liveAttempts: false,
           sweeps: { dayroll: false, sameday: false, orphansess: false, stranded: false, recstrand: false, partialfin: false },
         },
       }))],
-      [PHONE_PROBE_LOOPS, phoneProbeWork({ queues: ['phone.dial'], windowOpen: () => true, reconcileActive: true, bucketMs: 10_000 })(base())],
+      [PHONE_PROBE_LOOPS, phoneProbeWork({ queues: ['phone.dial'], windowOpen: () => true, reconcileActive: true})(base())],
     ];
     for (const [loops, map] of maps) {
       for (const loop of loops) expect(map.has(loop), `${loop} has no probe key`).toBe(true);

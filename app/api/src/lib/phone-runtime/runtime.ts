@@ -673,6 +673,19 @@ const ALLOW_IDLE_BACKOFF = false;
  * subscribes at all. Nothing else about any loop is touched.
  */
 export const PHONE_LOOP_IDLE_CEILING_MS = 60_000;
+
+/** M045 S5b. Which `sweepNotOk` flag (health's `sweeps_not_ok`) each loop's run sets. */
+const PHONE_LOOP_FAULT_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  'phone-reclaim': 'reclaim',
+  'phone-maintain': 'expire',
+  'phone-reconcile': 'reconcile',
+  'phone-dayroll': 'dayroll',
+  'phone-sameday': 'sameday',
+  'phone-orphansess': 'orphansess',
+  'phone-stranded': 'stranded',
+  'phone-recstrand': 'recstrand',
+  'phone-partial-finalize': 'partialfin',
+});
 const PHONE_LOOP_WAKE_KEYS: Readonly<Record<string, readonly WakeKey[]>> = Object.freeze({
   'phone-due': ['phone:due'],
   'phone-dial': ['queue:phone.dial'],
@@ -747,6 +760,8 @@ export function createPhoneRuntime(
   // probe.ts. The probe is told this process's own reads (the due read mode,
   // the M017 hold, the reconnect backoff, the partial-finalize grace, the
   // reconcile window), so its answer and these loops can never disagree.
+  // Whether the reconcile sweep can run at all (its master switch and credentials), read once.
+  const reconcileRuns = isPhoneWebhookActive(loadLiveKitPhoneConfig());
   const probe = createPhoneProbe({
     ...(options.probeSource ? { source: options.probeSource } : {}),
     ...(options.probeNow ? { now: options.probeNow } : {}),
@@ -756,7 +771,7 @@ export function createPhoneRuntime(
     // A dial-queue runner with jobs in flight keeps today's cadence (read at tick time).
     busyOf: (loop) => loop === 'phone-dial' && runner.inFlight() > 0,
     windowOpen: (at) => istWindowOpen(at),
-    reconcileActive: () => isPhoneWebhookActive(loadLiveKitPhoneConfig()),
+    reconcileActive: () => reconcileRuns,
     params: () => ({
       phone_due_dialable: dueModes.read === 'dialable' ? 1 : 0,
       phone_exclude_phone_parsing: ashbyPhoneParsingEnabled() ? 0 : 1,
@@ -765,6 +780,18 @@ export function createPhoneRuntime(
       phone_reconcile_min_age_seconds: reconcileMinAgeSeconds(loadLiveKitPhoneConfig().phone.ringTimeoutSeconds),
       phone_reconcile_lookback_seconds: PHONE_RECONCILE_BOUNDS.lookbackSeconds.def,
     }),
+    // Health must not go stale while the due pass sleeps: wake it once when the halt it last
+    // published disagrees with the probe's copy of the switch, or a starvation episode is open.
+    dueNeedsRefresh: (laneHalted) => starvation.state().starving
+      || (lastDue !== null && lastDue.status !== 'disabled' && (lastDue.status === 'halted') !== laneHalted),
+    // A sweep or claim that answered non-ok retries at today's cadence until it answers ok. Not the
+    // reconcile while it is switched off (it answers `disabled` on every run: a standing state its
+    // own health line reports, which no retry can clear).
+    notOk: (loop) => {
+      if (loop === 'phone-reconcile' && !reconcileRuns) return false;
+      const key = PHONE_LOOP_FAULT_KEYS[loop];
+      return key !== undefined && sweepNotOk[key] === true;
+    },
   });
   // M045 S5b. With PHONE_PROBE on, the due pass's diagnostics line uses the
   // test gate the pass itself read moments earlier instead of reading it a
@@ -1218,11 +1245,14 @@ export function createPhoneRuntime(
           // M045 S5b (design 1D): with PHONE_PROBE on, the gate the pass itself
           // read (above, the same `now`) instead of a second `phone_test_gates`
           // read every pass. Switched rather than unconditional because the two
-          // can differ: a pass that dials the gate's engagement CONSUMES the
-          // gate, so the old re-read says "no gate" where the pass's own value
-          // says "gate"; a gate armed mid-pass is seen only by the re-read; and
-          // a pass whose gate read failed (halted) reports no gate here. Off:
-          // the re-read, exactly as before.
+          // can differ, in four cases: (1) a pass that dials the gate's
+          // engagement CONSUMES the gate, so the old re-read says "no gate"
+          // where the pass's own value says "gate"; (2) a gate armed mid-pass is
+          // seen only by the re-read; (3) a pass whose gate read failed (halted)
+          // reports no gate here; (4) a pass that returns early because the
+          // config is off (`disabled`) reads no gate at all, so it reports no
+          // gate here where the re-read could find one. Off: the re-read,
+          // exactly as before.
           const diagGate = probe.enabled
             ? passTestGate
             : reader.activeTestGate

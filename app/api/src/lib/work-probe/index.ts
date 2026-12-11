@@ -46,6 +46,8 @@ export function probeGateFor(
     queueNames?: readonly string[];
     busyOf?: (loopName: string) => boolean;
     beatLoops?: readonly string[];
+    /** M045 S5b: see ProbeGateOptions.floorOutsideBeat (default false). */
+    floorOutsideBeat?: boolean;
     source?: NodeJS.ProcessEnv;
     now?: () => number;
     log?: ProbeGateLog;
@@ -62,6 +64,7 @@ export function probeGateFor(
     ...(opts.queueNames ? { queueNames: opts.queueNames } : {}),
     ...(opts.busyOf ? { busyOf: opts.busyOf } : {}),
     ...(opts.beatLoops ? { beatLoops: opts.beatLoops } : {}),
+    ...(opts.floorOutsideBeat ? { floorOutsideBeat: true } : {}), // M045 S5b
     safetyNetMs: config.safetyNetMs,
     probeMs: config.probeMs,
     ...(opts.now ? { now: opts.now } : {}),
