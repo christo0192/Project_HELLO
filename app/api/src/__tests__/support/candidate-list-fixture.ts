@@ -40,6 +40,32 @@ export const fiso = (minute: number): string => new Date(Date.UTC(2026, 10, 20) 
 
 export const FIXTURE_CANDIDATE_COUNT = 27;
 
+/**
+ * Rubric filter (0183): the ratings `assessment_rubrics` answers, by assessment id. Candidate 9's
+ * latest assessment is rated; candidate 17's OLDER assessment is rated but its latest is not (the
+ * row shows null); candidate 15's R1 assessment is rated but the phone one is the latest (null);
+ * candidate 11 is decision-blocked, so its ratings are never even read; the rest have none.
+ * Definitions are made-up 12-hex fingerprints.
+ */
+export const FIXTURE_RUBRICS: Record<string, unknown> = {
+  [aid(9, 0)]: { role_id: FIXTURE_ROLE, ratings: { communication: [3, 'a1b2c3d4e5f6'], objection_handling: [null, '0123456789ab'] } },
+  [aid(17, 0)]: { role_id: FIXTURE_ROLE, ratings: { communication: [2, 'a1b2c3d4e5f6'] } },
+  [aid(15, 1)]: { role_id: FIXTURE_ROLE, ratings: { communication: [4, 'a1b2c3d4e5f6'] } },
+  [aid(11, 0)]: { role_id: FIXTURE_ROLE, ratings: { communication: [1, 'a1b2c3d4e5f6'] } },
+};
+
+/** The rubric RPC as 0183 answers it: one row per known assessment id asked for. Every other RPC fails. */
+export function fixtureRpc(name: string, args: unknown): { data: unknown; error: unknown } {
+  if (name !== 'assessment_rubrics') {
+    return { data: null, error: { message: `rpc ${name} is not stubbed`, details: '', hint: '', code: 'PGRST202' } };
+  }
+  const ids = ((args as { p_assessment_ids?: unknown })?.p_assessment_ids ?? []) as string[];
+  return {
+    data: ids.filter((id) => FIXTURE_RUBRICS[id] !== undefined).map((id) => ({ assessment_id: id, rubric: FIXTURE_RUBRICS[id] })),
+    error: null,
+  };
+}
+
 /** Seed the fixture into an empty engine. Returns the candidate ids. */
 export function seedCandidateListFixture(engine: ScaleDb): string[] {
   const t = engine.tables;
@@ -49,6 +75,7 @@ export function seedCandidateListFixture(engine: ScaleDb): string[] {
   t.phone_review_marks = [];
   t.ashby_application_links = [];
   t.phone_engagements = [];
+  engine.rpc = fixtureRpc;
   t.ashby_job_mappings = [
     { id: MAP_ENABLED, status: 'enabled', archived_at: null },
     { id: MAP_PAUSED, status: 'paused', archived_at: null },
