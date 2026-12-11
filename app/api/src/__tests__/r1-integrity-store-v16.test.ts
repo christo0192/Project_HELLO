@@ -56,46 +56,62 @@ describe('ruleCounts (contracts 1.6 R28)', () => {
   });
 });
 
-describe('upsertHealth keeps the maximum loop_lag_max_ms (contracts 1.6 R30)', () => {
+describe('upsertHealth keeps the maximum loop_lag_max_ms in the one update (contracts 1.6 R30, 1.7 R35)', () => {
   const input = (fields: Record<string, string | number>) => ({
     bookingId: BOOKING, epoch: 2, sessionId: '7d000000-0000-4000-8000-000000000003', fields, nowIso: '2026-12-14T10:45:00.000Z',
   });
+  /** The statements a later report makes: the insert that finds the row, the read, the one update. */
+  const later = (stored: Record<string, unknown>) => client([
+    { data: [], error: null }, { data: [stored], error: null }, { data: null, error: null },
+  ]);
+  const updateOf = (log: { op: string; args: unknown[] }[][]) => {
+    const updates = log.flatMap((calls) => calls.filter((c) => c.op === 'update'));
+    expect(updates).toHaveLength(1);
+    return updates[0]!.args[0] as Record<string, unknown>;
+  };
 
-  it('the first report inserts both fields as sent', async () => {
+  it('a first report on a new row stores both fields as sent, in the insert alone', async () => {
     const { db, log } = client([{ data: [{ id: 'h1' }], error: null }]);
     expect(await createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 120, task_failures: 0 }))).toBe('ok');
     expect(log).toHaveLength(1);
-    const upsert = log[0]!.find((c) => c.op === 'upsert')!;
-    expect(upsert.args[0]).toMatchObject({ loop_lag_max_ms: 120, task_failures: 0 });
+    expect(log[0]!.find((c) => c.op === 'upsert')!.args[0]).toMatchObject({ loop_lag_max_ms: 120, task_failures: 0 });
   });
 
-  it('a later report writes task_failures plainly and raises loop_lag_max_ms only with a guarded update', async () => {
-    const { db, log } = client([
-      { data: [], error: null }, { data: [{ reports: 3 }], error: null }, { data: null, error: null }, { data: null, error: null },
-    ]);
+  it('reads the stored value in the same select as reports, and makes exactly three statements', async () => {
+    const { db, log } = later({ reports: 3, loop_lag_max_ms: 100 });
     expect(await createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 40, task_failures: 2, connects: 1 }))).toBe('ok');
-    expect(log).toHaveLength(4);
-    const plain = log[2]!.find((c) => c.op === 'update')!.args[0] as Record<string, unknown>;
-    expect(plain).toMatchObject({ task_failures: 2, connects: 1, reports: 4 });
-    expect(plain).not.toHaveProperty('loop_lag_max_ms');
-    expect(log[3]).toEqual(expect.arrayContaining([
-      { op: 'from', args: ['r1_integrity_health'] },
-      { op: 'update', args: [{ loop_lag_max_ms: 40 }] },
-      { op: 'eq', args: ['booking_id', BOOKING] },
-      { op: 'eq', args: ['epoch', 2] },
-      { op: 'or', args: ['loop_lag_max_ms.is.null,loop_lag_max_ms.lt.40'] },
-    ]));
-  });
-
-  it('a later report without loop_lag_max_ms makes no guarded update', async () => {
-    const { db, log } = client([{ data: [], error: null }, { data: [{ reports: 1 }], error: null }, { data: null, error: null }]);
-    expect(await createR1IntegrityStore(db).upsertHealth(input({ task_failures: 1 }))).toBe('ok');
     expect(log).toHaveLength(3);
+    expect(log[1]).toContainEqual({ op: 'select', args: ['reports, loop_lag_max_ms'] });
+    expect(log.flat().some((c) => c.op === 'or')).toBe(false);
   });
 
-  it('a failed guarded update is the store error', async () => {
+  it('raises: a larger lag is written in the one update with the rest of the report', async () => {
+    const { db, log } = later({ reports: 3, loop_lag_max_ms: 100 });
+    await createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 250, task_failures: 2, connects: 1 }));
+    expect(updateOf(log)).toMatchObject({ loop_lag_max_ms: 250, task_failures: 2, connects: 1, reports: 4 });
+  });
+
+  it('never lowers: a smaller lag writes the stored maximum back', async () => {
+    const { db, log } = later({ reports: 3, loop_lag_max_ms: 100 });
+    await createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 40 }));
+    expect(updateOf(log)).toMatchObject({ loop_lag_max_ms: 100 });
+  });
+
+  it('a stored null takes the value sent', async () => {
+    const { db, log } = later({ reports: 1, loop_lag_max_ms: null });
+    await createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 7 }));
+    expect(updateOf(log)).toMatchObject({ loop_lag_max_ms: 7 });
+  });
+
+  it('a report without the field leaves the stored value untouched (the update does not name it)', async () => {
+    const { db, log } = later({ reports: 1, loop_lag_max_ms: 300 });
+    await createR1IntegrityStore(db).upsertHealth(input({ task_failures: 1 }));
+    expect(updateOf(log)).not.toHaveProperty('loop_lag_max_ms');
+  });
+
+  it('a failed update is the store error', async () => {
     const { db } = client([
-      { data: [], error: null }, { data: [{ reports: 1 }], error: null }, { data: null, error: null }, { data: null, error: { code: '42703', message: 'x' } },
+      { data: [], error: null }, { data: [{ reports: 1, loop_lag_max_ms: 1 }], error: null }, { data: null, error: { code: '42703', message: 'x' } },
     ]);
     await expect(createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 9 }))).rejects.toBeInstanceOf(R1IntegrityStoreError);
   });
