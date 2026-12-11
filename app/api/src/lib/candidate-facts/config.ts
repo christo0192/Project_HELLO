@@ -7,8 +7,11 @@
  *           refresher, no drift check, no shadow comparison; the list is exactly as before.
  *   shadow  the refresher and the hourly drift check run, and 1 list request in 10 is compared
  *           with the stored facts after its answer has gone out (counts only in the log).
- *   server  as shadow, plus the new list endpoints may answer from the read model (slice S10;
- *           the web uses them only when /api/me says so, slice S11).
+ *   server  the refresher and the drift check run, as in shadow, WITHOUT the sampled comparison. In
+ *           this slice nothing else differs: no endpoint reads the facts yet. Slice S10 adds the list
+ *           endpoints that answer from the read model only in this mode, and slice S11 makes the web
+ *           use them only when /api/me says the mode is `server`. Turn it on only after shadow mode
+ *           and the complete comparison (scripts/candidate-facts-compare.ts) report zero mismatches.
  * Way back from either: set it to `legacy` (or unset it) and restart; the stored facts are left as
  * they are and are refreshed again when the switch returns.
  *

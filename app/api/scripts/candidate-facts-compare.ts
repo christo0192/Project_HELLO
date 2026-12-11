@@ -95,6 +95,11 @@ async function main(): Promise<void> {
     elapsed_ms: Date.now() - started,
     facts_version: version,
     health,
+    // The one mismatch class that is not a stale fact: on an exact tie (two Ashby links of a candidate
+    // with the same updated_at, or two phone cycles with the same created_at and cycle number) the
+    // legacy list picks either one, while the read model breaks the tie by id. Such a candidate can
+    // show a mismatch in resume_review, intake_type, ashby_job_* or the phone fields.
+    known_mismatch_classes: ['exact_tie_link_or_cycle'],
   })}\n`);
 }
 

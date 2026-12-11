@@ -391,19 +391,30 @@ export interface LinkRowsRead {
  * PostgREST row cap cannot silently truncate it. A candidate's links all land in
  * one batch, still `updated_at` DESC, so "first seen is newest" holds after the
  * batches are concatenated. Rejects only if the client throws; callers wrap it.
+ *
+ * `tieBreak` (the read model's refresher only) adds the link id as a last sort key, so two links of
+ * one candidate with the same `updated_at` always resolve the same way and a stored fact cannot
+ * differ from a later read on a tie. The legacy list does not pass it: its answer stays exactly as it
+ * was (on such a tie the list picks either link, as it always has; the comparison can then report a
+ * mismatch that is the list's own arbitrariness, not a stale fact).
  */
-export async function readCandidateLinkRows(ids: readonly string[]): Promise<LinkRowsRead> {
+export async function readCandidateLinkRows(
+  ids: readonly string[],
+  opts: { tieBreak?: boolean } = {},
+): Promise<LinkRowsRead> {
   const perBatch = await mapChunks(chunkIds(ids), async (chunk) => {
     const got: RawLinkRow[] = [];
     for (let page = 0; page < LINK_MAX_PAGES; page += 1) {
       const from = page * LINK_PAGE_SIZE;
-      const { data: batch, error: linkErr } = await supabase
+      let query = supabase
         .from('ashby_application_links')
         .select('candidate_id, updated_at, job_mapping_id, intake_type, ashby_resume_ingestions ( state )')
         .eq('provider', 'ashby')
         .in('candidate_id', chunk)
         .order('updated_at', { ascending: false })
-        .order('candidate_id', { ascending: true })
+        .order('candidate_id', { ascending: true });
+      if (opts.tieBreak) query = query.order('id', { ascending: true });
+      const { data: batch, error: linkErr } = await query
         .limit(1, { foreignTable: 'ashby_resume_ingestions' })
         .range(from, from + LINK_PAGE_SIZE - 1);
       if (linkErr) return { rows: got, failed: true, complete: false };

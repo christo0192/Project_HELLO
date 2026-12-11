@@ -92,7 +92,14 @@ async function readPhoneProgressStrict(ids: readonly string[]): Promise<Map<stri
     return new Map(ids.map((id) => [id, { ...NEVER_ENGAGED }]));
   }
   const batches = await mapChunks(chunkIds(ids), async (chunk): Promise<Map<string, PhoneProgress> | null> => {
-    const { data, error } = await supabase.from('phone_engagements').select(PHONE_PROGRESS_SELECT).in('candidate_id', chunk);
+    // Ordered (unlike the list's read) so a full tie between two cycles resolves the same way each
+    // time: the reduction keeps the first of two equal cycles.
+    const { data, error } = await supabase
+      .from('phone_engagements')
+      .select(PHONE_PROGRESS_SELECT)
+      .in('candidate_id', chunk)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
     if (error || !Array.isArray(data)) return null;
     // At the row cap the response may be truncated: the list reports such a chunk as unknown, and
     // so does the stored row (the drift check and the next change mark it again).
@@ -129,7 +136,7 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
     const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
 
     const [links, phoneProgress, reviewMarks] = await Promise.all([
-      readCandidateLinkRows(presentIds).catch(() => null),
+      readCandidateLinkRows(presentIds, { tieBreak: true }).catch(() => null),
       readPhoneProgressStrict(presentIds).catch(() => null),
       (readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>).catch(() => null),
     ]);
