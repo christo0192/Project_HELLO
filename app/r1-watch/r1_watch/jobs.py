@@ -58,8 +58,10 @@ class JobRegistry:
         max_kept: int = 200,
         keep_s: float = 24 * 3600,
         clock: Callable[[], float] = time.monotonic,
+        supervisor: Any = None,
     ) -> None:
         self._log = log
+        self._supervisor = supervisor
         self._max_queued = max_queued
         self._max_kept = max_kept
         self._keep_s = keep_s
@@ -89,7 +91,11 @@ class JobRegistry:
             return None, "full"
         job = Job(job_id, kind, created=self._clock())
         self._jobs[job_id] = job
-        job.task = asyncio.get_running_loop().create_task(self._run(job, runner, deadline_s))
+        if self._supervisor is None:
+            from .watchdog import Supervisor
+
+            self._supervisor = Supervisor(self._log)
+        job.task = self._supervisor.spawn(self._run(job, runner, deadline_s), "job")
         return job, "created"
 
     async def _run(self, job: Job, runner: Runner, deadline_s: float) -> None:

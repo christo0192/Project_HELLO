@@ -84,6 +84,10 @@ EVENTS = frozenset(
         "r1_watch_eval_swept",
         "r1_watch_jobs_swept",
         "r1_watch_log_invalid",
+        # task B4 step 4: the event loop and the background tasks
+        "r1_watch_task_failed",
+        "r1_watch_loop_lag",
+        "r1_watch_loop_blocked",
     }
 )
 

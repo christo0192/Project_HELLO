@@ -71,6 +71,9 @@ class Settings:
     vlm_model: str = "gemini-3.1-flash-lite"
     vlm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     vlm_max_calls: int = 400
+    #: task B4 step 4: put loop_lag_max_ms and task_failures in health rows (a contract addition the
+    #: API must accept first, proposal B4-W1); off = the v1.5 health body exactly
+    health_extras: bool = False
 
 
 def _url_ok(url: str, *, allow_loopback_http: bool) -> bool:
@@ -187,6 +190,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         vlm_model=vlm_model,
         vlm_base_url=vlm_base,
         vlm_max_calls=_int_setting(env, "R1_WATCH_VLM_MAX_CALLS", 400, 1, 5000),
+        health_extras=_int_setting(env, "R1_WATCH_HEALTH_EXTRAS", 0, 0, 1) == 1,
     )
 
 

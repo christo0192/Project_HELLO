@@ -44,6 +44,7 @@ from .pipeline import PipelineDeps
 from .security import FailureLimiter, ReplayGuard, bearer_ok
 from .session import LiveSession
 from .signature import SIGNATURE_HEADER_NAMES, headers_from_multidict, verify
+from .watchdog import Supervisor
 
 MAX_BODY_BYTES = 1024 * 1024  # a compose body lists up to a few hundred presigned part URLs
 HEARTBEAT_S = 30.0
@@ -170,6 +171,8 @@ class Watcher:
         self.exit_event = asyncio.Event()
         self._poll_now = asyncio.Event()
         self._tasks: list[asyncio.Task[Any]] = []
+        #: task B4 step 4: every background task is supervised, the loop is watched
+        self.supervisor = Supervisor(log)
 
     # ── app ─────────────────────────────────────────────────────────────
 
@@ -203,14 +206,18 @@ class Watcher:
     async def _on_startup(self, app: web.Application) -> None:
         self.http = aiohttp.ClientSession(auto_decompress=True)
         self.api = ApiClient(self.settings.api_url, self.settings.service_secret, self.http)
-        self.jobs = JobRegistry(self.log)
-        self._tasks.append(asyncio.get_running_loop().create_task(self._live_loop()))
+        self.jobs = JobRegistry(self.log, supervisor=self.supervisor)
+        self.supervisor.install()
+        self._tasks.append(self.supervisor.spawn(self._live_loop(), "live_loop"))
+        self._tasks.append(self.supervisor.spawn(self.supervisor.watch_loop(), "loop_watchdog"))
+        self.supervisor.start_thread()
 
     async def _on_cleanup(self, app: web.Application) -> None:
         if self.jobs is not None:
             await self.jobs.shutdown()
         for task in self._tasks:
             task.cancel()
+        self.supervisor.stop()
         if self.http is not None:
             await self.http.close()
 
@@ -440,7 +447,7 @@ class Watcher:
             if entry is None or entry.ws.closed:
                 return
             entry.close_reason = word
-            asyncio.get_running_loop().create_task(entry.ws.close(code=code, message=word.encode()))
+            self.supervisor.spawn(entry.ws.close(code=code, message=word.encode()), "socket_close")
 
         deps = self._deps_factory(bind)
         if self.capture is not None and bind.video and deps.capture is None:
@@ -460,6 +467,8 @@ class Watcher:
             health_every_s=self.settings.health_every_s,
             rebind_every_s=self.settings.rebind_every_s,
             on_erased=lambda: self.erase_local(booking_id),
+            supervisor=self.supervisor,
+            health_extras=self.settings.health_extras,
         )
         entry = _Socket(ws, session, bind.epoch)
         entry_holder["entry"] = entry
@@ -490,7 +499,7 @@ class Watcher:
                 messages=session.messages,
             )
             self._draining.add(session)
-            asyncio.get_running_loop().create_task(self._drain(session))
+            self.supervisor.spawn(self._drain(session), "drain")
             self.lifecycle.touch()
         return ws
 
@@ -503,8 +512,7 @@ class Watcher:
             if self.evals is not None:
                 self.evals.erase(booking_id)
 
-        task = asyncio.get_running_loop().create_task(asyncio.to_thread(erase))
-        self._tasks.append(task)
+        self.supervisor.spawn(asyncio.to_thread(erase), "erase")
 
     async def _drain(self, session: LiveSession) -> None:
         try:

@@ -343,6 +343,14 @@ PROPOSED by task B4 (built behind a seam that works today without them):
   when present (unknown rule ids and bad values skipped) and starts at 0 without it (today).
 - M7c (3.3 `measured`): the closed words of `ended_by` listed in the table above (`socket_lost`,
   `superseded`, `shutdown`, `reclassified`, `not_candidate` beside `call_end`).
+- B4-W1 (3.7 health): two optional non-negative integers, `loop_lag_max_ms` (the worst event-loop
+  wake-up delay in the row's window; process-wide, every call on the machine shares the loop) and
+  `task_failures` (background tasks of the process that died with an exception). The watcher sends
+  them only with `R1_WATCH_HEALTH_EXTRAS=1`; off (the default) the body is v1.5 exactly. Either way
+  `r1_watch_task_failed` (`task`, `error` = the exception's class), `r1_watch_loop_lag` (at most
+  once a minute) and `r1_watch_loop_blocked` (a daemon thread sees a loop that does not wake for 5 s,
+  once per stall) are logged (`r1_watch/watchdog.py`). asyncio's default exception handler, which
+  prints exception text and tracebacks to stderr, is replaced by one that logs the class only.
 
 ## Routes (contracts section 4)
 

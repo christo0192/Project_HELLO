@@ -71,6 +71,7 @@ class FlagOutbox:
         on_stale: Callable[[], None],
         on_ack: Callable[[str, str], None] | None = None,
         on_erased: Callable[[], None] | None = None,
+        supervisor: Any = None,
         drain_s: float = 900.0,
         max_ops: int = 1000,
         max_still_bytes: int = MAX_STILL_BYTES,
@@ -84,6 +85,7 @@ class FlagOutbox:
         self._on_stale = on_stale
         self._on_ack = on_ack
         self._on_erased = on_erased
+        self._supervisor = supervisor
         self._drain_s = drain_s
         self._max_ops = max_ops
         self._sleep = sleep
@@ -154,9 +156,12 @@ class FlagOutbox:
 
     def start(self) -> None:
         if self._task is None:
-            loop = asyncio.get_running_loop()
-            self._task = loop.create_task(self._run())
-            self._still_task = loop.create_task(self._run_stills())
+            if self._supervisor is None:
+                from .watchdog import Supervisor
+
+                self._supervisor = Supervisor(self._log)
+            self._task = self._supervisor.spawn(self._run(), "outbox")
+            self._still_task = self._supervisor.spawn(self._run_stills(), "outbox_stills")
 
     def close(self) -> None:
         """The call ended: keep delivering for up to ``drain_s``, then stop."""

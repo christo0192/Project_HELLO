@@ -37,6 +37,7 @@ from .contracts import (  # noqa: F401
 from .log import StructuredLogger
 from .outbox import FlagOutbox, Op
 from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, StillOut
+from .watchdog import Supervisor
 
 #: Inbound backlog per call (task B4, M4; README "Memory"). Past the soft bound video frames are
 #: dropped (the decoder waits for the next key frame); past the hard bound everything is.
@@ -143,8 +144,12 @@ class LiveSession:
         rebind_every_s: float = 30.0,
         interventions: InterventionFeed | None = None,
         on_erased: Callable[[], None] | None = None,
+        supervisor: Supervisor | None = None,
+        health_extras: bool = False,
     ) -> None:
         self.booking_id = bind.booking_id
+        self._supervisor = supervisor or Supervisor(log)
+        self._health_extras = health_extras
         self.bind = bind
         self._api = api
         self._log = log
@@ -164,7 +169,9 @@ class LiveSession:
         self._enrol: tuple[str, str] = ("off", "off")
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._work, name="r1-watch-call", daemon=True)
-        self.outbox = FlagOutbox(api, allowed_hosts, log, on_stale=self._stale, on_ack=self._ack, on_erased=self._erased)
+        self.outbox = FlagOutbox(
+            api, allowed_hosts, log, on_stale=self._stale, on_ack=self._ack, on_erased=self._erased, supervisor=self._supervisor
+        )
         self._tasks: list[asyncio.Task[Any]] = []
         self.status = "bound"
         self.stale = False
@@ -180,10 +187,10 @@ class LiveSession:
     def start(self) -> None:
         self.outbox.start()
         self._thread.start()
-        self._tasks.append(self._loop.create_task(self._health_loop()))
+        self._tasks.append(self._supervisor.spawn(self._health_loop(), "health_loop", loop=self._loop))
         # Re-bind every 30 s for the whole socket: until the session id is known (contracts 3.1),
         # and afterwards to learn which lines Lexy has spoken (B2 proposal, ``interventions``).
-        self._tasks.append(self._loop.create_task(self._rebind_loop()))
+        self._tasks.append(self._supervisor.spawn(self._rebind_loop(), "rebind_loop", loop=self._loop))
         self.add_interventions(self._feed.extract(self.bind))
 
     async def finish(self, status: str, ended_by: str = "call_end") -> None:
@@ -420,6 +427,12 @@ class LiveSession:
             "vlm_tokens_in": 0,
         }
         body.update(fields)
+        if self._health_extras:
+            # proposal B4-W1 (not in contracts v1.5): the worst event-loop lag in this row's window
+            # (process-wide: every call on the machine shares the loop) and the background tasks that
+            # died with an exception since the process started
+            body["loop_lag_max_ms"] = int(self._supervisor.take_lag_max())
+            body["task_failures"] = int(self._supervisor.failures)
         return body
 
     def _pool_busy(self) -> int:
