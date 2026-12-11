@@ -228,7 +228,9 @@
         "PLIVO_AUTH_TOKEN": { "requiredInProduction": false, "secret": true, "external": true },
         "PLIVO_ANSWER_URL": { "requiredInProduction": false, "secret": false, "external": true },
         "PLIVO_DIAL_STATUS_URL": { "requiredInProduction": false, "secret": false, "external": true },
-        "PLIVO_HANGUP_URL": { "requiredInProduction": false, "secret": false, "external": true }
+        "PLIVO_HANGUP_URL": { "requiredInProduction": false, "secret": false, "external": true },
+        "R1_QUEUE_SEARCH_MODE": { "requiredInProduction": false, "secret": false },
+        "CANDIDATE_WORD_COUNT_MODE": { "requiredInProduction": false, "secret": false }
       }
     },
     "web": {
