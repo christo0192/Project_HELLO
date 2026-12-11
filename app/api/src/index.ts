@@ -219,7 +219,7 @@ try {
 
 // ── M045 S4: the work probe (disabled by default) ────────────────────────────
 // A NINTH independent try/catch. `createWorkProbe` returns null unless one of ASHBY_PROBE, R1_PROBE,
-// RECORDING_PROBE or WORKER_ORCH_PROBE is exactly `on` in a runtime that was built, so with the
+// RECORDING_PROBE, WORKER_ORCH_PROBE or PHONE_PROBE is exactly `on` in a runtime that was built, so with the
 // shipped defaults nothing is constructed: no loop, no timer, no request. Built after the runtimes
 // whose gates it drives, started after them, stopped BEFORE them. If it cannot be built, every gate
 // is put in its degraded fallback, so each runtime keeps today's cadence.
@@ -229,6 +229,8 @@ const probeGates = [
   recordingRuntime?.probeGate,
   workerOrchestrationRuntime?.probeGate,
   r1Runtime?.probeGate ?? r1StorageRuntime?.probeGate,
+  // M045 S5b: the phone loops (PHONE_PROBE, default off: null, nothing built).
+  phoneRuntime?.probeGate,
 ];
 try {
   workProbe = createWorkProbe({

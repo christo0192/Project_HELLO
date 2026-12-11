@@ -406,6 +406,10 @@ describe('the env contract holds in BOTH directions', () => {
     // read in `lib/phone-runtime/config.ts`. Both default to today's reads.
     'PHONE_DUE_GATE_MODE',
     'PHONE_DUE_READ_MODE',
+    // M045 S5b: the phone loops under the work probe (default off), read in
+    // `lib/phone-runtime/config.ts` (and functionally through the work probe's
+    // `probeSwitch('phone')`).
+    'PHONE_PROBE',
   ];
 
   it('every variable is declared, exampled, and read', () => {

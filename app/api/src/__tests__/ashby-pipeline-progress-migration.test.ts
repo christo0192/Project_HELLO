@@ -187,6 +187,10 @@ describe('0138 shape', () => {
       // (ashby_application_progress, ashby_progress_runs and the links included) and one partial index
       // on phone_call_attempts; it changes no table, view, row or function this test pins.
       '0192_m045_work_probe.sql',
+      // 0193_m045_phone_probe.sql (M045 S5b) adds the read-only phone part of the work probe, the sweep-lease
+      // release and five partial indexes on phone tables, and refills work_probe's phone key; it changes no
+      // table, view, row or function this test pins.
+      '0193_m045_phone_probe.sql',
     ]);
   });
 

@@ -18,6 +18,7 @@ export * from './answer.js';
 export * from './gate.js';
 export * from './wiring.js';
 export * from './runner.js';
+export * from './phone.js'; // M045 S5b
 
 let defaultLogger: ReturnType<typeof createLogger> | null = null;
 

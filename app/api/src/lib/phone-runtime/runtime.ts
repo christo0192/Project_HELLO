@@ -72,6 +72,7 @@ import {
   createPhoneReadStore,
   createPhoneStores,
   isPhoneRuntimeActive,
+  istWindowOpen,
   loadPhoneScreeningConfig,
   PHONE_SYSTEM_ACTOR,
   type PhoneScreeningConfig,
@@ -98,6 +99,10 @@ import {
   runPhoneReconciliation,
   createDuePhoneAttemptReader,
   createDefaultLiveKitRoomReader,
+  // M045 S5b: the reconcile read's own window and switch, handed to the work probe.
+  isPhoneWebhookActive,
+  reconcileMinAgeSeconds,
+  PHONE_RECONCILE_BOUNDS,
 } from '../../integrations/livekit-phone/index.js';
 import { env } from '../env.js';
 // M017. The phone-parsing kill switch on its own — not the Ashby runtime
@@ -133,6 +138,9 @@ import {
   type PhoneDueStarvationState,
   type PhoneSessionPort,
 } from './due-loop.js';
+// M045 S5b: the phone loops under the work probe (PHONE_PROBE, default off).
+import { createPhoneProbe } from './probe.js';
+import type { ProbeGate } from '../work-probe/index.js';
 
 export interface PhoneRuntimeOptions {
   readonly config?: PhoneScreeningConfig;
@@ -163,6 +171,12 @@ export interface PhoneRuntimeOptions {
   readonly dueModes?: PhoneDueModes;
   /** M045 S5a. The 0186 RPC reads; built from `client` when absent. */
   readonly dueReader?: PhoneDueRpcReader;
+  /**
+   * M045 S5b. Where PHONE_PROBE and the work-probe knobs are read (default `process.env`), and the
+   * probe gate's clock (default the host clock). Injected so a test can drive both.
+   */
+  readonly probeSource?: NodeJS.ProcessEnv;
+  readonly probeNow?: () => number;
 }
 
 export interface PhoneRuntimeSnapshot {
@@ -245,6 +259,11 @@ export interface PhoneRuntimeHandle {
   readonly runner: QueueRunnerHandle;
   readonly queue: Queue;
   readonly loopIntervalsMs: Readonly<Record<string, number>>;
+  /**
+   * M045 S5b. The work-probe gate of every phone loop, or null with PHONE_PROBE off (every loop
+   * exactly as before). Handed to the work probe by the composition root.
+   */
+  readonly probeGate?: ProbeGate | null;
   snapshot(): PhoneRuntimeSnapshot;
   tickAll(): Promise<void>;
   stop(): Promise<void>;
@@ -722,6 +741,44 @@ export function createPhoneRuntime(
       error_category: `gate.${dueModes.gate}:read.${dueModes.read}`,
     });
   }
+  // ── M045 S5b: THE PHONE LOOPS UNDER THE WORK PROBE (PHONE_PROBE) ─────
+  // Off (the default): `probe.wrap` hands back the very loops below, nothing
+  // is tracked and nothing is read — today's runtime, byte for byte. On: see
+  // probe.ts. The probe is told this process's own reads (the due read mode,
+  // the M017 hold, the reconnect backoff, the partial-finalize grace, the
+  // reconcile window), so its answer and these loops can never disagree.
+  const probe = createPhoneProbe({
+    ...(options.probeSource ? { source: options.probeSource } : {}),
+    ...(options.probeNow ? { now: options.probeNow } : {}),
+    client,
+    owner,
+    queues: [PHONE_DIAL_QUEUE, PHONE_ASSESSMENT_QUEUE],
+    windowOpen: (at) => istWindowOpen(at),
+    reconcileActive: () => isPhoneWebhookActive(loadLiveKitPhoneConfig()),
+    params: () => ({
+      phone_due_dialable: dueModes.read === 'dialable' ? 1 : 0,
+      phone_exclude_phone_parsing: ashbyPhoneParsingEnabled() ? 0 : 1,
+      phone_reconnect_backoff_seconds: config.reconnectBackoffSeconds,
+      phone_partial_finalize_grace_seconds: runtimeConfig.partialFinalizeGraceSec,
+      phone_reconcile_min_age_seconds: reconcileMinAgeSeconds(loadLiveKitPhoneConfig().phone.ringTimeoutSeconds),
+      phone_reconcile_lookback_seconds: PHONE_RECONCILE_BOUNDS.lookbackSeconds.def,
+    }),
+  });
+  // M045 S5b. With PHONE_PROBE on, the due pass's diagnostics line uses the
+  // test gate the pass itself read moments earlier instead of reading it a
+  // second time (design 1D). The pass's gate reads are wrapped to remember
+  // the value they returned; with the switch off they are not wrapped at all.
+  let passTestGate: Awaited<ReturnType<NonNullable<PhoneRuntimeReader['activeTestGate']>>> = null;
+  const activeTestGate = reader.activeTestGate;
+  const passReader: PhoneRuntimeReader = probe.enabled && activeTestGate !== undefined
+    ? Object.assign(Object.create(reader) as PhoneRuntimeReader, {
+      activeTestGate: async (input: { now: Date }) => {
+        const gate = await activeTestGate.call(reader, input);
+        passTestGate = gate;
+        return gate;
+      },
+    })
+    : reader;
   // M045 S5a. Fallbacks to today's reads, counted for the health view and
   // warned about at most once a minute per read (a fixed code, no ids).
   const dueFallbacks = { gate: 0, read: 0 };
@@ -829,7 +886,11 @@ export function createPhoneRuntime(
         ttlSeconds: Math.max(5, Math.ceil((runtimeConfig.expireMs * 2) / 1000)),
         now: new Date(),
       });
-      if (result.status === 'ok') return 'mine';
+      if (result.status === 'ok') {
+        // M045 S5b: released on stop under PHONE_PROBE (a no-op when off).
+        probe.noteSweepHeld(sweep);
+        return 'mine';
+      }
       // ── `held_by_other` AND "the claim does not work" ARE NOT THE SAME ──
       // Collapsing them into one `false` is how a missed grant on
       // `claim_phone_sweep` silently disables BOTH new loops on EVERY
@@ -998,10 +1059,13 @@ export function createPhoneRuntime(
       intervalMs: runtimeConfig.dueMs,
       tick: async () => {
         const now = new Date();
+        passTestGate = null; // M045 S5b: the gate THIS pass reads (when PHONE_PROBE is on)
         const result = await runPhoneDuePass(
           {
             config,
-            reader,
+            // M045 S5b: `reader` itself unless PHONE_PROBE is on (then a view of it
+            // that remembers the test gate it returns).
+            reader: passReader,
             stores,
             sessions,
             liveAppointmentStart: async (engagementId: string) => {
@@ -1014,7 +1078,14 @@ export function createPhoneRuntime(
             holdPhoneParsing: () => !ashbyPhoneParsingEnabled(),
             // M045 S5a (0186): honoured only when their switch is on.
             modes: dueModes,
-            dueGate: (input) => dueReader.dueGate(input),
+            dueGate: probe.enabled
+              ? async (input) => {
+                // M045 S5b: remember the gate this read returned (PHONE_PROBE on only).
+                const answer = await dueReader.dueGate(input);
+                passTestGate = answer.testGate;
+                return answer;
+              }
+              : (input) => dueReader.dueGate(input),
             listDialableDue: (input) => dueReader.listDialableDue(input),
             onFallback: onDueFallback,
             dialer: {
@@ -1066,6 +1137,11 @@ export function createPhoneRuntime(
           { now, limit: runtimeConfig.dueLimit },
         );
         lastDue = result;
+        // M045 S5b: for the probe gate, the pass did work when it offered a row
+        // to admission (dialled, or refused at admission). While it does, it
+        // keeps today's cadence; a pass that offered nothing waits for the
+        // probe (or an event, or the safety net). Read only with PHONE_PROBE on.
+        probe.didWork('phone-due', result.status === 'ok' && result.offered > 0);
         await warnStuckSessions();
         // ── 0114 (C10d): THE STARVATION ALARM ───────────────────────
         // Observed on EVERY completed pass (a throw never reaches here and
@@ -1137,9 +1213,19 @@ export function createPhoneRuntime(
         // `halted` status be told apart from a missing gate. Only counts
         // and stable sub-codes are logged — never a number, name or id.
         try {
-          const diagGate = reader.activeTestGate
-            ? await reader.activeTestGate({ now })
-            : null;
+          // M045 S5b (design 1D): with PHONE_PROBE on, the gate the pass itself
+          // read (above, the same `now`) instead of a second `phone_test_gates`
+          // read every pass. Switched rather than unconditional because the two
+          // can differ: a pass that dials the gate's engagement CONSUMES the
+          // gate, so the old re-read says "no gate" where the pass's own value
+          // says "gate"; a gate armed mid-pass is seen only by the re-read; and
+          // a pass whose gate read failed (halted) reports no gate here. Off:
+          // the re-read, exactly as before.
+          const diagGate = probe.enabled
+            ? passTestGate
+            : reader.activeTestGate
+              ? await reader.activeTestGate({ now })
+              : null;
           // ── WHY THIS IS NOT ONE COMPOSED STRING ANY MORE ─────────────
           // It used to be, and it reported NOTHING exactly when there was
           // something to report. `logger.ts` validates `error_category`
@@ -1252,6 +1338,8 @@ export function createPhoneRuntime(
         // this loop exists to prevent. `null` means we do not know.
         sweepNotOk.reclaim = result.status !== 'ok';
         lastReclaimed = result.status === 'ok' ? (result.reclaimed ?? 0) : null;
+        // M045 S5b: work for the probe gate = a lease was reclaimed.
+        probe.didWork('phone-reclaim', (lastReclaimed ?? 0) > 0);
         // ── M-2: THE CADENCE IS THE CORRECTNESS BOUND ───────────────
         // `return (lastReclaimed ?? 0) > 0` was an idle signal, and the
         // steady state of this sweep is reclaiming nothing — so it settled
@@ -1322,6 +1410,9 @@ export function createPhoneRuntime(
         // holder dies. A BROKEN claim is a persistent non-throwing failure —
         // a missed grant on `claim_phone_sweep` answers it on every tick for
         // ever — and must back off rather than hot-spin.
+        // M045 S5b: no work for the probe gate unless a row is rolled below
+        // (a claim held elsewhere or broken is not work for THIS process).
+        probe.didWork('phone-dayroll', false);
         const verdict = await claimed('dayroll');
         if (!applyClaim('dayroll', verdict)) {
           return verdict === 'theirs' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
@@ -1332,6 +1423,7 @@ export function createPhoneRuntime(
         });
         sweepNotOk.dayroll = rolled.status !== 'ok';
         lastRolled = rolled.status === 'ok' ? (rolled.rolled ?? 0) : null;
+        probe.didWork('phone-dayroll', (lastRolled ?? 0) > 0); // M045 S5b
         return rolled.status === 'ok' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
       },
     },
@@ -1348,6 +1440,7 @@ export function createPhoneRuntime(
       name: 'phone-sameday',
       intervalMs: runtimeConfig.expireMs,
       tick: async () => {
+        probe.didWork('phone-sameday', false); // M045 S5b: see phone-dayroll
         const verdict = await claimed('sameday');
         if (!applyClaim('sameday', verdict)) {
           return verdict === 'theirs' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
@@ -1359,6 +1452,7 @@ export function createPhoneRuntime(
         sweepNotOk.sameday = released.status !== 'ok';
         lastSameDayReleased =
           released.status === 'ok' ? (released.released ?? 0) : null;
+        probe.didWork('phone-sameday', (lastSameDayReleased ?? 0) > 0); // M045 S5b
         return released.status === 'ok' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
       },
     },
@@ -1383,6 +1477,7 @@ export function createPhoneRuntime(
       name: 'phone-orphansess',
       intervalMs: runtimeConfig.expireMs,
       tick: async () => {
+        probe.didWork('phone-orphansess', false); // M045 S5b: see phone-dayroll
         const verdict = await claimed('orphansess');
         if (!applyClaim('orphansess', verdict)) {
           return verdict === 'theirs' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
@@ -1405,6 +1500,7 @@ export function createPhoneRuntime(
         });
         sweepNotOk.orphansess = swept.status !== 'ok';
         lastOrphanExpired = swept.status === 'ok' ? (swept.expired ?? 0) : null;
+        probe.didWork('phone-orphansess', (lastOrphanExpired ?? 0) > 0); // M045 S5b
         return swept.status === 'ok' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
       },
     },
@@ -1421,6 +1517,7 @@ export function createPhoneRuntime(
         // and it does so WITHOUT redialling anybody.
         // M-7: same pairing as the day roll — `theirs` holds, `broken` backs
         // off, and a sweep that answered a non-`ok` status backs off too.
+        probe.didWork('phone-stranded', false); // M045 S5b: see phone-dayroll
         const verdict = await claimed('stranded');
         if (!applyClaim('stranded', verdict)) {
           return verdict === 'theirs' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
@@ -1469,6 +1566,9 @@ export function createPhoneRuntime(
           }
           lastRelabelErrorsWarned = relabelErrors;
         }
+        // M045 S5b: work = an engagement resolved or a zero-answer row relabelled.
+        probe.didWork('phone-stranded', resolved.status === 'ok'
+          && ((lastStranded ?? 0) > 0 || (resolved.zeroAnswerRelabelled ?? 0) > 0));
         return resolved.status === 'ok' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
       },
     },
@@ -1490,6 +1590,7 @@ export function createPhoneRuntime(
         // sweeps. Runs on the EXPIRE cadence: the thing it watches for is a
         // dead call, which does not need sub-minute detection.
         // M-7: `theirs` holds, `broken`/non-`ok` backs off.
+        probe.didWork('phone-recstrand', false); // M045 S5b: see phone-dayroll
         const verdict = await claimed('recstrand');
         if (!applyClaim('recstrand', verdict)) {
           return verdict === 'theirs' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
@@ -1507,6 +1608,7 @@ export function createPhoneRuntime(
         });
         sweepNotOk.recstrand = resolved.status !== 'ok';
         lastRecStranded = resolved.status === 'ok' ? (resolved.finalized ?? 0) : null;
+        probe.didWork('phone-recstrand', (lastRecStranded ?? 0) > 0); // M045 S5b
         return resolved.status === 'ok' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
       },
     },
@@ -1539,6 +1641,7 @@ export function createPhoneRuntime(
         // the EXPIRE cadence — a disconnect does not need sub-minute detection,
         // and the grace already dominates the latency.
         // M-7: `theirs` holds, `broken`/non-`ok` backs off.
+        probe.didWork('phone-partial-finalize', false); // M045 S5b: see phone-dayroll
         const verdict = await claimed('partialfin');
         if (!applyClaim('partialfin', verdict)) {
           return verdict === 'theirs' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
@@ -1657,6 +1760,8 @@ export function createPhoneRuntime(
           });
         }
         lastPartialFinalized = resolved.finalized ?? 0;
+        // M045 S5b: work = a session finalized or selected (its scoring enqueued).
+        probe.didWork('phone-partial-finalize', lastPartialFinalized > 0 || resolved.sessions.length > 0);
         return HOLD_BASE_CADENCE;
       },
     },
@@ -1671,6 +1776,7 @@ export function createPhoneRuntime(
         // while two cheap local UPDATEs were.
         // M-7: `theirs` holds the cadence, `broken` backs off. The success
         // path below already answered on the count rather than outright.
+        probe.didWork('phone-reconcile', false); // M045 S5b: see phone-dayroll
         const verdict = await claimed('reconcile');
         if (!applyClaim('reconcile', verdict)) {
           return verdict === 'theirs' ? HOLD_BASE_CADENCE : ALLOW_IDLE_BACKOFF;
@@ -1711,6 +1817,10 @@ export function createPhoneRuntime(
         // that landed", and an operator must not read it as the latter.
         sweepNotOk.reconcile = reconciled.status !== 'ok';
         lastReconciled = reconciled.status === 'ok' ? reconciled.posted : null;
+        // M045 S5b: work for the probe gate = a live attempt was examined, so
+        // the sweep keeps today's cadence while calls are live (the dropped-
+        // webhook bound) and waits for the probe when none is.
+        probe.didWork('phone-reconcile', reconciled.status === 'ok' && reconciled.examined > 0);
         return (lastReconciled ?? 0) > 0;
       },
     },
@@ -1719,8 +1829,10 @@ export function createPhoneRuntime(
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'phone',
-    loops: phoneLoopWiring(loops),
+    // M045 S5b: then the probe gate (the very same loops with PHONE_PROBE off).
+    loops: probe.wrap(phoneLoopWiring(loops)),
   });
+  probe.bind(scheduler); // M045 S5b (a no-op with PHONE_PROBE off)
 
   return {
     config: describePhoneRuntimeConfig(runtimeConfig),
@@ -1730,6 +1842,7 @@ export function createPhoneRuntime(
     loopIntervalsMs: Object.freeze(
       Object.fromEntries(loops.map((loop) => [loop.name, loop.intervalMs])),
     ),
+    probeGate: probe.gate, // M045 S5b: null with PHONE_PROBE off
     snapshot: () => ({
       lastDue,
       dialJobOutcomes: { ...dialJobOutcomes },
@@ -1750,8 +1863,13 @@ export function createPhoneRuntime(
       await runner.tick();
     },
     async stop(): Promise<void> {
+      probe.stopGate(); // M045 S5b: no probe wake once stop begins (a no-op when off)
       await scheduler.stop();
       await runner.stop();
+      // M045 S5b: AFTER every tick has settled (no claim can follow), hand back
+      // the sweep leases this process holds, so the next process does not wait
+      // out their TTL after a deploy. Never throws; a no-op when off.
+      await probe.releaseHeldSweeps();
     },
   };
 }

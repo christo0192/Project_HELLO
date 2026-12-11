@@ -159,8 +159,10 @@ begin
               'recording_sweep_due', 'v', 'worker_reapable', 'worker_terminal_leases'],
     (select string_agg(k, ',' order by k) from jsonb_object_keys(v) k));
   perform _wp.ok('shape: version 1 and the instant asked', (v ->> 'v') = '1' and (v ->> 'at')::timestamptz = _wp.t(), v::text);
-  perform _wp.ok('shape: phone, facts_dirty and impact_dirty are reserved (null)',
-    jsonb_typeof(v -> 'phone') = 'null' and jsonb_typeof(v -> 'facts_dirty') = 'null' and jsonb_typeof(v -> 'impact_dirty') = 'null', v::text);
+  -- M045 S5b: 0193 fills the phone key (an object when the phone group is asked for; proven by
+  -- m045_phone_probe_assert.sql); facts_dirty and impact_dirty stay reserved.
+  perform _wp.ok('shape: phone is filled by 0193; facts_dirty and impact_dirty are reserved (null)',
+    jsonb_typeof(v -> 'phone') = 'object' and jsonb_typeof(v -> 'facts_dirty') = 'null' and jsonb_typeof(v -> 'impact_dirty') = 'null', v::text);
   perform _wp.ok('shape: types', jsonb_typeof(v -> 'queues') = 'array' and jsonb_typeof(v -> 'expired_job_leases') = 'boolean'
     and jsonb_typeof(v -> 'ashby_ops_due') = 'object' and jsonb_typeof(v -> 'r1') = 'object'
     and jsonb_typeof(v -> 'worker_terminal_leases') = 'array' and jsonb_typeof(v -> 'worker_reapable') = 'array'

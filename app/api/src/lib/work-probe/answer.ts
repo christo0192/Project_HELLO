@@ -6,16 +6,19 @@
  * unreadable answer counts as a probe error (fail-safe 1). A partial answer is never half-used.
  *
  * Groups: the API asks only for the groups of the runtimes whose switch is on, so a runtime that is
- * not driven costs the database nothing. The reserved keys (`phone`, `facts_dirty`,
- * `impact_dirty`) are not read here; S5b adds the phone group and its reading.
+ * not driven costs the database nothing. The reserved keys (`facts_dirty`, `impact_dirty`) are not
+ * read here. The `phone` group (M045 S5b, 0193) is read by phone.ts.
  */
 
 import type { ProbeRuntime } from './config.js';
+// M045 S5b: the phone group (0193), read in its own module.
+import { parsePhoneProbeAnswer, type PhoneProbeAnswer, type PhoneProbeParams } from './phone.js';
 
 export const WORK_PROBE_VERSION = 1;
 
 /** The key groups of the probe, as the SQL names them. */
-export type ProbeGroup = 'queues' | 'ashby' | 'r1' | 'recording' | 'worker';
+export type ProbeGroup = 'queues' | 'ashby' | 'r1' | 'recording' | 'worker'
+  | 'phone'; // M045 S5b (0193)
 
 /** The groups each runtime needs. */
 export const RUNTIME_GROUPS: Readonly<Record<ProbeRuntime, readonly ProbeGroup[]>> = Object.freeze({
@@ -23,6 +26,8 @@ export const RUNTIME_GROUPS: Readonly<Record<ProbeRuntime, readonly ProbeGroup[]
   r1: ['queues', 'r1'],
   recording: ['queues', 'recording'],
   worker_orch: ['worker'],
+  // M045 S5b: the phone-dial runner's queues, and the phone keys (0193).
+  phone: ['queues', 'phone'],
 });
 
 export interface WorkProbeAnswer {
@@ -51,10 +56,12 @@ export interface WorkProbeAnswer {
     terminalLeases: ReadonlySet<string>;
     reapable: ReadonlySet<string>;
   };
+  /** M045 S5b: present when the `phone` group was asked for (0193). */
+  phone?: PhoneProbeAnswer;
 }
 
 /** The knobs the probe needs from the configs of the claims it stands for (see 0192). */
-export interface WorkProbeParams {
+export interface WorkProbeParams extends PhoneProbeParams { // M045 S5b: the phone knobs (0193)
   reap_older_than_seconds?: number;
   recording_grace_seconds?: number;
   recording_max_age_seconds?: number;
@@ -125,6 +132,12 @@ export function parseWorkProbeAnswer(raw: unknown, groups: readonly ProbeGroup[]
       const reap = names(raw.worker_reapable);
       if (term === null || reap === null) return null;
       out.worker = { terminalLeases: term, reapable: reap };
+    }
+    // M045 S5b: the phone keys (0193), read as strictly as every other group.
+    if (asked.has('phone')) {
+      const phone = parsePhoneProbeAnswer(raw.phone);
+      if (phone === null) return null;
+      out.phone = phone;
     }
     return out;
   } catch {

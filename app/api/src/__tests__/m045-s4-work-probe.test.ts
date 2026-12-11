@@ -253,11 +253,12 @@ describe('switches and knobs', () => {
   it('the boot line: a second line beside S3\'s, switch names only for unrecognised values', () => {
     expect(describeWorkProbeModes({}).line).toEqual({
       error_category: 'work_probe_modes',
-      error_type: 'ashby_off.r1_off.recording_off.worker_orch_off',
+      // M045 S5b added the phone runtime (PHONE_PROBE) at the end.
+      error_type: 'ashby_off.r1_off.recording_off.worker_orch_off.phone_off',
       schema: 'probe_ms_10000.safety_net_ms_600000',
     });
     const env = { ASHBY_PROBE: 'on', R1_PROBE: 'true', WORK_PROBE_MS: '7000' };
-    expect(describeWorkProbeModes(env).line.error_type).toBe('ashby_on.r1_off.recording_off.worker_orch_off');
+    expect(describeWorkProbeModes(env).line.error_type).toBe('ashby_on.r1_off.recording_off.worker_orch_off.phone_off');
     const lines: Array<[string, Record<string, unknown>]> = [];
     logSchedulerModes({
       info: (_e: string, m: Record<string, unknown>) => { lines.push(['info', m]); },

@@ -14,9 +14,10 @@
  *   WORKER_ORCH_PROBE   worker-orchestration-terminal-release. Not the reaper (see
  *                       lib/worker-orchestration-runtime.ts).
  *
- * The phone runtime's switch (PHONE_PROBE) belongs to the next slice (S5b), which adds the phone
- * keys of the probe. None of these names starts with PHONE_ on purpose: the phone config contract
- * (phone-screening-config.test.ts) owns that prefix.
+ *   PHONE_PROBE         (M045 S5b) every phone loop (due, dial, reclaim, maintain, the six sweeps,
+ *                       reconcile). Declared in lib/phone-runtime/config.ts: the phone config
+ *                       contract (phone-screening-config.test.ts) owns the PHONE_ prefix, so the
+ *                       other names here do not start with it.
  *
  * KNOBS
  *   WORK_PROBE_MS             how often the probe asks (default 10 s, bounds 5 to 15 s).
@@ -37,8 +38,12 @@ const _contractVisibleEnvReads = [
 ];
 void _contractVisibleEnvReads;
 
-/** The runtimes the probe can drive in this slice. S5b adds `phone`. */
-export const PROBE_RUNTIMES = ['ashby', 'r1', 'recording', 'worker_orch'] as const;
+/**
+ * The runtimes the probe can drive. M045 S5b added `phone`: its switch PHONE_PROBE is declared (the
+ * literal `process.env.PHONE_PROBE`) in lib/phone-runtime/config.ts, where the phone config
+ * contract (phone-screening-config.test.ts) requires every PHONE_ variable to be read.
+ */
+export const PROBE_RUNTIMES = ['ashby', 'r1', 'recording', 'worker_orch', 'phone'] as const;
 export type ProbeRuntime = (typeof PROBE_RUNTIMES)[number];
 
 /** Each runtime's switch. */
@@ -47,6 +52,7 @@ export const PROBE_SWITCH_NAMES: Readonly<Record<ProbeRuntime, string>> = Object
   r1: 'R1_PROBE',
   recording: 'RECORDING_PROBE',
   worker_orch: 'WORKER_ORCH_PROBE',
+  phone: 'PHONE_PROBE', // M045 S5b
 });
 
 export type ProbeSwitch = 'on' | 'off';
