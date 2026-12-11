@@ -136,9 +136,15 @@ describe('0140 shape', () => {
       // 0175_r1_integrity_watch_bots.sql (M044 S03) adds r1_integrity_bots, its update-rule trigger and
       // r1_integrity_prewake_mark; it touches nothing this test pins.
       '0175_r1_integrity_watch_bots.sql',
+      // 0176_r1_integrity_contracts_v16.sql (M044 A7) replaces r1_integrity_bind (same signature), adds
+      // r1_integrity_rule_counts and two r1_integrity_health counters; it touches nothing this test pins.
+      '0176_r1_integrity_contracts_v16.sql',
       // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds one partial index on ashby_progress_runs
       // and one on job_queue; it changes no table, view or function this read model uses.
       '0181_m045_reap_and_backfill_indexes.sql',
+      // 0182_staff_access_check.sql (M045 S7) adds one read-only access function over the allowlist,
+      // the memberships and the auth login and session; it touches nothing this test pins.
+      '0182_staff_access_check.sql',
       // 0188_candidate_list_facts.sql (M045 S9, the Candidates list read model) adds three candidate_list_*
       // tables, a totals view, row triggers that only mark candidates dirty and refresher RPCs; it changes no
       // column, constraint or function this test pins.

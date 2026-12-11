@@ -1164,6 +1164,81 @@ describe('integrity checks (M044)', () => {
     expect(screen.getByRole('heading', { name: 'LiveKit dashboard reading' })).toBeInTheDocument();
   });
 
+  describe('drawn by the integrity system switch the settings read reports (R26)', () => {
+    const withMode = (integrity_mode: unknown) => ({ ...WITH_RULES, runtime: { ...SAVED.runtime, integrity_mode } });
+    const modeLine = () => section().querySelector('[data-integrity-mode]');
+
+    it.each([
+      ['staff', 'The integrity system switch is set to staff trials only: only Meet bookings marked as a staff trial are checked.'],
+      ['observe', 'The integrity system switch is set to observe: every Meet interview is checked, and Lexy says nothing about it.'],
+      ['on', 'The integrity system switch is on: every Meet interview is checked, and Lexy may speak where a check allows it.'],
+    ])('draws the section without the address when the switch is %s, and says so in one line', async (mode, words) => {
+      api.getR1Settings.mockResolvedValue(withMode(mode));
+      renderPageAt('/r1-settings');
+      await loaded();
+      expect(screen.getByRole('heading', { level: 2, name: 'Integrity checks' })).toBeInTheDocument();
+      expect(modeLine()).toHaveTextContent(words);
+      expect(section().querySelectorAll('[data-integrity-rule]')).toHaveLength(12);
+      // In the reading order: under the section's heading and description, before the checks.
+      const order = Array.from(section().querySelectorAll('h2, [data-integrity-mode], [data-integrity-rule]'));
+      expect(order.indexOf(modeLine() as Element)).toBe(1);
+      // The section adds no request of its own.
+      expect(api.getR1Settings).toHaveBeenCalledTimes(1);
+      expect(api.updateR1Settings).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['off', 'off'],
+      ['absent (an older API)', undefined],
+      ['null', null],
+      ['an unknown word', 'maybe'],
+      ['not a word', 1],
+    ])('is not drawn, and the page looks as before, when the switch is %s and the address does not ask', async (_label, mode) => {
+      api.getR1Settings.mockResolvedValue(mode === undefined ? WITH_RULES : withMode(mode));
+      renderPageAt('/r1-settings');
+      await loaded();
+      expect(section()).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Integrity checks' })).not.toBeInTheDocument();
+      expect(screen.queryByText(/integrity/i)).not.toBeInTheDocument();
+      expect(save()).toBeDisabled();
+      expect(screen.getByRole('heading', { name: 'LiveKit dashboard reading' })).toBeInTheDocument();
+      expect(api.getR1Settings).toHaveBeenCalledTimes(1);
+      expect(api.updateR1Settings).not.toHaveBeenCalled();
+    });
+
+    it('still draws it for an address that asks, saying the switch is off when the API says so', async () => {
+      api.getR1Settings.mockResolvedValue(withMode('off'));
+      renderPage();
+      await loaded();
+      expect(modeLine()).toHaveTextContent('The integrity system switch is off: none of these checks run.');
+    });
+
+    it('says nothing about the switch when the API does not report it, or reports a word it does not know', async () => {
+      api.getR1Settings.mockResolvedValue(withMode('maybe'));
+      renderPage();
+      await loaded();
+      expect(section()).toBeInTheDocument();
+      expect(modeLine()).toBeNull();
+    });
+
+    it('stays drawn after the main form is saved, whose answer carries no runtime', async () => {
+      api.getR1Settings.mockResolvedValue(withMode('staff'));
+      api.updateR1Settings.mockImplementation(async (patch: Record<string, unknown>) => {
+        const answer: Record<string, unknown> = { ...WITH_RULES, ...patch, updated_at: '2026-10-06T11:00:00.000Z' };
+        delete answer.runtime;
+        return answer;
+      });
+      renderPageAt('/r1-settings');
+      await loaded();
+      setValue(capField(), '4100');
+      fireEvent.click(save());
+      await waitFor(() => expect(api.updateR1Settings).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(capField()).toHaveValue('4100'));
+      await waitFor(() => expect(save()).toBeDisabled());
+      expect(modeLine()).toHaveTextContent('staff trials only');
+    });
+  });
+
   it('asks before a check set to speak is switched back on, and before its cap is raised from 0 (S3)', async () => {
     api.getR1Settings.mockResolvedValue({
       ...WITH_RULES,

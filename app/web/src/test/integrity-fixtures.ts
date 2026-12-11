@@ -1,6 +1,7 @@
 /**
  * M044 test fixtures: the integrity rule settings as the API's code defaults (contracts §7) plus
- * `calibrating`, for the rule-settings lib and the R1 settings page tests.
+ * `calibrating`, for the rule-settings lib and the R1 settings page tests; and attempt health as the
+ * staff read sends it (contracts 9.1 and R32), for the Integrity tab tests.
  */
 import type { R1IntegrityRuleId } from '../lib/r1-integrity';
 
@@ -17,4 +18,26 @@ export const DEFAULT_RULES: Record<R1IntegrityRuleId, Record<string, unknown>> =
   candidate_unclear: { enabled: true, engine: 'events', action: 'record', speak_after_s: 0, max_per_interview: 0, cooldown_s: 0, visible_to_reviewers: true, thresholds: {}, calibrating: true },
   participant_joined: { enabled: true, engine: 'events', action: 'record', speak_after_s: 0, max_per_interview: 1, cooldown_s: 600, visible_to_reviewers: true, thresholds: {}, calibrating: true },
   other_participant_speech: { enabled: true, engine: 'pb', action: 'record', speak_after_s: 0, max_per_interview: 1, cooldown_s: 600, visible_to_reviewers: true, thresholds: { min_speech_s: 5, window_s: 60, quiet_s: 30 }, calibrating: true },
+};
+
+/**
+ * R32: `health` of an attempt the API made a bot for and no watcher health ever arrived for. The status
+ * is the closed word `never_connected`; the API has no counters to report, so the rest is null (the R30
+ * extras included). Spread over it what a case needs (an API may also send zeros, or `post_call`).
+ */
+export const NEVER_CONNECTED_HEALTH: Readonly<Record<string, unknown>> = {
+  status: 'never_connected',
+  call_s: null,
+  live_watched_s: null,
+  post_call: null,
+  post_call_video_s: null,
+  post_call_audio_s: null,
+  face_enrol: null,
+  voice_enrol: null,
+  cam_src_height_p50: null,
+  share_src_height_p50: null,
+  stored_height: null,
+  prewake: null,
+  loop_lag_max_ms: null,
+  task_failures: null,
 };

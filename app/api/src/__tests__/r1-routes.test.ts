@@ -333,6 +333,31 @@ describe('R1 recruiter routes', () => {
       visible_to_reviewers: true, calibrating: false, thresholds: { min_conf: 0.7, min_height_ratio: 0.06, hits: 5, window: 6 },
     });
 
+    describe('runtime.integrity_mode (contracts 1.6 R26)', () => {
+      const saved = process.env.R1_MEET_INTEGRITY;
+      afterEach(() => { if (saved === undefined) delete process.env.R1_MEET_INTEGRITY; else process.env.R1_MEET_INTEGRITY = saved; });
+
+      it.each([
+        [undefined, 'off'], ['', 'off'], ['off', 'off'], ['staff', 'staff'], [' Observe ', 'observe'], ['ON', 'on'],
+        ['enabled', 'off'], ['true', 'off'],
+      ])('R1_MEET_INTEGRITY=%j answers %s, with the deploy runtime kept beside it', async (value, mode) => {
+        if (value === undefined) delete process.env.R1_MEET_INTEGRITY; else process.env.R1_MEET_INTEGRITY = value;
+        const response = await request(appFor('admin', OWNER, baseTables()).app).get('/api/admin/r1/settings');
+        expect(response.status).toBe(200);
+        expect(response.body.runtime.integrity_mode).toBe(mode);
+        expect(response.body.runtime).toMatchObject({ enabled: true });
+        expect(Object.keys(response.body.runtime).sort()).toEqual(
+          Object.keys({ ...(await import('../lib/r1/config.js')).getR1Config(), integrity_mode: mode }).sort());
+      });
+
+      it('never echoes an invalid value', async () => {
+        process.env.R1_MEET_INTEGRITY = 'secret-looking-value';
+        const response = await request(appFor('admin', OWNER, baseTables()).app).get('/api/admin/r1/settings');
+        expect(response.status).toBe(200);
+        expect(JSON.stringify(response.body)).not.toContain('secret-looking-value');
+      });
+    });
+
     it('GET answers the effective rules: every rule id, the stored null as the code defaults', async () => {
       const tables = baseTables();
       const response = await request(appFor('admin', OWNER, tables).app).get('/api/admin/r1/settings');
