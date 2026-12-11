@@ -109,9 +109,12 @@ import {
   phoneAssessmentDedupKey,
   describePhoneRuntimeConfig,
   loadPhoneDueStarvationAlertSec,
+  loadPhoneDueModes,
   loadPhoneRuntimeConfig,
+  type PhoneDueModes,
   type PhoneRuntimeConfig,
 } from './config.js';
+import { createPhoneDueRpcReader, type PhoneDueRpcReader } from './due-read.js';
 import { createPhoneDialHandler, type PhoneDialJobOutcome } from './dial-handler.js';
 import { createPhoneAssessmentHandler } from './assessment-handler.js';
 import {
@@ -151,6 +154,14 @@ export interface PhoneRuntimeOptions {
    * episode across its threshold without waiting half an hour.
    */
   readonly starvationClock?: () => number;
+  /**
+   * M045 S5a (0186). Which reads the due pass makes. Defaults to
+   * `PHONE_DUE_GATE_MODE` / `PHONE_DUE_READ_MODE`, both today's reads unless
+   * set to `gate` / `dialable`.
+   */
+  readonly dueModes?: PhoneDueModes;
+  /** M045 S5a. The 0186 RPC reads; built from `client` when absent. */
+  readonly dueReader?: PhoneDueRpcReader;
 }
 
 export interface PhoneRuntimeSnapshot {
@@ -663,6 +674,19 @@ export function createPhoneRuntime(
   const stores = options.stores ?? createPhoneStores(client as never);
   const reader = options.reader ?? createPhoneRuntimeReader(client);
   const readStore = createPhoneReadStore(client as never);
+  // M045 S5a (0186): the due pass's halt and due reads. Both default to
+  // today's; the RPC reader is built either way (it only holds the client)
+  // and is called only when its switch is on.
+  const dueModes = options.dueModes ?? loadPhoneDueModes();
+  const dueReader = options.dueReader ?? createPhoneDueRpcReader(client);
+  if (dueModes.gate !== 'backlog' || dueModes.read !== 'legacy') {
+    // Once, at boot, and only when a switch is on: which reads this process
+    // makes. Two closed codes, nothing else.
+    logger.info('unknown_event', {
+      error_type: 'phone_due_modes',
+      error_category: `gate.${dueModes.gate}:read.${dueModes.read}`,
+    });
+  }
 
   const dialJobOutcomes: Record<string, number> = {};
   let lastDue: PhoneDueResult | null = null;
@@ -912,6 +936,10 @@ export function createPhoneRuntime(
             // `phone_parsing` engagements (reconnects still flow). Read per
             // pass rather than captured at construction.
             holdPhoneParsing: () => !ashbyPhoneParsingEnabled(),
+            // M045 S5a (0186): honoured only when their switch is on.
+            modes: dueModes,
+            dueGate: (input) => dueReader.dueGate(input),
+            listDialableDue: (input) => dueReader.listDialableDue(input),
             dialer: {
               dial: async (input) => {
                 if (roomClients === null) {

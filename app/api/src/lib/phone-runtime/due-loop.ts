@@ -42,6 +42,8 @@ import { istWindowOpen, PHONE_DEFERRAL_CODES } from '../phone-screening/index.js
 // be the moment an unrecognised string reached a health surface.
 import { ADMIT_PHONE_ATTEMPT_STATUSES } from '../phone-screening/rpc-contract.js';
 import type { DuePhoneEngagement, PhoneRuntimeReader } from './read.js';
+import type { PhoneDueGateAnswer } from './due-read.js';
+import type { PhoneDueModes } from './config.js';
 import type { DialableNumber } from '../../integrations/livekit-phone-dial/dialable-number.js';
 // TYPE-ONLY (erased at runtime): the starvation classifier below is checked
 // for exhaustiveness against these closed vocabularies at COMPILE time.
@@ -316,6 +318,17 @@ export interface PhoneDueDeps {
    * every existing test double of this port unchanged.
    */
   readonly holdPhoneParsing?: () => boolean;
+  /**
+   * M045 S5a (0186). Which reads the pass makes; absent is today
+   * (`backlog` + `legacy`), so every existing test double and caller is
+   * unchanged. A mode is honoured only when its reader below is supplied: a
+   * switch turned on without its reader is today's read, never no read.
+   */
+  readonly modes?: PhoneDueModes;
+  /** `phone_due_gate`: the halt and the test gate in one read (`modes.gate = 'gate'`). */
+  readonly dueGate?: (input: { now: Date }) => Promise<PhoneDueGateAnswer>;
+  /** `list_phone_due`: the rows that can dial now (`modes.read = 'dialable'`). */
+  readonly listDialableDue?: PhoneRuntimeReader['listDueEngagements'];
 }
 
 export interface PhoneDueOptions {
@@ -499,24 +512,44 @@ export async function runPhoneDuePass(
   // halted: before it, a legal hold raised during a pause left
   // `operator_pause` on the row and this gate dialled straight through it.
   let testGate = null as Awaited<ReturnType<NonNullable<PhoneRuntimeReader['activeTestGate']>>>;
-  try {
-    testGate = deps.reader.activeTestGate
-      ? await deps.reader.activeTestGate({ now: options.now })
-      : null;
-  } catch {
-    return { ...ZERO, status: 'halted' };
+  // The three facts the halt decision reads, from whichever read is switched on.
+  let admission: Awaited<ReturnType<PhoneStores['backlog']>>['admission'];
+  if (deps.modes?.gate === 'gate' && deps.dueGate !== undefined) {
+    // M045 S5a: ONE read (`phone_due_gate`) for the switch and the gate. The
+    // same fail-closed meaning: a throw, an unreadable answer or a missing
+    // control row is a halt (the parser and the SQL both say so).
+    try {
+      const answer = await deps.dueGate({ now: options.now });
+      testGate = answer.testGate;
+      admission = {
+        controlPresent: answer.controlPresent,
+        halted: answer.halted,
+        haltReason: answer.haltReason,
+      };
+    } catch {
+      return { ...ZERO, status: 'halted' };
+    }
+  } else {
+    try {
+      testGate = deps.reader.activeTestGate
+        ? await deps.reader.activeTestGate({ now: options.now })
+        : null;
+    } catch {
+      return { ...ZERO, status: 'halted' };
+    }
+    let backlog: Awaited<ReturnType<PhoneStores['backlog']>>;
+    try {
+      backlog = await deps.stores.backlog({ now: options.now });
+    } catch {
+      return { ...ZERO, status: 'halted' };
+    }
+    admission = backlog.admission;
   }
-  let backlog: Awaited<ReturnType<PhoneStores['backlog']>>;
-  try {
-    backlog = await deps.stores.backlog({ now: options.now });
-  } catch {
-    return { ...ZERO, status: 'halted' };
-  }
-  const halted = backlog.admission?.halted !== false || backlog.admission?.controlPresent !== true;
+  const halted = admission?.halted !== false || admission?.controlPresent !== true;
   const gateMayRun = testGate !== null
-    && backlog.admission?.controlPresent === true
-    && backlog.admission.halted === true
-    && backlog.admission.haltReason === 'operator_pause';
+    && admission?.controlPresent === true
+    && admission.halted === true
+    && admission.haltReason === 'operator_pause';
   // An active gate also freezes the ordinary lane if somebody has cleared the
   // halt unexpectedly: otherwise the gate would cease to be exclusive.
   if ((halted && !gateMayRun) || (!halted && testGate !== null)) {
@@ -525,8 +558,26 @@ export async function runPhoneDuePass(
 
   // Consulted ONCE per pass, and the same answer is used by both reads.
   const holdPhoneParsing = deps.holdPhoneParsing?.() === true;
+  // ── M045 S5a: THE DIALABLE READ (`PHONE_DUE_READ_MODE=dialable`) ─────
+  // `list_phone_due` returns only rows that can dial now: today's due read
+  // minus, evaluated live, the rows admission would refuse for a benign
+  // reason about the row and the rows this pass would skip for an appointment
+  // not yet started or a bound session that has ended. A blocked row leaves
+  // the read while blocked and is back on the first pass after its cause
+  // clears; nothing is marked. Same input, same order, same columns, so the
+  // queue, the budget, the one widening and every gate below run unchanged,
+  // and admission still decides every row offered.
+  //
+  // NOT under a test gate: that read is the gate's one engagement, and
+  // admission decides it exactly as it always has.
+  const dialableRead = deps.modes?.read === 'dialable'
+    && deps.listDialableDue !== undefined
+    && testGate === null;
+  const listDue = dialableRead
+    ? (deps.listDialableDue as PhoneRuntimeReader['listDueEngagements'])
+    : deps.reader.listDueEngagements.bind(deps.reader);
   const readDue = (limit: number): Promise<readonly DuePhoneEngagement[]> =>
-    deps.reader.listDueEngagements({
+    listDue({
       nowIso: options.now.toISOString(),
       limit,
       // The SAME value `dueByClock` uses below. Passed rather than duplicated
@@ -629,6 +680,11 @@ export async function runPhoneDuePass(
   const mappingNotEnabled = new Set<string>();
   const predictMappings = async (rows: readonly DuePhoneEngagement[]): Promise<void> => {
     if (testGate !== null || deps.reader.listMappingNotEnabled === undefined) return;
+    // M045 S5a: the dialable read already drops every row whose mapping is
+    // missing or not `enabled` (admission's own test, wider than the
+    // `paused`/`drift` list here), so the prediction could only ever find
+    // nothing. Skipped rather than asked, saving its reads every pass.
+    if (dialableRead) return;
     // Only rows that pass the clock: a row that is not due is not asked about.
     const ids = rows
       .filter((r) => dueAttemptKind(r) !== null && dueByClock(r, options.now, backoff))

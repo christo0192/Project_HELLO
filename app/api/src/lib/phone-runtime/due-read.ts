@@ -1,0 +1,141 @@
+/**
+ * lib/phone-runtime/due-read.ts — the two read-only RPCs of migration 0186
+ * (M045 S5a) the due pass can use instead of today's reads, each behind its
+ * own switch (`loadPhoneDueModes` in `config.ts`; both default to today).
+ *
+ *   * `phone_due_gate`: the halt switch exactly as `phone_backlog` reports it,
+ *     plus the one active test gate, in one single-row read. Replaces the
+ *     pass's `phone_test_gates` read and its whole-table `phone_backlog`
+ *     counts under `PHONE_DUE_GATE_MODE=gate`.
+ *   * `list_phone_due`: the due rows that can dial now, in the reader's order
+ *     and shape. Replaces `listDueEngagements` under
+ *     `PHONE_DUE_READ_MODE=dialable`.
+ *
+ * ── WHY A FILE OF ITS OWN ─────────────────────────────────────────────
+ * `read.ts` is the table-read seam and is pinned to call no RPC
+ * (`phone-runtime-structural.test.ts`, section 10). These two are RPCs, but
+ * both are STABLE, write nothing and return no number: the database reads
+ * the number only to check it, inside SQL. So they live beside the seam
+ * rather than in it, and the rule that pins `read.ts` stays true.
+ *
+ * ── FAIL CLOSED, EXACTLY AS TODAY ─────────────────────────────────────
+ * Every error is a bare stable code. A gate answer that cannot be read as
+ * the shape below THROWS, and the due pass turns any throw from the gate into
+ * `halted`, the same inversion it applies to an unreadable backlog today. A
+ * read that fails throws too, as `listDueEngagements` does.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { projectDueRows, type DuePhoneEngagement, type PhoneTestGate } from './read.js';
+
+/** What the due pass needs from the halt switch, and the active test gate. */
+export interface PhoneDueGateAnswer {
+  readonly controlPresent: boolean;
+  readonly halted: boolean;
+  readonly haltReason: string | null;
+  readonly testGate: PhoneTestGate | null;
+}
+
+/** The input of the dialable read: the reader's `listDueEngagements` input. */
+export interface PhoneDialableDueInput {
+  readonly nowIso: string;
+  readonly limit: number;
+  readonly reconnectBackoffSeconds: number;
+  readonly onlyEngagementId?: string;
+  readonly excludePhoneParsing?: boolean;
+}
+
+export interface PhoneDueRpcReader {
+  dueGate(input: { now: Date }): Promise<PhoneDueGateAnswer>;
+  listDialableDue(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
+}
+
+/** The same hard ceiling the table reader applies (`PHONE_RUNTIME_MAX_ROWS`). */
+const DUE_READ_MAX_ROWS = 200;
+
+interface Row {
+  readonly [key: string]: unknown;
+}
+
+function asRow(value: unknown): Row | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Row)
+    : null;
+}
+
+function text(row: Row, key: string): string | null {
+  const v = row[key];
+  return typeof v === 'string' && v !== '' ? v : null;
+}
+
+/** An ISO-8601 UTC instant, as the reader validates it before a filter. */
+function isoInstant(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(value)) {
+    throw new Error('phone_runtime_bad_now');
+  }
+  return value;
+}
+
+/**
+ * Read a `phone_due_gate` answer. Throws on anything but the exact shape: an
+ * answer we cannot read is never "not halted".
+ *
+ * `controlPresent` defaults to false and `halted` to true, the same defaults
+ * the backlog parser in `phone-screening/stores.ts` applies, so a missing
+ * field reads as the switch being unreadable.
+ */
+export function parsePhoneDueGate(data: unknown): PhoneDueGateAnswer {
+  const row = asRow(data);
+  if (row === null || row.status !== 'ok') throw new Error('phone_runtime_due_gate_error');
+  const admission = asRow(row.admission);
+  if (admission === null) throw new Error('phone_runtime_due_gate_error');
+  const controlPresent = admission.control_present === true;
+  const halted = admission.halted === false ? false : true;
+  const haltReason = text(admission, 'halt_reason');
+
+  let testGate: PhoneTestGate | null = null;
+  if (row.test_gate !== null && row.test_gate !== undefined) {
+    const gate = asRow(row.test_gate);
+    const id = gate === null ? null : text(gate, 'id');
+    const candidateId = gate === null ? null : text(gate, 'candidate_id');
+    const engagementId = gate === null ? null : text(gate, 'engagement_id');
+    const expiresAt = gate === null ? null : text(gate, 'expires_at');
+    // A gate row we cannot read in full is the reader's error too: halted.
+    if (id === null || candidateId === null || engagementId === null || expiresAt === null) {
+      throw new Error('phone_runtime_due_gate_error');
+    }
+    testGate = { id, candidateId, engagementId, expiresAt };
+  }
+  return { controlPresent, halted, haltReason, testGate };
+}
+
+export function createPhoneDueRpcReader(client: SupabaseClient): PhoneDueRpcReader {
+  return {
+    async dueGate(input): Promise<PhoneDueGateAnswer> {
+      const { data, error } = await client.rpc('phone_due_gate', {
+        p_now: isoInstant(input.now.toISOString()),
+      });
+      if (error) throw new Error('phone_runtime_due_gate_error');
+      return parsePhoneDueGate(data);
+    },
+
+    async listDialableDue(input): Promise<readonly DuePhoneEngagement[]> {
+      const backoff = input.reconnectBackoffSeconds;
+      if (!Number.isFinite(backoff) || backoff < 0) throw new Error('phone_runtime_bad_backoff');
+      const limit = !Number.isFinite(input.limit) || input.limit < 1
+        ? 1
+        : Math.min(DUE_READ_MAX_ROWS, Math.floor(input.limit));
+      const { data, error } = await client.rpc('list_phone_due', {
+        p_now: isoInstant(input.nowIso),
+        p_limit: limit,
+        p_reconnect_backoff_seconds: Math.floor(backoff),
+        p_only_engagement_id: input.onlyEngagementId ?? null,
+        p_exclude_phone_parsing: input.excludePhoneParsing === true,
+      });
+      // Sanitized, as the table read is: a PostgREST error can carry values.
+      if (error) throw new Error('phone_runtime_due_read_error');
+      // Bounded again in process: the function caps the rows, this caps the trust.
+      return projectDueRows(data).slice(0, limit);
+    },
+  };
+}

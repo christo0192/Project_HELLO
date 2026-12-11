@@ -97,6 +97,10 @@ describe('1. file inventory', () => {
     'config.ts',
     'dial-handler.ts',
     'due-loop.ts',
+    // M045 S5a (0186): the two read-only due RPCs (`phone_due_gate`,
+    // `list_phone_due`). Kept out of read.ts, which section 10 pins to call
+    // no RPC; it holds no number, no logger and no write.
+    'due-read.ts',
     'health.ts',
     'index.ts',
     'livekit-clients.ts',
