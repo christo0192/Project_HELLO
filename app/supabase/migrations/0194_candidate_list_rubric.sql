@@ -13,16 +13,24 @@
 --      The API refresher writes it from assessment_rubrics (0183) for the latest assessment ids, with
 --      the legacy list's own parsing (lib/candidate-rubric.ts). It is in no index: the page's
 --      index-only reads do not grow.
---   §2 candidate_list_apply (0188) writes it. The source stamp (0188) also covers the assessment's
---      updated_at, and the assessments update trigger also fires for a change of the scorecard columns
---      (schema_version, score_scale_max, scorecard_version_id, metric_results), so a re-scored
---      assessment is never mistaken for an unchanged one.
+--   §2 candidate_list_apply_v2 writes it: a NEW name, so an API built for this column can never write
+--      through 0188's apply (which has no rubric) when it is deployed before this migration (its call
+--      fails and nothing is stored; readiness stays false), and an older API keeps 0188's apply (it
+--      writes its own older facts version, which readiness never takes as current). The source stamp
+--      (0188) also covers each assessment's xmin, which every UPDATE changes, even one made with every
+--      trigger disabled (a backfill), so a re-scored assessment is never taken for an unchanged one;
+--      and the assessments update trigger also fires for a change of the scorecard columns
+--      (schema_version, score_scale_max, scorecard_version_id, metric_results). An update of an
+--      assessment column the trigger does not watch moves the stamp without a mark: the hourly drift
+--      check then marks the candidate and reports it as unmarked drift (expected, harmless noise).
 --   §3 the CURRENT definition of each metric is never stored: every read takes the chosen job's agent
 --      (ashby_job_mappings.role_id) and that role's metrics from role_rubric_metrics (0183), once per
 --      statement. A scorecard edit (a new active version) therefore moves earlier ratings out of the
 --      counts and the filter on the very next read, with no rewrite and no dirty mark.
 --   §4 the reads (successors of 0191's): page, facets, review-next and the Dashboard take the rubric
---      ticks; rows carry `rubric`; facets answer the Rubric group.
+--      ticks; rows carry `rubric` (null at once for a candidate under a decision-use block, before the
+--      refresher runs); facets answer the Rubric group, in one streaming pass of bounded memory, or skip
+--      it when the query says rubric_group false.
 --   §5 also: the booking type-ahead (candidate_list_pick) answers the four facts the booking panel's
 --      status line reads (status, phone_state, phone_state_reason, dial_count), so it shows
 --      "<status> (dialed N)" as it does on the legacy list.
@@ -43,17 +51,60 @@
 -- definition filled in HERE from the current one, never taken from the request), $27 the agent role
 -- (text), $28 the agent's metrics (jsonb, the Rubric group only).
 --
--- LOCKS. Adding a nullable column with no default is a catalog change only (a brief ACCESS EXCLUSIVE
--- lock on candidate_list_facts, which only the refresher writes). The assessments trigger is replaced
--- under one NOWAIT lock retried for about 3 s (0188's pattern); a busy table fails the migration with
--- candidate_list_lock_busy and it is simply re-run.
+-- LOCKS. FIRST, one statement-pair takes every table lock this migration needs, NOWAIT, retried for
+-- about 3 s (0188's pattern), all or none: ACCESS EXCLUSIVE on candidate_list_facts (for the new column:
+-- a catalog change only; only the refresher writes that table) and SHARE ROW EXCLUSIVE on assessments
+-- (for CREATE OR REPLACE TRIGGER, which needs no more: never DROP TRIGGER, which would take ACCESS
+-- EXCLUSIVE and queue behind every reader). So nothing waits while it holds another table's lock, and
+-- no later statement needs a stronger lock than the one already held. A busy table fails the migration
+-- with candidate_list_lock_busy and it is simply re-run. Everything after is function definitions,
+-- which lock no table. The locks are held to the end (milliseconds).
 --
--- ADDITIVE. One column, replaced functions and one replaced trigger; no existing row is written.
+-- ADDITIVE. One column, one new and some replaced functions, one replaced trigger; no row is written.
+-- DEPLOY ORDER: migrations before the API, as always; §2's new name keeps the opposite order safe too.
 -- Re-runnable. Rollback: CANDIDATE_LIST_MODE=legacy (nothing calls the reads); the refresher keeps the
 -- column current. The API's facts version moves with this change (FACTS_DERIVATION_VERSION 2), so the
 -- drift check marks every stored row and the refresher rebuilds them; the read model is not ready (the
 -- web stays on the legacy list) until every row is of the new version.
 set local lock_timeout = '10s';
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- §0 FIRST: every table lock, all or none, never waiting (see LOCKS)
+-- ═══════════════════════════════════════════════════════════════════════
+do $lock$
+declare
+  v_try integer := 0;
+begin
+  loop
+    begin
+      -- One subtransaction: if the second lock is busy, the first is released with it.
+      lock table screening_v2.candidate_list_facts in access exclusive mode nowait;
+      lock table screening_v2.assessments in share row exclusive mode nowait;
+      exit;
+    exception when lock_not_available then
+      v_try := v_try + 1;
+      if v_try >= 60 then
+        raise exception 'candidate_list_lock_busy' using
+          hint = 'live work held candidate_list_facts or assessments for about 3 s; re-run the migration';
+      end if;
+      perform pg_sleep(0.05);
+    end;
+  end loop;
+end;
+$lock$;
+
+-- 0188's trigger, also for a change of what the ratings are read from (0183 assessment_rubric).
+-- CREATE OR REPLACE: SHARE ROW EXCLUSIVE, held already (DROP TRIGGER would need ACCESS EXCLUSIVE).
+create or replace trigger trg_candidate_list_dirty_upd
+  after update on screening_v2.assessments
+  for each row
+  when ((old.candidate_id, old.session_id, old.overall_score, old.recommendation, old.created_at,
+         old.schema_version, old.score_scale_max, old.scorecard_version_id)
+        is distinct from
+        (new.candidate_id, new.session_id, new.overall_score, new.recommendation, new.created_at,
+         new.schema_version, new.score_scale_max, new.scorecard_version_id)
+        or old.metric_results is distinct from new.metric_results)
+  execute function screening_v2.candidate_list_dirty_trigger();
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- §1 the column
@@ -67,8 +118,9 @@ comment on column screening_v2.candidate_list_facts.rubric is
 -- §2 the refresher's writes, and what tells a re-scored assessment from an unchanged one
 -- ═══════════════════════════════════════════════════════════════════════
 
--- 0188's apply, writing `rubric` too (an object or null; anything else refuses the batch).
-create or replace function screening_v2.candidate_list_apply(
+-- 0188's apply under a new name, writing `rubric` too (an object or null; anything else refuses the
+-- batch). 0188's candidate_list_apply stays as it was, for an API of the older facts version.
+create or replace function screening_v2.candidate_list_apply_v2(
   p_token uuid,
   p_claimed_at timestamptz,
   p_version smallint,
@@ -169,9 +221,11 @@ begin
 end;
 $$;
 
--- 0188's source stamp, now with each assessment's updated_at (kept by 0004's trigger on every update):
--- the ratings live in metric_results, which the stamp does not hash (5 to 8 KB a row), so a re-scored
--- assessment changes the stamp through updated_at and is recomputed, never skipped as unchanged.
+-- 0188's source stamp, now with each assessment's xmin: the ratings live in metric_results, which the
+-- stamp does not hash (5 to 8 KB a row, read for every candidate by the hourly drift check), and every
+-- UPDATE of the row gives it a new xmin, even with every trigger disabled, so a re-scored assessment
+-- changes the stamp and is recomputed, never skipped as unchanged. (A dump and restore gives every row
+-- a new xmin: one rebuild of the read model, nothing worse.)
 create or replace function screening_v2.candidate_list_source_stamps(p_ids uuid[])
 returns table (candidate_id uuid, source_stamp text)
 language sql
@@ -186,7 +240,7 @@ as $$
            row(c.status, c.role_id, c.owner_id, c.created_at, c.decision_use_blocked_at, c.resume_id,
                c.name ~ '[^[:space:]]')::text,
            (select string_agg(row(a.id, a.session_id, a.overall_score, a.recommendation, a.created_at,
-                                  s.interview_round_id is not null, a.updated_at)::text, ';' order by a.id)
+                                  s.interview_round_id is not null, a.xmin)::text, ';' order by a.id)
               from screening_v2.assessments a
               left join screening_v2.call_sessions s on s.id = a.session_id
              where a.candidate_id = c.id),
@@ -370,7 +424,8 @@ begin
 end;
 $$;
 
--- 0191's row, with the facts' `rubric` (the legacy row's field, last as in the legacy row).
+-- 0191's row, with the facts' `rubric` (the legacy row's field, last as in the legacy row), null for a
+-- candidate under a decision-use block now (the candidate row is joined already).
 create or replace function screening_v2.candidate_list_row_sql()
 returns text
 language sql
@@ -387,7 +442,9 @@ as $$
     || '''phone_state'', f.phone_state, '
     || '''phone_state_reason'', case when $2::boolean then f.phone_state_reason end, '
     || '''last_dialed_at'', f.last_dialed_at, ''review_state'', f.review_state, '
-    || '''reviewed_at'', f.reviewed_at, ''reviewed_by'', f.reviewed_by, ''rubric'', f.rubric)'
+    || '''reviewed_at'', f.reviewed_at, ''reviewed_by'', f.reviewed_by, '
+    -- A decision-use block hides the ratings at once, before the refresher rewrites the facts.
+    || '''rubric'', case when c.decision_use_blocked_at is null then f.rubric end)'
 $$;
 
 -- The list's total: from the cube unless p_scan (a search or rubric ticks), then over at most $25
@@ -466,10 +523,16 @@ end;
 $$;
 
 -- The Rubric group's statement (candidate_list_facets runs exactly this; the scale assertion EXPLAINs
--- it): ONE pass over the scope's facts rows (owner, role, job, job state; nothing else) whose rubric is
--- the agent's ($27), with the agent's metrics ($28: [{key, def, retired}]). Per metric the ratings
--- under its current definition per level; rated_total; earlier_version over the offered metrics (an
--- active one, or a retired one with a counted rating).
+-- it): ONE streaming pass over the scope's facts rows (owner, role, job, job state; nothing else) whose
+-- rubric is the agent's ($27), with the agent's metrics ($28: [{key, def, retired}], a handful). Nothing
+-- per rating or per candidate is kept: each row is paired with each metric and folded into ONE grouping
+-- set aggregate, of O(metrics x levels + kinds) groups:
+--   (metric, level)  the rating under the metric's CURRENT definition, per level (null otherwise);
+--   (earlier)        the sorted keys on which the row has a rating (a level 1..4) under an EARLIER
+--                    definition: a few distinct key sets, however many candidates.
+-- Every row meets every metric once, so a count of the second kind is (metrics x candidates): divided by
+-- the number of metrics. rated_total is all rows; earlier_version the rows whose earlier keys meet an
+-- offered metric (an active one, or a retired one with a counted rating).
 create or replace function screening_v2.candidate_list_rubric_group_sql()
 returns text
 language sql
@@ -477,24 +540,34 @@ immutable
 set search_path = pg_catalog
 as $$
   select format(
-      'with sc as materialized (select row_number() over () as i, f.rubric->''ratings'' as rt from %1$s where %2$s '
-    || 'and f.rubric->>''role_id'' = $27::text), '
-    -- Each rating read once: (candidate, metric key, level, the definition it was scored under).
-    || 'cells as materialized (select sc.i, e.key as k, e.value->0 as lvl, e.value->>1 as d '
-    || 'from sc cross join lateral jsonb_each(sc.rt) e), '
-    || 'mt as (select e.ord, e.m->>''key'' as k, e.m->>''def'' as d, (e.m->''retired'') = ''true''::jsonb as ret '
+      'with mt as (select e.ord, e.m->>''key'' as k, e.m->>''def'' as d, (e.m->''retired'') = ''true''::jsonb as ret '
     || 'from jsonb_array_elements($28::jsonb) with ordinality e(m, ord)), '
-    || 'cnt as (select mt.ord, mt.k, mt.d, mt.ret, '
-    || 'count(c.i) filter (where c.lvl = ''1''::jsonb) as c1, count(c.i) filter (where c.lvl = ''2''::jsonb) as c2, '
-    || 'count(c.i) filter (where c.lvl = ''3''::jsonb) as c3, count(c.i) filter (where c.lvl = ''4''::jsonb) as c4 '
-    || 'from mt left join cells c on c.k = mt.k and c.d = mt.d group by mt.ord, mt.k, mt.d, mt.ret), '
-    || 'offered as (select cnt.k, cnt.d from cnt where not cnt.ret or cnt.c1 + cnt.c2 + cnt.c3 + cnt.c4 > 0) '
+    || 'agg as (select x.ord, x.lvl, r.early, count(*) as n, grouping(x.ord, r.early) as g '
+    || 'from (select f.rubric->''ratings'' as rt, '
+    || '(select coalesce(array_agg(m2.k order by m2.k), array[]::text[]) from mt m2 '
+    || 'where (f.rubric->''ratings''->m2.k->0) in (''1''::jsonb, ''2''::jsonb, ''3''::jsonb, ''4''::jsonb) '
+    || 'and (f.rubric->''ratings''->m2.k->>1) is distinct from m2.d) as early '
+    || 'from %1$s where %2$s and f.rubric->>''role_id'' = $27::text) r '
+    -- The metrics are read per row (LATERAL, the row's rating inside), so the facts rows stream through
+    -- once as the outer side: nothing of them is materialized or sorted.
+    || 'cross join lateral (select e.ord, case when (r.rt->(e.m->>''key'')->>1) = (e.m->>''def'') '
+    || 'and (r.rt->(e.m->>''key'')->0) in (''1''::jsonb, ''2''::jsonb, ''3''::jsonb, ''4''::jsonb) '
+    || 'then (r.rt->(e.m->>''key'')->>0)::integer end as lvl '
+    || 'from jsonb_array_elements($28::jsonb) with ordinality e(m, ord)) x '
+    || 'group by grouping sets ((x.ord, x.lvl), (r.early))), '
+    || 'cnt as (select mt.ord, mt.k, mt.ret, '
+    || 'coalesce(sum(a.n) filter (where a.lvl = 1), 0)::bigint as c1, coalesce(sum(a.n) filter (where a.lvl = 2), 0)::bigint as c2, '
+    || 'coalesce(sum(a.n) filter (where a.lvl = 3), 0)::bigint as c3, coalesce(sum(a.n) filter (where a.lvl = 4), 0)::bigint as c4 '
+    || 'from mt left join agg a on a.ord = mt.ord and a.g = 1 group by mt.ord, mt.k, mt.ret), '
+    || 'offered as (select coalesce(array_agg(cnt.k), array[]::text[]) as keys from cnt '
+    || 'where not cnt.ret or cnt.c1 + cnt.c2 + cnt.c3 + cnt.c4 > 0), '
+    || 'm as (select count(*) as n from mt) '
     || 'select jsonb_build_object(''role_id'', $27::text, '
-    || '''rated_total'', (select count(*) from sc), '
-    || '''earlier_version'', (select count(distinct c.i) from cells c join offered o on o.k = c.k '
-    || 'where c.lvl in (''1''::jsonb, ''2''::jsonb, ''3''::jsonb, ''4''::jsonb) and c.d is distinct from o.d), '
-    || '''metrics'', (select coalesce(jsonb_agg(jsonb_build_object(''key'', cnt.k, ''counts'', jsonb_build_array(cnt.c1, cnt.c2, cnt.c3, cnt.c4)) '
-    || 'order by cnt.ord), ''[]''::jsonb) from cnt))',
+    || '''rated_total'', (select (coalesce(sum(a.n), 0) / (select n from m))::bigint from agg a where a.g = 2), '
+    || '''earlier_version'', (select (coalesce(sum(a.n), 0) / (select n from m))::bigint from agg a, offered o '
+    || 'where a.g = 2 and a.early && o.keys), '
+    || '''metrics'', (select coalesce(jsonb_agg(jsonb_build_object(''key'', cnt.k, ''counts'', '
+    || 'jsonb_build_array(cnt.c1, cnt.c2, cnt.c3, cnt.c4)) order by cnt.ord), ''[]''::jsonb) from cnt))',
       screening_v2.candidate_list_from_sql('facts'),
       screening_v2.candidate_list_where_sql('facts',
         array['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'review', 'rubric', 'search'], 0, false))
@@ -628,9 +701,15 @@ declare
   v_rubric jsonb;
   v_pending jsonb;
   v_capped boolean := false;
+  v_group boolean;
 begin
   select * into p from screening_v2.candidate_list_params(p_query);
   select * into r from screening_v2.candidate_list_rubric_resolve(p_query, p.owner_id, p.role_id, p.job_id, p.job_state);
+  -- rubric_group: absent or null is true (an older client gets the group); anything but a boolean is refused.
+  if p_query ? 'rubric_group' and jsonb_typeof(p_query->'rubric_group') not in ('boolean', 'null') then
+    raise exception 'candidate_list_query' using errcode = '22023';
+  end if;
+  v_group := coalesce((p_query->>'rubric_group')::boolean, true);
   v_terms := cardinality(p.patterns);
   v_scan := v_terms > 0 or jsonb_array_length(r.ticks) > 0;
 
@@ -716,8 +795,12 @@ begin
           null::integer, null::integer, null::boolean, null::numeric, null::timestamptz, null::timestamptz,
           null::uuid, null::uuid, null::integer, r.ticks, r.rubric_role::text;
 
-  -- The Rubric group: ONE pass over the scope's rows whose rubric is the agent's (by the job's index).
-  if r.rubric_role is not null then
+  -- The Rubric group: ONE pass over the scope's rows whose rubric is the agent's (by the job's index),
+  -- unless the query says rubric_group false (the page asks for it only when the scope changes or the
+  -- Filters panel opens): then only {role_id, skipped: true}, and nothing of the pass runs.
+  if r.rubric_role is not null and not v_group then
+    v_rubric := jsonb_build_object('role_id', r.rubric_role, 'skipped', true);
+  elsif r.rubric_role is not null then
     execute screening_v2.candidate_list_rubric_group_sql()
       into v_rubric
       using p.owner_id, p.staff, p.statuses, p.recommendations, p.resume, p.intake, p.arriving, p.assessed,
@@ -980,42 +1063,6 @@ end;
 $$;
 
 -- ═══════════════════════════════════════════════════════════════════════
--- §6 LAST: the assessments trigger (a shared table): one try-all-or-none lock, then the trigger
--- ═══════════════════════════════════════════════════════════════════════
-do $lock$
-declare
-  v_try integer := 0;
-begin
-  loop
-    begin
-      lock table screening_v2.assessments in share row exclusive mode nowait;
-      exit;
-    exception when lock_not_available then
-      v_try := v_try + 1;
-      if v_try >= 60 then
-        raise exception 'candidate_list_lock_busy' using
-          hint = 'live writes held assessments for about 3 s; re-run the migration';
-      end if;
-      perform pg_sleep(0.05);
-    end;
-  end loop;
-end;
-$lock$;
-
--- 0188's trigger, also for a change of what the ratings are read from (0183 assessment_rubric).
-drop trigger if exists trg_candidate_list_dirty_upd on screening_v2.assessments;
-create trigger trg_candidate_list_dirty_upd
-  after update on screening_v2.assessments
-  for each row
-  when ((old.candidate_id, old.session_id, old.overall_score, old.recommendation, old.created_at,
-         old.schema_version, old.score_scale_max, old.scorecard_version_id)
-        is distinct from
-        (new.candidate_id, new.session_id, new.overall_score, new.recommendation, new.created_at,
-         new.schema_version, new.score_scale_max, new.scorecard_version_id)
-        or old.metric_results is distinct from new.metric_results)
-  execute function screening_v2.candidate_list_dirty_trigger();
-
--- ═══════════════════════════════════════════════════════════════════════
 -- Grants
 -- ═══════════════════════════════════════════════════════════════════════
 revoke all on function screening_v2.candidate_list_rubric_scope(uuid) from public, anon, authenticated, service_role;
@@ -1026,9 +1073,9 @@ revoke all on function screening_v2.candidate_list_where_sql(text, text[], integ
 revoke all on function screening_v2.candidate_list_row_sql() from public, anon, authenticated, service_role;
 revoke all on function screening_v2.candidate_list_rubric_group_sql() from public, anon, authenticated, service_role;
 revoke all on function screening_v2.candidate_list_source_stamps(uuid[]) from public, anon, authenticated;
-revoke all on function screening_v2.candidate_list_apply(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) from public, anon, authenticated;
+revoke all on function screening_v2.candidate_list_apply_v2(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) from public, anon, authenticated;
 grant execute on function screening_v2.candidate_list_source_stamps(uuid[]) to service_role;
-grant execute on function screening_v2.candidate_list_apply(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) to service_role;
+grant execute on function screening_v2.candidate_list_apply_v2(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) to service_role;
 
 revoke all on function screening_v2.candidate_list_page(jsonb, integer, integer, uuid, uuid) from public, anon, authenticated;
 revoke all on function screening_v2.candidate_list_facets(jsonb) from public, anon, authenticated;

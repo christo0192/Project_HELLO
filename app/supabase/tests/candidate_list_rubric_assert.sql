@@ -15,13 +15,16 @@
 --      level and an earlier definition never, an unoffered key dropped, no job ignored, a retired metric
 --      offered only when the scope holds a counted rating for it; the walk and its count take the ticks.
 --   G4 bounds: malformed ticks are refused (22023).
---   G5 the refresher's apply writes the rubric, refuses one that is not an object, and writes nothing for
---      an unchanged row; a re-scored assessment marks its candidate and changes its source stamp.
+--   G5 the refresher's apply (candidate_list_apply_v2; 0188's apply is left as it was) writes the rubric,
+--      refuses one that is not an object, and writes nothing for an unchanged row; a re-scored assessment
+--      marks its candidate and changes its source stamp, and so does a backfill with every trigger off; a
+--      decision-use block hides a row's ratings at once, before the refresher runs.
 --   G6 a scorecard edit (a new active version whose rubric text for one metric differs) is read on the
 --      very next call: those ratings leave the counts and the filter and are counted as earlier, with no
 --      refresher pass, no dirty mark and no facts row written.
 --
--- Rows are made up ("Rubric list role A/B", "Rubric list candidate N").
+-- Rows are made up ("Rubric list role A/B", "Rubric list candidate N"). Every count is scoped to this
+-- test's own jobs or role: the database also holds the seed's and other suites' candidates.
 
 begin;
 
@@ -218,6 +221,15 @@ begin
   end loop;
   perform _rub_tests.ok('G1 the two-argument total of 0191 is gone',
     to_regprocedure('screening_v2.candidate_list_total_sql(integer,boolean)') is null);
+  perform _rub_tests.ok('G1 the rubric apply is executable by service_role only',
+    has_function_privilege('service_role', 'screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])', 'execute')
+    and not has_function_privilege('anon', 'screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])', 'execute')
+    and not has_function_privilege('authenticated', 'screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])', 'execute'));
+  perform _rub_tests.ok('G1 0188''s apply is left as it was: it does not write the rubric',
+    position('rubric' in pg_get_functiondef('screening_v2.candidate_list_apply(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])'::regprocedure)) = 0);
+  perform _rub_tests.ok('G1 the assessments trigger was replaced, not dropped: it watches metric_results',
+    pg_get_triggerdef((select t.oid from pg_trigger t where t.tgname = 'trg_candidate_list_dirty_upd'
+                        and t.tgrelid = 'screening_v2.assessments'::regclass)) like '%metric_results%');
 end;
 $$;
 
@@ -242,6 +254,15 @@ begin
   perform _rub_tests.ok('G2 while the visible count is', (v->>'visible')::integer = 0, v::text);
   v := screening_v2.candidate_list_facets(_rub_tests.q(null));
   perform _rub_tests.ok('G2 no job: null, present', v ? 'rubric' and v->'rubric' = 'null'::jsonb, v::text);
+  v := screening_v2.candidate_list_facets(_rub_tests.q(null, '{"job_id": "0f940000-0000-4000-8000-0000000000e1", "rubric_group": false}'));
+  perform _rub_tests.ok('G2 rubric_group false: the agent only, skipped',
+    v->'rubric' = '{"role_id": "0f940000-0000-4000-8000-0000000000b1", "skipped": true}'::jsonb, (v->'rubric')::text);
+  v := screening_v2.candidate_list_facets(_rub_tests.q(null, '{"job_id": "0f940000-0000-4000-8000-0000000000e1", "rubric_group": true}'));
+  perform _rub_tests.ok('G2 rubric_group true: the group', v->'rubric' = exp, (v->'rubric')::text);
+  v := screening_v2.candidate_list_facets(_rub_tests.q(null, '{"rubric_group": false}'));
+  perform _rub_tests.ok('G2 rubric_group false with no job: still null', v->'rubric' = 'null'::jsonb, v::text);
+  perform _rub_tests.raises('G2 rubric_group that is not a boolean',
+    format('select screening_v2.candidate_list_facets(%L::jsonb)', _rub_tests.q(null, '{"rubric_group": "0"}')), '22023');
   v := screening_v2.candidate_list_facets(_rub_tests.q(null, '{"job_id": "0f940000-0000-4000-8000-0000000000e2"}'));
   perform _rub_tests.ok('G2 a job whose agent has no rubric: null', v->'rubric' = 'null'::jsonb, v::text);
   -- An interviewer's scope leaves out candidate 4 (another owner): stability has no counted rating, is
@@ -278,7 +299,8 @@ begin
     _rub_tests.ids(v) = _rub_tests.set_of(1, 2, 3, 5, 6, 7), v::text);
   v := _rub_tests.page(null, j, '[{"key": "objection_handling", "levels": [1]}]');
   perform _rub_tests.ok('G3 a key the agent does not have is dropped', jsonb_array_length(v->'rows') = 7, v::text);
-  v := _rub_tests.page(null, null, '[{"key": "communication", "levels": [3]}]');
+  -- (Scoped to this test's role: the database may hold other suites' candidates.)
+  v := _rub_tests.page(null, null, '[{"key": "communication", "levels": [3]}]', '{"role_id": "0f940000-0000-4000-8000-0000000000b1"}');
   perform _rub_tests.ok('G3 no job: the ticks change nothing', (v->>'total')::integer = 8, v::text);
   v := _rub_tests.page(null, '0f940000-0000-4000-8000-0000000000e2', '[{"key": "communication", "levels": [1]}]');
   perform _rub_tests.ok('G3 a job whose agent has no rubric: nothing to filter', _rub_tests.ids(v) = _rub_tests.set_of(8), v::text);
@@ -337,11 +359,12 @@ declare
   v jsonb;
   v_new constant jsonb := '{"role_id": "0f940000-0000-4000-8000-0000000000b1", "ratings": {"communication": [2, "abcdefabcdef"]}}';
   v_stamp text;
+  v_updated timestamptz;
 begin
   perform screening_v2.candidate_list_mark_dirty(array[_rub_tests.cid(1)]);
   v_claim := screening_v2.candidate_list_claim_dirty(10, 60, null);
   select to_jsonb(f) into v_row from screening_v2.candidate_list_facts f where f.candidate_id = _rub_tests.cid(1);
-  v := screening_v2.candidate_list_apply((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
+  v := screening_v2.candidate_list_apply_v2((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
     jsonb_build_array(v_row || jsonb_build_object('rubric', v_new)));
   perform _rub_tests.ok('G5 apply writes a changed rubric', (v->>'written')::integer = 1
     and (select rubric from screening_v2.candidate_list_facts where candidate_id = _rub_tests.cid(1)) = v_new, v::text);
@@ -349,16 +372,16 @@ begin
   perform screening_v2.candidate_list_mark_dirty(array[_rub_tests.cid(1)]);
   v_claim := screening_v2.candidate_list_claim_dirty(10, 60, null);
   select to_jsonb(f) into v_row from screening_v2.candidate_list_facts f where f.candidate_id = _rub_tests.cid(1);
-  v := screening_v2.candidate_list_apply((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
+  v := screening_v2.candidate_list_apply_v2((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
     jsonb_build_array(v_row));
   perform _rub_tests.ok('G5 an unchanged row is not written', (v->>'written')::integer = 0, v::text);
 
   perform screening_v2.candidate_list_mark_dirty(array[_rub_tests.cid(1)]);
   v_claim := screening_v2.candidate_list_claim_dirty(10, 60, null);
   perform _rub_tests.raises('G5 a rubric that is not an object refuses the batch',
-    format('select screening_v2.candidate_list_apply(%L::uuid, %L::timestamptz, 4::smallint, %L::jsonb)',
+    format('select screening_v2.candidate_list_apply_v2(%L::uuid, %L::timestamptz, 4::smallint, %L::jsonb)',
       v_claim->>'token', v_claim->>'claimed_at', jsonb_build_array(v_row || '{"rubric": "4"}'::jsonb)), '22023');
-  v := screening_v2.candidate_list_apply((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
+  v := screening_v2.candidate_list_apply_v2((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
     jsonb_build_array(v_row || '{"rubric": null}'::jsonb));
   perform _rub_tests.ok('G5 a rubric written as JSON null is stored as null',
     (v->>'written')::integer = 1
@@ -378,18 +401,24 @@ begin
           '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"phone-scoring-fixture","timestamp":"2026-12-01T10:00:00Z"}'::jsonb);
   delete from screening_v2.candidate_list_dirty;
   select s.source_stamp into v_stamp from screening_v2.candidate_list_source_stamps(array[_rub_tests.cid(7)]) s;
-  -- A re-score is its own later transaction, whose now() (0004's updated_at trigger) is later than the
-  -- insert's. Inside this one transaction now() cannot move, so that trigger is held for this one update
-  -- and updated_at is set as the later transaction's trigger would set it.
+  select updated_at into v_updated from screening_v2.assessments where id = '0f940000-0000-4000-8000-0000000000f2';
+  -- A re-score is its own later transaction; here, a subtransaction (its own transaction id, as a later
+  -- transaction has). As a backfill might, it runs with 0004's updated_at trigger off: the stamp must
+  -- move anyway (it holds the row's xmin, which every UPDATE changes).
   alter table screening_v2.assessments disable trigger trg_v2_assess_updated;
-  update screening_v2.assessments
-     set metric_results = '[{"configMetricId":"0f940000-0000-4000-8000-000000000d21","score":2,"evidenceStatus":"scored"}]',
-         updated_at = updated_at + interval '1 minute'
-   where id = '0f940000-0000-4000-8000-0000000000f2';
+  begin
+    update screening_v2.assessments
+       set metric_results = '[{"configMetricId":"0f940000-0000-4000-8000-000000000d21","score":2,"evidenceStatus":"scored"}]'
+     where id = '0f940000-0000-4000-8000-0000000000f2';
+  exception when others then
+    raise;
+  end;
   alter table screening_v2.assessments enable trigger trg_v2_assess_updated;
+  perform _rub_tests.ok('G5 (that update left updated_at as it was)',
+    (select updated_at from screening_v2.assessments where id = '0f940000-0000-4000-8000-0000000000f2') = v_updated, v_updated::text);
   perform _rub_tests.ok('G5 a re-scored assessment marks its candidate',
     exists (select 1 from screening_v2.candidate_list_dirty d where d.candidate_id = _rub_tests.cid(7)));
-  perform _rub_tests.ok('G5 and its source stamp moves (never skipped as unchanged)',
+  perform _rub_tests.ok('G5 and its source stamp moves, though updated_at did not (never skipped as unchanged)',
     (select s.source_stamp from screening_v2.candidate_list_source_stamps(array[_rub_tests.cid(7)]) s) is distinct from v_stamp);
   delete from screening_v2.candidate_list_dirty;
   update screening_v2.assessments set summary = 'a note' where id = '0f940000-0000-4000-8000-0000000000f2';
@@ -400,6 +429,15 @@ begin
   -- Candidate 1's rubric back as seeded.
   update screening_v2.candidate_list_facts f set rubric = r.rubric
     from _rub_tests.ratings r where f.candidate_id = _rub_tests.cid(r.n) and r.n = 1;
+
+  -- A decision-use block hides the row's ratings at once (the facts still hold them until refreshed).
+  update screening_v2.candidates set decision_use_blocked_at = now() where id = _rub_tests.cid(1);
+  v := _rub_tests.page(null, '0f940000-0000-4000-8000-0000000000e1', '[]');
+  perform _rub_tests.ok('G5 a just-blocked candidate''s row carries no ratings before the refresh',
+    (select r->'rubric' from jsonb_array_elements(v->'rows') r where r->>'id' = _rub_tests.cid(1)::text) = 'null'::jsonb
+    and (select rubric is not null from screening_v2.candidate_list_facts where candidate_id = _rub_tests.cid(1)), v::text);
+  update screening_v2.candidates set decision_use_blocked_at = null where id = _rub_tests.cid(1);
+  delete from screening_v2.candidate_list_dirty;
 end;
 $$;
 
@@ -422,7 +460,8 @@ begin
     {"id":"0f940000-0000-4000-8000-000000000d32","metric":"compensation_fit","name":"Compensation fit","bps":4000,"ord":1}]');
   update screening_v2.roles set active_scorecard_version_id = '0f940000-0000-4000-8000-0000000000c3'
    where id = '0f940000-0000-4000-8000-0000000000b1';
-  delete from screening_v2.candidate_list_dirty;
+  perform _rub_tests.ok('G6 the edit itself marks nobody (asserted before anything is cleared)',
+    not exists (select 1 from screening_v2.candidate_list_dirty d));
 
   v := screening_v2.candidate_list_facets(_rub_tests.q(null, jsonb_build_object('job_id', j)));
   perform _rub_tests.ok('G6 the very next read: communication ratings leave the counts',
@@ -435,8 +474,8 @@ begin
   perform _rub_tests.ok('G6 and leave the filter', jsonb_array_length(v->'rows') = 0 and (v->>'total')::integer = 0, v::text);
   v := _rub_tests.page(null, j, '[{"key": "compensation_fit", "levels": [4]}]');
   perform _rub_tests.ok('G6 the unchanged metric still filters', _rub_tests.ids(v) = _rub_tests.set_of(7), v::text);
-  perform _rub_tests.ok('G6 with no refresher pass: no dirty mark',
-    not exists (select 1 from screening_v2.candidate_list_dirty d where d.candidate_id::text like '0f940000-%'));
+  perform _rub_tests.ok('G6 with no refresher pass: still no dirty mark after the reads',
+    not exists (select 1 from screening_v2.candidate_list_dirty d));
   perform _rub_tests.ok('G6 and no facts row written',
     (select md5(string_agg(to_jsonb(f)::text, ',' order by f.candidate_id)) from screening_v2.candidate_list_facts f
       where f.candidate_id::text like '0f940000-%') = v_facts_before);
