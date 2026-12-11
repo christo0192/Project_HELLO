@@ -15,8 +15,10 @@
 -- personal data). Every key is a copy of the WHERE of the claim or sweep it stands for, evaluated at
 -- p_now, so "false" means that claim, run at the same instant, finds nothing and changes nothing:
 --
---   queues                   names with a claimable job          claim_job (0028)
---   next_job_at              earliest future scheduled_at, 1 h    claim_job (0028), the same rows
+--   queues                   of the queue names asked for, those claim_job (0028), name by name
+--                            with a claimable job
+--   queues_fresh             of those, the ones with a job that   claim_job (0028), the same rows
+--                            became claimable since `since` (new work in a queue already reported)
 --   expired_job_leases       an active job past its lease         reclaim_expired_jobs (0028)
 --   ashby_ops_due            {invite_delivery, scorecard_write,   claim_ashby_operation (0152)
 --                             recommendation_tag}
@@ -33,8 +35,6 @@
 --   completed_jobs_to_reap   a completed job past retention       reap_completed_jobs (0038)
 --   worker_terminal_leases   apps with a live lease on a          list_terminal_session_leases (0083)
 --                            terminal session
---   worker_reapable          apps with a non-stopped lease past   list_reapable_voice_workers (0079)
---                            the reaper's grace
 --   phone, facts_dirty,      RESERVED (always null here): the phone keys are added by the next
 --   impact_dirty             slice (S5b) with a `create or replace` of this function; the
 --                            candidate-facts keys by the list read model (S9).
@@ -42,30 +42,49 @@
 -- p_params: the knobs the API's own config sets for the claims it stands for, so the probe and the
 -- loop can never disagree: reap_older_than_seconds (RECORDING_JOB_REAP_AGE_SEC, clamped exactly as
 -- reap_completed_jobs clamps it), recording_grace_seconds and recording_max_age_seconds
--- (RECORDING_FINALIZE_GRACE_SEC, RECORDING_FINALIZE_SWEEP_MAX_AGE_SEC), worker_reaper_grace_seconds
--- (WORKER_REAPER_GRACE_SEC), and `groups`: which key groups to answer (queues, ashby, r1,
--- recording, worker). A group not asked for answers null and reads nothing, so a runtime whose
--- switch is off costs the database nothing here. Absent knobs take the environment defaults; absent
--- `groups` answers every group.
+-- (RECORDING_FINALIZE_GRACE_SEC, RECORDING_FINALIZE_SWEEP_MAX_AGE_SEC); `queues`, the queue names the
+-- driven runners serve (at most 64; each is one index probe); `since`, the `at` of the previous
+-- answer (for queues_fresh); `full`, whether to run the two checks of ashby_progress_due that read
+-- every link (the API asks once a minute, today's claim cadence: see COST); and `groups`: which key
+-- groups to answer (queues, ashby, r1, recording, worker). A group not asked for answers null and
+-- reads nothing, so a runtime whose switch is off costs the database nothing here. Absent knobs take
+-- the environment defaults; absent `groups` answers every group; absent `queues` checks no name.
+--
+-- COST, bounded by design: every key is an index probe that stops at its first row, except the two
+-- `full` checks of ashby_progress_due (a link with no progress row older than an hour; a closable open
+-- backfill), which read every Ashby link once a minute, as claim_ashby_progress_due already does on
+-- every pass today. Links of the last hour are checked on every probe through the created_at index.
+--
+-- PLANS. `plan_cache_mode = force_custom_plan` on the function: each statement is planned with the
+-- call's own values, so a range on p_now is known to be narrow (a cached generic plan read the whole
+-- progress index on every probe in the harness). Planning costs a fraction of a millisecond.
 --
 -- HOW IT IS SAFE. STABLE: Postgres refuses any write and any SELECT ... FOR UPDATE/SHARE inside it,
 -- so it changes nothing and takes no row lock (only the ACCESS SHARE relation locks every read
--- takes). It calls one other function, ashby_progress_covered_links (0139), which is STABLE too.
+-- takes). It calls no other function: the coverage rule of ashby_progress_covered_links (0139) is
+-- inlined, so the planner can start from the due index and stop at the first row.
 -- SECURITY DEFINER with a fixed search_path; executable by service_role only.
 --
--- INDEX. One partial index:
+-- INDEXES. Three, each additive:
 --   idx_phone_call_attempts_recording_link (ended_at) where recording_ready = false and
 --     recording_object_key is not null and recording_session_id is not null: the recording sweep's
 --     attempt-link pass (`recording_sweep_due`) had no index, so today it reads the whole table about
 --     once a minute and the probe would read it every 10 s (the assert file shows the plan with and
 --     without it). The rows it holds are worker recordings not yet linked to their session, a handful
---     at most. An index only: no phone function, row or behaviour changes.
---   job_queue needs none: `queues` and `next_job_at` read the 0009 partial indexes over status in
---   ('pending', 'delayed') (only claimable jobs), `expired_job_leases` the 0028 partial index over
---   active jobs, `completed_jobs_to_reap` the 0181 partial index over completed jobs.
--- Plain CREATE INDEX (CONCURRENTLY cannot run inside the migration's transaction). It holds a SHARE
--- lock on phone_call_attempts until the migration commits: writers wait for the short build, readers
--- do not.
+--     at most. An index only: no phone function, row or behaviour changes. Built under a 2 s lock
+--     timeout (a CREATE INDEX waiting for its lock queues every live-call write behind it): THIS FILE IS
+--     APPLIED ONLY WHEN NO CALL IS LIVE; if a call holds the table the migration fails fast and is
+--     re-run later.
+--   idx_ashby_application_links_created_at (created_at): the unseeded-link check of the last hour.
+--   idx_job_queue_name_scheduled (name, scheduled_at) where status in ('pending', 'delayed'): `queues`
+--     and `queues_fresh`, one index probe per name that stops at its first row whatever the backlog
+--     (the 0009 indexes lead with name and status then priority, so "scheduled after `since`" cannot
+--     be a range in them). job_queue is indexed LAST so it is locked only for its own short build and
+--     the commit (the 0181 order).
+--   `expired_job_leases` reads the 0028 partial index over active jobs, `completed_jobs_to_reap` the
+--   0181 partial index over completed jobs.
+-- Plain CREATE INDEX (CONCURRENTLY cannot run inside the migration's transaction): each holds a
+-- SHARE lock on its table until the migration commits; writers wait, readers do not.
 --
 -- PROVEN by app/supabase/tests/m045_work_probe_assert.sql (scripts/test-m045-work-probe.sh): for
 -- every key and every fixture state, probe false => the real claim at the same instant returns
@@ -77,13 +96,31 @@
 -- nothing calls the function; dropping it or the indexes changes no other function or row.
 set local lock_timeout = '10s';
 
+-- The live-call table: wait at most 2 s for its lock (see INDEXES), then back to 10 s.
+set local lock_timeout = '2s';
 create index if not exists idx_phone_call_attempts_recording_link
   on screening_v2.phone_call_attempts (ended_at)
   where recording_ready = false and recording_object_key is not null and recording_session_id is not null;
+set local lock_timeout = '10s';
 
 comment on index screening_v2.idx_phone_call_attempts_recording_link is
   '0192 (M045 S4): serves the recording sweep''s attempt-link pass (lib/recording/sweeper.ts) and '
   'the work probe''s recording_sweep_due: attempts whose worker recording is not yet linked.';
+
+create index if not exists idx_ashby_application_links_created_at
+  on screening_v2.ashby_application_links (created_at);
+
+comment on index screening_v2.idx_ashby_application_links_created_at is
+  '0192 (M045 S4): the work probe''s check for Ashby links of the last hour with no progress row.';
+
+-- job_queue LAST (see INDEXES).
+create index if not exists idx_job_queue_name_scheduled
+  on screening_v2.job_queue (name, scheduled_at)
+  where status in ('pending', 'delayed');
+
+comment on index screening_v2.idx_job_queue_name_scheduled is
+  '0192 (M045 S4): the work probe''s queues and queues_fresh: per queue name, the claimable jobs of '
+  'claim_job (0028) by scheduled_at, one index probe each.';
 
 create or replace function screening_v2.work_probe(
   p_now    timestamptz default now(),
@@ -94,6 +131,9 @@ language plpgsql
 stable
 security definer
 set search_path = pg_catalog, screening_v2
+-- Every statement is planned with this call's values (p_now, the names), never a cached generic plan:
+-- a generic plan cannot know a range is narrow and may read a whole index or table (measured).
+set plan_cache_mode = force_custom_plan
 as $$
 declare
   v_now       timestamptz := coalesce(p_now, now());
@@ -111,11 +151,16 @@ declare
   v_max_age   integer := least(greatest(coalesce(case when jsonb_typeof(v_params -> 'recording_max_age_seconds') = 'number'
                            then least(greatest((v_params ->> 'recording_max_age_seconds')::numeric, 0), 100000000) end, 604800),
                            0), 100000000)::integer;
-  v_wgrace    integer := least(greatest(coalesce(case when jsonb_typeof(v_params -> 'worker_reaper_grace_seconds') = 'number'
-                           then least(greatest((v_params ->> 'worker_reaper_grace_seconds')::numeric, 0), 100000000) end, 180),
-                           0), 100000000)::integer;
+  -- The queue names to check (strings only, at most 64), the previous answer's instant, the full checks.
+  v_names     text[] := array(select x from jsonb_array_elements_text(
+                           case when jsonb_typeof(v_params -> 'queues') = 'array' then v_params -> 'queues' else '[]'::jsonb end) x
+                         where length(x) between 1 and 200 limit 64);
+  v_since     timestamptz := case when jsonb_typeof(v_params -> 'since') = 'string'
+                               and (v_params ->> 'since') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+([+-][0-9:]+|Z)?$'
+                             then (v_params ->> 'since')::timestamptz end;
+  v_full      boolean := coalesce(case when jsonb_typeof(v_params -> 'full') = 'boolean' then (v_params ->> 'full')::boolean end, false);
   v_queues    jsonb := null;
-  v_next      timestamptz := null;
+  v_fresh     jsonb := null;
   v_expired   boolean := null;
   v_ops       jsonb := null;
   v_profile   boolean := null;
@@ -124,23 +169,31 @@ declare
   v_rec_sweep boolean := null;
   v_reap      boolean := null;
   v_w_term    jsonb := null;
-  v_w_reap    jsonb := null;
 begin
   v_all := v_groups is null or jsonb_typeof(v_groups) <> 'array';
 
   -- ── queues: claim_job (0028) ─────────────────────────────────────────────────────────────
   if v_all or v_groups ? 'queues' then
-    -- claim_job's WHERE, without the name: status in ('pending', 'delayed') and scheduled_at <= p_now.
-    select coalesce(jsonb_agg(q.name order by q.name), '[]'::jsonb) into v_queues
-      from (select distinct j.name
-              from screening_v2.job_queue j
-             where j.status in ('pending', 'delayed')
-               and j.scheduled_at <= v_now) q;
-    select min(j.scheduled_at) into v_next
-      from screening_v2.job_queue j
-     where j.status in ('pending', 'delayed')
-       and j.scheduled_at > v_now
-       and j.scheduled_at <= v_now + interval '1 hour';
+    -- claim_job's WHERE, name by name: name = p_queue_name and status in ('pending', 'delayed') and
+    -- scheduled_at <= p_now. queues_fresh: the same rows, scheduled after `since` (a job enqueued, or a
+    -- delayed job that came due, since the previous answer).
+    select coalesce(jsonb_agg(q.n order by q.n) filter (where q.due), '[]'::jsonb),
+           coalesce(jsonb_agg(q.n order by q.n) filter (where q.fresh), '[]'::jsonb)
+      into v_queues, v_fresh
+      -- Asked as the first and last index entries of the name (min / max), which the planner always
+      -- reads from the index whatever the backlog (an EXISTS with a range can be planned as a table
+      -- scan that stops at the first match, which reads every row when none matches):
+      --   due   <=> the earliest claimable job of the name is scheduled at or before p_now;
+      --   fresh <=> the latest job scheduled at or before p_now was scheduled after `since`.
+      from (select n.n,
+                   coalesce((select min(j.scheduled_at) from screening_v2.job_queue j
+                              where j.name = n.n
+                                and j.status in ('pending', 'delayed')) <= v_now, false) as due,
+                   coalesce((select max(j.scheduled_at) from screening_v2.job_queue j
+                              where j.name = n.n
+                                and j.status in ('pending', 'delayed')
+                                and j.scheduled_at <= v_now) > v_since, false) as fresh
+              from (select distinct u as n from unnest(v_names) u) n) q;
     -- reclaim_expired_jobs' WHERE (status = 'active' and lease_expires_at is not null and
     -- lease_expires_at <= p_now), asked as "the earliest lease of an active job is due": the same
     -- answer, read as the first entry of the 0028 partial index (an EXISTS with a range here can be
@@ -194,7 +247,11 @@ begin
       from (values ('invite_delivery'), ('scorecard_write'), ('recommendation_tag')) as t(op);
 
     -- claim_ashby_profile_due (0152), its WHERE with the constants the API passes
-    -- (workflow-stores.ts): p_min_age_seconds 900, p_retry_seconds 21600, p_max_attempts 4.
+    -- (workflow-stores.ts): p_min_age_seconds 900, p_retry_seconds 21600, p_max_attempts 4. Only with
+    -- `full` (once a minute: the profile sweep's own cadence today, and every arm of it waits at least
+    -- 15 minutes anyway): it reads every link of the enabled phone mappings and their candidates.
+    -- Without `full` it answers null (not looked at), which the API reads as neither work nor a "no".
+    if v_full then
     v_profile := exists (
       select 1
         from screening_v2.ashby_application_links l
@@ -243,20 +300,68 @@ begin
                              where e.application_link_id = l.id
                                and (e.terminal_at is not null or e.state <> 'pending_prereqs')))
          ));
+    end if;
 
-    -- claim_ashby_progress_due (0139): a covered link with no progress row (the seed, the API
-    -- passes p_seed_limit SEED_PER_PASS = 500 > 0), or a covered progress row due now; and
-    -- record_ashby_progress_run (0139), which the pass calls whenever a backfill is open: an open
-    -- backfill that an empty pass would close (every covered row written since it began).
+    -- claim_ashby_progress_due (0139), with the coverage rule of ashby_progress_covered_links (0139)
+    -- inlined (provider ashby; not ended by a data-subject erasure; not ended with no candidate left;
+    -- no restriction or erasure request on the candidate):
+    --   1. a covered progress row due now (from the next_check_at index, first row);
+    --   2. a covered link with no progress row (the seed; the API passes p_seed_limit SEED_PER_PASS =
+    --      500 > 0): links of the last hour on every probe (created_at index), every link with `full`;
+    --   3. with `full`: record_ashby_progress_run (0139), which the pass calls whenever a backfill is
+    --      open, would close the open backfill (every covered row written since it began).
+    -- Without `full` and nothing found, the answer is null (not every link was looked at): the API
+    -- reads it as neither work nor a "no". Each check is its own statement, so each is planned for
+    -- its own index (one statement with `v_full or ...` would be planned for the case that reads all).
     v_progress := exists (
-        select 1 from screening_v2.ashby_progress_covered_links() c
-         where not exists (select 1 from screening_v2.ashby_application_progress p
-                            where p.application_link_id = c.link_id))
-      or exists (
-        select 1 from screening_v2.ashby_application_progress p
-          join screening_v2.ashby_progress_covered_links() c on c.link_id = p.application_link_id
-         where p.next_check_at <= v_now)
-      or exists (
+      select 1
+        from screening_v2.ashby_application_progress p
+        join screening_v2.ashby_application_links l on l.id = p.application_link_id
+       where p.next_check_at <= v_now
+         and l.provider = 'ashby'
+         and l.terminal_reason is distinct from 'subject_erasure'
+         and (l.terminal_state is null or l.candidate_id is not null)
+         and not exists (
+           select 1 from screening_v2.data_subject_requests d
+            where d.candidate_id = l.candidate_id
+              and d.request_type in ('restrict', 'delete')
+              and d.request_status in ('pending', 'in_progress', 'fulfilled')));
+    if not v_progress and not v_full then
+      v_progress := exists (
+        select 1
+          from screening_v2.ashby_application_links l
+         where l.created_at >= v_now - interval '1 hour'
+           and l.provider = 'ashby'
+           and l.terminal_reason is distinct from 'subject_erasure'
+           and (l.terminal_state is null or l.candidate_id is not null)
+           and not exists (
+             select 1 from screening_v2.data_subject_requests d
+              where d.candidate_id = l.candidate_id
+                and d.request_type in ('restrict', 'delete')
+                and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+           and not exists (select 1 from screening_v2.ashby_application_progress p
+                            where p.application_link_id = l.id));
+      if not v_progress then
+        v_progress := null;
+      end if;
+    end if;
+    if not v_progress and v_full then
+      v_progress := exists (
+        select 1
+          from screening_v2.ashby_application_links l
+         where l.provider = 'ashby'
+           and l.terminal_reason is distinct from 'subject_erasure'
+           and (l.terminal_state is null or l.candidate_id is not null)
+           and not exists (
+             select 1 from screening_v2.data_subject_requests d
+              where d.candidate_id = l.candidate_id
+                and d.request_type in ('restrict', 'delete')
+                and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+           and not exists (select 1 from screening_v2.ashby_application_progress p
+                            where p.application_link_id = l.id));
+    end if;
+    if not v_progress and v_full then
+      v_progress := exists (
         select 1
           from (select r.started_at from screening_v2.ashby_progress_runs r
                  where r.mode = 'backfill' and r.finished_at is null
@@ -265,8 +370,17 @@ begin
          where not exists (
            select 1
              from screening_v2.ashby_application_progress p
-             join screening_v2.ashby_progress_covered_links() c on c.link_id = p.application_link_id
-            where p.updated_at <= bf.started_at));
+             join screening_v2.ashby_application_links l on l.id = p.application_link_id
+            where p.updated_at <= bf.started_at
+              and l.provider = 'ashby'
+              and l.terminal_reason is distinct from 'subject_erasure'
+              and (l.terminal_state is null or l.candidate_id is not null)
+              and not exists (
+                select 1 from screening_v2.data_subject_requests d
+                 where d.candidate_id = l.candidate_id
+                   and d.request_type in ('restrict', 'delete')
+                   and d.request_status in ('pending', 'in_progress', 'fulfilled'))));
+    end if;
   end if;
 
   -- ── r1 ───────────────────────────────────────────────────────────────────────────────────
@@ -368,19 +482,13 @@ begin
       join screening_v2.call_sessions s on s.id = l.claimed_session_id
      where l.state in ('starting', 'ready', 'busy', 'draining')
        and s.status in ('completed', 'failed', 'cancelled', 'expired');
-    -- list_reapable_voice_workers (0079), per app.
-    select coalesce(jsonb_agg(distinct l.app order by l.app), '[]'::jsonb) into v_w_reap
-      from screening_v2.voice_worker_leases l
-     where l.state <> 'stopped'
-       and coalesce(l.last_heartbeat_at, l.started_at, l.updated_at)
-             <= v_now - (greatest(0, v_wgrace) * interval '1 second');
   end if;
 
   return jsonb_build_object(
     'v', 1,
     'at', v_now,
     'queues', v_queues,
-    'next_job_at', v_next,
+    'queues_fresh', v_fresh,
     'expired_job_leases', v_expired,
     'ashby_ops_due', v_ops,
     'ashby_profile_due', v_profile,
@@ -389,7 +497,6 @@ begin
     'recording_sweep_due', v_rec_sweep,
     'completed_jobs_to_reap', v_reap,
     'worker_terminal_leases', v_w_term,
-    'worker_reapable', v_w_reap,
     -- RESERVED: the phone keys (S5b) and the candidate-facts keys (S9).
     'phone', null,
     'facts_dirty', null,
