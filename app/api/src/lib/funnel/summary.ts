@@ -101,6 +101,28 @@ export interface FunnelSummaryInput {
    * admin; not something to widen to every interviewer.
    */
   omitTimings?: boolean;
+  /**
+   * M045 S6 (`FUNNEL_ROLLUP_MODE=diff`): when this process last PROVED the
+   * stored roll-up equal to the live views (lib/funnel/refresh.ts
+   * `verifiedAt`). The diff stamps the heartbeat only when a figure changed, so
+   * "last recalculated" is the later of the heartbeat and this. Null or absent
+   * (always, in the default `rebuild` mode): the heartbeat alone, as before.
+   */
+  verifiedAt?: string | null;
+  /**
+   * M045 S6: `'role'` adds `by_role`, the window's totals per role, computed
+   * from the same rows the totals are summed from — one request for the
+   * Candidates page's "Pipeline by role" panel instead of one per role. Role
+   * rollup only: never with `jobId` (the route answers that 400; this loader
+   * throws).
+   */
+  breakdown?: 'role';
+}
+
+/** One role's totals over the window (`breakdown: 'role'`). `role_id` null is the no-role bucket. */
+export interface FunnelRoleTotals {
+  role_id: string | null;
+  totals: Record<string, number>;
 }
 
 /**
@@ -179,6 +201,8 @@ export interface FunnelSummary {
   refreshed_at: string | null;
   meta: FunnelMeta;
   filters: FunnelSummaryFilters;
+  /** Present only when asked for with `breakdown: 'role'`; ordered by role_id, the no-role bucket last. */
+  by_role?: FunnelRoleTotals[];
 }
 
 /** Fields 0098 adds. Absent until that migration is applied. */
@@ -218,6 +242,11 @@ export async function loadFunnelSummary(
     // programming error, and summing one filter under the other's name is the
     // exact mistake the `filters` field exists to prevent.
     throw new Error('funnel summary: role and job filters are exclusive');
+  }
+  if (input.breakdown === 'role' && input.jobId) {
+    // A per-role breakdown of the JOB rollup does not exist (it has no role
+    // column); the route answers this 400 before calling.
+    throw new Error('funnel summary: the role breakdown reads the role rollup, not a job');
   }
   // The job filter reads the job rollup keyed by mapping; every other request
   // reads the role rollup exactly as before 0162.
@@ -409,16 +438,33 @@ export async function loadFunnelSummary(
   const totals: Record<string, number> = {};
   for (const f of FUNNEL_COUNT_FIELDS) totals[f] = 0;
   let refreshedAt: string | null = null;
+  // Per-role totals from the SAME rows, summed the same way, so the breakdown
+  // of a role is exactly what `role_id=<that role>` answers over the window.
+  const byRole = input.breakdown === 'role' ? new Map<string | null, Record<string, number>>() : null;
   for (const r of rows) {
     for (const f of FUNNEL_COUNT_FIELDS) totals[f] += Number(r[f] ?? 0);
     const ra = r.refreshed_at as string | null | undefined;
     if (ra && (!refreshedAt || ra > refreshedAt)) refreshedAt = ra;
+    if (byRole) {
+      const roleKey = typeof r.role_id === 'string' ? r.role_id : null;
+      let t = byRole.get(roleKey);
+      if (!t) {
+        t = {};
+        for (const f of FUNNEL_COUNT_FIELDS) t[f] = 0;
+        byRole.set(roleKey, t);
+      }
+      for (const f of FUNNEL_COUNT_FIELDS) t[f] += Number(r[f] ?? 0);
+    }
   }
 
-  const [hrTrackingConfigured, rollupRefreshedAt] = await Promise.all([
+  const [hrTrackingConfigured, heartbeatAt] = await Promise.all([
     hrTrackingConfiguredP,
     rollupRefreshedAtP,
   ]);
+  // diff mode: the heartbeat moves only when a figure changed, so a later
+  // proof by this process that nothing changed is the truer "last
+  // recalculated". Absent in rebuild mode, leaving today's answer untouched.
+  const rollupRefreshedAt = laterOf(heartbeatAt, input.verifiedAt ?? null);
 
   const ratio = (num: number, den: number): number | null => (den > 0 ? num / den : null);
   const conversions = {
@@ -516,5 +562,24 @@ export async function loadFunnelSummary(
       role_id: byJob ? null : input.roleId ?? null,
       job_id: byJob ? input.jobId ?? null : null,
     },
+    ...(byRole
+      ? {
+          by_role: [...byRole.entries()]
+            .sort(([a], [b]) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1))
+            .map(([role_id, t]) => ({ role_id, totals: t })),
+        }
+      : {}),
   };
+}
+
+/**
+ * The heartbeat read (`undefined` = could not be read, `null` = never ran)
+ * combined with this process's own last proof (`verified`, diff mode only).
+ * No proof: the heartbeat unchanged. A proof: it is a real recalculation, so
+ * it answers both "unknown" and "never", and otherwise the later one wins.
+ */
+function laterOf(heartbeat: string | null | undefined, verified: string | null): string | null | undefined {
+  if (!verified || !Number.isFinite(Date.parse(verified))) return heartbeat;
+  if (!heartbeat || !Number.isFinite(Date.parse(heartbeat))) return verified;
+  return Date.parse(verified) > Date.parse(heartbeat) ? verified : heartbeat;
 }

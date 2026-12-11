@@ -732,3 +732,71 @@ describe('loadFunnelSummary — past the PostgREST row cap (M026)', () => {
     expect(calls.find((c) => c.table === 'ashby_application_links')).toBeUndefined();
   });
 });
+
+// ── M045 S6 ───────────────────────────────────────────────────────────────────
+
+describe('loadFunnelSummary — verifiedAt (FUNNEL_ROLLUP_MODE=diff)', () => {
+  const HEARTBEAT = '2026-09-16T06:00:00Z';
+
+  it('absent or null: the heartbeat exactly as before (the rebuild default)', async () => {
+    for (const verifiedAt of [undefined, null]) {
+      const out = await loadFunnelSummary(healthy().reader, { verifiedAt });
+      expect(out.meta.rollup_refreshed_at).toBe(HEARTBEAT);
+      expect(out.meta.rollup_freshness_known).toBe(true);
+    }
+  });
+
+  it('a later proof that nothing changed is the last recalculation', async () => {
+    const out = await loadFunnelSummary(healthy().reader, { verifiedAt: '2026-09-16T07:30:00Z' });
+    expect(out.meta.rollup_refreshed_at).toBe('2026-09-16T07:30:00Z');
+  });
+
+  it('an older proof never moves a newer heartbeat back', async () => {
+    const out = await loadFunnelSummary(healthy().reader, { verifiedAt: '2026-09-16T05:00:00Z' });
+    expect(out.meta.rollup_refreshed_at).toBe(HEARTBEAT);
+  });
+
+  it('a proof answers a heartbeat that could not be read, and one that never ran', async () => {
+    const unknown = await loadFunnelSummary(healthy({ freshness: () => fail('42P01') }).reader, {
+      verifiedAt: '2026-09-16T07:30:00Z',
+    });
+    expect(unknown.meta).toMatchObject({ rollup_refreshed_at: '2026-09-16T07:30:00Z', rollup_freshness_known: true });
+    const never = await loadFunnelSummary(healthy({ freshness: () => ok([]) }).reader, {
+      verifiedAt: '2026-09-16T07:30:00Z',
+    });
+    expect(never.meta).toMatchObject({ rollup_refreshed_at: '2026-09-16T07:30:00Z', rollup_freshness_known: true });
+  });
+});
+
+describe("loadFunnelSummary — breakdown: 'role'", () => {
+  it('sums each role from the same rows as the totals, the no-role bucket last, in one window read', async () => {
+    const { reader, calls } = healthy({
+      window: () => ok([
+        row({ role_id: 'role-b', dialed: 2, candidates_total: 3 }),
+        row({ role_id: 'role-a', dialed: 1, candidates_total: 1 }),
+        row({ cohort_day: '2026-09-11', role_id: 'role-a', dialed: 4, candidates_total: 4 }),
+        row({ role_id: null, parse_failed: 2 }),
+      ]),
+    });
+    const out = await loadFunnelSummary(reader, { breakdown: 'role' });
+    expect(out.by_role!.map((e) => e.role_id)).toEqual(['role-a', 'role-b', null]);
+    expect(out.by_role![0].totals).toMatchObject({ dialed: 5, candidates_total: 5 });
+    expect(out.by_role![1].totals).toMatchObject({ dialed: 2, candidates_total: 3 });
+    expect(out.by_role![2].totals).toMatchObject({ parse_failed: 2, dialed: 0 });
+    expect(out.totals).toMatchObject({ dialed: 7, candidates_total: 8, parse_failed: 2 });
+    // Every count field is present on every role.
+    for (const e of out.by_role!) expect(Object.keys(e.totals).sort()).toEqual(Object.keys(out.totals).sort());
+    expect(calls.filter((c) => kindOfCall(c) === 'window')).toHaveLength(1);
+  });
+
+  it('is absent unless asked for', async () => {
+    const out = await loadFunnelSummary(healthy().reader);
+    expect(out).not.toHaveProperty('by_role');
+  });
+
+  it('refuses a job filter (the job rollup has no role)', async () => {
+    await expect(
+      loadFunnelSummary(healthy().reader, { breakdown: 'role', jobId: 'job-1' }),
+    ).rejects.toThrow(/role breakdown/);
+  });
+});
