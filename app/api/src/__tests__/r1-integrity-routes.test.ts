@@ -11,6 +11,7 @@ import { createFakeIntegrity, liveBooking, type FakeIntegrity } from './support/
 import { createFakeJobs } from './support/r1-integrity-jobs-fake.js';
 import { R1StoreError, type R1ObjectStore } from '../lib/r1/recording/store.js';
 import type { R1RecordingConfig } from '../lib/r1/recording/config.js';
+import { R1_INTEGRITY_ENDED_BY } from '../lib/r1/meet/integrity/wire.js';
 
 const SECRET = 'w'.repeat(40);
 const WATCHER = { Authorization: `Bearer ${SECRET}` };
@@ -237,6 +238,80 @@ describe('POST /bind', () => {
     expect(log.error).toHaveBeenCalledWith({ error_category: 'r1_integrity_settings_invalid', error_type: 'rules' });
   });
 
+  describe('a new socket supersedes the old one (contracts 1.6 R27, R28)', () => {
+    const bind = (body: Record<string, unknown>) => request(app()).post('/v1/bind').set(WATCHER).send({ booking_id: BOOKING.id, ...body });
+    const flag = (detection: string, overrides: Record<string, unknown> = {}) =>
+      request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ detection_id: detection, ...overrides }));
+    const D = (n: number) => `7d000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
+
+    it('a reconnect counts the earlier epochs\' live flags per rule (contracts 1.7 R33: only a raise above epoch 1 carries them)', async () => {
+      const first = await bind({ new_socket: true });
+      expect(first.body).not.toHaveProperty('rule_counts');
+      await flag(D(1));
+      await flag(D(2), { ended_at: '2026-12-14T10:44:58.000Z' });
+      await flag(D(3), { rule_id: 'faces_multiple' });
+      const second = await bind({ new_socket: true });
+      expect(second.body.epoch).toBe(2);
+      expect(second.body.rule_counts).toEqual({ face_absent: 2, faces_multiple: 1 });
+      // A re-bind of the same epoch carries none (R33); the next raise counts epoch 2's flag too.
+      await flag(D(4), { epoch: 2 });
+      expect((await bind({ epoch: 2 })).body).not.toHaveProperty('rule_counts');
+      expect((await bind({ new_socket: true })).body.rule_counts).toEqual({ face_absent: 3, faces_multiple: 1 });
+    });
+
+    it('contracts 1.7 R33: the store\'s ruleCounts is never called on a first bind or a re-bind, once on a reconnect', async () => {
+      const counted = () => fake.calls.filter((name) => name === 'ruleCounts').length;
+      await bind({ new_socket: true });
+      expect(counted()).toBe(0);
+      for (let i = 0; i < 3; i += 1) expect((await bind({ epoch: 1 })).status).toBe(200);
+      expect(counted()).toBe(0);
+      const reconnect = await bind({ new_socket: true });
+      expect(reconnect.body).toMatchObject({ epoch: 2, rule_counts: {} });
+      expect(counted()).toBe(1);
+      for (let i = 0; i < 3; i += 1) expect((await bind({ epoch: 2 })).body).not.toHaveProperty('rule_counts');
+      expect(counted()).toBe(1);
+    });
+
+    it('never counts a post-call flag (the SQL proof is r1_integrity_contracts_v16_assert.sql V3)', async () => {
+      await bind({ new_socket: true });
+      fake.flags.push({ id: 'post', bookingId: BOOKING.id, origin: 'post_call', epoch: null, ruleId: 'face_absent', endedAt: null } as never);
+      expect((await bind({ new_socket: true })).body.rule_counts).toEqual({});
+    });
+
+    it('the raise ends the old socket\'s open live flags, superseded, and its /flags/end stays 409 stale_epoch', async () => {
+      await bind({ new_socket: true });
+      await flag(D(1));
+      await flag(D(2), { rule_id: 'faces_multiple', ended_at: '2026-12-14T10:44:58.000Z', measured: { faces_max: 2, ended_by: 'single_face' } });
+      await bind({ new_socket: true });
+      expect(fake.flags[0]).toMatchObject({ endedAt: new Date(NOW).toISOString(), measured: { absent_ratio: 0.95, frames: 40, ended_by: 'superseded' } });
+      expect(fake.flags[1]).toMatchObject({ endedAt: '2026-12-14T10:44:58.000Z', measured: { faces_max: 2, ended_by: 'single_face' } });
+      const late = await request(app()).post('/v1/flags/end').set(WATCHER).send({
+        booking_id: BOOKING.id, epoch: 1, detection_id: D(1), ended_at: '2026-12-14T10:44:59.000Z', measured: { ended_by: 'socket_lost' },
+      });
+      expect(late.status).toBe(409);
+      expect(late.body).toEqual({ error: 'stale_epoch' });
+      expect(fake.flags[0]!.measured).toMatchObject({ ended_by: 'superseded' });
+    });
+
+    it('a failed count leaves rule_counts out with one closed alert; the bind stands', async () => {
+      const { R1IntegrityStoreError } = await import('../lib/r1/meet/integrity/store.js');
+      await bind({ new_socket: true });
+      fake.ruleCountsFailWith = new R1IntegrityStoreError('r1_integrity_db_error');
+      const res = await bind({ new_socket: true });
+      expect(res.status).toBe(200);
+      expect(res.body.epoch).toBe(2);
+      expect(res.body).not.toHaveProperty('rule_counts');
+      expect(log.error).toHaveBeenCalledWith({ error_category: 'r1_integrity_rule_counts_failed', error_type: 'r1_integrity_db_error' });
+    });
+
+    it('a stale or invalid bind reads no counts', async () => {
+      await bind({ new_socket: true });
+      fake.calls.length = 0;
+      expect((await bind({ epoch: 5 })).status).toBe(409);
+      expect(fake.calls).not.toContain('ruleCounts');
+    });
+  });
+
   it('a database failure is 503 service_unavailable with one closed log line', async () => {
     fake.failWith = new (await import('../lib/r1/meet/integrity/store.js')).R1IntegrityStoreError('r1_integrity_db_error');
     const res = await request(app()).post('/v1/bind').set(WATCHER).send({ booking_id: BOOKING.id, new_socket: true });
@@ -424,6 +499,42 @@ describe('POST /flags/end', () => {
     expect((await request(app()).post('/v1/flags/end').set(WATCHER).send({ ...end, epoch: 2 })).body).toEqual({ error: 'stale_epoch' });
     expect(push).not.toHaveBeenCalled();
   });
+
+  describe('measured.ended_by is a closed word (contracts 1.6 R29)', () => {
+    const end = (measured: Record<string, unknown>) => ({
+      booking_id: BOOKING.id, epoch: 1, detection_id: DETECTION, ended_at: '2026-12-14T10:44:59.000Z', measured,
+    });
+
+    it.each(R1_INTEGRITY_ENDED_BY.map((word) => [word]))('accepts %s and stores it', async (word) => {
+      await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ rule_id: 'still_face_in_view' }));
+      const res = await request(app()).post('/v1/flags/end').set(WATCHER).send(end({ duration_s: 4.5, ended_by: word }));
+      expect(res.status).toBe(200);
+      expect(fake.flags[0]!.measured).toEqual({ duration_s: 4.5, ended_by: word });
+    });
+
+    it.each([['face_returned'], ['CALL_END'], ['call-end'], [true], [1], ['']])('refuses %j with 400 measured, ending nothing', async (word) => {
+      await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ rule_id: 'still_face_in_view' }));
+      const res = await request(app()).post('/v1/flags/end').set(WATCHER).send(end({ duration_s: 4.5, ended_by: word }));
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_request', field: 'measured' });
+      expect(fake.flags[0]!.endedAt).toBeNull();
+    });
+
+    it('an end without ended_by stays valid (several rules end without one)', async () => {
+      await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ rule_id: 'head_turned_while_speaking' }));
+      expect((await request(app()).post('/v1/flags/end').set(WATCHER).send(end({ turned_s: 3 }))).status).toBe(200);
+    });
+
+    it('a flag posted already ended is held to the same list', async () => {
+      const ended = { ended_at: '2026-12-14T10:44:58.000Z' };
+      const bad = await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ ...ended, measured: { ended_by: 'gone' } }));
+      expect(bad.status).toBe(400);
+      expect(bad.body).toEqual({ error: 'invalid_request', field: 'measured' });
+      expect(fake.flags).toHaveLength(0);
+      const good = await request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ ...ended, measured: { ended_by: 'call_end' } }));
+      expect(good.status).toBe(200);
+    });
+  });
 });
 
 describe('POST /flags/after-check and POST /intervention', () => {
@@ -561,6 +672,29 @@ describe('POST /candidate-map, POST /health, GET /live', () => {
     expect((await request(app()).post('/v1/health').set(WATCHER).send({ ...body, epoch: 3 })).body).toEqual({ error: 'stale_epoch' });
     expect((await request(app()).post('/v1/health').set(WATCHER).send({ ...body, decode_errors: -1 })).body).toEqual({ error: 'invalid_request', field: 'decode_errors' });
     expect((await request(app()).post('/v1/health').set(WATCHER).send({ ...body, cam_share_ge_720_pct: 101 })).body).toEqual({ error: 'invalid_request', field: 'cam_share_ge_720_pct' });
+  });
+
+  it('health (contracts 1.6 R30): loop_lag_max_ms keeps the maximum, task_failures the latest; both optional and bounded', async () => {
+    const post = (fields: Record<string, unknown>) =>
+      request(app()).post('/v1/health').set(WATCHER).send({ booking_id: BOOKING.id, epoch: 1, ...fields });
+    expect((await post({ connects: 1 })).body).toEqual({ ok: true });
+    expect(fake.health.get(`${BOOKING.id}:1`)).not.toHaveProperty('loop_lag_max_ms');
+    for (const [lag, failures] of [[120, 0], [40, 1], [300, 1], [0, 3]] as const) {
+      expect((await post({ loop_lag_max_ms: lag, task_failures: failures })).body).toEqual({ ok: true });
+    }
+    expect(fake.health.get(`${BOOKING.id}:1`)).toMatchObject({ loop_lag_max_ms: 300, task_failures: 3, connects: 1 });
+    // A report without them keeps both.
+    await post({ frames_decoded: 9 });
+    expect(fake.health.get(`${BOOKING.id}:1`)).toMatchObject({ loop_lag_max_ms: 300, task_failures: 3 });
+    for (const [field, value] of [
+      ['loop_lag_max_ms', -1], ['loop_lag_max_ms', 2_000_000_001], ['loop_lag_max_ms', 1.5], ['loop_lag_max_ms', '5'],
+      ['task_failures', -1], ['task_failures', 2_000_000_001], ['task_failures', null],
+    ] as const) {
+      const res = await post({ [field]: value });
+      expect(res.status, `${field}=${String(value)}`).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_request', field });
+    }
+    expect((await post({ loop_lag_max_ms: 2_000_000_000, task_failures: 2_000_000_000 })).status).toBe(200);
   });
 
   it('live: due within 10 minutes or in a call, never a booking whose mode is off', async () => {

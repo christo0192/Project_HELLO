@@ -16,8 +16,9 @@
  *     below;
  *   - M044: the integrity checks (`IntegrityRulesSection`), in their own form with their own Save, as
  *     the reading has: only the changed rules are sent, and letting Lexy speak asks for a second click.
- *     Shown only for an address with `?integrity=1`: today's API says nothing about whether the
- *     integrity system is on, so with it off the page looks exactly as before (S4). Saves of the main
+ *     Shown when the settings read's `runtime.integrity_mode` (R26) is `staff`, `observe` or `on`, or
+ *     for an address with `?integrity=1` (the only way on an older API that does not send it). With the
+ *     switch off, absent or unknown, and no such address, the page looks exactly as before (S4). Saves of the main
  *     form, the reading and the integrity checks may land in any order; a later reply never puts back
  *     what an earlier-started one replaced.
  * `livekit_target` is shown but not editable: moving R1 to another media
@@ -80,6 +81,7 @@ import {
   validateSettingsDraft,
 } from '../lib/r1';
 import type { R1SettingsDraft, R1SettingsDraftErrors, UsageTone } from '../lib/r1';
+import { integritySectionShown, readIntegrityMode } from '../lib/r1-integrity-rules';
 import type { R1SettingsResponse } from '../lib/r1-types';
 
 type Load =
@@ -179,8 +181,9 @@ export function R1SettingsPage() {
   const integrityLandedRef = useRef(0);
   const otherLandedRef = useRef(0);
   const [searchParams] = useSearchParams();
-  // S4: no signal in today's API says the integrity system is on, so the section waits for the address.
-  const integrityShown = searchParams.get('integrity') === '1';
+  // R26: the integrity section is drawn when the settings read says the integrity system switch is not
+  // off, or when the address asks for it (the only way on an API older than R26).
+  const integrityAsked = searchParams.get('integrity') === '1';
   const [draft, setDraft] = useState<R1SettingsDraft | null>(null);
   const [errors, setErrors] = useState<R1SettingsDraftErrors>({});
   const [saving, setSaving] = useState(false);
@@ -243,6 +246,9 @@ export function R1SettingsPage() {
   if (!saved || !draft) return <LoadingPanel label="Loading R1 settings…" />;
 
   const run = r1RunState(saved, saved.runtime);
+  // R26: read here, from the same settings read; the PUT answers carry no runtime and keep the last one.
+  const integrityMode = readIntegrityMode(saved.runtime);
+  const integrityShown = integritySectionShown(integrityMode, integrityAsked);
   const dirty = !sameDraft(draft, draftFromSettings(saved));
   const cap = Number(draft.monthly_cap_minutes);
   const allocationKnown = Number.isInteger(cap) && cap > 0;
@@ -671,7 +677,13 @@ export function R1SettingsPage() {
       )}
 
       {integrityShown && (
-        <IntegrityRulesSection saved={saved} onSaveStart={integritySaveStart} onSaved={integritySaved} onNotice={setNotice} />
+        <IntegrityRulesSection
+          saved={saved}
+          mode={integrityMode}
+          onSaveStart={integritySaveStart}
+          onSaved={integritySaved}
+          onNotice={setNotice}
+        />
       )}
 
       <GlassPanel as="section" aria-labelledby={`r1-reading-heading-${uid}`}>

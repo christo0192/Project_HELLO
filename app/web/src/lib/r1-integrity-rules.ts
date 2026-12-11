@@ -296,6 +296,39 @@ export function readIntegrityRules(value: unknown): IntegrityRulesRead {
   return { state: 'ready', rules };
 }
 
+/* ── The integrity system switch (R26) ────────────────────────────── */
+
+/** The API's `R1_MEET_INTEGRITY` switch, as `GET /api/admin/r1/settings` reports it (`runtime.integrity_mode`). */
+export const INTEGRITY_MODES = ['off', 'staff', 'observe', 'on'] as const;
+export type IntegrityMode = (typeof INTEGRITY_MODES)[number];
+
+/**
+ * `runtime.integrity_mode` from the settings read (R26), or null when the API does not say it (an older
+ * API) or says something that is not one of the four words. Null is read as off. Never throws.
+ */
+export function readIntegrityMode(runtime: unknown): IntegrityMode | null {
+  if (!isRecord(runtime)) return null;
+  const mode = runtime.integrity_mode;
+  return typeof mode === 'string' && (INTEGRITY_MODES as readonly string[]).includes(mode) ? (mode as IntegrityMode) : null;
+}
+
+/**
+ * Whether the "Integrity checks" section is drawn (R26): when the switch is not off, or when the address
+ * asks for it (`?integrity=1`). With the switch off or not known, and no such address, the page is as it
+ * was before M044.
+ */
+export function integritySectionShown(mode: IntegrityMode | null, addressAsks: boolean): boolean {
+  return addressAsks || (mode !== null && mode !== 'off');
+}
+
+/** The one line the section says about the switch. Nothing is said when the API does not report it. */
+export const INTEGRITY_MODE_TEXT: Readonly<Record<IntegrityMode, string>> = {
+  off: 'The integrity system switch is off: none of these checks run.',
+  staff: 'The integrity system switch is set to staff trials only: only Meet bookings marked as a staff trial are checked.',
+  observe: 'The integrity system switch is set to observe: every Meet interview is checked, and Lexy says nothing about it.',
+  on: 'The integrity system switch is on: every Meet interview is checked, and Lexy may speak where a check allows it.',
+};
+
 /* ── The draft ────────────────────────────────────────────────────── */
 
 export interface IntegrityRuleDraft {

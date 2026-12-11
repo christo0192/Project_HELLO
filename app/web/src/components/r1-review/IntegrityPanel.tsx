@@ -3,14 +3,16 @@
  * tab only when the read has something to show, and never for a shared viewer.
  *
  * Per attempt: its coverage in plain lines, then its observations oldest first, each a card
- * (`IntegrityFlagCard`). The list is an `<ol>` of `<article>`s, each named by its heading.
+ * (`IntegrityFlagCard`). The list is an `<ol>` of `<article>`s, each named by its heading. An attempt
+ * whose checks did not run at all (R32 `never_connected`, nothing flagged, no check after the call) gets
+ * one plain line under its name instead, with no coverage, frames or decision; it counts no observation.
  *
  * Observations describe behaviour, not misconduct, and nothing here changes the candidate's status or
  * score. The page says both, once, at the top. Colours stay neutral.
  */
 import { useId } from 'react';
 import { EmptyPanel, InlineNotice, RetryButton, Skeleton, SkeletonText } from '../design';
-import { integrityHealthLines } from '../../lib/r1-integrity';
+import { INTEGRITY_NOT_RUN_TEXT, integrityChecksDidNotRun, integrityHealthLines } from '../../lib/r1-integrity';
 import type { IntegrityAttempt, IntegrityRead, IntegrityReview } from '../../lib/r1-integrity';
 import { isPlayableState, viewState } from '../../lib/r1-recording';
 import type { R1ReviewAttempt } from '../../lib/r1-types';
@@ -70,6 +72,19 @@ function AttemptSection({
 }) {
   const durationMs = attempt?.recording.duration_ms ?? null;
   const headingId = useId();
+  if (integrityChecksDidNotRun(entry)) {
+    // R32: the checks never ran here. One plain line under the attempt's name, and nothing to act on.
+    return (
+      <section aria-labelledby={headingId} className="space-y-3" data-integrity-not-run="">
+        <div className="border-b border-line pb-2">
+          <h2 id={headingId} className="text-section text-ink">
+            {label}
+          </h2>
+        </div>
+        <p className="text-sm text-ink-secondary">{INTEGRITY_NOT_RUN_TEXT}</p>
+      </section>
+    );
+  }
   const counted = entry.flags.filter((flag) => !flag.excluded).length;
   const notCounted = entry.flags.length - counted;
   const summary =
@@ -141,6 +156,8 @@ export function IntegrityPanel({ roundId, load, stale = false, attempts, labels,
   if (shown.length === 0) return <EmptyPanel title="Nothing was observed in this interview." />;
 
   const calibrating = shown.some((entry) => entry.flags.some((flag) => flag.calibrating));
+  // The guidance is about moments to watch and decide on: said only when an attempt has something to review.
+  const reviewable = shown.some((entry) => !integrityChecksDidNotRun(entry));
   const canReview = read.state === 'ready' && read.can_review;
   // The review's order: the order the attempts started in. One the review does not list goes last.
   const place = (sessionId: string) => {
@@ -156,11 +173,13 @@ export function IntegrityPanel({ roundId, load, stale = false, attempts, labels,
           The integrity observations could not be refreshed, so they may be out of date.
         </InlineNotice>
       )}
-      <div className="space-y-1">
-        <p className="text-sm text-ink">{INTEGRITY_GUIDANCE}</p>
-        <p className="text-sm text-ink-secondary">{INTEGRITY_NO_STATUS_CHANGE}</p>
-        {calibrating && <p className="text-meta text-ink-secondary">{INTEGRITY_CALIBRATING_NOTE}</p>}
-      </div>
+      {reviewable && (
+        <div className="space-y-1">
+          <p className="text-sm text-ink">{INTEGRITY_GUIDANCE}</p>
+          <p className="text-sm text-ink-secondary">{INTEGRITY_NO_STATUS_CHANGE}</p>
+          {calibrating && <p className="text-meta text-ink-secondary">{INTEGRITY_CALIBRATING_NOTE}</p>}
+        </div>
+      )}
       {ordered.map((entry) => {
         const index = attempts.findIndex((attempt) => attempt.session_id === entry.session_id);
         return (
