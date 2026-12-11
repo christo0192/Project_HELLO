@@ -242,12 +242,12 @@ describe('the page of observations', () => {
     ]);
   });
 
-  it('says, in the coverage, when the live checks were not ready as the interview started', () => {
+  it('says, in the coverage, when the live checks were not confirmed ready before the interview started', () => {
     const { container } = open(ready(readOf([wireFlag()], {}, { ...HEALTH, prewake: 'failed' })));
     const coverage = screen.getByRole('list', { name: 'Coverage of Attempt 1 (counted)' });
     expect(within(coverage).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Watched live 23 of 24 min.',
-      'The live checks were not ready when the interview started, so its first part may not have been watched live.',
+      'The live checks were not confirmed ready before the interview started, so its first part may not have been watched live.',
       'Checked again after the call: 24 of 24 min.',
       'Stored 720p. Camera source mostly 540p. Screen share source 1080p.',
     ]);

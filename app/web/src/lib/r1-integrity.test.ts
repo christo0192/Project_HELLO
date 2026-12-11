@@ -680,7 +680,7 @@ describe('coverage lines', () => {
   });
 
   describe('the API could not wake the checks before the interview (health `prewake`)', () => {
-    const NOT_READY = 'The live checks were not ready when the interview started, so its first part may not have been watched live.';
+    const NOT_READY = 'The live checks were not confirmed ready before the interview started, so its first part may not have been watched live.';
     /** Through the strict reader, from the API's own shape (`r1IntegrityHealthOf`, staff.ts). */
     const linesOf = (over: Record<string, unknown>) => {
       const read = readR1Integrity(body([{ session_id: SESSION, health: wireHealth(over), flags: [] }]));
@@ -720,6 +720,22 @@ describe('coverage lines', () => {
       ]);
       expect(integrityChecksDidNotRun({ health: { ...read.attempts[0].health!, post_call: null }, flags: [] })).toBe(true);
       expect(linesOf({ prewake: 'failed', live_watched_s: 0 })).not.toContain(NOT_READY);
+    });
+
+    it('never follows a line that says the whole call was watched live: a failed wake can still be ready in time', () => {
+      const whole = linesOf({ prewake: 'failed', call_s: 1440, live_watched_s: 1440 });
+      expect(whole[0]).toBe('Watched live 24 of 24 min.');
+      expect(whole).not.toContain(NOT_READY);
+      expect(linesOf({ prewake: 'failed', call_s: 1440, live_watched_s: 1440 })).toEqual(linesOf({ prewake: 'ok', call_s: 1440, live_watched_s: 1440 }));
+      // A count above the call (the API caps it, but never trust that) is a whole watch too.
+      expect(linesOf({ prewake: 'failed', call_s: 1440, live_watched_s: 1500 })).not.toContain(NOT_READY);
+      expect(linesOf({ prewake: 'failed', call_s: 50, live_watched_s: 50 })).not.toContain(NOT_READY);
+    });
+
+    it('still says it when the watch is one second short of the call, or the call length is unknown', () => {
+      expect(linesOf({ prewake: 'failed', call_s: 1440, live_watched_s: 1439 }).slice(0, 2)).toEqual(['Watched live 23 of 24 min.', NOT_READY]);
+      expect(linesOf({ prewake: 'failed', call_s: 50, live_watched_s: 49 }).slice(0, 2)).toEqual(['Watched live 49 of 50 s.', NOT_READY]);
+      expect(linesOf({ prewake: 'failed', call_s: null, live_watched_s: 1440 })).toContain(NOT_READY);
     });
 
     it('is about the checks, never about the candidate, and has no jargon', () => {

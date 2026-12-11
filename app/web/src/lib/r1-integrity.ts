@@ -928,9 +928,13 @@ export function integrityChecksDidNotRun(attempt: Pick<IntegrityAttempt, 'health
   return health.post_call !== 'verified' && health.post_call !== 'pending' && health.post_call !== 'failed';
 }
 
-/** The coverage line for an attempt whose live checks were not woken in time (health `prewake: failed`). */
+/**
+ * The coverage line for health `prewake: failed`: the wake that ran about 4 minutes before the slot did not
+ * see every machine ready within its 120 s. The checks may still have been ready in time, so it says "not
+ * confirmed" and "may", never that the start was missed.
+ */
 export const INTEGRITY_NOT_READY_TEXT =
-  'The live checks were not ready when the interview started, so its first part may not have been watched live.';
+  'The live checks were not confirmed ready before the interview started, so its first part may not have been watched live.';
 
 /** The attempt's coverage, as plain lines. A2: reads correctly with the after-call check off. */
 export function integrityHealthLines(health: IntegrityHealth | null): string[] {
@@ -943,9 +947,13 @@ export function integrityHealthLines(health: IntegrityHealth | null): string[] {
   else if (watched !== null && watched === 0) lines.push('Not watched live.');
   else if (watched !== null && call !== null && call > 0) lines.push(`Watched live ${partOf(watched, call)}.`);
   else if (watched !== null) lines.push(`Watched live for ${minutesText(watched)}.`);
-  // The API could not wake the live checks before the interview (`prewake: failed`), so they may have
-  // come in late. Not said where the line above already says nothing was watched live.
-  if (health.prewake === 'failed' && health.status !== NEVER_CONNECTED && watched !== 0) lines.push(INTEGRITY_NOT_READY_TEXT);
+  // The wake before the interview was not confirmed (`prewake: failed`), so the checks may have come in
+  // late. Not said where the line above already settles it: nothing was watched live (never connected,
+  // or a watch of zero), or the whole call was (a failed wake can still be ready in time).
+  const wholeCallWatched = watched !== null && call !== null && call > 0 && watched >= call;
+  if (health.prewake === 'failed' && health.status !== NEVER_CONNECTED && watched !== 0 && !wholeCallWatched) {
+    lines.push(INTEGRITY_NOT_READY_TEXT);
+  }
 
   switch (health.post_call) {
     case 'verified': {
