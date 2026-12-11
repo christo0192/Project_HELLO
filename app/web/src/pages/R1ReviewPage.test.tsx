@@ -21,6 +21,7 @@ import { R1ReviewPage } from './R1ReviewPage';
 import { installPointerEvent, pointerDown, pointerMove } from '../test/pointer';
 import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
 import { readR1Integrity } from '../lib/r1-integrity';
+import { NEVER_CONNECTED_HEALTH } from '../test/integrity-fixtures';
 
 const mockApi = vi.hoisted(() => ({
   getR1Review: vi.fn(),
@@ -2893,6 +2894,21 @@ describe('Integrity (M044)', () => {
     await userEvent.click(await screen.findByRole('tab', { name: 'Integrity' }));
     expect(panel('Integrity')).toHaveTextContent('Nothing was flagged in this attempt.');
     expect(panel('Integrity')).toHaveTextContent('Not checked again after the call: that check is off, so everything here is from the live watch.');
+  });
+
+  it('draws the tab for an attempt whose checks did not run, with one line, no count and nothing to act on (R32)', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(integrityRead([{ session_id: IS1, health: NEVER_CONNECTED_HEALTH, flags: [] }]));
+    await opened(integrityReview());
+    await userEvent.click(await screen.findByRole('tab', { name: 'Integrity' }));
+    // The tab's name is its word alone: the attempt adds no count.
+    expect(tabNames()).toEqual(['Overview', 'Briefing', 'Resume', 'Recording', 'Integrity']);
+    const integrity = panel('Integrity');
+    expect(integrity).toHaveTextContent('The integrity checks did not run for this attempt, so there is nothing to review here.');
+    expect(within(integrity).queryByRole('article')).not.toBeInTheDocument();
+    expect(within(integrity).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(integrity).queryByRole('radio')).not.toBeInTheDocument();
+    expect(integrity).not.toHaveTextContent(/observation|Nothing was flagged|Watch each moment/);
+    expect(mockApi.getR1IntegrityFrame).not.toHaveBeenCalled();
   });
 
   it('opens Overview for an Integrity address when there is nothing to show', async () => {

@@ -11,6 +11,7 @@ import type { IntegrityRead, IntegrityReview } from '../../lib/r1-integrity';
 import type { R1RecordingSummary, R1ReviewAttempt } from '../../lib/r1-types';
 import { INTEGRITY_GUIDANCE, IntegrityPanel } from './IntegrityPanel';
 import type { IntegrityLoad } from './IntegrityPanel';
+import { NEVER_CONNECTED_HEALTH } from '../../test/integrity-fixtures';
 
 const mockApi = vi.hoisted(() => ({
   getR1IntegrityFrame: vi.fn(),
@@ -149,6 +150,74 @@ describe('the states', () => {
     open(ready(readOf([])));
     expect(screen.getByText('Nothing was flagged in this attempt.')).toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'Coverage of Attempt 1 (counted)' })).toHaveTextContent('Watched live 23 of 24 min.');
+  });
+});
+
+describe('an attempt whose checks did not run (R32 `never_connected`)', () => {
+  const NOT_RUN = 'The integrity checks did not run for this attempt, so there is nothing to review here.';
+
+  it.each([
+    ['nothing else reported', NEVER_CONNECTED_HEALTH],
+    ['zeros and the after-call check off', { ...NEVER_CONNECTED_HEALTH, call_s: 1440, live_watched_s: 0, post_call: 'off' }],
+  ])('is shown under its name with one plain line and nothing to act on (%s)', (_label, health) => {
+    const { container } = open(ready(readOf([], {}, health)));
+    const section = screen.getByRole('region', { name: 'Attempt 1 (counted)' });
+    expect(within(section).getByRole('heading', { level: 2, name: 'Attempt 1 (counted)' })).toBeInTheDocument();
+    expect(section).toHaveTextContent(new RegExp(`^Attempt 1 \\(counted\\)${NOT_RUN.replace(/[.()]/g, '\\$&')}$`));
+    // No coverage, no flag list, no frames, no decision, no Play, and no "nothing was flagged" (it never looked).
+    expect(screen.queryByRole('list')).not.toBeInTheDocument();
+    expect(screen.queryByRole('article')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(screen.queryByRole('group')).not.toBeInTheDocument();
+    expect(screen.queryByText('Nothing was flagged in this attempt.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Nothing was observed in this interview.')).not.toBeInTheDocument();
+    // The guidance is about moments to watch and decide on: there are none.
+    expect(screen.queryByText(INTEGRITY_GUIDANCE)).not.toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/never_connected|watcher|socket|candidate/i);
+    expect(container.innerHTML).not.toMatch(/error|negative|danger|crimson|red-/);
+  });
+
+  it('leaves the other attempt exactly as it was, and counts nothing for this one', () => {
+    open(
+      ready(readR1Integrity({
+        round_id: ROUND,
+        can_review: true,
+        attempts: [
+          { session_id: S1, health: HEALTH, flags: [wireFlag()] },
+          { session_id: S2, health: NEVER_CONNECTED_HEALTH, flags: [] },
+        ],
+      })),
+      [attempt(S1), attempt(S2, { attempt_number: 2 })],
+    );
+    const first = screen.getByRole('region', { name: 'Attempt 1 (counted)' });
+    const second = screen.getByRole('region', { name: 'Attempt 2 (counted)' });
+    expect(within(first).getByText('1 observation.')).toBeInTheDocument();
+    expect(within(first).getByRole('list', { name: 'Coverage of Attempt 1 (counted)' })).toHaveTextContent('Watched live 23 of 24 min.');
+    expect(within(first).getAllByRole('article')).toHaveLength(1);
+    expect(within(first).getAllByRole('radio')).toHaveLength(3);
+    expect(screen.getByText(INTEGRITY_GUIDANCE)).toBeInTheDocument();
+    expect(second).toHaveTextContent(NOT_RUN);
+    expect(within(second).queryByText(/observation/)).not.toBeInTheDocument();
+    expect(within(second).queryByRole('article')).not.toBeInTheDocument();
+    expect(within(second).queryByRole('button')).not.toBeInTheDocument();
+    // In the reading order: the first attempt, then the second's one line.
+    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows a flag the after-call check found as any other, saying the live checks did not run', () => {
+    open(ready(readOf([wireFlag({ origin: 'post_call' })], {}, { ...NEVER_CONNECTED_HEALTH, call_s: 1440, post_call: 'verified', post_call_video_s: 1440 })));
+    expect(screen.queryByText(NOT_RUN)).not.toBeInTheDocument();
+    expect(screen.getByRole('article')).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'Coverage of Attempt 1 (counted)' })).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Not watched live: the live checks did not run.',
+      'Checked again after the call: 24 of 24 min.',
+    ]);
+  });
+
+  it('has no axe violations', async () => {
+    const { container } = open(ready(readOf([], {}, NEVER_CONNECTED_HEALTH)));
+    await expect(container).toHaveNoViolations();
   });
 });
 

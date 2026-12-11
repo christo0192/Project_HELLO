@@ -5,9 +5,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   INTEGRITY_LINES,
+  INTEGRITY_NOT_RUN_TEXT,
   R1_INTEGRITY_RULE_IDS,
   fusedSamePersonNote,
   integrityCardNote,
+  integrityChecksDidNotRun,
   integrityClock,
   integrityExclusionText,
   integrityFlagSentence,
@@ -32,6 +34,7 @@ import {
   spanText,
 } from './r1-integrity';
 import type { IntegrityFlag, IntegrityHealth, IntegrityIntervention } from './r1-integrity';
+import { NEVER_CONNECTED_HEALTH } from '../test/integrity-fixtures';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const FLAG = '22222222-2222-4222-8222-222222222222';
@@ -674,6 +677,60 @@ describe('coverage lines', () => {
 
   it('says when no report came', () => {
     expect(integrityHealthLines(null)).toEqual(['No coverage report was received for this attempt.']);
+  });
+});
+
+describe('checks that never ran (R32 `never_connected`)', () => {
+  const attemptOf = (healthOver: Record<string, unknown>, flags: unknown[] = []) => {
+    const read = readR1Integrity(body([{ session_id: SESSION, health: { ...NEVER_CONNECTED_HEALTH, ...healthOver }, flags }]));
+    if (read.state !== 'ready') throw new Error(read.state);
+    return read.attempts[0];
+  };
+
+  it('reads the word, and the attempt still has something to show: the tab is drawn for it', () => {
+    const attempt = attemptOf({});
+    expect(attempt.health?.status).toBe('never_connected');
+    expect(integrityHasContent(readR1Integrity(body([{ session_id: SESSION, health: NEVER_CONNECTED_HEALTH, flags: [] }])))).toBe(true);
+  });
+
+  it.each([
+    ['nothing else reported', {}],
+    ['zeros where an API sends them', { call_s: 1440, live_watched_s: 0, post_call_video_s: 0 }],
+    ['the check after the call off', { post_call: 'off' }],
+    ['the check after the call failed', { post_call: 'failed' }],
+    ['an unknown after-call word', { post_call: 'later' }],
+  ])('did not run with %s and no flag', (_label, over) => {
+    expect(integrityChecksDidNotRun(attemptOf(over))).toBe(true);
+  });
+
+  it('is an ordinary attempt when it has a flag, or a check after the call that ran or is running', () => {
+    expect(integrityChecksDidNotRun(attemptOf({}, [wireFlag({ origin: 'post_call' })]))).toBe(false);
+    expect(integrityChecksDidNotRun(attemptOf({ post_call: 'verified', post_call_video_s: 1440 }))).toBe(false);
+    expect(integrityChecksDidNotRun(attemptOf({ post_call: 'pending' }))).toBe(false);
+  });
+
+  it('is never said of an attempt with real health, or with none', () => {
+    for (const status of ['ended', 'lost', 'live', null]) {
+      expect(integrityChecksDidNotRun({ health: health({ status, live_watched_s: 0 }), flags: [] })).toBe(false);
+    }
+    expect(integrityChecksDidNotRun({ health: null, flags: [] })).toBe(false);
+  });
+
+  it('says it once, plainly, about the checks and never about the candidate', () => {
+    expect(INTEGRITY_NOT_RUN_TEXT).toBe('The integrity checks did not run for this attempt, so there is nothing to review here.');
+    expect(INTEGRITY_NOT_RUN_TEXT).not.toMatch(ACCUSING);
+    expect(INTEGRITY_NOT_RUN_TEXT).not.toMatch(/candidate|watcher|socket|connect|never_connected|error|fail/i);
+  });
+
+  it('tells a reader of an ordinary attempt that the live checks did not run, before what the after-call check found', () => {
+    expect(integrityHealthLines(attemptOf({ call_s: 1440, live_watched_s: 0, post_call: 'verified', post_call_video_s: 1440 }).health)).toEqual([
+      'Not watched live: the live checks did not run.',
+      'Checked again after the call: 24 of 24 min.',
+    ]);
+    // Never "watched live" for an attempt whose live checks never connected, whatever count came with it.
+    expect(integrityHealthLines(attemptOf({ call_s: 1440, live_watched_s: 1380, post_call: 'verified' }).health)[0]).toBe(
+      'Not watched live: the live checks did not run.',
+    );
   });
 });
 

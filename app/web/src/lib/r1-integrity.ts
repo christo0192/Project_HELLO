@@ -907,13 +907,35 @@ const ENROL_TEXT: Readonly<Record<'face' | 'voice', Readonly<Record<string, stri
   },
 };
 
+/* ── Checks that never ran (R32) ─────────────────────────────────── */
+
+/** R32: the API made a bot for the attempt, and no health from the live checks ever arrived. */
+export const NEVER_CONNECTED = 'never_connected';
+
+/** The one line an attempt whose checks did not run gets on the Integrity tab, in place of everything else. */
+export const INTEGRITY_NOT_RUN_TEXT = 'The integrity checks did not run for this attempt, so there is nothing to review here.';
+
+/**
+ * Whether the integrity checks did not run for an attempt at all (R32): the live checks never connected,
+ * nothing was flagged, and no check after the call ran or is running either. Such an attempt is shown
+ * with `INTEGRITY_NOT_RUN_TEXT` alone: no coverage, no observations, no frames, no decision. One the
+ * live checks missed but that has a flag, or a check after the call, is shown as every other attempt is.
+ */
+export function integrityChecksDidNotRun(attempt: Pick<IntegrityAttempt, 'health' | 'flags'>): boolean {
+  const { health, flags } = attempt;
+  if (health === null || health.status !== NEVER_CONNECTED || flags.length > 0) return false;
+  return health.post_call !== 'verified' && health.post_call !== 'pending';
+}
+
 /** The attempt's coverage, as plain lines. A2: reads correctly with the after-call check off. */
 export function integrityHealthLines(health: IntegrityHealth | null): string[] {
   if (!health) return ['No coverage report was received for this attempt.'];
   const lines: string[] = [];
   const call = health.call_s;
   const watched = health.live_watched_s;
-  if (watched !== null && watched === 0) lines.push('Not watched live.');
+  // R32: the live checks never connected; whatever counts came with it, nothing was watched live.
+  if (health.status === NEVER_CONNECTED) lines.push('Not watched live: the live checks did not run.');
+  else if (watched !== null && watched === 0) lines.push('Not watched live.');
   else if (watched !== null && call !== null && call > 0) lines.push(`Watched live ${partOf(watched, call)}.`);
   else if (watched !== null) lines.push(`Watched live for ${minutesText(watched)}.`);
 
