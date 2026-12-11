@@ -21,7 +21,7 @@ vi.mock('../../../api', () => ({
   ApiError: class extends Error {},
 }));
 
-import { RolePipelinePanel } from '../RolePipelinePanel';
+import { RolePipelinePanel, resetRoleBreakdownSupportForTests } from '../RolePipelinePanel';
 import { funnelTotals } from '../../../test/funnel';
 
 const ROLE = (id: string, title: string, agent_name?: string | null) =>
@@ -52,6 +52,7 @@ async function expand() {
 describe('RolePipelinePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetRoleBreakdownSupportForTests();
     mockApi.getScreeningFunnel.mockImplementation(({ role_id }: { role_id: string }) =>
       Promise.resolve({ totals: totalsFor(role_id) }),
     );
@@ -342,6 +343,7 @@ describe('RolePipelinePanel — one request for every role (M045 S6)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetRoleBreakdownSupportForTests();
     mockApi.getScreeningFunnel.mockImplementation(({ role_id }: { role_id: string }) =>
       Promise.resolve({ totals: totalsFor(role_id) }),
     );
@@ -408,5 +410,46 @@ describe('RolePipelinePanel — one request for every role (M045 S6)', () => {
     await settle();
     expect(mockApi.getScreeningFunnel).not.toHaveBeenCalled();
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('after a 400 (an API without the breakdown) it never asks again this page session', async () => {
+    mockApi.getScreeningFunnelByRole.mockRejectedValue(Object.assign(new Error('validation_error'), { status: 400 }));
+    const first = render(<RolePipelinePanel roles={ROLES} />);
+    await settle();
+    first.unmount();
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(mockApi.getScreeningFunnelByRole).toHaveBeenCalledTimes(1);
+    expect(mockApi.getScreeningFunnel).toHaveBeenCalledTimes(4); // two roles, two mounts, per-role path
+  });
+
+  it('a server error is not remembered: the next mount tries the breakdown again', async () => {
+    mockApi.getScreeningFunnelByRole.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 503 }));
+    mockApi.getScreeningFunnelByRole.mockResolvedValue(byRole([['r1', totalsFor('r1')], ['r2', totalsFor('r2')]]));
+    const first = render(<RolePipelinePanel roles={ROLES} />);
+    await settle();
+    first.unmount();
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(mockApi.getScreeningFunnelByRole).toHaveBeenCalledTimes(2);
+  });
+
+  it('draws the same bars from the breakdown as from the per-role path', async () => {
+    const barsOf = () =>
+      [...document.querySelectorAll('[data-role-pipeline]')].map((el) => ({
+        role: el.getAttribute('data-role-pipeline'),
+        values: [...el.querySelectorAll('[data-segment-value]')].map((v) => v.textContent),
+        reached: [...el.querySelectorAll('strong')].map((v) => v.textContent),
+      }));
+    mockApi.getScreeningFunnelByRole.mockResolvedValue(byRole([['r1', totalsFor('r1')], ['r2', totalsFor('r2')]]));
+    const one = render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    const fromBreakdown = barsOf();
+    one.unmount();
+    mockApi.getScreeningFunnelByRole.mockRejectedValue(new Error('down'));
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(barsOf()).toEqual(fromBreakdown);
+    expect(fromBreakdown).toHaveLength(2);
   });
 });

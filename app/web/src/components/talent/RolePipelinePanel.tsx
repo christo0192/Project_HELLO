@@ -142,6 +142,14 @@ async function runPooled<T, R>(
   return out;
 }
 
+/** Set once the API has refused `breakdown=role`; module-level, so it lasts the page session. */
+let breakdownRefused = false;
+
+/** Tests only: forget a remembered refusal. */
+export function resetRoleBreakdownSupportForTests(): void {
+  breakdownRefused = false;
+}
+
 /**
  * Every charted role's totals from ONE `breakdown=role` read, or null when that
  * read is unavailable (an older API refuses the parameter, the request fails,
@@ -155,10 +163,17 @@ async function runPooled<T, R>(
  * like a rejection.
  */
 async function readAllRoles(charted: readonly Role[]): Promise<RoleTotals[] | null> {
+  if (breakdownRefused) return null;
   let res: FunnelSummaryResponse;
   try {
     res = await api.getScreeningFunnelByRole();
-  } catch {
+  } catch (e) {
+    // An API from before the breakdown refuses the parameter (400; 404 for a
+    // route it does not have). Remember it for the rest of the page session,
+    // so a web that deploys first pays ONE failed request, not one per mount.
+    // Any other failure (a 5xx, the network) is retried on the next mount.
+    const status = (e as { status?: unknown } | null)?.status;
+    if (status === 400 || status === 404) breakdownRefused = true;
     return null;
   }
   if (!res || !Array.isArray(res.by_role) || !res.totals) return null;
