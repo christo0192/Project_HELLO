@@ -330,8 +330,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1Settings
-      description: 'Admin only. The r1_settings row, the lazy runtime status, and browser_worker_pool_size: the number of browser worker machines admission counts (voice_worker_leases rows of app project-hello-voice and pipeline browser, in any state), or null when it could not be read. Read-only; it is not a setting. max_concurrent_sessions (0131, 1 to 15, default 1) is the most live R1 interviews the self-hosted target admits at once; admission caps it at the pool size, and the Cloud target admits one whatever it says. integrity_rules (M044) is the EFFECTIVE integrity rule settings keyed by rule id (the stored null reads as the code defaults; an unreadable rule as its default).'
-      responses: { '200': { description: R1 settings, the browser worker pool size and lazy runtime status } }
+      description: 'Admin only. The r1_settings row, the lazy runtime status, and browser_worker_pool_size: the number of browser worker machines admission counts (voice_worker_leases rows of app project-hello-voice and pipeline browser, in any state), or null when it could not be read. Read-only; it is not a setting. max_concurrent_sessions (0131, 1 to 15, default 1) is the most live R1 interviews the self-hosted target admits at once; admission caps it at the pool size, and the Cloud target admits one whatever it says. integrity_rules (M044) is the EFFECTIVE integrity rule settings keyed by rule id (the stored null reads as the code defaults; an unreadable rule as its default). runtime.integrity_mode (M044 contracts 1.6 R26) is the integrity master switch R1_MEET_INTEGRITY as this API process reads it: one of off, staff, observe, on (unset, blank or an unknown value reads off; the raw value is never echoed). GET only; it is read from the environment, not stored, and the PUT cannot set it.'
+      responses: { '200': { description: R1 settings, the browser worker pool size and lazy runtime status (with runtime.integrity_mode) } }
     put:
       tags: [r1]
       operationId: updateR1Settings
