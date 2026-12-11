@@ -257,6 +257,13 @@ class FakeApi:
         self.no_recording = False
         #: post-call detection id -> the job that stored it (R21: its stills must name that job)
         self.post_call_dets: dict[str, str] = {}
+        #: contracts v1.8 R36: flags of these detection ids, or of these rule ids, are answered
+        #: ``stills: false`` (folded into a flag without being recorded); like the real API, still-url
+        #: and still-done for such a detection answer 404 and are counted in ``unrecorded_still_asks``
+        self.stills_false_dets: set[str] = set()
+        self.stills_false_rules: set[str] = set()
+        self.unrecorded: set[str] = set()
+        self.unrecorded_still_asks = 0
         #: the store's answer to every still upload (None = check and accept); PUTs are counted
         self.put_status: int | None = None
         self.puts = 0
@@ -401,10 +408,17 @@ class FakeApi:
                 self.flags[det] = {**body, "flag_id": fid}
             fid = self.flags[det]["flag_id"]
             flag8 = self.flag8_for_rule.get(body["rule_id"], fid.replace("-", "")[:8])
-            return web.json_response({"flag_id": fid, "flag8": flag8, "lexy": "log_only"})
+            answer: dict[str, Any] = {"flag_id": fid, "flag8": flag8, "lexy": "log_only"}
+            if det in self.stills_false_dets or body["rule_id"] in self.stills_false_rules:
+                self.unrecorded.add(det)
+                answer["stills"] = False
+            return web.json_response(answer)
         if path == "/flags/end":
             self.ends.append(body)
             return web.json_response({"lexy": "none"})
+        if path in ("/flags/still-url", "/flags/still-done") and body["detection_id"] in self.unrecorded:
+            self.unrecorded_still_asks += 1
+            return web.json_response({"error": "not_found"}, status=404)
         if path == "/flags/still-url":
             if self.no_recording:
                 return web.json_response({"error": "no_recording"}, status=409)

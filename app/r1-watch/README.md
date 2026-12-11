@@ -202,8 +202,9 @@ watcher depends on it; stills and flags work from the live path alone.
    `job_id`, `ended_at` set, `participant_role: "candidate"`), then up to three stills per visual
    episode cut from the same frames the rules saw (the stored file by seeking; the candidate-only
    inputs by a second pass); each still request (`still-url` and `still-done`) carries `epoch: 0`
-   and the same `job_id` (R21). Stills have their own bounded queue (see "Delivery"). Files and
-   templates are deleted with the job.
+   and the same `job_id` (R21). Stills have their own bounded queue (see "Delivery"). A flag
+   answered `"stills": false` (R36: the API folded the detection into a flag without recording it)
+   sends none of its stills. Files and templates are deleted with the job.
 5. Answers `GET /v1/postcall/<job_id>` with R20's `offset_audio_ms`, `offset_audio_confidence` and
    `source` (`file`, `candidate_inputs` for the capture or the parts, `audio_only`; null until done).
 
@@ -355,14 +356,21 @@ PROPOSED by task B4 (built behind a seam that works today without them):
   `loop_lag_max_ms` (the worst event-loop wake-up delay in the row's window; process-wide, every call
   on the machine shares the loop) and `task_failures` (background tasks of the process that died with
   an exception; the process's running total). The watcher sends them by default;
-  `R1_WATCH_HEALTH_EXTRAS=0` leaves them out (the body is then v1.5 exactly). SHIP ORDER: an API
-  without R30 refuses every health row that carries them (400 `invalid_request`, field
-  `loop_lag_max_ms`), so deploy this watcher only after the API that accepts them, or set
-  `R1_WATCH_HEALTH_EXTRAS=0` on the watcher app until then. Either way
+  `R1_WATCH_HEALTH_EXTRAS=0` leaves them out (the body is then v1.5 exactly). The API accepts them
+  since migration 0176 (main eee43e98), which deploys before any watcher. Either way
   `r1_watch_task_failed` (`task`, `error` = the exception's class), `r1_watch_loop_lag` (at most
   once a minute) and `r1_watch_loop_blocked` (a daemon thread sees a loop that does not wake for 5 s,
   once per stall) are logged (`r1_watch/watchdog.py`). asyncio's default exception handler, which
   prints exception text and tracebacks to stderr, is replaced by one that logs the class only.
+
+Contracts v1.8:
+- R36 (3.3 answer for `origin: "post_call"`; 3.6 stills): the API answers `"stills": false` next to
+  `flag_id` and `flag8` when it folded the detection into a flag WITHOUT recording it there (every
+  matching live flag already carries another detection of the job, or the episode's post-call flag
+  already exists). The watcher then never asks `still-url` or `still-done` for that detection: its
+  stills are dropped quietly (`stills_skipped`, not `stills_failed`; no `r1_watch_still_failed`; one
+  `r1_watch_stills_skipped` line with `reason: not_recorded` at most per call or job, no ids). Any
+  other answer (no field, `true`, anything else) uploads as before (`r1_watch/outbox.py`).
 
 ## Routes (contracts section 4)
 
