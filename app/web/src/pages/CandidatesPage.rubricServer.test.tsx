@@ -268,4 +268,3 @@ describe('the rubric filter in server mode', () => {
     expect(state.reviewQueue?.order.slice().sort()).toEqual(['c1', 'c3']);
   });
 });
-
