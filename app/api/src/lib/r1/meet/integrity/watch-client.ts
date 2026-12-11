@@ -170,7 +170,42 @@ export type R1WatchFetch = (
     readonly redirect: 'manual';
     readonly signal: AbortSignal;
   },
-) => Promise<{ readonly status: number; text(): Promise<string> }>;
+) => Promise<{
+  readonly status: number;
+  /** The answer as a stream (the global fetch): read in chunks up to the bound (review 552 N3). */
+  readonly body?: ReadableStream<Uint8Array> | null;
+  /** Used only when there is no stream (a test double). */
+  text(): Promise<string>;
+}>;
+
+/**
+ * The answer's text, read chunk by chunk and given up (the stream cancelled) as soon as it passes
+ * {@link R1_WATCH_MAX_ANSWER_BYTES}, so an endless or huge answer is never buffered whole. Throws when
+ * the read fails.
+ */
+async function readBounded(response: Awaited<ReturnType<R1WatchFetch>>): Promise<string | 'too_big'> {
+  const stream = response.body;
+  if (stream === undefined || stream === null || typeof stream.getReader !== 'function') {
+    const text = await response.text();
+    if (typeof text !== 'string') return 'too_big';
+    return Buffer.byteLength(text, 'utf8') > R1_WATCH_MAX_ANSWER_BYTES ? 'too_big' : text;
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!(value instanceof Uint8Array)) continue;
+    total += value.byteLength;
+    if (total > R1_WATCH_MAX_ANSWER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return 'too_big';
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 /**
  * What one call came to: a status with its JSON body (`body` is null for an empty body or a non-2xx
@@ -209,15 +244,13 @@ function createTransport(config: R1WatchConfig, doFetch: R1WatchFetch, timeoutMs
       const status = typeof response.status === 'number' ? response.status : 0;
       if (status >= 300 && status <= 399) return { failed: 'redirect' };
       if (status < 200 || status > 299) return { status, body: null, bodyOk: true };
-      let text: string;
+      let text: string | 'too_big';
       try {
-        text = await response.text();
+        text = await readBounded(response);
       } catch {
         return lost();
       }
-      if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > R1_WATCH_MAX_ANSWER_BYTES) {
-        return { status, body: null, bodyOk: false };
-      }
+      if (text === 'too_big') return { status, body: null, bodyOk: false };
       if (text.trim() === '') return { status, body: null, bodyOk: true };
       try {
         return { status, body: JSON.parse(text) as unknown, bodyOk: true };

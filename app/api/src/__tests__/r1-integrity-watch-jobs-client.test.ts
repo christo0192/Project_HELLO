@@ -102,6 +102,30 @@ describe('configuration', () => {
     expect(alerts).toHaveLength(2);
   });
 
+  it('an endless answer is read in chunks and dropped past 64 KiB, never buffered whole (review 552 N3)', async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) { pulled += 1; controller.enqueue(new Uint8Array(16 * 1024).fill(0x20)); },
+      cancel() { cancelled = true; },
+    });
+    const c = createR1WatchJobsClient({ env: () => ENV, fetch: async () => ({
+      status: 200, body: endless, text: async () => { throw new Error('the whole answer was buffered'); },
+    }) });
+    expect(await c.composeStatus(JOB, null)).toEqual({ ok: false, error: 'malformed' });
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(8);
+  });
+
+  it('a streamed answer within the bound is read as JSON', async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify(composeDone));
+    const c = createR1WatchJobsClient({ env: () => ENV, fetch: async () => ({
+      status: 200, body: new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(bytes.slice(0, 7)); controller.enqueue(bytes.slice(7)); controller.close(); } }),
+      text: async () => { throw new Error('the body stream is the one read'); },
+    }) });
+    expect(await c.composeStatus(JOB, null)).toEqual({ ok: true, value: parseR1ComposeStatus(composeDone) });
+  });
+
   it('an answer over 64 KiB, or not JSON, is `malformed`; a timeout is `timeout`', async () => {
     const big = createR1WatchJobsClient({ env: () => ENV, fetch: async () => ({ status: 200, text: async () => `"${'x'.repeat(70_000)}"` }) });
     expect(await big.composeStatus(JOB, null)).toEqual({ ok: false, error: 'malformed' });
