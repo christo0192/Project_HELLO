@@ -26,10 +26,13 @@
  * and no 409 except `stale_epoch` for a write that carried an epoch older than the booking's current
  * one), and the store holds what the call should have left. The status-code table is printed.
  *
- * The watcher runs with its DEFAULTS, health extras included (contracts v1.7 R30/R34/R35). An API
- * whose health schema predates R30 refuses every one of those rows (400 `invalid_request`, field
- * `loop_lag_max_ms`), and this rehearsal then fails on `/health`: that is the ship-order check (the
- * API with R30 first, or `R1_WATCH_HEALTH_EXTRAS=0` on the watcher until then).
+ * The watcher runs with its DEFAULTS, health extras included (contracts v1.7 R30/R34/R35, accepted by
+ * the API since migration 0176).
+ *
+ * Contracts v1.8 R36: a later post-call try on an attempt whose episodes already have post-call flags
+ * is answered `stills: false` for each of them; the watcher must then make no still request for those
+ * detections, and no still request at all may be answered 404 (Finding B of the first rehearsal).
+ * The per-route status table is printed when the run ends, whatever its outcome.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -127,6 +130,9 @@ let jobsFake: ReturnType<typeof createFakeJobs>;
 const callSpans: { t0: number; seconds: number }[] = [];
 const postcallAnswers: { label: string; status: R1PostcallStatus }[] = [];
 let composeAnswer: R1ComposeStatus | null = null;
+let composeFacts: { content: string; webcamS: number; cameraOnS: number } | null = null;
+/** GETs the stand-in store served, by object key (the watcher's downloads). */
+const storeGets = new Map<string, number>();
 type R1PostcallRequestInputs = R1PostcallRequest['candidate_only_inputs'];
 
 // ── small helpers ───────────────────────────────────────────────────────────
@@ -328,7 +334,9 @@ async function startApi(): Promise<void> {
     res.status(200).set('ETag', etag).end();
   });
   app.get('/store/:key', (req: Request, res: Response) => {
-    const object = objects.get(decodeURIComponent(String(req.params.key)));
+    const storeKey = decodeURIComponent(String(req.params.key));
+    storeGets.set(storeKey, (storeGets.get(storeKey) ?? 0) + 1);
+    const object = objects.get(storeKey);
     if (!object) return void res.status(404).end();
     res.status(200).set('Content-Type', object.contentType ?? 'application/octet-stream').send(object.bytes);
   });
@@ -452,6 +460,9 @@ describe.skipIf(!ENABLED)('M044 B5 rehearsal: the real watcher process against t
   }, 90_000);
 
   afterAll(async () => {
+    // eslint-disable-next-line no-console
+    console.log(`\nrehearsal status codes (route, status x count):\n${table()}\n`
+      + `compose: ${JSON.stringify(composeFacts)}; post-call: ${JSON.stringify(postcallAnswers.map((a) => ({ inputs: a.label, source: a.status.result?.source, videoS: a.status.result?.coverage.videoS })))}\n`);
     stopChildren();
     await new Promise((r) => setTimeout(r, 500));
     if (apiServer !== null) await new Promise((r) => apiServer!.close(() => r(undefined)));
@@ -611,7 +622,32 @@ describe.skipIf(!ENABLED)('M044 B5 rehearsal: the real watcher process against t
       for (const flag of own) expect(flag.evidenceMask, rule).not.toBe(0);
     }
 
-    // 4.5: compose from this machine's capture, uploaded in parts to presigned PUTs (recording-lane.ts startCompose).
+    // R36: a later try on the same attempt (the lane starts one after a failed try, whose flags stay):
+    // every episode already has its post-call flag, so each detection is answered `stills: false`, the
+    // watcher asks no still for it, and nothing new is stored.
+    const storedB = fake.flags.filter((f) => f.sessionId === SESSION_B).map((f) => `${f.id}:${f.evidenceMask}`).sort();
+    const beforeRetry = calls.length;
+    const retry = await runPostcall('parts, a later try', { session: SESSION_B, round: ROUND_B }, { video_url: null, candidate_only_inputs: { capture: false, parts: await webcamParts() } });
+    expect(retry).toMatchObject({ status: 'done', error: null, result: { source: 'candidate_inputs' } });
+    const retryFlags = calls.slice(beforeRetry).filter((c) => c.route === '/flags');
+    expect(retryFlags.length).toBeGreaterThanOrEqual(2);
+    for (const c of retryFlags) expect(c.answer, 'a later try\'s detection').toMatchObject({ stills: false });
+    expect(calls.slice(beforeRetry).filter((c) => c.route.startsWith('/flags/still'))).toEqual([]);
+    expect(fake.flags.filter((f) => f.sessionId === SESSION_B).map((f) => `${f.id}:${f.evidenceMask}`).sort()).toEqual(storedB);
+
+    // 4.5: compose, uploaded in parts to presigned PUTs (recording-lane.ts startCompose). Which source the
+    // watcher must use follows from its own R23 answer: this machine's capture (`composite_source`) when it
+    // covers at least 98% of the candidate's camera-on time (the union of the webcam parts), else Recall's
+    // 360p parts (`composite_360`). Nothing is captured before the candidate is established (task B4), so
+    // in these short synthetic calls the capture usually misses more than 2% and the parts are used; in a
+    // 20-minute call the same seconds are well under 2%.
+    const held = await client.captureStatus(BOOKING, null);
+    expect(held).toMatchObject({ ok: true, value: { held: true } });
+    const cameraOnS = callSpans.reduce((sum, span) => sum + span.seconds, 0);
+    const webcamS = held.ok ? held.value.webcamS : 0; // whole seconds, rounded down
+    const expectedContent = webcamS / cameraOnS >= 0.98 ? 'composite_source'
+      : (webcamS + 1) / cameraOnS < 0.98 ? 'composite_360' : null; // null: within a second of the line
+    const partGetsBefore = storeGets.get(key('part')) ?? 0;
     const compositeKey = `${prefix}composite.mp4`;
     const uploadId = await store.createMultipart(compositeKey, 'video/mp4');
     const partUrls: string[] = [];
@@ -630,7 +666,15 @@ describe.skipIf(!ENABLED)('M044 B5 rehearsal: the real watcher process against t
     }, null)).toEqual({ ok: true, value: null });
     const composed: R1ComposeStatus = await poll('compose', () => client.composeStatus(composeId, null), 150_000);
     composeAnswer = composed;
-    expect(composed).toMatchObject({ status: 'done', error: null, result: { content: 'composite_source' } });
+    expect(composed).toMatchObject({ status: 'done', error: null });
+    const content = composed.result!.content;
+    expect(['composite_source', 'composite_360']).toContain(content);
+    if (expectedContent !== null) expect(content, `capture ${webcamS} s of ${cameraOnS} s camera-on`).toBe(expectedContent);
+    // The 360p path downloads Recall's parts (one link per part, the same object here); the capture path never does.
+    const partGets = (storeGets.get(key('part')) ?? 0) - partGetsBefore;
+    if (content === 'composite_360') expect(partGets).toBeGreaterThanOrEqual(1);
+    else expect(partGets).toBe(0);
+    composeFacts = { content, webcamS, cameraOnS };
     const result = composed.result!;
     // The parts the watcher reports are exactly what the store received, and they add up to its sha256.
     const parts = uploads.get(uploadId)!.parts;
@@ -639,7 +683,10 @@ describe.skipIf(!ENABLED)('M044 B5 rehearsal: the real watcher process against t
     const whole = Buffer.concat(result.parts.map((p) => parts.get(p.n)!.bytes));
     expect(whole.length).toBe(result.bytes);
     expect(createHash('sha256').update(whole).digest('hex')).toBe(result.sha256);
-    // After a successful upload the capture is gone (README), and the API's delete is idempotent (4.6).
+    // A composite made from the capture deletes it once uploaded (README); one made from Recall's parts
+    // leaves it to the API's delete (4.6), which is idempotent and leaves nothing held either way.
+    expect(await client.captureStatus(BOOKING, null)).toMatchObject({ ok: true, value: { held: content === 'composite_360' } });
+    expect(await client.deleteCapture(BOOKING, null)).toEqual({ ok: true, value: null });
     expect(await client.captureStatus(BOOKING, null)).toMatchObject({ ok: true, value: { held: false } });
     expect(await client.deleteCapture(BOOKING, null)).toEqual({ ok: true, value: null });
 
@@ -656,12 +703,18 @@ describe.skipIf(!ENABLED)('M044 B5 rehearsal: the real watcher process against t
   it('every request the watcher made was accepted, and no log line carries an id, a secret or a URL', () => {
     const watcherCalls = calls.filter((c) => c.route !== '/intervention');
     // eslint-disable-next-line no-console
-    console.log(`\nrehearsal status codes (route, status x count):\n${table()}\n`);
-    // eslint-disable-next-line no-console
     console.log(`post-call answers: ${JSON.stringify(postcallAnswers.map((a) => ({ inputs: a.label, ...a.status.result, error: a.status.error })))}\n`
       + `compose answer: ${JSON.stringify(composeAnswer && { ...composeAnswer.result, parts: composeAnswer.result?.parts.length, sha256: undefined })}`);
     const bad = watcherCalls.filter(unexpected).map((c) => ({ route: c.route, status: c.status, answer: c.answer, epoch: c.body.epoch, job: c.body.job_id, lease: c.leaseEpoch }));
     expect(bad).toEqual([]);
+    // R36: no still request is ever answered 404, and none is made for a detection answered stills false.
+    const stillCalls = watcherCalls.filter((c) => c.route === '/flags/still-url' || c.route === '/flags/still-done');
+    expect(stillCalls.filter((c) => c.status === 404)).toEqual([]);
+    const noStills = new Set(watcherCalls
+      .filter((c) => c.route === '/flags' && (c.answer as { stills?: unknown } | null)?.stills === false)
+      .map((c) => c.body.detection_id));
+    expect(noStills.size, 'the run covers at least one detection answered stills false').toBeGreaterThan(0);
+    expect(stillCalls.filter((c) => noStills.has(c.body.detection_id)).map((c) => c.route)).toEqual([]);
     for (const route of ['/bind', '/candidate-map', '/flags', '/flags/end', '/flags/after-check', '/flags/still-url', '/flags/still-done', '/health', '/live']) {
       expect(watcherCalls.some((c) => c.route === route && c.status === 200), route).toBe(true);
     }
