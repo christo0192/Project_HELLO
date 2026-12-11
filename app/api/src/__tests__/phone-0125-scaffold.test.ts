@@ -258,7 +258,13 @@ describe(`${N} §2 — room_name stamp`, () => {
         triggers.add(m[1]);
       }
     }
-    expect([...triggers].sort()).toEqual(['trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name']);
+    // 0188 (M045 S9) adds the three Candidates list read model marks. They only mark a candidate
+    // dirty for the list, never change the attempt row or fail the write, and their UPDATE clause
+    // does not watch room_name, so the backfill premise above still holds.
+    expect([...triggers].sort()).toEqual([
+      'trg_candidate_list_dirty_del', 'trg_candidate_list_dirty_ins', 'trg_candidate_list_dirty_upd',
+      'trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name',
+    ]);
   });
 });
 
