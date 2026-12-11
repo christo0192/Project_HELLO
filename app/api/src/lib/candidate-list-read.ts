@@ -52,7 +52,7 @@ export const LIST_ROW_KEYS = [
   'id', 'name', 'email', 'phone_e164', 'phone_valid', 'skills', 'experience_years', 'status', 'role_id',
   'created_at', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type', 'ashby_job_status',
   'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at', 'review_state',
-  'reviewed_at', 'reviewed_by',
+  'reviewed_at', 'reviewed_by', 'rubric',
 ] as const;
 
 export type ListRow = Record<(typeof LIST_ROW_KEYS)[number], unknown>;
@@ -94,10 +94,10 @@ const INVALID_CODES = new Set(['22023', '22P02']);
 /**
  * One row in the legacy key order, with the role's redactions applied once more.
  *
- * A server row NEVER carries `rubric` (the legacy list's 0183 ratings), not even as null: the read
- * model holds no ratings, and on the web an absent field means "ratings unavailable" (no rubric
- * filter), while null would mean "this candidate has no rating". Only LIST_ROW_KEYS are copied, so a
- * field the SQL might add is dropped here.
+ * Every server row carries `rubric` (0194), as the legacy list does when its ratings read succeeds:
+ * the ratings object, or null (not a four-level scorecard, or a decision-use block). Never absent: on
+ * the web an absent field means "ratings unavailable". Only LIST_ROW_KEYS are copied, so a field the
+ * SQL might add is dropped here.
  */
 export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole']): ListRow {
   const ordered: Json = {};
@@ -105,6 +105,36 @@ export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole'])
   const row = redactCandidatePhone(ordered, role);
   if (role !== 'admin' && role !== 'interviewer') row.phone_state_reason = null;
   return row as ListRow;
+}
+
+/** The facets' Rubric group (0194): the shape the SQL answers, or null. */
+export interface RubricGroupAnswer {
+  role_id: string;
+  rated_total: number;
+  earlier_version: number;
+  metrics: Array<{ key: string; counts: [number, number, number, number] }>;
+}
+
+/** The group when the request skipped it (`rubric_group=0`): the agent only. */
+export interface RubricGroupSkipped {
+  role_id: string;
+  skipped: true;
+}
+
+function rubricGroupOf(value: unknown): RubricGroupAnswer | RubricGroupSkipped | null {
+  if (!isRecord(value) || typeof value.role_id !== 'string') return null;
+  if (value.skipped === true) return { role_id: value.role_id, skipped: true };
+  return {
+    role_id: value.role_id,
+    rated_total: count(value.rated_total),
+    earlier_version: count(value.earlier_version),
+    metrics: (Array.isArray(value.metrics) ? value.metrics : []).filter(isRecord)
+      .filter((m) => typeof m.key === 'string')
+      .map((m) => {
+        const c = Array.isArray(m.counts) ? m.counts : [];
+        return { key: String(m.key), counts: [count(c[0]), count(c[1]), count(c[2]), count(c[3])] as [number, number, number, number] };
+      }),
+  };
 }
 
 function rowsOf(value: unknown, role: CandidateListPrincipal['appRole']): ListRow[] {
@@ -143,7 +173,20 @@ export interface ReviewNextAnswer {
 }
 
 export interface PickAnswer {
-  candidates: Array<{ id: string; name: string | null; role_id: string | null; status_key: string | null }>;
+  /**
+   * Each candidate with what the booking panel's status line reads (candidateDisplayStatus: status,
+   * phone_state, phone_state_reason, dial_count), so it says "<status> (dialed N)" as on the legacy list.
+   */
+  candidates: Array<{
+    id: string;
+    name: string | null;
+    role_id: string | null;
+    status_key: string | null;
+    status: string | null;
+    phone_state: string | null;
+    phone_state_reason: string | null;
+    dial_count: number | null;
+  }>;
 }
 
 export interface DashboardSummaryAnswer {
@@ -360,8 +403,15 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       }));
     },
 
-    async facets(principal: CandidateListPrincipal, filters: CandidateListFilters, view: CandidateListView): Promise<ReadResult<Json>> {
-      const r = await read('candidate_list_facets', { p_query: buildCandidateListQuery(principal, filters, view) }, ownerOf(principal));
+    async facets(
+      principal: CandidateListPrincipal,
+      filters: CandidateListFilters,
+      view: CandidateListView,
+      opts: { rubricGroup?: boolean } = {},
+    ): Promise<ReadResult<Json>> {
+      const r = await read('candidate_list_facets', {
+        p_query: { ...buildCandidateListQuery(principal, filters, view), rubric_group: opts.rubricGroup ?? true },
+      }, ownerOf(principal));
       return map(r, (data) => {
         const review = isRecord(data.review) ? data.review : {};
         const jobs = isRecord(data.job_state) ? data.job_state : {};
@@ -380,6 +430,7 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           arriving: { count: count(arriving.count), oldest_created_at: asOf(arriving.oldest_created_at) },
           phone_progress_unknown: data.phone_progress_unknown === true,
           phone_searchable: data.phone_searchable === true,
+          rubric: rubricGroupOf(data.rubric),
           search_capped: data.search_capped === true,
           facts_as_of: asOf(data.facts_as_of),
           pending_refresh: count(data.pending_refresh),
@@ -418,6 +469,12 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           name: typeof row.name === 'string' ? row.name : null,
           role_id: typeof row.role_id === 'string' ? row.role_id : null,
           status_key: typeof row.status_key === 'string' ? row.status_key : null,
+          status: typeof row.status === 'string' ? row.status : null,
+          phone_state: typeof row.phone_state === 'string' ? row.phone_state : null,
+          // The list's rule (staff only); the pick is admin-only, so this is belt and braces.
+          phone_state_reason: (principal.appRole === 'admin' || principal.appRole === 'interviewer') && typeof row.phone_state_reason === 'string'
+            ? row.phone_state_reason : null,
+          dial_count: typeof row.dial_count === 'number' && Number.isInteger(row.dial_count) && row.dial_count >= 0 ? row.dial_count : null,
         })),
       }));
     },

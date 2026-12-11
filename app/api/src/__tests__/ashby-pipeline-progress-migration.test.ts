@@ -201,6 +201,9 @@ describe('0138 shape', () => {
       // (ashby_application_progress, ashby_progress_runs and the links included) and one partial index
       // on phone_call_attempts; it changes no table, view, row or function this test pins.
       '0192_m045_work_probe.sql',
+      // 0194_candidate_list_rubric.sql (M045 S10b) adds a rubric column to the list read model, replaces the
+      // list reads and the assessments dirty trigger of 0188; it touches nothing this test pins.
+      '0194_candidate_list_rubric.sql',
     ]);
   });
 

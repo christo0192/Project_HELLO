@@ -1025,6 +1025,20 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0190: PASS — Business impact read model assertions ran against the complete migration chain in supabase-check.'
+# 0194 (M045 S10b): the rubric filter on the server-side Candidates list —
+# the stored rubric column and its writes, the re-scored assessment that
+# is never taken for an unchanged one, the ticks' bounds, the Rubric
+# group, and a scorecard edit read at once with no refresher pass, in one
+# rolled-back transaction. (The page oracle's rubric cases run in the 0191
+# suite above, which this migration's functions answer.)
+# =====================================================================
+log '0194: server-side Candidates list rubric assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-rubric.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0194 server-side Candidates list rubric assertions FAILED.'
+  exit 1
+fi
+log '0194: PASS — server-side Candidates list rubric assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

@@ -101,7 +101,9 @@ export function createCandidateFactsStore(client: SupabaseClient): CandidateFact
       return { token: data.token, claimed_at: data.claimed_at, candidates };
     },
     async apply(claim, version, rows, missing, unchanged) {
-      const data = (await rpc('candidate_list_apply', {
+      // 0194's apply (it stores `rubric`), under a new name: before that migration the call fails and
+      // nothing is written, so these rows can never be stored without their ratings.
+      const data = (await rpc('candidate_list_apply_v2', {
         p_token: claim.token, p_claimed_at: claim.claimed_at, p_version: version, p_rows: rows, p_missing: missing,
         p_unchanged: unchanged,
       })) as Record<string, unknown> | null;

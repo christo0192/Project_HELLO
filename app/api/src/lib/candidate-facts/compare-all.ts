@@ -23,7 +23,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { readJobMappingStatuses, type ListCandidateRow } from '../candidate-list-enrichment.js';
 import type { CandidateFactsStore } from './store.js';
-import { addToTally, compareListRowWithFacts, emptyTally, type ComparisonTally } from './facts.js';
+import { addToTally, compareListRowWithFacts, emptyTally, pendingRefreshOf, type ComparisonTally } from './facts.js';
+import { factsVersion } from './config.js';
 
 export type LegacyEnrich = (
   rows: ListCandidateRow[],
@@ -38,6 +39,8 @@ export interface CompareAllDeps {
   /** The legacy list's candidate columns (routes/candidates.ts `LIST_CANDIDATE_COLUMNS`). */
   candidateColumns: string;
   now?: () => number;
+  /** The facts version a current row has (config.factsVersion()); an older row's mismatch is pending. */
+  version?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -66,6 +69,7 @@ export const COMPARE_ALL_MAX_BATCH = 500;
 
 export async function compareAllCandidates(deps: CompareAllDeps, opts: CompareAllOptions): Promise<CompareAllResult> {
   const now = deps.now ?? Date.now;
+  const version = (deps.version ?? (() => factsVersion()))();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const batchSize = Math.min(Math.max(1, Math.trunc(opts.batchSize)), COMPARE_ALL_MAX_BATCH);
   const started = now();
@@ -103,7 +107,8 @@ export async function compareAllCandidates(deps: CompareAllDeps, opts: CompareAl
       const dirty = await deps.store.readDirty(ids);
       for (const row of legacy.rows) {
         const id = typeof row.id === 'string' ? row.id : '';
-        addToTally(tally, compareListRowWithFacts(row, facts.get(id), { mappingStatus, role: 'admin' }), dirty.has(id));
+        addToTally(tally, compareListRowWithFacts(row, facts.get(id), { mappingStatus, role: 'admin' }),
+          pendingRefreshOf(facts.get(id), dirty.has(id), version));
       }
     }
     offset += rows.length;

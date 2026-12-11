@@ -8,8 +8,8 @@
  * counts only:
  *   candidate_facts_shadow        rows:<n>:missing:<n>:mismatched:<n>:pending:<n>
  *   candidate_facts_shadow_field  <field>:<n>   (one line per field with a mismatch)
- *   candidate_facts_shadow_not_compared <field>:<n>  (a field the facts deliberately do not hold:
- *                                 `rubric`, 0183; listed in facts.ts NOT_COMPARED_FIELDS)
+ *   candidate_facts_shadow_not_compared <field>:<n>  (a field the facts deliberately do not hold,
+ *                                 listed in facts.ts NOT_COMPARED_FIELDS; none since 0194 stores `rubric`)
  *   candidate_facts_shadow_unlisted <field>:<n>  (warn: a list field the comparison does not know)
  * No id, no value. `pending` counts mismatched rows whose candidate is marked dirty (a refresh is
  * due, not a defect). A failed read logs `candidate_facts_shadow` / `read_failed` and nothing else.
@@ -22,7 +22,8 @@ import { supabase } from '../supabase.js';
 import { readJobMappingStatuses } from '../candidate-list-enrichment.js';
 import { loadCandidateFactsConfig } from './config.js';
 import { createCandidateFactsStore, type CandidateFactsStore } from './store.js';
-import { addToTally, compareListRowWithFacts, emptyTally, type ComparisonTally } from './facts.js';
+import { factsVersion } from './config.js';
+import { addToTally, compareListRowWithFacts, emptyTally, pendingRefreshOf, type ComparisonTally } from './facts.js';
 
 const logger = createLogger('candidate-facts');
 
@@ -34,6 +35,7 @@ export async function runShadowComparison(
   rows: ReadonlyArray<Record<string, unknown>>,
   role: string | null | undefined,
   store: CandidateFactsStore = createCandidateFactsStore(supabase as unknown as SupabaseClient),
+  version: number = factsVersion(),
 ): Promise<ComparisonTally | null> {
   try {
     const ids = rows.map((r) => r.id).filter((id): id is string => typeof id === 'string');
@@ -45,7 +47,7 @@ export async function runShadowComparison(
     const tally = emptyTally();
     for (const row of rows) {
       const id = typeof row.id === 'string' ? row.id : '';
-      addToTally(tally, compareListRowWithFacts(row, facts.get(id), { mappingStatus, role }), dirty.has(id));
+      addToTally(tally, compareListRowWithFacts(row, facts.get(id), { mappingStatus, role }), pendingRefreshOf(facts.get(id), dirty.has(id), version));
     }
     logger.info('unknown_event', {
       error_type: 'candidate_facts_shadow',
