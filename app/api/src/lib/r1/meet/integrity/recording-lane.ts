@@ -845,7 +845,13 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
 
   // ── Sweep ───────────────────────────────────────────────────────────────────────────────────────
 
+  /**
+   * Re-drives stale composing rows and running watcher jobs. Only while a watcher is configured (an env
+   * read, review 552 S3): without one no compose or post-call job can be running, so nothing is read.
+   * A composing row's own job ends it (the mixed-file fallback) even if the watcher was removed since.
+   */
   async function sweep(enqueue: (sessionId: string) => Promise<unknown>): Promise<void> {
+    if (!deps.watcher.configured()) return;
     const before = new Date(deps.now() - R1_LANE_REDRIVE_AFTER_MS).toISOString();
     const sessions = new Set<string>();
     try { for (const id of await deps.jobs.staleComposing(before, R1_LANE_SWEEP_BATCH)) sessions.add(id); } catch { /* the next run */ }

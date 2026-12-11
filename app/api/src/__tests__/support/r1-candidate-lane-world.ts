@@ -124,8 +124,8 @@ export function createCandidateLaneWorld(opts: { videoSource?: 'candidate' | 'sp
         offsetAudioConfidence: finish.offsetAudioConfidence, source: finish.source });
       return true;
     },
-    async staleRunning() { return [...new Set(jobs.filter((j) => j.status === 'running').map((j) => j.sessionId))]; },
-    async staleComposing() { return [...w.rows.values()].filter((r) => r.status === 'composing').map((r) => String(r.session_id)); },
+    async staleRunning() { storeCalls.push('staleRunning'); return [...new Set(jobs.filter((j) => j.status === 'running').map((j) => j.sessionId))]; },
+    async staleComposing() { storeCalls.push('staleComposing'); return [...w.rows.values()].filter((r) => r.status === 'composing').map((r) => String(r.session_id)); },
     async sessionFlags(sessionId) { return flags.filter((f) => sessionId === SESSION).map((f) => ({ ...f })); },
     async linkPostCall(flagId, detectionId) {
       const f = flags.find((x) => x.id === flagId);

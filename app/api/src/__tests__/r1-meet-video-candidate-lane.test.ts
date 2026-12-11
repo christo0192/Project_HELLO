@@ -691,5 +691,17 @@ describe('the sweep', () => {
     const enqueued: string[] = [];
     await sweepR1MeetVideos(w.deps, async (id) => { enqueued.push(id); });
     expect(enqueued).toEqual([SESSION]);
+    expect(w.storeCalls.filter((c) => c.startsWith('stale'))).toEqual(['staleComposing', 'staleRunning']);
+  });
+
+  it('no watcher configured (every switch off, review 552 S3): the lane\'s sweep reads nothing', async () => {
+    const w = createCandidateLaneWorld();
+    w.watcher.configured = false;
+    for (const name of Object.keys(w.env)) if (name.startsWith('R1_WATCH_') || name.startsWith('R1_MEET_')) delete w.env[name];
+    const enqueued: string[] = [];
+    await sweepR1MeetVideos(w.deps, async (id) => { enqueued.push(id); });
+    expect(w.storeCalls).toEqual([]);
+    // Only today's own sweep work (the awaiting row) is re-enqueued.
+    expect(enqueued).toEqual([SESSION]);
   });
 });
