@@ -163,6 +163,9 @@ describe('0138 shape', () => {
       // (mode = 'backfill' and finished_at is null) and one on job_queue; no column, row or function
       // of these tables changes.
       '0181_m045_reap_and_backfill_indexes.sql',
+      // 0184_m045_funnel_rollup_diff.sql (M045 S6) adds refresh_funnel_rollup_diff and its job-table
+      // helper, which write only the funnel roll-up tables; it touches nothing this test pins.
+      '0184_m045_funnel_rollup_diff.sql',
     ]);
   });
 

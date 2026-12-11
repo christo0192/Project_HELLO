@@ -110,6 +110,8 @@
         "RECORDING_JOB_REAP_MS": { "requiredInProduction": false, "secret": false },
         "RECORDING_JOB_REAP_AGE_SEC": { "requiredInProduction": false, "secret": false },
         "RECORDING_JOB_REAP_LIMIT": { "requiredInProduction": false, "secret": false },
+        "FUNNEL_ROLLUP_MODE": { "requiredInProduction": false, "secret": false },
+        "FUNNEL_FRESH_MS": { "requiredInProduction": false, "secret": false },
         "WORKER_ORCHESTRATION": { "requiredInProduction": false, "secret": false },
         "FLY_API_TOKEN": { "requiredInProduction": false, "secret": true, "external": true },
         "FLY_API_BASE_URL": { "requiredInProduction": false, "secret": false },

@@ -62,4 +62,38 @@ describe('createFunnelRuntime', () => {
     const handle = createFunnelRuntime({ config: ENABLED, client })!;
     await expect(handle.tickOnce()).resolves.toBe(false);
   });
+
+  // M045 S6. The default above (no mode) is `rebuild`, today's call exactly.
+  describe('FUNNEL_ROLLUP_MODE=diff', () => {
+    const DIFF: FunnelRuntimeConfig = { ...ENABLED, mode: 'diff' };
+
+    it('keeps the one loop and its configured interval', () => {
+      const { client } = clientReturning({ data: { status: 'ok', rows: 1, changed: 0 } });
+      const handle = createFunnelRuntime({ config: DIFF, client })!;
+      expect(handle.loopIntervalsMs).toEqual({ 'funnel-rollup-refresh': 900_000 });
+    });
+
+    it('calls refresh_funnel_rollup_diff with the window, and reports work only when a row changed', async () => {
+      const { client, rpc } = clientReturning({ data: { status: 'ok', rows: 4, changed: 3 } });
+      const handle = createFunnelRuntime({ config: { ...DIFF, windowDays: 14 }, client })!;
+      await expect(handle.tickOnce()).resolves.toBe(true);
+      expect(rpc).toHaveBeenCalledWith('refresh_funnel_rollup_diff', { p_window_days: 14 });
+      expect(rpc).not.toHaveBeenCalledWith('refresh_funnel_rollup', expect.anything());
+    });
+
+    it('an unchanged pass is no work', async () => {
+      const { client } = clientReturning({ data: { status: 'ok', rows: 4, changed: 0 } });
+      await expect(createFunnelRuntime({ config: DIFF, client })!.tickOnce()).resolves.toBe(false);
+    });
+
+    it('busy, an error and a throw are no work and never throw', async () => {
+      for (const result of [{ data: { status: 'busy' } }, { error: { message: 'boom' } }]) {
+        const { client } = clientReturning(result);
+        await expect(createFunnelRuntime({ config: DIFF, client })!.tickOnce()).resolves.toBe(false);
+      }
+      const rpc = vi.fn().mockRejectedValue(new Error('network'));
+      const client = { rpc } as unknown as SupabaseClient;
+      await expect(createFunnelRuntime({ config: DIFF, client })!.tickOnce()).resolves.toBe(false);
+    });
+  });
 });
