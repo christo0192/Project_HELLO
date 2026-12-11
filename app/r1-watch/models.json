@@ -1,0 +1,151 @@
+{
+  "note": "Model files fetched at image build time (and by CI) by tools/fetch_models.py; each is checked against its sha256 and byte size. The two speaker models have no official ONNX file: tools/export_voice_models.py fetches the checksummed sources listed under 'exports' and exports them in a Docker build stage and in CI, failing unless the exported graph plus the watcher's numpy front end matches the original PyTorch model. Nothing here is committed as a binary.",
+  "models": [
+    {
+      "file": "face_landmarker.task",
+      "engine": "pb_face",
+      "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+      "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+      "bytes": 3758596,
+      "licence": "Apache-2.0 (Google MediaPipe Face Landmarker model card)",
+      "source": "https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker"
+    },
+    {
+      "file": "blaze_face_short_range.tflite",
+      "engine": "pb_face",
+      "url": "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+      "sha256": "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
+      "bytes": 229746,
+      "licence": "Apache-2.0 (Google MediaPipe BlazeFace short-range model card)",
+      "source": "https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector"
+    },
+    {
+      "file": "silero_vad.onnx",
+      "engine": "pb_vad",
+      "url": "https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx",
+      "sha256": "2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f",
+      "bytes": 2327524,
+      "licence": "MIT (snakers4/silero-vad repository LICENSE, tag v5.1.2)",
+      "source": "https://github.com/snakers4/silero-vad/tree/v5.1.2"
+    },
+    {
+      "file": "glintr100.onnx",
+      "engine": "pb_identity_face",
+      "url": "https://huggingface.co/fal/AuraFace-v1/resolve/af6d057c9b0ec4071d4c49c80e3539258798b609/glintr100.onnx",
+      "sha256": "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60",
+      "bytes": 260694151,
+      "licence": "Apache-2.0 (fal/AuraFace-v1 model card and LICENSE.md at revision af6d057c). Only this recognition file is used; the repository's detector, landmark and gender-age files are not fetched.",
+      "source": "https://huggingface.co/fal/AuraFace-v1/tree/af6d057c9b0ec4071d4c49c80e3539258798b609"
+    }
+  ],
+  "exports": [
+    {
+      "engine": "ecapa",
+      "outputs": [
+        "voice_ecapa.onnx",
+        "voice_ecapa.json"
+      ],
+      "model": "speechbrain/spkrec-ecapa-voxceleb (ECAPA-TDNN, C=1024, 192-d)",
+      "licence": "Apache-2.0 (speechbrain/spkrec-ecapa-voxceleb model card at revision 0f99f2d0; SpeechBrain code Apache-2.0). Trained on VoxCeleb 1+2 (CC BY 4.0 dataset).",
+      "source": "https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb/tree/0f99f2d0ebe89ac095bcc5903c4dd8f72b367286",
+      "sources": [
+        {
+          "file": "embedding_model.ckpt",
+          "url": "https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb/resolve/0f99f2d0ebe89ac095bcc5903c4dd8f72b367286/embedding_model.ckpt",
+          "sha256": "0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2",
+          "bytes": 83316686
+        }
+      ]
+    },
+    {
+      "engine": "redimnet2",
+      "outputs": [
+        "voice_redimnet2.onnx",
+        "voice_redimnet2.json"
+      ],
+      "model": "ReDimNet2 b3, VoxCeleb2-dev, large-margin fine-tuned (b3-vox2-lm, 192-d)",
+      "licence": "MIT (PalabraAI/redimnet2 LICENSE at commit c5bbe0b7, which the README applies to the project; the weights are release assets of the same repository with no separate licence). Trained on VoxCeleb2-dev only (CC BY 4.0 dataset); the VoxBlink2 / CN-Celeb variants are NOT used.",
+      "source": "https://github.com/PalabraAI/redimnet2/tree/c5bbe0b76e37df698c403f8844e41304ceab6307",
+      "sources": [
+        {
+          "file": "weights/b3-vox2-lm.pt",
+          "url": "https://github.com/PalabraAI/redimnet2/releases/download/v1.0.0/b3-vox2-lm.pt",
+          "sha256": "02d14efdc184573873b5c3f62bea847fcdb6919fbba19a8da7af7c1ba36b76a2",
+          "bytes": 17929528
+        },
+        {
+          "file": "redimnet2_src/redimnet2/__init__.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/__init__.py",
+          "sha256": "a1035c35f9707dfc1b943252b2627e367c92eb2ace06bbdb1a0e39000494753b",
+          "bytes": 1710
+        },
+        {
+          "file": "redimnet2_src/redimnet2/redimnet2.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/redimnet2.py",
+          "sha256": "3b6bb2b9e8a5766d1286ea18b76f94cfacdd6e895cf4b996efbaf5c5f146dc5b",
+          "bytes": 18673
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/attention.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/attention.py",
+          "sha256": "979627de7cb100102ab02b40d97c5d4a6c26db3f386220c873bb887937de7e21",
+          "bytes": 15397
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/blocks.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/blocks.py",
+          "sha256": "27d7b3dd4f184b28a33232d9877e33492ba2b3ab9ab5140b5157310dfb74f872",
+          "bytes": 12825
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/convnext.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/convnext.py",
+          "sha256": "0d82c2c448e5dcaed5311462b5a6f694126b56ed6d8f7dfa99bcf73469a7445d",
+          "bytes": 4552
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/features.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/features.py",
+          "sha256": "5ef8dfb33c3330bddb3c65f693bfe0df597056a287ced99450550e4f5ba34979",
+          "bytes": 5503
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/features_tf.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/features_tf.py",
+          "sha256": "cef93647e5a4241c76dd00328200dc2fa5bf428b168f75d23284697a27983498",
+          "bytes": 17553
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/layernorm.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/layernorm.py",
+          "sha256": "23900399027f6cae34b260e5778e076e0942ef886204b401221fe7c0c21bcabc",
+          "bytes": 2833
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/poolings.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/poolings.py",
+          "sha256": "f03849e5944e9fa6a7392b60cf3722e3e537a3e5cfd2988bd992c92ffc39a6a6",
+          "bytes": 11893
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/redim_structural.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/redim_structural.py",
+          "sha256": "93bae419bfdf11868c9e52dfb95578762b9c0a81e27a32ce930adcaefe457738",
+          "bytes": 3306
+        },
+        {
+          "file": "redimnet2_src/redimnet2/layers/resblocks.py",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/redimnet2/layers/resblocks.py",
+          "sha256": "f79fbc2c7a6d88e9aa5efc4f5764ad137eafe1f5481b33ff7ed8811ee6a80778",
+          "bytes": 3965
+        },
+        {
+          "file": "redimnet2_src/LICENSE",
+          "url": "https://raw.githubusercontent.com/PalabraAI/redimnet2/c5bbe0b76e37df698c403f8844e41304ceab6307/LICENSE",
+          "sha256": "3d5a4bf9936a7d09dd770588c0d7cb116fc16916a0310d71fb1fff5d64562101",
+          "bytes": 1067
+        }
+      ]
+    }
+  ]
+}

@@ -104,6 +104,11 @@ export interface ReviewCue {
   sec: number | null;
   row: number | null;
   nonce: number;
+  /**
+   * M044: play from `sec` itself once this tab is on screen ("Play from" on an integrity observation).
+   * Without it a cue with no row only moves the position, as an address does.
+   */
+  play?: boolean;
 }
 
 export interface RecordingPanelProps {
@@ -128,6 +133,11 @@ export interface RecordingPanelProps {
   mayAddNotes: boolean;
   /** Which of Transcript and Notes is open. */
   sideTab: string;
+  /**
+   * M044: the `turn_index` of every integrity line and held reply in this attempt, from the integrity
+   * read (staff only). The transcript labels them "Integrity check"; empty labels nothing.
+   */
+  integrityTurns?: ReadonlySet<number>;
   onSideTab: (id: string) => void;
   noteKeeper: NoteKeeper;
   onNeedRefresh: () => void;
@@ -195,6 +205,7 @@ export function RecordingPanel({
   onSideTab,
   noteKeeper,
   onNeedRefresh,
+  integrityTurns,
 }: RecordingPanelProps) {
   const summary = attempt.recording;
   const copy = r1RecordingStateCopy(summary);
@@ -347,12 +358,15 @@ export function RecordingPanel({
   const focusOnPlayRef = useRef(false);
   // A quote pressed on Overview plays its turn, once this tab is the one on screen. An address does not.
   const playCueRef = useRef<number | null>(null);
+  // "Play from" on an integrity observation plays from its own position, which no turn has to hold.
+  const playSecRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (!cue || cueNonce === null || openedCueRef.current === cueNonce) return;
     openedCueRef.current = cueNonce;
     openCue(cue.sec, cue.row);
     focusOnPlayRef.current = cueNonce > 0;
     playCueRef.current = cueNonce > 0 && playable ? cue.row : null;
+    playSecRef.current = cueNonce > 0 && playable && cue.play === true && cue.row === null ? cue.sec : null;
   }, [cue, cueNonce, openCue, playable]);
 
   const tabPressRef = useRef(tabPress);
@@ -396,6 +410,14 @@ export function RecordingPanel({
     playCueRef.current = null;
     playRow(row);
   }, [active, cueNonce, playRow]);
+
+  useEffect(() => {
+    if (!active || playSecRef.current === null) return;
+    const sec = playSecRef.current;
+    playSecRef.current = null;
+    heldStartRef.current = null;
+    playerRef.current?.playFrom(sec);
+  }, [active, cueNonce]);
 
   // Space from anywhere on the page, only while this tab is the one on screen.
   useSpaceToggle(active && playable, toggle);
@@ -683,6 +705,7 @@ export function RecordingPanel({
               panel: (
                 <ReviewTranscript
                   turns={turns}
+                  integrityTurns={integrityTurns}
                   activeRow={activeRow}
                   onSeek={playRow}
                   visible={active && sideTab === 'transcript'}

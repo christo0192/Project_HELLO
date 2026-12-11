@@ -167,6 +167,8 @@ export const MONO_ALLOWED = [
   'src/components/r1-review/PlayerControls.tsx',
   'src/components/r1-review/ReviewNotes.tsx',
   'src/components/r1-review/ReviewTranscript.tsx',
+  // M044: the position in the recording that an integrity observation plays from.
+  'src/components/r1-review/IntegrityFlagCard.tsx',
 ];
 /** A hard-stop gradient is the only way to paint a WebKit range fill. */
 export const GRADIENT_ALLOWED = ['src/components/design/Slider.tsx'];

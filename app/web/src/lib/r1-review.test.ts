@@ -95,6 +95,13 @@ describe('reading the address', () => {
     expect(reviewTabFrom('recording')).toBe('recording');
   });
 
+  it('reads the staff-only Integrity tab for staff only (M044)', () => {
+    expect(reviewTabFrom('integrity', true)).toBe('integrity');
+    expect(reviewTabFrom('integrity', false)).toBe('overview');
+    expect(reviewTabFrom('integrity')).toBe('overview');
+    expect(reviewTabFrom('recording', true)).toBe('recording');
+  });
+
   it('reads a position, and refuses anything that is not one', () => {
     expect(cueSecFrom('312.7')).toBe(312.7);
     expect(cueSecFrom('0')).toBe(0);

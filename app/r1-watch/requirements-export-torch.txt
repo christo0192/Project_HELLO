@@ -1,0 +1,14 @@
+# PyTorch CPU builds for the one-time speaker-model export (requirements-export.txt says how).
+# Installed FIRST, with --no-deps and --index-url https://download.pytorch.org/whl/cpu only; their
+# dependencies are pinned and hashed in requirements-export.txt and come from PyPI.
+# Hash-pinned (task B4): every line carries the sha256 of each official CPython 3.12 wheel of
+# the pinned version (every platform, so a developer machine installs too); pip runs in
+# --require-hashes mode in the image and in CI.
+torch==2.9.1+cpu \
+    --hash=sha256:1abe31f14b560c1f062699e966cb08ef5b67518a1cfac2d8547a3dbcd8387b06 \
+    --hash=sha256:3bf9b442a51a2948e41216a76d7ab00f0694cfcaaa51b6f9bcab57b7f89843e6 \
+    --hash=sha256:7417d8c565f219d3455654cb431c6d892a3eb40246055e14d645422de13b9ea1 \
+    --hash=sha256:a4e06b4f441675d26b462123c8a83e77c55f1ec8ebc081203be2db1ea8054add
+torchaudio==2.9.1+cpu \
+    --hash=sha256:43cf20a2965cf081945c91d2dc8844377e5e3f1b172c0d0c18399ca3ecf1f899 \
+    --hash=sha256:53dd3155b794019e8de2dc49d044f410e6bce081d23a0e6548c156f37dfc9d0d

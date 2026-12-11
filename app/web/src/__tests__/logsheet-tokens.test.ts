@@ -952,6 +952,8 @@ describe('type', () => {
   it('allows Plex Mono only where a position in a recording is printed', () => {
     const users = sourceFiles().filter((rel) => /\bfont-mono\b/.test(stripJsComments(read(rel))));
     expect(users.sort()).toEqual([
+      // M044: an integrity observation's place in the recording.
+      'src/components/r1-review/IntegrityFlagCard.tsx',
       'src/components/r1-review/OverviewPanel.tsx',
       'src/components/r1-review/PlayerControls.tsx',
       'src/components/r1-review/ReviewNotes.tsx',
