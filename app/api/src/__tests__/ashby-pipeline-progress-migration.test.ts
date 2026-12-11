@@ -163,6 +163,8 @@ describe('0138 shape', () => {
       // (mode = 'backfill' and finished_at is null) and one on job_queue; no column, row or function
       // of these tables changes.
       '0181_m045_reap_and_backfill_indexes.sql',
+      // 0186_m045_phone_due_read.sql (M045 S5a) adds three read-only phone due functions; no table, row or function of these tables changes.
+      '0186_m045_phone_due_read.sql',
     ]);
   });
 
