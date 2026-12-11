@@ -115,3 +115,50 @@ def test_c1_reopening_a_booking_whose_capture_is_still_open_returns(tmp_path: An
     new.write(101, "webcam", 2_000, fake_video_payload(key=True))
     new.close()
     assert (tmp_path / "cap" / folder_name(BOOKING) / "sessions.jsonl").read_text(encoding="utf-8").count("\n") == 1
+
+
+# ── M2: a replayed signed upgrade never reaches bind ──────────────────────────
+
+
+def test_m2_replay_guard_unit() -> None:
+    from r1_watch.security import ReplayGuard
+
+    now = [0.0]
+    guard = ReplayGuard(ttl_s=600, max_entries=4, clock=lambda: now[0])
+    assert guard.check("msg_a", 100, "b1") is None
+    assert guard.check("msg_a", 100, "b1") == "replayed"  # the exact signed pair
+    assert guard.check("msg_a", 100, "b2") == "replayed"
+    assert guard.check("msg_a", 101, "b2") == "id_other_booking"  # the id is bound to its booking
+    assert guard.check("msg_a", 101, "b1") is None  # a sender's retry: new timestamp, same booking
+    now[0] = 601.0  # past the window (the signature check refuses such a timestamp anyway)
+    assert guard.check("msg_a", 100, "b2") is None
+    for i in range(50):  # bounded whatever arrives
+        guard.check(f"msg_{i}", i, "b1")
+    assert len(guard) <= 4
+
+
+def test_m2_a_replayed_upgrade_is_refused_before_bind() -> None:
+    async def body() -> None:
+        async with world() as w:
+            watcher, url, log = await w.add_watcher()
+            assert w.http is not None
+            headers = signed_headers(TEST_SECRET)
+            first = await w.http.ws_connect(ws_url(url), headers=headers)
+            await until(lambda: w.api.epochs.get(BOOKING) == 1)
+            for booking in (BOOKING, "1b2c3d4e-5f60-4b7c-8d9e-0f1a2b3c4d5e"):
+                try:
+                    async with w.http.ws_connect(ws_url(url, booking), headers=headers):
+                        raise AssertionError("a replayed upgrade was accepted")
+                except aiohttp.WSServerHandshakeError as err:
+                    assert err.status == 401
+            # the replay did not spend an epoch nor supersede the real socket
+            assert [p for p in w.api.paths() if p == "/bind"] == ["/bind"]
+            assert not first.closed and watcher.sockets[BOOKING].epoch == 1
+            assert '"reason":"replayed"' in log.getvalue()
+            await first.close()
+
+    run_plain(body())
+
+
+def run_plain(coro: Any) -> None:
+    asyncio.run(coro)

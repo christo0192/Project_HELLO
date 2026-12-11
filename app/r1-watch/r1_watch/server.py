@@ -41,7 +41,7 @@ from .engines import EngineSet
 from .jobs import JobRegistry
 from .log import StructuredLogger
 from .pipeline import PipelineDeps
-from .security import FailureLimiter, bearer_ok
+from .security import FailureLimiter, ReplayGuard, bearer_ok
 from .session import LiveSession
 from .signature import SIGNATURE_HEADER_NAMES, headers_from_multidict, verify
 
@@ -132,6 +132,7 @@ class Watcher:
         self._wall = wall_ms
         self._clock = clock
         self.limiter = limiter or FailureLimiter(clock=clock)
+        self.replays = ReplayGuard(clock=clock)
         self.lifecycle = lifecycle or Lifecycle(settings.idle_exit_s, settings.live_unreadable_exit_s, clock=clock)
         self.capture = capture
         self.sockets: dict[str, _Socket] = {}
@@ -362,6 +363,12 @@ class Watcher:
             self.limiter.record_failure(ip)
             self.log.warn("r1_watch_sig_reject", reason="bad_booking_path")
             return web.json_response({"error": "not_found"}, status=404)
+        # M2: a replayed signed upgrade (or its id used for another booking) never reaches bind
+        replay = self.replays.check(str(result.webhook_id), int(result.timestamp_sec or 0), booking_id)
+        if replay is not None:
+            self.limiter.record_failure(ip)
+            self.log.warn("r1_watch_sig_reject", reason=replay)
+            return web.Response(status=401)
         if self.shutting_down:
             return web.Response(status=503, headers={"Retry-After": "3"})
         if not self.engines.ready:

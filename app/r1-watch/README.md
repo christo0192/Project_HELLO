@@ -15,7 +15,10 @@ the voice worker). It writes nothing itself: only the API writes data, through i
    is accepted only after, in this order: the per-IP failed-upgrade limit, Recall's signature
    (`webhook-id/-timestamp/-signature`, HMAC-SHA256 with `RECALL_WEBHOOK_SECRET` over an empty
    payload, +-5 minutes; a port of `app/api/src/integrations/recall/webhook-verify.ts`), a
-   lowercase-UUID booking id, engines ready, capacity (12 sockets) and `POST /bind` with
+   lowercase-UUID booking id, the replay guard (task B4, M2: the exact signed `webhook-id` +
+   `webhook-timestamp` pair is accepted once, and a `webhook-id` only for the booking it first
+   came with; 10 min memory, at most 8192 entries; refusals are `401` with the log reason
+   `replayed` / `id_other_booking`), engines ready, capacity (12 sockets) and `POST /bind` with
    `new_socket: true` (the API's epoch fence). Every message must carry the bound `data.bot.id`.
 2. A worker thread per call runs the pipeline: H.264 decode per participant stream (PyAV, from the
    first IDR, errors and gaps counted, one latest-frame slot), face analysis at 2 frames a second

@@ -1,4 +1,5 @@
-"""Bearer checks and the per-IP limiter for failed websocket upgrades (design 1.6, contracts 3/4)."""
+"""Bearer checks, the per-IP limiter for failed websocket upgrades and the upgrade replay guard
+(design 1.6, contracts 3/4)."""
 
 from __future__ import annotations
 
@@ -78,3 +79,59 @@ class FailureLimiter:
 
     def __len__(self) -> int:
         return len(self._failures)
+
+
+class ReplayGuard:
+    """Refuses a replayed Recall upgrade (task B4, review M2).
+
+    Recall signs ``<webhook-id>.<webhook-timestamp>.`` plus an EMPTY body for the websocket upgrade,
+    so the signature names no booking and could be replayed within the +-5 min window, against the
+    same booking (a replay would supersede the real socket) or another one. Two checks, both before
+    bind:
+
+    - the exact signed pair (``webhook-id``, ``webhook-timestamp``) is accepted once: a replay of a
+      captured upgrade is refused (``replayed``). A genuine reconnect is a new signed request with a
+      new timestamp, so it passes even if a sender reused the message id for its retries;
+    - a ``webhook-id`` is bound to the first booking it was used for: the same id for another booking
+      is refused (``id_other_booking``).
+
+    Entries live ``ttl_s`` (10 min, twice the signature window) and at most ``max_entries`` are kept
+    (oldest forgotten first), so memory is bounded whatever arrives. One guard per machine: a replay
+    sent to the other machine is refused there by its own epoch fence only (the API's bind).
+    """
+
+    def __init__(self, *, ttl_s: float = 600.0, max_entries: int = 8192, clock: Callable[[], float] = time.monotonic) -> None:
+        self._ttl = ttl_s
+        self._max = max_entries
+        self._clock = clock
+        self._pairs: OrderedDict[tuple[str, int], float] = OrderedDict()
+        self._ids: OrderedDict[str, tuple[str, float]] = OrderedDict()
+
+    def _purge(self, now: float) -> None:
+        for table in (self._pairs, self._ids):
+            while table:
+                key, value = next(iter(table.items()))
+                expiry = value if isinstance(value, float) else value[1]
+                if expiry > now and len(table) <= self._max:
+                    break
+                table.popitem(last=False)
+
+    def check(self, webhook_id: str, timestamp: int, booking_id: str) -> str | None:
+        """None when the upgrade is fresh (and remember it), else the closed word for the refusal."""
+        now = self._clock()
+        self._purge(now)
+        pair = (webhook_id, int(timestamp))
+        if pair in self._pairs:
+            return "replayed"
+        seen = self._ids.get(webhook_id)
+        if seen is not None and seen[0] != booking_id:
+            return "id_other_booking"
+        expiry = now + self._ttl
+        self._pairs[pair] = expiry
+        self._ids.pop(webhook_id, None)
+        self._ids[webhook_id] = (booking_id, expiry)
+        self._purge(now)
+        return None
+
+    def __len__(self) -> int:
+        return len(self._pairs)
