@@ -334,7 +334,10 @@ export function createFakeIntegrity(): FakeIntegrity {
       if (current === undefined || input.epoch > current.epoch) return 'stale_epoch';
       const key = `${input.bookingId}:${input.epoch}`;
       const row = fake.health.get(key) ?? { status: 'bound', reports: 0 };
-      Object.assign(row, input.fields, { reports: (row.reports as number) + 1, session_id: input.sessionId });
+      // 0176 (contracts 1.6 R30): the row keeps the maximum loop_lag_max_ms.
+      const { loop_lag_max_ms: lag, ...fields } = input.fields;
+      Object.assign(row, fields, { reports: (row.reports as number) + 1, session_id: input.sessionId });
+      if (typeof lag === 'number' && (typeof row.loop_lag_max_ms !== 'number' || row.loop_lag_max_ms < lag)) row.loop_lag_max_ms = lag;
       fake.health.set(key, row);
       return 'ok';
     },

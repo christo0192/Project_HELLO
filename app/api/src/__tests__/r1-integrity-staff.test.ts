@@ -266,6 +266,9 @@ describe('9.1 the read: the exact shape', () => {
           stored_height: 720,
           // The API's own record of the bot wins over the watcher's report.
           prewake: 'failed',
+          // Contracts 1.6 R30: neither epoch row carries them (never sent).
+          loop_lag_max_ms: null,
+          task_failures: null,
         },
         flags: [
           {
@@ -369,7 +372,7 @@ describe('9.1 the read: the exact shape', () => {
         status: 'never_connected', call_s: 1440, live_watched_s: 0,
         post_call: 'pending', post_call_video_s: null, post_call_audio_s: null,
         face_enrol: null, voice_enrol: null, cam_src_height_p50: null, share_src_height_p50: null,
-        stored_height: 720, prewake: 'failed',
+        stored_height: 720, prewake: 'failed', loop_lag_max_ms: null, task_failures: null,
       },
       flags: [],
       integrity_turn_indexes: [],
@@ -380,6 +383,23 @@ describe('9.1 the read: the exact shape', () => {
     // No booking holds the attempt and no bot: nothing to show.
     data.bookings = [];
     expect((await request(app(admin)).get(READ)).body.attempts).toEqual([]);
+  });
+
+  it('contracts 1.6 R30: loop_lag_max_ms is the maximum and task_failures the sum across the epoch rows; null when never sent', async () => {
+    const withFields = (i: number, fields: Record<string, number | null>) => {
+      data.health[i] = { ...data.health[i]!, fields: { ...data.health[i]!.fields, ...fields } };
+    };
+    withFields(0, { loop_lag_max_ms: 850, task_failures: 1 });
+    withFields(1, { loop_lag_max_ms: 120, task_failures: 2 });
+    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ loop_lag_max_ms: 850, task_failures: 3 });
+    // Only one row sent them: that row's values; a row without them does not count as zero.
+    withFields(1, { loop_lag_max_ms: null, task_failures: null });
+    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ loop_lag_max_ms: 850, task_failures: 1 });
+    // A zero is a value, not "never sent".
+    withFields(0, { loop_lag_max_ms: 0, task_failures: 0 });
+    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ loop_lag_max_ms: 0, task_failures: 0 });
+    withFields(0, { loop_lag_max_ms: null, task_failures: null });
+    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ loop_lag_max_ms: null, task_failures: null });
   });
 
   it('never_connected also when only a post-call pass ran (the booking from its job): verified with its covered seconds', async () => {

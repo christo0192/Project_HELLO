@@ -790,11 +790,14 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
         await run(db.from('r1_integrity_health').select('reports').eq('booking_id', input.bookingId).eq('epoch', input.epoch).limit(1)),
       );
       const reports = Math.min((intOrNull(current[0]?.reports) ?? 1) + 1, 100000);
+      // Contracts 1.6 R30: loop_lag_max_ms is the worst lag of each report's window, so the row keeps the
+      // maximum: it is left out of the plain update and raised by a conditional one (never lowered).
+      const { loop_lag_max_ms: lagMax, ...fields } = input.fields;
       ok(
         await run(
           db.from('r1_integrity_health')
             .update({
-              ...input.fields,
+              ...fields,
               ...(input.sessionId === null ? {} : { session_id: input.sessionId }),
               reports,
               updated_at: input.nowIso,
@@ -802,6 +805,16 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
             .eq('booking_id', input.bookingId).eq('epoch', input.epoch),
         ),
       );
+      if (typeof lagMax === 'number' && Number.isSafeInteger(lagMax) && lagMax >= 0) {
+        ok(
+          await run(
+            db.from('r1_integrity_health')
+              .update({ loop_lag_max_ms: lagMax })
+              .eq('booking_id', input.bookingId).eq('epoch', input.epoch)
+              .or(`loop_lag_max_ms.is.null,loop_lag_max_ms.lt.${lagMax}`),
+          ),
+        );
+      }
       return 'ok';
     },
   };

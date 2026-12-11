@@ -199,6 +199,9 @@ export const R1_INTEGRITY_HEALTH_COUNTERS = Object.freeze([
   'share_src_height_p50', 'share_src_height_max',
   // Contracts 1.5 R24 (0174): the watcher's vision-AI use.
   'vlm_calls', 'vlm_fallbacks',
+  // Contracts 1.6 R30 (0176): the worst event-loop lag of the window (the API keeps the maximum) and the
+  // watcher process's background tasks that died (its running total).
+  'loop_lag_max_ms', 'task_failures',
 ] as const);
 
 export function r1IntegrityHealthSchema() {

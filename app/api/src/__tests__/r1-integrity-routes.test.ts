@@ -660,6 +660,29 @@ describe('POST /candidate-map, POST /health, GET /live', () => {
     expect((await request(app()).post('/v1/health').set(WATCHER).send({ ...body, cam_share_ge_720_pct: 101 })).body).toEqual({ error: 'invalid_request', field: 'cam_share_ge_720_pct' });
   });
 
+  it('health (contracts 1.6 R30): loop_lag_max_ms keeps the maximum, task_failures the latest; both optional and bounded', async () => {
+    const post = (fields: Record<string, unknown>) =>
+      request(app()).post('/v1/health').set(WATCHER).send({ booking_id: BOOKING.id, epoch: 1, ...fields });
+    expect((await post({ connects: 1 })).body).toEqual({ ok: true });
+    expect(fake.health.get(`${BOOKING.id}:1`)).not.toHaveProperty('loop_lag_max_ms');
+    for (const [lag, failures] of [[120, 0], [40, 1], [300, 1], [0, 3]] as const) {
+      expect((await post({ loop_lag_max_ms: lag, task_failures: failures })).body).toEqual({ ok: true });
+    }
+    expect(fake.health.get(`${BOOKING.id}:1`)).toMatchObject({ loop_lag_max_ms: 300, task_failures: 3, connects: 1 });
+    // A report without them keeps both.
+    await post({ frames_decoded: 9 });
+    expect(fake.health.get(`${BOOKING.id}:1`)).toMatchObject({ loop_lag_max_ms: 300, task_failures: 3 });
+    for (const [field, value] of [
+      ['loop_lag_max_ms', -1], ['loop_lag_max_ms', 2_000_000_001], ['loop_lag_max_ms', 1.5], ['loop_lag_max_ms', '5'],
+      ['task_failures', -1], ['task_failures', 2_000_000_001], ['task_failures', null],
+    ] as const) {
+      const res = await post({ [field]: value });
+      expect(res.status, `${field}=${String(value)}`).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_request', field });
+    }
+    expect((await post({ loop_lag_max_ms: 2_000_000_000, task_failures: 2_000_000_000 })).status).toBe(200);
+  });
+
   it('live: due within 10 minutes or in a call, never a booking whose mode is off', async () => {
     const due = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a1', recallBotId: '7d000000-0000-4000-8000-0000000000b1', status: 'bot_scheduled', startAt: '2026-12-14T10:56:00.000Z', endAt: '2026-12-14T11:40:00.000Z' });
     const later = liveBooking({ id: '7d000000-0000-4000-8000-0000000000a2', recallBotId: '7d000000-0000-4000-8000-0000000000b2', status: 'bot_scheduled', startAt: '2026-12-14T11:30:00.000Z', endAt: '2026-12-14T12:15:00.000Z' });

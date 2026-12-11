@@ -55,3 +55,48 @@ describe('ruleCounts (contracts 1.6 R28)', () => {
     await expect(createR1IntegrityStore(db).ruleCounts(BOOKING, 2)).rejects.toBeInstanceOf(R1IntegrityStoreError);
   });
 });
+
+describe('upsertHealth keeps the maximum loop_lag_max_ms (contracts 1.6 R30)', () => {
+  const input = (fields: Record<string, string | number>) => ({
+    bookingId: BOOKING, epoch: 2, sessionId: '7d000000-0000-4000-8000-000000000003', fields, nowIso: '2026-12-14T10:45:00.000Z',
+  });
+
+  it('the first report inserts both fields as sent', async () => {
+    const { db, log } = client([{ data: [{ id: 'h1' }], error: null }]);
+    expect(await createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 120, task_failures: 0 }))).toBe('ok');
+    expect(log).toHaveLength(1);
+    const upsert = log[0]!.find((c) => c.op === 'upsert')!;
+    expect(upsert.args[0]).toMatchObject({ loop_lag_max_ms: 120, task_failures: 0 });
+  });
+
+  it('a later report writes task_failures plainly and raises loop_lag_max_ms only with a guarded update', async () => {
+    const { db, log } = client([
+      { data: [], error: null }, { data: [{ reports: 3 }], error: null }, { data: null, error: null }, { data: null, error: null },
+    ]);
+    expect(await createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 40, task_failures: 2, connects: 1 }))).toBe('ok');
+    expect(log).toHaveLength(4);
+    const plain = log[2]!.find((c) => c.op === 'update')!.args[0] as Record<string, unknown>;
+    expect(plain).toMatchObject({ task_failures: 2, connects: 1, reports: 4 });
+    expect(plain).not.toHaveProperty('loop_lag_max_ms');
+    expect(log[3]).toEqual(expect.arrayContaining([
+      { op: 'from', args: ['r1_integrity_health'] },
+      { op: 'update', args: [{ loop_lag_max_ms: 40 }] },
+      { op: 'eq', args: ['booking_id', BOOKING] },
+      { op: 'eq', args: ['epoch', 2] },
+      { op: 'or', args: ['loop_lag_max_ms.is.null,loop_lag_max_ms.lt.40'] },
+    ]));
+  });
+
+  it('a later report without loop_lag_max_ms makes no guarded update', async () => {
+    const { db, log } = client([{ data: [], error: null }, { data: [{ reports: 1 }], error: null }, { data: null, error: null }]);
+    expect(await createR1IntegrityStore(db).upsertHealth(input({ task_failures: 1 }))).toBe('ok');
+    expect(log).toHaveLength(3);
+  });
+
+  it('a failed guarded update is the store error', async () => {
+    const { db } = client([
+      { data: [], error: null }, { data: [{ reports: 1 }], error: null }, { data: null, error: null }, { data: null, error: { code: '42703', message: 'x' } },
+    ]);
+    await expect(createR1IntegrityStore(db).upsertHealth(input({ loop_lag_max_ms: 9 }))).rejects.toBeInstanceOf(R1IntegrityStoreError);
+  });
+});

@@ -32,6 +32,8 @@ const HEALTH_FIELDS = [
   'speech_s', 'candidate_ambiguous_s', 'face_enrol', 'voice_enrol', 'cam_src_height_p10', 'cam_src_height_p50',
   'cam_src_height_max', 'share_src_height_p50', 'share_src_height_max', 'cam_share_ge_720_pct', 'pool_busy_pct_max',
   'prewake', 'first_live_frame_abs_ms', 'busy_ms',
+  // Contracts 1.6 R30 (0176).
+  'loop_lag_max_ms', 'task_failures',
 ] as const;
 
 function fail(): never {
