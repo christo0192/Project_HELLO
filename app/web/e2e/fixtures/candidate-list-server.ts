@@ -45,6 +45,10 @@ export interface ServerListSwitches {
   off?: boolean;
   /** Filter keys the server "cannot apply": a request naming one answers 422. */
   unsupported?: string[];
+  /** Answer `pending_refresh` with this many (the read model is a moment behind). */
+  pending?: number;
+  /** A search matches "more than 50,000": `total_capped` / `search_capped`, counts bounded at 50,000. */
+  capped?: boolean;
 }
 
 const SWITCHES = new WeakMap<Dataset, ServerListSwitches>();
@@ -258,18 +262,19 @@ function page(db: Dataset, rows: Rows, req: Req): Res {
       hasMore = offset + size < ordered.length;
     }
   }
+  const bounded = serverListOf(db).capped === true && params.get('q') !== null;
   return ok({
     rows: slice,
     page: after ? null : view.page,
     size,
-    total: capped ? null : ordered.length,
-    total_capped: false,
+    total: capped ? null : bounded ? 50000 : ordered.length,
+    total_capped: bounded,
     has_more: hasMore,
     capped,
     page_limit: Math.floor(2000 / size),
     anchor_missing: missing,
     facts_as_of: NOW(),
-    pending_refresh: 0,
+    pending_refresh: serverListOf(db).pending ?? 0,
   });
 }
 
@@ -300,13 +305,13 @@ function facets(db: Dataset, rows: Rows, req: Req): Res {
       not_reviewed: reviewBase.filter((c) => c.review_state === 'not_reviewed').length,
       reviewed: reviewBase.filter((c) => c.review_state === 'reviewed').length,
     },
-    visible: visible.length,
+    visible: serverListOf(db).capped === true && params.get('q') !== null ? 50000 : visible.length,
     arriving: { count: arrivals.length, oldest_created_at: oldest },
     phone_progress_unknown: phoneProgressUnknown(candidates),
     phone_searchable: candidates.some((c) => Boolean(c.phone_e164)),
-    search_capped: false,
+    search_capped: serverListOf(db).capped === true && params.get('q') !== null,
     facts_as_of: NOW(),
-    pending_refresh: 0,
+    pending_refresh: serverListOf(db).pending ?? 0,
   });
 }
 

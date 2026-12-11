@@ -113,6 +113,27 @@ test.describe('Candidates page', () => {
     app.expectHealthy();
   });
 
+  test('a read model a moment behind says "Updating counts…", then a quiet line with Refresh', async ({ app, page }) => {
+    serverOn(app);
+    serverListOf(app.db).pending = 3;
+    await page.goto('/candidates');
+    await expect(page.getByText('Updating counts…')).toBeVisible();
+    await expect(page.getByText('Counts may be a few seconds behind.')).toBeVisible({ timeout: 8000 });
+    serverListOf(app.db).pending = 0;
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    await expect(page.getByText('Counts may be a few seconds behind.')).toHaveCount(0);
+    app.expectHealthy();
+  });
+
+  test('a search matching more than 50,000 says so and never a wrong exact number', async ({ app, page }) => {
+    serverOn(app);
+    serverListOf(app.db).capped = true;
+    await app.goto('/candidates?q=a');
+    await expect(page.getByRole('heading', { name: /^All candidates/ })).toContainText('50,000+ of');
+    await expect(page.locator('nav[aria-label="candidates pagination"] [role="status"]')).toContainText('of 50,000+ candidates');
+    app.expectHealthy();
+  });
+
   test('a 404 (the API switched back) falls back to the legacy list, and the page stays whole', async ({ app, page }) => {
     serverOn(app);
     serverListOf(app.db).off = true;
