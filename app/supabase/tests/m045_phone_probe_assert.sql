@@ -99,10 +99,22 @@ begin
 end;
 $$;
 
--- The base answer, before any scenario row: a key already true here (a row another suite left) keeps
--- only its parity checks.
+-- The base answer (read with `full`), before any scenario row: a key already true here (a row another
+-- suite or the seed left) keeps only its parity checks (probe false => the real function finds nothing
+-- and changes nothing; probe true => it acts), never a constant.
 create function _pp.expect(p_path text[], p_value boolean) returns boolean language sql as $$
   select case when ((select b.v from _pp.base b) #>> p_path)::boolean then null else p_value end
+$$;
+
+-- Whether the base answered no work at all (no key true). The scan counters of the cost section
+-- measure an IDLE lane; with work another suite or the seed left, a key that is true goes on to read
+-- its candidate rows (for example the appointment expiry's terminal-engagement check under an overdue
+-- slot), so the counters are read only on an idle base; the plan checks below run in every case.
+create function _pp.base_idle() returns boolean language sql as $$
+  select not exists (
+    select 1 from _pp.base b, jsonb_each(b.v - 'sweeps' - 'halt_reason' - 'control_present' - 'halted') x where x.value = 'true'::jsonb
+    union all
+    select 1 from _pp.base b, jsonb_each(b.v -> 'sweeps') x where x.value = 'true'::jsonb)
 $$;
 
 -- The parity rule for one key in one state: p_acted is the function's own "it acted" read of its
@@ -217,7 +229,10 @@ insert into screening_v2.phone_control (control_key) values ('default') on confl
 update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null, updated_at = _pp.ago(86400)
  where control_key = 'default';
 update screening_v2.phone_test_gates set consumed_at = now() where consumed_at is null;
-insert into _pp.base values (_pp.probe());
+-- Read with `full`, so the base also sees the five long-grace sweep keys (without it they answer null,
+-- and a row another suite or the seed left, for example a recording stranded long before the pinned
+-- instant, would make a scenario's "false" expectation fail on the CI database).
+insert into _pp.base values (_pp.probe('{"full": true}'));
 
 do $$
 declare
@@ -798,23 +813,30 @@ declare
   q text;
   p text;
 begin
+  if not _pp.base_idle() then
+    raise notice 'phone probe: the base already answers work (rows another suite or the seed left): the scan counters are not read, the plan checks are';
+  end if;
   foreach mode in array array['{}'::jsonb, '{"phone_due_dialable": 1}'::jsonb, '{"full": true}'::jsonb] loop
     pe := pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass);
     pa := pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass);
     cs := pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass);
     v := _pp.probe(mode);
+    -- No work beyond what the base already saw (a row another suite or the seed left keeps its key true).
     perform _pp.ok('cost ' || mode::text || ': the idle lane answers no work',
-      not (v ->> 'due_exists')::boolean and not (v ->> 'expired_attempt_leases')::boolean and not (v ->> 'appointments_overdue')::boolean
-      and not (v ->> 'live_attempts')::boolean
-      and not exists (select 1 from jsonb_each(v -> 'sweeps') x where x.value = 'true'::jsonb)
+      (not (v ->> 'due_exists')::boolean or _pp.expect(array['due_exists'], true) is null)
+      and (not (v ->> 'expired_attempt_leases')::boolean or _pp.expect(array['expired_attempt_leases'], true) is null)
+      and (not (v ->> 'appointments_overdue')::boolean or _pp.expect(array['appointments_overdue'], true) is null)
+      and (not (v ->> 'live_attempts')::boolean or _pp.expect(array['live_attempts'], true) is null)
+      and not exists (select 1 from jsonb_each(v -> 'sweeps') x
+                       where x.value = 'true'::jsonb and _pp.expect(array['sweeps', x.key], true) is not null)
       and (select bool_and(jsonb_typeof(x.value) = case when mode ? 'full' or x.key = 'partialfin' then 'boolean' else 'null' end)
              from jsonb_each(v -> 'sweeps') x), v::text);
     perform _pp.ok('cost ' || mode::text || ': no sequential scan of phone_engagements',
-      pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) = pe, (pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) - pe)::text);
+      not _pp.base_idle() or pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) = pe, (pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) - pe)::text);
     perform _pp.ok('cost ' || mode::text || ': no sequential scan of phone_call_attempts',
-      pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass) = pa, (pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass) - pa)::text);
+      not _pp.base_idle() or pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass) = pa, (pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass) - pa)::text);
     perform _pp.ok('cost ' || mode::text || ': no sequential scan of call_sessions',
-      pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass) = cs, (pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass) - cs)::text);
+      not _pp.base_idle() or pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass) = cs, (pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass) - cs)::text);
     t0 := clock_timestamp();
     for i in 1..20 loop
       v := _pp.probe(mode);
@@ -889,9 +911,12 @@ begin
     pe := pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass);
     v := _pp.probe(mode);
     perform _pp.ok('cost (undialable backlog) ' || mode::text || ': legacy due, dialable not',
-      (v ->> 'due_exists')::boolean = not (mode ? 'phone_due_dialable'), v::text);
+      -- (a dialable due row another suite or the seed left keeps the dialable answer true: see the base)
+      case when mode ? 'phone_due_dialable'
+           then not (v ->> 'due_exists')::boolean or _pp.expect(array['due_exists'], true) is null
+           else (v ->> 'due_exists')::boolean end, v::text);
     perform _pp.ok('cost (undialable backlog) ' || mode::text || ': no sequential scan of phone_engagements',
-      pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) = pe, '');
+      not _pp.base_idle() or pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) = pe, '');
     t0 := clock_timestamp();
     for i in 1..5 loop
       v := _pp.probe(mode);
