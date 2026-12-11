@@ -62,7 +62,8 @@ export function seedCandidateListFixture(engine: ScaleDb): string[] {
       id: fcid(i),
       name: `Made Up ${i}`,
       email: `made.up.${i}@example.test`,
-      phone_e164: `+9198000000${String(i).padStart(2, '0')}`,
+      // An obviously invalid range (+91 then 0: no Indian mobile starts with 0), never dialable.
+      phone_e164: `+9100000000${String(i).padStart(2, '0')}`,
       phone_valid: true,
       skills: ['sales'],
       experience_years: i % 7,

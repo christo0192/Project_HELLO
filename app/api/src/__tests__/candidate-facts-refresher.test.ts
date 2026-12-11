@@ -32,41 +32,79 @@ function fact(candidateId: string): CandidateFactsRow {
   };
 }
 
-/** The 0188 RPCs in memory. */
+/** The 0188 RPCs in memory: claim under a token (backed-off marks wait), apply clears only the
+ * candidates it is given, release backs off. */
 class MemoryStore implements CandidateFactsStore {
-  marks: Array<{ mark: number; candidate: string; token: string | null }> = [];
+  marks: Array<{ mark: number; candidate: string; token: string | null; retryAt: number; failures: number }> = [];
   facts = new Map<string, StampedFactsRow & { version: number }>();
+  /** The source stamp a claim reports per candidate (default: 'a' x 32). */
+  stamps = new Map<string, string>();
   nextMark = 1;
   tokens = 0;
+  clock = 0;
   claims: number[] = [];
-  released = 0;
+  claimedIds: string[][] = [];
+  releases: string[][] = [];
+  applyCalls = 0;
   failApply = false;
+  failApplyFor: string | null = null;
   failClaim = false;
 
   mark(ids: string[]): void {
-    for (const c of ids) if (!this.marks.some((m) => m.candidate === c && m.token === null)) this.marks.push({ mark: this.nextMark++, candidate: c, token: null });
+    for (const c of ids) {
+      if (!this.marks.some((m) => m.candidate === c && m.token === null)) {
+        this.marks.push({ mark: this.nextMark++, candidate: c, token: null, retryAt: 0, failures: 0 });
+      }
+    }
   }
   async claim(limit: number): Promise<Claim | null> {
     if (this.failClaim) throw new Error('down');
-    const free = this.marks.filter((m) => m.token === null).slice(0, limit);
+    const free = this.marks.filter((m) => m.token === null && m.retryAt <= this.clock).slice(0, limit);
     if (free.length === 0) return null;
     const token = `t${++this.tokens}`;
     for (const m of free) m.token = token;
-    const candidates = [...new Set(free.map((m) => m.candidate))].map((c) => ({ candidate_id: c, source_stamp: 'a'.repeat(32) }));
+    const candidates = [...new Set(free.map((m) => m.candidate))].map((c) => {
+      const stored = this.facts.get(c);
+      return {
+        candidate_id: c,
+        source_stamp: this.stamps.get(c) ?? 'a'.repeat(32),
+        stored_stamp: stored?.source_stamp ?? null,
+        stored_version: stored?.version ?? null,
+      };
+    });
     this.claims.push(candidates.length);
+    this.claimedIds.push(candidates.map((c) => c.candidate_id));
     return { token, claimed_at: new Date(this.tokens * 1000).toISOString(), candidates };
   }
-  async apply(claim: Pick<Claim, 'token'>, version: number, rows: StampedFactsRow[]): Promise<ApplyResult> {
+  async apply(claim: Pick<Claim, 'token'>, version: number, rows: StampedFactsRow[], missing: string[], unchanged: string[]): Promise<ApplyResult> {
+    this.applyCalls += 1;
     if (this.failApply) throw new Error('down');
-    for (const r of rows) this.facts.set(r.candidate_id, { ...r, version });
-    const before = this.marks.length;
-    this.marks = this.marks.filter((m) => m.token !== claim.token);
-    return { written: rows.length, removed: 0, marks_cleared: before - this.marks.length };
+    if (this.failApplyFor && rows.some((r) => r.candidate_id === this.failApplyFor)) throw new Error('check violation');
+    let written = 0;
+    for (const r of rows) {
+      const before = this.facts.get(r.candidate_id);
+      const next = { ...r, version };
+      if (!before || JSON.stringify(before) !== JSON.stringify(next)) {
+        this.facts.set(r.candidate_id, next);
+        written += 1;
+      }
+    }
+    const done = new Set([...rows.map((r) => r.candidate_id), ...missing, ...unchanged]);
+    const count = this.marks.length;
+    this.marks = this.marks.filter((m) => !(m.token === claim.token && done.has(m.candidate)));
+    return { written, removed: 0, marks_cleared: count - this.marks.length };
   }
-  async release(token: string): Promise<number> {
-    this.released += 1;
+  async release(token: string, candidates: string[] | null = null): Promise<number> {
+    this.releases.push(candidates ?? ['*']);
     let n = 0;
-    for (const m of this.marks) if (m.token === token) { m.token = null; n += 1; }
+    for (const m of this.marks) {
+      if (m.token === token && (candidates === null || candidates.includes(m.candidate))) {
+        m.token = null;
+        m.failures += 1;
+        m.retryAt = this.clock + Math.min(600, 5 * 2 ** Math.min(m.failures - 1, 7)) * 1000;
+        n += 1;
+      }
+    }
     return n;
   }
   async markDirty(ids: string[]): Promise<number> { this.mark(ids); return ids.length; }
@@ -116,25 +154,84 @@ describe('one refresh pass', () => {
     const store = new MemoryStore();
     store.mark([id(1), id(2)]);
     const out = await refreshOnce(depsFor(store), { limit: 200 });
-    expect(out).toEqual({ claimed: 2, written: 2, failed: false });
+    expect(out).toEqual({ claimed: 2, written: 2, unchanged: 0, failedCandidates: 0, failed: false });
     expect(store.marks).toEqual([]);
     expect(store.facts.get(id(1))).toMatchObject({ source_stamp: 'a'.repeat(32), version: 3 });
   });
 
   it('does nothing, and calls no computation, when nothing is dirty', async () => {
     const compute = vi.fn(okCompute);
-    expect(await refreshOnce(depsFor(new MemoryStore(), compute), { limit: 200 })).toEqual({ claimed: 0, written: 0, failed: false });
+    expect(await refreshOnce(depsFor(new MemoryStore(), compute), { limit: 200 }))
+      .toEqual({ claimed: 0, written: 0, unchanged: 0, failedCandidates: 0, failed: false });
     expect(compute).not.toHaveBeenCalled();
   });
 
-  it('a failed computation re-marks: the claim is released and claimable again', async () => {
+  it('a candidate whose stamp and version have not moved is not recomputed, and nothing is written', async () => {
+    const store = new MemoryStore();
+    store.mark([id(1), id(2)]);
+    await refreshOnce(depsFor(store), { limit: 200 });
+    store.stamps.set(id(2), 'b'.repeat(32)); // id(2)'s source moved; id(1)'s did not
+    store.mark([id(1), id(2)]);
+    const compute = vi.fn(okCompute);
+    const out = await refreshOnce(depsFor(store, compute), { limit: 200 });
+    expect(compute).toHaveBeenCalledTimes(1);
+    expect(compute.mock.calls[0][0]).toEqual([id(2)]);
+    expect(out).toEqual({ claimed: 2, written: 1, unchanged: 1, failedCandidates: 0, failed: false });
+    expect(store.marks).toEqual([]);
+  });
+
+  it('a failed computation re-marks with a back-off: not claimable at once, newer marks go first', async () => {
     const store = new MemoryStore();
     store.mark([id(1)]);
     const out = await refreshOnce(depsFor(store, async () => ({ ok: false, reason: 'links_read' })), { limit: 200 });
-    expect(out).toMatchObject({ claimed: 1, failed: true });
-    expect(store.released).toBe(1);
-    expect(store.marks).toEqual([expect.objectContaining({ candidate: id(1), token: null })]);
+    expect(out).toMatchObject({ claimed: 1, failedCandidates: 1, failed: true });
+    expect(store.marks).toEqual([expect.objectContaining({ candidate: id(1), token: null, failures: 1, retryAt: 5000 })]);
     expect(store.facts.size).toBe(0);
+    store.mark([id(2)]);
+    await refreshOnce(depsFor(store), { limit: 200 });
+    expect(store.claimedIds.at(-1)).toEqual([id(2)]); // the newer mark, not the failing one
+    store.clock = 5000;
+    await refreshOnce(depsFor(store), { limit: 200 });
+    expect(store.claimedIds.at(-1)).toEqual([id(1)]); // after its back-off
+    expect(store.marks).toEqual([]);
+  });
+
+  it('one poison candidate is isolated: the rest of its batch is refreshed, it alone backs off', async () => {
+    const store = new MemoryStore();
+    const ids = Array.from({ length: 200 }, (_, i) => id(i));
+    store.mark(ids);
+    const poison = id(137);
+    const compute = vi.fn(async (batch: readonly string[]): Promise<ComputeResult> => (
+      batch.includes(poison) ? { ok: false, reason: 'assessments_read' } : okCompute(batch)));
+    const out = await refreshOnce(depsFor(store, compute), { limit: 200 });
+    expect(out).toMatchObject({ claimed: 200, written: 199, failedCandidates: 1, failed: false });
+    expect(store.facts.size).toBe(199);
+    expect(store.releases).toEqual([[poison]]);
+    expect(store.marks).toEqual([expect.objectContaining({ candidate: poison, failures: 1 })]);
+    // 1 + 2 per halving level: bounded by 1 + 2·log2(200).
+    expect(compute.mock.calls.length).toBeLessThanOrEqual(1 + 2 * Math.ceil(Math.log2(200)));
+    const lines = (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0])).join('\n');
+    expect(lines).toContain('failed:1');
+    expect(lines).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  });
+
+  it('a poison row that fails the APPLY is isolated the same way', async () => {
+    const store = new MemoryStore();
+    store.mark([id(1), id(2), id(3), id(4)]);
+    store.failApplyFor = id(3);
+    const out = await refreshOnce(depsFor(store), { limit: 200 });
+    expect(out).toMatchObject({ claimed: 4, written: 3, failedCandidates: 1 });
+    expect(store.marks.map((m) => m.candidate)).toEqual([id(3)]);
+  });
+
+  it('an outage (both halves fail) stops splitting after 3 computations and backs off the whole batch', async () => {
+    const store = new MemoryStore();
+    store.mark(Array.from({ length: 200 }, (_, i) => id(i)));
+    const compute = vi.fn(async (): Promise<ComputeResult> => ({ ok: false, reason: 'candidates_read' }));
+    const out = await refreshOnce(depsFor(store, compute), { limit: 200 });
+    expect(compute).toHaveBeenCalledTimes(3);
+    expect(out).toMatchObject({ claimed: 200, failedCandidates: 200, failed: true });
+    expect(store.marks.every((m) => m.token === null && m.retryAt === 5000)).toBe(true);
   });
 
   it('a failed apply re-marks too, and a throwing computation never escapes', async () => {
@@ -144,14 +241,16 @@ describe('one refresh pass', () => {
     expect(await refreshOnce(depsFor(store), { limit: 200 })).toMatchObject({ failed: true });
     expect(store.marks[0].token).toBeNull();
     store.failApply = false;
+    store.clock = 10_000;
     expect(await refreshOnce(depsFor(store, async () => { throw new Error('boom'); }), { limit: 200 })).toMatchObject({ failed: true });
-    expect(store.marks[0].token).toBeNull();
+    expect(store.marks[0]).toMatchObject({ token: null, failures: 2 });
   });
 
   it('a failed claim is a failed pass, not an exception', async () => {
     const store = new MemoryStore();
     store.failClaim = true;
-    expect(await refreshOnce(depsFor(store), { limit: 200 })).toEqual({ claimed: 0, written: 0, failed: true });
+    expect(await refreshOnce(depsFor(store), { limit: 200 }))
+      .toEqual({ claimed: 0, written: 0, unchanged: 0, failedCandidates: 0, failed: true });
   });
 
   it('a burst of 1,000 dirty rows drains in bounded batches of 200', async () => {
@@ -170,15 +269,17 @@ describe('read repair is bounded by time, not rows', () => {
   it('answers at about the budget with the rows still pending, however slow the refresh is', async () => {
     const store = new MemoryStore();
     store.mark(Array.from({ length: 400 }, (_, i) => id(i)));
+    // The refresh takes 3 s; the read must answer at its 150 ms budget, long before that. The upper
+    // bound is far from both numbers so a slow runner cannot make this flaky.
     const slow = async (ids: readonly string[]): Promise<ComputeResult> => {
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 3_000));
       return okCompute(ids);
     };
     const started = Date.now();
     const out = await repairDirty(depsFor(store, slow), { budgetMs: 150, batchSize: 50 });
     const took = Date.now() - started;
     expect(took).toBeGreaterThanOrEqual(140);
-    expect(took).toBeLessThan(380);
+    expect(took).toBeLessThan(2_000);
     expect(out.timedOut).toBe(true);
     expect(out.pending).toBe(400);
   });

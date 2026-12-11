@@ -1,13 +1,17 @@
 /**
- * M045 S9 trigger coverage and the shape of migration 0188.
+ * M045 S9 trigger coverage and the shape of migrations 0188 and 0189.
  *
- * The set of tables that need a dirty trigger is DERIVED FROM THE CODE, not from the design: every
- * `.from('<table>')` and every embedded resource in a select of the list enrichment
+ * The set of tables whose changes must mark a candidate dirty is DERIVED FROM THE CODE, not from the
+ * design: every `.from('<table>')` and every embedded resource in a select of the list enrichment
  * (lib/candidate-list-enrichment.ts), the refresher's reads (lib/candidate-facts/compute.ts) and the
- * phone progress and review marks reads they call. Every such table must carry dirty triggers in
- * 0188 whose UPDATE clause watches every column the code reads, and must be part of the source stamp
- * the drift check compares. A new table read by the list, or a new column, fails this test until the
- * migration covers it.
+ * phone progress and review marks reads they call. Each such table is covered in ONE of two ways, and
+ * is part of the source stamp the drift check compares:
+ *   - a dirty trigger in 0188 whose UPDATE clause watches every value the code derives a fact from;
+ *   - phone_review_marks only: NO trigger (0171: nothing may stand in the way of writing or erasing a
+ *     mark), and an explicit mark at the write site: every handler that writes the table calls
+ *     markCandidateFactsDirty at least once per write, and no other source file writes it.
+ * A new table read by the list, a new column, or a new write site of the review marks fails this test
+ * until it is covered.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -22,6 +26,8 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations/', import
 const FILE = '0188_candidate_list_facts.sql';
 const SQL = readFileSync(path.join(MIGRATIONS, FILE), 'utf8').replace(/\r\n/g, '\n');
 const CODE_SQL = SQL.replace(/--[^\n]*/g, '');
+const SEARCH_FILE = '0189_candidate_list_search.sql';
+const SEARCH_SQL = readFileSync(path.join(MIGRATIONS, SEARCH_FILE), 'utf8').replace(/\r\n/g, '\n');
 const read = (rel: string): string => readFileSync(path.join(SRC, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const READERS = [
@@ -33,6 +39,21 @@ const READERS = [
 
 /** Joined at query time, never stored, so it carries no trigger. */
 const READ_AT_QUERY_TIME = new Set(['ashby_job_mappings']);
+/** Covered by an explicit mark at its write site instead of a trigger (0171). */
+const MARKED_AT_WRITE_SITE = new Set(['phone_review_marks']);
+const TRIGGER_TABLES = ['ashby_application_links', 'ashby_resume_ingestions', 'assessments', 'call_sessions', 'candidates',
+  'phone_call_attempts', 'phone_engagements'];
+
+function apiSourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === '__tests__' ? [] : apiSourceFiles(full);
+    return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [full] : [];
+  });
+}
+
+/** Writes (insert / upsert / update / delete) to the review marks table in a piece of code. */
+const MARK_WRITE = /\.from\(\s*(?:PHONE_REVIEW_MARKS|'phone_review_marks')\s*\)\s*\.(?:insert|upsert|update|delete)\(/g;
 
 function tablesReadByTheList(): Set<string> {
   const tables = new Set<string>();
@@ -72,8 +93,7 @@ describe('every table the list enrichment reads has a dirty trigger', () => {
     ]);
   });
 
-  for (const table of ['ashby_application_links', 'ashby_resume_ingestions', 'assessments', 'call_sessions', 'candidates',
-    'phone_call_attempts', 'phone_engagements', 'phone_review_marks']) {
+  for (const table of TRIGGER_TABLES) {
     it(`${table}: triggers on the events that can change a fact, and part of the source stamp`, () => {
       expect(tables.has(table)).toBe(true);
       const events = [...CODE_SQL.matchAll(new RegExp(`create trigger trg_candidate_list_dirty_(ins|upd|del)\\n  after (insert|update|delete) on screening_v2\\.${table}\\n`, 'g'))]
@@ -87,13 +107,50 @@ describe('every table the list enrichment reads has a dirty trigger', () => {
     });
   }
 
-  it('no table the list reads is left out except the one joined at query time', () => {
+  it('no table the list reads is left out: a trigger, a write-site mark, or joined at query time', () => {
     for (const t of tables) {
-      if (READ_AT_QUERY_TIME.has(t)) {
-        expect(CODE_SQL).not.toMatch(new RegExp(`on screening_v2\\.${t}\\b`));
+      if (READ_AT_QUERY_TIME.has(t) || MARKED_AT_WRITE_SITE.has(t)) {
+        expect(CODE_SQL, t).not.toMatch(new RegExp(`create trigger [a-z_]+\\n  after [a-z ]+ on screening_v2\\.${t}\\n`));
       } else {
         expect(CODE_SQL, t).toMatch(new RegExp(`after update on screening_v2\\.${t}\\n`));
       }
+    }
+    expect([...tables].filter((t) => !READ_AT_QUERY_TIME.has(t) && !MARKED_AT_WRITE_SITE.has(t)).sort()).toEqual([...TRIGGER_TABLES].sort());
+  });
+});
+
+describe('the review marks: no trigger, a mark at every write site', () => {
+  it('0188 puts no trigger on phone_review_marks, and its stamp covers the marks (the drift backstop)', () => {
+    expect(CODE_SQL).not.toMatch(/on screening_v2\.phone_review_marks\b/);
+    const stamp = CODE_SQL.slice(CODE_SQL.indexOf('function screening_v2.candidate_list_source_stamps'), CODE_SQL.indexOf('function screening_v2.candidate_list_claim_dirty'));
+    expect(stamp).toContain('from screening_v2.phone_review_marks m');
+  });
+
+  it('only routes/review-marks.ts writes the table', () => {
+    const writers = apiSourceFiles(SRC)
+      .filter((f) => [...read(path.relative(SRC, f)).matchAll(MARK_WRITE)].length > 0)
+      .map((f) => path.relative(SRC, f).split(path.sep).join('/'));
+    expect(writers).toEqual(['routes/review-marks.ts']);
+  });
+
+  it('every handler that writes it marks the candidate dirty at least once per write', () => {
+    const code = read('routes/review-marks.ts');
+    const handlers = code.split(/\nreviewMarksRouter\./).slice(1);
+    let writes = 0;
+    for (const handler of handlers) {
+      const n = [...handler.matchAll(MARK_WRITE)].length;
+      if (n === 0) continue;
+      writes += n;
+      expect([...handler.matchAll(/markCandidateFactsDirty\(/g)].length, handler.slice(0, 60)).toBeGreaterThanOrEqual(n);
+    }
+    expect(writes).toBeGreaterThanOrEqual(4);
+    expect(code).toContain("import { markCandidateFactsDirty } from '../lib/candidate-facts/mark.js';");
+  });
+
+  it('no migration writes the review marks (a write there would bypass the mark)', () => {
+    for (const f of readdirSync(MIGRATIONS).filter((x) => x.endsWith('.sql'))) {
+      const sql = readFileSync(path.join(MIGRATIONS, f), 'utf8').replace(/--[^\n]*/g, '');
+      expect(sql, f).not.toMatch(/(insert into|update|delete from) screening_v2\.phone_review_marks\b/);
     }
   });
 });
@@ -114,8 +171,6 @@ describe('each UPDATE trigger watches every column the code reads', () => {
     ['ashby_application_links', [...topLevel(linkSelect), 'provider']],
     ['ashby_resume_ingestions', [...embedded(linkSelect, 'ashby_resume_ingestions'), 'application_link_id']],
     ['phone_engagements', topLevel(PHONE_PROGRESS_SELECT)],
-    ['phone_call_attempts', [...embedded(PHONE_PROGRESS_SELECT, 'phone_call_attempts'), 'engagement_id']],
-    ['phone_review_marks', [...cols(marksSelect), 'candidate_id']],
     ['call_sessions', ['interview_round_id', 'candidate_id']],
   ];
   for (const [table, columns] of cases) {
@@ -124,6 +179,30 @@ describe('each UPDATE trigger watches every column the code reads', () => {
       for (const c of columns) expect(watched.has(c), `${table}.${c} is read by the list but not watched`).toBe(true);
     });
   }
+
+  it('the stamp covers the review-mark columns the list reads', () => {
+    const stamp = CODE_SQL.slice(CODE_SQL.indexOf('function screening_v2.candidate_list_source_stamps'), CODE_SQL.indexOf('function screening_v2.candidate_list_claim_dirty'));
+    for (const c of cols(marksSelect)) expect(stamp, c).toContain(`m.${c}`);
+  });
+
+  it('phone_call_attempts: only what can change a dial fact, and the code reads nothing else', () => {
+    // The code: isReachedDial reads abandoned + its reason, the outcome, whether answered; the last
+    // dial reads admitted_at. Pinned here so a new read fails until the trigger watches it.
+    const progress = read('lib/candidate-phone-progress.ts');
+    const reached = progress.slice(progress.indexOf('export function isReachedDial('), progress.indexOf('export function projectPhoneStateReason('));
+    expect([...reached.matchAll(/\ba\.([a-z_]+)/g)].map((m) => m[1]).sort()).toEqual(
+      ['abandon_reason', 'answered_at', 'answered_at', 'outcome_class', 'outcome_class', 'outcome_class', 'state'].sort());
+    expect(reached).toContain("a.state === 'abandoned'");
+    expect(reached).toMatch(/a\.answered_at === null \|\| a\.answered_at === undefined/);
+    expect(embedded(PHONE_PROGRESS_SELECT, 'phone_call_attempts').sort()).toEqual(['abandon_reason', 'admitted_at', 'answered_at', 'outcome_class', 'state']);
+    // The trigger and the stamp watch exactly those.
+    const at = CODE_SQL.indexOf('create trigger trg_candidate_list_dirty_upd\n  after update on screening_v2.phone_call_attempts\n');
+    const clause = CODE_SQL.slice(at, CODE_SQL.indexOf('execute function', at)).replace(/\s+/g, ' ');
+    expect(clause).toContain("(old.engagement_id, old.state = 'abandoned', old.abandon_reason, old.outcome_class, old.answered_at is null, old.admitted_at)");
+    expect(clause).toContain("(new.engagement_id, new.state = 'abandoned', new.abandon_reason, new.outcome_class, new.answered_at is null, new.admitted_at)");
+    const stamp = CODE_SQL.slice(CODE_SQL.indexOf('function screening_v2.candidate_list_source_stamps'), CODE_SQL.indexOf('function screening_v2.candidate_list_claim_dirty')).replace(/\s+/g, ' ');
+    expect(stamp).toContain("row(t.id, t.state = 'abandoned', t.abandon_reason, t.outcome_class, t.answered_at is not null, t.admitted_at)");
+  });
 
   it('the R1 exclusion reads call_sessions.interview_round_id, the column its trigger watches', () => {
     expect(enrichment).toMatch(/from\('call_sessions'\)\s*\.select\('id'\)\s*\.not\('interview_round_id', 'is', null\)/);
@@ -137,7 +216,7 @@ describe('0188 shape', () => {
   });
 
   it('starts with a local lock timeout and ends with the one PostgREST reload', () => {
-    expect(CODE_SQL.trimStart().startsWith("set local lock_timeout = '5s';")).toBe(true);
+    expect(CODE_SQL.trimStart().startsWith("set local lock_timeout = '3s';")).toBe(true);
     expect(SQL.trimEnd().endsWith("notify pgrst, 'reload schema';")).toBe(true);
     expect(SQL.match(/notify pgrst/g)).toHaveLength(1);
   });
@@ -173,7 +252,7 @@ describe('0188 shape', () => {
 
   it('the trigger body catches its own error and warns with codes only', () => {
     const start = SQL.indexOf('function screening_v2.candidate_list_dirty_trigger()');
-    const end = SQL.indexOf('-- candidates: a new candidate');
+    const end = SQL.indexOf('-- §5 stamps and the refresher RPCs');
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const body = SQL.slice(start, end);
@@ -185,10 +264,60 @@ describe('0188 shape', () => {
   it('marks are append-only with no unique key on the candidate (a mark never waits on another)', () => {
     const dirty = /create table if not exists screening_v2\.candidate_list_dirty \(([\s\S]*?)\n\);/.exec(CODE_SQL)![1];
     expect(dirty).not.toMatch(/unique|references/);
-    expect(CODE_SQL).not.toMatch(/on conflict[^;]*candidate_list_dirty|candidate_list_dirty[^;]*on conflict/);
+    // No insert into the marks has an ON CONFLICT (no key to conflict on), and the only lock a writer
+    // takes on an existing mark is FOR KEY SHARE.
+    expect(CODE_SQL).not.toMatch(/insert into screening_v2\.candidate_list_dirty[^;]*on conflict/);
+    const mark = CODE_SQL.slice(CODE_SQL.indexOf('function screening_v2.candidate_list_mark_dirty'), CODE_SQL.indexOf('function screening_v2.candidate_list_dirty_trigger'));
+    expect(mark).toMatch(/for key share of d;/);
+    expect(mark).not.toMatch(/for (no key )?update|for share/);
   });
 
   it('backfills every existing candidate', () => {
     expect(CODE_SQL).toMatch(/\nselect screening_v2\.candidate_list_mark_all_dirty\(\);\n/);
+  });
+
+  it('locks the shared tables last, all at once with NOWAIT, phone tables before candidates', () => {
+    const lock = CODE_SQL.indexOf('lock table screening_v2.ashby_application_links');
+    expect(lock).toBeGreaterThan(-1);
+    const statement = CODE_SQL.slice(lock, CODE_SQL.indexOf(';', lock)).replace(/\s+/g, ' ');
+    expect(statement).toBe('lock table screening_v2.ashby_application_links, screening_v2.ashby_resume_ingestions, '
+      + 'screening_v2.phone_engagements, screening_v2.phone_call_attempts, screening_v2.call_sessions, '
+      + 'screening_v2.assessments, screening_v2.candidates in share row exclusive mode nowait');
+    // Nothing before it touches a shared table: every dirty trigger, the facts key and the backfill come after.
+    const before = CODE_SQL.slice(0, lock);
+    expect(before).not.toMatch(/create trigger trg_candidate_list_dirty_/);
+    expect(before).not.toMatch(/references screening_v2\.candidates/);
+    expect(before).not.toMatch(/\nselect screening_v2\.candidate_list_mark_all_dirty/);
+    expect(CODE_SQL.indexOf('add constraint fk_candidate_list_facts_candidate')).toBeGreaterThan(lock);
+    expect(CODE_SQL).toContain("exception when lock_not_available then");
+    expect(CODE_SQL).toContain("raise exception 'candidate_list_lock_busy'");
+    // The only table locked in the lock phase are the seven trigger tables.
+    for (const t of TRIGGER_TABLES) expect(statement).toContain(`screening_v2.${t}`);
+  });
+
+  it('0188 builds no extension and no index on candidates: search is 0189', () => {
+    expect(CODE_SQL).not.toMatch(/create extension/);
+    expect(CODE_SQL).not.toMatch(/on screening_v2\.candidates using/);
+    expect(CODE_SQL).not.toMatch(/fold_search_text/);
+  });
+});
+
+describe('0189 shape (search for S10)', () => {
+  const code = SEARCH_SQL.replace(/--[^\n]*/g, '');
+
+  it('is the only 0189 migration, with a 3 s lock timeout and the one reload', () => {
+    const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    expect(files.filter((f) => f.startsWith('0189_'))).toEqual([SEARCH_FILE]);
+    expect(code.trimStart().startsWith("set local lock_timeout = '3s';")).toBe(true);
+    expect(SEARCH_SQL.trimEnd().endsWith("notify pgrst, 'reload schema';")).toBe(true);
+  });
+
+  it('adds the two extensions, the fold function and the two trigram indexes, and nothing else', () => {
+    expect([...code.matchAll(/create extension if not exists ([a-z_]+)/g)].map((m) => m[1])).toEqual(['pg_trgm', 'unaccent']);
+    expect([...code.matchAll(/create index if not exists ([a-z_]+)/g)].map((m) => m[1])).toEqual(
+      ['idx_candidates_search_text_trgm', 'idx_candidates_phone_digits_trgm']);
+    expect(code).not.toMatch(/create table|create trigger|alter table/);
+    expect(code).toContain('revoke all on function screening_v2.fold_search_text(text) from public, anon, authenticated;');
+    expect(SEARCH_SQL).toMatch(/Dropping or altering the unaccent extension/);
   });
 });

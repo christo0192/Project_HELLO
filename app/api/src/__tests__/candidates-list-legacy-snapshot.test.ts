@@ -11,6 +11,12 @@
  * text, so a changed key order, a changed number format or an extra field
  * fails it, not only a changed value.
  *
+ * The one edit since the recording is mechanical: the fixture's made-up phone
+ * numbers moved to an obviously invalid range (`+9198000000NN` became
+ * `+9100000000NN`, no Indian mobile starts with 0), and the same text
+ * replacement was applied to the snapshots (only the admin answers carry
+ * numbers; every other byte is as recorded).
+ *
  * Three callers, because the answer depends on the role: an admin (every
  * field), a viewer (no phone number, no phone reason) and an interviewer (own
  * candidates only). And one with CANDIDATE_LIST_MODE unset, which is the
