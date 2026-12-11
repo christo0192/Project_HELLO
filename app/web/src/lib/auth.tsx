@@ -369,10 +369,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    * and every route refetched — the "dashboard reloads on tab switch" bug.
    * A transient failure keeps the resolved role: the API remains
    * authoritative on every request and a 401 still signs the user out.
+   *
+   * An answer that lands after the session has moved to another user is
+   * dropped: a quiet re-check for user A that arrives after a gated check for
+   * user B began (or ended) must never put A's role or answer back.
    */
   const refreshRoleInBackground = useCallback(async (): Promise<void> => {
     const sessionUserId = sessionUserIdRef.current;
     const answer = await resolveAccess();
+    if (sessionUserIdRef.current !== sessionUserId) return;
     switch (answer.kind) {
       case 'staff':
         setRole(answer.me.role);
@@ -606,11 +611,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(currentSession?.user ?? null);
       sessionUserIdRef.current = currentSession?.user?.id ?? null;
 
-      // A refreshed token or the initial replay carries no new authorization
-      // facts: the role lives on the server allowlist, not in the JWT, and
-      // the initial restoration effect already resolves it. Nothing else to
-      // do — in particular no loading flag, so the mounted page stays put.
-      if (_event === 'TOKEN_REFRESHED' || _event === 'INITIAL_SESSION') {
+      // The initial replay carries nothing new: the initial restoration effect
+      // already resolves the role. Nothing else to do, and no loading flag.
+      if (_event === 'INITIAL_SESSION') {
+        return;
+      }
+      // A refreshed token (about once an hour: the JWT lives 3600 s) is a good
+      // moment to re-read the role quietly, so a role changed on the server is
+      // picked up then as well as on tab focus (M045 S8). Never gated, and only
+      // for the user whose role is already resolved: pages stay put, and the
+      // first resolution stays with the restoration effect above.
+      if (_event === 'TOKEN_REFRESHED') {
+        if (currentSession && roleUserIdRef.current != null && roleUserIdRef.current === currentSession.user.id) {
+          void refreshRoleInBackground();
+        }
         return;
       }
 
