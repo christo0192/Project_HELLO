@@ -64,6 +64,7 @@ import {
 import { roundStatusWord, shownRoundStatus } from '../lib/r1-review';
 import { r1OwnStatus, r1OwnStatusLine } from '../lib/r1-own-status';
 import type { ReviewQueue } from '../lib/review-queue';
+import { useServerCandidateListMode } from '../lib/candidate-list-server';
 import type { R1QueueResponse, R1QueueRound, R1QueueSort, R1QueueView } from '../lib/r1-types';
 
 /** How long the typing must stop before a search goes to the API. */
@@ -361,7 +362,10 @@ export function R1InterviewsPage() {
   const marks = answer ? answer.counts !== undefined : lastMarks.current;
   const counts = answer?.counts ?? lastCounts.current;
   const reviewerId = useAuthUserId();
-  const reviewQueue = useMemo(() => reviewQueueOfView(answer), [answer]);
+  // M045 S11, server mode: the review asks the server for "Next not reviewed" from this list's query
+  // (its address, handed over as `listSearch`), so no id lists travel in router state.
+  const serverListMode = useServerCandidateListMode();
+  const reviewQueue = useMemo(() => (serverListMode ? null : reviewQueueOfView(answer)), [answer, serverListMode]);
   const failed = load.status === 'error' && load.key === requestKey ? load.message : null;
   const total = answer?.total ?? 0;
   const pageSize = answer?.page_size ?? 25;
