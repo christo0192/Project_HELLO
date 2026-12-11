@@ -162,6 +162,10 @@ describe('0138 shape', () => {
       // 0176_r1_integrity_contracts_v16.sql (M044 A7) replaces r1_integrity_bind (same signature), adds
       // r1_integrity_rule_counts and two r1_integrity_health counters; it touches nothing this test pins.
       '0176_r1_integrity_contracts_v16.sql',
+      // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds one partial index on ashby_progress_runs
+      // (mode = 'backfill' and finished_at is null) and one on job_queue; no column, row or function
+      // of these tables changes.
+      '0181_m045_reap_and_backfill_indexes.sql',
     ]);
   });
 
