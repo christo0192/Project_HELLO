@@ -294,7 +294,8 @@ describe('GET /api/funnel/summary?breakdown=role (M045 S6)', () => {
       { ...ROW, cohort_day: '2026-09-16', role_id: null, dialed: 0, candidates_total: 0, parse_failed: 2 },
     ];
     mockSupabase.from.mockReturnValue(chainable({ data: rows, error: null }));
-    const res = await auth(request(app(interviewer())).get('/api/funnel/summary?breakdown=role'));
+    // An admin: every role (an interviewer's breakdown is scoped, below).
+    const res = await auth(request(app(admin())).get('/api/funnel/summary?breakdown=role'));
     expect(res.status).toBe(200);
     expect(res.body.by_role.map((e: { role_id: string | null }) => e.role_id)).toEqual(
       [RA, RB].sort().concat([null as unknown as string]),
@@ -310,7 +311,7 @@ describe('GET /api/funnel/summary?breakdown=role (M045 S6)', () => {
 
     // The same figures a role_id read gives for that role's rows.
     mockSupabase.from.mockReturnValue(chainable({ data: rows.filter((r) => r.role_id === RA), error: null }));
-    const one = await auth(request(app(interviewer())).get(`/api/funnel/summary?role_id=${RA}`));
+    const one = await auth(request(app(admin())).get(`/api/funnel/summary?role_id=${RA}`));
     expect(one.body.totals).toEqual(ra.totals);
     expect(one.body).not.toHaveProperty('by_role');
   });
@@ -338,5 +339,60 @@ describe('GET /api/funnel/summary?breakdown=role (M045 S6)', () => {
   it('the admin twin still refuses the parameter (its query schema is unchanged)', async () => {
     const res = await auth(request(app(admin())).get('/api/admin/funnel/summary?breakdown=role'));
     expect(res.status).toBe(400);
+  });
+
+  describe('scoped like GET /api/roles', () => {
+    const rows = [
+      { ...ROW, role_id: RA, dialed: 2, candidates_total: 3 },
+      { ...ROW, role_id: RB, dialed: 5, candidates_total: 6 },
+      { ...ROW, role_id: null, dialed: 0, candidates_total: 0, parse_failed: 2 },
+    ];
+    let rolesFilters: unknown[][];
+    beforeEach(() => {
+      rolesFilters = [];
+      mockSupabase.from.mockImplementation((table: string) => {
+        if (table !== 'roles') return chainable({ data: rows, error: null });
+        // The interviewer owns RA only; record how the read is filtered.
+        const chain: any = {
+          select: () => chain,
+          eq: (...a: unknown[]) => { rolesFilters.push(a); return chain; },
+          order: () => chain,
+          range: () => chain,
+          then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [{ id: RA }], error: null }).then(resolve),
+        };
+        return chain;
+      });
+    });
+
+    it('an interviewer gets only the roles they own, never another\'s role or the no-role bucket', async () => {
+      const me = interviewer();
+      const res = await auth(request(app(me)).get('/api/funnel/summary?breakdown=role'));
+      expect(res.status).toBe(200);
+      expect(res.body.by_role.map((e: { role_id: string | null }) => e.role_id)).toEqual([RA]);
+      expect(rolesFilters).toEqual([['owner_id', me.id]]);
+      // Only the breakdown is narrowed: the totals are what they were.
+      expect(res.body.totals).toMatchObject({ dialed: 7, candidates_total: 9, parse_failed: 2 });
+    });
+
+    it('an admin gets every role and reads no ownership', async () => {
+      const res = await auth(request(app(admin())).get('/api/funnel/summary?breakdown=role'));
+      expect(res.status).toBe(200);
+      expect(res.body.by_role.map((e: { role_id: string | null }) => e.role_id)).toEqual([RA, RB].sort().concat([null as unknown as string]));
+      expect(mockSupabase.from.mock.calls.map((c: unknown[]) => c[0])).not.toContain('roles');
+    });
+
+    it('fails the read (sanitized 500) rather than list roles it could not check', async () => {
+      mockSupabase.from.mockImplementation((table: string) =>
+        chainable(table === 'roles' ? { data: null, error: { message: 'permission denied' } } : { data: rows, error: null }));
+      const res = await auth(request(app(interviewer())).get('/api/funnel/summary?breakdown=role'));
+      expect(res.status).toBe(500);
+      expect(JSON.stringify(res.body)).not.toContain('permission denied');
+    });
+
+    it('a summary without the breakdown reads no ownership (unchanged)', async () => {
+      const res = await auth(request(app(interviewer())).get('/api/funnel/summary'));
+      expect(res.status).toBe(200);
+      expect(mockSupabase.from.mock.calls.map((c: unknown[]) => c[0])).not.toContain('roles');
+    });
   });
 });

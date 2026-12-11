@@ -30,8 +30,10 @@ type Handler = (q: Recorded, nth: number) => Result;
  * arrival order is an implementation detail, and a fake keyed on it would turn
  * a latency improvement into a fleet of unrelated test failures.
  */
-function kindOf(rec: Recorded): 'window' | 'freshness' | 'links' | 'mappings' {
+function kindOf(rec: Recorded): 'window' | 'freshness' | 'links' | 'mappings' | 'roles' {
   if (rec.table === 'ashby_application_links') return 'links';
+  // M045 S6: an interviewer's own roles, read for the role breakdown only.
+  if (rec.table === 'roles') return 'roles';
   if (rec.table === 'ashby_job_mappings') return 'mappings';
   if (rec.table === 'funnel_rollup_runs') return 'freshness';
   if (rec.table === 'funnel_stage_daily') return 'window';
@@ -48,7 +50,7 @@ function kindOf(rec: Recorded): 'window' | 'freshness' | 'links' | 'mappings' {
  * about WHICH query was issued (scoped by role, ordered across the whole table,
  * naming the legacy columns), not about what it returned.
  */
-type Kind = 'window' | 'freshness' | 'links' | 'mappings';
+type Kind = 'window' | 'freshness' | 'links' | 'mappings' | 'roles';
 
 function makeReader(handlers: Partial<Record<Kind, Handler>>) {
   const calls: Recorded[] = [];
@@ -798,5 +800,36 @@ describe("loadFunnelSummary — breakdown: 'role'", () => {
     await expect(
       loadFunnelSummary(healthy().reader, { breakdown: 'role', jobId: 'job-1' }),
     ).rejects.toThrow(/role breakdown/);
+  });
+
+  it('with an owner, keeps only the roles that owner owns (the /api/roles rule) and drops the no-role bucket', async () => {
+    const { reader, calls } = healthy({
+      window: () => ok([
+        row({ role_id: 'role-a', dialed: 1 }),
+        row({ role_id: 'role-b', dialed: 2 }),
+        row({ role_id: null, dialed: 4 }),
+      ]),
+      roles: () => ok([{ id: 'role-b' }]),
+    });
+    const out = await loadFunnelSummary(reader, { breakdown: 'role', breakdownOwnerId: 'user-1' });
+    expect(out.by_role!.map((e) => e.role_id)).toEqual(['role-b']);
+    expect(out.totals.dialed).toBe(7); // the totals are not narrowed
+    const roles = calls.filter((c) => c.table === 'roles');
+    expect(roles).toHaveLength(1);
+    expect(roles[0].ops).toContainEqual(['eq', 'owner_id', 'user-1']);
+  });
+
+  it('reads no ownership without an owner, or without the breakdown', async () => {
+    const a = healthy();
+    await loadFunnelSummary(a.reader, { breakdown: 'role' });
+    const b = healthy();
+    await loadFunnelSummary(b.reader, { breakdownOwnerId: 'user-1' });
+    expect([...a.calls, ...b.calls].some((c) => c.table === 'roles')).toBe(false);
+  });
+
+  it('fails rather than list roles when the ownership read fails', async () => {
+    const { reader } = healthy({ roles: () => fail('42501') });
+    await expect(loadFunnelSummary(reader, { breakdown: 'role', breakdownOwnerId: 'user-1' }))
+      .rejects.toThrow('failed to load funnel summary');
   });
 });
