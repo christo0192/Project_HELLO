@@ -38,6 +38,8 @@ import {
 // bindings inside function bodies (never at module evaluation), so whichever
 // module loads first, every binding is initialised before it is called.
 import { createBrowserWorkerOrchestrationService } from './browser-orchestration.js';
+// M045 S4: the work probe (WORKER_ORCH_PROBE, default off).
+import { WORKER_ORCH_PROBE_LOOPS, probeGateFor, workerOrchProbeWork, type ProbeGate } from './work-probe/index.js';
 
 /** The two Fly apps the reaper sweeps. Independent pools, independent caps. */
 export const PHONE_FLY_APP = 'project-hello-phone-voice';
@@ -92,6 +94,8 @@ export interface WorkerOrchestrationRuntimeHandle {
   /** Drive one reap pass for every app (tests; never used in production). */
   tickAll(): Promise<void>;
   stop(): Promise<void>;
+  /** M045 S4. The work-probe gate of the terminal-release loop, or null with WORKER_ORCH_PROBE off. */
+  probeGate?: ProbeGate | null;
 }
 
 /**
@@ -192,10 +196,20 @@ export function createWorkerOrchestrationRuntime(
     return released > 0;
   };
 
+  // M045 S4 (WORKER_ORCH_PROBE, design 1C). Off: both loops unchanged. On: the terminal release runs
+  // when the probe reports a live lease on an ended session for one of these apps, while it drains,
+  // and on the 10-minute safety net. The REAPER is never gated: its orphan sweep asks Fly which
+  // machines run, which no database read can see.
+  const probeGate = probeGateFor('worker_orch', {
+    loops: WORKER_ORCH_PROBE_LOOPS,
+    workOf: workerOrchProbeWork({ apps }),
+    params: { worker_reaper_grace_seconds: env.workerReaperGraceSec },
+  });
+
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'worker_orch',
-    loops: [
+    loops: probeGate.wrapAll([
       {
         name: 'worker-orchestration-terminal-release',
         intervalMs: terminalReleaseIntervalMs,
@@ -206,11 +220,13 @@ export function createWorkerOrchestrationRuntime(
         intervalMs: reapIntervalMs,
         tick: reapOnce,
       },
-    ],
+    ]),
   });
+  probeGate.bind(scheduler); // M045 S4 (a no-op with WORKER_ORCH_PROBE off)
 
   return {
     scheduler,
+    probeGate: probeGate.enabled ? probeGate : null, // M045 S4
     loopIntervalsMs: {
       'worker-orchestration-terminal-release': terminalReleaseIntervalMs,
       'worker-orchestration-reap': reapIntervalMs,
@@ -222,6 +238,7 @@ export function createWorkerOrchestrationRuntime(
       await reapOnce();
     },
     async stop(): Promise<void> {
+      probeGate.stop(); // M045 S4: no probe wake once stop begins (a no-op when off)
       await scheduler.stop();
     },
   };

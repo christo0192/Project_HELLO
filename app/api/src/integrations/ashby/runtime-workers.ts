@@ -63,6 +63,8 @@ import {
   type QueueHandler,
 } from '../../lib/queue/runner.js';
 import { loopWakeMode, queueWakeKey, wake, type WakeKey } from '../../lib/wake-bus.js';
+// M045 S4: the work probe (ASHBY_PROBE, default off).
+import { ASHBY_PROBE_LOOPS, ashbyProbeWork, probeGateFor, type ProbeGate } from '../../lib/work-probe/index.js';
 import { runInAshbyLane } from './request-lane.js';
 import type { SchedulerLoopConfig } from '../../lib/scheduler.js';
 import { createAshbyScheduler, queueRunnerTick, type AshbySchedulerHandle } from './scheduler.js';
@@ -764,6 +766,11 @@ export interface AshbyWorkers {
   /** Drive one pass of every loop directly (tests; no timers involved). */
   tickAll(): Promise<void>;
   stop(): Promise<void>;
+  /**
+   * M045 S4. The work-probe gate of these loops, or null with ASHBY_PROBE off (every loop exactly
+   * as before). `index.ts` hands it to the probe runner.
+   */
+  probeGate?: ProbeGate | null;
 }
 
 /** Injectable seams for the handler map (tests drive these directly). */
@@ -2612,10 +2619,27 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   let progressScannerSkips = 0;
 
   let questionPartsBackfillQueued = false;
+  // ── M045 S4: the work probe (ASHBY_PROBE, design 1C) ───────────────────
+  // Off (default): `wrapAll` returns every loop object itself, unchanged. On: the signal, questions,
+  // operation, reclaim, profile_sweep and ashby-progress loops run when the probe (or an event)
+  // reports work for them, while they drain, and on a 10-minute safety net; otherwise their timer
+  // ticks return at once with no request. The reconcile is not gated (its work is in Ashby).
+  const probeGate = probeGateFor('ashby', {
+    loops: ASHBY_PROBE_LOOPS,
+    workOf: ashbyProbeWork({
+      signalQueues: Object.keys(ashbyHandlers),
+      questionQueues: Object.keys(questionHandlers),
+      recommendationTags: recommendationTagsEnabled,
+      phoneParsing: phoneParsingEnabled && Boolean(runtime.stores.claimAshbyProfileDue),
+      progressEnabled: progressConfig.enabled && Boolean(progressStore),
+      progressLoop: ASHBY_PROGRESS_LOOP,
+    }),
+  });
   const scheduler = createAshbyScheduler({
     ...(options.scheduler ?? {}),
     // M045 S3: idle ceilings and wake keys per loop (see ashbyLoopWiring).
-    loops: ashbyLoopWiring({
+    // M045 S4: then the probe gate (identity with ASHBY_PROBE off).
+    loops: probeGate.wrapAll(ashbyLoopWiring({
       signalQueues: Object.keys(ashbyHandlers),
       questionQueues: Object.keys(questionHandlers),
       wakeModeOn: loopWakeMode() === 'on',
@@ -2963,11 +2987,13 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
           return r.checked > 0;
         },
       },
-    ]),
+    ])),
   });
+  probeGate.bind(scheduler); // M045 S4 (a no-op with ASHBY_PROBE off)
 
   return {
     scheduler,
+    probeGate: probeGate.enabled ? probeGate : null, // M045 S4
     lastReconcilePass: () => lastReconcilePass,
     loopIntervalsMs: {
       signal: rc.signalPollMs,
@@ -2983,6 +3009,7 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
       await questionsRunner.tick();
     },
     async stop() {
+      probeGate.stop(); // M045 S4: no probe wake once stop begins (a no-op when off)
       // M045 S3: under drain the runner claims on its own (after each settled
       // job), so it is told to stop BEFORE the scheduler drains: no new claim
       // once stop begins. Off, the order is exactly as before.

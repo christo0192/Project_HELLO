@@ -56,6 +56,8 @@ import { createHaltReader, type HaltReader } from './halt.js';
 import { createRecordingFinalizeHandler } from './finalize-worker.js';
 import type { RecordingFinalizeStatus } from '../recording-egress.js';
 import { runRecordingSweep, type SweepResult } from './sweeper.js';
+// M045 S4: the work probe (RECORDING_PROBE, default off).
+import { RECORDING_PROBE_LOOPS, probeGateFor, recordingProbeWork, type ProbeGate } from '../work-probe/index.js';
 
 export interface RecordingRuntimeOptions {
   client?: SupabaseClient;
@@ -92,6 +94,8 @@ export interface RecordingRuntimeHandle {
   /** Drive one pass of every loop (tests; never used in production). */
   tickAll(): Promise<void>;
   stop(): Promise<void>;
+  /** M045 S4. The work-probe gate of these loops, or null with RECORDING_PROBE off. */
+  probeGate?: ProbeGate | null;
 }
 
 /**
@@ -158,10 +162,23 @@ export function createRecordingRuntime(
 
   let lastSweep: SweepResult | null = null;
 
+  // M045 S4 (RECORDING_PROBE, design 1C/1D). Off: every loop below unchanged. On: the four loops run
+  // when the probe reports their work (the reap only in the 2 minutes after a quarter-hour beat),
+  // while they drain, and on the 10-minute safety net; the probe uses this config's windows and age.
+  const probeGate = probeGateFor('recording', {
+    loops: RECORDING_PROBE_LOOPS,
+    workOf: recordingProbeWork({ finalizeQueue: RECORDING_FINALIZE_QUEUE }),
+    params: {
+      reap_older_than_seconds: config.reapAgeSec,
+      recording_grace_seconds: config.graceSec,
+      recording_max_age_seconds: config.sweepMaxAgeSec,
+    },
+  });
+
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'recording',
-    loops: [
+    loops: probeGate.wrapAll([
       {
         name: 'recording-finalize',
         intervalMs: config.pollMs,
@@ -213,11 +230,13 @@ export function createRecordingRuntime(
           return typeof row.deleted === 'number' && row.deleted > 0;
         },
       },
-    ],
+    ]),
   });
+  probeGate.bind(scheduler); // M045 S4 (a no-op with RECORDING_PROBE off)
 
   return {
     scheduler,
+    probeGate: probeGate.enabled ? probeGate : null, // M045 S4
     runner,
     queue,
     halt,
@@ -232,6 +251,7 @@ export function createRecordingRuntime(
       await runner.tick();
     },
     async stop(): Promise<void> {
+      probeGate.stop(); // M045 S4: no probe wake once stop begins (a no-op when off)
       await scheduler.stop();
       await runner.stop();
     },
