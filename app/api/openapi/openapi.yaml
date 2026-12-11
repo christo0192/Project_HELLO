@@ -14166,6 +14166,48 @@ components:
           format: uuid
           nullable: true
           description: The HELLO role the job screens for; null for a role-less (AI Interview) mapping.
+        rubric_metrics:
+          type: array
+          description: 0183 (rubric filter). The metrics the job's agent (role) rates - the active scorecard's metrics in display order, then metrics only an older version of that scorecard has (retired). Metric keys, names and weights only, never instructions or rubric text. Empty for a role-less job. OMITTED from every job when the read failed, so a client shows no rubric filter. Optional so an older API stays valid.
+          items:
+            $ref: '#/components/schemas/CandidateRubricMetric'
+    CandidateRubricMetric:
+      type: object
+      additionalProperties: false
+      required: [key, name, weight_pct, retired]
+      properties:
+        key:
+          type: string
+          pattern: '^[a-z][a-z0-9_]{1,62}$'
+          description: The metric's stable library key (unique across the library; the same key is the same metric on every agent).
+        name:
+          type: string
+          description: The metric's name in the newest scorecard version that has it.
+        weight_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Its weight in that version, in percent (weight_bps / 100).
+        retired:
+          type: boolean
+          description: True when only an older version of the agent's scorecard has the metric.
+    CandidateRubric:
+      type: object
+      additionalProperties: false
+      required: [role_id, scores]
+      description: 0183 (rubric filter). The per-metric ratings of one phone scorecard and the role (agent) whose scorecard version scored them.
+      properties:
+        role_id:
+          type: string
+          format: uuid
+        scores:
+          type: object
+          description: Metric key to rating 1..4 (Poor, Average, Good, Excellent); null when the metric had not enough evidence. Mapped in the database by the result's configMetricId within the assessment's own scorecard version, never by name.
+          additionalProperties:
+            type: integer
+            minimum: 1
+            maximum: 4
+            nullable: true
     CandidateAshbyJobList:
       type: object
       additionalProperties: false
@@ -14259,6 +14301,11 @@ components:
           type: string
           nullable: true
           description: 0171. The staff user id that made the mark (no name; clients say You or a short id); null unless review_state is reviewed. Omitted with review_state.
+        rubric:
+          allOf:
+            - $ref: '#/components/schemas/CandidateRubric'
+          nullable: true
+          description: 0183 (rubric filter). The per-metric ratings of the SAME assessment latest_recommendation comes from (the newest non-R1 assessment), read for the latest assessment ids only. null when that assessment is not a four-level role scorecard (a schema_version 1 or pre-0093 five-point screening, or none yet) and while a decision-use block hides the recommendation. OMITTED from every row when the ratings could not be read, so a client shows no rubric filter. Visible to whoever may open the candidate's scorecard (viewer and above; an interviewer only for owned candidates).
       additionalProperties: true
 
     CandidateDialCount:

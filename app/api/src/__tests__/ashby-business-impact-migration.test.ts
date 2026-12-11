@@ -139,6 +139,9 @@ describe('0140 shape', () => {
       // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds one partial index on ashby_progress_runs
       // and one on job_queue; it changes no table, view or function this read model uses.
       '0181_m045_reap_and_backfill_indexes.sql',
+      // 0183_candidates_rubric_filter.sql (rubric filter) adds three read-only scorecard functions; it changes
+      // no table, view or function this read model uses.
+      '0183_candidates_rubric_filter.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

@@ -163,6 +163,9 @@ describe('0138 shape', () => {
       // (mode = 'backfill' and finished_at is null) and one on job_queue; no column, row or function
       // of these tables changes.
       '0181_m045_reap_and_backfill_indexes.sql',
+      // 0183_candidates_rubric_filter.sql (rubric filter) adds three read-only scorecard functions; no
+      // column, row or function of these tables changes.
+      '0183_candidates_rubric_filter.sql',
     ]);
   });
 
