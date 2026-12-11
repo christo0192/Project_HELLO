@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { R1_INTEGRITY_RULE_IDS } from './r1-integrity';
 import type { R1IntegrityRuleId } from './r1-integrity';
 import {
+  INTEGRITY_MODE_TEXT,
   INTEGRITY_RULE_DESCRIPTIONS,
   INTEGRITY_THRESHOLD_FIELDS,
   draftFromRule,
@@ -20,7 +21,9 @@ import {
   integrityHintText,
   integrityRuleSummary,
   integrityRulesPatch,
+  integritySectionShown,
   integritySpeakFields,
+  readIntegrityMode,
   readIntegrityRules,
   ruleCanSpeak,
   ruleDraftChanged,
@@ -317,6 +320,57 @@ describe('words', () => {
     expect(integrityRuleSummary('face_absent', drafts.face_absent)).toBe('Record and let Lexy speak · Shown to reviewers · Calibrating');
     expect(integrityRuleSummary('eyes_away_while_speaking', drafts.eyes_away_while_speaking)).toBe('Record only · Hidden from reviewers · Calibrating');
     expect(integrityRuleSummary('face_absent', { ...drafts.face_absent, enabled: false })).toBe('Off');
+  });
+});
+
+/* ── R26: the integrity system switch, as the settings read reports it ─ */
+
+describe('the integrity system switch (R26)', () => {
+  it('reads the four words of `runtime.integrity_mode`, and nothing else', () => {
+    expect(readIntegrityMode({ enabled: true, status: 'enabled', integrity_mode: 'off' })).toBe('off');
+    expect(readIntegrityMode({ integrity_mode: 'staff' })).toBe('staff');
+    expect(readIntegrityMode({ integrity_mode: 'observe' })).toBe('observe');
+    expect(readIntegrityMode({ integrity_mode: 'on' })).toBe('on');
+    // An older API, a null, an unknown word, another type, or no runtime at all: not known (read as off).
+    for (const runtime of [
+      { enabled: true, status: 'enabled' },
+      { integrity_mode: null },
+      { integrity_mode: 'maybe' },
+      { integrity_mode: 'ON' },
+      { integrity_mode: ' on' },
+      { integrity_mode: 'toString' },
+      { integrity_mode: true },
+      { integrity_mode: 1 },
+      { integrity_mode: ['on'] },
+      { integrity_mode: { mode: 'on' } },
+      null,
+      undefined,
+      'on',
+      ['on'],
+    ]) {
+      expect(readIntegrityMode(runtime)).toBeNull();
+    }
+  });
+
+  it('draws the section when the switch is not off, or when the address asks for it', () => {
+    expect(integritySectionShown('staff', false)).toBe(true);
+    expect(integritySectionShown('observe', false)).toBe(true);
+    expect(integritySectionShown('on', false)).toBe(true);
+    expect(integritySectionShown('off', false)).toBe(false);
+    expect(integritySectionShown(null, false)).toBe(false);
+    for (const mode of ['off', 'staff', 'observe', 'on', null] as const) expect(integritySectionShown(mode, true)).toBe(true);
+  });
+
+  it('says which way the switch is set in one plain sentence, with no code and no word of guilt', () => {
+    expect(INTEGRITY_MODE_TEXT).toEqual({
+      off: 'The integrity system switch is off: none of these checks run.',
+      staff: 'The integrity system switch is set to staff trials only: only Meet bookings marked as a staff trial are checked.',
+      observe: 'The integrity system switch is set to observe: every Meet interview is checked, and Lexy says nothing about it.',
+      on: 'The integrity system switch is on: every Meet interview is checked, and Lexy may speak where a check allows it.',
+    });
+    for (const text of Object.values(INTEGRITY_MODE_TEXT)) {
+      expect(text).not.toMatch(/R1_MEET_INTEGRITY|integrity_mode|watcher|cheat|suspic|fraud/i);
+    }
   });
 });
 

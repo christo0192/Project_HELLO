@@ -5300,8 +5300,8 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   "Meet integrity watcher: the bot stream, the pre-wake and the staff routes" below).
 - **The rest of the integrity build** is in the two sections that follow: the bot stream, the pre-wake,
   `/live` and the staff routes (0175), then the candidate recording lane, the watcher jobs, the after-call
-  pass and pinning (0174). Deploy order: migrations 0173, 0174, 0175 (in that order; `supabase db push`
-  applies them by number), then the API.
+  pass and pinning (0174). Deploy order: migrations 0173, 0174, 0175, 0176 (in that order; `supabase db
+  push` applies them by number), then the API.
 
 ### Meet integrity watcher: the bot stream, the pre-wake and the staff routes (migration 0175, M044 S03, dark)
 
@@ -5396,6 +5396,32 @@ staff reads are then exactly as before this slice. Nothing here changes a status
   bots and every read; a bot already created keeps streaming to the watcher until its call ends, and the
   watcher's routes then answer 404); unset `R1_WATCH_URL` (new bots stop streaming; integrity rows and
   reads stay); `R1_MEET_INTEGRITY=staff` (only staff-trial bookings).
+
+### Meet integrity watcher: contracts 1.6 additions (migration 0176, M044 A7, dark)
+
+**Apply migration 0176 before the API that carries it** (the API selects its two health columns and
+calls `r1_integrity_rule_counts`; the API before it runs unchanged on the new schema, since 0176 only
+adds two nullable columns and one read-only function and replaces `r1_integrity_bind` with the same
+signature and answers). What it adds, all behind `R1_MEET_INTEGRITY` (off = none of it runs, except
+that `GET /api/admin/r1/settings` reads the switch word from the environment): the settings GET answers
+`runtime.integrity_mode` (`off`, `staff`, `observe` or `on`; an unset or unknown value reads `off` and is
+never echoed); a bind with `new_socket: true` that raises a booking's epoch ends, in the same
+transaction, that booking's still-open LIVE flags of older socket epochs (`ended_at` = the bind time, or
+the flag's own start if later; `measured.ended_by = superseded`; post-call flags, the API's
+`participant_joined` flags and already-ended flags are never touched; no Lexy clear is sent for them),
+and the old socket's `/flags/end` stays 409 `stale_epoch`; a reconnect's bind answer (a new socket above
+epoch 1; never the first bind or the 30 s re-binds, contracts 1.7 R33) carries `rule_counts` (live
+flags per rule from the earlier epochs, so the watcher's per-call cap survives a reconnect; a failed
+read leaves it out with the closed alert `r1_integrity_rule_counts_failed` and the bind stands);
+`measured.ended_by` must be one of the watcher README's 13 words (else 400 `measured`; a test fails when
+the README changes); `/health` takes `loop_lag_max_ms` (the row keeps the largest) and `task_failures`
+(the latest), and the staff read shows the maximum of each across epochs (null when never sent;
+`task_failures` is the watcher process's own running total, a machine-level indicator of that watcher
+machine's health, not a count for this booking, contracts 1.7 R34); each staff-read flag lists `evidence_frame_numbers`. To look:
+`select epoch, ended_at, measured->>'ended_by' from screening_v2.r1_integrity_flags where booking_id =
+'<booking>' order by started_at;` and `select screening_v2.r1_integrity_rule_counts('<booking>', 99);`.
+Nothing here reads or writes a status, a score or a verdict. Rollback: redeploy the previous API (0176
+can stay; it is additive).
 
 ### Meet integrity: the candidate recording lane, the watcher jobs, the after-call pass (migration 0174, M044 A4, dark)
 
