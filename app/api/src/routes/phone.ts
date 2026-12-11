@@ -100,6 +100,7 @@ import {
 import {
   createPhoneDueRpcReader,
   type PhoneDueGateAnswer,
+  type PhoneDueRpcReader,
 } from '../lib/phone-runtime/due-read.js';
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -272,6 +273,8 @@ export interface PhoneApiDeps {
   now?: () => Date;
   /** M045 S5a. Injected `phone_due_gate` read for `/halt-state`. Production builds one lazily. */
   dueGate?: (input: { now: Date }) => Promise<PhoneDueGateAnswer>;
+  /** M045 S5a. Injected `phone_due_stuck_sessions` read for `/health`. Production builds one lazily. */
+  stuckSessions?: () => Promise<number>;
 }
 
 export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
@@ -289,15 +292,21 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
     return cachedWrite;
   };
 
-  let cachedDueGate: ((input: { now: Date }) => Promise<PhoneDueGateAnswer>) | undefined =
-    deps.dueGate;
-  const dueGate = (): ((input: { now: Date }) => Promise<PhoneDueGateAnswer>) => {
-    if (!cachedDueGate) {
-      const reader = createPhoneDueRpcReader(supabase as never);
-      cachedDueGate = (input) => reader.dueGate(input);
-    }
-    return cachedDueGate;
+  // M045 S5a. The 0186 reads. Injected ones are used as given. A router built
+  // with injected stores but none of these has not been given that seam, and
+  // must not reach for the global client behind its caller's back (in a test
+  // that would be a live network call), so each answers "not read" instead,
+  // exactly as the duplicate-holds read on /health does. Production injects
+  // nothing and builds one reader lazily from the same client.
+  let cachedDueReader: PhoneDueRpcReader | undefined;
+  const dueReader = (): PhoneDueRpcReader => {
+    if (!cachedDueReader) cachedDueReader = createPhoneDueRpcReader(supabase as never);
+    return cachedDueReader;
   };
+  const dueGate: ((input: { now: Date }) => Promise<PhoneDueGateAnswer>) | undefined =
+    deps.dueGate ?? (deps.stores ? undefined : (input) => dueReader().dueGate(input));
+  const stuckSessions: (() => Promise<number>) | undefined =
+    deps.stuckSessions ?? (deps.stores ? undefined : () => dueReader().stuckSessions());
 
   const config = () => loadPhoneScreeningConfig(deps.configSource ?? process.env);
   const now = (): Date => deps.now?.() ?? new Date();
@@ -666,6 +675,8 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         backlog_unavailable: false,
         // 0114 (C8): not read while the lane is off.
         identity_holds: null,
+        // M045 S5a: not read while the lane is off.
+        stuck_terminal_sessions: null,
         residuals: residualBlock(),
         runtime: runtimeBlock,
       });
@@ -705,6 +716,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         backlog_unavailable: true,
         // 0114 (C8): null with every other count block — "could not read".
         identity_holds: null,
+        stuck_terminal_sessions: null,
         residuals: residualBlock(),
         runtime: runtimeBlock,
       });
@@ -758,6 +770,20 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
       }
     }
 
+    // M045 S5a. Due engagements bound to a session that can never resume: the
+    // dialable read drops them (the session port would refuse them every pass),
+    // so they are counted here instead. A bare count, not a degradation reason;
+    // null (never 0) when it could not be read or this router was not given
+    // the read.
+    let stuckTerminalSessions: number | null = null;
+    if (stuckSessions !== undefined) {
+      try {
+        stuckTerminalSessions = await stuckSessions();
+      } catch {
+        stuckTerminalSessions = null;
+      }
+    }
+
     await recordAudit(req, 'resource.read', 200, {
       metadata: { resource: 'phone_health', reason_count: reasons.length },
     });
@@ -802,6 +828,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
       },
       backlog_unavailable: false,
       identity_holds: identityHolds,
+      stuck_terminal_sessions: stuckTerminalSessions,
       residuals: residualBlock(),
       runtime: runtimeBlock,
     });
@@ -824,7 +851,13 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
   // null when phone screening is off or the switch cannot be read, and is
   // otherwise `{ control_present, halted, halt_reason }`, where a missing
   // control row reads halted with `halt_unreadable`, exactly as `/health`
-  // reports it. `/health` itself is unchanged and stays audited.
+  // reports it. `/health` itself stays audited.
+  //
+  // If `phone_due_gate` cannot be read (0186 not applied, a stale schema
+  // cache, a grant) or no gate read was given to this router, the switch is
+  // read from `phone_backlog` instead, exactly as `/health` reads it (still
+  // no audit row: it is counts and the switch, no candidate data), so the
+  // banner never disagrees with `/health` because of the new read.
   router.get('/halt-state', requireRole('interviewer'), async (_req: Request, res: Response) => {
     try {
       // Off: answered with ZERO database work, as every read here is.
@@ -832,18 +865,34 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         res.json({ ok: true, enabled: false, admission: null });
         return;
       }
-      let admission: { control_present: boolean; halted: boolean; halt_reason: string | null } | null;
-      try {
-        const answer = await dueGate()({ now: now() });
-        admission = {
-          control_present: answer.controlPresent,
-          halted: answer.halted,
-          halt_reason: answer.haltReason,
-        };
-      } catch {
-        // "Could not read the switch" is null, as `/health` reports an
-        // unreadable backlog: never a healthy-looking false.
-        admission = null;
+      let admission: { control_present: boolean; halted: boolean; halt_reason: string | null } | null = null;
+      if (dueGate !== undefined) {
+        try {
+          const answer = await dueGate({ now: now() });
+          admission = {
+            control_present: answer.controlPresent,
+            halted: answer.halted,
+            halt_reason: answer.haltReason,
+          };
+        } catch {
+          admission = null;
+        }
+      }
+      if (admission === null) {
+        try {
+          const backlog = await writeStore().backlog({ now: now() });
+          admission = backlog.status === 'ok' && backlog.admission
+            ? {
+              control_present: backlog.admission.controlPresent,
+              halted: backlog.admission.halted,
+              halt_reason: backlog.admission.haltReason,
+            }
+            : null;
+        } catch {
+          // "Could not read the switch" is null, as `/health` reports an
+          // unreadable backlog: never a healthy-looking false.
+          admission = null;
+        }
       }
       res.json({ ok: true, enabled: true, admission });
     } catch {

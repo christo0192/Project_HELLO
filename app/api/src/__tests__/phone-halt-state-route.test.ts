@@ -31,6 +31,12 @@ import {
   parsePhoneDueGate,
   type PhoneDueGateAnswer,
 } from '../lib/phone-runtime/due-read.js';
+import {
+  clearPhoneRuntimeRegistration,
+  phoneRuntimeView,
+  registerPhoneRuntime,
+} from '../lib/phone-runtime/health.js';
+import type { PhoneRuntimeHandle, PhoneRuntimeSnapshot } from '../lib/phone-runtime/runtime.js';
 
 const NOW = new Date('2026-08-23T18:31:00Z');
 const ENABLED: NodeJS.ProcessEnv = { PHONE_SCREENING_ENABLED: 'true' };
@@ -253,6 +259,115 @@ describe('GET /api/phone/halt-state: shape, agreement with /health, no audit', (
   });
 });
 
+describe('GET /api/phone/halt-state: when the gate read is missing or fails', () => {
+  it('a gate that fails is replaced by the backlog read (still unaudited), so the banner agrees with /health', async () => {
+    let backlogReads = 0;
+    const state = CONTROL_STATES[3]!;
+    const app = appWith('interviewer', {
+      stores: storesWith(async () => { backlogReads += 1; return backlogFor(state); }),
+      dueGate: async () => { throw new Error('phone_runtime_due_gate_error'); },
+    });
+    const halt = await request(app).get('/api/phone/halt-state');
+    expect(halt.body).toEqual({
+      ok: true,
+      enabled: true,
+      admission: { control_present: true, halted: true, halt_reason: state.haltReason },
+    });
+    expect(backlogReads).toBe(1);
+    expect(audited).toEqual([]);
+  });
+
+  it('a router given stores but no gate read uses the given backlog, never the process-wide client', async () => {
+    let backlogReads = 0;
+    const app = appWith('interviewer', {
+      stores: storesWith(async () => { backlogReads += 1; return backlogFor(CONTROL_STATES[1]!); }),
+    });
+    const halt = await request(app).get('/api/phone/halt-state');
+    expect(halt.status).toBe(200);
+    expect(halt.body.admission).toEqual({ control_present: true, halted: true, halt_reason: 'operator_pause' });
+    expect(backlogReads).toBe(1);
+  });
+});
+
+describe('GET /api/phone/health: stuck_terminal_sessions (M045 S5a)', () => {
+  it('reports the count when the read is given', async () => {
+    const app = appWith('interviewer', {
+      stores: storesWith(async () => backlogFor(CONTROL_STATES[0]!)),
+      stuckSessions: async () => 3,
+    });
+    const res = await request(app).get('/api/phone/health');
+    expect(res.status).toBe(200);
+    expect(res.body.stuck_terminal_sessions).toBe(3);
+    // Not a degradation reason: a count only.
+    expect(res.body.reasons).not.toContain('stuck_terminal_sessions');
+  });
+
+  it('is null (never 0) when the read fails, was not given, the backlog is unreadable, or screening is off', async () => {
+    const failing = await request(appWith('interviewer', {
+      stores: storesWith(async () => backlogFor(CONTROL_STATES[0]!)),
+      stuckSessions: async () => { throw new Error('phone_runtime_stuck_sessions_error'); },
+    })).get('/api/phone/health');
+    expect(failing.body.stuck_terminal_sessions).toBeNull();
+
+    const storesOnly = await request(appWith('interviewer', {
+      stores: storesWith(async () => backlogFor(CONTROL_STATES[0]!)),
+    })).get('/api/phone/health');
+    expect(storesOnly.body.stuck_terminal_sessions).toBeNull();
+
+    let reads = 0;
+    const unavailable = await request(appWith('interviewer', {
+      stores: storesWith(async () => { throw new Error('phone_backlog_error'); }),
+      stuckSessions: async () => { reads += 1; return 3; },
+    })).get('/api/phone/health');
+    expect(unavailable.body.stuck_terminal_sessions).toBeNull();
+
+    const disabled = await request(appWith('interviewer', {
+      stores: storesWith(async () => backlogFor(CONTROL_STATES[0]!)),
+      stuckSessions: async () => { reads += 1; return 3; },
+    }, DISABLED)).get('/api/phone/health');
+    expect(disabled.body.stuck_terminal_sessions).toBeNull();
+    expect(reads).toBe(0);
+  });
+});
+
+describe('the runtime health view counts fallbacks to today\'s reads (M045 S5a)', () => {
+  afterEach(() => {
+    clearPhoneRuntimeRegistration();
+  });
+
+  it('publishes due_fallbacks from the runtime snapshot, numbers only', () => {
+    const explode = () => { throw new Error('unexpected_runtime_call'); };
+    registerPhoneRuntime({
+      config: { due_ms: 15_000 },
+      scheduler: {
+        running: true,
+        health: () => ({ running: true, loops: [] }),
+        start: explode,
+        stop: explode,
+      } as unknown as PhoneRuntimeHandle['scheduler'],
+      runner: explode as unknown as PhoneRuntimeHandle['runner'],
+      queue: explode as unknown as PhoneRuntimeHandle['queue'],
+      loopIntervalsMs: {},
+      snapshot: () => ({
+        lastDue: null,
+        dialJobOutcomes: {},
+        lastReclaimed: null,
+        lastExpired: null,
+        lastReconciled: null,
+        lastRolled: null,
+        lastSameDayReleased: null,
+        lastOrphanExpired: null,
+        lastStranded: null,
+        lastRecStranded: null,
+        lastPartialFinalized: null,
+        sweepNotOk: {},
+        dueFallbacks: { gate: 2, read: 5 },
+      }) as unknown as PhoneRuntimeSnapshot,
+    } as unknown as PhoneRuntimeHandle);
+    expect(phoneRuntimeView(NOW).due_fallbacks).toEqual({ gate: 2, read: 5 });
+  });
+});
+
 describe('the production gate reader behind the route', () => {
   it('calls phone_due_gate with p_now only, and reads its answer fail-closed', async () => {
     const calls: Array<[string, unknown]> = [];
@@ -276,7 +391,18 @@ describe('the production gate reader behind the route', () => {
     expect(calls).toEqual([['phone_due_gate', { p_now: NOW.toISOString() }]]);
   });
 
-  it('an answer it cannot read throws (the route then answers admission null)', () => {
+  it('reads the stuck-session count as a non-negative integer, or throws', async () => {
+    for (const [data, want] of [[4, 4], [0, 0]] as const) {
+      const reader = createPhoneDueRpcReader({ rpc: async () => ({ data, error: null }) } as never);
+      await expect(reader.stuckSessions()).resolves.toBe(want);
+    }
+    for (const answer of [{ data: 'x', error: null }, { data: -1, error: null }, { data: null, error: { message: 'e' } }]) {
+      const reader = createPhoneDueRpcReader({ rpc: async () => answer } as never);
+      await expect(reader.stuckSessions()).rejects.toThrow('phone_runtime_stuck_sessions_error');
+    }
+  });
+
+  it('an answer it cannot read throws (the route then reads the backlog instead)', () => {
     for (const bad of [
       null, 'x', [], { status: 'error' }, { status: 'ok' },
       { status: 'ok', admission: {}, test_gate: { id: 'g' } },

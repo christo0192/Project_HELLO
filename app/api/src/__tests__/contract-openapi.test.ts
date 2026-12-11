@@ -3274,6 +3274,8 @@ describe('phone operator API bodies match the documented schemas', () => {
       dueGate: async () => ({
         controlPresent: true, halted: false, haltReason: null, testGate: null,
       }),
+      // M045 S5a: the health count of due engagements bound to a dead session.
+      stuckSessions: async () => 2,
     }));
 
     const originalSink = getAuditSink();
