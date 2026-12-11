@@ -63,6 +63,7 @@ import {
   type LoopSchedulerHandle,
   type SchedulerLoopConfig,
 } from '../scheduler.js';
+import type { WakeKey } from '../wake-bus.js';
 import { createLogger } from '../logger.js';
 import { createAgentJoinObservationSink } from '../phone-join-observation-log.js';
 import { supabase } from '../supabase.js';
@@ -622,6 +623,28 @@ const HOLD_BASE_CADENCE = true;
  * a bare boolean whose polarity has to be re-derived.
  */
 const ALLOW_IDLE_BACKOFF = false;
+
+/**
+ * M045 S3. Every phone loop keeps today's 60 s idle ceiling under
+ * SCHEDULER_INTERVAL_MODE=honor: the cadences of this runtime are correctness
+ * bounds reasoned against that ceiling (`config.ts`, "THE ONE CORRECTNESS
+ * BOUND"), so honor changes no phone timing at all. Two loops can be woken,
+ * and only with LOOP_WAKE_MODE=on: `phone-due` on `phone:due` (an engagement
+ * may have become dialable, or a call ended and freed a fleet slot) and
+ * `phone-dial` on its queue. Nothing else about any loop is touched.
+ */
+export const PHONE_LOOP_IDLE_CEILING_MS = 60_000;
+const PHONE_LOOP_WAKE_KEYS: Readonly<Record<string, readonly WakeKey[]>> = Object.freeze({
+  'phone-due': ['phone:due'],
+  'phone-dial': ['queue:phone.dial'],
+});
+export function phoneLoopWiring(loops: SchedulerLoopConfig[]): SchedulerLoopConfig[] {
+  return loops.map((loop) => ({
+    ...loop,
+    idleCeilingMs: PHONE_LOOP_IDLE_CEILING_MS,
+    ...(PHONE_LOOP_WAKE_KEYS[loop.name] ? { wakeKeys: PHONE_LOOP_WAKE_KEYS[loop.name] } : {}),
+  }));
+}
 
 export function createPhoneRuntime(
   options: PhoneRuntimeOptions = {},
@@ -1613,7 +1636,7 @@ export function createPhoneRuntime(
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'phone',
-    loops,
+    loops: phoneLoopWiring(loops),
   });
 
   return {

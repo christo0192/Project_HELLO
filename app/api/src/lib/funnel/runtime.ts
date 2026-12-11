@@ -90,6 +90,10 @@ export function createFunnelRuntime(
       {
         name: 'funnel-rollup-refresh',
         intervalMs: config.refreshIntervalMs,
+        // M045 S3: pinned at today's 60 s under SCHEDULER_INTERVAL_MODE=honor.
+        // The timer IS the freshness of the Dashboard KPI tiles (15-minute
+        // interval in production); S6's refresh-on-view replaces it.
+        idleCeilingMs: 60_000,
         tick,
       },
     ],
