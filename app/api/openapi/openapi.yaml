@@ -4587,6 +4587,7 @@ paths:
                 properties:
                   rows:
                     type: array
+                    description: The list's rows, never with `rubric` (not even null) - the read model holds no ratings, and an absent field means ratings unavailable.
                     items:
                       $ref: '#/components/schemas/CandidateListItem'
                   page:
@@ -4715,6 +4716,7 @@ paths:
                 properties:
                   rows:
                     type: array
+                    description: The list's rows, never with `rubric` (not even null) - the read model holds no ratings, and an absent field means ratings unavailable.
                     items:
                       $ref: '#/components/schemas/CandidateListItem'
                   page:
@@ -5510,6 +5512,7 @@ paths:
                     description: As GET /api/candidates/facets, over the caller's scope.
                   recent:
                     type: array
+                    description: The five newest rows, never with `rubric` (not even null) - ratings unavailable, as on GET /api/candidates/page.
                     items:
                       $ref: '#/components/schemas/CandidateListItem'
                   facts_as_of:
@@ -15458,7 +15461,7 @@ components:
           allOf:
             - $ref: '#/components/schemas/CandidateRubric'
           nullable: true
-          description: 0183 (rubric filter). The per-metric ratings of the SAME assessment latest_recommendation comes from (the newest non-R1 assessment), read for the latest assessment ids only. null when that assessment is not a four-level role scorecard (a schema_version 1 or pre-0093 five-point screening, or none yet) and while a decision-use block hides the recommendation. OMITTED from every row when the ratings could not be read, so a client shows no rubric filter. Visible to whoever may open the candidate's scorecard (viewer and above; an interviewer only for owned candidates).
+          description: 0183 (rubric filter). The per-metric ratings of the SAME assessment latest_recommendation comes from (the newest non-R1 assessment), read for the latest assessment ids only. null when that assessment is not a four-level role scorecard (a schema_version 1 or pre-0093 five-point screening, or none yet) and while a decision-use block hides the recommendation. OMITTED from every row when the ratings could not be read, so a client shows no rubric filter. Visible to whoever may open the candidate's scorecard (viewer and above; an interviewer only for owned candidates). GET /api/candidates only: never on a row of GET or POST /api/candidates/page or the dashboard summary's recent (M045), which do not read ratings.
       additionalProperties: true
 
     CandidateDialCount:
