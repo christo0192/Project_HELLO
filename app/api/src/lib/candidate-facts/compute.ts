@@ -15,6 +15,10 @@
  * that is not a failure: a phone batch whose engagements reach the PostgREST row cap, or a
  * malformed attempts payload, is stored as unknown (dial_count null), exactly as the list shows it.
  *
+ * The rubric (0183, stored since 0194) is read by the legacy list's own read (loadListRubrics: the
+ * ratings of each latest assessment, 500 ids per call, none for a decision-blocked candidate) and set by
+ * the same row builder (rubricFields). A failed rubric read fails the batch (`rubric_read`).
+ *
  * The candidate's name is read only to decide whether the row is an arriving shell; it is never
  * stored, logged or returned. No phone number or email is read at all.
  */
@@ -30,11 +34,13 @@ import {
   type RawEngagementRow,
 } from '../candidate-phone-progress.js';
 import { readPhoneMarks, type ReviewMark } from '../review-marks.js';
+import type { CandidateRubric } from '../candidate-rubric.js';
 import {
   buildCandidateListRow,
   jobMappingByCandidate,
   latestAssessmentByCandidate,
   loadAssessmentRows,
+  loadListRubrics,
   loadR1SessionIdsAmong,
   readCandidateLinkRows,
   resumeReviewByCandidate,
@@ -56,6 +62,7 @@ export type ComputeFailure =
   | 'links_read'
   | 'phone_read'
   | 'review_marks_read'
+  | 'rubric_read'
   | 'compute_threw';
 
 export type ComputeResult =
@@ -135,14 +142,16 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
     const latest = latestAssessmentByCandidate(phoneOnly.rows);
     const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
 
-    const [links, phoneProgress, reviewMarks] = await Promise.all([
+    const [links, phoneProgress, reviewMarks, rubrics] = await Promise.all([
       readCandidateLinkRows(presentIds, { tieBreak: true }).catch(() => null),
       readPhoneProgressStrict(presentIds).catch(() => null),
       (readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>).catch(() => null),
+      loadListRubrics(latest, candidates).catch(() => null),
     ]);
     if (links === null || links.failed || !links.complete) return { ok: false, reason: 'links_read' };
     if (phoneProgress === null) return { ok: false, reason: 'phone_read' };
     if (reviewMarks === null) return { ok: false, reason: 'review_marks_read' };
+    if (rubrics === null) return { ok: false, reason: 'rubric_read' };
 
     const enrichment: ListEnrichment = {
       linkFacts: resumeReviewByCandidate(links.rows),
@@ -154,6 +163,7 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
       latest,
       phoneProgress,
       reviewMarks,
+      rubrics,
     };
     const mappingByCandidate = jobMappingByCandidate(links.rows);
 
@@ -190,6 +200,7 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
         reviewed_by: text(row.reviewed_by),
         in_flight_shell: isInFlightShellOf({ name: candidate.name, resume_review: row.resume_review, intake_type: row.intake_type }),
         waiting_since: waitingSinceOf(statusKey, createdAt),
+        rubric: (row.rubric as CandidateRubric | null | undefined) ?? null,
       };
     });
     return { ok: true, rows, missing };

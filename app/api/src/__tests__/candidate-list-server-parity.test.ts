@@ -61,7 +61,7 @@ const NOT_A_CANDIDATE = '0d000000-0000-4000-8000-000000000999';
 interface OracleCase {
   name: string;
   role: Role;
-  group: 'base' | 'extra';
+  group: 'base' | 'extra' | 'rubric';
   search: string;
   parsed: { filters: Record<string, unknown>; view: { page: number; size: number; sort: string | null; dir: string } };
   page: { ids: string[]; total: number };
@@ -70,11 +70,31 @@ interface OracleCase {
 }
 
 interface ExtraCandidate { id: string; from: number; name: string; email: string; created_at: string }
+/** A copy for the rubric cases: also put on a job and given ratings (web RUBRIC_CANDIDATES). */
+interface RubricCandidate extends ExtraCandidate { job: string; job_status: string; rubric: unknown }
+/** The scorecard versions of the rubric cases (web RUBRIC_SETUP). */
+interface RubricSetup {
+  agent_role: string;
+  other_role: string;
+  job_roles: Record<string, string>;
+  versions: Array<{
+    id: string; version: number; active: boolean;
+    metrics: Array<{ id: string; key: string; name: string; bps: number; ord: number; def: string; instruction: string; rubric: Record<string, string> }>;
+  }>;
+}
 
 interface DashboardCase { role: Role; today: string; added_per_day: Array<{ day: string; count: number }>; phone_progress_unknown: boolean }
 
-function oracleFile(): { cases: OracleCase[]; extra_candidates: ExtraCandidate[]; dashboards: DashboardCase[] } {
-  return JSON.parse(readFileSync(CASES_FILE, 'utf8')) as { cases: OracleCase[]; extra_candidates: ExtraCandidate[]; dashboards: DashboardCase[] };
+interface OracleFile {
+  cases: OracleCase[];
+  extra_candidates: ExtraCandidate[];
+  rubric_setup: RubricSetup;
+  rubric_candidates: RubricCandidate[];
+  dashboards: DashboardCase[];
+}
+
+function oracleFile(): OracleFile {
+  return JSON.parse(readFileSync(CASES_FILE, 'utf8')) as OracleFile;
 }
 
 function oracleCases(): OracleCase[] {
@@ -145,11 +165,12 @@ function seedSql(candidates: Row[], facts: CandidateFactsRow[]): string {
     lit(f.status_key_viewer), lit(f.decision_blocked), lit(f.latest_session_id), lit(f.latest_recommendation),
     lit(f.latest_score), lit(f.resume_review), lit(f.intake_type), lit(f.ashby_job_mapping_id), lit(f.dial_count),
     lit(f.phone_state), lit(f.phone_state_reason), lit(f.last_dialed_at), lit(f.review_state), lit(f.reviewed_at),
-    lit(f.reviewed_by), lit(f.in_flight_shell), lit(f.waiting_since), String(version), `md5(${lit(f.candidate_id)})`, 'now()',
+    lit(f.reviewed_by), lit(f.in_flight_shell), lit(f.waiting_since), f.rubric === null ? 'null' : jsonLit(f.rubric),
+    String(version), `md5(${lit(f.candidate_id)})`, 'now()',
   ].join(', ')})`).join(',\n  ');
   return `insert into auth.users (id, email) values
   ${users};
-insert into screening_v2.roles (id, title, owner_id) values (${lit(FIXTURE_ROLE)}, 'Made-up role', ${lit(FIXTURE_OWNER)});
+${rubricSetupSql(oracleFile().rubric_setup)}
 -- The fixture's job mappings: Live, Paused, Out of sync, and an archived one (stored paused: an archived
 -- mapping may not be enabled). The fixture's mapping with an unknown status cannot exist in the table
 -- (its CHECK); a candidate whose facts name it reads as no job, which is what the list shows for it.
@@ -158,7 +179,7 @@ insert into screening_v2.ashby_job_mappings
 values
   (${lit(MAP_ENABLED)}, 'clr-job-live', ${lit(FIXTURE_ROLE)}, ${lit(FIXTURE_OWNER)}, 'clr-stage-ai', 'clr-stage-ta', 'enabled', 'manual', 'phone_primary', null),
   (${lit(MAP_PAUSED)}, 'clr-job-paused', ${lit(FIXTURE_ROLE)}, ${lit(FIXTURE_OWNER)}, 'clr-stage-ai', 'clr-stage-ta', 'paused', 'manual', 'phone_primary', null),
-  (${lit(MAP_DRIFT)}, 'clr-job-drift', ${lit(FIXTURE_ROLE)}, ${lit(FIXTURE_OWNER)}, 'clr-stage-ai', 'clr-stage-ta', 'drift', 'manual', 'phone_primary', null),
+  (${lit(MAP_DRIFT)}, 'clr-job-drift', ${lit(oracleFile().rubric_setup.job_roles[MAP_DRIFT])}, ${lit(FIXTURE_OWNER)}, 'clr-stage-ai', 'clr-stage-ta', 'drift', 'manual', 'phone_primary', null),
   (${lit(MAP_ARCHIVED)}, 'clr-job-archived', ${lit(FIXTURE_ROLE)}, ${lit(FIXTURE_OWNER)}, 'clr-stage-ai', 'clr-stage-ta', 'paused', 'manual', 'phone_primary', '2026-11-20T00:05:00Z');
 insert into screening_v2.candidates
   (id, name, email, phone_e164, phone_valid, skills, experience_years, status, role_id, owner_id, created_at, decision_use_blocked_at)
@@ -168,7 +189,7 @@ insert into screening_v2.candidate_list_facts
   (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked, latest_session_id,
    latest_recommendation, latest_score, resume_review, intake_type, ashby_job_mapping_id, dial_count, phone_state,
    phone_state_reason, last_dialed_at, review_state, reviewed_at, reviewed_by, in_flight_shell, waiting_since,
-   facts_version, source_stamp, source_claimed_at)
+   rubric, facts_version, source_stamp, source_claimed_at)
 values
   ${fact};
 -- The inserts above marked every candidate dirty (0188's trigger); the facts are current, so none is.
@@ -194,8 +215,62 @@ insert into _clr_tests.cases (n, name, grp, role, q, lim, off, exp) values
 ${values.join(',\n')};`;
 }
 
+/**
+ * The scorecard of the rubric cases (web RUBRIC_SETUP): the agent's two versions, the second active, and
+ * the other role with none. 0089's default-scorecard trigger is held while the roles are added, so each
+ * role has only these versions. Every fingerprint the web computed is checked against 0183's own.
+ */
+function rubricSetupSql(setup: RubricSetup): string {
+  const versions = setup.versions.map((v) => `(${lit(v.id)}, ${lit(setup.agent_role)}, ${v.version}, ${lit(String(v.version).repeat(64))})`).join(',\n  ');
+  const metrics = setup.versions.map((v) => `insert into screening_v2.role_scorecard_version_metrics
+  (id, scorecard_version_id, library_metric_id, metric_key, name, instruction, rubric, weight_bps, display_order)
+select x.id::uuid, ${lit(v.id)}::uuid, l.id, l.key, x.name, x.instruction, x.rubric::jsonb, x.bps, x.ord
+  from (values
+  ${v.metrics.map((m) => `(${lit(m.id)}, ${lit(m.key)}, ${lit(m.name)}, ${lit(m.instruction)}, ${lit(JSON.stringify(m.rubric))}, ${m.bps}, ${m.ord})`).join(',\n  ')}
+  ) as x(id, metric, name, instruction, rubric, bps, ord)
+  join screening_v2.scorecard_metric_library l on l.key = x.metric;`).join('\n');
+  const active = setup.versions.find((v) => v.active)!;
+  const checks = setup.versions.flatMap((v) => v.metrics.map((m) => `perform _clr_tests.assert(${lit(`seed fingerprint of ${m.key} in version ${v.version}`)},
+    (select screening_v2.rubric_metric_def(m.instruction, m.rubric) from screening_v2.role_scorecard_version_metrics m where m.id = ${lit(m.id)}) = ${lit(m.def)});`)).join('\n  ');
+  return `do $d$
+begin
+  if exists (select 1 from pg_trigger where tgname = 'trg_attach_default_scorecard_to_new_role') then
+    execute 'alter table screening_v2.roles disable trigger trg_attach_default_scorecard_to_new_role';
+  end if;
+end;
+$d$;
+insert into screening_v2.roles (id, title, owner_id) values
+  (${lit(setup.agent_role)}, 'Made-up role', ${lit(FIXTURE_OWNER)}),
+  (${lit(setup.other_role)}, 'Made-up other role', ${lit(FIXTURE_OWNER)});
+insert into screening_v2.role_scorecard_versions (id, role_id, version, configuration_hash) values
+  ${versions};
+${metrics}
+update screening_v2.roles set active_scorecard_version_id = ${lit(active.id)} where id = ${lit(setup.agent_role)};
+do $d$
+begin
+  if exists (select 1 from pg_trigger where tgname = 'trg_attach_default_scorecard_to_new_role') then
+    execute 'alter table screening_v2.roles enable trigger trg_attach_default_scorecard_to_new_role';
+  end if;
+end;
+$d$;
+do $d$
+begin
+  ${checks}
+end;
+$d$;`;
+}
+
 /** The extra candidates of the EXTRA cases: copies of fixture candidates (row and facts), new id, name, email, time. */
 function extrasSql(extras: ExtraCandidate[]): string {
+  return copiesSql('extras', extras);
+}
+
+/** The rubric candidates of the RUBRIC cases: copies as for the extras, put on a job and given ratings. */
+function rubricExtrasSql(copies: RubricCandidate[]): string {
+  return copiesSql('rubric_extras', copies);
+}
+
+function copiesSql(name: string, extras: Array<ExtraCandidate | RubricCandidate>): string {
   const insertCandidates = extras.map((x) => `insert into screening_v2.candidates
     (id, name, email, phone_e164, phone_valid, skills, experience_years, status, role_id, owner_id, created_at, decision_use_blocked_at)
   select ${lit(x.id)}, ${lit(x.name)}, ${lit(x.email)}, c.phone_e164, c.phone_valid, c.skills, c.experience_years, c.status, c.role_id,
@@ -205,23 +280,25 @@ function extrasSql(extras: ExtraCandidate[]): string {
     (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked, latest_session_id,
      latest_recommendation, latest_score, resume_review, intake_type, ashby_job_mapping_id, dial_count, phone_state,
      phone_state_reason, last_dialed_at, review_state, reviewed_at, reviewed_by, in_flight_shell, waiting_since,
-     facts_version, source_stamp, source_claimed_at)
+     rubric, facts_version, source_stamp, source_claimed_at)
   select ${lit(x.id)},
          f.role_id, f.owner_id, ${lit(x.created_at)}, f.status,
          f.status_key, f.status_key_viewer, f.decision_blocked,
-         f.latest_session_id, f.latest_recommendation, f.latest_score, f.resume_review, f.intake_type, f.ashby_job_mapping_id,
+         f.latest_session_id, f.latest_recommendation, f.latest_score, f.resume_review, f.intake_type,
+         ${'job' in x ? `${lit(x.job)}::uuid` : 'f.ashby_job_mapping_id'},
          f.dial_count, f.phone_state, f.phone_state_reason, f.last_dialed_at, f.review_state, f.reviewed_at, f.reviewed_by,
          f.in_flight_shell, case when f.waiting_since is null then null else ${lit(x.created_at)}::timestamptz end,
+         ${'job' in x ? (x.rubric === null ? 'null' : jsonLit(x.rubric)) : 'f.rubric'},
          f.facts_version, f.source_stamp, f.source_claimed_at
     from screening_v2.candidate_list_facts f where f.candidate_id = ${lit(fcid(x.from))};`).join('\n  ');
   const ids = extras.map((x) => lit(x.id)).join(', ');
-  return `create function _clr_tests.add_extras() returns void language plpgsql as $x$
+  return `create function _clr_tests.add_${name}() returns void language plpgsql as $x$
 begin
   ${insertCandidates}
   delete from screening_v2.candidate_list_dirty;
 end;
 $x$;
-create function _clr_tests.drop_extras() returns void language plpgsql as $x$
+create function _clr_tests.drop_${name}() returns void language plpgsql as $x$
 begin
   delete from screening_v2.candidates where id in (${ids});
   delete from screening_v2.candidate_list_dirty;
@@ -233,10 +310,8 @@ function legacyRowsSql(): string {
   const values = (['admin', 'viewer', 'interviewer'] as const).map((role) => {
     const q = buildCandidateListQuery(PRINCIPALS[role], parseOk('').filters, parseOk('').view);
     // owner_id is in the snapshot only because the in-memory double answers every column; the list
-    // never selects it (LIST_CANDIDATE_COLUMNS). `rubric` (0183) is the legacy list's alone: a server
-    // row omits it (absent = "ratings unavailable" on the web; null would claim "not rated"), and R3
-    // asserts it is absent.
-    const rows = legacyRows(role).map(({ owner_id: _owner, rubric: _rubric, ...rest }) => rest);
+    // never selects it (LIST_CANDIDATE_COLUMNS). `rubric` (0194) is compared like every other field.
+    const rows = legacyRows(role).map(({ owner_id: _owner, ...rest }) => rest);
     return `(${lit(role)}, ${jsonLit(q)}, ${jsonLit(rows)})`;
   });
   return `create table _clr_tests.legacy (role text primary key, q jsonb not null, exp jsonb not null);
@@ -289,6 +364,7 @@ function renderSql(candidates: Row[], facts: CandidateFactsRow[], cases: OracleC
     .replace('@@SEED@@', seedSql(candidates, facts))
     .replace('@@CASES@@', casesSql(cases))
     .replace('@@EXTRAS@@', extrasSql(oracleFile().extra_candidates))
+    .replace('@@RUBRIC_EXTRAS@@', rubricExtrasSql(oracleFile().rubric_candidates))
     .replace('@@LEGACY@@', legacyRowsSql())
     .replace('@@DASHBOARD@@', dashboardSql())
     .replace(/@@ADMIN_Q@@/g, admin())
@@ -351,7 +427,7 @@ describe('the server reads the list address exactly as the page does', () => {
     expect(candidateListQuerySchema.safeParse({ status: ['queued', 'new'] }).success).toBe(false);
     expect(candidateListQuerySchema.safeParse({ q: 'x'.repeat(1001) }).success).toBe(false);
     // A key the server does not understand is never ignored (the route answers 422): it may be a filter.
-    expect(unsupportedListKeys({ rubric: 'x:1', status: 'new', zz: '1' })).toEqual(['rubric', 'zz']);
+    expect(unsupportedListKeys({ rubric: 'x:1', status: 'new', zz: '1' })).toEqual(['zz']);
     expect(unsupportedListKeys({ current: 'x', page: '2' }, ['current'])).toEqual([]);
     expect(candidateListQuerySchema.safeParse({ q: 'a\u0000b' }).success).toBe(false);
   });
@@ -419,6 +495,13 @@ const TEMPLATE = `-- 0191 (M045 S10): the server-side Candidates list reads, run
 --   R12 an ownership change before the facts refresh: an interviewer's counts agree with their rows.
 --   R13 readiness.
 --   R14 an interviewer's notifications read their candidates' intents by index.
+--   R2r (0194) the RUBRIC cases over the fixture plus rubric copies (ratings under the current definition,
+--       an earlier one, another role's rubric, a retired metric, a null level, a decision block, a job
+--       whose agent has no rubric; ticks alone and with status, search, review, sort and pages): rows,
+--       total, every count with the Rubric group, and the walk, as the page computes them.
+--   R15 (0194) the rubric at scale: one job of 5,000 and one of 20,000 candidates among 50,000, the Rubric
+--       group's pass and a ticked page read through the job's index, no sequential read of candidates;
+--       timings.
 --
 -- Fixture: made-up names, emails and numbers in an invalid range; ids in 0d000000-... and 0c000000-...
 
@@ -497,6 +580,8 @@ $$;
 
 @@EXTRAS@@
 
+@@RUBRIC_EXTRAS@@
+
 -- ═══ R1 catalog posture ══════════════════════════════════════════════════════
 do $$
 declare
@@ -521,8 +606,10 @@ begin
     'candidate_list_like_escape(text)', 'candidate_list_params(jsonb)', 'candidate_list_search_sql(integer,boolean)',
     'candidate_list_where_sql(text,text[],integer,boolean)', 'candidate_list_order_sql(text,boolean)',
     'candidate_list_after_sql(text)', 'candidate_list_from_sql(text,boolean)', 'candidate_list_row_sql()',
-    'candidate_list_rows_sql(text,integer,boolean,text)', 'candidate_list_total_sql(integer,boolean)',
-    'candidate_list_pending_sql()', 'candidate_list_search_sync()', 'candidate_list_moved_sql()'] loop
+    'candidate_list_rows_sql(text,integer,boolean,text)', 'candidate_list_total_sql(integer,boolean,boolean)',
+    'candidate_list_pending_sql()', 'candidate_list_search_sync()', 'candidate_list_moved_sql()',
+    'candidate_list_rubric_scope(uuid)', 'candidate_list_rubric_ticks(jsonb,jsonb)',
+    'candidate_list_rubric_resolve(jsonb,uuid,uuid,uuid,text)', 'candidate_list_rubric_group_sql()'] loop
     foreach r in array array['anon', 'authenticated', 'service_role'] loop
       perform _clr_tests.assert('R1 ' || r || ' may not execute the helper ' || f,
         not has_function_privilege(r, 'screening_v2.' || f, 'execute'));
@@ -563,7 +650,7 @@ begin
 
     f := screening_v2.candidate_list_facets(c.q);
     foreach k in array array['total', 'status', 'recommendation', 'resume_review', 'intake_type', 'assessed_total',
-                             'job_state', 'review', 'visible', 'phone_progress_unknown', 'phone_searchable'] loop
+                             'job_state', 'review', 'visible', 'phone_progress_unknown', 'phone_searchable', 'rubric'] loop
       perform _clr_tests.assert('R2 facets ' || k || ' ' || c.name, (f->k) = (e->'facets'->k),
         coalesce((f->k)::text, 'null') || ' expected ' || coalesce((e->'facets'->k)::text, 'null'));
     end loop;
@@ -606,6 +693,49 @@ begin
 end;
 $$;
 
+-- ═══ R2r the rubric cases, over the fixture plus the rubric copies ═══════════════════════
+do $$
+declare
+  c record;
+  v jsonb;
+  f jsonb;
+  e jsonb;
+  rn jsonb;
+  got jsonb;
+  k text;
+begin
+  perform _clr_tests.add_rubric_extras();
+  for c in select * from _clr_tests.cases where grp = 'rubric' order by n loop
+    e := c.exp;
+    v := screening_v2.candidate_list_page(c.q, c.lim, c.off);
+    perform _clr_tests.assert('R2r rows ' || c.name, _clr_tests.ids(v) = _clr_tests.texts(e->'ids'),
+      array_to_string(_clr_tests.ids(v), ' ') || ' expected ' || array_to_string(_clr_tests.texts(e->'ids'), ' '));
+    perform _clr_tests.assert('R2r total ' || c.name, (v->>'total')::bigint = (e->>'total')::bigint, v->>'total');
+    perform _clr_tests.assert('R2r every row carries its rubric ' || c.name,
+      not exists (select 1 from jsonb_array_elements(v->'rows') t(r) where not (t.r ? 'rubric')));
+    f := screening_v2.candidate_list_facets(c.q);
+    foreach k in array array['total', 'status', 'recommendation', 'resume_review', 'intake_type', 'assessed_total',
+                             'job_state', 'review', 'visible', 'phone_progress_unknown', 'phone_searchable', 'rubric'] loop
+      perform _clr_tests.assert('R2r facets ' || k || ' ' || c.name, (f->k) = (e->'facets'->k),
+        coalesce((f->k)::text, 'null') || ' expected ' || coalesce((e->'facets'->k)::text, 'null'));
+    end loop;
+    perform _clr_tests.assert('R2r facets arriving ' || c.name,
+      (f->'arriving'->'count') = (e->'facets'->'arriving'->'count')
+      and _clr_tests.same_instant(f->'arriving'->'oldest_created_at', e->'facets'->'arriving'->'oldest_created_at'),
+      (f->'arriving')::text || ' expected ' || (e->'facets'->'arriving')::text);
+    for rn in select t.x from jsonb_array_elements(e->'review_next') t(x) loop
+      got := screening_v2.candidate_list_review_next(c.q, (rn->>'current')::uuid);
+      perform _clr_tests.assert('R2r next from ' || (rn->>'current') || ' ' || c.name,
+        (got->>'next_id') is not distinct from (rn->>'next_id')
+        and (got->>'others_not_reviewed')::bigint = (rn->>'others_not_reviewed')::bigint
+        and (got->'current_open') = (rn->'current_open'),
+        got::text || ' expected ' || rn::text);
+    end loop;
+  end loop;
+  perform _clr_tests.drop_rubric_extras();
+end;
+$$;
+
 -- ═══ R3 every field of every row ═════════════════════════════════════════════
 do $$
 declare
@@ -622,7 +752,7 @@ begin
       select t.r into got from jsonb_array_elements(v->'rows') t(r) where t.r->>'id' = exp->>'id';
       d := _clr_tests.row_diff(got, exp);
       perform _clr_tests.assert('R3 row ' || (exp->>'id') || ' as ' || l.role, d is null, coalesce(d, '') || ': ' || coalesce(got::text, 'missing'));
-      perform _clr_tests.assert('R3 no rubric on row ' || (exp->>'id') || ' as ' || l.role, not coalesce(got ? 'rubric', false));
+      perform _clr_tests.assert('R3 the rubric on row ' || (exp->>'id') || ' as ' || l.role, coalesce(got ? 'rubric', false));
     end loop;
   end loop;
 end;
@@ -763,8 +893,15 @@ begin
   v := screening_v2.candidate_list_pick(@@ADMIN_Q@@ || '{"terms": ["made", "12"], "phone_terms": [null, null]}', 20);
   perform _clr_tests.assert('R8 every token must match the name or email',
     (select array_agg(t.x->>'id') from jsonb_array_elements(v->'candidates') t(x)) = array[@@C(12)@@]::text[], v::text);
-  perform _clr_tests.assert('R8 a pick answers id, name, role and status key only',
-    (select array_agg(k order by k) from jsonb_object_keys(v->'candidates'->0) k) = array['id', 'name', 'role_id', 'status_key']);
+  perform _clr_tests.assert('R8 a pick answers id, name, role, status key and what the booking line reads',
+    (select array_agg(k order by k) from jsonb_object_keys(v->'candidates'->0) k)
+      = array['dial_count', 'id', 'name', 'phone_state', 'phone_state_reason', 'role_id', 'status', 'status_key']);
+  v := screening_v2.candidate_list_pick(@@ADMIN_Q@@ || '{"terms": ["made.up.3@"], "phone_terms": [null]}', 20);
+  perform _clr_tests.assert('R8 the booking line''s facts are the candidate''s (dialed 3, the phone state and reason)',
+    (select v->'candidates'->0 @> jsonb_build_object('status', f.status, 'phone_state', f.phone_state,
+       'phone_state_reason', f.phone_state_reason, 'dial_count', f.dial_count)
+       from screening_v2.candidate_list_facts f where f.candidate_id = @@C(3)@@)
+    and (v->'candidates'->0->>'dial_count')::integer = 3, v::text);
   v := screening_v2.candidate_list_pick(@@ADMIN_Q@@ || '{"terms": ["made"], "phone_terms": [null]}', 3);
   perform _clr_tests.assert('R8 newest first, at most the limit',
     (select array_agg(x->>'id' order by i) from jsonb_array_elements(v->'candidates') with ordinality t(x, i))
@@ -794,8 +931,8 @@ begin
     perform _clr_tests.assert('R9 arriving ' || d.role, (v->'arriving') = (facets->'arriving'->'count'));
     perform _clr_tests.assert('R9 recent rows ' || d.role,
       (select array_agg(x->>'id' order by i) from jsonb_array_elements(v->'recent') with ordinality t(x, i)) = _clr_tests.texts(d.exp->'recent'), (v->'recent')::text);
-    perform _clr_tests.assert('R9 no rubric on a recent row ' || d.role,
-      not exists (select 1 from jsonb_array_elements(v->'recent') t(x) where x ? 'rubric'));
+    perform _clr_tests.assert('R9 every recent row carries its rubric ' || d.role,
+      not exists (select 1 from jsonb_array_elements(v->'recent') t(x) where not (x ? 'rubric')));
     perform _clr_tests.assert('R9 recommendation distribution ' || d.role, (v->'recommendation_distribution') = (d.exp->'distribution'), v::text);
     perform _clr_tests.assert('R9 added per day ' || d.role, (v->'added_per_day') = (d.exp->'added_per_day'),
       (v->'added_per_day')::text || ' expected ' || (d.exp->'added_per_day')::text);
@@ -902,7 +1039,7 @@ do $$
 declare
   v_plan jsonb;
   v_types constant text := '(uuid, boolean, text[], text[], text[], text[], boolean, boolean, uuid, uuid, text, text, '
-    || 'text[], text[], text, boolean, integer, integer, boolean, numeric, timestamptz, timestamptz, uuid, uuid, integer)';
+    || 'text[], text[], text, boolean, integer, integer, boolean, numeric, timestamptz, timestamptz, uuid, uuid, integer, jsonb, text)';
   v_seq constant jsonpath := '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "candidates")';
   v_big_sort constant jsonpath := '$.** ? ((@."Node Type" == "Sort" || @."Node Type" == "Incremental Sort") && @."Actual Rows" > 2011)';
   v_topn constant jsonpath := '$.** ? (@."Sort Method" == "top-N heapsort")';
@@ -948,7 +1085,7 @@ begin
       foreach v_off in array array[0, 1990] loop
         v_args := case w when 'staff' then 'null, true' else quote_literal(@@OWNER@@) || ', true' end
           || ', ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, ''{}'', ''{}'', null, '
-          || case w when 'staff' then 'true' else 'false' end || ', 11, ' || v_off || ', null, null, null, null, null, null, 10';
+          || case w when 'staff' then 'true' else 'false' end || ', 11, ' || v_off || ', null, null, null, null, null, null, 10, ''[]'', null';
         execute 'explain (analyze, format json) execute clr_page(' || v_args || ')' into v_plan;
         v_label := format('R10 %s, %s, offset %s', o, w, v_off);
         perform _clr_tests.assert(v_label || ': no sequential read of candidates', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
@@ -969,7 +1106,7 @@ begin
   execute 'prepare clr_search ' || v_types || ' as '
     || screening_v2.candidate_list_rows_sql('arrivals_in_place', 1, true, 'offset');
   execute 'explain (analyze, format json) execute clr_search(null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, '
-    || '''{%cand-01999%}'', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10)'
+    || '''{%cand-01999%}'', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10, ''[]'', null)'
     into v_plan;
   perform _clr_tests.assert('R10 a rare search reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
   -- The planner picks the stored text's trigram index or a read of that narrow table by cost; either
@@ -980,7 +1117,7 @@ begin
   raise notice 'CANDIDATE LIST PLAN rare search page: % ms', v_plan->0->'Execution Time';
   foreach v_term in array array['e', 'ga', 'gmail', 'cand-01999'] loop
     execute 'explain (analyze, format json) execute clr_search(null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, '
-      || quote_literal('{%' || v_term || '%}') || ', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10)'
+      || quote_literal('{%' || v_term || '%}') || ', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10, ''[]'', null)'
       into v_plan;
     perform _clr_tests.assert('R10 search ' || v_term || ' reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
     perform _clr_tests.assert('R10 search ' || v_term || ' folds no row', not jsonb_path_exists(v_plan, v_fold_per_row), v_plan::text);
@@ -1010,6 +1147,99 @@ begin
     format('select screening_v2.candidate_list_review_next(%L::jsonb, %L::uuid)', @@INTERVIEWER_Q@@, '0f100000-0000-4000-8000-000000000003'));
   perform _clr_tests.timed('candidate_dashboard_summary', format('select screening_v2.candidate_dashboard_summary(%L::jsonb)', @@ADMIN_Q@@));
   perform _clr_tests.timed('candidate_list_readiness', format('select screening_v2.candidate_list_readiness(%s::smallint)', @@VERSION@@));
+end;
+$$;
+
+-- ═══ R15 the rubric at scale: jobs of 5,000 and 20,000 among the 50,000 ═══════════════
+do $$
+declare
+  v_plan jsonb;
+  v_types constant text := '(uuid, boolean, text[], text[], text[], text[], boolean, boolean, uuid, uuid, text, text, '
+    || 'text[], text[], text, boolean, integer, integer, boolean, numeric, timestamptz, timestamptz, uuid, uuid, integer, jsonb, text, jsonb)';
+  v_seq_cand constant jsonpath := '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "candidates")';
+  v_seq_facts constant jsonpath := '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "candidate_list_facts")';
+  v_job_index constant jsonpath := '$.** ? (@."Index Name" == "idx_candidate_list_facts_job_mapping")';
+  v_scope record;
+  v_earlier text;
+  v_ticks jsonb;
+  v_job uuid;
+  v_size integer;
+  v_q jsonb;
+  v_args text;
+begin
+  insert into screening_v2.ashby_job_mappings
+    (id, external_job_id, role_id, owner_id, ai_screening_stage_id, ta_screening_stage_id, status, delivery_mode, screening_mode, archived_at)
+  values
+    ('0c100000-0000-4000-8000-000000000001', 'clr-scale-job-small', @@ROLE@@, @@OWNER@@, 'clr-stage-ai', 'clr-stage-ta', 'enabled', 'manual', 'phone_primary', null),
+    ('0c100000-0000-4000-8000-000000000002', 'clr-scale-job-large', @@ROLE@@, @@OWNER@@, 'clr-stage-ai', 'clr-stage-ta', 'enabled', 'manual', 'phone_primary', null);
+  select * into v_scope from screening_v2.candidate_list_rubric_scope('0c100000-0000-4000-8000-000000000001');
+  select screening_v2.rubric_metric_def(m.instruction, m.rubric) into v_earlier
+    from screening_v2.role_scorecard_version_metrics m
+    join screening_v2.role_scorecard_versions v on v.id = m.scorecard_version_id
+   where v.role_id = @@ROLE@@::uuid and v.version = 1 and m.metric_key = 'communication';
+  -- 5,000 candidates on the small job (n % 10 = 0), 20,000 on the large one (n % 10 in 1..4), each rated:
+  -- communication 1..4 (one in seven under the EARLIER definition), compensation_fit 1..3 or null.
+  update screening_v2.candidate_list_facts f
+     set ashby_job_mapping_id = case when x.n % 10 = 0 then '0c100000-0000-4000-8000-000000000001'::uuid
+                                     else '0c100000-0000-4000-8000-000000000002'::uuid end,
+         rubric = jsonb_build_object('role_id', @@ROLE@@, 'ratings', jsonb_build_object(
+           'communication', jsonb_build_array(1 + x.n % 4,
+             case when x.n % 7 = 0 then v_earlier else (select m->>'def' from jsonb_array_elements(v_scope.metrics) m where m->>'key' = 'communication') end),
+           'compensation_fit', jsonb_build_array(case when x.n % 5 = 0 then null else 1 + x.n % 3 end,
+             (select m->>'def' from jsonb_array_elements(v_scope.metrics) m where m->>'key' = 'compensation_fit'))))
+    from (select f2.candidate_id, right(f2.candidate_id::text, 12)::integer as n
+            from screening_v2.candidate_list_facts f2 where f2.candidate_id::text like '0f100000-%') x
+   where f.candidate_id = x.candidate_id and x.n % 10 between 0 and 4;
+  delete from screening_v2.candidate_list_dirty;
+  perform screening_v2.candidate_list_cube_rebuild();
+  analyze screening_v2.candidate_list_facts;
+  analyze screening_v2.ashby_job_mappings;
+  analyze screening_v2.candidate_list_cube;
+  v_ticks := jsonb_build_array(jsonb_build_object('key', 'communication', 'levels', jsonb_build_array(3, 4),
+    'def', (select m->>'def' from jsonb_array_elements(v_scope.metrics) m where m->>'key' = 'communication'), 'retired', false));
+
+  execute 'prepare clr_group ' || v_types || ' as ' || screening_v2.candidate_list_rubric_group_sql();
+  execute 'prepare clr_rpage ' || v_types || ' as ' || screening_v2.candidate_list_rows_sql('default', 0, true, 'offset');
+  foreach v_size in array array[5000, 20000] loop
+    v_job := case v_size when 5000 then '0c100000-0000-4000-8000-000000000001'::uuid else '0c100000-0000-4000-8000-000000000002'::uuid end;
+    v_args := 'null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, ' || quote_literal(v_job) || ', null, null, ''{}'', ''{}'', null, true, ';
+    execute 'explain (analyze, format json) execute clr_group(' || v_args || 'null, null, null, null, null, null, null, null, null, '
+      || quote_literal('[]') || ', ' || quote_literal(@@ROLE@@) || ', ' || quote_literal(v_scope.metrics::text) || ')' into v_plan;
+    perform _clr_tests.assert(format('R15 the Rubric group of a job of %s reads no candidates', v_size), not jsonb_path_exists(v_plan, v_seq_cand), v_plan::text);
+    raise notice 'CANDIDATE LIST PLAN Rubric group, job of %: % ms; job index: %; sequential facts read: %', v_size,
+      v_plan->0->'Execution Time', jsonb_path_exists(v_plan, v_job_index), jsonb_path_exists(v_plan, v_seq_facts);
+    execute 'explain (analyze, format json) execute clr_rpage(' || v_args || '11, 0, null, null, null, null, null, null, 10, '
+      || quote_literal(v_ticks::text) || ', ' || quote_literal(@@ROLE@@) || ', null)' into v_plan;
+    perform _clr_tests.assert(format('R15 a ticked page of a job of %s reads no candidates sequentially', v_size), not jsonb_path_exists(v_plan, v_seq_cand), v_plan::text);
+    perform _clr_tests.assert(format('R15 a ticked page of a job of %s reads at most the page''s candidates', v_size),
+      not jsonb_path_exists(v_plan, '$.** ? (@."Relation Name" == "candidates" && @."Actual Rows" > 11)'), v_plan::text);
+    raise notice 'CANDIDATE LIST PLAN ticked page, job of %: % ms; job index: %; sequential facts read: %', v_size,
+      v_plan->0->'Execution Time', jsonb_path_exists(v_plan, v_job_index), jsonb_path_exists(v_plan, v_seq_facts);
+    if v_size = 20000 then
+      raise notice 'CANDIDATE LIST PLAN SHAPE ticked page, job of 20000: %', v_plan::text;
+    end if;
+    v_q := @@ADMIN_Q@@ || jsonb_build_object('job_id', v_job);
+    perform _clr_tests.timed(format('candidate_list_facets job of %s, no ticks (the Rubric group)', v_size),
+      format('select screening_v2.candidate_list_facets(%L::jsonb)', v_q));
+    v_q := v_q || jsonb_build_object('rubric', '[{"key": "communication", "levels": [3, 4]}]'::jsonb);
+    perform _clr_tests.timed(format('candidate_list_facets job of %s, ticked', v_size), format('select screening_v2.candidate_list_facets(%L::jsonb)', v_q));
+    perform _clr_tests.timed(format('candidate_list_page job of %s, ticked', v_size), format('select screening_v2.candidate_list_page(%L::jsonb, 10, 0)', v_q));
+    perform _clr_tests.timed(format('candidate_list_page job of %s, ticked, page 100', v_size), format('select screening_v2.candidate_list_page(%L::jsonb, 10, 990)', v_q));
+    perform _clr_tests.timed(format('candidate_list_review_next job of %s, ticked', v_size),
+      format('select screening_v2.candidate_list_review_next(%L::jsonb, %L::uuid)', v_q, '0f100000-0000-4000-8000-000000000010'));
+  end loop;
+  deallocate clr_group;
+  deallocate clr_rpage;
+  -- The group counts what the page would count (a spot check at scale against a direct count).
+  v_q := screening_v2.candidate_list_facets(@@ADMIN_Q@@ || '{"job_id": "0c100000-0000-4000-8000-000000000001"}')->'rubric';
+  perform _clr_tests.assert('R15 the group of the small job counts its 5,000',
+    (v_q->>'rated_total')::integer = 5000
+    and (select sum(x::integer) from jsonb_array_elements_text(v_q->'metrics'->0->'counts') x)
+        = (select count(*) from screening_v2.candidate_list_facts f
+            where f.ashby_job_mapping_id = '0c100000-0000-4000-8000-000000000001' and right(f.candidate_id::text, 12)::integer % 7 <> 0)
+    and (v_q->>'earlier_version')::integer
+        = (select count(*) from screening_v2.candidate_list_facts f
+            where f.ashby_job_mapping_id = '0c100000-0000-4000-8000-000000000001' and right(f.candidate_id::text, 12)::integer % 7 = 0), v_q::text);
 end;
 $$;
 

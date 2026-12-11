@@ -28,7 +28,7 @@ function fact(candidateId: string): CandidateFactsRow {
     status_key: 'queued', status_key_viewer: 'queued', decision_blocked: false, latest_session_id: null,
     latest_recommendation: null, latest_score: null, resume_review: null, intake_type: null, ashby_job_mapping_id: null,
     dial_count: 0, phone_state: null, phone_state_reason: null, last_dialed_at: null, review_state: null, reviewed_at: null,
-    reviewed_by: null, in_flight_shell: false, waiting_since: '2026-11-20T00:00:00.000Z',
+    reviewed_by: null, in_flight_shell: false, waiting_since: '2026-11-20T00:00:00.000Z', rubric: null,
   };
 }
 
