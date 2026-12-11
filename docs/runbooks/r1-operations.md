@@ -5123,7 +5123,7 @@ changes: every bot is created with exactly the body above.
 - **What "candidate-only" asks Recall for.** Today's video body with three changes:
   `video_mixed_layout: gallery_view_v2` (built from the participants' own camera streams, and the bot's
   picture is never one of them), `video_mixed_participant_video_when_screenshare` (`beside` or
-  `overlap`), and `video_separate_mp4: {}` (one small file per participant, kept for a later slice).
+  `overlap`), and `video_separate_mp4: {}` (one small file per participant: the candidate recording lane's last resort, below).
   Everything else is today's: the mixed MP4, Lexy's audio, 48 hours at Recall, the participant events,
   recording from when a person joins, the `web_4_core` bot. After the call the recording lane copies
   the mixed MP4 exactly as today (`r1/<round>/<session>/meet-video.mp4`) and then deletes the bot's
@@ -5218,7 +5218,7 @@ Log lines (closed words only):
 What it is. A separate watcher app looks at the candidate's own Meet camera and audio during a call
 and reports what it sees ("flags": face out of view, a second face, another voice, someone joined, and
 so on) to the API. The API stores them, decides whether Lexy should say a short, calm line about it,
-and later shows them to staff on the review page (a later slice). The voice worker reports what Lexy
+and shows them to staff on the review page (the staff routes below). The voice worker reports what Lexy
 did ("interventions"). **No flag, intervention or review ever changes a status, a score or a
 verdict**: the only place integrity touches scoring is a pure helper that LEAVES OUT Lexy's integrity
 line and the candidate's held reply from the scorer input (and, as a backstop, any bot turn whose text
@@ -5237,7 +5237,7 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   The voice worker has its own `R1_MEET_INTEGRITY` (off/on): a kill switch only. Both must be on for
   Lexy to speak; the API decides say or log per booking.
 - **`R1_MEET_INTEGRITY_POSTCALL`** (API): `on` (default) or `off`; the after-call verification pass, a
-  temporary testing aid (a later slice runs it). Anything else = off plus `r1_meet_integrity_postcall_invalid`.
+  temporary testing aid ("The after-call pass" below). Anything else = off plus `r1_meet_integrity_postcall_invalid`.
 - **`R1_INTEGRITY_SERVICE_SECRET`** (API and watcher, Fly secret, 32+ characters): the watcher's
   bearer. Unset or short = the watcher routes answer 503 `integrity_auth_not_configured` (fail
   closed). A wrong bearer is 401 with no body. The worker's `/intervention` uses the worker's existing
@@ -5298,8 +5298,10 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   `lexy` words: `none` (not asked), `asked`, `log_only` (observe), `push_failed`, `stale`, `capped`.
   Reviews (`r1_integrity_reviews`) are append-only; the latest per flag wins (the staff routes:
   "Meet integrity watcher: the bot stream, the pre-wake and the staff routes" below).
-- **Not in this slice**: the post-call pass and its jobs (a post-call flag is refused with 409
-  `unknown_job` until then), the recording lane's compose, pinning.
+- **The rest of the integrity build** is in the two sections that follow: the bot stream, the pre-wake,
+  `/live` and the staff routes (0175), then the candidate recording lane, the watcher jobs, the after-call
+  pass and pinning (0174). Deploy order: migrations 0173, 0174, 0175 (in that order; `supabase db push`
+  applies them by number), then the API.
 
 ### Meet integrity watcher: the bot stream, the pre-wake and the staff routes (migration 0175, M044 S03, dark)
 
@@ -5312,8 +5314,8 @@ staff reads are then exactly as before this slice. Nothing here changes a status
   | Name | Value |
   |---|---|
   | `R1_WATCH_URL` | The watcher app's base URL, e.g. `https://project-hello-r1-watch.fly.dev`: https only, no credentials, no path beyond `/`, no query or fragment. Not secret. Unset = no bot streams to the watcher. Malformed = no stream, alert `r1_watch_url_invalid` (`error_type` `invalid`; `unset` when integrity is on but it is missing). |
-  | `R1_WATCH_MACHINE_IDS` | Comma list of the watcher's Fly machine ids (`fly machines list -a project-hello-r1-watch`). Not secret. Unset = the pre-wake calls the base URL once and Fly's proxy picks a machine. One malformed id = the pre-wake records `failed` / `not_configured`. |
-  | `R1_WATCH_INBOUND_SECRET` | Secret, 32+ characters, the same value on the watcher: the API's bearer to the watcher's `/v1/wake` and `/v1/ready`. Unset or short = the pre-wake records `failed` / `not_configured` with the alert. |
+  | `R1_WATCH_MACHINE_IDS` | Comma list of the watcher's Fly machine ids (`fly machines list -a project-hello-r1-watch`): each 6 to 32 lower-case letters or digits, at most 16. Not secret. One parser (`integrity/watch-client.ts`) serves the pre-wake and the recording lane's watcher jobs. Unset = each call goes to the base URL once and Fly's proxy picks a machine. One malformed id = the whole list is invalid: the pre-wake records `failed` / `not_configured`, and the recording lane's watcher calls answer `unconfigured` (sending nothing). |
+  | `R1_WATCH_INBOUND_SECRET` | Secret, 32+ characters, the same value on the watcher: the API's bearer to every watcher call (`/v1/wake`, `/v1/ready`, the capture and job routes). Unset or short = the pre-wake records `failed` / `not_configured` with the alert, and the lane's watcher calls answer `unconfigured`. |
 
 - **How the bot request changes** (read when a bot is CREATED; a bot streams or not for good). When the
   booking's effective mode is not off (`staff` = staff-trial bookings only) AND `R1_WATCH_URL` is valid,
@@ -5331,8 +5333,17 @@ staff reads are then exactly as before this slice. Nothing here changes a status
     handling and is retried WITH the stream.
   - **Recorded truthfully** before the attach: `screening_v2.r1_integrity_bots` (one row per bot
     created while integrity was asked for): `watch_stream` (Recall took the integrity body), `watch_video`
-    (with the candidate's live video). A bot created with integrity off has no row. It lives in its own
-    table so the booking row and `r1_meet_set_bot` are untouched.
+    (with the candidate's live video). The row is written from Recall's ANSWER (the made bot's own
+    recording config), not from the switches of that run: a create replayed under the same key after the
+    switch changed (Recall replays a keyed answer for an hour) records the cached bot as it really is, so
+    a streaming bot always has its row and its pre-wake. A bot that does not stream and was created with
+    integrity off has no row. It lives in its own table so the booking row and `r1_meet_set_bot` are
+    untouched.
+- **`GET /api/internal/r1/integrity/v1/live`** (watcher bearer, contracts 3.8): the bookings the watcher
+  should be ready for, `due` (bot scheduled, joining within 10 minutes) or `live` (in a call). Only
+  bookings whose effective mode is not off AND whose bot has `watch_stream = true` in
+  `r1_integrity_bots`: a bot made with integrity off, or whose stream Recall refused, never keeps the
+  watcher awake.
 - **The pre-wake** (`integrity_prewake` job on the `r1-meet` lane): queued for a streaming bot to run
   4 minutes before it joins (`join`; at once when that is past), and again (`live`) when the bot starts
   joining or recording without a recorded successful wake (at most 3 runs a bot; a `running` record older
@@ -5354,8 +5365,15 @@ staff reads are then exactly as before this slice. Nothing here changes a status
     (contracts 9.1). Same read rule as the R1 review (admin and viewer any round, an interviewer only a
     candidate they own); anyone else gets 404. `can_review` = admin or the owning interviewer. Rules whose
     setting `visible_to_reviewers` is false are left out; `calibrating` comes from the rule's setting;
-    `offset_ms` is placed on the recording the Recording tab plays (the Meet video's start when it is
-    ready, else the audio's; with no stored start, from the first timed turn, `offset_estimated` true);
+    `offset_ms` is placed on the recording the Recording tab plays (the Meet video when it is ready, else
+    the audio): the after-call pass's MEASURED offset when its confidence is good (`offset_estimated`
+    false; for the video only when the pass measured the stored file itself), else the nominal one from the
+    stored start, or with no stored start from the first timed turn (`offset_estimated` true, shown with
+    "≈"); `post_call` comes from the watcher job registry (`r1_integrity_jobs`, kind `post_call`): `verified`
+    with its coverage once a try is done, `pending` while one runs or more may follow, `failed` after 3
+    tries (or tries exist and the pass switch is now off), `off` when the switch is off and no try exists;
+    the attempt's `health.status` is `never_connected` when the API made a bot for it but the watcher never
+    reported (no `r1_integrity_health` row);
     `phase` comes from the transcript turn at the flag, and head, eye and lip flags in the transition
     phase are `excluded`; `health` sums the watched time across socket epochs and takes the latest
     status. An attempt whose consent was withdrawn is left out. Audited `resource.read`.
@@ -5382,7 +5400,8 @@ staff reads are then exactly as before this slice. Nothing here changes a status
 ### Meet integrity: the candidate recording lane, the watcher jobs, the after-call pass (migration 0174, M044 A4, dark)
 
 Code: `app/api/src/lib/r1/meet/integrity/recording-lane.ts` (plugged into the Meet video lane,
-`lib/r1/recording/meet-video.ts`, as its `candidate` port), `watch-jobs-client.ts`, `jobs-store.ts`,
+`lib/r1/recording/meet-video.ts`, as its `candidate` port), `watch-client.ts` (the one watcher client, shared
+with the pre-wake), `jobs-store.ts`,
 `postcall.ts`, `pin.ts`; SQL proof `app/supabase/tests/r1_integrity_jobs_assert.sql`.
 
 - **Who it touches.** Only Meet attempts whose bot was created for the candidate source
@@ -5449,8 +5468,8 @@ Code: `app/api/src/lib/r1/meet/integrity/recording-lane.ts` (plugged into the Me
          offset_file_ms, offset_file_confidence, offset_audio_ms, offset_audio_confidence, started_at, finished_at
     from screening_v2.r1_integrity_jobs where session_id = '<session>' order by kind, attempt;
   ```
-- **Deploy.** Migration 0174 before the API (as always: `supabase db push` runs first); the API reads
-  `content`, `classified_by` and the job table. Secrets on the API (owner, in his own terminal):
+- **Deploy.** Migrations 0174 and 0175, in that order, before the API (as always: `supabase db push` runs
+  first); the API reads `content`, `classified_by`, the job table and the bot table. Secrets on the API (owner, in his own terminal):
   `R1_WATCH_INBOUND_SECRET`; non-secret settings `R1_WATCH_URL`, `R1_WATCH_MACHINE_IDS`.
 - **Rollback, fastest first.** `R1_MEET_INTEGRITY_POSTCALL=off` stops new after-call jobs (running ones
   are left to the watcher). `R1_MEET_MULTI_PERSON_VIDEO=mixed` stores Recall's mixed file instead of
