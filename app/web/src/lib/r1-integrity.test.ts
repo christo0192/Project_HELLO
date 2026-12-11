@@ -22,6 +22,7 @@ import {
   integrityReviewErrorText,
   integrityReviewerText,
   integrityRuleName,
+  integrityStillNumbers,
   percentText,
   readFlat,
   readIntegrityFrame,
@@ -167,6 +168,50 @@ describe('readR1Integrity: the strict reader (9.1)', () => {
     expect(flag.evidence_frames).toBe(3);
     expect(integrityRuleName(flag.rule_id)).toBe('Other observation');
     expect(integrityFlagSentence(flag)).toBe('An observation this page does not have words for yet.');
+  });
+
+  describe('which stills exist (R31 `evidence_frame_numbers`)', () => {
+    it.each([
+      ['one still', 1, [2]],
+      ['two stills with a gap', 2, [1, 3]],
+      ['all three', 3, [1, 2, 3]],
+      ['none', 0, []],
+    ])('reads %s, and asks for exactly those', (_label, count, numbers) => {
+      const flag = flagOf({ evidence_frames: count, evidence_frame_numbers: numbers });
+      expect(flag.evidence_frame_numbers).toEqual(numbers);
+      expect(flag.evidence_frames).toBe(count);
+      expect(integrityStillNumbers(flag)).toEqual(numbers);
+    });
+
+    it('asks for 1 to 3 when an older API does not send the list', () => {
+      const flag = flagOf({ evidence_frames: 2 });
+      expect(flag.evidence_frame_numbers).toBeNull();
+      expect(integrityStillNumbers(flag)).toEqual([1, 2, 3]);
+      expect(integrityStillNumbers(flagOf({ evidence_frames: 2, evidence_frame_numbers: null }))).toEqual([1, 2, 3]);
+    });
+
+    it.each([
+      ['not a list', 2, '1,3'],
+      ['an object', 1, { 0: 1 }],
+      ['a still below 1', 2, [0, 1]],
+      ['a still above 3', 2, [3, 4]],
+      ['a fraction', 1, [1.5]],
+      ['a number as text', 1, ['2']],
+      ['a duplicate', 2, [1, 1]],
+      ['out of order', 2, [3, 1]],
+      ['a list longer than the count', 1, [1, 2]],
+      ['a list shorter than the count', 3, [1, 2]],
+      ['a list beside a count that is not one', 'two', [1, 3]],
+      ['a list beside a count over three', 9, [1, 2, 3]],
+      ['a list too long', 3, [1, 2, 3, 3]],
+    ])('falls back to today’s behaviour for %s, and still reads the flag', (_label, count, numbers) => {
+      const read = readR1Integrity(body([{ session_id: SESSION, health: null, flags: [wireFlag({ evidence_frames: count, evidence_frame_numbers: numbers })] }]));
+      expect(read.state).toBe('ready');
+      if (read.state !== 'ready') return;
+      const [flag] = read.attempts[0].flags;
+      expect(flag.evidence_frame_numbers).toBeNull();
+      expect(integrityStillNumbers(flag)).toEqual([1, 2, 3]);
+    });
   });
 
   it('only a plain true lets someone decide', () => {

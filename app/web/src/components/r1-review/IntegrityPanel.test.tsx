@@ -387,6 +387,47 @@ describe('camera frames', () => {
     expect(screen.queryByText(/could not be shown|no longer available/)).not.toBeInTheDocument();
   });
 
+  describe('the stills the API lists (R31 `evidence_frame_numbers`)', () => {
+    const stillAt = (_r: string, _f: string, n: number) => Promise.resolve({ url: `https://storage.example/f${n}.jpg`, expiresInSec: 300 });
+
+    it('asks for exactly the listed stills, and numbers them as shown', async () => {
+      mockApi.getR1IntegrityFrame.mockImplementation(stillAt);
+      open(ready(readOf([wireFlag({ evidence_frames: 2, evidence_frame_numbers: [1, 3] })])));
+      await userEvent.click(screen.getByRole('button', { name: 'Show 2 camera frames' }));
+      const images = await screen.findAllByRole('img');
+      expect(mockApi.getR1IntegrityFrame.mock.calls).toEqual([[ROUND, F1, 1], [ROUND, F1, 3]]);
+      expect(images.map((image) => image.getAttribute('src'))).toEqual(['https://storage.example/f1.jpg', 'https://storage.example/f3.jpg']);
+      expect(images.map((image) => image.getAttribute('alt'))).toEqual(['Camera frame 1 of 2 at 12:03', 'Camera frame 2 of 2 at 12:03']);
+    });
+
+    it('asks for one still only, when only still 2 was kept', async () => {
+      mockApi.getR1IntegrityFrame.mockImplementation(stillAt);
+      open(ready(readOf([wireFlag({ evidence_frames: 1, evidence_frame_numbers: [2] })])));
+      await userEvent.click(screen.getByRole('button', { name: 'Show the camera frame' }));
+      expect(await screen.findByRole('img', { name: 'Camera frame 1 of 1 at 12:03' })).toHaveAttribute('src', 'https://storage.example/f2.jpg');
+      expect(mockApi.getR1IntegrityFrame.mock.calls).toEqual([[ROUND, F1, 2]]);
+    });
+
+    it('drops a listed still that is gone quietly, and says one that could not be made', async () => {
+      mockApi.getR1IntegrityFrame.mockImplementation((_r: string, _f: string, n: number) =>
+        n === 1 ? stillAt(_r, _f, n) : Promise.reject(Object.assign(new Error('x'), { status: n === 2 ? 404 : 503 })));
+      open(ready(readOf([wireFlag({ evidence_frames: 3, evidence_frame_numbers: [1, 2, 3] })])));
+      await userEvent.click(screen.getByRole('button', { name: 'Show 3 camera frames' }));
+      expect(await screen.findByText('Frame 2 of 2 could not be shown.')).toBeInTheDocument();
+      expect(screen.getByRole('img')).toHaveAccessibleName('Camera frame 1 of 2 at 12:03');
+    });
+
+    it('asks for 1 to 3 as before when the list is not well formed', async () => {
+      mockApi.getR1IntegrityFrame.mockImplementation((_r: string, _f: string, n: number) =>
+        n === 2 ? Promise.reject(Object.assign(new Error('x'), { status: 404 })) : stillAt(_r, _f, n));
+      open(ready(readOf([wireFlag({ evidence_frames: 2, evidence_frame_numbers: [3, 1] })])));
+      await userEvent.click(screen.getByRole('button', { name: 'Show 2 camera frames' }));
+      expect(await screen.findAllByRole('img')).toHaveLength(2);
+      expect(mockApi.getR1IntegrityFrame.mock.calls).toEqual([[ROUND, F1, 1], [ROUND, F1, 2], [ROUND, F1, 3]]);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+  });
+
   it('moves focus with the frames, by keyboard alone (S6)', async () => {
     mockApi.getR1IntegrityFrame.mockImplementation((_r: string, _f: string, n: number) =>
       n === 1 ? Promise.resolve({ url: 'https://storage.example/f1.jpg', expiresInSec: 300 }) : Promise.reject(Object.assign(new Error('x'), { status: 404 })));
