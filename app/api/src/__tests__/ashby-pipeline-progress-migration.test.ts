@@ -152,6 +152,10 @@ describe('0138 shape', () => {
       // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
       // it touches nothing this test pins.
       '0173_r1_integrity_data.sql',
+      // 0188_candidate_list_facts.sql (M045 S9, the Candidates list read model) adds three candidate_list_*
+      // tables, row triggers that only mark candidates dirty, refresher RPCs and two trigram indexes on
+      // candidates; it changes no column, constraint or function this test pins.
+      '0188_candidate_list_facts.sql',
     ]);
   });
 
