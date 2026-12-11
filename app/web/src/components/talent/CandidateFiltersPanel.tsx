@@ -45,7 +45,7 @@ import { markVar, type MarkTone } from '../design/tones';
 import { useModal } from '../design/useModal';
 import { drawnScale } from '../../lib/drawn-scale';
 import { PipelineBar } from './PipelineBar';
-import { RUBRIC_LEVELS, type RubricLevel } from './rubricFilter';
+import { RUBRIC_LEVELS, RUBRIC_NOTES, type RubricLevel, type RubricNote } from './rubricFilter';
 
 export interface FilterOption {
   key: string;
@@ -63,14 +63,6 @@ export interface FilterGroup {
   selected: readonly string[];
   onToggle: (key: string) => void;
 }
-
-/** Why the Rubric group has nothing to tick, in the words it shows. */
-export const RUBRIC_NOTES = {
-  no_job: 'Choose a job in the jobs list to filter by its rubric ratings.',
-  no_rubric: "This job's agent has no rubric to filter by.",
-  unavailable: 'Rubric ratings are unavailable right now.',
-} as const;
-export type RubricNote = keyof typeof RUBRIC_NOTES;
 
 /** One metric of the Rubric group. */
 export interface RubricGroupMetric {

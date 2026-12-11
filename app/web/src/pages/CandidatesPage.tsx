@@ -144,6 +144,7 @@ import {
   rowsCarryRubric,
   rubricChipLabel,
   rubricLevelCounts,
+  RUBRIC_NOTES,
   rubricScoredCount,
   rubricScopeOf,
   earlierDefinitionCount,
@@ -1521,7 +1522,7 @@ export function CandidatesPage() {
             URL; the list is not narrowed by them, and this says so where their chips would be. */}
         {rubricTicksWaiting && (
           <p data-rubric-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
-            Rubric ratings are unavailable right now.
+            {RUBRIC_NOTES.unavailable}
           </p>
         )}
         {/* The stage colour bar stays on the page as a slim strip, with its hover bubbles and its note; its

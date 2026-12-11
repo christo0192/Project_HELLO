@@ -35,6 +35,14 @@ export const RUBRIC_LEVELS: ReadonlyArray<{ level: RubricLevel; label: string }>
   { level: 4, label: SCORE_LABELS[4] },
 ];
 
+/** Why the panel's Rubric group has nothing to tick, in the words it shows. */
+export const RUBRIC_NOTES = {
+  no_job: 'Choose a job in the jobs list to filter by its rubric ratings.',
+  no_rubric: "This job's agent has no rubric to filter by.",
+  unavailable: 'Rubric ratings are unavailable right now.',
+} as const;
+export type RubricNote = keyof typeof RUBRIC_NOTES;
+
 /** One metric's ticked ratings: levels ascending, never empty. */
 export interface RubricChoice {
   key: string;
