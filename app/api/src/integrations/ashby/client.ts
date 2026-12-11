@@ -39,21 +39,35 @@ import {
 } from './types.js';
 import { loadAshbyDrainConfig } from './config.js';
 import { queueDrainMode } from '../../lib/queue/runner.js';
+import { currentAshbyLane, type AshbyRequestLane } from './request-lane.js';
 
 // ── M045 S3: process-wide request limiter (design 1J.4) ────────────────────
 //
-// Drain mode raises the Ashby runner to four jobs in flight, and the progress
+// Drain mode lets the Ashby runner claim work back to back, and the progress
 // worker, the reconcile and the operation pass call Ashby on their own. One
 // token bucket per PROCESS paces every request any client sends, before each
 // attempt (a retry included). It is active only under QUEUE_DRAIN_MODE=on and
 // with ASHBY_MAX_RPS > 0; otherwise no client has one and requests go out
 // exactly as before. A 429 and its Retry-After are handled by `request()`
 // exactly as before: the limiter only spaces sends, it never replaces that.
+//
+// TWO LANES in the one bucket (request-lane.ts). Interactive waiters (request
+// paths such as the public booking page, webhook signal jobs, reconcile,
+// progress) are served before bulk waiters (import, ingestion, profile jobs).
+// Bulk cannot starve: a bulk waiter goes after BULK_AFTER_INTERACTIVE_GRANTS
+// interactive grants in a row while it waits, or once it has waited
+// BULK_MAX_WAIT_MS. So an interactive call waits at most about two token
+// intervals behind bulk (one in-progress bulk grant, then its own).
+
+/** Interactive grants in a row after which a waiting bulk request goes next. */
+export const BULK_AFTER_INTERACTIVE_GRANTS = 4;
+/** A bulk request that has waited this long goes next, whatever is waiting. */
+export const BULK_MAX_WAIT_MS = 2_000;
 
 /** Spaces requests to at most `ratePerSec` a second, `burst` at once. */
 export interface AshbyRateLimiter {
-  /** Resolves when this caller may send. FIFO by call order. Never rejects. */
-  acquire(): Promise<void>;
+  /** Resolves when this caller may send. Never rejects. */
+  acquire(lane?: AshbyRequestLane): Promise<void>;
 }
 
 export interface AshbyRateLimiterOptions {
@@ -64,7 +78,9 @@ export interface AshbyRateLimiterOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** A token bucket. Reservations go negative so concurrent callers queue in order. */
+interface Waiter { lane: AshbyRequestLane; since: number; resolve: () => void }
+
+/** A token bucket with an interactive and a bulk queue of waiters. */
 export function createAshbyRateLimiter(options: AshbyRateLimiterOptions): AshbyRateLimiter {
   const rate = Number.isFinite(options.ratePerSec) && options.ratePerSec > 0 ? options.ratePerSec : 1;
   const burst = typeof options.burst === 'number' && Number.isFinite(options.burst) && options.burst >= 1
@@ -77,17 +93,68 @@ export function createAshbyRateLimiter(options: AshbyRateLimiterOptions): AshbyR
   }));
   let tokens = burst;
   let last = now();
+  const interactive: Waiter[] = [];
+  const bulk: Waiter[] = [];
+  let interactiveStreak = 0;
+  let pumping = false;
+
+  const refill = (): void => {
+    const t = now();
+    tokens = Math.min(burst, tokens + ((t - last) / 1_000) * rate);
+    last = t;
+  };
+
+  /** Which waiter gets the next token. */
+  const next = (): Waiter | undefined => {
+    const b = bulk[0];
+    const i = interactive[0];
+    // No bulk waiter: the streak only counts grants made while bulk waits.
+    if (!b) { interactiveStreak = 0; return interactive.shift(); }
+    if (!i || interactiveStreak >= BULK_AFTER_INTERACTIVE_GRANTS || now() - b.since >= BULK_MAX_WAIT_MS) {
+      interactiveStreak = 0;
+      return bulk.shift();
+    }
+    interactiveStreak += 1;
+    return interactive.shift();
+  };
+
+  async function pump(): Promise<void> {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (interactive.length + bulk.length > 0) {
+        refill();
+        if (tokens >= 1) {
+          tokens -= 1;
+          next()?.resolve();
+          continue;
+        }
+        await sleep(Math.max(1, Math.ceil(((1 - tokens) / rate) * 1_000)));
+      }
+    } catch {
+      // A limiter fault must never block a request: release everyone.
+      for (const w of [...interactive.splice(0), ...bulk.splice(0)]) w.resolve();
+    } finally {
+      pumping = false;
+    }
+  }
+
   return {
-    async acquire(): Promise<void> {
+    acquire(lane: AshbyRequestLane = 'interactive'): Promise<void> {
       try {
-        const t = now();
-        tokens = Math.min(burst, tokens + ((t - last) / 1_000) * rate);
-        last = t;
-        tokens -= 1;
-        if (tokens >= 0) return;
-        await sleep(Math.ceil((-tokens / rate) * 1_000));
+        refill();
+        // Fast path: a token is free and nobody is queued ahead.
+        if (interactive.length + bulk.length === 0 && tokens >= 1) {
+          tokens -= 1;
+          if (lane === 'interactive') interactiveStreak = 0;
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+          (lane === 'bulk' ? bulk : interactive).push({ lane, since: now(), resolve });
+          void pump();
+        });
       } catch {
-        // A limiter fault must never block or fail a request.
+        return Promise.resolve();
       }
     },
   };
@@ -458,7 +525,7 @@ export class AshbyClient {
       // M045 S3: pace this attempt through the process limiter (when there is
       // one). Before `started`, so the logged duration stays the request's own
       // time; the deadline check just below still governs. Never throws.
-      if (this.rateLimiter) await this.rateLimiter.acquire();
+      if (this.rateLimiter) await this.rateLimiter.acquire(currentAshbyLane());
       const started = Date.now();
       if (deadlineAt !== undefined && started >= deadlineAt) {
         // A sleep that overran the deadline: under fail-fast, keep the cause.

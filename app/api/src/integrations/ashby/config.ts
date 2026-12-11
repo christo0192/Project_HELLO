@@ -625,12 +625,15 @@ export function describeAshbyRuntime(
 // The TOTAL is deliberately small. The database is short of memory (swap in
 // constant use, memory commitment flagged severe), and every in-flight job
 // makes its database calls one after another, so the total bounds the extra
-// concurrent PostgREST requests a burst can add. The bound is 6; the default 4
-// is the design's cap and must not be raised without the memory charts.
+// concurrent PostgREST requests a burst can add. The default is 2, TODAY's
+// in-flight count, so drain changes when work is claimed but not how much runs
+// at once (owner: no change that raises database load above today's peak).
+// Raising it (bound 6; the design's cap is 4) is a later, measured step, with
+// the memory charts. Per-queue caps are always cut to the total.
 
 export const ASHBY_DRAIN_BOUNDS = {
   /** In-flight Ashby jobs across signal, import, ingestion and profile. */
-  totalConcurrency: { def: 4, min: 1, max: 6 },
+  totalConcurrency: { def: 2, min: 1, max: 6 },
   signal: { def: 2, min: 1, max: 6 },
   import: { def: 2, min: 1, max: 6 },
   /** The scanner is process-serialised anyway: a second slot would only queue. */

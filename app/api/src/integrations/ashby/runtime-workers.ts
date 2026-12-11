@@ -57,11 +57,13 @@ import { deriveAshbyProfilePhone, deriveCandidatePhone } from '../../lib/candida
 import {
   createQueueRunner,
   claimLagBucket,
+  queueDrainMinGapMs,
   queueDrainMode,
   type QueueDeferDirective,
   type QueueHandler,
 } from '../../lib/queue/runner.js';
 import { loopWakeMode, queueWakeKey, wake, type WakeKey } from '../../lib/wake-bus.js';
+import { runInAshbyLane } from './request-lane.js';
 import type { SchedulerLoopConfig } from '../../lib/scheduler.js';
 import { createAshbyScheduler, queueRunnerTick, type AshbySchedulerHandle } from './scheduler.js';
 import {
@@ -1602,8 +1604,10 @@ export function buildAshbyHandlers(
         && runtime.stores.ensurePhoneEngagement) {
         const engagement = await runtime.stores.ensurePhoneEngagement(linkId);
         // M045 S3: an engagement may now be dialable; the due pass need not
-        // wait for its timer. No-op unless LOOP_WAKE_MODE=on; rate-limited.
-        if (engagement?.engagementId) wake('phone:due');
+        // wait for its timer. No-op unless LOOP_WAKE_MODE=on AND
+        // PHONE_WAKE_MODE=on; at most one per 7.5 s (the due loop's own
+        // shortest cadence), so an import never runs it more often.
+        if (engagement?.engagementId) wake('phone:due', 'engagement_ensured');
 
         // ── D3: THE RESUME CARRIED NO DIALABLE NUMBER (ADR-0018) ─────────
         // Ask the profile job for the candidate's Ashby number now, rather
@@ -2318,6 +2322,51 @@ export function describeResumeShape(candidateInfoResults: unknown): string {
 
 export { extractFileUrl };
 
+/** M045 S3: the queues whose jobs are BULK in the Ashby request limiter. */
+export const ASHBY_BULK_QUEUES: ReadonlySet<string> = new Set([ASHBY_IMPORT_QUEUE, ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE]);
+
+/** Run the bulk queues' handlers in the limiter's bulk lane; others unchanged. */
+export function inBulkLane(handlers: Readonly<Record<string, QueueHandler>>): Record<string, QueueHandler> {
+  const out: Record<string, QueueHandler> = {};
+  for (const [name, handler] of Object.entries(handlers)) {
+    out[name] = ASHBY_BULK_QUEUES.has(name) ? (job) => runInAshbyLane('bulk', () => handler(job)) : handler;
+  }
+  return out;
+}
+
+/**
+ * M045 S3: the ingestion gate's log line under drain. The gate is asked once
+ * per claim pass, so a refusal that lasts (a stale scanner database) would
+ * log several lines a second. Logs on every change of state (a new refusal
+ * code, or admission again) and at most once a minute while one persists,
+ * with the number of passes suppressed since the last line. Codes only.
+ */
+export function admissionLogThrottle(nowMs: () => number, everyMs = 60_000) {
+  let current: string | null = null;
+  let lastLoggedAt = Number.NEGATIVE_INFINITY;
+  let suppressed = 0;
+  return (reasonCode: string | null): Record<string, string | number> | null => {
+    const t = nowMs();
+    if (reasonCode === null) {
+      if (current === null) return null;
+      const line = { error_category: 'ashby_ingestion_admitted_again', error_type: current, status: suppressed };
+      current = null;
+      suppressed = 0;
+      lastLoggedAt = t;
+      return line;
+    }
+    if (reasonCode !== current || t - lastLoggedAt >= everyMs) {
+      const line = { error_category: 'ashby_ingestion_not_admitted', error_type: reasonCode, status: suppressed };
+      current = reasonCode;
+      suppressed = 0;
+      lastLoggedAt = t;
+      return line;
+    }
+    suppressed += 1;
+    return null;
+  };
+}
+
 /**
  * M045 S3: what each Ashby loop rests at under SCHEDULER_INTERVAL_MODE=honor,
  * and which wake-bus keys wake it. Applied by name, so the loop definitions
@@ -2392,12 +2441,26 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   // HAS succeeded can take the job instead, which no post-claim outcome could
   // express. Only `ashby.ingestion` is gated; every other Ashby queue keeps
   // draining, because none of them touch the scanner.
+  // M045 S3: under drain the gate is asked once per claim PASS, not once per
+  // tick, so its log line is throttled there (see admissionLogThrottle). Off,
+  // every refusal logs exactly as before.
+  const drainConfig = queueDrainMode() === 'on' ? loadAshbyDrainConfig() : null;
+  const admissionLog = drainConfig ? admissionLogThrottle(Date.now) : null;
   const ingestionAdmitted = async (queueName: string): Promise<boolean> => {
     if (queueName !== ASHBY_INGESTION_QUEUE) return true;
     const verdict = await checkScannerReadiness({
       timeoutMs: rc.scannerReadinessTimeoutMs,
     });
-    if (verdict.action === 'proceed') return true;
+    if (verdict.action === 'proceed') {
+      const line = admissionLog?.(null);
+      if (line) logger.info('unknown_event', line);
+      return true;
+    }
+    if (admissionLog) {
+      const line = admissionLog(verdict.reasonCode);
+      if (line) logger.info('unknown_event', line);
+      return false;
+    }
     // Metadata only — a sanitized prerequisite code, never an identifier.
     logger.info('unknown_event', {
       error_category: 'ashby_ingestion_not_admitted',
@@ -2456,15 +2519,18 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
 
   // ── M045 S3: burst drain (design 1J), QUEUE_DRAIN_MODE=on only ──────────
   // Off (default): two slots, the legacy rotation, a rest between ticks,
-  // exactly as before. On: four slots in total (ASHBY_RUNNER_CONCURRENCY),
-  // per-queue caps (signal 2, import 2, ingestion 1, profile 1), claims in
-  // the order signal, import, ingestion, profile so a candidate becomes a
-  // visible row first, and a new claim the moment a job settles. The
-  // ingestion admission gate below is consulted exactly as before.
-  const drainConfig = queueDrainMode() === 'on' ? loadAshbyDrainConfig() : null;
+  // exactly as before. On: ASHBY_RUNNER_CONCURRENCY slots in total (default
+  // 2, today's count), per-queue caps cut to the total (signal 2, import 2,
+  // ingestion 1, profile 1), claims in the order signal, import, ingestion,
+  // profile so a candidate becomes a visible row first, and a new claim pass
+  // (at least QUEUE_DRAIN_MIN_GAP_MS apart) after each job that completed
+  // work. The ingestion admission gate is consulted exactly as before. The
+  // import, ingestion and profile handlers run in the limiter's BULK lane, so
+  // request-path Ashby calls (the booking page, Mission Control) go first.
+  const runnerHandlers = drainConfig ? inBulkLane(ashbyHandlers) : ashbyHandlers;
   const runner = createQueueRunner({
     queue: runtime.queue,
-    handlers: ashbyHandlers,
+    handlers: runnerHandlers,
     owner,
     leaseSeconds: rc.leaseSeconds,
     concurrency: drainConfig ? drainConfig.totalConcurrency : 2,
@@ -2480,6 +2546,7 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
               [ASHBY_PROFILE_QUEUE]: drainConfig.perQueue.profile,
             },
             priority: [[ASHBY_SIGNAL_QUEUE], [ASHBY_IMPORT_QUEUE], [ASHBY_INGESTION_QUEUE], [ASHBY_PROFILE_QUEUE]],
+            minGapMs: queueDrainMinGapMs(),
           },
         }
       : {}),
@@ -2916,8 +2983,12 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
       await questionsRunner.tick();
     },
     async stop() {
+      // M045 S3: under drain the runner claims on its own (after each settled
+      // job), so it is told to stop BEFORE the scheduler drains: no new claim
+      // once stop begins. Off, the order is exactly as before.
+      const runnerStopping = drainConfig ? runner.stop() : null;
       await scheduler.stop();
-      await runner.stop();
+      await (runnerStopping ?? runner.stop());
       await questionsRunner.stop();
       await runtime.shutdown();
     },
