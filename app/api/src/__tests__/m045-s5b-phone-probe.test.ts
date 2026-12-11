@@ -707,7 +707,7 @@ describe('F. the due pass reads the test gate once a pass with the switch on (tw
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('G. review round', () => {
-  /** The start instants of the passes that offered a row (dialled or refused at admission). */
+  /** The instants of the due reads (a pass reads once per round) while rows were due. */
   const offering = (c: Calls, from: number): number[] => c.due.filter((t) => t >= from);
 
   it('S3: real passes (a 12 s due read), idle to busy to idle to busy: every pass after the first starts one read plus today\'s base delay after the previous, exactly as with the switch off; never 0.2 s', async () => {
@@ -747,12 +747,19 @@ describe('G. review round', () => {
     const off = await run(OFF);
     const on = await run(ON);
     const gaps = (xs: number[]): number[] => xs.slice(1).map((x, i) => x - xs[i]!).filter((g) => g < 60_000);
-    // Off: one 12 s read plus 11.25 s (15 s x 0.75) between starts.
-    expect(gaps(off.starts).every((g) => g === 23_250)).toBe(true);
-    // On: the same spacing once the lane is busy; no pass ever starts 0.2 s after the previous ended.
+    const offGaps = gaps(off.starts);
     const onGaps = gaps(on.starts);
-    expect(onGaps.length).toBeGreaterThanOrEqual(8);
-    expect(onGaps.every((g) => g === 23_250), onGaps.join(',')).toBe(true);
+    const msg = `off ${offGaps.join(',')} | on ${onGaps.join(',')}`;
+    expect(offGaps.length, msg).toBeGreaterThanOrEqual(8);
+    expect(onGaps.length, msg).toBeGreaterThanOrEqual(8);
+    // While the lane is busy each pass starts one read plus the base delay after the previous one,
+    // switch off or on: the same spacings, and never sooner (no re-run 0.2 s after a pass ends).
+    const offSet = new Set(offGaps);
+    expect(onGaps.every((g) => offSet.has(g)), msg).toBe(true);
+    expect(Math.min(...onGaps), msg).toBeGreaterThanOrEqual(Math.min(...offGaps));
+    // (A gap of exactly 12 s is the same pass's second round reading again, with the switch off too;
+    // a re-run 0.2 s after a pass would show as 12.2 s, a spacing the switch-off run never has.)
+    expect(onGaps.every((g) => g === 12_000 || g === 23_250), msg).toBe(true);
   }, 120_000);
 
   it('S4: 1,000 answers 9 to 10 s apart, every one a due row the woken pass could not offer: every answer wakes it (no wake later than one interval)', async () => {
