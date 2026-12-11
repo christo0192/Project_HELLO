@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   createFunnelRefresher,
   FUNNEL_ON_VIEW_WAIT_MS,
+  FUNNEL_REFRESH_ABORT_MS,
   type FunnelRpcClient,
 } from '../refresh.js';
 import {
@@ -271,10 +272,11 @@ describe('diff: refresh on view', () => {
     let served = false;
     const read = r.ensureFresh().then(() => { served = true; });
     await flush();
-    expect(timers[0].ms).toBe(FUNNEL_ON_VIEW_WAIT_MS);
+    const wait = timers.find((t) => t.ms === FUNNEL_ON_VIEW_WAIT_MS)!;
+    expect(wait).toBeDefined();
     expect(FUNNEL_ON_VIEW_WAIT_MS).toBe(2_000);
     expect(served).toBe(false);
-    timers[0].fn(); // the 2 s run out
+    wait.fn(); // the 2 s run out
     await read;
     expect(served).toBe(true);
     expect(r.verifiedAt()).toBeNull();
@@ -287,5 +289,120 @@ describe('diff: refresh on view', () => {
     const { client, rpc } = clientReturning({ data: OK_DIFF });
     await createFunnelRefresher({ client, config: { ...DIFF, enabled: false }, now }).ensureFresh();
     expect(rpc).not.toHaveBeenCalled();
+  });
+});
+
+describe('diff: a viewer never pays the wait budget for nothing', () => {
+  let clock = 0;
+  const now = () => clock;
+  type T = { fn: () => void; ms: number; cleared?: boolean };
+  let timers: T[];
+  const seams = () => ({
+    now,
+    setTimer: (fn: () => void, ms: number) => {
+      const t: T = { fn, ms };
+      timers.push(t);
+      return t;
+    },
+    clearTimer: (h: unknown) => {
+      if (h) (h as T).cleared = true;
+    },
+  });
+  const waits = () => timers.filter((t) => t.ms !== FUNNEL_REFRESH_ABORT_MS);
+  beforeEach(() => {
+    clock = Date.parse('2026-12-11T10:00:00Z');
+    timers = [];
+  });
+
+  it('after a pass slower than the budget, the next read starts a pass but does not wait for it', async () => {
+    const d = deferredClient();
+    const r = createFunnelRefresher({ client: d.client, config: DIFF, ...seams() });
+    const first = r.ensureFresh();
+    await flush();
+    clock += 5_000; // this pass took 5 s
+    d.release({ data: OK_DIFF, error: null });
+    await first;
+
+    clock += 60_000;
+    timers = [];
+    let served = false;
+    const read = r.ensureFresh().then(() => { served = true; });
+    await flush();
+    expect(d.rpc).toHaveBeenCalledTimes(2); // the pass still runs
+    expect(served).toBe(true);              // ...but nobody waits for it
+    expect(waits()).toHaveLength(0);
+    await read;
+    d.release({ data: OK_DIFF, error: null });
+    await flush();
+  });
+
+  it('joining a pass that started 1.5 s ago waits at most the 0.5 s left', async () => {
+    const d = deferredClient();
+    const r = createFunnelRefresher({ client: d.client, config: DIFF, ...seams() });
+    const timerPass = r.runPass();
+    clock += 1_500;
+    const read = r.ensureFresh();
+    await flush();
+    expect(d.rpc).toHaveBeenCalledTimes(1);
+    expect(waits().map((t) => t.ms)).toEqual([500]);
+    d.release({ data: OK_DIFF, error: null });
+    await Promise.all([timerPass, read]);
+  });
+
+  it('joining a pass that has already run the whole budget does not wait', async () => {
+    const d = deferredClient();
+    const r = createFunnelRefresher({ client: d.client, config: DIFF, ...seams() });
+    const timerPass = r.runPass();
+    clock += 2_500;
+    let served = false;
+    void r.ensureFresh().then(() => { served = true; });
+    await flush();
+    expect(served).toBe(true);
+    expect(waits()).toHaveLength(0);
+    d.release({ data: OK_DIFF, error: null });
+    await timerPass;
+  });
+
+  it('aborts the diff RPC after 30 s: the pass ends as an error, one warn line, and the flight clears', async () => {
+    let signal: AbortSignal | undefined;
+    const pending = new Promise<{ data: unknown; error: unknown }>(() => {});
+    const rpc = vi.fn(() => ({
+      then: pending.then.bind(pending),
+      abortSignal: (s: AbortSignal) => {
+        signal = s;
+        return pending;
+      },
+    }));
+    const r = createFunnelRefresher({ client: { rpc } as unknown as FunnelRpcClient, config: DIFF, ...seams() });
+    const pass = r.runPass();
+    await flush();
+    const abort = timers.find((t) => t.ms === FUNNEL_REFRESH_ABORT_MS)!;
+    expect(FUNNEL_REFRESH_ABORT_MS).toBe(30_000);
+    expect(abort).toBeDefined();
+    expect(signal?.aborted).toBe(false);
+    abort.fn();
+    await expect(pass).resolves.toEqual({ status: 'error' });
+    expect(signal?.aborted).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('unknown_event', { error_category: 'funnel_rollup_diff_timeout' });
+    expect(r.verifiedAt()).toBeNull();
+    // The single flight is free again: the next pass makes a new call.
+    void r.runPass();
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('a pass that ends in time clears its abort timer', async () => {
+    const { client } = clientReturning({ data: OK_DIFF });
+    const r = createFunnelRefresher({ client, config: DIFF, ...seams() });
+    await r.runPass();
+    const abort = timers.find((t) => t.ms === FUNNEL_REFRESH_ABORT_MS)!;
+    expect(abort.cleared).toBe(true);
+  });
+
+  it('rebuild (the default) arms no abort timer: the call is unbounded exactly as before', async () => {
+    const { client } = clientReturning({ data: { status: 'ok', rows: 1 } });
+    const r = createFunnelRefresher({ client, config: BASE, ...seams() });
+    await r.runPass();
+    expect(timers).toHaveLength(0);
   });
 });
