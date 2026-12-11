@@ -63,6 +63,7 @@ import {
 } from '../lib/r1-queue';
 import { roundStatusWord, shownRoundStatus } from '../lib/r1-review';
 import { r1OwnStatus, r1OwnStatusLine } from '../lib/r1-own-status';
+import type { ReviewQueue } from '../lib/review-queue';
 import type { R1QueueResponse, R1QueueRound, R1QueueSort, R1QueueView } from '../lib/r1-types';
 
 /** How long the typing must stop before a search goes to the API. */
@@ -124,7 +125,24 @@ function lastEnded(round: R1QueueRound): string | null {
   }, null);
 }
 
-function QueueRow({ round, listSearch, reviewerId }: { round: R1QueueRound; listSearch: string; reviewerId: string | null }) {
+/**
+ * "Next not reviewed" on the review, handed over with a row of the "Not reviewed" view so opening one costs
+ * no read of the view: these rows in order, the ones with no mark (all of them, as the view stands), and
+ * how many more the view's count puts on its other pages. Null for every other view (its rows do not say
+ * which are finished and free of an appeal), a search (no count), or an API without marks; the review then
+ * reads the view itself.
+ */
+function reviewQueueOfView(answer: R1QueueResponse | null): ReviewQueue | null {
+  if (!answer || answer.view !== 'to-review') return null;
+  const viewSize = answer.counts?.['to-review'];
+  if (typeof viewSize !== 'number' || answer.rounds.some((round) => round.review_mark === undefined)) return null;
+  const order = answer.rounds.map((round) => round.id);
+  const open = answer.rounds.filter((round) => round.review_mark === null).map((round) => round.id);
+  const beyond = Math.max(0, viewSize - order.length);
+  return { order, open, ...(beyond > 0 ? { beyond } : {}) };
+}
+
+function QueueRow({ round, listSearch, reviewQueue, reviewerId }: { round: R1QueueRound; listSearch: string; reviewQueue: ReviewQueue | null; reviewerId: string | null }) {
   const name = candidateDisplayName(round.candidate_name);
   const nowMs = Date.now();
   const status = roundStatusWord(round, round.attempts, nowMs);
@@ -139,7 +157,7 @@ function QueueRow({ round, listSearch, reviewerId }: { round: R1QueueRound; list
       <Td className="py-2.5">
         <Link
           to={`/interviews/${round.id}`}
-          state={{ listSearch }}
+          state={reviewQueue ? { listSearch, reviewQueue } : { listSearch }}
           className="font-medium text-ink underline underline-offset-2 hover:text-ink-secondary focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink)]"
         >
           {name}
@@ -193,7 +211,7 @@ const HEADERS: ReadonlyArray<{ label: string; wide?: boolean }> = [
   { label: 'Sent', wide: true },
 ];
 
-function QueueTable({ rounds, listSearch, reviewerId }: { rounds: readonly R1QueueRound[]; listSearch: string; reviewerId: string | null }) {
+function QueueTable({ rounds, listSearch, reviewQueue, reviewerId }: { rounds: readonly R1QueueRound[]; listSearch: string; reviewQueue: ReviewQueue | null; reviewerId: string | null }) {
   return (
     <Table bare caption="R1 interviews">
       <THead>
@@ -204,7 +222,7 @@ function QueueTable({ rounds, listSearch, reviewerId }: { rounds: readonly R1Que
         </tr>
       </THead>
       <TBody>
-        {rounds.map((round) => <QueueRow key={round.id} round={round} listSearch={listSearch} reviewerId={reviewerId} />)}
+        {rounds.map((round) => <QueueRow key={round.id} round={round} listSearch={listSearch} reviewQueue={reviewQueue} reviewerId={reviewerId} />)}
       </TBody>
     </Table>
   );
@@ -343,6 +361,7 @@ export function R1InterviewsPage() {
   const marks = answer ? answer.counts !== undefined : lastMarks.current;
   const counts = answer?.counts ?? lastCounts.current;
   const reviewerId = useAuthUserId();
+  const reviewQueue = useMemo(() => reviewQueueOfView(answer), [answer]);
   const failed = load.status === 'error' && load.key === requestKey ? load.message : null;
   const total = answer?.total ?? 0;
   const pageSize = answer?.page_size ?? 25;
@@ -404,7 +423,7 @@ export function R1InterviewsPage() {
           />
         ) : (
           <>
-            <QueueTable rounds={answer.rounds} listSearch={listSearch} reviewerId={reviewerId} />
+            <QueueTable rounds={answer.rounds} listSearch={listSearch} reviewQueue={reviewQueue} reviewerId={reviewerId} />
             <Pagination
               noun="interviews"
               hidePageSize

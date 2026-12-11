@@ -34,3 +34,23 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   < "$TESTS/r1_integrity_assert.sql"
 
 log 'PASS: R1 Meet integrity tables, triggers, functions, erase, cascades and privilege assertions'
+
+# M044 A4 (migration 0174): the watcher job registry (registered running only, one running job per
+# attempt and kind, the narrow update rule, the erase, the cascades, the privileges) and the Meet video
+# row's composing status and content. One transaction, rolled back.
+log 'Running R1 Meet integrity job registry assertions against the complete schema...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/r1_integrity_jobs_assert.sql"
+
+log 'PASS: R1 Meet integrity job registry and Meet video content assertions'
+
+# M044 S03 (migration 0175): what each Recall bot streams to the integrity watcher and its pre-wake
+# (the CHECKs, the one writer, ok is final, the update rule, the cascade, the privileges). One
+# transaction, rolled back.
+log 'Running R1 Meet integrity watcher bot assertions against the complete schema...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/r1_integrity_watch_assert.sql"
+
+log 'PASS: R1 Meet integrity watcher bots, pre-wake mark, update rule, cascade and privilege assertions'

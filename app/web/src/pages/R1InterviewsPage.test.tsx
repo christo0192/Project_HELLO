@@ -605,3 +605,54 @@ describe('review marks (0171) while searching', () => {
     expect(within(views).getAllByRole('button').map((button) => button.textContent)).toEqual(['Not reviewed11', 'In progress2', 'Reviewed3', 'All16']);
   });
 });
+
+describe('the queue a row hands the review (Next not reviewed)', () => {
+  const COUNTS = { 'to-review': 40, 'in-progress': 2, reviewed: 3, all: 45 };
+  const A = '00000000-0000-4000-8000-000000000001';
+  const B = '00000000-0000-4000-8000-000000000002';
+  const rows = [round({ id: A, review_mark: null }), round({ id: B, candidate_name: 'Bo Example', review_mark: null })];
+
+  it('from the Not reviewed view: its rows in order, and how many the count puts on its other pages, so the review reads nothing', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ page: 2, rounds: rows, total: 40, counts: COUNTS }));
+    open('?page=2');
+    await userEvent.click(await screen.findByRole('link', { name: 'Bo Example' }));
+    await waitFor(() => expect(address()).toBe(`/interviews/${B}`));
+    expect(handedOver()).toEqual({ listSearch: '?page=2', reviewQueue: { order: [A, B], open: [A, B], beyond: 38 } });
+  });
+
+  it('no count of other pages when the page holds the whole view', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ rounds: rows, total: 2, counts: { ...COUNTS, 'to-review': 2 } }));
+    open();
+    await userEvent.click(await screen.findByRole('link', { name: 'Ava Example' }));
+    await waitFor(() => expect(address()).toBe(`/interviews/${A}`));
+    expect(handedOver()).toEqual({ listSearch: '', reviewQueue: { order: [A, B], open: [A, B] } });
+  });
+
+  it('none from another view: its rows do not say which are finished and free of an appeal', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ view: 'all', rounds: rows, total: 2, counts: COUNTS }));
+    open('?view=all');
+    await userEvent.click(await screen.findByRole('link', { name: 'Ava Example' }));
+    await waitFor(() => expect(address()).toBe(`/interviews/${A}`));
+    expect(handedOver()).toEqual({ listSearch: '?view=all' });
+  });
+
+  it('none on an API without marks', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ rounds: [round({ id: A })], total: 1 }));
+    open();
+    await userEvent.click(await screen.findByRole('link', { name: 'Ava Example' }));
+    await waitFor(() => expect(address()).toBe(`/interviews/${A}`));
+    expect(handedOver()).toEqual({ listSearch: '' });
+  });
+
+  it('none while a search is on (no count)', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ rounds: rows, total: 2, counts: COUNTS }));
+    open();
+    await screen.findByRole('link', { name: 'Ava Example' });
+    mockApi.listR1Queue.mockResolvedValue(answer({ rounds: rows, total: 2, counts: null }));
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find a candidate by name' }), 'ava');
+    await waitFor(() => expect(lastAsked()).toMatchObject({ search: 'ava' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Ava Example' }));
+    await waitFor(() => expect(address()).toBe(`/interviews/${A}`));
+    expect(handedOver()).toEqual({ listSearch: '' });
+  });
+});

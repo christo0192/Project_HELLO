@@ -808,7 +808,9 @@ describe('OpenAPI document integrity', () => {
     //   integrity watcher (bind, candidate-map, flags, flags/end, flags/after-check, flags/still-url,
     //   flags/still-done, health, live) and the voice worker's intervention (inline bodies, no new
     //   schema). 211 + 10 = 221.
-    expect(Object.keys(paths).length).toBe(221);
+    // M044 S03 (dark) adds THREE staff paths under /api/interview-rounds/{id}/integrity: the read, one
+    //   evidence still and the review decision (inline bodies, no new schema). 221 + 3 = 224.
+    expect(Object.keys(paths).length).toBe(224);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

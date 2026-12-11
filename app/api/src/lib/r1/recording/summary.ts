@@ -324,6 +324,29 @@ export interface R1MeetVideoSummaryRow {
   readonly status: string;
   readonly recording_started_at: string | null;
   readonly duration_ms: number | null;
+  /** 0174 (M044 A4): what the stored file shows; null or absent for every row before it. */
+  readonly content?: string | null;
+  /** The stored file's own dimensions (0155 facts scan). */
+  readonly width?: number | null;
+  readonly height?: number | null;
+}
+
+/** 0174: the content words a ready video may carry to the Recording tab (anything else is not shown). */
+const MEET_VIDEO_CONTENT = new Set(['mixed_single', 'mixed_multi', 'composite_source', 'composite_360']);
+
+/** What the Recording tab may label about a ready file (M044 A4): only for rows that say it (0174). */
+export interface R1MeetVideoFileFacts {
+  /** mixed_single | mixed_multi | composite_source | composite_360. */
+  meet_video_content?: string;
+  meet_video_width?: number | null;
+  meet_video_height?: number | null;
+}
+
+function fileFacts(meet: R1MeetVideoSummaryRow): R1MeetVideoFileFacts {
+  if (typeof meet.content !== 'string' || !MEET_VIDEO_CONTENT.has(meet.content)) return {};
+  const dim = (value: number | null | undefined): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 16 && value <= 8192 ? value : null;
+  return { meet_video_content: meet.content, meet_video_width: dim(meet.width), meet_video_height: dim(meet.height) };
 }
 
 /**
@@ -335,7 +358,7 @@ export interface R1MeetVideoSummaryRow {
 export function withMeetVideo(
   summary: R1RecordingSummary,
   meet: R1MeetVideoSummaryRow | null,
-): R1RecordingSummary & { meet_video?: R1MeetVideoState } {
+): R1RecordingSummary & { meet_video?: R1MeetVideoState } & R1MeetVideoFileFacts {
   // An erased (or erase-requested) recording erases its video too: nothing is offered.
   if (meet === null || summary.state === 'deleted') return summary;
   if (meet.status === 'ready') {
@@ -348,9 +371,13 @@ export function withMeetVideo(
       started_at_ms: Number.isFinite(startedMs) ? startedMs : summary.started_at_ms,
       duration_ms: meet.duration_ms ?? summary.duration_ms,
       meet_video: 'ready',
+      // 0174: the content and the file's size, so the tab can say "this recording shows the candidate
+      // only" (composites) and note the lower quality (composite_360). Absent for every older row.
+      ...fileFacts(meet),
     };
   }
-  if (meet.status === 'awaiting' || meet.status === 'fetching') return { ...summary, meet_video: 'pending' };
+  // 0174: `composing` (the candidate-only file is being made) reads as pending, like the copy.
+  if (meet.status === 'awaiting' || meet.status === 'fetching' || meet.status === 'composing') return { ...summary, meet_video: 'pending' };
   if (meet.status === 'failed') return { ...summary, meet_video: 'unavailable' };
   // `none` (no video was recorded) and `deleted` (erased with the recording) add nothing.
   return summary;

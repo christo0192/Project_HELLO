@@ -133,7 +133,6 @@ import {
 import type { PipelineTone } from "../components/talent";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
-import { roleAgentName } from "../lib/role-label";
 import { VerdictMark } from "../components/session/VerdictMark";
 import { CandidateFiltersButton } from "../components/talent/CandidateFiltersPanel";
 import {
@@ -142,7 +141,9 @@ import {
   panelFilterCount,
   statusStageGroup,
 } from "../components/talent/candidateFilters";
-import { ReviewedTick } from "../components/review/ReviewedTick";
+import { ReviewStateCell } from "../components/review/ReviewStateCell";
+import { useReviewColumn } from "../components/review/useReviewColumn";
+import { reviewQueueOf, type ReviewQueue } from "../lib/review-queue";
 import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
 import type { ReviewFilter } from "../lib/review-marks";
 import { useAuthUserId } from "../lib/auth";
@@ -156,24 +157,6 @@ const RECOMMENDATION_BAR_TONE: Record<string, PipelineTone> = {
   hold: "unresolved",
   reject: "closed",
 };
-
-/**
- * The agent screening this candidate's role — the operator-facing name, never
- * spoken to the candidate. Sits immediately left of the Role column.
- *
- * ONE neutral marker for every "no agent to show" case: the candidate has no
- * role, the role has no agent name, the roles request has not landed, or the
- * role is not in the viewer's list. The Role column beside it already tells
- * those states apart; repeating "No role" / "Unknown role" here would say the
- * same thing twice in one row.
- */
-function AgentCell({ role }: { role: Role | undefined }) {
-  const name = role ? roleAgentName(role) : null;
-  if (name) {
-    return <span className="text-label text-[var(--c-ink)]">{name}</span>;
-  }
-  return <span className="text-[var(--c-ink-secondary)]">—</span>;
-}
 
 /**
  * The role a candidate's row belongs to.
@@ -312,6 +295,7 @@ function NextActionCell({
   status,
   next,
   listSearch,
+  reviewQueue,
 }: {
   candidateId: string;
   candidateName: string;
@@ -319,6 +303,8 @@ function NextActionCell({
   next: { label: string; emphasis: boolean };
   /** The list's address, so the record's Back link can return to it. */
   listSearch: string;
+  /** The list's order and its not-reviewed rows, for the record's "Next not reviewed". */
+  reviewQueue: ReviewQueue | null;
 }) {
   if (next.emphasis) {
     // `status` is the DISPLAY key (candidateStatusKey), the same one the
@@ -327,7 +313,7 @@ function NextActionCell({
     return (
       <Link
         to={`/candidates/${candidateId}${isReview ? "?tab=phone" : ""}`}
-        state={{ listSearch }}
+        state={{ listSearch, reviewQueue }}
         // The compact size with a 36px floor (`min-h-9`, the design
         // system's control minimum): the md size's wider padding alone would
         // push this column, and so the table, past its panel.
@@ -518,7 +504,7 @@ export function CandidatesPage() {
   const [rolesLoaded, setRolesLoaded] = useState(false);
   /** True once the roles request has settled either way (success or failure). */
   const [rolesSettled, setRolesSettled] = useState(false);
-  /** The Role and Agent columns show a dash for "we do not know"; this says why. */
+  /** The Role column shows a dash for "we do not know"; this says why. */
   const [rolesFailed, setRolesFailed] = useState(false);
   const loadRoles = useCallback(() => {
     setRolesFailed(false);
@@ -840,6 +826,11 @@ export function CandidatesPage() {
   const reviewAvailable = rawCandidates ? rowsCarryReviewState(rawCandidates) : false;
   const review = reviewAvailable ? (filters.review ?? null) : null;
   const reviewerId = useAuthUserId();
+  // Each row's review state: its own Review column on a wide window, a line under the Status badge on a
+  // narrower one (`useReviewColumn` says why). Neither when the API answered no states.
+  const reviewWide = useReviewColumn();
+  const reviewColumn = reviewAvailable && reviewWide;
+  const reviewLine = reviewAvailable && !reviewWide;
   const visible = useMemo(
     () =>
       (candidates ?? []).filter(
@@ -941,6 +932,10 @@ export function CandidatesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [visible, view.sort, view.dir, filterKey],
   );
+
+  // "Next not reviewed" on a candidate's page walks this list in this order (all pages, the filters as they
+  // are). Handed over in router state; none when the rows do not carry review states.
+  const reviewQueue = useMemo(() => (reviewAvailable ? reviewQueueOf(ordered) : null), [ordered, reviewAvailable]);
 
   /**
    * The page and its size live in the URL, with REPLACE: a page is a place in
@@ -1452,8 +1447,8 @@ export function CandidatesPage() {
             action={<RetryButton onRetry={loadRoles} />}
           >
             {jobMode
-              ? "Roles couldn't load, so the Agent and Role columns show a dash."
-              : "Roles couldn't load, so the Agent and Role columns show a dash and the role filter is missing."}
+              ? "Roles couldn't load, so the Role column shows a dash."
+              : "Roles couldn't load, so the Role column shows a dash and the role filter is missing."}
           </InlineNotice>
         )}
 
@@ -1558,18 +1553,19 @@ export function CandidatesPage() {
               <div ref={tableTopRef} className="scroll-mt-4">
                 {/* COLUMN WIDTHS. Every cell states the width it needs, so the
                     table's own min-content width is a real layout rather than
-                    whatever the browser squeezes out of nine auto columns: at
-                    1366px it fits its panel, which e2e pins, and below that (a
-                    390px phone) it keeps these widths and scrolls sideways
-                    INSIDE the table's own container, never the page.
+                    whatever the browser squeezes out of nine auto columns: from
+                    1024px up it fits its panel, which e2e pins (the Review
+                    column from 1060px, a line under Status below that), and
+                    narrower (a 390px phone) it keeps these widths and scrolls
+                    sideways INSIDE the table's own container, never the page.
                       - Exp., Recommendation and Next action never wrap ("7 / yr"
                         over two lines was the review's complaint).
                       - Status is capped at the width the budget has left. Most
                         labels fit on a line; the longest real one, "Abandoned:
                         dropped before screening", breaks inside its badge rather
                         than pushing Next action into a sideways scroll.
-                      - Agent and Role may wrap, to two lines at most, at a
-                        minimum width that fits a two-word title per line.
+                      - Role may wrap, to two lines at most, at a minimum width
+                        that fits a two-word title per line.
                       - Email and Skills truncate with the full value in
                         `title`: both are shown in full on the profile, so the
                         ellipsis never hides anything unreachable. */}
@@ -1577,7 +1573,9 @@ export function CandidatesPage() {
                   <THead>
                     <Tr>
                       <Th>Name</Th>
-                      <Th>Agent</Th>
+                      {/* No Agent column (owner, 2026-12-11): it and Role named the same
+                          thing, so only Role stays. The agent's name is still on the
+                          Pipeline by role panel above and on the Agents page. */}
                       <Th>Role</Th>
                       <Th>Skills</Th>
                       <Th className="whitespace-nowrap text-right">Exp.</Th>
@@ -1589,6 +1587,12 @@ export function CandidatesPage() {
                         view={view}
                         onSort={toggleSort}
                       />
+                      {/* Review (owner, 2026-12-11): the review mark in the list itself, so
+                          nobody opens a candidate to find out. Only when the API answers
+                          marks, as the Review filter above. Not sortable: the filter
+                          already shows the not reviewed rows in one press. On a
+                          narrower window the state is a line under Status instead. */}
+                      {reviewColumn && <Th className="whitespace-nowrap">{REVIEW_WORDS.column}</Th>}
                       <SortHeader
                         label="Waiting"
                         sortKey="waiting"
@@ -1614,18 +1618,11 @@ export function CandidatesPage() {
                           <Td className="py-2">
                             <Link
                               to={`/candidates/${c.id}`}
-                              state={{ listSearch }}
+                              state={{ listSearch, reviewQueue }}
                               className="font-medium text-[var(--c-accent)] underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
                             >
                               {displayName}
                             </Link>
-                            {c.review_state === "reviewed" && (
-                              <ReviewedTick
-                                mark={c.reviewed_at && c.reviewed_by ? { reviewed_at: c.reviewed_at, reviewed_by: c.reviewed_by } : null}
-                                reviewerId={reviewerId}
-                                className="ml-1.5"
-                              />
-                            )}
                             {c.email && (
                               <p
                                 className="w-[9.5rem] truncate text-label text-[var(--c-ink-secondary)]"
@@ -1634,12 +1631,6 @@ export function CandidatesPage() {
                                 {c.email}
                               </p>
                             )}
-                          </Td>
-                          {/* The role's AGENT, left of the role itself. Looked up
-                              from the same roles list — no extra request — and
-                              "—" whenever there is no agent name to show. */}
-                          <Td className="min-w-[6.5rem]">
-                            <AgentCell role={role} />
                           </Td>
                           {/* ONE role per row, because that is what the row IS.
 
@@ -1688,6 +1679,17 @@ export function CandidatesPage() {
                               {c.intake_type !== "phone_parsing" && (
                                 <ResumeReviewBadge value={c.resume_review} />
                               )}
+                              {/* Narrower than the Review column's width: the same
+                                  words, on a line under the status. Nothing for a row
+                                  with nothing to review, as drawn. */}
+                              {reviewLine && c.review_state && (
+                                <ReviewStateCell
+                                  state={c.review_state}
+                                  reviewedAt={c.reviewed_at}
+                                  reviewedBy={c.reviewed_by}
+                                  reviewerId={reviewerId}
+                                />
+                              )}
                             </div>
                           </Td>
                           <Td className="whitespace-nowrap">
@@ -1697,6 +1699,16 @@ export function CandidatesPage() {
                               <span className="text-[var(--c-ink-secondary)]">—</span>
                             )}
                           </Td>
+                          {reviewColumn && (
+                            <Td className="whitespace-nowrap">
+                              <ReviewStateCell
+                                state={c.review_state}
+                                reviewedAt={c.reviewed_at}
+                                reviewedBy={c.reviewed_by}
+                                reviewerId={reviewerId}
+                              />
+                            </Td>
+                          )}
                           <Td
                             className="whitespace-nowrap tabular-nums text-[var(--c-ink-secondary)]"
                             title={waitingSince ? `Added ${formatDateTime(waitingSince)}` : undefined}
@@ -1710,6 +1722,7 @@ export function CandidatesPage() {
                               status={ds.key}
                               next={next}
                               listSearch={listSearch}
+                              reviewQueue={reviewQueue}
                             />
                           </Td>
                         </Tr>

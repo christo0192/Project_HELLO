@@ -5123,7 +5123,7 @@ changes: every bot is created with exactly the body above.
 - **What "candidate-only" asks Recall for.** Today's video body with three changes:
   `video_mixed_layout: gallery_view_v2` (built from the participants' own camera streams, and the bot's
   picture is never one of them), `video_mixed_participant_video_when_screenshare` (`beside` or
-  `overlap`), and `video_separate_mp4: {}` (one small file per participant, kept for a later slice).
+  `overlap`), and `video_separate_mp4: {}` (one small file per participant: the candidate recording lane's last resort, below).
   Everything else is today's: the mixed MP4, Lexy's audio, 48 hours at Recall, the participant events,
   recording from when a person joins, the `web_4_core` bot. After the call the recording lane copies
   the mixed MP4 exactly as today (`r1/<round>/<session>/meet-video.mp4`) and then deletes the bot's
@@ -5218,7 +5218,7 @@ Log lines (closed words only):
 What it is. A separate watcher app looks at the candidate's own Meet camera and audio during a call
 and reports what it sees ("flags": face out of view, a second face, another voice, someone joined, and
 so on) to the API. The API stores them, decides whether Lexy should say a short, calm line about it,
-and later shows them to staff on the review page (a later slice). The voice worker reports what Lexy
+and shows them to staff on the review page (the staff routes below). The voice worker reports what Lexy
 did ("interventions"). **No flag, intervention or review ever changes a status, a score or a
 verdict**: the only place integrity touches scoring is a pure helper that LEAVES OUT Lexy's integrity
 line and the candidate's held reply from the scorer input (and, as a backstop, any bot turn whose text
@@ -5237,7 +5237,7 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   The voice worker has its own `R1_MEET_INTEGRITY` (off/on): a kill switch only. Both must be on for
   Lexy to speak; the API decides say or log per booking.
 - **`R1_MEET_INTEGRITY_POSTCALL`** (API): `on` (default) or `off`; the after-call verification pass, a
-  temporary testing aid (a later slice runs it). Anything else = off plus `r1_meet_integrity_postcall_invalid`.
+  temporary testing aid ("The after-call pass" below). Anything else = off plus `r1_meet_integrity_postcall_invalid`.
 - **`R1_INTEGRITY_SERVICE_SECRET`** (API and watcher, Fly secret, 32+ characters): the watcher's
   bearer. Unset or short = the watcher routes answer 503 `integrity_auth_not_configured` (fail
   closed). A wrong bearer is 401 with no body. The worker's `/intervention` uses the worker's existing
@@ -5256,7 +5256,8 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   enabled with action "record and speak" (by default only `face_absent` and `faces_multiple`); never
   `candidate_unclear`; never `participant_joined` / `other_participant_speech` about the Meet host; the
   booking `in_call` with this attempt; the episode has lasted `speak_after_s` (an open flag that has not
-  is left undecided and is not asked later in this slice; every default is 0); not stale (a complete
+  is left undecided and an `integrity_recheck` job on the `r1-meet` lane asks it the moment the time is
+  up, a no-op if it ended or was decided by then: M044 S03, ruling R17; every default is 0); not stale (a complete
   flag that ended over 120 s ago, or an open one that started over 30 minutes ago); under
   `max_per_interview` and past `cooldown_s` for the rule (the four same-person rules share one count,
   at most one), counted in the database so two flags at once cannot both pass. The push is the
@@ -5295,11 +5296,218 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   ```
 
   `lexy` words: `none` (not asked), `asked`, `log_only` (observe), `push_failed`, `stale`, `capped`.
-  Reviews (`r1_integrity_reviews`) are append-only; the latest per flag wins (the staff routes come
-  in a later slice).
-- **Not in this slice**: the bot request's websocket and the pre-wake, the staff review routes, the
-  post-call pass and its jobs (a post-call flag is refused with 409 `unknown_job` until then), the
-  recording lane's compose, pinning.
+  Reviews (`r1_integrity_reviews`) are append-only; the latest per flag wins (the staff routes:
+  "Meet integrity watcher: the bot stream, the pre-wake and the staff routes" below).
+- **The rest of the integrity build** is in the two sections that follow: the bot stream, the pre-wake,
+  `/live` and the staff routes (0175), then the candidate recording lane, the watcher jobs, the after-call
+  pass and pinning (0174). Deploy order: migrations 0173, 0174, 0175 (in that order; `supabase db push`
+  applies them by number), then the API.
+
+### Meet integrity watcher: the bot stream, the pre-wake and the staff routes (migration 0175, M044 S03, dark)
+
+Everything here is OFF while `R1_MEET_INTEGRITY` is off (the default): the bot body, the jobs and the
+staff reads are then exactly as before this slice. Nothing here changes a status, a score or a verdict.
+
+- **Settings on the API** (Fly settings; the secret only through `fly secrets set` in the owner's own
+  terminal, never in a file):
+
+  | Name | Value |
+  |---|---|
+  | `R1_WATCH_URL` | The watcher app's base URL, e.g. `https://project-hello-r1-watch.fly.dev`: https only, no credentials, no path beyond `/`, no query or fragment. Not secret. Unset = no bot streams to the watcher. Malformed = no stream, alert `r1_watch_url_invalid` (`error_type` `invalid`; `unset` when integrity is on but it is missing). |
+  | `R1_WATCH_MACHINE_IDS` | Comma list of the watcher's Fly machine ids (`fly machines list -a project-hello-r1-watch`): each 6 to 32 lower-case letters or digits, at most 16. Not secret. One parser (`integrity/watch-client.ts`) serves the pre-wake and the recording lane's watcher jobs. Unset = each call goes to the base URL once and Fly's proxy picks a machine. One malformed id = the whole list is invalid: the pre-wake records `failed` / `not_configured`, and the recording lane's watcher calls answer `unconfigured` (sending nothing). |
+  | `R1_WATCH_INBOUND_SECRET` | Secret, 32+ characters, the same value on the watcher: the API's bearer to every watcher call (`/v1/wake`, `/v1/ready`, the capture and job routes). Unset or short = the pre-wake records `failed` / `not_configured` with the alert, and the lane's watcher calls answer `unconfigured`. |
+
+- **How the bot request changes** (read when a bot is CREATED; a bot streams or not for good). When the
+  booking's effective mode is not off (`staff` = staff-trial bookings only) AND `R1_WATCH_URL` is valid,
+  the Recall create body also carries `audio_separate_raw: {}`, `video_separate_h264: {}` (only with the
+  candidate video source: `R1_MEET_VIDEO_SOURCE` and video on), and a second realtime endpoint, a
+  websocket to `wss://<watcher host>/v1/recall/<booking id>/` with the events
+  `video_separate_h264.data` (candidate source only), `audio_separate_raw.data`,
+  `participant_events.join`, `participant_events.leave`, `participant_events.screenshare_on`,
+  `participant_events.screenshare_off`. Our webhook endpoint is unchanged and stays first.
+  - **Refused**: a body Recall refuses for its body (400, or a permanent 4xx other than 401/402/403/404/
+    405/409/429) is sent again at once as TODAY'S exact body (video on or off as the switch says, no
+    integrity fields, no candidate layout) under its own Idempotency-Key `<key>-base`, with ONE alert
+    `r1_meet_integrity_create_rejected`; with video on and that refused too, the existing no-video
+    `<key>-nv`. The interview is never lost. A transient answer (429, 5xx, timeout) keeps today's
+    handling and is retried WITH the stream.
+  - **Recorded truthfully** before the attach: `screening_v2.r1_integrity_bots` (one row per bot
+    created while integrity was asked for): `watch_stream` (Recall took the integrity body), `watch_video`
+    (with the candidate's live video). The row is written from Recall's ANSWER (the made bot's own
+    recording config), not from the switches of that run: a create replayed under the same key after the
+    switch changed (Recall replays a keyed answer for an hour) records the cached bot as it really is, so
+    a streaming bot always has its row and its pre-wake. A bot that does not stream and was created with
+    integrity off has no row. It lives in its own table so the booking row and `r1_meet_set_bot` are
+    untouched.
+- **`GET /api/internal/r1/integrity/v1/live`** (watcher bearer, contracts 3.8): the bookings the watcher
+  should be ready for, `due` (bot scheduled, joining within 10 minutes) or `live` (in a call). Only
+  bookings whose effective mode is not off AND whose bot has `watch_stream = true` in
+  `r1_integrity_bots`: a bot made with integrity off, or whose stream Recall refused, never keeps the
+  watcher awake.
+- **The pre-wake** (`integrity_prewake` job on the `r1-meet` lane): queued for a streaming bot to run
+  4 minutes before it joins (`join`; at once when that is past), and again (`live`) when the bot starts
+  joining or recording without a recorded successful wake (at most 3 runs a bot; a `running` record older
+  than 10 minutes counts as dead). A run sends `POST /v1/wake` then `GET /v1/ready` to each machine
+  (`fly-force-instance-id`) with the bearer, each call 5 s at most, no redirects, and asks again every
+  10 s for up to 120 s. Every machine ready = `ok` (final). Otherwise `failed` with a reason
+  (`not_ready`, `partial` = some machines ready, `unreachable`, `not_configured`) and ONE alert
+  `r1_integrity_watcher_not_ready` (`error_type` = the reason). It never blocks, moves or fails the
+  interview; the staff Integrity tab shows it as `prewake` (ok | failed | none). Read it:
+
+  ```sql
+  select b.recall_bot_id, b.watch_stream, b.watch_video, b.prewake, b.prewake_reason, b.prewake_runs,
+         b.prewake_machines, b.prewake_ready, b.prewake_at
+    from screening_v2.r1_integrity_bots b where b.booking_id = '<booking>' order by b.created_at desc;
+  ```
+- **Staff routes** (recruiter auth, viewer and above; NEVER on the shared-viewer allow-list: a shared
+  viewer gets 403 before them; `Cache-Control: no-store`):
+  - `GET /api/interview-rounds/:id/integrity`: the round's observations as the Integrity tab reads them
+    (contracts 9.1). Same read rule as the R1 review (admin and viewer any round, an interviewer only a
+    candidate they own); anyone else gets 404. `can_review` = admin or the owning interviewer. Rules whose
+    setting `visible_to_reviewers` is false are left out; `calibrating` comes from the rule's setting;
+    `offset_ms` is placed on the recording the Recording tab plays (the Meet video when it is ready, else
+    the audio): the after-call pass's MEASURED offset when its confidence is good (`offset_estimated`
+    false; for the video only when the pass measured the stored file itself), else the nominal one from the
+    stored start, or with no stored start from the first timed turn (`offset_estimated` true, shown with
+    "≈"); `post_call` comes from the watcher job registry (`r1_integrity_jobs`, kind `post_call`): `verified`
+    with its coverage once a try is done, `pending` while one runs or more may follow, `failed` after 3
+    tries (or tries exist and the pass switch is now off), `off` when the switch is off and no try exists;
+    the attempt's `health.status` is `never_connected` when the API made a bot for it but the watcher never
+    reported (no `r1_integrity_health` row);
+    `phase` comes from the transcript turn at the flag, and head, eye and lip flags in the transition
+    phase are `excluded`; `health` sums the watched time across socket epochs and takes the latest
+    status. An attempt whose consent was withdrawn is left out. Audited `resource.read`.
+  - `GET …/integrity/flags/:flagId/frames/:n` (n 1..3): a signed GET of one verified evidence still,
+    valid 300 s. Audited `recording.download` (never the URL or the key).
+  - `POST …/integrity/flags/:flagId/review` (interviewer and above, owner or admin):
+    `{"decision":"no_concern|concern|unclear","note":"<0..1000 characters>"}`. Append-only; the latest
+    wins. Audited `resource.create` with the decision only, never the note.
+  - While `R1_MEET_INTEGRITY` is off all three answer 404 before anything is read or audited (not even
+    the round or the access check; review 552 S2); the review page reads that as "no integrity data"
+    and hides the tab. Turning the switch back on shows the stored rows again.
+- **Admin rule settings**: a refused `PUT /api/admin/r1/settings` with `integrity_rules` names the path
+  at fault in `field` (ruling R11), e.g. `integrity_rules.face_absent.thresholds.absent_s`.
+- **Alerts** (closed words only): `r1_watch_url_invalid` (`unset` | `invalid`),
+  `r1_meet_integrity_create_rejected`, `r1_meet_integrity_unwired` (a wiring bug: no stream asked for),
+  `r1_integrity_watcher_not_ready` (`not_ready` | `partial` | `unreachable` | `not_configured`),
+  `r1_integrity_prewake_enqueue_failed` (`join` | `live`), `r1_integrity_recheck_enqueue_failed`,
+  `r1_integrity_staff_error` (a staff read failed: 503).
+- **Kill switches, in order of reach**: `R1_MEET_INTEGRITY=off` (everything above, at once, for new
+  bots and every read; a bot already created keeps streaming to the watcher until its call ends, and the
+  watcher's routes then answer 404); unset `R1_WATCH_URL` (new bots stop streaming; integrity rows and
+  reads stay); `R1_MEET_INTEGRITY=staff` (only staff-trial bookings).
+
+### Meet integrity: the candidate recording lane, the watcher jobs, the after-call pass (migration 0174, M044 A4, dark)
+
+Code: `app/api/src/lib/r1/meet/integrity/recording-lane.ts` (plugged into the Meet video lane,
+`lib/r1/recording/meet-video.ts`, as its `candidate` port), `watch-client.ts` (the one watcher client, shared
+with the pre-wake), `jobs-store.ts`,
+`postcall.ts`, `pin.ts`; SQL proof `app/supabase/tests/r1_integrity_jobs_assert.sql`.
+
+- **Who it touches.** Only Meet attempts whose bot was created for the candidate source
+  (`r1_meet_bookings.video_source = 'candidate'`, `R1_MEET_VIDEO_SOURCE` staff or candidate, 0172).
+  Every other attempt's copy runs exactly as before (one extra read of the booking row while
+  `R1_MEET_VIDEO_SOURCE` is staff or candidate; none at all while it is unset or speaker). With
+  `R1_MEET_INTEGRITY` off, nothing of the capture or the after-call pass runs and nothing is read for it.
+- **One person on camera** (the normal case): Recall's mixed MP4 is copied as before, the row says
+  `content = mixed_single`, then the watcher is asked to delete its temporary capture (contracts 4.6,
+  every machine of `R1_WATCH_MACHINE_IDS`; the watcher's own sweeper removes any capture within 24 h).
+- **How "another person" is decided.** After the mixed MP4 is done, the lane reads Recall's
+  per-participant video list (`video_separate`; names and emails in it are never read or kept). With the
+  watcher's candidate map: multi-person when anyone on camera is `other`, `host`, or not in the map at all
+  (`provisional`, the candidate's own rejoin, is not). Without a map: more than one person on camera is
+  multi-person, and the candidate is the only non-host among them. `classified_by` on the row says which
+  (`candidate_map` or `recall_parts`). The list is waited for up to 6 h from Recall's recording start;
+  without it the map alone decides, and with neither the call cannot be classified (the mixed-file
+  fallback below, `classified_by = unclassified`). Waiting for the list, for the worker audio, or after a
+  booking or map read that failed never spends the row's 12 claims (`attempts` stays where it was).
+- **Multi-person, default** (`R1_MEET_MULTI_PERSON_VIDEO` unset or `candidate`): the mixed file is NEVER
+  copied. The row turns `composing`, the lane asks every watcher machine who holds the capture
+  (`GET /v1/capture/<booking>`), registers a compose job (`r1_integrity_jobs`) and sends it there with
+  presigned part PUTs (16 MiB parts) to today's key, a presigned GET of the worker's stereo OGG, and only
+  the candidate's own Recall parts as the 360p last resort. It polls once a minute, at most 12 polls
+  across at most 3 tries, then completes the upload with the reported etags, HEADs it, reads it back once
+  (sha256 must match, an MP4 with a video AND a sound track or nothing is stored), marks it `ready` with
+  `content = composite_source` (from the capture) or `composite_360` (from Recall's parts; the Recording
+  tab notes the lower quality), deletes the media at Recall and drops the capture. Alert
+  `r1_meet_video_multi_person` (warn) with the basis and the decision.
+- **The other setting** (`R1_MEET_MULTI_PERSON_VIDEO=mixed`, owner question Q1): the mixed file is copied
+  as today with `content = mixed_multi` (other people visible).
+- **Failures: the mixed-file fallback** (M044 A6, the orchestrator's ruling: a Meet interview never ends
+  with no stored video while Recall has a usable mixed MP4). The call cannot be classified, its candidate
+  is unknown, no watcher is configured, no worker audio, a compose that failed, ran out of polls or tries,
+  was refused, or produced a file that fails its checks, neither a capture nor a candidate part: Recall's
+  mixed MP4 is stored exactly as today with `content = mixed_multi` (the Recording tab says other people
+  may be visible), `classified_by` = what the decision was made from (`unclassified` when nothing could
+  say), and ONE alert `r1_meet_video_mixed_fallback` (warn) whose type is the reason (`parts_unavailable`,
+  `candidate_unknown`, `watcher_unconfigured`, `no_audio`, `compose_failed`, `compose_timeout`,
+  `compose_refused`, `watcher_unreachable`, `compose_no_inputs`, `compose_verify_failed`,
+  `compose_no_audio`, `storage_unavailable`, or `candidate_lane_unavailable` when the booking, the map or
+  the worker-audio row could not be read for 6 h). A compose that fails first aborts its upload and puts the
+  row back to `awaiting` with that content decided; the next run (a minute later) copies the mixed file
+  and only then deletes the media at Recall. Only a mixed file that cannot be fetched still ends the row
+  `failed`, as today (`fetch_exhausted` after 12 claims). An erase asked for at any point aborts the
+  upload, ends the job `erased` and the row `none`.
+- **The after-call pass** (`R1_MEET_INTEGRITY_POSTCALL`, default on; a temporary testing aid, nothing
+  depends on it): for every Meet attempt whose booking's effective integrity mode is not off, once the
+  video row settled and the worker audio is stored, the lane registers a post-call job and starts it
+  (contracts 4.4 and 1.5 R19): the stored video only when it is candidate-only (mixed_single or a
+  composite); a candidate-source call whose stored file is not hands over `candidate_only_inputs` (the
+  capture flag and the candidate's parts) instead; a speaker-view file is never handed over. Polled a
+  minute apart (12 polls per try, 3 tries). Its coverage, both measured offsets with their confidences
+  and the source are kept on the job row. Post-call flags are accepted only from a registered, running
+  post-call job of the booking (ruling R15, else 409 `unknown_job`), never ask Lexy, and are reconciled:
+  the same rule overlapping or within 10 s of a live flag is one episode (`post_call_status confirmed`);
+  at the end unmatched live flags inside coverage read `not_confirmed`, others `not_covered`. Their
+  stills come with `epoch: 0` and the job id (R21). Off: nothing is started; the Integrity tab reads
+  every flag as live.
+- **Pinning** (`R1_MEET_PIN_CANDIDATE`, default off). **KEEP IT OFF UNTIL RECALL CONFIRMS IN WRITING** what
+  pinning does on Google Meet (whether it raises the candidate's resolution, whether the candidate can
+  see it). When on, the first `candidate` row of a live bot's map pins that participant once (at most two
+  retries on a retriable error; `r1_integrity_pin_done` / `r1_integrity_pin_failed`). It never waits on
+  the watcher's request and never affects the call.
+- **Alerts and logs** (closed words only, never a URL, key, id or name): `r1_meet_video_multi_person`,
+  `r1_meet_video_parts_unavailable`, `r1_meet_video_compose_started`, `r1_meet_video_composed`,
+  `r1_meet_video_mixed_fallback`, `r1_integrity_capture_delete_failed`, `r1_integrity_postcall_started`,
+  `_done`, `_failed`, `_skipped`, `r1_meet_multi_person_video_invalid`, `r1_meet_pin_candidate_invalid`.
+- **Read-only SQL:**
+
+  ```sql
+  -- The Meet video row: what it shows and how that was decided.
+  select status, content, classified_by, width, height, failure_reason, recall_media_deleted_at
+    from screening_v2.interview_round_meet_videos where session_id = '<session>';
+  -- The watcher jobs of one attempt, their tries and results.
+  select kind, attempt, status, machine_id, polls, error, content, source, coverage_video_s, coverage_audio_s,
+         offset_file_ms, offset_file_confidence, offset_audio_ms, offset_audio_confidence, started_at, finished_at
+    from screening_v2.r1_integrity_jobs where session_id = '<session>' order by kind, attempt;
+  ```
+- **Deploy.** Migrations 0174 and 0175, in that order, before the API (as always: `supabase db push` runs
+  first); the API reads `content`, `classified_by`, the job table and the bot table. Secrets on the API (owner, in his own terminal):
+  `R1_WATCH_INBOUND_SECRET` (at least 32 printable characters; surrounding spaces or a trailing newline
+  are trimmed; a value with a space or control character inside counts as not configured and raises ONE
+  alert `r1_watch_secret_invalid`); non-secret settings `R1_WATCH_URL`, `R1_WATCH_MACHINE_IDS`.
+- **Rollback, fastest first.** `R1_MEET_INTEGRITY_POSTCALL=off` stops new after-call jobs (running ones
+  are left to the watcher). `R1_MEET_MULTI_PERSON_VIDEO=mixed` stores Recall's mixed file instead of
+  composing. `R1_MEET_VIDEO_SOURCE=speaker` stops new candidate-source bots (the lane then never runs).
+  `R1_MEET_INTEGRITY=off` stops the capture and the pass. Reverting the code leaves 0174 in place
+  harmlessly (forward-only, additive).
+- **Before an API rollback** (review N5): the code before 0174 does not know `composing`, so such a row
+  would never move again. First set `R1_MEET_VIDEO_SOURCE=speaker` and `R1_MEET_MULTI_PERSON_VIDEO=mixed`
+  (no new compose starts), then count `select count(*) from screening_v2.interview_round_meet_videos
+  where status = 'composing';`. A compose settles within about 40 minutes (3 tries of 12 one-minute polls),
+  so the count reaches 0 on its own; if the rollback cannot wait, put the rows back to `awaiting` so the
+  older code copies Recall's mixed file as it always did (Recall's media is never deleted while
+  composing):
+
+  ```sql
+  update screening_v2.interview_round_meet_videos
+     set status = 'awaiting', content = 'mixed_multi', classified_by = coalesce(classified_by, 'unclassified'),
+         upload_id = null, failure_reason = null, updated_at = now()
+   where status = 'composing';
+  ```
+
+  The composite's unfinished multipart upload is removed by the bucket's 1-day rule for incomplete
+  uploads (the row no longer names it). Then roll the API back.
 
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 

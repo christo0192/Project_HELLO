@@ -24,13 +24,20 @@
  */
 import { createHash } from 'node:crypto';
 import type { R1MeetParticipantEventRow } from '../runtime-store.js';
-import { askR1Integrity, clearR1Integrity, type R1IntegrityLog, type R1IntegrityPush } from './ask.js';
+import {
+  askR1Integrity,
+  clearR1Integrity,
+  type R1IntegrityLog,
+  type R1IntegrityPush,
+  type R1IntegrityRecheck,
+} from './ask.js';
 import {
   R1_INTEGRITY_RULESET_VERSION,
   R1_INTEGRITY_SETTINGS_INVALID,
   resolveR1IntegrityRules,
 } from './rules.js';
 import type { R1IntegrityStore } from './store.js';
+import type { R1WatchFetch } from './watch-client.js';
 import { R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegritySwitch } from './switch.js';
 
 export const R1_INTEGRITY_PARTICIPANT_FAILED = 'r1_integrity_participant_failed';
@@ -39,6 +46,8 @@ export const R1_INTEGRITY_PARTICIPANT_FAILED = 'r1_integrity_participant_failed'
 export interface R1IntegrityMeetDeps {
   readonly store: R1IntegrityStore;
   readonly push: R1IntegrityPush;
+  /** M044 S03: test seam for the watcher client's fetch (prewake.ts); production passes nothing. */
+  readonly watchFetch?: R1WatchFetch;
 }
 
 export interface R1IntegrityParticipantInput {
@@ -46,6 +55,8 @@ export interface R1IntegrityParticipantInput {
   readonly log: R1IntegrityLog;
   readonly now: () => number;
   readonly integrity: R1IntegrityMeetDeps | undefined;
+  /** M044 S03 (ruling R17): plans the delayed ask re-check of an open flag; absent = none. */
+  readonly recheck?: R1IntegrityRecheck;
   readonly booking: {
     readonly id: string;
     readonly status: string;
@@ -163,7 +174,13 @@ async function participantEvent(input: R1IntegrityParticipantInput, mode: 'obser
   });
   if (!('flag' in stored)) return;
   await askR1Integrity(
-    { store: integrity.store, push: integrity.push, now: input.now, log: input.log },
+    {
+      store: integrity.store,
+      push: integrity.push,
+      now: input.now,
+      log: input.log,
+      ...(input.recheck === undefined ? {} : { recheck: input.recheck }),
+    },
     { flag: stored.flag, created: stored.status === 'created', booking, rule },
   );
 }

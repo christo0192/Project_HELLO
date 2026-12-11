@@ -9,6 +9,7 @@
  * closed code: never a message, a value or an id.
  */
 import { randomUUID } from 'node:crypto';
+import { chunkIds } from '../../../id-batches.js';
 import type { supabase } from '../../../supabase.js';
 import type { R1IntegrityRuleId } from './rules.js';
 import type { R1IntegrityMode } from './switch.js';
@@ -130,6 +131,21 @@ export interface R1IntegrityAskEvent {
   readonly speech: 'say' | 'log';
 }
 
+/** M044 S03 (0175): what one Recall bot streams to the watcher, and its pre-wake. */
+export type R1IntegrityPrewakeState = 'none' | 'running' | 'ok' | 'failed';
+export type R1IntegrityPrewakeReason = 'ready' | 'not_ready' | 'partial' | 'unreachable' | 'not_configured';
+
+export interface R1IntegrityBot {
+  readonly recallBotId: string;
+  readonly bookingId: string;
+  readonly watchStream: boolean;
+  readonly watchVideo: boolean;
+  readonly prewake: R1IntegrityPrewakeState;
+  readonly prewakeReason: R1IntegrityPrewakeReason | null;
+  readonly prewakeRuns: number;
+  readonly prewakeAt: string | null;
+}
+
 export interface R1IntegrityStore {
   booking(bookingId: string): Promise<R1IntegrityBooking | null>;
   /** Bookings that hold a bot and are not over (bot_scheduled, bot_joining, human_present, in_call). */
@@ -185,6 +201,31 @@ export interface R1IntegrityStore {
   spokenInterventions(sessionId: string): Promise<readonly { readonly flag8: string; readonly ruleId: string; readonly spokenAt: string }[]>;
   /** The watcher's after-check (contracts 3.5), set once. */
   recordAfterCheck(input: { readonly flag: R1IntegrityFlag; readonly check: R1IntegrityAfterCheck }): Promise<'ok' | 'duplicate' | 'erased'>;
+  /** M044 S03 (0175): one flag by its id, or null. */
+  flagById(flagId: string): Promise<R1IntegrityFlag | null>;
+  /**
+   * M044 S03 (0175): what a bot Recall just made streams to the watcher. Idempotent on the bot id (a
+   * replayed create writes nothing new).
+   */
+  recordBot(input: {
+    readonly recallBotId: string;
+    readonly bookingId: string;
+    readonly watchStream: boolean;
+    readonly watchVideo: boolean;
+  }): Promise<void>;
+  /** M044 S03 (0175): the bot's row, or null (created with integrity off, or before 0175). */
+  bot(recallBotId: string): Promise<R1IntegrityBot | null>;
+  /** M044 A5 (contracts 3.8): which of these bots stream to the watcher (0175 `watch_stream`). */
+  streamingBots(recallBotIds: readonly string[]): Promise<readonly string[]>;
+  /** M044 S03 (0175 r1_integrity_prewake_mark): a pre-wake run starts, or its result. */
+  markPrewake(input: {
+    readonly recallBotId: string;
+    readonly status: 'running' | 'ok' | 'failed';
+    readonly reason: R1IntegrityPrewakeReason | null;
+    readonly machines: number | null;
+    readonly ready: number | null;
+    readonly nowIso: string;
+  }): Promise<'ok' | 'kept' | 'no_stream' | 'not_found'>;
   /** Upsert of the counters by (booking, epoch); only the fields given change. */
   upsertHealth(input: {
     readonly bookingId: string;
@@ -477,6 +518,78 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
     },
 
     flagByDetection: (detectionId: string) => flagWhere('detection_id', detectionId),
+
+    flagById: (flagId: string) => flagWhere('id', flagId),
+
+    async recordBot(input) {
+      ok(
+        await run(
+          db.from('r1_integrity_bots').upsert(
+            {
+              recall_bot_id: input.recallBotId,
+              booking_id: input.bookingId,
+              watch_stream: input.watchStream,
+              watch_video: input.watchVideo,
+            },
+            { onConflict: 'recall_bot_id', ignoreDuplicates: true },
+          ),
+        ),
+      );
+    },
+
+    async bot(recallBotId) {
+      const rows = rowsOf(
+        await run(
+          db.from('r1_integrity_bots')
+            .select('recall_bot_id, booking_id, watch_stream, watch_video, prewake, prewake_reason, prewake_runs, prewake_at')
+            .eq('recall_bot_id', recallBotId).limit(1),
+        ),
+      );
+      if (rows.length === 0) return null;
+      const row = rows[0]!;
+      const prewake = str(row.prewake);
+      if (!['none', 'running', 'ok', 'failed'].includes(prewake)) throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+      return Object.freeze({
+        recallBotId: str(row.recall_bot_id),
+        bookingId: str(row.booking_id),
+        watchStream: row.watch_stream === true,
+        watchVideo: row.watch_video === true,
+        prewake: prewake as R1IntegrityPrewakeState,
+        prewakeReason: strOrNull(row.prewake_reason) as R1IntegrityPrewakeReason | null,
+        prewakeRuns: intOrNull(row.prewake_runs) ?? 0,
+        prewakeAt: strOrNull(row.prewake_at),
+      });
+    },
+
+    async streamingBots(recallBotIds) {
+      // The live bookings' bots (at most 200, liveBookings' bound), read in id batches of 100.
+      const out: string[] = [];
+      for (const chunk of chunkIds(recallBotIds)) {
+        const rows = rowsOf(
+          await run(
+            db.from('r1_integrity_bots').select('recall_bot_id')
+              .in('recall_bot_id', chunk).eq('watch_stream', true).limit(chunk.length),
+          ),
+        );
+        for (const row of rows) out.push(str(row.recall_bot_id));
+      }
+      return Object.freeze(out);
+    },
+
+    async markPrewake(input) {
+      const data = ok(
+        await run(db.rpc('r1_integrity_prewake_mark', {
+          p_recall_bot_id: input.recallBotId,
+          p_status: input.status,
+          p_reason: input.reason,
+          p_machines: input.machines,
+          p_ready: input.ready,
+          p_now: input.nowIso,
+        })),
+      );
+      if (data === 'ok' || data === 'kept' || data === 'no_stream' || data === 'not_found') return data;
+      throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+    },
 
     async flagBySessionFlag8(sessionId: string, flag8: string) {
       const rows = rowsOf(await run(flags().select(FLAG_COLUMNS).eq('session_id', sessionId).eq('flag8', flag8).limit(1)));

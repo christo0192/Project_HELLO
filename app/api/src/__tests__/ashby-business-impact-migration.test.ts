@@ -129,6 +129,13 @@ describe('0140 shape', () => {
       // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
       // it touches nothing this test pins.
       '0173_r1_integrity_data.sql',
+      // 0174_r1_integrity_jobs.sql (M044 A4) adds r1_integrity_jobs and its triggers, two columns and the
+      // composing status on interview_round_meet_videos, three r1_integrity_health counters and one
+      // widened r1_integrity_flags CHECK; it touches nothing this test pins.
+      '0174_r1_integrity_jobs.sql',
+      // 0175_r1_integrity_watch_bots.sql (M044 S03) adds r1_integrity_bots, its update-rule trigger and
+      // r1_integrity_prewake_mark; it touches nothing this test pins.
+      '0175_r1_integrity_watch_bots.sql',
       // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds one partial index on ashby_progress_runs
       // and one on job_queue; it changes no table, view or function this read model uses.
       '0181_m045_reap_and_backfill_indexes.sql',
