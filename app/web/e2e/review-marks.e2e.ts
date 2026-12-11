@@ -1,6 +1,6 @@
 /**
  * Reviewed / Not reviewed (0171) in a real browser: the candidate page's one-press mark and its phone
- * Notes, the Candidates list's review row and tick, the R1 review page's mark and the R1 list's words.
+ * Notes, the Candidates list's review row and Review column, the R1 review page's mark and the R1 list's words.
  *
  * The fixture API answers marks only when a spec turns them on (`app.db.reviewMarks.enabled`), so every
  * older spec sees the pages as an older API leaves them; the last block pins that here too.
@@ -79,19 +79,28 @@ test.describe('the candidate page', () => {
 });
 
 test.describe('the Candidates list', () => {
-  test('filters on the review mark in one press, with counts, and ticks a reviewed row', async ({ app, page }, testInfo) => {
+  test('filters on the review mark in one press, with counts, and its Review column says Reviewed', async ({ app, page }, testInfo) => {
     app.db.reviewMarks.enabled = true;
     await app.goto('/candidates');
     const control = page.getByRole('group', { name: /filter by review mark/i });
     await expect(control).toBeVisible();
     await expect(control.getByRole('button')).toHaveText([/^All\d+$/, /^Not reviewed\d+$/, /^Reviewed0$/]);
+    await expect(page.getByRole('columnheader', { name: 'Review' })).toBeVisible();
+    await expect(page.locator('[data-review-state="not_reviewed"]').first()).toHaveText('Not reviewed');
     // Mark the star candidate's latest screening from its page, then come back.
     await app.goto(`/candidates/${STAR_CANDIDATE_ID}`);
     await page.getByRole('button', { name: 'Mark reviewed' }).click();
     await expect(page.getByText(/^Reviewed by you · /)).toBeVisible();
     await app.goto('/candidates');
     await expect(control.getByRole('button', { name: /^Reviewed/ })).toHaveText('Reviewed1');
+    // One tick, in the Review column, never beside the name.
     await expect(page.locator('[data-reviewed-tick]')).toHaveCount(1);
+    const column = await page.getByRole('table').evaluate((table) => {
+      const heads = Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent);
+      const cell = table.querySelector('[data-reviewed-tick]')!.closest('td')!;
+      return { header: heads[Array.from(cell.parentElement!.children).indexOf(cell)] };
+    });
+    expect(column.header).toBe('Review');
     await look(page, 'candidates-list', testInfo.project.name);
     await control.getByRole('button', { name: /^Not reviewed/ }).click();
     await expect(page).toHaveURL(/review=not_reviewed/);
@@ -142,6 +151,7 @@ test.describe('against an API that does not answer marks', () => {
     await expect(page.getByRole('tablist', { name: 'Transcript and notes' })).toHaveCount(0);
     await app.goto('/candidates');
     await expect(page.getByRole('group', { name: /filter by review mark/i })).toHaveCount(0);
+    await expect(page.getByRole('columnheader', { name: 'Review' })).toHaveCount(0);
     await app.goto('/interviews');
     await expect(page.getByRole('group', { name: 'Interviews to show' }).getByRole('button').first()).toHaveText('To review');
     await app.goto(`/interviews/${R1_ROUND_ID}`);

@@ -142,7 +142,7 @@ import {
   panelFilterCount,
   statusStageGroup,
 } from "../components/talent/candidateFilters";
-import { ReviewedTick } from "../components/review/ReviewedTick";
+import { ReviewStateCell } from "../components/review/ReviewStateCell";
 import { reviewQueueOf, type ReviewQueue } from "../lib/review-queue";
 import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
 import type { ReviewFilter } from "../lib/review-marks";
@@ -1597,6 +1597,11 @@ export function CandidatesPage() {
                         view={view}
                         onSort={toggleSort}
                       />
+                      {/* Review (owner, 2026-12-11): the review mark in the list itself, so
+                          nobody opens a candidate to find out. Only when the API answers
+                          marks, as the Review filter above. Not sortable: the filter
+                          already shows the not reviewed rows in one press. */}
+                      {reviewAvailable && <Th className="whitespace-nowrap">{REVIEW_WORDS.column}</Th>}
                       <SortHeader
                         label="Waiting"
                         sortKey="waiting"
@@ -1627,13 +1632,6 @@ export function CandidatesPage() {
                             >
                               {displayName}
                             </Link>
-                            {c.review_state === "reviewed" && (
-                              <ReviewedTick
-                                mark={c.reviewed_at && c.reviewed_by ? { reviewed_at: c.reviewed_at, reviewed_by: c.reviewed_by } : null}
-                                reviewerId={reviewerId}
-                                className="ml-1.5"
-                              />
-                            )}
                             {c.email && (
                               <p
                                 className="w-[9.5rem] truncate text-label text-[var(--c-ink-secondary)]"
@@ -1705,6 +1703,16 @@ export function CandidatesPage() {
                               <span className="text-[var(--c-ink-secondary)]">—</span>
                             )}
                           </Td>
+                          {reviewAvailable && (
+                            <Td className="whitespace-nowrap">
+                              <ReviewStateCell
+                                state={c.review_state}
+                                reviewedAt={c.reviewed_at}
+                                reviewedBy={c.reviewed_by}
+                                reviewerId={reviewerId}
+                              />
+                            </Td>
+                          )}
                           <Td
                             className="whitespace-nowrap tabular-nums text-[var(--c-ink-secondary)]"
                             title={waitingSince ? `Added ${formatDateTime(waitingSince)}` : undefined}
