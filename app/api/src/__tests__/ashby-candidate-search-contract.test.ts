@@ -496,9 +496,14 @@ describe('logging is metadata only', () => {
         expect.arrayContaining(['attempt', 'durationMs', 'operation', 'outcome']),
       );
       for (const key of Object.keys(record)) {
-        expect(['operation', 'attempt', 'outcome', 'category', 'httpStatus', 'durationMs'], key).toContain(key);
+        // `errorType` (M045 S1): the provider's own error code on a refused call, as an identifier only.
+        expect(['operation', 'attempt', 'outcome', 'category', 'httpStatus', 'durationMs', 'errorType'], key).toContain(key);
       }
+      const errorType = (record as { errorType?: unknown }).errorType;
+      if (errorType !== undefined) expect(String(errorType)).toMatch(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
     }
+    // The refused call names the provider's code and nothing else from the answer.
+    expect(bad.clientEvents.map((e) => (e as { errorType?: unknown }).errorType)).toEqual(['missing_endpoint_permission']);
     expectNoLeak(good);
     expectNoLeak(bad);
   });

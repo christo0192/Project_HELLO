@@ -8,7 +8,7 @@
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type {
   R1RecordingSummary,
   R1ReviewAssessment,
@@ -18,6 +18,8 @@ import type {
   R1TurnPhase,
 } from '../lib/r1-types';
 import { R1ReviewPage } from './R1ReviewPage';
+import { signedIn } from '../test/signed-in';
+import type { MeResponse } from '../types';
 import { installPointerEvent, pointerDown, pointerMove } from '../test/pointer';
 import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
 import { readR1Integrity } from '../lib/r1-integrity';
@@ -52,10 +54,22 @@ vi.mock('../api', () => ({
   },
 }));
 
+// M045 S8: the page reads who is asking from the sign-in check (`signedIn.me`), never a `getMe` of its
+// own. Null stands for "not known", where the page offers no write.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(mockApi.getMe).not.toHaveBeenCalled();
+});
+
+/** An /api/me answer from the two fields these tests care about. */
+const asMe = (me: { userId: string; role: MeResponse['role'] }): MeResponse => ({ email: null, active: true, ...me });
+
 const ROUND = 'round-1';
 const CANDIDATE = 'cand-1';
 const START = 1_800_000_000_000;
-const ME_ADMIN = { userId: 'admin-1', role: 'admin' };
+const ME_ADMIN = asMe({ userId: 'admin-1', role: 'admin' });
 
 const recording = (over: Partial<R1RecordingSummary> = {}): R1RecordingSummary => ({
   state: 'ready', reason: null, mode: 'single', has_video: true, started_at_ms: START, duration_ms: 1_500_000,
@@ -185,7 +199,7 @@ beforeEach(() => {
   HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
   HTMLMediaElement.prototype.pause = vi.fn();
   HTMLMediaElement.prototype.load = vi.fn();
-  mockApi.getMe.mockResolvedValue(ME_ADMIN);
+  signedIn.me = ME_ADMIN;
   mockApi.getR1Recording.mockResolvedValue({ ...recording(), url: 'https://media.example.com/r1.mp4?sig=abc', content_type: 'video/mp4', expires_in_sec: 300 });
   mockApi.cancelR1PendingReject.mockResolvedValue({ ok: true, auto_status_disabled: false });
   mockApi.listRoundNotes.mockResolvedValue({ notes: [] });
@@ -901,34 +915,31 @@ describe('a pending rejection', () => {
   });
 
   it('offers Cancel to the interviewer who sent the round, and to nobody else', async () => {
-    mockApi.getMe.mockResolvedValue({ userId: 'interviewer-1', role: 'interviewer' });
+    signedIn.me = asMe({ userId: 'interviewer-1', role: 'interviewer' });
     const { unmount } = await opened(pending());
     expect(await screen.findByRole('button', { name: 'Cancel rejection' })).toBeInTheDocument();
     unmount();
 
-    mockApi.getMe.mockResolvedValue({ userId: 'someone-else', role: 'interviewer' });
+    signedIn.me = asMe({ userId: 'someone-else', role: 'interviewer' });
     const other = await opened(pending());
-    await waitFor(() => expect(mockApi.getMe).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole('button', { name: 'Cancel rejection' })).not.toBeInTheDocument();
     other.unmount();
 
-    mockApi.getMe.mockResolvedValue({ userId: 'viewer-1', role: 'viewer' });
+    signedIn.me = asMe({ userId: 'viewer-1', role: 'viewer' });
     await opened(pending());
-    await waitFor(() => expect(mockApi.getMe).toHaveBeenCalledTimes(3));
     expect(screen.queryByRole('button', { name: 'Cancel rejection' })).not.toBeInTheDocument();
   });
 
-  it('offers nothing when who is asking cannot be read', async () => {
-    mockApi.getMe.mockRejectedValue(new TestApiError('unavailable', 503));
+  // Was "cannot be read": the page reads nothing of its own now; no answer held is the same unknown.
+  it('offers nothing when who is asking is not known', async () => {
+    signedIn.me = null;
     await opened(pending());
-    await waitFor(() => expect(mockApi.getMe).toHaveBeenCalled());
     expect(screen.queryByRole('button', { name: 'Cancel rejection' })).not.toBeInTheDocument();
   });
 
   // 0122 leaves the date on the row once the rejection lands, and a click would only answer not_pending.
   it('is over once the rejection has landed, though the date stays on the round', async () => {
     await opened(review({ round: { ...pending().round, status_write: 'rejected' } }));
-    await waitFor(() => expect(mockApi.getMe).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/Reject pending/);
     expect(screen.queryByRole('button', { name: 'Cancel rejection' })).not.toBeInTheDocument();
@@ -1114,6 +1125,68 @@ describe('Recording: the controls', () => {
     const { el } = await pressPlay();
     expect(el).toHaveAttribute('controlslist', 'nodownload');
     expect(el).not.toHaveAttribute('controls');
+  });
+});
+
+describe('Recording: what the stored Google Meet video shows (M044, 0174)', () => {
+  /** The API's `withMeetVideo` with 0174's file facts (recording/summary.ts). */
+  const meet = (over: Record<string, unknown> = {}) =>
+    review({ attempts: [attempt({ recording: recording({ meet_video: 'ready', meet_video_content: 'mixed_single', meet_video_width: 1280, meet_video_height: 720, ...(over as Partial<R1RecordingSummary>) }) })] });
+  const player = () => screen.getByRole('group', { name: 'Recording player' });
+  const LINE = /This video|Only one person|Stored/;
+  const callsMade = () => Object.entries(mockApi).map(([name, fn]) => [name, fn.mock.calls.length]);
+
+  it('says the candidate only, in words, after the controls and in the reading order, with no stored size', async () => {
+    await opened(meet({ meet_video_content: 'composite_source' }), '?tab=recording');
+    const line = within(player()).getByText('This video shows the candidate only.');
+    expect(line).toHaveTextContent(/^This video shows the candidate only\.$/);
+    expect(line.tagName).toBe('P');
+    // In the reading order: after Play and the strip, never only a colour or an icon.
+    const play = within(player()).getByRole('button', { name: 'Play' });
+    expect(play.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line).not.toHaveAttribute('aria-hidden');
+  });
+
+  it('says only one person was on camera for the call\'s own file with one camera, and not who', async () => {
+    await opened(meet(), '?tab=recording');
+    const line = within(player()).getByText('Only one person was on camera in this call.');
+    expect(line).toHaveTextContent(/^Only one person was on camera in this call\.$/);
+  });
+
+  it('says plainly, and without blame, that other people may appear in a whole-call video', async () => {
+    await opened(meet({ meet_video_content: 'mixed_multi' }), '?tab=recording');
+    expect(within(player()).getByText(
+      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made.',
+    )).toBeInTheDocument();
+  });
+
+  it('says the lower quality of the candidate-only file built from the smaller parts, and never a size', async () => {
+    await opened(meet({ meet_video_content: 'composite_360' }), '?tab=recording');
+    expect(within(player()).getByText('This video shows the candidate only, at lower quality.')).toBeInTheDocument();
+    expect(within(player()).queryByText(/Stored/)).not.toBeInTheDocument();
+  });
+
+  it('draws no line at all for an unknown word, and still renders', async () => {
+    await opened(meet({ meet_video_content: 'gallery_later' }), '?tab=recording');
+    expect(within(player()).getByRole('button', { name: 'Play' })).toBeInTheDocument();
+    expect(within(player()).queryByText(LINE)).not.toBeInTheDocument();
+    expect(player().querySelector('[data-meet-video-line]')).toBeNull();
+  });
+
+  it('draws nothing more and asks for nothing more without the word: every interview today', async () => {
+    const today = await opened(review({ attempts: [attempt({ recording: recording({ meet_video: 'ready' }) })] }), '?tab=recording');
+    await waitFor(() => expect(mockApi.listRoundNotes).toHaveBeenCalled());
+    expect(within(player()).queryByText(LINE)).not.toBeInTheDocument();
+    expect(player().querySelector('[data-meet-video-line]')).toBeNull();
+    const todayCalls = callsMade();
+    today.unmount();
+
+    vi.clearAllMocks();
+    await opened(meet(), '?tab=recording');
+    await waitFor(() => expect(mockApi.listRoundNotes).toHaveBeenCalled());
+    // The line is read from the summary the page already has: no read of its own, and no mint.
+    expect(callsMade()).toEqual(todayCalls);
+    expect(mockApi.getR1Recording).not.toHaveBeenCalled();
   });
 });
 
@@ -1959,24 +2032,24 @@ describe('Recording: notes', () => {
   });
 
   it('offers a viewer the notes, and no way to write one', async () => {
-    mockApi.getMe.mockResolvedValue({ userId: 'viewer-1', role: 'viewer' });
+    signedIn.me = asMe({ userId: 'viewer-1', role: 'viewer' });
     seeded([note()]);
     await opened(review(), '?tab=recording');
     await openNotes();
     await within(notesRegion()).findByText('Good recovery on the price.');
-    await waitFor(() => expect(mockApi.getMe).toHaveBeenCalled());
     expect(within(notesRegion()).queryByRole('button', { name: /^Add note/ })).not.toBeInTheDocument();
   });
 
   it('offers an interviewer the box: reaching this page means they own the candidate', async () => {
-    mockApi.getMe.mockResolvedValue({ userId: 'interviewer-1', role: 'interviewer' });
+    signedIn.me = asMe({ userId: 'interviewer-1', role: 'interviewer' });
     await opened(review(), '?tab=recording');
     await openNotes();
     expect(await addButton()).toBeInTheDocument();
   });
 
-  it('offers no write when who is asking cannot be read', async () => {
-    mockApi.getMe.mockRejectedValue(new TestApiError('service_unavailable', 503));
+  // Was "cannot be read": the page reads nothing of its own now; no answer held is the same unknown.
+  it('offers no write when who is asking is not known', async () => {
+    signedIn.me = null;
     seeded([note()]);
     await opened(review(), '?tab=recording');
     await openNotes();
@@ -2827,7 +2900,7 @@ describe('the review mark (0171)', () => {
   });
 
   it('shows a viewer the mark, with no button', async () => {
-    mockApi.getMe.mockResolvedValue({ userId: 'viewer-1', role: 'viewer' });
+    signedIn.me = asMe({ userId: 'viewer-1', role: 'viewer' });
     await opened(review({ round: { ...review().round, review_mark: MARK } }));
     expect(await screen.findByText(/^Reviewed by Reviewer admi · /)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /review mark|Mark reviewed/ })).toBeNull();
@@ -3117,7 +3190,7 @@ describe('Integrity (M044)', () => {
   });
 
   it('offers a viewer the observations with the decision disabled, as the API says', async () => {
-    mockApi.getMe.mockResolvedValue({ userId: 'viewer-1', role: 'viewer' });
+    signedIn.me = asMe({ userId: 'viewer-1', role: 'viewer' });
     mockApi.getR1Integrity.mockResolvedValue(integrityRead([{ session_id: IS1, health: null, flags: [wireFlag()] }], { can_review: false }));
     await opened(integrityReview(), '?tab=integrity');
     expect(await screen.findByRole('group', { name: 'Your decision' })).toBeDisabled();

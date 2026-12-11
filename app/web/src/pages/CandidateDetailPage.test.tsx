@@ -10,7 +10,8 @@ import { StrictMode } from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { signedIn } from '../test/signed-in';
 import { CandidateDetailPage } from './CandidateDetailPage';
 import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
 import { mockAssessment, mockCandidateDetail, mockSession, mockSessionDetail } from '../test/helpers';
@@ -100,6 +101,15 @@ vi.mock('../api', () => ({
     }
   },
 }));
+
+// M045 S8: the page reads who is asking from the sign-in check (`signedIn.me`), never a `getMe` of its
+// own: a move to another candidate costs no /api/me read.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(mockApi.getMe).not.toHaveBeenCalled();
+});
 
 /**
  * A realtime client that behaves like realtime-js where it matters here, so a
@@ -210,7 +220,7 @@ describe('CandidateDetailPage', () => {
     mockApi.listRoles.mockResolvedValue([]);
     vi.clearAllMocks();
     mockApi.getCandidate.mockResolvedValue(mockCandidateDetail);
-    mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
+    signedIn.me = { userId: 'u-admin', email: null, role: 'admin', active: true };
     mockApi.getCandidatePhoneScreenings.mockResolvedValue({
       ok: true,
       enabled: true,
@@ -701,7 +711,7 @@ describe('CandidateDetailPage', () => {
 
   describe('PR-L: the legacy browser lane is retired', () => {
     const retiredMe = {
-      userId: 'u-admin', email: null, role: 'admin', active: true,
+      userId: 'u-admin', email: null, role: 'admin' as const, active: true,
       legacyBrowserScreeningEnabled: false,
     };
     /** Rows laying the invite card beside the Live call panel (matched by class text). */
@@ -711,7 +721,7 @@ describe('CandidateDetailPage', () => {
       );
 
     it('hides the browser voice screening card and its Create invite action', async () => {
-      mockApi.getMe.mockResolvedValue(retiredMe);
+      signedIn.me = retiredMe;
       renderDetailPage();
       await screen.findByText('Jane Doe');
       expect(screen.queryByText('Browser voice screening')).not.toBeInTheDocument();
@@ -720,13 +730,13 @@ describe('CandidateDetailPage', () => {
     });
 
     it('leaves the phone call action on the page', async () => {
-      mockApi.getMe.mockResolvedValue(retiredMe);
+      signedIn.me = retiredMe;
       renderDetailPage("candidate-1", "?tab=overview");
       expect(await screen.findByRole('button', { name: 'Call candidate' })).toBeInTheDocument();
     });
 
     it('still shows the Live call panel for a call in progress (the drain), full width', async () => {
-      mockApi.getMe.mockResolvedValue(retiredMe);
+      signedIn.me = retiredMe;
       mockApi.getCandidate.mockResolvedValue({
         ...mockCandidateDetail,
         sessions: [{ ...mockCandidateDetail.sessions[0], id: 's-live', status: 'in_progress', duration_sec: null }],
@@ -739,20 +749,22 @@ describe('CandidateDetailPage', () => {
     });
 
     it('keeps the card when the API reports the lane enabled', async () => {
-      mockApi.getMe.mockResolvedValue({ ...retiredMe, legacyBrowserScreeningEnabled: true });
+      signedIn.me = { ...retiredMe, legacyBrowserScreeningEnabled: true };
       renderDetailPage("candidate-1", "?tab=overview");
       expect(await screen.findByText('Browser voice screening')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument();
     });
 
     it('keeps the card for an older API that does not send the field at all', async () => {
-      mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
+      signedIn.me = { userId: 'u-admin', email: null, role: 'admin', active: true };
       renderDetailPage();
       expect(await screen.findByText('Browser voice screening')).toBeInTheDocument();
     });
 
-    it('keeps the card when the profile lookup fails (no hiding on missing information)', async () => {
-      mockApi.getMe.mockRejectedValue(new Error('offline'));
+    // Was "when the profile lookup fails": the page makes no lookup of its own now (M045 S8). No answer
+    // held (outside the sign-in check) is the same missing information, and hides nothing.
+    it('keeps the card when no answer is held (no hiding on missing information)', async () => {
+      signedIn.me = null;
       renderDetailPage();
       expect(await screen.findByText('Browser voice screening')).toBeInTheDocument();
     });
@@ -981,7 +993,7 @@ describe('CandidateDetailPage', () => {
   });
 
   it('M017: an interviewer sees why an identity_unconfirmed cycle needs an administrator', async () => {
-    mockApi.getMe.mockResolvedValue({ userId: 'u-int', email: null, role: 'interviewer', active: true });
+    signedIn.me = { userId: 'u-int', email: null, role: 'interviewer', active: true };
     mockApi.getCandidatePhoneScreenings.mockResolvedValue({
       ok: true, enabled: true, current_cycle: 1,
       cycles: [{
@@ -1374,7 +1386,7 @@ describe('CandidateDetailPage', () => {
     });
 
     it('a viewer gets no Export report button (the audit route is interviewer and above)', async () => {
-      mockApi.getMe.mockResolvedValue({ userId: 'u-viewer', email: null, role: 'viewer', active: true });
+      signedIn.me = { userId: 'u-viewer', email: null, role: 'viewer', active: true };
       renderDetailPage();
       await screen.findByRole('heading', { name: /Jane Doe/ });
       expect(screen.queryByRole('button', { name: 'Export report' })).not.toBeInTheDocument();
@@ -1398,7 +1410,7 @@ describe('Candidate header: one primary action for the state', () => {
     vi.clearAllMocks();
     mockApi.listRoles.mockResolvedValue([]);
     mockApi.getCandidate.mockResolvedValue(mockCandidateDetail);
-    mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
+    signedIn.me = { userId: 'u-admin', email: null, role: 'admin', active: true };
     mockApi.getCandidatePhoneScreenings.mockResolvedValue({
       ok: true,
       enabled: true,
@@ -1560,7 +1572,7 @@ describe('Human words for machine values', () => {
     vi.clearAllMocks();
     mockApi.listRoles.mockResolvedValue([]);
     mockApi.getCandidate.mockResolvedValue(mockCandidateDetail);
-    mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
+    signedIn.me = { userId: 'u-admin', email: null, role: 'admin', active: true };
     mockApi.getCandidatePhoneScreenings.mockResolvedValue({
       ok: true,
       enabled: true,
@@ -1684,7 +1696,7 @@ describe('Ashby pipeline card on the Overview', () => {
 
     beforeEach(() => {
       mockApi.listRoles.mockResolvedValue([]);
-      mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
+      signedIn.me = { userId: 'u-admin', email: null, role: 'admin', active: true };
       mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ok: true, enabled: true, cycles: [], current_cycle: null });
       mockApi.getSession.mockResolvedValue(mockSessionDetail);
     });
@@ -1790,7 +1802,7 @@ describe('CandidateDetailPage: the review mark acts on the session the list judg
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.listRoles.mockResolvedValue([]);
-    mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
+    signedIn.me = { userId: 'u-admin', email: null, role: 'admin', active: true };
     mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ok: true, enabled: true, cycles: [], current_cycle: null });
     mockApi.getSession.mockResolvedValue(mockSessionDetail);
   });

@@ -75,7 +75,7 @@ import {
 } from "../lib/duplicate-hold";
 import { formatDateTime } from "../lib/datetime";
 import { clearReturnTo } from "../lib/return-to";
-import { useIsSharedViewer } from "../lib/auth";
+import { useAuthMe, useIsSharedViewer } from "../lib/auth";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import {
   PhoneSlotDialog,
@@ -136,6 +136,12 @@ import type { PhoneSlot } from "../types";
  * work. With no `tab` param the page chooses (`defaultCandidateTab`).
  */
 
+/**
+ * Who is asking when no sign-in check is above the page (an embedded host or a test without the
+ * provider): a viewer, so nothing that writes is offered. The API authorizes every call regardless.
+ */
+const VIEWER_SAFE_ME: MeResponse = { userId: "", email: null, role: "viewer", active: false };
+
 /** Only ever a link into Ashby's own app, whatever a payload says. */
 function ashbyDecisionUrl(workflow: AshbyCandidateWorkflow | null | undefined): string | null {
   const url = workflow?.ashbyProfileUrl;
@@ -156,7 +162,10 @@ export function CandidateDetailRoute() {
 export function CandidateDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [detail, setDetail] = useState<CandidateDetail | null>(null);
-  const [me, setMe] = useState<MeResponse | null>(null);
+  // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8):
+  // no /api/me read of its own, so a move to the next candidate costs none. A host without the provider
+  // (an embedded surface, a test) gets the viewer-safe answer the page always fell back to.
+  const me = useAuthMe() ?? VIEWER_SAFE_ME;
   const [error, setError] = useState<string | null>(null);
   // M039: a candidate link is a sign-in return-to now; arriving here is its consume point.
   useEffect(clearReturnTo, []);
@@ -255,26 +264,17 @@ export function CandidateDetailPage() {
     if (!id) return;
     setError(null);
     setDetail(null);
-    setMe(null);
     // A move to another candidate mounts a new page (CandidateDetailRoute); this
     // clear is for a Retry, and for a host that renders the page unkeyed. The tab
     // only reports a read that worked: another person's verdict must not wait here
     // for it. Nulling the detail unmounts the tab, so it always reads again.
     setR1Rounds([]);
     setR1RoundsRead(false);
-    // Older embedded candidate surfaces may provide only the candidate
-    // endpoint in their test/host adapter. Treat that missing optional role
-    // lookup as viewer-safe; the production API always supplies it and the
-    // phone-cycle endpoint remains server-authorized.
-    const fallbackMe: MeResponse = { userId: "", email: null, role: "viewer", active: false };
-    const meRequest = Promise.resolve()
-      .then(() => typeof api.getMe === "function" ? api.getMe() : fallbackMe)
-      .catch(() => fallbackMe);
-    Promise.all([api.getCandidate(id), meRequest])
-      .then(([d, currentMe]) => {
+    api
+      .getCandidate(id)
+      .then((d) => {
         setDefaultTab(defaultCandidateTab(d));
         setDetail(d);
-        setMe(currentMe);
       })
       .catch((e: ApiError) => {
         // A shared viewer gets words, never a machine code (a 403 or 429 from the shared access rules).
@@ -303,8 +303,7 @@ export function CandidateDetailPage() {
       setRoleTitle(null);
       return;
     }
-    // GUARDED THE SAME WAY `getMe` is, twenty lines up, and for the same
-    // reason: embedded candidate surfaces supply a host adapter with only the
+    // GUARDED: embedded candidate surfaces supply a host adapter with only the
     // endpoints they need, and `listRoles` is not one of them.
     //
     // WHAT ACTUALLY FIXED THE UNMOUNT WAS THE `Promise.resolve()` WRAPPER, not
@@ -313,7 +312,7 @@ export function CandidateDetailPage() {
     // transcript, scorecard and appeal controls with it. Inside the wrapper
     // the same TypeError is an ordinary rejection the `.catch` below already
     // absorbs, so removing this line changes no observable behaviour and no
-    // test pins it. It stays for symmetry with `getMe` and to keep "this
+    // test pins it. It stays to keep "this
     // adapter has no roles endpoint" from arriving down the same path as "the
     // roles request failed" — and is stated as defence in depth rather than
     // as a protection, because a comment claiming the latter would be false.
@@ -359,7 +358,7 @@ export function CandidateDetailPage() {
   // open (one player at a time), so self-loading copies would refetch on every
   // tab switch. Loaded once the page itself has loaded, as the Profile copy
   // always was; reset whenever the candidate changes.
-  const phoneAttempts = usePhoneAttemptHistory(id ?? "", Boolean(id && detail && me));
+  const phoneAttempts = usePhoneAttemptHistory(id ?? "", Boolean(id && detail));
 
   // Silent refresh: re-read the candidate (its session list feeds the Phone
   // screening tab) without unmounting the page. Used when a live call completes.
@@ -379,7 +378,7 @@ export function CandidateDetailPage() {
         <CandidateErrorState message={error} onRetry={load} />
       </CandidateShell>
     );
-  if (!detail || !me)
+  if (!detail)
     return (
       <CandidateShell variant="inset">
         <CandidateLoadingState label="Loading candidate…" />

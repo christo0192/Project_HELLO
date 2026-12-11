@@ -16,10 +16,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
-import { COMPANY_EMAIL_DOMAINS_LABEL, isCompanyEmail } from '../../lib/auth';
+import { COMPANY_EMAIL_DOMAINS_LABEL, isCompanyEmail, useAuthMe } from '../../lib/auth';
 import type {
   AdminAllowlistEntry,
-  MeResponse,
   MembershipRole,
 } from '../../types';
 import {
@@ -79,7 +78,9 @@ function roleLabel(role: MembershipRole): string {
 }
 
 export function AccessSection() {
-  const [me, setMe] = useState<MeResponse | null>(null);
+  // Who is asking (their email marks their own entry), from the sign-in check that let this admin
+  // route render (M045 S8): never a second /api/me read.
+  const me = useAuthMe();
   const [entries, setEntries] = useState<AdminAllowlistEntry[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -93,9 +94,9 @@ export function AccessSection() {
 
   const load = useCallback(() => {
     setLoadError(null);
-    Promise.all([api.getMe(), api.listAdminAllowlist()])
-      .then(([nextMe, list]) => {
-        setMe(nextMe);
+    api
+      .listAdminAllowlist()
+      .then((list) => {
         setEntries(list.entries);
         setDrafts(
           Object.fromEntries(

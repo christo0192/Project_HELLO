@@ -6,7 +6,8 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
+import { signedIn } from '../test/signed-in';
 import { CandidateDetailPage } from './CandidateDetailPage';
 import { mockCandidateDetail, mockSession, mockSessionDetail } from '../test/helpers';
 
@@ -36,6 +37,15 @@ vi.mock('../api', () => ({
     }
   },
 }));
+
+// M045 S8: the page reads who is asking from the sign-in check (`signedIn.me`), never a `getMe` of its
+// own: a move to another candidate costs no /api/me read.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(mockApi.getMe).not.toHaveBeenCalled();
+});
 
 vi.mock('../lib/supabase', () => {
   const makeChannel = () => {
@@ -109,7 +119,7 @@ beforeEach(() => {
   HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
   HTMLMediaElement.prototype.pause = vi.fn();
   HTMLMediaElement.prototype.load = vi.fn();
-  mockApi.getMe.mockResolvedValue({ userId: 'user-1', email: null, role: 'admin', active: true });
+  signedIn.me = { userId: 'user-1', email: null, role: 'admin', active: true };
   mockApi.getCandidate.mockResolvedValue({ ...mockCandidateDetail, sessions: [R1_SESSION, ...mockCandidateDetail.sessions] });
   mockApi.getSession.mockResolvedValue(mockSessionDetail);
   mockApi.listNotes.mockResolvedValue({ notes: [] });
@@ -234,7 +244,7 @@ describe('the R1 interview tab', () => {
   });
 
   it('says so when there is nothing to show, rather than an empty panel', async () => {
-    mockApi.getMe.mockResolvedValue({ userId: 'user-2', email: null, role: 'viewer', active: true });
+    signedIn.me = { userId: 'user-2', email: null, role: 'viewer', active: true };
     mockApi.listR1Rounds.mockResolvedValue({ rounds: [] });
     renderPage('?tab=r1');
     await opened();
