@@ -4,7 +4,9 @@
  * Inside the Filters panel, directly under AI recommendation: with no job chosen one quiet line; with a
  * job, its agent's metrics, four ticks each with counts. Ticks narrow the list (any tick within a
  * metric, every metric), become chips, live in the URL, and are cleared with the job. A rating is only
- * read against the chosen job's agent. No rubric data from the API: no group at all.
+ * read against the chosen job's agent and under the metric's current definition; ratings under an
+ * earlier definition are not counted and the panel says how many. A job whose agent has no rubric says
+ * so. Ratings that cannot be read leave a link's ticks in the URL, apply no filter, and say so.
  *
  * Every name, email and id here is made up.
  */
@@ -49,16 +51,20 @@ const ROLES = [
   { ...mockRole, id: ROLE_SUPPORT, title: 'Support Associate', agent_name: null, has_ashby_mapping: true, ashby_mapping_statuses: ['enabled'] },
 ];
 
+/** Definition fingerprints, built from numbers. */
+const def = (n: number) => n.toString(16).padStart(12, '0');
+const D = { comm: def(1), commBefore: def(2), comp: def(3), stab: def(4), night: def(5), supComm: def(6), prof: def(7) };
+
 const SALES_METRICS = [
-  { key: 'communication', name: 'Communication', weight_pct: 50, retired: false },
-  { key: 'compensation_fit', name: 'Compensation fit', weight_pct: 25, retired: false },
-  { key: 'stability', name: 'Stability', weight_pct: 25, retired: false },
+  { key: 'communication', name: 'Communication', weight_pct: 50, retired: false, def: D.comm },
+  { key: 'compensation_fit', name: 'Compensation fit', weight_pct: 25, retired: false, def: D.comp },
+  { key: 'stability', name: 'Stability', weight_pct: 25, retired: false, def: D.stab },
   // Retired, and no Sales candidate carries it: not offered.
-  { key: 'night_shift_fit', name: 'Night-shift fit', weight_pct: 20, retired: true },
+  { key: 'night_shift_fit', name: 'Night-shift fit', weight_pct: 20, retired: true, def: D.night },
 ];
 const SUPPORT_METRICS = [
-  { key: 'communication', name: 'Communication', weight_pct: 70, retired: false },
-  { key: 'profile_relevance', name: 'Profile relevance', weight_pct: 30, retired: false },
+  { key: 'communication', name: 'Communication', weight_pct: 70, retired: false, def: D.supComm },
+  { key: 'profile_relevance', name: 'Profile relevance', weight_pct: 30, retired: false, def: D.prof },
 ];
 
 const JOBS = [
@@ -67,8 +73,8 @@ const JOBS = [
   { id: JOB_MEET, name: 'AI interview', status: 'enabled', role_id: null, rubric_metrics: [] },
 ];
 
-type Scores = Record<string, 1 | 2 | 3 | 4 | null>;
-const cand = (id: string, name: string, job: string, rec: 'advance' | 'hold' | 'reject' | null, rubric: { role: string; scores: Scores } | null) => ({
+type Ratings = Record<string, [1 | 2 | 3 | 4 | null, string]>;
+const cand = (id: string, name: string, job: string, rec: 'advance' | 'hold' | 'reject' | null, rubric: { role: string; ratings: Ratings } | null) => ({
   ...mockCandidate,
   id,
   name,
@@ -83,19 +89,23 @@ const cand = (id: string, name: string, job: string, rec: 'advance' | 'hold' | '
   review_state: rec ? 'not_reviewed' : null,
   reviewed_at: null,
   reviewed_by: null,
-  rubric: rubric ? { role_id: rubric.role, scores: rubric.scores } : null,
+  rubric: rubric ? { role_id: rubric.role, ratings: rubric.ratings } : null,
 });
 
+const sales = (comm: 1 | 2 | 3 | 4 | null, comp: 1 | 2 | 3 | 4 | null, stab: 1 | 2 | 3 | 4 | null, commDef = D.comm) =>
+  ({ role: ROLE_SALES, ratings: { communication: [comm, commDef], compensation_fit: [comp, D.comp], stability: [stab, D.stab] } as Ratings });
 const ROWS = [
-  cand('c1', 'Avery Sales', JOB_SALES, 'advance', { role: ROLE_SALES, scores: { communication: 4, compensation_fit: 3, stability: 2 } }),
-  cand('c2', 'Blake Sales', JOB_SALES, 'advance', { role: ROLE_SALES, scores: { communication: 3, compensation_fit: 1, stability: null } }),
-  cand('c3', 'Casey Sales', JOB_SALES, 'hold', { role: ROLE_SALES, scores: { communication: 4, compensation_fit: 3, stability: 3 } }),
+  cand('c1', 'Avery Sales', JOB_SALES, 'advance', sales(4, 3, 2)),
+  cand('c2', 'Blake Sales', JOB_SALES, 'advance', sales(3, 1, null)),
+  cand('c3', 'Casey Sales', JOB_SALES, 'hold', sales(4, 3, 3)),
   // On the Sales job, but scored on the SUPPORT agent's rubric: never matches a Sales metric.
-  cand('c4', 'Devon Crossed', JOB_SALES, 'advance', { role: ROLE_SUPPORT, scores: { communication: 4, profile_relevance: 4 } }),
+  cand('c4', 'Devon Crossed', JOB_SALES, 'advance', { role: ROLE_SUPPORT, ratings: { communication: [4, D.supComm], profile_relevance: [4, D.prof] } }),
   // An older five-point (or legacy) screening: the API sends null.
   cand('c5', 'Emery Older', JOB_SALES, 'advance', null),
-  cand('c6', 'Finley Support', JOB_SUPPORT, 'advance', { role: ROLE_SUPPORT, scores: { communication: 4, profile_relevance: 2 } }),
+  cand('c6', 'Finley Support', JOB_SUPPORT, 'advance', { role: ROLE_SUPPORT, ratings: { communication: [4, D.supComm], profile_relevance: [2, D.prof] } }),
   cand('c7', 'Gray New', JOB_SALES, null, null),
+  // On the Sales agent's rubric, but Communication under an EARLIER definition: never counted for it.
+  cand('c8', 'Harper Earlier', JOB_SALES, 'advance', sales(4, 3, 2, D.commBefore)),
 ];
 
 let seen: { path: string; state: unknown; search: string } = { path: '', state: null, search: '' };
@@ -166,10 +176,12 @@ describe('the Rubric group', () => {
     expect(within(metricGroup('Communication')).getAllByRole('checkbox').map((c) => c.getAttribute('aria-label')))
       .toEqual(['Communication: Poor', 'Communication: Average', 'Communication: Good', 'Communication: Excellent']);
     const count = (id: string) => group.querySelector(`[data-rubric-count="${id}"]`)?.textContent;
-    // c1 4, c2 3, c3 4 on Sales; Devon (Support rubric) and Emery (none) are not counted.
+    // c1 4, c2 3, c3 4 on Sales; Devon (Support rubric), Emery (none) and Harper (an earlier Communication
+    // definition) are not counted for Communication; Harper's Stability (current definition) is.
     expect([1, 2, 3, 4].map((l) => count(`communication:${l}`))).toEqual(['0', '0', '1', '2']);
-    expect([1, 2, 3, 4].map((l) => count(`stability:${l}`))).toEqual(['0', '1', '1', '0']);
-    expect(group).toHaveTextContent('Of 3 with a rubric on this job.');
+    expect([1, 2, 3, 4].map((l) => count(`stability:${l}`))).toEqual(['0', '2', '1', '0']);
+    expect(group).toHaveTextContent('Of 4 with a rubric on this job.');
+    expect(group).toHaveTextContent('1 rated on an earlier version of this rubric are not counted.');
     // The weights read as the picture's: a checkbox is named by metric and rating, its count is its description.
     expect(within(metricGroup('Communication')).getByRole('checkbox', { name: 'Communication: Excellent' }))
       .toHaveAccessibleDescription('2 candidates');
@@ -184,7 +196,8 @@ describe('the Rubric group', () => {
     tick('Communication', 'Excellent');
     await waitFor(() => expect(search()).toContain('rubric=communication:3.4'));
     closeFilters();
-    // Select + Communication Good/Excellent: Avery (4), Blake (3); not Devon (other agent), not Emery (no rubric).
+    // Select + Communication Good/Excellent: Avery (4), Blake (3); not Devon (other agent), not Emery (no
+    // rubric), not Harper (Excellent, but under an earlier Communication definition).
     await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Blake Sales']));
     tick('Compensation fit', 'Good');
     closeFilters();
@@ -252,29 +265,56 @@ describe('the Rubric group', () => {
     expect(names()).toContain('Gray New');
   });
 
-  it('is not drawn for a job with no rubric (an AI interview job)', async () => {
-    renderPage(`/candidates?job=${JOB_MEET}`);
+  it('says so for a job whose agent has no rubric (an AI interview job), and drops a link\'s ticks there', async () => {
+    renderPage(`/candidates?job=${JOB_MEET}&rubric=${encodeURIComponent('communication:4')}`);
     await screen.findByRole('button', { name: /^Filters/ });
-    await waitFor(() => expect(within(openFilters()).queryByRole('group', { name: 'AI recommendation' })).not.toBeNull());
-    expect(queryRubricGroup()).toBeNull();
+    await waitFor(() => expect(queryRubricGroup()).not.toBeNull());
+    expect(rubricGroup()).toHaveTextContent("This job's agent has no rubric to filter by.");
+    expect(within(rubricGroup()).queryAllByRole('checkbox')).toHaveLength(0);
+    await waitFor(() => expect(search()).not.toContain('rubric='));
   });
 
-  it('is not drawn when the rows carry no rubric (an older API, or the soft failure)', async () => {
-    mockApi.listCandidates.mockResolvedValue(ROWS.map(({ rubric: _r, ...row }) => row));
+  it('keeps a version that changed only a weight: the same definition still matches', async () => {
+    mockApi.listCandidateAshbyJobs.mockResolvedValue({
+      jobs: JOBS.map((job) => job.id === JOB_SALES
+        ? { ...job, rubric_metrics: SALES_METRICS.map((m) => (m.key === 'communication' ? { ...m, weight_pct: 60 } : m)) }
+        : job),
+    });
     renderPage(`/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('communication:4')}`);
     await screen.findByText('Avery Sales');
-    await waitFor(() => expect(search()).not.toContain('rubric='));
-    expect(queryRubricGroup()).toBeNull();
-    // The list is not narrowed by a filter it cannot show.
-    expect(names()).toContain('Emery Older');
+    await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
   });
 
-  it('is not drawn when the jobs carry no rubric_metrics', async () => {
-    mockApi.listCandidateAshbyJobs.mockResolvedValue({ jobs: JOBS.map(({ rubric_metrics: _m, ...job }) => job) });
-    renderPage(`/candidates?job=${JOB_SALES}`);
+  it('a failed ratings read keeps a link\'s ticks, narrows nothing, says so; a good read on reload restores the filter', async () => {
+    mockApi.listCandidates.mockResolvedValue(ROWS.map(({ rubric: _r, ...row }) => row));
+    const first = renderPage(`/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('communication:4')}`);
     await screen.findByText('Avery Sales');
-    await waitFor(() => expect(within(openFilters()).queryByRole('group', { name: 'AI recommendation' })).not.toBeNull());
-    expect(queryRubricGroup()).toBeNull();
+    await waitFor(() => expect(document.querySelector('[data-rubric-unavailable]')?.textContent).toBe('Rubric ratings are unavailable right now.'));
+    // The list is not narrowed by a filter it cannot apply, and the ticks stay in the address.
+    expect(names()).toContain('Emery Older');
+    expect(search()).toContain('rubric=communication:4');
+    expect(rubricGroup()).toHaveTextContent('Rubric ratings are unavailable right now.');
+    expect(chips()).not.toContain('Remove filter Communication: Excellent');
+    closeFilters();
+    const kept = search();
+    first.unmount();
+
+    mockApi.listCandidates.mockResolvedValue(ROWS);
+    renderPage(`/candidates${kept}`);
+    await screen.findByText('Avery Sales');
+    await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
+    expect(chips()).toContain('Remove filter Communication: Excellent');
+    expect(document.querySelector('[data-rubric-unavailable]')).toBeNull();
+  });
+
+  it('says ratings are unavailable when the jobs carry no rubric_metrics, and keeps the ticks', async () => {
+    mockApi.listCandidateAshbyJobs.mockResolvedValue({ jobs: JOBS.map(({ rubric_metrics: _m, ...job }) => job) });
+    renderPage(`/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('communication:4')}`);
+    await screen.findByText('Avery Sales');
+    await waitFor(() => expect(queryRubricGroup()).not.toBeNull());
+    expect(rubricGroup()).toHaveTextContent('Rubric ratings are unavailable right now.');
+    expect(search()).toContain('rubric=communication:4');
+    expect(names()).toContain('Emery Older');
   });
 });
 

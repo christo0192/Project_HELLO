@@ -145,6 +145,8 @@ import {
   rubricChipLabel,
   rubricLevelCounts,
   rubricScoredCount,
+  rubricScopeOf,
+  earlierDefinitionCount,
   toggleRubricLevel,
   type RubricLevel,
   type RubricSelection,
@@ -782,30 +784,54 @@ export function CandidatesPage() {
     return jobId ? rawCandidates.filter((c) => c.ashby_job_id === jobId) : rawCandidates;
   }, [rawCandidates, jobId]);
 
+
+  /** Roles in the scope: feeds the Pipeline-by-role panel (a role-level funnel). */
+  const scopedRoles = useMemo(
+    () => (jobState && roleStatusesAvailable ? roles.filter((r) => roleMatchesJobState(r, jobState)) : roles),
+    [roles, jobState, roleStatusesAvailable],
+  );
+  /** Candidates inside the Ashby job scope; the rest of the page reads this. */
+  const candidates = useMemo(() => {
+    if (!jobScoped || awaitingRoles || awaitingJobs) return null;
+    if (!jobState) return jobScoped;
+    return jobScoped.filter((c) => candidateMatchesJobState(c, jobState, perCandidate, roleById));
+  }, [jobScoped, awaitingRoles, awaitingJobs, jobState, perCandidate, roleById]);
+
   /**
-   * THE RUBRIC FILTER (0183, owner-approved picture "Variant A, pick a job first"). Offered only when the
-   * API sent both halves (every loaded row carries `rubric`, every job carries `rubric_metrics`) and the
-   * job dropdown is in use; then, with no job chosen, a quiet line, and with a job whose agent has a
-   * rubric, that agent's metrics. Its ticks are read against that agent alone (rubricFilter.ts). A tick
-   * the chosen job cannot offer (an old link, another job's key, or no rubric data at all) is dropped
-   * from the URL once that is known, by REPLACE, like an unusable job.
+   * THE RUBRIC FILTER (0183, owner-approved picture "Variant A, pick a job first"). Needs both halves
+   * from the API: every loaded row carries `rubric` and every job carries `rubric_metrics`. Then, with no
+   * job chosen, a quiet line; with a job whose agent has no rubric, another; with one that has, its
+   * metrics. A rating counts only on the agent's own rubric and under the metric's current definition
+   * (rubricFilter.ts); counts, offered metrics and matching all read the same loaded set (`candidates`).
+   *
+   * A link's ticks are pruned (by REPLACE) only when the data IS present and a key is genuinely not
+   * offered for the job. While the ratings cannot be read (a failed read, an older API) the URL is left
+   * alone, no rubric filter applies, and the panel and the chips area say so: a filter the user set is
+   * never dropped while the list quietly widens.
    */
-  const rubricSupported =
-    jobMode && rawCandidates !== null && rowsCarryRubric(rawCandidates) && jobs.every((job) => Array.isArray(job.rubric_metrics));
-  const rubricJob = selectedJob ? jobs.find((job) => job.id === selectedJob.id) : undefined;
-  const rubricRoleId = rubricSupported && rubricJob?.role_id && (rubricJob.rubric_metrics?.length ?? 0) > 0 ? rubricJob.role_id : null;
+  const rubricRowsPresent = rawCandidates !== null && rowsCarryRubric(rawCandidates);
+  const rubricJobsPresent = jobsLoaded && jobs.every((job) => Array.isArray(job.rubric_metrics));
+  const rubricDataPresent = jobMode && rubricRowsPresent && rubricJobsPresent;
+  const rubricSettled = jobMode && jobsSettled && rawCandidates !== null && candidates !== null;
+  const rubricUnavailable = rubricSettled && !rubricDataPresent;
+  const rubricJob = rubricDataPresent && selectedJob ? jobs.find((job) => job.id === selectedJob.id) : undefined;
+  const rubricRoleId = rubricJob?.role_id && (rubricJob.rubric_metrics?.length ?? 0) > 0 ? rubricJob.role_id : null;
   const rubricMetrics = useMemo(
-    () => (rubricRoleId && rubricJob?.rubric_metrics ? offeredRubricMetrics(rubricJob.rubric_metrics, jobScoped ?? [], rubricRoleId, filters.rubric ?? []) : []),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rubricRoleId, rubricJob, jobScoped, filterKey],
+    () => (rubricRoleId && rubricJob?.rubric_metrics ? offeredRubricMetrics(rubricJob.rubric_metrics, candidates ?? [], rubricRoleId) : []),
+    [rubricRoleId, rubricJob, candidates],
+  );
+  /** Current definitions of EVERY metric of the job's agent (retired ones: their newest version's). */
+  const rubricScope = useMemo(
+    () => (rubricRoleId && rubricJob?.rubric_metrics ? rubricScopeOf(rubricRoleId, rubricJob.rubric_metrics) : null),
+    [rubricRoleId, rubricJob],
   );
   const rubric: RubricSelection = useMemo(
-    () => (rubricRoleId ? pruneRubricSelection(filters.rubric ?? [], rubricMetrics) : []),
+    () => (rubricScope ? pruneRubricSelection(filters.rubric ?? [], rubricMetrics) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rubricRoleId, rubricMetrics, filterKey],
+    [rubricScope, rubricMetrics, filterKey],
   );
-  const rubricSettled = jobsSettled && rawCandidates !== null && !awaitingJobs;
-  const dropUnusableRubric = rubricSettled && (filters.rubric?.length ?? 0) !== rubric.length;
+  // Only with the data in hand: a key the job does not offer (or a link with no job) is dropped.
+  const dropUnusableRubric = rubricSettled && rubricDataPresent && (filters.rubric?.length ?? 0) !== rubric.length;
   useEffect(() => {
     if (!dropUnusableRubric) return;
     writeSearch((base) => withFilters(base, { rubric }), { replace: true });
@@ -824,19 +850,9 @@ export function CandidatesPage() {
   );
   /** The filters as they apply: the rubric ticks the chosen job can offer, and no others. */
   const appliedFilters: CandidateFilters = { ...filters, rubric };
-  const rubricContext = { jobRoleId: rubricRoleId };
-
-  /** Roles in the scope: feeds the Pipeline-by-role panel (a role-level funnel). */
-  const scopedRoles = useMemo(
-    () => (jobState && roleStatusesAvailable ? roles.filter((r) => roleMatchesJobState(r, jobState)) : roles),
-    [roles, jobState, roleStatusesAvailable],
-  );
-  /** Candidates inside the Ashby job scope; the rest of the page reads this. */
-  const candidates = useMemo(() => {
-    if (!jobScoped || awaitingRoles || awaitingJobs) return null;
-    if (!jobState) return jobScoped;
-    return jobScoped.filter((c) => candidateMatchesJobState(c, jobState, perCandidate, roleById));
-  }, [jobScoped, awaitingRoles, awaitingJobs, jobState, perCandidate, roleById]);
+  const rubricContext = { rubricScope };
+  /** A link's ticks that cannot be applied right now: said beside the chips, never dropped. */
+  const rubricTicksWaiting = rubricUnavailable && (filters.rubric?.length ?? 0) > 0;
   /**
    * Per-segment counts for the Active / Paused control. Computed over the SAME
    * loaded set the rows come from (the role-scoped load, narrowed to the
@@ -897,7 +913,7 @@ export function CandidatesPage() {
         (c) => matchesCandidateFilters(c, { ...appliedFilters, review }, rubricContext) && matchesCandidateSearch(c, filters.query),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [candidates, filterKey, review, rubric, rubricRoleId],
+    [candidates, filterKey, review, rubric, rubricScope],
   );
   /**
    * Per-choice counts for the review control: over the rows every OTHER filter and the search let through,
@@ -914,7 +930,7 @@ export function CandidatesPage() {
       reviewed: base.filter((c) => c.review_state === "reviewed").length,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, filterKey, reviewAvailable, rubric, rubricRoleId]);
+  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope]);
 
   /**
    * Phone is searchable only where the payload carries it: the list API nulls
@@ -1125,14 +1141,16 @@ export function CandidatesPage() {
 
   /** The Rubric group (0183): counts over the same loaded set as every other count in the panel. */
   const rubricGroup = useMemo<RubricGroupProps | null>(() => {
-    if (!rubricSupported) return null;
-    if (!selectedJob) return { agent: null, metrics: [], scoredTotal: 0, onToggle: toggleRubric };
-    if (!rubricRoleId) return null;
+    if (!jobMode || !rubricSettled) return null;
+    if (rubricUnavailable) return { kind: "note", note: "unavailable" };
+    if (!selectedJob) return { kind: "note", note: "no_job" };
+    if (!rubricRoleId || !rubricScope) return { kind: "note", note: "no_rubric" };
     const role = roleById.get(rubricRoleId);
     const agent = role?.agent_name?.trim() || role?.title?.trim() || selectedJob.label;
     const keys = rubricMetrics.map((m) => m.key);
-    const counts = rubricLevelCounts(candidates ?? [], keys, rubricRoleId);
+    const counts = rubricLevelCounts(candidates ?? [], keys, rubricScope);
     return {
+      kind: "metrics",
       agent,
       metrics: rubricMetrics.map((m) => ({
         key: m.key,
@@ -1142,9 +1160,10 @@ export function CandidatesPage() {
         selected: rubric.find((c) => c.key === m.key)?.levels ?? [],
       })),
       scoredTotal: rubricScoredCount(candidates ?? [], rubricRoleId),
+      earlierTotal: earlierDefinitionCount(candidates ?? [], keys, rubricScope),
       onToggle: toggleRubric,
     };
-  }, [rubricSupported, selectedJob, rubricRoleId, roleById, rubricMetrics, candidates, rubric, toggleRubric]);
+  }, [jobMode, rubricSettled, rubricUnavailable, selectedJob, rubricRoleId, rubricScope, roleById, rubricMetrics, candidates, rubric, toggleRubric]);
 
   // The facet is only meaningful where the signal exists. A deep link keeps
   // it visible so its own toggles stay reachable and removable.
@@ -1497,6 +1516,13 @@ export function CandidatesPage() {
               Clear all
             </button>
           </div>
+        )}
+        {/* 0183: a link's rubric ticks that cannot be applied right now (the ratings did not load) stay in the
+            URL; the list is not narrowed by them, and this says so where their chips would be. */}
+        {rubricTicksWaiting && (
+          <p data-rubric-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
+            Rubric ratings are unavailable right now.
+          </p>
         )}
         {/* The stage colour bar stays on the page as a slim strip, with its hover bubbles and its note; its
             toggles are the Stage checkboxes in the Filters panel now. Its legend is kept for assistive tech

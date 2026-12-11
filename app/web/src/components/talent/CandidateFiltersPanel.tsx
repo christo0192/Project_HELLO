@@ -30,10 +30,12 @@
  * ("7 candidates"), so a screen reader says the word the recruiter sees first and the number after.
  *
  * RUBRIC (0183, owner-approved picture "Variant A, pick a job first", 2026-12-11). Directly under AI
- * recommendation: with no job chosen, one quiet line; with a job, the agent's name, "rating out of 4"
- * and one labelled group per metric (its name and weight) with four ticks, Poor, Average, Good and
- * Excellent, each with its count. A tick is named "<metric>: <rating>". Not drawn at all when the
- * page has no rubric data (an older API, a failed read, or a job with no rubric).
+ * recommendation: with a job whose agent has a rubric, the agent's name, "rating out of 4" and one
+ * labelled group per metric (its name and weight) with four ticks, Poor, Average, Good and Excellent,
+ * each with its count, then "Of N with a rubric on this job." and, when some candidates were rated on an
+ * earlier version of the rubric, how many. A tick is named "<metric>: <rating>". Otherwise one quiet
+ * line saying why there is nothing to tick: no job chosen, a job whose agent has no rubric, or ratings
+ * that cannot be read right now. Not drawn at all when the page has no job filter.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -62,6 +64,14 @@ export interface FilterGroup {
   onToggle: (key: string) => void;
 }
 
+/** Why the Rubric group has nothing to tick, in the words it shows. */
+export const RUBRIC_NOTES = {
+  no_job: 'Choose a job in the jobs list to filter by its rubric ratings.',
+  no_rubric: "This job's agent has no rubric to filter by.",
+  unavailable: 'Rubric ratings are unavailable right now.',
+} as const;
+export type RubricNote = keyof typeof RUBRIC_NOTES;
+
 /** One metric of the Rubric group. */
 export interface RubricGroupMetric {
   key: string;
@@ -73,14 +83,19 @@ export interface RubricGroupMetric {
   selected: readonly RubricLevel[];
 }
 
-export interface RubricGroupProps {
-  /** The chosen job's agent name, or null when no job is chosen yet (the quiet line). */
-  agent: string | null;
-  metrics: readonly RubricGroupMetric[];
-  /** Candidates on the job with a rubric from its agent. */
-  scoredTotal: number;
-  onToggle: (key: string, level: RubricLevel) => void;
-}
+export type RubricGroupProps =
+  | { kind: 'note'; note: RubricNote }
+  | {
+      kind: 'metrics';
+      /** The chosen job's agent name. */
+      agent: string;
+      metrics: readonly RubricGroupMetric[];
+      /** Candidates on the job with a rubric from its agent. */
+      scoredTotal: number;
+      /** Candidates on the job with a rating, on a shown metric, under an earlier definition (not counted). */
+      earlierTotal: number;
+      onToggle: (key: string, level: RubricLevel) => void;
+    };
 
 export interface CandidateFiltersPanelProps {
   /** "Stage": its four sub-groups. */
@@ -462,15 +477,15 @@ function Options({ group, sheet, syncToken }: { group: FilterGroup; sheet: boole
  */
 function RubricGroup({ group, sheet, syncToken }: { group: RubricGroupProps; sheet: boolean; syncToken?: unknown }) {
   const [ticked, setTicked] = useState<Readonly<Record<string, boolean>>>({});
-  const selectedKey = group.metrics.map((m) => `${m.key}:${m.selected.join('.')}`).join(';');
+  const selectedKey = group.kind === 'metrics' ? group.metrics.map((m) => `${m.key}:${m.selected.join('.')}`).join(';') : group.note;
   useEffect(() => setTicked({}), [selectedKey, syncToken]);
   const baseId = useId();
   return (
     <fieldset className="min-w-0" data-rubric-group="">
       <legend className="text-label font-semibold text-ink">Rubric</legend>
-      {group.agent === null ? (
-        <p className="mt-1 text-xs text-ink-secondary" data-rubric-empty="">
-          Choose a job in the jobs list to filter by its rubric ratings.
+      {group.kind === 'note' ? (
+        <p className="mt-1 text-xs text-ink-secondary" data-rubric-note={group.note}>
+          {RUBRIC_NOTES[group.note]}
         </p>
       ) : (
         <>
@@ -481,7 +496,7 @@ function RubricGroup({ group, sheet, syncToken }: { group: RubricGroupProps; she
               <div key={metric.key} role="group" aria-labelledby={headingId} className="mt-2" data-rubric-metric={metric.key}>
                 <div className="flex items-baseline justify-between gap-2 text-xs font-medium text-ink-secondary">
                   <span id={headingId} className="min-w-0">{metric.name}</span>
-                  <span className="shrink-0 tabular-nums" aria-label={`weight ${metric.weight}`}>{metric.weight}</span>
+                  <span className="shrink-0 tabular-nums">{metric.weight}</span>
                 </div>
                 <ul role="list" className="mt-px grid grid-cols-[repeat(4,auto)] justify-between gap-x-1.5">
                   {RUBRIC_LEVELS.map(({ level, label }) => {
@@ -527,6 +542,11 @@ function RubricGroup({ group, sheet, syncToken }: { group: RubricGroupProps; she
             );
           })}
           <p className="mt-2 text-xs text-ink-secondary">Of {group.scoredTotal.toLocaleString()} with a rubric on this job.</p>
+          {group.earlierTotal > 0 && (
+            <p className="mt-1 text-xs text-ink-secondary" data-rubric-earlier="">
+              {group.earlierTotal.toLocaleString()} rated on an earlier version of this rubric are not counted.
+            </p>
+          )}
         </>
       )}
     </fieldset>

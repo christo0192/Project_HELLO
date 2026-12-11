@@ -55,7 +55,7 @@ import { PAGE_SIZES } from '../design/Pagination';
 import type { PageSize } from '../design/Pagination';
 import type { AshbyJobState } from '../../lib/mapped-roles';
 import { RECOMMENDATION_LABELS } from '../../lib/recommendation-labels';
-import { formatRubricParam, matchesRubricFilter, parseRubricParam, type RubricSelection } from './rubricFilter';
+import { formatRubricParam, matchesRubricFilter, parseRubricParam, type RubricScope, type RubricSelection } from './rubricFilter';
 
 /**
  * Canonical funnel order for the candidate display-status vocabulary. The
@@ -307,8 +307,8 @@ export function matchesCandidateStatus(candidate: Candidate, filters: CandidateF
 export function matchesCandidateFilters(
   candidate: Candidate,
   filters: CandidateFilters,
-  /** The chosen job's agent (role): the only rubric a ticked rating is read against (0183). */
-  context: { jobRoleId?: string | null } = {},
+  /** The chosen job's agent (role) and its metrics' current definitions: the only rubric a ticked rating is read against (0183). */
+  context: { rubricScope?: RubricScope | null } = {},
 ): boolean {
   if (!matchesCandidateStatus(candidate, filters)) return false;
   if (
@@ -333,8 +333,9 @@ export function matchesCandidateFilters(
   if (filters.assessed && candidate.latest_score == null) return false;
   // 0171: a candidate with nothing to review (null) is in neither Reviewed nor Not reviewed.
   if (filters.review && candidate.review_state !== filters.review) return false;
-  // 0183: every ticked metric must fit (rubricFilter.ts); no job, no rating or another role's rubric never fits.
-  if (!matchesRubricFilter(candidate, filters.rubric ?? [], context.jobRoleId)) return false;
+  // 0183: every ticked metric must fit (rubricFilter.ts); no job, no rating, another role's rubric or an
+  // earlier definition of the metric never fits.
+  if (!matchesRubricFilter(candidate, filters.rubric ?? [], context.rubricScope)) return false;
   return true;
 }
 

@@ -189,12 +189,20 @@ export interface RubricMetric {
   weight_pct: number;
   /** Only an older version of the agent's scorecard has it. */
   retired: boolean;
+  /**
+   * Fingerprint of the metric's definition (instruction and rubric text; never weight, name or order):
+   * the active version's, or for a retired metric the newest version's that has it.
+   */
+  def: string;
 }
 
-/** A candidate's latest phone scorecard as the rubric filter reads it (0183). */
+/**
+ * A candidate's latest phone scorecard as the rubric filter reads it (0183): per metric key, the level
+ * (1..4, null without evidence) and the fingerprint of the definition it was scored under.
+ */
 export interface CandidateRubric {
   role_id: string;
-  scores: Record<string, 1 | 2 | 3 | 4 | null>;
+  ratings: Record<string, [1 | 2 | 3 | 4 | null, string]>;
 }
 
 export interface Role {
