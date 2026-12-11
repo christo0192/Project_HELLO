@@ -178,6 +178,12 @@ def jpeg_encoder(quality: int = JPEG_QUALITY) -> Callable[[DecodedFrame], bytes 
     return encode
 
 
+def _folder_key(path: str) -> str | None:
+    """The booking key of an evaluation folder name ``<YYYYMMDD>-<key>-e<epoch>``."""
+    parts = os.path.basename(path).split("-")
+    return parts[1] if len(parts) == 3 else None
+
+
 class EvalStore:
     def __init__(
         self,
@@ -200,8 +206,33 @@ class EvalStore:
         self._free = free_bytes or (lambda p: shutil.disk_usage(p).free)
         self._encode = encode or jpeg_encoder()
         self._lock = threading.Lock()
+        #: M9: bookings the API erased (hashed like the folder names): no writer reserves again
+        self._erased: set[str] = set()
         os.makedirs(root, mode=0o700, exist_ok=True)
         self._used = self._measure()
+
+    @staticmethod
+    def booking_key(booking_id: str) -> str:
+        return hashlib.sha256(booking_id.encode()).hexdigest()[:12]
+
+    def erase(self, booking_id: str) -> int:
+        """M9: an ``erased`` answer: stop the booking's writers and delete its folders (every epoch,
+        every day). Idempotent. Returns how many folders were removed."""
+        key = self.booking_key(booking_id)
+        with self._lock:
+            self._erased.add(key)
+        removed = 0
+        try:
+            names = os.listdir(self.root)
+        except OSError:
+            return 0
+        for name in names:
+            if _folder_key(name) == key:
+                shutil.rmtree(os.path.join(self.root, name), ignore_errors=True)
+                removed += 1
+        with self._lock:
+            self._used = self._measure()
+        return removed
 
     def _measure(self) -> int:
         total = 0
@@ -217,8 +248,12 @@ class EvalStore:
         """A writer for a staff-trial call (``capture: true``), else None."""
         if not bind.capture:
             return None
+        key = self.booking_key(bind.booking_id)
+        with self._lock:
+            if key in self._erased:
+                return None
         day = time.strftime("%Y%m%d", time.gmtime(self._wall()))
-        name = f"{day}-{hashlib.sha256(bind.booking_id.encode()).hexdigest()[:12]}-e{int(bind.epoch)}"
+        name = f"{day}-{key}-e{int(bind.epoch)}"
         path = os.path.join(self.root, name)
         try:
             os.makedirs(path, mode=0o700, exist_ok=True)
@@ -234,6 +269,8 @@ class EvalStore:
 
     def reserve(self, writer: EvalWriter, n: int) -> bool:
         with self._lock:
+            if _folder_key(writer.path) in self._erased:
+                return False
             if writer.bytes + n > self.call_bytes or self._used + n > self.total_bytes:
                 return False
             if self._free(self.root) - n < self.min_free:

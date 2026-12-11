@@ -371,3 +371,59 @@ def test_m7_the_per_rule_cap_counts_earlier_sockets_when_the_api_says_so() -> No
         pipe2.finish()
         starts = [o for o in outs2 if getattr(o, "kind", None) in ("start", "complete") and o.episode.rule_id == "face_absent"]
         assert len(starts) == expect, (counts, len(starts))
+
+
+# ── M9: captures are tied to what the API decides, and erased means gone ─────
+
+
+def test_m9_a_capture_holds_the_machine_only_while_the_api_may_still_decide(tmp_path: Any) -> None:
+    now = [1_000_000.0]
+    store = FakeCodecStore(str(tmp_path / "cap"), min_free_bytes=0, wall=lambda: now[0])
+    cap = store.open(BOOKING)
+    assert cap is not None
+    cap.write(101, "webcam", 1, fake_video_payload(640, 360, faces=[face_spec()], key=True))
+    assert store.undecided() == 1  # being written
+    cap.close()
+    now[0] += 29 * 60
+    assert store.undecided() == 1  # within the ask window after the call
+    now[0] += 2 * 60
+    assert store.undecided() == 0  # the API never asked: the machine may idle-exit (capture lost)
+
+    other = "1b2c3d4e-5f60-4b7c-8d9e-0f1a2b3c4d5e"
+    now[0] = 2_000_000.0
+    cap = store.open(other)
+    assert cap is not None
+    cap.write(101, "webcam", 1, fake_video_payload(640, 360, faces=[face_spec()], key=True))
+    cap.close()
+    now[0] += 10 * 60
+    assert store.status(other)["held"] is True  # the API asks: it is deciding
+    now[0] += 60 * 60
+    assert store.undecided() == 1  # held up to the hold time while the API decides
+    now[0] = 2_000_000.0 + store.hold_s + 1
+    assert store.undecided() == 0
+
+
+def test_m9_an_erased_answer_stops_and_deletes_the_capture_and_the_evaluation_capture(tmp_path: Any) -> None:
+    from r1_watch.evalcap import EvalStore
+
+    async def body() -> None:
+        async with world() as w:
+            store = FakeCodecStore(str(tmp_path / "cap"), min_free_bytes=0)
+            watcher, url, log = await w.add_watcher(capture=store)
+            watcher.evals = EvalStore(str(tmp_path / "eval"), call_bytes=64 << 20, total_bytes=128 << 20, min_free_bytes=0)
+            w.api.staff_trial.add(BOOKING)
+            assert w.http is not None
+            t0 = int(time.time() * 1000)
+            ws = await w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET))
+            await _send(ws, participant_event(BOT, "join", 101, t0))
+            await _feed_candidate(ws, t0, 2)
+            cap_dir = tmp_path / "cap" / folder_name(BOOKING)
+            await until(lambda: cap_dir.is_dir() and any((tmp_path / "eval").iterdir()))
+            w.api.force["/candidate-map"] = (409, {"error": "erased"})  # the next write learns it
+            await _feed_candidate(ws, t0 + 2000, 12)
+            msg = await asyncio.wait_for(ws.receive(), timeout=15)
+            assert msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED) and ws.close_code == 4005
+            await until(lambda: not cap_dir.exists() and not any((tmp_path / "eval").iterdir()))
+            assert store.undecided() == 0 and '"event":"r1_watch_erased"' in log.getvalue()
+
+    guarded(body)

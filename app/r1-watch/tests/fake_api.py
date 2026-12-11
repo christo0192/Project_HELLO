@@ -121,6 +121,8 @@ class FakeApi:
         #: answer bind like an API that does not know the proposal yet (no field at all)
         self.bind_without_interventions = False
         self.bind_rule_counts = False
+        #: bookings whose bind says ``capture: true`` (staff trials: evaluation capture allowed)
+        self.staff_trial: set[str] = set()
         #: a fixed flag8 per rule id (so a test can name a spoken line before the flag exists)
         self.flag8_for_rule: dict[str, str] = {}
         self.unknown_field_errors = 0
@@ -191,7 +193,7 @@ class FakeApi:
             "round_id": str(uuid.UUID(int=2)),
             "mode": "observe",
             "video": True,
-            "capture": False,
+            "capture": booking in self.staff_trial,
             "postcall": True,
             "ruleset_version": "r1-integrity-v1",
             "rules": default_rules_json(),

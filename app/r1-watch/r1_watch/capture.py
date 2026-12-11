@@ -30,9 +30,16 @@ stops further writes for that booking. A sweeper (``sweep``) deletes every captu
 plus any stray file, at start and on every idle tick.
 
 Fly machines' root disks are ephemeral: a stop, a restart or a deploy wipes every capture. The
-watcher therefore does not idle-exit while an undecided capture is younger than ``hold_s`` (default
-3 h, enough for the recording lane to decide); past that, or on a forced stop, the capture is lost
-and the compose job falls back to Recall's 360p separate MP4 (design 1.3 "Last resort").
+watcher therefore does not idle-exit while a capture is UNDECIDED (task B4, M9: tied to what the API
+does, not to a fixed 3 h for every call):
+- after the call's socket closes, the API has ``ask_window_s`` (30 min) to show it is deciding: a
+  ``GET /v1/capture/<booking_id>`` that finds the capture, or a job reading it;
+- once asked, the capture holds the machine until ``hold_s`` (3 h) after it was created, or until the
+  API composes (the capture is deleted after a successful upload) or deletes it;
+- when the API never asks (its recording lane is off, or it failed), the capture stops holding the
+  machine ``ask_window_s`` after the call, the machine idle-exits and the capture is lost with it
+  (compose then falls back to Recall's 360p separate MP4, design 1.3 "Last resort").
+An ``erased`` answer from the API deletes the booking's capture at once (``delete``).
 """
 
 from __future__ import annotations
@@ -56,6 +63,7 @@ DEFAULT_CALL_BYTES = 768 * 1024 * 1024
 DEFAULT_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
 DEFAULT_MIN_FREE_BYTES = 1024 * 1024 * 1024
 DEFAULT_HOLD_S = 3 * 3600
+DEFAULT_ASK_WINDOW_S = 30 * 60
 KINDS = ("webcam", "screenshare")
 
 
@@ -252,6 +260,7 @@ class CaptureStore:
         total_bytes: int = DEFAULT_TOTAL_BYTES,
         min_free_bytes: int = DEFAULT_MIN_FREE_BYTES,
         hold_s: float = DEFAULT_HOLD_S,
+        ask_window_s: float = DEFAULT_ASK_WINDOW_S,
         wall: Callable[[], float] = time.time,
         free_bytes: Callable[[str], int] | None = None,
     ) -> None:
@@ -260,6 +269,10 @@ class CaptureStore:
         self.total = total_bytes
         self.min_free = min_free_bytes
         self.hold_s = hold_s
+        self.ask_window_s = ask_window_s
+        #: M9: when each capture's writer closed, and when the API last showed it is deciding
+        self._closed_at: dict[str, float] = {}
+        self._asked: dict[str, float] = {}
         self._wall = wall
         self._free = free_bytes or (lambda p: shutil.disk_usage(p).free)
         self._lock = threading.Lock()
@@ -324,6 +337,7 @@ class CaptureStore:
             name = folder_name(cap.booking_id)
             if self._open.get(name) is cap:
                 del self._open[name]
+                self._closed_at[name] = self._wall()
 
     def is_deleted(self, booking_id: str) -> bool:
         with self._lock:
@@ -359,6 +373,7 @@ class CaptureStore:
             if name in self._open or name in self._deleted or not os.path.isdir(path):
                 return None
             self._readers[name] = self._readers.get(name, 0) + 1
+            self._asked[name] = self._wall()
         try:
             return CaptureReader(path)
         except OSError:
@@ -393,6 +408,8 @@ class CaptureStore:
             reader = CaptureReader(path)
         except OSError:
             return dict(NOT_HELD)
+        with self._lock:
+            self._asked[name] = self._wall()  # M9: the API is deciding about this capture
         cam = reader.span_ms("webcam")
         share = reader.span_ms("screenshare")
         return {
@@ -441,7 +458,8 @@ class CaptureStore:
         return removed
 
     def undecided(self) -> int:
-        """Captures on disk that are younger than the hold time (the lane has not decided yet)."""
+        """Captures that still hold the machine (M9; module docstring): being written, within the
+        ask window after their call, or asked about by the API and younger than the hold time."""
         now = self._wall()
         count = 0
         try:
@@ -450,8 +468,27 @@ class CaptureStore:
             return 0
         for name in entries:
             path = os.path.join(self.root, name)
-            if os.path.isdir(path) and now - self._created_s(path) < self.hold_s:
+            if not os.path.isdir(path):
+                continue
+            with self._lock:
+                if name in self._deleted:
+                    continue
+                writing = name in self._open
+                asked = name in self._asked
+                closed_at = self._closed_at.get(name)
+            if writing:
                 count += 1
+            elif asked:
+                if now - self._created_s(path) < self.hold_s:
+                    count += 1
+            else:
+                if closed_at is None:  # written before this process: its folder's last change
+                    try:
+                        closed_at = os.path.getmtime(path)
+                    except OSError:
+                        continue
+                if now - closed_at < self.ask_window_s:
+                    count += 1
         return count
 
     @property

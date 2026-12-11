@@ -70,6 +70,7 @@ class FlagOutbox:
         *,
         on_stale: Callable[[], None],
         on_ack: Callable[[str, str], None] | None = None,
+        on_erased: Callable[[], None] | None = None,
         drain_s: float = 900.0,
         max_ops: int = 1000,
         max_still_bytes: int = MAX_STILL_BYTES,
@@ -82,6 +83,7 @@ class FlagOutbox:
         self._log = log
         self._on_stale = on_stale
         self._on_ack = on_ack
+        self._on_erased = on_erased
         self._drain_s = drain_s
         self._max_ops = max_ops
         self._sleep = sleep
@@ -218,6 +220,8 @@ class FlagOutbox:
             self._log.info("r1_watch_erased")
             self._drop_all()
             self._stopped = True
+            if self._on_erased is not None:  # M9: the capture and the evaluation capture go at once
+                self._on_erased()
         self._wake.set()
         self._still_wake.set()
 

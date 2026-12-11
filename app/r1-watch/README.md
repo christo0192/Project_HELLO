@@ -164,10 +164,16 @@ Bookkeeping added in B3 (all in the same folder, nothing biometric):
 - deletion: `POST /v1/capture/delete`, after a successful compose upload, or the 24 h sweeper. A
   delete during a job waits until the job releases its reader (new readers are refused at once).
 
-**Ephemeral disk.** Fly machines lose their root disk on stop, restart or deploy. The watcher does
-not idle-exit while a capture younger than `R1_WATCH_CAPTURE_HOLD_S` (3 h) is on disk; after that,
-or on any forced stop, the capture is gone and a multi-person call can only be composed from
-Recall's 360p separate MP4 (design 1.3 last resort).
+**Ephemeral disk.** Fly machines lose their root disk on stop, restart or deploy. A capture holds
+the machine's idle exit (task B4, M9) only while the API may still decide about it: while it is
+written; for `R1_WATCH_CAPTURE_ASK_WINDOW_S` (30 min) after its call; and, once the API has asked
+(`GET /v1/capture/<booking_id>` finding it, or a job reading it), until `R1_WATCH_CAPTURE_HOLD_S`
+(3 h) after it was created or until the API composes or deletes it. When the API never asks (its
+recording lane is off or failed), the machine idle-exits about 40 minutes after the call and the
+capture is lost with it; a multi-person call can then only be composed from Recall's 360p separate
+MP4 (design 1.3 last resort). An `erased` answer from the API (any write) closes the socket (4005),
+and deletes the booking's capture and evaluation capture at once (every epoch); neither reopens for
+that booking on this machine.
 
 ## Post-call pass (task B3; design 1.8, contracts 4.4 and 3.3 `origin: "post_call"`)
 

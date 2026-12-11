@@ -150,6 +150,7 @@ async def serve(settings: Settings) -> str:
         total_bytes=settings.capture_total_mb * 1024 * 1024,
         min_free_bytes=settings.capture_min_free_mb * 1024 * 1024,
         hold_s=settings.capture_hold_s,
+        ask_window_s=settings.capture_ask_window_s,
     )
     from .engines.vlm import build_engine
     from .evalcap import EvalStore

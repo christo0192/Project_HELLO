@@ -57,6 +57,8 @@ class Settings:
     capture_total_mb: int = 4096
     capture_min_free_mb: int = 1024
     capture_hold_s: float = 10800.0
+    #: M9: how long after a call the API has to ask about its capture before it stops holding
+    capture_ask_window_s: float = 1800.0
     #: post-call and compose jobs: downloads and the composite live here while a job runs
     job_dir: str = "/tmp/r1-watch-jobs"
     #: evaluation capture (staff-trial bookings with ``capture: true`` only; design 12.1)
@@ -175,6 +177,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         capture_total_mb=_int_setting(env, "R1_WATCH_CAPTURE_TOTAL_MB", 4096, 64, 65536),
         capture_min_free_mb=_int_setting(env, "R1_WATCH_CAPTURE_MIN_FREE_MB", 1024, 0, 65536),
         capture_hold_s=float(_int_setting(env, "R1_WATCH_CAPTURE_HOLD_S", 10800, 0, 86400)),
+        capture_ask_window_s=float(_int_setting(env, "R1_WATCH_CAPTURE_ASK_WINDOW_S", 1800, 0, 10800)),
         job_dir=job_dir,
         eval_dir=eval_dir,
         eval_call_mb=_int_setting(env, "R1_WATCH_EVAL_CALL_MB", 1536, 16, 16384),

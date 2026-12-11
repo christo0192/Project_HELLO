@@ -100,7 +100,8 @@ def test_sweeper_deletes_captures_older_than_24_h_and_stray_files(tmp_path: Path
     clock.now += 3600
     young = s.open("1b2c3d4e-5f60-4b7c-8d9e-0f1a2b3c4d5e", is_key=fake_is_key)
     assert young is not None and young.close() is None
-    assert s.undecided() == 2
+    # M9: the first call ended an hour ago and the API never asked about it: it no longer holds
+    assert s.undecided() == 1
     clock.now += MAX_AGE_S - 1800  # the first is now older than 24 h, the second is not
     assert s.sweep() == 2
     left = sorted(os.listdir(tmp_path / "cap"))

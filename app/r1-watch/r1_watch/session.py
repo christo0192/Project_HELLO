@@ -66,6 +66,7 @@ def peek_video_stream(text: str) -> tuple[int, str] | None:
 
 
 TICK_MS = 200
+CLOSE_ERASED = 4005
 FINISH_BACKLOG_S = 10.0
 
 
@@ -141,6 +142,7 @@ class LiveSession:
         health_every_s: float = 60.0,
         rebind_every_s: float = 30.0,
         interventions: InterventionFeed | None = None,
+        on_erased: Callable[[], None] | None = None,
     ) -> None:
         self.booking_id = bind.booking_id
         self.bind = bind
@@ -152,6 +154,7 @@ class LiveSession:
         self._health_every = health_every_s
         self._rebind_every = rebind_every_s
         self._feed = interventions or BindInterventionFeed()
+        self._on_erased = on_erased
         self._loop = asyncio.get_running_loop()
         self._inbound = _Inbound()
         self._pipeline = CallPipeline(bind, deps, self._collect)
@@ -161,7 +164,7 @@ class LiveSession:
         self._enrol: tuple[str, str] = ("off", "off")
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._work, name="r1-watch-call", daemon=True)
-        self.outbox = FlagOutbox(api, allowed_hosts, log, on_stale=self._stale, on_ack=self._ack)
+        self.outbox = FlagOutbox(api, allowed_hosts, log, on_stale=self._stale, on_ack=self._ack, on_erased=self._erased)
         self._tasks: list[asyncio.Task[Any]] = []
         self.status = "bound"
         self.stale = False
@@ -218,6 +221,13 @@ class LiveSession:
         """Spoken lines learned from the intervention feed (any source, any thread)."""
         if items:
             self._inbound.put("interventions", tuple(items), 0)
+
+    def _erased(self) -> None:
+        """M9: the API erased this booking's integrity data: stop watching and delete what this
+        machine holds for it (the capture and the evaluation capture), at once."""
+        if self._on_erased is not None:
+            self._on_erased()
+        self._request_close(CLOSE_ERASED, "erased")
 
     def _stale(self) -> None:
         if self.stale:

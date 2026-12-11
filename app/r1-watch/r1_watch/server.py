@@ -459,6 +459,7 @@ class Watcher:
             wall_ms=self._wall,
             health_every_s=self.settings.health_every_s,
             rebind_every_s=self.settings.rebind_every_s,
+            on_erased=lambda: self.erase_local(booking_id),
         )
         entry = _Socket(ws, session, bind.epoch)
         entry_holder["entry"] = entry
@@ -492,6 +493,18 @@ class Watcher:
             asyncio.get_running_loop().create_task(self._drain(session))
             self.lifecycle.touch()
         return ws
+
+    def erase_local(self, booking_id: str) -> None:
+        """M9: delete the booking's capture and evaluation capture now (off the event loop)."""
+
+        def erase() -> None:
+            if self.capture is not None:
+                self.capture.delete(booking_id)
+            if self.evals is not None:
+                self.evals.erase(booking_id)
+
+        task = asyncio.get_running_loop().create_task(asyncio.to_thread(erase))
+        self._tasks.append(task)
 
     async def _drain(self, session: LiveSession) -> None:
         try:
