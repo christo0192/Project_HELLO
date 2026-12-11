@@ -300,11 +300,14 @@ describe('SCHEDULER_INTERVAL_MODE=honor', () => {
   });
 
   it('pins every phone loop at 60 s: honor arms the same delays as legacy for a 120 s phone loop', async () => {
-    const wired = phoneLoopWiring([
+    const raw: SchedulerLoopConfig[] = [
       { name: 'phone-due', intervalMs: 15_000, tick: async () => true },
       { name: 'phone-maintain', intervalMs: 120_000, tick: async () => false },
       { name: 'phone-dial', intervalMs: 15_000, tick: async () => false },
-    ]);
+    ];
+    // PHONE_WAKE_MODE unset (default): no phone loop gets a wake key at all.
+    for (const loop of phoneLoopWiring(raw)) expect(loop.wakeKeys).toBeUndefined();
+    const wired = phoneLoopWiring(raw, true);
     for (const loop of wired) expect(loop.idleCeilingMs).toBe(PHONE_LOOP_IDLE_CEILING_MS);
     expect(PHONE_LOOP_IDLE_CEILING_MS).toBe(60_000);
     expect(wired.find((l) => l.name === 'phone-due')!.wakeKeys).toEqual(['phone:due']);
@@ -607,7 +610,8 @@ describe('two schedulers on one database (two machines)', () => {
     const machines = [1, 2].map((m) => {
       const runner = createQueueRunner({
         queue, handlers: { 'ashby.signal': handler }, owner: `machine-${m}`, leaseSeconds: 30,
-        pollMs: 5_000, concurrency: 2, drain: {},
+        pollMs: 5_000, concurrency: 2,
+        drain: { sleep: async () => {}, passCeiling: { reserve: (t: number) => t } },
       });
       const s = createLoopScheduler({
         intervalMode: 'honor',

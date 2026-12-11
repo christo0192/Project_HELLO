@@ -40,7 +40,7 @@ import {
 } from '../integrations/ashby/client.js';
 import type { SchedulerLoopConfig } from '../lib/scheduler.js';
 
-const ENV_KEYS = ['LOOP_WAKE_MODE', 'QUEUE_DRAIN_MODE', 'ASHBY_MAX_RPS'] as const;
+const ENV_KEYS = ['LOOP_WAKE_MODE', 'PHONE_WAKE_MODE', 'QUEUE_DRAIN_MODE', 'ASHBY_MAX_RPS'] as const;
 const savedEnv: Record<string, string | undefined> = {};
 beforeEach(() => {
   for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
@@ -97,29 +97,50 @@ describe('wake bus', () => {
   it('never throws: a throwing subscriber is contained and the others still run', () => {
     process.env.LOOP_WAKE_MODE = 'on';
     const got: string[] = [];
-    registerWake('phone:finalize', () => { throw new Error('subscriber broke'); });
-    registerWake('phone:finalize', () => got.push('ok'));
-    expect(() => wake('phone:finalize')).not.toThrow();
+    registerWake('ashby:operation', () => { throw new Error('subscriber broke'); });
+    registerWake('ashby:operation', () => got.push('ok'));
+    expect(() => wake('ashby:operation')).not.toThrow();
     expect(got).toEqual(['ok']);
     expect(wake('not-a-key' as never)).toBe(false);
   });
 
-  it('rate-limits the keys an outside request can trigger (reconcile 30 s, phone due 2 s); a dropped wake is not deferred', () => {
+  it('rate-limits per source with ONE trailing wake at the end of the gap (reconcile from a rejected webhook 30 s, phone due 2 s)', () => {
     process.env.LOOP_WAKE_MODE = 'on';
+    process.env.PHONE_WAKE_MODE = 'on';
     let t = 1_000_000;
-    resetWakeBusForTests(() => t);
+    const timers: Array<{ fn: () => void; at: number }> = [];
+    resetWakeBusForTests(() => t, {
+      setTimer: (fn, ms) => { const h = { fn, at: t + ms }; timers.push(h); return h; },
+      clearTimer: (h) => { const i = timers.indexOf(h as never); if (i >= 0) timers.splice(i, 1); },
+    });
+    const fire = () => {
+      for (const h of [...timers].sort((a, b) => a.at - b.at)) {
+        if (h.at <= t) { timers.splice(timers.indexOf(h), 1); h.fn(); }
+      }
+    };
     let reconciles = 0;
     let dues = 0;
     registerWake('ashby:reconcile', () => { reconciles += 1; });
     registerWake('phone:due', () => { dues += 1; });
-    expect(WAKE_MIN_GAP_MS['ashby:reconcile']).toBe(30_000);
-    expect(WAKE_MIN_GAP_MS['phone:due']).toBe(2_000);
-    for (let i = 0; i < 100; i++) { wake('ashby:reconcile'); wake('phone:due'); t += 100; } // 10 s of storm
+    expect(WAKE_MIN_GAP_MS['ashby:reconcile']).toEqual({ unauthenticated: 30_000 });
+    for (let i = 0; i < 100; i++) { // 10 s of storm
+      expect(wake('ashby:reconcile', 'unauthenticated')).toBe(true);
+      wake('phone:due', 'call_ended');
+      t += 100;
+      fire();
+    }
     expect(reconciles).toBe(1);
-    expect(dues).toBe(5);
+    // Delivered at 0 s, then one trailing wake at the end of each 2 s gap
+    // (2, 4, 6, 8, 10 s): never more often than the gap, never dropped.
+    expect(dues).toBe(6);
     t += 30_000;
-    wake('ashby:reconcile');
-    expect(reconciles).toBe(2);
+    fire();
+    expect(reconciles).toBe(2); // the deferred one: delivered at the end of the gap, once
+    expect(dues).toBe(6);
+    // An authenticated source (an admin's mapping resume, a 5xx) is never held.
+    wake('ashby:reconcile', 'unauthenticated');
+    expect(wake('ashby:reconcile')).toBe(true);
+    expect(reconciles).toBe(3);
   });
 });
 
@@ -205,9 +226,9 @@ describe('ashbyLoopWiring', () => {
 // ── Drain knobs ────────────────────────────────────────────────────────────
 
 describe('loadAshbyDrainConfig', () => {
-  it('defaults to a total of 4 (signal 2, import 2, ingestion 1, profile 1) and 3 requests a second', () => {
+  it('defaults to a total of 2, today\'s count (signal 2, import 2, ingestion 1, profile 1), and 3 requests a second', () => {
     expect(loadAshbyDrainConfig({})).toEqual({
-      totalConcurrency: 4,
+      totalConcurrency: 2,
       perQueue: { signal: 2, import: 2, ingestion: 1, profile: 1 },
       maxRps: 3,
     });
@@ -235,24 +256,14 @@ describe('loadAshbyDrainConfig', () => {
 // ── The Ashby request limiter ──────────────────────────────────────────────
 
 describe('Ashby request limiter', () => {
-  it('spaces requests to the rate after the burst, FIFO, with a fake clock', async () => {
+  it('spaces requests to the rate after the burst, with a fake clock', async () => {
     let t = 0;
-    const slept: number[] = [];
-    const limiter = createAshbyRateLimiter({
-      ratePerSec: 4,
-      now: () => t,
-      sleep: async (ms) => { slept.push(ms); },
-    });
-    for (let i = 0; i < 4; i++) await limiter.acquire(); // the burst: no wait
-    expect(slept).toEqual([]);
-    await limiter.acquire();
-    await limiter.acquire();
-    expect(slept).toEqual([250, 500]); // queued behind each other at 4 a second
-    t += 2_000; // tokens refill (capped at the burst)
-    slept.length = 0;
-    for (let i = 0; i < 4; i++) await limiter.acquire();
-    // -2 + 8 refilled = 6, capped at 4: four free sends.
-    expect(slept).toEqual([]);
+    const grantedAt: number[] = [];
+    const limiter = createAshbyRateLimiter({ ratePerSec: 4, now: () => t, sleep: async (ms) => { await Promise.resolve(); t += ms; } });
+    const all = Array.from({ length: 8 }, () => limiter.acquire().then(() => { grantedAt.push(t); }));
+    await Promise.all(all);
+    // The burst of 4 at once, then one every 250 ms.
+    expect(grantedAt).toEqual([0, 0, 0, 0, 250, 500, 750, 1_000]);
   });
 
   it('holds 4 a second over a long run (fake clock)', async () => {
