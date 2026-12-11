@@ -244,19 +244,32 @@ describe('POST /bind', () => {
       request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ detection_id: detection, ...overrides }));
     const D = (n: number) => `7d000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
 
-    it('the first bind answers rule_counts {}; a raise counts the earlier epochs\' live flags per rule', async () => {
+    it('a reconnect counts the earlier epochs\' live flags per rule (contracts 1.7 R33: only a raise above epoch 1 carries them)', async () => {
       const first = await bind({ new_socket: true });
-      expect(first.body.rule_counts).toEqual({});
+      expect(first.body).not.toHaveProperty('rule_counts');
       await flag(D(1));
       await flag(D(2), { ended_at: '2026-12-14T10:44:58.000Z' });
       await flag(D(3), { rule_id: 'faces_multiple' });
       const second = await bind({ new_socket: true });
       expect(second.body.epoch).toBe(2);
       expect(second.body.rule_counts).toEqual({ face_absent: 2, faces_multiple: 1 });
-      // A re-bind of the same epoch answers the same counts; the new epoch's own flags are not earlier.
+      // A re-bind of the same epoch carries none (R33); the next raise counts epoch 2's flag too.
       await flag(D(4), { epoch: 2 });
-      expect((await bind({ epoch: 2 })).body.rule_counts).toEqual({ face_absent: 2, faces_multiple: 1 });
+      expect((await bind({ epoch: 2 })).body).not.toHaveProperty('rule_counts');
       expect((await bind({ new_socket: true })).body.rule_counts).toEqual({ face_absent: 3, faces_multiple: 1 });
+    });
+
+    it('contracts 1.7 R33: the store\'s ruleCounts is never called on a first bind or a re-bind, once on a reconnect', async () => {
+      const counted = () => fake.calls.filter((name) => name === 'ruleCounts').length;
+      await bind({ new_socket: true });
+      expect(counted()).toBe(0);
+      for (let i = 0; i < 3; i += 1) expect((await bind({ epoch: 1 })).status).toBe(200);
+      expect(counted()).toBe(0);
+      const reconnect = await bind({ new_socket: true });
+      expect(reconnect.body).toMatchObject({ epoch: 2, rule_counts: {} });
+      expect(counted()).toBe(1);
+      for (let i = 0; i < 3; i += 1) expect((await bind({ epoch: 2 })).body).not.toHaveProperty('rule_counts');
+      expect(counted()).toBe(1);
     });
 
     it('never counts a post-call flag (the SQL proof is r1_integrity_contracts_v16_assert.sql V3)', async () => {
@@ -282,10 +295,11 @@ describe('POST /bind', () => {
 
     it('a failed count leaves rule_counts out with one closed alert; the bind stands', async () => {
       const { R1IntegrityStoreError } = await import('../lib/r1/meet/integrity/store.js');
+      await bind({ new_socket: true });
       fake.ruleCountsFailWith = new R1IntegrityStoreError('r1_integrity_db_error');
       const res = await bind({ new_socket: true });
       expect(res.status).toBe(200);
-      expect(res.body.epoch).toBe(1);
+      expect(res.body.epoch).toBe(2);
       expect(res.body).not.toHaveProperty('rule_counts');
       expect(log.error).toHaveBeenCalledWith({ error_category: 'r1_integrity_rule_counts_failed', error_type: 'r1_integrity_db_error' });
     });

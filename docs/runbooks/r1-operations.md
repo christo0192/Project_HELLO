@@ -5409,7 +5409,8 @@ never echoed); a bind with `new_socket: true` that raises a booking's epoch ends
 transaction, that booking's still-open LIVE flags of older socket epochs (`ended_at` = the bind time, or
 the flag's own start if later; `measured.ended_by = superseded`; post-call flags, the API's
 `participant_joined` flags and already-ended flags are never touched; no Lexy clear is sent for them),
-and the old socket's `/flags/end` stays 409 `stale_epoch`; the bind answer carries `rule_counts` (live
+and the old socket's `/flags/end` stays 409 `stale_epoch`; a reconnect's bind answer (a new socket above
+epoch 1; never the first bind or the 30 s re-binds, contracts 1.7 R33) carries `rule_counts` (live
 flags per rule from the earlier epochs, so the watcher's per-call cap survives a reconnect; a failed
 read leaves it out with the closed alert `r1_integrity_rule_counts_failed` and the bind stands);
 `measured.ended_by` must be one of the watcher README's 13 words (else 400 `measured`; a test fails when

@@ -338,9 +338,11 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       participantEvents(booking.recallBotId),
       // Ruling R8: the current attempt's spoken interventions, for the watcher's after-checks.
       booking.sessionId === null ? Promise.resolve([]) : store.spokenInterventions(booking.sessionId),
-      // Contracts 1.6 R28: live flags per rule of the earlier socket epochs (the per-call cap survives a
-      // reconnect). A failed read leaves the field out with one closed alert; the bind stands.
-      store.ruleCounts(booking.id, bound.epoch).catch((error: unknown) => {
+      // Contracts 1.6 R28 / 1.7 R33: live flags per rule of the earlier socket epochs (the per-call cap
+      // survives a reconnect), read ONLY on a reconnect (a new socket above epoch 1): the watcher reads
+      // the field only when it builds a pipeline, and re-binds every 30 s. A failed read leaves the field
+      // out with one closed alert; the bind stands.
+      body.new_socket !== true || bound.epoch <= 1 ? Promise.resolve(null) : store.ruleCounts(booking.id, bound.epoch).catch((error: unknown) => {
         if (!isR1IntegrityStoreError(error)) throw error;
         log.error({ error_category: R1_INTEGRITY_RULE_COUNTS_FAILED, error_type: error.code });
         return null;
