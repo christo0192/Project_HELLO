@@ -338,15 +338,21 @@ PROPOSED by task B4 (built behind a seam that works today without them):
   `measured.ended_by = "superseded"`). The old socket's own `/flags/end` carries its old epoch and is
   refused by the fence (409 `stale_epoch`), and a machine that died sends nothing, so without this
   those rows stay open. No watcher change needed.
-- M7b (3.1 bind answer): optional `rule_counts` `{"<rule_id>": <live flags stored for this booking,
-  all epochs>}`, so the per-rule cap of 50 counts the booking's earlier sockets. The watcher reads it
-  when present (unknown rule ids and bad values skipped) and starts at 0 without it (today).
+- M7b (3.1 bind answer; ruled R28, amended by R33): optional `rule_counts` `{"<rule_id>": <live flags
+  stored for this booking, all epochs>}`, so the per-rule cap of 50 counts the booking's earlier
+  sockets. It comes only in the answer to a new socket's bind whose epoch is above 1; absent means
+  none. The watcher reads it once, when it builds the call's pipeline from that bind (unknown rule
+  ids and bad values skipped); the 30 s re-binds never change the counts.
 - M7c (3.3 `measured`): the closed words of `ended_by` listed in the table above (`socket_lost`,
   `superseded`, `shutdown`, `reclassified`, `not_candidate` beside `call_end`).
-- B4-W1 (3.7 health): two optional non-negative integers, `loop_lag_max_ms` (the worst event-loop
-  wake-up delay in the row's window; process-wide, every call on the machine shares the loop) and
-  `task_failures` (background tasks of the process that died with an exception). The watcher sends
-  them only with `R1_WATCH_HEALTH_EXTRAS=1`; off (the default) the body is v1.5 exactly. Either way
+- B4-W1 (3.7 health; ruled R30, amended by R34 and R35): two optional non-negative integers,
+  `loop_lag_max_ms` (the worst event-loop wake-up delay in the row's window; process-wide, every call
+  on the machine shares the loop) and `task_failures` (background tasks of the process that died with
+  an exception; the process's running total). The watcher sends them by default;
+  `R1_WATCH_HEALTH_EXTRAS=0` leaves them out (the body is then v1.5 exactly). SHIP ORDER: an API
+  without R30 refuses every health row that carries them (400 `invalid_request`, field
+  `loop_lag_max_ms`), so deploy this watcher only after the API that accepts them, or set
+  `R1_WATCH_HEALTH_EXTRAS=0` on the watcher app until then. Either way
   `r1_watch_task_failed` (`task`, `error` = the exception's class), `r1_watch_loop_lag` (at most
   once a minute) and `r1_watch_loop_blocked` (a daemon thread sees a loop that does not wake for 5 s,
   once per stall) are logged (`r1_watch/watchdog.py`). asyncio's default exception handler, which

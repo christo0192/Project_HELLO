@@ -80,6 +80,9 @@ ALLOWED_FIELDS = {
         "vlm_calls",
         "vlm_fallbacks",
         "vlm_tokens_in",
+        # contracts v1.7 R30 / R34 / R35 (optional)
+        "loop_lag_max_ms",
+        "task_failures",
     },
 }
 
@@ -290,11 +293,12 @@ class FakeApi:
         self.stills[key] = data
         return web.Response(status=200)
 
-    def _bind_body(self, booking: str) -> dict[str, Any]:
+    def _bind_body(self, booking: str, new_socket: bool = False) -> dict[str, Any]:
         body = self._bind_core(booking)
         if not self.bind_without_interventions:
             body["interventions"] = list(self.interventions.get(booking, []))
-        if self.bind_rule_counts:  # PROPOSED (B4 report, M7): live flags stored per rule
+        # R28 / R33: live flags stored per rule, ONLY on a new socket's bind whose epoch is above 1
+        if self.bind_rule_counts and new_socket and self.epochs.get(booking, 0) > 1:
             counts: dict[str, int] = {}
             for flag in self.flags.values():
                 if flag["booking_id"] == booking and flag["origin"] == "live":
@@ -380,7 +384,7 @@ class FakeApi:
                 self.epochs[booking] = self.epochs.get(booking, 0) + 1
             elif body.get("epoch") != self.epochs.get(booking):
                 return web.json_response({"error": "stale_epoch"}, status=409)
-            return web.json_response(self._bind_body(booking))
+            return web.json_response(self._bind_body(booking, new_socket=bool(body.get("new_socket"))))
         if body.get("epoch") != self.epochs.get(booking):
             return web.json_response({"error": "stale_epoch"}, status=409)
         return self._answer(path, body)
