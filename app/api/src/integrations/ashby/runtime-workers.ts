@@ -2550,13 +2550,38 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
         // overlapping tick returns `locked` before any provider call.
         // Halted streams fall back to the REST cadence: there is nothing to
         // sweep, and polling a halted stream every few seconds is pure waste.
+        // M045 S1: a token recovery has just asked for a full sweep, so start
+        // it on the sweep cadence too; a BLOCKED stream rests (no Ashby call
+        // is allowed before its retry time anyway).
         intervalMsFor: () =>
-          (lastReconcilePass?.partialProgress.continuationPending
-            && !lastReconcilePass.partialProgress.halted
+          (lastReconcilePass?.stop === 'token_rejected'
+            || (lastReconcilePass?.partialProgress.continuationPending
+              && !lastReconcilePass.partialProgress.halted
+              && lastReconcilePass.stop !== 'blocked')
             ? rc.reconcileSweepIntervalMs
             : rc.reconcileIntervalMs),
         tick: async () => {
           const r = await runReconciliation({
+            // M045 S1 switch ASHBY_RECONCILE_MODE (default legacy).
+            mode: rc.reconcileMode ?? 'legacy',
+            // One line per stall episode transition (the durable row and the
+            // audit row are written by set_ashby_reconcile_stall). Codes only.
+            onEpisode: (episode) => {
+              // `changed`: the open episode's cause changed (for example to
+              // `halted`); logged like an entry so the new cause is visible.
+              if (episode.kind === 'stalled' || episode.kind === 'changed') {
+                logger.warn('unknown_event', {
+                  error_category: episode.kind === 'changed' ? 'ashby_reconcile_stall_changed' : 'ashby_reconcile_stalled',
+                  error_type: episode.code ?? episode.reason ?? 'unknown',
+                  ...(episode.reason ? { phase: episode.reason } : {}),
+                });
+              } else {
+                logger.info('unknown_event', {
+                  error_category: 'ashby_reconcile_recovered',
+                  error_type: episode.reason ?? 'unknown',
+                });
+              }
+            },
             client: runtime.client,
             checkpoints: runtime.checkpoints,
             receipts: runtime.receipts,
@@ -2608,6 +2633,29 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
               error_category: 'ashby_reconcile_pass',
               error_type: r.stop,
             });
+            // M045 S1. Ashby refused the stored sync token and a full resync was
+            // requested: the code says which refusal it was.
+            if (r.stop === 'token_rejected' && r.tokenRejected) {
+              logger.warn('unknown_event', {
+                error_category: 'ashby_reconcile_token_rejected',
+                error_type: r.tokenRejected,
+              });
+            }
+            // A pass that ENTERED or EXTENDED the blocked state (not one that
+            // only waited for the retry time) says which code it is blocked on.
+            if (r.stop === 'blocked' && r.blocked && r.blocked.status !== 'waiting') {
+              logger.warn('unknown_event', {
+                error_category: 'ashby_reconcile_blocked',
+                error_type: r.blocked.code,
+                phase: r.blocked.status,
+              });
+            }
+            if (r.unblocked) {
+              logger.info('unknown_event', {
+                error_category: 'ashby_reconcile_unblocked',
+                error_type: 'cleared',
+              });
+            }
             // A truncated index means enabled mappings exist that this pass
             // could not admit against — fail-loud, since the symptom (missing
             // imports) is otherwise silent.

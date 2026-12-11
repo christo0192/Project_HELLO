@@ -12,11 +12,18 @@ import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { missionApi, apiFns } from './apiMock';
 import { AccessSection } from '../AccessSection';
+import { signedIn } from '../../../test/signed-in';
 
 vi.mock('../../../api', () => ({
   api: missionApi.api,
   ApiError: missionApi.ApiError,
 }));
+
+// M045 S8: the section reads who is asking (its email marks the person's own entry) from the sign-in
+// check, never a `getMe` of its own.
+vi.mock('../../../lib/auth', async (importOriginal) =>
+  (await import('../../../test/signed-in')).authModuleWith(await importOriginal()),
+);
 
 const ME = {
   userId: 'u-admin',
@@ -39,6 +46,7 @@ function renderAccess() {
 describe('AccessSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    signedIn.me = ME;
     apiFns.getMe.mockResolvedValue(ME);
     apiFns.listAdminAllowlist.mockResolvedValue({ entries: ENTRIES });
     apiFns.addAdminAllowlistEntry.mockResolvedValue({ ok: true, id: 'e-new' });
@@ -49,6 +57,7 @@ describe('AccessSection', () => {
     });
   });
   afterEach(() => {
+    expect(apiFns.getMe).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
 
@@ -58,8 +67,15 @@ describe('AccessSection', () => {
     expect(screen.getByText('Loading access list…')).toBeInTheDocument();
   });
 
+  it('shows a loading state, not a table without the self guard, while who is asking is unknown', async () => {
+    signedIn.me = null;
+    renderAccess();
+    await waitFor(() => expect(apiFns.listAdminAllowlist).toHaveBeenCalledTimes(1));
+    expect(screen.getByText('Loading access list…')).toBeInTheDocument();
+    expect(screen.queryByText('Access entries')).not.toBeInTheDocument();
+  });
+
   it('shows an error state with retry on load failure', async () => {
-    apiFns.getMe.mockRejectedValue(new missionApi.ApiError('unauthorized', 403));
     apiFns.listAdminAllowlist.mockRejectedValue(
       new missionApi.ApiError('unauthorized', 403),
     );
@@ -67,7 +83,6 @@ describe('AccessSection', () => {
     expect(await screen.findByText(/your session has ended/i)).toBeInTheDocument();
     expect(screen.queryByText('unauthorized')).not.toBeInTheDocument();
     apiFns.listAdminAllowlist.mockResolvedValue({ entries: ENTRIES });
-    apiFns.getMe.mockResolvedValue(ME);
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
     expect(await screen.findByText('Access entries')).toBeInTheDocument();
   });
@@ -336,6 +351,7 @@ describe('AccessSection', () => {
 describe('AccessSection — dexity.com domain switch (0133)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    signedIn.me = ME;
     apiFns.getMe.mockResolvedValue(ME);
     apiFns.listAdminAllowlist.mockResolvedValue({ entries: ENTRIES });
     apiFns.addAdminAllowlistEntry.mockResolvedValue({ ok: true, id: 'e-new' });

@@ -4,6 +4,17 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AshbyMissionControlPage } from './AshbyMissionControlPage';
 import { ApiError } from '../api';
+import { signedIn } from '../test/signed-in';
+
+// M045 S8: the page reads the legacy-lane flag from the answer the sign-in check already holds, never a
+// `getMe` of its own. With no answer held (`signedIn.me` null, every suite but the PR-L one) the lane
+// counts as still enabled, as before.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(getMe).not.toHaveBeenCalled();
+});
 
 /**
  * The page renders router <Link>s (Review screening, the Roles page), so it
@@ -2817,7 +2828,7 @@ describe('AshbyMissionControlPage — invite actions follow the legacy lane swit
       },
     ],
   };
-  const ME = { userId: 'u1', email: 'a@example.com', role: 'admin', active: true };
+  const ME = { userId: 'u1', email: 'a@example.com', role: 'admin' as const, active: true };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -2825,19 +2836,18 @@ describe('AshbyMissionControlPage — invite actions follow the legacy lane swit
     listRoles.mockResolvedValue(ROLES);
     listAshbyJobs.mockResolvedValue(JOBS);
     listAshbyWorkflows.mockResolvedValue(IN_PROGRESS);
-    getMe.mockReset();
   });
   afterEach(() => {
-    // mockResolvedValue survives vi.clearAllMocks; do not leak it to other suites.
-    getMe.mockReset();
+    // Do not leak the answer to other suites.
+    signedIn.me = null;
   });
 
   it('retired: hides "Get invite link" on a screening that has not completed', async () => {
-    getMe.mockResolvedValue({ ...ME, legacyBrowserScreeningEnabled: false });
+    signedIn.me = { ...ME, legacyBrowserScreeningEnabled: false };
     renderPage();
     await screen.findByText('app_1');
-    await waitFor(() => expect(screen.queryByRole('button', { name: /invite link/i })).toBeNull());
-    expect(getMe).toHaveBeenCalledTimes(1);
+    // From the first paint of the row: the answer is already held, nothing to wait for.
+    expect(screen.queryByRole('button', { name: /invite link/i })).toBeNull();
     // The row keeps what is not retired: cancelling the screening.
     await userEvent.click(screen.getByRole('button', { name: 'More actions for app_1' }));
     const items = within(screen.getByRole('menu')).getAllByRole('menuitem');
@@ -2847,48 +2857,41 @@ describe('AshbyMissionControlPage — invite actions follow the legacy lane swit
 
   it('retired: hides the invite item in More on a completed screening, keeps Review', async () => {
     listAshbyWorkflows.mockResolvedValue(COMPLETED);
-    getMe.mockResolvedValue({ ...ME, legacyBrowserScreeningEnabled: false });
+    signedIn.me = { ...ME, legacyBrowserScreeningEnabled: false };
     renderPage();
     expect(await screen.findByRole('link', { name: 'Review screening' })).toHaveAttribute(
       'href',
       '/sessions/sess-1',
     );
-    // Wait for the lookup to land: the invite item is present until it does.
-    await waitFor(async () => {
-      await userEvent.click(screen.getByRole('button', { name: 'More actions for app_1' }));
-      const names = within(screen.getByRole('menu'))
-        .getAllByRole('menuitem')
-        .map((item) => item.textContent);
-      expect(names).toEqual(['Cancel screening']);
-      await userEvent.keyboard('{Escape}');
-    });
+    await userEvent.click(screen.getByRole('button', { name: 'More actions for app_1' }));
+    const names = within(screen.getByRole('menu'))
+      .getAllByRole('menuitem')
+      .map((item) => item.textContent);
+    expect(names).toEqual(['Cancel screening']);
   });
 
   it.each([
     ['true', { ...ME, legacyBrowserScreeningEnabled: true }],
     ['absent (an older API)', ME],
   ])('keeps "Get invite link" when the field is %s', async (_name, me) => {
-    getMe.mockResolvedValue(me);
+    signedIn.me = me as typeof ME & { legacyBrowserScreeningEnabled?: boolean };
     renderPage();
     expect(await screen.findByRole('button', { name: /get invite link/i })).toBeInTheDocument();
-    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole('button', { name: /get invite link/i })).toBeInTheDocument();
   });
 
-  it('keeps "Get invite link" when the lookup fails', async () => {
-    getMe.mockRejectedValue(new Error('network down'));
+  // Was "when the lookup fails": the page makes no lookup now. No answer held (outside the sign-in
+  // check) is the same "still enabled".
+  it('keeps "Get invite link" when no answer is held', async () => {
+    signedIn.me = null;
     renderPage();
     expect(await screen.findByRole('button', { name: /get invite link/i })).toBeInTheDocument();
-    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole('button', { name: /get invite link/i })).toBeInTheDocument();
   });
 
   it('keeps the invite item in More on a completed screening while enabled', async () => {
     listAshbyWorkflows.mockResolvedValue(COMPLETED);
-    getMe.mockResolvedValue({ ...ME, legacyBrowserScreeningEnabled: true });
+    signedIn.me = { ...ME, legacyBrowserScreeningEnabled: true };
     renderPage();
     await screen.findByRole('link', { name: 'Review screening' });
-    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole('button', { name: 'More actions for app_1' }));
     const names = within(screen.getByRole('menu'))
       .getAllByRole('menuitem')

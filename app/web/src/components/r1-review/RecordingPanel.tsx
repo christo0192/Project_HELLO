@@ -62,6 +62,7 @@ import {
   clockText,
   inSeekLead,
   isPlayableState,
+  meetVideoLine,
   r1RecordingStateCopy,
   turnOffsetSec,
   viewState,
@@ -210,6 +211,8 @@ export function RecordingPanel({
   const summary = attempt.recording;
   const copy = r1RecordingStateCopy(summary);
   const playable = isPlayableState(viewState(summary));
+  // M044: what the stored Meet video shows. Null (nothing drawn) for every summary without the word.
+  const meetLine = meetVideoLine(summary);
 
   const turns = useMemo(() => placeTurns(attempt, candidateName, assessment), [attempt, candidateName, assessment]);
   const starts = useMemo(() => turns.map((turn) => turn.startSec), [turns]);
@@ -666,6 +669,11 @@ export function RecordingPanel({
                 onScrub={scrub}
                 onMoment={onMoment}
               />
+            )}
+            {meetLine && (
+              <p data-meet-video-line className="text-label text-ink-secondary">
+                {meetLine}
+              </p>
             )}
             {copy.notice && (
               <InlineNotice tone="warning" role="none">
