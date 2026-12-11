@@ -27,6 +27,8 @@ export const INTEGRITY_CALIBRATING_NOTE =
 export interface IntegrityPanelProps {
   roundId: string;
   load: IntegrityLoad;
+  /** The last re-read failed: what is shown may be out of date (said as the review says it of itself). */
+  stale?: boolean;
   /** The review's attempts, for their names and whether their recording can play. */
   attempts: readonly R1ReviewAttempt[];
   /** `attemptLabels(attempts)`, in the same order. */
@@ -106,7 +108,7 @@ function AttemptSection({
   );
 }
 
-export function IntegrityPanel({ roundId, load, attempts, labels, onRetry, onPlay, onReviewSaved, announce }: IntegrityPanelProps) {
+export function IntegrityPanel({ roundId, load, stale = false, attempts, labels, onRetry, onPlay, onReviewSaved, announce }: IntegrityPanelProps) {
   if (load.status === 'loading') {
     return (
       <div role="status" aria-label="Loading the integrity observations" className="space-y-4">
@@ -144,6 +146,11 @@ export function IntegrityPanel({ roundId, load, attempts, labels, onRetry, onPla
 
   return (
     <div className="space-y-6" data-integrity-panel="">
+      {stale && (
+        <InlineNotice tone="warning" role="alert" action={<RetryButton onRetry={onRetry} />}>
+          The integrity observations could not be refreshed, so they may be out of date.
+        </InlineNotice>
+      )}
       <div className="space-y-1">
         <p className="text-sm text-ink">{INTEGRITY_GUIDANCE}</p>
         <p className="text-sm text-ink-secondary">{INTEGRITY_NO_STATUS_CHANGE}</p>

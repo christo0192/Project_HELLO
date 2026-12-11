@@ -122,6 +122,18 @@ describe('the states', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a read on screen when a re-read failed, says it may be out of date, and offers Try again', async () => {
+    const onRetry = vi.fn();
+    render(
+      <IntegrityPanel roundId={ROUND} load={ready(readOf([wireFlag()]))} stale attempts={[attempt(S1)]} labels={['Attempt 1 (counted)']}
+        onRetry={onRetry} onPlay={vi.fn()} onReviewSaved={vi.fn()} announce={vi.fn()} />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('The integrity observations could not be refreshed, so they may be out of date.');
+    expect(screen.getByRole('article')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
   it('says an unreadable answer, rather than show part of it', () => {
     open(ready({ state: 'malformed' }));
     expect(screen.getByText(/could not be read, so none are shown/)).toBeInTheDocument();

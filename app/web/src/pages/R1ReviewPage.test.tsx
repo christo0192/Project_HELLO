@@ -7,7 +7,7 @@
  */
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type {
   R1RecordingSummary,
@@ -2912,14 +2912,129 @@ describe('Integrity (M044)', () => {
     expect(await within(panel('Integrity')).findByRole('article')).toBeInTheDocument();
   });
 
-  it('says a failed read on the tab and reads again on Try again', async () => {
-    mockApi.getR1Integrity.mockRejectedValueOnce(new TestApiError('boom', 503)).mockResolvedValueOnce(withFlag());
+  // B1: with integrity off, nothing new may appear on a review page, whatever the read did.
+  it.each([
+    ['a failed read (503)', () => mockApi.getR1Integrity.mockRejectedValue(new TestApiError('boom', 503))],
+    ['a rate-limited read (429)', () => mockApi.getR1Integrity.mockRejectedValue(new TestApiError('rate_limited', 429))],
+    ['a timed-out read', () => mockApi.getR1Integrity.mockRejectedValue(new TypeError('Failed to fetch'))],
+    ['an answer that is not in the contract shape', () => mockApi.getR1Integrity.mockResolvedValue(readR1Integrity({ attempts: [{ session_id: 'nope' }] }))],
+  ])('draws nothing new for %s when the address did not ask for Integrity: no tab, no warning, no console noise', async (_label, arrange) => {
+    const error = vi.spyOn(console, 'error');
+    const warn = vi.spyOn(console, 'warn');
+    onTestFinished(() => {
+      error.mockRestore();
+      warn.mockRestore();
+    });
+    arrange();
     await opened(integrityReview());
-    await userEvent.click(await screen.findByRole('tab', { name: 'Integrity' }));
-    expect(within(panel('Integrity')).getByRole('alert')).toHaveTextContent('The integrity observations could not be loaded.');
+    await waitFor(() => expect(mockApi.getR1Integrity).toHaveBeenCalled());
+    await act(async () => {});
+    expect(tabNames()).toEqual(['Overview', 'Briefing', 'Resume', 'Recording']);
+    expect(screen.queryByText(/integrity observations/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('says a failed read on the tab the address asked for, and reads again on Try again', async () => {
+    mockApi.getR1Integrity.mockRejectedValueOnce(new TestApiError('boom', 503)).mockResolvedValueOnce(withFlag());
+    await opened(integrityReview(), '?tab=integrity');
+    expect(await within(panel('Integrity')).findByRole('alert')).toHaveTextContent('The integrity observations could not be loaded.');
     await userEvent.click(within(panel('Integrity')).getByRole('button', { name: 'Try again' }));
     expect(await within(panel('Integrity')).findByRole('article')).toBeInTheDocument();
     expect(mockApi.getR1Integrity).toHaveBeenCalledTimes(2);
+  });
+
+  it('says an unreadable answer on the tab the address asked for', async () => {
+    mockApi.getR1Integrity.mockResolvedValue(readR1Integrity({ attempts: [{ session_id: 'nope' }] }));
+    await opened(integrityReview(), '?tab=integrity');
+    expect(await within(panel('Integrity')).findByText(/could not be read, so none are shown/)).toBeInTheDocument();
+  });
+
+  describe('a read again (S5)', () => {
+    // A round the page offers Check again on (an attempt that ended uncounted), so a test can read again.
+    const waitingRound = () =>
+      integrityReview({
+        assessment: null,
+        attempts: [attempt({ session_id: IS1, counted: false, outcome: 'provider_error', session_status: 'failed', ended_at: new Date(Date.now() - 60_000).toISOString() })],
+        round: { ...review().round, status: 'in_progress', attempts_counted: 0, recommendation: null, overall: null },
+      });
+    const checkAgain = async () => {
+      await userEvent.click(tab('Overview'));
+      await userEvent.click(within(panel('Overview')).getByRole('button', { name: 'Check again' }));
+      await waitFor(() => expect(mockApi.getR1Integrity).toHaveBeenCalledTimes(2));
+      await act(async () => {});
+      await userEvent.click(tab('Integrity'));
+    };
+
+    it.each([
+      ['fails', () => mockApi.getR1Integrity.mockRejectedValueOnce(new TestApiError('boom', 503))],
+      ['cannot be read', () => mockApi.getR1Integrity.mockResolvedValueOnce(readR1Integrity({ attempts: [{ session_id: 'nope' }] }))],
+    ])('that %s keeps the last good read on screen, marked stale, with a half-typed note', async (_label, arrange) => {
+      mockApi.getR1Integrity.mockResolvedValueOnce(withFlag());
+      await opened(waitingRound(), '?tab=integrity');
+      const note = await within(panel('Integrity')).findByRole('textbox', { name: 'Note (optional)' });
+      await userEvent.type(note, 'Half a thought');
+      arrange();
+      await checkAgain();
+      expect(within(panel('Integrity')).getByRole('alert')).toHaveTextContent('The integrity observations could not be refreshed, so they may be out of date.');
+      expect(within(panel('Integrity')).getByRole('textbox', { name: 'Note (optional)' })).toBe(note);
+      expect(note).toHaveValue('Half a thought');
+      // Try again reads once more, still with the read on screen, and the notice goes once it lands.
+      mockApi.getR1Integrity.mockResolvedValueOnce(withFlag());
+      await userEvent.click(within(panel('Integrity')).getByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(within(panel('Integrity')).queryByRole('alert')).not.toBeInTheDocument());
+      expect(within(panel('Integrity')).getByRole('textbox', { name: 'Note (optional)' })).toHaveValue('Half a thought');
+    });
+
+    it('that started before a decision was saved does not put the old decision back', async () => {
+      mockApi.getR1Integrity.mockResolvedValueOnce(withFlag());
+      await opened(waitingRound(), '?tab=integrity');
+      await within(panel('Integrity')).findByRole('article');
+      let answer: (value: unknown) => void = () => undefined;
+      mockApi.getR1Integrity.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      await checkAgain();
+      // The read is out; now the decision is saved.
+      mockApi.saveR1IntegrityReview.mockResolvedValue({ decision: 'concern', note: '', reviewer_label: 'You', at: '2026-12-14T10:30:00.000Z' });
+      await userEvent.click(screen.getByRole('radio', { name: 'Concern' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Save decision' }));
+      expect(await screen.findByText(/^Latest decision: Concern, by you, /)).toBeInTheDocument();
+      // The read that started before the save lands with no decision on the flag.
+      await act(async () => answer(withFlag()));
+      expect(screen.getByText(/^Latest decision: Concern, by you, /)).toBeInTheDocument();
+      expect(screen.queryByText('No decision yet.')).not.toBeInTheDocument();
+    });
+  });
+
+  it('starts another round from nothing: no observation of the last one, and no tab it did not earn', async () => {
+    const ROUND_2 = '66666666-6666-4666-8666-666666666666';
+    let go: (to: string) => void = () => undefined;
+    function Go() {
+      const navigate = useNavigate();
+      go = navigate;
+      return null;
+    }
+    mockApi.getR1Integrity.mockResolvedValueOnce(withFlag());
+    mockApi.getR1Review.mockResolvedValue(integrityReview());
+    render(
+      <MemoryRouter initialEntries={[`/interviews/${ROUND}?tab=integrity`]}>
+        <Go />
+        <Routes>
+          <Route path="/interviews/:roundId" element={<R1ReviewPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await within(await screen.findByRole('tabpanel', { name: 'Integrity' })).findByRole('article')).toBeInTheDocument();
+    let answer: (value: unknown) => void = () => undefined;
+    mockApi.getR1Integrity.mockReturnValueOnce(new Promise((_resolve, reject) => { answer = reject; }));
+    await act(async () => go(`/interviews/${ROUND_2}`));
+    await waitFor(() => expect(mockApi.getR1Integrity).toHaveBeenLastCalledWith(ROUND_2));
+    // The first round's observations are gone at once, and while the read is out there is no tab.
+    expect(screen.queryByRole('article')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Integrity' })).not.toBeInTheDocument();
+    // The first round had content; this one has not: a failure here draws nothing (B1).
+    await act(async () => answer(new TestApiError('boom', 503)));
+    expect(screen.queryByRole('tab', { name: 'Integrity' })).not.toBeInTheDocument();
   });
 
   it('plays the moment: Recording, three seconds before, playing, and says so', async () => {

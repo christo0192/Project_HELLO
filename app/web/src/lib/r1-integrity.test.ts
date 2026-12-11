@@ -206,9 +206,9 @@ describe('readR1Integrity: the strict reader (9.1)', () => {
     expect(integrityReadIsAbsent(new TypeError('x'))).toBe(false);
   });
 
-  it('has content only with coverage or a flag (or an unreadable answer to say so)', () => {
+  it('has content only with coverage or a flag: an unreadable answer has none (B1)', () => {
     expect(integrityHasContent({ state: 'absent' })).toBe(false);
-    expect(integrityHasContent({ state: 'malformed' })).toBe(true);
+    expect(integrityHasContent({ state: 'malformed' })).toBe(false);
     expect(integrityHasContent(readR1Integrity(body([])))).toBe(false);
     expect(integrityHasContent(readR1Integrity(body([{ session_id: SESSION, health: null, flags: [] }])))).toBe(false);
     expect(integrityHasContent(readR1Integrity(body([{ session_id: SESSION, health: wireHealth(), flags: [] }])))).toBe(true);

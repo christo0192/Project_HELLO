@@ -354,9 +354,12 @@ export function integrityReadIsAbsent(error: unknown): boolean {
   return status === 400 || status === 403 || status === 404;
 }
 
-/** The tab is drawn only for a round with at least one attempt that has coverage or a flag. */
+/**
+ * Whether a read has something to show: an attempt with coverage or a flag. Only such a read draws the tab
+ * by itself; an unreadable one does not (the review page draws the tab for it only when it was asked for).
+ */
 export function integrityHasContent(read: IntegrityRead): boolean {
-  return read.state === 'malformed' || (read.state === 'ready' && read.attempts.some((a) => a.health !== null || a.flags.length > 0));
+  return read.state === 'ready' && read.attempts.some((a) => a.health !== null || a.flags.length > 0);
 }
 
 export interface IntegrityFrameLink {

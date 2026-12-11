@@ -49,7 +49,7 @@ import { candidateDisplayName } from '../components/talent/ResumeReviewBadge';
 import { Tabs } from '../components/talent/Tabs';
 import { canActOnRound } from '../lib/r1';
 import { integrityHasContent, integrityReadIsAbsent } from '../lib/r1-integrity';
-import type { IntegrityReview } from '../lib/r1-integrity';
+import type { IntegrityRead, IntegrityReview } from '../lib/r1-integrity';
 import { attemptLabels, clockText, r1RecordingStateCopy } from '../lib/r1-recording';
 import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
 import { isStagedAttempt } from '../lib/r1-staged-review';
@@ -74,6 +74,73 @@ function statusOf(error: unknown): number {
 function messageOf(error: unknown): string {
   const message = (error as { message?: unknown } | null)?.message;
   return typeof message === 'string' ? message : '';
+}
+
+/**
+ * The integrity read of one round (M044). `stale`: the last re-read failed, so the read on screen may be
+ * out of date. `hadContent`: an earlier read of this round had something to show.
+ */
+interface IntegrityState {
+  roundId: string;
+  load: IntegrityLoad;
+  stale: boolean;
+  hadContent: boolean;
+}
+
+/** A decision saved on this page, and when on the page's integrity clock. */
+interface IntegritySave {
+  review: IntegrityReview;
+  at: number;
+}
+
+interface IntegritySaves {
+  roundId: string;
+  byFlag: Map<string, IntegritySave>;
+}
+
+const integrityStart = (roundId: string): IntegrityState => ({ roundId, load: { status: 'loading' }, stale: false, hadContent: false });
+
+/** The state of this round: another round's never shows (S5, a new `roundId` starts loading). */
+function integrityFor(state: IntegrityState, roundId: string): IntegrityState {
+  return state.roundId === roundId ? state : integrityStart(roundId);
+}
+
+/** A read with something on it: kept on screen through a failed or unreadable re-read. */
+function integrityIsGood(load: IntegrityLoad): boolean {
+  return load.status === 'ready' && integrityHasContent(load.read);
+}
+
+function withReview(read: Extract<IntegrityRead, { state: 'ready' }>, flagId: string, review: IntegrityReview): IntegrityRead {
+  return {
+    ...read,
+    attempts: read.attempts.map((entry) => ({
+      ...entry,
+      flags: entry.flags.map((flag) => (flag.flag_id === flagId ? { ...flag, review } : flag)),
+    })),
+  };
+}
+
+/** A read with every decision saved on this page after it started put back over it. */
+function withLaterSaves(read: IntegrityRead, saves: ReadonlyMap<string, IntegritySave>, startedAt: number): IntegrityRead {
+  if (read.state !== 'ready') return read;
+  let out: IntegrityRead = read;
+  for (const [flagId, save] of saves) {
+    if (save.at > startedAt && out.state === 'ready') out = withReview(out, flagId, save.review);
+  }
+  return out;
+}
+
+function integrityLanded(own: IntegrityState, read: IntegrityRead): IntegrityState {
+  // An unreadable re-read does not replace a good read: it is kept, and said to be possibly out of date.
+  if (read.state === 'malformed' && integrityIsGood(own.load)) return { ...own, stale: true };
+  const load: IntegrityLoad = { status: 'ready', read };
+  return { ...own, load, stale: false, hadContent: own.hadContent || integrityIsGood(load) };
+}
+
+function integrityFailed(own: IntegrityState, absent: boolean): IntegrityState {
+  if (absent) return { ...own, load: { status: 'ready', read: { state: 'absent' } }, stale: false };
+  if (integrityIsGood(own.load)) return { ...own, stale: true };
+  return { ...own, load: { status: 'error' }, stale: false };
 }
 
 /** Every block at its final size, so the page does not move when the answer lands. */
@@ -130,42 +197,59 @@ export function R1ReviewPage() {
   }, [roundId, readKey, shared]);
 
   // M044: the integrity read, for staff only. A shared viewer's page never asks (the route is not on
-  // their allow-list), so nothing about it can reach them.
-  const [integrity, setIntegrity] = useState<IntegrityLoad>({ status: 'loading' });
+  // their allow-list), so nothing about it can reach them. The state belongs to one round: another round
+  // starts from nothing (`integrityFor`).
+  const [integrityState, setIntegrityState] = useState<IntegrityState>(() => integrityStart(roundId));
   const [integrityKey, setIntegrityKey] = useState(0);
+  // A logical clock shared by reads and decision saves: a read that started before a save must not put
+  // the decision back as it was before it (S5). Saves are kept per round.
+  const integrityClockRef = useRef(0);
+  const integritySavesRef = useRef<IntegritySaves>({ roundId, byFlag: new Map() });
   useEffect(() => {
     if (shared) return undefined;
     let live = true;
+    const startedAt = (integrityClockRef.current += 1);
     Promise.resolve()
       .then(() => api.getR1Integrity(roundId))
       .then((read) => {
-        if (live) setIntegrity({ status: 'ready', read });
+        if (!live) return;
+        const saves = integritySavesRef.current.roundId === roundId ? integritySavesRef.current.byFlag : new Map<string, IntegritySave>();
+        setIntegrityState((current) => integrityLanded(integrityFor(current, roundId), withLaterSaves(read, saves, startedAt)));
       })
       .catch((error: unknown) => {
         if (!live) return;
-        // A route the API does not have yet, or a round this person cannot read: no tab.
-        setIntegrity(integrityReadIsAbsent(error) ? { status: 'ready', read: { state: 'absent' } } : { status: 'error' });
+        // A route the API does not have yet, or a round this person cannot read: no tab. Anything else
+        // keeps a good read on screen, marked stale, and otherwise says it failed: never in the console.
+        setIntegrityState((current) => integrityFailed(integrityFor(current, roundId), integrityReadIsAbsent(error)));
       });
     return () => {
       live = false;
     };
   }, [roundId, shared, readKey, integrityKey]);
 
-  const rereadIntegrity = useCallback(() => {
-    setIntegrity({ status: 'loading' });
-    setIntegrityKey((key) => key + 1);
-  }, []);
+  const integrity = integrityFor(integrityState, roundId);
 
-  const onIntegrityReview = useCallback((flagId: string, saved: IntegrityReview) => {
-    setIntegrity((current) => {
-      if (current.status !== 'ready' || current.read.state !== 'ready') return current;
-      const attempts = current.read.attempts.map((entry) => ({
-        ...entry,
-        flags: entry.flags.map((flag) => (flag.flag_id === flagId ? { ...flag, review: saved } : flag)),
-      }));
-      return { status: 'ready', read: { ...current.read, attempts } };
+  /** Reads again. A good read stays on screen (and every half-typed note in it) until the answer is in. */
+  const rereadIntegrity = useCallback(() => {
+    setIntegrityState((current) => {
+      const own = integrityFor(current, roundId);
+      return integrityIsGood(own.load) ? { ...own, stale: false } : { ...own, stale: false, load: { status: 'loading' } };
     });
-  }, []);
+    setIntegrityKey((key) => key + 1);
+  }, [roundId]);
+
+  const onIntegrityReview = useCallback(
+    (flagId: string, saved: IntegrityReview) => {
+      if (integritySavesRef.current.roundId !== roundId) integritySavesRef.current = { roundId, byFlag: new Map() };
+      integritySavesRef.current.byFlag.set(flagId, { review: saved, at: (integrityClockRef.current += 1) });
+      setIntegrityState((current) => {
+        const own = integrityFor(current, roundId);
+        if (own.load.status !== 'ready' || own.load.read.state !== 'ready') return own;
+        return { ...own, load: { status: 'ready', read: withReview(own.load.read, flagId, saved) } };
+      });
+    },
+    [roundId],
+  );
 
   // One polite region for the page: what "Play from" did, and a saved decision. It sits outside the tabs,
   // so it still speaks once the Recording tab has replaced Integrity on screen.
@@ -217,21 +301,26 @@ export function R1ReviewPage() {
 
   const recordingDisabled = attempt?.consent_withdrawn === true;
   const requested = reviewTabFrom(searchParams.get('tab'), !shared);
-  // Shown when there is something to show, or a failed read to try again; while the first read is out it
-  // is drawn only for an address that asked for it.
+  // Shown when there is something to show. A read that is out, failed or could not be read draws the tab
+  // only for an address that asked for it, or a round whose earlier read had content (B1): with integrity
+  // off, nothing new appears on the page.
+  const integrityAsked = requested === 'integrity' || integrity.hadContent;
   const integrityTab =
     !shared &&
-    (integrity.status === 'error' ||
-      (integrity.status === 'ready' && integrityHasContent(integrity.read)) ||
-      (integrity.status === 'loading' && requested === 'integrity'));
+    (integrityIsGood(integrity.load) ||
+      (integrityAsked &&
+        (integrity.load.status === 'loading' ||
+          integrity.load.status === 'error' ||
+          (integrity.load.status === 'ready' && integrity.load.read.state === 'malformed'))));
   const tab =
     (requested === 'recording' && recordingDisabled) || (requested === 'integrity' && !integrityTab) ? 'overview' : requested;
 
+  const integrityLoad = integrity.load;
   const integrityTurns = useMemo(() => {
-    if (shared || integrity.status !== 'ready' || integrity.read.state !== 'ready' || !attempt) return undefined;
-    const entry = integrity.read.attempts.find((item) => item.session_id === attempt.session_id);
+    if (shared || integrityLoad.status !== 'ready' || integrityLoad.read.state !== 'ready' || !attempt) return undefined;
+    const entry = integrityLoad.read.attempts.find((item) => item.session_id === attempt.session_id);
     return entry && entry.integrity_turn_indexes.length > 0 ? new Set(entry.integrity_turn_indexes) : undefined;
-  }, [attempt, integrity, shared]);
+  }, [attempt, integrityLoad, shared]);
 
   const selectTab = useCallback(
     (next: string) => {
@@ -452,7 +541,8 @@ export function R1ReviewPage() {
                   panel: (
                     <IntegrityPanel
                       roundId={body.round.id}
-                      load={integrity}
+                      load={integrity.load}
+                      stale={integrity.stale}
                       attempts={body.attempts}
                       labels={labels}
                       onRetry={rereadIntegrity}
