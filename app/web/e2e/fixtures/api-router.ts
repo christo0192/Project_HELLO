@@ -173,6 +173,17 @@ const MEET_BOOKING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const MEET_INVALID_QUERY: MockResponse = { status: 400, json: { error: 'invalid_query' } };
 
 /** The funnel summary's answer to role_id AND job_id: the API's validation 400. */
+const FUNNEL_BREAKDOWN_WITH_JOB: MockResponse = {
+  status: 400,
+  json: {
+    error: {
+      type: 'validation_error',
+      message: 'Query parameter validation failed',
+      details: [{ field: 'breakdown', code: 'custom', message: 'the role breakdown reads the role rollup; it cannot be combined with job_id' }],
+    },
+  },
+};
+
 const FUNNEL_BOTH_FILTERS: MockResponse = {
   status: 400,
   json: {
@@ -646,9 +657,23 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['PATCH', '/api/admin/quotas/:id', ({ params }) => ok({ ok: true, id: params.id })],
   // role_id OR job_id (an Ashby job mapping id, 0162); both together is the
   // API's validation 400. The answer states the filter it applied.
-  ['GET', '/api/funnel/summary', ({ query }) => (query.get('role_id') && query.get('job_id')
-    ? FUNNEL_BOTH_FILTERS
-    : ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), true, query.get('job_id'))))],
+  // breakdown=role (M045 S6): by_role carries each role's totals exactly as a
+  // role_id read answers them, so the Pipeline-by-role bars match the
+  // per-role path. Not with job_id (the API's 400).
+  ['GET', '/api/funnel/summary', ({ query }, db) => {
+    if (query.get('role_id') && query.get('job_id')) return FUNNEL_BOTH_FILTERS;
+    if (query.get('breakdown') === 'role' && query.get('job_id')) return FUNNEL_BREAKDOWN_WITH_JOB;
+    const summary = funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), true, query.get('job_id'));
+    if (query.get('breakdown') !== 'role') return ok(summary);
+    const roleIds = query.get('role_id') ? [query.get('role_id') as string] : db.roles.map((r) => r.id);
+    return ok({
+      ...summary,
+      by_role: [...roleIds].sort().map((role_id) => ({
+        role_id,
+        totals: funnelSummary(query.get('from'), query.get('to'), role_id, true).totals,
+      })),
+    });
+  }],
   ['GET', '/api/admin/funnel/summary', ({ query }) => (query.get('role_id') && query.get('job_id')
     ? FUNNEL_BOTH_FILTERS
     : ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), false, query.get('job_id'))))],

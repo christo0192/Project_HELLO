@@ -30,8 +30,10 @@ type Handler = (q: Recorded, nth: number) => Result;
  * arrival order is an implementation detail, and a fake keyed on it would turn
  * a latency improvement into a fleet of unrelated test failures.
  */
-function kindOf(rec: Recorded): 'window' | 'freshness' | 'links' | 'mappings' {
+function kindOf(rec: Recorded): 'window' | 'freshness' | 'links' | 'mappings' | 'roles' {
   if (rec.table === 'ashby_application_links') return 'links';
+  // M045 S6: an interviewer's own roles, read for the role breakdown only.
+  if (rec.table === 'roles') return 'roles';
   if (rec.table === 'ashby_job_mappings') return 'mappings';
   if (rec.table === 'funnel_rollup_runs') return 'freshness';
   if (rec.table === 'funnel_stage_daily') return 'window';
@@ -48,7 +50,7 @@ function kindOf(rec: Recorded): 'window' | 'freshness' | 'links' | 'mappings' {
  * about WHICH query was issued (scoped by role, ordered across the whole table,
  * naming the legacy columns), not about what it returned.
  */
-type Kind = 'window' | 'freshness' | 'links' | 'mappings';
+type Kind = 'window' | 'freshness' | 'links' | 'mappings' | 'roles';
 
 function makeReader(handlers: Partial<Record<Kind, Handler>>) {
   const calls: Recorded[] = [];
@@ -730,5 +732,104 @@ describe('loadFunnelSummary — past the PostgREST row cap (M026)', () => {
     const out = await loadFunnelSummary(reader);
     expect(out.meta.hr_tracking_configured).toBe(false);
     expect(calls.find((c) => c.table === 'ashby_application_links')).toBeUndefined();
+  });
+});
+
+// ── M045 S6 ───────────────────────────────────────────────────────────────────
+
+describe('loadFunnelSummary — verifiedAt (FUNNEL_ROLLUP_MODE=diff)', () => {
+  const HEARTBEAT = '2026-09-16T06:00:00Z';
+
+  it('absent or null: the heartbeat exactly as before (the rebuild default)', async () => {
+    for (const verifiedAt of [undefined, null]) {
+      const out = await loadFunnelSummary(healthy().reader, { verifiedAt });
+      expect(out.meta.rollup_refreshed_at).toBe(HEARTBEAT);
+      expect(out.meta.rollup_freshness_known).toBe(true);
+    }
+  });
+
+  it('a later proof that nothing changed is the last recalculation', async () => {
+    const out = await loadFunnelSummary(healthy().reader, { verifiedAt: '2026-09-16T07:30:00Z' });
+    expect(out.meta.rollup_refreshed_at).toBe('2026-09-16T07:30:00Z');
+  });
+
+  it('an older proof never moves a newer heartbeat back', async () => {
+    const out = await loadFunnelSummary(healthy().reader, { verifiedAt: '2026-09-16T05:00:00Z' });
+    expect(out.meta.rollup_refreshed_at).toBe(HEARTBEAT);
+  });
+
+  it('a proof answers a heartbeat that could not be read, and one that never ran', async () => {
+    const unknown = await loadFunnelSummary(healthy({ freshness: () => fail('42P01') }).reader, {
+      verifiedAt: '2026-09-16T07:30:00Z',
+    });
+    expect(unknown.meta).toMatchObject({ rollup_refreshed_at: '2026-09-16T07:30:00Z', rollup_freshness_known: true });
+    const never = await loadFunnelSummary(healthy({ freshness: () => ok([]) }).reader, {
+      verifiedAt: '2026-09-16T07:30:00Z',
+    });
+    expect(never.meta).toMatchObject({ rollup_refreshed_at: '2026-09-16T07:30:00Z', rollup_freshness_known: true });
+  });
+});
+
+describe("loadFunnelSummary — breakdown: 'role'", () => {
+  it('sums each role from the same rows as the totals, the no-role bucket last, in one window read', async () => {
+    const { reader, calls } = healthy({
+      window: () => ok([
+        row({ role_id: 'role-b', dialed: 2, candidates_total: 3 }),
+        row({ role_id: 'role-a', dialed: 1, candidates_total: 1 }),
+        row({ cohort_day: '2026-09-11', role_id: 'role-a', dialed: 4, candidates_total: 4 }),
+        row({ role_id: null, parse_failed: 2 }),
+      ]),
+    });
+    const out = await loadFunnelSummary(reader, { breakdown: 'role' });
+    expect(out.by_role!.map((e) => e.role_id)).toEqual(['role-a', 'role-b', null]);
+    expect(out.by_role![0].totals).toMatchObject({ dialed: 5, candidates_total: 5 });
+    expect(out.by_role![1].totals).toMatchObject({ dialed: 2, candidates_total: 3 });
+    expect(out.by_role![2].totals).toMatchObject({ parse_failed: 2, dialed: 0 });
+    expect(out.totals).toMatchObject({ dialed: 7, candidates_total: 8, parse_failed: 2 });
+    // Every count field is present on every role.
+    for (const e of out.by_role!) expect(Object.keys(e.totals).sort()).toEqual(Object.keys(out.totals).sort());
+    expect(calls.filter((c) => kindOfCall(c) === 'window')).toHaveLength(1);
+  });
+
+  it('is absent unless asked for', async () => {
+    const out = await loadFunnelSummary(healthy().reader);
+    expect(out).not.toHaveProperty('by_role');
+  });
+
+  it('refuses a job filter (the job rollup has no role)', async () => {
+    await expect(
+      loadFunnelSummary(healthy().reader, { breakdown: 'role', jobId: 'job-1' }),
+    ).rejects.toThrow(/role breakdown/);
+  });
+
+  it('with an owner, keeps only the roles that owner owns (the /api/roles rule) and drops the no-role bucket', async () => {
+    const { reader, calls } = healthy({
+      window: () => ok([
+        row({ role_id: 'role-a', dialed: 1 }),
+        row({ role_id: 'role-b', dialed: 2 }),
+        row({ role_id: null, dialed: 4 }),
+      ]),
+      roles: () => ok([{ id: 'role-b' }]),
+    });
+    const out = await loadFunnelSummary(reader, { breakdown: 'role', breakdownOwnerId: 'user-1' });
+    expect(out.by_role!.map((e) => e.role_id)).toEqual(['role-b']);
+    expect(out.totals.dialed).toBe(7); // the totals are not narrowed
+    const roles = calls.filter((c) => c.table === 'roles');
+    expect(roles).toHaveLength(1);
+    expect(roles[0].ops).toContainEqual(['eq', 'owner_id', 'user-1']);
+  });
+
+  it('reads no ownership without an owner, or without the breakdown', async () => {
+    const a = healthy();
+    await loadFunnelSummary(a.reader, { breakdown: 'role' });
+    const b = healthy();
+    await loadFunnelSummary(b.reader, { breakdownOwnerId: 'user-1' });
+    expect([...a.calls, ...b.calls].some((c) => c.table === 'roles')).toBe(false);
+  });
+
+  it('fails rather than list roles when the ownership read fails', async () => {
+    const { reader } = healthy({ roles: () => fail('42501') });
+    await expect(loadFunnelSummary(reader, { breakdown: 'role', breakdownOwnerId: 'user-1' }))
+      .rejects.toThrow('failed to load funnel summary');
   });
 });

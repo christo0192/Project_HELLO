@@ -175,6 +175,9 @@ describe('0138 shape', () => {
       // 0183_candidates_rubric_filter.sql (rubric filter) adds three read-only scorecard functions; no
       // column, row or function of these tables changes.
       '0183_candidates_rubric_filter.sql',
+      // 0184_m045_funnel_rollup_diff.sql (M045 S6) adds refresh_funnel_rollup_diff and its job-table
+      // helper, which write only the funnel roll-up tables; it touches nothing this test pins.
+      '0184_m045_funnel_rollup_diff.sql',
     ]);
   });
 

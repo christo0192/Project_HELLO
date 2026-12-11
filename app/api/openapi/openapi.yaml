@@ -9534,6 +9534,13 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: breakdown
+          in: query
+          required: false
+          description: M045 S6. `role` adds by_role, the window's totals per role summed from the same rows as totals, so every role's figures come in ONE request instead of one per role_id. Not together with job_id (the job rollup has no role). Only on this route; the admin twin refuses it.
+          schema:
+            type: string
+            enum: [role]
       responses:
         '200':
           description: Funnel summary. meta states whether HR stage tracking is observable, whether the server carries 0098's columns, when the roll-up last RAN (from its heartbeat, not from the data), and the trailing window it recomputes — each a fact the dashboard renders rather than deduces from the counts. filters states which role or job filter the figures were computed under.
@@ -11860,6 +11867,20 @@ components:
               type: string
               format: uuid
               nullable: true
+        by_role:
+          type: array
+          description: Present only with breakdown=role. One entry per role with a roll-up row in the window, ordered by role_id, role_id null (the no-role bucket) last; a role with no row is absent, which is the all-zero totals a role_id request would answer. Counts only.
+          items:
+            type: object
+            required: [role_id, totals]
+            properties:
+              role_id:
+                type: string
+                format: uuid
+                nullable: true
+              totals:
+                type: object
+                description: Summed counters over the window for this role, the same keys as totals.
     FunnelMeta:
       type: object
       description: Facts the dashboard renders rather than infers. Every attempt to deduce these from the counts was wrong for the configuration this system ships with.
@@ -11874,7 +11895,7 @@ components:
         rollup_refreshed_at:
           type: string
           nullable: true
-          description: When the roll-up last RAN, from its heartbeat. Meaningful only when rollup_freshness_known is true; null then means it has genuinely never completed a pass.
+          description: When the roll-up last RAN, from its heartbeat. Meaningful only when rollup_freshness_known is true; null then means it has genuinely never completed a pass. With FUNNEL_ROLLUP_MODE=diff (M045 S6) the heartbeat moves only when a figure changes, so on the interviewer route this is the later of the heartbeat and the serving machine's last pass that found the stored figures current.
         rollup_freshness_known:
           type: boolean
           description: False when the freshness probe itself failed — "we could not find out", which must not be shown as "never calculated".

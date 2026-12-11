@@ -12,13 +12,16 @@
 import { act, render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const mockApi = { getScreeningFunnel: vi.fn() };
+const mockApi = { getScreeningFunnel: vi.fn(), getScreeningFunnelByRole: vi.fn() };
 vi.mock('../../../api', () => ({
-  api: { getScreeningFunnel: (...a: unknown[]) => mockApi.getScreeningFunnel(...a) },
+  api: {
+    getScreeningFunnel: (...a: unknown[]) => mockApi.getScreeningFunnel(...a),
+    getScreeningFunnelByRole: (...a: unknown[]) => mockApi.getScreeningFunnelByRole(...a),
+  },
   ApiError: class extends Error {},
 }));
 
-import { RolePipelinePanel } from '../RolePipelinePanel';
+import { RolePipelinePanel, resetRoleBreakdownSupportForTests } from '../RolePipelinePanel';
 import { funnelTotals } from '../../../test/funnel';
 
 const ROLE = (id: string, title: string, agent_name?: string | null) =>
@@ -49,9 +52,14 @@ async function expand() {
 describe('RolePipelinePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetRoleBreakdownSupportForTests();
     mockApi.getScreeningFunnel.mockImplementation(({ role_id }: { role_id: string }) =>
       Promise.resolve({ totals: totalsFor(role_id) }),
     );
+    // The suites below predate the one-request breakdown (M045 S6) and pin the
+    // per-role path, which is what an API without the breakdown gets: it
+    // refuses the parameter. The breakdown has its own describe at the end.
+    mockApi.getScreeningFunnelByRole.mockRejectedValue(new Error('400 unknown parameter'));
   });
 
   it('asks the funnel for EACH role, once, and never exceeds the pool', async () => {
@@ -324,5 +332,124 @@ describe('RolePipelinePanel', () => {
       expect(screen.getByRole('list', { name: `Pipeline for ${title}` })).toBeInTheDocument();
     }
     expect(screen.queryByText(/\(\s*\)/)).not.toBeInTheDocument();
+  });
+});
+
+describe('RolePipelinePanel — one request for every role (M045 S6)', () => {
+  const byRole = (entries: Array<[string | null, ReturnType<typeof funnelTotals>]>) => ({
+    totals: funnelTotals(),
+    by_role: entries.map(([role_id, totals]) => ({ role_id, totals })),
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetRoleBreakdownSupportForTests();
+    mockApi.getScreeningFunnel.mockImplementation(({ role_id }: { role_id: string }) =>
+      Promise.resolve({ totals: totalsFor(role_id) }),
+    );
+  });
+
+  it('asks ONCE for two or more roles and never per role', async () => {
+    mockApi.getScreeningFunnelByRole.mockResolvedValue(
+      byRole([['r1', totalsFor('r1')], ['r2', totalsFor('r2')], [null, funnelTotals({ candidates_total: 5 })]]),
+    );
+    const many = [...ROLES, ...Array.from({ length: 8 }, (_, i) => ROLE(`p${i}`, `Role ${i}`))];
+    render(<RolePipelinePanel roles={many} />);
+    await expand();
+    expect(mockApi.getScreeningFunnelByRole).toHaveBeenCalledTimes(1);
+    expect(mockApi.getScreeningFunnel).not.toHaveBeenCalled();
+    // The same bars the per-role path drew, from the same totals; roles the
+    // answer does not list (no rows in the window) and the no-role bucket are
+    // not drawn.
+    expect(
+      [...document.querySelectorAll('[data-role-pipeline]')].map((el) => el.getAttribute('data-role-pipeline')),
+    ).toEqual(['r1', 'r2']);
+    const sales = document.querySelector('[data-role-pipeline="r1"]')!;
+    expect([...sales.querySelectorAll('strong')].map((e) => e.textContent)).toEqual(['8', '6', '4']);
+    expect(sales.textContent).toMatch(/of\s*10\b/);
+  });
+
+  it('falls back to one request per role when the breakdown is refused', async () => {
+    mockApi.getScreeningFunnelByRole.mockRejectedValue(new Error('400 unknown parameter'));
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(mockApi.getScreeningFunnelByRole).toHaveBeenCalledTimes(1);
+    expect(mockApi.getScreeningFunnel).toHaveBeenCalledTimes(2);
+    expect(document.querySelectorAll('[data-role-pipeline]')).toHaveLength(2);
+  });
+
+  it('falls back when the answer carries no breakdown', async () => {
+    mockApi.getScreeningFunnelByRole.mockResolvedValue({ totals: funnelTotals() });
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(mockApi.getScreeningFunnel).toHaveBeenCalledTimes(2);
+    expect(document.querySelectorAll('[data-role-pipeline]')).toHaveLength(2);
+  });
+
+  it('falls back when the client has no breakdown method at all (a synchronous throw)', async () => {
+    mockApi.getScreeningFunnelByRole.mockImplementation(() => {
+      throw new TypeError('not a function');
+    });
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(mockApi.getScreeningFunnel).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the single request it always made for ONE charted role', async () => {
+    mockApi.getScreeningFunnelByRole.mockResolvedValue(byRole([['r2', totalsFor('r2')]]));
+    render(<RolePipelinePanel roles={ROLES} roleId="r2" />);
+    await expand();
+    expect(mockApi.getScreeningFunnelByRole).not.toHaveBeenCalled();
+    expect(mockApi.getScreeningFunnel).toHaveBeenCalledTimes(1);
+    expect(mockApi.getScreeningFunnel).toHaveBeenCalledWith({ role_id: 'r2' });
+  });
+
+  it('renders nothing when no listed role has candidates', async () => {
+    mockApi.getScreeningFunnelByRole.mockResolvedValue(byRole([]));
+    const { container } = render(<RolePipelinePanel roles={ROLES} />);
+    await settle();
+    expect(mockApi.getScreeningFunnel).not.toHaveBeenCalled();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('after a 400 (an API without the breakdown) it never asks again this page session', async () => {
+    mockApi.getScreeningFunnelByRole.mockRejectedValue(Object.assign(new Error('validation_error'), { status: 400 }));
+    const first = render(<RolePipelinePanel roles={ROLES} />);
+    await settle();
+    first.unmount();
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(mockApi.getScreeningFunnelByRole).toHaveBeenCalledTimes(1);
+    expect(mockApi.getScreeningFunnel).toHaveBeenCalledTimes(4); // two roles, two mounts, per-role path
+  });
+
+  it('a server error is not remembered: the next mount tries the breakdown again', async () => {
+    mockApi.getScreeningFunnelByRole.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 503 }));
+    mockApi.getScreeningFunnelByRole.mockResolvedValue(byRole([['r1', totalsFor('r1')], ['r2', totalsFor('r2')]]));
+    const first = render(<RolePipelinePanel roles={ROLES} />);
+    await settle();
+    first.unmount();
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(mockApi.getScreeningFunnelByRole).toHaveBeenCalledTimes(2);
+  });
+
+  it('draws the same bars from the breakdown as from the per-role path', async () => {
+    const barsOf = () =>
+      [...document.querySelectorAll('[data-role-pipeline]')].map((el) => ({
+        role: el.getAttribute('data-role-pipeline'),
+        values: [...el.querySelectorAll('[data-segment-value]')].map((v) => v.textContent),
+        reached: [...el.querySelectorAll('strong')].map((v) => v.textContent),
+      }));
+    mockApi.getScreeningFunnelByRole.mockResolvedValue(byRole([['r1', totalsFor('r1')], ['r2', totalsFor('r2')]]));
+    const one = render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    const fromBreakdown = barsOf();
+    one.unmount();
+    mockApi.getScreeningFunnelByRole.mockRejectedValue(new Error('down'));
+    render(<RolePipelinePanel roles={ROLES} />);
+    await expand();
+    expect(barsOf()).toEqual(fromBreakdown);
+    expect(fromBreakdown).toHaveLength(2);
   });
 });
