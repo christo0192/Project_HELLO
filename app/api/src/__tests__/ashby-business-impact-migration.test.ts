@@ -154,6 +154,9 @@ describe('0140 shape', () => {
       // 0184_m045_funnel_rollup_diff.sql (M045 S6) adds refresh_funnel_rollup_diff and its job-table
       // helper, which write only the funnel roll-up tables; it touches nothing this test pins.
       '0184_m045_funnel_rollup_diff.sql',
+      // 0185_m045_r1_list_and_detail_reads.sql (M045 S13) adds one index on interview_rounds and two read-only
+      // functions (r1_queue_search, candidate_session_word_counts); it touches nothing this test pins.
+      '0185_m045_r1_list_and_detail_reads.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
