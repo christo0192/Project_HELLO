@@ -465,7 +465,8 @@ describe('11. CONTROLS — the extractors above are not vacuous', () => {
     // Every rule in this suite is a `for` over MODULE_FILES. If the directory
     // moved or the filter stopped matching, all of them would pass while
     // asserting nothing. This is the assertion that would fail instead.
-    expect(MODULE_FILES.length).toBe(9);
+    // 10 since M045 S5a added due-read.ts (section 1 pins the inventory).
+    expect(MODULE_FILES.length).toBe(10);
     expect(MODULE_FILES.every((f) => f.source.length > 0)).toBe(true);
   });
 
