@@ -221,6 +221,8 @@
         "PHONE_AGENT_JOIN_TIMEOUT_SEC": { "requiredInProduction": false, "secret": false },
         "CANDIDATE_LIST_MODE": { "requiredInProduction": false, "secret": false },
         "LIST_READ_REPAIR_MS": { "requiredInProduction": false, "secret": false },
+        "IMPACT_SOURCE": { "requiredInProduction": false, "secret": false },
+        "IMPACT_READ_REPAIR_MS": { "requiredInProduction": false, "secret": false },
         "PHONE_RUNTIME_DUE_MS": { "requiredInProduction": false, "secret": false },
         "PHONE_RUNTIME_RECLAIM_MS": { "requiredInProduction": false, "secret": false },
         "PHONE_RUNTIME_RECONCILE_MS": { "requiredInProduction": false, "secret": false },

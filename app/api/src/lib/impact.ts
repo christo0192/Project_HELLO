@@ -18,6 +18,10 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CandidateScope } from './candidate-scope.js';
+import { createLogger } from './logger.js';
+import { impactSource, loadImpactFactsConfig, type ImpactSource } from './impact-facts/config.js';
+import { ensureImpactFactsFresh, type FreshnessOutcome } from './impact-facts/refresher.js';
+import { createImpactFactsStore } from './impact-facts/store.js';
 
 // ── Vocabulary (the contract's keys) ─────────────────────────────────────
 
@@ -93,22 +97,59 @@ function asAnswer(fn: string, data: unknown): ImpactRpcAnswer {
   return data as ImpactRpcAnswer;
 }
 
-export function createSupabaseImpactStore(client: SupabaseClient): ImpactStore {
+/**
+ * M045 S12: where the two reads come from (IMPACT_SOURCE, lib/impact-facts/config.ts).
+ *   `view`  (default) the 0140 functions, called exactly as before; no other database request.
+ *   `facts` first the read repair (lib/impact-facts/refresher.ts); when it leaves nothing pending,
+ *           the 0190 `_v2` functions over the stored facts with the SAME arguments, else the 0140
+ *           functions (logged as a count). The answer has the same shape either way, so the route,
+ *           its shaping and its audit rows are unchanged.
+ */
+export interface ImpactSourceOptions {
+  /** Read per call (tests pin it). Default: IMPACT_SOURCE from the environment. */
+  source?: () => ImpactSource;
+  /** The read repair; `ready` means the stored facts may be read. Default: impact_facts_refresh. */
+  freshen?: () => Promise<FreshnessOutcome>;
+}
+
+const impactLog = createLogger('impact');
+
+export function createSupabaseImpactStore(client: SupabaseClient, options: ImpactSourceOptions = {}): ImpactStore {
   const call = async (fn: string, args: Record<string, unknown>): Promise<ImpactRpcAnswer> => {
     const { data, error } = await client.rpc(fn, args);
     // Never echo the driver's message: it can name tables and values.
     if (error) throw new ImpactRpcError(fn);
     return asAnswer(fn, data);
   };
+  const source = options.source ?? (() => impactSource());
+  const freshen = options.freshen ?? (() => {
+    const config = loadImpactFactsConfig();
+    return ensureImpactFactsFresh(createImpactFactsStore(client), {
+      budgetMs: config.readRepairMs,
+      batchSize: config.batchSize,
+      busyRetryMs: config.busyRetryMs,
+    });
+  });
+  /** The function to call: the 0140 one, or its 0190 `_v2` copy when the stored facts are current. */
+  const pick = async (fn: 'impact_summary' | 'impact_candidates'): Promise<string> => {
+    if (source() !== 'facts') return fn;
+    const fresh = await freshen();
+    if (fresh.ready) return `${fn}_v2`;
+    impactLog.warn('unknown_event', {
+      error_category: 'impact_facts_fallback',
+      error_type: fresh.pending === null ? 'pending_unknown' : `pending:${fresh.pending}`,
+    });
+    return fn;
+  };
   return {
-    summary: (input, progressEnabled, now) => call('impact_summary', {
+    summary: async (input, progressEnabled, now) => call(await pick('impact_summary'), {
       p_from: input.from,
       p_to: input.to,
       p_job: input.job,
       p_progress_enabled: progressEnabled,
       p_now: now.toISOString(),
     }),
-    candidates: (input, progressEnabled, now) => call('impact_candidates', {
+    candidates: async (input, progressEnabled, now) => call(await pick('impact_candidates'), {
       p_from: input.from,
       p_to: input.to,
       p_job: input.job,

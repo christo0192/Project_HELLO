@@ -21,6 +21,10 @@
  * WAKE HOOK (slice S3). The wake bus does not exist yet. When it does, writes to the source tables
  * call `wake('candidate-facts')` and the hook below runs the refresh loop at once; until then the
  * 2 s cadence while busy, the 60 s idle ceiling and the read repair of every list read cover it.
+ *
+ * M045 S12: a third loop, `impact-facts-refresh`, the Business impact read model's lane, present only
+ * when IMPACT_SOURCE is `facts` (and then the runtime is built even if CANDIDATE_LIST_MODE is
+ * `legacy`, with only that loop). See lib/impact-facts/refresher.ts.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLoopScheduler, type LoopSchedulerHandle } from '../scheduler.js';
@@ -30,12 +34,19 @@ import { factsVersion, loadCandidateFactsConfig, type CandidateFactsConfig } fro
 import { createCandidateFactsStore, type CandidateFactsStore } from './store.js';
 import { refreshOnce, type RefresherDeps } from './refresher.js';
 import type { ComputeResult } from './compute.js';
+// M045 S12: the Business impact read model's lane runs on this scheduler (IMPACT_SOURCE=facts only).
+import { loadImpactFactsConfig, type ImpactFactsConfig } from '../impact-facts/config.js';
+import { createImpactFactsStore, type ImpactFactsStore } from '../impact-facts/store.js';
+import { createImpactFactsLane } from '../impact-facts/refresher.js';
 
 export interface CandidateFactsRuntimeOptions {
   client?: SupabaseClient;
   store?: CandidateFactsStore;
   config?: CandidateFactsConfig;
   compute?: (ids: readonly string[]) => Promise<ComputeResult>;
+  /** M045 S12: the impact lane's switch and its store (tests inject both). */
+  impactConfig?: ImpactFactsConfig;
+  impactStore?: ImpactFactsStore;
   /** Test seams for the scheduler. */
   scheduler?: {
     setTimer?: (fn: () => void, ms: number) => { unref?: () => void };
@@ -60,6 +71,8 @@ export interface CandidateFactsRuntimeHandle {
   refreshTick(): Promise<boolean>;
   /** One drift tick (tests). */
   driftTick(): Promise<boolean>;
+  /** M045 S12: one impact lane tick (tests); null when IMPACT_SOURCE is not `facts`. */
+  impactTick: (() => Promise<boolean>) | null;
   stop(): Promise<void>;
 }
 
@@ -76,7 +89,12 @@ export function wakeCandidateFacts(): void {
 
 export function createCandidateFactsRuntime(options: CandidateFactsRuntimeOptions = {}): CandidateFactsRuntimeHandle | null {
   const config = options.config ?? loadCandidateFactsConfig();
-  if (config.mode === 'legacy') return null;
+  // M045 S12: the impact lane runs only with IMPACT_SOURCE=facts; with both switches at their
+  // defaults nothing is constructed (no scheduler, no timer, no database call).
+  const impactConfig = options.impactConfig ?? loadImpactFactsConfig();
+  const listOn = config.mode !== 'legacy';
+  const impactOn = impactConfig.source === 'facts';
+  if (!listOn && !impactOn) return null;
 
   const store = options.store ?? createCandidateFactsStore(options.client ?? (supabase as unknown as SupabaseClient));
   const now = options.now ?? Date.now;
@@ -137,26 +155,39 @@ export function createCandidateFactsRuntime(options: CandidateFactsRuntimeOption
     }
   };
 
+  // M045 S12: the impact lane. The refresh runs in SQL (impact_facts_refresh, single-flight), so the
+  // lane only paces it: every 2 s while it finds work, and idle at most one request per 5 minutes.
+  const impactTick = impactOn
+    ? createImpactFactsLane(
+      options.impactStore ?? createImpactFactsStore(options.client ?? (supabase as unknown as SupabaseClient)),
+      { batchSize: impactConfig.batchSize, idleCheckMs: impactConfig.idleCheckMs, now },
+    )
+    : null;
+
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'candidate_facts',
     loops: [
-      { name: 'candidate-facts-refresh', intervalMs: config.refreshIntervalMs, tick: refreshTick },
-      { name: 'candidate-facts-drift', intervalMs: config.driftTickMs, tick: driftTick },
+      ...(listOn ? [ // M045 S12: the list loops run only when the list read model is on.
+        { name: 'candidate-facts-refresh', intervalMs: config.refreshIntervalMs, tick: refreshTick },
+        { name: 'candidate-facts-drift', intervalMs: config.driftTickMs, tick: driftTick },
+      ] : []),
+      ...(impactTick ? [{ name: 'impact-facts-refresh', intervalMs: impactConfig.refreshIntervalMs, tick: impactTick }] : []),
     ],
   });
 
   let inFlight: Promise<boolean> | null = null;
-  wakeTarget = () => {
+  wakeTarget = listOn ? () => { // M045 S12: no list wake when only the impact lane runs.
     // Single-flight beside the loop's own tick; the claim's SKIP LOCKED keeps the two apart anyway.
     if (inFlight) return;
     inFlight = refreshTick().catch(() => false).finally(() => { inFlight = null; });
-  };
+  } : null;
 
   return {
     scheduler,
     refreshTick,
     driftTick,
+    impactTick,
     async stop(): Promise<void> {
       wakeTarget = null;
       await scheduler.stop();
