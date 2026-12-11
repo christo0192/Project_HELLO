@@ -1281,6 +1281,12 @@ export interface MeResponse {
    * shapes only); `staff` has an app role. Missing (an older API) means staff.
    */
   principal?: 'staff' | 'shared_viewer';
+  /**
+   * M045: present (true) only while the API serves the Candidates list, its counts, the Dashboard
+   * numbers and the booking pick from its read model (and that model is ready). Absent: the legacy
+   * list. Never sent for a shared viewer.
+   */
+  serverCandidateList?: true;
 }
 
 // ── Phase 9: candidate pre-join consent (invite-opaque) ─────────────
@@ -1390,6 +1396,8 @@ export interface NotificationIntent {
   candidate_id: string | null;
   consent_verified: boolean;
   created_at: string;
+  /** M045: in server mode, the candidate's name (null when it has none); absent from the legacy answer. */
+  candidate_name?: string | null;
 }
 
 export interface NotificationIntentListResponse {

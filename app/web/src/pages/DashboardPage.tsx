@@ -54,6 +54,12 @@ import { api } from '../api';
 import type { Candidate, CandidatesSummary, NotificationIntent } from '../types';
 import { useAuthRole } from '../lib/auth';
 import {
+  fetchDashboardSummary,
+  isShownError,
+  useServerCandidateListMode,
+  type DashboardSummaryAnswer,
+} from '../lib/candidate-list-server';
+import {
   Button,
   buttonClass,
   ChartCard,
@@ -75,7 +81,7 @@ import { MetricStrip } from '../components/design/MetricStrip';
 import type { MetricItem } from '../components/design/MetricStrip';
 import { BarList, LineChart } from '../components/charts';
 import type { BarListDatum, BarTone } from '../components/charts';
-import { countPerDay, formatDay, formatDayTime } from '../components/charts/dates';
+import { countPerDay, formatDay, formatDayLabel, formatDayTime } from '../components/charts/dates';
 import { ScreeningKpis } from '../components/dashboard/ScreeningKpis';
 import {
   anyPhoneProgressUnknown,
@@ -84,6 +90,8 @@ import {
   candidatesHref,
   candidateStatusMark,
   candidateStatusKey,
+  candidateStatusLabel,
+  CANDIDATE_STATUS_ORDER,
   recommendationLabel,
   RECOMMENDATION_ORDER,
 } from '../components/talent';
@@ -171,6 +179,15 @@ export function DashboardPage() {
   // read is asked for, so the page never makes a doomed 403 call, and a viewer
   // never makes a phone-calendar request, even transiently.
   const readsWork = role !== null && role !== 'viewer';
+  /**
+   * M045 S11, SERVER MODE (design 3f): ONE `/api/dashboard/summary` read gives the pipeline figures,
+   * the stage bars, the assessments and the recent candidates, in place of `/api/candidates/summary`
+   * and of the figures counted from the whole list; it also carries the "Candidates added" days and
+   * the phone-progress flag, and the work queue's intents carry their candidates' names. So server
+   * mode reads NO candidate list (`GET /api/candidates`). Legacy mode is unchanged.
+   */
+  const serverMode = useServerCandidateListMode();
+  const [dash, setDash] = useState<DashboardSummaryAnswer | null>(null);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [intents, setIntents] = useState<NotificationIntent[] | null>(null);
@@ -195,8 +212,18 @@ export function DashboardPage() {
   const loadSummary = useCallback(() => {
     setSummaryError(null);
     setSummary(null);
+    setDash(null);
+    if (serverMode) {
+      // The switch back (a 404) is not a failure: the mode flips and the legacy read runs instead,
+      // so that answer never settles here.
+      const read = fetchDashboardSummary().catch((error: unknown) =>
+        isShownError(error) ? Promise.reject(error) : new Promise<never>(() => undefined),
+      );
+      readSummary(read, setDash, setSummaryError);
+      return;
+    }
     readSummary(api.getCandidatesSummary(), setSummary, setSummaryError);
-  }, [readSummary]);
+  }, [readSummary, serverMode]);
 
   const loadIntents = useCallback(() => {
     setIntentsError(null);
@@ -216,7 +243,12 @@ export function DashboardPage() {
   // panel draws as its own answer arrives.
   const load = useCallback(() => {
     loadSummary();
-    loadList();
+    if (serverMode) {
+      setCandidates(null);
+      setListError(null);
+    } else {
+      loadList();
+    }
     if (readsWork) {
       loadIntents();
       loadPhoneSchedule();
@@ -226,22 +258,25 @@ export function DashboardPage() {
       setPhoneSchedule(null);
       setPhoneScheduleError(null);
     }
-  }, [readsWork, loadIntents, loadList, loadPhoneSchedule, loadSummary]);
+  }, [readsWork, loadIntents, loadList, loadPhoneSchedule, loadSummary, serverMode]);
 
   useEffect(load, [load]);
 
   const stages = useMemo<BarListDatum[]>(
-    () =>
-      candidates
-        ? candidateFunnel(candidates).map((f) => ({
+    () => {
+      // Server mode: the same bars from the summary's count per display status.
+      const funnel = serverMode ? (dash ? funnelFromCounts(dash.status) : null) : candidates ? candidateFunnel(candidates) : null;
+      return funnel
+        ? funnel.map((f) => ({
             label: f.label,
             value: f.value,
             href: candidatesHref({ statuses: [f.status] }),
             title: f.status,
             tone: candidateStatusMark(f.status),
           }))
-        : [],
-    [candidates],
+        : [];
+    },
+    [candidates, serverMode, dash],
   );
 
   // Only outside a `ProtectedRoute` (which renders nothing until the role is
@@ -250,13 +285,22 @@ export function DashboardPage() {
     return <LoadingPanel label="Loading dashboard…" />;
   }
 
-  const figures = candidates ? pipelineFigures(candidates) : null;
-  const listLoading = candidates === null && !listError;
-  const intakeTrend = candidates ? countPerDay(candidates) : [];
+  // Server mode: the figures come from the summary's counts, so they wait for (and fail with) it.
+  const figures = serverMode
+    ? dash ? figuresFromCounts(dash.status, dash.total) : null
+    : candidates ? pipelineFigures(candidates) : null;
+  const figuresError = serverMode ? summaryError : listError;
+  const listLoading = serverMode ? dash === null && !summaryError : candidates === null && !listError;
+  // Server mode: the summary's added-per-day (the same 14 UTC days, oldest first).
+  const intakeTrend = serverMode
+    ? (dash?.added_per_day ?? []).map((d) => ({ label: formatDayLabel(d.day), value: d.count }))
+    : candidates ? countPerDay(candidates) : [];
   // A failed phone read leaves those candidates on their stored status, which
   // moves them between the figures below ("In screening" grows, completion's
   // denominator shifts). Said once, never silently.
-  const phoneProgressUnknown = candidates !== null && anyPhoneProgressUnknown(candidates);
+  const phoneProgressUnknown = serverMode
+    ? dash?.phone_progress_unknown === true
+    : candidates !== null && anyPhoneProgressUnknown(candidates);
 
   /**
    * One hero figure in each state of the list. Unread is never a 0: a skeleton
@@ -272,7 +316,7 @@ export function DashboardPage() {
   ): MetricItem =>
     value !== undefined
       ? { label, value: value.toLocaleString(), context, href, figureTone: countTone(value, figureTone) }
-      : listError
+      : figuresError
         ? { label, value: '—', context: 'Could not load' }
         : { label, value: '', context, loading: true };
 
@@ -287,6 +331,21 @@ export function DashboardPage() {
       onRetry={loadList}
     />
   ) : null;
+  // Server mode: the stage bars and the recent candidates come from the summary.
+  const summaryFailed = serverMode && summaryError ? (
+    <ErrorPanel
+      compact
+      role="none"
+      className="h-full min-h-40"
+      message="Not available because the pipeline figures did not load."
+      onRetry={loadSummary}
+    />
+  ) : null;
+  const assessmentsSummary: CandidatesSummary | null = serverMode
+    ? dash
+      ? { assessed_count: dash.assessed_count, average_score: dash.average_score, recommendation_distribution: dash.recommendation_distribution }
+      : null
+    : summary;
 
   return (
     <div className="pb-4">
@@ -402,11 +461,11 @@ export function DashboardPage() {
         >
           {/* Stage order, not size order: the pipeline is a sequence the
               reader already knows, and ranking it would scramble it. */}
-          {listFailed ?? (
+          {(serverMode ? summaryFailed : listFailed) ?? (
             <BarList
               title="Pipeline by stage"
               data={stages}
-              isLoading={candidates === null}
+              isLoading={serverMode ? dash === null : candidates === null}
               loadingRows={STAGE_ROWS_WHILE_LOADING}
               order="none"
               categoryHeader="Stage"
@@ -419,12 +478,12 @@ export function DashboardPage() {
         </ChartCard>
 
         <ChartCard title="Candidates added" description="Per day, last 14 days, all roles." tabIndex={-1}>
-          {listFailed ?? (
+          {(serverMode ? summaryFailed : listFailed) ?? (
             <LineChart
               title="Candidates added per day"
               data={intakeTrend}
               unit="candidates"
-              isLoading={candidates === null}
+              isLoading={serverMode ? dash === null : candidates === null}
               height={200}
               emptyTitle="No candidates yet"
               emptyHint="New candidates will appear here as they are added."
@@ -432,7 +491,7 @@ export function DashboardPage() {
           )}
         </ChartCard>
 
-        <AssessmentsPanel summary={summary} error={summaryError} onRetry={loadSummary} />
+        <AssessmentsPanel summary={assessmentsSummary} error={summaryError} onRetry={loadSummary} />
       </div>
 
       {/* Screening scoreboard (0098 + /api/funnel/summary). Placed directly
@@ -450,9 +509,10 @@ export function DashboardPage() {
       {/* The same equal-height row as the charts above. */}
       <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
         <RecentCandidates
-          candidates={candidates}
+          candidates={serverMode ? (dash?.recent ?? null) : candidates}
+          total={serverMode ? dash?.total : undefined}
           unavailable={
-            listFailed ?? (
+            (serverMode ? summaryFailed : listFailed) ?? (
               // The height of a full list, so the panels under it stay put.
               <div className="grid min-h-80 place-items-center">
                 <LoadingPanel compact label="Loading candidates…" />
@@ -466,6 +526,7 @@ export function DashboardPage() {
           onRetry={loadIntents}
           candidates={candidates}
           listFailed={listError !== null}
+          namesOnIntents={serverMode}
           viewer={role === 'viewer'}
         />
         {role !== 'viewer' && (
@@ -500,6 +561,37 @@ function pipelineFigures(candidates: Candidate[]) {
     considered,
     completionPct: considered > 0 ? Math.round((decided / considered) * 100) : 0,
   };
+}
+
+/**
+ * Server mode: the same figures from the summary's count per display status (`pipelineFigures` over
+ * the list). Every status is counted under exactly the key the list's rows would carry.
+ */
+function figuresFromCounts(counts: Record<string, number>, total: number) {
+  const byStatus = (statuses: string[]) => statuses.reduce((sum, status) => sum + (counts[status] ?? 0), 0);
+  const decided = byStatus(['advanced', 'rejected']);
+  const excluded = Object.entries(counts).reduce((sum, [status, n]) => sum + (COMPLETION_EXCLUDED.has(status) ? n : 0), 0);
+  const considered = total - excluded;
+  return {
+    total,
+    awaiting: byStatus(['new']),
+    inScreening: byStatus(['queued', 'screening']),
+    awaitingDecision: byStatus(['screened']),
+    decided,
+    considered,
+    completionPct: considered > 0 ? Math.round((decided / considered) * 100) : 0,
+  };
+}
+
+/** Server mode: `candidateFunnel` from the summary's counts (stage order, unknown keys last). */
+function funnelFromCounts(counts: Record<string, number>): Array<{ status: string; label: string; value: number }> {
+  const known = new Set<string>(CANDIDATE_STATUS_ORDER);
+  const present = Object.keys(counts).filter((status) => (counts[status] ?? 0) > 0);
+  const ordered = [
+    ...CANDIDATE_STATUS_ORDER.filter((status) => present.includes(status)),
+    ...present.filter((status) => !known.has(status)).sort(),
+  ];
+  return ordered.map((status) => ({ status, label: candidateStatusLabel(status), value: counts[status] ?? 0 }));
 }
 
 function ArrowIcon() {
@@ -638,13 +730,16 @@ const RECENT_LIMIT = 5;
 
 function RecentCandidates({
   candidates,
+  total,
   unavailable,
 }: {
   candidates: Candidate[] | null;
+  /** Server mode: how many there are in all (`candidates` is then only the newest few). */
+  total?: number;
   /** Shown until the list has been read: its loading or failed state, never "No candidates yet". */
   unavailable: ReactNode;
 }) {
-  const count = candidates?.length ?? 0;
+  const count = total ?? candidates?.length ?? 0;
   const recent = candidates?.slice(0, RECENT_LIMIT) ?? [];
 
   return (
@@ -721,6 +816,7 @@ function ActionQueue({
   onRetry,
   candidates,
   listFailed,
+  namesOnIntents = false,
   viewer,
 }: {
   intents: NotificationIntent[] | null;
@@ -730,6 +826,8 @@ function ActionQueue({
   candidates: Candidate[] | null;
   /** The list is not coming: a row without a name stays that way until a Retry. */
   listFailed: boolean;
+  /** Server mode: each intent carries its candidate's name (`candidate_name`); no list is read. */
+  namesOnIntents?: boolean;
   viewer: boolean;
 }) {
   const candidateById = useMemo(
@@ -753,7 +851,16 @@ function ActionQueue({
           <li key={intent.id} className="py-2.5">
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 truncate text-sm">
-                {candidate ? (
+                {namesOnIntents && intent.candidate_id && intent.candidate_name !== undefined ? (
+                  <Link to={`/candidates/${intent.candidate_id}`} className={nameLinkClass}>
+                    {intent.candidate_name || 'Unnamed candidate'}
+                  </Link>
+                ) : namesOnIntents && intent.candidate_id ? (
+                  // An API that sent no name: the record is still one press away.
+                  <Link to={`/candidates/${intent.candidate_id}`} className={nameLinkClass}>
+                    Open candidate (name not loaded)
+                  </Link>
+                ) : candidate ? (
                   <Link to={`/candidates/${candidate.id}`} className={nameLinkClass}>
                     {candidate.name || 'Unnamed candidate'}
                   </Link>

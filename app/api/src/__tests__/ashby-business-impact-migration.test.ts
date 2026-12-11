@@ -166,6 +166,9 @@ describe('0140 shape', () => {
       // 0189_candidate_list_search.sql (M045 S9, search for the server-side list) adds two extensions, one
       // fold function and two trigram indexes on candidates; it touches nothing this test pins.
       '0189_candidate_list_search.sql',
+      // 0191_candidate_list_reads.sql (M045 S10, the server-side Candidates list) adds read-only functions over
+      // the list read model, its sort indexes and a search table; it touches nothing this test pins.
+      '0191_candidate_list_reads.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

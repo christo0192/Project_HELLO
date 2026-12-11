@@ -59,6 +59,8 @@ import { apiErrorCopy } from '../lib/api-error-copy';
 import { NextNotReviewed } from '../components/review/NextNotReviewed';
 import { R1_QUEUE_LIST_PAGE_SIZE, R1_QUEUE_MAX_PAGE_SIZE, defaultQueueSort, queuePageFrom, queueSortFrom, queueViewFrom } from '../lib/r1-queue';
 import { isReviewId, nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark, type ReviewQueue } from '../lib/review-queue';
+import { r1ListQueryFrom, sanitizeR1ListQuery, useServerCandidateListMode } from '../lib/candidate-list-server';
+import { R1ServerNextNotReviewed } from '../components/review/ServerNextNotReviewed';
 import type { R1ReviewResponse } from '../lib/r1-types';
 
 type Load =
@@ -320,7 +322,18 @@ export function R1ReviewPage() {
     };
   }, [handedListSearch]);
   const handedHasNext = handedQueue !== null && nextNotReviewed(handedQueue, roundId) !== null;
-  const needsRead = marksAvailable && !shared && !handedHasNext;
+  /**
+   * M045 S11, server mode (design 3d): with no id lists handed over (the list handed its query, or the
+   * page was opened from a bare link), the server walks the R1 list's query (`/api/interview-rounds/
+   * review-next`) and is asked again after a mark. A history entry holding #551's id lists keeps the
+   * walk above, and legacy mode is unchanged.
+   */
+  const serverListMode = useServerCandidateListMode();
+  const serverWalk = serverListMode && !shared && handedQueue === null && marksAvailable;
+  const serverListQuery = serverWalk
+    ? r1ListQueryFrom(routerState) ?? sanitizeR1ListQuery(typeof handedListSearch === 'string' ? handedListSearch : '') ?? ''
+    : '';
+  const needsRead = marksAvailable && !shared && !handedHasNext && !serverWalk;
   const [readQueue, setReadQueue] = useState<{ roundId: string; queue: ReviewQueue | null } | null>(null);
   useEffect(() => {
     if (!needsRead) return undefined;
@@ -518,7 +531,15 @@ export function R1ReviewPage() {
         mayMarkReviewed={mayAddNotes}
         reviewerId={me?.userId ?? null}
         nextNotReviewed={
-          r1Queue && marksAvailable && !shared ? (
+          serverWalk ? (
+            <R1ServerNextNotReviewed
+              listQuery={serverListQuery}
+              listSearch={handedListSearch}
+              roundId={roundId}
+              refreshKey={String(roundReviewed)}
+              list={{ to: typeof handedListSearch === 'string' && handedListSearch.startsWith('?') ? `/interviews${handedListSearch}` : '/interviews' }}
+            />
+          ) : r1Queue && marksAvailable && !shared ? (
             <NextNotReviewed
               next={nextRoundId ? { to: `/interviews/${encodeURIComponent(nextRoundId)}`, state: { listSearch: handedListSearch, reviewQueue: r1Queue } } : null}
               others={others.count}

@@ -107,10 +107,12 @@ export interface PaginationProps {
   noun: string;
   /** Hide the page-size select (fixed server pages). */
   hidePageSize?: boolean;
+  /** The total as words, when the number alone would claim too much (a bound: "50,000+"). */
+  totalText?: string;
   className?: string;
 }
 
-export function Pagination({ state, noun, hidePageSize = false, className }: PaginationProps) {
+export function Pagination({ state, noun, hidePageSize = false, totalText, className }: PaginationProps) {
   const { page, pageSize, pageCount, total, from, to, setPage, setPageSize } = state;
   const sizeId = `page-size-${useId().replace(/:/g, '-')}`;
   if (total === 0) return null;
@@ -121,7 +123,7 @@ export function Pagination({ state, noun, hidePageSize = false, className }: Pag
     >
       <p role="status" className="text-label tabular-nums text-ink-tertiary">
         Showing <span className="font-medium text-ink-secondary">{from}–{to}</span> of{' '}
-        <span className="font-medium text-ink-secondary">{total}</span> {noun}
+        <span className="font-medium text-ink-secondary">{totalText ?? total}</span> {noun}
       </p>
       <div className="flex items-center gap-2">
         {!hidePageSize && (

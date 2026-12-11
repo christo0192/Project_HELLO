@@ -875,6 +875,16 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/candidates/ashby-jobs':
     'grows with Ashby mappings (configuration), not candidates; paged past the row cap and bounded at 5 pages with an explicit error, and no id-list read',
   '/api/candidates/:id/ashby-workflow': ONE_CANDIDATE,
+  // M045 S10 (404 unless CANDIDATE_LIST_MODE=server): each is ONE database function call (0187) that
+  // filters, counts, orders and pages in Postgres over the list read model; no id list is read into the
+  // API and no `.in()` is sent. A page answers at most 50 rows, the pick at most 50, the Dashboard's
+  // recent rows 5; a read repair claims at most 50 dirty marks a batch for at most 150 ms.
+  '/api/candidates/page': 'one SQL function pages in the database (at most 50 rows, no OFFSET past row 2,000); no id-list read',
+  '/api/candidates/facets': 'one SQL function counts in the database (the incremental cube, or at most 50,001 search matches); counts only',
+  '/api/candidates/review-next': 'one SQL function walks the list in the database and answers one id and a count; no id-list read',
+  '/api/candidates/pick': 'one SQL function answers at most 50 rows by trigram search; no id-list read',
+  '/api/dashboard/summary': 'one SQL function aggregates the cube in the database and answers counts and 5 rows; no id-list read',
+  '/api/interview-rounds/review-next': "the R1 queue's own read of one 50-round page of the Not reviewed view (GET /api/interview-rounds); bounded by the page",
   '/api/candidates/:id/interview-rounds': ONE_CANDIDATE,
   '/api/candidates/:id/phone-attempts': ONE_CANDIDATE,
   '/api/candidates/:id/phone-cycles': ONE_CANDIDATE,
