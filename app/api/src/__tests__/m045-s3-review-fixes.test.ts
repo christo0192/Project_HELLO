@@ -75,7 +75,7 @@ function makeQueue() {
   const claims: Array<{ name: string; at: number }> = [];
   let at = 0;
   const counted = {
-    claim: (name: string, o?: Parameters<Queue['claim']>[1]) => { claims.push({ name, at }); return queue.claim(name, o); },
+    claim: <T = unknown>(name: string, o?: Parameters<Queue['claim']>[1]) => { claims.push({ name, at }); return queue.claim<T>(name, o); },
     completeClaim: queue.completeClaim.bind(queue),
     failClaim: queue.failClaim.bind(queue),
     heartbeat: queue.heartbeat.bind(queue),
@@ -238,7 +238,7 @@ describe('PHONE_WAKE_MODE', () => {
     const s = createLoopScheduler({
       intervalMode: 'honor',
       loops: phoneLoopWiring([{ name: 'phone-due', intervalMs: 15_000, tick: async () => true }]),
-      setTimer: (fn, ms) => { const id = ++seq; pending.set(id, { fn, at: t + ms }); armed.push(ms); return { id }; },
+      setTimer: (fn, ms) => { const id = ++seq; pending.set(id, { fn, at: t + ms }); armed.push(ms); const handle = { id, unref: () => {} }; return handle; },
       clearTimer: (h) => { pending.delete((h as { id: number }).id); },
       now: () => t,
       random: () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; },
