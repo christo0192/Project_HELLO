@@ -99,8 +99,10 @@ describe(`${N} registration`, () => {
     // 0182_staff_access_check.sql (M045 S7, the sign-in check) adds one read-only access function: no phone body, so it is exempt by exact name too.
     // 0180_ashby_reconcile_recovery.sql (M045 S1) adds the Ashby reconcile's recovery state and receipt lookup: no phone body, so it is exempt by exact name too.
     // 0183_candidates_rubric_filter.sql (rubric filter) adds read-only functions that map an assessment's rubric ratings and a role's rubric metrics: no phone body, so it is exempt by exact name too.
-    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$/.test(f))).toBe(true);
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$/.test(f));
+    // 0188_candidate_list_facts.sql (M045 S9) adds the Candidates list read model (facts, dirty marks, counts): no phone body, so it is exempt by exact name too.
+    // 0189_candidate_list_search.sql (M045 S9) adds pg_trgm, unaccent, one fold function and two trigram indexes on candidates for the server-side list search: no phone body, so it is exempt by exact name too.
+    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$/.test(f))).toBe(true);
+    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$/.test(f));
     expect(nonR1[nonR1.length - 3]).toBe(base);
     expect(nonR1[nonR1.length - 2]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
     expect(nonR1[nonR1.length - 1]).toMatch(/^0168_phone_interest_check\.sql$/);
@@ -260,7 +262,13 @@ describe(`${N} §2 — room_name stamp`, () => {
         triggers.add(m[1]);
       }
     }
-    expect([...triggers].sort()).toEqual(['trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name']);
+    // 0188 (M045 S9) adds the three Candidates list read model marks. They only mark a candidate
+    // dirty for the list, never change the attempt row or fail the write, and their UPDATE clause
+    // does not watch room_name, so the backfill premise above still holds.
+    expect([...triggers].sort()).toEqual([
+      'trg_candidate_list_dirty_del', 'trg_candidate_list_dirty_ins', 'trg_candidate_list_dirty_upd',
+      'trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name',
+    ]);
   });
 });
 

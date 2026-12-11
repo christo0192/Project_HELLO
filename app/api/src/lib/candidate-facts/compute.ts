@@ -1,0 +1,200 @@
+/**
+ * lib/candidate-facts/compute.ts — the facts of a batch of candidates, computed with the legacy
+ * list's own reads and reductions (M045 S9).
+ *
+ * Every derived value comes from lib/candidate-list-enrichment.ts: the latest phone assessment (R1
+ * rounds excluded), the newest Ashby link's resume review, intake type and job mapping, the phone
+ * progress reduction and the review state, all built by `buildCandidateListRow`, the function that
+ * builds each legacy list row. Built as an ADMIN row (nothing redacted); a reader applies the role
+ * (the phone reason to staff only; a viewer's status key from `status_key_viewer`).
+ *
+ * The one difference from the legacy list is failure: the list DEGRADES a failed read (dial_count
+ * null, no job fields, no review fields) so a page still renders, while a stored fact must never be
+ * a degraded one. Here any failed or truncated read fails the whole batch, and the refresher
+ * releases its marks to be tried again. The single exception is the legacy list's own "unknown"
+ * that is not a failure: a phone batch whose engagements reach the PostgREST row cap, or a
+ * malformed attempts payload, is stored as unknown (dial_count null), exactly as the list shows it.
+ *
+ * The candidate's name is read only to decide whether the row is an arriving shell; it is never
+ * stored, logged or returned. No phone number or email is read at all.
+ */
+import { supabase } from '../supabase.js';
+import { chunkIds, mapChunks } from '../id-batches.js';
+import {
+  NEVER_ENGAGED,
+  PHONE_PROGRESS_ROW_CAP,
+  PHONE_PROGRESS_SELECT,
+  PHONE_PROGRESS_UNKNOWN,
+  reducePhoneProgress,
+  type PhoneProgress,
+  type RawEngagementRow,
+} from '../candidate-phone-progress.js';
+import { readPhoneMarks, type ReviewMark } from '../review-marks.js';
+import {
+  buildCandidateListRow,
+  jobMappingByCandidate,
+  latestAssessmentByCandidate,
+  loadAssessmentRows,
+  loadR1SessionIdsAmong,
+  readCandidateLinkRows,
+  resumeReviewByCandidate,
+  withoutR1Assessments,
+  type ListCandidateRow,
+  type ListEnrichment,
+} from '../candidate-list-enrichment.js';
+import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from './status-key.js';
+import type { CandidateFactsRow } from './facts.js';
+
+/** The candidate columns the facts need. `name` only decides the arriving-shell flag. */
+export const FACTS_CANDIDATE_COLUMNS = 'id,name,status,role_id,owner_id,created_at,decision_use_blocked_at,resume_id';
+
+/** Why a batch could not be computed: a stable code for the log, never a driver message. */
+export type ComputeFailure =
+  | 'candidates_read'
+  | 'assessments_read'
+  | 'r1_exclusion_read'
+  | 'links_read'
+  | 'phone_read'
+  | 'review_marks_read'
+  | 'compute_threw';
+
+export type ComputeResult =
+  | { ok: true; rows: CandidateFactsRow[]; missing: string[] }
+  | { ok: false; reason: ComputeFailure };
+
+type CandidateRow = ListCandidateRow & {
+  name?: unknown;
+  status?: unknown;
+  role_id?: unknown;
+  owner_id?: unknown;
+  created_at?: unknown;
+  resume_id?: unknown;
+};
+
+async function readCandidates(ids: readonly string[]): Promise<CandidateRow[] | null> {
+  const batches = await mapChunks(chunkIds(ids), async (chunk): Promise<CandidateRow[] | null> => {
+    // One row per id (the primary key), so a batch of 100 answers at most 100 rows.
+    const { data, error } = await supabase.from('candidates').select(FACTS_CANDIDATE_COLUMNS).in('id', chunk);
+    if (error || !Array.isArray(data)) return null;
+    return data as unknown as CandidateRow[];
+  }, { stopWhen: (b) => b === null });
+  if (batches.some((b) => !b)) return null;
+  return (batches as CandidateRow[][]).flat();
+}
+
+/**
+ * The legacy phone progress (the same select and reduction as loadCandidatePhoneProgress), except
+ * that a failed read answers null instead of "unknown". Not read at all while
+ * PHONE_SCREENING_ENABLED is off: every candidate is never engaged, as on the list.
+ */
+async function readPhoneProgressStrict(ids: readonly string[]): Promise<Map<string, PhoneProgress> | null> {
+  if (process.env.PHONE_SCREENING_ENABLED !== 'true') {
+    return new Map(ids.map((id) => [id, { ...NEVER_ENGAGED }]));
+  }
+  const batches = await mapChunks(chunkIds(ids), async (chunk): Promise<Map<string, PhoneProgress> | null> => {
+    // Ordered (unlike the list's read) so a full tie between two cycles resolves the same way each
+    // time: the reduction keeps the first of two equal cycles.
+    const { data, error } = await supabase
+      .from('phone_engagements')
+      .select(PHONE_PROGRESS_SELECT)
+      .in('candidate_id', chunk)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
+    if (error || !Array.isArray(data)) return null;
+    // At the row cap the response may be truncated: the list reports such a chunk as unknown, and
+    // so does the stored row (the drift check and the next change mark it again).
+    if (data.length >= PHONE_PROGRESS_ROW_CAP) return new Map(chunk.map((id) => [id, { ...PHONE_PROGRESS_UNKNOWN }]));
+    const reduced = reducePhoneProgress(data as RawEngagementRow[]);
+    return new Map(chunk.map((id) => [id, reduced.get(id) ?? { ...NEVER_ENGAGED }]));
+  }, { stopWhen: (b) => b === null });
+  if (batches.some((b) => !b)) return null;
+  const out = new Map<string, PhoneProgress>();
+  for (const b of batches) for (const [id, p] of b ?? []) out.set(id, p);
+  return out;
+}
+
+const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+/** The facts of these candidates (ids of candidates that no longer exist are answered in `missing`). */
+export async function computeCandidateFacts(candidateIds: readonly string[]): Promise<ComputeResult> {
+  try {
+    const ids = [...new Set(candidateIds)];
+    if (ids.length === 0) return { ok: true, rows: [], missing: [] };
+
+    const candidates = await readCandidates(ids);
+    if (candidates === null) return { ok: false, reason: 'candidates_read' };
+    const present = new Set(candidates.map((c) => c.id));
+    const missing = ids.filter((id) => !present.has(id));
+    const presentIds = [...present];
+    if (presentIds.length === 0) return { ok: true, rows: [], missing };
+
+    const assessments = await loadAssessmentRows(presentIds);
+    if (assessments === null) return { ok: false, reason: 'assessments_read' };
+    const phoneOnly = await withoutR1Assessments(assessments, loadR1SessionIdsAmong);
+    if (phoneOnly === null) return { ok: false, reason: 'r1_exclusion_read' };
+    const latest = latestAssessmentByCandidate(phoneOnly.rows);
+    const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
+
+    const [links, phoneProgress, reviewMarks] = await Promise.all([
+      readCandidateLinkRows(presentIds, { tieBreak: true }).catch(() => null),
+      readPhoneProgressStrict(presentIds).catch(() => null),
+      (readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>).catch(() => null),
+    ]);
+    if (links === null || links.failed || !links.complete) return { ok: false, reason: 'links_read' };
+    if (phoneProgress === null) return { ok: false, reason: 'phone_read' };
+    if (reviewMarks === null) return { ok: false, reason: 'review_marks_read' };
+
+    const enrichment: ListEnrichment = {
+      linkFacts: resumeReviewByCandidate(links.rows),
+      linksComplete: true,
+      // The job STATUS is never stored (a reader joins the mapping), so the mappings are not read.
+      jobStatus: new Map(),
+      jobId: new Map(),
+      jobStatusKnown: false,
+      latest,
+      phoneProgress,
+      reviewMarks,
+    };
+    const mappingByCandidate = jobMappingByCandidate(links.rows);
+
+    const rows = candidates.map((candidate): CandidateFactsRow => {
+      const row = buildCandidateListRow(candidate, enrichment, 'admin') as Record<string, unknown>;
+      const status = typeof candidate.status === 'string' ? candidate.status : '';
+      const phoneState = text(row.phone_state);
+      const reason = text(row.phone_state_reason);
+      const statusKey = candidateStatusKeyOf({ status, phone_state: phoneState, phone_state_reason: reason });
+      const statusKeyViewer = candidateStatusKeyOf({ status, phone_state: phoneState, phone_state_reason: null });
+      const createdAt = String(candidate.created_at);
+      const score = row.latest_score;
+      return {
+        candidate_id: candidate.id,
+        role_id: text(candidate.role_id),
+        owner_id: text(candidate.owner_id),
+        created_at: createdAt,
+        status,
+        status_key: statusKey,
+        status_key_viewer: statusKeyViewer,
+        decision_blocked: candidate.decision_use_blocked_at != null,
+        latest_session_id: latest.get(candidate.id)?.session_id ?? null,
+        latest_recommendation: text(row.latest_recommendation),
+        latest_score: typeof score === 'number' && Number.isFinite(score) ? score : null,
+        resume_review: text(row.resume_review),
+        intake_type: text(row.intake_type),
+        ashby_job_mapping_id: mappingByCandidate.get(candidate.id) ?? null,
+        dial_count: typeof row.dial_count === 'number' ? row.dial_count : null,
+        phone_state: phoneState,
+        phone_state_reason: reason,
+        last_dialed_at: text(row.last_dialed_at),
+        review_state: text(row.review_state),
+        reviewed_at: text(row.reviewed_at),
+        reviewed_by: text(row.reviewed_by),
+        in_flight_shell: isInFlightShellOf({ name: candidate.name, resume_review: row.resume_review, intake_type: row.intake_type }),
+        waiting_since: waitingSinceOf(statusKey, createdAt),
+      };
+    });
+    return { ok: true, rows, missing };
+  } catch {
+    // The thrown value is never logged: it can carry a driver message or a URL.
+    return { ok: false, reason: 'compute_threw' };
+  }
+}

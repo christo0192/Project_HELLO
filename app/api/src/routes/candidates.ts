@@ -29,20 +29,39 @@ import {
   type SessionRecordedFacts,
 } from '../lib/attempt-leg-timing.js';
 import { createLogger } from '../lib/logger.js';
-import { logReviewMarksUnavailable, phoneReviewState, readPhoneMarks, type ReviewMark } from '../lib/review-marks.js';
-import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../lib/id-batches.js';
+import { logReviewMarksUnavailable, readPhoneMarks, type ReviewMark } from '../lib/review-marks.js';
+import { readAllPages } from '../lib/id-batches.js';
+import {
+  buildCandidateListRow,
+  latestAssessmentByCandidate,
+  loadAssessmentRows,
+  loadLinkFacts,
+  loadListRubrics,
+  resolveIntakeType,
+  withoutR1Assessments,
+  type AshbyJobStatus,
+  type IntakeType,
+  type LatestAssessment,
+  type CandidateListRow,
+  type ListCandidateRow,
+  type ListEnrichment,
+  type ListLinkFacts,
+  type Recommendation,
+} from '../lib/candidate-list-enrichment.js';
+import { scheduleCandidateFactsShadow } from '../lib/candidate-facts/shadow.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
-import {
-  loadAssessmentRubrics,
-  loadRoleRubricMetrics,
-  type CandidateRubric,
-  type RubricMetric,
-  type RubricRpcClient,
-} from '../lib/candidate-rubric.js';
-import {
-  isR1PublicBookingEngagementRefusal,
-  type AshbyScreeningIntakeType,
-} from '../integrations/ashby/orchestration.js';
+import { isR1PublicBookingEngagementRefusal } from '../integrations/ashby/orchestration.js';
+
+// M045 S9: the list enrichment lives in lib/candidate-list-enrichment.ts, shared with the list read
+// model's refresher. These were declared here; tests and callers still import them from this module.
+export {
+  projectResumeReview,
+  resolveIntakeType,
+  type AshbyJobStatus,
+  type IntakeType,
+  type ResumeReview,
+} from '../lib/candidate-list-enrichment.js';
+import { loadRoleRubricMetrics, type RubricMetric, type RubricRpcClient } from '../lib/candidate-rubric.js';
 
 const candidateLogger = createLogger('candidates');
 
@@ -238,99 +257,6 @@ async function loadSessionRecordedFacts(sessionIds: readonly string[]): Promise<
 
 export const candidatesRouter = Router();
 
-type Recommendation = 'advance' | 'hold' | 'reject';
-const RECOMMENDATIONS: readonly Recommendation[] = ['advance', 'hold', 'reject'];
-
-interface LatestAssessment {
-  overall_score: number | null;
-  recommendation: Recommendation | null;
-  /** The phone screening this scorecard is about: the one the list's review state follows (0171). */
-  session_id: string | null;
-  /** The assessment row itself: the one the rubric filter (0183) reads the ratings of. */
-  assessment_id: string | null; // rubric filter (0183)
-}
-
-/**
- * R1 (PR-5, migration 0122 M3): an R1 interview round's assessment is NOT a candidate's phone
- * "latest assessment", so the list and summary reductions drop assessments whose session
- * carries `interview_round_id`. The R1 session ids are read in bounded pages (R1 sessions are
- * few: a handful a day at most), which replaces a per-chunk join.
- *
- * FAIL CLOSED, on purpose, and never by throwing. A lookup that errors, THROWS (a rejected
- * promise, a client fault), or cannot be completed answers `null`, and both routes then
- * answer 503 `service_unavailable` rather than reduce an unfiltered set. Failing OPEN
- * (treating "unknown" as "no R1 sessions") would present an R1 sales role-play recommendation
- * as the candidate's latest PHONE assessment, on the very list and aggregate a recruiter acts
- * on (an R1 `reject` can feed a decision): a silent wrong answer. Failing closed costs
- * availability only while this one indexed read is failing, which is when the candidates
- * read beside it is failing too, so it adds no new outage class. The failure is logged with
- * a fixed category and an enumerated type only: never the driver message, a row or an id.
- * Express 4 does not catch a rejection from an async handler, so every failure mode of the
- * lookup is converted to `null` here instead of escaping as an unhandled rejection (which
- * would also leave the request hanging).
- */
-const R1_SESSION_PAGE_SIZE = 1000;
-const R1_SESSION_MAX_PAGES = 50;
-interface LatestAssessmentRow {
-  id?: string; // rubric filter (0183)
-  candidate_id: string;
-  session_id?: string | null;
-  overall_score: number | string | null;
-  recommendation: string | null;
-  created_at: string;
-}
-
-type R1LookupFailure = 'query_failed' | 'lookup_threw' | 'page_bound_exceeded';
-
-function logR1LookupFailure(errorType: R1LookupFailure): void {
-  candidateLogger.error('db_error', {
-    error_category: 'r1_session_exclusion_lookup',
-    error_type: errorType,
-  });
-}
-
-async function loadR1SessionIds(): Promise<Set<string> | null> {
-  try {
-    const ids = new Set<string>();
-    for (let page = 0; page < R1_SESSION_MAX_PAGES; page += 1) {
-      const from = page * R1_SESSION_PAGE_SIZE;
-      const { data, error } = await supabase
-        .from('call_sessions')
-        .select('id')
-        .not('interview_round_id', 'is', null)
-        .order('id', { ascending: true })
-        .range(from, from + R1_SESSION_PAGE_SIZE - 1);
-      // PostgREST answers `data: null` only together with an error, so the error is the one
-      // failure signal; an absent list is an empty page.
-      if (error) {
-        logR1LookupFailure('query_failed');
-        return null;
-      }
-      const rows = (Array.isArray(data) ? data : []) as Array<{ id: string }>;
-      for (const row of rows) ids.add(row.id);
-      if (rows.length < R1_SESSION_PAGE_SIZE) return ids;
-    }
-    // More R1 sessions than the bound: the set is incomplete, so it cannot be trusted.
-    logR1LookupFailure('page_bound_exceeded');
-    return null;
-  } catch {
-    // Deliberately not logging the thrown value: it can carry a driver message or a URL.
-    logR1LookupFailure('lookup_threw');
-    return null;
-  }
-}
-
-/** The phone assessments only, or `null` when the R1 session lookup could not be completed. */
-async function withoutR1Assessments(
-  rows: LatestAssessmentRow[] | null,
-): Promise<{ rows: LatestAssessmentRow[] | null } | null> {
-  if (!rows || rows.length === 0) return { rows };
-  const r1Sessions = await loadR1SessionIds();
-  if (r1Sessions === null) return null;
-  if (r1Sessions.size === 0) return { rows };
-  return { rows: rows.filter((row) => !row.session_id || !r1Sessions.has(row.session_id)) };
-}
-
 /**
  * Hard ceiling on candidate pages for one list or summary read: 50 pages of
  * POSTGREST_MAX_ROWS is 50,000 candidates. Beyond it the read reports an error
@@ -338,221 +264,10 @@ async function withoutR1Assessments(
  */
 const CANDIDATE_MAX_PAGES = 50;
 
-/**
- * Hard ceiling on assessment pages per batch of ID_BATCH_SIZE candidates:
- * 10 pages of POSTGREST_MAX_ROWS is 10,000 assessment rows, a hundred per
- * candidate. Revisions, rescores and R1 practice rounds add rows, so a batch
- * may pass one page; it may not pass this.
- */
-const ASSESSMENT_MAX_PAGES = 10;
-
-/** `query_failed` covers an error answer and a thrown client fault alike: readAllPages turns a throw into an error. */
-type AssessmentReadFailure = 'query_failed' | 'page_bound';
-
 /** The rows with each `id` once, keeping the first occurrence and the order. */
 function uniqueById<T extends { id: string }>(rows: readonly T[]): T[] {
   const seen = new Set<string>();
   return rows.filter((r) => (seen.has(r.id) ? false : (seen.add(r.id), true)));
-}
-
-function logAssessmentReadFailure(errorType: AssessmentReadFailure): void {
-  candidateLogger.error('db_error', {
-    error_category: 'candidate_assessments_read',
-    error_type: errorType,
-  });
-}
-
-/**
- * Every assessment row for these candidates, newest first per candidate, read
- * in batches of ID_BATCH_SIZE ids (lib/id-batches.ts says why).
- *
- * Each batch is paged past PostgREST's row cap (`created_at` DESC, `id`
- * breaking ties), so a batch with many revisions or R1 rounds is read in
- * full rather than truncated or refused.
- *
- * FAIL CLOSED, like the R1 lookup above. `null` when any batch errors, throws
- * or passes ASSESSMENT_MAX_PAGES, and both routes then answer 503. Never "no
- * assessments": before M026 one oversized read failed above about 390
- * candidates, the error was dropped, and the list and the dashboard showed
- * every candidate as never assessed, with HTTP 200. The first failure stops
- * new batches, so the 503 does not wait for every other batch to fail too.
- *
- * Each candidate's rows all come back in ONE batch, newest first, so
- * concatenating the batches keeps `latestAssessmentByCandidate`'s "first seen
- * is latest" rule true.
- */
-async function loadAssessmentRows(candidateIds: readonly string[]): Promise<LatestAssessmentRow[] | null> {
-  if (candidateIds.length === 0) return [];
-  try {
-    const batches = await mapChunks(
-      chunkIds(candidateIds),
-      async (chunk): Promise<LatestAssessmentRow[] | AssessmentReadFailure> => {
-        // `readAllPages` reads an absent list as an empty page: PostgREST
-        // answers `data: null` only together with an error, which is the one
-        // failure signal (as in the R1 lookup above).
-        const read = await readAllPages<LatestAssessmentRow>((from, to) => supabase
-          .from('assessments')
-          .select('id, candidate_id, session_id, overall_score, recommendation, created_at') // rubric filter (0183)
-          .in('candidate_id', chunk)
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: true })
-          .range(from, to), ASSESSMENT_MAX_PAGES);
-        if (read.ok) return read.rows;
-        return read.error instanceof Error && read.error.message === 'page_bound_exceeded' ? 'page_bound' : 'query_failed';
-      },
-      { stopWhen: (b) => typeof b === 'string' },
-    );
-    const failure = batches.find((b): b is AssessmentReadFailure => typeof b === 'string');
-    if (failure) {
-      logAssessmentReadFailure(failure);
-      return null;
-    }
-    return (batches as LatestAssessmentRow[][]).flat();
-  } catch {
-    // Unreachable today (readAllPages never rejects); kept so a future change
-    // cannot turn a throw into a hung request. The thrown value is never logged:
-    // it can carry a driver message or a URL.
-    logAssessmentReadFailure('query_failed');
-    return null;
-  }
-}
-
-/**
- * Reduce an assessments result set (ordered created_at DESC per candidate) to
- * the latest assessment per candidate. Single pass, no N+1 — the caller reads
- * the candidate set's assessments in id batches (`loadAssessmentRows`).
- */
-function latestAssessmentByCandidate(
-  rows: Array<{
-    id?: string; // rubric filter (0183)
-    candidate_id: string;
-    session_id?: string | null;
-    overall_score: number | string | null;
-    recommendation: string | null;
-    created_at: string;
-  }> | null,
-): Map<string, LatestAssessment> {
-  const map = new Map<string, LatestAssessment>();
-  for (const row of rows ?? []) {
-    if (map.has(row.candidate_id)) continue; // first seen = latest (DESC order)
-    const score =
-      row.overall_score == null || Number.isNaN(Number(row.overall_score))
-        ? null
-        : Number(row.overall_score);
-    const rec = RECOMMENDATIONS.includes(row.recommendation as Recommendation)
-      ? (row.recommendation as Recommendation)
-      : null;
-    map.set(row.candidate_id, {
-      overall_score: score,
-      recommendation: rec,
-      session_id: typeof row.session_id === 'string' && row.session_id !== '' ? row.session_id : null,
-      assessment_id: typeof row.id === 'string' && row.id !== '' ? row.id : null, // rubric filter (0183)
-    });
-  }
-  return map;
-}
-
-/**
- * Rubric filter (0183): the ratings of each candidate's LATEST phone assessment (the one the row's
- * recommendation comes from), keyed by candidate id; null when the read failed (lib/candidate-rubric).
- */
-async function loadListRubrics(
-  latest: ReadonlyMap<string, LatestAssessment>,
-  rows: ReadonlyArray<{ id: string; decision_use_blocked_at: string | null }>,
-): Promise<Map<string, CandidateRubric> | null> {
-  // A candidate under a decision-use block shows no rubric, so its ratings are not even read.
-  const blocked = new Set(rows.filter((row) => row.decision_use_blocked_at != null).map((row) => row.id));
-  const ids = [...latest.entries()]
-    .filter(([candidateId]) => !blocked.has(candidateId))
-    .map(([, la]) => la.assessment_id)
-    .filter((id): id is string => id !== null);
-  const byAssessment = await loadAssessmentRubrics(supabase as unknown as RubricRpcClient, ids);
-  if (byAssessment === null) return null;
-  const byCandidate = new Map<string, CandidateRubric>();
-  for (const [candidateId, la] of latest) {
-    const rubric = la.assessment_id ? byAssessment.get(la.assessment_id) : undefined;
-    if (rubric) byCandidate.set(candidateId, rubric);
-  }
-  return byCandidate;
-}
-
-/**
- * A list row's `rubric`: on every row (null when its latest phone assessment has no four-level role
- * scorecard, or a decision-use block hides its recommendation) or, when the read failed, on none,
- * so the page can tell "unrated" from "unknown" and hide the filter instead of showing zeros.
- */
-function rubricFields(
-  rubrics: ReadonlyMap<string, CandidateRubric> | null,
-  candidateId: string,
-  blocked: boolean,
-): { rubric?: CandidateRubric | null } {
-  if (rubrics === null) return {};
-  return { rubric: blocked ? null : rubrics.get(candidateId) ?? null };
-}
-
-/**
- * The ONE sanitized resume-review enum a candidate row may carry.
- *
- * `null` for every non-Ashby candidate, and for an Ashby candidate whose
- * ingestion row cannot be read. Nothing else about the integration crosses
- * this boundary: no application link id, no external Ashby id, no file handle,
- * no `failed_reason` text, no attempt counter.
- */
-export type ResumeReview = 'ready' | 'processing' | 'needs_review' | 'cancelled';
-
-/**
- * Project a durable 0029 ingestion state onto that enum.
- *
- * `failed_review` becomes `needs_review` deliberately: the list says a HUMAN
- * needs to look, and says nothing whatsoever about why. The nine parse causes,
- * the scan verdicts and the guard rejections are all operator information and
- * live in Mission Control, which is admin-gated; a recruiter list is not the
- * place to disclose that a particular document was rejected by a malware
- * scanner.
- *
- * An unknown state maps to null rather than being guessed at.
- */
-export function projectResumeReview(state: unknown): ResumeReview | null {
-  switch (state) {
-    case 'ready': return 'ready';
-    case 'cancelled': return 'cancelled';
-    case 'failed_review': return 'needs_review';
-    case 'queued':
-    case 'fetching':
-    case 'scanning':
-    case 'extracting':
-    case 'structuring':
-      return 'processing';
-    default: return null;
-  }
-}
-
-/**
- * M017 (ADR-0018): how a candidate entered screening. The two screening
- * intakes of the Ashby link's `intake_type` CHECK (0130); `phone_parsing` is
- * an application with no resume, whose name and number came from Ashby
- * itself. An `r1_public_booking` link (0144) reads as null.
- */
-export type IntakeType = AshbyScreeningIntakeType;
-
-/**
- * M017 Addendum A: the ONE intake rule, shared by the list and the detail.
- *   - The candidate has an Ashby link: the NEWEST link's value decides (null
- *     when it holds anything outside the CHECK).
- *   - No Ashby link, but a resume on file (`resume_id`, a dashboard upload):
- *     `resume_parsing`.
- *   - Otherwise null: legacy rendering, no badge.
- *
- * `newestLink` null must mean "read in full, and there is none". A caller
- * whose links read failed or was truncated reports null instead, so an
- * unreadable link is never guessed into `resume_parsing` from `resume_id`.
- */
-export function resolveIntakeType(
-  newestLink: { intakeType: IntakeType | null } | null,
-  resumeId: unknown,
-): IntakeType | null {
-  if (newestLink) return newestLink.intakeType;
-  return typeof resumeId === 'string' && resumeId.length > 0 ? 'resume_parsing' : null;
 }
 
 /**
@@ -590,115 +305,35 @@ export async function loadCandidateIntakeType(
   }
 }
 
-interface RawLinkRow {
-  candidate_id?: unknown;
-  updated_at?: unknown;
-  job_mapping_id?: unknown;
-  intake_type?: unknown;
-  ashby_resume_ingestions?: Array<{ state?: unknown }> | { state?: unknown } | null;
-}
-
-/** What the list reads off a candidate's newest Ashby link. */
-interface LinkFacts {
-  resumeReview: ResumeReview | null;
-  intakeType: IntakeType | null;
-}
+/** The columns the list reads off `candidates`: each row is answered as read, less two fields. */
+export const LIST_CANDIDATE_COLUMNS =
+  'id,name,email,phone_e164,phone_valid,skills,experience_years,status,role_id,created_at,decision_use_blocked_at,resume_id';
 
 /**
- * Reduce link rows (ordered `updated_at` DESC) to one resume-review value and
- * one intake type per candidate — first seen wins, the same idiom
- * `latestAssessmentByCandidate` uses. A candidate holding more than one Ashby
- * application reports its most recently updated one rather than a list the
- * list view cannot disambiguate.
+ * The list's enrichment of rows already read and authorized: exactly what
+ * `GET /api/candidates` answers for them, for this role. `ok: false` is the
+ * list's 503 (the assessments or the R1 exclusion could not be read: never a
+ * list of candidates who all look unassessed). Every other read degrades as
+ * the list always has. Exported for the read model's complete comparison
+ * (lib/candidate-facts/compare-all.ts), which checks the stored facts against
+ * this, the code the list itself runs.
  *
- * Phone parsing has no resume to review, so its `resume_review` is null. Its
- * link keeps a harmless `queued` ingestion row (M017 §1.2) that must not read
- * as "processing", and a resume that fell back to phone parsing (Addendum B3)
- * stops reading as "needs review".
+ * The caller must pass ONLY rows it has already authorized: the reads below are
+ * keyed by these ids and add no scope of their own.
  */
-function resumeReviewByCandidate(rows: RawLinkRow[] | null): Map<string, LinkFacts> {
-  const map = new Map<string, LinkFacts>();
-  for (const row of rows ?? []) {
-    const id = row.candidate_id;
-    if (typeof id !== 'string' || map.has(id)) continue;
-    const intakeType = projectIntakeType(row.intake_type);
-    const embedded = row.ashby_resume_ingestions;
-    const ingestion = Array.isArray(embedded) ? embedded[0] : embedded ?? undefined;
-    map.set(id, {
-      resumeReview: intakeType === 'phone_parsing' ? null : projectResumeReview(ingestion?.state),
-      intakeType,
-    });
-  }
-  return map;
-}
-
-/** The Ashby job state the list reports per candidate (`ashby_job_mappings.status`). */
-export type AshbyJobStatus = 'enabled' | 'paused' | 'drift';
-
-/** Mapping ids per `ashby_job_mappings` read on the list route. */
-const JOB_MAPPING_BATCH = 100;
-
-/** PostgREST caps a response at 1,000 rows; the links read pages through it. */
-const LINK_PAGE_SIZE = POSTGREST_MAX_ROWS;
-/** Hard ceiling on link pages per batch of candidate ids (10,000 links). */
-const LINK_MAX_PAGES = 10;
-
-/**
- * The job-mapping id of each candidate's MOST RECENT application link (rows
- * arrive `updated_at` DESC, first seen wins — the same rule as resume_review).
- */
-function jobMappingByCandidate(rows: RawLinkRow[] | null): Map<string, string> {
-  const map = new Map<string, string>();
-  const seen = new Set<string>();
-  for (const row of rows ?? []) {
-    const id = row.candidate_id;
-    if (typeof id !== 'string' || seen.has(id)) continue;
-    // The NEWEST link decides, whatever its mapping: a null job_mapping_id
-    // (mapping deleted, FK ON DELETE SET NULL) must not fall through to an
-    // older link's mapping.
-    seen.add(id);
-    if (typeof row.job_mapping_id === 'string') map.set(id, row.job_mapping_id);
-  }
-  return map;
-}
-
-// List candidates (optionally by role) — viewer and above.
-// Interviewer sees only own records; admin/viewer see all. Each row is
-// enriched with the latest assessment recommendation + score (nullable),
-// suppressed to null while the candidate is under a decision-use block.
-candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQuerySchema), async (req, res, next) => {
-  // Paged past PostgREST's row cap, which would otherwise drop every candidate
-  // past the newest 1000 without an error. `id` breaks created_at ties so the
-  // pages neither overlap nor skip.
-  const page = await readAllPages<Record<string, unknown> & {
-    id: string;
-    decision_use_blocked_at: string | null;
-  }>((from, to) => {
-    let q = supabase
-      .from('candidates')
-      .select(
-        'id,name,email,phone_e164,phone_valid,skills,experience_years,status,role_id,created_at,decision_use_blocked_at,resume_id',
-      )
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: true });
-    if (req.query.role_id) q = q.eq('role_id', req.query.role_id as string);
-    if (req.authUser?.appRole === 'interviewer') q = q.eq('owner_id', req.authUser.id);
-    return q.range(from, to);
-  }, CANDIDATE_MAX_PAGES);
-  if (!page.ok) return next(page.error);
-  // Pages are separate requests, so a candidate created between two of them
-  // shifts the newest-first order by one and repeats a row. Keep the first copy.
-  const rows = uniqueById(page.rows);
-
+export async function enrichCandidateListRows(
+  rows: ListCandidateRow[],
+  role: string | null | undefined,
+): Promise<{ ok: true; rows: CandidateListRow[] } | { ok: false }> {
   // The latest assessment per candidate, read in id batches. A failed read is
   // a 503, never a list of candidates who all look unassessed.
   let latest = new Map<string, LatestAssessment>();
   const ids = rows.map((r) => r.id);
   if (ids.length > 0) {
     const assessments = await loadAssessmentRows(ids);
-    if (assessments === null) return res.status(503).json({ error: 'service_unavailable' });
+    if (assessments === null) return { ok: false };
     const phoneOnly = await withoutR1Assessments(assessments);
-    if (phoneOnly === null) return res.status(503).json({ error: 'service_unavailable' });
+    if (phoneOnly === null) return { ok: false };
     latest = latestAssessmentByCandidate(phoneOnly.rows);
   }
 
@@ -709,93 +344,10 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // A failure here degrades to `null` rather than failing the list: the
   // resume-review column is strictly additive diagnostic information, and the
   // candidate list must not stop working because the Ashby tables are
-  // unavailable. The intake type (M017) rides on the same read and degrades
-  // the same way.
-  let linkFacts = new Map<string, LinkFacts>();
-  // True only when the links read finished, untruncated and without error.
-  // Only then does a candidate missing from it truly have no Ashby link, so
-  // only then may `resume_id` stand in for one (the dashboard-upload rule).
-  let linksComplete = false;
-  // Per-candidate Ashby job status: the status of the NON-archived
-  // `ashby_job_mappings` row the candidate's application link points at, or
-  // null (no link / archived / missing / unreadable). Same additive contract
-  // as resume_review: a failure degrades to null, never fails the list.
-  const jobStatus = new Map<string, AshbyJobStatus>();
-  // The id of that same mapping (`ashby_job_mappings.id`, never the Ashby
-  // `external_job_id`), set for exactly the candidates `jobStatus` holds a
-  // status for, so the two fields always agree: the Candidates page filters by
-  // Ashby job on it client-side. It falls out of the mappings read above; no
-  // extra query.
-  const jobId = new Map<string, string>();
-  // False when the per-candidate status could not be computed completely (a
-  // failed or truncated links/mappings read). The field is then OMITTED from
-  // every row so the web falls back to the role-level rule instead of showing
-  // confidently wrong Active/Paused counts.
-  let jobStatusKnown = false;
-  const loadResumeReview = async (): Promise<void> => {
-    if (ids.length === 0) return;
-    try {
-      // One read per batch of candidate ids, each paged so the PostgREST row
-      // cap cannot silently truncate it. A candidate's links all land in one
-      // batch, still `updated_at` DESC, so "first seen is newest" holds after
-      // the batches are concatenated.
-      const perBatch = await mapChunks(chunkIds(ids), async (chunk) => {
-        const got: RawLinkRow[] = [];
-        for (let page = 0; page < LINK_MAX_PAGES; page += 1) {
-          const from = page * LINK_PAGE_SIZE;
-          const { data: batch, error: linkErr } = await supabase
-            .from('ashby_application_links')
-            .select('candidate_id, updated_at, job_mapping_id, intake_type, ashby_resume_ingestions ( state )')
-            .eq('provider', 'ashby')
-            .in('candidate_id', chunk)
-            .order('updated_at', { ascending: false })
-            .order('candidate_id', { ascending: true })
-            .limit(1, { foreignTable: 'ashby_resume_ingestions' })
-            .range(from, from + LINK_PAGE_SIZE - 1);
-          if (linkErr) return { rows: got, failed: true, complete: false };
-          const rowsOnPage = (batch ?? []) as RawLinkRow[];
-          got.push(...rowsOnPage);
-          if (rowsOnPage.length < LINK_PAGE_SIZE) return { rows: got, failed: false, complete: true };
-        }
-        return { rows: got, failed: false, complete: false };
-      }, { stopWhen: (b) => b.failed });
-      // The first failed batch stopped new ones (stopWhen): the read is
-      // additive, so waiting for every other batch's retries buys nothing.
-      // Unstarted slots are `undefined` and count as failed here.
-      const links = perBatch.flatMap((b) => b?.rows ?? []);
-      const linkFailed = perBatch.some((b) => !b || b.failed);
-      const complete = perBatch.every((b) => b?.complete === true);
-      if (linkFailed && links.length === 0) return;
-      linkFacts = resumeReviewByCandidate(links);
-      if (linkFailed || !complete) return;
-      linksComplete = true;
-      const byCandidate = jobMappingByCandidate(links);
-      const mappingIds = [...new Set(byCandidate.values())];
-      const statusByMapping = new Map<string, AshbyJobStatus>();
-      for (let start = 0; start < mappingIds.length; start += JOB_MAPPING_BATCH) {
-        const { data: mappings, error: mappingErr } = await supabase
-          .from('ashby_job_mappings')
-          .select('id, status')
-          .is('archived_at', null)
-          .in('id', mappingIds.slice(start, start + JOB_MAPPING_BATCH));
-        if (mappingErr) return;
-        for (const m of (mappings ?? []) as Array<{ id?: unknown; status?: unknown }>) {
-          if (typeof m.id !== 'string') continue;
-          if (m.status === 'enabled' || m.status === 'paused' || m.status === 'drift') {
-            statusByMapping.set(m.id, m.status);
-          }
-        }
-      }
-      for (const [candidateId, mappingId] of byCandidate) {
-        const status = statusByMapping.get(mappingId);
-        if (status) {
-          jobStatus.set(candidateId, status);
-          jobId.set(candidateId, mappingId);
-        }
-      }
-      jobStatusKnown = true;
-    } catch { /* additive only — never fails the list */ }
-  };
+  // unavailable. The intake type (M017) and the Ashby job state ride on the
+  // same read and degrade the same way (lib/candidate-list-enrichment.ts,
+  // `loadLinkFacts`, holds the reads and says how each one degrades).
+  const loadResumeReview = (): Promise<ListLinkFacts> => loadLinkFacts(ids);
 
   // Phone progress (dial count, latest engagement state, allowlisted reason,
   // last dial), alongside the links read. One query per 100 ids, over the
@@ -810,13 +362,40 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // so the web shows no review filter rather than a list where everything looks unreviewed.
   const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
   // rubric filter (0183): `rubrics` rides on the same round trip.
-  const [, phoneProgress, reviewMarks, rubrics] = await Promise.all([
+  const [links, phoneProgress, reviewMarks, rubrics] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
     loadListRubrics(latest, rows), // rubric filter (0183)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
+
+  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics }; // rubric filter (0183): rubrics
+  return { ok: true, rows: rows.map((row) => buildCandidateListRow(row, enrichment, role)) };
+}
+
+// List candidates (optionally by role) — viewer and above.
+// Interviewer sees only own records; admin/viewer see all. Each row is
+// enriched with the latest assessment recommendation + score (nullable),
+// suppressed to null while the candidate is under a decision-use block.
+candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQuerySchema), async (req, res, next) => {
+  // Paged past PostgREST's row cap, which would otherwise drop every candidate
+  // past the newest 1000 without an error. `id` breaks created_at ties so the
+  // pages neither overlap nor skip.
+  const page = await readAllPages<ListCandidateRow>((from, to) => {
+    let q = supabase
+      .from('candidates')
+      .select(LIST_CANDIDATE_COLUMNS)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true });
+    if (req.query.role_id) q = q.eq('role_id', req.query.role_id as string);
+    if (req.authUser?.appRole === 'interviewer') q = q.eq('owner_id', req.authUser.id);
+    return q.range(from, to);
+  }, CANDIDATE_MAX_PAGES);
+  if (!page.ok) return next(page.error);
+  // Pages are separate requests, so a candidate created between two of them
+  // shifts the newest-first order by one and repeats a row. Keep the first copy.
+  const rows = uniqueById(page.rows);
 
   // The role this list is being rendered for. `phone_e164` is admin-only —
   // see `redactCandidatePhone`. This endpoint has always SELECTED the column;
@@ -825,46 +404,15 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // show. The boolean `phone_valid` is deliberately left visible to everyone.
   const role = req.authUser?.appRole;
 
-  const enriched = rows.map((row) => {
-    // Strip the internal block field; it drives suppression only. `resume_id`
-    // drives the intake rule only and is not part of the list row.
-    const { decision_use_blocked_at, resume_id, ...pub } = redactCandidatePhone(row, role);
-    const blocked = decision_use_blocked_at != null;
-    const la = latest.get(row.id);
-    const link = linkFacts.get(row.id);
-    return {
-      ...pub,
-      latest_recommendation: blocked ? null : la?.recommendation ?? null,
-      latest_score: blocked ? null : la?.overall_score ?? null,
-      // Nullable by design, and truthfully so: a PII-minimal shell created at
-      // import has null `name`/`email` and this is the only field that says
-      // anything about it at all. Null for phone parsing: no resume exists.
-      resume_review: link?.resumeReview ?? null,
-      // resume_parsing | phone_parsing (M017 Addendum A); null = no badge.
-      // Null, never guessed, for a candidate the links read did not reach.
-      intake_type: link || linksComplete ? resolveIntakeType(link ?? null, resume_id) : null,
-      // enabled (Live) | paused | drift (Out of sync) of the Ashby job this
-      // candidate applied through; null when there is none to report.
-      // Omitted entirely (not null) when the status could not be computed.
-      // ashby_job_id: that same mapping's id, under exactly the same contract
-      // (present on every row or on none; null when ashby_job_status is null).
-      ...(jobStatusKnown || ids.length === 0
-        ? { ashby_job_status: jobStatus.get(row.id) ?? null, ashby_job_id: jobId.get(row.id) ?? null }
-        : {}),
-      // dial_count / phone_state / phone_state_reason / last_dialed_at.
-      // null dial_count = unknown; 0 = never dialled. The reason is
-      // interviewer+ only (same floor as /:id/phone-cycles).
-      ...phoneProgressFields(phoneProgress, row.id, role),
-      // review_state: reviewed | not_reviewed | null (nothing to review yet, or an appeal blocks decision
-      // use), with who and when. Present on every row or on none.
-      ...(reviewMarks
-        ? phoneReviewState({ blocked, latestSessionId: la?.session_id, marks: reviewMarks })
-        : {}),
-      ...rubricFields(rubrics, row.id, blocked), // rubric filter (0183)
-    };
-  });
+  const result = await enrichCandidateListRows(rows, role);
+  if (!result.ok) return res.status(503).json({ error: 'service_unavailable' });
+  const enriched = result.rows;
 
   res.json(enriched);
+  // M045 S9 shadow mode: with CANDIDATE_LIST_MODE=shadow, a sample of these answers is compared with
+  // the stored read model AFTER the answer has gone out (counts only are logged). With the switch at
+  // its default this returns at once and reads nothing.
+  scheduleCandidateFactsShadow(enriched, role);
 });
 
 // Aggregate pipeline assessment metrics — viewer and above, owner-scoped for

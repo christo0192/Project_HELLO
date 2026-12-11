@@ -42,6 +42,7 @@ import {
   r1RoundFinished,
   type ReviewMark,
 } from '../lib/review-marks.js';
+import { markCandidateFactsDirty } from '../lib/candidate-facts/mark.js';
 
 export { r1RoundFinished };
 
@@ -160,6 +161,9 @@ reviewMarksRouter.put('/phone/:sessionId', requireInterviewer, async (req, res, 
       .upsert({ session_id: sessionId, candidate_id: target.candidateId, reviewed_by: actor.id }, { onConflict: 'session_id', ignoreDuplicates: true })
       .select(PHONE_COLUMNS);
     if (written.error) return unavailable(res);
+    // M045 S9: phone_review_marks carries no trigger (0171), so the list read model is told here,
+    // after the write and again after the audit (or its undo). Fire and forget; off in legacy mode.
+    markCandidateFactsDirty([target.candidateId]);
     const insertedRow = Array.isArray(written.data) ? (written.data[0] as Row | undefined) : undefined;
     let mark: ReviewMark | null = markOf(insertedRow);
     if (!mark) {
@@ -169,8 +173,12 @@ reviewMarksRouter.put('/phone/:sessionId', requireInterviewer, async (req, res, 
     }
     if (!mark) return unavailable(res);
     if (insertedRow) {
-      await auditOrUndo(req, 'resource.update', { resource: 'phone_review_mark', action: 'mark', session_id: sessionId, candidate_id: target.candidateId },
-        () => supabase.from(PHONE_REVIEW_MARKS).delete().eq('session_id', sessionId).eq('reviewed_by', actor.id).eq('reviewed_at', insertedRow.reviewed_at as string));
+      try {
+        await auditOrUndo(req, 'resource.update', { resource: 'phone_review_mark', action: 'mark', session_id: sessionId, candidate_id: target.candidateId },
+          () => supabase.from(PHONE_REVIEW_MARKS).delete().eq('session_id', sessionId).eq('reviewed_by', actor.id).eq('reviewed_at', insertedRow.reviewed_at as string));
+      } finally {
+        markCandidateFactsDirty([target.candidateId]);
+      }
     }
     res.json({ review_mark: mark });
   } catch (error) {
@@ -200,10 +208,16 @@ reviewMarksRouter.delete('/phone/:sessionId', requireInterviewer, async (req, re
       .eq('session_id', sessionId)
       .select(PHONE_COLUMNS);
     if (deleteError) return unavailable(res);
+    // M045 S9: as on the mark above (no trigger on phone_review_marks, 0171).
+    markCandidateFactsDirty([candidateId]);
     const removedRow = Array.isArray(removed) ? (removed[0] as Row | undefined) : undefined;
     if (removedRow) {
-      await auditOrUndo(req, 'resource.delete', { resource: 'phone_review_mark', action: 'undo', session_id: sessionId, candidate_id: candidateId },
-        () => supabase.from(PHONE_REVIEW_MARKS).upsert(removedRow, { onConflict: 'session_id', ignoreDuplicates: true }));
+      try {
+        await auditOrUndo(req, 'resource.delete', { resource: 'phone_review_mark', action: 'undo', session_id: sessionId, candidate_id: candidateId },
+          () => supabase.from(PHONE_REVIEW_MARKS).upsert(removedRow, { onConflict: 'session_id', ignoreDuplicates: true }));
+      } finally {
+        markCandidateFactsDirty([candidateId]);
+      }
     }
     res.json({ review_mark: null });
   } catch (error) {
