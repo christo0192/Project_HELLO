@@ -358,11 +358,13 @@ describe('R1 recruiter routes', () => {
       expect(entry?.metadata).toEqual({ resource: 'r1_settings', integrity_rules: 'faces_multiple' });
     });
 
+    // Ruling R11 (M044 S03): the refusal names the path of the field at fault.
     it.each([
-      [{ made_up: rule() }, 'integrity_rules'],
-      [{ faces_multiple: { ...rule(), cooldown_s: 3601 } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { ...rule(), extra: true } }, 'integrity_rules.faces_multiple'],
-      [{ faces_multiple: { enabled: false } }, 'integrity_rules.faces_multiple'],
+      [{ made_up: rule() }, 'integrity_rules.made_up'],
+      [{ faces_multiple: { ...rule(), cooldown_s: 3601 } }, 'integrity_rules.faces_multiple.cooldown_s'],
+      [{ faces_multiple: { ...rule(), extra: true } }, 'integrity_rules.faces_multiple.extra'],
+      [{ faces_multiple: { enabled: false } }, 'integrity_rules.faces_multiple.engine'],
+      [{ faces_multiple: { ...rule(), thresholds: { ...rule().thresholds, min_conf: 2 } } }, 'integrity_rules.faces_multiple.thresholds.min_conf'],
       [[], 'integrity_rules'],
     ])('PUT refuses %j with 400 and writes nothing', async (value, field) => {
       const tables = baseTables();

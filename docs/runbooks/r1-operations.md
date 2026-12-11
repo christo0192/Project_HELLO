@@ -5256,7 +5256,8 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   enabled with action "record and speak" (by default only `face_absent` and `faces_multiple`); never
   `candidate_unclear`; never `participant_joined` / `other_participant_speech` about the Meet host; the
   booking `in_call` with this attempt; the episode has lasted `speak_after_s` (an open flag that has not
-  is left undecided and is not asked later in this slice; every default is 0); not stale (a complete
+  is left undecided and an `integrity_recheck` job on the `r1-meet` lane asks it the moment the time is
+  up, a no-op if it ended or was decided by then: M044 S03, ruling R17; every default is 0); not stale (a complete
   flag that ended over 120 s ago, or an open one that started over 30 minutes ago); under
   `max_per_interview` and past `cooldown_s` for the rule (the four same-person rules share one count,
   at most one), counted in the database so two flags at once cannot both pass. The push is the
@@ -5295,11 +5296,88 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   ```
 
   `lexy` words: `none` (not asked), `asked`, `log_only` (observe), `push_failed`, `stale`, `capped`.
-  Reviews (`r1_integrity_reviews`) are append-only; the latest per flag wins (the staff routes come
-  in a later slice).
-- **Not in this slice**: the bot request's websocket and the pre-wake, the staff review routes, the
-  post-call pass and its jobs (a post-call flag is refused with 409 `unknown_job` until then), the
-  recording lane's compose, pinning.
+  Reviews (`r1_integrity_reviews`) are append-only; the latest per flag wins (the staff routes:
+  "Meet integrity watcher: the bot stream, the pre-wake and the staff routes" below).
+- **Not in this slice**: the post-call pass and its jobs (a post-call flag is refused with 409
+  `unknown_job` until then), the recording lane's compose, pinning.
+
+### Meet integrity watcher: the bot stream, the pre-wake and the staff routes (migration 0175, M044 S03, dark)
+
+Everything here is OFF while `R1_MEET_INTEGRITY` is off (the default): the bot body, the jobs and the
+staff reads are then exactly as before this slice. Nothing here changes a status, a score or a verdict.
+
+- **Settings on the API** (Fly settings; the secret only through `fly secrets set` in the owner's own
+  terminal, never in a file):
+
+  | Name | Value |
+  |---|---|
+  | `R1_WATCH_URL` | The watcher app's base URL, e.g. `https://project-hello-r1-watch.fly.dev`: https only, no credentials, no path beyond `/`, no query or fragment. Not secret. Unset = no bot streams to the watcher. Malformed = no stream, alert `r1_watch_url_invalid` (`error_type` `invalid`; `unset` when integrity is on but it is missing). |
+  | `R1_WATCH_MACHINE_IDS` | Comma list of the watcher's Fly machine ids (`fly machines list -a project-hello-r1-watch`). Not secret. Unset = the pre-wake calls the base URL once and Fly's proxy picks a machine. One malformed id = the pre-wake records `failed` / `not_configured`. |
+  | `R1_WATCH_INBOUND_SECRET` | Secret, 32+ characters, the same value on the watcher: the API's bearer to the watcher's `/v1/wake` and `/v1/ready`. Unset or short = the pre-wake records `failed` / `not_configured` with the alert. |
+
+- **How the bot request changes** (read when a bot is CREATED; a bot streams or not for good). When the
+  booking's effective mode is not off (`staff` = staff-trial bookings only) AND `R1_WATCH_URL` is valid,
+  the Recall create body also carries `audio_separate_raw: {}`, `video_separate_h264: {}` (only with the
+  candidate video source: `R1_MEET_VIDEO_SOURCE` and video on), and a second realtime endpoint, a
+  websocket to `wss://<watcher host>/v1/recall/<booking id>/` with the events
+  `video_separate_h264.data` (candidate source only), `audio_separate_raw.data`,
+  `participant_events.join`, `participant_events.leave`, `participant_events.screenshare_on`,
+  `participant_events.screenshare_off`. Our webhook endpoint is unchanged and stays first.
+  - **Refused**: a body Recall refuses for its body (400, or a permanent 4xx other than 401/402/403/404/
+    405/409/429) is sent again at once as TODAY'S exact body (video on or off as the switch says, no
+    integrity fields, no candidate layout) under its own Idempotency-Key `<key>-base`, with ONE alert
+    `r1_meet_integrity_create_rejected`; with video on and that refused too, the existing no-video
+    `<key>-nv`. The interview is never lost. A transient answer (429, 5xx, timeout) keeps today's
+    handling and is retried WITH the stream.
+  - **Recorded truthfully** before the attach: `screening_v2.r1_integrity_bots` (one row per bot
+    created while integrity was asked for): `watch_stream` (Recall took the integrity body), `watch_video`
+    (with the candidate's live video). A bot created with integrity off has no row. It lives in its own
+    table so the booking row and `r1_meet_set_bot` are untouched.
+- **The pre-wake** (`integrity_prewake` job on the `r1-meet` lane): queued for a streaming bot to run
+  4 minutes before it joins (`join`; at once when that is past), and again (`live`) when the bot starts
+  joining or recording without a recorded successful wake (at most 3 runs a bot; a `running` record older
+  than 10 minutes counts as dead). A run sends `POST /v1/wake` then `GET /v1/ready` to each machine
+  (`fly-force-instance-id`) with the bearer, each call 5 s at most, no redirects, and asks again every
+  10 s for up to 120 s. Every machine ready = `ok` (final). Otherwise `failed` with a reason
+  (`not_ready`, `partial` = some machines ready, `unreachable`, `not_configured`) and ONE alert
+  `r1_integrity_watcher_not_ready` (`error_type` = the reason). It never blocks, moves or fails the
+  interview; the staff Integrity tab shows it as `prewake` (ok | failed | none). Read it:
+
+  ```sql
+  select b.recall_bot_id, b.watch_stream, b.watch_video, b.prewake, b.prewake_reason, b.prewake_runs,
+         b.prewake_machines, b.prewake_ready, b.prewake_at
+    from screening_v2.r1_integrity_bots b where b.booking_id = '<booking>' order by b.created_at desc;
+  ```
+- **Staff routes** (recruiter auth, viewer and above; NEVER on the shared-viewer allow-list: a shared
+  viewer gets 403 before them; `Cache-Control: no-store`):
+  - `GET /api/interview-rounds/:id/integrity`: the round's observations as the Integrity tab reads them
+    (contracts 9.1). Same read rule as the R1 review (admin and viewer any round, an interviewer only a
+    candidate they own); anyone else gets 404. `can_review` = admin or the owning interviewer. Rules whose
+    setting `visible_to_reviewers` is false are left out; `calibrating` comes from the rule's setting;
+    `offset_ms` is placed on the recording the Recording tab plays (the Meet video's start when it is
+    ready, else the audio's; with no stored start, from the first timed turn, `offset_estimated` true);
+    `phase` comes from the transcript turn at the flag, and head, eye and lip flags in the transition
+    phase are `excluded`; `health` sums the watched time across socket epochs and takes the latest
+    status. An attempt whose consent was withdrawn is left out. Audited `resource.read`.
+  - `GET …/integrity/flags/:flagId/frames/:n` (n 1..3): a signed GET of one verified evidence still,
+    valid 300 s. Audited `recording.download` (never the URL or the key).
+  - `POST …/integrity/flags/:flagId/review` (interviewer and above, owner or admin):
+    `{"decision":"no_concern|concern|unclear","note":"<0..1000 characters>"}`. Append-only; the latest
+    wins. Audited `resource.create` with the decision only, never the note.
+  - While `R1_MEET_INTEGRITY` is off nothing of integrity is read: the read answers `attempts: []`
+    (the tab is hidden), the still and the review answer 404. Turning the switch back on shows the
+    stored rows again.
+- **Admin rule settings**: a refused `PUT /api/admin/r1/settings` with `integrity_rules` names the path
+  at fault in `field` (ruling R11), e.g. `integrity_rules.face_absent.thresholds.absent_s`.
+- **Alerts** (closed words only): `r1_watch_url_invalid` (`unset` | `invalid`),
+  `r1_meet_integrity_create_rejected`, `r1_meet_integrity_unwired` (a wiring bug: no stream asked for),
+  `r1_integrity_watcher_not_ready` (`not_ready` | `partial` | `unreachable` | `not_configured`),
+  `r1_integrity_prewake_enqueue_failed` (`join` | `live`), `r1_integrity_recheck_enqueue_failed`,
+  `r1_integrity_staff_error` (a staff read failed: 503).
+- **Kill switches, in order of reach**: `R1_MEET_INTEGRITY=off` (everything above, at once, for new
+  bots and every read; a bot already created keeps streaming to the watcher until its call ends, and the
+  watcher's routes then answer 404); unset `R1_WATCH_URL` (new bots stop streaming; integrity rows and
+  reads stay); `R1_MEET_INTEGRITY=staff` (only staff-trial bookings).
 
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 

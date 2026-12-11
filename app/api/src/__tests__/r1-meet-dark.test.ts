@@ -268,6 +268,8 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'app/api/src/routes/r1-integrity.ts': [
     'app/api/src/lib/r1/meet/event-handler.js',
     'app/api/src/lib/r1/meet/integrity/ask.js',
+    // M044 S03: the delayed ask re-check (ruling R17), planned onto the r1-meet queue.
+    'app/api/src/lib/r1/meet/integrity/recheck.js',
     'app/api/src/lib/r1/meet/integrity/rules.js',
     'app/api/src/lib/r1/meet/integrity/store.js',
     'app/api/src/lib/r1/meet/integrity/switch.js',
@@ -275,6 +277,14 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/media-ports.js',
     'app/api/src/lib/r1/meet/profiles.js',
     'app/api/src/lib/r1/meet/runtime-store.js',
+  ],
+  // M044 S03: the staff routes of the integrity observations (viewer+ read, the evidence still, the
+  // interviewer+ decision; never on the shared-viewer allow-list). With R1_MEET_INTEGRITY off nothing of
+  // integrity is read (r1-integrity-staff.test.ts).
+  'app/api/src/routes/r1-integrity-staff.ts': [
+    'app/api/src/lib/r1/meet/integrity/rules.js',
+    'app/api/src/lib/r1/meet/integrity/staff-store.js',
+    'app/api/src/lib/r1/meet/integrity/staff.js',
   ],
   // M035 S03: the owner-run OAuth consent helper (local, never in CI or the API process).
   'app/api/scripts/m035-google-oauth-consent.ts': [
@@ -381,6 +391,7 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/src/routes/r1-book.ts',
       'app/api/src/routes/r1-candidate.ts',
       // M044 S02: the integrity routes (404 while R1_MEET_INTEGRITY is off).
+      'app/api/src/routes/r1-integrity-staff.ts',
       'app/api/src/routes/r1-integrity.ts',
       'app/api/src/routes/r1-meet-bookings.ts',
       'app/api/src/routes/r1.ts',

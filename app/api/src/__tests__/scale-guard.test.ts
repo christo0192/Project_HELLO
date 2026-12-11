@@ -911,6 +911,10 @@ const NOT_DRIVEN: Record<string, string> = {
   // over (bot_scheduled to in_call), at most 200 by start time; it grows with live calls, not candidates.
   '/api/internal/r1/integrity/v1/live': 'the live Meet bookings only (holding a bot, not over), at most 200 rows; no id-list read',
   '/api/interview-rounds/:id/recording': ONE_RECORD,
+  // M044 S03 (staff, viewer+): one round's integrity observations; every read is keyed by the round, one
+  // of its sessions or the bookings they were watched in, and the lists page past the row cap.
+  '/api/interview-rounds/:id/integrity': "one round's integrity rows: each read is keyed by the round or one of its sessions, and the lists page past the row cap",
+  '/api/interview-rounds/:id/integrity/flags/:flagId/frames/:n': ONE_RECORD,
   '/api/interview-rounds/:id/review': "one round and one candidate's sessions: each read is keyed by the round or a session, and the transcript and the log page past the row cap",
   '/api/interview-rounds/availability': ONE_RECORD,
   // M034 S05 (dark): one keyset page of the Meet bookings, at most 100 rows (a limit + 1 read), and
@@ -1102,6 +1106,9 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/question-parts-store.ts', values: '[DERIVER_VERSION, ...PREVIOUS_DERIVER_VERSIONS]', sites: 1, why: 'the current deriver version and the fixed list of older ones (S27 K8): two values' },
   // M035 S06 / 0153: the public booking match facts (one person's up to 200 applications) read
   // every `.in()` through chunkIds, so they are batches and need no entry here.
+  // M044 S03: the staff integrity read, keyed by one round (lib/r1/meet/integrity/staff.ts).
+  { file: 'lib/r1/meet/integrity/staff-store.ts', values: '[...bookingIds]', sites: 1, why: "the Meet bookings one round's attempts were watched in: one per attempt" },
+  { file: 'lib/r1/meet/integrity/staff-store.ts', values: '[...sessionIds]', sites: 1, why: "one round's attempts: a few starts" },
   { file: 'lib/r1/recording/meet-video-store.ts', values: '[...from]', sites: 1, why: 'the compare-and-set source states, a subset of the six video statuses' },
   { file: 'lib/r1/recording/summary.ts', values: 'roundIds', sites: 3, why: "one candidate's R1 rounds" },
   { file: 'lib/r1/review.ts', values: 'otherSessions', sites: 1, why: "one round's attempts: a few starts, less the deciding one" },

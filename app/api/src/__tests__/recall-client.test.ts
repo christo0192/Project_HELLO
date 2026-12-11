@@ -403,7 +403,13 @@ describe('RecallClient pre-transport validation (zero transport calls)', () => {
     ['join_at', { join_at: '2026-12-01 10:28:00' }],
     ['join_at', { join_at: '2026-12-01T24:00:00Z' }],
     ['join_at', { join_at: 1796120880000 }],
-    ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'websocket', url: 'wss://x.example.test/' }] } }],
+    // M044 S03: a websocket endpoint is accepted only as wss (the integrity watcher), never ws, https or with a query.
+    ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'websocket', url: 'ws://x.example.test/' }] } }],
+    ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'websocket', url: 'https://x.example.test/' }] } }],
+    ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'websocket', url: 'wss://x.example.test/?t=1' }] } }],
+    ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'websocket', url: 'wss://u:p@x.example.test/' }] } }],
+    ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'webhook', url: 'wss://x.example.test/' }] } }],
+    ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'desktop_sdk_callback', url: 'https://x.example.test/' }] } }],
     ['realtime_endpoint', { recording_config: { realtime_endpoints: [{ type: 'webhook', url: 'http://x.example.test/' }] } }],
     ['realtime_endpoint', { recording_config: { realtime_endpoints: 'https://x.example.test/' } }],
     ['invalid_body', { recording_config: 'off' }],
@@ -412,6 +418,19 @@ describe('RecallClient pre-transport validation (zero transport calls)', () => {
     const error = await failure(client.createBot(createBody(overrides), { idempotencyKey: IDEMPOTENCY }));
     expect(error).toMatchObject({ category: 'invalid_request', code });
     expect(calls).toHaveLength(0);
+  });
+
+  it('accepts the wss websocket endpoint of the integrity watcher next to our webhook (M044 S03)', async () => {
+    const { client, calls } = makeClient([res(201, botJson())]);
+    await client.createBot(createBody({
+      recording_config: {
+        realtime_endpoints: [
+          { type: 'webhook', url: 'https://x.example.test/hook' },
+          { type: 'websocket', url: 'wss://watch.example.test/v1/recall/0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e/', events: ['audio_separate_raw.data'] },
+        ],
+      },
+    }), { idempotencyKey: IDEMPOTENCY });
+    expect(calls).toHaveLength(1);
   });
 
   it('accepts a null recording config and an offset join_at', async () => {
