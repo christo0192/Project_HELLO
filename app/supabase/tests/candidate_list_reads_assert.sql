@@ -1374,10 +1374,32 @@ end;
 $$;
 
 -- ═══ R13 readiness ═══════════════════════════════════════════════════════════════
+-- The database is not only this fixture: the seed and suites run before this one leave candidates of
+-- their own, with no facts row (and could leave facts rows of another version). The production rule
+-- (every candidate has a current facts row) rightly calls that "not ready". So readiness is asserted on
+-- a state this test controls: inside this rolled-back transaction every such candidate gets a facts row
+-- of the current version, and every other facts row the current version; R13 then shows that one
+-- foreign candidate without a facts row makes it not ready again; and their own state is put back.
 do $$
 declare
   v jsonb;
 begin
+  create table _clr_tests.r13_added as
+    select c.id from screening_v2.candidates c
+     where not exists (select 1 from screening_v2.candidate_list_facts f where f.candidate_id = c.id);
+  create table _clr_tests.r13_versions as
+    select f.candidate_id, f.facts_version from screening_v2.candidate_list_facts f where f.facts_version <> 5;
+  insert into screening_v2.candidate_list_facts
+    (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked, in_flight_shell,
+     facts_version, source_stamp, source_claimed_at)
+  select c.id, c.role_id, c.owner_id, c.created_at, 'new', 'new', 'new', false, false, 5, md5(c.id::text), now()
+    from screening_v2.candidates c join _clr_tests.r13_added a on a.id = c.id;
+  update screening_v2.candidate_list_facts f set facts_version = 5
+    from _clr_tests.r13_versions o where f.candidate_id = o.candidate_id;
+  delete from screening_v2.candidate_list_dirty;
+  raise notice 'CANDIDATE LIST R13 foreign candidates given a facts row: %, facts rows given the current version: %',
+    (select count(*) from _clr_tests.r13_added), (select count(*) from _clr_tests.r13_versions);
+
   v := screening_v2.candidate_list_readiness(5::smallint);
   perform _clr_tests.assert('R13 ready on the consistent fixture',
     v->>'other_version' = 'false' and v->>'missing' = 'false', v::text);
@@ -1396,6 +1418,17 @@ begin
   v := screening_v2.candidate_list_readiness(5::smallint);
   perform _clr_tests.assert('R13 an old arrival with no facts row does, even with its mark', v->>'missing' = 'true', v::text);
   delete from screening_v2.candidates where id = '0d000000-0000-4000-8000-000000000902';
+  delete from screening_v2.candidate_list_dirty;
+  -- One candidate of another suite, without its facts row again: not ready (missing).
+  if exists (select 1 from _clr_tests.r13_added) then
+    delete from screening_v2.candidate_list_facts where candidate_id = (select min(id::text)::uuid from _clr_tests.r13_added);
+    v := screening_v2.candidate_list_readiness(5::smallint);
+    perform _clr_tests.assert('R13 a candidate of another suite with no facts row stops readiness', v->>'missing' = 'true', v::text);
+  end if;
+  -- Their own state back.
+  delete from screening_v2.candidate_list_facts f using _clr_tests.r13_added a where f.candidate_id = a.id;
+  update screening_v2.candidate_list_facts f set facts_version = o.facts_version
+    from _clr_tests.r13_versions o where f.candidate_id = o.candidate_id;
   delete from screening_v2.candidate_list_dirty;
 end;
 $$;
