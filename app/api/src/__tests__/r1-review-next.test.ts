@@ -9,7 +9,9 @@
  *   4. the walk reads one 50-round page of that view; the answer says "at least N others" and "more on
  *      other pages" exactly as #551 did;
  *   5. the page is read from the R1 list's query (view, sort, page, dry runs) as #551 read it;
- *   6. the current round is never the target; the walk wraps once to the start;
+ *   6. the current round is never the target; past the last open round of a 50-round block the walk
+ *      continues on the view's next block (row 50 to row 51), and wraps to the first only at the true
+ *      end of the view (#551 wrapped inside the block: the one deliberate change);
  *   7. (the old router-state reader stays in the web for one release: nothing here.)
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -75,9 +77,35 @@ describe('readR1ReviewNext over the queue read', () => {
     });
     const out = await readR1ReviewNext({} as never, actor, { view: 'to-review', page: '2' }, B);
     expect(spy).toHaveBeenCalledWith({}, actor, expect.objectContaining({ view: 'to-review', pageSize: 50, page: 1, search: '' }), expect.any(Number));
-    expect(out).toEqual({ kind: 'ok', body: { available: true, next_id: C, others_not_reviewed: 59, at_least: false, beyond: true } });
+    expect(out).toEqual({ kind: 'ok', body: { available: true, next_id: C, others_not_reviewed: 59, at_least: false, beyond: true, current_open: true } });
     const away = await readR1ReviewNext({} as never, actor, {}, ZZ);
-    expect(away).toEqual({ kind: 'ok', body: { available: true, next_id: A, others_not_reviewed: 59, at_least: true, beyond: true } });
+    expect(away).toEqual({ kind: 'ok', body: { available: true, next_id: A, others_not_reviewed: 59, at_least: true, beyond: true, current_open: false } });
+  });
+
+  it('6: past the last open round of its block, the walk goes on to the next block, and wraps only at the true end', async () => {
+    const counts = { 'to-review': 60, 'in-progress': 0, reviewed: 0, all: 60 };
+    const D2 = r(51);
+    readQueue.mockReset().mockImplementation(async (_db, _actor, q) => ({
+      kind: 'ok',
+      body: q.page === 1
+        ? { view: 'to-review', sort: 'oldest', page: 1, page_size: 50, total: 60, rounds: [round(A), round(B), round(C)], counts }
+        : { view: 'to-review', sort: 'oldest', page: 2, page_size: 50, total: 60, rounds: [round(D2), round(D)], counts },
+    }));
+    // C is the last of block 1: the next is the first of block 2.
+    expect(await readR1ReviewNext({} as never, actor, {}, C)).toMatchObject({ kind: 'ok', body: { next_id: D2 } });
+    expect(readQueue).toHaveBeenLastCalledWith({}, actor, expect.objectContaining({ page: 2 }), expect.any(Number));
+    // D is the last of the last block: the walk wraps to the first round of the view.
+    expect(await readR1ReviewNext({} as never, actor, { view: 'to-review', page: '3' }, D)).toMatchObject({ kind: 'ok', body: { next_id: A } });
+    expect(readQueue).toHaveBeenLastCalledWith({}, actor, expect.objectContaining({ page: 1 }), expect.any(Number));
+  });
+
+  it('a single block wraps inside itself, as #551 did', async () => {
+    readQueue.mockReset().mockResolvedValue({
+      kind: 'ok',
+      body: { view: 'to-review', sort: 'oldest', page: 1, page_size: 50, total: 3, rounds: [round(A), round(B), round(C)], counts: { 'to-review': 3, 'in-progress': 0, reviewed: 0, all: 3 } },
+    });
+    expect(await readR1ReviewNext({} as never, actor, {}, C)).toMatchObject({ kind: 'ok', body: { next_id: A, others_not_reviewed: 2 } });
+    expect(readQueue).toHaveBeenCalledTimes(1);
   });
 
   it('no counts (marks unavailable), or an id that is not a UUID: no walk at all', async () => {
@@ -86,7 +114,7 @@ describe('readR1ReviewNext over the queue read', () => {
     }).mockResolvedValueOnce({
       kind: 'ok', body: { view: 'to-review', sort: 'oldest', page: 1, page_size: 50, total: 1, rounds: [round('nope')], counts: { 'to-review': 1, 'in-progress': 0, reviewed: 0, all: 1 } },
     });
-    const none = { kind: 'ok', body: { available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false } };
+    const none = { kind: 'ok', body: { available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false, current_open: false } };
     expect(await readR1ReviewNext({} as never, actor, {}, A)).toEqual(none);
     expect(await readR1ReviewNext({} as never, actor, {}, A)).toEqual(none);
   });

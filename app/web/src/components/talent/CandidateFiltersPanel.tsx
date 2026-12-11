@@ -28,6 +28,14 @@
  *
  * NAMES. A checkbox is named by its label alone ("Screened"); its count is its description
  * ("7 candidates"), so a screen reader says the word the recruiter sees first and the number after.
+ *
+ * RUBRIC (0183, owner-approved picture "Variant A, pick a job first", 2026-12-11). Directly under AI
+ * recommendation: with a job whose agent has a rubric, the agent's name, "rating out of 4" and one
+ * labelled group per metric (its name and weight) with four ticks, Poor, Average, Good and Excellent,
+ * each with its count, then "Of N with a rubric on this job." and, when some candidates were rated on an
+ * earlier version of the rubric, how many. A tick is named "<metric>: <rating>". Otherwise one quiet
+ * line saying why there is nothing to tick: no job chosen, a job whose agent has no rubric, or ratings
+ * that cannot be read right now. Not drawn at all when the page has no job filter.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -37,6 +45,7 @@ import { markVar, type MarkTone } from '../design/tones';
 import { useModal } from '../design/useModal';
 import { drawnScale } from '../../lib/drawn-scale';
 import { PipelineBar } from './PipelineBar';
+import { RUBRIC_LEVELS, RUBRIC_NOTES, type RubricLevel, type RubricNote } from './rubricFilter';
 
 export interface FilterOption {
   key: string;
@@ -55,6 +64,31 @@ export interface FilterGroup {
   onToggle: (key: string) => void;
 }
 
+/** One metric of the Rubric group. */
+export interface RubricGroupMetric {
+  key: string;
+  name: string;
+  /** "25%". */
+  weight: string;
+  /** Candidates per rating, Poor .. Excellent. */
+  counts: readonly number[];
+  selected: readonly RubricLevel[];
+}
+
+export type RubricGroupProps =
+  | { kind: 'note'; note: RubricNote }
+  | {
+      kind: 'metrics';
+      /** The chosen job's agent name. */
+      agent: string;
+      metrics: readonly RubricGroupMetric[];
+      /** Candidates on the job with a rubric from its agent. */
+      scoredTotal: number;
+      /** Candidates on the job with a rating, on a shown metric, under an earlier definition (not counted). */
+      earlierTotal: number;
+      onToggle: (key: string, level: RubricLevel) => void;
+    };
+
 export interface CandidateFiltersPanelProps {
   /** "Stage": its four sub-groups. */
   stage: readonly FilterGroup[];
@@ -65,6 +99,8 @@ export interface CandidateFiltersPanelProps {
   /** "Intake" and "Resume", when the loaded rows carry them. */
   intake: FilterGroup | null;
   resume: FilterGroup | null;
+  /** "Rubric" (0183), under AI recommendation; null or absent: not drawn. */
+  rubric?: RubricGroupProps | null;
   /** How many choices the panel holds, for the bubble. */
   activeCount: number;
   /** Clears what the panel holds. */
@@ -145,6 +181,7 @@ function FiltersPanel({
   assessedTotal,
   intake,
   resume,
+  rubric,
   onClearAll,
   onClose,
   buttonRef,
@@ -283,6 +320,7 @@ function FiltersPanel({
                 <p className="mt-1 text-xs text-ink-secondary">Of {assessedTotal.toLocaleString()} with a recommendation.</p>
               )}
             </fieldset>
+            {rubric && <RubricGroup group={rubric} sheet={sheet} syncToken={syncToken} />}
             {intake && <OptionGroup group={intake} sheet={sheet} syncToken={syncToken} />}
             {resume && <OptionGroup group={resume} sheet={sheet} syncToken={syncToken} />}
           </div>
@@ -422,5 +460,87 @@ function Options({ group, sheet, syncToken }: { group: FilterGroup; sheet: boole
         );
       })}
     </ul>
+  );
+}
+
+/**
+ * The Rubric group (0183). Ticks are held like the other options' (see `Options`) until the next URL is
+ * committed, so a tick shows at once while the router catches up.
+ */
+function RubricGroup({ group, sheet, syncToken }: { group: RubricGroupProps; sheet: boolean; syncToken?: unknown }) {
+  const [ticked, setTicked] = useState<Readonly<Record<string, boolean>>>({});
+  const selectedKey = group.kind === 'metrics' ? group.metrics.map((m) => `${m.key}:${m.selected.join('.')}`).join(';') : group.note;
+  useEffect(() => setTicked({}), [selectedKey, syncToken]);
+  const baseId = useId();
+  return (
+    <fieldset className="min-w-0" data-rubric-group="">
+      <legend className="text-label font-semibold text-ink">Rubric</legend>
+      {group.kind === 'note' ? (
+        <p className="mt-1 text-xs text-ink-secondary" data-rubric-note={group.note}>
+          {RUBRIC_NOTES[group.note]}
+        </p>
+      ) : (
+        <>
+          <p className="mt-0.5 text-xs text-ink-secondary">{group.agent} · rating out of 4</p>
+          {group.metrics.map((metric, index) => {
+            const headingId = `${baseId}-m${index}`;
+            return (
+              <div key={metric.key} role="group" aria-labelledby={headingId} className="mt-2" data-rubric-metric={metric.key}>
+                <div className="flex items-baseline justify-between gap-2 text-xs font-medium text-ink-secondary">
+                  <span id={headingId} className="min-w-0">{metric.name}</span>
+                  <span className="shrink-0 tabular-nums">{metric.weight}</span>
+                </div>
+                <ul role="list" className="mt-px grid grid-cols-[repeat(4,auto)] justify-between gap-x-1.5">
+                  {RUBRIC_LEVELS.map(({ level, label }) => {
+                    const id = `${metric.key}:${level}`;
+                    const checked = ticked[id] ?? metric.selected.includes(level);
+                    const count = metric.counts[level - 1] ?? 0;
+                    const descId = `${baseId}-m${index}-l${level}`;
+                    return (
+                      <li key={level}>
+                        <label
+                          className={cx(
+                            'flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-evidence text-xs',
+                            sheet ? 'min-h-11' : 'min-h-6 [@media(pointer:coarse)]:min-h-11',
+                            checked ? 'text-ink' : 'text-ink-secondary hover:text-ink',
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            aria-label={`${metric.name}: ${label}`}
+                            aria-describedby={descId}
+                            onChange={(event) => {
+                              const next = event.currentTarget.checked;
+                              setTicked((was) => ({ ...was, [id]: next }));
+                              group.onToggle(metric.key, level);
+                            }}
+                            data-rubric-option={id}
+                            className="h-3.5 w-3.5 shrink-0 accent-[var(--c-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)] focus-visible:ring-offset-1"
+                          />
+                          <span aria-hidden="true">{label}</span>
+                          <span aria-hidden="true" className="tabular-nums font-semibold text-ink" data-rubric-count={id}>
+                            {count.toLocaleString()}
+                          </span>
+                        </label>
+                        <span id={descId} hidden>
+                          {count.toLocaleString()} {count === 1 ? 'candidate' : 'candidates'}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
+          <p className="mt-2 text-xs text-ink-secondary">Of {group.scoredTotal.toLocaleString()} with a rubric on this job.</p>
+          {group.earlierTotal > 0 && (
+            <p className="mt-1 text-xs text-ink-secondary" data-rubric-earlier="">
+              {group.earlierTotal.toLocaleString()} rated on an earlier version of this rubric are not counted.
+            </p>
+          )}
+        </>
+      )}
+    </fieldset>
   );
 }

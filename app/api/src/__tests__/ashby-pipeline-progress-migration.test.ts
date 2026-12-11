@@ -172,9 +172,9 @@ describe('0138 shape', () => {
       // 0182_staff_access_check.sql (M045 S7) adds one read-only access function over the allowlist,
       // the memberships and the auth login and session; it touches nothing this test pins.
       '0182_staff_access_check.sql',
-      // 0187_candidate_list_reads.sql (M045 S10, the server-side Candidates list) adds read-only functions over
-      // the list read model; it touches nothing this test pins.
-      '0187_candidate_list_reads.sql',
+      // 0183_candidates_rubric_filter.sql (rubric filter) adds three read-only scorecard functions; no
+      // column, row or function of these tables changes.
+      '0183_candidates_rubric_filter.sql',
       // 0188_candidate_list_facts.sql (M045 S9, the Candidates list read model) adds three candidate_list_*
       // tables, a totals view, row triggers that only mark candidates dirty and refresher RPCs; it changes no
       // column, constraint or function this test pins.
@@ -182,6 +182,9 @@ describe('0138 shape', () => {
       // 0189_candidate_list_search.sql (M045 S9, search for the server-side list) adds two extensions, one
       // fold function and two trigram indexes on candidates; it touches nothing this test pins.
       '0189_candidate_list_search.sql',
+      // 0191_candidate_list_reads.sql (M045 S10, the server-side Candidates list) adds read-only functions over
+      // the list read model, its sort indexes and a search table; it touches nothing this test pins.
+      '0191_candidate_list_reads.sql',
     ]);
   });
 

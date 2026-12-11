@@ -8,6 +8,9 @@
  * counts only:
  *   candidate_facts_shadow        rows:<n>:missing:<n>:mismatched:<n>:pending:<n>
  *   candidate_facts_shadow_field  <field>:<n>   (one line per field with a mismatch)
+ *   candidate_facts_shadow_not_compared <field>:<n>  (a field the facts deliberately do not hold:
+ *                                 `rubric`, 0183; listed in facts.ts NOT_COMPARED_FIELDS)
+ *   candidate_facts_shadow_unlisted <field>:<n>  (warn: a list field the comparison does not know)
  * No id, no value. `pending` counts mismatched rows whose candidate is marked dirty (a refresh is
  * due, not a defect). A failed read logs `candidate_facts_shadow` / `read_failed` and nothing else.
  *
@@ -50,6 +53,14 @@ export async function runShadowComparison(
     });
     for (const [field, n] of Object.entries(tally.fields)) {
       logger.info('unknown_event', { error_type: 'candidate_facts_shadow_field', error_category: `${field}:${n}` });
+    }
+    // Derived fields the facts deliberately do not hold (facts.ts NOT_COMPARED_FIELDS), and fields the
+    // comparison does not know at all (a list field added later): names and counts only.
+    for (const [field, n] of Object.entries(tally.not_compared)) {
+      logger.info('unknown_event', { error_type: 'candidate_facts_shadow_not_compared', error_category: `${field}:${n}` });
+    }
+    for (const [field, n] of Object.entries(tally.unlisted_fields)) {
+      logger.warn('unknown_event', { error_type: 'candidate_facts_shadow_unlisted', error_category: `${field}:${n}` });
     }
     return tally;
   } catch {

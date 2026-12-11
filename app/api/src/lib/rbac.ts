@@ -106,9 +106,15 @@ export function requireViewer(req: Request, res: Response, next: NextFunction): 
 
 /**
  * POST routes that only read, which a viewer may call like any GET, by their whole path. A candidate's
- * name in a search goes in a body because it may not go in a URL (lib/r1/queue.ts).
+ * name in a search goes in a body because it may not go in a URL (lib/r1/queue.ts, routes/candidate-list.ts).
  */
-const VIEWER_READ_POSTS: ReadonlySet<string> = new Set(['/api/interview-rounds/search']);
+const VIEWER_READ_POSTS: ReadonlySet<string> = new Set([
+  '/api/interview-rounds/search',
+  // M045 S10: the server-side Candidates list's reads that may carry search text (routes/candidate-list.ts).
+  '/api/candidates/page',
+  '/api/candidates/facets',
+  '/api/candidates/review-next',
+]);
 
 /**
  * Viewer mutation guard: rejects non-GET/HEAD for viewers, but for VIEWER_READ_POSTS.

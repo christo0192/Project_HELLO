@@ -822,19 +822,6 @@ fi
 log '0140: PASS — business-impact assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
-# 0188 Candidates list read model (M045 S9) — posture, backfill, dirty
-# triggers, claim / apply / release, burst, cube, drift and search on the
-# complete chain, in one rolled-back transaction.
-# =====================================================================
-log '0188: Candidates list read model assertions...'
-env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-facts.sh 2>&1 | tee -a "$RESULTS_FILE"
-if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0188 Candidates list read model assertions FAILED.'
-  exit 1
-fi
-log '0188: PASS — Candidates list read model assertions ran against the complete migration chain in supabase-check.'
-
-# =====================================================================
 # 0142 R1 over Google Meet (M034 S02) — bookings, receipts, the round
 # channel and HR-attested consent on the complete chain, in one
 # rolled-back transaction.
@@ -931,18 +918,44 @@ fi
 log '0182: PASS — staff_access_check assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
-# 0187 (M045 S10): the server-side Candidates list reads — every case of
+# 0183 (M045 rubric filter): the read-only scorecard functions behind the
+# Candidates rubric filter — exact mapping within each assessment's own
+# scorecard version, null for every unratable row, service_role-only grants.
+# One rolled-back transaction.
+# =====================================================================
+log '0183: rubric filter function assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-rubric-filter.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0183 rubric filter assertions FAILED.'
+  exit 1
+fi
+log '0183: PASS — rubric filter assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0188 Candidates list read model (M045 S9) — posture, backfill, dirty
+# triggers, claim / apply / release, burst, cube, drift and search on the
+# complete chain (one rolled-back transaction), then the two-session claim
+# check, whose fixture it removes itself.
+# =====================================================================
+log '0188: Candidates list read model assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-facts.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0188 Candidates list read model assertions FAILED.'
+  exit 1
+fi
+log '0188: PASS — Candidates list read model assertions ran against the complete migration chain in supabase-check.'
+# 0191 (M045 S10): the server-side Candidates list reads — every case of
 # the Candidates page's own oracle (rows, counts, the review walk), every
 # row field, keyset, bounds, privacy, the pick, the Dashboard summary and
 # the plans on 30,000 rows, in one rolled-back transaction.
 # =====================================================================
-log '0187: server-side Candidates list read assertions...'
+log '0191: server-side Candidates list read assertions...'
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-reads.sh 2>&1 | tee -a "$RESULTS_FILE"
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0187 server-side Candidates list read assertions FAILED.'
+  log 'ERROR: 0191 server-side Candidates list read assertions FAILED.'
   exit 1
 fi
-log '0187: PASS — server-side Candidates list read assertions ran against the complete migration chain in supabase-check.'
+log '0191: PASS — server-side Candidates list read assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

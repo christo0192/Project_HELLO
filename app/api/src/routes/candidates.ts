@@ -36,6 +36,7 @@ import {
   latestAssessmentByCandidate,
   loadAssessmentRows,
   loadLinkFacts,
+  loadListRubrics,
   resolveIntakeType,
   withoutR1Assessments,
   type AshbyJobStatus,
@@ -61,6 +62,7 @@ export {
   type IntakeType,
   type ResumeReview,
 } from '../lib/candidate-list-enrichment.js';
+import { loadRoleRubricMetrics, type RubricMetric, type RubricRpcClient } from '../lib/candidate-rubric.js';
 
 const candidateLogger = createLogger('candidates');
 
@@ -360,14 +362,16 @@ export async function enrichCandidateListRows(
   // marks). One id-batched read of the marks. A failed read leaves the three review fields off EVERY row,
   // so the web shows no review filter rather than a list where everything looks unreviewed.
   const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
-  const [links, phoneProgress, reviewMarks] = await Promise.all([
+  // rubric filter (0183): `rubrics` rides on the same round trip.
+  const [links, phoneProgress, reviewMarks, rubrics] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
+    loadListRubrics(latest, rows), // rubric filter (0183)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
-  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks };
+  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics }; // rubric filter (0183): rubrics
   return { ok: true, rows: rows.map((row) => buildCandidateListRow(row, enrichment, role)) };
 }
 
@@ -467,6 +471,12 @@ export interface CandidateAshbyJob {
   status: AshbyJobStatus;
   /** The HELLO role the job screens for; null for a role-less (AI Interview) mapping. */
   role_id: string | null;
+  /**
+   * Rubric filter (0183): the metrics this job's agent (role) rates, the active scorecard's first in
+   * display order, then retired ones (only older versions have them). Empty for a role-less job.
+   * Present on every job or, when the read failed, on none.
+   */
+  rubric_metrics?: RubricMetric[];
 }
 
 /**
@@ -532,7 +542,16 @@ candidatesRouter.get('/ashby-jobs', requireRole('viewer'), async (req, res, next
     seen.add(job.id);
     jobs.push(job);
   }
-  res.json({ jobs });
+  // Rubric filter (0183): metric keys, names and weights only (never instructions or rubric text),
+  // the same metric facts every scorecard on the candidate page already shows to viewer and above.
+  // A failed read leaves the field off every job; the page then shows no rubric filter.
+  const roleIds = [...new Set(jobs.map((job) => job.role_id).filter((id): id is string => id !== null))];
+  const metrics = await loadRoleRubricMetrics(supabase as unknown as RubricRpcClient, roleIds);
+  res.json({
+    jobs: metrics === null
+      ? jobs
+      : jobs.map((job) => ({ ...job, rubric_metrics: job.role_id ? metrics.get(job.role_id) ?? [] : [] })),
+  });
 });
 
 // M045 S10: the server-side list (`/page`, `/facets`, `/review-next`, `/pick`), 404 unless

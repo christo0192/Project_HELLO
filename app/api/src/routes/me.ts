@@ -11,14 +11,14 @@ import { Router } from 'express';
 import { requireRole } from '../lib/rbac.js';
 import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.js';
 import type { MeResponse } from '../schemas/me.js';
-import { serverCandidateListOn } from './candidate-list.js';
+import { serverCandidateListServing } from './candidate-list.js';
 
 export const meRouter = Router();
 
 // Any active recruiter (admin/interviewer/viewer) may read their own profile.
 meRouter.use(requireRole('viewer'));
 
-meRouter.get('/', (req, res) => {
+meRouter.get('/', async (req, res, next) => { try {
   const user = req.authUser;
   if (!user) {
     res.status(403).json({ error: { type: 'authorization_error', message: 'Insufficient permissions' } });
@@ -35,9 +35,10 @@ meRouter.get('/', (req, res) => {
     principal: user.shared === true ? 'shared_viewer' : 'staff',
     // M045 S10 (design 3d): the web uses the server-side Candidates list, Dashboard numbers and pick only
     // when this is true (CANDIDATE_LIST_MODE=server, read per request, so switching back needs no web
-    // deploy). Sent only when true: an absent value means the legacy list, which is also what every
-    // older API means. Never for a shared viewer, who cannot call those routes.
-    ...(user.shared !== true && serverCandidateListOn() ? { serverCandidateList: true } : {}),
+    // deploy; and the read model ready, checked at most once a minute per process). Sent only when true:
+    // an absent value means the legacy list, which is also what every older API means. Never for a
+    // shared viewer, who cannot call those routes.
+    ...(user.shared !== true && (await serverCandidateListServing()) ? { serverCandidateList: true } : {}),
   };
   res.json(body);
-});
+} catch (e) { next(e); } });

@@ -45,6 +45,8 @@ const hoisted = vi.hoisted(() => {
     listAshbyStageCatalog: vi.fn(),
     refreshAshbyStageCatalog: vi.fn(),
     labelAshbyStage: vi.fn(),
+    // The Overview's Ashby sync line (M045 S1w).
+    getAshbyHealth: vi.fn(),
   };
 
   const api = {
@@ -69,6 +71,7 @@ const hoisted = vi.hoisted(() => {
     listAshbyStageCatalog: fns.listAshbyStageCatalog,
     refreshAshbyStageCatalog: fns.refreshAshbyStageCatalog,
     labelAshbyStage: fns.labelAshbyStage,
+    getAshbyHealth: fns.getAshbyHealth,
   };
 
   return { api, fns, ApiError };

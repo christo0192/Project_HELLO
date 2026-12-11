@@ -9,8 +9,11 @@
  *     page they came from, with its sort and its dry-run setting; otherwise the first page, oldest first;
  *   - the order is that page's order, every round on it is open (the view holds unmarked rounds only),
  *     and the view's count says how many are on its other pages (`beyond`);
- *   - next: the first open round after the current one, wrapping once to the start, never the current
- *     one; the current one not on the page starts the walk at the top;
+ *   - next: the first open round after the current one, never the current one; the current one not on
+ *     the page starts the walk at the top of the page. One change from #551, which wrapped at the end of
+ *     its block: when the current round is the last open one of its 50-round block and the view goes on,
+ *     the walk continues on the view's next block (row 50 to row 51), and wraps to the view's first round
+ *     only at the true end of the view. Those are the only extra reads;
  *   - others: the open rounds on the page other than the current one plus those beyond; when rounds lie
  *     beyond and the current one is not on the page, one fewer and `at_least` (it may be among them).
  * Each id is a UUID (the queue's own ids, checked). No count is read when the API answers no counts
@@ -20,7 +23,7 @@
  * and filters the list shows, and the same cost the review page paid for it before. This file only
  * adds the walk.
  */
-import { readR1Queue, R1_QUEUE_MAX_PAGE_SIZE, R1_QUEUE_PAGE_SIZE, type R1QueueSort } from './queue.js';
+import { readR1Queue, R1_QUEUE_MAX_PAGE_SIZE, R1_QUEUE_PAGE_SIZE, type R1QueueRound, type R1QueueSort } from './queue.js';
 import type { R1DbClient } from '../../services/r1-assessment.js';
 import type { R1StaffActor } from './recording/access.js';
 
@@ -80,6 +83,12 @@ export interface R1ReviewNextAnswer {
   at_least: boolean;
   /** More not-reviewed rounds lie on the view's other pages ("More on other pages"). */
   beyond: boolean;
+  /**
+   * The current round is itself in the "Not reviewed" view: it is on the block read (every round there
+   * is open). Exact whenever it decides the page's words (no other round left: the view then holds at
+   * most this one, and the block read is its only page); false for a round the caller cannot see.
+   */
+  current_open: boolean;
 }
 
 export type R1ReviewNextResult =
@@ -87,7 +96,7 @@ export type R1ReviewNextResult =
   | { kind: 'forbidden' }
   | { kind: 'unavailable' };
 
-const NONE: R1ReviewNextAnswer = { available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false };
+const NONE: R1ReviewNextAnswer = { available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false, current_open: false };
 
 export async function readR1ReviewNext(
   db: R1DbClient,
@@ -97,26 +106,52 @@ export async function readR1ReviewNext(
   nowMs: number = Date.now(),
 ): Promise<R1ReviewNextResult> {
   const read = r1ReviewNextRead(listQuery);
-  const result = await readR1Queue(db, actor, {
-    view: 'to-review', sort: read.sort, page: read.page, pageSize: R1_QUEUE_MAX_PAGE_SIZE, search: '',
+  const block = (page: number) => readR1Queue(db, actor, {
+    view: 'to-review', sort: read.sort, page, pageSize: R1_QUEUE_MAX_PAGE_SIZE, search: '',
     includeDryRuns: read.includeDryRuns,
   }, nowMs);
+  const result = await block(read.page);
   if (result.kind !== 'ok') return result;
   const viewSize = result.body.counts?.['to-review'];
   const order = result.body.rounds.map((round) => round.id);
   if (typeof viewSize !== 'number' || !order.every((id) => UUID.test(id))) return { kind: 'ok', body: NONE };
-  const open = result.body.rounds.filter((round) => round.review_mark === null || round.review_mark === undefined).map((round) => round.id);
+  const openOf = (rounds: readonly R1QueueRound[]) =>
+    rounds.filter((round) => round.review_mark === null || round.review_mark === undefined).map((round) => round.id);
+  const open = openOf(result.body.rounds);
   const beyond = Math.max(0, viewSize - order.length);
   const queue: R1ReviewWalkQueue = { order, open, ...(beyond > 0 ? { beyond } : {}) };
   const others = othersNotReviewedOf(queue, currentId);
+
+  // The next open round after the current one INSIDE this block, without wrapping.
+  const at = order.indexOf(currentId);
+  const openSet = new Set(open);
+  let next: string | null = null;
+  for (let i = Math.max(at, -1) + 1; i < order.length; i += 1) {
+    if (order[i] !== currentId && openSet.has(order[i]!)) { next = order[i]!; break; }
+  }
+  if (next === null && at >= 0) {
+    // Past the block's last open round: the view's next block, or its first block at the true end.
+    const blockPage = result.body.page;
+    const lastPage = Math.max(1, Math.ceil(viewSize / R1_QUEUE_MAX_PAGE_SIZE));
+    const followPage = blockPage < lastPage ? blockPage + 1 : 1;
+    if (followPage !== blockPage) {
+      const follow = await block(followPage);
+      if (follow.kind === 'ok' && follow.body.rounds.every((round) => UUID.test(round.id))) {
+        next = openOf(follow.body.rounds).find((id) => id !== currentId) ?? null;
+      }
+    }
+  }
+  // A single block, an unreadable next block, or nothing open there: wrap within this block (#551).
+  if (next === null) next = nextNotReviewedOf(queue, currentId);
   return {
     kind: 'ok',
     body: {
       available: true,
-      next_id: nextNotReviewedOf(queue, currentId),
+      next_id: next,
       others_not_reviewed: others.count,
       at_least: others.atLeast,
       beyond: beyond > 0,
+      current_open: open.includes(currentId),
     },
   };
 }
