@@ -33,10 +33,16 @@
  * for minutes to hours.
  *
  * With `drain` (the Ashby runner, only under `QUEUE_DRAIN_MODE=on`):
- *  - every job that settles starts another claim pass at once, so a queue with
- *    work keeps its slots busy with no rest between jobs; a pass whose claims
- *    all come back empty starts nothing, and the runner then rests on the
- *    scheduler's cadence as before;
+ *  - every job that COMPLETED real work requests another claim pass, so a
+ *    queue with work keeps its slots busy without the scheduler's rest; a job
+ *    that was deferred, failed or lost its lease requests nothing (it waits for
+ *    the scheduler's cadence, as today); a pass whose claims all come back
+ *    empty starts nothing;
+ *  - the database rate stays bounded: one pass claims at most the slots free
+ *    when it started; passes of one runner are at least `minGapMs` apart
+ *    (QUEUE_DRAIN_MIN_GAP_MS, default 300 ms; requests inside the gap coalesce
+ *    into one pass at its end); and at most 6 passes a second run across the
+ *    whole process (excess waits);
  *  - `perQueueConcurrency` caps each queue inside the `concurrency` total;
  *  - `priority` orders the claims (Ashby: signal, then import, then ingestion,
  *    then profile, so candidates become visible first); queues in one class
@@ -53,7 +59,7 @@ import type { QueueJob } from './types.js';
 import { clampDeferSeconds, isValidDeferReason, DEFAULT_DEFER_SECONDS } from './types.js';
 
 // The env-contract checker scans for `process.env.<VAR>` literals.
-const _contractVisibleEnvReads = [process.env.QUEUE_DRAIN_MODE];
+const _contractVisibleEnvReads = [process.env.QUEUE_DRAIN_MODE, process.env.QUEUE_DRAIN_MIN_GAP_MS];
 void _contractVisibleEnvReads;
 
 export type QueueDrainMode = 'off' | 'on';
@@ -66,7 +72,65 @@ export function queueDrainMode(source: NodeJS.ProcessEnv = process.env): QueueDr
 /** Default starvation bound of drain mode (ms). */
 export const DEFAULT_DRAIN_STARVATION_MS = 30_000;
 
+/** Default, and bounds, of the minimum gap between two drain passes of one runner (ms). */
+export const DRAIN_MIN_GAP_MS = { def: 300, min: 100, max: 5_000 } as const;
+
+/** `QUEUE_DRAIN_MIN_GAP_MS`, clamped to [100, 5000]; anything unparseable is the default 300. */
+export function queueDrainMinGapMs(source: NodeJS.ProcessEnv = process.env): number {
+  const raw = (source.QUEUE_DRAIN_MIN_GAP_MS ?? '').trim();
+  if (!/^\d{1,7}$/.test(raw)) return DRAIN_MIN_GAP_MS.def;
+  return clampDrainMinGapMs(Number(raw));
+}
+
+export function clampDrainMinGapMs(v: number | undefined): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DRAIN_MIN_GAP_MS.def;
+  return Math.min(DRAIN_MIN_GAP_MS.max, Math.max(DRAIN_MIN_GAP_MS.min, Math.round(v)));
+}
+
+/**
+ * Backstop: at most this many drain passes a second across EVERY drain runner
+ * in the process. Excess passes wait (they are reserved in order, never
+ * dropped), so no future handler can turn the drain into a hot loop.
+ */
+export const DRAIN_PASSES_PER_SECOND = 6;
+
+/** A rolling one-second reservation window for drain passes. */
+export interface DrainPassCeiling {
+  /** Reserve a pass at or after `atMs`; returns the instant it may start. */
+  reserve(atMs: number): number;
+}
+
+export function createDrainPassCeiling(perSecond = DRAIN_PASSES_PER_SECOND): DrainPassCeiling {
+  const limit = Math.max(1, Math.floor(perSecond));
+  const stamps: number[] = [];
+  return {
+    reserve(atMs: number): number {
+      while (stamps.length > 0 && stamps[0]! <= atMs - 1_000) stamps.shift();
+      // Reservations are handed out in order (never before the last one), so
+      // the list stays sorted and any `limit + 1` of them span a full second.
+      let at = Math.max(atMs, stamps.length > 0 ? stamps[stamps.length - 1]! : atMs);
+      if (stamps.length >= limit) at = Math.max(at, stamps[stamps.length - limit]! + 1_000);
+      stamps.push(at);
+      return at;
+    },
+  };
+}
+
+/** The process-wide ceiling every drain runner shares unless a test injects one. */
+const processDrainPassCeiling = createDrainPassCeiling();
+
+const defaultDrainSleep = (ms: number): Promise<void> => new Promise<void>((resolve) => {
+  const t = setTimeout(resolve, ms);
+  if (typeof t.unref === 'function') t.unref();
+});
+
 export interface QueueDrainOptions {
+  /** Minimum gap between two passes of this runner (ms, clamped to [100, 5000]). Default 300. */
+  minGapMs?: number;
+  /** Test seam: the sleep used for the gap and the ceiling. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Test seam: the pass ceiling (default: the process-wide one). */
+  passCeiling?: DrainPassCeiling;
   /** Queue name → in-flight cap inside the total. Missing or invalid → the total. */
   perQueueConcurrency?: Readonly<Record<string, number>>;
   /**
@@ -241,7 +305,7 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
   let active = 0;
   let peak = 0;
   let isStopped = false;
-  const settling = new Set<Promise<void>>();
+  const settling = new Set<Promise<unknown>>();
   const nowMs = options.now ?? Date.now;
 
   /** M045 S3: one `claim_lag` event per claim, when asked for. Never throws. */
@@ -263,15 +327,19 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
    * Process one claimed job to a terminal outcome under its lease. Never
    * throws: every failure path routes through `failClaim`, and a lost lease is
    * reported without committing anything.
+   *
+   * Resolves true only when the handler did its work and the completion
+   * committed (M045 S3: only that outcome may start an immediate drain pass;
+   * a deferral, a failure or a stale lease waits for the scheduler's cadence).
    */
-  async function runJob(job: QueueJob<unknown>, leaseToken: string): Promise<void> {
+  async function runJob(job: QueueJob<unknown>, leaseToken: string): Promise<boolean> {
     const handler = options.handlers[job.name];
     if (!handler) {
       // A job for an unregistered queue is a permanent, sanitized failure —
       // never a silent complete (which would drop durable work).
       await options.queue.failClaim(job.id, leaseToken, 'no_registered_handler');
       emit({ kind: 'no_handler', queueName: job.name });
-      return;
+      return false;
     }
 
     // Heartbeat at a third of the lease so a slow job keeps its claim. If the
@@ -314,12 +382,13 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
           // requeues the job — no work is lost and nothing is failed.
           emit({ kind: 'poll_error', queueName: job.name, code: 'defer_error' });
         }
-        return;
+        return false;
       }
 
       const committed = await options.queue.completeClaim(job.id, leaseToken);
       if (committed) {
         emit({ kind: 'completed', queueName: job.name });
+        return true;
       } else {
         // Stale lease: another runner already owns (or reclaimed) this job.
         // Committing nothing is the correct, fail-closed outcome.
@@ -344,6 +413,7 @@ export function createQueueRunner(options: QueueRunnerOptions): QueueRunnerHandl
       void leaseLost; // observed for clarity; the CAS is the real guard
       active -= 1;
     }
+    return false;
   }
 
   async function tick(): Promise<number> {
@@ -609,12 +679,14 @@ if (firstPickOffered) firstPickCursor = (firstPick + 1) % queueCount;
     if (active > peak) peak = active;
     emit({ kind: 'claimed', queueName });
     reportClaimLag(job, queueName);
-    const p = runJob(job, leaseToken).finally(() => {
+    const p = runJob(job, leaseToken).then((didWork) => {
       settling.delete(p);
       activeByQueue.set(queueName, Math.max(0, (activeByQueue.get(queueName) ?? 1) - 1));
-      // The slot is free now: claim again at once instead of waiting for the
-      // scheduler's next tick. A pass that finds nothing starts nothing.
-      if (!isStopped) void runDrainPass();
+      // The slot is free now. Claim again soon (after the minimum gap), but
+      // ONLY when this job completed real work: a job that was deferred,
+      // failed or lost its lease waits for the scheduler's own cadence, so a
+      // backlog of jobs that cannot run yet can never be claimed back to back.
+      if (didWork && !isStopped) void runDrainPass();
     });
     settling.add(p);
   }
@@ -625,9 +697,21 @@ if (firstPickOffered) firstPickCursor = (firstPick + 1) % queueCount;
     let processed = 0;
     const admitted = new Map<string, boolean>();
     const offeredClasses = new Set<number>();
+    // A pass claims at most the slots that were free when it STARTED, overall
+    // and per queue. A job that settles while the pass is still claiming does
+    // not extend this pass (its own completion requests the next one), so one
+    // pass makes at most as many claims as a legacy tick: no hot loop even
+    // when every handler returns at once.
+    const budget = Math.max(0, concurrency - active);
+    const queueBudget = new Map<string, number>();
+    const claimedHere = new Map<string, number>();
     for (const queueName of drainOrder()) {
-      if (isStopped || active >= concurrency) break;
+      if (isStopped || active >= concurrency || processed >= budget) break;
+      if (!queueBudget.has(queueName)) {
+        queueBudget.set(queueName, Math.max(0, capFor(queueName) - (activeByQueue.get(queueName) ?? 0)));
+      }
       if ((activeByQueue.get(queueName) ?? 0) >= capFor(queueName)) continue;
+      if ((queueBudget.get(queueName) ?? 0) <= 0) continue;
       let ok = admitted.get(queueName);
       if (ok === undefined) {
         try {
@@ -643,7 +727,16 @@ if (firstPickOffered) firstPickCursor = (firstPick + 1) % queueCount;
       const classIndex = priorityClasses.findIndex((cls) => cls.includes(queueName));
       if (classIndex >= 0) offeredClasses.add(classIndex);
       if (!ok) continue;
-      while (!isStopped && active < concurrency && (activeByQueue.get(queueName) ?? 0) < capFor(queueName)) {
+      // `isStopped` is checked before EVERY claim: once stop() begins, no new
+      // claim is made (a claim already in flight is allowed to land, and its
+      // job runs under its lease so it is not stranded).
+      while (
+        !isStopped
+        && active < concurrency
+        && processed < budget
+        && (activeByQueue.get(queueName) ?? 0) < capFor(queueName)
+        && (claimedHere.get(queueName) ?? 0) < (queueBudget.get(queueName) ?? 0)
+      ) {
         let job: QueueJob<unknown> | null;
         try {
           job = await options.queue.claim(queueName, {
@@ -656,6 +749,7 @@ if (firstPickOffered) firstPickCursor = (firstPick + 1) % queueCount;
         }
         if (!job || !job.leaseToken) break;
         processed += 1;
+        claimedHere.set(queueName, (claimedHere.get(queueName) ?? 0) + 1);
         startDrainJob(queueName, job, job.leaseToken);
       }
     }
@@ -672,9 +766,23 @@ if (firstPickOffered) firstPickCursor = (firstPick + 1) % queueCount;
    * the backlog runs out the drain ends with at most one or two empty claims.
    */
   let queuedPass: Promise<number> | null = null;
+  /** Earliest start of this runner's next pass (the minimum gap). */
+  let nextPassAt = Number.NEGATIVE_INFINITY;
+  const minGapMs = clampDrainMinGapMs(drain?.minGapMs);
+  const drainSleep = drain?.sleep ?? defaultDrainSleep;
+  const passCeiling = drain?.passCeiling ?? processDrainPassCeiling;
   function runDrainPass(): Promise<number> {
     if (queuedPass) return queuedPass;
-    const start = (): Promise<number> => {
+    const start = async (): Promise<number> => {
+      // (a) The minimum gap: a pass requested inside it waits for its end,
+      // and every request made meanwhile joins this one (queuedPass).
+      const t = nowMs();
+      const at = Math.max(t, nextPassAt);
+      nextPassAt = at + minGapMs;
+      // (b) The process-wide ceiling on passes a second (all drain runners).
+      const ceilingAt = passCeiling.reserve(at);
+      const wait = Math.max(at, ceilingAt) - t;
+      if (wait > 0 && !isStopped) await drainSleep(wait);
       queuedPass = null;
       return drainPassOnce();
     };

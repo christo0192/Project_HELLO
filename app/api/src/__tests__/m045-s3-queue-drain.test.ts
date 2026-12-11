@@ -27,6 +27,12 @@ import {
   type QueueRunnerEvent,
 } from '../lib/queue/runner.js';
 
+/**
+ * No real waiting in these functional tests: the minimum gap and the process
+ * pass ceiling are pinned by their own tests (m045-s3-review-fixes.test.ts).
+ */
+const FAST = { sleep: async () => {}, passCeiling: { reserve: (t: number) => t } };
+
 const SIGNAL = 'ashby.signal';
 const IMPORT = 'ashby.import';
 const INGESTION = 'ashby.ingestion';
@@ -80,7 +86,7 @@ describe('drain mode keeps claiming while there is work', () => {
         queue: q.counted,
         handlers: { [SIGNAL]: async (job) => { done.push((job.payload as { i: number }).i); } },
         owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2,
-        ...(drain ? { drain: {} } : {}),
+        ...(drain ? { drain: { ...FAST } } : {}),
       });
       const first = await runner.tick();
       await settle();
@@ -128,6 +134,7 @@ describe('drain mode keeps claiming while there is work', () => {
       handlers: { [SIGNAL]: handler(SIGNAL), [IMPORT]: handler(IMPORT), [PROFILE]: handler(PROFILE) },
       owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 4,
       drain: {
+        ...FAST,
         perQueueConcurrency: { [SIGNAL]: 2, [IMPORT]: 2, [PROFILE]: 1 },
         priority: [[SIGNAL], [IMPORT], [PROFILE]],
       },
@@ -165,7 +172,7 @@ describe('drain mode keeps claiming while there is work', () => {
       },
       owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2,
       shouldClaim: async (name) => { gateCalls.push(name); return name !== INGESTION; },
-      drain: { priority: [[SIGNAL], [INGESTION]] },
+      drain: { ...FAST, priority: [[SIGNAL], [INGESTION]] },
     });
     await runner.tick();
     await settle();
@@ -191,11 +198,15 @@ describe('drain mode keeps claiming while there is work', () => {
           ok += 1;
         },
       },
-      owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2, drain: {},
+      owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2, drain: { ...FAST },
       onEvent: (e) => events.push(e),
     });
-    await runner.tick();
-    await settle();
+    // A failed job does not request a pass (it waits for the scheduler's
+    // cadence), so drive a few ticks as the scheduler would.
+    for (let k = 0; k < 6 && ok + events.filter((e) => e.kind === 'failed').length < 6; k++) {
+      await runner.tick();
+      await settle();
+    }
     expect(ok).toBe(3);
     expect(events.filter((e) => e.kind === 'failed')).toHaveLength(3);
     expect(events.filter((e) => e.kind === 'completed')).toHaveLength(3);
@@ -218,7 +229,7 @@ describe('drain mode keeps claiming while there is work', () => {
       queue: broken,
       handlers: { [SIGNAL]: async () => {}, [IMPORT]: async () => { imported += 1; } },
       owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2,
-      drain: { priority: [[SIGNAL], [IMPORT]] },
+      drain: { ...FAST, priority: [[SIGNAL], [IMPORT]] },
       onEvent: (e) => events.push(e),
     });
     await runner.tick();
@@ -244,7 +255,7 @@ describe('drain order', () => {
       // Handler declaration order deliberately differs from the priority.
       handlers: { [PROFILE]: h(PROFILE), [INGESTION]: h(INGESTION), [IMPORT]: h(IMPORT), [SIGNAL]: h(SIGNAL) },
       owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 1,
-      drain: { priority: [[SIGNAL], [IMPORT], [INGESTION], [PROFILE]] },
+      drain: { ...FAST, priority: [[SIGNAL], [IMPORT], [INGESTION], [PROFILE]] },
     });
     await runner.tick();
     await settle();
@@ -277,6 +288,7 @@ describe('drain order', () => {
       owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2,
       now: () => nowMs,
       drain: {
+        ...FAST,
         perQueueConcurrency: { [SIGNAL]: 2, [INGESTION]: 1, [PROFILE]: 1 },
         priority: [[SIGNAL], [INGESTION], [PROFILE]],
         starvationMs: 30_000,
@@ -305,7 +317,7 @@ describe('stop and the claim-lag line', () => {
     const runner = createQueueRunner({
       queue: q.counted,
       handlers: { [SIGNAL]: async () => { await g.wait; finished += 1; } },
-      owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2, drain: {},
+      owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2, drain: { ...FAST },
     });
     await runner.tick();
     await settle();
@@ -335,7 +347,7 @@ describe('stop and the claim-lag line', () => {
         owner: 'w', leaseSeconds: 30, pollMs: 5_000, concurrency: 2,
         now: () => nowMs,
         reportClaimLag: true,
-        ...(drain ? { drain: {} } : {}),
+        ...(drain ? { drain: { ...FAST } } : {}),
         onEvent: (e) => events.push(e),
       });
       await runner.tick();
