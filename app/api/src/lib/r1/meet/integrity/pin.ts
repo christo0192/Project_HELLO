@@ -25,9 +25,14 @@ export const R1_INTEGRITY_PIN_FAILED = 'r1_integrity_pin_failed';
 export const R1_INTEGRITY_PIN_MAX_RETRIES = 2;
 export const R1_INTEGRITY_PIN_RETRY_MS = 2_000;
 
+const SETTING_NAME = 'R1_MEET_PIN_CANDIDATE';
+
 /** `R1_MEET_PIN_CANDIDATE` as read now. Never throws. */
 export function r1MeetPinCandidateSwitch(env: NodeJS.ProcessEnv): { readonly on: boolean; readonly invalid: boolean } {
-  const raw = env.R1_MEET_PIN_CANDIDATE;
+  // Read by name like switch.ts `readWord` (the Meet env fence: only meet/config.ts reads Meet
+  // variables as properties); a throwing getter reads as invalid.
+  let raw: unknown;
+  try { raw = env[SETTING_NAME]; } catch { raw = 0; }
   if (raw === undefined || raw === null) return { on: false, invalid: false };
   if (typeof raw !== 'string') return { on: false, invalid: true };
   const word = raw.trim().toLowerCase();

@@ -122,6 +122,8 @@ export const R1_CANDIDATE_LANE_LOGS = Object.freeze({
   postcallSkipped: 'r1_integrity_postcall_skipped',
 } as const);
 
+const SETTING_NAME = 'R1_MEET_MULTI_PERSON_VIDEO';
+
 /**
  * `R1_MEET_MULTI_PERSON_VIDEO` (owner question Q1; one setting, default candidate-only):
  *   unset, blank, `candidate`   a call where another person was on camera stores the candidate only
@@ -130,7 +132,10 @@ export const R1_CANDIDATE_LANE_LOGS = Object.freeze({
  *                               `r1_meet_multi_person_video_invalid`
  */
 export function r1MeetMultiPersonVideo(env: NodeJS.ProcessEnv): { readonly setting: 'candidate' | 'mixed'; readonly invalid: boolean } {
-  const raw = env.R1_MEET_MULTI_PERSON_VIDEO;
+  // Read by name like switch.ts `readWord` (the Meet env fence: only meet/config.ts reads Meet
+  // variables as properties); a throwing getter reads as invalid.
+  let raw: unknown;
+  try { raw = env[SETTING_NAME]; } catch { raw = 0; }
   if (raw === undefined || raw === null) return { setting: 'candidate', invalid: false };
   if (typeof raw !== 'string') return { setting: 'candidate', invalid: true };
   const word = raw.trim().toLowerCase();
