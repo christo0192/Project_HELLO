@@ -97,6 +97,7 @@ import {
   phoneRuntimeView,
   phoneRuntimeDegradeReasons,
 } from '../lib/phone-runtime/health.js';
+import { wake } from '../lib/wake-bus.js'; // M045 S3
 import {
   createPhoneDueRpcReader,
   type PhoneDueGateAnswer,
@@ -1368,6 +1369,10 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         );
         if (!ok) return;
         res.json({ ok: true, halted: false, was_halted: wasHalted, previous_reason: priorReason });
+        // M045 S3: the dialler may dial again; wake the due pass after the
+        // answer. Synchronous, never throws, and a no-op unless LOOP_WAKE_MODE
+        // and PHONE_WAKE_MODE are both on.
+        wake('phone:due');
       } catch {
         res.status(500).json({ ok: false, error: 'phone_action_error' });
       }

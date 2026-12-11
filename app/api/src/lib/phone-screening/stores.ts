@@ -26,9 +26,6 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-// M045 S3: wake the due pass after a write that can make an engagement dialable
-// (a no-op unless LOOP_WAKE_MODE and PHONE_WAKE_MODE are both on).
-import { wake } from '../wake-bus.js';
 import {
   narrowPhoneRpcStatus,
   PHONE_RPC_UNKNOWN_STATUS,
@@ -453,7 +450,6 @@ export function createPhoneStores(client: SupabaseClient): PhoneStores {
         p_now: isoInstant(input.now),
       });
       if (error) throw new Error('phone_arm_test_gate_error');
-      wake('phone:due');
       const row = asRow(data);
       return {
         status: narrowPhoneRpcStatus<ArmPhoneTestGateStatus>(
@@ -811,7 +807,6 @@ export function createPhoneStores(client: SupabaseClient): PhoneStores {
         p_now: isoInstant(input.now),
       });
       if (error) throw new Error('phone_request_rescreen_error');
-      wake('phone:due');
       const row = asRow(data);
       return {
         status: narrowPhoneRpcStatus<RequestPhoneRescreenStatus>('request_phone_rescreen', row),
@@ -899,7 +894,6 @@ export function createPhoneStores(client: SupabaseClient): PhoneStores {
         p_now: isoInstant(input.now),
       });
       if (error) throw new Error('phone_clear_halt_error');
-      wake('phone:due');
       const row = asRow(data);
       return {
         status: narrowPhoneRpcStatus<ClearPhoneHaltStatus>('clear_phone_halt', row),
