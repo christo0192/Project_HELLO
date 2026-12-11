@@ -232,7 +232,7 @@ describe('0193: the copies', () => {
       [['v_grace', 'v_exp_grace'], ['p_now', 'v_now']]);
     copy('expire wedge', '0114_phone_outcome_integrity.sql', 'expire_phone_appointments',
       "from screening_v2.phone_engagements e where e.state = 'scheduled'", ' order by e.updated_at asc',
-      "from screening_v2.phone_engagements e where e.state = 'scheduled'", '); v_dayroll',
+      "from screening_v2.phone_engagements e where e.state = 'scheduled'", '); if v_full then',
       [['v_grace', 'v_exp_grace'], ['p_now', 'v_now']]);
     expect(readSrc('lib/phone-screening/stores.ts')).toContain('p_grace_seconds: input.graceSeconds ?? 900,');
     expect(PHONE).toContain('v_exp_grace constant integer := 900;');

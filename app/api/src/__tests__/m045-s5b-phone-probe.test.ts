@@ -734,7 +734,14 @@ describe('G. review round', () => {
         w.due = [];
         await vi.advanceTimersByTimeAsync(90_000 + phase * 7_000);
       }
-      while (live.length > 0) await live.shift()!.stop();
+      // Let a read still in flight finish on the fake clock before stopping (stop waits for it).
+      w.dueReadMs = 0;
+      await vi.advanceTimersByTimeAsync(13_000);
+      for (const rtStop of live.splice(0)) {
+        const stopping = rtStop.stop();
+        await vi.advanceTimersByTimeAsync(5_000);
+        await stopping;
+      }
       return { starts, t0 };
     };
     const off = await run(OFF);
