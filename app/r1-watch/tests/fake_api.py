@@ -317,8 +317,16 @@ class FakeApi:
             "postcall": True,
             "ruleset_version": "r1-integrity-v1",
             "rules": default_rules_json(),
-            "candidate_map": [],
+            "candidate_map": self._candidate_map(booking),
         }
+
+    def _candidate_map(self, booking: str) -> list[dict[str, Any]]:
+        """3.1 + 3.2: the booking's map rows as stored (latest row per participant wins)."""
+        latest: dict[int, dict[str, Any]] = {}
+        for row in self.maps:
+            if row["booking_id"] == booking:
+                latest[row["participant_id"]] = {k: row[k] for k in ("participant_id", "role", "decided_by", "at")}
+        return list(latest.values())
 
     async def _handle(self, request: web.Request) -> web.Response:
         if not self._auth(request):

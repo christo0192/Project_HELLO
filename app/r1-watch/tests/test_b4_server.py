@@ -67,6 +67,17 @@ def test_c1_a_reconnect_to_the_same_machine_with_an_open_capture_does_not_deadlo
             watcher, url, _log = await w.add_watcher(capture=store)
             assert w.http is not None
             t0 = int(time.time() * 1000)
+            # the candidate was established on an earlier socket (the capture starts at establishment)
+            w.api.maps.append(
+                {
+                    "booking_id": BOOKING,
+                    "epoch": 0,
+                    "participant_id": 101,
+                    "role": "candidate",
+                    "decided_by": "rule",
+                    "at": "2026-12-14T09:30:05.123Z",
+                }
+            )
             a = await w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET))
             await _send(a, participant_event(BOT, "join", 101, t0))
             await _feed_candidate(a, t0, 3)

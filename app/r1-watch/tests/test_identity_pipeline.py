@@ -212,7 +212,10 @@ def test_capture_is_a_stream_copy_of_the_candidates_own_packets(tmp_path: Path) 
         for m in msgs
         if m["event"] == "video_separate_h264.data" and m["data"]["data"]["participant"]["id"] == 101
     )
-    assert (folder / "p101-webcam.h264").read_bytes() == sent  # byte-identical: no re-encode
+    kept = (folder / "p101-webcam.h264").read_bytes()
+    # byte-identical (no re-encode), from the first key frame after the candidate was established
+    # (task B4: nothing is captured while the candidate is unclear)
+    assert sent.endswith(kept) and len(kept) >= len(sent) // 2
     assert set(json.loads((folder / "meta.json").read_text())) == {"created_ms", "v"}
     assert bind.booking_id not in str(folder) and len((folder / "p101-webcam.idx").read_bytes()) % 20 == 0
 
