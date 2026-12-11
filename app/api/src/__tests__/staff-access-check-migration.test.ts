@@ -1,7 +1,9 @@
 /**
  * Migration 0182 (M045 S7, dark): staff_access_check, the read-only twin of resolve_allowlist_access.
  * Text-level pins of its posture. The behaviour, state by state against resolve_allowlist_access, and
- * "no row locks", is proven by app/supabase/tests/staff_access_check_assert.sql (real Postgres).
+ * "no row locks", is proven by app/supabase/tests/staff_access_check_assert.sql, which runs on
+ * Postgres with the migration chain applied (run with the local PGlite harness for M045 S7; it is
+ * not yet wired into a CI job).
  */
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';

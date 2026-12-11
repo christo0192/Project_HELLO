@@ -57,7 +57,18 @@ import {
   zodErrorHandler,
   finalErrorHandler,
 } from './lib/validation.js';
-import { createRequireAuth, isPublicRoute, setAuthSupabaseClient, type AccessResolver, type MembershipResolver, type TokenVerifier } from './lib/auth.js';
+import {
+  createLiveLocalAuthPath,
+  createRequireAuth,
+  isPublicRoute,
+  setAuthSupabaseClient,
+  type AccessResolver,
+  type LocalAuthPath,
+  type MembershipResolver,
+  type TokenVerifier,
+} from './lib/auth.js';
+import { readAuthVerifyMode } from './lib/jwt-verify.js';
+import { readAuthCacheTtlMs } from './lib/auth-cache.js';
 import {
   createServerTimingMiddleware,
   helloRegion,
@@ -104,6 +115,14 @@ export interface CreateAppOptions {
      */
     resolveShared?: SharedAccessResolver;
   };
+  /**
+   * M045 S7 (testing only): the local sign-in check's parts (token verifier, read-only access check,
+   * cache). When given, the global requireAuth uses the local path with them whatever
+   * AUTH_VERIFY_MODE says; the remote fallback is still built from `authDeps` (or live when absent).
+   * Production leaves it unset: the local path then exists only with AUTH_VERIFY_MODE=local and no
+   * `authDeps`.
+   */
+  authLocal?: LocalAuthPath;
   /**
    * Injected audit sink override (for testing).
    * When provided, replaces the default DB-backed sink.
@@ -405,9 +424,19 @@ export function createApp(opts: CreateAppOptions = {}) {
     ?? (injected?.getUser || injected?.resolveAccess || injected?.resolveMembership
       ? undefined
       : createDefaultSharedAccessResolver());
-  const requireAuth = createRequireAuth(opts.authDeps, {
-    sharedCheck: !legacySeam && resolveShared ? createSharedPrincipalCheck(resolveShared) : undefined,
-  });
+  // M045 S7 (2B): AUTH_VERIFY_MODE=local (default remote) verifies the token locally and checks access
+  // read-only (cached for AUTH_CACHE_TTL_MS, default 0 = off); every doubt runs today's path. Only
+  // the live app (no injected test deps) reads the switch; tests inject `authLocal`.
+  const sharedCheck = !legacySeam && resolveShared ? createSharedPrincipalCheck(resolveShared) : undefined;
+  let local: LocalAuthPath | undefined = opts.authLocal;
+  if (!local && !injected && readAuthVerifyMode() === 'local') {
+    const cacheTtlMs = readAuthCacheTtlMs();
+    local = createLiveLocalAuthPath(env.supabaseUrl, cacheTtlMs) ?? undefined;
+    // One line at start-up, fixed words and one number: the read-only check after switching.
+    if (local) console.info(`[auth] sign-in check: local verification on, cache ${cacheTtlMs} ms`);
+    else console.warn('[auth] AUTH_VERIFY_MODE=local ignored: SUPABASE_URL is not a plain https origin; the remote check stays on');
+  }
+  const requireAuth = createRequireAuth(opts.authDeps, local ? { sharedCheck, local } : { sharedCheck });
 
   app.use((req, res, next) => {
     if (isPublicRoute(req.method, req.path)) {
