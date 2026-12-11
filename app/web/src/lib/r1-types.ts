@@ -525,6 +525,11 @@ export interface R1RuntimeStatus {
   enabled: boolean;
   status: 'enabled' | 'disabled' | 'invalid';
   reason?: string;
+  /**
+   * M044 R26, GET only: the API's integrity system switch (`R1_MEET_INTEGRITY`), `off`, `staff`, `observe`
+   * or `on`. Absent from an older API. Read only through `readIntegrityMode`.
+   */
+  integrity_mode?: unknown;
 }
 
 /** `GET /api/admin/r1/settings` (200) and `PUT` (200, without `runtime`). */

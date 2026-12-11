@@ -37,6 +37,8 @@ export interface FakeIntegrity {
   readonly calls: string[];
   /** When set, every store call throws this. */
   failWith: Error | null;
+  /** Contracts 1.6 R28: when set, only `ruleCounts` throws this (the bind itself succeeds). */
+  ruleCountsFailWith: Error | null;
 }
 
 const SAME_PERSON = new Set(['voice_mismatch', 'face_mismatch', 'identity_after_rejoin', 'speech_without_lip_movement']);
@@ -56,6 +58,7 @@ export function createFakeIntegrity(): FakeIntegrity {
     storedRules: null,
     calls: [],
     failWith: null,
+    ruleCountsFailWith: null,
   };
   const call = (name: string): void => {
     fake.calls.push(name);
@@ -74,17 +77,33 @@ export function createFakeIntegrity(): FakeIntegrity {
       return [...fake.bookings.values()].filter((b) => b.recallBotId !== null
         && ['bot_scheduled', 'bot_joining', 'human_present', 'in_call'].includes(b.status));
     },
-    async bind({ bookingId, recallBotId, newSocket, epoch }) {
+    async bind({ bookingId, recallBotId, newSocket, epoch, nowIso }) {
       call('bind');
       if (newSocket === (epoch !== null)) return { status: 'invalid_request' };
       const current = fake.bindings.get(bookingId);
       if (newSocket) {
         const next = { epoch: (current?.epoch ?? 0) + 1, recallBotId };
         fake.bindings.set(bookingId, next);
+        // 0176 (contracts 1.6 R27): the older sockets' open live flags end now, superseded.
+        for (const f of fake.flags) {
+          if (f.bookingId !== bookingId || f.origin !== 'live' || f.epoch === null || f.epoch >= next.epoch || f.endedAt !== null) continue;
+          f.endedAt = new Date(Math.max(Date.parse(nowIso), Date.parse(f.startedAt))).toISOString();
+          f.measured = { ...(f.measured as Record<string, unknown>), ended_by: 'superseded' };
+        }
         return { status: 'ok', epoch: next.epoch };
       }
       if (current === undefined || current.epoch !== epoch || current.recallBotId !== recallBotId) return { status: 'stale_epoch' };
       return { status: 'ok', epoch: current.epoch };
+    },
+    async ruleCounts(bookingId, beforeEpoch) {
+      call('ruleCounts');
+      if (fake.ruleCountsFailWith !== null) throw fake.ruleCountsFailWith;
+      const counts: Record<string, number> = {};
+      for (const f of fake.flags) {
+        if (f.bookingId !== bookingId || f.origin !== 'live' || f.epoch === null || f.epoch >= beforeEpoch) continue;
+        counts[f.ruleId] = (counts[f.ruleId] ?? 0) + 1;
+      }
+      return counts;
     },
     async binding(bookingId) {
       call('binding');
@@ -315,7 +334,10 @@ export function createFakeIntegrity(): FakeIntegrity {
       if (current === undefined || input.epoch > current.epoch) return 'stale_epoch';
       const key = `${input.bookingId}:${input.epoch}`;
       const row = fake.health.get(key) ?? { status: 'bound', reports: 0 };
-      Object.assign(row, input.fields, { reports: (row.reports as number) + 1, session_id: input.sessionId });
+      // 0176 (contracts 1.6 R30): the row keeps the maximum loop_lag_max_ms.
+      const { loop_lag_max_ms: lag, ...fields } = input.fields;
+      Object.assign(row, fields, { reports: (row.reports as number) + 1, session_id: input.sessionId });
+      if (typeof lag === 'number' && (typeof row.loop_lag_max_ms !== 'number' || row.loop_lag_max_ms < lag)) row.loop_lag_max_ms = lag;
       fake.health.set(key, row);
       return 'ok';
     },

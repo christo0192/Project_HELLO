@@ -888,6 +888,20 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0181: PASS — index assertions ran against the complete migration chain in supabase-check.'
+# 0182 (M045 S7): staff_access_check, the read-only twin of the per-request
+# access check — state by state against resolve_allowlist_access on the real
+# auth schema and grants (one rolled-back transaction), then two real sessions:
+# it answers while another transaction holds FOR UPDATE on the allowlist row,
+# where resolve_allowlist_access waits and times out. Its committed fixture is
+# deleted again before the partner suite runs.
+# =====================================================================
+log '0182: staff_access_check state matrix, grants and two-session lock proof...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-staff-access-check.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0182 staff_access_check assertions FAILED.'
+  exit 1
+fi
+log '0182: PASS — staff_access_check assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0186 (M045 S5a): the phone due gate against phone_backlog, and the

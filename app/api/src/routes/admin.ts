@@ -15,6 +15,7 @@ import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { env } from '../lib/env.js';
 import { requireAdmin } from '../lib/rbac.js';
+import { invalidateStaffAuthCaches } from '../lib/auth-cache.js';
 import {
   loadFunnelSummary,
   funnelDayOffset,
@@ -282,6 +283,8 @@ adminRouter.patch(
         p_active: req.body.active ?? null,
         p_actor_id: req.authUser?.id ?? null,
       });
+      // M045 S7: drop this machine's cached sign-in checks (lib/auth-cache.ts), whatever the answer.
+      invalidateStaffAuthCaches();
       if (error) return next(new Error('failed to update membership'));
 
       const status = (data as { status?: string } | null)?.status;
@@ -302,6 +305,8 @@ adminRouter.patch(
           return next(new Error('membership update failed'));
       }
     } catch (error) {
+      // A thrown call may still have committed: clear here too.
+      invalidateStaffAuthCaches();
       next(error);
     }
   },
@@ -441,6 +446,8 @@ adminRouter.post(
         p_role: req.body.role ?? 'viewer',
         p_actor_id: req.authUser?.id ?? null,
       });
+      // M045 S7: drop this machine's cached sign-in checks (lib/auth-cache.ts), whatever the answer.
+      invalidateStaffAuthCaches();
       if (error) return next(new Error('failed to add allowlist entry'));
 
       const record = data as { status?: string; id?: string } | null;
@@ -458,6 +465,8 @@ adminRouter.post(
           return next(new Error('allowlist add failed'));
       }
     } catch (error) {
+      // A thrown call may still have committed: clear here too.
+      invalidateStaffAuthCaches();
       next(error);
     }
   },
@@ -484,6 +493,8 @@ adminRouter.patch(
         p_active: req.body.active ?? null,
         p_actor_id: req.authUser?.id ?? null,
       });
+      // M045 S7: drop this machine's cached sign-in checks (lib/auth-cache.ts), whatever the answer.
+      invalidateStaffAuthCaches();
       if (error) return next(new Error('failed to update allowlist entry'));
 
       const status = (data as { status?: string } | null)?.status;
@@ -504,6 +515,8 @@ adminRouter.patch(
           return next(new Error('allowlist update failed'));
       }
     } catch (error) {
+      // A thrown call may still have committed: clear here too.
+      invalidateStaffAuthCaches();
       next(error);
     }
   },
@@ -542,6 +555,8 @@ adminRouter.post(
         p_to_entry_id: req.body.to_entry_id,
         p_actor_id: req.authUser?.id ?? null,
       });
+      // M045 S7: drop this machine's cached sign-in checks (lib/auth-cache.ts), whatever the answer.
+      invalidateStaffAuthCaches();
       if (error) return next(new Error('failed to hand over records'));
 
       const record = data as { status?: string; moved?: Record<string, unknown> } | null;
@@ -573,6 +588,8 @@ adminRouter.post(
           return next(new Error('handover failed'));
       }
     } catch (error) {
+      // A thrown call may still have committed: clear here too.
+      invalidateStaffAuthCaches();
       next(error);
     }
   },
