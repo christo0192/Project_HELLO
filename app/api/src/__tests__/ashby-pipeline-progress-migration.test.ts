@@ -159,6 +159,9 @@ describe('0138 shape', () => {
       // 0175_r1_integrity_watch_bots.sql (M044 S03) adds r1_integrity_bots, its update-rule trigger and
       // r1_integrity_prewake_mark; it touches nothing this test pins.
       '0175_r1_integrity_watch_bots.sql',
+      // 0176_r1_integrity_contracts_v16.sql (M044 A7) replaces r1_integrity_bind (same signature), adds
+      // r1_integrity_rule_counts and two r1_integrity_health counters; it touches nothing this test pins.
+      '0176_r1_integrity_contracts_v16.sql',
     ]);
   });
 
