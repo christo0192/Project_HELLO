@@ -909,7 +909,7 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/internal/phone/attempt/:attemptId/answered': ONE_RECORD,
   // M044 S02 (dark, 404 while R1_MEET_INTEGRITY is off): the Meet bookings that hold a bot and are not
   // over (bot_scheduled to in_call), at most 200 by start time; it grows with live calls, not candidates.
-  '/api/internal/r1/integrity/v1/live': 'the live Meet bookings only (holding a bot, not over), at most 200 rows; no id-list read',
+  '/api/internal/r1/integrity/v1/live': 'the live Meet bookings only (holding a bot, not over), at most 200 rows; then which of their bots stream (those bots, in id batches of 100, M044 A5)',
   '/api/interview-rounds/:id/recording': ONE_RECORD,
   // M044 S03 (staff, viewer+): one round's integrity observations; every read is keyed by the round, one
   // of its sessions or the bookings they were watched in, and the lists page past the row cap.

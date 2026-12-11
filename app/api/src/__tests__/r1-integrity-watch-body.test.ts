@@ -351,6 +351,33 @@ describe('the flow: a body refused for the integrity fields never loses the inte
     expect(w.row().recall_bot_id).toBe(first);
     expect(w.h.db.jobs('integrity_prewake')).toHaveLength(1);
   });
+  it('A5: the switch turned OFF between a create and its replay: the cached bot streams, so its row is written from Recall\'s answer and it gets its pre-wake', async () => {
+    const w = await world(ON);
+    // The create reached Recall (a streaming bot), then the record failed before the attach.
+    w.fake.failWith = new Error('r1_integrity_db_error');
+    await expect(ensureBot(w.deps, w.id, w.h.meta())).rejects.toThrow('r1_integrity_db_error');
+    expect(w.fake.bots.size).toBe(0);
+    w.fake.failWith = null;
+    const off: R1MeetFlowDeps = { ...w.deps, env: { R1_MEET_MEDIA_REQUIRED: 'off' } };
+    await expect(ensureBot(off, w.id, w.h.meta({ attempts: 2 }))).resolves.toMatchObject({ code: 'bot_scheduled' });
+    // This run sent today's body under the same key; Recall answered the first (streaming) bot.
+    expect(socketOf(sentConfig(w.h, 1))).toBeUndefined();
+    expect(w.h.recall.bots.size).toBe(1);
+    expect([...w.fake.bots.values()]).toEqual([expect.objectContaining({ recallBotId: w.row().recall_bot_id, bookingId: w.id, watchStream: true, watchVideo: false })]);
+    expect(w.h.db.jobs('integrity_prewake')).toHaveLength(1);
+  });
+  it('A5: the switch turned ON between a create and its replay: the cached bot does not stream, recorded as not streaming, no pre-wake', async () => {
+    const w = await world({ R1_WATCH_URL: WATCH_URL });
+    w.h.db.failNext('r1_meet_set_bot');
+    await expect(ensureBot(w.deps, w.id, w.h.meta())).rejects.toThrow();
+    expect(w.fake.bots.size).toBe(0);
+    await expect(ensureBot({ ...w.deps, env: { R1_MEET_MEDIA_REQUIRED: 'off', ...ON } }, w.id, w.h.meta({ attempts: 2 })))
+      .resolves.toMatchObject({ code: 'bot_scheduled' });
+    expect(socketOf(sentConfig(w.h, 1))).toBeDefined();
+    expect(w.h.recall.bots.size).toBe(1);
+    expect([...w.fake.bots.values()]).toEqual([expect.objectContaining({ watchStream: false, watchVideo: false })]);
+    expect(w.h.db.jobs('integrity_prewake')).toHaveLength(0);
+  });
   it('a failed record (the database) fails the run before the attach; the re-run records and attaches', async () => {
     const w = await world(ON);
     w.fake.failWith = new Error('r1_integrity_db_error');

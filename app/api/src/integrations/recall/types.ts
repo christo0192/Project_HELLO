@@ -214,6 +214,14 @@ export interface RecallBot {
   readonly latestStatus: string | null;
   /** At most 16 string entries. */
   readonly metadata: Readonly<Record<string, string>>;
+  /**
+   * M044 A5: what the bot's OWN `recording_config.realtime_endpoints` say about the integrity watcher:
+   * `stream` = one of them is a websocket (only the watcher's is ever sent), `video` = that websocket
+   * carries `video_separate_h264.data`. Absent when the answer has no such list. Only these two booleans
+   * are kept (never a URL or an event list). A replayed keyed create answers the bot made from the FIRST
+   * body, so this is the truth even when the switches changed in between.
+   */
+  readonly watcherStream?: { readonly stream: boolean; readonly video: boolean };
 }
 
 /**

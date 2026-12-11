@@ -1024,7 +1024,7 @@ paths:
       tags: [r1]
       operationId: listR1IntegrityLive
       summary: Bookings due within 10 minutes or in a call (watcher bearer)
-      description: 'Same rules as bind. Only bookings whose effective mode is not off.'
+      description: 'Same rules as bind. Only bookings whose effective mode is not off AND whose attached bot streams to the watcher (r1_integrity_bots.watch_stream, recorded when Recall made the bot); a bot made with integrity off, or whose stream Recall refused, is never listed.'
       responses:
         '200': { description: '{bookings: [{booking_id, state: due|live, join_at}]}' }
   /api/internal/r1/integrity/v1/intervention:

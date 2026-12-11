@@ -12,7 +12,8 @@
  *   POST /flags/still-url      watcher bearer   a presigned PUT for one evidence still (3.6)
  *   POST /flags/still-done     watcher bearer   the still is uploaded: verified and counted (3.6)
  *   POST /health               watcher bearer   counters per (booking, epoch) (3.7, ruling R3)
- *   GET  /live                 watcher bearer   bookings due within 10 minutes or in a call (3.8)
+ *   GET  /live                 watcher bearer   bookings due within 10 minutes or in a call whose bot
+ *                                               streams to the watcher (3.8)
  *   POST /intervention         WORKER bearer    what Lexy did about an ask (contracts 6)
  *
  * RULES THAT HOLD FOR EVERY ROUTE
@@ -605,12 +606,18 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   }));
 
   // ── 3.8 live ─────────────────────────────────────────────────────────────
+  // M044 A5: only a booking whose attached bot streams to the watcher (0175 `watch_stream`, written when
+  // Recall made the bot) keeps the watcher awake; a due bot was made at booking time, so the same row
+  // says it will stream. A bot made with integrity off, or whose stream Recall refused, is never listed.
   router.get('/live', watcher, handle(async (_req, res) => {
     const nowMs = now();
     const current = setting();
     const bookings = [];
-    for (const booking of await store.liveBookings()) {
-      if (r1IntegrityEffectiveMode(current, booking.staffTrial) === 'off') continue;
+    const candidates = (await store.liveBookings())
+      .filter((booking) => booking.recallBotId !== null && r1IntegrityEffectiveMode(current, booking.staffTrial) !== 'off');
+    const streaming = new Set(candidates.length === 0 ? [] : await store.streamingBots(candidates.map((booking) => booking.recallBotId!)));
+    for (const booking of candidates) {
+      if (!streaming.has(booking.recallBotId!)) continue;
       const profile = getR1MeetProfile(booking.objectiveProfile) ?? getR1MeetProfile(R1_MEET_DEFAULT_PROFILE_ID);
       const startMs = Date.parse(booking.startAt);
       if (!Number.isFinite(startMs) || profile === null) continue;

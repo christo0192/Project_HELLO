@@ -291,6 +291,10 @@ export function createFakeIntegrity(): FakeIntegrity {
       const bot = fake.bots.get(recallBotId);
       return bot === undefined ? null : Object.freeze({ ...bot });
     },
+    async streamingBots(recallBotIds) {
+      call('streamingBots');
+      return [...fake.bots.values()].filter((bot) => bot.watchStream && recallBotIds.includes(bot.recallBotId)).map((bot) => bot.recallBotId);
+    },
     async markPrewake(input) {
       call('markPrewake');
       const bot = fake.bots.get(input.recallBotId);

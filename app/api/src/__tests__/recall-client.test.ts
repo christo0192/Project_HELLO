@@ -838,7 +838,7 @@ describe('RecallClient deadline, transport, size and shape failures', () => {
 // ── parseRecallBot ──────────────────────────────────────────────────────────
 
 describe('parseRecallBot', () => {
-  it('returns the closed shape and drops meeting_url, recordings, recording_config, output_media and messages', () => {
+  it('returns the closed shape and drops meeting_url, recordings, recording_config (but whether it streams to the watcher), output_media and messages', () => {
     const bot = parseRecallBot(
       botJson({
         recording_config: { realtime_endpoints: [] },
@@ -852,6 +852,7 @@ describe('parseRecallBot', () => {
       statusChanges: [{ code: 'ready', subCode: null, createdAt: '2026-11-30T10:00:00.000000Z' }],
       latestStatus: 'ready',
       metadata: { booking_id: '0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e' },
+      watcherStream: { stream: false, video: false },
     });
     const text = JSON.stringify(bot);
     for (const dropped of ['meet.google', 'abc-defg-hij', 'recordings', 'output_media', 'hello.example.test', 'Bot is ready']) {
@@ -861,6 +862,20 @@ describe('parseRecallBot', () => {
     expect(Object.isFrozen(bot!.statusChanges)).toBe(true);
     expect(Object.isFrozen(bot!.statusChanges[0])).toBe(true);
     expect(Object.isFrozen(bot!.metadata)).toBe(true);
+  });
+
+  it('M044 A5: whether the bot\'s own recording config streams to the watcher (a websocket), with live video or not; never the URL; absent when not said', () => {
+    const socket = { type: 'websocket', url: 'wss://watch.example.test/v1/recall/0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e/' };
+    const webhook = { type: 'webhook', url: 'https://hello.example.test/realtime', events: ['participant_events.join'] };
+    const audioOnly = parseRecallBot(botJson({ recording_config: { realtime_endpoints: [webhook, { ...socket, events: ['audio_separate_raw.data'] }] } }));
+    expect(audioOnly!.watcherStream).toEqual({ stream: true, video: false });
+    const withVideo = parseRecallBot(botJson({ recording_config: { realtime_endpoints: [webhook, { ...socket, events: ['video_separate_h264.data', 'audio_separate_raw.data'] }] } }));
+    expect(withVideo!.watcherStream).toEqual({ stream: true, video: true });
+    expect(JSON.stringify(withVideo)).not.toContain('watch.example');
+    expect(parseRecallBot(botJson({ recording_config: { realtime_endpoints: [webhook] } }))!.watcherStream).toEqual({ stream: false, video: false });
+    for (const config of [undefined, null, {}, { realtime_endpoints: 'x' }]) {
+      expect(parseRecallBot(botJson({ recording_config: config }))!.watcherStream, JSON.stringify(config)).toBeUndefined();
+    }
   });
 
   it('keeps the last 50 well-formed status changes and reports the newest as latestStatus', () => {

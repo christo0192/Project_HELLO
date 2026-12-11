@@ -9,6 +9,7 @@
  * closed code: never a message, a value or an id.
  */
 import { randomUUID } from 'node:crypto';
+import { chunkIds } from '../../../id-batches.js';
 import type { supabase } from '../../../supabase.js';
 import type { R1IntegrityRuleId } from './rules.js';
 import type { R1IntegrityMode } from './switch.js';
@@ -214,6 +215,8 @@ export interface R1IntegrityStore {
   }): Promise<void>;
   /** M044 S03 (0175): the bot's row, or null (created with integrity off, or before 0175). */
   bot(recallBotId: string): Promise<R1IntegrityBot | null>;
+  /** M044 A5 (contracts 3.8): which of these bots stream to the watcher (0175 `watch_stream`). */
+  streamingBots(recallBotIds: readonly string[]): Promise<readonly string[]>;
   /** M044 S03 (0175 r1_integrity_prewake_mark): a pre-wake run starts, or its result. */
   markPrewake(input: {
     readonly recallBotId: string;
@@ -556,6 +559,21 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
         prewakeRuns: intOrNull(row.prewake_runs) ?? 0,
         prewakeAt: strOrNull(row.prewake_at),
       });
+    },
+
+    async streamingBots(recallBotIds) {
+      // The live bookings' bots (at most 200, liveBookings' bound), read in id batches of 100.
+      const out: string[] = [];
+      for (const chunk of chunkIds(recallBotIds)) {
+        const rows = rowsOf(
+          await run(
+            db.from('r1_integrity_bots').select('recall_bot_id')
+              .in('recall_bot_id', chunk).eq('watch_stream', true).limit(chunk.length),
+          ),
+        );
+        for (const row of rows) out.push(str(row.recall_bot_id));
+      }
+      return Object.freeze(out);
     },
 
     async markPrewake(input) {

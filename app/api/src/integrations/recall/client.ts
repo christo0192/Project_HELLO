@@ -664,6 +664,18 @@ export function parseRecallVideoSeparateParts(json: unknown): readonly RecallVid
   return Object.freeze(parts);
 }
 
+/**
+ * M044 A5: the watcher stream a bot's own recording config carries (`RecallBot.watcherStream`), or
+ * undefined when the answer has no `recording_config.realtime_endpoints` list.
+ */
+function parseWatcherStream(config: unknown): { readonly stream: boolean; readonly video: boolean } | undefined {
+  if (!isPlainObject(config) || !Array.isArray(config.realtime_endpoints)) return undefined;
+  const socket = config.realtime_endpoints.find((endpoint) => isPlainObject(endpoint) && endpoint.type === 'websocket');
+  if (socket === undefined) return Object.freeze({ stream: false, video: false });
+  const events = isPlainObject(socket) && Array.isArray(socket.events) ? socket.events : [];
+  return Object.freeze({ stream: true, video: events.includes('video_separate_h264.data') });
+}
+
 export function parseRecallBot(json: unknown): RecallBot | null {
   if (!isPlainObject(json)) return null;
   const id = json.id;
@@ -677,12 +689,14 @@ export function parseRecallBot(json: unknown): RecallBot | null {
   }
   const statusChanges = Object.freeze(kept.slice(-RECALL_BOT_MAX_STATUS_CHANGES));
   const latest = statusChanges.length > 0 ? statusChanges[statusChanges.length - 1] : null;
+  const watcherStream = parseWatcherStream(json.recording_config);
   return Object.freeze({
     id,
     joinAt: isRecallIsoDateTime(json.join_at) ? json.join_at : null,
     statusChanges,
     latestStatus: latest ? latest.code : null,
     metadata: parseMetadata(json.metadata),
+    ...(watcherStream === undefined ? {} : { watcherStream }),
   });
 }
 

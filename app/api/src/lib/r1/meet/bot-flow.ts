@@ -64,7 +64,9 @@
  * `r1_meet_integrity_create_rejected`, then (video on only) the existing `<key>-nv`. Whenever
  * integrity was asked for, what the made bot streams is recorded truthfully BEFORE the attach
  * (`r1_integrity_bots`, 0175: streams or not, with live video or not), keyed by the bot, so a crash
- * in between replays to the same row. A streaming bot then gets its pre-wake job
+ * in between replays to the same row. The row says what the ACCEPTED body contained, read from Recall's
+ * answer (the bot's own recording config), so a create replayed after the switch changed still records
+ * the cached bot's stream (M044 A5). A streaming bot then gets its pre-wake job
  * (integrity/prewake.ts) about four minutes before it joins; a failure to queue it is one alert and
  * never fails the create (the booking going live queues it again).
  */
@@ -345,16 +347,30 @@ export async function ensureBot(
     created = fallback;
   }
   // M044 S03: what the bot streams, recorded before the attach (a re-run replays to the same row).
-  if (created.watch !== null && watch !== null) {
-    await watch.store.recordBot({
-      recallBotId: created.bot.id,
-      bookingId: booking.id,
-      watchStream: created.watch.stream,
-      watchVideo: created.watch.video,
-    });
+  // M044 A5: from what the ACCEPTED body contained, as Recall's own answer says it (the bot's
+  // recording config), not from the switches of this run: a keyed create replayed after a switch
+  // changed answers the bot made from the FIRST body, so a streaming bot is recorded even when this run
+  // asked for no stream, and a bot asked to stream that does not is recorded as not streaming. Only an
+  // answer that does not say falls back to what this run sent. A bot that does not stream and was not
+  // asked to has no row, as before.
+  const streams = created.bot.watcherStream ?? created.watch;
+  let recordedStream = false;
+  if (streams !== null && (created.watch !== null || streams.stream)) {
+    const integrityStore = watch?.store ?? deps.integrity?.store;
+    if (integrityStore === undefined) {
+      deps.log.error({ error_category: R1_MEET_INTEGRITY_UNWIRED });
+    } else {
+      await integrityStore.recordBot({
+        recallBotId: created.bot.id,
+        bookingId: booking.id,
+        watchStream: streams.stream,
+        watchVideo: streams.stream && streams.video,
+      });
+      recordedStream = streams.stream;
+    }
   }
   const result = await attach(deps, booking, created.bot.id, createTicket, created.videoSource);
-  if (created.watch?.stream === true && result.outcome === 'done' && result.code === 'bot_scheduled') {
+  if (recordedStream && result.outcome === 'done' && result.code === 'bot_scheduled') {
     // About four minutes before the bot joins (now, when that is past). Never fails the create.
     await queueR1IntegrityPrewake(deps, { bookingId: booking.id, recallBotId: created.bot.id }, 'join', Date.parse(built.joinAt));
   }
