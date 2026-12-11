@@ -334,9 +334,8 @@ interface OracleCase {
   /** 'base': the fixture; 'extra': plus EXTRA_CANDIDATES; 'rubric': plus RUBRIC_CANDIDATES. */
   group: Group;
   search: string;
-  // `rubric` (0183) is left out: the server-side list does not read it (it answers 422 for it), so the
-  // oracle's addresses never carry it.
-  parsed: { filters: Required<Omit<CandidateFilters, 'rubric'>>; view: ReturnType<typeof parseCandidateListView> };
+  // `rubric` is always present (empty when nothing is ticked): the server reads it (0194).
+  parsed: { filters: Required<CandidateFilters>; view: ReturnType<typeof parseCandidateListView> };
   page: { ids: string[]; total: number };
   facets: Record<string, unknown>;
   review_next: Array<{ current: string; next_id: string | null; others_not_reviewed: number; current_open: boolean }>;
@@ -407,8 +406,8 @@ function oracle(role: Role, search: string, group: Group = 'base'): OracleCase {
     role,
     group,
     search,
-    // The address as the page reads it (the job as written); the job the page applies is in the answers.
-    // The page's reading; `rubric` always present (empty when nothing is ticked), as the server reads it.
+    // The address as the page reads it (the job as written; the rubric ticks as written); what the page
+    // applies is in the answers.
     parsed: { filters: { ...parsedFilters, review, rubric: parsedFilters.rubric ?? [] }, view },
     page: { ids: ordered.slice((view.page - 1) * view.size, view.page * view.size).map((c) => c.id), total: visible.length },
     facets: {
