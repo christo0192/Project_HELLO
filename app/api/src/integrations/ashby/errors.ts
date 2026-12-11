@@ -83,6 +83,19 @@ function sanitizeCode(raw: unknown): string | undefined {
   return SAFE_CODE_RE.test(raw) ? raw : undefined;
 }
 
+/**
+ * The ONE rule for a provider error code that is stored, logged, audited or
+ * shown (M045 S1): a plain identifier. The looser safe-identifier pattern above
+ * lets a UUID or a dotted id through, which must never reach a log line, an
+ * audit row or the health payload.
+ */
+export const IDENTIFIER_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/** A provider code as stored or logged: the identifier itself, or `unrecognized_code`. */
+export function identifierCode(raw: unknown): string {
+  return typeof raw === 'string' && IDENTIFIER_CODE_RE.test(raw) ? raw : 'unrecognized_code';
+}
+
 /** Keep only safe-identifier codes, bounded to 20 entries. */
 export function sanitizeCodes(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];

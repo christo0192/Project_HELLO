@@ -17,7 +17,8 @@
  * The 1280/1440px "all seven days visible" measurement itself is taken in the
  * browser (Playwright), where layout exists.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { signedIn } from '../test/signed-in';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -35,6 +36,14 @@ import {
 import { stubMatchMedia } from '../components/design/__tests__/helpers';
 
 vi.mock('../api', () => ({ api: phoneApi.api, ApiError: phoneApi.ApiError }));
+
+// M045 S8: the page reads who is asking from the sign-in check, never a `getMe` of its own.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(apiFns.getMe).not.toHaveBeenCalled();
+});
 
 import { PhoneCalendarPage } from './PhoneCalendarPage';
 
@@ -62,6 +71,7 @@ const TWO_BANDS = calendarResponse({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  signedIn.me = ADMIN_ME;
   apiFns.getMe.mockResolvedValue(ADMIN_ME);
   apiFns.getPhoneCalendar.mockResolvedValue(TWO_BANDS);
   apiFns.getPhoneSlots.mockResolvedValue(slotsResponse());
@@ -134,7 +144,7 @@ describe('booking opens from the page header, above the grid', () => {
   });
 
   it('offers an interviewer no booking entry point at all', async () => {
-    apiFns.getMe.mockResolvedValue(INTERVIEWER_ME);
+    signedIn.me = INTERVIEWER_ME;
     renderPage();
     await screen.findByRole('table');
     expect(screen.queryByRole('button', { name: 'Book a screening' })).not.toBeInTheDocument();

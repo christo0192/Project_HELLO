@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from '../status-key';
 import { candidateStatusKey } from '../status';
 import { candidateWaitingSince, isInFlightShell } from '../candidateFilters';
@@ -21,7 +21,9 @@ interface KeyCase {
   viewer_key: string;
 }
 const cases = JSON.parse(
-  readFileSync(fileURLToPath(new URL('../status-key.cases.json', import.meta.url)), 'utf8'),
+  // The repo's pattern for a web test that reads a file (theme.test.ts, global-palette.test.ts): the
+  // package root is the working directory; import.meta.url is not a file URL under jsdom.
+  readFileSync(resolve(process.cwd(), 'src/components/talent/status-key.cases.json'), 'utf8'),
 ) as { cases: KeyCase[] };
 
 const STATUSES = ['new', 'queued', 'screening', 'screened', 'advanced', 'rejected', 'consent_declined', 'custom_state', '', ' queued ', null];

@@ -6,7 +6,8 @@
  * "no unmocked network" is structural here rather than asserted.
  */
 import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { signedIn } from '../test/signed-in';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -32,6 +33,14 @@ import { stubMatchMedia } from '../components/design/__tests__/helpers';
 
 vi.mock('../api', () => ({ api: phoneApi.api, ApiError: phoneApi.ApiError }));
 
+// M045 S8: the page reads who is asking from the sign-in check, never a `getMe` of its own.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(apiFns.getMe).not.toHaveBeenCalled();
+});
+
 import { PhoneCalendarPage } from './PhoneCalendarPage';
 
 /** Monday 2026-08-24 IST. Every test pins the week so none depends on today. */
@@ -51,6 +60,7 @@ beforeEach(() => {
   // otherwise accumulate across every test in this file and make each
   // "called exactly once" assertion a running total.
   vi.clearAllMocks();
+  signedIn.me = ADMIN_ME;
   apiFns.getMe.mockResolvedValue(ADMIN_ME);
   apiFns.getPhoneCalendar.mockResolvedValue(calendarResponse());
   apiFns.getPhoneSlots.mockResolvedValue(slotsResponse());
@@ -78,7 +88,7 @@ describe('roles', () => {
   });
 
   it('lets an interviewer read but shows NO write controls at all', async () => {
-    apiFns.getMe.mockResolvedValue(INTERVIEWER_ME);
+    signedIn.me = INTERVIEWER_ME;
     renderPage();
 
     expect(await screen.findByRole('table')).toBeInTheDocument();
@@ -104,21 +114,21 @@ describe('roles', () => {
   });
 
   it('gates a viewer and asks the phone API for NOTHING', async () => {
-    apiFns.getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderPage();
 
     expect(await screen.findByText('Not available to your role')).toBeInTheDocument();
 
     // The point of the gate: a viewer's browser never requests phone data, so
     // there is nothing to leak and no 403 to explain.
-    await waitFor(() => expect(apiFns.getMe).toHaveBeenCalledTimes(1));
     expect(apiFns.getPhoneCalendar).not.toHaveBeenCalled();
     expect(apiFns.getPhoneSlots).not.toHaveBeenCalled();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
+  // Outside a `ProtectedRoute` only: inside one the page never renders before the role is known.
   it('fails closed while the role is still unknown', () => {
-    apiFns.getMe.mockReturnValue(new Promise(() => {}));
+    signedIn.me = null;
     renderPage();
     expect(screen.getByText('Checking access…')).toBeInTheDocument();
     expect(apiFns.getPhoneCalendar).not.toHaveBeenCalled();
@@ -924,12 +934,13 @@ describe('agent filter', () => {
     expect(apiFns.getPhoneCalendar).toHaveBeenCalledTimes(1);
   });
 
-  it('names the access check when /api/me fails, with a Retry', async () => {
-    apiFns.getMe.mockRejectedValueOnce(new MockApiError('Internal server error', 500));
+  // M045 S8: a failed /api/me no longer reaches this page. `ProtectedRoute` answers it before any page
+  // renders ("We couldn't check your access." with a Retry; ProtectedRoute.test.tsx).
+  it('reads the week and the roles at mount, with no access check in front of them', () => {
     renderWithUrl(WEEK_QS);
-    expect(await screen.findByRole('alert')).toHaveTextContent(/^We couldn't check your access\./);
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await screen.findByRole('table');
+    expect(screen.queryByText('Checking access…')).not.toBeInTheDocument();
+    expect(apiFns.getPhoneCalendar).toHaveBeenCalledTimes(1);
+    expect(apiFns.listRoles).toHaveBeenCalledTimes(1);
   });
 
   it('shows no picker to an operator who can see no role', async () => {
@@ -944,7 +955,7 @@ describe('agent filter', () => {
   });
 
   it('gives an interviewer the picker too — reading is not writing', async () => {
-    apiFns.getMe.mockResolvedValue(INTERVIEWER_ME);
+    signedIn.me = INTERVIEWER_ME;
     renderWithUrl(WEEK_QS);
     await agentPicker();
     await pickAgent('Data Analyst');
@@ -952,10 +963,9 @@ describe('agent filter', () => {
   });
 
   it('never asks for roles on behalf of a viewer', async () => {
-    apiFns.getMe.mockResolvedValue(VIEWER_ME);
+    signedIn.me = VIEWER_ME;
     renderWithUrl(WEEK_QS);
     expect(await screen.findByText('Not available to your role')).toBeInTheDocument();
-    await waitFor(() => expect(apiFns.getMe).toHaveBeenCalledTimes(1));
     expect(apiFns.listRoles).not.toHaveBeenCalled();
   });
 });

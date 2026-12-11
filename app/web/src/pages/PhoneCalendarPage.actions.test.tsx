@@ -14,7 +14,8 @@
  *     guaranteeing a dial.
  */
 import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { signedIn } from '../test/signed-in';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -35,6 +36,14 @@ import { stubMatchMedia } from '../components/design/__tests__/helpers';
 
 vi.mock('../api', () => ({ api: phoneApi.api, ApiError: phoneApi.ApiError }));
 
+// M045 S8: the page reads who is asking from the sign-in check, never a `getMe` of its own.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+afterEach(() => {
+  expect(apiFns.getMe).not.toHaveBeenCalled();
+});
+
 import { PhoneCalendarPage } from './PhoneCalendarPage';
 
 
@@ -48,6 +57,7 @@ function renderPage(search = '?week=2026-08-24') {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  signedIn.me = ADMIN_ME;
   apiFns.getMe.mockResolvedValue(ADMIN_ME);
   apiFns.getPhoneCalendar.mockResolvedValue(calendarResponse());
   apiFns.getPhoneSlots.mockResolvedValue(slotsResponse());
@@ -505,7 +515,7 @@ describe('capacity semantics', () => {
 
 describe('interviewer', () => {
   it('is offered no mutation control and calls no mutation endpoint', async () => {
-    apiFns.getMe.mockResolvedValue(INTERVIEWER_ME);
+    signedIn.me = INTERVIEWER_ME;
     renderPage();
     await screen.findByRole('table');
     await userEvent.click(screen.getByRole('button', { name: /ATS-4417/ }));
