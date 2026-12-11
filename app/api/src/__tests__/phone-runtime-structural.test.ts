@@ -104,6 +104,10 @@ describe('1. file inventory', () => {
     'health.ts',
     'index.ts',
     'livekit-clients.ts',
+    // M045 S5b (0193): the phone loops under the work probe, and the one call
+    // that hands sweep leases back on stop (`release_phone_sweep`). No number,
+    // no logger, no timer: it wraps the scheduler's loops and reads no row.
+    'probe.ts',
     'read.ts',
     'runtime.ts',
   ];
@@ -465,8 +469,9 @@ describe('11. CONTROLS — the extractors above are not vacuous', () => {
     // Every rule in this suite is a `for` over MODULE_FILES. If the directory
     // moved or the filter stopped matching, all of them would pass while
     // asserting nothing. This is the assertion that would fail instead.
-    // 10 since M045 S5a added due-read.ts (section 1 pins the inventory).
-    expect(MODULE_FILES.length).toBe(10);
+    // 10 since M045 S5a added due-read.ts, 11 since M045 S5b added probe.ts
+    // (section 1 pins the inventory).
+    expect(MODULE_FILES.length).toBe(11);
     expect(MODULE_FILES.every((f) => f.source.length > 0)).toBe(true);
   });
 

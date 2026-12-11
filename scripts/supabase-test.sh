@@ -1025,6 +1025,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0190: PASS — Business impact read model assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0194 (M045 S10b): the rubric filter on the server-side Candidates list —
 # the stored rubric column and its writes, the re-scored assessment that
 # is never taken for an unchanged one, the ticks' bounds, the Rubric
@@ -1039,6 +1041,21 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0194: PASS — server-side Candidates list rubric assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0193 (M045 S5b): the phone part of the work probe — key by key against
+# the real phone sweeps, the lease reclaim and the appointment expiry in
+# every fixture state (probe false => the function finds nothing and
+# changes nothing), the sweep-lease release, read-only, and no sequential
+# scan of the phone tables, in one rolled-back transaction.
+# =====================================================================
+log '0193: phone work probe parity, release and plan assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-phone-probe.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0193 phone work probe assertions FAILED.'
+  exit 1
+fi
+log '0193: PASS — phone work probe assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

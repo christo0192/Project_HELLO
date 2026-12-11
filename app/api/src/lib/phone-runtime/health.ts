@@ -226,6 +226,18 @@ export interface PhoneRuntimeView {
     gate: number;
     read: number;
   };
+  /**
+   * M045 S5b. The phone loops' work-probe gate, present only with PHONE_PROBE on: its mode, whether
+   * ticks pass through right now, the last answer's age and the safety runs that found work the probe
+   * had denied. No id, no row.
+   */
+  work_probe?: {
+    mode: string;
+    since: string;
+    failing: boolean;
+    last_answer_age_ms: number | null;
+    suspects: number;
+  };
 }
 
 function view(
@@ -332,7 +344,20 @@ export function phoneRuntimeView(now: Date = new Date()): PhoneRuntimeView {
     ...(snapshot.dueFallbacks === undefined
       ? {}
       : { due_fallbacks: { gate: snapshot.dueFallbacks.gate, read: snapshot.dueFallbacks.read } }),
+    // M045 S5b. Additive: only with PHONE_PROBE on (the phone loops under the work probe).
+    ...(runtime.probeGate ? { work_probe: phoneProbeGateView(runtime.probeGate.snapshot()) } : {}),
   };
+}
+
+/**
+ * M045 S5b. The phone gate's state for /api/phone/health: its mode (`probe`, or a fail-safe:
+ * `degraded`, `miss`), whether ticks are passing through right now (`failing`), how old the last
+ * answer is, and how many safety runs found work the probe had denied. Modes and counts only.
+ */
+export function phoneProbeGateView(s: {
+  mode: string; since: string; failing: boolean; lastAnswerAgeMs: number | null; suspects: number;
+}): { mode: string; since: string; failing: boolean; last_answer_age_ms: number | null; suspects: number } {
+  return { mode: s.mode, since: s.since, failing: s.failing, last_answer_age_ms: s.lastAnswerAgeMs, suspects: s.suspects };
 }
 
 /**
