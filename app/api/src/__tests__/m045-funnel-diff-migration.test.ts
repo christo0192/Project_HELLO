@@ -88,6 +88,26 @@ describe('0184 shape', () => {
   });
 });
 
+describe('0162 is still the newest rebuild', () => {
+  it('no later migration redeclares refresh_funnel_rollup or rebuild_funnel_stage_daily_job', () => {
+    // 0184 copies their selects. A later migration that changes either one must
+    // change 0184's copy in the same pull request, and this test is where that
+    // is noticed: point the comparison below at the new declaration.
+    const later = readdirSync(migrations)
+      .filter((f) => /^\d{4}_.*\.sql$/.test(f) && f > '0162_funnel_job_rollup.sql')
+      .sort();
+    for (const f of later) {
+      const code = lf(readFileSync(path.join(migrations, f), 'utf8')).replace(/--[^\n]*/g, '');
+      for (const fn of ['refresh_funnel_rollup', 'rebuild_funnel_stage_daily_job']) {
+        expect(
+          new RegExp(`create\\s+(or\\s+replace\\s+)?function\\s+screening_v2\\.${fn}\\s*\\(`, 'i').test(code),
+          `${f} redeclares ${fn}: refresh_funnel_rollup_diff (0184) copies its select from 0162, so it must be updated to the new declaration and this pin moved to ${f}`,
+        ).toBe(false);
+      }
+    }
+  });
+});
+
 describe('0184 computes the rows with 0162\'s selects', () => {
   const roleRebuild = declaration(M0162, 'refresh_funnel_rollup');
   const jobRebuild = declaration(M0162, 'rebuild_funnel_stage_daily_job');

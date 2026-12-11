@@ -1,9 +1,11 @@
 -- 0184 (M045 S6): refresh_funnel_rollup_diff, proven on real Postgres.
 --
 -- Executed by scripts/test-m045-funnel-diff.sh inside scripts/supabase-test.sh's local Supabase
--- stack, against the complete schema (every migration applied; never stubs). Everything runs in
+-- stack, against the complete schema (every migration applied; never stubs). Sections 1 to 5 run in
 -- ONE transaction that is rolled back at the end, so the fixture rows and every write of the two
--- refresh functions never outlive the run. Any failed assertion raises and stops psql.
+-- refresh functions never outlive the run. Section 6 then commits one ordinary refresh of the
+-- derived roll-up (no fixture, no candidate row) and proves, in a fresh transaction, that an idle
+-- pass takes no transaction id. Any failed assertion raises and stops psql.
 --
 -- What it proves:
 --   1. PARITY from empty tables: a diff and a rebuild run from the same source state leave both
@@ -375,4 +377,36 @@ begin
 end;
 $$;
 
+rollback;
+
+-- ── 6. An idle pass takes no transaction id, in a fresh transaction ─────────────────────────────
+-- Everything above ran inside one transaction that already held an id, so it could count rows but
+-- not prove the strongest form: a pass that writes nothing never takes a transaction id, so the
+-- database has no commit to log. Statement 1 (its own committed transaction) brings the roll-up to
+-- the live views as they stand; it writes only the derived roll-up tables and the heartbeat, what
+-- the API's own refresh does, and no candidate row. Statement 2 is the proof: a second pass in a
+-- new transaction, after which the transaction still has no id.
+-- Explicit BEGIN/COMMIT: a client that sends the whole file as one query (the local PGlite
+-- harness) would otherwise run this statement in the same transaction as the proof below.
+begin;
+select (screening_v2.refresh_funnel_rollup_diff(now(), 30)) ->> 'status' as m045_funnel_sync_status;
+commit;
+
+begin;
+do $$
+declare r jsonb;
+begin
+  if pg_current_xact_id_if_assigned() is not null then
+    raise exception 'm045 funnel diff FAIL: 6 the fresh transaction already had an id';
+  end if;
+  r := screening_v2.refresh_funnel_rollup_diff(now(), 30);
+  if r ->> 'status' <> 'ok' or (r ->> 'changed')::int <> 0 or (r ->> 'stamped')::boolean then
+    raise exception 'm045 funnel diff FAIL: 6 the second pass was not idle (%)', r;
+  end if;
+  if pg_current_xact_id_if_assigned() is not null then
+    raise exception 'm045 funnel diff FAIL: 6 an idle pass took a transaction id (it wrote or locked a row)';
+  end if;
+  raise notice 'm045 funnel diff: 6 an idle pass took no transaction id';
+end;
+$$;
 rollback;
