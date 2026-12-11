@@ -891,6 +891,17 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log 'M045 S1: PASS — Ashby reconcile recovery assertions ran against the complete migration chain in supabase-check.'
+# 0181 (M045 S2): the reap's and the open-backfill checks' partial
+# indexes — the plans read them and the real functions return the same
+# results with and without them, in one rolled-back transaction.
+# =====================================================================
+log '0181: job_queue reap and Ashby open-backfill index assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-indexes.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0181 index assertions FAILED.'
+  exit 1
+fi
+log '0181: PASS — index assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

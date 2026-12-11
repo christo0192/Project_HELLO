@@ -5,9 +5,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   INTEGRITY_LINES,
+  INTEGRITY_NOT_RUN_TEXT,
   R1_INTEGRITY_RULE_IDS,
   fusedSamePersonNote,
   integrityCardNote,
+  integrityChecksDidNotRun,
   integrityClock,
   integrityExclusionText,
   integrityFlagSentence,
@@ -22,6 +24,7 @@ import {
   integrityReviewErrorText,
   integrityReviewerText,
   integrityRuleName,
+  integrityStillNumbers,
   percentText,
   readFlat,
   readIntegrityFrame,
@@ -31,6 +34,7 @@ import {
   spanText,
 } from './r1-integrity';
 import type { IntegrityFlag, IntegrityHealth, IntegrityIntervention } from './r1-integrity';
+import { NEVER_CONNECTED_HEALTH } from '../test/integrity-fixtures';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const FLAG = '22222222-2222-4222-8222-222222222222';
@@ -167,6 +171,50 @@ describe('readR1Integrity: the strict reader (9.1)', () => {
     expect(flag.evidence_frames).toBe(3);
     expect(integrityRuleName(flag.rule_id)).toBe('Other observation');
     expect(integrityFlagSentence(flag)).toBe('An observation this page does not have words for yet.');
+  });
+
+  describe('which stills exist (R31 `evidence_frame_numbers`)', () => {
+    it.each([
+      ['one still', 1, [2]],
+      ['two stills with a gap', 2, [1, 3]],
+      ['all three', 3, [1, 2, 3]],
+      ['none', 0, []],
+    ])('reads %s, and asks for exactly those', (_label, count, numbers) => {
+      const flag = flagOf({ evidence_frames: count, evidence_frame_numbers: numbers });
+      expect(flag.evidence_frame_numbers).toEqual(numbers);
+      expect(flag.evidence_frames).toBe(count);
+      expect(integrityStillNumbers(flag)).toEqual(numbers);
+    });
+
+    it('asks for 1 to 3 when an older API does not send the list', () => {
+      const flag = flagOf({ evidence_frames: 2 });
+      expect(flag.evidence_frame_numbers).toBeNull();
+      expect(integrityStillNumbers(flag)).toEqual([1, 2, 3]);
+      expect(integrityStillNumbers(flagOf({ evidence_frames: 2, evidence_frame_numbers: null }))).toEqual([1, 2, 3]);
+    });
+
+    it.each([
+      ['not a list', 2, '1,3'],
+      ['an object', 1, { 0: 1 }],
+      ['a still below 1', 2, [0, 1]],
+      ['a still above 3', 2, [3, 4]],
+      ['a fraction', 1, [1.5]],
+      ['a number as text', 1, ['2']],
+      ['a duplicate', 2, [1, 1]],
+      ['out of order', 2, [3, 1]],
+      ['a list longer than the count', 1, [1, 2]],
+      ['a list shorter than the count', 3, [1, 2]],
+      ['a list beside a count that is not one', 'two', [1, 3]],
+      ['a list beside a count over three', 9, [1, 2, 3]],
+      ['a list too long', 3, [1, 2, 3, 3]],
+    ])('falls back to today’s behaviour for %s, and still reads the flag', (_label, count, numbers) => {
+      const read = readR1Integrity(body([{ session_id: SESSION, health: null, flags: [wireFlag({ evidence_frames: count, evidence_frame_numbers: numbers })] }]));
+      expect(read.state).toBe('ready');
+      if (read.state !== 'ready') return;
+      const [flag] = read.attempts[0].flags;
+      expect(flag.evidence_frame_numbers).toBeNull();
+      expect(integrityStillNumbers(flag)).toEqual([1, 2, 3]);
+    });
   });
 
   it('only a plain true lets someone decide', () => {
@@ -629,6 +677,63 @@ describe('coverage lines', () => {
 
   it('says when no report came', () => {
     expect(integrityHealthLines(null)).toEqual(['No coverage report was received for this attempt.']);
+  });
+});
+
+describe('checks that never ran (R32 `never_connected`)', () => {
+  const attemptOf = (healthOver: Record<string, unknown>, flags: unknown[] = []) => {
+    const read = readR1Integrity(body([{ session_id: SESSION, health: { ...NEVER_CONNECTED_HEALTH, ...healthOver }, flags }]));
+    if (read.state !== 'ready') throw new Error(read.state);
+    return read.attempts[0];
+  };
+
+  it('reads the word, and the attempt still has something to show: the tab is drawn for it', () => {
+    const attempt = attemptOf({});
+    expect(attempt.health?.status).toBe('never_connected');
+    expect(integrityHasContent(readR1Integrity(body([{ session_id: SESSION, health: NEVER_CONNECTED_HEALTH, flags: [] }])))).toBe(true);
+  });
+
+  it.each([
+    ['nothing else reported', {}],
+    ['zeros where an API sends them', { call_s: 1440, live_watched_s: 0, post_call_video_s: 0 }],
+    ['the check after the call off', { post_call: 'off' }],
+    ['an unknown after-call word', { post_call: 'later' }],
+  ])('did not run with %s and no flag', (_label, over) => {
+    expect(integrityChecksDidNotRun(attemptOf(over))).toBe(true);
+  });
+
+  it('is an ordinary attempt when it has a flag, or a check after the call that ran or is running', () => {
+    expect(integrityChecksDidNotRun(attemptOf({}, [wireFlag({ origin: 'post_call' })]))).toBe(false);
+    expect(integrityChecksDidNotRun(attemptOf({ post_call: 'verified', post_call_video_s: 1440 }))).toBe(false);
+    expect(integrityChecksDidNotRun(attemptOf({ post_call: 'pending' }))).toBe(false);
+    // A check after the call that ran and failed is not "did not run": the reader is told it could not be completed.
+    const failed = attemptOf({ post_call: 'failed' });
+    expect(integrityChecksDidNotRun(failed)).toBe(false);
+    expect(integrityHealthLines(failed.health)).toContain('The check after the call could not be completed.');
+  });
+
+  it('is never said of an attempt with real health, or with none', () => {
+    for (const status of ['ended', 'lost', 'live', null]) {
+      expect(integrityChecksDidNotRun({ health: health({ status, live_watched_s: 0 }), flags: [] })).toBe(false);
+    }
+    expect(integrityChecksDidNotRun({ health: null, flags: [] })).toBe(false);
+  });
+
+  it('says it once, plainly, about the checks and never about the candidate', () => {
+    expect(INTEGRITY_NOT_RUN_TEXT).toBe('The integrity checks did not run for this attempt, so there is nothing to review here.');
+    expect(INTEGRITY_NOT_RUN_TEXT).not.toMatch(ACCUSING);
+    expect(INTEGRITY_NOT_RUN_TEXT).not.toMatch(/candidate|watcher|socket|connect|never_connected|error|fail/i);
+  });
+
+  it('tells a reader of an ordinary attempt that the live checks did not run, before what the after-call check found', () => {
+    expect(integrityHealthLines(attemptOf({ call_s: 1440, live_watched_s: 0, post_call: 'verified', post_call_video_s: 1440 }).health)).toEqual([
+      'Not watched live: the live checks did not run.',
+      'Checked again after the call: 24 of 24 min.',
+    ]);
+    // Never "watched live" for an attempt whose live checks never connected, whatever count came with it.
+    expect(integrityHealthLines(attemptOf({ call_s: 1440, live_watched_s: 1380, post_call: 'verified' }).health)[0]).toBe(
+      'Not watched live: the live checks did not run.',
+    );
   });
 });
 

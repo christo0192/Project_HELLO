@@ -139,6 +139,9 @@ describe('0140 shape', () => {
       // 0180_ashby_reconcile_recovery.sql (M045 S1) adds reconcile state columns to ashby_sync_checkpoints
       // and five reconcile functions; it touches nothing this test pins.
       '0180_ashby_reconcile_recovery.sql',
+      // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds one partial index on ashby_progress_runs
+      // and one on job_queue; it changes no table, view or function this read model uses.
+      '0181_m045_reap_and_backfill_indexes.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
