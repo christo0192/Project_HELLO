@@ -59,6 +59,14 @@ import {
 } from './lib/validation.js';
 import { createRequireAuth, isPublicRoute, setAuthSupabaseClient, type AccessResolver, type MembershipResolver, type TokenVerifier } from './lib/auth.js';
 import {
+  createServerTimingMiddleware,
+  helloRegion,
+  markAuthEnd,
+  markAuthStart,
+  serverTimingEnabled,
+  serverTimingReenter,
+} from './lib/server-timing.js';
+import {
   createDefaultSharedAccessResolver,
   createSharedPrincipalCheck,
   type SharedAccessResolver,
@@ -145,6 +153,11 @@ export function createApp(opts: CreateAppOptions = {}) {
 
   // Suppress Express fingerprinting.
   app.disable('x-powered-by');
+
+  // ── M045 S7 (2A): Server-Timing (auth, db, app) and X-Hello-Region on every answer ──
+  // First, so it times everything and its headers reach preflights, CORS refusals and errors too.
+  // Numbers and a region code only (lib/server-timing.ts). SERVER_TIMING=off turns it off.
+  app.use(createServerTimingMiddleware({ enabled: serverTimingEnabled(), region: helloRegion() }));
 
   // Trust forwarded client addresses only through an explicit allowlist.
   const trustedProxyRaw = process.env.TRUSTED_PROXY?.trim();
@@ -401,7 +414,11 @@ export function createApp(opts: CreateAppOptions = {}) {
       next();
       return;
     }
-    requireAuth(req, res, next);
+    markAuthStart(req);
+    requireAuth(req, res, () => {
+      markAuthEnd(req);
+      next();
+    });
   });
 
   // ── Shared viewer choke point (M039): default deny, right after auth ─
@@ -582,6 +599,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use(r1BookBodyParser);
 
   app.use(express.json({ limit: '2mb' }));
+  // M045 S7 (2A), defensive: keeps every handler below in the request's async context so their
+  // database time counts in `db` even if a parser ever lost it (a reference compare today).
+  app.use(serverTimingReenter);
 
   app.use('/api/roles', rolesRouter);
   app.use('/api/resumes', resumesRouter);
