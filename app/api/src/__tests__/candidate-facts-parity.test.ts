@@ -1,0 +1,264 @@
+/**
+ * M045 S9 parity: the refresher's stored facts equal what the legacy list answers, field by field,
+ * over the fixture that covers every state (support/candidate-list-fixture.ts), for every role.
+ *
+ * The legacy answer is the real route (`GET /api/candidates`) on the in-memory PostgREST double;
+ * the stored facts are what `computeCandidateFacts` produces from the same rows; the comparison is
+ * the one shadow mode and the complete comparison use (facts.ts). Zero mismatches and zero skips on
+ * the consistent fixture; the right field named when a stored row is corrupted.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { createApp } from '../app.js';
+import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
+import { scaleDb as engine, type Row } from './support/scale-db.js';
+import {
+  FIXTURE_OWNER, MAP_ARCHIVED, MAP_DRIFT, MAP_ENABLED, MAP_PAUSED, MAP_WEIRD, fcid, fiso, seedCandidateListFixture,
+} from './support/candidate-list-fixture.js';
+import { computeCandidateFacts } from '../lib/candidate-facts/compute.js';
+import {
+  addToTally, compareListRowWithFacts, emptyTally, type CandidateFactsRow, type StoredFactsRow,
+} from '../lib/candidate-facts/facts.js';
+import { readJobMappingStatuses } from '../lib/candidate-list-enrichment.js';
+import { compareAllCandidates } from '../lib/candidate-facts/compare-all.js';
+import type { CandidateFactsStore } from '../lib/candidate-facts/store.js';
+import { enrichCandidateListRows, LIST_CANDIDATE_COLUMNS } from '../routes/candidates.js';
+import { factsVersion } from '../lib/candidate-facts/config.js';
+
+vi.mock('../lib/supabase.js', async () => {
+  const { scaleDb } = await import('./support/scale-db.js');
+  return { supabase: scaleDb.client, RESUME_BUCKET: 'resumes_v2' };
+});
+
+const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTAwMSIsImFhbCI6ImFhbDIifQ.signature';
+const user = (appRole: AuthUser['appRole'], id: string): AuthUser => ({
+  id, email: `${appRole}@example.com`, aal: 'aal2', active: true, appRole, orgId: null,
+});
+const ADMIN = user('admin', '0a000000-0000-4000-8000-0000000000aa');
+const VIEWER = user('viewer', '0a000000-0000-4000-8000-0000000000bb');
+const INTERVIEWER = user('interviewer', FIXTURE_OWNER);
+
+async function legacyList(u: AuthUser): Promise<Row[]> {
+  const app = createApp({
+    nodeEnv: 'test', webOrigin: 'http://localhost:5173',
+    authDeps: { getUser: mockAuthGetUser(u, JWT) }, auditSinkOverride: async () => {},
+  });
+  const res = await request(app).get('/api/candidates').set('Authorization', `Bearer ${JWT}`).timeout(5000);
+  expect(res.status).toBe(200);
+  return res.body as Row[];
+}
+
+async function storedFacts(ids: string[]): Promise<Map<string, CandidateFactsRow>> {
+  const result = await computeCandidateFacts(ids);
+  if (!result.ok) throw new Error(`compute failed: ${result.reason}`);
+  expect(result.missing).toEqual([]);
+  return new Map(result.rows.map((r) => [r.candidate_id, r]));
+}
+
+let ids: string[];
+
+beforeEach(() => {
+  engine.reset();
+  vi.stubEnv('PHONE_SCREENING_ENABLED', 'true');
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  ids = seedCandidateListFixture(engine);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe('the stored facts equal the legacy list, field by field', () => {
+  for (const [label, u] of [['admin', ADMIN], ['viewer', VIEWER], ['interviewer', INTERVIEWER]] as const) {
+    it(`as ${label}: every row, every field, no mismatch and nothing skipped`, async () => {
+      const facts = await storedFacts(ids);
+      const rows = await legacyList(u);
+      const mappingStatus = (await readJobMappingStatuses([MAP_ENABLED, MAP_PAUSED, MAP_DRIFT, MAP_ARCHIVED, MAP_WEIRD]))!;
+      const tally = emptyTally();
+      for (const row of rows) {
+        const result = compareListRowWithFacts(row, facts.get(row.id as string), { mappingStatus, role: u.appRole });
+        expect(result.mismatched, `${label} ${String(row.id).slice(-2)}`).toEqual([]);
+        addToTally(tally, result, false);
+      }
+      expect(tally).toMatchObject({ compared: rows.length, missing: 0, mismatched_rows: 0, skipped: {} });
+      expect(rows.length).toBeGreaterThanOrEqual(26);
+    });
+  }
+
+  it('stores the derived values the list counts by (spot checks over the fixture)', async () => {
+    const f = await storedFacts(ids);
+    const at = (i: number) => f.get(fcid(i))!;
+    // The display key, and the viewer's key where the reason decides it.
+    expect([at(4).status_key, at(4).status_key_viewer]).toEqual(['screening_abandoned', 'phone_failed']);
+    expect(at(3).status_key).toBe('abandoned_no_answer');
+    expect(at(8).status_key).toBe('phone_cancelled');
+    expect(at(10).status_key).toBe('advanced'); // settled beats a failed re-screen cycle
+    expect(at(24).status_key).toBe('phone_failed'); // a reason off the allowlist is not echoed
+    expect(at(24).phone_state_reason).toBeNull();
+    // Dials that reached the phone only.
+    expect([at(3).dial_count, at(8).dial_count, at(26).dial_count, at(23).dial_count]).toEqual([3, 0, 2, null]);
+    // Arriving shells, and a named one that is not.
+    expect([at(13).in_flight_shell, at(14).in_flight_shell, at(26).in_flight_shell]).toEqual([true, true, false]);
+    // Waiting since: created_at while the key waits; null once decided or ended.
+    expect(at(0).waiting_since).toBe(fiso(1000));
+    expect(at(9).waiting_since).toBe(fiso(1009));
+    expect([at(10).waiting_since, at(3).waiting_since]).toEqual([null, null]);
+    // The R1 assessment is not the latest; only an R1 assessment is no assessment.
+    expect([at(15).latest_recommendation, at(15).latest_score, at(15).review_state]).toEqual(['hold', 55, 'reviewed']);
+    expect([at(16).latest_recommendation, at(16).latest_score, at(16).review_state]).toEqual([null, null, null]);
+    // A re-screen: the newer scorecard, not reviewed, and its session.
+    expect([at(17).latest_score, at(17).review_state, at(17).latest_session_id]).toEqual([71, 'not_reviewed', '0e000000-0000-4000-8000-000000000171']);
+    // Decision-blocked: no recommendation, no score, nothing to review; the block is stored.
+    expect([at(11).latest_recommendation, at(11).latest_score, at(11).review_state, at(11).decision_blocked]).toEqual([null, null, null, true]);
+    // The newest link's mapping is stored raw: the job STATE is read at query time.
+    expect([at(9).ashby_job_mapping_id, at(19).ashby_job_mapping_id, at(18).ashby_job_mapping_id]).toEqual([MAP_PAUSED, MAP_ARCHIVED, null]);
+    expect([at(1).intake_type, at(2).intake_type, at(18).intake_type]).toEqual(['resume_parsing', 'phone_parsing', null]);
+    expect([at(19).resume_review, at(20).resume_review, at(2).resume_review]).toEqual(['needs_review', 'cancelled', null]);
+    expect(at(22).owner_id).not.toBe(FIXTURE_OWNER);
+  });
+
+  it('holds no personal data: no name, email or number in any stored row', async () => {
+    const f = await storedFacts(ids);
+    const text = JSON.stringify([...f.values()]);
+    expect(text).not.toMatch(/Made Up|example\.test|\+91\d{10}/);
+    for (const row of f.values()) {
+      expect(Object.keys(row)).not.toEqual(expect.arrayContaining(['name']));
+      expect(Object.keys(row).some((k) => /name|email|phone_e164|phone_raw/.test(k))).toBe(false);
+    }
+  });
+
+  it('with the phone flag off, the facts say never dialled, as the list does, and the version differs', async () => {
+    vi.stubEnv('PHONE_SCREENING_ENABLED', 'false');
+    const f = await storedFacts(ids);
+    const rows = await legacyList(ADMIN);
+    const mappingStatus = (await readJobMappingStatuses([MAP_ENABLED, MAP_PAUSED, MAP_DRIFT]))!;
+    for (const row of rows) {
+      expect(compareListRowWithFacts(row, f.get(row.id as string), { mappingStatus, role: 'admin' }).mismatched).toEqual([]);
+    }
+    expect(f.get(fcid(3))).toMatchObject({ dial_count: 0, phone_state: null, status_key: 'queued' });
+    expect(factsVersion(false)).not.toBe(factsVersion(true));
+  });
+});
+
+describe('the comparison finds what is wrong, by field name only', () => {
+  it('names the corrupted field, counts a missing row, and keeps a pending refresh apart', async () => {
+    const f = await storedFacts(ids);
+    const rows = await legacyList(ADMIN);
+    const mappingStatus = (await readJobMappingStatuses([MAP_ENABLED, MAP_PAUSED, MAP_DRIFT]))!;
+    f.set(fcid(3), { ...f.get(fcid(3))!, dial_count: 4 });
+    f.set(fcid(9), { ...f.get(fcid(9))!, status_key: 'queued', review_state: 'not_reviewed' });
+    f.set(fcid(2), { ...f.get(fcid(2))!, ashby_job_mapping_id: MAP_PAUSED });
+    f.set(fcid(5), { ...f.get(fcid(5))!, latest_score: 12 });
+    f.delete(fcid(0));
+    const tally = emptyTally();
+    for (const row of rows) {
+      const id = row.id as string;
+      addToTally(tally, compareListRowWithFacts(row, f.get(id), { mappingStatus, role: 'admin' }), id === fcid(5));
+    }
+    expect(tally).toEqual({
+      compared: 27,
+      missing: 1,
+      mismatched_rows: 3,
+      mismatched_rows_pending_refresh: 1,
+      fields: { dial_count: 1, status_key: 1, review_state: 1, ashby_job_status: 1, ashby_job_id: 1 },
+      skipped: {},
+    });
+  });
+
+  it('skips what a degraded legacy read cannot vouch for, instead of calling it a mismatch', async () => {
+    const f = await storedFacts(ids);
+    engine.failWhen = (q) => q.table === 'phone_engagements' || q.table === 'phone_review_marks';
+    const rows = await legacyList(ADMIN);
+    const mappingStatus = (await readJobMappingStatuses([MAP_ENABLED, MAP_PAUSED, MAP_DRIFT]))!;
+    const tally = emptyTally();
+    for (const row of rows) addToTally(tally, compareListRowWithFacts(row, f.get(row.id as string), { mappingStatus, role: 'admin' }), false);
+    expect(tally.mismatched_rows).toBe(0);
+    expect(tally.skipped.dial_count).toBeGreaterThan(0);
+    expect(tally.skipped.review_state).toBe(27);
+  });
+});
+
+describe('the refresher fails a batch rather than storing a degraded fact', () => {
+  for (const table of ['candidates', 'assessments', 'call_sessions', 'ashby_application_links', 'phone_engagements', 'phone_review_marks']) {
+    it(`a failed ${table} read fails the batch`, async () => {
+      engine.failWhen = (q) => q.table === table;
+      const result = await computeCandidateFacts(ids);
+      expect(result.ok).toBe(false);
+    });
+  }
+
+  it('answers candidates that no longer exist as missing', async () => {
+    const gone = '0d000000-0000-4000-8000-000000009999';
+    const result = await computeCandidateFacts([fcid(0), gone]);
+    expect(result).toMatchObject({ ok: true, missing: [gone] });
+  });
+
+  it('reads no phone number, email or other unlisted column of the candidate', async () => {
+    await computeCandidateFacts(ids);
+    const selects = engine.queries.filter((q) => q.table === 'candidates').map((q) => q.select ?? '');
+    expect(selects.length).toBeGreaterThan(0);
+    for (const s of selects) expect(s).not.toMatch(/email|phone|skills|parsed/);
+  });
+});
+
+describe('the complete comparison (compare-all) over every candidate', () => {
+  /** A store whose facts are the computed ones, with optional damage. */
+  function storeOver(facts: Map<string, CandidateFactsRow>, dirty = new Set<string>(), extra = 0): CandidateFactsStore {
+    const stored = (r: CandidateFactsRow): StoredFactsRow => ({
+      ...r, source_stamp: '0'.repeat(32), facts_version: factsVersion(), source_claimed_at: fiso(0), refreshed_at: fiso(0),
+    });
+    return {
+      readFacts: async (wanted) => new Map(wanted.filter((id) => facts.has(id)).map((id) => [id, stored(facts.get(id)!)])),
+      readDirty: async (wanted) => new Set(wanted.filter((id) => dirty.has(id))),
+      health: async () => ({ facts_without_candidate: extra }),
+    } as unknown as CandidateFactsStore;
+  }
+  const deps = (store: CandidateFactsStore) => ({
+    client: engine.client as unknown as SupabaseClient, store, enrich: enrichCandidateListRows,
+    candidateColumns: LIST_CANDIDATE_COLUMNS, sleep: async () => {},
+  });
+
+  it('answers zero on a consistent read model, across batches', async () => {
+    const facts = await storedFacts(ids);
+    const result = await compareAllCandidates(deps(storeOver(facts)), { offset: 0, batchSize: 10, budgetMs: 60_000, pauseMs: 0 });
+    expect(result).toEqual({
+      tally: { compared: 27, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {} },
+      extra: 0, failed_batches: 0, next_offset: null,
+    });
+  });
+
+  it('answers the right counts on a corrupted one, and its answer holds no id or value', async () => {
+    const facts = await storedFacts(ids);
+    facts.delete(fcid(1));
+    facts.set(fcid(13), { ...facts.get(fcid(13))!, in_flight_shell: false });
+    facts.set(fcid(15), { ...facts.get(fcid(15))!, latest_recommendation: 'advance' });
+    const result = await compareAllCandidates(deps(storeOver(facts, new Set([fcid(15)]), 2)), { offset: 0, batchSize: 500, budgetMs: 60_000, pauseMs: 0 });
+    expect(result).toEqual({
+      tally: { compared: 27, missing: 1, mismatched_rows: 1, mismatched_rows_pending_refresh: 1, fields: { in_flight_shell: 1 }, skipped: {} },
+      extra: 2, failed_batches: 0, next_offset: null,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-|Made Up|example/);
+  });
+
+  it('stops at its time budget and resumes by offset without counting a row twice', async () => {
+    const facts = await storedFacts(ids);
+    let clock = 0;
+    const store = storeOver(facts);
+    const first = await compareAllCandidates({ ...deps(store), now: () => (clock += 1000) }, { offset: 0, batchSize: 10, budgetMs: 1500, pauseMs: 0 });
+    // The clock reads 1 s per call: start, after batch 1 (1 s used, under budget), after batch 2 (2 s: stop).
+    expect(first.next_offset).toBe(20);
+    expect(first.tally.compared).toBe(20);
+    const rest = await compareAllCandidates(deps(store), { offset: first.next_offset!, batchSize: 10, budgetMs: 60_000, pauseMs: 0 });
+    expect(rest.tally.compared).toBe(7);
+    expect(rest.next_offset).toBeNull();
+  });
+
+  it('writes nothing', async () => {
+    const facts = await storedFacts(ids);
+    engine.queries.length = 0;
+    await compareAllCandidates(deps(storeOver(facts)), { offset: 0, batchSize: 500, budgetMs: 60_000, pauseMs: 0 });
+    expect(engine.queries.filter((q) => q.op !== 'select')).toEqual([]);
+  });
+});
