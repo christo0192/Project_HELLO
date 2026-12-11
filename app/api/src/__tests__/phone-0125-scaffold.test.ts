@@ -265,15 +265,31 @@ describe(`${N} §2 — room_name stamp`, () => {
     // 0188 (M045 S9) adds the three Candidates list read model marks. They only mark a candidate
     // dirty for the list, never change the attempt row or fail the write, and their UPDATE clause
     // does not watch room_name, so the backfill premise above still holds.
-    // 0190 (M045 S12) adds the three Business impact read model marks: STATEMENT triggers that only
-    // copy the engagement id of rows whose engagement, admitted_at or answered_at changed into a
-    // dirty mark; they never change the attempt row or fail the write, and a room_name-only update
-    // marks nothing, so the backfill premise above still holds.
+    // 0190 (M045 S12) creates NO trigger here: this is the default (unarmed) set. Its three marks
+    // exist only after an operator runs impact_facts_arm() (see the next test).
     expect([...triggers].sort()).toEqual([
       'trg_candidate_list_dirty_del', 'trg_candidate_list_dirty_ins', 'trg_candidate_list_dirty_upd',
-      'trg_impact_facts_dirty_del', 'trg_impact_facts_dirty_ins', 'trg_impact_facts_dirty_upd',
       'trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name',
     ]);
+  });
+
+  it('ARMED (impact_facts_arm, an operator action): exactly three more, none watching room_name', () => {
+    // The armed set is pinned by execution in impact_application_facts_assert.sql (G3): the unarmed
+    // set above plus trg_impact_facts_dirty_{del,ins,upd}, per ROW, whose UPDATE WHEN does not name
+    // room_name. Here: the only place 0190 can create a trigger is impact_facts_arm, it builds them
+    // from impact_facts_sources(), and the attempts row there watches neither room_name nor session_id.
+    const sql = readFileSync(path.join(MIGRATIONS, '0190_impact_application_facts.sql'), 'utf8');
+    const armStart = sql.indexOf('create or replace function screening_v2.impact_facts_arm()');
+    const arm = sql.slice(armStart, sql.indexOf('\n$$;', armStart));
+    expect(arm).toContain('from screening_v2.impact_facts_sources()');
+    for (const name of ['trg_impact_facts_dirty_ins', 'trg_impact_facts_dirty_upd', 'trg_impact_facts_dirty_del']) {
+      expect(arm).toContain(`create trigger ${name} after`);
+    }
+    expect(sql.replace(arm, '')).not.toMatch(/create trigger/);
+    const attempts = /\(\d+, 'phone_call_attempts', 'engagement', 'engagement_id',\s*array\[([^\]]*)\], (true|false)\)/.exec(sql);
+    expect(attempts).not.toBeNull();
+    expect(attempts![1]).not.toMatch(/room_name|session_id/);
+    expect(attempts![2]).toBe('true');
   });
 });
 

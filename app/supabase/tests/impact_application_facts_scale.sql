@@ -1,22 +1,25 @@
--- 0190 (M045 S12): the Business impact read model at a few thousand applications, MEASURED, never on
--- production. Answers the design's open question Q10 with the planner's own words.
+-- 0190 (M045 S12): the Business impact read model, MEASURED at a chosen size, never on production.
+-- Answers the design's open question Q10 with the planner's own words, shows whether the two
+-- indexes impact_facts_arm creates are used, and times a page view's paths so the owner can decide
+-- whether arming pays at a given size.
 --
 -- NOT part of the CI chain. Run it by hand on a throwaway database with every migration applied
 -- (the local stack of scripts/supabase-test.sh, or the PGlite harness):
 --
---   psql "$THROWAWAY_DB_URL" -v ON_ERROR_STOP=1 -f app/supabase/tests/impact_application_facts_scale.sql
+--   psql "$THROWAWAY_DB_URL" -v ON_ERROR_STOP=1 -v n=5000 -f app/supabase/tests/impact_application_facts_scale.sql
 --
--- ONE transaction, rolled back. Seeds p_links applications (default 5,000) on one mapping, each with
--- a candidate, two stage intervals, a progress row, an engagement and one attempt, then prints:
---   Q10  the plan of `select * from v_ashby_application_impact where application_link_id = any(200 ids)`
---        and whether the id filter reached the links scan inside the view (it does not: lk, iv and
---        the other CTEs are referenced more than once and are materialised over every application),
---        and the plan of impact_application_compute's body for the same 200 ids (index scans).
---   timings (ms): the whole view; the view filtered by 200 ids; the refresh of 200 marked links; the
---        first drain of every link; impact_summary (view) and impact_summary_v2 (facts) for the
---        default window.
--- Asserts only what Q10 claims (the filtered view reads every link; compute reads 200), so a
--- planner change that pushes the filter down shows up as a failure to look at, not a silent pass.
+-- (n defaults to 5,000 where psql variables are not available; set impf.n to change it.)
+--
+-- ONE transaction, rolled back. Seeds n applications on one mapping, each with a candidate, two stage
+-- intervals, a progress row, an engagement with its session and one attempt, and an assessment, then
+-- prints:
+--   Q10    the plan of `select * from v_ashby_application_impact where application_link_id = any(200 ids)`
+--          and whether the id filter reached the links scan inside the view (it does not);
+--   INDEX  the plan of impact_application_compute's body for the same 200 ids, unarmed (no refresh
+--          indexes) and armed (with them);
+--   timings (ms): the whole view; impact_summary over the view; arm; the first drain; one idle claim
+--          (what an armed page view pays before reading when nothing changed); one claim + apply of 20
+--          changed applications; impact_summary_v2 over the facts.
 -- Synthetic data only.
 
 begin;
@@ -35,14 +38,14 @@ begin
 end;
 $$;
 
--- The plan's text, one line per row, and the actual row count of the first links scan in it.
-create function pg_temp.plan(p_label text, p_sql text) returns text language plpgsql as $$
+-- The plan's text; with p_grep, only the lines that match (plus the label).
+create function pg_temp.plan(p_label text, p_sql text, p_grep text default null) returns text language plpgsql as $$
 declare
   r record;
   v text := '';
 begin
   for r in execute 'explain (analyze, costs off, timing off, summary off) ' || p_sql loop
-    v := v || r."QUERY PLAN" || E'\n';
+    if p_grep is null or r."QUERY PLAN" ~ p_grep then v := v || r."QUERY PLAN" || E'\n'; end if;
   end loop;
   raise notice 'PLAN %:%', p_label, E'\n' || v;
   return v;
@@ -51,7 +54,7 @@ $$;
 
 do $$
 declare
-  n integer := 5000;
+  n integer := coalesce(nullif(current_setting('impf.n', true), '')::integer, 5000);
   admin uuid := md5('impf-scale:admin')::uuid;
   role_s uuid := md5('impf-scale:role')::uuid;
   map_s uuid := md5('impf-scale:map')::uuid;
@@ -59,7 +62,9 @@ declare
   v_plan text;
   v_src text;
   r jsonb;
+  t0 timestamptz;
 begin
+  raise notice 'SCALE size: % applications', n;
   insert into auth.users (id, email) values (admin, 'impf-scale@example.test') on conflict do nothing;
   insert into screening_v2.roles (id, title, owner_id) values (role_s, 'Scale Role', admin);
   insert into screening_v2.ashby_job_mappings
@@ -87,10 +92,14 @@ begin
   select md5('impf-scale:link:' || g)::uuid, 'Active', 'impf-s-r1', 'impf-scale-job',
          timestamptz '2026-11-10 05:00:00+00', timestamptz '2026-11-10 12:00:00+00'
     from generate_series(1, n) g;
+  insert into screening_v2.call_sessions (id, candidate_id, role_id, mode, provider, external_call_id, status)
+  select md5('impf-scale:sess:' || g)::uuid, md5('impf-scale:cand:' || g)::uuid, role_s, 'live', 'livekit',
+         'impf-scale-call-' || g, 'created'
+    from generate_series(1, n) g;
   insert into screening_v2.phone_engagements
-    (id, application_link_id, candidate_id, role_id, state, cycle_number, terminal_at)
+    (id, application_link_id, candidate_id, role_id, state, cycle_number, terminal_at, session_id)
   select md5('impf-scale:eng:' || g)::uuid, md5('impf-scale:link:' || g)::uuid, md5('impf-scale:cand:' || g)::uuid,
-         role_s, 'completed', 1, timestamptz '2026-11-01'
+         role_s, 'completed', 1, timestamptz '2026-11-01', md5('impf-scale:sess:' || g)::uuid
     from generate_series(1, n) g;
   insert into screening_v2.phone_call_attempts
     (engagement_id, attempt_seq, epoch, kind, state, outcome_class, ist_date, prior_engagement_state, admitted_at, answered_at, ended_at)
@@ -98,43 +107,67 @@ begin
          timestamptz '2026-09-02' + make_interval(mins => g), timestamptz '2026-09-02' + make_interval(mins => g, secs => 20),
          timestamptz '2026-09-02' + make_interval(mins => g + 5)
     from generate_series(1, n) g;
+  insert into screening_v2.assessments
+    (id, session_id, candidate_id, source, recommendation, scoring_status, overall_score, provenance, created_at)
+  select md5('impf-scale:asmt:' || g)::uuid, md5('impf-scale:sess:' || g)::uuid, md5('impf-scale:cand:' || g)::uuid,
+         'phone', (array['advance', 'hold', 'reject'])[1 + g % 3], 'complete', 60 + g % 30,
+         '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"impf-scale","timestamp":"2026-10-01T00:00:00Z"}'::jsonb,
+         timestamptz '2026-09-03' + make_interval(mins => g)
+    from generate_series(1, n) g;
   analyze screening_v2.ashby_application_links, screening_v2.ashby_application_stage_intervals,
           screening_v2.ashby_application_progress, screening_v2.phone_engagements, screening_v2.phone_call_attempts,
-          screening_v2.candidates;
+          screening_v2.candidates, screening_v2.call_sessions, screening_v2.assessments;
+  if exists (select 1 from screening_v2.impact_application_dirty) then
+    raise exception 'SCALE: the unarmed seed wrote marks';
+  end if;
+  raise notice 'SCALE unarmed seed of % applications wrote 0 marks', n;
 
-  ids := array(select md5('impf-scale:link:' || g)::uuid from generate_series(1, n, n / 200) g limit 200);
+  ids := array(select md5('impf-scale:link:' || g)::uuid from generate_series(1, n, greatest(1, n / 200)) g limit 200);
 
   -- Q10: does the outer id filter reach the links scan inside the view?
-  v_plan := pg_temp.plan('view filtered by 200 ids',
-    format('select * from screening_v2.v_ashby_application_impact where application_link_id = any(%L::uuid[])', ids));
+  v_plan := pg_temp.plan('Q10 view filtered by 200 ids',
+    format('select * from screening_v2.v_ashby_application_impact where application_link_id = any(%L::uuid[])', ids),
+    'CTE lk|on ashby_application_links|on ashby_application_stage_intervals |on phone_call_attempts');
   if v_plan !~ 'CTE lk' then
-    raise exception 'Q10 CHANGED: the view''s lk CTE is no longer materialised; read the plan above';
+    raise exception 'Q10 CHANGED: the view''s lk CTE is no longer materialised; read the plan';
   end if;
-  raise notice 'Q10: the view materialises lk over every link (filter applied after): %',
-    case when v_plan ~ 'Seq Scan on ashby_application_links' then 'yes, a full scan of the links' else 'see plan' end;
 
-  -- The same 200 ids through the refresh's own body, planned as a prepared statement.
   select p.prosrc into v_src from pg_proc p where p.oid = 'screening_v2.impact_application_compute(uuid[])'::regprocedure;
   execute 'prepare _impf_compute(uuid[]) as ' || replace(v_src, 'p_ids', '$1');
-  perform pg_temp.plan('impact_application_compute body for 200 ids', format('execute _impf_compute(%L::uuid[])', ids));
+  perform pg_temp.plan('INDEX compute for 200 ids, UNARMED', format('execute _impf_compute(%L::uuid[])', ids),
+    'on assessments|on phone_engagements|on ashby_application_links l');
+
+  perform pg_temp.ms('whole view', 'select count(*) from screening_v2.v_ashby_application_impact');
+  perform pg_temp.ms('page view today: impact_summary (view), default window',
+    $q$select screening_v2.impact_summary(null, null, null, true, timestamptz '2026-11-10 06:30:00+00')$q$);
+
+  t0 := clock_timestamp();
+  r := screening_v2.impact_facts_arm();
+  raise notice 'SCALE arm: % ms %', round(extract(epoch from clock_timestamp() - t0) * 1000, 1), r;
+  analyze screening_v2.phone_engagements, screening_v2.assessments;
+  deallocate _impf_compute;
+  execute 'prepare _impf_compute(uuid[]) as ' || replace(v_src, 'p_ids', '$1');
+  perform pg_temp.plan('INDEX compute for 200 ids, ARMED', format('execute _impf_compute(%L::uuid[])', ids),
+    'on assessments|on phone_engagements|on ashby_application_links l');
   deallocate _impf_compute;
 
-  perform pg_temp.ms('whole view (' || n || ' links)', 'select count(*) from screening_v2.v_ashby_application_impact');
-  perform pg_temp.ms('view filtered by 200 ids',
-    format('select count(*) from screening_v2.v_ashby_application_impact where application_link_id = any(%L::uuid[])', ids));
-  perform pg_temp.ms('compute for 200 ids',
-    format('select count(*) from screening_v2.impact_application_compute(%L::uuid[])', ids));
-
-  -- The first drain of every link (the migration's backfill, here the seed's marks).
-  perform pg_temp.ms('first drain of every mark', $q$
-    do $d$ declare r jsonb; begin
-      loop r := screening_v2.impact_facts_refresh(200); exit when (r->>'claimed')::integer = 0; end loop;
+  perform pg_temp.ms('first drain of every application', $q$
+    do $d$ declare c jsonb; begin
+      loop
+        c := screening_v2.impact_facts_claim(200, 60, 200);
+        exit when c->>'token' is null;
+        perform screening_v2.impact_facts_apply((c->>'token')::uuid);
+      end loop;
     end $d$ $q$);
-  perform screening_v2.impact_facts_mark_ids('link', ids);
-  perform pg_temp.ms('refresh of 200 marked, unchanged links', 'select screening_v2.impact_facts_refresh(200)');
-  perform pg_temp.ms('impact_summary (view), default window',
-    $q$select screening_v2.impact_summary(null, null, null, true, timestamptz '2026-11-10 06:30:00+00')$q$);
-  perform pg_temp.ms('impact_summary_v2 (facts), default window',
+  perform pg_temp.ms('armed page view, nothing changed: one idle claim', 'select screening_v2.impact_facts_claim(200, 60, 200)');
+  update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '1 hour'
+   where application_link_id = any(ids[1:20]);
+  perform pg_temp.ms('armed page view after 20 changes: claim + apply', $q$
+    do $d$ declare c jsonb; begin
+      c := screening_v2.impact_facts_claim(200, 60, 200);
+      perform screening_v2.impact_facts_apply((c->>'token')::uuid);
+    end $d$ $q$);
+  perform pg_temp.ms('armed page view read: impact_summary_v2 (facts), default window',
     $q$select screening_v2.impact_summary_v2(null, null, null, true, timestamptz '2026-11-10 06:30:00+00')$q$);
   r := screening_v2.impact_facts_compare();
   raise notice 'SCALE compare: %', r;

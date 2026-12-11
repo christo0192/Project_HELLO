@@ -1,73 +1,82 @@
 -- 0190 (M045 S12, dark): the Business impact read model. One stored row per imported Ashby
 -- application with EXACTLY the columns of v_ashby_application_impact, kept current by dirty marks
--- that statement-level triggers write on every table the view reads, and refreshed in SQL from the
--- view's own definition. Nothing reads it while IMPACT_SOURCE is `view` (the default): the page's
--- answers, its audit rows and every function it calls are exactly what they were.
+-- and refreshed in SQL from the view's own definition.
+--
+-- DARK BY CONSTRUCTION. This file creates two NEW tables and NEW functions only. It creates no
+-- trigger, no index and no row on any existing table, so applying it changes nothing for any writer:
+-- not the phone flow, not Ashby, not the browser screen. The 16 tables the view reads get their dirty
+-- triggers (and the refresh gets its two indexes) only when an operator ARMS the read model with
+-- impact_facts_arm(), and lose them again with impact_facts_disarm(). Nothing reads the facts unless
+-- the API runs with IMPACT_SOURCE=facts AND the database is fully armed.
 --
 -- WHY. impact_summary and impact_candidates evaluate v_ashby_application_impact over EVERY
 -- application, attempt and stage interval before the date filter, on every page view (design 3h).
--- At today's size planning dominates (67.8 ms to plan, 3.8 ms to run); at lakhs of applications the
--- whole-table aggregation is the cost. Storing the view's rows lets the page read only its window.
+-- Storing the view's rows lets the page read only its window. At today's size (about 1,300
+-- applications) the view is cheap; this pays only as the applications grow (see the S12 report).
 --
 -- WHAT.
 --   §1 impact_application_facts: the view's 53 columns, same names, order and types (pinned by
 --      app/supabase/tests/impact_application_facts_assert.sql), primary key application_link_id.
---      Ids, codes, flags, times, stage titles and the archive reason text: nothing the view does not
---      already hold, no name, email or number.
 --   §2 impact_application_dirty: APPEND-ONLY marks of what changed, by KIND of key (an application
---      link, a candidate, an engagement, a session, a job mapping, a stage, an archive reason), so a
---      trigger only copies a key out of the changed rows and never looks anything up. The refresher
---      resolves the keys to application links. A mark is skipped when the same key already holds a
---      free mark this writer can share-lock (FOR KEY SHARE SKIP LOCKED): the writer then holds that
---      mark until it commits, so a refresh cannot consume it before the change is visible. A mark a
---      refresh is working on is locked FOR UPDATE, the writer's SKIP LOCKED passes over it and it
---      inserts its own mark instead: no writer ever waits on the read model. A failed refresh backs
---      its marks off (5 s doubling to 10 minutes).
+--      link, a candidate, an engagement, a session, a job mapping, a stage, an archive reason). A
+--      trigger only copies keys out of the changed rows; the refresh resolves them to applications.
+--      A mark is skipped when the same key already holds a FREE mark (unclaimed, not part-way
+--      through a sliced refresh) that this writer can share-lock (FOR KEY SHARE SKIP LOCKED): the
+--      writer holds it until it commits, so a claim cannot take it before the change is visible. A
+--      mark a claim has locked is passed over (SKIP LOCKED) and the writer inserts its own: a writer
+--      never waits on the read model. The mark functions also run with lock_timeout 100 ms, so a
+--      lock on the mark table (VACUUM FULL, TRUNCATE, DDL) becomes a caught warning, never a waiting
+--      writer.
 --   §3 access: row level security on, no policy, service_role may SELECT only.
---   §4 the marks, impact_facts_sources() (the one list of watched tables, keys and columns, also read
---      by the coverage test) and one generated trigger function per table.
---   §5 the refresh, in SQL: impact_application_compute(ids) is the view's definition with the ids
---      written into its CTEs (Q10: Postgres does not push an outer filter into the view's
---      multiply-referenced CTEs, which it materialises; see the assert file), and
---      impact_facts_refresh(limit) claims, resolves, recomputes, upserts only what differs, deletes
---      what left the view and clears its marks, single-flight (one advisory lock, never waited for),
---      in one transaction (a crash rolls everything back; no lease to expire). Operator functions:
---      health, compare (counts only), mark_drift, mark_all.
---   §6 impact_application_rows_v2 / impact_summary_v2 / impact_candidates_v2: the 0140 functions
+--   §4 the marks, impact_facts_sources() (the ONE list of watched tables, their key kind and column,
+--      every column the view reads from them, and whether the trigger is per ROW or per STATEMENT),
+--      and one generated trigger function per table. Per-application tables written by live work
+--      (calls, sessions, assessments, links, intervals, progress, consent, plans, candidates) get ROW
+--      triggers whose UPDATE trigger has a WHEN on the watched columns, so a heartbeat, a lease, a
+--      zero-row UPDATE or any unread column calls nothing (0188's pattern). Configuration tables
+--      written in bulk (the Ashby stage catalogue, archive reasons, job mappings, exclusions, the
+--      erasure list, data subject requests) get STATEMENT triggers with transition tables: one call
+--      per statement, marking the keys whose watched columns changed.
+--   §5 arm / disarm / armed: impact_facts_arm() takes every watched table at once (NOWAIT,
+--      all-or-nothing, retried for about 3 s, never queueing behind a live writer; refuses with
+--      `impact_facts_lock_busy`, SQLSTATE 55P03), creates the two refresh indexes and every missing
+--      trigger, and marks every application; impact_facts_disarm() drops them, and deletes every
+--      facts row and every mark (the way back, and the erasure answer). impact_facts_armed() answers
+--      all / some / none from the catalogue ('some' is a fault).
+--   §6 the refresh, in SQL, in two short calls:
+--      impact_facts_claim(max_links): single-flight (one live claim in the whole database); first
+--        turns any claim whose lease ran out (an apply that was cancelled, timed out or crashed: its
+--        rollback cannot record anything) into a failure with a back-off, then claims EITHER one mark
+--        that failed before, alone, OR fresh marks until their applications reach max_links. A mark
+--        that resolves to more (a mapping, a stage) is claimed in slices of max_links, in link order,
+--        across passes. Stamps the claim with a lease (committed: it survives the apply's rollback).
+--      impact_facts_apply(token): recomputes the claimed applications with the view's definition
+--        confined to them (Q10: an outer id filter is NOT pushed into the view's CTEs), writes only
+--        rows that differ, removes rows that left the view, and clears (or advances the slice of) its
+--        marks. A caught error backs the claimed marks off (5 s doubling to 10 minutes); a mark that
+--        failed is then claimed alone, so one poison application cannot stall the others.
+--      Operator functions: health (counts only), compare (counts and column names only),
+--      mark_drift (bounded), mark_all.
+--   §7 impact_application_rows_v2 / impact_summary_v2 / impact_candidates_v2: the 0140 functions
 --      lifted byte for byte with the view replaced by the facts table (pinned by
 --      impact-facts-migration.test.ts).
---   §7 grants.
---   §8 LAST, the shared tables (see LOCKS): two indexes the refresh needs, the 48 triggers, and the
---      backfill (every link without a facts row is marked; a re-run marks nothing new).
+--   §8 grants.
 --
--- WRITES ADDED PER SOURCE WRITE. One statement trigger call per INSERT / UPDATE / DELETE statement
--- on a watched table. An UPDATE whose watched columns did not change (a heartbeat, a lease, a
--- last_seen_at, an updated_at) marks nothing. Otherwise AT MOST one mark row per distinct key per
--- statement, and none when that key already holds a free mark (then one tuple lock on it). Nothing
--- when no source row is written: idle is silent. Triggers catch their own error (Postgres log line
--- `impact_facts_dirty_failed`, table and SQLSTATE only), so a source write never fails because of the
--- read model; impact_facts_compare() / mark_drift() find and repair what a failed mark missed.
---
--- WHILE IMPACT_SOURCE IS `view` nothing drains the marks: they are bounded by the number of distinct
--- keys touched (one free mark per key at most) and a drain (scripts/impact-facts-warm.ts) empties
--- them. Marks are always written, from this migration on, so the facts can never be stale at
--- switch-on: the API serves the facts only when no mark is pending after its read repair, and the
--- view otherwise.
---
--- LOCKS (a live system). Everything that creates only NEW objects comes first and takes no lock any
--- live write waits for. The shared tables are locked once, at the end, by ONE statement that tries
--- them all with NOWAIT and retries for at most ~3 s (0188's pattern): it never queues behind a live
--- transaction while holding another table, so it cannot deadlock and never makes a live write wait
--- longer than one try. If the tables stay busy the migration fails with `impact_facts_lock_busy` and
--- is simply re-run. lock_timeout is 3 s for every other statement.
+-- COST WHEN ARMED (none when not). Per source write that changes a watched column: one trigger call
+-- and AT MOST one mark row per distinct key (none when the key already holds a free mark; then one
+-- tuple lock on it). An update of an unwatched column on a ROW-trigger table calls nothing; a
+-- statement on a STATEMENT-trigger table makes one call. Note: ashby_application_progress.next_check_at
+-- is a column of the view (and of its staleness rule), and it is also the progress worker's own
+-- schedule, so EVERY progress check marks its application (about 470 a day today), refreshed by the
+-- lane in batches. Triggers catch their own error (Postgres log line `impact_facts_dirty_failed`,
+-- table and SQLSTATE only); compare / mark_drift find and repair what a failed mark missed.
 --
 -- ACCESS. RLS on, no policy; every privilege revoked from public, anon and authenticated.
--- service_role may SELECT the two tables and execute the refresh, health, compare, mark and v2
--- functions; it cannot write the tables directly.
+-- service_role may SELECT the two tables and execute arm, disarm, armed, claim, apply, health,
+-- compare, mark_drift, mark_all and the v2 functions; it cannot write the tables directly.
+-- OPERATORS: never TRUNCATE or lock the mark table by hand; use impact_facts_disarm().
 --
--- ADDITIVE ONLY. No existing row is written or deleted. The only changes to existing tables are the
--- statement triggers and two indexes (phone_engagements.session_id where set, assessments.session_id).
--- phone_review_marks is not read by the view and carries nothing. Rollback: IMPACT_SOURCE=view.
+-- ADDITIVE ONLY. Two new tables and new functions; nothing existing is altered, written or locked.
 set local lock_timeout = '3s';
 
 -- ═══════════════════════════════════════════════════════════════════════
@@ -138,22 +147,31 @@ create index if not exists idx_impact_application_facts_window
 -- §2 impact_application_dirty
 -- ═══════════════════════════════════════════════════════════════════════
 create table if not exists screening_v2.impact_application_dirty (
-  mark_id    bigint generated always as identity primary key,
+  mark_id       bigint generated always as identity primary key,
   -- What changed: a uuid key (link, candidate, engagement, session, mapping) or a text key (an Ashby
   -- stage or archive reason id). No foreign key on purpose: a mark written during a cascade delete
   -- must not be able to fail it, and a key that no longer resolves just refreshes nothing.
-  kind       text not null,
-  ref_id     uuid null,
-  ref_key    text null,
-  marked_at  timestamptz not null default now(),
-  -- Back-off after a failed refresh: claimable again from retry_at; failures counts the failures.
-  failures   smallint not null default 0,
-  retry_at   timestamptz null,
+  kind          text not null,
+  ref_id        uuid null,
+  ref_key       text null,
+  marked_at     timestamptz not null default now(),
+  -- The claim (impact_facts_claim) and its lease.
+  claim_token   uuid null,
+  claimed_until timestamptz null,
+  -- A mark resolving to more applications than one pass takes is refreshed in slices, in link id
+  -- order: slice_after = done up to this link, slice_upto = the end of the slice claimed now.
+  slice_after   uuid null,
+  slice_upto    uuid null,
+  -- Back-off after a failure (or a claim whose lease ran out): claimable again from retry_at.
+  failures      smallint not null default 0,
+  retry_at      timestamptz null,
   constraint chk_impact_application_dirty_kind check (
     kind in ('link', 'candidate', 'engagement', 'session', 'mapping', 'stage', 'reason')),
   constraint chk_impact_application_dirty_ref check (
     case when kind in ('stage', 'reason') then ref_key is not null and ref_id is null
          else ref_id is not null and ref_key is null end),
+  constraint chk_impact_application_dirty_claim check ((claim_token is null) = (claimed_until is null)),
+  constraint chk_impact_application_dirty_slice check (slice_upto is null or claim_token is not null),
   constraint chk_impact_application_dirty_failures check (failures between 0 and 1000)
 );
 
@@ -161,6 +179,10 @@ create index if not exists idx_impact_application_dirty_ref_id
   on screening_v2.impact_application_dirty (kind, ref_id) where ref_id is not null;
 create index if not exists idx_impact_application_dirty_ref_key
   on screening_v2.impact_application_dirty (kind, ref_key) where ref_key is not null;
+create index if not exists idx_impact_application_dirty_claim
+  on screening_v2.impact_application_dirty (claim_token) where claim_token is not null;
+create index if not exists idx_impact_application_dirty_failed
+  on screening_v2.impact_application_dirty (mark_id) where failures > 0;
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- §3 access: service role reads; nobody writes except the functions below.
@@ -176,18 +198,19 @@ grant select on screening_v2.impact_application_dirty to service_role;
 -- §4 marks, the watched tables, and their trigger functions
 -- ═══════════════════════════════════════════════════════════════════════
 
--- Marks uuid keys of one kind: one mark per key, skipped for a key that already holds a free mark
+-- Marks uuid keys of one kind: one mark per key, skipped for a key that already holds a FREE mark
 -- this transaction can share-lock. THE KEY SHARE: a writer that finds a free mark relies on it (its
--- change must be refreshed by whoever consumes that mark, AFTER the change commits), so the mark is
--- held FOR KEY SHARE until this transaction ends; the refresh claims FOR UPDATE SKIP LOCKED and
--- passes over it until then. A mark the refresh has already locked cannot be share-locked (SKIP
--- LOCKED, so no wait): this writer inserts its own mark, invisible to that refresh until it commits.
--- Never waits on anything (no unique key; KEY SHARE is compatible with KEY SHARE; SKIP LOCKED).
+-- change must be refreshed by whoever consumes that mark AFTER the change commits), so the mark is
+-- held FOR KEY SHARE until this transaction ends; the claim takes marks FOR UPDATE SKIP LOCKED and
+-- passes over it until then. A claimed mark, or one part-way through a sliced refresh, is not free:
+-- this writer inserts its own. Never waits: no unique key; KEY SHARE is compatible with KEY SHARE;
+-- SKIP LOCKED; and lock_timeout 100 ms on anything else (the trigger catches the error).
 create or replace function screening_v2.impact_facts_mark_ids(p_kind text, p_ids uuid[])
 returns integer
 language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
+set lock_timeout = '100ms'
 as $$
 declare
   v_held uuid[];
@@ -200,6 +223,7 @@ begin
     select d.ref_id
       from screening_v2.impact_application_dirty d
      where d.kind = p_kind and d.ref_id = any(p_ids)
+       and d.claim_token is null and d.slice_after is null
      order by d.mark_id
        for key share of d skip locked);
   insert into screening_v2.impact_application_dirty (kind, ref_id)
@@ -218,6 +242,7 @@ returns integer
 language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
+set lock_timeout = '100ms'
 as $$
 declare
   v_held text[];
@@ -230,6 +255,7 @@ begin
     select d.ref_key
       from screening_v2.impact_application_dirty d
      where d.kind = p_kind and d.ref_key = any(p_keys)
+       and d.claim_token is null and d.slice_after is null
      order by d.mark_id
        for key share of d skip locked);
   insert into screening_v2.impact_application_dirty (kind, ref_key)
@@ -242,70 +268,74 @@ begin
 end;
 $$;
 
--- THE list of tables v_ashby_application_impact reads: for each, the kind of key its rows mark, the
--- key column, and every column the view reads from it (an UPDATE that changes none of them marks
--- nothing). The trigger functions below are generated from it, and the coverage assert checks it
--- against the view's own dependencies (pg_depend), so a view change that reads a new table or column
--- fails the tests until this list follows.
+-- THE list of tables v_ashby_application_impact reads, in the order arm and disarm lock them (the
+-- Ashby configuration and history tables, then the application's own write order, `candidates`
+-- last): the kind of key its rows mark, the key column, every column the view reads from it (an
+-- UPDATE that changes none of them marks nothing), and whether its trigger is per ROW (live
+-- per-application data) or per STATEMENT (configuration written in bulk). The trigger functions are
+-- generated from it, arm creates the triggers from it, and the coverage assert checks it against the
+-- view's own dependencies (pg_depend), so a view change that reads a new table or column fails the
+-- tests until this list follows.
 create or replace function screening_v2.impact_facts_sources()
-returns table (table_name text, kind text, key_column text, watched text[])
+returns table (ord integer, table_name text, kind text, key_column text, watched text[], row_level boolean)
 language sql
 immutable
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
   values
-    ('ashby_application_links', 'link', 'id',
+    (1, 'ashby_stage_catalog', 'stage', 'stage_id',
+       array['stage_id', 'interview_plan_id', 'title', 'stage_type', 'order_in_plan', 'milestone'], false),
+    (2, 'ashby_archive_reasons', 'reason', 'reason_id',
+       array['reason_id', 'reason_type', 'text'], false),
+    (3, 'ashby_job_mappings', 'mapping', 'id',
+       array['id', 'ai_screening_stage_id', 'screening_mode', 'archived_at'], false),
+    (4, 'ashby_impact_exclusions', 'mapping', 'job_mapping_id',
+       array['job_mapping_id', 'excluded'], false),
+    (5, 'ashby_application_links', 'link', 'id',
        array['id', 'provider', 'job_mapping_id', 'candidate_id', 'session_id', 'external_job_id', 'created_at',
-             'external_stage_id', 'terminal_reason', 'intake_type']),
-    ('ashby_job_mappings', 'mapping', 'id',
-       array['id', 'ai_screening_stage_id', 'screening_mode', 'archived_at']),
-    ('ashby_impact_exclusions', 'mapping', 'job_mapping_id',
-       array['job_mapping_id', 'excluded']),
-    ('ashby_erased_application_links', 'link', 'application_link_id',
-       array['application_link_id']),
-    ('data_subject_requests', 'candidate', 'candidate_id',
-       array['id', 'candidate_id', 'request_type', 'request_status']),
-    ('ashby_stage_catalog', 'stage', 'stage_id',
-       array['stage_id', 'interview_plan_id', 'title', 'stage_type', 'order_in_plan', 'milestone']),
-    ('ashby_application_stage_intervals', 'link', 'application_link_id',
-       array['id', 'application_link_id', 'stage_id', 'stage_title_seen', 'entered_at', 'left_at', 'gone_at']),
-    ('phone_engagements', 'link', 'application_link_id',
-       array['id', 'application_link_id', 'session_id']),
-    ('phone_call_attempts', 'engagement', 'engagement_id',
-       array['id', 'engagement_id', 'admitted_at', 'answered_at']),
-    ('phone_session_plans', 'engagement', 'engagement_id',
-       array['session_id', 'engagement_id', 'created_at']),
-    ('call_sessions', 'session', 'id',
-       array['id', 'status', 'waiting_at', 'started_at', 'interview_round_id']),
-    ('consent_records', 'candidate', 'candidate_id',
-       array['id', 'candidate_id', 'proof', 'status', 'consents', 'created_at']),
-    ('assessments', 'session', 'session_id',
-       array['id', 'session_id', 'recommendation', 'scoring_status', 'evidence_grade', 'overall_score', 'created_at']),
-    ('candidates', 'candidate', 'id',
-       array['id', 'decision_use_blocked_at']),
-    ('ashby_application_progress', 'link', 'application_link_id',
+             'external_stage_id', 'terminal_reason', 'intake_type'], true),
+    (6, 'ashby_erased_application_links', 'link', 'application_link_id',
+       array['application_link_id'], false),
+    (7, 'ashby_application_stage_intervals', 'link', 'application_link_id',
+       array['id', 'application_link_id', 'stage_id', 'stage_title_seen', 'entered_at', 'left_at', 'gone_at'], true),
+    (8, 'ashby_application_progress', 'link', 'application_link_id',
        array['id', 'application_link_id', 'last_checked_at', 'next_check_at', 'check_error_code', 'status',
-             'current_job_id', 'archive_reason_id', 'archive_reason_type', 'archived_at', 'current_stage_id']),
-    ('ashby_archive_reasons', 'reason', 'reason_id',
-       array['reason_id', 'reason_type', 'text'])
+             'current_job_id', 'archive_reason_id', 'archive_reason_type', 'archived_at', 'current_stage_id'], true),
+    (9, 'phone_engagements', 'link', 'application_link_id',
+       array['id', 'application_link_id', 'session_id'], true),
+    (10, 'phone_call_attempts', 'engagement', 'engagement_id',
+       array['id', 'engagement_id', 'admitted_at', 'answered_at'], true),
+    (11, 'phone_session_plans', 'engagement', 'engagement_id',
+       array['session_id', 'engagement_id', 'created_at'], true),
+    (12, 'call_sessions', 'session', 'id',
+       array['id', 'status', 'waiting_at', 'started_at', 'interview_round_id'], true),
+    (13, 'assessments', 'session', 'session_id',
+       array['id', 'session_id', 'recommendation', 'scoring_status', 'evidence_grade', 'overall_score', 'created_at'], true),
+    (14, 'consent_records', 'candidate', 'candidate_id',
+       array['id', 'candidate_id', 'proof', 'status', 'consents', 'created_at'], true),
+    (15, 'data_subject_requests', 'candidate', 'candidate_id',
+       array['id', 'candidate_id', 'request_type', 'request_status'], false),
+    (16, 'candidates', 'candidate', 'id',
+       array['id', 'decision_use_blocked_at'], true)
 $$;
 
 -- One trigger function per watched table, generated from the list above (impact_facts_dirty_<table>).
--- Each is used by three STATEMENT-level triggers (§8) whose transition tables are `impact_new` and
--- `impact_old`. INSERT marks the new rows' keys, DELETE the old rows' keys, UPDATE the keys of rows
--- whose watched columns changed: the multiset difference of (key, watched columns) between old and
--- new, both ways (a key that moved marks the old and the new). No lookup in any other table. The
--- error is caught here, so the source statement always goes on; the warning names the table and the
--- SQLSTATE only.
+-- ROW variant: marks old.<key> (UPDATE, DELETE) and new.<key> (INSERT, UPDATE); its UPDATE trigger
+-- fires only when a watched column changed (the WHEN in arm). STATEMENT variant: the transition
+-- tables `impact_new` / `impact_old`; INSERT marks the new keys, DELETE the old ones, UPDATE the keys
+-- whose watched columns changed (the multiset difference of (key, watched columns), both ways). No
+-- lookup in any other table. The error is caught here, so the source write always goes on; the
+-- warning names the table and the SQLSTATE only. Creating these functions touches no table.
 do $gen$
 declare
   s record;
   v_cols text;
   v_mark text;
   v_type text;
+  v_body text;
 begin
-  for s in select * from screening_v2.impact_facts_sources() loop
+  for s in select * from screening_v2.impact_facts_sources() order by ord loop
     select format_type(a.atttypid, a.atttypmod) into v_type
       from pg_attribute a
      where a.attrelid = ('screening_v2.' || s.table_name)::regclass and a.attname = s.key_column and not a.attisdropped;
@@ -313,7 +343,28 @@ begin
     if v_mark is null then
       raise exception 'impact_facts_sources: %.% is %, expected uuid or text', s.table_name, s.key_column, v_type;
     end if;
-    select string_agg(format('%I', c), ', ' order by o) into v_cols from unnest(s.watched) with ordinality as w(c, o);
+    if s.row_level then
+      v_body := format($row$
+    perform screening_v2.%1$I(%2$L, array[case when tg_op <> 'INSERT' then old.%3$I end,
+                                          case when tg_op <> 'DELETE' then new.%3$I end]);$row$,
+        v_mark, s.kind, s.key_column);
+    else
+      select string_agg(format('%I', c), ', ' order by o) into v_cols from unnest(s.watched) with ordinality as w(c, o);
+      v_body := format($stmt$
+    if tg_op = 'INSERT' then
+      perform screening_v2.%1$I(%2$L, array(select distinct %3$I from impact_new where %3$I is not null));
+    elsif tg_op = 'DELETE' then
+      perform screening_v2.%1$I(%2$L, array(select distinct %3$I from impact_old where %3$I is not null));
+    else
+      perform screening_v2.%1$I(%2$L, array(
+        select distinct x.k
+          from ((select %3$I as k, %4$s from impact_new except all select %3$I, %4$s from impact_old)
+                union all
+                (select %3$I as k, %4$s from impact_old except all select %3$I, %4$s from impact_new)) x
+         where x.k is not null));
+    end if;$stmt$,
+        v_mark, s.kind, s.key_column, v_cols);
+    end if;
     execute format($fn$
 create or replace function screening_v2.%1$I()
 returns trigger
@@ -322,26 +373,14 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $body$
 begin
-  begin
-    if tg_op = 'INSERT' then
-      perform screening_v2.%2$I(%3$L, array(select distinct %4$I from impact_new where %4$I is not null));
-    elsif tg_op = 'DELETE' then
-      perform screening_v2.%2$I(%3$L, array(select distinct %4$I from impact_old where %4$I is not null));
-    else
-      perform screening_v2.%2$I(%3$L, array(
-        select distinct x.k
-          from ((select %4$I as k, %5$s from impact_new except all select %4$I, %5$s from impact_old)
-                union all
-                (select %4$I as k, %5$s from impact_old except all select %4$I, %5$s from impact_new)) x
-         where x.k is not null));
-    end if;
+  begin%2$s
   exception when others then
     raise warning 'impact_facts_dirty_failed table=%% sqlstate=%%', tg_table_name, sqlstate;
   end;
   return null;
 end;
 $body$
-$fn$, 'impact_facts_dirty_' || s.table_name, v_mark, s.kind, s.key_column, v_cols);
+$fn$, 'impact_facts_dirty_' || s.table_name, v_body);
     execute format('revoke all on function screening_v2.%I() from public, anon, authenticated, service_role',
                    'impact_facts_dirty_' || s.table_name);
   end loop;
@@ -349,7 +388,172 @@ end;
 $gen$;
 
 -- ═══════════════════════════════════════════════════════════════════════
--- §5 the refresh
+-- §5 arm, disarm, armed
+-- ═══════════════════════════════════════════════════════════════════════
+
+-- all / some / none: how many of the 48 triggers exist. 'some' is a fault (arm or disarm repairs it).
+create or replace function screening_v2.impact_facts_armed()
+returns text
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select case n when 0 then 'none' when 3 * (select count(*) from screening_v2.impact_facts_sources()) then 'all'
+              else 'some' end
+    from (select count(*) as n
+            from screening_v2.impact_facts_sources() s
+            join pg_trigger t on t.tgrelid = ('screening_v2.' || s.table_name)::regclass
+           where t.tgname in ('trg_impact_facts_dirty_ins', 'trg_impact_facts_dirty_upd', 'trg_impact_facts_dirty_del')
+             and not t.tgisinternal) c;
+$$;
+
+-- Takes every watched table in p_mode with NOWAIT, all or none, in the list's order, retrying for
+-- about 3 s: a busy table makes the attempt fail and release whatever it took, so the caller never
+-- waits in a lock queue while holding a shared table and never makes a live write queue behind it.
+create or replace function screening_v2.impact_facts_lock_sources(p_mode text)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_try integer := 0;
+  v_sql text;
+begin
+  if p_mode not in ('share row exclusive', 'access exclusive') then
+    raise exception 'impact_facts_lock_mode' using errcode = '22023';
+  end if;
+  select format('lock table %s in %s mode nowait',
+                string_agg(format('screening_v2.%I', s.table_name), ', ' order by s.ord), p_mode)
+    into v_sql
+    from screening_v2.impact_facts_sources() s;
+  loop
+    begin
+      execute v_sql;
+      exit;
+    exception when lock_not_available then
+      v_try := v_try + 1;
+      if v_try >= 60 then
+        raise exception 'impact_facts_lock_busy' using errcode = '55P03',
+          hint = 'live writes held one of the watched tables for about 3 s; try again when no call is live';
+      end if;
+      perform pg_sleep(0.05);
+    end;
+  end loop;
+end;
+$$;
+
+-- ARM, in one transaction: every watched table at once (SHARE ROW EXCLUSIVE, NOWAIT, refuses with
+-- impact_facts_lock_busy), the two indexes the refresh needs, every missing trigger, and a mark for
+-- every application (so the facts can never be read stale: the API reads them only when nothing is
+-- pending). Already fully armed: nothing is written. Answers counts.
+create or replace function screening_v2.impact_facts_arm()
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+set lock_timeout = '3s'
+as $$
+declare
+  s record;
+  v_created integer := 0;
+  v_marked integer := 0;
+  v_when text;
+begin
+  perform screening_v2.impact_facts_lock_sources('share row exclusive');
+  if screening_v2.impact_facts_armed() = 'all' then
+    return jsonb_build_object('status', 'already_armed', 'triggers_created', 0, 'marked', 0);
+  end if;
+
+  -- The refresh resolves a session to the engagements that hold it and joins assessments by session:
+  -- neither column has a usable index (the existing assessments indexes on session_id are partial).
+  create index if not exists idx_phone_engagements_session_id
+    on screening_v2.phone_engagements (session_id) where session_id is not null;
+  create index if not exists idx_assessments_session_id
+    on screening_v2.assessments (session_id);
+
+  for s in select * from screening_v2.impact_facts_sources() order by ord loop
+    if not exists (select 1 from pg_trigger t where t.tgrelid = ('screening_v2.' || s.table_name)::regclass
+                    and t.tgname = 'trg_impact_facts_dirty_ins') then
+      execute format(case when s.row_level
+        then 'create trigger trg_impact_facts_dirty_ins after insert on screening_v2.%1$I for each row execute function screening_v2.%2$I()'
+        else 'create trigger trg_impact_facts_dirty_ins after insert on screening_v2.%1$I referencing new table as impact_new for each statement execute function screening_v2.%2$I()' end,
+        s.table_name, 'impact_facts_dirty_' || s.table_name);
+      v_created := v_created + 1;
+    end if;
+    if not exists (select 1 from pg_trigger t where t.tgrelid = ('screening_v2.' || s.table_name)::regclass
+                    and t.tgname = 'trg_impact_facts_dirty_upd') then
+      if s.row_level then
+        select format('(%s) is distinct from (%s)',
+                      string_agg(format('old.%I', c), ', ' order by o), string_agg(format('new.%I', c), ', ' order by o))
+          into v_when from unnest(s.watched) with ordinality as w(c, o);
+        execute format('create trigger trg_impact_facts_dirty_upd after update on screening_v2.%1$I for each row when (%3$s) execute function screening_v2.%2$I()',
+          s.table_name, 'impact_facts_dirty_' || s.table_name, v_when);
+      else
+        execute format('create trigger trg_impact_facts_dirty_upd after update on screening_v2.%1$I referencing old table as impact_old new table as impact_new for each statement execute function screening_v2.%2$I()',
+          s.table_name, 'impact_facts_dirty_' || s.table_name);
+      end if;
+      v_created := v_created + 1;
+    end if;
+    if not exists (select 1 from pg_trigger t where t.tgrelid = ('screening_v2.' || s.table_name)::regclass
+                    and t.tgname = 'trg_impact_facts_dirty_del') then
+      execute format(case when s.row_level
+        then 'create trigger trg_impact_facts_dirty_del after delete on screening_v2.%1$I for each row execute function screening_v2.%2$I()'
+        else 'create trigger trg_impact_facts_dirty_del after delete on screening_v2.%1$I referencing old table as impact_old for each statement execute function screening_v2.%2$I()' end,
+        s.table_name, 'impact_facts_dirty_' || s.table_name);
+      v_created := v_created + 1;
+    end if;
+  end loop;
+
+  -- Every application, after every trigger exists (the lock keeps every writer out until commit).
+  v_marked := screening_v2.impact_facts_mark_ids('link',
+    array(select l.id from screening_v2.ashby_application_links l order by l.id));
+  return jsonb_build_object('status', 'armed', 'triggers_created', v_created, 'marked', v_marked);
+end;
+$$;
+
+-- DISARM, in one transaction: every watched table at once (ACCESS EXCLUSIVE, which DROP TRIGGER and
+-- DROP INDEX take anyway; NOWAIT, refuses with impact_facts_lock_busy), every trigger and the two
+-- refresh indexes dropped, every facts row and every mark deleted (derived data only: the facts copy
+-- nothing the view does not compute, so this is also the answer to an erasure while dark). Already
+-- disarmed: only the (empty) tables are cleared. Answers counts.
+create or replace function screening_v2.impact_facts_disarm()
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+set lock_timeout = '3s'
+as $$
+declare
+  s record;
+  v_dropped integer := 0;
+  v_facts integer;
+  v_marks integer;
+  t text;
+begin
+  perform screening_v2.impact_facts_lock_sources('access exclusive');
+  for s in select * from screening_v2.impact_facts_sources() order by ord loop
+    foreach t in array array['trg_impact_facts_dirty_ins', 'trg_impact_facts_dirty_upd', 'trg_impact_facts_dirty_del'] loop
+      if exists (select 1 from pg_trigger g where g.tgrelid = ('screening_v2.' || s.table_name)::regclass and g.tgname = t) then
+        execute format('drop trigger %I on screening_v2.%I', t, s.table_name);
+        v_dropped := v_dropped + 1;
+      end if;
+    end loop;
+  end loop;
+  drop index if exists screening_v2.idx_phone_engagements_session_id;
+  drop index if exists screening_v2.idx_assessments_session_id;
+  delete from screening_v2.impact_application_facts;
+  get diagnostics v_facts = row_count;
+  delete from screening_v2.impact_application_dirty;
+  get diagnostics v_marks = row_count;
+  return jsonb_build_object('status', 'disarmed', 'triggers_dropped', v_dropped,
+                            'facts_deleted', v_facts, 'marks_deleted', v_marks);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- §6 the refresh
 -- ═══════════════════════════════════════════════════════════════════════
 
 -- Q10, answered: an outer `where application_link_id = any(ids)` on v_ashby_application_impact is
@@ -665,64 +869,60 @@ select
 from facts f
 $compute$;
 
--- The application links behind a set of marks (a superset is harmless: an unchanged link writes
--- nothing). A stage reaches every link whose history, Christy stage, current or last stage may name
--- it; a session every link that holds it (the link's own session or one of its engagements').
-create or replace function screening_v2.impact_facts_resolve(p_marks bigint[])
-returns uuid[]
+-- The application links behind ONE mark, in link id order, after p_after and up to p_upto (a slice),
+-- at most p_limit (null: all). A superset is harmless (an unchanged link writes nothing). A stage
+-- reaches every link whose history, Christy stage, current or last stage may name it; a session every
+-- link that holds it (the link's own session or one of its engagements').
+create or replace function screening_v2.impact_facts_resolve(
+  p_kind text, p_ref_id uuid, p_ref_key text, p_after uuid, p_upto uuid, p_limit integer
+)
+returns setof uuid
 language sql
 stable
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
-  with m as (
-    select d.kind, d.ref_id, d.ref_key
-      from screening_v2.impact_application_dirty d
-     where d.mark_id = any(p_marks)
-  ),
-  ids as (
-    select m.ref_id as id from m where m.kind = 'link'
-    union
-    select l.id from m join screening_v2.ashby_application_links l on l.candidate_id = m.ref_id
-     where m.kind = 'candidate'
-    union
-    select e.application_link_id from m join screening_v2.phone_engagements e on e.id = m.ref_id
-     where m.kind = 'engagement'
-    union
-    select l.id from m join screening_v2.ashby_application_links l on l.session_id = m.ref_id
-     where m.kind = 'session'
-    union
-    select e.application_link_id from m join screening_v2.phone_engagements e on e.session_id = m.ref_id
-     where m.kind = 'session'
-    union
-    select l.id from m join screening_v2.ashby_application_links l on l.job_mapping_id = m.ref_id
-     where m.kind = 'mapping'
-    union
-    select l.id from m join screening_v2.ashby_application_links l on l.external_stage_id = m.ref_key
-     where m.kind = 'stage'
-    union
-    select l.id from m
-      join screening_v2.ashby_job_mappings jm on jm.ai_screening_stage_id = m.ref_key
-      join screening_v2.ashby_application_links l on l.job_mapping_id = jm.id
-     where m.kind = 'stage'
-    union
-    select i.application_link_id from m join screening_v2.ashby_application_stage_intervals i on i.stage_id = m.ref_key
-     where m.kind = 'stage'
-    union
-    select p.application_link_id from m join screening_v2.ashby_application_progress p on p.current_stage_id = m.ref_key
-     where m.kind = 'stage'
-    union
-    select p.application_link_id from m join screening_v2.ashby_application_progress p on p.archive_reason_id = m.ref_key
-     where m.kind = 'reason'
-  )
-  select coalesce(array_agg(ids.id order by ids.id), '{}') from ids where ids.id is not null;
+  select x.id
+    from (
+      select p_ref_id as id where p_kind = 'link'
+      union
+      select l.id from screening_v2.ashby_application_links l where p_kind = 'candidate' and l.candidate_id = p_ref_id
+      union
+      select e.application_link_id from screening_v2.phone_engagements e where p_kind = 'engagement' and e.id = p_ref_id
+      union
+      select l.id from screening_v2.ashby_application_links l where p_kind = 'session' and l.session_id = p_ref_id
+      union
+      select e.application_link_id from screening_v2.phone_engagements e where p_kind = 'session' and e.session_id = p_ref_id
+      union
+      select l.id from screening_v2.ashby_application_links l where p_kind = 'mapping' and l.job_mapping_id = p_ref_id
+      union
+      select l.id from screening_v2.ashby_application_links l where p_kind = 'stage' and l.external_stage_id = p_ref_key
+      union
+      select l.id from screening_v2.ashby_job_mappings jm
+        join screening_v2.ashby_application_links l on l.job_mapping_id = jm.id
+       where p_kind = 'stage' and jm.ai_screening_stage_id = p_ref_key
+      union
+      select i.application_link_id from screening_v2.ashby_application_stage_intervals i
+       where p_kind = 'stage' and i.stage_id = p_ref_key
+      union
+      select p.application_link_id from screening_v2.ashby_application_progress p
+       where p_kind = 'stage' and p.current_stage_id = p_ref_key
+      union
+      select p.application_link_id from screening_v2.ashby_application_progress p
+       where p_kind = 'reason' and p.archive_reason_id = p_ref_key
+    ) x
+   where x.id is not null
+     and (p_after is null or x.id > p_after)
+     and (p_upto is null or x.id <= p_upto)
+   order by x.id
+   limit p_limit;
 $$;
 
 -- Recomputes the given links: upserts every row the view's definition answers for them, writing only
 -- a row that differs, and deletes the facts of any of them the view no longer has (erased,
 -- restricted, a public booking import, no longer an Ashby link, deleted). Answers the rows written
 -- and removed.
-create or replace function screening_v2.impact_facts_apply(p_links uuid[])
+create or replace function screening_v2.impact_facts_write(p_links uuid[])
 returns table (written integer, removed integer)
 language sql
 security definer
@@ -796,15 +996,36 @@ as $$
   select (select count(*) from up)::integer, (select count(*) from del)::integer;
 $$;
 
--- One refresh pass: claims up to p_limit marks that are claimable now (oldest first; a mark a writer
--- still holds is passed over), resolves them to links, applies them and deletes exactly those marks,
--- all in this one transaction. SINGLE-FLIGHT: if another refresh holds the advisory lock this answers
--- `busy` at once and does nothing (it never waits), so two refreshes can never write one link from
--- two different snapshots. When the batch fails, each mark is retried alone (poison isolation, in its
--- own subtransaction) and a mark that still fails is backed off (5 s doubling to 10 minutes; newer
--- marks go first). Answers counts only: busy, claimed, links, written, removed, failed, pending (all
--- marks left, backed-off ones included).
-create or replace function screening_v2.impact_facts_refresh(p_limit integer default 200)
+-- The back-off after the n-th failure: 5 s doubling to 10 minutes.
+create or replace function screening_v2.impact_facts_backoff(p_failures integer)
+returns interval
+language sql
+immutable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select make_interval(secs => least(600, 5 * power(2, least(greatest(p_failures, 0), 7))::integer));
+$$;
+
+-- CLAIM (a short transaction of its own, so what it records survives the apply's rollback).
+-- SINGLE-FLIGHT: an advisory lock serialises claims and at most one claim is live in the database,
+-- so two applies can never write one application from two snapshots. Answers {busy: true} at once,
+-- doing nothing, when another claim is live or being made.
+-- 1. A live claim whose lease ran out (its apply was cancelled by a statement timeout, failed
+--    outside a catchable error, or its caller died) is recorded as a failure: its marks are released
+--    with failures + 1 and a back-off. So a pass that keeps timing out is not claimed again at once.
+-- 2. If a mark that failed before is due, it is claimed ALONE (never in a batch with healthy marks).
+-- 3. Otherwise fresh marks, oldest first, up to p_max_marks, while the applications they resolve to
+--    stay within p_max_links. A mark resolving to more than p_max_links on its own (a job mapping,
+--    a stage) is claimed alone, in a slice of p_max_links links (slice_upto), and continued in later
+--    passes from where it stopped.
+-- Writes nothing when there is nothing to claim. Answers counts only, and `pending` (any mark left,
+-- an existence test) so a caller can tell "nothing to do" from "only backed-off marks left".
+create or replace function screening_v2.impact_facts_claim(
+  p_max_links integer default 200,
+  p_lease_seconds integer default 60,
+  p_max_marks integer default 200
+)
 returns jsonb
 language plpgsql
 security definer
@@ -812,71 +1033,160 @@ set search_path = pg_catalog, screening_v2
 as $$
 declare
   v_now timestamptz := clock_timestamp();
-  v_marks bigint[];
-  v_links uuid[];
-  v_one uuid[];
-  v_mark bigint;
-  v_w integer;
-  v_r integer;
-  v_nlinks integer := 0;
-  v_written integer := 0;
-  v_removed integer := 0;
-  v_failed integer := 0;
+  v_token uuid := gen_random_uuid();
+  v_expired integer;
+  v_cands bigint[];
+  v_mark record;
+  v_n integer;
+  v_links integer := 0;
+  v_marks integer := 0;
+  v_upto uuid;
+  v_alone boolean := false;
 begin
-  if p_limit is null or p_limit < 1 or p_limit > 1000 then
-    raise exception 'impact_facts_refresh_limit' using errcode = '22023';
+  if p_max_links is null or p_max_links < 1 or p_max_links > 5000
+     or p_lease_seconds is null or p_lease_seconds < 10 or p_lease_seconds > 600
+     or p_max_marks is null or p_max_marks < 1 or p_max_marks > 1000 then
+    raise exception 'impact_facts_claim_arguments' using errcode = '22023';
   end if;
-  if not pg_try_advisory_xact_lock(hashtext('screening_v2.impact_facts_refresh')) then
-    return jsonb_build_object('busy', true, 'claimed', 0, 'links', 0, 'written', 0, 'removed', 0, 'failed', 0,
-                              'pending', (select count(*) from screening_v2.impact_application_dirty));
+  if not pg_try_advisory_xact_lock(hashtext('screening_v2.impact_facts_claim')) then
+    return jsonb_build_object('busy', true);
+  end if;
+  if exists (select 1 from screening_v2.impact_application_dirty d
+              where d.claim_token is not null and d.claimed_until >= v_now) then
+    return jsonb_build_object('busy', true);
   end if;
 
-  v_marks := array(
-    select d.mark_id
-      from screening_v2.impact_application_dirty d
-     where d.retry_at is null or d.retry_at <= v_now
+  update screening_v2.impact_application_dirty d
+     set claim_token = null, claimed_until = null, slice_upto = null,
+         failures = least(d.failures + 1, 1000),
+         retry_at = v_now + screening_v2.impact_facts_backoff(d.failures)
+   where d.claim_token is not null and d.claimed_until < v_now;
+  get diagnostics v_expired = row_count;
+
+  v_cands := array(
+    select d.mark_id from screening_v2.impact_application_dirty d
+     where d.claim_token is null and d.failures > 0 and d.retry_at <= v_now
      order by d.mark_id
-     limit p_limit
+     limit 1
        for update of d skip locked);
-
-  if cardinality(v_marks) > 0 then
-    begin
-      v_links := screening_v2.impact_facts_resolve(v_marks);
-      select a.written, a.removed into v_written, v_removed from screening_v2.impact_facts_apply(v_links) a;
-      v_nlinks := cardinality(v_links);
-      delete from screening_v2.impact_application_dirty d where d.mark_id = any(v_marks);
-    exception when others then
-      v_written := 0;
-      v_removed := 0;
-      v_nlinks := 0;
-      foreach v_mark in array v_marks loop
-        begin
-          v_one := screening_v2.impact_facts_resolve(array[v_mark]);
-          select a.written, a.removed into v_w, v_r from screening_v2.impact_facts_apply(v_one) a;
-          v_written := v_written + v_w;
-          v_removed := v_removed + v_r;
-          v_nlinks := v_nlinks + cardinality(v_one);
-          delete from screening_v2.impact_application_dirty d where d.mark_id = v_mark;
-        exception when others then
-          v_failed := v_failed + 1;
-          update screening_v2.impact_application_dirty d
-             set failures = least(d.failures + 1, 1000),
-                 retry_at = clock_timestamp()
-                            + make_interval(secs => least(600, 5 * power(2, least(d.failures, 7))::integer))
-           where d.mark_id = v_mark;
-        end;
-      end loop;
-    end;
+  v_alone := cardinality(v_cands) > 0;
+  if not v_alone then
+    v_cands := array(
+      select d.mark_id from screening_v2.impact_application_dirty d
+       where d.claim_token is null and d.failures = 0 and (d.retry_at is null or d.retry_at <= v_now)
+       order by d.mark_id
+       limit p_max_marks
+         for update of d skip locked);
   end if;
+
+  for v_mark in
+    select d.mark_id, d.kind, d.ref_id, d.ref_key, d.slice_after
+      from screening_v2.impact_application_dirty d
+     where d.mark_id = any(v_cands)
+     order by d.mark_id
+  loop
+    -- How many applications this mark still has, counted up to one more than the room left.
+    select count(*)::integer into v_n
+      from screening_v2.impact_facts_resolve(v_mark.kind, v_mark.ref_id, v_mark.ref_key, v_mark.slice_after, null,
+                                             p_max_links - v_links + 1) r;
+    if v_links + v_n <= p_max_links then
+      update screening_v2.impact_application_dirty
+         set claim_token = v_token, claimed_until = v_now + make_interval(secs => p_lease_seconds), slice_upto = null
+       where mark_id = v_mark.mark_id;
+      v_links := v_links + v_n;
+      v_marks := v_marks + 1;
+    elsif v_marks = 0 then
+      -- Alone and too big: one slice of p_max_links links, continued next pass.
+      select r.id into v_upto
+        from screening_v2.impact_facts_resolve(v_mark.kind, v_mark.ref_id, v_mark.ref_key, v_mark.slice_after, null,
+                                               p_max_links) r(id)
+       order by r.id desc
+       limit 1;
+      update screening_v2.impact_application_dirty
+         set claim_token = v_token, claimed_until = v_now + make_interval(secs => p_lease_seconds), slice_upto = v_upto
+       where mark_id = v_mark.mark_id;
+      v_links := p_max_links;
+      v_marks := 1;
+      exit;
+    else
+      exit;
+    end if;
+  end loop;
 
   return jsonb_build_object(
     'busy', false,
-    'claimed', cardinality(v_marks),
-    'links', v_nlinks,
+    'token', case when v_marks > 0 then v_token end,
+    'marks', v_marks,
+    'links', v_links,
+    'retry', v_alone,
+    'expired', v_expired,
+    'failed_before', (select count(*) from screening_v2.impact_application_dirty where failures > 0),
+    'pending', exists (select 1 from screening_v2.impact_application_dirty));
+end;
+$$;
+
+-- APPLY one claim. Refuses (`lease_lost`, nothing written) when the token holds no live claim. In
+-- one transaction: resolves the claimed marks (a slice within its bounds), recomputes and writes the
+-- applications, deletes each finished mark and advances each sliced one. A caught error backs every
+-- mark of the claim off instead (each is then claimed alone). A cancellation (statement timeout)
+-- rolls everything back and leaves the claim to expire, which the next claim records as a failure.
+-- Answers counts and whether any mark is left (`pending`, an existence test, never a count).
+create or replace function screening_v2.impact_facts_apply(p_token uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_marks bigint[];
+  v_links uuid[];
+  v_written integer := 0;
+  v_removed integer := 0;
+  v_failed integer := 0;
+  v_status text := 'ok';
+begin
+  if p_token is null then
+    raise exception 'impact_facts_apply_token' using errcode = '22023';
+  end if;
+  v_marks := array(
+    select d.mark_id from screening_v2.impact_application_dirty d
+     where d.claim_token = p_token and d.claimed_until >= clock_timestamp()
+     order by d.mark_id
+       for update of d);
+  if cardinality(v_marks) = 0 then
+    return jsonb_build_object('status', 'lease_lost', 'links', 0, 'written', 0, 'removed', 0, 'failed', 0,
+                              'pending', exists (select 1 from screening_v2.impact_application_dirty));
+  end if;
+  begin
+    v_links := array(
+      select distinct r.id
+        from screening_v2.impact_application_dirty d
+        cross join lateral screening_v2.impact_facts_resolve(d.kind, d.ref_id, d.ref_key, d.slice_after, d.slice_upto, null) r(id)
+       where d.mark_id = any(v_marks));
+    select w.written, w.removed into v_written, v_removed from screening_v2.impact_facts_write(v_links) w;
+    delete from screening_v2.impact_application_dirty d where d.mark_id = any(v_marks) and d.slice_upto is null;
+    update screening_v2.impact_application_dirty d
+       set slice_after = d.slice_upto, slice_upto = null, claim_token = null, claimed_until = null
+     where d.mark_id = any(v_marks) and d.slice_upto is not null;
+  exception when others then
+    v_status := 'failed';
+    v_links := '{}';
+    v_written := 0;
+    v_removed := 0;
+    update screening_v2.impact_application_dirty d
+       set claim_token = null, claimed_until = null, slice_upto = null,
+           failures = least(d.failures + 1, 1000),
+           retry_at = clock_timestamp() + screening_v2.impact_facts_backoff(d.failures)
+     where d.mark_id = any(v_marks);
+    get diagnostics v_failed = row_count;
+  end;
+  return jsonb_build_object(
+    'status', v_status,
+    'links', coalesce(cardinality(v_links), 0),
     'written', v_written,
     'removed', v_removed,
     'failed', v_failed,
-    'pending', (select count(*) from screening_v2.impact_application_dirty));
+    'pending', exists (select 1 from screening_v2.impact_application_dirty));
 end;
 $$;
 
@@ -889,10 +1199,11 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
   select jsonb_build_object(
+    'armed', screening_v2.impact_facts_armed(),
     'facts_rows', (select count(*) from screening_v2.impact_application_facts),
     'marks', (select count(*) from screening_v2.impact_application_dirty),
-    'marks_claimable', (select count(*) from screening_v2.impact_application_dirty
-                         where retry_at is null or retry_at <= now()),
+    'marks_claimed', (select count(*) from screening_v2.impact_application_dirty where claim_token is not null),
+    'marks_sliced', (select count(*) from screening_v2.impact_application_dirty where slice_after is not null),
     'marks_backed_off', (select count(*) from screening_v2.impact_application_dirty where retry_at > now()),
     'marks_failed_before', (select count(*) from screening_v2.impact_application_dirty where failures > 0),
     'oldest_mark_age_seconds', (select floor(extract(epoch from now() - min(marked_at)))::bigint
@@ -930,6 +1241,7 @@ as $$
        and e.value is distinct from (p.fj -> e.key)
   )
   select jsonb_build_object(
+    'armed', screening_v2.impact_facts_armed(),
     'view_rows', (select count(*) from v),
     'facts_rows', (select count(*) from f),
     'missing', (select count(*) from pairs where f_id is null),
@@ -940,40 +1252,59 @@ as $$
     'pending_marks', (select count(*) from screening_v2.impact_application_dirty));
 $$;
 
--- Marks every link whose stored facts differ from the view (missing, extra or changed): the repair
--- after a failed mark or a hand edit. Writes only when there is drift. Answers the marks written.
-create or replace function screening_v2.impact_facts_mark_drift()
-returns integer
-language sql
+-- The drift check: marks (at most p_limit) the links whose stored facts differ from the view
+-- (missing, extra or changed): the repair after a failed mark or a hand edit. Only when fully armed
+-- (unarmed, nothing keeps the facts, so nothing is compared or written). Writes only when there is
+-- drift. Answers counts only.
+create or replace function screening_v2.impact_facts_mark_drift(p_limit integer default 10000)
+returns jsonb
+language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
+declare
+  v_ids uuid[];
+  v_marked integer;
+begin
+  if p_limit is null or p_limit < 1 or p_limit > 100000 then
+    raise exception 'impact_facts_mark_drift_limit' using errcode = '22023';
+  end if;
+  if screening_v2.impact_facts_armed() <> 'all' then
+    return jsonb_build_object('status', 'not_armed', 'drifted', 0, 'marked', 0);
+  end if;
   with v as materialized (
     select x.application_link_id as id, to_jsonb(x) as j from screening_v2.v_ashby_application_impact x
   ),
   f as materialized (
     select y.application_link_id as id, to_jsonb(y) as j from screening_v2.impact_application_facts y
   )
-  select screening_v2.impact_facts_mark_ids('link', array(
-    select coalesce(v.id, f.id) from v full join f on f.id = v.id
-     where v.id is null or f.id is null or v.j is distinct from f.j
-     order by 1));
+  select coalesce(array_agg(d.id order by d.id), '{}') into v_ids
+    from (select coalesce(v.id, f.id) as id from v full join f on f.id = v.id
+           where v.id is null or f.id is null or v.j is distinct from f.j) d;
+  v_marked := screening_v2.impact_facts_mark_ids('link', v_ids[1:p_limit]);
+  return jsonb_build_object('status', 'ok', 'drifted', cardinality(v_ids), 'marked', v_marked);
+end;
 $$;
 
 -- Marks every Ashby application link (the operator's "rebuild everything"; free marks are not
--- duplicated). Answers the marks written.
+-- duplicated). Only when fully armed. Answers counts.
 create or replace function screening_v2.impact_facts_mark_all()
-returns integer
-language sql
+returns jsonb
+language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
-  select screening_v2.impact_facts_mark_ids('link',
-    array(select l.id from screening_v2.ashby_application_links l order by l.id));
+begin
+  if screening_v2.impact_facts_armed() <> 'all' then
+    return jsonb_build_object('status', 'not_armed', 'marked', 0);
+  end if;
+  return jsonb_build_object('status', 'ok', 'marked', screening_v2.impact_facts_mark_ids('link',
+    array(select l.id from screening_v2.ashby_application_links l order by l.id)));
+end;
 $$;
 
 -- ═══════════════════════════════════════════════════════════════════════
--- §6 the v2 functions: 0140 §3 to §5 lifted, reading the facts table
+-- §7 the v2 functions: 0140 §3 to §5 lifted, reading the facts table
 -- ═══════════════════════════════════════════════════════════════════════
 -- Byte for byte the 0140 bodies (their only declaration) with exactly these substitutions, pinned by
 -- impact-facts-migration.test.ts: the function names gain `_v2`, impact_application_rows( becomes
@@ -1641,27 +1972,37 @@ end;
 $$;
 
 -- ═══════════════════════════════════════════════════════════════════════
--- §7 grants
+-- §8 grants
 -- ═══════════════════════════════════════════════════════════════════════
 revoke all on function screening_v2.impact_facts_mark_ids(text, uuid[]) from public, anon, authenticated, service_role;
 revoke all on function screening_v2.impact_facts_mark_keys(text, text[]) from public, anon, authenticated, service_role;
 revoke all on function screening_v2.impact_facts_sources() from public, anon, authenticated, service_role;
+revoke all on function screening_v2.impact_facts_lock_sources(text) from public, anon, authenticated, service_role;
 revoke all on function screening_v2.impact_application_compute(uuid[]) from public, anon, authenticated, service_role;
-revoke all on function screening_v2.impact_facts_resolve(bigint[]) from public, anon, authenticated, service_role;
-revoke all on function screening_v2.impact_facts_apply(uuid[]) from public, anon, authenticated, service_role;
-revoke all on function screening_v2.impact_facts_refresh(integer) from public, anon, authenticated;
+revoke all on function screening_v2.impact_facts_resolve(text, uuid, text, uuid, uuid, integer) from public, anon, authenticated, service_role;
+revoke all on function screening_v2.impact_facts_write(uuid[]) from public, anon, authenticated, service_role;
+revoke all on function screening_v2.impact_facts_backoff(integer) from public, anon, authenticated, service_role;
+revoke all on function screening_v2.impact_facts_armed() from public, anon, authenticated;
+revoke all on function screening_v2.impact_facts_arm() from public, anon, authenticated;
+revoke all on function screening_v2.impact_facts_disarm() from public, anon, authenticated;
+revoke all on function screening_v2.impact_facts_claim(integer, integer, integer) from public, anon, authenticated;
+revoke all on function screening_v2.impact_facts_apply(uuid) from public, anon, authenticated;
 revoke all on function screening_v2.impact_facts_health() from public, anon, authenticated;
 revoke all on function screening_v2.impact_facts_compare() from public, anon, authenticated;
-revoke all on function screening_v2.impact_facts_mark_drift() from public, anon, authenticated;
+revoke all on function screening_v2.impact_facts_mark_drift(integer) from public, anon, authenticated;
 revoke all on function screening_v2.impact_facts_mark_all() from public, anon, authenticated;
 revoke all on function screening_v2.impact_application_rows_v2(date, date, uuid, boolean, timestamptz) from public, anon, authenticated;
 revoke all on function screening_v2.impact_summary_v2(date, date, uuid, boolean, timestamptz) from public, anon, authenticated;
 revoke all on function screening_v2.impact_candidates_v2(date, date, uuid, text, text, text, text, boolean, text, uuid, integer, integer, boolean, timestamptz)
   from public, anon, authenticated;
-grant execute on function screening_v2.impact_facts_refresh(integer) to service_role;
+grant execute on function screening_v2.impact_facts_armed() to service_role;
+grant execute on function screening_v2.impact_facts_arm() to service_role;
+grant execute on function screening_v2.impact_facts_disarm() to service_role;
+grant execute on function screening_v2.impact_facts_claim(integer, integer, integer) to service_role;
+grant execute on function screening_v2.impact_facts_apply(uuid) to service_role;
 grant execute on function screening_v2.impact_facts_health() to service_role;
 grant execute on function screening_v2.impact_facts_compare() to service_role;
-grant execute on function screening_v2.impact_facts_mark_drift() to service_role;
+grant execute on function screening_v2.impact_facts_mark_drift(integer) to service_role;
 grant execute on function screening_v2.impact_facts_mark_all() to service_role;
 grant execute on function screening_v2.impact_application_rows_v2(date, date, uuid, boolean, timestamptz) to service_role;
 grant execute on function screening_v2.impact_summary_v2(date, date, uuid, boolean, timestamptz) to service_role;
@@ -1670,285 +2011,11 @@ grant execute on function screening_v2.impact_candidates_v2(date, date, uuid, te
 
 comment on table screening_v2.impact_application_facts is
   'M045 S12: v_ashby_application_impact stored, one row per application link, the view''s columns '
-  'exactly. Written only by impact_facts_refresh; read by the _v2 impact functions when IMPACT_SOURCE '
-  'is facts.';
+  'exactly. Written only by impact_facts_apply; read by the _v2 impact functions when IMPACT_SOURCE '
+  'is facts and the read model is armed. Emptied by impact_facts_disarm.';
 comment on table screening_v2.impact_application_dirty is
   'M045 S12: append-only marks (link, candidate, engagement, session, mapping, stage or reason key) of '
-  'what may have changed the impact facts; written by statement triggers, drained by impact_facts_refresh.';
-
--- ═══════════════════════════════════════════════════════════════════════
--- §8 LAST: the shared tables. One try-all-or-none lock, then the indexes, the triggers, the backfill.
--- ═══════════════════════════════════════════════════════════════════════
--- Every table below is locked SHARE ROW EXCLUSIVE (what CREATE TRIGGER takes anyway, and enough for
--- CREATE INDEX) by ONE statement with NOWAIT, retried for about 3 s: a busy table makes that attempt
--- fail and release whatever it took, so this transaction never waits in a lock queue while holding a
--- shared table. Order: the Ashby configuration and history tables, then the application's own write
--- order (link, engagement, attempts, plans, session, assessment, consent), `candidates` last.
-do $lock$
-declare
-  v_try integer := 0;
-begin
-  loop
-    begin
-      lock table screening_v2.ashby_stage_catalog, screening_v2.ashby_archive_reasons,
-                 screening_v2.ashby_job_mappings, screening_v2.ashby_impact_exclusions,
-                 screening_v2.ashby_application_links, screening_v2.ashby_erased_application_links,
-                 screening_v2.ashby_application_stage_intervals, screening_v2.ashby_application_progress,
-                 screening_v2.phone_engagements, screening_v2.phone_call_attempts,
-                 screening_v2.phone_session_plans, screening_v2.call_sessions, screening_v2.assessments,
-                 screening_v2.consent_records, screening_v2.data_subject_requests, screening_v2.candidates
-        in share row exclusive mode nowait;
-      exit;
-    exception when lock_not_available then
-      v_try := v_try + 1;
-      if v_try >= 60 then
-        raise exception 'impact_facts_lock_busy' using
-          hint = 'live writes held one of the tables for about 3 s; re-run the migration';
-      end if;
-      perform pg_sleep(0.05);
-    end;
-  end loop;
-end;
-$lock$;
-
--- The refresh resolves a session to the engagements that hold it, and joins assessments by session:
--- neither column had an index (each table is small today; both grow with every call).
-create index if not exists idx_phone_engagements_session_id
-  on screening_v2.phone_engagements (session_id) where session_id is not null;
-create index if not exists idx_assessments_session_id
-  on screening_v2.assessments (session_id);
-
--- ashby_application_links
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_application_links;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_application_links
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_links();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_application_links;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_application_links
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_links();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_application_links;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_application_links
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_links();
-
--- ashby_job_mappings
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_job_mappings;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_job_mappings
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_job_mappings();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_job_mappings;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_job_mappings
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_job_mappings();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_job_mappings;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_job_mappings
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_job_mappings();
-
--- ashby_impact_exclusions
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_impact_exclusions;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_impact_exclusions
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_impact_exclusions();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_impact_exclusions;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_impact_exclusions
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_impact_exclusions();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_impact_exclusions;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_impact_exclusions
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_impact_exclusions();
-
--- ashby_erased_application_links
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_erased_application_links;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_erased_application_links
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_erased_application_links();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_erased_application_links;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_erased_application_links
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_erased_application_links();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_erased_application_links;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_erased_application_links
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_erased_application_links();
-
--- data_subject_requests
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.data_subject_requests;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.data_subject_requests
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_data_subject_requests();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.data_subject_requests;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.data_subject_requests
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_data_subject_requests();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.data_subject_requests;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.data_subject_requests
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_data_subject_requests();
-
--- ashby_stage_catalog
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_stage_catalog;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_stage_catalog
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_stage_catalog();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_stage_catalog;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_stage_catalog
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_stage_catalog();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_stage_catalog;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_stage_catalog
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_stage_catalog();
-
--- ashby_application_stage_intervals
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_application_stage_intervals;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_application_stage_intervals
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_stage_intervals();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_application_stage_intervals;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_application_stage_intervals
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_stage_intervals();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_application_stage_intervals;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_application_stage_intervals
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_stage_intervals();
-
--- phone_engagements
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.phone_engagements;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.phone_engagements
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_phone_engagements();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.phone_engagements;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.phone_engagements
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_phone_engagements();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.phone_engagements;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.phone_engagements
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_phone_engagements();
-
--- phone_call_attempts
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.phone_call_attempts;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.phone_call_attempts
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_phone_call_attempts();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.phone_call_attempts;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.phone_call_attempts
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_phone_call_attempts();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.phone_call_attempts;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.phone_call_attempts
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_phone_call_attempts();
-
--- phone_session_plans
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.phone_session_plans;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.phone_session_plans
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_phone_session_plans();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.phone_session_plans;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.phone_session_plans
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_phone_session_plans();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.phone_session_plans;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.phone_session_plans
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_phone_session_plans();
-
--- call_sessions
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.call_sessions;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.call_sessions
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_call_sessions();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.call_sessions;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.call_sessions
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_call_sessions();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.call_sessions;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.call_sessions
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_call_sessions();
-
--- consent_records
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.consent_records;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.consent_records
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_consent_records();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.consent_records;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.consent_records
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_consent_records();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.consent_records;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.consent_records
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_consent_records();
-
--- assessments
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.assessments;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.assessments
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_assessments();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.assessments;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.assessments
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_assessments();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.assessments;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.assessments
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_assessments();
-
--- candidates
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.candidates;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.candidates
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_candidates();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.candidates;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.candidates
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_candidates();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.candidates;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.candidates
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_candidates();
-
--- ashby_application_progress
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_application_progress;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_application_progress
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_progress();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_application_progress;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_application_progress
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_progress();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_application_progress;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_application_progress
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_application_progress();
-
--- ashby_archive_reasons
-drop trigger if exists trg_impact_facts_dirty_ins on screening_v2.ashby_archive_reasons;
-create trigger trg_impact_facts_dirty_ins after insert on screening_v2.ashby_archive_reasons
-  referencing new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_archive_reasons();
-drop trigger if exists trg_impact_facts_dirty_upd on screening_v2.ashby_archive_reasons;
-create trigger trg_impact_facts_dirty_upd after update on screening_v2.ashby_archive_reasons
-  referencing old table as impact_old new table as impact_new
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_archive_reasons();
-drop trigger if exists trg_impact_facts_dirty_del on screening_v2.ashby_archive_reasons;
-create trigger trg_impact_facts_dirty_del after delete on screening_v2.ashby_archive_reasons
-  referencing old table as impact_old
-  for each statement execute function screening_v2.impact_facts_dirty_ashby_archive_reasons();
-
--- The backfill, after every trigger exists (the lock above keeps every writer out until commit):
--- each link without a facts row is marked once. On a re-run every link already has its row or its
--- free mark, so nothing new is written.
-select screening_v2.impact_facts_mark_ids('link', array(
-  select l.id
-    from screening_v2.ashby_application_links l
-   where not exists (select 1 from screening_v2.impact_application_facts f where f.application_link_id = l.id)
-   order by l.id));
+  'what may have changed the impact facts; written by the triggers impact_facts_arm creates, drained by '
+  'impact_facts_claim / impact_facts_apply. Never truncate it by hand: use impact_facts_disarm.';
 
 notify pgrst, 'reload schema';

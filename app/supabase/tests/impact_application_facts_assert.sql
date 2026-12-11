@@ -6,35 +6,39 @@
 -- (ON_ERROR_STOP=1).
 --
 -- Sections:
+--   G0 DARK: the migration alone adds no trigger and no index to any of the 16 tables the view reads,
+--      and building the whole 22-application fixture (thousands of source writes) writes NOTHING to
+--      the mark table; a zero-row UPDATE on phone_call_attempts writes nothing either.
 --   G1 catalog posture: RLS on with no policy on both tables; anon / authenticated / PUBLIC have
 --      nothing; service_role SELECT only; every function runs as its owner with a pinned
 --      search_path; the trigger functions and helpers are executable by nobody, the operator and v2
---      functions by service_role only.
+--      functions by service_role only; the two mark functions run with lock_timeout 100 ms.
 --   G2 the facts table has the view's columns: names, order and types.
---   G3 trigger coverage, from the view's OWN dependencies (pg_depend): every table it reads is in
---      impact_facts_sources() with every column it reads watched, every listed table is read by
---      the view, each carries exactly the three statement triggers with transition tables, and
---      phone_review_marks carries none (0171).
---   G4 the 22-application fixture of ashby_impact_assert.sql, built with the triggers live: the
---      drain stores exactly the view (compare: nothing missing, extra or different).
+--   G3 ARM, and trigger coverage from the view's OWN dependencies (pg_depend): every table it reads
+--      is in impact_facts_sources() with every column it reads watched; arm creates exactly three
+--      triggers per table, per ROW (UPDATE with a WHEN on the watched columns) or per STATEMENT
+--      (transition tables) as the list says, and the two indexes; phone_call_attempts carries exactly
+--      its unarmed set plus the three (its UPDATE trigger does not watch room_name); a re-arm writes
+--      nothing; phone_review_marks carries none (0171).
+--   G4 the drain stores exactly the view (compare: nothing missing, extra or different).
 --   G5 PARITY: impact_summary_v2 = impact_summary and impact_candidates_v2 = impact_candidates,
---      jsonb-equal, over every window shape the page sends (default, the full window, an IST week
---      edge, one day, an empty range, a backward and an over-long range), every job (none, each
---      counted, archived, excluded, unknown), progress on and off, two clocks, every list selector
---      (each step reached and dropped, each verdict x outcome cell, each leave stage, an unknown
---      one, refusals), every scope (all, each interviewer, a bad scope) and paging.
+--      jsonb-equal, over every window shape the page sends, every job, progress on and off, two
+--      clocks, every list selector, every scope and paging.
 --   G6 every source table: a change to a column the view reads marks the right key; a change to any
---      other column marks nothing; a key that already holds a free mark gets no second one; after
---      the drain the facts equal the view again and the parity holds (rows that left the view are
---      removed).
---   G7 a failing mark cannot fail the source write; compare finds the miss by column name, mark_drift
---      marks it, the drain repairs it.
---   G8 the refresh: an empty pass writes nothing; an unchanged link writes nothing; the limit is
---      enforced; a batch with a poison link refreshes every other link, backs the poison off (newer
---      marks go first) and retries it once due; a burst of 1,000 marks drains in bounded passes.
---   G9 health counts and the backfill function; G10 behavioural privilege proof.
--- The two-session properties (a held mark is not consumed before its writer commits; a second
--- refresh is `busy`, never waiting) are in scripts/test-impact-application-facts.sh.
+--      other column, a room_name-only and a zero-row update mark nothing; a key that already holds a
+--      free mark gets no second one; after the drain the facts equal the view and the parity holds;
+--      erased and restricted applicants' rows are gone.
+--   G7 a failing mark cannot fail the source write; compare finds the miss by column name,
+--      mark_drift marks it, the drain repairs it.
+--   G8 claim and apply: single-flight (busy), lease_lost, an expired claim recorded as a failure, a
+--      failed mark claimed alone, a poison application isolated, a big mark refreshed in slices
+--      across passes (a change during the slices gets its own mark), a burst of 1,000 marks.
+--   G9 health, the drift check, disarm (triggers, indexes, facts and marks gone; writes mark nothing
+--      again), the 'some' fault repaired by arm, the round trip back to identical facts.
+--   G10 behavioural privilege proof, and an ARMED write as service_role succeeds and marks.
+-- The two-session properties (a held mark is not claimed before its writer commits; a writer never
+-- waits on a claim; a second claim is `busy`; arm refuses while a writer holds a table) are in
+-- scripts/test-impact-application-facts.sh.
 --
 -- Fixture ids are md5 tags; names are "Impact fixture <tag>". No real data.
 
@@ -105,7 +109,23 @@ create function _impact_tests.all_marks() returns integer language sql as $$
   select count(*)::integer from screening_v2.impact_application_dirty
 $$;
 
--- Refreshes until nothing claimable is left; answers the marks claimed.
+-- One claim and its apply; answers the claim (null token: nothing claimable).
+create function _impact_tests.pass(p_max_links integer default 200) returns jsonb language plpgsql as $$
+declare
+  c jsonb := screening_v2.impact_facts_claim(p_max_links, 60, 200);
+  a jsonb;
+begin
+  if (c->>'busy')::boolean then raise exception 'IMPACT FACTS FAIL: busy in a single session: %', c; end if;
+  if c->>'token' is not null then
+    a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+    if a->>'status' <> 'ok' then raise exception 'IMPACT FACTS FAIL: apply %', a; end if;
+    return c || jsonb_build_object('written', a->'written', 'removed', a->'removed', 'pending', a->'pending');
+  end if;
+  return c;
+end;
+$$;
+
+-- Passes until nothing claimable is left; answers the marks claimed.
 create function _impact_tests.drain() returns integer language plpgsql as $$
 declare
   r jsonb;
@@ -114,14 +134,18 @@ declare
 begin
   loop
     i := i + 1;
-    if i > 100 then raise exception 'IMPACT FACTS FAIL: drain did not finish in 100 passes'; end if;
-    r := screening_v2.impact_facts_refresh(200);
-    if (r->>'busy')::boolean then raise exception 'IMPACT FACTS FAIL: busy in a single session'; end if;
-    exit when (r->>'claimed')::integer = 0;
-    n := n + (r->>'claimed')::integer;
+    if i > 200 then raise exception 'IMPACT FACTS FAIL: drain did not finish in 200 passes'; end if;
+    r := _impact_tests.pass();
+    exit when r->>'token' is null;
+    n := n + (r->>'marks')::integer;
   end loop;
   return n;
 end;
+$$;
+
+-- Makes every backed-off mark due now (tests only).
+create function _impact_tests.due() returns void language sql as $$
+  update screening_v2.impact_application_dirty set retry_at = clock_timestamp() - interval '1 second' where retry_at is not null
 $$;
 
 -- The facts equal the view: nothing missing, nothing extra, nothing different.
@@ -692,12 +716,43 @@ begin
   perform _impact_tests.link('f1', map_f, c, timestamptz '2026-10-15 04:00:00+00');
 end $$;
 
+-- ═══ G0 the migration alone is dark ════════════════════════════════════
+do $$
+declare
+  v text;
+begin
+  perform _impact_tests.ok('G0 armed() is none after the migration', screening_v2.impact_facts_armed() = 'none');
+  select string_agg(c.relname || '.' || t.tgname, ', ') into v
+    from pg_trigger t join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'screening_v2'
+    join pg_proc p on p.oid = t.tgfoid
+   where p.proname like 'impact\_facts\_%' or t.tgname like 'trg\_impact\_%';
+  perform _impact_tests.ok('G0 no trigger anywhere calls an impact function, none carries its name', v is null, coalesce(v, ''));
+  perform _impact_tests.ok('G0 the refresh indexes do not exist yet',
+    to_regclass('screening_v2.idx_phone_engagements_session_id') is null
+    and to_regclass('screening_v2.idx_assessments_session_id') is null);
+  select string_agg(i.indexrelid::regclass::text, ', ') into v
+    from pg_index i
+   where i.indrelid in (select ('screening_v2.' || table_name)::regclass from screening_v2.impact_facts_sources())
+     and (i.indexrelid::regclass::text like '%impact\_facts%'
+          or i.indexrelid::regclass::text in ('screening_v2.idx_phone_engagements_session_id', 'screening_v2.idx_assessments_session_id'));
+  perform _impact_tests.ok('G0 no impact index on any watched table', v is null, coalesce(v, ''));
+  perform _impact_tests.ok('G0 the two tables start empty', _impact_tests.all_marks() = 0
+    and not exists (select 1 from screening_v2.impact_application_facts));
+  update screening_v2.phone_call_attempts set lease_expires_at = now() where false;
+  perform _impact_tests.ok('G0 a zero-row update writes nothing', _impact_tests.all_marks() = 0);
+end;
+$$;
+
 -- ═══ G1 catalog posture ════════════════════════════════════════════════
 do $$
 declare
   t text;
   r text;
   f record;
+  granted text[] := array['impact_facts_armed', 'impact_facts_arm', 'impact_facts_disarm', 'impact_facts_claim',
+                          'impact_facts_apply', 'impact_facts_health', 'impact_facts_compare', 'impact_facts_mark_drift',
+                          'impact_facts_mark_all', 'impact_application_rows_v2', 'impact_summary_v2', 'impact_candidates_v2'];
 begin
   foreach t in array array['impact_application_facts', 'impact_application_dirty'] loop
     perform _impact_tests.ok('G1 ' || t || ' has row level security',
@@ -715,10 +770,10 @@ begin
   end loop;
 
   for f in
-    select p.oid, p.proname, p.prosecdef, p.proconfig, p.oid::regprocedure::text as sig
+    select p.oid, p.proname, p.prosecdef, p.proconfig
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'screening_v2'
-       and (p.proname like 'impact_facts_%' or p.proname = 'impact_application_compute'
+       and (p.proname like 'impact\_facts\_%' or p.proname = 'impact_application_compute'
             or p.proname in ('impact_application_rows_v2', 'impact_summary_v2', 'impact_candidates_v2'))
   loop
     perform _impact_tests.ok('G1 ' || f.proname || ' runs as its owner', f.prosecdef);
@@ -732,15 +787,9 @@ begin
     perform _impact_tests.ok('G1 PUBLIC cannot execute ' || f.proname,
       (select proacl from pg_proc where oid = f.oid) is not null
       and not exists (select 1 from aclexplode((select proacl from pg_proc where oid = f.oid)) a where a.grantee = 0));
-    perform _impact_tests.ok('G1 service_role ' ||
-        case when f.proname in ('impact_facts_refresh', 'impact_facts_health', 'impact_facts_compare',
-                                'impact_facts_mark_drift', 'impact_facts_mark_all', 'impact_application_rows_v2',
-                                'impact_summary_v2', 'impact_candidates_v2') then 'may' else 'may not' end
+    perform _impact_tests.ok('G1 service_role ' || case when f.proname = any(granted) then 'may' else 'may not' end
         || ' execute ' || f.proname,
-      has_function_privilege('service_role', f.oid, 'execute')
-        = (f.proname in ('impact_facts_refresh', 'impact_facts_health', 'impact_facts_compare',
-                         'impact_facts_mark_drift', 'impact_facts_mark_all', 'impact_application_rows_v2',
-                         'impact_summary_v2', 'impact_candidates_v2')));
+      has_function_privilege('service_role', f.oid, 'execute') = (f.proname = any(granted)));
   end loop;
   perform _impact_tests.ok('G1 one trigger function per watched table',
     (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -749,6 +798,9 @@ begin
   perform _impact_tests.ok('G1 the v2 summary and list are STABLE, read-only',
     (select bool_and(provolatile = 's') from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'screening_v2' and p.proname in ('impact_application_rows_v2', 'impact_summary_v2', 'impact_candidates_v2')));
+  perform _impact_tests.ok('G1 the mark functions give up a lock after 100 ms (a caught warning, never a waiting writer)',
+    (select bool_and('lock_timeout=100ms' = any(proconfig)) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'screening_v2' and p.proname in ('impact_facts_mark_ids', 'impact_facts_mark_keys')));
 end;
 $$;
 
@@ -772,7 +824,7 @@ begin
 end;
 $$;
 
--- ═══ G3 trigger coverage from the view's own dependencies ══════════════
+-- ═══ G3 arm, and trigger coverage from the view's own dependencies ═════
 do $$
 declare
   v_missing text;
@@ -780,7 +832,11 @@ declare
   v_stale text;
   v_badtrg text;
   v_views text;
+  v_pca text[];
+  r jsonb;
 begin
+  perform _impact_tests.ok('G3 building the fixture unarmed wrote no mark', _impact_tests.all_marks() = 0);
+
   create temporary table _impf_deps on commit drop as
   select distinct c.relname::text as table_name, c.relkind, a.attname::text as column_name
     from pg_rewrite rw
@@ -806,24 +862,62 @@ begin
   perform _impact_tests.ok('G3 sixteen tables', (select count(*) from screening_v2.impact_facts_sources()) = 16
     and (select count(distinct table_name) from _impf_deps) = 16);
 
-  -- Exactly three statement triggers per table, with the right events, transition tables and function.
+  select array_agg(t.tgname::text order by t.tgname) into v_pca
+    from pg_trigger t where t.tgrelid = 'screening_v2.phone_call_attempts'::regclass and not t.tgisinternal;
+
+  -- ARM.
+  r := screening_v2.impact_facts_arm();
+  perform _impact_tests.ok('G3 arm creates 48 triggers and marks every application',
+    r->>'status' = 'armed' and (r->>'triggers_created')::integer = 48
+    and (r->>'marked')::integer = (select count(*) from screening_v2.ashby_application_links)
+    and _impact_tests.all_marks() = (select count(*) from screening_v2.ashby_application_links), r::text);
+  perform _impact_tests.ok('G3 armed() is all', screening_v2.impact_facts_armed() = 'all');
+  perform _impact_tests.ok('G3 arm created the two refresh indexes',
+    to_regclass('screening_v2.idx_phone_engagements_session_id') is not null
+    and to_regclass('screening_v2.idx_assessments_session_id') is not null);
+
+  -- Exactly three triggers per table, at the level the list says, calling the table's own function.
   select string_agg(s.table_name, ', ') into v_badtrg
     from screening_v2.impact_facts_sources() s
    where (select array_agg(t.tgname::text || ':' || (t.tgtype & 1)::text || ':' || coalesce(t.tgoldtable::text, '-')
-                           || ':' || coalesce(t.tgnewtable::text, '-') || ':' || t.tgfoid::regproc::text order by t.tgname)
+                           || ':' || coalesce(t.tgnewtable::text, '-') || ':' || (t.tgqual is not null)::text
+                           || ':' || t.tgfoid::regproc::text order by t.tgname)
             from pg_trigger t
            where t.tgrelid = ('screening_v2.' || s.table_name)::regclass and t.tgname like 'trg\_impact\_facts\_%')
-         is distinct from array[
-           'trg_impact_facts_dirty_del:0:impact_old:-:screening_v2.impact_facts_dirty_' || s.table_name,
-           'trg_impact_facts_dirty_ins:0:-:impact_new:screening_v2.impact_facts_dirty_' || s.table_name,
-           'trg_impact_facts_dirty_upd:0:impact_old:impact_new:screening_v2.impact_facts_dirty_' || s.table_name];
-  perform _impact_tests.ok('G3 each watched table carries exactly the three statement triggers', v_badtrg is null,
-    coalesce(v_badtrg, ''));
+         is distinct from (case when s.row_level then array[
+           'trg_impact_facts_dirty_del:1:-:-:false:screening_v2.impact_facts_dirty_' || s.table_name,
+           'trg_impact_facts_dirty_ins:1:-:-:false:screening_v2.impact_facts_dirty_' || s.table_name,
+           'trg_impact_facts_dirty_upd:1:-:-:true:screening_v2.impact_facts_dirty_' || s.table_name]
+         else array[
+           'trg_impact_facts_dirty_del:0:impact_old:-:false:screening_v2.impact_facts_dirty_' || s.table_name,
+           'trg_impact_facts_dirty_ins:0:-:impact_new:false:screening_v2.impact_facts_dirty_' || s.table_name,
+           'trg_impact_facts_dirty_upd:0:impact_old:impact_new:false:screening_v2.impact_facts_dirty_' || s.table_name] end);
+  perform _impact_tests.ok('G3 each watched table carries exactly its three triggers, row or statement as listed',
+    v_badtrg is null, coalesce(v_badtrg, ''));
+  perform _impact_tests.ok('G3 the six hot tables (and the other live per-application tables) are per ROW',
+    (select bool_and(row_level) from screening_v2.impact_facts_sources()
+      where table_name in ('phone_call_attempts', 'phone_engagements', 'call_sessions', 'candidates', 'assessments',
+                           'ashby_application_progress')));
+  -- The phone_call_attempts pin (phone_0125_assert.sql pins the UNARMED set): armed, it is exactly that
+  -- set plus the three marks, and the UPDATE mark does not watch room_name (the 0125 backfill premise).
+  perform _impact_tests.ok('G3 armed phone_call_attempts: its unarmed triggers plus exactly the three marks',
+    (select array_agg(t.tgname::text order by t.tgname) from pg_trigger t
+      where t.tgrelid = 'screening_v2.phone_call_attempts'::regclass and not t.tgisinternal)
+    = (select array_agg(x order by x) from unnest(v_pca || array['trg_impact_facts_dirty_del', 'trg_impact_facts_dirty_ins',
+                                                                  'trg_impact_facts_dirty_upd']) x));
+  perform _impact_tests.ok('G3 the attempts UPDATE mark does not watch room_name',
+    position('room_name' in (select pg_get_triggerdef(t.oid) from pg_trigger t
+                               where t.tgrelid = 'screening_v2.phone_call_attempts'::regclass
+                                 and t.tgname = 'trg_impact_facts_dirty_upd')) = 0);
   perform _impact_tests.ok('G3 phone_review_marks carries no impact trigger (0171: no trigger guards a mark)',
     not exists (select 1 from pg_trigger t where t.tgrelid = 'screening_v2.phone_review_marks'::regclass
                   and t.tgname like 'trg\_impact\_%'));
   perform _impact_tests.ok('G3 the view does not read the review marks',
     not exists (select 1 from _impf_deps where table_name = 'phone_review_marks'));
+
+  r := screening_v2.impact_facts_arm();
+  perform _impact_tests.ok('G3 arming again writes nothing',
+    r = '{"status": "already_armed", "triggers_created": 0, "marked": 0}'::jsonb, r::text);
 end;
 $$;
 
@@ -833,9 +927,8 @@ declare
   n integer;
   r jsonb;
 begin
-  perform _impact_tests.ok('G4 building the fixture wrote marks', _impact_tests.all_marks() > 0);
   n := _impact_tests.drain();
-  perform _impact_tests.ok('G4 the drain claimed them all', n > 0 and _impact_tests.all_marks() = 0, n::text);
+  perform _impact_tests.ok('G4 the drain claimed every mark', n > 0 and _impact_tests.all_marks() = 0, n::text);
   perform _impact_tests.same('G4 after the drain the facts are the view');
   perform _impact_tests.ok('G4 every fixture application is stored',
     (select count(*) from screening_v2.impact_application_facts f
@@ -848,15 +941,20 @@ begin
     not exists (select 1 from screening_v2.impact_application_facts
                  where application_link_id in (_impact_tests.id('link:a15'), _impact_tests.id('link:a16'),
                                                _impact_tests.id('link:z1'), _impact_tests.id('link:z1b'))));
-  -- An idle pass: nothing claimed, nothing written, nothing pending.
-  r := screening_v2.impact_facts_refresh(200);
-  perform _impact_tests.ok('G4 an idle refresh claims and writes nothing',
-    r = '{"busy": false, "claimed": 0, "links": 0, "written": 0, "removed": 0, "failed": 0, "pending": 0}'::jsonb, r::text);
+  -- An idle claim: nothing claimed, nothing written.
+  r := screening_v2.impact_facts_claim(200, 60, 200);
+  perform _impact_tests.ok('G4 an idle claim claims and writes nothing',
+    r->>'token' is null and (r->>'marks')::integer = 0 and (r->>'expired')::integer = 0
+    and not (r->>'busy')::boolean, r::text);
   -- Recomputing everything changes nothing: no row is rewritten.
-  n := screening_v2.impact_facts_mark_all();
-  r := screening_v2.impact_facts_refresh(1000);
-  perform _impact_tests.ok('G4 recomputing unchanged applications writes no row',
-    (r->>'claimed')::integer = n and (r->>'written')::integer = 0 and (r->>'removed')::integer = 0, r::text);
+  r := screening_v2.impact_facts_mark_all();
+  n := 0;
+  loop
+    r := _impact_tests.pass();
+    exit when r->>'token' is null;
+    n := n + (r->>'written')::integer + (r->>'removed')::integer;
+  end loop;
+  perform _impact_tests.ok('G4 recomputing unchanged applications writes no row', n = 0, n::text);
 end;
 $$;
 
@@ -868,10 +966,10 @@ do $$
 declare
   l_a1 uuid := _impact_tests.id('link:a1');
   l_a3 uuid := _impact_tests.id('link:a3');
-  l_a5 uuid := _impact_tests.id('link:a5');
   l_a6 uuid := _impact_tests.id('link:a6');
   l_a8 uuid := _impact_tests.id('link:a8');
   l_a9 uuid := _impact_tests.id('link:a9');
+  l_a10 uuid := _impact_tests.id('link:a10');
   l_a12 uuid := _impact_tests.id('link:a12');
   l_c3 uuid := _impact_tests.id('link:c3');
   c_a4 uuid := _impact_tests.id('cand:a4');
@@ -881,13 +979,13 @@ declare
   map_b uuid := _impact_tests.id('map:b');
   map_c uuid := _impact_tests.id('map:c');
   s uuid;
-  n integer;
 begin
   perform _impact_tests.ok('G6 start clean', _impact_tests.all_marks() = 0);
 
-  -- ashby_application_progress
+  -- ashby_application_progress (per row)
   update screening_v2.ashby_application_progress set attempts = attempts + 1 where application_link_id = l_a3;
-  perform _impact_tests.ok('G6 progress: an unread column marks nothing', _impact_tests.all_marks() = 0);
+  update screening_v2.ashby_application_progress set attempts = attempts + 1 where false;
+  perform _impact_tests.ok('G6 progress: an unread column or no row marks nothing', _impact_tests.all_marks() = 0);
   update screening_v2.ashby_application_progress
      set status = 'Archived', archived_at = timestamptz '2026-11-05 00:00:00+00',
          archive_reason_id = 'imp-reason-fit', archive_reason_type = 'RejectedByOrg', current_stage_id = 'imp-stage-17-archived'
@@ -896,11 +994,11 @@ begin
     and _impact_tests.all_marks() = 1);
   update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '1 hour'
    where application_link_id = l_a3;
-  perform _impact_tests.ok('G6 a key that holds a free mark gets no second one', _impact_tests.marks('link', l_a3) = 1
-    and _impact_tests.all_marks() = 1);
+  perform _impact_tests.ok('G6 a key that holds a free mark gets no second one (next_check_at is watched)',
+    _impact_tests.marks('link', l_a3) = 1 and _impact_tests.all_marks() = 1);
   perform _impact_tests.drain();
 
-  -- ashby_application_stage_intervals
+  -- ashby_application_stage_intervals (per row)
   update screening_v2.ashby_application_stage_intervals set last_seen_at = now() where application_link_id = l_a12;
   perform _impact_tests.ok('G6 intervals: last_seen_at marks nothing', _impact_tests.all_marks() = 0);
   update screening_v2.ashby_application_stage_intervals set gone_at = now() where application_link_id = l_a12;
@@ -910,16 +1008,16 @@ begin
   perform _impact_tests.ok('G6 intervals: a delete marks the link', _impact_tests.marks('link', l_a8) = 1);
   perform _impact_tests.drain();
 
-  -- ashby_application_links
+  -- ashby_application_links (per row)
   update screening_v2.ashby_application_links set profile_checked_at = now() where id = l_a6;
   perform _impact_tests.ok('G6 links: an unread column marks nothing', _impact_tests.all_marks() = 0);
   update screening_v2.ashby_application_links set terminal_state = 'deleted', terminal_reason = 'subject_erasure' where id = l_a6;
   perform _impact_tests.ok('G6 links: an erasure termination marks the link', _impact_tests.marks('link', l_a6) = 1);
-  n := _impact_tests.drain();
-  perform _impact_tests.ok('G6 links: an application that left the view leaves the facts',
+  perform _impact_tests.drain();
+  perform _impact_tests.ok('G6 links: an erased application''s facts row is gone after the refresh',
     not exists (select 1 from screening_v2.impact_application_facts where application_link_id = l_a6));
 
-  -- ashby_job_mappings and ashby_impact_exclusions
+  -- ashby_job_mappings and ashby_impact_exclusions (per statement)
   update screening_v2.ashby_job_mappings set label = 'Relabelled' where id = map_b;
   perform _impact_tests.ok('G6 mappings: a label marks nothing (read live by the summary)', _impact_tests.all_marks() = 0);
   update screening_v2.ashby_job_mappings set archived_at = timestamptz '2026-11-01 00:00:00+00' where id = map_b;
@@ -930,16 +1028,16 @@ begin
   perform _impact_tests.ok('G6 mappings: every link of the mapping was recomputed',
     not exists (select 1 from screening_v2.impact_application_facts where job_mapping_id in (map_b, map_c) and in_impact));
 
-  -- ashby_erased_application_links
+  -- ashby_erased_application_links (per statement)
   insert into screening_v2.ashby_erased_application_links (application_link_id) values (l_a9);
   perform _impact_tests.ok('G6 erased: listing a link marks it', _impact_tests.marks('link', l_a9) = 1);
 
-  -- data_subject_requests
+  -- data_subject_requests (per statement)
   insert into screening_v2.data_subject_requests (candidate_id, request_type, request_status, requested_by)
   values (c_a10, 'restrict', 'pending', _impact_tests.id('user:admin'));
   perform _impact_tests.ok('G6 requests: a restriction marks the candidate', _impact_tests.marks('candidate', c_a10) = 1);
 
-  -- ashby_stage_catalog and ashby_archive_reasons
+  -- ashby_stage_catalog and ashby_archive_reasons (per statement)
   update screening_v2.ashby_stage_catalog set last_seen_at = now() where stage_id = 'imp-stage-09-r1';
   update screening_v2.ashby_archive_reasons set last_seen_at = now() where reason_id = 'imp-reason-filled';
   perform _impact_tests.ok('G6 catalogue and reasons: a re-seen row marks nothing',
@@ -949,13 +1047,15 @@ begin
   perform _impact_tests.ok('G6 catalogue and reasons: a new title or text marks the key',
     _impact_tests.key_marks('stage', 'imp-stage-09-r1') = 1 and _impact_tests.key_marks('reason', 'imp-reason-filled') = 1);
 
-  -- candidates
+  -- candidates (per row)
   update screening_v2.candidates set name = name || ' renamed' where id = c_a8;
   perform _impact_tests.ok('G6 candidates: a name marks nothing', _impact_tests.marks('candidate', c_a8) = 0);
   update screening_v2.candidates set decision_use_blocked_at = timestamptz '2026-11-05 00:00:00+00' where id = c_a8;
   perform _impact_tests.ok('G6 candidates: an appeal block marks the candidate', _impact_tests.marks('candidate', c_a8) = 1);
   perform _impact_tests.drain();
   perform _impact_tests.same('G6 configuration, erasure, restriction, catalogue, reasons and blocks: stored = view');
+  perform _impact_tests.ok('G6 erased and restricted applicants: their facts rows are gone after the refresh',
+    not exists (select 1 from screening_v2.impact_application_facts where application_link_id in (l_a9, l_a10)));
 
   -- phone: a second, finished cycle on A4 (call_sessions, phone_engagements, phone_call_attempts,
   -- phone_session_plans), then its assessment.
@@ -968,8 +1068,12 @@ begin
   perform _impact_tests.drain();
   update screening_v2.assessments set summary = 'edited' where id = _impact_tests.id('asmt:a4-2');
   update screening_v2.phone_call_attempts set lease_expires_at = now() where engagement_id = _impact_tests.id('eng:a5');
+  update screening_v2.phone_call_attempts set room_name = 'impf-room' where engagement_id = _impact_tests.id('eng:a5');
+  update screening_v2.phone_call_attempts set lease_expires_at = now() where false;
   update screening_v2.call_sessions set updated_at = now() where id = _impact_tests.id('sess:a5');
-  perform _impact_tests.ok('G6 assessments, attempts, sessions: unread columns mark nothing', _impact_tests.all_marks() = 0);
+  update screening_v2.phone_engagements set updated_at = now() where id = _impact_tests.id('eng:a5');
+  perform _impact_tests.ok('G6 assessments, attempts (lease, room_name, no row), sessions, engagements: unread columns mark nothing',
+    _impact_tests.all_marks() = 0);
   update screening_v2.phone_call_attempts set admitted_at = admitted_at - interval '1 minute'
    where engagement_id = _impact_tests.id('eng:a5');
   perform _impact_tests.ok('G6 attempts: an admission time marks the engagement',
@@ -1002,7 +1106,8 @@ do $$
 begin
   update screening_v2.ashby_application_progress set check_error_code = 'g7_probe'
    where application_link_id = _impact_tests.id('link:a2');
-  perform _impact_tests.ok('G7 the source write went through while the mark failed',
+  update screening_v2.ashby_job_mappings set screening_mode = screening_mode where id = _impact_tests.id('map:a');
+  perform _impact_tests.ok('G7 the source writes went through while the mark failed (row and statement triggers)',
     (select check_error_code from screening_v2.ashby_application_progress
       where application_link_id = _impact_tests.id('link:a2')) = 'g7_probe');
 end;
@@ -1011,7 +1116,6 @@ alter table screening_v2.impact_application_dirty_away rename to impact_applicat
 do $$
 declare
   r jsonb;
-  n integer;
 begin
   perform _impact_tests.ok('G7 the failed mark left nothing behind', _impact_tests.all_marks() = 0);
   r := screening_v2.impact_facts_compare();
@@ -1020,123 +1124,214 @@ begin
     and (r->>'missing')::integer = 0 and (r->>'extra')::integer = 0, r::text);
   perform _impact_tests.ok('G7 compare carries no id and no value',
     position(_impact_tests.id('link:a2')::text in r::text) = 0 and position('g7_probe' in r::text) = 0);
-  n := screening_v2.impact_facts_mark_drift();
-  perform _impact_tests.ok('G7 mark_drift marks exactly the drifted link', n = 1
-    and _impact_tests.marks('link', _impact_tests.id('link:a2')) = 1);
+  r := screening_v2.impact_facts_mark_drift(10000);
+  perform _impact_tests.ok('G7 mark_drift marks exactly the drifted link',
+    r = '{"status": "ok", "drifted": 1, "marked": 1}'::jsonb and _impact_tests.marks('link', _impact_tests.id('link:a2')) = 1, r::text);
   perform _impact_tests.drain();
   perform _impact_tests.same('G7 the drain repaired it');
-  perform _impact_tests.ok('G7 mark_drift on a consistent store writes nothing', screening_v2.impact_facts_mark_drift() = 0
-    and _impact_tests.all_marks() = 0);
-  -- A hand edit of the facts and a fact with no application are found and repaired the same way.
+  r := screening_v2.impact_facts_mark_drift(10000);
+  perform _impact_tests.ok('G7 mark_drift on a consistent store writes nothing',
+    (r->>'drifted')::integer = 0 and _impact_tests.all_marks() = 0, r::text);
   update screening_v2.impact_application_facts set score = 1 where application_link_id = _impact_tests.id('link:a1');
   insert into screening_v2.impact_application_facts (application_link_id) values (_impact_tests.id('link:ghost'));
   r := screening_v2.impact_facts_compare();
   perform _impact_tests.ok('G7 compare counts a changed and an extra row',
     (r->>'mismatched_rows')::integer = 1 and (r->>'extra')::integer = 1 and r->'columns' = '{"score": 1}'::jsonb, r::text);
-  perform _impact_tests.ok('G7 mark_drift marks both', screening_v2.impact_facts_mark_drift() = 2);
+  r := screening_v2.impact_facts_mark_drift(1);
+  perform _impact_tests.ok('G7 mark_drift is bounded: 2 drifted, 1 marked', r = '{"status": "ok", "drifted": 2, "marked": 1}'::jsonb, r::text);
+  perform _impact_tests.ok('G7 then the rest', (screening_v2.impact_facts_mark_drift(10000)->>'marked')::integer = 1);
   perform _impact_tests.drain();
   perform _impact_tests.same('G7 the drain repaired both (the extra row is gone)');
 end;
 $$;
 
--- ═══ G8 the refresh ════════════════════════════════════════════════════
+-- ═══ G8 claim and apply ════════════════════════════════════════════════
 do $$
 declare
-  r jsonb;
-  st text;
+  c jsonb;
+  c2 jsonb;
+  a jsonb;
   poison uuid := _impact_tests.id('link:a1');
   other uuid := _impact_tests.id('link:a11');
   n integer;
   passes integer := 0;
+  v_links integer;
 begin
-  begin
-    perform screening_v2.impact_facts_refresh(0);
-    raise exception 'IMPACT FACTS FAIL: limit 0 accepted';
-  exception when sqlstate '22023' then
-    perform _impact_tests.ok('G8 a limit below 1 is refused', true);
-  end;
-  begin
-    perform screening_v2.impact_facts_refresh(1001);
-    raise exception 'IMPACT FACTS FAIL: limit 1001 accepted';
-  exception when sqlstate '22023' then
-    perform _impact_tests.ok('G8 a limit above 1000 is refused', true);
-  end;
+  foreach n in array array[0, 5001] loop
+    begin
+      perform screening_v2.impact_facts_claim(n, 60, 200);
+      raise exception 'IMPACT FACTS FAIL: max_links % accepted', n;
+    exception when sqlstate '22023' then
+      perform _impact_tests.ok('G8 max_links ' || n || ' is refused', true);
+    end;
+  end loop;
 
-  -- A poison link: its facts row cannot be rewritten (a constraint only this test adds).
+  -- Single-flight: while a claim is live, another claim is busy and does nothing.
+  update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '2 hours'
+   where application_link_id = other;
+  c := screening_v2.impact_facts_claim(200, 60, 200);
+  c2 := screening_v2.impact_facts_claim(200, 60, 200);
+  perform _impact_tests.ok('G8 a second claim while one is live is busy, and nothing else', c2 = '{"busy": true}'::jsonb, c2::text);
+  a := screening_v2.impact_facts_apply(gen_random_uuid());
+  perform _impact_tests.ok('G8 apply with a token that holds no live claim writes nothing (lease_lost)',
+    a->>'status' = 'lease_lost' and (a->>'written')::integer = 0, a::text);
+  a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+  perform _impact_tests.ok('G8 the live claim applies', a->>'status' = 'ok' and (a->>'written')::integer = 1
+    and not (a->>'pending')::boolean, a::text);
+  a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+  perform _impact_tests.ok('G8 the same token cannot apply twice', a->>'status' = 'lease_lost', a::text);
+
+  -- A claim whose lease ran out (a cancelled or timed-out apply leaves exactly this) is recorded as a
+  -- failure by the next claim: backed off, not re-claimed at once, then claimed alone once due.
+  update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '2 hours'
+   where application_link_id = other;
+  c := screening_v2.impact_facts_claim(200, 60, 200);
+  update screening_v2.impact_application_dirty set claimed_until = clock_timestamp() - interval '1 second'
+   where claim_token = (c->>'token')::uuid;
+  c := screening_v2.impact_facts_claim(200, 60, 200);
+  perform _impact_tests.ok('G8 an expired claim is recorded as a failure and not re-claimed at once',
+    (c->>'expired')::integer = 1 and c->>'token' is null and (c->>'failed_before')::integer = 1
+    and (select failures = 1 and retry_at > clock_timestamp() and claim_token is null
+           from screening_v2.impact_application_dirty where ref_id = other), c::text);
+  update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '1 hour'
+   where application_link_id = _impact_tests.id('link:a12');
+  perform _impact_tests.due();
+  c := screening_v2.impact_facts_claim(200, 60, 200);
+  perform _impact_tests.ok('G8 a mark that failed before is claimed ALONE, never with healthy ones',
+    (c->>'retry')::boolean and (c->>'marks')::integer = 1
+    and (select claim_token from screening_v2.impact_application_dirty where ref_id = other) = (c->>'token')::uuid, c::text);
+  a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+  perform _impact_tests.ok('G8 and applied on its own', a->>'status' = 'ok', a::text);
+  perform _impact_tests.drain();
+
+  -- A poison application: its facts row cannot be rewritten (a constraint only this test adds).
   execute format('alter table screening_v2.impact_application_facts add constraint _impf_poison check (application_link_id <> %L) not valid', poison);
   update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '2 hours'
    where application_link_id in (poison, other);
-  perform _impact_tests.ok('G8 two links marked', _impact_tests.all_marks() = 2);
-  r := screening_v2.impact_facts_refresh(200);
-  perform _impact_tests.ok('G8 the batch refreshed the healthy link and isolated the poison one',
-    (r->>'claimed')::integer = 2 and (r->>'failed')::integer = 1 and (r->>'written')::integer = 1
-    and (r->>'pending')::integer = 1, r::text);
-  perform _impact_tests.ok('G8 the poison mark is backed off',
-    (select failures = 1 and retry_at > clock_timestamp() from screening_v2.impact_application_dirty
-      where kind = 'link' and ref_id = poison));
-  update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '1 hour'
-   where application_link_id = poison;
-  perform _impact_tests.ok('G8 a change to a backed-off key relies on that mark', _impact_tests.all_marks() = 1);
-  update screening_v2.ashby_application_progress set next_check_at = next_check_at + interval '1 hour'
-   where application_link_id = other;
-  r := screening_v2.impact_facts_refresh(200);
-  perform _impact_tests.ok('G8 newer marks go first while the poison waits',
-    (r->>'claimed')::integer = 1 and (r->>'failed')::integer = 0 and (r->>'pending')::integer = 1, r::text);
+  c := screening_v2.impact_facts_claim(200, 60, 200);
+  a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+  perform _impact_tests.ok('G8 a failing batch backs its marks off (no single retries in the same transaction)',
+    (c->>'marks')::integer = 2 and a->>'status' = 'failed' and (a->>'failed')::integer = 2 and (a->>'written')::integer = 0
+    and (select count(*) from screening_v2.impact_application_dirty where failures = 1 and retry_at > clock_timestamp()) = 2, a::text);
+  perform _impact_tests.due();
+  n := 0;
+  loop
+    c := screening_v2.impact_facts_claim(200, 60, 200);
+    exit when c->>'token' is null;
+    n := n + 1;
+    perform _impact_tests.ok('G8 each failed mark is retried alone', (c->>'retry')::boolean and (c->>'marks')::integer = 1, c::text);
+    a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+  end loop;
+  perform _impact_tests.ok('G8 two retries, one each', n = 2, n::text);
+  perform _impact_tests.ok('G8 the healthy application was refreshed, the poison one is backed off again',
+    (select count(*) from screening_v2.impact_application_dirty) = 1
+    and (select failures from screening_v2.impact_application_dirty where ref_id = poison) = 2);
   alter table screening_v2.impact_application_facts drop constraint _impf_poison;
-  update screening_v2.impact_application_dirty set retry_at = clock_timestamp() - interval '1 second'
-   where kind = 'link' and ref_id = poison;
-  r := screening_v2.impact_facts_refresh(200);
-  perform _impact_tests.ok('G8 once due, the poison mark is retried and cleared',
-    (r->>'claimed')::integer = 1 and (r->>'failed')::integer = 0 and (r->>'written')::integer = 1
-    and (r->>'pending')::integer = 0, r::text);
+  perform _impact_tests.due();
+  perform _impact_tests.drain();
   perform _impact_tests.same('G8 after the poison: stored = view');
+
+  -- A mark that resolves to more applications than one pass takes: slices of 5, in link order.
+  update screening_v2.ashby_job_mappings set ai_screening_stage_id = 'imp-stage-05-christy-x' where id = _impact_tests.id('map:a');
+  select count(*)::integer into v_links from screening_v2.ashby_application_links where job_mapping_id = _impact_tests.id('map:a');
+  perform _impact_tests.ok('G8 slices: one mapping mark', _impact_tests.marks('mapping', _impact_tests.id('map:a')) = 1
+    and _impact_tests.all_marks() = 1 and v_links > 10, v_links::text);
+  c := screening_v2.impact_facts_claim(5, 60, 200);
+  perform _impact_tests.ok('G8 slices: the first pass claims 5 applications of it',
+    (c->>'links')::integer = 5 and (c->>'marks')::integer = 1
+    and (select slice_upto is not null from screening_v2.impact_application_dirty where kind = 'mapping'), c::text);
+  a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+  perform _impact_tests.ok('G8 slices: the mark stays, advanced, unclaimed',
+    (select slice_after is not null and slice_upto is null and claim_token is null
+       from screening_v2.impact_application_dirty where kind = 'mapping') and (a->>'pending')::boolean, a::text);
+  -- A change to that mapping now gets its own mark (the sliced one has passed some links already).
+  update screening_v2.ashby_job_mappings set ai_screening_stage_id = 'imp-stage-05-christy' where id = _impact_tests.id('map:a');
+  perform _impact_tests.ok('G8 slices: a change during the slices writes a fresh mark',
+    _impact_tests.marks('mapping', _impact_tests.id('map:a')) = 2);
+  passes := 1;
+  loop
+    c := screening_v2.impact_facts_claim(5, 60, 200);
+    exit when c->>'token' is null;
+    perform _impact_tests.ok('G8 slices: no pass exceeds 5 applications', (c->>'links')::integer <= 5);
+    a := screening_v2.impact_facts_apply((c->>'token')::uuid);
+    passes := passes + 1;
+  end loop;
+  perform _impact_tests.ok('G8 slices: both marks done in bounded passes',
+    passes >= 2 * ceil(v_links / 5.0)::integer - 1 and _impact_tests.all_marks() = 0, passes::text);
+  perform _impact_tests.same('G8 after the slices: stored = view');
 
   -- A burst of 1,000 marks (links that do not exist resolve to nothing) drains in passes of 200.
   perform screening_v2.impact_facts_mark_ids('link',
     array(select md5('impf-burst:' || g)::uuid from generate_series(1, 1000) g));
   perform _impact_tests.ok('G8 burst: 1,000 marks', _impact_tests.all_marks() = 1000);
+  passes := 0;
   loop
-    r := screening_v2.impact_facts_refresh(200);
-    exit when (r->>'claimed')::integer = 0;
+    c := _impact_tests.pass();
+    exit when c->>'token' is null;
     passes := passes + 1;
-    perform _impact_tests.ok('G8 burst: a pass claims at most its limit', (r->>'claimed')::integer <= 200);
+    perform _impact_tests.ok('G8 burst: a pass claims at most its 200 marks', (c->>'marks')::integer <= 200);
   end loop;
   perform _impact_tests.ok('G8 burst: drained in 5 passes, nothing written', passes = 5 and _impact_tests.all_marks() = 0);
   perform _impact_tests.same('G8 after the burst: stored = view');
 end;
 $$;
 
--- ═══ G9 health and the backfill ════════════════════════════════════════
+-- ═══ G9 health, disarm, the 'some' fault, the round trip ═══════════════
 do $$
 declare
   h jsonb;
+  r jsonb;
   n integer;
 begin
   h := screening_v2.impact_facts_health();
-  perform _impact_tests.ok('G9 health: counts only, nothing pending',
-    (h->>'facts_rows')::integer > 0 and (h->>'marks')::integer = 0 and (h->>'marks_claimable')::integer = 0
-    and h ? 'oldest_mark_age_seconds' and h->'marks_by_kind' = '{}'::jsonb, h::text);
-  n := screening_v2.impact_facts_mark_all();
+  perform _impact_tests.ok('G9 health: armed, counts only, nothing pending',
+    h->>'armed' = 'all' and (h->>'facts_rows')::integer > 0 and (h->>'marks')::integer = 0
+    and (h->>'marks_failed_before')::integer = 0 and h ? 'oldest_mark_age_seconds' and h->'marks_by_kind' = '{}'::jsonb, h::text);
+  r := screening_v2.impact_facts_mark_all();
   perform _impact_tests.ok('G9 mark_all marks every link once',
-    n = (select count(*) from screening_v2.ashby_application_links) and _impact_tests.all_marks() = n);
+    (r->>'marked')::integer = (select count(*) from screening_v2.ashby_application_links), r::text);
   perform _impact_tests.ok('G9 mark_all again writes nothing (free marks are not duplicated)',
-    screening_v2.impact_facts_mark_all() = 0 and _impact_tests.all_marks() = n);
-  h := screening_v2.impact_facts_health();
-  perform _impact_tests.ok('G9 health counts the marks by kind',
-    (h->>'marks')::integer = n and (h->'marks_by_kind'->>'link')::integer = n, h::text);
+    (screening_v2.impact_facts_mark_all()->>'marked')::integer = 0);
+
+  -- DISARM: triggers, indexes, facts and marks gone; writes mark nothing again.
+  n := (select count(*) from screening_v2.impact_application_facts);
+  r := screening_v2.impact_facts_disarm();
+  perform _impact_tests.ok('G9 disarm drops 48 triggers and deletes every fact and mark',
+    r->>'status' = 'disarmed' and (r->>'triggers_dropped')::integer = 48 and (r->>'facts_deleted')::integer = n
+    and (r->>'marks_deleted')::integer > 0, r::text);
+  perform _impact_tests.ok('G9 disarmed: none armed, no trigger, no index, nothing stored',
+    screening_v2.impact_facts_armed() = 'none'
+    and not exists (select 1 from pg_trigger where tgname like 'trg\_impact\_%')
+    and to_regclass('screening_v2.idx_phone_engagements_session_id') is null
+    and to_regclass('screening_v2.idx_assessments_session_id') is null
+    and not exists (select 1 from screening_v2.impact_application_facts) and _impact_tests.all_marks() = 0);
+  update screening_v2.candidates set decision_use_blocked_at = null where id = _impact_tests.id('cand:a8');
+  update screening_v2.ashby_application_progress set status = 'Active' where application_link_id = _impact_tests.id('link:a3');
+  perform _impact_tests.ok('G9 disarmed: source writes mark nothing', _impact_tests.all_marks() = 0);
+  perform _impact_tests.ok('G9 disarmed: mark_all and mark_drift refuse',
+    screening_v2.impact_facts_mark_all()->>'status' = 'not_armed'
+    and screening_v2.impact_facts_mark_drift(10)->>'status' = 'not_armed' and _impact_tests.all_marks() = 0);
+  r := screening_v2.impact_facts_disarm();
+  perform _impact_tests.ok('G9 disarming again drops nothing', (r->>'triggers_dropped')::integer = 0, r::text);
+
+  -- The round trip: arm again, drain, identical to the view (the changes made while disarmed included).
+  r := screening_v2.impact_facts_arm();
+  perform _impact_tests.ok('G9 re-arm: 48 triggers, every application marked',
+    (r->>'triggers_created')::integer = 48 and (r->>'marked')::integer = (select count(*) from screening_v2.ashby_application_links), r::text);
   perform _impact_tests.drain();
-  -- The migration's own backfill statement: links with no facts row only, so a re-run writes nothing.
-  delete from screening_v2.impact_application_facts where application_link_id = _impact_tests.id('link:a1');
-  n := screening_v2.impact_facts_mark_ids('link', array(
-    select l.id from screening_v2.ashby_application_links l
-     where not exists (select 1 from screening_v2.impact_application_facts f where f.application_link_id = l.id)
-     order by l.id));
-  perform _impact_tests.ok('G9 the backfill marks the links that have no facts row',
-    n = (select count(*) from screening_v2.ashby_application_links l
-          where not exists (select 1 from screening_v2.impact_application_facts f where f.application_link_id = l.id))
-    and _impact_tests.marks('link', _impact_tests.id('link:a1')) = 1);
+  perform _impact_tests.same('G9 after the round trip: stored = view');
+
+  -- The 'some' fault (one trigger missing): armed() says so, the API reads the view, arm repairs it.
+  drop trigger trg_impact_facts_dirty_upd on screening_v2.candidates;
+  perform _impact_tests.ok('G9 one trigger missing is the fault some', screening_v2.impact_facts_armed() = 'some');
+  r := screening_v2.impact_facts_arm();
+  perform _impact_tests.ok('G9 arm repairs it: the missing trigger, and every application marked again',
+    r->>'status' = 'armed' and (r->>'triggers_created')::integer = 1
+    and (r->>'marked')::integer = (select count(*) from screening_v2.ashby_application_links)
+    and screening_v2.impact_facts_armed() = 'all', r::text);
   perform _impact_tests.drain();
-  perform _impact_tests.same('G9 after the backfill: stored = view');
+  perform _impact_tests.same('G9 after the repair: stored = view');
+  perform _impact_tests.parity('G9 v2 = v1 after the round trip', false);
 end;
 $$;
 
@@ -1146,8 +1341,10 @@ begin
   perform _impact_tests.raises_as('anon', 'G10 anon cannot read the facts', 'select 1 from screening_v2.impact_application_facts', '42501');
   perform _impact_tests.raises_as('authenticated', 'G10 authenticated cannot read the marks',
     'select 1 from screening_v2.impact_application_dirty', '42501');
-  perform _impact_tests.raises_as('authenticated', 'G10 authenticated cannot refresh',
-    'select screening_v2.impact_facts_refresh(1)', '42501');
+  perform _impact_tests.raises_as('authenticated', 'G10 authenticated cannot claim',
+    'select screening_v2.impact_facts_claim(1, 60, 1)', '42501');
+  perform _impact_tests.raises_as('authenticated', 'G10 authenticated cannot arm', 'select screening_v2.impact_facts_arm()', '42501');
+  perform _impact_tests.raises_as('anon', 'G10 anon cannot disarm', 'select screening_v2.impact_facts_disarm()', '42501');
   perform _impact_tests.raises_as('anon', 'G10 anon cannot read the v2 summary',
     'select screening_v2.impact_summary_v2(null, null, null, false, now())', '42501');
   perform _impact_tests.raises_as('service_role', 'G10 service_role cannot write the facts directly',
@@ -1158,10 +1355,32 @@ begin
     format('select screening_v2.impact_facts_mark_ids(''link'', array[%L]::uuid[])', _impact_tests.id('link:a1')), '42501');
   perform _impact_tests.raises_as('service_role', 'G10 service_role cannot run the computation directly',
     'select * from screening_v2.impact_application_compute(''{}''::uuid[])', '42501');
-  perform _impact_tests.works_as('service_role', 'G10 service_role refreshes, reads health and the v2 functions',
-    'select screening_v2.impact_facts_refresh(10), screening_v2.impact_facts_health(),
+  perform _impact_tests.ok('G10 service_role cannot execute any trigger function',
+    not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                 where n.nspname = 'screening_v2' and p.proname like 'impact\_facts\_dirty\_%'
+                   and has_function_privilege('service_role', p.oid, 'execute')));
+  perform _impact_tests.works_as('service_role', 'G10 service_role claims, reads health and the v2 functions',
+    'select screening_v2.impact_facts_claim(10, 60, 10), screening_v2.impact_facts_health(), screening_v2.impact_facts_armed(),
             screening_v2.impact_summary_v2(null, null, null, true, now()),
             screening_v2.impact_candidates_v2(null, null, null, ''called'', null, null, null, false, ''all'', null, 1, 10, true, now())');
+end;
+$$;
+
+-- ARMED: a write to a source table AS service_role (no EXECUTE on any trigger function) succeeds and
+-- writes its mark: the trigger functions run as their owner.
+set local role service_role;
+update screening_v2.candidates set decision_use_blocked_at = timestamptz '2026-11-06 00:00:00+00'
+ where id = md5('impact:cand:a8')::uuid;
+update screening_v2.phone_call_attempts set admitted_at = admitted_at + interval '1 second'
+ where engagement_id = md5('impact:eng:a2')::uuid;
+reset role;
+do $$
+begin
+  perform _impact_tests.ok('G10 an armed write as service_role succeeded and marked (row triggers, two tables)',
+    _impact_tests.marks('candidate', _impact_tests.id('cand:a8')) = 1
+    and _impact_tests.marks('engagement', _impact_tests.id('eng:a2')) = 1
+    and (select decision_use_blocked_at from screening_v2.candidates where id = _impact_tests.id('cand:a8'))
+        = timestamptz '2026-11-06 00:00:00+00');
 end;
 $$;
 
