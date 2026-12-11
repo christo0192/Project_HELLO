@@ -100,6 +100,15 @@ export interface AuthState {
    */
   principal: Principal | null;
   /**
+   * M045 S8: the GET /api/me answer that set `role` and `principal`, as the server sent it, so a page
+   * reads who is asking (user id, role, `legacyBrowserScreeningEnabled`) from here instead of asking
+   * /api/me again. Null exactly when `role` and `principal` are both null for want of an answer
+   * (unresolved, denied, the check failed, signed out). A shared viewer's answer is kept as sent
+   * (`role: 'viewer'`), while `role` above stays null for them. The object keeps its identity across a
+   * quiet re-check that answers the same, so a page effect keyed on it does not run again.
+   */
+  me: MeResponse | null;
+  /**
    * True while GET /api/me is in flight. Guards against rendering any
    * recruiter/candidate data before the role resolves.
    */
@@ -215,6 +224,18 @@ async function getVerifiedTotpFactors(): Promise<MfaFactor[]> {
   }
 }
 
+/** Whether two /api/me answers say the same thing in every field a page reads. */
+function sameMe(a: MeResponse, b: MeResponse): boolean {
+  return (
+    a.userId === b.userId &&
+    a.email === b.email &&
+    a.role === b.role &&
+    a.active === b.active &&
+    a.legacyBrowserScreeningEnabled === b.legacyBrowserScreeningEnabled &&
+    a.principal === b.principal
+  );
+}
+
 function statusOf(error: unknown): number | undefined {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === 'number' ? status : undefined;
@@ -254,6 +275,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [role, setRole] = useState<MembershipRole | null>(null);
   const [principal, setPrincipalState] = useState<Principal | null>(null);
+  const [me, setMeState] = useState<MeResponse | null>(null);
+  /** Keeps the held answer when a new one says the same, so its identity only changes with its content. */
+  const setMe = useCallback((next: MeResponse | null) => {
+    setMeState((current) => (current !== null && next !== null && sameMe(current, next) ? current : next));
+  }, []);
   const [isRoleLoading, setIsRoleLoading] = useState(false);
   const [roleCheckFailed, setRoleCheckFailed] = useState(false);
   const subscriptionRef = useRef<{ unsubscribe: () => void } | null>(null);
@@ -294,28 +320,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         case 'staff':
           setRole(answer.me.role);
           setPrincipal('staff');
+          setMe(answer.me);
           roleUserIdRef.current = answer.me.userId;
           return;
         case 'shared_viewer':
           // Never an app role on the client, whatever `role` the server sends with it.
           setRole(null);
           setPrincipal('shared_viewer');
+          setMe(answer.me);
           roleUserIdRef.current = answer.me.userId || sessionUserId;
           return;
         case 'denied':
           setRole(null);
           setPrincipal(null);
+          setMe(null);
           roleUserIdRef.current = null;
           return;
         case 'failed':
           setRole(null);
           setPrincipal(null);
+          setMe(null);
           roleUserIdRef.current = null;
           setRoleCheckFailed(true);
           return;
       }
     },
-    [setPrincipal],
+    [setPrincipal, setMe],
   );
 
   const refreshRole = useCallback(async (): Promise<void> => {
@@ -347,11 +377,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       case 'staff':
         setRole(answer.me.role);
         setPrincipal('staff');
+        setMe(answer.me);
         roleUserIdRef.current = answer.me.userId;
         return;
       case 'shared_viewer':
         setRole(null);
         setPrincipal('shared_viewer');
+        setMe(answer.me);
         roleUserIdRef.current = answer.me.userId || sessionUserId;
         return;
       case 'denied':
@@ -359,6 +391,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // access switched off → 403) fails closed exactly as the gated path does.
         setRole(null);
         setPrincipal(null);
+        setMe(null);
         roleUserIdRef.current = null;
         return;
       case 'failed':
@@ -366,7 +399,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // enforces every call.
         return;
     }
-  }, [setPrincipal]);
+  }, [setPrincipal, setMe]);
 
   /* ── Refresh session, AAL, and authoritative role ──────────────── */
   const refreshSession = useCallback(async () => {
@@ -386,8 +419,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } else {
       setRole(null);
       setPrincipal(null);
+      setMe(null);
     }
-  }, [refreshRole, setPrincipal]);
+  }, [refreshRole, setPrincipal, setMe]);
 
   /* ── Sign in ──────────────────────────────────────────────────── */
   const signIn = useCallback(
@@ -441,11 +475,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAal(null);
     setRole(null);
     setPrincipal(null);
+    setMe(null);
     sessionUserIdRef.current = null;
     setIsLoading(false);
 
     await supabase.auth.signOut();
-  }, [setPrincipal]);
+  }, [setPrincipal, setMe]);
 
   /* ── TOTP enrollment ──────────────────────────────────────────── */
   const enrollMfa = useCallback(async () => {
@@ -583,6 +618,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAal(null);
         setRole(null);
         setPrincipal(null);
+        setMe(null);
         roleUserIdRef.current = null;
         setIsRoleLoading(false);
         if (subscriptionRef.current) {
@@ -610,6 +646,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setRole(null);
         setPrincipal(null);
+        setMe(null);
         setIsRoleLoading(false);
       }
     });
@@ -617,7 +654,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       subscription.unsubscribe();
     };
-  }, [refreshRole, refreshRoleInBackground, setPrincipal]);
+  }, [refreshRole, refreshRoleInBackground, setPrincipal, setMe]);
 
   /* ── Memoised context value ───────────────────────────────────── */
   const value = useMemo<AuthState>(
@@ -631,6 +668,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       factors: NO_FACTORS,
       role,
       principal,
+      me,
       isRoleLoading,
       roleCheckFailed,
       retryRoleCheck: refreshRole,
@@ -650,6 +688,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isAuthenticated,
       role,
       principal,
+      me,
       isRoleLoading,
       roleCheckFailed,
       refreshRole,
@@ -699,6 +738,15 @@ export function useAuthUserId(): string | null {
  */
 export function useAuthRole(): MembershipRole | null {
   return useContext(AuthContext)?.role ?? null;
+}
+
+/**
+ * M045 S8: the GET /api/me answer the provider already holds (see `AuthState.me`), so no page asks
+ * /api/me again. Null when unknown, and safe outside an AuthProvider, as `useAuthRole` is. Inside a
+ * `ProtectedRoute` it is never null: the route renders nothing until the answer is in.
+ */
+export function useAuthMe(): MeResponse | null {
+  return useContext(AuthContext)?.me ?? null;
 }
 
 /* ── SSO provider allowlist (exported for tests) ──────────────────── */

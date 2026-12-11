@@ -5,13 +5,15 @@
  * Focus on the state machine: loading → signed out / signed in → AAL check.
  */
 
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   AuthProvider,
   useAuth,
   useIsSharedViewer,
+  useAuthMe,
+  useAuthRole,
   getSsoProviders,
   isCompanyEmail,
   ALLOWED_EMAIL_DOMAINS,
@@ -971,5 +973,130 @@ describe('isCompanyEmail / ALLOWED_EMAIL_DOMAINS (UX-only helpers)', () => {
 
   it('strips a display-name wrapper like the server-side normalizer', () => {
     expect(isCompanyEmail('Gopu Nair <gopu.nair@interviewkickstart.com>')).toBe(true);
+  });
+});
+
+/**
+ * M045 S8: the provider keeps the /api/me answer it was given (`me`, `useAuthMe`), so no page asks
+ * /api/me again. It is set and cleared with the role and principal, and keeps its identity across a quiet
+ * re-check that answers the same, so a page effect keyed on it does not run again.
+ */
+describe('AuthProvider me (M045 S8)', () => {
+  const err = (status: number | undefined) => Object.assign(new Error(`status ${status}`), { status });
+  const admin = { userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true };
+  const shared = { userId: 'user-1', email: 'person@example.com', role: 'viewer', active: true, principal: 'shared_viewer' };
+
+  const held: Array<ReturnType<typeof useAuthMe>> = [];
+  function Probe() {
+    const me = useAuthMe();
+    const role = useAuthRole();
+    const { isLoading, isRoleLoading, signOut } = useAuth();
+    held.push(me);
+    return (
+      <>
+        <div data-testid="me">
+          {isLoading || isRoleLoading ? 'loading' : me ? `${me.userId}:${me.role}:${role ?? 'null'}` : `none:${role ?? 'null'}`}
+        </div>
+        <button onClick={() => void signOut()}>Sign out</button>
+      </>
+    );
+  }
+
+  let handler: ((event: string, session: unknown) => void) | null = null;
+
+  beforeEach(() => {
+    setupMockSupabase();
+    vi.clearAllMocks();
+    held.length = 0;
+    handler = null;
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: mockSession }, error: null });
+    mockSupabase.auth.onAuthStateChange = vi.fn((cb: (event: string, session: unknown) => void) => {
+      handler = cb;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+    getMe.mockResolvedValue(admin);
+  });
+
+  async function boot(expected: string) {
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent(expected));
+  }
+
+  const announce = (event: string, session: unknown = mockSession) => act(async () => handler!(event, session));
+  const last = () => held[held.length - 1];
+
+  it('holds the staff answer as sent, from one /api/me call', async () => {
+    getMe.mockResolvedValue({ ...admin, legacyBrowserScreeningEnabled: false });
+    await boot('user-1:admin:admin');
+    expect(last()).toEqual({ ...admin, legacyBrowserScreeningEnabled: false });
+    expect(getMe).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds a shared viewer's answer as sent, while the role stays null", async () => {
+    getMe.mockResolvedValue(shared);
+    await boot('user-1:viewer:null');
+    expect(last()?.principal).toBe('shared_viewer');
+  });
+
+  it.each([[403, 'denied'], [503, 'failed']])('holds nothing after a %s (%s)', async (status) => {
+    getMe.mockRejectedValue(err(status));
+    await boot('none:null');
+  });
+
+  it('keeps the same object across a quiet re-check that answers the same', async () => {
+    await boot('user-1:admin:admin');
+    const before = last();
+    getMe.mockResolvedValue({ ...admin });
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(2));
+    await act(async () => { await Promise.resolve(); });
+    expect(last()).toBe(before);
+  });
+
+  it('takes the new answer when a quiet re-check answers differently', async () => {
+    await boot('user-1:admin:admin');
+    getMe.mockResolvedValue({ ...admin, role: 'interviewer' });
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('user-1:interviewer:interviewer'));
+  });
+
+  it('keeps the answer across a transport failure on a quiet re-check', async () => {
+    await boot('user-1:admin:admin');
+    const before = last();
+    getMe.mockRejectedValue(err(0));
+    await announce('SIGNED_IN');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId('me')).toHaveTextContent('user-1:admin:admin');
+    expect(last()).toBe(before);
+  });
+
+  it('drops the answer when a quiet re-check is refused', async () => {
+    await boot('user-1:admin:admin');
+    getMe.mockRejectedValue(err(403));
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('none:null'));
+  });
+
+  it('drops the answer on sign-out and on a SIGNED_OUT event', async () => {
+    await boot('user-1:admin:admin');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('none:null'));
+    cleanup();
+    held.length = 0;
+    await boot('user-1:admin:admin');
+    await announce('SIGNED_OUT', null);
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('none:null'));
+  });
+
+  it('is null outside a provider', () => {
+    function Bare() {
+      return <div data-testid="bare">{String(useAuthMe())}</div>;
+    }
+    render(<Bare />);
+    expect(screen.getByTestId('bare')).toHaveTextContent('null');
   });
 });

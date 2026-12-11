@@ -18,6 +18,7 @@ import { mockCandidateDetail, mockSessionDetail } from '../test/helpers';
 import type { R1ReviewResponse } from '../lib/r1-types';
 import { CandidateDetailPage } from './CandidateDetailPage';
 import { R1ReviewPage } from './R1ReviewPage';
+import { SHARED_VIEWER, signedIn } from '../test/signed-in';
 
 /** What GET /api/me answers a shared viewer: the read-only role, and the principal. */
 const SHARED_ME = { userId: 'shared-1', email: 'person@interviewkickstart.com', role: 'viewer', active: true, principal: 'shared_viewer' };
@@ -42,7 +43,6 @@ const ALLOWED = new Set([
 ]);
 
 const h = vi.hoisted(() => ({
-  shared: true,
   impl: new Map<string, (...args: unknown[]) => unknown>(),
   calls: [] as string[],
   fns: new Map<string, (...args: unknown[]) => unknown>(),
@@ -77,7 +77,11 @@ vi.mock('../api', () => {
   };
 });
 
-vi.mock('../lib/auth', () => ({ useIsSharedViewer: () => h.shared }));
+// M045 S8: the pages read who is asking, and that it is a shared viewer, from the sign-in check (which
+// itself asked /api/me once); neither page asks /api/me again.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
 
 // A shared viewer has no membership row, so the browser database client must never be reached.
 const supabaseTouched = vi.hoisted(() => ({ count: 0 }));
@@ -168,7 +172,7 @@ function allowRead(name: string, impl: (...args: unknown[]) => unknown) {
 }
 
 beforeEach(() => {
-  h.shared = true;
+  signedIn.me = SHARED_VIEWER;
   h.calls.length = 0;
   h.impl.clear();
   supabaseTouched.count = 0;
@@ -192,6 +196,7 @@ afterEach(() => {
   const outside = [...new Set(h.calls)].filter((name) => !ALLOWED.has(name));
   expect(outside, 'API functions called outside the shared viewer\'s allowed reads').toEqual([]);
   expect(supabaseTouched.count, 'the browser database client was used').toBe(0);
+  expect(h.calls, 'a page asked /api/me itself').not.toContain('getMe');
 });
 
 function openCandidate(search = '') {
@@ -331,7 +336,7 @@ describe('the R1 review for a shared viewer', () => {
     await screen.findByRole('tablist', { name: 'R1 review sections' });
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Overview', 'Briefing', 'Resume', 'Recording']);
     expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
-    await waitFor(() => expect(h.calls).toContain('getMe'));
+    await waitFor(() => expect(h.calls).toContain('getR1Review'));
     expect(h.calls.filter((name) => /integrity/i.test(name))).toEqual([]);
     expect(screen.queryByText(/Integrity check|integrity/i)).not.toBeInTheDocument();
     expect(document.querySelector('[data-review-announcer]')).toBeNull();

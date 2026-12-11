@@ -24,7 +24,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, ApiError } from '../api';
+import { ApiError } from '../api';
 import {
   Combobox,
   EmptyPanel,
@@ -46,7 +46,7 @@ import {
   type OpenImpactList,
   type OpenImpactListRequest,
 } from '../components/impact';
-import { apiErrorCopy, plainErrorText } from '../lib/api-error-copy';
+import { apiErrorCopy } from '../lib/api-error-copy';
 import { fetchImpactSummary, type ImpactJobOption, type ImpactSummary } from '../lib/impact';
 import {
   DEFAULT_IMPACT_WEEKS,
@@ -61,7 +61,7 @@ import {
   weeksWindow,
   type ImpactWeeks,
 } from '../lib/impact-format';
-import type { MeResponse } from '../types';
+import { useAuthRole } from '../lib/auth';
 
 const TITLE = 'Business impact';
 const DESCRIPTION = 'Ashby applications Christy screened. A person decides in Ashby.';
@@ -89,20 +89,8 @@ function scopeText(
 }
 
 export function BusinessImpactPage() {
-  const [me, setMe] = useState<MeResponse | null>(null);
-  const [meError, setMeError] = useState<string | null>(null);
-
-  const loadMe = useCallback(() => {
-    setMeError(null);
-    setMe(null);
-    api
-      .getMe()
-      .then(setMe)
-      .catch((error: ApiError) => setMeError(`We couldn't check your access. ${plainErrorText(error.message)}`));
-  }, []);
-  useEffect(loadMe, [loadMe]);
-
-  const role = me?.role ?? null;
+  // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8).
+  const role = useAuthRole();
   const canRead = role === 'admin' || role === 'interviewer';
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -204,8 +192,8 @@ export function BusinessImpactPage() {
     [range, job, weeks, jobs],
   );
 
-  if (meError) return <ErrorPanel message={meError} onRetry={loadMe} />;
-  if (!me) return <LoadingPanel label="Checking access…" />;
+  // Only outside a `ProtectedRoute`, which renders nothing until the role is known.
+  if (role === null) return <LoadingPanel label="Checking access…" />;
 
   if (!canRead) {
     return (
