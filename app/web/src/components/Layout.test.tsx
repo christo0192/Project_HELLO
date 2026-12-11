@@ -748,14 +748,39 @@ describe('Layout: the halt read from /api/phone/halt-state (M045)', () => {
 
   it.each([
     ['screening turned off', { enabled: false, admission: null }],
+    ['screening turned off, even with a halt beside it', { enabled: false, halted: true, control_present: true, halt_reason: 'operator_pause' }],
+    ['screening turned off, with a halted admission block', { enabled: false, admission: { control_present: true, halted: true, halt_reason: 'legal_hold' } }],
     ['a missing control row', { admission: { control_present: false, halted: true, halt_reason: null } }],
-    ['an answer that does not describe the switch', { ok: true }],
-  ])('claims no halt from %s', async (_label, answer) => {
+  ])('claims no halt from %s, and never reads the health route for it', async (_label, answer) => {
+    getPhoneHealth.mockResolvedValue(phoneHealth(true, 'operator_pause'));
     getPhoneHaltState.mockResolvedValue(answer);
     renderLayout();
     await waitFor(() => expect(getPhoneHaltState).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('Online')).toBeInTheDocument();
     expect(screen.queryByText(/calling/i)).not.toBeInTheDocument();
+    expect(getPhoneHealth).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an answer that does not describe the switch', { ok: true }],
+    ['an admission block missing a field', { admission: { control_present: true, halted: true } }],
+    ['a halted flag that is not a boolean', { admission: { control_present: true, halted: 'yes', halt_reason: null } }],
+    ['top-level fields without the reason', { control_present: true, halted: true }],
+    ['a null admission block', { enabled: true, admission: null }],
+    ['an enabled flag that is not a boolean', { enabled: 'yes', admission: { control_present: true, halted: true, halt_reason: null } }],
+    ['not an object', ['halted']],
+  ])('treats %s as no usable route: reads health, shows the halt it reports, and remembers', async (_label, answer) => {
+    const user = userEvent.setup();
+    getPhoneHaltState.mockResolvedValue(answer);
+    getPhoneHealth.mockResolvedValue(phoneHealth(true, 'operator_pause'));
+    renderLayout('/dashboard');
+    expect(await screen.findByText(PAUSED)).toBeInTheDocument();
+    expect(getPhoneHaltState).toHaveBeenCalledTimes(1);
+    expect(getPhoneHealth).toHaveBeenCalledTimes(1);
+    pastTheGap();
+    await user.click(screen.getByRole('link', { name: /^Candidates$/ }));
+    await waitFor(() => expect(getPhoneHealth).toHaveBeenCalledTimes(2));
+    expect(getPhoneHaltState).toHaveBeenCalledTimes(1);
   });
 
   it('asks nothing for a viewer', async () => {

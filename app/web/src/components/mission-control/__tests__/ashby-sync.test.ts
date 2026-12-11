@@ -4,7 +4,7 @@
  * after it (the stall and block fields). Every value here is made up.
  */
 import { describe, expect, it } from 'vitest';
-import { ashbySyncLine, ashbySyncNeedsAttention, ashbySyncState } from '../ashbySync';
+import { ASHBY_SYNC_CODE_MAX, ashbySyncCodeWords, ashbySyncLine, ashbySyncNeedsAttention, ashbySyncState } from '../ashbySync';
 import type { AshbyMcHealthResponse } from '../../../types';
 import { formatDateTime } from '../../../lib/datetime';
 
@@ -115,13 +115,36 @@ describe('blocked (an API with #554 only)', () => {
   it('says since when, the code, and the next retry', () => {
     expect(ashbySyncState(blocked())).toEqual({ kind: 'blocked', since: ago(30), code: 'incremental_sync_too_large', nextRetryAt: ago(-16) });
     expect(line(blocked())).toBe(
-      `Ashby sync: blocked since ${formatDateTime(ago(30))}: incremental_sync_too_large. Next retry ${formatDateTime(ago(-16))}`,
+      `Ashby sync: blocked since ${formatDateTime(ago(30))}: Too many changes in Ashby for an incremental sync. Next retry ${formatDateTime(ago(-16))}`,
     );
   });
 
   it('leaves out the retry it was not given', () => {
     expect(line(blocked({ reconcileNextRetryAt: null }))).toBe(
-      `Ashby sync: blocked since ${formatDateTime(ago(30))}: incremental_sync_too_large`,
+      `Ashby sync: blocked since ${formatDateTime(ago(30))}: Too many changes in Ashby for an incremental sync`,
+    );
+  });
+
+  it.each([
+    ['sync_token_invalid', 'Ashby rejected the sync token'],
+    ['sync_token_expired', 'The Ashby sync token expired'],
+    ['next_cursor_expired', 'The Ashby page cursor expired'],
+    // A code with no words of its own is humanised, never printed raw.
+    ['permission_denied', 'Permission denied'],
+  ])('puts %s in words', (code, words) => {
+    expect(line(blocked({ reconcileBlockedCode: code, reconcileNextRetryAt: null }))).toBe(
+      `Ashby sync: blocked since ${formatDateTime(ago(30))}: ${words}`,
+    );
+    expect(ashbySyncCodeWords(code)).toBe(words);
+  });
+
+  it('bounds the words to 64 characters, whatever the payload carries', () => {
+    const long = `x_${'very_long_code_'.repeat(20)}end`;
+    const words = ashbySyncCodeWords(long);
+    expect(words).toHaveLength(ASHBY_SYNC_CODE_MAX);
+    expect(words.endsWith('…')).toBe(true);
+    expect(line(blocked({ reconcileBlockedCode: long, reconcileNextRetryAt: null }))).toBe(
+      `Ashby sync: blocked since ${formatDateTime(ago(30))}: ${words}`,
     );
   });
 

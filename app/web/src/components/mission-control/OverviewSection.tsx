@@ -54,7 +54,7 @@ import {
   auditEventsInWindow,
   maintenanceMeta,
 } from './statusMeta';
-import { ashbySyncLine, ashbySyncNeedsAttention, ashbySyncState } from './ashbySync';
+import { ASHBY_SYNC_CODE_MAX, ashbySyncLine, ashbySyncNeedsAttention, ashbySyncState } from './ashbySync';
 import type { AshbySyncState } from './ashbySync';
 
 interface SourceState<T> {
@@ -200,6 +200,8 @@ export function OverviewSection() {
         <div role="status" data-ashby-sync={ashbySync?.kind ?? 'loading'} className="mt-2 min-h-5">
           {ashbySync && (
             <p
+              // The exact Ashby code stays one hover away, as on every surface that shows one.
+              title={ashbySync.kind === 'blocked' ? ashbySync.code.slice(0, ASHBY_SYNC_CODE_MAX) : undefined}
               className={`text-label ${
                 ashbySyncNeedsAttention(ashbySync) ? 'font-medium text-warning-text' : 'text-ink-secondary'
               }`}

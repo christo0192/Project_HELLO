@@ -410,7 +410,10 @@ describe('OverviewSection', () => {
       });
       renderOverview();
       await waitFor(() => expect(line()).toHaveAttribute('data-ashby-sync', 'blocked'));
-      expect(line()).toHaveTextContent(/^Ashby sync: blocked since .+: sync_token_invalid\. Next retry .+$/);
+      expect(line()).toHaveTextContent(/^Ashby sync: blocked since .+: Ashby rejected the sync token\. Next retry .+$/);
+      expect(line()).not.toHaveTextContent('sync_token_invalid');
+      // The exact code is one hover away.
+      expect(line().querySelector('p')).toHaveAttribute('title', 'sync_token_invalid');
       expect(line().querySelector('p')).toHaveClass('text-warning-text');
     });
 

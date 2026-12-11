@@ -13,8 +13,21 @@
  * line then says OK or not advancing, from those. Nothing is claimed that the payload does not say:
  * a payload that cannot be read is "could not be read", never OK.
  */
+import { ashbyErrorCodeLabel } from '../../lib/ashby-labels';
 import { formatDateTime, formatRelative } from '../../lib/datetime';
 import type { AshbyMcHealthResponse } from '../../types';
+
+/** The most of a code's words the line shows, whatever the payload carries. */
+export const ASHBY_SYNC_CODE_MAX = 64;
+
+/**
+ * A blocked code in words: the shared Ashby labels (a known code's words; any other code
+ * humanised), bounded to `ASHBY_SYNC_CODE_MAX` characters.
+ */
+export function ashbySyncCodeWords(code: string): string {
+  const words = ashbyErrorCodeLabel(code) || 'Unknown reason';
+  return words.length > ASHBY_SYNC_CODE_MAX ? `${words.slice(0, ASHBY_SYNC_CODE_MAX - 1)}…` : words;
+}
 
 /** The API's own threshold for "not advancing" (`DEGRADE_THRESHOLDS.reconcileNoProgressRuns`). */
 const NOT_ADVANCING_RUNS = 3;
@@ -74,7 +87,7 @@ export function ashbySyncNeedsAttention(state: AshbySyncState): boolean {
   return state.kind === 'not_advancing' || state.kind === 'blocked' || state.kind === 'halted';
 }
 
-/** The line, in plain words. The Ashby code is shown for `blocked` only. */
+/** The line, in plain words. The Ashby code's words are shown for `blocked` only. */
 export function ashbySyncLine(state: AshbySyncState, now: Date = new Date()): string {
   switch (state.kind) {
     case 'ok':
@@ -88,7 +101,7 @@ export function ashbySyncLine(state: AshbySyncState, now: Date = new Date()): st
     case 'blocked': {
       const since = state.since ? ` since ${formatDateTime(state.since)}` : '';
       const retry = state.nextRetryAt ? `. Next retry ${formatDateTime(state.nextRetryAt)}` : '';
-      return `Ashby sync: blocked${since}: ${state.code}${retry}`;
+      return `Ashby sync: blocked${since}: ${ashbySyncCodeWords(state.code)}${retry}`;
     }
     case 'halted':
       return state.since

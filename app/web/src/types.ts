@@ -2494,17 +2494,11 @@ export interface PhoneAdmissionState {
 }
 
 /**
- * The part of `GET /api/phone/health` this UI reads. The response carries
- * more blocks (config, window, concurrency, backlog counts, runtime); they
- * are left out rather than typed loosely. `admission` is null whenever the
- * surface could not describe the switch: phone screening disabled, or the
- * backlog unreadable.
- */
-/**
  * M045 S1w: `GET /api/phone/halt-state` (M045 S5a), the halt switch without the backlog
  * count and without an audit row. An API without the route answers 404, and the shell
  * reads `/api/phone/health` instead. Read as the health route's `enabled` and `admission`
  * blocks; `lib/phone-halt-read.ts` also accepts the switch's three fields at the top level.
+ * An answer in neither shape is treated as the route missing (see that file).
  */
 export interface PhoneHaltStateResponse {
   enabled?: boolean;
@@ -2516,6 +2510,13 @@ export interface PhoneHaltStateResponse {
   haltReason?: string | null;
 }
 
+/**
+ * The part of `GET /api/phone/health` this UI reads. The response carries
+ * more blocks (config, window, concurrency, backlog counts, runtime); they
+ * are left out rather than typed loosely. `admission` is null whenever the
+ * surface could not describe the switch: phone screening disabled, or the
+ * backlog unreadable.
+ */
 export interface PhoneHealthResponse {
   ok: boolean;
   enabled: boolean;

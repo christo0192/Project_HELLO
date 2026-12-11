@@ -28,7 +28,6 @@ import type {
   PhoneCalendarResponse,
   PhoneHaltClearResponse,
   PhoneHaltResponse,
-  PhoneHaltStateResponse,
   PhoneHealthResponse,
   PhoneSlotsResponse,
   Recommendation,
@@ -822,8 +821,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   // Mission Control's halt control. Dialling is live in the fixture, so the
   // control shows its resting "pause" state; the writes echo a clean toggle.
   ['GET', '/api/phone/health', () => ok({ ok: true, enabled: true, status: 'ok', reasons: [], admission: { control_present: true, halted: false, halt_reason: null } } satisfies PhoneHealthResponse)],
-  // M045: the shell's halt read, without the backlog count or an audit row.
-  ['GET', '/api/phone/halt-state', () => ok({ enabled: true, admission: { control_present: true, halted: false, halt_reason: null } } satisfies PhoneHaltStateResponse)],
+  // M045: the shell's light halt read. Production has no such route yet, so it answers 404 here as
+  // there, and the shell reads `/api/phone/health` above (one e2e case overrides it with a 200).
+  ['GET', '/api/phone/halt-state', () => notFound('route')],
   ['POST', '/api/phone/halt', () => ok({ ok: true, halted: true, already_halted: false, reason: 'operator_pause', requested_reason: 'operator_pause' } satisfies PhoneHaltResponse)],
   ['POST', '/api/phone/halt/clear', () => ok({ ok: true, halted: false, was_halted: true, previous_reason: 'operator_pause' } satisfies PhoneHaltClearResponse)],
 

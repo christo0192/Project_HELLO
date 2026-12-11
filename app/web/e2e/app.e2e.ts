@@ -507,12 +507,12 @@ test.describe('key states', () => {
 /**
  * A halt raised while a recruiter is on a page that says calls go out in the
  * window. The read is answered as the failed reads below are, by a route
- * registered after the harness's. The shell reads the switch from
- * `/api/phone/halt-state` (M045), which answers in the health route's shape.
+ * registered after the harness's. The harness answers `/api/phone/halt-state`
+ * 404, as production does today, so the shell reads the health route.
  */
 test.describe('a calling halt is said outside Mission Control', () => {
   test('on the pages a recruiter works from, with no Halt button there', async ({ app, page }, testInfo) => {
-    await page.route(`${MOCK_API_ORIGIN}/api/phone/halt-state`, (route) =>
+    await page.route(`${MOCK_API_ORIGIN}/api/phone/health`, (route) =>
       route.request().method() === 'GET'
         ? route.fulfill({
             status: 200,
@@ -537,6 +537,27 @@ test.describe('a calling halt is said outside Mission Control', () => {
 
     await app.goto('/candidates');
     await expect(line).toBeVisible();
+    app.expectHealthy();
+  });
+
+  // M045: an API with the light route. The shell reads the switch from it, and never the audited health read.
+  test('from /api/phone/halt-state when the API has it, without the health read', async ({ app, page }) => {
+    await page.route(`${MOCK_API_ORIGIN}/api/phone/halt-state`, (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({
+            status: 200,
+            headers: CORS_HEADERS(route),
+            contentType: 'application/json',
+            body: JSON.stringify({ enabled: true, admission: { control_present: true, halted: true, halt_reason: 'legal_hold' } }),
+          })
+        : route.fallback(),
+    );
+    await app.goto('/candidates');
+    await expect(page.getByRole('status').filter({ hasText: 'Calling halted — legal hold' })).toBeVisible();
+    await app.goto('/phone-calendar');
+    await expect(page.getByRole('status').filter({ hasText: 'Calling halted — legal hold' })).toBeVisible();
+    // The harness records every call it answers; the light route was answered by the override above.
+    expect(app.calls.filter((c) => new URL(c.url).pathname === '/api/phone/health')).toEqual([]);
     app.expectHealthy();
   });
 });
