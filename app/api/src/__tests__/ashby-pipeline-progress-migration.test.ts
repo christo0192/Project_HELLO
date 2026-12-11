@@ -163,6 +163,9 @@ describe('0138 shape', () => {
       // (mode = 'backfill' and finished_at is null) and one on job_queue; no column, row or function
       // of these tables changes.
       '0181_m045_reap_and_backfill_indexes.sql',
+      // 0185_m045_r1_list_and_detail_reads.sql (M045 S13) adds one index on interview_rounds and two read-only
+      // functions (r1_queue_search, candidate_session_word_counts); it touches nothing this test pins.
+      '0185_m045_r1_list_and_detail_reads.sql',
     ]);
   });
 
