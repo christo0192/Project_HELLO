@@ -11,7 +11,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AshbyMissionControlPage } from './AshbyMissionControlPage';
 
 const h = vi.hoisted(() => ({
@@ -59,6 +59,11 @@ beforeEach(() => {
   h.pauseAshbyMapping.mockResolvedValue({ ok: true, status: 'paused' });
   h.resumeAshbyMapping.mockResolvedValue({ ok: true, status: 'enabled' });
   h.archiveAshbyMapping.mockResolvedValue({ ok: true });
+});
+
+// M045 S8: the page never asks /api/me itself; the sign-in check already holds the answer.
+afterEach(() => {
+  expect(h.getMe).not.toHaveBeenCalled();
 });
 
 describe('the pipeline toggle', () => {

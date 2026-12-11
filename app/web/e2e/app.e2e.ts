@@ -647,16 +647,19 @@ test.describe('a failed read stays where it happened', () => {
     app.expectHealthy();
   });
 
-  test('Dashboard: a failed /api/me is the only failure that takes the whole page', async ({ app, page }) => {
-    await app.goto('/dashboard');
-    // After boot: this is the page's own read, not the sign-in's role check.
+  // M045 S8: the Dashboard no longer asks /api/me itself. The sign-in check does, once, before any page
+  // renders; when that read fails, `ProtectedRoute` holds every page back with its own panel and Retry.
+  test('Dashboard: a failed /api/me is the sign-in check\'s panel, with no page behind it', async ({ app, page }, testInfo) => {
     const heal = await failRead(page, '/api/me', 503, { error: 'service_unavailable' });
-    await page.getByRole('button', { name: 'Refresh' }).click();
+    await app.goto('/dashboard');
 
     const alert = page.getByRole('alert');
-    await expect(alert).toContainText('could not complete this');
+    await expect(alert).toContainText("We couldn't check your access.");
     await expect(page.locator('body')).not.toContainText('service_unavailable');
     await expect(page.getByRole('heading', { name: 'Dashboard', level: 1 })).toHaveCount(0);
+    // Nothing of the page was read while access was unknown.
+    expect(reads(app, '/api/candidates')).toBe(0);
+    await auditA11y(page, testInfo, 'access-check-failed', { strict: true });
 
     await heal();
     await alert.getByRole('button', { name: 'Try again' }).click();

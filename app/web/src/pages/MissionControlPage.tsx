@@ -19,14 +19,11 @@
  * panel and NO admin API calls are made (403-free by construction).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { api, ApiError } from '../api';
-import { plainErrorText } from '../lib/api-error-copy';
-import type { MeResponse } from '../types';
+import { useAuthRole } from '../lib/auth';
 import {
   EmptyPanel,
-  ErrorPanel,
   GlassPanel,
   LoadingPanel,
   PageHeader,
@@ -58,22 +55,11 @@ function sectionFromHash(hash: string): SectionId {
 }
 
 export function MissionControlPage() {
-  const [me, setMe] = useState<MeResponse | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8).
+  const role = useAuthRole();
   const location = useLocation();
   const navigate = useNavigate();
   const selected = sectionFromHash(location.hash);
-
-  const load = useCallback(() => {
-    setLoadError(null);
-    setMe(null);
-    api
-      .getMe()
-      .then(setMe)
-      .catch((e: ApiError) => setLoadError(`We couldn't check your access. ${plainErrorText(e.message)}`));
-  }, []);
-
-  useEffect(load, [load]);
 
   const selectSection = useCallback(
     (id: string) => {
@@ -82,14 +68,12 @@ export function MissionControlPage() {
     [navigate, location.pathname, location.search],
   );
 
-  if (loadError) {
-    return <ErrorPanel message={loadError} onRetry={load} />;
-  }
-  if (!me) {
+  // Only outside a `ProtectedRoute`, which renders nothing until the role is known.
+  if (role === null) {
     return <LoadingPanel label="Checking access…" />;
   }
 
-  if (me.role !== 'admin') {
+  if (role !== 'admin') {
     return (
       <div>
         <PageHeader title="Mission Control" description="Operational controls for the workspace." />

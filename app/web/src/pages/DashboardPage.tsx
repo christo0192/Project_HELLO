@@ -31,11 +31,17 @@
  * Surface language: Logsheet (docs/design/hello-glass-design-system.md).
  * One `GlassPanel` per logical group, hairlines inside, no card per number.
  *
- * FAILURE STAYS WHERE IT HAPPENED. Only `/api/me` can take the whole page: the
- * role decides which reads and panels exist at all. Every other read fails in
- * the panels it feeds, with a Retry that re-runs that read alone. The list is
- * the slowest read and answers 503 when an assessments batch fails (#396); this
- * page used to wait for it, then throw away the panels that had already loaded.
+ * WHO IS ASKING comes from the sign-in check (`useAuthRole`), which `ProtectedRoute`
+ * finishes before any page renders, so every read starts at mount, together, and
+ * each panel draws as its own answer arrives (M045 S8). The page used to ask
+ * `/api/me` again and hold everything behind a full-page spinner until it answered.
+ * The role decides which reads and panels exist at all: a viewer never makes the
+ * interviewer-only reads.
+ *
+ * FAILURE STAYS WHERE IT HAPPENED. Every read fails in the panels it feeds, with
+ * a Retry that re-runs that read alone. The list is the slowest read and answers
+ * 503 when an assessments batch fails (#396); this page used to wait for it, then
+ * throw away the panels that had already loaded.
  *
  * Each panel takes focus by script (`tabIndex={-1}`), so a Retry inside it can
  * park focus there as it unmounts (see `RetryButton`).
@@ -45,7 +51,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import type { Candidate, CandidatesSummary, MeResponse, NotificationIntent } from '../types';
+import type { Candidate, CandidatesSummary, NotificationIntent } from '../types';
+import { useAuthRole } from '../lib/auth';
 import {
   Button,
   buttonClass,
@@ -158,10 +165,14 @@ function useLatestRead() {
 }
 
 export function DashboardPage() {
+  // Known before any page renders: `ProtectedRoute` waits for it. Null only outside that guard.
+  const role = useAuthRole();
+  // Intent data and the phone schedule are role-gated: only what the caller can
+  // read is asked for, so the page never makes a doomed 403 call, and a viewer
+  // never makes a phone-calendar request, even transiently.
+  const readsWork = role !== null && role !== 'viewer';
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [me, setMe] = useState<MeResponse | null>(null);
-  const [meError, setMeError] = useState<string | null>(null);
   const [intents, setIntents] = useState<NotificationIntent[] | null>(null);
   const [intentsError, setIntentsError] = useState<string | null>(null);
   const [summary, setSummary] = useState<CandidatesSummary | null>(null);
@@ -170,7 +181,6 @@ export function DashboardPage() {
   const [phoneScheduleError, setPhoneScheduleError] = useState<string | null>(null);
 
   const readList = useLatestRead();
-  const readMe = useLatestRead();
   const readIntents = useLatestRead();
   const readSummary = useLatestRead();
   const readPhoneSchedule = useLatestRead();
@@ -202,36 +212,21 @@ export function DashboardPage() {
     readPhoneSchedule(api.getPhoneCalendar(from, to), setPhoneSchedule, setPhoneScheduleError);
   }, [readPhoneSchedule]);
 
+  // Every read at once, at mount and on Refresh: none waits for another, and each
+  // panel draws as its own answer arrives.
   const load = useCallback(() => {
-    setMeError(null);
-    setMe(null);
-    setIntents(null);
-    setIntentsError(null);
-    setPhoneSchedule(null);
-    setPhoneScheduleError(null);
-
     loadSummary();
-
-    readMe(
-      api.getMe(),
-      (nextMe) => {
-        setMe(nextMe);
-        // Intent data is role-gated; only fetch what the caller can read so
-        // the page never makes a doomed 403 call.
-        if (nextMe.role !== 'viewer') {
-          loadIntents();
-
-          // The dashboard only asks for the schedule after the authoritative
-          // role response says this account may read it. Viewers therefore
-          // never make a phone-calendar request, even transiently.
-          loadPhoneSchedule();
-        }
-      },
-      setMeError,
-    );
-
     loadList();
-  }, [loadIntents, loadList, loadPhoneSchedule, loadSummary, readMe]);
+    if (readsWork) {
+      loadIntents();
+      loadPhoneSchedule();
+    } else {
+      setIntents(null);
+      setIntentsError(null);
+      setPhoneSchedule(null);
+      setPhoneScheduleError(null);
+    }
+  }, [readsWork, loadIntents, loadList, loadPhoneSchedule, loadSummary]);
 
   useEffect(load, [load]);
 
@@ -249,10 +244,9 @@ export function DashboardPage() {
     [candidates],
   );
 
-  if (meError) {
-    return <ErrorPanel message={meError} onRetry={load} />;
-  }
-  if (!me) {
+  // Only outside a `ProtectedRoute` (which renders nothing until the role is
+  // known): no role-gated panel is drawn on a guess.
+  if (role === null) {
     return <LoadingPanel label="Loading dashboard…" />;
   }
 
@@ -308,7 +302,7 @@ export function DashboardPage() {
             <Button variant="secondary" onClick={load}>
               Refresh
             </Button>
-            {me.role === 'admin' && (
+            {role === 'admin' && (
               /*
                 Session operations, recording integrity and quotas live in
                 Mission Control. A real <Link> in the header (keyboard
@@ -451,7 +445,7 @@ export function DashboardPage() {
           content jumping up under a cursor that may already be mid-click.
           This page's contract (see the header) is that it never makes a
           doomed call. */}
-      {me.role !== 'viewer' && <ScreeningKpis />}
+      {role !== 'viewer' && <ScreeningKpis />}
 
       {/* The same equal-height row as the charts above. */}
       <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
@@ -472,9 +466,9 @@ export function DashboardPage() {
           onRetry={loadIntents}
           candidates={candidates}
           listFailed={listError !== null}
-          viewer={me.role === 'viewer'}
+          viewer={role === 'viewer'}
         />
-        {me.role !== 'viewer' && (
+        {role !== 'viewer' && (
           <PhoneScheduleCard
             data={phoneSchedule}
             error={phoneScheduleError}
