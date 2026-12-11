@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { chunkIds } from '../../../id-batches.js';
 import type { supabase } from '../../../supabase.js';
-import type { R1IntegrityRuleId } from './rules.js';
+import { R1_INTEGRITY_RULE_IDS, type R1IntegrityRuleId } from './rules.js';
 import type { R1IntegrityMode } from './switch.js';
 
 type Db = typeof supabase;
@@ -26,6 +26,8 @@ export class R1IntegrityStoreError extends Error {
 }
 
 export const R1_INTEGRITY_DB_ERROR = 'r1_integrity_db_error';
+/** Contracts 1.6 R28: a rule count the watcher accepts is at most this (its own bound). */
+export const R1_INTEGRITY_RULE_COUNT_MAX = 1_000_000;
 
 export function isR1IntegrityStoreError(value: unknown): value is R1IntegrityStoreError {
   return value instanceof R1IntegrityStoreError;
@@ -157,6 +159,12 @@ export interface R1IntegrityStore {
     readonly epoch: number | null;
     readonly nowIso: string;
   }): Promise<{ readonly status: 'ok'; readonly epoch: number } | { readonly status: 'stale_epoch' | 'invalid_request' }>;
+  /**
+   * Contracts 1.6 R28 (0176 `r1_integrity_rule_counts`): the booking's LIVE flags per rule written by
+   * socket epochs below `beforeEpoch`. Only the watcher's rule ids, each 0..1,000,000 (the watcher's
+   * own bounds); rules with none are absent. One aggregate over the booking's flags.
+   */
+  ruleCounts(bookingId: string, beforeEpoch: number): Promise<Readonly<Record<string, number>>>;
   /** The current lease of a booking, or null. */
   binding(bookingId: string): Promise<{ readonly epoch: number; readonly recallBotId: string } | null>;
   candidateMap(bookingId: string, recallBotId: string): Promise<readonly R1IntegrityCandidateRow[]>;
@@ -422,6 +430,18 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
       if (data?.status === 'stale_epoch') return { status: 'stale_epoch' } as const;
       if (data?.status === 'invalid_request') return { status: 'invalid_request' } as const;
       throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+    },
+
+    async ruleCounts(bookingId: string, beforeEpoch: number) {
+      const data = ok(await run(db.rpc('r1_integrity_rule_counts', { p_booking_id: bookingId, p_epoch: beforeEpoch })));
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+      const counts: Record<string, number> = {};
+      for (const [ruleId, n] of Object.entries(data as Record<string, unknown>)) {
+        if (!(R1_INTEGRITY_RULE_IDS as readonly string[]).includes(ruleId)) continue;
+        if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+        if (n > 0) counts[ruleId] = Math.min(n, R1_INTEGRITY_RULE_COUNT_MAX);
+      }
+      return Object.freeze(counts);
     },
 
     async binding(bookingId: string) {
@@ -767,14 +787,26 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
       const inserted = rowsOf(insert);
       if (inserted.length > 0) return 'ok';
       const current = rowsOf(
-        await run(db.from('r1_integrity_health').select('reports').eq('booking_id', input.bookingId).eq('epoch', input.epoch).limit(1)),
+        await run(
+          db.from('r1_integrity_health').select('reports, loop_lag_max_ms')
+            .eq('booking_id', input.bookingId).eq('epoch', input.epoch).limit(1),
+        ),
       );
       const reports = Math.min((intOrNull(current[0]?.reports) ?? 1) + 1, 100000);
+      // Contracts 1.6 R30 / 1.7 R35: loop_lag_max_ms is the worst lag of each report's window, so the
+      // row keeps the maximum, written in this one update: the larger of the stored and the sent value.
+      // A report without it leaves the stored value untouched (the update does not name it).
+      const { loop_lag_max_ms: lagSent, ...fields } = input.fields;
+      const lagStored = intOrNull(current[0]?.loop_lag_max_ms);
+      const lag = typeof lagSent === 'number' && Number.isSafeInteger(lagSent) && lagSent >= 0
+        ? { loop_lag_max_ms: lagStored !== null && lagStored > lagSent ? lagStored : lagSent }
+        : {};
       ok(
         await run(
           db.from('r1_integrity_health')
             .update({
-              ...input.fields,
+              ...fields,
+              ...lag,
               ...(input.sessionId === null ? {} : { session_id: input.sessionId }),
               reports,
               updated_at: input.nowIso,

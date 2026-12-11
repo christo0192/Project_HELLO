@@ -55,6 +55,10 @@
 # The resolver is pinned on the staff flag of its final body (`has_role`), the count on
 # the audit target type it counts (`shared_scorecard`).
 #
+# 0182 (M045 S7, the sign-in check) adds staff_access_check, which no earlier migration declares;
+# a missing function fails the regprocedure cast, so the check fails closed. It is pinned on
+# `v_member_active`, the membership comparison only its body makes.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -93,6 +97,7 @@ CHECKS=(
   "screening_v2.relabel_zero_answer_phone_engagement(uuid,uuid,timestamptz)|rs.interview_round_id is not null"
   "screening_v2.resolve_shared_viewer_access(uuid,uuid)|has_role"
   "screening_v2.shared_view_distinct_candidates(uuid,timestamptz)|shared_scorecard"
+  "screening_v2.staff_access_check(uuid,uuid,text)|v_member_active"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

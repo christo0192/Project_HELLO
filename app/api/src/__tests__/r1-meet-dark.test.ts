@@ -263,6 +263,8 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/attempt-ended.js',
     // M044 S02: the admin R1 settings answer and accept `integrity_rules` (pure parse and resolve).
     'app/api/src/lib/r1/meet/integrity/settings.js',
+    // M044 contracts 1.6 R26: the settings GET answers runtime.integrity_mode (the pure env parser).
+    'app/api/src/lib/r1/meet/integrity/switch.js',
   ],
   // M044 S02: the ONE scoring touch point, the pure turn-exclusion helper (imports only the frozen
   // lines; r1-integrity-scoring-isolation.test.ts).

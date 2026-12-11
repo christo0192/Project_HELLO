@@ -26,12 +26,14 @@ const PAGE = 1000;
 const MAX_PAGES = 5;
 const FLAG_COLUMNS =
   'id, session_id, round_id, origin, detection_id, rule_id, engine, participant_role, started_at, ended_at, '
-  + 'measured, thresholds, post_call_detection_id, post_call_status, evidence_mask, evidence_frames';
+  + 'measured, thresholds, post_call_detection_id, post_call_status, evidence_mask';
 const HEALTH_FIELDS = [
   'connects', 'frames_decoded', 'frames_analysed', 'frames_skipped', 'decode_errors', 'max_gap_s', 'lag_p95_ms',
   'speech_s', 'candidate_ambiguous_s', 'face_enrol', 'voice_enrol', 'cam_src_height_p10', 'cam_src_height_p50',
   'cam_src_height_max', 'share_src_height_p50', 'share_src_height_max', 'cam_share_ge_720_pct', 'pool_busy_pct_max',
   'prewake', 'first_live_frame_abs_ms', 'busy_ms',
+  // Contracts 1.6 R30 (0176).
+  'loop_lag_max_ms', 'task_failures',
 ] as const;
 
 function fail(): never {
@@ -97,7 +99,6 @@ function flagOf(row: Row): R1IntegrityStaffFlagRow {
     postCallDetectionId: textOrNull(row.post_call_detection_id),
     postCallStatus: text(row.post_call_status),
     evidenceMask: intOrNull(row.evidence_mask) ?? 0,
-    evidenceFrames: intOrNull(row.evidence_frames) ?? 0,
   });
 }
 
