@@ -1,6 +1,10 @@
 -- 0193 (M045 S5b, the phone runtime under the work probe; dark): the phone part of work_probe,
--- release_phone_sweep, and five partial indexes. APPLY ONLY WHEN NO PHONE CALL IS LIVE (the index
--- builds take a SHARE lock on phone_engagements and call_sessions; see INDEXES).
+-- release_phone_sweep, and five partial indexes.
+--
+-- MERGE OUTSIDE THE CALLING WINDOW, 09:00 TO 21:00 IST. deploy-fly.yml applies migrations
+-- automatically at merge, so "no call is live" is enforced only by WHEN the pull request is merged:
+-- the five index builds take a short SHARE lock on phone tables (phone_engagements, call_sessions)
+-- and fail fast under a 2 s lock timeout rather than stalling a live call for longer.
 --
 -- WHY. With nothing to dial, the phone runtime alone makes about 2,000 database requests an hour:
 -- its due pass, lease reclaim, maintenance and seven sweeps each poll every 7.5 to 60 s, and each
@@ -27,16 +31,19 @@
 --                                than the read the pass makes
 --     expired_attempt_leases     reclaim_phone_attempt_leases (0112), its scan
 --     appointments_overdue       expire_phone_appointments (0114), its scan and its wedge release
+--   -- the five below only on the once-a-minute `full` probe (p_params.full, as 0192); otherwise
+--   -- null: not looked at, which the API reads as neither work nor a "no". Each guards work behind a
+--   -- long grace (4 h, 2 h, 15 min, the IST day, the 5 h retry delay), so a check every 10 s buys
+--   -- nothing over one a minute, today's own sweep cadence (30 to 60 s):
 --     sweeps.dayroll             sweep_phone_day_rolled (0045)
 --     sweeps.sameday             sweep_phone_same_day_retry (0095)
 --     sweeps.orphansess          sweep_phone_orphan_sessions (0096), the grace the API passes (none:
 --                                the function's 14400 s)
 --     sweeps.stranded            sweep_phone_stranded_sessions (0125): the stranded scan, the late
 --                                completion scan and the zero-answer heal scan (the late_superseded
---                                COUNT is a standing number the sweep never changes: not work). The
---                                heal scan only on the once-a-minute `full` probe (p_params.full, as
---                                0192): without it, and the other two scans empty, null (not looked at)
+--                                COUNT is a standing number the sweep never changes: not work)
 --     sweeps.recstrand           sweep_phone_stranded_recordings (0071)
+--   -- on every probe:
 --     sweeps.partialfin          finalize_phone_partial_sessions (0125), with the API's grace
 --     live_attempts              the phone-reconcile sweep's attempt read
 --                                (integrations/livekit-phone/stores.ts), with its age window
@@ -77,7 +84,7 @@
 --   Plain CREATE INDEX (CONCURRENTLY cannot run inside the migration's transaction): each holds a
 --   SHARE lock on its table until the migration commits, so writers wait for the build. With
 --   lock_timeout 2 s the migration gives up rather than queue behind a live call's writes (and hold
---   the call's later writes behind it); re-run it when no call is live.
+--   the call's later writes behind it); see MERGE OUTSIDE THE CALLING WINDOW above.
 --
 -- PROVEN by app/supabase/tests/m045_phone_probe_assert.sql (scripts/test-m045-phone-probe.sh): for
 -- every phone key, over fixtures in each relevant state, probe false => the real sweep run at the
@@ -243,157 +250,160 @@ begin
                           where ap.engagement_id = e.id
                             and ap.status in ('scheduled', 'confirmed')));
 
-  -- ── sweeps.dayroll: sweep_phone_day_rolled (0045), its scan ──────────────────────────────────
-  v_dayroll := exists (
-    select e.id
-      from screening_v2.phone_engagements e
-     where e.state = 'awaiting_retry'
-       and e.terminal_at is null
-       and screening_v2.phone_ist_date(v_now)
-           > screening_v2.phone_ist_date(coalesce(e.last_attempt_at, v_now)));
-
-  -- ── sweeps.sameday: sweep_phone_same_day_retry (0095), its scan ──────────────────────────────
-  v_sameday := exists (
-    select e.id
-      from screening_v2.phone_engagements e
-     where e.state = 'awaiting_retry'
-       and e.terminal_at is null
-       and e.last_attempt_at is not null
-       and screening_v2.phone_ist_date(v_now)
-           = screening_v2.phone_ist_date(e.last_attempt_at)
-       and v_now >= e.last_attempt_at
-                    + screening_v2.phone_same_day_retry_delay()
-       and (
-         select coalesce(max(a.ist_day_seq), 0)
-           from screening_v2.phone_call_attempts a
-          where a.engagement_id = e.id
-            and a.ist_date = screening_v2.phone_ist_date(v_now)
-            and a.kind = any (array['initial','no_answer_retry','scheduled'])
-            and (a.state <> 'abandoned'
-                 or a.abandon_reason is distinct from 'infra_deferred')
-       ) < 2);
-
-  -- ── sweeps.orphansess: sweep_phone_orphan_sessions (0096), its scan (without the row lock) ────
-  v_orphan := exists (
-    select s.id as session_id
-      from screening_v2.call_sessions s
-     where s.mode = 'live'
-       and s.status = 'waiting'
-       and s.started_at is not null
-       and s.started_at <= v_now - (v_orphan_grace * interval '1 second')
-       and not exists (
-         select 1
-           from screening_v2.phone_call_attempts a2
-           join screening_v2.phone_engagements e2 on e2.id = a2.engagement_id
-          where e2.candidate_id = s.candidate_id
-            and a2.state in ('admitted','ringing','answered_unclassified','human','machine')
-       )
-       and not exists (
-         select 1 from screening_v2.phone_call_attempts a
-          where a.session_id = s.id
-       )
-       and not exists (
-         select 1 from screening_v2.phone_engagements e
-          where e.session_id = s.id
-            and e.terminal_at is null
-       ));
-
-  -- ── sweeps.stranded: sweep_phone_stranded_sessions (0125), its three scans ───────────────────
-  -- (a) the stranded scan;
-  v_stranded := exists (
+  -- ── The full-probe sweeps (see the header): once a minute, null otherwise ────────────────────
+  if v_full then
+    -- ── sweeps.dayroll: sweep_phone_day_rolled (0045), its scan ──────────────────────────────────
+    v_dayroll := exists (
       select e.id
         from screening_v2.phone_engagements e
-        join screening_v2.call_sessions s on s.id = e.session_id
-       where e.terminal_at is null
-         and e.state in ('eligible','scheduled','reconnecting')
-         and e.session_id is not null
-         and s.status in ('completed','failed','cancelled','expired')
-         and greatest(coalesce(s.ended_at, s.started_at), e.updated_at)
-             <= v_now - (v_strand_grace * interval '1 second')
+       where e.state = 'awaiting_retry'
+         and e.terminal_at is null
+         and screening_v2.phone_ist_date(v_now)
+             > screening_v2.phone_ist_date(coalesce(e.last_attempt_at, v_now)));
+
+    -- ── sweeps.sameday: sweep_phone_same_day_retry (0095), its scan ──────────────────────────────
+    v_sameday := exists (
+      select e.id
+        from screening_v2.phone_engagements e
+       where e.state = 'awaiting_retry'
+         and e.terminal_at is null
+         and e.last_attempt_at is not null
+         and screening_v2.phone_ist_date(v_now)
+             = screening_v2.phone_ist_date(e.last_attempt_at)
+         and v_now >= e.last_attempt_at
+                      + screening_v2.phone_same_day_retry_delay()
+         and (
+           select coalesce(max(a.ist_day_seq), 0)
+             from screening_v2.phone_call_attempts a
+            where a.engagement_id = e.id
+              and a.ist_date = screening_v2.phone_ist_date(v_now)
+              and a.kind = any (array['initial','no_answer_retry','scheduled'])
+              and (a.state <> 'abandoned'
+                   or a.abandon_reason is distinct from 'infra_deferred')
+         ) < 2);
+
+    -- ── sweeps.orphansess: sweep_phone_orphan_sessions (0096), its scan (without the row lock) ────
+    v_orphan := exists (
+      select s.id as session_id
+        from screening_v2.call_sessions s
+       where s.mode = 'live'
+         and s.status = 'waiting'
+         and s.started_at is not null
+         and s.started_at <= v_now - (v_orphan_grace * interval '1 second')
          and not exists (
-           select 1 from screening_v2.phone_appointments ap
-            where ap.engagement_id = e.id
-              and ap.source = 'candidate_voice'
-              and ap.status in ('scheduled','confirmed')
+           select 1
+             from screening_v2.phone_call_attempts a2
+             join screening_v2.phone_engagements e2 on e2.id = a2.engagement_id
+            where e2.candidate_id = s.candidate_id
+              and a2.state in ('admitted','ringing','answered_unclassified','human','machine')
          )
          and not exists (
-           select 1 from screening_v2.job_queue q
-            where q.name = 'phone.assessment'
-              and q.dedup_key = 'phone.assessment:' || e.session_id::text
-              and q.status in ('pending','active','delayed')
-         ))
-    -- (b) the late completion scan (an engagement this sweep aborted whose score landed later);
-    or exists (
-      select e.id
-        from screening_v2.phone_engagements e
-       where e.state = 'failed'
-         and e.state_reason = 'assessment_aborted'
-         and e.session_id is not null
-         and exists (
-           select 1 from screening_v2.phone_call_events ev
-            where ev.source = 'internal'
-              and ev.provider_event_id
-                  = 'stranded:' || e.session_id::text || ':assessment.aborted'
-              and ev.engagement_id = e.id
-              and ev.applied)
-         and exists (
-           select 1 from screening_v2.assessments a
-            where a.session_id = e.session_id
-              and a.source = 'phone')
+           select 1 from screening_v2.phone_call_attempts a
+            where a.session_id = s.id
+         )
          and not exists (
-           select 1 from screening_v2.phone_engagements n
-            where n.application_link_id = e.application_link_id
-              and n.cycle_number > e.cycle_number));
-  -- (c) the zero-answer heal scan, under the same system_config gate the sweep reads. Not an index
-  -- probe that stops at the first row (every engagement completed in the last 7 days is read with its
-  -- latest assessment), so it is read only on the once-a-minute `full` probe, the sweep's own cadence
-  -- today (30 to 60 s). Without `full`, and (a) and (b) false, the key answers null: not looked at,
-  -- which the API reads as neither work nor a "no" (as 0192's ashby_profile_due).
-  if not v_stranded and not v_full then
-    v_stranded := null;
-  elsif not v_stranded then
-    begin
-      select (c.value ->> 'since')::timestamptz
-        into v_heal_since
-        from screening_v2.system_config c
-       where c.key in ('phone_zero_answer_relabel_heal');
-    exception when others then
-      v_heal_since := null;
-    end;
-    if v_heal_since is not null then
-      v_stranded := exists (
+           select 1 from screening_v2.phone_engagements e
+            where e.session_id = s.id
+              and e.terminal_at is null
+         ));
+
+    -- ── sweeps.stranded: sweep_phone_stranded_sessions (0125), its three scans ───────────────────
+    -- (a) the stranded scan;
+    v_stranded := exists (
         select e.id
           from screening_v2.phone_engagements e
-         where e.state = 'completed'
-           and e.terminal_at is not null
-           and e.terminal_at >= greatest(v_heal_since, v_now - interval '7 days')
+          join screening_v2.call_sessions s on s.id = e.session_id
+         where e.terminal_at is null
+           and e.state in ('eligible','scheduled','reconnecting')
+           and e.session_id is not null
+           and s.status in ('completed','failed','cancelled','expired')
+           and greatest(coalesce(s.ended_at, s.started_at), e.updated_at)
+               <= v_now - (v_strand_grace * interval '1 second')
+           and not exists (
+             select 1 from screening_v2.phone_appointments ap
+              where ap.engagement_id = e.id
+                and ap.source = 'candidate_voice'
+                and ap.status in ('scheduled','confirmed')
+           )
+           and not exists (
+             select 1 from screening_v2.job_queue q
+              where q.name = 'phone.assessment'
+                and q.dedup_key = 'phone.assessment:' || e.session_id::text
+                and q.status in ('pending','active','delayed')
+           ))
+      -- (b) the late completion scan (an engagement this sweep aborted whose score landed later);
+      or exists (
+        select e.id
+          from screening_v2.phone_engagements e
+         where e.state = 'failed'
+           and e.state_reason = 'assessment_aborted'
            and e.session_id is not null
            and exists (
-             select 1
-               from (select a.source, a.evidence_grade, a.evidence_answered
-                       from screening_v2.assessments a
-                      where a.session_id = e.session_id
-                      order by a.created_at desc, a.revision desc, a.id desc
-                      limit 1) l
-              where l.source = 'phone'
-                and l.evidence_grade = 'insufficient'
-                and l.evidence_answered = 0));
+             select 1 from screening_v2.phone_call_events ev
+              where ev.source = 'internal'
+                and ev.provider_event_id
+                    = 'stranded:' || e.session_id::text || ':assessment.aborted'
+                and ev.engagement_id = e.id
+                and ev.applied)
+           and exists (
+             select 1 from screening_v2.assessments a
+              where a.session_id = e.session_id
+                and a.source = 'phone')
+           and not exists (
+             select 1 from screening_v2.phone_engagements n
+              where n.application_link_id = e.application_link_id
+                and n.cycle_number > e.cycle_number));
+    -- (c) the zero-answer heal scan, under the same system_config gate the sweep reads.
+    if not v_stranded then
+      begin
+        select (c.value ->> 'since')::timestamptz
+          into v_heal_since
+          from screening_v2.system_config c
+         where c.key in ('phone_zero_answer_relabel_heal');
+      exception when others then
+        v_heal_since := null;
+      end;
+      if v_heal_since is not null then
+        v_stranded := exists (
+          select e.id
+            from screening_v2.phone_engagements e
+           where e.state = 'completed'
+             and e.terminal_at is not null
+             and e.terminal_at >= greatest(v_heal_since, v_now - interval '7 days')
+             and e.session_id is not null
+             and exists (
+               select 1
+                 from (select a.source, a.evidence_grade, a.evidence_answered
+                         from screening_v2.assessments a
+                        where a.session_id = e.session_id
+                        order by a.created_at desc, a.revision desc, a.id desc
+                        limit 1) l
+                where l.source = 'phone'
+                  and l.evidence_grade = 'insufficient'
+                  and l.evidence_answered = 0));
+      end if;
     end if;
-  end if;
 
-  -- ── sweeps.recstrand: sweep_phone_stranded_recordings (0071), its scan (without the row lock) ─
-  v_recstrand := exists (
-    select s.id
-      from screening_v2.call_sessions s
-     where s.status = 'in_progress'
-       and s.recording_egress_id is not null
-       and s.recording_object_key is null
-       and s.recording_egress_status = 'active'
-       and s.recording_deleted_at is null
-       and s.recording_revoked_at is null
-       and coalesce(s.recording_quarantined, false) = false
-       and greatest(coalesce(s.updated_at, s.started_at), s.started_at)
-           <= v_now - (v_rec_grace * interval '1 second'));
+    -- ── sweeps.recstrand: sweep_phone_stranded_recordings (0071), its scan (without the row lock) ─
+    v_recstrand := exists (
+      select s.id
+        from screening_v2.call_sessions s
+       where s.status = 'in_progress'
+         and s.recording_egress_id is not null
+         and s.recording_object_key is null
+         and s.recording_egress_status = 'active'
+         and s.recording_deleted_at is null
+         and s.recording_revoked_at is null
+         and coalesce(s.recording_quarantined, false) = false
+         and greatest(coalesce(s.updated_at, s.started_at), s.started_at)
+             <= v_now - (v_rec_grace * interval '1 second'));
+  else
+    v_dayroll := null;
+    v_sameday := null;
+    v_orphan := null;
+    v_stranded := null;
+    v_recstrand := null;
+  end if;
 
   -- ── sweeps.partialfin: finalize_phone_partial_sessions (0125), its scan (without the row lock) ─
   -- One EXISTS per arm of its status test (in_progress; expired/grace_timeout), each with the whole

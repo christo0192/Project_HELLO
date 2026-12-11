@@ -77,8 +77,9 @@ describe('0193: frame', () => {
     expect(allFiles().filter((f) => f.startsWith('0193_'))).toEqual([FILE]);
   });
 
-  it('says it is applied only when no call is live; lock_timeout 10 s first, 2 s before the indexes; one PostgREST reload, last', () => {
-    expect(SQL).toContain('APPLY ONLY WHEN NO PHONE CALL IS LIVE');
+  it('says to merge outside the calling window (migrations apply at merge); lock_timeout 10 s first, 2 s before the indexes; one PostgREST reload, last', () => {
+    expect(SQL).toContain('MERGE OUTSIDE THE CALLING WINDOW, 09:00 TO 21:00 IST.');
+    expect(SQL).toContain('fail fast under a 2 s lock timeout rather than stalling a live call for longer.');
     expect(CODE.startsWith("set local lock_timeout = '10s';")).toBe(true);
     const twoS = CODE.indexOf("set local lock_timeout = '2s';");
     expect(twoS).toBeGreaterThan(0);
@@ -287,7 +288,7 @@ describe('0193: the copies', () => {
   it('stranded recordings (grace 7200) and partial finalize (the API\'s grace), both arms', () => {
     copy('recstrand', '0071_phone_persistence_finalization.sql', 'sweep_phone_stranded_recordings',
       'from screening_v2.call_sessions s where s.status', ' order by s.updated_at asc',
-      'from screening_v2.call_sessions s where s.status', '); v_partial',
+      'from screening_v2.call_sessions s where s.status', '); else',
       [['v_grace', 'v_rec_grace'], ['p_now', 'v_now']]);
     expect(readSrc('lib/phone-screening/stores.ts')).toContain('p_grace_seconds: input.graceSeconds ?? null,');
     const src = bodyIn('0125_phone_recording_integrity.sql', 'finalize_phone_partial_sessions');
@@ -344,6 +345,17 @@ describe('0193: the TypeScript reads and knobs it mirrors', () => {
     expect(PHONE_BOUNDS.ringTimeoutSeconds!.def * 2).toBe(90);
     expect(CODE).toContain("then (v_params ->> 'phone_reconcile_min_age_seconds')::numeric end, 90), 900))::integer;");
     expect(CODE).toContain("then (v_params ->> 'phone_reconcile_lookback_seconds')::numeric end, 21600), 86400))::integer;");
+  });
+
+  it('the five long-grace sweep keys are read only on the `full` probe (null otherwise); partialfin, due, reclaim, expire and live on every probe', () => {
+    const full = PHONE.slice(PHONE.indexOf('if v_full then'), PHONE.indexOf('v_partial := exists ('));
+    for (const v of ['v_dayroll := exists', 'v_sameday := exists', 'v_orphan := exists', 'v_stranded := exists', 'v_recstrand := exists']) {
+      expect(full, v).toContain(v);
+    }
+    expect(full).toContain('else v_dayroll := null; v_sameday := null; v_orphan := null; v_stranded := null; v_recstrand := null; end if;');
+    const before = PHONE.slice(0, PHONE.indexOf('if v_full then'));
+    for (const v of ['v_due := exists', 'v_reclaim := exists', 'v_expire := exists']) expect(before, v).toContain(v);
+    expect(PHONE.slice(PHONE.indexOf('end if; v_partial := exists'))).toContain('v_live := exists');
   });
 
   it('the knobs\' defaults are the API\'s defaults', () => {

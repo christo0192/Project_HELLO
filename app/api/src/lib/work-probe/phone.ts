@@ -16,6 +16,8 @@
 /** The phone sweeps the probe reports on, as the SQL names them. */
 export const PHONE_PROBE_SWEEPS = ['dayroll', 'sameday', 'orphansess', 'stranded', 'recstrand', 'partialfin'] as const;
 export type PhoneProbeSweep = (typeof PHONE_PROBE_SWEEPS)[number];
+/** The sweeps read only on the `full` probe (0193): their work waits behind a long grace. */
+export const PHONE_FULL_PROBE_SWEEPS: readonly PhoneProbeSweep[] = ['dayroll', 'sameday', 'orphansess', 'stranded', 'recstrand'];
 
 export interface PhoneProbeAnswer {
   controlPresent: boolean;
@@ -26,9 +28,9 @@ export interface PhoneProbeAnswer {
   expiredAttemptLeases: boolean;
   appointmentsOverdue: boolean;
   /**
-   * null: not looked at on this probe. Only `stranded` can be null: its zero-answer heal scan is read
-   * only on the once-a-minute `full` probe, so without it (and its other two scans empty) the answer is
-   * "not looked at", which the phone map reads as work that waits (neither a wake nor a "no").
+   * null: not looked at on this probe. The five long-grace sweeps (`PHONE_FULL_PROBE_SWEEPS`) are read
+   * only on the once-a-minute `full` probe; on every other probe they answer "not looked at", which the
+   * phone map reads as work that waits (neither a wake nor a "no"). `partialfin` is always a boolean.
    */
   sweeps: Readonly<Record<PhoneProbeSweep, boolean | null>>;
   liveAttempts: boolean;
@@ -71,8 +73,8 @@ export function parsePhoneProbeAnswer(raw: unknown): PhoneProbeAnswer | null {
     const sweeps = {} as Record<PhoneProbeSweep, boolean | null>;
     for (const name of PHONE_PROBE_SWEEPS) {
       const value = raw.sweeps[name];
-      // null only for `stranded` (its heal scan waits for the `full` probe); a missing key never.
-      if (value === null && name === 'stranded') {
+      // null only for a full-probe sweep (not looked at on this probe); a missing key never.
+      if (value === null && PHONE_FULL_PROBE_SWEEPS.includes(name)) {
         sweeps[name] = null;
         continue;
       }

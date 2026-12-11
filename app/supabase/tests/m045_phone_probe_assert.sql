@@ -187,7 +187,9 @@ begin
       = array['dayroll', 'orphansess', 'partialfin', 'recstrand', 'sameday', 'stranded'], v::text);
   perform _pp.ok('shape: booleans and a reason only',
     (select bool_and(jsonb_typeof(x.value) = 'boolean') from jsonb_each(v - 'halt_reason' - 'sweeps') x)
-    and (select bool_and(jsonb_typeof(x.value) = 'boolean' or (x.key = 'stranded' and jsonb_typeof(x.value) = 'null')) from jsonb_each(v -> 'sweeps') x)
+    -- Without `full` the five long-grace sweeps are not looked at (null); partialfin always is.
+    and (select bool_and(case when x.key = 'partialfin' then jsonb_typeof(x.value) = 'boolean' else jsonb_typeof(x.value) = 'null' end)
+           from jsonb_each(v -> 'sweeps') x)
     and (select bool_and(jsonb_typeof(x.value) = 'boolean') from jsonb_each(_pp.probe('{"full": true}') -> 'sweeps') x)
     and jsonb_typeof(v -> 'halt_reason') in ('null', 'string'), v::text);
 
@@ -458,10 +460,14 @@ returns void language sql as $$
   select _pp.parity(p_label, array['sweeps', p_key], p_expect, p_call, p_acted, p_params)
 $$;
 create function _pp.dayroll(p_label text, p_expect boolean) returns void language sql as $$
-  select _pp.sweep(p_label, 'dayroll', p_expect, format('select screening_v2.sweep_phone_day_rolled(25, %L::timestamptz)', _pp.t()))
+  -- Read only on the once-a-minute `full` probe.
+  select _pp.sweep(p_label, 'dayroll', p_expect, format('select screening_v2.sweep_phone_day_rolled(25, %L::timestamptz)', _pp.t()),
+    $a$(r ->> 'examined')::int > 0$a$, '{"full": true}')
 $$;
 create function _pp.sameday(p_label text, p_expect boolean) returns void language sql as $$
-  select _pp.sweep(p_label, 'sameday', p_expect, format('select screening_v2.sweep_phone_same_day_retry(25, %L::timestamptz)', _pp.t()))
+  -- Read only on the once-a-minute `full` probe.
+  select _pp.sweep(p_label, 'sameday', p_expect, format('select screening_v2.sweep_phone_same_day_retry(25, %L::timestamptz)', _pp.t()),
+    $a$(r ->> 'examined')::int > 0$a$, '{"full": true}')
 $$;
 select _pp.scenario('dayroll yesterday', $s$ select _pp.chain(1, 'awaiting_retry', format('last_attempt_at = %L, no_answer_attempts = 1', _pp.ago(86400))); $s$,
   $c$ select _pp.dayroll('dayroll: last dial yesterday (IST)', true); select _pp.sameday('sameday: last dial yesterday', false); $c$);
@@ -479,7 +485,9 @@ select _pp.scenario('dayroll terminal', $s$ select _pp.chain(1, 'abandoned_no_an
 
 -- sweeps.orphansess <-> sweep_phone_orphan_sessions (the API passes no grace: 14400 s)
 create function _pp.orphan(p_label text, p_expect boolean) returns void language sql as $$
-  select _pp.sweep(p_label, 'orphansess', p_expect, format('select screening_v2.sweep_phone_orphan_sessions(25, null, %L::timestamptz)', _pp.t()))
+  -- Read only on the once-a-minute `full` probe.
+  select _pp.sweep(p_label, 'orphansess', p_expect, format('select screening_v2.sweep_phone_orphan_sessions(25, null, %L::timestamptz)', _pp.t()),
+    $a$(r ->> 'examined')::int > 0$a$, '{"full": true}')
 $$;
 select _pp.scenario('orphan old', $s$ select _pp.chain(1, 'eligible'); select _pp.session(1, 1, 'waiting', format('started_at = %L', _pp.ago(5 * 3600))); $s$,
   $c$ select _pp.orphan('orphan: a waiting session 5 h old, never dialled', true); $c$);
@@ -531,7 +539,8 @@ $$;
 select _pp.scenario('stranded old', $s$ select _pp.chain(1, 'eligible', format('updated_at = %L', _pp.ago(1800)));
   select _pp.session(1, 1, 'completed', format('ended_at = %L', _pp.ago(1800))); select _pp.bind(1, 1); $s$,
   $c$ select _pp.stranded('stranded: bound to a session that ended 30 min ago', true);
-      select _pp.ok('stranded: the stranded scan answers without `full` too', (_pp.probe() #>> '{sweeps,stranded}')::boolean, _pp.probe()::text); $c$);
+      select _pp.ok('stranded: without `full` it is not looked at (null), whatever is there',
+        jsonb_typeof(_pp.probe() #> '{sweeps,stranded}') = 'null', _pp.probe()::text); $c$);
 select _pp.scenario('stranded in grace', $s$ select _pp.chain(1, 'eligible', format('updated_at = %L', _pp.ago(300)));
   select _pp.session(1, 1, 'completed', format('ended_at = %L', _pp.ago(1800))); select _pp.bind(1, 1); $s$,
   $c$ select _pp.stranded('stranded: the engagement moved 5 min ago (grace 15 min)', false); $c$);
@@ -582,7 +591,9 @@ select _pp.scenario('stranded heal off', $s$
 
 -- sweeps.recstrand <-> sweep_phone_stranded_recordings (grace 7200 s)
 create function _pp.recstrand(p_label text, p_expect boolean) returns void language sql as $$
-  select _pp.sweep(p_label, 'recstrand', p_expect, format('select screening_v2.sweep_phone_stranded_recordings(25, null, %L::timestamptz)', _pp.t()))
+  -- Read only on the once-a-minute `full` probe.
+  select _pp.sweep(p_label, 'recstrand', p_expect, format('select screening_v2.sweep_phone_stranded_recordings(25, null, %L::timestamptz)', _pp.t()),
+    $a$(r ->> 'examined')::int > 0$a$, '{"full": true}')
 $$;
 select _pp.scenario('recstrand old', $s$ select _pp.chain(1, 'in_call');
   select _pp.session(1, 1, 'in_progress', format('recording_egress_id = %L, recording_egress_status = %L, updated_at = %L, started_at = %L', 'EG_ppone1', 'active', _pp.ago(3 * 3600), _pp.ago(4 * 3600))); $s$,
@@ -694,7 +705,7 @@ $s$, $c$
   do $d$
   declare
     before text := _pp.fp();
-    v jsonb := _pp.probe();
+    v jsonb := _pp.probe('{"full": true}');
   begin
     perform _pp.ok('writes nothing: keys true', (v ->> 'due_exists')::boolean and (v ->> 'expired_attempt_leases')::boolean
       and (v ->> 'appointments_overdue')::boolean and (v #>> '{sweeps,dayroll}')::boolean and (v #>> '{sweeps,orphansess}')::boolean
@@ -796,7 +807,8 @@ begin
       not (v ->> 'due_exists')::boolean and not (v ->> 'expired_attempt_leases')::boolean and not (v ->> 'appointments_overdue')::boolean
       and not (v ->> 'live_attempts')::boolean
       and not exists (select 1 from jsonb_each(v -> 'sweeps') x where x.value = 'true'::jsonb)
-      and jsonb_typeof(v #> '{sweeps,stranded}') = case when mode ? 'full' then 'boolean' else 'null' end, v::text);
+      and (select bool_and(jsonb_typeof(x.value) = case when mode ? 'full' or x.key = 'partialfin' then 'boolean' else 'null' end)
+             from jsonb_each(v -> 'sweeps') x), v::text);
     perform _pp.ok('cost ' || mode::text || ': no sequential scan of phone_engagements',
       pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) = pe, (pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) - pe)::text);
     perform _pp.ok('cost ' || mode::text || ': no sequential scan of phone_call_attempts',
