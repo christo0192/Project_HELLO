@@ -1,0 +1,558 @@
+/**
+ * lib/candidate-list-server.ts — the web's ONE door to the server-side Candidates list (M045 S11,
+ * design 3d, 3f, 3g and 3l).
+ *
+ * The API answers six reads while it runs with CANDIDATE_LIST_MODE=server (app/api/src/routes/
+ * candidate-list.ts, routes/dashboard.ts, the review-next route in routes/r1.ts):
+ *
+ *   GET /api/candidates/page          one page of list rows (page number to row 2,000, then keyset)
+ *   GET /api/candidates/facets        every count the Candidates page shows
+ *   GET /api/candidates/review-next   "Next not reviewed" over a list's query
+ *   GET /api/candidates/pick          the booking panel's type-ahead
+ *   GET /api/dashboard/summary        the Dashboard's numbers
+ *   GET /api/interview-rounds/review-next   "Next not reviewed" over the R1 list's query
+ *
+ * Every typed fetcher, the mapping from the page's URL to a query string, the answers' checks and
+ * the switch back to the legacy list live HERE, so a change of contract lands in one file.
+ *
+ * WHICH MODE. `/api/me` carries `serverCandidateList: true` only while the API runs the server list
+ * (never for a shared viewer); absent means legacy, which is also what every older API means. That
+ * field is the only thing the web keys on (`useServerCandidateListMode`), so the owner can switch back
+ * without a web deploy: the next `/api/me` read (tab focus, token refresh, sign-in) says so.
+ *
+ * FALLBACK (design 3l). A server-mode read that finds the route absent — 404 (switch off, or an API
+ * without the route), or the older API's "Path parameter validation failed" 400 (it reads `page` as a
+ * candidate id) — switches THIS TAB to the legacy list for the rest of its life: an open tab is never
+ * stranded by switching the API back or by a rolling deploy with mixed machines.
+ *
+ * PRIVACY. A search (`q`) goes to the API in the query string, as the built contract takes it; nothing
+ * here logs a query, an id or an answer, and nothing is stored outside memory.
+ */
+import { useSyncExternalStore } from 'react';
+import { apiClient, ApiError } from './api-client';
+import { useAuthMe } from './auth';
+import type { Candidate } from '../types';
+import {
+  applyCandidateListView,
+  buildCandidateSearch,
+  type CandidateFilters,
+  type CandidateListView,
+} from '../components/talent/candidateFilters';
+import { isReviewId } from './review-queue';
+
+/* ── Mode and fallback ────────────────────────────────────────────────── */
+
+let fellBack = false;
+const fallbackListeners = new Set<() => void>();
+
+/** True once a server read found the route absent in this tab: the legacy list from then on. */
+export function serverListFellBack(): boolean {
+  return fellBack;
+}
+
+/** Switch this tab to the legacy list (a server route answered "not here"). */
+export function fallBackToLegacyList(): void {
+  if (fellBack) return;
+  fellBack = true;
+  for (const listener of [...fallbackListeners]) listener();
+}
+
+function subscribeFallback(listener: () => void): () => void {
+  fallbackListeners.add(listener);
+  return () => fallbackListeners.delete(listener);
+}
+
+/** Tests only: a fresh tab. */
+export function resetServerListForTests(): void {
+  fellBack = false;
+  anchorStore.clear();
+  unsupportedQueries.clear();
+  unsupportedVersion += 1;
+  for (const listener of [...fallbackListeners]) listener();
+  for (const listener of [...unsupportedListeners]) listener();
+}
+
+/** Whether `/api/me` says the server list is on (and this tab has not fallen back). */
+export function serverListOn(me: { serverCandidateList?: unknown } | null | undefined): boolean {
+  return me?.serverCandidateList === true && !fellBack;
+}
+
+/**
+ * The mode for a page: true for the server-side list. Safe outside an AuthProvider (a component
+ * rendered on its own in a test): there it is false, the legacy list.
+ */
+export function useServerCandidateListMode(): boolean {
+  const me = useAuthMe();
+  const backed = useSyncExternalStore(subscribeFallback, serverListFellBack, serverListFellBack);
+  return me?.serverCandidateList === true && !backed;
+}
+
+/* ── Errors ───────────────────────────────────────────────────────────── */
+
+/** The read was cancelled by a newer one (or the page went away). Never shown. */
+export class ServerListAborted extends Error {
+  constructor() {
+    super('aborted');
+    this.name = 'ServerListAborted';
+  }
+}
+
+/** The server list is not on this machine: the tab has switched to the legacy list. Never shown. */
+export class ServerListOff extends Error {
+  constructor() {
+    super('server list off');
+    this.name = 'ServerListOff';
+  }
+}
+
+/** The answer did not have the contract's shape. */
+export class ServerListMalformed extends Error {
+  constructor(what: string) {
+    super(`malformed ${what}`);
+    this.name = 'ServerListMalformed';
+  }
+}
+
+/**
+ * 422 `unsupported_filter`: the server cannot apply a filter in this query (the rubric filter, until
+ * the server reads it). The caller shows THIS query from the legacy list; the next query asks the
+ * server again. Never shown.
+ */
+export class ServerListUnsupported extends Error {
+  constructor() {
+    super('unsupported filter');
+    this.name = 'ServerListUnsupported';
+  }
+}
+
+export const isAborted = (error: unknown): boolean => error instanceof ServerListAborted;
+/** Neither a cancellation, the switch back, nor a query the server cannot filter: something to show. */
+export const isShownError = (error: unknown): boolean =>
+  !(error instanceof ServerListAborted) && !(error instanceof ServerListOff) && !(error instanceof ServerListUnsupported);
+
+/** An older API reads `/api/candidates/page` as `/api/candidates/:id` and refuses the id. */
+const OLD_API_PATH_REFUSAL = 'Path parameter validation failed';
+
+/**
+ * One read. A request carrying search text (`q`) is a POST whose JSON body holds the same keys, so a
+ * name typed in the search box never travels in an address (the API refuses a GET with `q`); every
+ * other read is a GET with its keys in the query string.
+ */
+async function read<T>(path: string, params: URLSearchParams | null, signal: AbortSignal | undefined, forcePost = false): Promise<T> {
+  if (signal?.aborted) throw new ServerListAborted();
+  const post = forcePost || (params !== null && (params.get('q') ?? '') !== '');
+  const qs = params && !post ? params.toString() : '';
+  const url = qs ? `${path}?${qs}` : path;
+  const init: RequestInit = post
+    ? { method: 'POST', body: JSON.stringify(Object.fromEntries(params ?? [])), ...(signal ? { signal } : {}) }
+    : signal ? { signal } : {};
+  try {
+    const answer = await apiClient.request<T>(url, init);
+    if (signal?.aborted) throw new ServerListAborted();
+    return answer;
+  } catch (error) {
+    if (signal?.aborted || error instanceof ServerListAborted) throw new ServerListAborted();
+    if (error instanceof ApiError && (error.status === 404 || (error.status === 400 && error.message === OLD_API_PATH_REFUSAL))) {
+      fallBackToLegacyList();
+      throw new ServerListOff();
+    }
+    if (error instanceof ApiError && error.status === 422 && error.code === 'unsupported_filter') {
+      throw new ServerListUnsupported();
+    }
+    throw error;
+  }
+}
+
+/* ── Queries the server cannot filter (422) ───────────────────────────── */
+
+const UNSUPPORTED_MAX = 50;
+const unsupportedQueries = new Set<string>();
+const unsupportedListeners = new Set<() => void>();
+let unsupportedVersion = 0;
+
+/** Remember that the server cannot apply this filter query: the page shows it from the legacy list. */
+export function markUnsupportedListQuery(filterQuery: string): void {
+  if (unsupportedQueries.has(filterQuery)) return;
+  unsupportedQueries.add(filterQuery);
+  while (unsupportedQueries.size > UNSUPPORTED_MAX) unsupportedQueries.delete(unsupportedQueries.values().next().value as string);
+  unsupportedVersion += 1;
+  for (const listener of [...unsupportedListeners]) listener();
+}
+
+export function isUnsupportedListQuery(filterQuery: string): boolean {
+  return unsupportedQueries.has(filterQuery);
+}
+
+/** Re-renders when a query is found unsupported; true when this one is. */
+export function useUnsupportedListQuery(filterQuery: string): boolean {
+  useSyncExternalStore(
+    (listener) => {
+      unsupportedListeners.add(listener);
+      return () => unsupportedListeners.delete(listener);
+    },
+    () => unsupportedVersion,
+    () => unsupportedVersion,
+  );
+  return unsupportedQueries.has(filterQuery);
+}
+
+/* ── The page's URL, as the server takes it ───────────────────────────── */
+
+/** The list's filter keys (the page's own URL keys) the server reads. */
+export const LIST_FILTER_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q'] as const;
+/** The list's view keys. */
+export const LIST_VIEW_KEYS = ['page', 'size', 'sort', 'dir'] as const;
+const LIST_KEYS: ReadonlySet<string> = new Set<string>([...LIST_FILTER_KEYS, ...LIST_VIEW_KEYS]);
+
+/** Longest list query handed to a record page in router state (design 3d). */
+export const LIST_QUERY_MAX = 2048;
+/** Rows a page number reaches (design 3m); keyset continues from there. */
+export const LIST_OFFSET_CAP = 2000;
+/** A search counts its matches up to this many (`total_capped`, `search_capped`). */
+export const SEARCH_COUNT_CAP = 50000;
+/** The booking panel's type-ahead: fewest characters before it asks, rows it asks for. */
+export const PICK_MIN_CHARS = 3;
+export const PICK_LIMIT = 20;
+
+/** The highest page number a page size can open (`page_limit`). */
+export const pageLimitOf = (size: number): number => Math.floor(LIST_OFFSET_CAP / size);
+
+/** The filters as the server reads them: the page's canonical URL, without the view. */
+export function serverFilterParams(filters: CandidateFilters): URLSearchParams {
+  return buildCandidateSearch(filters);
+}
+
+/** The filters and the view: the page's canonical URL. */
+export function serverListParams(filters: CandidateFilters, view: CandidateListView): URLSearchParams {
+  return applyCandidateListView(buildCandidateSearch(filters), view);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A list's query as a record page may send it on: only the list's keys, each once (a repeated key is
+ * a 400), a role only when it is a UUID (any other is a 400), at most `LIST_QUERY_MAX` characters.
+ * Null when the input is not a query string or is too long. Router state is untrusted input.
+ */
+export function sanitizeListQuery(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > LIST_QUERY_MAX) return null;
+  if (value !== '' && !value.startsWith('?')) return null;
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(value);
+  } catch {
+    return null;
+  }
+  const out = new URLSearchParams();
+  for (const [key, raw] of params) {
+    if (!LIST_KEYS.has(key) || out.has(key)) continue;
+    if (key === 'role' && raw.trim() !== '' && !UUID.test(raw.trim())) continue;
+    out.set(key, raw);
+  }
+  return out.toString();
+}
+
+/** The R1 list's query as its review-next reads it (`view`, `sort`, `page`, `dry_runs`), each once. */
+export function sanitizeR1ListQuery(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > LIST_QUERY_MAX) return null;
+  if (value !== '' && !value.startsWith('?')) return null;
+  const params = new URLSearchParams(value);
+  const out = new URLSearchParams();
+  for (const key of ['view', 'sort', 'page', 'dry_runs']) {
+    const raw = params.get(key);
+    if (raw !== null && raw.length <= 32) out.set(key, raw);
+  }
+  return out.toString();
+}
+
+/** A list query as router state carries it to the record page (design 3d), or null when unusable. */
+export function listQueryForState(listSearch: string): string | null {
+  return listSearch.length <= LIST_QUERY_MAX ? listSearch : null;
+}
+
+/** The `listQuery` a record page was handed in router state, sanitized; null without one. */
+export function listQueryFrom(state: unknown): string | null {
+  const raw = (state as { listQuery?: unknown } | null)?.listQuery;
+  return raw === undefined ? null : sanitizeListQuery(raw);
+}
+
+/** The R1 list's `listQuery` a review page was handed, sanitized; null without one. */
+export function r1ListQueryFrom(state: unknown): string | null {
+  const raw = (state as { listQuery?: unknown } | null)?.listQuery;
+  return raw === undefined ? null : sanitizeR1ListQuery(raw);
+}
+
+/* ── Answers ──────────────────────────────────────────────────────────── */
+
+type Json = Record<string, unknown>;
+const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const counts = (v: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (isRecord(v)) for (const [k, n] of Object.entries(v)) if (typeof n === 'number' && Number.isFinite(n) && n > 0) out[k] = n;
+  return out;
+};
+
+export interface CandidatePageAnswer {
+  rows: Candidate[];
+  /** The page number answered; null for a keyset page. */
+  page: number | null;
+  size: number;
+  total: number;
+  /** A search matched more than 50,000 rows: `total` is that bound. */
+  total_capped: boolean;
+  has_more: boolean;
+  /** The page number reaches past row 2,000: no rows. */
+  capped: boolean;
+  page_limit: number;
+  anchor_missing: boolean;
+  facts_as_of: string | null;
+  pending_refresh: number;
+}
+
+export interface CandidateFacetsAnswer {
+  total: number;
+  status: Record<string, number>;
+  recommendation: Record<string, number>;
+  resume_review: Record<string, number>;
+  intake_type: Record<string, number>;
+  assessed_total: number;
+  assessed: number;
+  job_state: { all: number; active: number; paused: number };
+  review: { all: number; not_reviewed: number; reviewed: number };
+  visible: number;
+  arriving: { count: number; oldest_created_at: string | null };
+  phone_progress_unknown: boolean;
+  phone_searchable: boolean;
+  search_capped: boolean;
+  facts_as_of: string | null;
+  pending_refresh: number;
+}
+
+export interface CandidateReviewNextAnswer {
+  next_id: string | null;
+  others_not_reviewed: number;
+  search_capped: boolean;
+  pending_refresh: number;
+}
+
+export interface CandidatePickRow {
+  id: string;
+  name: string | null;
+  role_id: string | null;
+  status_key: string | null;
+}
+
+export interface DashboardSummaryAnswer {
+  total: number;
+  arriving: number;
+  status: Record<string, number>;
+  recommendation_distribution: { advance: number; hold: number; reject: number };
+  assessed_count: number;
+  average_score: number | null;
+  recent: Candidate[];
+  facts_as_of: string | null;
+  pending_refresh: number;
+}
+
+export interface R1ReviewNextAnswer {
+  /** False when the queue answered no counts (marks unavailable): no walk, no link. */
+  available: boolean;
+  next_id: string | null;
+  others_not_reviewed: number;
+  at_least: boolean;
+  beyond: boolean;
+}
+
+/** One list row as the table reads it: the legacy row's fields, skills always a list. */
+function rowOf(raw: Json): Candidate {
+  return { ...(raw as unknown as Candidate), skills: Array.isArray(raw.skills) ? (raw.skills as string[]) : [] };
+}
+
+function rowsOf(value: unknown, what: string): Candidate[] {
+  if (!Array.isArray(value)) throw new ServerListMalformed(what);
+  return value.filter((row): row is Json => isRecord(row) && typeof row.id === 'string').map(rowOf);
+}
+
+export function readPageAnswer(raw: unknown): CandidatePageAnswer {
+  if (!isRecord(raw)) throw new ServerListMalformed('page');
+  const size = num(raw.size);
+  return {
+    rows: rowsOf(raw.rows, 'page rows'),
+    page: typeof raw.page === 'number' ? raw.page : null,
+    size,
+    total: num(raw.total),
+    total_capped: raw.total_capped === true,
+    has_more: raw.has_more === true,
+    capped: raw.capped === true,
+    page_limit: typeof raw.page_limit === 'number' ? raw.page_limit : pageLimitOf(size || 10),
+    anchor_missing: raw.anchor_missing === true,
+    facts_as_of: str(raw.facts_as_of),
+    pending_refresh: num(raw.pending_refresh),
+  };
+}
+
+export function readFacetsAnswer(raw: unknown): CandidateFacetsAnswer {
+  if (!isRecord(raw)) throw new ServerListMalformed('facets');
+  const jobs = isRecord(raw.job_state) ? raw.job_state : {};
+  const review = isRecord(raw.review) ? raw.review : {};
+  const arriving = isRecord(raw.arriving) ? raw.arriving : {};
+  return {
+    total: num(raw.total),
+    status: counts(raw.status),
+    recommendation: counts(raw.recommendation),
+    resume_review: counts(raw.resume_review),
+    intake_type: counts(raw.intake_type),
+    assessed_total: num(raw.assessed_total),
+    assessed: num(raw.assessed),
+    job_state: { all: num(jobs.all), active: num(jobs.active), paused: num(jobs.paused) },
+    review: { all: num(review.all), not_reviewed: num(review.not_reviewed), reviewed: num(review.reviewed) },
+    visible: num(raw.visible),
+    arriving: { count: num(arriving.count), oldest_created_at: str(arriving.oldest_created_at) },
+    phone_progress_unknown: raw.phone_progress_unknown === true,
+    phone_searchable: raw.phone_searchable === true,
+    search_capped: raw.search_capped === true,
+    facts_as_of: str(raw.facts_as_of),
+    pending_refresh: num(raw.pending_refresh),
+  };
+}
+
+export function readReviewNextAnswer(raw: unknown): CandidateReviewNextAnswer {
+  if (!isRecord(raw)) throw new ServerListMalformed('review-next');
+  const next = str(raw.next_id);
+  return {
+    next_id: next !== null && isReviewId(next) ? next : null,
+    others_not_reviewed: num(raw.others_not_reviewed),
+    search_capped: raw.search_capped === true,
+    pending_refresh: num(raw.pending_refresh),
+  };
+}
+
+export function readR1ReviewNextAnswer(raw: unknown): R1ReviewNextAnswer {
+  if (!isRecord(raw)) throw new ServerListMalformed('r1 review-next');
+  const next = str(raw.next_id);
+  return {
+    available: raw.available === true,
+    next_id: next !== null && isReviewId(next) ? next : null,
+    others_not_reviewed: num(raw.others_not_reviewed),
+    at_least: raw.at_least === true,
+    beyond: raw.beyond === true,
+  };
+}
+
+export function readPickAnswer(raw: unknown): CandidatePickRow[] {
+  if (!isRecord(raw) || !Array.isArray(raw.candidates)) throw new ServerListMalformed('pick');
+  return raw.candidates
+    .filter((row): row is Json => isRecord(row) && typeof row.id === 'string')
+    .map((row) => ({ id: row.id as string, name: str(row.name), role_id: str(row.role_id), status_key: str(row.status_key) }));
+}
+
+export function readDashboardSummary(raw: unknown): DashboardSummaryAnswer {
+  if (!isRecord(raw)) throw new ServerListMalformed('dashboard summary');
+  const dist = isRecord(raw.recommendation_distribution) ? raw.recommendation_distribution : {};
+  return {
+    total: num(raw.total),
+    arriving: num(raw.arriving),
+    status: counts(raw.status),
+    recommendation_distribution: { advance: num(dist.advance), hold: num(dist.hold), reject: num(dist.reject) },
+    assessed_count: num(raw.assessed_count),
+    average_score: typeof raw.average_score === 'number' && Number.isFinite(raw.average_score) ? raw.average_score : null,
+    recent: rowsOf(raw.recent ?? [], 'recent rows'),
+    facts_as_of: str(raw.facts_as_of),
+    pending_refresh: num(raw.pending_refresh),
+  };
+}
+
+/* ── Fetchers ─────────────────────────────────────────────────────────── */
+
+/** One page of list rows. `after` continues past row 2,000 from that candidate (keyset). */
+export async function fetchCandidatePage(
+  params: URLSearchParams,
+  anchor: { after?: string | null } = {},
+  signal?: AbortSignal,
+): Promise<CandidatePageAnswer> {
+  const query = new URLSearchParams(params);
+  if (anchor.after) {
+    // A keyset page is read from the anchor, not by its number.
+    query.delete('page');
+    query.set('after', anchor.after);
+  }
+  return readPageAnswer(await read<unknown>('/api/candidates/page', query, signal));
+}
+
+/** Every count the Candidates page shows, for these filters. */
+export async function fetchCandidateFacets(params: URLSearchParams, signal?: AbortSignal): Promise<CandidateFacetsAnswer> {
+  const query = new URLSearchParams(params);
+  for (const key of LIST_VIEW_KEYS) query.delete(key);
+  return readFacetsAnswer(await read<unknown>('/api/candidates/facets', query, signal));
+}
+
+/** "Next not reviewed" after `currentId` in the list a query names (sanitized). */
+export async function fetchCandidateReviewNext(listQuery: string, currentId: string, signal?: AbortSignal): Promise<CandidateReviewNextAnswer> {
+  const query = new URLSearchParams(sanitizeListQuery(listQuery.startsWith('?') || listQuery === '' ? listQuery : `?${listQuery}`) ?? '');
+  query.set('current', currentId);
+  return readReviewNextAnswer(await read<unknown>('/api/candidates/review-next', query, signal));
+}
+
+/** "Next not reviewed" on the R1 review page, from the R1 list's query (sanitized). */
+export async function fetchR1ReviewNext(listQuery: string, roundId: string, signal?: AbortSignal): Promise<R1ReviewNextAnswer> {
+  const query = new URLSearchParams(sanitizeR1ListQuery(listQuery.startsWith('?') || listQuery === '' ? listQuery : `?${listQuery}`) ?? '');
+  query.set('current', roundId);
+  return readR1ReviewNextAnswer(await read<unknown>('/api/interview-rounds/review-next', query, signal));
+}
+
+/**
+ * Whether the picker asks the server for this text: its longest word holds at least
+ * `PICK_MIN_CHARS` characters (the server's own rule; a shorter query is not sent).
+ */
+export function pickable(q: string): boolean {
+  return q.trim().split(/\s+/).some((word) => Array.from(word).length >= PICK_MIN_CHARS);
+}
+
+/** The booking panel's type-ahead (the caller checks `pickable`). Always a POST: the text is a name. */
+export async function fetchCandidatePick(q: string, signal?: AbortSignal, limit: number = PICK_LIMIT): Promise<CandidatePickRow[]> {
+  const query = new URLSearchParams({ q, limit: String(limit) });
+  return readPickAnswer(await read<unknown>('/api/candidates/pick', query, signal, true));
+}
+
+/** The Dashboard's numbers in one answer. */
+export async function fetchDashboardSummary(signal?: AbortSignal): Promise<DashboardSummaryAnswer> {
+  return readDashboardSummary(await read<unknown>('/api/dashboard/summary', null, signal));
+}
+
+/* ── Keyset anchors (past row 2,000) ──────────────────────────────────── */
+
+/**
+ * Page n past the page-number limit is read `after` the last row of page n - 1, so each page past the
+ * limit is reached from the one before it. The last id of every page read is kept here, in memory
+ * only, per signed-in user and list (filters, size, sort): Back from a candidate returns to a keyset
+ * page without walking again. A reload forgets them; the page then opens at the last numbered page.
+ */
+const ANCHOR_LISTS_MAX = 20;
+const anchorStore = new Map<string, Map<number, string>>();
+
+function anchorsFor(listKey: string): Map<number, string> {
+  let anchors = anchorStore.get(listKey);
+  if (!anchors) {
+    anchors = new Map();
+    anchorStore.set(listKey, anchors);
+    while (anchorStore.size > ANCHOR_LISTS_MAX) anchorStore.delete(anchorStore.keys().next().value as string);
+  }
+  return anchors;
+}
+
+/** The candidate id page `page` is read after, or null when that page is not reachable from here. */
+export function anchorFor(listKey: string, page: number): string | null {
+  return anchorStore.get(listKey)?.get(page) ?? null;
+}
+
+/** Remember the last row of `page`, so page + 1 can be read after it. */
+export function rememberAnchor(listKey: string, page: number, lastId: string): void {
+  anchorsFor(listKey).set(page + 1, lastId);
+}
+
+/** Forget a list's anchors (an anchor was missing: the rows moved). */
+export function forgetAnchors(listKey: string): void {
+  anchorStore.delete(listKey);
+}
