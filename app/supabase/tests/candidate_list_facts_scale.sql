@@ -1,4 +1,4 @@
--- 0188 (M045 S9): the Candidates list read model at 300,000 candidates (design 3k), MEASURED, never
+-- 0188 and 0189 (M045 S9): the Candidates list read model at 300,000 candidates (design 3k), MEASURED, never
 -- on production.
 --
 -- NOT part of the CI chain (it seeds 300,000 candidates and about 1 M source rows and takes
@@ -131,7 +131,7 @@ $$;
 
 select pg_temp.measure('cube rebuild over 300,000 facts', 'select screening_v2.candidate_list_cube_rebuild()', 3000);
 select pg_temp.measure('facets from the cube (status counts)',
-  'select status_key, sum(n) from screening_v2.candidate_list_cube group by status_key', 30);
+  'select status_key, sum(n) from screening_v2.candidate_list_cube_totals group by status_key', 30);
 select pg_temp.measure('page 1, default order',
   'select candidate_id from screening_v2.candidate_list_facts order by in_flight_shell, created_at desc, candidate_id limit 10', 20);
 select pg_temp.measure('page 200, default order',

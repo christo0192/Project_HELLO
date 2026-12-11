@@ -1,4 +1,4 @@
--- 0188 (M045 S9): the Candidates list read model, run for real.
+-- 0188 and 0189 (M045 S9): the Candidates list read model, run for real.
 --
 -- Executed by scripts/test-candidate-list-facts.sh inside scripts/supabase-test.sh's local Supabase
 -- stack, against the complete schema (every migration applied; never stubs). Everything runs in ONE
@@ -11,14 +11,17 @@
 --      pinned search_path and no EXECUTE for anyone; the RPCs are service_role only.
 --   F2 the backfill marks every existing candidate, once.
 --   F3 each source table marks the right candidate on insert, on a change to a column the list
---      reads and on delete; a change to any other column marks nothing; a candidate that already
---      holds an unclaimed mark gets no second one.
+--      reads and on delete; a change to any other column (and an attempt's call-state step) marks
+--      nothing; a candidate that already holds an unclaimed mark gets no second one; the review marks
+--      carry no trigger at all (0171), their writer marks in the API.
 --   F4 a failing mark cannot fail the source write (it warns instead).
---   F5 claim, apply, release: stamps at claim time, the lease, a mark added during a refresh
---      survives it, an older claim never overwrites a newer one, a missing candidate is dropped.
+--   F5 claim, apply, release: stamps at claim time and the stored stamp, the lease, one live claim
+--      per candidate, a mark added during a refresh survives it, an older claim never overwrites a
+--      newer one, an apply writes only what changed, a release backs off (newer marks go first), a
+--      missing candidate is dropped.
 --   F6 a burst of 1,000 marks drains in bounded batches.
---   F7 the cube equals a GROUP BY over the facts after inserts, updates and a cascade delete; the
---      rebuild repairs a corrupted cube and answers 0 on a consistent one.
+--   F7 the cube deltas sum to a GROUP BY over the facts after inserts, updates and a cascade
+--      delete; the rebuild answers 0 on a consistent cube, repairs a corrupted one and compacts.
 --   F8 the drift check: zero on a consistent fixture; it finds a change made with the trigger off, a
 --      missing facts row and an old facts_version, and continues by cursor.
 --   F9 health counts; the search fold function and indexes exist.
@@ -117,7 +120,7 @@ create function _clf_tests.cube_diff() returns integer language sql as $$
   have as (
     select owner_id, role_id, ashby_job_mapping_id, status_key, status_key_viewer, latest_recommendation,
            resume_review, intake_type, review_state, assessed, in_flight_shell, decision_blocked, n, score_sum
-      from screening_v2.candidate_list_cube)
+      from screening_v2.candidate_list_cube_totals)
   select (select count(*) from (select * from want except select * from have) a)::integer
        + (select count(*) from (select * from have except select * from want) b)::integer
 $$;
@@ -160,7 +163,7 @@ begin
   foreach f in array array[
     'candidate_list_mark_dirty(uuid[])', 'candidate_list_mark_all_dirty()', 'candidate_list_source_stamps(uuid[])',
     'candidate_list_claim_dirty(integer, integer, uuid)',
-    'candidate_list_apply(uuid, timestamptz, smallint, jsonb, uuid[])', 'candidate_list_release(uuid)',
+    'candidate_list_apply(uuid, timestamptz, smallint, jsonb, uuid[], uuid[])', 'candidate_list_release(uuid, uuid[])',
     'candidate_list_dirty_count(uuid)', 'candidate_list_drift(uuid, integer, smallint)',
     'candidate_list_cube_rebuild()', 'candidate_list_facts_health(smallint)', 'fold_search_text(text)'] loop
     perform _clf_tests.assert('F1 service_role may execute ' || f,
@@ -173,6 +176,28 @@ begin
       (select proconfig is not null and exists (select 1 from unnest(proconfig) c where c like 'search_path=%')
          from pg_proc where oid = ('screening_v2.' || f)::regprocedure));
   end loop;
+
+  -- The totals view: invoker's rights, readable by the service role only.
+  perform _clf_tests.assert('F1 the cube totals view runs with the reader''s rights',
+    (select coalesce(reloptions, '{}') @> array['security_invoker=true'] from pg_class
+      where oid = 'screening_v2.candidate_list_cube_totals'::regclass));
+  perform _clf_tests.assert('F1 service_role may read the cube totals',
+    has_table_privilege('service_role', 'screening_v2.candidate_list_cube_totals', 'select'));
+  foreach r in array array['anon', 'authenticated'] loop
+    perform _clf_tests.assert('F1 ' || r || ' has nothing on the cube totals',
+      not has_table_privilege(r, 'screening_v2.candidate_list_cube_totals', 'select, insert, update, delete'));
+  end loop;
+  -- A timestamp prints the same in every session, so a stamp does not depend on who asks.
+  perform _clf_tests.assert('F1 the stamp function pins timezone and datestyle',
+    (select proconfig @> array['TimeZone=UTC', 'DateStyle=ISO, YMD'] or proconfig @> array['timezone=UTC', 'datestyle=ISO, YMD']
+       from pg_proc where oid = 'screening_v2.candidate_list_source_stamps(uuid[])'::regprocedure),
+    (select proconfig::text from pg_proc where oid = 'screening_v2.candidate_list_source_stamps(uuid[])'::regprocedure));
+  -- 0171: nothing stands in the way of writing or erasing a review mark; 0188 adds no trigger there.
+  perform _clf_tests.assert('F1 the review marks carry no trigger',
+    not exists (select 1 from pg_trigger where tgrelid = 'screening_v2.phone_review_marks'::regclass and not tgisinternal));
+  perform _clf_tests.assert('F1 the facts key cascades from candidates',
+    exists (select 1 from pg_constraint where conname = 'fk_candidate_list_facts_candidate'
+             and conrelid = 'screening_v2.candidate_list_facts'::regclass and confdeltype = 'c'));
 end;
 $$;
 
@@ -304,6 +329,18 @@ begin
   perform _clf_tests.drain();
   update screening_v2.phone_call_attempts set lease_expires_at = now() + interval '1 minute' where id = t1;
   perform _clf_tests.assert('F3 attempts: a lease renewal marks nothing', _clf_tests.marks(c1) = 0);
+  update screening_v2.phone_call_attempts set state = 'ringing' where id = t1;
+  perform _clf_tests.assert('F3 attempts: a call-state step that cannot change a dial fact marks nothing', _clf_tests.marks(c1) = 0);
+  -- 0055 stamps answered_at when the call is answered: that can change a dial fact, so it marks.
+  update screening_v2.phone_call_attempts set state = 'human' where id = t1;
+  perform _clf_tests.assert('F3 attempts: answered marks', _clf_tests.marks(c1) = 1);
+  perform _clf_tests.drain();
+  update screening_v2.phone_call_attempts set state = 'ended' where id = t1;
+  update screening_v2.phone_call_attempts set answered_at = answered_at + interval '1 second' where id = t1;
+  perform _clf_tests.assert('F3 attempts: ending an answered call, or moving answered_at, marks nothing', _clf_tests.marks(c1) = 0);
+  update screening_v2.phone_call_attempts set state = 'abandoned' where id = t1;
+  perform _clf_tests.assert('F3 attempts: becoming abandoned marks', _clf_tests.marks(c1) = 1);
+  perform _clf_tests.drain();
   update screening_v2.phone_call_attempts set outcome_class = 'no_answer' where id = t1;
   perform _clf_tests.assert('F3 attempts: the outcome marks', _clf_tests.marks(c1) = 1);
   perform _clf_tests.drain();
@@ -311,18 +348,11 @@ begin
   perform _clf_tests.assert('F3 attempts: a delete marks', _clf_tests.marks(c1) = 1);
   perform _clf_tests.drain();
 
-  -- phone_review_marks: the mark's candidate and the session's candidate.
+  -- phone_review_marks: NO trigger (0171); the API marks the candidate at the write site.
   insert into screening_v2.phone_review_marks (session_id, candidate_id, reviewed_by) values (s1, c1, m1);
-  perform _clf_tests.assert('F3 review marks: an insert marks', _clf_tests.marks(c1) = 1);
-  perform _clf_tests.drain();
+  perform _clf_tests.assert('F3 review marks: an insert marks nothing in the database', _clf_tests.marks(c1) = 0);
   delete from screening_v2.phone_review_marks where session_id = s1;
-  perform _clf_tests.assert('F3 review marks: a delete marks', _clf_tests.marks(c1) = 1);
-  perform _clf_tests.drain();
-  insert into screening_v2.phone_review_marks (session_id, candidate_id, reviewed_by) values (s1, c2, m1);
-  perform _clf_tests.assert('F3 review marks: the session''s candidate is marked too',
-    _clf_tests.marks(c1) = 1 and _clf_tests.marks(c2) = 1);
-  delete from screening_v2.phone_review_marks where session_id = s1;
-  perform _clf_tests.drain();
+  perform _clf_tests.assert('F3 review marks: a delete marks nothing in the database', _clf_tests.marks(c1) = 0);
 
   -- assessments delete; a session delete cascades to its assessments, which mark.
   delete from screening_v2.assessments where id = a1;
@@ -360,8 +390,10 @@ declare
   c uuid := _clf_tests.id(6);
   v1 jsonb;
   v2 jsonb;
+  v3 jsonb;
   r jsonb;
   stamp_before text;
+  stored_at timestamptz;
 begin
   perform screening_v2.candidate_list_mark_dirty(array[c]);
   v1 := screening_v2.candidate_list_claim_dirty(10, 60, null);
@@ -371,41 +403,88 @@ begin
   stamp_before := (select s.source_stamp from screening_v2.candidate_list_source_stamps(array[c]) s);
   perform _clf_tests.assert('F5 the stamp is the source stamp at claim time',
     (select x->>'source_stamp' from jsonb_array_elements(v1->'candidates') x where x->>'candidate_id' = c::text) = stamp_before);
+  perform _clf_tests.assert('F5 the claim answers the stored stamp and version too',
+    (select x->>'stored_stamp' = f.source_stamp and (x->>'stored_version')::int = f.facts_version
+       from jsonb_array_elements(v1->'candidates') x, screening_v2.candidate_list_facts f
+      where x->>'candidate_id' = c::text and f.candidate_id = c));
   perform _clf_tests.assert('F5 a claimed mark is not claimed twice while its lease runs',
     screening_v2.candidate_list_claim_dirty(10, 60, null)->>'token' is null);
 
-  -- A change while the batch runs: a new mark, which the apply must leave.
+  -- A change while the batch runs: a new mark, which the apply must leave, and which no other claim
+  -- may take while this claim's lease runs (one live claim per candidate).
   update screening_v2.candidates set status = 'advanced' where id = c;
   perform _clf_tests.assert('F5 a change during a refresh adds a mark beside the claimed one', _clf_tests.marks(c) = 2);
+  perform _clf_tests.assert('F5 a candidate under a live claim is not claimed again',
+    screening_v2.candidate_list_claim_dirty(10, 60, null)->>'token' is null);
   r := screening_v2.candidate_list_apply((v1->>'token')::uuid, (v1->>'claimed_at')::timestamptz, 1::smallint,
-         jsonb_build_array(_clf_tests.fact(c, stamp_before, 'phone_failed')), '{}');
+         jsonb_build_array(_clf_tests.fact(c, stamp_before, 'phone_failed')), '{}', '{}');
   perform _clf_tests.assert('F5 the apply writes the row and clears only its own mark',
-    (r->>'written')::int = 1 and (r->>'marks_cleared')::int = 1 and _clf_tests.marks(c) = 1);
+    (r->>'written')::int = 1 and (r->>'marks_cleared')::int = 1 and _clf_tests.marks(c) = 1, r::text);
 
   -- The newer claim applies; then a late apply of an OLDER claim must not overwrite it.
   v2 := screening_v2.candidate_list_claim_dirty(10, 60, null);
   r := screening_v2.candidate_list_apply((v2->>'token')::uuid, (v2->>'claimed_at')::timestamptz, 1::smallint,
-         jsonb_build_array(_clf_tests.fact(c, md5('newer'), 'advanced')), '{}');
+         jsonb_build_array(_clf_tests.fact(c, md5('newer'), 'advanced')), '{}', '{}');
   r := screening_v2.candidate_list_apply((v1->>'token')::uuid, (v1->>'claimed_at')::timestamptz, 1::smallint,
-         jsonb_build_array(_clf_tests.fact(c, md5('older'), 'queued')), '{}');
+         jsonb_build_array(_clf_tests.fact(c, md5('older'), 'queued')), '{}', '{}');
   perform _clf_tests.assert('F5 an older claim never overwrites a newer one',
     (r->>'written')::int = 0
     and (select status_key from screening_v2.candidate_list_facts where candidate_id = c) = 'advanced');
 
-  -- Release: the marks are claimable at once.
+  -- Writes only on change: the same facts, stamp and version again write nothing.
+  stored_at := (select refreshed_at from screening_v2.candidate_list_facts where candidate_id = c);
+  perform screening_v2.candidate_list_mark_dirty(array[c]);
+  v3 := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  r := screening_v2.candidate_list_apply((v3->>'token')::uuid, (v3->>'claimed_at')::timestamptz, 1::smallint,
+         jsonb_build_array(_clf_tests.fact(c, md5('newer'), 'advanced')), '{}', '{}');
+  perform _clf_tests.assert('F5 an unchanged row is not written, and its mark is cleared',
+    (r->>'written')::int = 0 and (r->>'marks_cleared')::int = 1 and _clf_tests.marks(c) = 0
+    and (select refreshed_at from screening_v2.candidate_list_facts where candidate_id = c) = stored_at, r::text);
+  -- An unchanged candidate (stamp not moved) is cleared without a row.
+  perform screening_v2.candidate_list_mark_dirty(array[c]);
+  v3 := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  r := screening_v2.candidate_list_apply((v3->>'token')::uuid, (v3->>'claimed_at')::timestamptz, 1::smallint,
+         '[]'::jsonb, '{}', array[c]);
+  perform _clf_tests.assert('F5 p_unchanged clears the marks and writes nothing',
+    (r->>'written')::int = 0 and (r->>'marks_cleared')::int = 1 and _clf_tests.marks(c) = 0, r::text);
+
+  -- Release backs off: not claimable at once, newer marks go first, the delay doubles.
   perform screening_v2.candidate_list_mark_dirty(array[c]);
   v1 := screening_v2.candidate_list_claim_dirty(10, 60, null);
   perform _clf_tests.assert('F5 a release frees the claim', screening_v2.candidate_list_release((v1->>'token')::uuid) = 1);
+  perform _clf_tests.assert('F5 a released mark backs off about 5 s',
+    (select failures = 1 and retry_at between clock_timestamp() + interval '3 seconds' and clock_timestamp() + interval '6 seconds'
+       from screening_v2.candidate_list_dirty where candidate_id = c));
+  perform _clf_tests.assert('F5 a backed-off mark is not claimed',
+    screening_v2.candidate_list_claim_dirty(10, 60, null)->>'token' is null);
+  perform screening_v2.candidate_list_mark_dirty(array[_clf_tests.id(12)]);
   v2 := screening_v2.candidate_list_claim_dirty(10, 60, null);
-  perform _clf_tests.assert('F5 the released mark is claimed again', v2->>'token' is not null);
+  perform _clf_tests.assert('F5 a newer mark goes first while the failed one waits',
+    jsonb_array_length(v2->'candidates') = 1 and v2->'candidates'->0->>'candidate_id' = _clf_tests.id(12)::text);
+  perform screening_v2.candidate_list_apply((v2->>'token')::uuid, (v2->>'claimed_at')::timestamptz, 1::smallint,
+    '[]'::jsonb, '{}', array[_clf_tests.id(12)]);
+  update screening_v2.candidate_list_dirty set retry_at = clock_timestamp() - interval '1 second' where candidate_id = c;
+  v1 := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  perform _clf_tests.assert('F5 after the back-off the mark is claimed again', v1->>'token' is not null);
+  perform screening_v2.candidate_list_release((v1->>'token')::uuid, array[c]);
+  perform _clf_tests.assert('F5 a second failure doubles the back-off',
+    (select failures = 2 and retry_at between clock_timestamp() + interval '8 seconds' and clock_timestamp() + interval '11 seconds'
+       from screening_v2.candidate_list_dirty where candidate_id = c));
+  update screening_v2.candidate_list_dirty set retry_at = null where candidate_id = c;
 
   -- A lease that ran out is claimable again (crash recovery).
-  update screening_v2.candidate_list_dirty set claimed_until = now() - interval '1 second' where claim_token = (v2->>'token')::uuid;
+  v2 := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  update screening_v2.candidate_list_dirty set claimed_until = clock_timestamp() - interval '1 second' where claim_token = (v2->>'token')::uuid;
   v1 := screening_v2.candidate_list_claim_dirty(10, 60, null);
   perform _clf_tests.assert('F5 an expired lease is claimed again', v1->>'token' is not null);
   perform screening_v2.candidate_list_apply((v1->>'token')::uuid, (v1->>'claimed_at')::timestamptz, 1::smallint,
-    jsonb_build_array(_clf_tests.fact(c, (select s.source_stamp from screening_v2.candidate_list_source_stamps(array[c]) s))), '{}');
+    jsonb_build_array(_clf_tests.fact(c, (select s.source_stamp from screening_v2.candidate_list_source_stamps(array[c]) s))), '{}', '{}');
   perform _clf_tests.assert('F5 the stale claim''s marks went with the new claim', _clf_tests.marks(c) = 0);
+  r := screening_v2.candidate_list_apply((v2->>'token')::uuid, (v2->>'claimed_at')::timestamptz, 1::smallint,
+         jsonb_build_array(_clf_tests.fact(c, md5('stale'), 'rejected')), '{}', '{}');
+  perform _clf_tests.assert('F5 the expired claim, applying late, writes nothing (it no longer holds a mark)',
+    (r->>'written')::int = 0
+    and (select status_key from screening_v2.candidate_list_facts where candidate_id = c) = 'queued');
 
   -- A candidate that is gone: its mark is claimed with a null stamp, and the apply drops it.
   perform screening_v2.candidate_list_mark_dirty(array[_clf_tests.id(999)]);
@@ -414,7 +493,7 @@ begin
     (select x->>'source_stamp' is null from jsonb_array_elements(v1->'candidates') x
       where x->>'candidate_id' = _clf_tests.id(999)::text));
   r := screening_v2.candidate_list_apply((v1->>'token')::uuid, (v1->>'claimed_at')::timestamptz, 1::smallint,
-         jsonb_build_array(_clf_tests.fact(_clf_tests.id(999), md5('x'))), array[_clf_tests.id(999)]);
+         jsonb_build_array(_clf_tests.fact(_clf_tests.id(999), md5('x'))), array[_clf_tests.id(999)], '{}');
   perform _clf_tests.assert('F5 no facts row is written for a gone candidate, and its mark is cleared',
     (r->>'written')::int = 0 and _clf_tests.marks(_clf_tests.id(999)) = 0
     and not exists (select 1 from screening_v2.candidate_list_facts where candidate_id = _clf_tests.id(999)));
@@ -429,6 +508,7 @@ begin
   perform _clf_tests.assert('F5 a scoped claim takes only that owner''s candidates',
     jsonb_array_length(v1->'candidates') = 1 and v1->'candidates'->0->>'candidate_id' = _clf_tests.id(7)::text);
   perform screening_v2.candidate_list_release((v1->>'token')::uuid);
+  update screening_v2.candidate_list_dirty set retry_at = null;
   perform _clf_tests.drain();
 
   -- Argument guards.
@@ -489,9 +569,12 @@ begin
   delete from screening_v2.candidates where id in (_clf_tests.id(10002), _clf_tests.id(10003));
   perform _clf_tests.assert('F7 a candidate''s cascade delete leaves the cube equal', _clf_tests.cube_diff() = 0);
   perform _clf_tests.assert('F7 the rebuild of a consistent cube fixes nothing', screening_v2.candidate_list_cube_rebuild() = 0);
-  update screening_v2.candidate_list_cube set n = n + 5 where status_key = 'queued';
+  insert into screening_v2.candidate_list_cube (status_key, status_key_viewer, assessed, in_flight_shell, decision_blocked, n)
+  values ('queued', 'queued', false, false, false, 5);
   perform _clf_tests.assert('F7 a corrupted cube differs', _clf_tests.cube_diff() > 0);
   perform _clf_tests.assert('F7 the rebuild repairs it', screening_v2.candidate_list_cube_rebuild() > 0 and _clf_tests.cube_diff() = 0);
+  perform _clf_tests.assert('F7 the rebuild compacts the deltas to one row per combination',
+    (select count(*) from screening_v2.candidate_list_cube) = (select count(*) from screening_v2.candidate_list_cube_totals));
   perform _clf_tests.drain();
 end;
 $$;
@@ -580,6 +663,7 @@ do $$
 begin
   perform _clf_tests.raises_as('anon', 'F10 anon cannot read the facts', 'select 1 from screening_v2.candidate_list_facts', '42501');
   perform _clf_tests.raises_as('authenticated', 'F10 authenticated cannot read the cube', 'select 1 from screening_v2.candidate_list_cube', '42501');
+  perform _clf_tests.raises_as('anon', 'F10 anon cannot read the cube totals', 'select 1 from screening_v2.candidate_list_cube_totals', '42501');
   perform _clf_tests.raises_as('authenticated', 'F10 authenticated cannot claim',
     'select screening_v2.candidate_list_claim_dirty(1, 60, null)', '42501');
   perform _clf_tests.raises_as('service_role', 'F10 service_role cannot write the facts directly',
