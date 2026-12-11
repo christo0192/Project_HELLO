@@ -99,13 +99,58 @@ def test_runtime_image_has_no_pytorch() -> None:
     assert "requirements-export" not in runtime_stage and "COPY --from=voice-export /opt/voice/ /app/models/" in runtime_stage
 
 
+REQUIREMENT_FILES = ("requirements.txt", "requirements-test.txt", "requirements-export.txt", "requirements-export-torch.txt")
+
+
+def _requirements(name: str) -> list[str]:
+    """Logical requirement lines (continuations joined), comments and ``-r`` includes left out."""
+    out: list[str] = []
+    joined = ""
+    for raw in (ROOT / name).read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not joined and (not line or line.startswith("#") or line.startswith("-r ")):
+            continue
+        joined += " " + line.rstrip("\\").strip()
+        if not line.endswith("\\"):
+            out.append(joined.strip())
+            joined = ""
+    return out
+
+
 def test_requirements_are_exactly_pinned() -> None:
-    for name in ("requirements.txt", "requirements-test.txt", "requirements-export.txt"):
-        for line in (ROOT / name).read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or line.startswith("-r "):
-                continue
-            assert "==" in line, f"{name}: {line} is not pinned"
+    for name in REQUIREMENT_FILES:
+        for req in _requirements(name):
+            assert "==" in req.split()[0], f"{name}: {req} is not pinned"
+
+
+def test_requirements_are_hash_pinned_and_installed_with_require_hashes() -> None:
+    """Task B4 (LOW, supply chain): every requirement carries sha256 hashes, every install of them runs
+    with --require-hashes, the PyTorch index is only ever an --index-url for the two torch builds, and
+    every base image is pinned by digest."""
+    import re
+
+    for name in REQUIREMENT_FILES:
+        reqs = _requirements(name)
+        assert reqs, name
+        for req in reqs:
+            hashes = re.findall(r"--hash=sha256:([0-9a-f]+)", req)
+            assert hashes and all(len(h) == 64 for h in hashes), f"{name}: {req.split()[0]} has no sha256 hash"
+    torch = [r.split()[0] for r in _requirements("requirements-export-torch.txt")]
+    assert sorted(t.split("==")[0] for t in torch) == ["torch", "torchaudio"]
+    assert not any(r.split()[0].startswith(("torch==", "torchaudio==")) for r in _requirements("requirements-export.txt"))
+    workflow = (ROOT.parent.parent / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
+    watcher_job = workflow.split("\n  r1-watch:\n", 1)[1].split("\n  quality:\n", 1)[0]
+    docker = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    for text in (docker, watcher_job):
+        assert "--extra-index-url" not in text
+        installs = [line for line in text.splitlines() if "pip install" in line and "-r " in line and not line.lstrip().startswith("#")]
+        assert installs and all("--require-hashes" in line for line in installs), installs
+        for line in installs:
+            if "download.pytorch.org" in line:
+                assert "--index-url https://download.pytorch.org/whl/cpu" in line and "--no-deps" in line
+                assert line.rstrip(" \\").endswith("requirements-export-torch.txt")
+    froms = [line for line in docker.splitlines() if line.startswith("FROM ")]
+    assert len(froms) == 3 and all(re.match(r"FROM python:3\.12-slim-bookworm@sha256:[0-9a-f]{64} AS ", f) for f in froms), froms
 
 
 def test_score_tool() -> None:
@@ -212,3 +257,15 @@ def test_replay_runs_an_evaluation_folder_with_a_vision_ai_configuration(tmp_pat
     # the saved frames are the fake codec's blank pictures: the fake vision AI sees no face at all
     assert summary["vlm_calls"] >= 10 and summary["vlm_parse_errors"] == 0
     assert [(r["rule_id"], r["engine"]) for r in rows] == [("face_absent", "vlm")]
+
+
+def test_the_deploy_gate_asks_the_api_and_checks_ready_on_every_machine() -> None:
+    """Task B4 (LOW): the "nothing running" gate asks the API's /live (the machine list is a
+    check-then-act race), and after the deploy every machine must answer /v1/ready with this build."""
+    wf = (ROOT.parent.parent / ".github" / "workflows" / "deploy-r1-watch.yml").read_text(encoding="utf-8")
+    assert "/api/internal/r1/integrity/v1/live" in wf and 'select(.state == "started")' not in wf
+    assert "/v1/ready" in wf and "fly-force-instance-id: $id" in wf and 'build="${GITHUB_SHA::12}"' in wf
+    assert "R1_WATCH_BUILD=${GITHUB_SHA::12}" in wf
+    for secret in ("FLY_API_TOKEN_R1_WATCH", "R1_INTEGRITY_SERVICE_SECRET", "R1_WATCH_INBOUND_SECRET"):
+        assert f"secrets.{secret}" in wf
+    assert 'echo "$SERVICE_SECRET' not in wf and 'echo "$INBOUND_SECRET' not in wf

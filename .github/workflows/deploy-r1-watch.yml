@@ -7,15 +7,19 @@ name: Deploy R1 watcher (Fly)
 #    exist until the owner creates it, and a deploy while it watches a live call would move that
 #    call to the other machine, so it is never deployed as a side effect of a merge.
 #  - It does nothing until the owner has done the one-time setup in app/r1-watch/README.md:
-#    `fly apps create project-hello-r1-watch`, the app's secrets, and the repository secret
-#    FLY_API_TOKEN_R1_WATCH (a `fly tokens create deploy -a project-hello-r1-watch` token). Without
-#    the token the first step fails closed with that message; without the app, `flyctl status`
-#    fails before any deploy.
+#    `fly apps create project-hello-r1-watch`, the app's secrets, and the repository secrets
+#    FLY_API_TOKEN_R1_WATCH (a `fly tokens create deploy -a project-hello-r1-watch` token),
+#    R1_INTEGRITY_SERVICE_SECRET (to ask the API's /live) and R1_WATCH_INBOUND_SECRET (to ask each
+#    machine's /v1/ready). Without them the first step fails closed with that message; without the
+#    app, `flyctl status` fails before any deploy.
 #
-# Gates, in order: main only; the operator types the app name; the deploy token exists; the
-# commit's Quality check is green; no watcher machine is running (a running machine may be
-# watching a call: the watcher exits on its own after 10 idle minutes), unless the operator
-# explicitly allows it. Then deploy, then GET /healthz must answer "ok".
+# Gates, in order: main only; the operator types the app name; the token and both secrets exist;
+# the commit's Quality check is green; the API's GET /live lists no booking (none due within 10
+# minutes, none in a call; a 404 means the API switch is off, so nothing can be live), unless the
+# operator explicitly allows it. Asking the API, not the machine list (task B4): a running machine
+# may be idle, a stopped one may be woken by a booking a second later, and only the API knows
+# which calls are due. Then deploy, then GET /healthz must answer "ok" and every machine's
+# GET /v1/ready must answer ready with this commit's build id.
 #
 # Security: contents read and checks read only. The token is a step env for flyctl, never echoed.
 # Actions are pinned to the same full commit SHAs deploy-fly.yml uses.
@@ -28,7 +32,7 @@ on:
         required: true
         type: string
       allow_running:
-        description: Deploy even if a watcher machine is running (it may be watching a live call)
+        description: Deploy even if the API lists a call due within 10 minutes or in progress (it would move to the other machine)
         required: false
         type: boolean
         default: false
@@ -45,11 +49,15 @@ jobs:
   deploy-r1-watch:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      API_URL: https://project-hello-api.fly.dev
     steps:
-      - name: Refuse unless confirmed and the deploy token exists
+      - name: Refuse unless confirmed and the deploy token and secrets exist
         env:
           CONFIRM: ${{ inputs.confirm }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_R1_WATCH }}
+          SERVICE_SECRET: ${{ secrets.R1_INTEGRITY_SERVICE_SECRET }}
+          INBOUND_SECRET: ${{ secrets.R1_WATCH_INBOUND_SECRET }}
         run: |
           set -euo pipefail
           if [ "$CONFIRM" != "project-hello-r1-watch" ]; then
@@ -57,6 +65,9 @@ jobs:
           fi
           if [ -z "${FLY_API_TOKEN:-}" ]; then
             echo "::error::FLY_API_TOKEN_R1_WATCH is not configured: create the app and its deploy token first (app/r1-watch/README.md, One-time setup)"; exit 1
+          fi
+          if [ -z "${SERVICE_SECRET:-}" ] || [ -z "${INBOUND_SECRET:-}" ]; then
+            echo "::error::R1_INTEGRITY_SERVICE_SECRET and R1_WATCH_INBOUND_SECRET must be repository secrets (app/r1-watch/README.md, One-time setup)"; exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
       - name: Require a green Quality check for this commit
@@ -71,17 +82,24 @@ jobs:
             echo "::error::the quality check of this commit is '$verdict'; deploy only a commit whose Quality run passed"; exit 1
           fi
       - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # v1.5
-      - name: Refuse while a watcher machine is running
+      - name: Refuse while the API lists a due or live call
         if: inputs.allow_running != true
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_R1_WATCH }}
+          SERVICE_SECRET: ${{ secrets.R1_INTEGRITY_SERVICE_SECRET }}
         run: |
           set -euo pipefail
           flyctl status -a project-hello-r1-watch
-          started="$(flyctl machine list -a project-hello-r1-watch --json | jq '[.[] | select(.state == "started")] | length')"
-          if [ "$started" != "0" ]; then
-            echo "::error::$started watcher machine(s) are running and may be watching a live call; wait for them to stop (10 idle minutes) or re-run with allow_running"; exit 1
-          fi
+          code="$(curl -sS --max-time 20 -o /tmp/live.json -w '%{http_code}' -H "Authorization: Bearer $SERVICE_SECRET" "$API_URL/api/internal/r1/integrity/v1/live")"
+          case "$code" in
+            404) echo "the API's integrity switch is off: nothing can be live" ;;
+            200)
+              n="$(jq '.bookings | length' /tmp/live.json)"
+              if [ "$n" != "0" ]; then
+                echo "::error::the API lists $n booking(s) due within 10 minutes or in a call; deploy after them or re-run with allow_running"; exit 1
+              fi ;;
+            *) echo "::error::the API's /live answered $code; refusing to deploy without knowing"; exit 1 ;;
+          esac
       - name: Deploy the watcher
         working-directory: app/r1-watch
         env:
@@ -98,3 +116,24 @@ jobs:
             sleep 5
           done
           echo "::error::the watcher's /healthz did not answer ok"; exit 1
+      # /healthz only says the process answers; /v1/ready says every engine loaded and ran a warm-up
+      # inference (contracts 4.2), on EVERY machine, and that it runs this commit's build.
+      - name: Verify /v1/ready on every machine (engines loaded, this build)
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_R1_WATCH }}
+          INBOUND_SECRET: ${{ secrets.R1_WATCH_INBOUND_SECRET }}
+        run: |
+          set -euo pipefail
+          build="${GITHUB_SHA::12}"
+          ids="$(flyctl machine list -a project-hello-r1-watch --json | jq -r '.[].id')"
+          [ -n "$ids" ] || { echo "::error::no watcher machine to verify"; exit 1; }
+          for id in $ids; do
+            ok=""
+            for i in $(seq 1 40); do
+              body="$(curl -s --max-time 10 -H "Authorization: Bearer $INBOUND_SECRET" -H "fly-force-instance-id: $id" https://project-hello-r1-watch.fly.dev/v1/ready || true)"
+              if [ "$(printf '%s' "$body" | jq -r 'select(.ready == true) | .version' 2>/dev/null || true)" = "$build" ]; then ok=1; break; fi
+              sleep 6
+            done
+            [ -n "$ok" ] || { echo "::error::machine $id did not answer ready with build $build"; exit 1; }
+            echo "machine $id ready on build $build"
+          done

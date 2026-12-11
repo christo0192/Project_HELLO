@@ -610,14 +610,17 @@ jobs:
       - name: Install watcher system libraries (OpenCV and MediaPipe)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgles2 libegl1
       - name: Install watcher dependencies (fully pinned)
-        run: python -m venv /tmp/r1-watch-venv && /tmp/r1-watch-venv/bin/pip install -r app/r1-watch/requirements-test.txt
+        run: python -m venv /tmp/r1-watch-venv && /tmp/r1-watch-venv/bin/pip install --require-hashes -r app/r1-watch/requirements-test.txt
       - name: Fetch watcher models (pinned URLs, sha256 checked)
         run: /tmp/r1-watch-venv/bin/python app/r1-watch/tools/fetch_models.py --dest /tmp/r1-watch-models
       # The two speaker models have no official ONNX file: export them here exactly as the image
       # build does (PyTorch CPU in its own venv, never in the watcher's), with the parity gate
       # against the original PyTorch models. The identity-engine tests below then run on them.
       - name: Install the speaker-model export tools (PyTorch CPU, export only)
-        run: python -m venv /tmp/r1-watch-export && /tmp/r1-watch-export/bin/pip install --extra-index-url https://download.pytorch.org/whl/cpu -r app/r1-watch/requirements-export.txt
+        run: |
+          python -m venv /tmp/r1-watch-export
+          /tmp/r1-watch-export/bin/pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/r1-watch/requirements-export-torch.txt
+          /tmp/r1-watch-export/bin/pip install --require-hashes -r app/r1-watch/requirements-export.txt
       - name: Export the speaker models to ONNX (parity gate against PyTorch)
         run: /tmp/r1-watch-export/bin/python app/r1-watch/tools/export_voice_models.py --dest /tmp/r1-watch-models --engines ecapa,redimnet2
       - name: Test the watcher, engine tests included (no skips)

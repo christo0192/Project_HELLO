@@ -506,6 +506,8 @@ fly secrets set -a project-hello-r1-watch \
   --stage
 fly secrets set -a project-hello-api R1_INTEGRITY_SERVICE_SECRET=<same> R1_WATCH_INBOUND_SECRET=<same> --stage
 fly tokens create deploy -a project-hello-r1-watch   # store as repository secret FLY_API_TOKEN_R1_WATCH
+# also store R1_INTEGRITY_SERVICE_SECRET and R1_WATCH_INBOUND_SECRET (the same values) as repository
+# secrets: the deploy workflow asks the API's /live before deploying and every machine's /v1/ready after
 ```
 
 Then run the GitHub workflow "Deploy R1 watcher (Fly)" (manual, main only; type the app name),

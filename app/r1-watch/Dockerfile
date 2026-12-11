@@ -22,10 +22,14 @@
 #    resolve. No PortAudio: the watcher never opens an audio device, and
 #    r1_watch.engines.face.import_mediapipe keeps MediaPipe's microphone helper (the sounddevice
 #    package) from being imported at all.
+#  - Supply chain (task B4): the base image is pinned by digest (python:3.12-slim-bookworm as of
+#    2026-12-11; bump the digest on purpose, never by tag), and every pip install runs with
+#    --require-hashes against hash-pinned requirements. The PyTorch stage takes torch and torchaudio
+#    from the PyTorch CPU index with --index-url only; nothing else can come from that index.
 #  - No secret is baked: every secret arrives as a Fly secret at run time; the process refuses to
 #    start (exit 78) when one is missing.
 
-FROM python:3.12-slim-bookworm AS builder
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS builder
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -35,23 +39,26 @@ WORKDIR /build
 COPY requirements.txt models.json ./
 COPY tools/fetch_models.py tools/fetch_models.py
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+    && /opt/venv/bin/pip install --no-cache-dir --require-hashes -r requirements.txt
 RUN /opt/venv/bin/python tools/fetch_models.py --dest /opt/models
 
-FROM python:3.12-slim-bookworm AS voice-export
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS voice-export
 
 ARG R1_WATCH_VOICE_EXPORTS=ecapa,redimnet2
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1     PIP_NO_CACHE_DIR=1     PIP_ROOT_USER_ACTION=ignore
 
 WORKDIR /export
-COPY requirements-export.txt models.json ./
-RUN python -m venv /opt/export     && /opt/export/bin/pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-export.txt
+COPY requirements-export-torch.txt requirements-export.txt models.json ./
+# PyTorch CPU from the PyTorch index ONLY (--index-url, no deps), then the rest from PyPI; both hashed
+RUN python -m venv /opt/export \
+    && /opt/export/bin/pip install --no-cache-dir --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r requirements-export-torch.txt \
+    && /opt/export/bin/pip install --no-cache-dir --require-hashes -r requirements-export.txt
 COPY tools/fetch_models.py tools/export_voice_models.py tools/
 COPY r1_watch/__init__.py r1_watch/media.py r1_watch/observations.py r1_watch/vad.py r1_watch/
 COPY r1_watch/engines/__init__.py r1_watch/engines/voice.py r1_watch/engines/
 RUN /opt/export/bin/python tools/export_voice_models.py --dest /opt/voice --engines "${R1_WATCH_VOICE_EXPORTS}"
 
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 
 ARG R1_WATCH_BUILD=dev
 ENV PATH=/opt/venv/bin:$PATH \
