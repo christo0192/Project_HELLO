@@ -3,7 +3,7 @@
  * r1-meet lane (prewake.ts; design 1.6 MUST 3, contracts 4.2): ready, not ready, unreachable, partial,
  * no machine ids, not configured, superseded, off; the `live` trigger; nothing ever in the interview's way.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createR1WatchClient,
   parseR1WatchMachineIds,
@@ -14,6 +14,7 @@ import {
 } from '../lib/r1/meet/integrity/watch-client.js';
 import {
   R1_INTEGRITY_PREWAKE_BUDGET_MS,
+  R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS,
   R1_INTEGRITY_PREWAKE_POLL_SEC,
   queueR1IntegrityPrewakeIfOwed,
   r1IntegrityPrewakeDefinition,
@@ -200,9 +201,10 @@ describe('the pre-wake job', () => {
   it('every machine ready at once: wake and ready on each (by machine id), recorded ok', async () => {
     const x = await world({ [M1]: { notReadyFor: 0 }, [M2]: { notReadyFor: 0 } }, { R1_WATCH_MACHINE_IDS: `${M1},${M2}` });
     await expect(run(x)).resolves.toEqual({ outcome: 'done', receipt: 'processed', code: 'prewake_ok' });
-    expect(x.w.calls.map((c) => `${c.method} ${c.url.replace('https://watch.example.test', '')} ${c.headers['fly-force-instance-id']}`)).toEqual([
-      `POST /v1/wake ${M1}`, `GET /v1/ready ${M1}`, `POST /v1/wake ${M2}`, `GET /v1/ready ${M2}`,
-    ]);
+    // The machines are asked side by side (review 552 S1); each one is woken before it is asked.
+    const calls = x.w.calls.map((c) => `${c.method} ${c.url.replace('https://watch.example.test', '')} ${c.headers['fly-force-instance-id']}`);
+    expect([...calls].sort()).toEqual([`GET /v1/ready ${M1}`, `GET /v1/ready ${M2}`, `POST /v1/wake ${M1}`, `POST /v1/wake ${M2}`].sort());
+    for (const m of [M1, M2]) expect(calls.indexOf(`POST /v1/wake ${m}`)).toBeLessThan(calls.indexOf(`GET /v1/ready ${m}`));
     expect(x.fake.bots.get(x.botId)).toMatchObject({ prewake: 'ok', prewakeReason: 'ready', prewakeRuns: 1 });
     expect(errors(x.h)).toEqual([]);
   });
@@ -298,6 +300,30 @@ describe('the pre-wake job', () => {
     const x = await world({ base: { notReadyFor: 0 } });
     const { integrity: _integrity, ...bare } = x.deps;
     await expect(r1IntegrityPrewakeDefinition.run(bare as R1MeetFlowDeps, job(x), x.h.meta())).rejects.toThrow('r1_integrity_unwired');
+  });
+});
+
+describe('many machines that never answer (review 552 S1)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  it(`sixteen hung machines: all woken side by side, the run ends within ${R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS / 1000} s, well inside the 60 s lease`, async () => {
+    const ids = Array.from({ length: 16 }, (_, i) => (0x100000000000 + i).toString(16).padStart(14, '0'));
+    const x = await world({ base: { notReadyFor: 0 } }, { R1_WATCH_MACHINE_IDS: ids.join(',') });
+    const started: string[] = [];
+    // A machine that takes the call and never answers, ignoring every abort.
+    Object.assign(x.deps, { integrity: { ...x.deps.integrity!, watchFetch: (async (_url: string, init: { headers: Record<string, string> }) => {
+      started.push(String(init.headers['fly-force-instance-id']));
+      return new Promise<never>(() => undefined);
+    }) as unknown as R1WatchFetch } });
+    vi.useFakeTimers();
+    let settled: unknown = null;
+    const streak = new Date(x.h.now() - R1_INTEGRITY_PREWAKE_BUDGET_MS).toISOString();
+    void run(x, x.h.meta({ deferCount: 3, deferredAt: streak })).then((r) => { settled = r; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toHaveLength(16);
+    await vi.advanceTimersByTimeAsync(R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS);
+    expect(settled).toEqual({ outcome: 'done', receipt: 'processed', code: 'prewake_failed' });
+    expect(R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS).toBeLessThanOrEqual(20_000);
+    expect(x.fake.bots.get(x.botId)).toMatchObject({ prewake: 'failed', prewakeReason: 'unreachable' });
   });
 });
 

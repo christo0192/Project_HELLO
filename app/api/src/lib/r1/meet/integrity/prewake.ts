@@ -18,7 +18,10 @@
  *      recorded `failed` / `not_configured`, with the alert.
  *   3. The first run records `running`. Every run then calls `POST /v1/wake` and `GET /v1/ready` on
  *      each machine of `R1_WATCH_MACHINE_IDS` (`fly-force-instance-id`), or the base URL once without
- *      ids, with the `R1_WATCH_INBOUND_SECRET` bearer, each call bounded by its own timeout.
+ *      ids, with the `R1_WATCH_INBOUND_SECRET` bearer, each call bounded by its own timeout. The
+ *      machines are asked side by side, and the whole round by
+ *      {@link R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS} (review 552 S1: well inside the lane's 60 s lease
+ *      however many machines there are); a machine that has not answered by then counts as unreachable.
  *   4. Every machine ready: recorded `ok` / `ready` (final: 0175 never overwrites it).
  *      Otherwise, while the budget lasts ({@link R1_INTEGRITY_PREWAKE_BUDGET_MS} from the first run,
  *      measured by the job's own deferral streak), the job is deferred
@@ -55,6 +58,8 @@ import { createR1WatchClient, r1WatchConfig, r1WatchMachineTargets, type R1Watch
 
 export const R1_INTEGRITY_WATCHER_NOT_READY = 'r1_integrity_watcher_not_ready';
 export const R1_INTEGRITY_PREWAKE_ENQUEUE_FAILED = 'r1_integrity_prewake_enqueue_failed';
+/** One round of wake + ready on every machine ends by this (review 552 S1; the lane lease is 60 s). */
+export const R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS = 20_000;
 /** The `join` pre-wake runs this long before the bot joins (design 1.6: join_at minus 4 min). */
 export const R1_INTEGRITY_PREWAKE_LEAD_MS = 4 * 60_000;
 /** How long the watcher has to answer ready, from the first run (design 1.6: up to 120 s). */
@@ -122,6 +127,34 @@ export async function queueR1IntegrityPrewakeIfOwed(
   }
 }
 
+/**
+ * Wake then ask each machine, all side by side; the answers as they stand when every machine has
+ * answered or {@link R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS} passed (a later answer is not counted).
+ */
+async function askMachines(client: R1WatchClient, targets: readonly (string | null)[]): Promise<{ ready: number; answered: number }> {
+  const answers: Array<string | null> = targets.map(() => null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, R1_INTEGRITY_PREWAKE_CALLS_DEADLINE_MS);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  const round = Promise.allSettled(targets.map(async (machine, i) => {
+    // Waking is idempotent: a machine that stopped meanwhile is started again.
+    await client.wake(machine);
+    answers[i] = await client.ready(machine);
+  }));
+  try {
+    await Promise.race([round, deadline]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  const settled = [...answers];
+  return {
+    ready: settled.filter((a) => a === 'ready').length,
+    answered: settled.filter((a) => a === 'ready' || a === 'not_ready').length,
+  };
+}
+
 /** Why the machines were not all ready, from what they answered. */
 function failureReason(ready: number, answered: number): R1IntegrityPrewakeReason {
   if (ready > 0) return 'partial';
@@ -166,15 +199,7 @@ export const r1IntegrityPrewakeDefinition: R1MeetJobDefinition<R1MeetIntegrityPr
       deps.integrity.watchFetch === undefined ? {} : { fetch: deps.integrity.watchFetch },
     );
     const targets = r1WatchMachineTargets(config);
-    let ready = 0;
-    let answered = 0;
-    for (const machine of targets) {
-      // Waking is idempotent: a machine that stopped meanwhile is started again.
-      await client.wake(machine);
-      const answer = await client.ready(machine);
-      if (answer === 'ready') ready += 1;
-      if (answer === 'ready' || answer === 'not_ready') answered += 1;
-    }
+    const { ready, answered } = await askMachines(client, targets);
     const machines = targets.length;
     if (ready === machines) {
       await store.markPrewake({ recallBotId: job.recallBotId, status: 'ok', reason: 'ready', machines, ready, nowIso: nowIso() });
