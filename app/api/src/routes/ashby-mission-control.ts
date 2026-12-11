@@ -121,6 +121,8 @@ import {
   type ScannerHealthView,
   snapshotReconcilePass,
 } from '../integrations/ashby/runtime-health.js';
+// M045 S4: the work probe's state for the health payload.
+import { snapshotWorkProbe } from '../lib/work-probe/health.js';
 import {
   generateInviteToken,
   hashInviteToken,
@@ -789,6 +791,8 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
         runtime,
         scheduler,
         reconcile,
+        // M045 S4: the work probe of THIS process and its gates (modes, ages, counts; no ids).
+        workProbe: snapshotWorkProbe(),
         backlog,
         backlogError,
         scanner,

@@ -4,8 +4,10 @@
  *   config.ts   the switches (ASHBY_PROBE, R1_PROBE, RECORDING_PROBE, WORKER_ORCH_PROBE) and knobs;
  *   answer.ts   the RPC's question and the strict reading of its answer;
  *   gate.ts     one runtime's loops under the probe, and the fail-safe;
+ *   beat.ts     the shared beat window;
  *   wiring.ts   which key wakes which loop;
- *   runner.ts   the `work-probe` loop.
+ *   runner.ts   the `work-probe` loop;
+ *   health.ts   the probe's and the gates' state for the staff health surface.
  */
 
 import { createLogger } from '../logger.js';
@@ -18,6 +20,8 @@ export * from './answer.js';
 export * from './gate.js';
 export * from './wiring.js';
 export * from './runner.js';
+export * from './beat.js';
+export * from './health.js';
 
 let defaultLogger: ReturnType<typeof createLogger> | null = null;
 
@@ -38,6 +42,9 @@ export function probeGateFor(
     loops: readonly string[];
     workOf: (answer: WorkProbeAnswer) => ProbeWork;
     params?: WorkProbeParams;
+    queueNames?: readonly string[];
+    busyOf?: (loopName: string) => boolean;
+    beatLoops?: readonly string[];
     source?: NodeJS.ProcessEnv;
     now?: () => number;
     log?: ProbeGateLog;
@@ -51,6 +58,9 @@ export function probeGateFor(
     loops: opts.loops,
     workOf: opts.workOf,
     ...(opts.params ? { params: opts.params } : {}),
+    ...(opts.queueNames ? { queueNames: opts.queueNames } : {}),
+    ...(opts.busyOf ? { busyOf: opts.busyOf } : {}),
+    ...(opts.beatLoops ? { beatLoops: opts.beatLoops } : {}),
     safetyNetMs: config.safetyNetMs,
     probeMs: config.probeMs,
     ...(opts.now ? { now: opts.now } : {}),

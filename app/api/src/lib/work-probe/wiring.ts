@@ -11,14 +11,24 @@
  * ProbeGroup and RUNTIME_GROUPS in answer.ts, and 'phone' in PROBE_RUNTIMES in config.ts).
  */
 
-import { BEAT_PERIOD_MS, nextBeatDelayMs } from '../scheduler.js';
 import type { WorkProbeAnswer } from './answer.js';
-import type { ProbeWork } from './gate.js';
+import { BEAT_WINDOW_MS, inBeatWindow } from './beat.js';
+import type { ProbeWork, ProbeWorkValue } from './gate.js';
+
+export { inBeatWindow };
 
 /** The names of `served` that the probe reported claimable, sorted and joined; null when none. */
 export function queueSignature(names: ReadonlySet<string>, served: readonly string[]): string | null {
   const hit = [...new Set(served)].filter((n) => names.has(n)).sort();
   return hit.length > 0 ? hit.join(',') : null;
+}
+
+/** A queue runner's work: its claimable served queues, and whether any got new work (fresh). */
+export function queueWork(q: WorkProbeAnswer['queues'], served: readonly string[]): ProbeWorkValue {
+  if (!q) return null;
+  const sig = queueSignature(q.names, served);
+  if (sig === null) return null;
+  return { sig, fresh: served.some((n) => q.fresh.has(n)) };
 }
 
 // ── Ashby ──────────────────────────────────────────────────────────────────────────────────
@@ -42,13 +52,14 @@ export function ashbyProbeWork(opts: {
       ? [ops.inviteDelivery ? 'invite_delivery' : '', ops.scorecardWrite ? 'scorecard_write' : '',
         ops.recommendationTag && opts.recommendationTags() ? 'recommendation_tag' : ''].filter((x) => x !== '')
       : [];
-    return new Map<string, string | null>([
-      ['signal', q ? queueSignature(q.names, opts.signalQueues) : null],
-      ['questions', q ? queueSignature(q.names, opts.questionQueues) : null],
+    return new Map<string, ProbeWorkValue>([
+      ['signal', queueWork(q, opts.signalQueues)],
+      ['questions', queueWork(q, opts.questionQueues)],
       ['operation', lanes.length > 0 ? lanes.join(',') : null],
       ['reclaim', q?.expiredJobLeases ? 'expired_job_leases' : null],
-      ['profile_sweep', opts.phoneParsing && ashby?.profileDue ? 'ashby_profile_due' : null],
-      [opts.progressLoop, opts.progressEnabled && ashby?.progressDue ? 'ashby_progress_due' : null],
+      // null from the probe = not looked at on this probe (only the `full` one reads them): waits.
+      ['profile_sweep', !opts.phoneParsing ? null : ashby?.profileDue === null ? false : ashby?.profileDue ? 'ashby_profile_due' : null],
+      [opts.progressLoop, !opts.progressEnabled ? null : ashby?.progressDue === null ? false : ashby?.progressDue ? 'ashby_progress_due' : null],
     ]);
   };
 }
@@ -76,10 +87,10 @@ export function r1ProbeWork(opts: {
       ? [r1.pendingRejectsDue ? 'pending_rejects' : '', r1.overrideCheckDue ? 'override_check' : '', r1.orphansDue ? 'orphans' : '']
           .filter((x) => x !== '').join(',')
       : null;
-    return new Map<string, string | null>([
-      ['r1-assessment', enabled && q ? queueSignature(q.names, opts.assessmentQueues) : null],
+    return new Map<string, ProbeWorkValue>([
+      ['r1-assessment', enabled ? queueWork(q, opts.assessmentQueues) : null],
       ['r1-status', status],
-      ['r1-storage', q ? queueSignature(q.names, opts.storageQueues) : null],
+      ['r1-storage', queueWork(q, opts.storageQueues)],
     ]);
   };
 }
@@ -88,13 +99,12 @@ export function r1ProbeWork(opts: {
 export const RECORDING_PROBE_LOOPS = ['recording-finalize', 'recording-sweep', 'recording-reclaim', 'recording-reap'] as const;
 
 /** How long after each shared beat (minutes 0, 15, 30, 45) the reap may run: one 2-minute log window. */
-export const REAP_BEAT_WINDOW_MS = 120_000;
+export const REAP_BEAT_WINDOW_MS = BEAT_WINDOW_MS;
 
-/** True inside the 2 minutes that follow a beat. */
-export function inBeatWindow(nowMs: number, windowMs = REAP_BEAT_WINDOW_MS): boolean {
-  const sinceBeat = (BEAT_PERIOD_MS - nextBeatDelayMs(nowMs, 0)) % BEAT_PERIOD_MS;
-  return sinceBeat < windowMs;
-}
+/** Recording loops whose safety runs go on the beat (the reap deletes). */
+export const RECORDING_BEAT_LOOPS = ['recording-reap'] as const;
+/** R1 loops whose safety runs go on the beat (the status pass locks r1_settings FOR UPDATE). */
+export const R1_BEAT_LOOPS = ['r1-status'] as const;
 
 export function recordingProbeWork(opts: {
   finalizeQueue: string;
@@ -110,8 +120,8 @@ export function recordingProbeWork(opts: {
     const reap: string | null | false = rec?.completedJobsToReap
       ? (inBeatWindow(clock()) ? 'completed_jobs_to_reap' : false)
       : null;
-    return new Map<string, string | null | false>([
-      ['recording-finalize', q ? queueSignature(q.names, [opts.finalizeQueue]) : null],
+    return new Map<string, ProbeWorkValue>([
+      ['recording-finalize', queueWork(q, [opts.finalizeQueue])],
       ['recording-sweep', rec?.sweepDue ? 'recording_sweep_due' : null],
       ['recording-reclaim', q?.expiredJobLeases ? 'expired_job_leases' : null],
       ['recording-reap', reap],

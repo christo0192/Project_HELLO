@@ -199,11 +199,12 @@ export function createWorkerOrchestrationRuntime(
   // M045 S4 (WORKER_ORCH_PROBE, design 1C). Off: both loops unchanged. On: the terminal release runs
   // when the probe reports a live lease on an ended session for one of these apps, while it drains,
   // and on the 10-minute safety net. The REAPER is never gated: its orphan sweep asks Fly which
-  // machines run, which no database read can see.
+  // machines run, which no database read can see, and `reapWorkers` (lib/worker-orchestration.ts)
+  // does its database half and that Fly half in one call, so its database half cannot be gated
+  // without changing that module.
   const probeGate = probeGateFor('worker_orch', {
     loops: WORKER_ORCH_PROBE_LOOPS,
     workOf: workerOrchProbeWork({ apps }),
-    params: { worker_reaper_grace_seconds: env.workerReaperGraceSec },
   });
 
   const scheduler = createLoopScheduler({

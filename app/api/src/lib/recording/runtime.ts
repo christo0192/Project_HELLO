@@ -57,7 +57,7 @@ import { createRecordingFinalizeHandler } from './finalize-worker.js';
 import type { RecordingFinalizeStatus } from '../recording-egress.js';
 import { runRecordingSweep, type SweepResult } from './sweeper.js';
 // M045 S4: the work probe (RECORDING_PROBE, default off).
-import { RECORDING_PROBE_LOOPS, probeGateFor, recordingProbeWork, type ProbeGate } from '../work-probe/index.js';
+import { RECORDING_BEAT_LOOPS, RECORDING_PROBE_LOOPS, probeGateFor, recordingProbeWork, type ProbeGate } from '../work-probe/index.js';
 
 export interface RecordingRuntimeOptions {
   client?: SupabaseClient;
@@ -167,6 +167,9 @@ export function createRecordingRuntime(
   // while they drain, and on the 10-minute safety net; the probe uses this config's windows and age.
   const probeGate = probeGateFor('recording', {
     loops: RECORDING_PROBE_LOOPS,
+    queueNames: [RECORDING_FINALIZE_QUEUE],
+    busyOf: (name) => name === 'recording-finalize' && runner.inFlight() > 0,
+    beatLoops: RECORDING_BEAT_LOOPS,
     workOf: recordingProbeWork({ finalizeQueue: RECORDING_FINALIZE_QUEUE }),
     params: {
       reap_older_than_seconds: config.reapAgeSec,
