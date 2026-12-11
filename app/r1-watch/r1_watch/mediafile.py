@@ -42,11 +42,33 @@ class Probe:
     channels: int
 
 
+#: ISO-BMFF top-level boxes an MP4 may start with (``ftyp`` first in practice)
+_MP4_BOXES = (b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip")
+
+
+def container_format(path: str) -> str:
+    """The FFmpeg demuxer for a downloaded file, from its first bytes (task B4, LOW): ``mov`` (MP4)
+    or ``ogg``. Never FFmpeg's own guess: a file that only CLAIMS to be an MP4 (a playlist, a
+    concat script) could otherwise make FFmpeg open other files or URLs."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        raise MediaError("media_unreadable") from None
+    if head[:4] == b"OggS":
+        return "ogg"
+    if len(head) >= 8 and head[4:8] in _MP4_BOXES:
+        return "mov"
+    raise MediaError("media_unreadable")
+
+
 def _open(path: str) -> Any:
     import av
 
+    fmt = container_format(path)
     try:
-        return av.open(path, mode="r", options={"probesize": "10000000"})
+        # an explicit demuxer, and only the local file protocol (no http, no concat, no playlists)
+        return av.open(path, mode="r", format=fmt, options={"probesize": "10000000", "protocol_whitelist": "file"})
     except Exception:  # noqa: BLE001 - FFmpeg's text is never passed on
         raise MediaError("media_unreadable") from None
 

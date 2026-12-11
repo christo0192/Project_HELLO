@@ -5,7 +5,9 @@
 - No redirects: any 3xx fails the transfer (``redirect_refused``).
 - At most 2 GiB per file and 3 GiB per job (``JobBudget``); 20 minutes per transfer.
 - Streamed to a file on the job's own disk folder in 1 MiB chunks, never held whole in memory, with
-  a floor of free disk kept.
+  a floor of free disk kept. Task B4 (LOW): file writes and reads run in a worker thread, never on
+  the event loop; uploads stream each part from the file (a part is never read whole); downloads ask
+  for ``Accept-Encoding: identity`` and refuse an encoded answer (its length could not be checked).
 - Presigned URLs are Secret-class: they are never logged, stored or put in an error. Failures are
   ``TransferError`` with a closed word.
 """
@@ -80,27 +82,32 @@ async def download(
     timeout = aiohttp.ClientTimeout(total=lim.timeout_s, connect=15.0, sock_read=60.0)
     written = 0
     try:
-        async with session.get(url, allow_redirects=False, timeout=timeout) as resp:
+        async with session.get(url, allow_redirects=False, timeout=timeout, headers={"Accept-Encoding": "identity"}) as resp:
             if 300 <= resp.status < 400:
                 raise TransferError("redirect_refused")
             if resp.status in (401, 403, 404, 410):
                 raise TransferError("download_refused")
             if resp.status != 200:
                 raise TransferError("download_failed")
+            if resp.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
+                raise TransferError("download_failed")  # asked for identity: an encoded body is refused
             length = resp.content_length
             if length is not None and length > lim.max_file_bytes:
                 raise TransferError("file_too_large")
             if lim.free_bytes(folder) - (length or 0) < lim.min_free_bytes:
                 raise TransferError("disk_full")
-            with open(dest, "wb") as fh:
+            fh = await asyncio.to_thread(open, dest, "wb")
+            try:
                 async for chunk in resp.content.iter_chunked(CHUNK_BYTES):
                     written += len(chunk)
                     if written > lim.max_file_bytes:
                         raise TransferError("file_too_large")
                     budget.take(len(chunk))
-                    fh.write(chunk)
+                    await asyncio.to_thread(fh.write, chunk)
                     if written % (64 * CHUNK_BYTES) < len(chunk) and lim.free_bytes(folder) < lim.min_free_bytes:
                         raise TransferError("disk_full")
+            finally:
+                await asyncio.to_thread(fh.close)
             if length is not None and written != length:
                 raise TransferError("download_truncated")
     except TransferError:
@@ -116,6 +123,23 @@ async def download(
         _remove(dest)
         raise TransferError("download_empty")
     return written
+
+
+async def part_chunks(path: str, offset: int, size: int, chunk: int = CHUNK_BYTES):  # type: ignore[no-untyped-def]
+    """The bytes ``[offset, offset + size)`` of ``path`` in pieces of at most ``chunk``, each read in
+    a worker thread: an upload part (up to 256 MiB) is never held whole nor read on the loop."""
+    fh = await asyncio.to_thread(open, path, "rb")
+    try:
+        await asyncio.to_thread(fh.seek, offset)
+        left = size
+        while left > 0:
+            data = await asyncio.to_thread(fh.read, min(chunk, left))
+            if not data:
+                raise TransferError("output_invalid")  # the file shrank under us
+            left -= len(data)
+            yield data
+    finally:
+        await asyncio.to_thread(fh.close)
 
 
 def plan_parts(total: int, part_bytes: int, urls: int) -> list[tuple[int, int, int]]:
@@ -151,39 +175,37 @@ async def upload_parts(
     budget.take(total)
     out: list[dict[str, object]] = []
     timeout = aiohttp.ClientTimeout(total=timeout_s, connect=15.0)
-    with open(path, "rb") as fh:
-        for n, off, size in plan:
-            fh.seek(off)
-            data = fh.read(size)
-            etag = None
-            for attempt in range(attempts):
-                try:
-                    async with session.put(
-                        part_urls[n - 1],
-                        data=data,
-                        headers={"Content-Length": str(len(data))},
-                        allow_redirects=False,
-                        timeout=timeout,
-                    ) as resp:
-                        await resp.content.read(4096)
-                        if 300 <= resp.status < 400:
-                            raise TransferError("redirect_refused")
-                        if 200 <= resp.status < 300:
-                            etag = resp.headers.get("ETag")
-                            if not etag or len(etag) > 200:
-                                raise TransferError("upload_no_etag")
-                            break
-                        if resp.status in (400, 401, 403, 404):
-                            raise TransferError("upload_refused")
-                except TransferError:
-                    raise
-                except (TimeoutError, aiohttp.ClientError, OSError):
-                    pass
-                if attempt < attempts - 1:
-                    await sleep(1.0 + 2.0 * attempt)  # type: ignore[misc]
-            if etag is None:
-                raise TransferError("upload_failed")
-            out.append({"n": n, "etag": etag})
+    # one streamed body per attempt (a retry reads the part again)
+    for n, off, size in plan:
+        etag = None
+        for attempt in range(attempts):
+            try:
+                async with session.put(
+                    part_urls[n - 1],
+                    data=part_chunks(path, off, size),
+                    headers={"Content-Length": str(size)},
+                    allow_redirects=False,
+                    timeout=timeout,
+                ) as resp:
+                    await resp.content.read(4096)
+                    if 300 <= resp.status < 400:
+                        raise TransferError("redirect_refused")
+                    if 200 <= resp.status < 300:
+                        etag = resp.headers.get("ETag")
+                        if not etag or len(etag) > 200:
+                            raise TransferError("upload_no_etag")
+                        break
+                    if resp.status in (400, 401, 403, 404):
+                        raise TransferError("upload_refused")
+            except TransferError:
+                raise
+            except (TimeoutError, aiohttp.ClientError, OSError):
+                pass
+            if attempt < attempts - 1:
+                await sleep(1.0 + 2.0 * attempt)  # type: ignore[misc]
+        if etag is None:
+            raise TransferError("upload_failed")
+        out.append({"n": n, "etag": etag})
     return out
 
 
