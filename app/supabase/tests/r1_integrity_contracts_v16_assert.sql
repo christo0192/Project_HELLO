@@ -417,9 +417,9 @@ begin
 end;
 $$;
 
--- V5 (continued): the raise, called AS service_role (which may not update ended_at or measured itself),
--- really ends the older epoch's open live flag with the word, as the function's definer. The role is
--- switched for the bind alone and the result is read back as the owner.
+-- V5 (continued): the raise, called AS service_role (the API's role), really ends the older epoch's
+-- open live flag with the word, through the update rule trigger. The role is switched for the bind
+-- alone and the result is read back as the owner.
 do $$
 declare
   s uuid := _r1_v16_tests.attempt(7);
