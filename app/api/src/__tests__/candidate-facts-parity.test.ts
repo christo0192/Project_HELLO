@@ -210,8 +210,10 @@ describe('the complete comparison (compare-all) over every candidate', () => {
       ...r, source_stamp: '0'.repeat(32), facts_version: factsVersion(), source_claimed_at: fiso(0), refreshed_at: fiso(0),
     });
     return {
-      readFacts: async (wanted) => new Map(wanted.filter((id) => facts.has(id)).map((id) => [id, stored(facts.get(id)!)])),
-      readDirty: async (wanted) => new Set(wanted.filter((id) => dirty.has(id))),
+      readFacts: async (wanted: readonly string[]) => new Map(
+        wanted.filter((id: string) => facts.has(id)).map((id: string): [string, StoredFactsRow] => [id, stored(facts.get(id)!)]),
+      ),
+      readDirty: async (wanted: readonly string[]) => new Set(wanted.filter((id: string) => dirty.has(id))),
       health: async () => ({ facts_without_candidate: extra }),
     } as unknown as CandidateFactsStore;
   }
