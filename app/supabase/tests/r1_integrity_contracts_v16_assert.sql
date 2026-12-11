@@ -412,8 +412,36 @@ begin
   perform _r1_v16_tests.raises_as('authenticated', 'V5 the counts are closed', format('select screening_v2.r1_integrity_rule_counts(%L, 3)', b), '42501');
   perform _r1_v16_tests.raises_as('anon', 'V5 bind is closed', format('select screening_v2.r1_integrity_bind(%L, gen_random_uuid(), true, null, now())', b), '42501');
   perform _r1_v16_tests.works_as('service_role', 'V5 the API reads the counts', format('select screening_v2.r1_integrity_rule_counts(%L, 3)', b));
-  perform _r1_v16_tests.works_as('service_role', 'V5 the API binds (and the raise ends flags as the definer)',
+  perform _r1_v16_tests.works_as('service_role', 'V5 the API binds',
     format('select screening_v2.r1_integrity_bind(%L, %L, true, null, now())', b, _r1_v16_tests.id(30, 4)));
+end;
+$$;
+
+-- V5 (continued): the raise, called AS service_role (which may not update ended_at or measured itself),
+-- really ends the older epoch's open live flag with the word, as the function's definer. The role is
+-- switched for the bind alone and the result is read back as the owner.
+do $$
+declare
+  s uuid := _r1_v16_tests.attempt(7);
+  b uuid := _r1_v16_tests.booking(7);
+  bot uuid := _r1_v16_tests.id(30, 7);
+  t timestamptz := '2026-12-14T10:50:00Z';
+  open1 uuid;
+  res jsonb;
+  v_before text := current_user;
+  v_as text;
+begin
+  perform screening_v2.r1_integrity_bind(b, bot, true, null, '2026-12-14T10:30:00Z');
+  open1 := _r1_v16_tests.flag(s, jsonb_build_object('booking_id', b, 'epoch', 1));
+  perform set_config('role', 'service_role', true);
+  v_as := current_user;
+  res := screening_v2.r1_integrity_bind(b, bot, true, null, t);
+  perform set_config('role', v_before, true);
+  perform _r1_v16_tests.assert('V5 the raise ran as service_role', v_as = 'service_role' and current_user = v_before, v_as);
+  perform _r1_v16_tests.assert('V5 the raise as service_role answers epoch 2', res = '{"status":"ok","epoch":2}'::jsonb, res::text);
+  perform _r1_v16_tests.assert('V5 the raise as service_role ends the older open live flag, superseded, at the bind time',
+    (select f.ended_at = t and f.measured ->> 'ended_by' = 'superseded'
+       from screening_v2.r1_integrity_flags f where f.id = open1));
 end;
 $$;
 
