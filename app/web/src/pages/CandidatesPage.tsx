@@ -1128,7 +1128,7 @@ export function CandidatesPage() {
     [ordered, reviewAvailable, serverMode],
   );
   /**
-   * The record's router state. Legacy: the list's order and not-reviewed rows (#551). Server mode: the
+   * The record's router state. Legacy: the list's order and not-reviewed rows (pull request 551). Server mode: the
    * list's query instead (design 3d, at most 2 KB), from which the record asks the server for the next
    * one; none when the list shows no review states, as legacy hands no queue then.
    */

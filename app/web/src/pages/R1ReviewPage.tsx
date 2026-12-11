@@ -325,7 +325,7 @@ export function R1ReviewPage() {
   /**
    * M045 S11, server mode (design 3d): with no id lists handed over (the list handed its query, or the
    * page was opened from a bare link), the server walks the R1 list's query (`/api/interview-rounds/
-   * review-next`) and is asked again after a mark. A history entry holding #551's id lists keeps the
+   * review-next`) and is asked again after a mark. A history entry holding pull request 551's id lists keeps the
    * walk above, and legacy mode is unchanged.
    */
   const serverListMode = useServerCandidateListMode();
