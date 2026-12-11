@@ -18,7 +18,7 @@
  * replaces the network and is the only way to target a non-production endpoint.
  */
 
-import { AshbyError, sanitizeCodes } from './errors.js';
+import { AshbyError, identifierCode, sanitizeCodes } from './errors.js';
 import {
   ASHBY_OPERATIONS,
   ASHBY_APPLICATION_STATUSES,
@@ -110,9 +110,6 @@ export interface AshbyLogRecord {
   errorType?: string;
 }
 
-/** Shape a code must have to be logged verbatim: an identifier, never free text. */
-const LOGGABLE_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-
 /**
  * The error code a failure log line carries. Takes the FIRST already-sanitized
  * endpoint code and logs it only when it is a plain identifier; anything else
@@ -122,7 +119,8 @@ const LOGGABLE_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 export function loggableEndpointCode(codes: readonly string[]): string | undefined {
   const first = codes[0];
   if (typeof first !== 'string' || first.length === 0) return undefined;
-  return LOGGABLE_CODE_RE.test(first) ? first : 'unrecognized_code';
+  // The same rule as every stored or audited code (errors.ts `identifierCode`).
+  return identifierCode(first);
 }
 
 export interface AshbyClientLogger {
