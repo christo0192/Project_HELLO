@@ -98,16 +98,16 @@ describe(`${N} registration`, () => {
     // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds two partial indexes (job_queue reap, Ashby open backfill): no phone body, so it is exempt by exact name too.
     // 0182_staff_access_check.sql (M045 S7, the sign-in check) adds one read-only access function: no phone body, so it is exempt by exact name too.
     // 0180_ashby_reconcile_recovery.sql (M045 S1) adds the Ashby reconcile's recovery state and receipt lookup: no phone body, so it is exempt by exact name too.
-    // 0183_candidates_rubric_filter.sql (rubric filter) adds read-only functions that map an assessment's rubric ratings and a role's rubric metrics: no phone body, so it is exempt by exact name too.
     // 0188_candidate_list_facts.sql (M045 S9) adds the Candidates list read model (facts, dirty marks, counts): no phone body, so it is exempt by exact name too.
-    // 0189_candidate_list_search.sql (M045 S9) adds pg_trgm, unaccent, one fold function and two trigram indexes on candidates for the server-side list search: no phone body, so it is exempt by exact name too.
+    // 0189_candidate_list_search.sql (M045 S9) adds the search extensions and two trigram indexes on candidates: no phone body, so it is exempt by exact name too.
+    // 0190_impact_application_facts.sql (M045 S12) adds the Business impact read model (facts, dirty marks, statement triggers, v2 impact functions): no phone body, so it is exempt by exact name too.
+    // 0183_candidates_rubric_filter.sql (rubric filter) adds read-only functions that map an assessment's rubric ratings and a role's rubric metrics: no phone body, so it is exempt by exact name too.
     // 0184_m045_funnel_rollup_diff.sql (M045 S6) adds the funnel rollup's diff refresh (two new functions): no phone body, so it is exempt by exact name too.
     // 0185_m045_r1_list_and_detail_reads.sql (M045 S13) adds an R1 list index, the R1 search function and the word-count function: no phone body.
     // 0186_m045_phone_due_read.sql (M045 S5a) adds NEW read-only phone functions (due gate, dialable due read, any-due flag, stuck-session count) and redeclares nothing: exempt by exact name.
     // 0191_candidate_list_reads.sql (M045 S10) adds the read-only server-side Candidates list functions, a search table kept by a trigger on candidates and indexes on the list read model: no phone body, so it is exempt by exact name too.
-    // 0190_impact_application_facts.sql (M045 S12) adds the Business impact read model's two tables and functions; it creates no trigger and no index on an existing table (arming is an operator step): no phone body, so it is exempt by exact name too.
-    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$/.test(f))).toBe(true);
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$/.test(f));
+    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$/.test(f))).toBe(true);
+    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$/.test(f));
     expect(nonR1[nonR1.length - 3]).toBe(base);
     expect(nonR1[nonR1.length - 2]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
     expect(nonR1[nonR1.length - 1]).toMatch(/^0168_phone_interest_check\.sql$/);
@@ -270,10 +270,31 @@ describe(`${N} §2 — room_name stamp`, () => {
     // 0188 (M045 S9) adds the three Candidates list read model marks. They only mark a candidate
     // dirty for the list, never change the attempt row or fail the write, and their UPDATE clause
     // does not watch room_name, so the backfill premise above still holds.
+    // 0190 (M045 S12) creates NO trigger here: this is the default (unarmed) set. Its three marks
+    // exist only after an operator runs impact_facts_arm() (see the next test).
     expect([...triggers].sort()).toEqual([
       'trg_candidate_list_dirty_del', 'trg_candidate_list_dirty_ins', 'trg_candidate_list_dirty_upd',
       'trg_phone_attempt_answered_at', 'trg_phone_attempt_room_name',
     ]);
+  });
+
+  it('ARMED (impact_facts_arm, an operator action): exactly three more, none watching room_name', () => {
+    // The armed set is pinned by execution in impact_application_facts_assert.sql (G3): the unarmed
+    // set above plus trg_impact_facts_dirty_{del,ins,upd}, per ROW, whose UPDATE WHEN does not name
+    // room_name. Here: the only place 0190 can create a trigger is impact_facts_arm, it builds them
+    // from impact_facts_sources(), and the attempts row there watches neither room_name nor session_id.
+    const sql = readFileSync(path.join(MIGRATIONS, '0190_impact_application_facts.sql'), 'utf8');
+    const armStart = sql.indexOf('create or replace function screening_v2.impact_facts_arm()');
+    const arm = sql.slice(armStart, sql.indexOf('\n$$;', armStart));
+    expect(arm).toContain('from screening_v2.impact_facts_sources()');
+    for (const name of ['trg_impact_facts_dirty_ins', 'trg_impact_facts_dirty_upd', 'trg_impact_facts_dirty_del']) {
+      expect(arm).toContain(`create trigger ${name} after`);
+    }
+    expect(sql.replace(arm, '')).not.toMatch(/create trigger/);
+    const attempts = /\(\d+, 'phone_call_attempts', 'engagement', 'engagement_id',\s*array\[([^\]]*)\], (true|false)\)/.exec(sql);
+    expect(attempts).not.toBeNull();
+    expect(attempts![1]).not.toMatch(/room_name|session_id/);
+    expect(attempts![2]).toBe('true');
   });
 });
 
