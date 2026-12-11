@@ -178,6 +178,8 @@
         "SCHEDULER_INTERVAL_MODE": { "requiredInProduction": false, "secret": false },
         "LOOP_WAKE_MODE": { "requiredInProduction": false, "secret": false },
         "QUEUE_DRAIN_MODE": { "requiredInProduction": false, "secret": false },
+        "PHONE_WAKE_MODE": { "requiredInProduction": false, "secret": false },
+        "QUEUE_DRAIN_MIN_GAP_MS": { "requiredInProduction": false, "secret": false },
         "ASHBY_RUNNER_CONCURRENCY": { "requiredInProduction": false, "secret": false },
         "ASHBY_QUEUE_CONCURRENCY_SIGNAL": { "requiredInProduction": false, "secret": false },
         "ASHBY_QUEUE_CONCURRENCY_IMPORT": { "requiredInProduction": false, "secret": false },
