@@ -326,6 +326,21 @@ describe('the R1 review for a shared viewer', () => {
     expectOnlyLinksBetweenTheTwoShapes();
   });
 
+  it('M044: reads what the stored Meet video shows from the review it has, and still never asks for integrity', async () => {
+    const body = reviewBody();
+    // The API's `withMeetVideo` with 0174's file facts: the same summary a staff reader gets.
+    Object.assign(body.attempts[0].recording, { meet_video: 'ready', meet_video_content: 'mixed_multi', meet_video_width: 1280, meet_video_height: 720 });
+    allowRead('getR1Review', () => Promise.resolve(body));
+    openReview('?tab=recording');
+    const player = await screen.findByRole('group', { name: 'Recording player' });
+    expect(within(player).getByText(
+      'This video is not limited to the candidate: other people in the call may appear in it. A version showing the candidate only was not made.',
+    )).toBeInTheDocument();
+    await waitFor(() => expect(h.calls).toContain('listRoundNotes'));
+    expect(h.calls.filter((name) => /integrity/i.test(name))).toEqual([]);
+    expectNoWriteControl();
+  });
+
   it('M044: never asks for integrity observations, and an Integrity link opens Overview with four tabs', async () => {
     openReview('?tab=integrity');
     await screen.findByRole('tablist', { name: 'R1 review sections' });
