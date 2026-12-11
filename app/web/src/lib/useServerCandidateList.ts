@@ -62,8 +62,10 @@ export interface ServerCandidateList {
   /** The keys the reads are for now: an answer is current when its key is this. */
   pageKey: string;
   facetsKey: string;
-  /** Candidates whose facts were still being refreshed when the newest answer was read. */
+  /** Candidates (in the caller's whole scope, capped) whose facts were still being refreshed. */
   pending: number;
+  /** What the page says about it: nothing, "Updating counts…", or "Counts may be a few seconds behind." */
+  pendingState: 'none' | 'updating' | 'behind';
   /** Ask both again (Retry, after an upload). */
   reload: () => void;
   reloadPage: () => void;
@@ -108,12 +110,25 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
   const pageKey = `${listKey}|${view.page}`;
   const facetsKey = filterQuery;
 
+  /**
+   * The page a read settled on when it is not the address's (past the end, or past row 2,000 with no
+   * way to reach it). The page rewrites its address to that page (`effectivePage`), and that address's
+   * read then takes this answer instead of asking again.
+   */
+  const settledRef = useRef<{ listKey: string; page: number; answer: CandidatePageAnswer } | null>(null);
+
   // ── Rows ───────────────────────────────────────────────────────────
   useEffect(() => {
     if (!enabled) return undefined;
+    const key = pageKey;
+    const settled = settledRef.current;
+    settledRef.current = null;
+    if (settled && settled.listKey === listKey && settled.page === view.page) {
+      setPage({ answer: settled.answer, answerKey: key, loading: false, error: null, effectivePage: view.page });
+      return undefined;
+    }
     const controller = new AbortController();
     const { signal } = controller;
-    const key = pageKey;
     setPage((current) => ({ ...current, loading: true, error: null }));
     const filterParams = new URLSearchParams(filterQuery);
     const paramsFor = (target: number | null) => {
@@ -128,35 +143,43 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     };
     const limit = pageLimitOf(view.size);
     const byNumber = (target: number) => fetchCandidatePage(paramsFor(target), {}, signal);
+    /** The last page that holds rows, by number (never past the page-number limit). */
+    const lastPageOf = (total: number | null) => Math.min(Math.max(1, Math.ceil((total ?? 0) / view.size)), limit);
 
     (async () => {
       let target = view.page;
       let answer: CandidatePageAnswer;
       if (target > limit) {
         const after = anchorFor(listKey, target);
-        answer = after ? await fetchCandidatePage(paramsFor(null), { after }, signal) : await byNumber(limit);
-        if (!after) target = limit;
-        else if (answer.anchor_missing || answer.capped) {
-          // The row the page was read after has gone (or is no longer this user's): start again from
-          // the last numbered page.
-          forgetAnchors(listKey);
+        if (after) {
+          answer = await fetchCandidatePage(paramsFor(null), { after }, signal);
+          if (answer.anchor_missing || answer.capped) {
+            // The row the page was read after has gone (or is no longer this user's): start again from
+            // the last numbered page.
+            forgetAnchors(listKey);
+            target = limit;
+            answer = await byNumber(limit);
+          }
+        } else {
           target = limit;
           answer = await byNumber(limit);
         }
       } else {
         answer = await byNumber(target);
-        const counted = answer.total ?? 0;
-        if (answer.rows.length === 0 && counted > 0 && target > 1) {
-          const last = Math.min(Math.max(1, Math.ceil(counted / view.size)), limit);
-          if (last < target) {
-            target = last;
-            answer = await byNumber(last);
-          }
+      }
+      // Past the end (rows removed since, or a link to a page the list no longer has): the last page
+      // that holds rows, so the reader always lands on rows or on the real empty state.
+      if (answer.rows.length === 0 && (answer.total ?? 0) > 0 && target > 1) {
+        const last = lastPageOf(answer.total);
+        if (last < target || answer.page === null) {
+          target = last;
+          answer = await byNumber(last);
         }
       }
       const lastRow = answer.rows[answer.rows.length - 1];
       if (lastRow) rememberAnchor(listKey, target, lastRow.id);
       if (signal.aborted) return;
+      if (target !== view.page) settledRef.current = { listKey, page: target, answer };
       // A page past row 2,000 is answered without counting (`total: null`): the last known total stays.
       setPage((current) => ({
         answer: answer.total === null ? { ...answer, total: current.answer?.total ?? null } : answer,
@@ -182,7 +205,9 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     const controller = new AbortController();
     const { signal } = controller;
     const key = facetsKey;
-    setFacets((current) => ({ ...current, loading: true, error: null }));
+    // A failure stays on screen until a read succeeds: the notice is not taken down and put back (and
+    // so announced again) on every keystroke while the counts keep failing.
+    setFacets((current) => ({ ...current, loading: true }));
     fetchCandidateFacets(new URLSearchParams(filterQuery), signal)
       .then((answer) => {
         if (signal.aborted) return;
@@ -202,17 +227,24 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
   const pageCurrent = page.answerKey === pageKey ? page.answer : null;
   const facetsCurrent = facets.answerKey === facetsKey ? facets.answer : null;
   const pending = Math.max(pageCurrent?.pending_refresh ?? 0, facetsCurrent?.pending_refresh ?? 0);
-  const retriedFor = useRef<string | null>(null);
+  const [retriedFor, setRetriedFor] = useState<string | null>(null);
   const pendingKey = `${pageKey}#${facetsKey}`;
   useEffect(() => {
-    if (!enabled || pending <= 0 || retriedFor.current === pendingKey) return undefined;
+    if (!enabled || pending <= 0 || retriedFor === pendingKey) return undefined;
     const timer = window.setTimeout(() => {
-      retriedFor.current = pendingKey;
+      setRetriedFor(pendingKey);
       setPageNonce((n) => n + 1);
       setFacetsNonce((n) => n + 1);
     }, PENDING_REFRESH_RETRY_MS);
     return () => window.clearTimeout(timer);
-  }, [enabled, pending, pendingKey]);
+  }, [enabled, pending, pendingKey, retriedFor]);
+  /**
+   * `pending_refresh` counts the caller's whole scope (capped), not this view, so no number is shown:
+   * `updating` until the one re-ask, then `behind` while the answer still says so (the page offers a
+   * manual refresh).
+   */
+  const pendingState: 'none' | 'updating' | 'behind' =
+    !enabled || pending <= 0 ? 'none' : retriedFor === pendingKey ? 'behind' : 'updating';
 
   const reloadPage = useCallback(() => setPageNonce((n) => n + 1), []);
   const reloadFacets = useCallback(() => setFacetsNonce((n) => n + 1), []);
@@ -221,5 +253,5 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     setFacetsNonce((n) => n + 1);
   }, []);
 
-  return { page, facets, pageKey, facetsKey, pending, reload, reloadPage, reloadFacets };
+  return { page, facets, pageKey, facetsKey, pending, pendingState, reload, reloadPage, reloadFacets };
 }

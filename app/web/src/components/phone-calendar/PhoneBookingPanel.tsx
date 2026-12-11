@@ -59,6 +59,17 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
    */
   const serverMode = useServerCandidateListMode();
   const [picked, setPicked] = useState<CandidatePickRow | null>(null);
+  // The mode can change while the panel is open (the API switched back, a 404): the candidate chosen
+  // stays chosen, carried from one picker to the other.
+  const [shownMode, setShownMode] = useState(serverMode);
+  if (shownMode !== serverMode) {
+    setShownMode(serverMode);
+    if (!serverMode && picked) setCandidateId(picked.id);
+    if (serverMode && candidateId) {
+      const held = candidates?.find((candidate) => candidate.id === candidateId);
+      if (held) setPicked({ id: held.id, name: held.name, role_id: held.role_id, status_key: null });
+    }
+  }
 
   // One candidate read per opening (the panel mounts when it opens), and one
   // more for each Try again. Legacy mode only.

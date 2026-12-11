@@ -267,4 +267,43 @@ describe('the rubric filter in server mode', () => {
     expect(state.listQuery).toBeUndefined();
     expect(state.reviewQueue?.order.slice().sort()).toEqual(['c1', 'c3']);
   });
+
+  it('N1: server view → rubric job (one full read) → server view → rubric job again (no second full read), rows right each time', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Finley Support');
+    await pickOption(user, /^Filter by Ashby job/, 'Sales Advisor India');
+    await waitFor(() => expect(names()).not.toContain('Finley Support'));
+    expect(names()).toContain('Avery Sales');
+    expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
+    // Back to every job: the server again.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter Job: Sales Advisor India' }));
+    await waitFor(() => expect(names()).toContain('Finley Support'));
+    // The rubric job again: the list held from the first time, no second full read.
+    await pickOption(user, /^Filter by Ashby job/, 'Sales Advisor India');
+    await waitFor(() => expect(names()).not.toContain('Finley Support'));
+    expect(names()).toContain('Avery Sales');
+    expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
+  });
+
+  it('a job link with ticks while the jobs read is slow: nothing is asked until it answers, and no server read ever carries rubric', async () => {
+    let answerJobs!: (value: unknown) => void;
+    mockApi.listCandidateAshbyJobs.mockReturnValue(new Promise((resolve) => { answerJobs = resolve; }));
+    renderPage(`/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('communication:4')}`);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(request).not.toHaveBeenCalled();
+    answerJobs({ jobs: JOBS });
+    await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
+    expect(request.mock.calls.filter(([path, init]) => String(path).includes('rubric') || String((init as RequestInit | undefined)?.body ?? '').includes('rubric'))).toEqual([]);
+  });
+
+  it('a job with ticks and a failing jobs read: the job and its ticks are dropped as on main, and the server answers the rest', async () => {
+    mockApi.listCandidateAshbyJobs.mockRejectedValue(new Error('jobs read failed'));
+    renderPage(`/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('communication:4')}`);
+    await waitFor(() => expect(search()).not.toContain('job='));
+    expect(search()).not.toContain('rubric=');
+    await waitFor(() => expect(serverReads('/api/candidates/page').length).toBeGreaterThan(0));
+    await waitFor(() => expect(names()).toContain('Finley Support'));
+    expect(request.mock.calls.filter(([path, init]) => String(path).includes('rubric') || String((init as RequestInit | undefined)?.body ?? '').includes('rubric'))).toEqual([]);
+  });
 });

@@ -22,38 +22,68 @@ import {
   type R1ReviewNextAnswer,
 } from '../../lib/candidate-list-server';
 import { NextNotReviewed, type NextNotReviewedTarget } from './NextNotReviewed';
+import { useAuthUserId } from '../../lib/auth';
 
 /** A review-next answer still a few seconds behind the newest marks is asked once more after this. */
 const PENDING_RETRY_MS = 2000;
 
 type Walk<T> = { key: string; answer: T } | { key: string; failed: true } | null;
 
+/**
+ * The last answers, by key (list query, current id, mark state), kept in memory for this tab so the
+ * Phone tab shown again (the component mounts again) does not ask again when nothing changed. Small
+ * and bounded; a mark or unmark changes the key, so it always asks then.
+ */
+const WALK_CACHE_MAX = 20;
+const walkCache = new Map<string, unknown>();
+function remember(key: string, answer: unknown): void {
+  walkCache.delete(key);
+  walkCache.set(key, answer);
+  while (walkCache.size > WALK_CACHE_MAX) walkCache.delete(walkCache.keys().next().value as string);
+}
+
+/** Tests only: a fresh tab. */
+export function resetWalkCacheForTests(): void {
+  walkCache.clear();
+}
+
 function useWalk<T extends { pending_refresh?: number }>(
   key: string,
   read: (signal: AbortSignal) => Promise<T>,
 ): Walk<T> {
-  const [walk, setWalk] = useState<Walk<T>>(null);
+  const [walk, setWalk] = useState<Walk<T>>(() => (walkCache.has(key) ? { key, answer: walkCache.get(key) as T } : null));
   const [again, setAgain] = useState(0);
   const retried = useRef<string | null>(null);
   const readRef = useRef(read);
   readRef.current = read;
   useEffect(() => {
+    if (again === 0 && walkCache.has(key)) {
+      setWalk({ key, answer: walkCache.get(key) as T });
+      return undefined;
+    }
     const controller = new AbortController();
+    let timer: number | undefined;
     readRef.current(controller.signal)
       .then((answer) => {
         if (controller.signal.aborted) return;
         setWalk({ key, answer });
         if ((answer.pending_refresh ?? 0) > 0 && retried.current !== key) {
-          window.setTimeout(() => {
+          // Behind by a moment: asked once more, and not remembered until then.
+          timer = window.setTimeout(() => {
             retried.current = key;
             setAgain((n) => n + 1);
           }, PENDING_RETRY_MS);
+        } else {
+          remember(key, answer);
         }
       })
       .catch(() => {
         if (!controller.signal.aborted) setWalk({ key, failed: true });
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [key, again]);
   return walk;
 }
@@ -79,7 +109,9 @@ export interface CandidateServerNextNotReviewedProps {
 }
 
 export function CandidateServerNextNotReviewed({ listQuery, listSearch, currentId, refreshKey, list }: CandidateServerNextNotReviewedProps) {
-  const key = `${listQuery}#${currentId}#${refreshKey}`;
+  // The signed-in user leads the key: a remembered answer is never another person's.
+  const user = useAuthUserId() ?? '';
+  const key = `${listQuery}#${currentId}#${refreshKey}#${user}`;
   const walk = useWalk<CandidateReviewNextAnswer>(key, (signal) => fetchCandidateReviewNext(listQuery, currentId, signal));
   // An answer for another candidate (the page moved on) is never shown for this one.
   if (walk === null || !walk.key.startsWith(`${listQuery}#${currentId}#`)) return <Placeholder list={list} />;
@@ -110,7 +142,8 @@ export interface R1ServerNextNotReviewedProps {
 }
 
 export function R1ServerNextNotReviewed({ listQuery, listSearch, roundId, refreshKey, list }: R1ServerNextNotReviewedProps) {
-  const key = `${listQuery}#${roundId}#${refreshKey}`;
+  const user = useAuthUserId() ?? '';
+  const key = `${listQuery}#${roundId}#${refreshKey}#${user}`;
   const walk = useWalk<R1ReviewNextAnswer & { pending_refresh?: number }>(key, (signal) => fetchR1ReviewNext(listQuery, roundId, signal));
   if (walk === null || !walk.key.startsWith(`${listQuery}#${roundId}#`)) return <Placeholder list={list} />;
   if ('failed' in walk || !walk.answer.available) return null;

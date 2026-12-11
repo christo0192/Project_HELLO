@@ -217,7 +217,8 @@ export function CandidatePicker({ id, labelId, value, onChange, className }: Can
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => setRetry((n) => n + 1)}
-          className="mt-1 text-xs font-medium text-ink underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
+          // A 24px target at least, as the page's other small text buttons.
+          className="mt-1 inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-xs font-medium text-ink underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
         >
           Try again
         </button>

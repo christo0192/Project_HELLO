@@ -9,6 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api-client';
 
 const request = vi.fn();
+const auth = vi.hoisted(() => ({ me: null as { userId: string; serverCandidateList: true } | null }));
+vi.mock('./auth', async () => {
+  const actual = await vi.importActual<typeof import('./auth')>('./auth');
+  return { ...actual, useAuthMe: () => auth.me };
+});
 vi.mock('./api-client', async () => {
   const actual = await vi.importActual<typeof import('./api-client')>('./api-client');
   return { ...actual, apiClient: { ...actual.apiClient, request: (...args: unknown[]) => request(...args) } };
@@ -32,6 +37,7 @@ import {
   serverListFellBack,
   serverListOn,
   serverListParams,
+  useServerCandidateListMode,
   ServerListAborted,
   ServerListOff,
   ServerListUnsupported,
@@ -157,7 +163,7 @@ describe('the reads', () => {
   it('reads the Dashboard summary', async () => {
     request.mockResolvedValue({
       total: 4, arriving: 1, status: { new: 3, screened: 1, zero: 0 }, recommendation_distribution: { advance: 1 }, assessed_count: 1,
-      average_score: 71.5, recent: [{ id: C1, skills: null }], phone_progress_unknown: true,
+      average_score: 71.5, recent: [{ id: C1, status: 'new', skills: null }], phone_progress_unknown: true,
       added_per_day: [{ day: '2026-12-11', count: 2 }, { day: 7 }, { day: '2026-12-12', count: 'x' }],
     });
     const answer = await fetchDashboardSummary();
@@ -167,6 +173,26 @@ describe('the reads', () => {
     expect(answer.status).toEqual({ new: 3, screened: 1 });
     expect(answer.recommendation_distribution).toEqual({ advance: 1, hold: 0, reject: 0 });
     expect(answer.recent[0]!.skills).toEqual([]);
+  });
+});
+
+describe('a different signed-in user starts from nothing', () => {
+  it('lets go of the fallback flag and the refused queries (which hold search text) on a change of user', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    auth.me = { userId: 'user-a', serverCandidateList: true };
+    const { result, rerender } = renderHook(() => useServerCandidateListMode());
+    expect(result.current).toBe(true);
+    request.mockRejectedValue(new ApiError('not_found', 404, 'not_found'));
+    await expect(fetchCandidateFacets(new URLSearchParams())).rejects.toBeInstanceOf(ServerListOff);
+    markUnsupportedListQuery('q=made up&rubric=x');
+    rerender();
+    expect(result.current).toBe(false);
+    auth.me = { userId: 'user-b', serverCandidateList: true };
+    rerender();
+    expect(result.current).toBe(true);
+    expect(serverListFellBack()).toBe(false);
+    expect(isUnsupportedListQuery('q=made up&rubric=x')).toBe(false);
+    auth.me = null;
   });
 });
 
@@ -215,8 +241,13 @@ describe('the switch back, and the queries the server cannot filter', () => {
 });
 
 describe('the answers', () => {
+  it('checks every field the table prints as text: another type is null, never a crash', () => {
+    const [row] = readPageAnswer({ ...PAGE, rows: [{ id: C1, status: 'new', name: 7, email: { x: 1 }, phone_e164: [], created_at: 3, skills: ['a', 2, null] }] }).rows;
+    expect(row).toMatchObject({ id: C1, status: 'new', name: null, email: null, phone_e164: null, created_at: '', skills: ['a'] });
+  });
+
   it('keeps a capped search total as a bound and only rows with an id', () => {
-    const answer = readPageAnswer({ ...PAGE, rows: [{ id: C1, skills: ['x'] }, { name: 'no id' }, 3], total: 50000, total_capped: true });
+    const answer = readPageAnswer({ ...PAGE, rows: [{ id: C1, status: 'new', skills: ['x'] }, { name: 'no id', status: 'new' }, { id: C2 }, 3], total: 50000, total_capped: true });
     expect(answer.rows.map((r) => r.id)).toEqual([C1]);
     expect(answer).toMatchObject({ total: 50000, total_capped: true });
     // Past row 2,000 the server answers without counting.

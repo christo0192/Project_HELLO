@@ -30,11 +30,14 @@ vi.mock('../../../lib/candidate-list-server', async () => {
   return { ...actual, fetchCandidatePick: (...args: unknown[]) => pick(...args) };
 });
 
+import { act } from '@testing-library/react';
 import { PhoneBookingPanel } from '../PhoneBookingPanel';
 import { signedIn } from '../../../test/signed-in';
+import { fallBackToLegacyList, resetServerListForTests, ServerListOff } from '../../../lib/candidate-list-server';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetServerListForTests();
   getPhoneSlots.mockReturnValue(new Promise(() => undefined));
   listCandidates.mockResolvedValue([]);
   pick.mockResolvedValue([{ id: 'c1', name: 'Made Up One', role_id: null, status_key: 'screened' }]);
@@ -61,5 +64,30 @@ describe('PhoneBookingPanel', () => {
     render(panel());
     await waitFor(() => expect(listCandidates).toHaveBeenCalledTimes(1));
     expect(pick).not.toHaveBeenCalled();
+  });
+
+  it('a 404 from the pick switches the panel to the legacy list', async () => {
+    signedIn.me = { userId: 'u', email: null, role: 'admin', active: true, serverCandidateList: true };
+    pick.mockImplementation(async () => {
+      fallBackToLegacyList();
+      throw new ServerListOff();
+    });
+    const user = userEvent.setup();
+    render(panel());
+    await user.type(screen.getByRole('combobox', { name: 'Candidate' }), 'made');
+    await waitFor(() => expect(listCandidates).toHaveBeenCalledTimes(1));
+  });
+
+  it('the candidate chosen stays chosen when the mode changes while the panel is open', async () => {
+    signedIn.me = { userId: 'u', email: null, role: 'admin', active: true, serverCandidateList: true };
+    listCandidates.mockResolvedValue([{ id: 'c1', name: 'Made Up One', email: null, phone_e164: null, phone_valid: false, skills: [], experience_years: null, status: 'screened', role_id: null, created_at: '2026-06-01T00:00:00Z' }]);
+    const user = userEvent.setup();
+    render(panel());
+    await user.type(screen.getByRole('combobox', { name: 'Candidate' }), 'made');
+    await user.click(await screen.findByRole('option', { name: /Made Up One/ }));
+    act(() => fallBackToLegacyList());
+    // The legacy picker, its list read, and the same candidate chosen.
+    await waitFor(() => expect(listCandidates).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('button', { name: /Made Up One/ })).toBeInTheDocument();
   });
 });

@@ -157,6 +157,7 @@ afterEach(() => {
 
 
 const r1Next = vi.hoisted(() => vi.fn());
+import { resetWalkCacheForTests } from '../components/review/ServerNextNotReviewed';
 vi.mock('../lib/candidate-list-server', async () => {
   const actual = await vi.importActual<typeof import('../lib/candidate-list-server')>('../lib/candidate-list-server');
   return { ...actual, fetchR1ReviewNext: (...args: unknown[]) => r1Next(...args) };
@@ -166,6 +167,7 @@ const SERVER_ADMIN = { ...ME_ADMIN, serverCandidateList: true as const };
 
 describe('Next not reviewed on the R1 review, server mode', () => {
   beforeEach(() => {
+    resetWalkCacheForTests();
     signedIn.me = SERVER_ADMIN;
     r1Next.mockReset();
   });

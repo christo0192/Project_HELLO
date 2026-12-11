@@ -5,12 +5,16 @@
  * The API answers six reads while it runs with CANDIDATE_LIST_MODE=server (app/api/src/routes/
  * candidate-list.ts, routes/dashboard.ts, the review-next route in routes/r1.ts):
  *
- *   GET /api/candidates/page          one page of list rows (page number to row 2,000, then keyset)
- *   GET /api/candidates/facets        every count the Candidates page shows
- *   GET /api/candidates/review-next   "Next not reviewed" over a list's query
- *   GET /api/candidates/pick          the booking panel's type-ahead
- *   GET /api/dashboard/summary        the Dashboard's numbers
- *   GET /api/interview-rounds/review-next   "Next not reviewed" over the R1 list's query
+ *   GET or POST /api/candidates/page          one page of list rows (page number to row 2,000, then keyset)
+ *   GET or POST /api/candidates/facets        every count the Candidates page shows
+ *   GET or POST /api/candidates/review-next   "Next not reviewed" over a list's query
+ *   POST        /api/candidates/pick          the booking panel's type-ahead (POST only; admin only)
+ *   GET         /api/dashboard/summary        the Dashboard's numbers
+ *   GET         /api/interview-rounds/review-next   "Next not reviewed" over the R1 list's query
+ *
+ * A read that carries search text (`q`) is ALWAYS a POST with its keys in a JSON body (`read` below):
+ * a name or an email typed in a search box never travels in an address, and the API refuses a GET
+ * that carries one. The pick always carries text, so it is always a POST.
  *
  * Every typed fetcher, the mapping from the page's URL to a query string, the answers' checks and
  * the switch back to the legacy list live HERE, so a change of contract lands in one file.
@@ -25,8 +29,9 @@
  * candidate id) — switches THIS TAB to the legacy list for the rest of its life: an open tab is never
  * stranded by switching the API back or by a rolling deploy with mixed machines.
  *
- * PRIVACY. A search (`q`) goes to the API in the query string, as the built contract takes it; nothing
- * here logs a query, an id or an answer, and nothing is stored outside memory.
+ * PRIVACY. Search text goes to the API only in a POST body, never in a URL; nothing here logs a query,
+ * an id or an answer, and nothing is stored outside memory (the anchors, the 422 store and the
+ * fallback flag are let go when the signed-in user changes).
  */
 import { useSyncExternalStore } from 'react';
 import { apiClient, ApiError } from './api-client';
@@ -65,6 +70,7 @@ function subscribeFallback(listener: () => void): () => void {
 /** Tests only: a fresh tab. */
 export function resetServerListForTests(): void {
   fellBack = false;
+  boundUser = undefined;
   anchorStore.clear();
   unsupportedQueries.clear();
   unsupportedVersion += 1;
@@ -83,8 +89,28 @@ export function serverListOn(me: { serverCandidateList?: unknown } | null | unde
  */
 export function useServerCandidateListMode(): boolean {
   const me = useAuthMe();
+  forgetOnUserChange(me?.userId ?? null);
   const backed = useSyncExternalStore(subscribeFallback, serverListFellBack, serverListFellBack);
   return me?.serverCandidateList === true && !backed;
+}
+
+/** The user the tab's memory (fallback flag, 422 store, anchors) was built for. */
+let boundUser: string | null | undefined;
+
+/**
+ * A different signed-in user starts from nothing: the fallback flag, the queries the server refused
+ * (which hold filter strings, search text included) and the keyset anchors. No listener is told: every
+ * page reading the mode renders again anyway, because the user changed.
+ */
+function forgetOnUserChange(userId: string | null): void {
+  if (userId === boundUser) return;
+  if (boundUser !== undefined) {
+    fellBack = false;
+    anchorStore.clear();
+    unsupportedQueries.clear();
+    unsupportedVersion += 1;
+  }
+  boundUser = userId;
 }
 
 /* ── Errors ───────────────────────────────────────────────────────────── */
@@ -165,7 +191,7 @@ async function read<T>(path: string, params: URLSearchParams | null, signal: Abo
 
 /* ── Queries the server cannot filter (422) ───────────────────────────── */
 
-const UNSUPPORTED_MAX = 50;
+const UNSUPPORTED_MAX = 20;
 const unsupportedQueries = new Set<string>();
 const unsupportedListeners = new Set<() => void>();
 let unsupportedVersion = 0;
@@ -377,14 +403,29 @@ export interface R1ReviewNextAnswer {
   current_open: boolean;
 }
 
-/** One list row as the table reads it: the legacy row's fields, skills always a list. */
+const textOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+
+/**
+ * One list row as the table reads it: the legacy row's fields, with every field the table prints as
+ * text checked at this boundary (a value of another type becomes null, never a crash), skills a list
+ * of strings. A row without a string id or status is dropped: it could not be linked or labelled.
+ */
 function rowOf(raw: Json): Candidate {
-  return { ...(raw as unknown as Candidate), skills: Array.isArray(raw.skills) ? (raw.skills as string[]) : [] };
+  return {
+    ...(raw as unknown as Candidate),
+    name: textOrNull(raw.name),
+    email: textOrNull(raw.email),
+    phone_e164: textOrNull(raw.phone_e164),
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
+    skills: Array.isArray(raw.skills) ? raw.skills.filter((skill): skill is string => typeof skill === 'string') : [],
+  };
 }
 
 function rowsOf(value: unknown, what: string): Candidate[] {
   if (!Array.isArray(value)) throw new ServerListMalformed(what);
-  return value.filter((row): row is Json => isRecord(row) && typeof row.id === 'string').map(rowOf);
+  return value
+    .filter((row): row is Json => isRecord(row) && typeof row.id === 'string' && typeof row.status === 'string')
+    .map(rowOf);
 }
 
 export function readPageAnswer(raw: unknown): CandidatePageAnswer {

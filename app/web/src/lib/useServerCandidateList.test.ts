@@ -146,6 +146,68 @@ describe('useServerCandidateList', () => {
     expect(String(page.mock.calls[0]![0])).toBe('status=queued&page=200');
   });
 
+  it('S1: once the page is rewritten to the page shown, that address takes the answer without asking again', async () => {
+    facets.mockResolvedValue(counts({ total: 5000 }));
+    page.mockResolvedValue(answer({ rows: rows(1991, 10), page: 200, total: 5000 }));
+    const { result, rerender } = renderHook((props: { v: CandidateListView }) =>
+      useServerCandidateList({ enabled: true, filterQuery: '', view: props.v, userKey: 'u', unsupportedKey: '' }), { initialProps: { v: view({ page: 201 }) } });
+    await waitFor(() => expect(result.current.page.effectivePage).toBe(200));
+    expect(page).toHaveBeenCalledTimes(1);
+    // The page writes page=200 to its address: no second read, the same rows.
+    rerender({ v: view({ page: 200 }) });
+    await waitFor(() => expect(result.current.page.answerKey).toBe(result.current.pageKey));
+    expect(page).toHaveBeenCalledTimes(1);
+    expect(result.current.page.answer?.rows[0]!.id).toBe(cid(1991));
+    // Next from there reads after the last row shown.
+    page.mockResolvedValueOnce(answer({ rows: rows(2001, 10), page: null, total: 5000 }));
+    rerender({ v: view({ page: 201 }) });
+    await waitFor(() => expect(result.current.page.effectivePage).toBe(201));
+    expect(page.mock.calls[1]![1]).toEqual({ after: cid(2000) });
+  });
+
+  it('S2: a link past row 2,000 on a list that now has fewer rows lands on its last page', async () => {
+    facets.mockResolvedValue(counts({ total: 25 }));
+    page.mockResolvedValueOnce(answer({ rows: [], page: 200, total: 25 })).mockResolvedValueOnce(answer({ rows: rows(21, 5), page: 3, has_more: false }));
+    const { result } = renderHook(() => useServerCandidateList({ enabled: true, filterQuery: '', view: view({ page: 260 }), userKey: 'u', unsupportedKey: '' }));
+    await waitFor(() => expect(result.current.page.effectivePage).toBe(3));
+    expect(String(page.mock.calls[0]![0])).toBe('page=200');
+    expect(String(page.mock.calls[1]![0])).toBe('page=3');
+    expect(result.current.page.answer?.rows).toHaveLength(5);
+  });
+
+  it('S2: a keyset page whose rows were removed lands on the last numbered page', async () => {
+    facets.mockResolvedValue(counts({ total: 5000 }));
+    page.mockResolvedValueOnce(answer({ rows: rows(1991, 10), page: 200, total: 5000 }));
+    const { result, rerender } = renderHook((props: { v: CandidateListView }) =>
+      useServerCandidateList({ enabled: true, filterQuery: '', view: props.v, userKey: 'u2', unsupportedKey: '' }), { initialProps: { v: view({ page: 200 }) } });
+    await waitFor(() => expect(result.current.page.effectivePage).toBe(200));
+    page.mockResolvedValueOnce(answer({ rows: [], page: null, total: 2000, has_more: false }))
+      .mockResolvedValueOnce(answer({ rows: rows(1991, 10), page: 200, total: 2000, has_more: false }));
+    rerender({ v: view({ page: 201 }) });
+    await waitFor(() => expect(result.current.page.effectivePage).toBe(200));
+    expect(page.mock.calls[1]![1]).toEqual({ after: cid(2000) });
+    expect(String(page.mock.calls[2]![0])).toBe('page=200');
+    expect(result.current.page.answer?.rows).toHaveLength(10);
+  });
+
+  it('S4: a counts failure stays until a read succeeds (not taken down and put back on every read)', async () => {
+    page.mockResolvedValue(answer());
+    facets.mockRejectedValue(Object.assign(new Error('x'), { status: 503 }));
+    const { result, rerender } = renderHook((props: { q: string }) =>
+      useServerCandidateList({ enabled: true, filterQuery: props.q, view: view(), userKey: 'u', unsupportedKey: props.q }), { initialProps: { q: 'q=a' } });
+    await waitFor(() => expect(result.current.facets.error).not.toBeNull());
+    const seen: Array<string | null> = [];
+    facets.mockReturnValueOnce(new Promise(() => undefined));
+    rerender({ q: 'q=ab' });
+    seen.push(result.current.facets.error);
+    expect(seen).toEqual([result.current.facets.error]);
+    expect(result.current.facets.error).not.toBeNull();
+    expect(result.current.facets.loading).toBe(true);
+    facets.mockResolvedValueOnce(counts());
+    rerender({ q: 'q=abc' });
+    await waitFor(() => expect(result.current.facets.error).toBeNull());
+  });
+
   it('a filter the server cannot apply (422) hands that query to the legacy list and keeps nothing', async () => {
     page.mockRejectedValue(new ServerListUnsupported());
     facets.mockRejectedValue(new ServerListUnsupported());
@@ -179,12 +241,15 @@ describe('useServerCandidateList', () => {
     facets.mockResolvedValue(counts({ pending_refresh: 3 }));
     const { result } = renderHook(() => useServerCandidateList({ enabled: true, filterQuery: '', view: view(), userKey: 'u', unsupportedKey: '' }));
     await waitFor(() => expect(result.current.pending).toBe(3));
+    expect(result.current.pendingState).toBe('updating');
     expect(page).toHaveBeenCalledTimes(1);
     await act(async () => {
       vi.advanceTimersByTime(2100);
     });
     await waitFor(() => expect(page).toHaveBeenCalledTimes(2));
     expect(facets).toHaveBeenCalledTimes(2);
+    // Still behind after the one re-ask: said quietly, never asked again on its own.
+    await waitFor(() => expect(result.current.pendingState).toBe('behind'));
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });

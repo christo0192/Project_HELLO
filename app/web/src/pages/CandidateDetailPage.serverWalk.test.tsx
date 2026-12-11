@@ -13,7 +13,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CandidateDetailRoute } from './CandidateDetailPage';
 import { mockAssessment, mockCandidate, mockCandidateDetail, mockSession, mockSessionDetail } from '../test/helpers';
-import { ADMIN, signedIn } from '../test/signed-in';
+import { ADMIN, SHARED_VIEWER, signedIn } from '../test/signed-in';
 
 // M045 S8: who is asking (and whether they are a shared viewer) comes from the sign-in check.
 vi.mock('../lib/auth', async (importOriginal) =>
@@ -233,6 +233,7 @@ afterEach(() => {
 
 
 const reviewNext = vi.hoisted(() => vi.fn());
+import { resetWalkCacheForTests } from '../components/review/ServerNextNotReviewed';
 vi.mock('../lib/candidate-list-server', async () => {
   const actual = await vi.importActual<typeof import('../lib/candidate-list-server')>('../lib/candidate-list-server');
   return { ...actual, fetchCandidateReviewNext: (...args: unknown[]) => reviewNext(...args) };
@@ -243,6 +244,7 @@ const handed = (listQuery = '?status=screened') => ({ listSearch: '?status=scree
 
 describe('Next not reviewed on the candidate page, server mode', () => {
   beforeEach(() => {
+    resetWalkCacheForTests();
     signedIn.me = SERVER_ME;
     reviewNext.mockReset();
   });
@@ -323,5 +325,39 @@ describe('Next not reviewed on the candidate page, server mode', () => {
     await screen.findByRole('button', { name: 'Mark reviewed' });
     expect(nextLink()).toBeNull();
     expect(reviewNext).not.toHaveBeenCalled();
+  });
+
+  it('the Phone tab shown again does not ask again when nothing changed', async () => {
+    reviewNext.mockResolvedValue({ next_id: C3, others_not_reviewed: 4, current_open: true, search_capped: false, pending_refresh: 0 });
+    renderWith(handed());
+    await screen.findByRole('link', { name: /^Next not reviewed/ });
+    expect(reviewNext).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('tab', { name: 'Profile' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Phone screening' }));
+    expect(await screen.findByRole('link', { name: /^Next not reviewed/ })).toHaveAttribute('href', `/candidates/${C3}?tab=phone`);
+    expect(reviewNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 404 from the walk shows no link and moves the tab to the legacy list', async () => {
+    const server = await import('../lib/candidate-list-server');
+    server.resetServerListForTests();
+    reviewNext.mockImplementation(async () => {
+      server.fallBackToLegacyList();
+      throw new server.ServerListOff();
+    });
+    renderWith(handed());
+    await waitFor(() => expect(reviewNext).toHaveBeenCalled());
+    await waitFor(() => expect(server.serverListFellBack()).toBe(true));
+    expect(nextLink()).toBeNull();
+    server.resetServerListForTests();
+  });
+
+  it('a shared viewer in server mode: no walk, and no list, count, pick or summary read', async () => {
+    signedIn.me = { ...SHARED_VIEWER, serverCandidateList: true as const };
+    renderWith(handed());
+    await waitFor(() => expect(mockApi.getCandidate).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(reviewNext).not.toHaveBeenCalled();
+    expect(nextLink()).toBeNull();
   });
 });

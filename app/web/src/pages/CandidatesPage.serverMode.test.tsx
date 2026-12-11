@@ -267,6 +267,106 @@ describe('CandidatesPage, server mode', () => {
     expect(await screen.findByText('No candidates match these filters')).toBeInTheDocument();
   });
 
+  it('S1: a reload past row 2,000 lands on the last numbered page, the address follows, and Next moves on', async () => {
+    const user = userEvent.setup();
+    const big = (from: number) => Array.from({ length: 10 }, (_, i) => row(from + i));
+    routes['/api/candidates/facets'] = { ...FACETS, total: 5000, visible: 5000 };
+    routes['/api/candidates/page'] = (path: string) =>
+      path.includes('after=') ? pageOf(big(2001), { page: null, total: 5000 }) : pageOf(big(1991), { page: 200, total: 5000 });
+    renderPage('/candidates?page=201');
+    await screen.findByRole('link', { name: 'Made Up 1991' });
+    await waitFor(() => expect(seen.search).toBe('?page=200'));
+    expect(calls('/api/candidates/page')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByRole('link', { name: 'Made Up 2001' });
+    expect(seen.search).toBe('?page=201');
+    expect(String(calls('/api/candidates/page').at(-1)![0])).toBe(`/api/candidates/page?after=${cid(2000)}`);
+  });
+
+  it('S2: a link to a page the list no longer has lands on its last page, with rows and a pager', async () => {
+    routes['/api/candidates/page'] = (path: string) =>
+      path.includes('page=3') ? pageOf([row(21), row(22)], { page: 3, total: 22, has_more: false }) : pageOf([], { page: 200, total: 22, has_more: false });
+    renderPage('/candidates?page=260');
+    expect(await screen.findByRole('link', { name: 'Made Up 22' })).toBeInTheDocument();
+    await waitFor(() => expect(seen.search).toBe('?page=3'));
+    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 21–22 of 22 candidates');
+  });
+
+  it('S3: counts that never answered leave the Filters button and the Review control, with no numbers', async () => {
+    routes['/api/candidates/facets'] = new ApiError('service_unavailable', 503, 'service_unavailable');
+    renderPage();
+    await screen.findByRole('link', { name: 'Made Up 1' });
+    expect(await screen.findByText("The filter counts couldn't load.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Filters(, \d+ active)?$/ })).toBeInTheDocument();
+    const review = screen.getByRole('group', { name: /filter by review mark/ });
+    expect(within(review).getByRole('button', { name: /Not reviewed/ })).toBeInTheDocument();
+    expect(review.textContent).not.toMatch(/\d/);
+    // The panel offers every stage, without a number.
+    await userEvent.setup().click(screen.getByRole('button', { name: /^Filters(, \d+ active)?$/ }));
+    const panel = screen.getByRole('dialog', { name: 'Filters' });
+    expect(within(panel).getByRole('checkbox', { name: 'Screened' })).toBeInTheDocument();
+    expect(panel.querySelector('[data-option-count]')).toBeNull();
+  });
+
+  it('S4: while the counts keep failing, typing does not put the alert back (it is announced once)', async () => {
+    routes['/api/candidates/facets'] = new ApiError('service_unavailable', 503, 'service_unavailable');
+    const user = userEvent.setup();
+    renderPage();
+    const first = await screen.findByText("The filter counts couldn't load.");
+    const alert = first.closest('[role="alert"]');
+    expect(alert).not.toBeNull();
+    await user.type(screen.getByRole('searchbox', { name: 'Search candidates' }), 'mad');
+    await waitFor(() => expect(calls('/api/candidates/facets').length).toBeGreaterThan(1));
+    expect(screen.getAllByRole('alert').filter((el) => el.textContent?.includes('filter counts'))).toEqual([alert]);
+    expect(first.isConnected).toBe(true);
+  });
+
+  it('N2: counts from an earlier address are marked busy, and "N of M" comes from one counts answer', async () => {
+    renderPage();
+    await screen.findByRole('link', { name: 'Made Up 1' });
+    let release!: (value: unknown) => void;
+    routes['/api/candidates/facets'] = () => new Promise((resolve) => { release = resolve; });
+    routes['/api/candidates/page'] = pageOf([row(1)], { total: 1, has_more: false });
+    const user = userEvent.setup();
+    await user.type(screen.getByRole('searchbox', { name: 'Search candidates' }), 'one');
+    await waitFor(() => expect(seen.search).toBe('?q=one'));
+    const heading = screen.getByRole('heading', { name: /^All candidates/ });
+    // The rows answered; the counts still describe the unfiltered list: busy, and not "1 of 27".
+    await waitFor(() => expect(heading.querySelector('[aria-busy="true"]')).not.toBeNull());
+    expect(heading).not.toHaveTextContent('1 of 27');
+    release({ ...FACETS, visible: 1 });
+    await waitFor(() => expect(heading).toHaveTextContent('1 of 27'));
+    expect(heading.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it('pending_refresh: "Updating counts…", then after the one re-ask a quiet line with Refresh', async () => {
+    routes['/api/candidates/facets'] = { ...FACETS, pending_refresh: 4 };
+    renderPage();
+    expect(await screen.findByText('Updating counts…')).toBeInTheDocument();
+    expect(screen.queryByText(/Updating 4/)).not.toBeInTheDocument();
+    expect(await screen.findByText('Counts may be a few seconds behind.', undefined, { timeout: 4000 })).toBeInTheDocument();
+    const before = calls('/api/candidates/facets').length;
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(calls('/api/candidates/facets').length).toBe(before + 1));
+  });
+
+  it('the /api/me flag turning off (no 404) moves the page to the legacy list and asks the server nothing more', async () => {
+    const view = renderPage();
+    await screen.findByRole('link', { name: 'Made Up 1' });
+    const asked = request.mock.calls.length;
+    me = { ...ME, serverCandidateList: undefined };
+    view.rerender(
+      <MemoryRouter initialEntries={['/candidates']}>
+        <Routes>
+          <Route path="/candidates" element={<><CandidatesPage /><Probe /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('link', { name: 'Made Up 2' })).toBeInTheDocument();
+    expect(mockApi.listCandidates).toHaveBeenCalled();
+    expect(request.mock.calls.length).toBe(asked);
+  });
+
   it('in legacy mode (no field on /api/me) it never asks the server routes', async () => {
     me = { ...ME, serverCandidateList: undefined };
     renderPage();
