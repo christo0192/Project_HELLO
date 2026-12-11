@@ -40,12 +40,18 @@ export class ApiError extends Error {
    * form uses it to put the refusal next to its field; it is never printed.
    */
   field: string | null;
-  constructor(message: string, status: number, code: string | null = null, field: string | null = null) {
+  /**
+   * The request keys the API named in a refusal (`{"error": "unsupported_filter", "keys": [...]}`), or
+   * null when it named none. For deciding what to do, never for printing.
+   */
+  keys: string[] | null;
+  constructor(message: string, status: number, code: string | null = null, field: string | null = null, keys: string[] | null = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.field = field;
+    this.keys = keys;
   }
 }
 
@@ -81,6 +87,14 @@ function errorFieldFromBody(data: unknown): string | null {
   return typeof field === 'string' && /^[a-z_][a-z0-9_.]{0,127}$/i.test(field) ? field : null;
 }
 
+/** The `keys` a refusal named: identifier-like strings only, at most 50; null without a list. */
+function errorKeysFromBody(data: unknown): string[] | null {
+  if (!data || typeof data !== 'object') return null;
+  const { keys } = data as { keys?: unknown };
+  if (!Array.isArray(keys)) return null;
+  return keys.filter((k): k is string => typeof k === 'string' && /^[a-z_][a-z0-9_]{0,63}$/i.test(k)).slice(0, 50);
+}
+
 /** A bare `error` that reads as a code, or the envelope's `error.type`. A sentence is not a code. */
 function errorCodeFromBody(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
@@ -97,15 +111,17 @@ async function parseError(res: Response): Promise<never> {
   let message = `${res.status} ${res.statusText}`;
   let code: string | null = null;
   let field: string | null = null;
+  let keys: string[] | null = null;
   try {
     const data: unknown = await res.json();
     message = errorMessageFromBody(data, message);
     code = errorCodeFromBody(data);
     field = errorFieldFromBody(data);
+    keys = errorKeysFromBody(data);
   } catch {
     // ignore non-JSON error bodies
   }
-  throw new ApiError(message, res.status, code, field);
+  throw new ApiError(message, res.status, code, field, keys);
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

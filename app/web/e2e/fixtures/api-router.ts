@@ -517,7 +517,7 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/candidates', ({ query }, db) => ok(legacyListRows(db, query.get('role_id')))],
   // M045 S11: the server-side list (404 unless `db.me.serverCandidateList`), from the same rows.
   // Before `/api/candidates/:id`, as the API mounts them.
-  ...candidateListServerRoutes(legacyListRows),
+  ...candidateListServerRoutes(legacyListRows, rubricMetricsOf),
   // The Candidates job filter: every non-archived mapping (archive REMOVES a
   // fixture mapping), four fields each.
   ['GET', '/api/candidates/ashby-jobs', (_r, db) => ok({

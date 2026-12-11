@@ -138,6 +138,10 @@ test.describe('desktop', () => {
     await expect.poll(() => rowNames(page)).toEqual(['Aisha Khan', 'Kavya Nair', 'Lena Fischer', 'Priya Raman']);
     await expect(page.locator('[data-rubric-unavailable]')).toHaveCount(0);
     await expect(line(page).getByRole('button', { name: 'Remove filter Technical depth: Excellent' })).toBeVisible();
+    // In server mode the failed read is the counts read's 503 (as the API answers one), which the
+    // browser logs itself; nothing else may be.
+    const others = app.consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of 503/.test(e));
+    app.consoleErrors.splice(0, app.consoleErrors.length, ...others);
     app.expectHealthy();
   });
 

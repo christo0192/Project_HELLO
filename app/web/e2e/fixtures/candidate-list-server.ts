@@ -7,8 +7,13 @@
  * The contract as the API builds it (routes/candidate-list.ts, routes/dashboard.ts, routes/r1.ts):
  *   - every route answers 404 `{ error: 'not_found' }` unless `db.me.serverCandidateList` is true
  *     (the switch), or while `serverListOf(db).off` is set (the API switched back mid-session);
- *   - an unknown key (the rubric filter's `rubric` among them) answers 422 `unsupported_filter`
- *     before anything else is checked; so does a key named in `serverListOf(db).unsupported`;
+ *   - an unknown key answers 422 `unsupported_filter` with `keys` (sorted) before anything else is
+ *     checked; so does a key named in `serverListOf(db).unsupported`; `rubric_group` is known on facets
+ *     only (`0` skips the group, `1` or absent counts it, anything else a 400); an API before 0194
+ *     (`noRubricCounts`) knows neither `rubric` nor `rubric_group` and leaves `rubric` out of facets;
+ *   - `rubric` over 2,048 characters is a 400; the first 50 choices are kept; a tick on a metric the
+ *     agent does not offer in the scope (a retired one nobody there rated) is ignored;
+ *   - a failed counts read is 503 `service_unavailable` (`rubricReadFails`);
  *   - a request carrying search text (`q`) is a POST with the keys in a JSON body, and a GET with `q`
  *     is a 400; a repeated key is a 400; `role` must be a UUID;
  *   - a page number at or past row 2,000 answers `capped` with `total: null`;
@@ -26,6 +31,17 @@ import { matchesCandidateSearch } from '../../src/components/talent/candidateSea
 import { candidateStatusKeyOf, candidateStatusKeyParts, isInFlightShellOf, waitingSinceOf } from '../../src/components/talent/status-key';
 import { candidateMatchesJobState, type FilterableRole } from '../../src/lib/mapped-roles';
 import { nextNotReviewed, othersNotReviewed, reviewQueueOf } from '../../src/lib/review-queue';
+import {
+  earlierDefinitionCount,
+  matchesRubricFilter,
+  offeredRubricMetrics,
+  parseRubricParam,
+  pruneRubricSelection,
+  rubricLevelCounts,
+  rubricScopeOf,
+  rubricScoredCount,
+} from '../../src/components/talent/rubricFilter';
+import type { RubricMetric } from '../../src/types';
 import type { Dataset } from './data';
 
 interface Req {
@@ -38,6 +54,8 @@ interface Res {
   json?: unknown;
 }
 type Rows = (db: Dataset, roleId: string | null) => Candidate[];
+/** A role's rubric metrics as the jobs answer lists them (api-router.ts `rubricMetricsOf`). */
+type Metrics = (db: Dataset, roleId: string | null) => RubricMetric[];
 
 /** Per-test switches for the fake server list. */
 export interface ServerListSwitches {
@@ -49,6 +67,8 @@ export interface ServerListSwitches {
   pending?: number;
   /** A search matches "more than 50,000": `total_capped` / `search_capped`, counts bounded at 50,000. */
   capped?: boolean;
+  /** An API before 0194: the counts answer carries no `rubric` field (and `rubric` is an unknown key). */
+  noRubricCounts?: boolean;
 }
 
 const SWITCHES = new WeakMap<Dataset, ServerListSwitches>();
@@ -63,7 +83,10 @@ export function serverListOf(db: Dataset): ServerListSwitches {
 }
 
 /** The keys the list routes know (lib/candidate-list-query.ts LIST_FILTER_KEYS), and each route's own. */
-const LIST_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'page', 'size', 'sort', 'dir'];
+const LIST_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric', 'q', 'page', 'size', 'sort', 'dir'];
+
+/** An API before 0194 does not know `rubric` (a 422). */
+const keysFor = (db: Dataset) => (serverListOf(db).noRubricCounts ? LIST_KEYS.filter((key) => key !== 'rubric') : LIST_KEYS);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ok = (json: unknown): Res => ({ status: 200, json });
@@ -175,9 +198,9 @@ const phoneProgressUnknown = (rows: readonly Candidate[]) =>
   rows.some((c) => !candidateStatusKeyParts(c).settled && c.dial_count === null);
 
 /** The request's keys: the query string for a GET, the JSON body for a POST; else the refusal. */
-function paramsOf(req: Req, routeKeys: readonly string[] = []): URLSearchParams | Res {
+function paramsOf(req: Req, routeKeys: readonly string[] = [], known: readonly string[] = LIST_KEYS): URLSearchParams | Res {
   const keys = req.method === 'GET' ? [...new Set(req.query.keys())] : Object.keys(req.body ?? {});
-  const unknown = keys.filter((key) => !LIST_KEYS.includes(key) && !routeKeys.includes(key)).sort();
+  const unknown = keys.filter((key) => !known.includes(key) && !routeKeys.includes(key)).sort();
   if (unknown.length > 0) return { status: 422, json: { error: 'unsupported_filter', keys: unknown } };
   if (req.method === 'GET') {
     const keys = [...req.query.keys()];
@@ -196,31 +219,49 @@ function paramsOf(req: Req, routeKeys: readonly string[] = []): URLSearchParams 
 function refused(db: Dataset, params: URLSearchParams): Res | null {
   const role = params.get('role');
   if (role && role.trim() !== '' && !UUID.test(role.trim())) return invalid('Query parameter validation failed');
+  // The API's bound on the rubric value (S10b): over 2,048 characters is a 400.
+  if ((params.get('rubric') ?? '').length > 2048) return invalid('Query parameter validation failed');
   const keys = (serverListOf(db).unsupported ?? []).filter((key) => params.has(key));
   return keys.length > 0 ? { status: 422, json: { error: 'unsupported_filter', keys } } : null;
 }
 
 /** What the page computes from the legacy list, for these keys (the oracle's rules). */
-function listOf(db: Dataset, rows: Rows, params: URLSearchParams) {
+function listOf(db: Dataset, rows: Rows, metricsOf: Metrics, params: URLSearchParams) {
   const { filters: parsed, view } = parseList(params);
   // A job the page would not offer (no such mapping) filters nothing.
   const filters = parsed.jobId && !db.ashby.mappings.some((m) => m.id === parsed.jobId) ? { ...parsed, jobId: null } : parsed;
-  // The server's rows carry the legacy row's fields, not the rubric ratings (that filter is the legacy list's).
-  const raw = rows(db, filters.roleId).map((c) => {
-    const { rubric: _ratings, ...row } = c as Candidate & { rubric?: unknown };
-    return row as Candidate;
-  });
+  // Every server row carries `rubric` (the ratings, or null), never absent.
+  const raw = rows(db, filters.roleId).map((c) => ({ ...c, rubric: c.rubric ?? null }) as Candidate);
+  // The rubric filter (0194): only with a job applied whose agent has a rubric; keys it does not offer dropped.
+  const jobRole = filters.jobId ? db.ashby.mappings.find((m) => m.id === filters.jobId)?.roleId || null : null;
+  const metrics = jobRole ? metricsOf(db, jobRole) : [];
+  const scope = jobRole && metrics.length > 0 ? rubricScopeOf(jobRole, metrics) : null;
   const roleById = new Map<string, FilterableRole>();
   const jobScoped = filters.jobId ? raw.filter((c) => c.ashby_job_id === filters.jobId) : raw;
   const candidates = filters.jobState
     ? jobScoped.filter((c) => candidateMatchesJobState(c, filters.jobState!, true, roleById))
     : jobScoped;
+  // The ticks applied (0194 candidate_list_rubric_resolve): the first 50 choices, only on metrics the
+  // agent OFFERS in this scope (owner, role, job, job state). A tick on a retired metric nobody in the
+  // scope has a counted rating for is ignored, not answered with no rows.
+  const offered = jobRole && scope ? offeredRubricMetrics(metrics, candidates, jobRole) : [];
+  const ticks = scope ? pruneRubricSelection(parseRubricParam(params.get('rubric')).slice(0, 50), offered) : [];
+  const rubricOk = (c: Candidate) => matchesRubricFilter(c, ticks, scope);
   const review = filters.review;
   const keepArrivals = filters.arriving || filters.resumeReview.length > 0 || filters.query !== '';
-  const visible = candidates.filter((c) => matchesList(c, filters, review) && matchesCandidateSearch(c, filters.query));
+  const visible = candidates.filter((c) => matchesList(c, filters, review) && rubricOk(c) && matchesCandidateSearch(c, filters.query));
   const ordered = orderList(visible, view, keepArrivals);
-  const reviewBase = candidates.filter((c) => matchesList(c, filters, null) && matchesCandidateSearch(c, filters.query));
-  return { filters, view, candidates, jobScoped, roleById, visible, ordered, reviewBase, keepArrivals };
+  const reviewBase = candidates.filter((c) => matchesList(c, filters, null) && rubricOk(c) && matchesCandidateSearch(c, filters.query));
+  // The Rubric group, over the scope only (owner, role, job, job state): never narrowed by the ticks.
+  const rubricGroup = jobRole && scope
+    ? {
+        role_id: jobRole,
+        rated_total: rubricScoredCount(candidates, jobRole),
+        earlier_version: earlierDefinitionCount(candidates, offered.map((m) => m.key), scope),
+        metrics: metrics.map((m) => ({ key: m.key, counts: rubricLevelCounts(candidates, [m.key], scope).get(m.key) ?? [0, 0, 0, 0] })),
+      }
+    : null;
+  return { filters, view, candidates, jobScoped, roleById, visible, ordered, reviewBase, keepArrivals, rubricGroup };
 }
 
 function countBy(rows: readonly Candidate[], key: (c: Candidate) => string | null | undefined): Record<string, number> {
@@ -234,13 +275,13 @@ function countBy(rows: readonly Candidate[], key: (c: Candidate) => string | nul
 
 const NOW = () => new Date().toISOString();
 
-function page(db: Dataset, rows: Rows, req: Req): Res {
+function page(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
   if (!on(db)) return NOT_FOUND;
-  const params = paramsOf(req, ['after', 'before']);
+  const params = paramsOf(req, ['after', 'before'], keysFor(db));
   if (!(params instanceof URLSearchParams)) return params;
   const refusal = refused(db, params);
   if (refusal) return refusal;
-  const { view, ordered } = listOf(db, rows, params);
+  const { view, ordered } = listOf(db, rows, metricsOf, params);
   const after = params.get('after');
   const size = view.size;
   let slice: Candidate[] = [];
@@ -278,13 +319,19 @@ function page(db: Dataset, rows: Rows, req: Req): Res {
   });
 }
 
-function facets(db: Dataset, rows: Rows, req: Req): Res {
+function facets(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
   if (!on(db)) return NOT_FOUND;
-  const params = paramsOf(req);
+  // `rubric_group=0`: the caller holds the job's Rubric group; it is not counted again (`skipped`).
+  const params = paramsOf(req, serverListOf(db).noRubricCounts ? [] : ['rubric_group'], keysFor(db));
   if (!(params instanceof URLSearchParams)) return params;
   const refusal = refused(db, params);
   if (refusal) return refusal;
-  const { candidates, jobScoped, roleById, visible, reviewBase } = listOf(db, rows, params);
+  const group = params.get('rubric_group');
+  if (group !== null && group !== '0' && group !== '1') return invalid('Query parameter validation failed');
+  // A failed counts read (the legacy fake's `rubricReadFails`, here as the API really answers one): a
+  // 503. The API has no "ratings read failed" answer of its own: its counts read stored facts only.
+  if ((db as { rubricReadFails?: boolean }).rubricReadFails) return { status: 503, json: { error: 'service_unavailable' } };
+  const { candidates, jobScoped, roleById, visible, reviewBase, rubricGroup } = listOf(db, rows, metricsOf, params);
   const arrivals = visible.filter(isShell);
   const oldest = arrivals.reduce<string | null>((o, c) => (o === null || c.created_at < o ? c.created_at : o), null);
   return ok({
@@ -312,18 +359,23 @@ function facets(db: Dataset, rows: Rows, req: Req): Res {
     search_capped: serverListOf(db).capped === true && params.get('q') !== null,
     facts_as_of: NOW(),
     pending_refresh: serverListOf(db).pending ?? 0,
+    // Always present from an API with this slice (null, the group, or the skipped form); only an API
+    // before 0194 leaves it out.
+    ...(serverListOf(db).noRubricCounts
+      ? {}
+      : { rubric: rubricGroup && params.get('rubric_group') === '0' ? { role_id: rubricGroup.role_id, skipped: true } : rubricGroup }),
   });
 }
 
-function reviewNext(db: Dataset, rows: Rows, req: Req): Res {
+function reviewNext(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
   if (!on(db)) return NOT_FOUND;
-  const params = paramsOf(req, ['current']);
+  const params = paramsOf(req, ['current'], keysFor(db));
   if (!(params instanceof URLSearchParams)) return params;
   const current = params.get('current');
   if (!current || !UUID.test(current)) return invalid('Query parameter validation failed');
   const refusal = refused(db, params);
   if (refusal) return refusal;
-  const { view, visible, reviewBase, keepArrivals } = listOf(db, rows, params);
+  const { view, visible, reviewBase, keepArrivals } = listOf(db, rows, metricsOf, params);
   // The current one keeps its place even when it no longer matches (just marked): the server reads
   // its keys from the read model. The walk covers the list's not-reviewed rows.
   const placed = orderList(reviewBase.filter((c) => c.id === current || visible.includes(c)), view, keepArrivals);
@@ -348,7 +400,12 @@ function pick(db: Dataset, rows: Rows, req: Req): Res {
   if (!q.split(/\s+/).some((word) => Array.from(word).length >= 3)) return invalid('Request validation failed');
   const limit = Number(req.body?.limit ?? 20);
   const found = rows(db, null).filter((c) => matchesCandidateSearch(c, q)).slice(0, limit);
-  return ok({ candidates: found.map((c) => ({ id: c.id, name: c.name, role_id: c.role_id, status_key: statusKey(c) })) });
+  return ok({
+    candidates: found.map((c) => ({
+      id: c.id, name: c.name, role_id: c.role_id, status_key: statusKey(c),
+      status: c.status, phone_state: c.phone_state ?? null, phone_state_reason: c.phone_state_reason ?? null, dial_count: c.dial_count ?? null,
+    })),
+  });
 }
 
 function dashboard(db: Dataset, rows: Rows): Res {
@@ -397,14 +454,14 @@ export function notificationIntents(db: Dataset): unknown[] {
 type Handler = (req: { method: string; query: URLSearchParams; body: Record<string, unknown> | null }, db: Dataset) => Res;
 
 /** The fake routes, given the legacy list's rows (api-router.ts's `GET /api/candidates`). */
-export function candidateListServerRoutes(rows: Rows): Array<[string, string, Handler]> {
+export function candidateListServerRoutes(rows: Rows, metricsOf: Metrics): Array<[string, string, Handler]> {
   return [
-    ['GET', '/api/candidates/page', (req, db) => page(db, rows, req)],
-    ['POST', '/api/candidates/page', (req, db) => page(db, rows, req)],
-    ['GET', '/api/candidates/facets', (req, db) => facets(db, rows, req)],
-    ['POST', '/api/candidates/facets', (req, db) => facets(db, rows, req)],
-    ['GET', '/api/candidates/review-next', (req, db) => reviewNext(db, rows, req)],
-    ['POST', '/api/candidates/review-next', (req, db) => reviewNext(db, rows, req)],
+    ['GET', '/api/candidates/page', (req, db) => page(db, rows, metricsOf, req)],
+    ['POST', '/api/candidates/page', (req, db) => page(db, rows, metricsOf, req)],
+    ['GET', '/api/candidates/facets', (req, db) => facets(db, rows, metricsOf, req)],
+    ['POST', '/api/candidates/facets', (req, db) => facets(db, rows, metricsOf, req)],
+    ['GET', '/api/candidates/review-next', (req, db) => reviewNext(db, rows, metricsOf, req)],
+    ['POST', '/api/candidates/review-next', (req, db) => reviewNext(db, rows, metricsOf, req)],
     ['GET', '/api/candidates/pick', (req, db) => pick(db, rows, req)],
     ['POST', '/api/candidates/pick', (req, db) => pick(db, rows, req)],
     ['GET', '/api/dashboard/summary', (_req, db) => dashboard(db, rows)],

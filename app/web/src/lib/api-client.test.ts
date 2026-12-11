@@ -58,4 +58,15 @@ describe('apiClient error parsing', () => {
     expect(new ApiError('x', 500).field).toBeNull();
     (globalThis as any).__resetNetworkCount?.();
   });
+
+  it('keeps the keys a refusal names (M045), identifier-like strings only', async () => {
+    const refuse = (body: unknown) =>
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 422, statusText: 'Unprocessable Entity', headers: { 'content-type': 'application/json' } }));
+    globalThis.fetch = refuse({ error: 'unsupported_filter', keys: ['rubric_group', '<b>', 7] }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/candidates/facets')).rejects.toMatchObject({ status: 422, code: 'unsupported_filter', keys: ['rubric_group'] });
+    globalThis.fetch = refuse({ error: 'unsupported_filter' }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/candidates/facets')).rejects.toMatchObject({ keys: null });
+    expect(new ApiError('x', 500).keys).toBeNull();
+    (globalThis as any).__resetNetworkCount?.();
+  });
 });

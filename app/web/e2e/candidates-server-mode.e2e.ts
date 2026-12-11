@@ -165,47 +165,66 @@ test.describe('Candidates page', () => {
 
 test.describe('the rubric filter in server mode', () => {
   const BACKEND_JOB = '80000001-0000-4000-8000-000000000001';
+  const filtersButton = (page: Page) => page.getByRole('button', { name: /^Filters(, \d+ active)?$/ });
   const rubric = (page: Page) => page.getByRole('dialog', { name: 'Filters' }).getByRole('group', { name: 'Rubric' });
+  const done = (page: Page) => page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: 'Done' }).click();
+  const groupText = async (page: Page) => {
+    await filtersButton(page).click();
+    const text = (await rubric(page).textContent())?.trim() ?? '';
+    await done(page);
+    return text;
+  };
+  /** The facets reads since `from`, each with its `rubric_group` (null: the group was asked for). */
+  const groupAsks = (app: AppHarness, from: number) =>
+    app.calls
+      .slice(from)
+      .filter((c) => c.method !== 'OPTIONS' && new URL(c.url).pathname === '/api/candidates/facets')
+      .map((c) => new URL(c.url).searchParams.get('rubric_group'));
 
-  test('server list → a job with a rubric (legacy) → a rating (legacy) → no job (server), as in legacy mode', async ({ app, page }) => {
+  test('a job with a rubric and its ticks stay on the server: no whole list, the group and rows as in legacy mode', async ({ app, page }) => {
     addRubricCohort(app.db);
     app.db.reviewMarks.enabled = true;
-    // Legacy mode first: what the rubric view shows.
-    await app.goto(`/candidates?job=${BACKEND_JOB}&rubric=communication_clarity%3A4`);
+    // Legacy mode: the group and the ticked view.
+    await app.goto(`/candidates?job=${BACKEND_JOB}`);
+    const legacyGroup = await groupText(page);
+    await app.goto(`/candidates?job=${BACKEND_JOB}&rubric=communication_clarity%3A3.4`);
     const legacyTicked = await shownState(page);
 
     serverOn(app);
-    let from = app.calls.length;
-    await app.goto('/candidates');
-    expect(count(apiCalls(app, from), 'GET /api/candidates')).toBe(0);
-    await page.getByRole('button', { name: /^Filters(, \d+ active)?$/ }).click();
-    await expect(rubric(page)).toContainText('Choose a job in the jobs list to filter by its rubric ratings.');
-    await page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: 'Done' }).click();
-
-    // The job whose agent has a rubric: the legacy list, never a server read for it (no 422 spent).
-    from = app.calls.length;
+    const from = app.calls.length;
     await app.goto(`/candidates?job=${BACKEND_JOB}`);
-    const calls = apiCalls(app, from);
-    expect(count(calls, 'GET /api/candidates')).toBeGreaterThanOrEqual(1);
-    expect(calls.filter((c) => c.includes('/api/candidates/page') || c.includes('/api/candidates/facets'))).toEqual([]);
-    await page.getByRole('button', { name: /^Filters(, \d+ active)?$/ }).click();
+    expect(await groupText(page)).toEqual(legacyGroup);
+    // Tick through the panel: the rows narrow on the server, the group is not counted again.
+    await filtersButton(page).click();
+    await rubric(page).getByRole('group', { name: 'Communication clarity' }).getByRole('checkbox', { name: 'Communication clarity: Good' }).check();
     await rubric(page).getByRole('group', { name: 'Communication clarity' }).getByRole('checkbox', { name: 'Communication clarity: Excellent' }).check();
-    await page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: 'Done' }).click();
-    await expect(page).toHaveURL(/rubric=communication_clarity%3A4/);
+    await done(page);
+    await expect(page).toHaveURL(/rubric=communication_clarity%3A3\.4/);
     await app.settle();
     expect(await shownState(page)).toEqual(legacyTicked);
+    const calls = apiCalls(app, from);
+    expect(count(calls, 'GET /api/candidates')).toBe(0);
+    // One full group for the job; every later counts read says rubric_group=0 (the dev server's
+    // double mount may ask the first one twice).
+    const asks = groupAsks(app, from);
+    expect(asks.filter((a) => a === null).length).toBeGreaterThanOrEqual(1);
+    expect(asks.filter((a) => a === null).length).toBeLessThanOrEqual(2);
+    expect(asks.at(-1)).toBe('0');
+    console.log(`[s11b] rubric job server requests: ${calls.join(', ')}`);
+    app.expectHealthy();
+  });
 
-    // Clear the job: the server answers again (no stale legacy rows or counts).
-    from = app.calls.length;
-    await page.locator('[data-active-filters]').getByRole('button', { name: /^Remove filter Job:/ }).click();
-    await expect(page).not.toHaveURL(/job=/);
-    await expect.poll(() => apiCalls(app, from).filter((c) => c.endsWith('/api/candidates/page'))).not.toEqual([]);
-    await app.settle();
+  test('an API without rubric counts: rubric views are the legacy list, as before', async ({ app, page }) => {
+    addRubricCohort(app.db);
     serverOn(app);
-    const serverAll = await shownState(page);
-    app.db.me = { ...app.db.me, serverCandidateList: undefined };
+    serverListOf(app.db).noRubricCounts = true;
     await app.goto('/candidates');
-    expect(serverAll).toEqual(await shownState(page));
+    const from = app.calls.length;
+    await app.goto(`/candidates?job=${BACKEND_JOB}`);
+    expect(count(apiCalls(app, from), 'GET /api/candidates')).toBeGreaterThanOrEqual(1);
+    await filtersButton(page).click();
+    await expect(rubric(page)).toContainText('Communication clarity');
+    await done(page);
     app.expectHealthy();
   });
 });
