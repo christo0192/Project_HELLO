@@ -363,7 +363,10 @@ class CallPipeline:
         if data is None:
             self.invalid_messages += 1
             return
-        if self.capture is not None and person.pid in targets:
+        if self.capture is not None and self.tracker.candidate_id is not None:
+            # task B4 (LOW): nothing is captured before a candidate is established; while it is
+            # unclear every guest is a target, and other people's cameras must not reach the disk.
+            # After that the targets are the candidate and a provisional rejoin of the candidate.
             self.capture.write(person.pid, kind, t_ms, data)
         stream = person.streams.get(kind)
         if stream is None:

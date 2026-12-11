@@ -130,3 +130,54 @@ def test_low_a_playlist_that_claims_to_be_an_mp4_is_never_followed(tmp_path: Pat
     for path in (fake, concat):
         with pytest.raises(MediaError):
             container_format(str(path))
+
+
+# ── nothing reaches the temporary capture before a candidate is established ───
+
+
+def test_low_no_capture_while_the_candidate_is_unclear() -> None:
+    from fake_recall import participant_event, video_message
+    from identity_helpers import T0, build
+
+    from r1_watch.testing import face_spec, fake_video_payload
+
+    class Rec:
+        def __init__(self) -> None:
+            self.writes: list[int] = []
+
+        def write(self, pid: int, kind: str, t_ms: int, data: bytes) -> None:
+            self.writes.append(pid)
+
+        def gap(self, pid: int, kind: str) -> None:
+            pass
+
+        def energy(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def mark(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def role(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    rec = Rec()
+    pipe, _outs, bind = build(capture=rec)
+    bot = bind.recall_bot_id
+    for pid in (101, 102):
+        pipe.handle(participant_event(bot, "join", pid, T0), T0)
+    for i in range(300):  # 30 s: two guests, nobody can be told to be the candidate
+        t = T0 + i * 100
+        if i == 150:
+            pipe.handle(participant_event(bot, "leave", 102, t), t + 300)
+        for pid in (101, 102) if i < 150 else (101,):
+            pipe.handle(video_message(bot, pid, t, fake_video_payload(faces=[face_spec(who=pid - 100)], key=(i % 20 == 0))), t + 300)
+        if i % 2 == 0:
+            pipe.tick(t + 300)
+        if i == 149:
+            assert pipe.tracker.candidate_id is None and rec.writes == []  # unclear: nothing on disk
+    assert pipe.tracker.candidate_id == 101
+    assert rec.writes and set(rec.writes) == {101}
+    pipe.finish()
