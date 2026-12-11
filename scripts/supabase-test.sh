@@ -835,6 +835,20 @@ fi
 log '0188: PASS — Candidates list read model assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0190 Business impact read model (M045 S12) — posture, coverage from the
+# view's own dependencies, v2 = v1 parity over every page parameter, marks,
+# repair, refresh and back-off in one rolled-back transaction, then three
+# two-session properties (held mark, writer never waits, busy refresh).
+# =====================================================================
+log '0190: Business impact read model assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-impact-application-facts.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0190 Business impact read model assertions FAILED.'
+  exit 1
+fi
+log '0190: PASS — Business impact read model assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0142 R1 over Google Meet (M034 S02) — bookings, receipts, the round
 # channel and HR-attested consent on the complete chain, in one
 # rolled-back transaction.
