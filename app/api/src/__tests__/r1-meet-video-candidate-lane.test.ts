@@ -60,6 +60,23 @@ describe('rows whose bot did not record the candidate source keep today\'s lane 
     });
   }
 
+  // M044 A6 (review N1): R1_MEET_VIDEO_SOURCE unset, blank, `speaker` or invalid creates no candidate
+  // bot, so the lane does not even read the booking: the row and the calls are today's.
+  for (const value of [undefined, '', ' Speaker ', 'bogus'] as const) {
+    it(`R1_MEET_VIDEO_SOURCE ${JSON.stringify(value)}: the booking is not read, the row is today's`, async () => {
+      const plain = createMeetVideoWorld();
+      const w = createCandidateLaneWorld({ videoSource: 'candidate' });
+      plain.download.bytes = w.download.bytes;
+      if (value === undefined) delete w.env.R1_MEET_VIDEO_SOURCE; else w.env.R1_MEET_VIDEO_SOURCE = value;
+      expect(await runR1MeetVideoFetch(plain.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored' });
+      expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored' });
+      expect(w.storeCalls).toEqual([]);
+      expect(w.separateCalls).toEqual([]);
+      expect(w.row).toEqual(plain.row);
+      expect(metas(w)).toEqual(metas(plain));
+    });
+  }
+
   it('a row without a booking is never asked about', async () => {
     const w = createCandidateLaneWorld();
     w.row.booking_id = null;
@@ -193,62 +210,71 @@ describe('another person on camera, default setting: a candidate-only composite'
     expect(w.row.bytes).toBe(w.watcher.composite.length);
   });
 
-  it('compose failed: the row is failed, the upload aborted, Recall\'s media left on its schedule, an alert; the audio plays', async () => {
+  it('compose failed: the upload aborted, Recall\'s media kept, then (A6) the mixed file stored as mixed_multi with one alert', async () => {
     const w = createCandidateLaneWorld({ integrity: 'staff', postcall: 'off' });
     multiPerson(w);
     await runR1MeetVideoFetch(w.deps, SESSION);
     w.watcher.composeScript.push('failed');
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_compose_failed' });
-    expect(w.row).toMatchObject({ status: 'failed', failure_reason: 'compose_failed', upload_id: null });
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'defer', code: 'mixed_fallback', delaySeconds: 60 });
+    expect(w.row).toMatchObject({ status: 'awaiting', content: 'mixed_multi', classified_by: 'candidate_map', upload_id: null, failure_reason: null });
     expect(w.r2.openUploadIds()).toEqual([]);
     expect(await w.r2.head(KEY)).toBeNull();
     expect(w.recallCalls.filter((c) => c.startsWith('delete:'))).toEqual([]);
-    expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_compose_failed', error_type: 'compose_failed' });
+    expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_mixed_fallback', error_type: 'compose_failed' });
     expect(w.jobs[0]).toMatchObject({ status: 'failed', error: 'capture_short' });
-    // The sweep never deletes a failed row's media early (today's schedule).
-    await sweepR1MeetVideos(w.deps, async () => undefined);
-    expect(w.recallCalls.filter((c) => c.startsWith('delete:'))).toEqual([]);
+    // The next run copies Recall's mixed file, exactly as today, and only then deletes it at Recall.
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored' });
+    expect(w.row).toMatchObject({ status: 'ready', key: KEY, content: 'mixed_multi' });
+    expect(w.download.urls).toEqual([RECALL_URL]);
+    expect(w.recallCalls.filter((c) => c.startsWith('delete:'))).toEqual([`delete:${BOT}`]);
     const summary = withMeetVideo({ state: 'ready', reason: null, mode: 'single', has_video: false, started_at_ms: null, duration_ms: null,
       camera_off_ms: null, degraded_at_ms: null, retention_until: null, deleted_at: null }, w.row as never);
-    expect(summary).toMatchObject({ meet_video: 'unavailable', has_video: false });
+    expect(summary).toMatchObject({ meet_video: 'ready', has_video: true, meet_video_content: 'mixed_multi' });
   });
 
-  it('the watcher down: three tries, then failed watcher_unreachable; never the mixed file', async () => {
+  it('the watcher down: three tries, then (A6) the mixed file', async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     w.watcher.startError.push('unreachable', 'timeout', 'http_5xx');
     expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('compose_retry');
     expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('compose_retry');
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_watcher_unreachable' });
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('mixed_fallback');
     expect(w.jobs.map((j) => [j.attempt, j.status, j.error])).toEqual([
       [1, 'failed', 'watcher_unreachable'], [2, 'failed', 'watcher_timeout'], [3, 'failed', 'watcher_http_5xx']]);
     expect(w.download.urls).toEqual([]);
     expect(w.r2.openUploadIds()).toEqual([]);
-    expect(w.row.status).toBe('failed');
+    expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_mixed_fallback', error_type: 'watcher_unreachable' });
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('stored');
+    expect(w.row).toMatchObject({ status: 'ready', content: 'mixed_multi' });
   });
 
-  it('a watcher that refuses the job (4xx) fails at once', async () => {
+  it('a watcher that refuses the job (4xx) is not tried again: (A6) the mixed file', async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     w.watcher.startError.push('http_4xx');
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_compose_refused' });
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'defer', code: 'mixed_fallback', delaySeconds: 60 });
+    expect(w.jobs).toHaveLength(1);
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('stored');
   });
 
-  it('no watcher configured: failed watcher_unconfigured, nothing uploaded', async () => {
+  it('no watcher configured: no compose is started, (A6) the mixed file is stored as mixed_multi', async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     w.watcher.configured = false;
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_watcher_unconfigured' });
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored' });
+    expect(w.row).toMatchObject({ status: 'ready', content: 'mixed_multi', classified_by: 'candidate_map' });
+    expect(w.watcher.composeBodies).toEqual([]);
     expect(w.r2.openUploadIds()).toEqual([]);
   });
 
-  it(`at most ${R1_COMPOSE_MAX_POLLS} polls, then failed compose_timeout`, async () => {
+  it(`at most ${R1_COMPOSE_MAX_POLLS} polls, then (A6) the mixed file`, async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     await runR1MeetVideoFetch(w.deps, SESSION);
     const codes: string[] = [];
     for (let i = 0; i < 20 && w.row.status === 'composing'; i += 1) codes.push((await runR1MeetVideoFetch(w.deps, SESSION)).code);
-    expect(codes.at(-1)).toBe('failed_compose_timeout');
+    expect(codes.at(-1)).toBe('mixed_fallback');
+    expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_mixed_fallback', error_type: 'compose_timeout' });
     expect(w.jobs.reduce((sum, j) => sum + j.polls, 0)).toBeLessThanOrEqual(R1_COMPOSE_MAX_POLLS);
     expect(w.r2.openUploadIds()).toEqual([]);
   });
@@ -265,32 +291,37 @@ describe('another person on camera, default setting: a candidate-only composite'
     expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('stored_composite');
   });
 
-  it('a hash that does not match is never stored', async () => {
+  it('a composite whose hash does not match is never stored: removed, then (A6) the mixed file', async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     w.watcher.lieAboutSha = true;
     await runR1MeetVideoFetch(w.deps, SESSION);
     w.watcher.composeScript.push('done');
-    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('failed_compose_verify_failed');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('mixed_fallback');
     expect(await w.r2.head(KEY)).toBeNull();
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('stored');
+    expect(w.r2.getBytes(KEY).equals(w.download.bytes)).toBe(true);
   });
 
-  it('a video without audio is never stored', async () => {
+  it('a composite without audio is never stored: removed, then (A6) the mixed file', async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     w.watcher.composite = syntheticAvMp4(1024 * 1024, { audio: false });
     await runR1MeetVideoFetch(w.deps, SESSION);
     w.watcher.composeScript.push('done');
-    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('failed_compose_no_audio');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('mixed_fallback');
     expect(await w.r2.head(KEY)).toBeNull();
-    expect(w.row.status).toBe('failed');
+    expect(w.row).toMatchObject({ status: 'awaiting', content: 'mixed_multi' });
+    expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_mixed_fallback', error_type: 'compose_no_audio' });
   });
 
-  it('no worker audio to compose with: failed no_audio, nothing uploaded', async () => {
+  it('no worker audio to compose with: no compose, (A6) the mixed file', async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     w.recording.value = { ...w.recording.value!, status: 'failed', audioKey: null };
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_no_audio' });
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored' });
+    expect(w.row).toMatchObject({ status: 'ready', content: 'mixed_multi' });
+    expect(w.watcher.composeBodies).toEqual([]);
     expect(w.r2.openUploadIds()).toEqual([]);
   });
 
@@ -358,14 +389,16 @@ describe('another person on camera, default setting: a candidate-only composite'
     expect(w.watcher.composeBodies[0]!.fallback_parts).toHaveLength(2);
   });
 
-  it('neither a capture nor a candidate part: no job, failed compose_no_inputs', async () => {
+  it('neither a capture nor a candidate part: no job, (A6) the mixed file', async () => {
     const w = createCandidateLaneWorld();
     multiPerson(w);
     w.watcher.captureHeldBy = undefined;
     w.separate.list = { count: 1, status: 'failed', downloadUrl: null, format: 'mp4' };
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_compose_no_inputs' });
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'defer', code: 'mixed_fallback', delaySeconds: 60 });
     expect(w.jobs).toEqual([]);
     expect(w.r2.openUploadIds()).toEqual([]);
+    expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_mixed_fallback', error_type: 'compose_no_inputs' });
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('stored');
   });
 
   it('a person on camera nobody classified is never assumed to be the candidate', async () => {
@@ -386,11 +419,12 @@ describe('another person on camera, default setting: a candidate-only composite'
     expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_multi_person', error_type: 'recall_parts_compose' });
   });
 
-  it('no candidate map and two non-hosts: the candidate is unknown, no video is stored', async () => {
+  it('no candidate map and two non-hosts: the candidate is unknown, (A6) the mixed file as mixed_multi', async () => {
     const w = createCandidateLaneWorld();
     w.parts.json = partsJson([{ participantId: 101 }, { participantId: 102 }]);
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_candidate_unknown' });
-    expect(w.download.urls).toEqual([]);
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored' });
+    expect(w.row).toMatchObject({ content: 'mixed_multi', classified_by: 'recall_parts' });
+    expect(w.watcher.composeBodies).toEqual([]);
   });
 
   it('a Recall part link off the host allow-list is never handed to the watcher', async () => {
@@ -430,14 +464,16 @@ describe('the setting R1_MEET_MULTI_PERSON_VIDEO', () => {
 });
 
 describe('the per-participant list', () => {
-  it('still being made: wait, then (after 6 h) unavailable: with no map nothing is stored', async () => {
+  it('still being made: wait, then (6 h after the recording start) unavailable: with no map, (A6) the mixed file', async () => {
     const w = createCandidateLaneWorld();
     w.separate.list = { count: 1, status: 'processing', downloadUrl: null, format: 'mp4' };
     expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'defer', code: 'parts_pending', delaySeconds: 300 });
-    expect(w.row.status).toBe('awaiting');
+    expect(w.row).toMatchObject({ status: 'awaiting', attempts: 0 });
     w.advance(6 * 60 * 60 * 1000);
-    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'failed_parts_unavailable' });
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored' });
+    expect(w.row).toMatchObject({ content: 'mixed_multi', classified_by: 'unclassified' });
     expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_parts_unavailable', error_type: 'parts_timeout' });
+    expect(metas(w)).toContainEqual({ error_category: 'r1_meet_video_mixed_fallback', error_type: 'parts_unavailable' });
   });
 
   it('failed at Recall: the candidate map alone decides (another person in the map: compose from the capture)', async () => {
@@ -457,10 +493,11 @@ describe('the per-participant list', () => {
     expect(w.row.content).toBe('mixed_single');
   });
 
-  it('a malformed parts document is refused whole (fail closed)', async () => {
+  it('a malformed parts document is refused whole (fail closed): never read as one person, (A6) the mixed file as mixed_multi', async () => {
     const w = createCandidateLaneWorld();
     w.parts.json = Buffer.from(JSON.stringify([{ participant: { id: 'x' } }]));
-    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('failed_parts_unavailable');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('stored');
+    expect(w.row).toMatchObject({ content: 'mixed_multi', classified_by: 'unclassified' });
   });
 
   it('Recall unreachable: wait', async () => {

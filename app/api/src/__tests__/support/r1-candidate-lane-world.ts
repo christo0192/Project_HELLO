@@ -77,6 +77,8 @@ export function createCandidateLaneWorld(opts: { videoSource?: 'candidate' | 'sp
   const w = createMeetVideoWorld();
   w.download.bytes = syntheticMp4(2 * 1024 * 1024);
   const env: NodeJS.ProcessEnv = {
+    // Bots are created for the candidate source (M044 A6 N1: with the source unset the lane reads nothing).
+    R1_MEET_VIDEO_SOURCE: 'candidate',
     R1_WATCH_URL: 'https://watch.example.test',
     R1_WATCH_INBOUND_SECRET: WATCH_SECRET,
     ...(opts.integrity === undefined ? {} : { R1_MEET_INTEGRITY: opts.integrity }),

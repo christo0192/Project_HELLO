@@ -34,8 +34,10 @@ describe('0174: the file', () => {
     expect(code).not.toMatch(/drop (table|column|function)/);
     expect(code).not.toMatch(/\b(insert into|update|delete from) screening_v2\.(?!r1_integrity_jobs)/);
     expect(code).not.toMatch(/create or replace function screening_v2\.(?!r1_integrity_job_guard_insert|r1_integrity_job_update_rule|erase_r1_integrity_jobs)/);
-    // The only constraint swaps: 0155's status CHECK (plus `composing`) and 0173's participant CHECK (R21).
-    expect([...code.matchAll(/drop constraint (?:if exists )?([a-z0-9_%i]+)/g)].map((m) => m[1])).toEqual(['%i', 'chk_r1_integrity_flags_participant']);
+    // The only constraint swaps: 0155's status CHECK (plus `composing`), 0174's own classified_by CHECK
+    // (re-added so a re-run ends with the A6 word `unclassified`) and 0173's participant CHECK (R21).
+    expect([...code.matchAll(/drop constraint (?:if exists )?([a-z0-9_%i]+)/g)].map((m) => m[1]))
+      .toEqual(['%i', 'chk_r1_meet_video_classified_by', 'chk_r1_integrity_flags_participant']);
   });
 });
 
@@ -43,7 +45,7 @@ describe('0174: the Meet video row', () => {
   it('composing joins the six statuses; content and classified_by are closed and nullable', () => {
     expect(code).toContain("check (status in ('awaiting', 'fetching', 'composing', 'ready', 'none', 'failed', 'deleted'))");
     expect(code).toContain("content is null or content in ('mixed_single', 'mixed_multi', 'composite_source', 'composite_360')");
-    expect(code).toContain("classified_by is null or classified_by in ('candidate_map', 'recall_parts')");
+    expect(code).toContain("classified_by is null or classified_by in ('candidate_map', 'recall_parts', 'unclassified')");
   });
 });
 

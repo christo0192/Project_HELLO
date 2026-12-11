@@ -16,14 +16,17 @@
 --          multipart upload id, Secret-class as before). 0155's inline status CHECK is replaced by the
 --          named chk_r1_meet_video_status with the same six values plus `composing`.
 --        - content: what the stored file shows. mixed_single (Recall's mixed MP4, one person on camera),
---          mixed_multi (Recall's mixed MP4 kept although another person was on camera: the setting
---          R1_MEET_MULTI_PERSON_VIDEO=mixed), composite_source (the candidate only, composed from the
+--          mixed_multi (Recall's mixed MP4 where other people may be visible: the setting
+--          R1_MEET_MULTI_PERSON_VIDEO=mixed, or the fallback whenever the candidate-only file cannot be
+--          made: a Meet interview never ends with no stored video while Recall has its mixed MP4),
+--          composite_source (the candidate only, composed from the
 --          watcher's copy of the candidate's own live streams), composite_360 (the candidate only, from
 --          Recall's 360p per-participant files). Null for every row before this file and for every
 --          booking whose bot did not record the candidate source.
 --        - classified_by: what the one-person or multi-person decision was made from: candidate_map
---          (the watcher's sticky candidate map, 0173) or recall_parts (Recall's per-participant parts
---          alone: integrity was off or the watcher never connected). Null when content is null.
+--          (the watcher's sticky candidate map, 0173), recall_parts (Recall's per-participant parts
+--          alone: integrity was off or the watcher never connected), or unclassified (neither could
+--          say; the mixed file was stored as mixed_multi). Null when content is null.
 --   §2 r1_integrity_jobs: one row per watcher job the API starts (ruling R15): the job id sent to the
 --      watcher, the kind (post_call | compose), the booking, the attempt, the try number (1..3), the
 --      status (running -> done | failed, never back), start and finish times, the watcher machine it
@@ -95,15 +98,21 @@ alter table screening_v2.interview_round_meet_videos
     check (content is null or content in ('mixed_single', 'mixed_multi', 'composite_source', 'composite_360'));
 
 alter table screening_v2.interview_round_meet_videos
-  add column if not exists classified_by text
-    constraint chk_r1_meet_video_classified_by
-    check (classified_by is null or classified_by in ('candidate_map', 'recall_parts'));
+  add column if not exists classified_by text;
+-- Dropped and re-added so a re-run (or a database that ran an earlier draft of this file) ends with
+-- exactly these three words; every existing value is one of them.
+alter table screening_v2.interview_round_meet_videos
+  drop constraint if exists chk_r1_meet_video_classified_by;
+alter table screening_v2.interview_round_meet_videos
+  add constraint chk_r1_meet_video_classified_by
+    check (classified_by is null or classified_by in ('candidate_map', 'recall_parts', 'unclassified'));
 
 comment on column screening_v2.interview_round_meet_videos.content is
   '0174 (M044): what the stored file shows: mixed_single, mixed_multi, composite_source or composite_360. '
   'Null before 0174 and for bookings whose bot did not record the candidate source.';
 comment on column screening_v2.interview_round_meet_videos.classified_by is
-  '0174 (M044): what the one-person or multi-person decision was made from: candidate_map or recall_parts.';
+  '0174 (M044): what the one-person or multi-person decision was made from: candidate_map, recall_parts '
+  'or unclassified.';
 
 -- ---------------------------------------------------------------------------------------------
 -- §2. r1_integrity_jobs

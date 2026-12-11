@@ -39,7 +39,8 @@ export interface R1MeetVideoRow {
   readonly height?: number | null;
   /** 0174 (M044 A4). */
   readonly content?: R1MeetVideoContent | null;
-  readonly classified_by?: 'candidate_map' | 'recall_parts' | null;
+  /** `unclassified` (M044 A6): a mixed file stored when neither the parts nor the map could say. */
+  readonly classified_by?: 'candidate_map' | 'recall_parts' | 'unclassified' | null;
 }
 
 const COLUMNS = 'session_id,round_id,booking_id,recall_bot_id,status,bucket,key,upload_id,bytes,etag,recording_started_at,duration_ms,'

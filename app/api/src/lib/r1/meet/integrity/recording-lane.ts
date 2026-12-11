@@ -8,9 +8,11 @@
  * PLAN (a candidate-source row whose mixed MP4 is done at Recall):
  *   1. Recall's per-participant video list (`video_separate`, after the call): the bot's recording id,
  *      the list's status, then its parts JSON through the same download port and host allow-list as
- *      the mixed file (meet-video-facts.ts). Still being made: wait (5 min), at most 6 h from the row's
- *      opening, then it counts as unavailable. The participants' names and emails in that JSON are
- *      never read (recall/client.ts parseRecallVideoSeparateParts).
+ *      the mixed file (meet-video-facts.ts). Still being made: wait (5 min), at most 6 h from Recall's
+ *      recording start (else the row's opening), then it counts as unavailable. These waits, the
+ *      worker-audio wait and a booking or map read that failed give their claim back (M044 A6), so they
+ *      never spend the row's 12 attempts. The participants' names and emails in that JSON are never read
+ *      (recall/client.ts parseRecallVideoSeparateParts).
  *   2. Classification. With a candidate map (0173) that names a candidate: multi-person when any webcam
  *      or screen-share part belongs to a participant whose latest role is `other` or `host`, or who is
  *      not in the map at all (a person on camera nobody classified is never assumed to be the
@@ -22,8 +24,15 @@
  *   3. One person: copy the mixed file exactly as today, `content = mixed_single`.
  *      Multi-person (alert `r1_meet_video_multi_person`): with `R1_MEET_MULTI_PERSON_VIDEO=mixed`, copy
  *      it as today with `content = mixed_multi`; by default (`candidate`) never copy it: compose.
- *      Unclassifiable, or a multi-person call whose candidate is unknown: no video is stored (failed
- *      `parts_unavailable` / `candidate_unknown`; with `mixed`, the mixed file as `mixed_multi`).
+ *   4. THE MIXED-FILE FALLBACK (M044 A6, the orchestrator's ruling: a Meet interview never ends with no
+ *      stored video while Recall has a usable mixed MP4). Whenever the candidate-only file cannot be made
+ *      (the call cannot be classified, its candidate is unknown, no watcher is configured, no worker
+ *      audio, a compose that fails for good, or the list never came within its 6 h) Recall's mixed MP4 is
+ *      stored exactly as today with `content = mixed_multi` (other people may be visible),
+ *      `classified_by` = what the decision was made from (`unclassified` when nothing could say), and
+ *      ONE alert `r1_meet_video_mixed_fallback` whose type is the reason. A compose that fails for good
+ *      aborts its upload, puts the row back to `awaiting` with that content decided, and the next run
+ *      copies the mixed file.
  *
  * COMPOSE (the row turns `composing`; every later run is ONE poll, a minute apart, never a long wait):
  *   - a multipart upload to the row's key (`r1/<round>/<session>/meet-video.mp4`), a registered compose
@@ -41,9 +50,7 @@
  *     bytes must be the reported size), read it back once to hash it (the sha256 must be the reported
  *     one) and scan its MP4 facts: an MP4 with a video AND a sound track, or nothing is stored. Then
  *     `ready` with `content` from the job, the Recall-side delete, the capture delete.
- *   - failed, out of polls, or the watcher unreachable: the row ends `failed` (alert
- *     `r1_meet_video_compose_failed`), the worker's audio plays as today, and Recall's media follows
- *     the failed row's existing schedule (left for its 48 h, never deleted early).
+ *   - failed, out of polls, refused, or the watcher unreachable: the mixed-file fallback (PLAN 4).
  *   - the recording erased or asked to be, at any point: the upload is aborted, the job ends `erased`,
  *     the row ends `none` (the erase trigger may already have made it `deleted`), the capture goes.
  *
@@ -84,6 +91,7 @@ import type { R1IntegrityJob, R1IntegrityJobsStore, R1IntegrityLaneBooking, R1In
 import { finalizeR1PostCallCoverage, markR1PostCallPending } from './postcall.js';
 import { R1_INTEGRITY_SETTINGS_INVALID, r1IntegrityRulesForWatcher, resolveR1IntegrityRules } from './rules.js';
 import type { R1IntegrityCandidateRow } from './store.js';
+import { r1MeetVideoSourceSwitch } from '../video-config.js';
 import { R1_MEET_INTEGRITY_POSTCALL_INVALID, R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegrityPostcallSwitch, r1IntegritySwitch } from './switch.js';
 import type { R1ComposeRequest, R1ComposeStatus, R1PostcallRequest, R1WatchJobsClient, R1WatchPart } from './watch-client.js';
 
@@ -107,6 +115,8 @@ export const R1_LANE_REDRIVE_AFTER_MS = 10 * 60 * 1000;
 export const R1_LANE_SWEEP_BATCH = 25;
 
 export const R1_MEET_MULTI_PERSON_VIDEO_INVALID = 'r1_meet_multi_person_video_invalid';
+/** M044 A6: the one alert of the mixed-file fallback (type = the closed reason). */
+export const R1_MEET_VIDEO_MIXED_FALLBACK = 'r1_meet_video_mixed_fallback';
 
 /** The closed log categories of this lane. */
 export const R1_CANDIDATE_LANE_LOGS = Object.freeze({
@@ -114,7 +124,7 @@ export const R1_CANDIDATE_LANE_LOGS = Object.freeze({
   partsUnavailable: 'r1_meet_video_parts_unavailable',
   composeStarted: 'r1_meet_video_compose_started',
   composed: 'r1_meet_video_composed',
-  composeFailed: 'r1_meet_video_compose_failed',
+  mixedFallback: R1_MEET_VIDEO_MIXED_FALLBACK,
   captureDeleteFailed: 'r1_integrity_capture_delete_failed',
   postcallStarted: 'r1_integrity_postcall_started',
   postcallDone: 'r1_integrity_postcall_done',
@@ -218,18 +228,41 @@ const RECORDING_IN_PROGRESS = new Set(['preparing', 'uploading', 'finishing']);
 export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCandidateLane {
   const newId = deps.newId ?? randomUUID;
   const nowIso = (): string => new Date(deps.now()).toISOString();
-  const ageMs = (row: R1MeetVideoRow): number => {
-    const created = Date.parse(row.created_at);
-    return Number.isFinite(created) ? deps.now() - created : 0;
+  /**
+   * M044 A6: how long the inputs (the per-participant list, the worker audio) have been waited for:
+   * from Recall's recording start when known (the media, else the row), else from the row's opening.
+   */
+  const inputAgeMs = (row: R1MeetVideoRow, media: RecallBotMedia | null = null): number => {
+    for (const at of [media?.recordingStartedAt ?? null, row.recording_started_at, row.created_at]) {
+      const ms = at === null ? Number.NaN : Date.parse(at);
+      if (Number.isFinite(ms)) return deps.now() - ms;
+    }
+    return 0;
+  };
+  /** A wait within the inputs' deadline gives its claim back (meet-video.ts `later`, M044 A6). */
+  const inputWait = (row: R1MeetVideoRow, media: RecallBotMedia | null, code: string): R1MeetVideoPlan =>
+    ({ kind: 'wait', code, seconds: R1_LANE_WAIT_SECONDS, free: inputAgeMs(row, media) < R1_LANE_INPUT_WAIT_MS });
+  /**
+   * A booking, map or audio read that failed: a free wait within the inputs' deadline; past it the
+   * mixed-file fallback (PLAN 4), never a row that ends with no video while Recall has the mixed file.
+   */
+  const readFailed = (row: R1MeetVideoRow, media: RecallBotMedia): R1MeetVideoPlan =>
+    (inputAgeMs(row, media) < R1_LANE_INPUT_WAIT_MS
+      ? inputWait(row, media, 'candidate_lane_unavailable')
+      : mixedFallback('candidate_lane_unavailable', 'unclassified'));
+  /** PLAN 4: Recall's mixed file as `mixed_multi`, with ONE alert naming why. */
+  const mixedFallback = (reason: string, classifiedBy: 'candidate_map' | 'recall_parts' | 'unclassified'): R1MeetVideoPlan => {
+    deps.log.warn({ error_category: R1_CANDIDATE_LANE_LOGS.mixedFallback, error_type: reason });
+    return { kind: 'copy', content: 'mixed_multi', classifiedBy };
   };
 
   // ── Inputs ──────────────────────────────────────────────────────────────────────────────────────
 
   /** Recall's per-participant parts of the row's bot (see the header, PLAN 1). Never throws. */
-  async function readParts(row: R1MeetVideoRow): Promise<PartsRead> {
+  async function readParts(row: R1MeetVideoRow, media: RecallBotMedia | null = null): Promise<PartsRead> {
     const recall = deps.recall();
     if (recall === null) return { kind: 'wait', code: 'unconfigured' };
-    const pending = (code: string): PartsRead => (ageMs(row) >= R1_LANE_INPUT_WAIT_MS ? { kind: 'unavailable', reason: 'parts_timeout' } : { kind: 'wait', code });
+    const pending = (code: string): PartsRead => (inputAgeMs(row, media) >= R1_LANE_INPUT_WAIT_MS ? { kind: 'unavailable', reason: 'parts_timeout' } : { kind: 'wait', code });
     let list: RecallVideoSeparate;
     try {
       const recording = await recall.getBotRecording(row.recall_bot_id);
@@ -286,7 +319,7 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
   }
 
   /** The attempt's stored worker audio (the stereo OGG). */
-  async function readAudio(row: R1MeetVideoRow): Promise<AudioRead> {
+  async function readAudio(row: R1MeetVideoRow, media: RecallBotMedia | null = null): Promise<AudioRead> {
     const recording = await deps.jobs.recording(row.session_id);
     if (recording === null) return { kind: 'none' };
     if (recording.status === 'deleted' || recording.deleteRequested) return { kind: 'erased' };
@@ -294,7 +327,7 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
         && isUnderPrefix(recording.audioKey, recording.prefix)) {
       return { kind: 'ok', recording, key: recording.audioKey };
     }
-    if (RECORDING_IN_PROGRESS.has(recording.status) && ageMs(row) < R1_LANE_INPUT_WAIT_MS) return { kind: 'wait' };
+    if (RECORDING_IN_PROGRESS.has(recording.status) && inputAgeMs(row, media) < R1_LANE_INPUT_WAIT_MS) return { kind: 'wait' };
     return { kind: 'none' };
   }
 
@@ -336,56 +369,66 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
 
   async function plan(row: R1MeetVideoRow, media: RecallBotMedia): Promise<R1MeetVideoPlan> {
     if (row.booking_id === null) return SPEAKER;
+    // M044 A6 (review N1): with R1_MEET_VIDEO_SOURCE speaker (unset, blank, `speaker`, or invalid) no bot
+    // is created for the candidate source, so the booking is not read (an env read only).
+    if (r1MeetVideoSourceSwitch(deps.env()).setting === 'speaker') return SPEAKER;
     let booking: R1IntegrityLaneBooking | null;
     try {
       booking = await deps.jobs.booking(row.booking_id);
     } catch {
-      return { kind: 'wait', code: 'candidate_lane_unavailable', seconds: R1_LANE_WAIT_SECONDS };
+      return readFailed(row, media);
     }
     // Only a bot created for the candidate source (0172). A booking whose current bot is another one
     // than the row's keeps today's lane (the video source describes the bot last attached).
     if (booking === null || booking.videoSource !== 'candidate') return SPEAKER;
     if (booking.recallBotId !== null && booking.recallBotId !== row.recall_bot_id) return SPEAKER;
+    // PLAN 4: a compose that failed for good already decided the mixed file (its alert was raised then).
+    if (row.content === 'mixed_multi') return { kind: 'copy', content: 'mixed_multi', classifiedBy: row.classified_by ?? 'unclassified' };
 
     const setting = r1MeetMultiPersonVideo(deps.env());
     if (setting.invalid) deps.log.error({ error_category: R1_MEET_MULTI_PERSON_VIDEO_INVALID });
-    const read = await readParts(row);
-    if (read.kind === 'wait') return { kind: 'wait', code: read.code, seconds: R1_LANE_WAIT_SECONDS };
+    const read = await readParts(row, media);
+    if (read.kind === 'wait') return inputWait(row, media, read.code);
     if (read.kind === 'unavailable') deps.log.warn({ error_category: R1_CANDIDATE_LANE_LOGS.partsUnavailable, error_type: read.reason });
     let map: readonly R1IntegrityCandidateRow[];
     try {
       map = await deps.jobs.candidateMap(booking.id, row.recall_bot_id);
     } catch {
-      return { kind: 'wait', code: 'candidate_lane_unavailable', seconds: R1_LANE_WAIT_SECONDS };
+      return readFailed(row, media);
     }
     const call = classifyR1MeetCall(read.kind === 'parts' ? read.parts : null, map);
     if (!call.known) {
       return setting.setting === 'mixed'
-        ? { kind: 'copy', content: 'mixed_multi', classifiedBy: call.basis }
-        : { kind: 'fail', reason: 'parts_unavailable' };
+        ? { kind: 'copy', content: 'mixed_multi', classifiedBy: 'unclassified' }
+        : mixedFallback('parts_unavailable', 'unclassified');
     }
     if (!call.multi) return { kind: 'copy', content: 'mixed_single', classifiedBy: call.basis };
     const decision = setting.setting === 'mixed' ? 'mixed' : call.candidateIds.size === 0 ? 'candidate_unknown' : 'compose';
     deps.log.warn({ error_category: R1_CANDIDATE_LANE_LOGS.multiPerson, error_type: `${call.basis}_${decision}` });
     if (decision === 'mixed') return { kind: 'copy', content: 'mixed_multi', classifiedBy: call.basis };
-    if (decision === 'candidate_unknown') return { kind: 'fail', reason: 'candidate_unknown' };
+    if (decision === 'candidate_unknown') return mixedFallback('candidate_unknown', call.basis);
+    if (!deps.watcher.configured()) return mixedFallback('watcher_unconfigured', call.basis);
+    let audio: AudioRead;
+    try {
+      audio = await readAudio(row, media);
+    } catch {
+      return readFailed(row, media);
+    }
+    if (audio.kind === 'wait') return inputWait(row, media, 'audio_pending');
+    if (audio.kind === 'none') return mixedFallback('no_audio', call.basis);
+    if (audio.kind === 'erased') return { kind: 'composing', result: await endFetching(row, 'none', 'recording_erased') };
     return { kind: 'composing', result: await beginCompose(row, booking, media, call.basis) };
   }
 
   // ── Compose ─────────────────────────────────────────────────────────────────────────────────────
 
-  /** The row is `fetching`: open the upload, turn it `composing`, then the first try. */
+  /** The row is `fetching` and the worker audio is stored: open the upload, turn it `composing`, then the first try. */
   async function beginCompose(row: R1MeetVideoRow, booking: R1IntegrityLaneBooking, media: RecallBotMedia,
     basis: 'candidate_map' | 'recall_parts'): Promise<R1MeetVideoResult> {
     const back = async (code: string): Promise<R1MeetVideoResult> => {
       await deps.rows.update(row.session_id, ['fetching'], { status: 'awaiting', upload_id: null, updated_at: nowIso() });
       return defer(code, R1_LANE_WAIT_SECONDS);
     };
-    if (!deps.watcher.configured()) return endFetching(row, 'failed', 'watcher_unconfigured');
-    const audio = await readAudio(row);
-    if (audio.kind === 'wait') return back('audio_pending');
-    if (audio.kind === 'erased') return endFetching(row, 'none', 'recording_erased');
-    if (audio.kind === 'none') return endFetching(row, 'failed', 'no_audio');
     const storage = deps.storage();
     if (storage === null) return back('unconfigured');
     const key = r1MeetVideoKey(row);
@@ -407,9 +450,8 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
     return tryCompose(composing, booking, 1, 0);
   }
 
-  async function endFetching(row: R1MeetVideoRow, status: 'none' | 'failed', reason: string): Promise<R1MeetVideoResult> {
+  async function endFetching(row: R1MeetVideoRow, status: 'none', reason: string): Promise<R1MeetVideoResult> {
     await deps.rows.update(row.session_id, ['fetching'], { status, failure_reason: reason, upload_id: null, updated_at: nowIso() });
-    if (status === 'failed') deps.log.error({ error_category: R1_CANDIDATE_LANE_LOGS.composeFailed, error_type: reason });
     return done(`${status}_${reason}`);
   }
 
@@ -594,12 +636,21 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
     return done('stored_composite');
   }
 
+  /**
+   * A compose that fails for good (PLAN 4): the upload is aborted and the row goes back to `awaiting`
+   * with the mixed file decided (`mixed_multi`, its basis kept), so the next run copies Recall's mixed
+   * MP4 exactly as today. ONE alert. Recall's media was never deleted while composing.
+   */
   async function failCompose(row: R1MeetVideoRow, reason: string): Promise<R1MeetVideoResult> {
     const storage = deps.storage();
     if (storage !== null && row.upload_id !== null) await abortQuietly(storage.store, r1MeetVideoKey(row), row.upload_id);
-    await deps.rows.update(row.session_id, ['composing'], { status: 'failed', failure_reason: reason, upload_id: null, updated_at: nowIso() });
-    deps.log.error({ error_category: R1_CANDIDATE_LANE_LOGS.composeFailed, error_type: reason });
-    return done(`failed_${reason}`);
+    const back = await deps.rows.update(row.session_id, ['composing'], {
+      status: 'awaiting', content: 'mixed_multi', classified_by: row.classified_by ?? 'unclassified',
+      failure_reason: null, upload_id: null, updated_at: nowIso(),
+    });
+    if (back === null) return done('claim_lost');
+    deps.log.warn({ error_category: R1_CANDIDATE_LANE_LOGS.mixedFallback, error_type: reason });
+    return defer('mixed_fallback', R1_LANE_POLL_SECONDS);
   }
 
   async function erasedDuringCompose(row: R1MeetVideoRow): Promise<R1MeetVideoResult> {

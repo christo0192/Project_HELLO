@@ -5406,7 +5406,8 @@ with the pre-wake), `jobs-store.ts`,
 
 - **Who it touches.** Only Meet attempts whose bot was created for the candidate source
   (`r1_meet_bookings.video_source = 'candidate'`, `R1_MEET_VIDEO_SOURCE` staff or candidate, 0172).
-  Every other attempt's copy runs exactly as before (one extra read of the booking row). With
+  Every other attempt's copy runs exactly as before (one extra read of the booking row while
+  `R1_MEET_VIDEO_SOURCE` is staff or candidate; none at all while it is unset or speaker). With
   `R1_MEET_INTEGRITY` off, nothing of the capture or the after-call pass runs and nothing is read for it.
 - **One person on camera** (the normal case): Recall's mixed MP4 is copied as before, the row says
   `content = mixed_single`, then the watcher is asked to delete its temporary capture (contracts 4.6,
@@ -5416,8 +5417,10 @@ with the pre-wake), `jobs-store.ts`,
   watcher's candidate map: multi-person when anyone on camera is `other`, `host`, or not in the map at all
   (`provisional`, the candidate's own rejoin, is not). Without a map: more than one person on camera is
   multi-person, and the candidate is the only non-host among them. `classified_by` on the row says which
-  (`candidate_map` or `recall_parts`). The list is waited for up to 6 h; without it the map alone decides,
-  and with neither the call cannot be classified (failed `parts_unavailable`, the audio plays).
+  (`candidate_map` or `recall_parts`). The list is waited for up to 6 h from Recall's recording start;
+  without it the map alone decides, and with neither the call cannot be classified (the mixed-file
+  fallback below, `classified_by = unclassified`). Waiting for the list, for the worker audio, or after a
+  booking or map read that failed never spends the row's 12 claims (`attempts` stays where it was).
 - **Multi-person, default** (`R1_MEET_MULTI_PERSON_VIDEO` unset or `candidate`): the mixed file is NEVER
   copied. The row turns `composing`, the lane asks every watcher machine who holds the capture
   (`GET /v1/capture/<booking>`), registers a compose job (`r1_integrity_jobs`) and sends it there with
@@ -5430,11 +5433,21 @@ with the pre-wake), `jobs-store.ts`,
   `r1_meet_video_multi_person` (warn) with the basis and the decision.
 - **The other setting** (`R1_MEET_MULTI_PERSON_VIDEO=mixed`, owner question Q1): the mixed file is copied
   as today with `content = mixed_multi` (other people visible).
-- **Failures.** Compose failed, out of polls, a watcher that is down or unconfigured, no worker audio,
-  neither a capture nor a candidate part: the row ends `failed` with a closed reason, alert
-  `r1_meet_video_compose_failed`, the worker's audio plays as today, and Recall's media follows the failed
-  row's existing schedule (left at Recall for its 48 h, never deleted early, recoverable by hand). An
-  erase asked for at any point aborts the upload, ends the job `erased` and the row `none`.
+- **Failures: the mixed-file fallback** (M044 A6, the orchestrator's ruling: a Meet interview never ends
+  with no stored video while Recall has a usable mixed MP4). The call cannot be classified, its candidate
+  is unknown, no watcher is configured, no worker audio, a compose that failed, ran out of polls or tries,
+  was refused, or produced a file that fails its checks, neither a capture nor a candidate part: Recall's
+  mixed MP4 is stored exactly as today with `content = mixed_multi` (the Recording tab says other people
+  may be visible), `classified_by` = what the decision was made from (`unclassified` when nothing could
+  say), and ONE alert `r1_meet_video_mixed_fallback` (warn) whose type is the reason (`parts_unavailable`,
+  `candidate_unknown`, `watcher_unconfigured`, `no_audio`, `compose_failed`, `compose_timeout`,
+  `compose_refused`, `watcher_unreachable`, `compose_no_inputs`, `compose_verify_failed`,
+  `compose_no_audio`, `storage_unavailable`, or `candidate_lane_unavailable` when the booking, the map or
+  the worker-audio row could not be read for 6 h). A compose that fails first aborts its upload and puts the
+  row back to `awaiting` with that content decided; the next run (a minute later) copies the mixed file
+  and only then deletes the media at Recall. Only a mixed file that cannot be fetched still ends the row
+  `failed`, as today (`fetch_exhausted` after 12 claims). An erase asked for at any point aborts the
+  upload, ends the job `erased` and the row `none`.
 - **The after-call pass** (`R1_MEET_INTEGRITY_POSTCALL`, default on; a temporary testing aid, nothing
   depends on it): for every Meet attempt whose booking's effective integrity mode is not off, once the
   video row settled and the worker audio is stored, the lane registers a post-call job and starts it
@@ -5455,7 +5468,7 @@ with the pre-wake), `jobs-store.ts`,
   the watcher's request and never affects the call.
 - **Alerts and logs** (closed words only, never a URL, key, id or name): `r1_meet_video_multi_person`,
   `r1_meet_video_parts_unavailable`, `r1_meet_video_compose_started`, `r1_meet_video_composed`,
-  `r1_meet_video_compose_failed`, `r1_integrity_capture_delete_failed`, `r1_integrity_postcall_started`,
+  `r1_meet_video_mixed_fallback`, `r1_integrity_capture_delete_failed`, `r1_integrity_postcall_started`,
   `_done`, `_failed`, `_skipped`, `r1_meet_multi_person_video_invalid`, `r1_meet_pin_candidate_invalid`.
 - **Read-only SQL:**
 
@@ -5475,10 +5488,24 @@ with the pre-wake), `jobs-store.ts`,
   are left to the watcher). `R1_MEET_MULTI_PERSON_VIDEO=mixed` stores Recall's mixed file instead of
   composing. `R1_MEET_VIDEO_SOURCE=speaker` stops new candidate-source bots (the lane then never runs).
   `R1_MEET_INTEGRITY=off` stops the capture and the pass. Reverting the code leaves 0174 in place
-  harmlessly (forward-only, additive); a row stuck `composing` after a revert is set back with
-  `update screening_v2.interview_round_meet_videos set status = 'failed', failure_reason = 'compose_reverted',
-  upload_id = null, updated_at = now() where status = 'composing';` (the erase and the sweep abort its
-  upload).
+  harmlessly (forward-only, additive).
+- **Before an API rollback** (review N5): the code before 0174 does not know `composing`, so such a row
+  would never move again. First set `R1_MEET_VIDEO_SOURCE=speaker` and `R1_MEET_MULTI_PERSON_VIDEO=mixed`
+  (no new compose starts), then count `select count(*) from screening_v2.interview_round_meet_videos
+  where status = 'composing';`. A compose settles within about 40 minutes (3 tries of 12 one-minute polls),
+  so the count reaches 0 on its own; if the rollback cannot wait, put the rows back to `awaiting` so the
+  older code copies Recall's mixed file as it always did (Recall's media is never deleted while
+  composing):
+
+  ```sql
+  update screening_v2.interview_round_meet_videos
+     set status = 'awaiting', content = 'mixed_multi', classified_by = coalesce(classified_by, 'unclassified'),
+         upload_id = null, failure_reason = null, updated_at = now()
+   where status = 'composing';
+  ```
+
+  The composite's unfinished multipart upload is removed by the bucket's 1-day rule for incomplete
+  uploads (the row no longer names it). Then roll the API back.
 
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 

@@ -327,6 +327,16 @@ begin
     format('update screening_v2.interview_round_meet_videos set content = %L where session_id = %L', 'mixed', s), '23514');
   perform _r1_job_tests.raises('J2 an unknown basis is refused',
     format('update screening_v2.interview_round_meet_videos set classified_by = %L where session_id = %L', 'guess', s), '23514');
+  -- M044 A6: the mixed-file fallback. An awaiting row may carry its decided content (mixed_multi) and
+  -- the basis `unclassified` before the copy runs; exactly one classified_by CHECK exists.
+  update screening_v2.interview_round_meet_videos set status = 'awaiting', content = 'mixed_multi', classified_by = 'unclassified'
+   where session_id = s;
+  perform _r1_job_tests.assert('J2 an awaiting row may carry the fallback content and the basis unclassified',
+    (select content = 'mixed_multi' and classified_by = 'unclassified' from screening_v2.interview_round_meet_videos where session_id = s));
+  perform _r1_job_tests.assert('J2 exactly one classified_by CHECK',
+    (select count(*) from pg_constraint c where c.conrelid = 'screening_v2.interview_round_meet_videos'::regclass
+       and c.contype = 'c' and pg_get_constraintdef(c.oid) like '%classified_by%') = 1);
+  update screening_v2.interview_round_meet_videos set status = 'fetching', content = null, classified_by = null where session_id = s;
   perform _r1_job_tests.raises('J2 ready still needs its verified facts (0155)',
     format('update screening_v2.interview_round_meet_videos set status = %L, content = %L where session_id = %L', 'ready', 'composite_source', s), '23514');
   update screening_v2.interview_round_meet_videos

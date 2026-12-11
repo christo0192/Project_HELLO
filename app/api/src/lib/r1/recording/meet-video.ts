@@ -37,6 +37,11 @@
  * candidate-only file (the row turns `composing`; each later run is one `poll`). Every settled run (and
  * every run on a settled row) ends in `settled`, which drops the watcher's capture and drives the
  * after-call pass while that switch is on; it answers today's result whenever it has nothing to do.
+ * M044 A6 (the orchestrator's ruling): a Meet interview never ends with no stored video while Recall
+ * has a usable mixed MP4. A plan wait marked `free` (the per-participant list, the worker audio, a
+ * read that failed) gives its claim back, so those waits never spend the 12 attempts; they have their
+ * own 6 h deadline in the lane. Whenever the candidate-only file cannot be made, the lane answers
+ * `copy` with `mixed_multi` and the mixed file is stored as below.
  *
  * LOGS. Closed categories and words only: never a URL, key, id, upload id or byte of the file. A
  * storage failure (create, part, complete, head) logs ONE warn `r1_meet_video_storage_failed` whose
@@ -131,12 +136,14 @@ export type R1MeetVideoPlan =
   | {
       readonly kind: 'copy';
       readonly content: 'mixed_single' | 'mixed_multi';
-      readonly classifiedBy: 'candidate_map' | 'recall_parts';
+      /** `unclassified` (M044 A6): neither the parts nor the candidate map could say. */
+      readonly classifiedBy: 'candidate_map' | 'recall_parts' | 'unclassified';
     }
-  /** Not yet decidable (the per-participant list is still being made): back to awaiting. */
-  | { readonly kind: 'wait'; readonly code: string; readonly seconds: number }
-  /** No video may be stored for this row (closed reason). */
-  | { readonly kind: 'fail'; readonly reason: string }
+  /**
+   * Not yet decidable (the per-participant list is still being made): back to awaiting. `free` (M044
+   * A6): the claim is given back, so the wait never spends the row's attempts (the lane bounds it).
+   */
+  | { readonly kind: 'wait'; readonly code: string; readonly seconds: number; readonly free?: boolean }
   /** The lane moved the row to `composing` itself (or ended it): its answer. */
   | { readonly kind: 'composing'; readonly result: R1MeetVideoResult };
 
@@ -197,9 +204,15 @@ async function end(deps: R1MeetVideoDeps, row: R1MeetVideoRow, status: 'none' | 
   return done(`${status}_${reason}`);
 }
 
-/** Back to awaiting so the sweep re-enqueues it later; the attempt is not lost. */
-async function later(deps: R1MeetVideoDeps, row: R1MeetVideoRow, code: string, seconds: number): Promise<R1MeetVideoResult> {
-  await deps.rows.update(row.session_id, ['fetching'], { status: 'awaiting', upload_id: null, updated_at: new Date(deps.now()).toISOString() });
+/**
+ * Back to awaiting so the sweep re-enqueues it later; the attempt is not lost. `free` (M044 A6): the
+ * claim this run took is given back (a wait the candidate lane bounds by its own deadline).
+ */
+async function later(deps: R1MeetVideoDeps, row: R1MeetVideoRow, code: string, seconds: number, free = false): Promise<R1MeetVideoResult> {
+  await deps.rows.update(row.session_id, ['fetching'], {
+    status: 'awaiting', upload_id: null, updated_at: new Date(deps.now()).toISOString(),
+    ...(free ? { attempts: Math.max(0, row.attempts - 1) } : {}),
+  });
   return wait(code, seconds);
 }
 
@@ -273,8 +286,7 @@ async function runFetch(deps: R1MeetVideoDeps, sessionId: string): Promise<R1Mee
     // M044 A4: the candidate lane decides once per run (an expired link re-reads only the media).
     if (deps.candidate !== undefined && plan === null) {
       plan = await deps.candidate.plan(row, media);
-      if (plan.kind === 'wait') return later(deps, row, plan.code, plan.seconds);
-      if (plan.kind === 'fail') return end(deps, row, 'failed', plan.reason);
+      if (plan.kind === 'wait') return later(deps, row, plan.code, plan.seconds, plan.free === true);
       if (plan.kind === 'composing') return plan.result;
     }
     const extra = plan !== null && plan.kind === 'copy' ? { content: plan.content, classified_by: plan.classifiedBy } : undefined;
