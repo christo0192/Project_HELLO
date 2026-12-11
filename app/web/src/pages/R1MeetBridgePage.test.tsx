@@ -674,6 +674,18 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     });
   }
 
+  /**
+   * Live, with the effects of going live already run. The live title is on screen at React's commit,
+   * but the effect that starts the audio numbers runs in React's next task, and `toLive` can return
+   * between the two. A clock jump at that moment sends the first report without `audio` and the
+   * second with it (seen once on main). In a real call the first report is 15 s after live.
+   */
+  async function live() {
+    const room = await toLive();
+    await settle();
+    return room;
+  }
+
   function sentReports(): Array<Record<string, unknown>> {
     return h.otherApi.meetTileReport.mock.calls.map((call) => {
       expect(call[0]).toBe(TICKET);
@@ -684,7 +696,7 @@ describe('the tile health report (fire and forget, never touches the call)', () 
   it('sends one closed report about 15 s after live, with the ticket, and calls nothing else', async () => {
     fakeClock();
     h.otherApi.meetTileReport.mockResolvedValue(undefined);
-    await toLive();
+    await live();
     await advance(5_000);
     expect(h.otherApi.meetTileReport).not.toHaveBeenCalled();
     await advance(12_000);
@@ -708,7 +720,7 @@ describe('the tile health report (fire and forget, never touches the call)', () 
   it('sends the end report at once when the interview ends', async () => {
     fakeClock();
     h.otherApi.meetTileReport.mockResolvedValue(undefined);
-    const room = await toLive();
+    const room = await live();
     await advance(16_000);
     act(() => room.handlers.onEnded('agent_ended'));
     await findH1(R1_MEET_TILE_COPY.ended.agent_ended.title);
@@ -728,7 +740,7 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     fakeClock();
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     h.otherApi.meetTileReport.mockImplementation(impl);
-    const room = await toLive();
+    const room = await live();
     const audio = room.getAudioElement();
     const section = tile();
     await advance(16_000);
@@ -755,7 +767,7 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     // An API from before both sections: it refuses either.
     h.otherApi.meetTileReport.mockImplementation(async (_ticket: string, _report: unknown, withGovernor: boolean, withAudio: boolean) =>
       (withGovernor || withAudio ? 400 : 204));
-    await toLive();
+    await live();
     const section = tile() as HTMLElement;
     Object.assign(section.dataset, {
       govDrops: '1', govClimbs: '0', govLastDrop: 'cost', govFirstDropS: '44', govFirstDropLiveS: '23',
@@ -775,7 +787,7 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     fakeClock();
     h.otherApi.meetTileReport.mockImplementation(async (_ticket: string, _report: unknown, _withGovernor: boolean, withAudio: boolean) =>
       (withAudio ? 400 : 204));
-    await toLive();
+    await live();
     Object.assign((tile() as HTMLElement).dataset, {
       govDrops: '0', govClimbs: '0', govL0S: '16', govL1S: '0', govL2S: '0', govL3S: '0', govL4S: '0',
     });
@@ -788,7 +800,7 @@ describe('the tile health report (fire and forget, never touches the call)', () 
   it("carries how her voice arrived, read from her receiver's statistics every 2 s while live, and stops reading at the end", async () => {
     fakeClock();
     h.otherApi.meetTileReport.mockResolvedValue(204);
-    const room = await toLive();
+    const room = await live();
     let packets = 0;
     const read = vi.fn(async () => {
       packets += 100;
@@ -824,7 +836,7 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     fakeClock();
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     h.otherApi.meetTileReport.mockResolvedValue(204);
-    const room = await toLive();
+    const room = await live();
     const audio = room.getAudioElement();
     let calls = 0;
     act(() => room.handlers.onAgentAudioStats?.({
