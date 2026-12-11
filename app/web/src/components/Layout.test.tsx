@@ -1,9 +1,9 @@
 /**
- * Layout — HELLO app shell tests (integration lane rewrite).
+ * Layout — HIKU app shell tests (integration lane rewrite).
  *
  * Covers:
  *   - Landmarks (aside, nav, main) + skip link (WCAG 2.4.1)
- *   - Brand: authorized IK logo on neutral plate + HELLO wordmark
+ *   - Brand: authorized IK logo on neutral plate + HIKU wordmark
  *   - Navigation: Workspace (Dashboard/Candidates/Agents) + admin-only
  *     Ashby Live Jobs (directly above) and Mission Control under
  *     Operations
@@ -164,7 +164,7 @@ describe('Layout shell', () => {
     expect(skip).toHaveAttribute('href', '#main-content');
   });
 
-  it('renders the brand logo on a neutral plate with the HELLO wordmark', () => {
+  it('renders the brand logo on a neutral plate with the HIKU wordmark', () => {
     renderLayout();
     const aside = document.querySelector('aside');
     expect(aside).not.toBeNull();
@@ -173,7 +173,7 @@ describe('Layout shell', () => {
     // The plate is a neutral backdrop — never a CSS-invert on the image.
     expect(logo?.getAttribute('class')).not.toMatch(/invert/i);
     const { getByText } = within(aside as HTMLElement);
-    expect(getByText('HELLO')).toBeInTheDocument();
+    expect(getByText('HIKU')).toBeInTheDocument();
     expect(getByText('Recruiting workspace')).toBeInTheDocument();
   });
 
@@ -215,7 +215,7 @@ describe('Layout shell', () => {
     renderLayout('/impact?weeks=4');
     expect(screen.getByRole('link', { name: /^Business impact$/ })).toHaveAttribute('aria-current', 'page');
     expect(pageTitleFor('/impact')).toBe('Business impact');
-    expect(document.title).toBe('Business impact · HELLO');
+    expect(document.title).toBe('Business impact · HIKU');
   });
 
   // Exact names throughout, so the Ashby link ("Ashby Live Jobs", formerly
@@ -266,12 +266,12 @@ describe('Layout shell', () => {
     expect(pageTitleFor('/mission-control')).toBe('Mission Control');
   });
 
-  it('titles the top bar "R1 settings" on /admin/r1, not "HELLO"', () => {
+  it('titles the top bar "R1 settings" on /admin/r1, not "HIKU"', () => {
     expect(pageTitleFor('/admin/r1')).toBe('R1 settings');
     expect(pageTitleFor('/interviews/20000000-0000-4000-8000-000000000001')).toBe('R1 review');
     // Unrelated admin-looking paths keep their own titles.
     expect(pageTitleFor('/mission-control')).toBe('Mission Control');
-    expect(pageTitleFor('/admin')).toBe('HELLO');
+    expect(pageTitleFor('/admin')).toBe('HIKU');
   });
 
   /*
@@ -475,17 +475,17 @@ describe('the R1 interviews item', () => {
     expect(link).toHaveAttribute('aria-current', 'page');
     expect(screen.queryByRole('link', { name: 'Meet bookings' })).toBeNull();
     expect(pageTitleFor('/interviews/meet-bookings')).toBe('Meet bookings');
-    await waitFor(() => expect(document.title).toBe('Meet bookings · HELLO'));
+    await waitFor(() => expect(document.title).toBe('Meet bookings · HIKU'));
   });
 });
 
 describe('Layout: the tab title', () => {
   it.each([
-    ['/candidates', 'Candidates · HELLO'],
-    ['/candidates/some-id', 'Candidate · HELLO'],
-    ['/roles', 'Agents · HELLO'],
-    ['/mission-control', 'Mission Control · HELLO'],
-    ['/ashby-mission-control', 'Ashby Live Jobs · HELLO'],
+    ['/candidates', 'Candidates · HIKU'],
+    ['/candidates/some-id', 'Candidate · HIKU'],
+    ['/roles', 'Agents · HIKU'],
+    ['/mission-control', 'Mission Control · HIKU'],
+    ['/ashby-mission-control', 'Ashby Live Jobs · HIKU'],
   ])('names %s, and never a person', async (path, title) => {
     renderLayout(path);
     await waitFor(() => expect(document.title).toBe(title));
@@ -631,7 +631,7 @@ describe('Layout: a calling halt', () => {
     await waitFor(() => expect(getPhoneHealth).toHaveBeenCalledTimes(1));
 
     await user.click(screen.getByRole('link', { name: /^Candidates$/ }));
-    await waitFor(() => expect(document.title).toBe('Candidates · HELLO'));
+    await waitFor(() => expect(document.title).toBe('Candidates · HIKU'));
     expect(getPhoneHealth).toHaveBeenCalledTimes(1);
 
     await afterTheGap(1);
@@ -699,7 +699,7 @@ describe('Layout: the halt read from /api/phone/halt-state (M045)', () => {
     renderLayout('/dashboard');
     await waitFor(() => expect(getPhoneHaltState).toHaveBeenCalledTimes(1));
     await user.click(screen.getByRole('link', { name: /^Candidates$/ }));
-    await waitFor(() => expect(document.title).toBe('Candidates · HELLO'));
+    await waitFor(() => expect(document.title).toBe('Candidates · HIKU'));
     expect(getPhoneHaltState).toHaveBeenCalledTimes(1);
     pastTheGap();
     getPhoneHaltState.mockResolvedValue(haltState(true, 'emergency_stop'));

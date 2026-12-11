@@ -1,5 +1,5 @@
 /**
- * R1 review: one round, in the stakeholder's format, in HELLO's own look.
+ * R1 review: one round, in the stakeholder's format, in HIKU's own look.
  *
  *   /interviews/:roundId?tab=overview|briefing|resume|recording|integrity&attempt=n&t=sec
  *

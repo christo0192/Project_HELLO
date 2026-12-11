@@ -72,7 +72,7 @@ export const SPIKE_POLL_INTERVAL_MS = 1_000;
 export const SPIKE_LEAD_MS = 60 * 60_000;
 export const SPIKE_EVENT_MS = 45 * 60_000;
 export const SPIKE_PATCH_SHIFT_MS = 30 * 60_000;
-export const SPIKE_EVENT_SUMMARY = 'Hello R1 spike (delete me)';
+export const SPIKE_EVENT_SUMMARY = 'Hiku R1 spike (delete me)';
 export const SPIKE_EVENT_DESCRIPTION = 'Owner-run Google spike for the R1 public booking link: no guest, deleted by the run.';
 
 /** The step words, in the order a live run reports them. */

@@ -3,12 +3,12 @@
 /**
  * The meta words this gate refuses, AS DATA.
  *
- * Exported because the Ask Hello prompt has to tell the model the same list,
+ * Exported because the Ask Hiku prompt has to tell the model the same list,
  * and a second hand-written copy of it drifted silently: a reviewer added one
  * word to the regex and all 172 tests across five suites stayed green. The
  * cost of that drift is not cosmetic — a rule the prompt does not state is a
  * rule the model keeps breaking, so every attempt is rejected and the
- * operator waits ten minutes to be told Hello could not phrase the questions.
+ * operator waits ten minutes to be told Hiku could not phrase the questions.
  *
  * The old comment claimed "the list is checked against the real validator by
  * a test, so the two cannot drift silently". Only one direction was checked.

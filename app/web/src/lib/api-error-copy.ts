@@ -27,11 +27,11 @@
 const NOT_ALLOWED = 'Your role does not give you access to this. Ask an administrator if you need it.';
 const SESSION_ENDED = 'Your session has ended. Sign in again to continue.';
 const RATE_LIMITED =
-  'Too many requests in a short time. Wait a moment and try again. This is a limit on your account, not a fault in HELLO.';
+  'Too many requests in a short time. Wait a moment and try again. This is a limit on your account, not a fault in HIKU.';
 const UNREACHABLE = 'The server could not be reached. Check your connection and try again.';
 const SERVER_FAILED =
   'Something went wrong on the server. Try again. If it keeps happening, contact an administrator.';
-const MAINTENANCE = 'HELLO is under maintenance. Try again once maintenance ends.';
+const MAINTENANCE = 'HIKU is under maintenance. Try again once maintenance ends.';
 const REQUEST_REFUSED =
   'The request was not accepted. Refresh the page and try again. If it keeps happening, contact an administrator.';
 
@@ -48,7 +48,7 @@ export const API_ERROR_COPY: Readonly<Record<string, string>> = {
   // GET /api/candidates and /summary when a batched assessments read fails
   // (fail closed, routes/candidates.ts): the rows exist, this load did not get
   // them. Also a write's answer (POST /api/screening/start), so it names neither.
-  service_unavailable: 'HELLO could not complete this just now. This is usually brief, so try again in a moment.',
+  service_unavailable: 'HIKU could not complete this just now. This is usually brief, so try again in a moment.',
 
   // lib/maintenance.ts
   maintenance_mode: MAINTENANCE,

@@ -1,5 +1,5 @@
 /**
- * "Ask Hello" — draft a role's job description, required skills and screening
+ * "Ask Hiku" — draft a role's job description, required skills and screening
  * questions from nothing but a job title, using DeepSeek v4-pro.
  *
  * THE HARD PART IS NOT THE GENERATION, IT IS THE GATE. Every question this
@@ -118,7 +118,7 @@ export const ROLE_DRAFT_MAX_ATTEMPTS = 3;
  * A screening call that opens cold on a role-specific question is jarring, and
  * one that ends without pay and notice leaves the recruiter to chase the two
  * facts that decide whether the pipeline moves at all. The first live role
- * authored with Ask Hello ("Sales v1 hiring") produced six perfectly speakable
+ * authored with Ask Hiku ("Sales v1 hiring") produced six perfectly speakable
  * questions in no particular order and neither of those things.
  *
  * ASKED FOR AS "has to" AND "should always", SO THEY ARE FIXED TEXT rather
@@ -152,7 +152,7 @@ export const ROLE_DRAFT_OPENING_QUESTION =
  * written "What annual CTC are you looking for in your next position?" — which
  * says neither — so the contiguous forward-skip at `agent.py:5586` marked it
  * covered off the back of the CURRENT-CTC answer and it was never spoken, on
- * every call, for every role Ask Hello authors. The recruiter would then read
+ * every call, for every role Ask Hiku authors. The recruiter would then read
  * a record saying expected CTC was covered and still have to chase it by hand:
  * exactly the chore this arc exists to remove, now hidden behind a green row.
  *
@@ -250,7 +250,7 @@ export interface RoleDraftQuestion {
    *
    * `DEFAULT_QUESTIONS`, the fallback for a role with NO template at all,
    * already marks expected CTC and notice period `[MUST ASK]`. So an Ask
-   * Hello-authored role was weaker on the owner's actual requirement than a
+   * Hiku-authored role was weaker on the owner's actual requirement than a
    * role nobody had authored.
    */
   mandatory?: boolean;
@@ -277,8 +277,8 @@ export class RoleDraftError extends Error {
       | 'unusable_output'
       | 'unspeakable_questions'
       | 'cancelled'
-      // Ask Hello on the Scorebar's metric form (`scorecards/metric-draft.ts`).
-      // Shares this class so both "Hello could not" answers reach the client
+      // Ask Hiku on the Scorebar's metric form (`scorecards/metric-draft.ts`).
+      // Shares this class so both "Hiku could not" answers reach the client
       // through the same 422 shape; role drafting never raises these.
       | 'invalid_output'
       | 'output_too_long'
@@ -364,7 +364,7 @@ export interface RoleDraftDeps {
  * `META_RE` kept 172 tests across five suites green, and the prompt would
  * then never state the new rule — so v4-pro keeps emitting it, the template
  * gate keeps refusing, and all three attempts (six v4-pro calls, ten minutes)
- * burn before the operator is told Hello could not phrase the questions.
+ * burn before the operator is told Hiku could not phrase the questions.
  *
  * A regex source is still not something a model reads reliably, which is why
  * the words are spelled out in the prompt. They are now spelled out FROM the
@@ -677,7 +677,7 @@ export async function generateRoleDraft(
         // app, a local run, or one `fly secrets unset` puts 120s back, and
         // then EVERY attempt times out. The operator would watch the phase
         // label count "1 of 3 -> 2 of 3 -> 3 of 3" over six minutes, be told
-        // "Hello could not be reached", and the labels would be describing
+        // "Hiku could not be reached", and the labels would be describing
         // retries of a call that never had time to finish.
         //
         // The knob is also shared with the resume parser, so tuning it DOWN
@@ -708,7 +708,7 @@ export async function generateRoleDraft(
 
   for (let attempt = 1; attempt <= ROLE_DRAFT_MAX_ATTEMPTS; attempt += 1) {
     if (deps.shouldCancel && (await deps.shouldCancel())) {
-      throw new RoleDraftError('Hello was cancelled.', 'cancelled', undefined, attempt - 1);
+      throw new RoleDraftError('Hiku was cancelled.', 'cancelled', undefined, attempt - 1);
     }
     report(
       rejectedCount > 0
@@ -726,7 +726,7 @@ export async function generateRoleDraft(
     // BOTH CAUSES ARE CLEARED PER ATTEMPT, and that is the fix for a wrong
     // message rather than tidiness. `providerError` used to be cleared only
     // after a SUCCESSFUL parse, so one transient 502 on attempt 1 followed by
-    // two unreadable responses still reported "Hello could not be reached" —
+    // two unreadable responses still reported "Hiku could not be reached" —
     // sending the operator to retry a provider that was fine, when the real
     // answer was that the model would not return usable JSON. Whatever is set
     // when the loop exits now describes the attempt that actually ended it.
@@ -737,7 +737,7 @@ export async function generateRoleDraft(
     // `runClaudeJSONWithProvenance` throws on a timeout, a non-2xx, and on
     // unparseable JSON — the most common model failure of all, since a fenced
     // ```json block or a sentence of preamble is enough. Unguarded, the first
-    // transient 502 escaped the loop entirely and surfaced as "Hello could not
+    // transient 502 escaped the loop entirely and surfaced as "Hiku could not
     // be reached" with two attempts unused, while advertising three.
     let raw: unknown;
     try {
@@ -747,7 +747,7 @@ export async function generateRoleDraft(
       // same throw. `runDeepseekJSON` retries once itself and then raises
       // `BusinessError` when the reply still will not parse — a reachable,
       // healthy provider that returned prose. Counting that as a provider
-      // failure told the operator "Hello could not be reached", sending them
+      // failure told the operator "Hiku could not be reached", sending them
       // to retry something that was never down, and it is the COMMONEST
       // failure of the two: a fenced ```json block or a sentence of preamble
       // is enough to cause it.
@@ -823,7 +823,7 @@ export async function generateRoleDraft(
     // burned all three attempts is a different problem from a model that
     // would not phrase a question, and the operator can act on the difference.
     throw new RoleDraftError(
-      'Hello could not be reached after several tries. Try again in a moment.',
+      'Hiku could not be reached after several tries. Try again in a moment.',
       'unusable_output',
       [providerError instanceof Error ? providerError.message : String(providerError)],
       ROLE_DRAFT_MAX_ATTEMPTS,
@@ -831,14 +831,14 @@ export async function generateRoleDraft(
   }
   if (lastShapeFailure) {
     throw new RoleDraftError(
-      'Hello could not draft this role — the response was not usable.',
+      'Hiku could not draft this role — the response was not usable.',
       'unusable_output',
       undefined,
       ROLE_DRAFT_MAX_ATTEMPTS,
     );
   }
   throw new RoleDraftError(
-    'Hello drafted questions that the phone screener will not read aloud, and could not rephrase them.',
+    'Hiku drafted questions that the phone screener will not read aloud, and could not rephrase them.',
     'unspeakable_questions',
     failures,
     ROLE_DRAFT_MAX_ATTEMPTS,
@@ -1047,7 +1047,7 @@ export async function rephraseQuestion(
   }
 
   throw new RoleDraftError(
-    'Hello could not rephrase that question into something the screener will read aloud.',
+    'Hiku could not rephrase that question into something the screener will read aloud.',
     'unspeakable_questions',
     [lastIssue],
     REPHRASE_MAX_ATTEMPTS,

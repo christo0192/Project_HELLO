@@ -105,7 +105,7 @@ rolesRouter.get('/', requireRole('viewer'), async (req, res, next) => {
   );
 });
 
-// ── Ask Hello ────────────────────────────────────────────────────────────
+// ── Ask Hiku ────────────────────────────────────────────────────────────
 //
 // DECLARED BEFORE `GET '/:id'`, AND THAT IS LOAD-BEARING.
 //
@@ -122,7 +122,7 @@ rolesRouter.get('/', requireRole('viewer'), async (req, res, next) => {
 // which is two segments — and irrelevant to `/draft`, which is one.
 
 /**
- * Ask Hello — START a drafting job. Answers immediately with its id.
+ * Ask Hiku — START a drafting job. Answers immediately with its id.
  *
  * NOT a streamed ten-minute response. Drafting runs v4-pro up to three times
  * at 133-206s a call, and tying that to one socket meant nothing survived a
@@ -181,7 +181,7 @@ rolesRouter.post(
  * short generation, so there is no row, no poll and nothing to cancel — the
  * button sits beside the field it fixes and behaves like it.
  *
- * 422, NOT 500, when the model cannot manage it. "Hello could not rephrase
+ * 422, NOT 500, when the model cannot manage it. "Hiku could not rephrase
  * that" is a true statement about a working system; an Internal Server Error
  * would send the operator to look for an outage that is not there.
  */
@@ -205,7 +205,7 @@ rolesRouter.post(
       if (err instanceof RoleDraftError) {
         // THE OFFENDING WORD TRAVELS. `rephraseQuestion` works out exactly
         // which banned word the text uses, and dropping it here left a TA
-        // recruiter who wrote "applicant tracking system" with "Hello could
+        // recruiter who wrote "applicant tracking system" with "Hiku could
         // not rephrase that" and no clue which word `META_RE` refuses — the
         // wording trap this button exists for.
         const detail = err.detail?.[0];
@@ -538,7 +538,7 @@ rolesRouter.put(
  *     `is_active` filter — so the response names the outcome and the client
  *     is what tells the operator.
  *   - referenced by nothing -> DELETE. A role created by mistake, or an Ask
- *     Hello draft saved and thought better of, genuinely goes away.
+ *     Hiku draft saved and thought better of, genuinely goes away.
  *
  * The response says which of the three happened, because "gone from the list"
  * looks identical to the operator and the difference matters when they come

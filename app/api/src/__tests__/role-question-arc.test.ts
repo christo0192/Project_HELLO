@@ -1,7 +1,7 @@
 /**
  * The screening call has a SHAPE, and Rephrase is the way out of the gate.
  *
- * The first role authored with Ask Hello in production ("Sales v1 hiring")
+ * The first role authored with Ask Hiku in production ("Sales v1 hiring")
  * produced six speakable, role-relevant questions in no particular order — no
  * introduction, and nothing about pay or notice. Those are the two facts that
  * decide whether a pipeline moves, so the recruiter had to chase them by hand
@@ -273,7 +273,7 @@ describe('generateRoleDraft wraps the model in that arc', () => {
     // — when the call runs against its ten-minute budget — to "prioritize
     // mandatory items". Without the flag the arc was form-deep: true of the
     // draft, optional on the call. The no-template fallback plan already
-    // marks expected CTC and notice period mandatory, so an Ask Hello role
+    // marks expected CTC and notice period mandatory, so an Ask Hiku role
     // was weaker than a role nobody had authored.
     const infer = vi.fn().mockResolvedValue(goodDraft());
     const { draft } = await generateRoleDraft('Sales Advisor', { infer });

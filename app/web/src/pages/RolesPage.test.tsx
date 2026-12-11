@@ -273,7 +273,7 @@ describe('RolesPage', () => {
     const titleInput = screen.getByLabelText('Job role');
     expect(document.activeElement).toBe(titleInput);
 
-    // Ask Hello sits between them and IS a tab stop, even with nothing to
+    // Ask Hiku sits between them and IS a tab stop, even with nothing to
     // draft from. That is deliberate. It is `aria-disabled`, not `disabled`:
     // a truly disabled button loses focus the instant it is pressed by
     // keyboard, dropping the user to <body> at exactly the moment Cancel
@@ -281,7 +281,7 @@ describe('RolesPage', () => {
     // refuses; the price is that keyboard users tab THROUGH it, which is the
     // correct trade and is asserted here so nobody "fixes" it back.
     await user.tab();
-    const askHello = screen.getByRole('button', { name: /Ask Hello/ });
+    const askHello = screen.getByRole('button', { name: /Ask Hiku/ });
     expect(document.activeElement).toBe(askHello);
     expect(askHello).toHaveAttribute('aria-disabled', 'true');
     expect(askHello).not.toBeDisabled();
@@ -479,7 +479,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
+    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
 
     await waitFor(() =>
       expect(screen.getByLabelText('Job description')).toHaveValue(DRAFTED.jd),
@@ -511,7 +511,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
+    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
 
     await waitFor(() =>
       expect(document.querySelector('[data-role-draft-note]')?.textContent).toContain(
@@ -535,7 +535,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
+    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
 
     await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
     expect(confirmSpy.mock.calls[0][0]).toContain('Sales Advisr');
@@ -576,7 +576,7 @@ describe('RolesPage', () => {
     expect(note?.textContent).toContain('Close this form');
   });
 
-  it('reports how many questions Hello had to rephrase', async () => {
+  it('reports how many questions Hiku had to rephrase', async () => {
     mockApi.listRoles.mockResolvedValue([]);
     mockApi.startRoleDraft.mockResolvedValue({ ...succeededJob(), status: 'running' });
     mockApi.getRoleDraft.mockResolvedValue(succeededJob({ repaired: ['q2 was a directive'] }));
@@ -586,7 +586,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hello/ }));
+    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
 
     await waitFor(() =>
       expect(document.querySelector('[data-role-draft-note]')?.textContent).toContain(
@@ -1189,7 +1189,7 @@ describe('Rephrase — the way out of an unforgiving question gate', () => {
     expect((screen.getByLabelText('Question 1') as HTMLInputElement).value).toBe('Typed by hand?');
     expect(screen.queryByDisplayValue('A REWRITE THAT MUST NOT LAND?')).not.toBeInTheDocument();
     expect(
-      screen.getByText('Question 1 changed while Hello was rewriting it, so the rewrite was discarded.'),
+      screen.getByText('Question 1 changed while Hiku was rewriting it, so the rewrite was discarded.'),
     ).toBeInTheDocument();
   });
 
@@ -1211,7 +1211,7 @@ describe('Rephrase — the way out of an unforgiving question gate', () => {
       mockRole.screening_template[0].question,
     );
     expect(
-      screen.getByText('The question Hello was rewriting was removed, so the rewrite was discarded.'),
+      screen.getByText('The question Hiku was rewriting was removed, so the rewrite was discarded.'),
     ).toBeInTheDocument();
   });
 
@@ -1232,18 +1232,18 @@ describe('Rephrase — the way out of an unforgiving question gate', () => {
   });
 
   it("SHOWS THE SERVER'S OWN 422 MESSAGE, not a generic one", async () => {
-    // The route is built to say "Hello could not rephrase that question into
+    // The route is built to say "Hiku could not rephrase that question into
     // something the screener will read aloud" rather than 500 — and the UI
     // could throw that away for a flat "Rephrase failed" with the suite green,
     // because the only error test rejected with a plain Error and exercised
     // the fallback branch alone.
     mockApi.rephraseQuestion.mockRejectedValue(
-      new ApiError('Hello could not rephrase that question.', 422),
+      new ApiError('Hiku could not rephrase that question.', 422),
     );
     await openEditor();
     await userEvent.click(screen.getByRole('button', { name: 'Rephrase question 1' }));
     await waitFor(() =>
-      expect(rowError(/Hello could not rephrase that question\./)).toHaveLength(1),
+      expect(rowError(/Hiku could not rephrase that question\./)).toHaveLength(1),
     );
   });
 
@@ -1322,7 +1322,7 @@ describe('Rephrase — the way out of an unforgiving question gate', () => {
 describe('The [MUST ASK] flag survives an edit', () => {
   // PROVEN BY A REVIEWER, ONE LINE OF CAUSE. The form rebuilt its question
   // rows from the saved role WITHOUT `mandatory`, and `PUT /api/roles/:id`
-  // replaces `screening_template` wholesale — so opening an Ask Hello role to
+  // replaces `screening_template` wholesale — so opening an Ask Hiku role to
   // fix a typo in the JD and pressing Save silently stripped every
   // `[MUST ASK]` from it.
   //
@@ -1348,7 +1348,7 @@ describe('The [MUST ASK] flag survives an edit', () => {
     mockApi.updateRole.mockResolvedValue(ARC_ROLE);
   });
 
-  it('SURVIVES the Ask Hello draft -> form -> save path', async () => {
+  it('SURVIVES the Ask Hiku draft -> form -> save path', async () => {
     // The API half is pinned end to end; the FORM was the unguarded link, and
     // no web test contained the string `mandatory` at all. Either the draft
     // mapping or the save payload could drop it and the arc would quietly go
@@ -1374,7 +1374,7 @@ describe('The [MUST ASK] flag survives an edit', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'New agent' }));
     await chooseBotType();
     await userEvent.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await userEvent.click(screen.getByRole('button', { name: /Ask Hello/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Ask Hiku/ }));
     await waitFor(() =>
       expect((screen.getByLabelText('Question 3') as HTMLInputElement).value).toMatch(/CTC/),
     );
@@ -1860,12 +1860,12 @@ describe('Scorebar — the metric library moved here from Mission Control', () =
   });
 
   it("a dialog ON TOP of the drawer keeps Escape and Tab to itself — the drawer and the admin's typing survive", async () => {
-    // The Scorebar is a SlideOver; Ask Hello's "Replace what you've written?"
+    // The Scorebar is a SlideOver; Ask Hiku's "Replace what you've written?"
     // is a Dialog portalled on top of it. Both listen for keys on the
     // document. Before the modal stack, one Escape closed BOTH — unmounting
     // the create form and losing the metric being typed — and the two Tab
     // traps pinned focus to the dialog's first control, so "Replace with
-    // Hello's draft" could not be reached by keyboard at all.
+    // Hiku's draft" could not be reached by keyboard at all.
     mockAuth = { role: 'admin' };
     mockApi.listRoles.mockResolvedValue([mockRole]);
     mockApi.listScorecardMetrics.mockResolvedValue([]);
@@ -1880,8 +1880,8 @@ describe('Scorebar — the metric library moved here from Mission Control', () =
     await userEvent.type(within(drawer).getByLabelText('Scoring instruction'), 'My own instruction.');
     await userEvent.type(within(drawer).getByLabelText('1 Poor'), 'No example.');
 
-    // Existing text, so Ask Hello asks before replacing it.
-    await userEvent.click(within(drawer).getByRole('button', { name: /^Ask Hello/ }));
+    // Existing text, so Ask Hiku asks before replacing it.
+    await userEvent.click(within(drawer).getByRole('button', { name: /^Ask Hiku/ }));
     const confirm = await screen.findByRole('dialog', { name: "Replace what you've written?" });
     expect(confirm).toHaveFocus();
 
@@ -1892,7 +1892,7 @@ describe('Scorebar — the metric library moved here from Mission Control', () =
     expect(within(confirm).getByRole('button', { name: 'Keep my text' })).toHaveFocus();
     await userEvent.tab();
     expect(
-      within(confirm).getByRole('button', { name: "Replace with Hello's draft" }),
+      within(confirm).getByRole('button', { name: "Replace with Hiku's draft" }),
     ).toHaveFocus();
 
     // Escape closes ONLY the dialog.
@@ -1906,7 +1906,7 @@ describe('Scorebar — the metric library moved here from Mission Control', () =
     expect(within(stillOpen).getByLabelText('1 Poor')).toHaveValue('No example.');
     expect(mockApi.draftMetricRubric).not.toHaveBeenCalled();
     // Focus is back on the button that opened the dialog, inside the drawer.
-    expect(within(stillOpen).getByRole('button', { name: /^Ask Hello/ })).toHaveFocus();
+    expect(within(stillOpen).getByRole('button', { name: /^Ask Hiku/ })).toHaveFocus();
 
     // And the drawer has Escape back once the dialog is gone.
     await userEvent.keyboard('{Escape}');
@@ -2413,10 +2413,10 @@ describe('Reordering questions — the array is the call, so moving a row moves 
   });
 
   it('keeps a rephrase failure on its own row when rows move', async () => {
-    mockApi.rephraseQuestion.mockRejectedValue(new ApiError('Hello could not rephrase that question.', 422));
+    mockApi.rephraseQuestion.mockRejectedValue(new ApiError('Hiku could not rephrase that question.', 422));
     await open();
     await userEvent.click(screen.getByRole('button', { name: 'Rephrase question 3' }));
-    await waitFor(() => expect(screen.getAllByText('Hello could not rephrase that question.').length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText('Hiku could not rephrase that question.').length).toBeGreaterThan(0));
     await userEvent.click(screen.getByRole('button', { name: 'Move question 3 up' }));
     const row2 = screen.getByLabelText('Question 2');
     expect(row2).toHaveValue(TEXT.q3);

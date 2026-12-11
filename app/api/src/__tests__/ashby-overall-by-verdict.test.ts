@@ -1,5 +1,5 @@
 /**
- * M029 — the Ashby Overall Recommendation is decided by the HELLO verdict.
+ * M029 — the Ashby Overall Recommendation is decided by the HIKU verdict.
  *
  * Owner request 2026-11-09: Reject = 1, lower Borderline = 2, upper Borderline
  * = 3, Select (advance) = 4. Owner decision the same day: the Borderline split
@@ -76,7 +76,7 @@ function sentOverall(over: Partial<ScorecardSource>): unknown {
 
 // ── The value table ─────────────────────────────────────────────────────────
 
-/** [HELLO verdict, overall score, Ashby option value] — the owner's table, every boundary. */
+/** [HIKU verdict, overall score, Ashby option value] — the owner's table, every boundary. */
 const VALUE_TABLE: Array<['reject' | 'hold' | 'advance', number, 1 | 2 | 3 | 4]> = [
   ['reject', 0, 1], ['reject', 44, 1], ['reject', 60, 1],
   ['hold', 44, 2], ['hold', 45, 2], ['hold', 49, 2],

@@ -62,7 +62,7 @@ export function impactDefinitions(minTimingN: number): Array<[string, string]> {
   return [
     [
       'Applications',
-      'One row per Ashby application HELLO imported. The same person on two jobs is two applications. A candidate a recruiter uploaded by hand has no Ashby application and is not counted, and nor is a job an admin has left out of this page.',
+      'One row per Ashby application HIKU imported. The same person on two jobs is two applications. A candidate a recruiter uploaded by hand has no Ashby application and is not counted, and nor is a job an admin has left out of this page.',
     ],
     [
       'Weeks',
@@ -117,7 +117,7 @@ export function impactDefinitions(minTimingN: number): Array<[string, string]> {
     ],
     [
       'Ashby stages',
-      'HELLO reads each application’s stage from Ashby, and the line at the top says when it last checked. While they are not being read, every step from A person decided in Ashby onward shows a dash, never a 0.',
+      'HIKU reads each application’s stage from Ashby, and the line at the top says when it last checked. While they are not being read, every step from A person decided in Ashby onward shows a dash, never a 0.',
     ],
   ];
 }

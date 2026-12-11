@@ -1119,10 +1119,10 @@ function RoleForm({
   useEffect(() => {
     if (nextEdit) keepEditingRef.current?.focus();
   }, [nextEdit]);
-  /** Set after Ask Hello fills the form; cleared once the role is saved. */
+  /** Set after Ask Hiku fills the form; cleared once the role is saved. */
   const [draftNote, setDraftNote] = useState<string | null>(null);
   /**
-   * Ask Hello's own failures, kept SEPARATE from `formError`.
+   * Ask Hiku's own failures, kept SEPARATE from `formError`.
    * `formError` renders beside the Save button, below the question list and
    * the prompt preview — roughly 1200px down. After a ten-minute wait, that is
    * off screen at exactly the moment an explanation is needed, and moving it
@@ -1226,8 +1226,8 @@ function RoleForm({
         applied
           ? `Question ${now + 1} rephrased.`
           : now === -1
-            ? "The question Hello was rewriting was removed, so the rewrite was discarded."
-            : `Question ${now + 1} changed while Hello was rewriting it, so the rewrite was discarded.`,
+            ? "The question Hiku was rewriting was removed, so the rewrite was discarded."
+            : `Question ${now + 1} changed while Hiku was rewriting it, so the rewrite was discarded.`,
       );
     } catch (err) {
       // 422 is the model failing to phrase it, not an outage. Either way the
@@ -1616,7 +1616,7 @@ function RoleForm({
           }}
           // A reload leaves this field blank while a draft is still running.
           // Filling it from the adopted job makes the screen true: the button
-          // says "Asking Hello…" and the field says what Hello is drafting.
+          // says "Asking Hiku…" and the field says what Hiku is drafting.
           // Information, not an error: nothing the operator did was wrong.
           onBusy={(message) => {
             setDraftNote(message);
@@ -1644,7 +1644,7 @@ function RoleForm({
               (hasWork || staleTitle) &&
               typeof window !== "undefined" &&
               !window.confirm(
-                `Hello finished drafting "${draftedFor}". Replace the job description, skills and questions now in this form?`,
+                `Hiku finished drafting "${draftedFor}". Replace the job description, skills and questions now in this form?`,
               )
             ) {
               setDraftNote(null);
@@ -1662,14 +1662,14 @@ function RoleForm({
             );
             const rephrased =
               repaired.length > 0
-                ? ` Hello rephrased ${repaired.length} question${
+                ? ` Hiku rephrased ${repaired.length} question${
                     repaired.length === 1 ? "" : "s"
                   } the screener would not read aloud.`
                 : "";
             setDraftNote(
               staleTitle
                 ? `Drafted for "${draftedFor}", which is not what the job role says now — check it before saving.${rephrased}`
-                : `Hello drafted this agent. Review it before saving.${rephrased}`,
+                : `Hiku drafted this agent. Review it before saving.${rephrased}`,
             );
           }}
         />
@@ -1984,7 +1984,7 @@ function RoleForm({
                       // focus after an insert all follow the question.
                       id={rowControlId(q.rowKey, "input")}
                       // The row's OWN failure wins over the static validation
-                      // message: "Hello could not rephrase that" is news, and
+                      // message: "Hiku could not rephrase that" is news, and
                       // the gate complaint underneath it is what the operator
                       // already knew.
                       error={

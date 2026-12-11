@@ -3,7 +3,7 @@
  *
  * The business-impact page counts how far an imported application got: R1 or
  * later, Offer or later, Hired. Ashby knows each stage only by an opaque id,
- * a title, a type and a plan position, so HELLO keeps one row per stage in
+ * a title, a type and a plan position, so HIKU keeps one row per stage in
  * `screening_v2.ashby_stage_catalog` (0138) with the MILESTONE it counts as:
  * christy, r1..r5, reference, offer, hired, archived or other. NULL is "Other,
  * not labelled", and such a stage never disappears from the counts.
@@ -45,7 +45,7 @@
  *
  * READ-ONLY toward Ashby by construction: {@link STAGE_CATALOG_READ_OPERATIONS}
  * is the allowlist and {@link assertStageCatalogReadOnly} refuses anything
- * else, or anything the registry marks as a mutation. HELLO-side it writes the
+ * else, or anything the registry marks as a mutation. HIKU-side it writes the
  * catalogue only; links, candidates and assessments are never touched.
  *
  * SANITIZED: opaque ids, bounded titles, identifier-shaped types, plan order
@@ -167,7 +167,7 @@ export interface StageCatalogReader {
   jobInterviewPlanInfo<T = OpaqueRecord>(jobId: string, extra?: OpaqueRecord, options?: AshbyCallOptions): Promise<{ results: T }>;
 }
 
-/** What the refresh needs from HELLO's mappings. Opaque ids only, never returned. */
+/** What the refresh needs from HIKU's mappings. Opaque ids only, never returned. */
 export interface StageCatalogTargets {
   /** Enabled, live mappings read (bounded). */
   enabledMappings: number;
@@ -291,7 +291,7 @@ export interface RunStageCatalogRefreshOptions {
 
 /**
  * Read every enabled job's plan and upsert its stages. Never throws for a
- * provider failure: each is counted by code. Throws only when HELLO's own
+ * provider failure: each is counted by code. Throws only when HIKU's own
  * tables cannot be read or written. Never deletes.
  */
 export async function runStageCatalogRefresh(
@@ -358,7 +358,7 @@ export async function runStageCatalogRefresh(
   };
 }
 
-// ── HELLO's side ────────────────────────────────────────────────────────────
+// ── HIKU's side ────────────────────────────────────────────────────────────
 
 const CATALOG_COLUMNS =
   'stage_id, interview_plan_id, title, stage_type, order_in_plan, stage_group_id, milestone, milestone_source, source, not_in_plan_since';

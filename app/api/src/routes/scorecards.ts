@@ -175,7 +175,7 @@ scorecardsRouter.post('/metrics', requireRole('admin'), validateBody(createMetri
   res.status(201).json(data);
 });
 
-// POST /metrics/draft — Ask Hello: draft a scoring instruction and a 1..4
+// POST /metrics/draft — Ask Hiku: draft a scoring instruction and a 1..4
 // rubric from the name and description the admin has typed so far.
 //
 // DECLARED BEFORE every `/metrics/:id` route. None of today's collide (PATCH
@@ -186,12 +186,12 @@ scorecardsRouter.post('/metrics', requireRole('admin'), validateBody(createMetri
 // WRITES NOTHING to the library. The draft goes back to the form; the admin
 // reviews it and creates the metric through POST /metrics, which re-validates
 // every field. Synchronous, like Rephrase, and 422 — not 500 — when the model
-// could not produce a usable draft: "Hello could not" is a true statement
+// could not produce a usable draft: "Hiku could not" is a true statement
 // about a working system. The audit is best-effort for the same reason.
 //
 // A FAILED press is audited too, in the same shape plus `outcome` and the
 // stable `reason` code: it still spent up to two model calls on the admin's
-// behalf, and "who kept pressing Ask Hello on what" must be answerable. Same
+// behalf, and "who kept pressing Ask Hiku on what" must be answerable. Same
 // best-effort rule — an audit failure never changes the response.
 async function auditMetricDraftFailure(
   req: import('express').Request,

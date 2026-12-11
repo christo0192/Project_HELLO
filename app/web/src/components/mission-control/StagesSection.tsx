@@ -6,7 +6,7 @@
  * One row per stage of the live jobs' interview plan, in plan order, each with
  * a picker. Three admin calls and nothing else:
  *
- *   - GET   .../stage-catalog            the stages, as HELLO last read them
+ *   - GET   .../stage-catalog            the stages, as HIKU last read them
  *   - POST  .../stage-catalog/refresh    read the plans from Ashby again
  *   - PATCH .../stage-catalog/:stageId   label one stage
  *
@@ -89,14 +89,14 @@ function codeOf(error: unknown): string | null {
 
 const LABEL_ERRORS: Readonly<Record<string, string>> = {
   not_found: 'This stage is no longer in the catalogue. Refresh from Ashby and try again.',
-  invalid_milestone: "HELLO doesn't accept that label.",
+  invalid_milestone: "HIKU doesn't accept that label.",
   invalid_stage_id: 'This stage is no longer in the catalogue. Refresh from Ashby and try again.',
 };
 
 const REFRESH_ERRORS: Readonly<Record<string, string>> = {
-  integration_disabled: "The Ashby integration is turned off, so HELLO can't read the interview plans.",
-  mission_control_read_error: "HELLO couldn't read its live job mappings. Try again.",
-  mission_control_action_error: "HELLO couldn't save the stages. Try again.",
+  integration_disabled: "The Ashby integration is turned off, so HIKU can't read the interview plans.",
+  mission_control_read_error: "HIKU couldn't read its live job mappings. Try again.",
+  mission_control_action_error: "HIKU couldn't save the stages. Try again.",
 };
 
 function copyFor(map: Readonly<Record<string, string>>, error: unknown): string {

@@ -69,7 +69,7 @@ export const updateMetricSchema = z
 export type UpdateMetricInput = z.infer<typeof updateMetricSchema>;
 
 /**
- * Ask Hello's metric draft: the two fields the admin has typed so far. The
+ * Ask Hiku's metric draft: the two fields the admin has typed so far. The
  * bounds are the create schema's own, so a draft can only be asked for a
  * metric that could then be created under that name and description.
  */

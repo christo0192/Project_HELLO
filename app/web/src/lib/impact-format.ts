@@ -123,7 +123,7 @@ export const DEFAULT_IMPACT_WEEKS: ImpactWeeks = '12';
 
 /**
  * "All" still sends a start date, because the summary's default is 12 weeks.
- * HELLO first imported an Ashby application in August 2026 (migration 0029),
+ * HIKU first imported an Ashby application in August 2026 (migration 0029),
  * so nothing is older than this.
  */
 export const IMPACT_ALL_FROM = '2026-01-01';

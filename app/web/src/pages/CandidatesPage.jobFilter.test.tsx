@@ -1,7 +1,7 @@
 /**
  * CandidatesPage — the dropdown lists ASHBY JOBS (owner request 2026-12-07).
  *
- * One HELLO role can be mapped to several Ashby jobs (an India job and a US
+ * One HIKU role can be mapped to several Ashby jobs (an India job and a US
  * job on one role), so the old role dropdown could not tell them apart. The
  * dropdown now lists every non-archived Ashby job by its saved name and
  * filters the loaded rows on their own `ashby_job_id`, client-side, so

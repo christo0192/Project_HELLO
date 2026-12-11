@@ -201,7 +201,7 @@ describe('the weeks filter', () => {
     expect(weeksWindow('26', now)).toEqual({ from: '2026-03-23', to: '2026-09-16' });
   });
 
-  it('asks for everything from before HELLO imported any Ashby application', () => {
+  it('asks for everything from before HIKU imported any Ashby application', () => {
     expect(weeksWindow('all', now)).toEqual({ from: IMPACT_ALL_FROM, to: '2026-09-16' });
     expect(IMPACT_ALL_FROM < '2026-08-14').toBe(true);
   });

@@ -285,7 +285,7 @@ describe('POST /stage-catalog/refresh', () => {
     expect(store.readTargets).not.toHaveBeenCalled();
   });
 
-  it("answers 500 when HELLO's mappings cannot be read, and calls Ashby for nothing", async () => {
+  it("answers 500 when HIKU's mappings cannot be read, and calls Ashby for nothing", async () => {
     const { store } = memoryStore();
     store.readTargets.mockRejectedValue(new Error('ashby_stage_catalog_mappings_error: detail'));
     const reader = fakeReader();

@@ -1,6 +1,6 @@
 /**
  * Tree-shaken ECharts core — registers only the chart types and components
- * used by HELLO dashboards. ECharts is Apache-2.0 (see THIRD_PARTY_NOTICES.md).
+ * used by HIKU dashboards. ECharts is Apache-2.0 (see THIRD_PARTY_NOTICES.md).
  *
  * ACCESSIBILITY (no Canvas keyboard claims): ECharts renders to Canvas,
  * which is not keyboard- or screen-reader-accessible. Chart components never

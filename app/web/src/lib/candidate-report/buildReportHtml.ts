@@ -659,7 +659,7 @@ export function buildReportHtml(data: ReportData): string {
     `<section class="panel" id="sessions" aria-labelledby="h-sess"><h2 id="h-sess">Sessions and transcripts</h2>${sessionsHtml}</section>` +
     attemptsSection(data) +
     pipelineSection(data) +
-    `<footer class="report-foot"><p>Generated ${e(generated)} from the HELLO recruiting workspace` +
+    `<footer class="report-foot"><p>Generated ${e(generated)} from the HIKU recruiting workspace` +
     `${data.generatedByRole ? ` by a user with ${e(ROLE_WORDS[data.generatedByRole] ?? data.generatedByRole)} access` : ''}.` +
     ` Candidate reference ${e(shortId(data.candidate.id))}.</p></footer>` +
     `</main><script>${REPORT_SCRIPT}</script></body></html>`

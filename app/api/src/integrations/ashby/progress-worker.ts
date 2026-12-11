@@ -54,7 +54,7 @@
  * handed back unread, its claim refunded.
  *
  * READ-ONLY toward Ashby by construction ({@link PROGRESS_READ_OPERATIONS},
- * {@link assertProgressReadOnly}). HELLO-side it writes only the five 0138
+ * {@link assertProgressReadOnly}). HIKU-side it writes only the five 0138
  * tables, through the 0139 functions: never a link, a candidate or an
  * assessment.
  *
@@ -659,7 +659,7 @@ export function leaseSecondsFor(config: AshbyProgressConfig): number {
 }
 
 /**
- * Run one pass. Throws only when HELLO's own tables cannot be read or
+ * Run one pass. Throws only when HIKU's own tables cannot be read or
  * written (the scheduler counts it as a tick error); every Ashby failure is
  * recorded on its row and counted by code.
  */
@@ -948,7 +948,7 @@ export async function runProgressPass(deps: ProgressPassDeps): Promise<ProgressP
     try {
       outcome = await readOne(rows[i]);
     } catch {
-      // HELLO's own catalogue or mapping read failed mid-row: back off, keep going.
+      // HIKU's own catalogue or mapping read failed mid-row: back off, keep going.
       outcome = {
         outcome: 'error', error_code: 'internal_error',
         next_check_at: new Date(now() + errorBackoffMs('internal_error', rows[i].attempts)).toISOString(),
@@ -1019,7 +1019,7 @@ export function needsHistoryRead(
   return false;
 }
 
-// ── HELLO's side ────────────────────────────────────────────────────────────
+// ── HIKU's side ────────────────────────────────────────────────────────────
 
 function count(raw: unknown): number {
   return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;

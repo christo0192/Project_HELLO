@@ -479,7 +479,7 @@ export function createApp(opts: CreateAppOptions = {}) {
   };
 
   app.use('/api/roles', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'roles:', useUserKey: true }));
-  // ASK HELLO STARTS GET THEIR OWN, MUCH TIGHTER BUCKET.
+  // ASK HIKU STARTS GET THEIR OWN, MUCH TIGHTER BUCKET.
   //
   // Every other model-invoking route here is strict — screening, assess,
   // resumes — and this was the one that was not, while being the most
@@ -580,7 +580,7 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/notes', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'notes:', useUserKey: true }));
   app.use('/api/review-marks', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'review-marks:', useUserKey: true }));
   app.use('/api/scorecards', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'scorecards:', useUserKey: true }));
-  // ASK HELLO ON THE METRIC FORM is model-invoking like Rephrase — one short
+  // ASK HIKU ON THE METRIC FORM is model-invoking like Rephrase — one short
   // generation, retried once — so it takes the same STRICT bucket under its
   // own prefix, mounted on the POST for Rephrase's reason: `app.use` would
   // also catch every library read and edit beneath `/api/scorecards/metrics`.

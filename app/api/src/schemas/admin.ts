@@ -128,7 +128,7 @@ export const adminMaintenanceSchema = z
 
 export type AdminMaintenanceInput = z.infer<typeof adminMaintenanceSchema>;
 
-// ── HELLO access-allowlist (0016) ────────────────────────────────────
+// ── HIKU access-allowlist (0016) ────────────────────────────────────
 
 /** Path param schema for PATCH /api/admin/allowlist/:id */
 export const adminAllowlistIdParamSchema = z.object({ id: uuidSchema }).strict();

@@ -265,7 +265,7 @@ export function composeAutoboundBinding(
 // ── The Overall Recommendation options (M029, D10) ──────────────────────────
 
 /**
- * The option values HELLO writes to the Overall Recommendation field: the
+ * The option values HIKU writes to the Overall Recommendation field: the
  * verdict as "1".."4" (see `overallRecommendationValue`).
  */
 export const OVERALL_OPTION_VALUES: readonly string[] = Object.freeze(
@@ -287,7 +287,7 @@ export function overallFieldOf(base: ScorecardFormBinding, form: ProbeFeedbackFo
  * True only when the live overall field offers EXACTLY the option values
  * "1".."4", each once, in any order. Anything else — no field, no options, a
  * missing or extra value, a five-point or zero-based select, label-only
- * options — is false: HELLO would write a value that the form rejects or that
+ * options — is false: HIKU would write a value that the form rejects or that
  * means something else, on a card that cannot be retracted. Values only: the
  * labels are not read, so whether "4" is the top answer is confirmed by a
  * person (D8), not here.
@@ -376,7 +376,7 @@ export interface ScorecardBindingPreview {
   fixedFields: FixedFieldCheck[];
   /**
    * M029: the live Overall Recommendation field's options, value and label
-   * only, in form order — so an admin can confirm from HELLO what "1".."4"
+   * only, in form order — so an admin can confirm from HIKU what "1".."4"
    * say before the verdict mapping writes them. Empty when the field is
    * missing or the definition carried no schema. Read-only; never persisted.
    */

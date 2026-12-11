@@ -1,5 +1,5 @@
 /**
- * Ask Hello — the generator that drafts a role from a job title.
+ * Ask Hiku — the generator that drafts a role from a job title.
  *
  * The load-bearing claim is NOT "it calls a model". It is that nothing this
  * produces can reach a live call unspoken, and that nothing it returns can
@@ -418,7 +418,7 @@ describe('generateRoleDraft — an unreadable answer is not an outage', () => {
   // returned prose, and the commonest failure of the two (a fenced ```json
   // block or a sentence of preamble is enough).
   //
-  // Counted as a provider failure it produced "Hello could not be reached",
+  // Counted as a provider failure it produced "Hiku could not be reached",
   // sending the operator to retry something that was never down. A review
   // deleted the `instanceof BusinessError` branch and the whole suite stayed
   // green, because nothing here imported the class.
@@ -500,7 +500,7 @@ describe('roleDraftTimeoutMs — the floor under a shared budget', () => {
 describe('generateRoleDraft — which failure the operator is told about', () => {
   it('reports the LAST attempt\'s cause, not the first\'s', async () => {
     // One transient 502 followed by two unreadable responses used to report
-    // "Hello could not be reached" — because `providerError` was cleared only
+    // "Hiku could not be reached" — because `providerError` was cleared only
     // after a SUCCESSFUL parse, so it outlived the attempt that set it. That
     // sends the operator to retry a provider that is fine, when the real
     // answer is that the model will not return usable JSON.

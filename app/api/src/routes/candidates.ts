@@ -471,7 +471,7 @@ export interface CandidateAshbyJob {
   /** The mapping's saved job name (`label`), trimmed; null when it has none. */
   name: string | null;
   status: AshbyJobStatus;
-  /** The HELLO role the job screens for; null for a role-less (AI Interview) mapping. */
+  /** The HIKU role the job screens for; null for a role-less (AI Interview) mapping. */
   role_id: string | null;
   /**
    * Rubric filter (0183): the metrics this job's agent (role) rates, the active scorecard's first in

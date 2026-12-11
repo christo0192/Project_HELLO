@@ -107,7 +107,7 @@ test.describe('Mission Control › Stages', () => {
   });
 
   test('a stage Ashby removed is listed last as no longer in the plan, and left out of the counts', async ({ app, page }, testInfo) => {
-    // Ashby deleted an old round: HELLO keeps it, label and all, for the history that points at it.
+    // Ashby deleted an old round: HIKU keeps it, label and all, for the history that points at it.
     app.db.ashby.stages.push({ id: 'e2e-stage-gone-r6', title: 'Panel Round', type: 'Active', order: 12, milestone: 'other', milestoneSource: 'admin', inPlan: false });
     await openStages(app);
     const rows = stagesTable(page).getByRole('row');

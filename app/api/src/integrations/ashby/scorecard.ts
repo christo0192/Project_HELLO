@@ -167,7 +167,7 @@ function clampNum(n: unknown, min: number, max: number): number {
 // ── The Overall Recommendation value (M029) ─────────────────────────────────
 
 /**
- * The Ashby Overall Recommendation select HELLO writes: option values "1".."4".
+ * The Ashby Overall Recommendation select HIKU writes: option values "1".."4".
  * The verdict mapping below is defined on exactly this scale.
  */
 export const ASHBY_OVERALL_SCALE: Readonly<ScorecardScale> = Object.freeze({ min: 1, max: 4 });

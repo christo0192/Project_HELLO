@@ -1,7 +1,7 @@
 # THIRD-PARTY NOTICES
 
 This document lists the third-party software and adapted open-source
-patterns used by the HELLO web application, together with the licenses
+patterns used by the HIKU web application, together with the licenses
 that govern their use.
 
 ## Apache ECharts — Apache License 2.0

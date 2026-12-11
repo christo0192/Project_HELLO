@@ -155,7 +155,7 @@ const PAGE_ALREADY = page('An answer was already received. You can close this ta
 const PAGE_IGNORED = page('Not found.');
 
 function page(text: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Hello R1</title></head><body><p>${text}</p></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Hiku R1</title></head><body><p>${text}</p></body></html>`;
 }
 
 // ── Arguments ───────────────────────────────────────────────────────────────

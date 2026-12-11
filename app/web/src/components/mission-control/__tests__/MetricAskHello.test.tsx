@@ -1,5 +1,5 @@
 /**
- * MetricAskHello — Ask Hello on the Scorebar's Add-a-metric form.
+ * MetricAskHello — Ask Hiku on the Scorebar's Add-a-metric form.
  *
  * Rendered on its own, with the form's state passed in as the `draft` prop
  * (a rerender is "the admin typed"), so these pin the component's contract
@@ -54,11 +54,11 @@ const HELLO_DRAFT = {
   },
 };
 
-const ASK_NAME = /^Ask Hello to draft the scoring instruction and rubric$/;
-const DRAFTING = 'Hello is drafting the scoring instruction and rubric…';
-const DRAFTED = 'Hello drafted the scoring instruction and rubric — review before creating.';
+const ASK_NAME = /^Ask Hiku to draft the scoring instruction and rubric$/;
+const DRAFTING = 'Hiku is drafting the scoring instruction and rubric…';
+const DRAFTED = 'Hiku drafted the scoring instruction and rubric — review before creating.';
 const REPLACE_TITLE = "Replace what you've written?";
-const REPLACE_CONFIRM = "Replace with Hello's draft";
+const REPLACE_CONFIRM = "Replace with Hiku's draft";
 
 function form(over: Partial<Omit<MetricAskHelloDraft, 'rubric'>> & {
   rubric?: Partial<MetricAskHelloDraft['rubric']>;
@@ -135,13 +135,13 @@ describe('MetricAskHello — availability', () => {
 
   it('says why it is unavailable, and ties that hint to the button', () => {
     renderAsk(form());
-    const hint = screen.getByText('Add a name and Hello can draft the instruction and rubric.');
+    const hint = screen.getByText('Add a name and Hiku can draft the instruction and rubric.');
     expect(askButton()).toHaveAttribute('aria-describedby', hint.id);
   });
 
   it('keeps the visible label inside the accessible name (SC 2.5.3)', () => {
     renderAsk(form({ name: 'Ownership' }));
-    expect(askButton()).toHaveTextContent('Ask Hello');
+    expect(askButton()).toHaveTextContent('Ask Hiku');
     expect(askButton()).toHaveTextContent('✦');
   });
 });
@@ -211,7 +211,7 @@ describe('MetricAskHello — drafting', () => {
     const busy = await waitForBusy();
     // Same accessible name, same visible label (so SC 2.5.3 holds while busy).
     expect(busy).toHaveAccessibleName(ASK_NAME);
-    expect(busy).toHaveTextContent(/^◐\s*Ask Hello$/);
+    expect(busy).toHaveTextContent(/^◐\s*Ask Hiku$/);
     expect(busy).toHaveFocus();
     // The sentence exists in exactly one place: the visible live region.
     const said = screen.getAllByText(DRAFTING);
@@ -244,7 +244,7 @@ describe('MetricAskHello — drafting', () => {
     retype(form({ name: 'Ownership', instruction: 'Typed during the wait.' }));
     await act(async () => pending.resolve(HELLO_DRAFT));
     expect(liveRegion()).toHaveTextContent(
-      'The form changed while Hello was drafting, so the draft was not applied.',
+      'The form changed while Hiku was drafting, so the draft was not applied.',
     );
     expect(onApply).not.toHaveBeenCalled();
   });
@@ -265,7 +265,7 @@ describe('MetricAskHello — drafting', () => {
 });
 
 describe('MetricAskHello — the host resets the form (resetKey)', () => {
-  it('clears "Hello drafted…" so an empty form does not claim a draft it no longer has', async () => {
+  it('clears "Hiku drafted…" so an empty form does not claim a draft it no longer has', async () => {
     const { user, retype } = renderAsk(form({ name: 'Ownership' }));
     await user.click(askButton());
     await screen.findByText(DRAFTED);
@@ -277,7 +277,7 @@ describe('MetricAskHello — the host resets the form (resetKey)', () => {
     expect(screen.queryByText(DRAFTED)).not.toBeInTheDocument();
     // Only the empty-form hint remains, with nothing contradicting it.
     expect(
-      screen.getByText('Add a name and Hello can draft the instruction and rubric.'),
+      screen.getByText('Add a name and Hiku can draft the instruction and rubric.'),
     ).toBeInTheDocument();
   });
 
@@ -380,7 +380,7 @@ describe('MetricAskHello — replacing what the admin already wrote', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('a description alone does not count — it is an input, not something Hello replaces', async () => {
+  it('a description alone does not count — it is an input, not something Hiku replaces', async () => {
     const { user } = renderAsk(form({ name: 'Ownership', description: 'Takes responsibility' }));
     await user.click(askButton());
     await waitFor(() => expect(api.draftMetricRubric).toHaveBeenCalledTimes(1));
@@ -399,25 +399,25 @@ describe('MetricAskHello — errors, inline and in plain English', () => {
   it("a 422 shows the server's operator-facing reason, and applies nothing", async () => {
     const { alert, onApply } = await askAndFail(
       new ApiError(
-        "Hello's draft came out longer than the form allows. Try again, or write it yourself.",
+        "Hiku's draft came out longer than the form allows. Try again, or write it yourself.",
         422,
       ),
     );
-    expect(alert).toHaveTextContent("Hello's draft came out longer than the form allows.");
+    expect(alert).toHaveTextContent("Hiku's draft came out longer than the form allows.");
     expect(onApply).not.toHaveBeenCalled();
     // Usable again for a retry.
     expect(askButton()).toHaveAttribute('aria-disabled', 'false');
   });
 
-  it('a 429 says Hello is busy', async () => {
+  it('a 429 says Hiku is busy', async () => {
     const { alert } = await askAndFail(new ApiError('Too many requests', 429));
-    expect(alert).toHaveTextContent('Hello is busy — try again in a minute.');
+    expect(alert).toHaveTextContent('Hiku is busy — try again in a minute.');
     expect(alert).not.toHaveTextContent('Too many requests');
   });
 
   it('anything else gets a plain fallback, never a raw error', async () => {
     const { alert } = await askAndFail(new ApiError('Internal server error', 500));
-    expect(alert).toHaveTextContent('Hello could not draft this right now. Try again, or write it yourself.');
+    expect(alert).toHaveTextContent('Hiku could not draft this right now. Try again, or write it yourself.');
     expect(alert).not.toHaveTextContent('Internal server error');
   });
 
@@ -425,7 +425,7 @@ describe('MetricAskHello — errors, inline and in plain English', () => {
     const { alert } = await askAndFail(
       new ApiError('Could not reach the server. Is the API running on http://localhost:8787?', 0),
     );
-    expect(alert).toHaveTextContent('Hello could not be reached. Check your connection and try again.');
+    expect(alert).toHaveTextContent('Hiku could not be reached. Check your connection and try again.');
     expect(alert).not.toHaveTextContent('localhost');
   });
 
@@ -436,7 +436,7 @@ describe('MetricAskHello — errors, inline and in plain English', () => {
     });
     const { user, onApply } = renderAsk(form({ name: 'Ownership' }));
     await user.click(askButton());
-    expect(await screen.findByRole('alert')).toHaveTextContent('Hello could not draft this right now.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Hiku could not draft this right now.');
     expect(onApply).not.toHaveBeenCalled();
   });
 

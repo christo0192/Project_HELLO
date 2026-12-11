@@ -296,9 +296,9 @@ describe('ScorebarSection', () => {
     await waitFor(() => expect(api.archiveScorecardMetric).toHaveBeenCalledWith('m1'));
   });
 
-  // Ask Hello's behaviour is covered in MetricAskHello.test.tsx; these pin
+  // Ask Hiku's behaviour is covered in MetricAskHello.test.tsx; these pin
   // only the wiring into this form.
-  it('puts Ask Hello on the create form only — the edit form carries none', async () => {
+  it('puts Ask Hiku on the create form only — the edit form carries none', async () => {
     api.listScorecardMetrics.mockResolvedValue([COMMUNICATION]);
     render(<ScorebarSection />);
     const user = userEvent.setup();
@@ -312,10 +312,10 @@ describe('ScorebarSection', () => {
     const form = await openCreate(user);
     expect(form.querySelectorAll('[data-ask-hello]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-ask-hello]')).toHaveLength(1);
-    expect(within(form).getByRole('button', { name: /^Ask Hello/ })).toBeInTheDocument();
+    expect(within(form).getByRole('button', { name: /^Ask Hiku/ })).toBeInTheDocument();
   });
 
-  it("fills the create form's instruction and four rubric levels from Hello's draft, and creates nothing", async () => {
+  it("fills the create form's instruction and four rubric levels from Hiku's draft, and creates nothing", async () => {
     api.draftMetricRubric.mockResolvedValue({
       default_instruction: 'Look for concrete examples of ownership.',
       rubric: { 1: 'No example.', 2: 'A vague claim.', 3: 'A specific example.', 4: 'Several examples.' },
@@ -325,7 +325,7 @@ describe('ScorebarSection', () => {
     await openCreate(user);
 
     await user.type(screen.getByLabelText('Name'), 'Ownership');
-    await user.click(screen.getByRole('button', { name: /^Ask Hello/ }));
+    await user.click(screen.getByRole('button', { name: /^Ask Hiku/ }));
 
     await waitFor(() =>
       expect(screen.getByLabelText('Scoring instruction')).toHaveValue(
@@ -340,8 +340,8 @@ describe('ScorebarSection', () => {
     expect(api.createScorecardMetric).not.toHaveBeenCalled();
   });
 
-  it('after Create, the reopened form is empty and no longer says Hello drafted it', async () => {
-    // A successful Create resets the draft and closes the form; Ask Hello's
+  it('after Create, the reopened form is empty and no longer says Hiku drafted it', async () => {
+    // A successful Create resets the draft and closes the form; Ask Hiku's
     // "review before creating" line is about text that is gone, and must not
     // be waiting beside the empty form when "New metric" opens it again.
     api.draftMetricRubric.mockResolvedValue({
@@ -350,11 +350,11 @@ describe('ScorebarSection', () => {
     });
     render(<ScorebarSection />);
     const user = userEvent.setup();
-    const drafted = 'Hello drafted the scoring instruction and rubric — review before creating.';
+    const drafted = 'Hiku drafted the scoring instruction and rubric — review before creating.';
     await openCreate(user);
 
     await user.type(screen.getByLabelText('Name'), 'Ownership');
-    await user.click(screen.getByRole('button', { name: /^Ask Hello/ }));
+    await user.click(screen.getByRole('button', { name: /^Ask Hiku/ }));
     expect(await screen.findByText(drafted)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Create metric' }));
@@ -366,7 +366,7 @@ describe('ScorebarSection', () => {
     expect(screen.getByLabelText('Scoring instruction')).toHaveValue('');
     expect(screen.queryByText(drafted)).not.toBeInTheDocument();
     expect(
-      screen.getByText('Add a name and Hello can draft the instruction and rubric.'),
+      screen.getByText('Add a name and Hiku can draft the instruction and rubric.'),
     ).toBeInTheDocument();
   });
   it('a reload that fails after a write says so, keeps the list, and focuses Try again', async () => {
@@ -468,7 +468,7 @@ describe('ScorebarSection', () => {
     expect(screen.getByLabelText('1 Poor')).toHaveValue('');
   });
 
-  it("Hello's draft clears the problems it answers", async () => {
+  it("Hiku's draft clears the problems it answers", async () => {
     api.draftMetricRubric.mockResolvedValue({
       default_instruction: 'Look for concrete examples of ownership.',
       rubric: { 1: 'No example.', 2: 'A vague claim.', 3: 'A specific example.', 4: 'Several examples.' },
@@ -480,7 +480,7 @@ describe('ScorebarSection', () => {
     await user.click(screen.getByRole('button', { name: 'Create metric' }));
     expect(await screen.findByText('A scoring instruction is required.')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^Ask Hello/ }));
+    await user.click(screen.getByRole('button', { name: /^Ask Hiku/ }));
     await waitFor(() =>
       expect(screen.queryByText('A scoring instruction is required.')).not.toBeInTheDocument(),
     );

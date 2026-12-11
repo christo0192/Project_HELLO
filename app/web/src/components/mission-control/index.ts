@@ -1,5 +1,5 @@
 /**
- * HELLO Mission Control — premium admin/SRE area for nontechnical
+ * HIKU Mission Control — premium admin/SRE area for nontechnical
  * operators. Everything here is writable only through the existing audited
  * admin API plus the Lane-2 allowlist endpoints; nothing estimates,
  * bypasses safety guards, or touches DB/cloud/provider/deploy surfaces.

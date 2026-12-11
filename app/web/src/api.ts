@@ -167,7 +167,7 @@ export const api = {
   // Roles
   listRoles: () => request<Role[]>('/api/roles'),
   /**
-   * Ask Hello — START a drafting job. Returns as soon as the row exists.
+   * Ask Hiku — START a drafting job. Returns as soon as the row exists.
    *
    * Three short calls instead of one ten-minute stream: the work outlives the
    * request, so a refresh picks it back up and a proxy idle timeout cannot
@@ -730,7 +730,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  // ── HELLO access allowlist (0016): normalized-email access gate ────
+  // ── HIKU access allowlist (0016): normalized-email access gate ────
   listAdminAllowlist: () => request<AdminAllowlistListResponse>('/api/admin/allowlist'),
   addAdminAllowlistEntry: (body: AdminAllowlistAddInput) =>
     request<AdminAllowlistAddResponse>('/api/admin/allowlist', {
@@ -773,7 +773,7 @@ export const api = {
    * Create (or update) an Ashby job -> role mapping. ALWAYS lands paused.
    *
    * The endpoint has existed since the integration shipped and nothing called
-   * it, so the only way to point a new Ashby job at a HELLO role was a hand
+   * it, so the only way to point a new Ashby job at a HIKU role was a hand
    * -rolled authenticated POST. Enabling stays a separate action, still gated
    * in the database on stage completeness and absence of drift.
    *
@@ -861,7 +861,7 @@ export const api = {
   /**
    * The Ashby stage catalogue (M031, admin-gated server side): the live jobs'
    * interview-plan stages in plan order, with what each counts as on Business
-   * impact. HELLO's table only; no Ashby call.
+   * impact. HIKU's table only; no Ashby call.
    */
   listAshbyStageCatalog: () =>
     request<AshbyStageCatalogResponse>('/api/integrations/ashby/mission-control/stage-catalog'),
@@ -1012,7 +1012,7 @@ export const api = {
       body: JSON.stringify({}),
     }),
   /**
-   * Ask Hello: draft a metric's scoring instruction and 1-4 rubric from its
+   * Ask Hiku: draft a metric's scoring instruction and 1-4 rubric from its
    * name and description. Synchronous, like `rephraseQuestion`, and it SAVES
    * NOTHING — the caller fills the form and the admin still presses Create. A
    * 422 carries operator-facing copy in its message; 429 means the strict

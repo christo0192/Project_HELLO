@@ -1,5 +1,5 @@
 /**
- * The fake HELLO API: one table row per endpoint in `src/api.ts`.
+ * The fake HIKU API: one table row per endpoint in `src/api.ts`.
  *
  * WHY A TABLE AND NOT A CATCH-ALL. A permissive `**` → `[]` stub renders
  * every page "successfully" and hides exactly the bugs this harness exists to
@@ -421,7 +421,7 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/status', (_r, db) => ok(db.status)],
   ['GET', '/api/me', (_r, db) => ok(db.me)],
 
-  // ── Roles + Ask Hello drafting ─────────────────────────────────────
+  // ── Roles + Ask Hiku drafting ─────────────────────────────────────
   // Every row carries `has_ashby_mapping`, derived the way the API derives
   // it (M008): true iff a live (non-archived) mapping names the role, in any
   // status. Archive REMOVES a fixture mapping, so `db.ashby.mappings` is the

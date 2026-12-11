@@ -6,7 +6,7 @@
  * and a caller then leaves its review fields out altogether, so the web shows no review control rather
  * than a list where everything looks unreviewed (the `ashby_job_status` contract of the candidate list).
  *
- * Who marked is a staff user id. The web says "You" or a short id, as it does for a note's author: HELLO
+ * Who marked is a staff user id. The web says "You" or a short id, as it does for a note's author: HIKU
  * holds no staff names.
  */
 import { chunkIds, mapChunks } from './id-batches.js';

@@ -174,9 +174,9 @@ export function stageTitle(stage: Pick<AshbyStageCatalogStage, 'title'>): string
 const plural = (n: number, one: string, many: string): string => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`;
 
 const FAILURE_WORDS: Partial<Record<AshbyStageRefreshFailureCode, string>> = {
-  missing_permission: "HELLO's Ashby key is missing the Jobs read permission",
-  forbidden: "Ashby refused HELLO's key",
-  unauthorized: "Ashby refused HELLO's key",
+  missing_permission: "HIKU's Ashby key is missing the Jobs read permission",
+  forbidden: "Ashby refused HIKU's key",
+  unauthorized: "Ashby refused HIKU's key",
   rate_limited: 'Ashby is limiting requests just now',
   timeout: "Ashby didn't answer in time",
   network: "Ashby couldn't be reached",

@@ -163,7 +163,7 @@ export interface ImpactSummary {
 
 export interface ImpactCandidateRow {
   /**
-   * Null for an application HELLO imported that never became a candidate, such
+   * Null for an application HIKU imported that never became a candidate, such
    * as a no-resume import still queued (plan section 4, "Stuck imports"). It
    * came in, so it is counted and listed, with no candidate page to open. The
    * contract's example leaves this case out; S5 is to confirm it.

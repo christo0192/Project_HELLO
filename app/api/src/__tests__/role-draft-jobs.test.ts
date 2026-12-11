@@ -1,5 +1,5 @@
 /**
- * Ask Hello as a JOB — the row, the fences on it, and the dead-worker read.
+ * Ask Hiku as a JOB — the row, the fences on it, and the dead-worker read.
  *
  * The whole reason this layer exists: drafting runs v4-pro up to three times
  * at 133-206s a call. Held in one HTTP response that meant nothing survived a
@@ -647,7 +647,7 @@ describe('the 23505 branch — where the index and the read disagree', () => {
 
   it('RETRIES when the conflicting row has VANISHED, rather than 500ing', async () => {
     // The third case, and it used to fall through to `throw error` with the
-    // raw unique violation. Two tabs press Ask Hello; the first wins; its
+    // raw unique violation. Two tabs press Ask Hiku; the first wins; its
     // draft fails instantly on a provider 502 and the row settles before the
     // second tab's recovery read lands. There is now nothing to conflict
     // with, so the right answer is another insert — not a 500 carrying

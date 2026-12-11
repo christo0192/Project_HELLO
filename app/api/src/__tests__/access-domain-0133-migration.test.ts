@@ -185,7 +185,7 @@ describe('0133 — handover moves ownership only', () => {
     expect(fn).not.toMatch(/audit_events\s+set|update screening_v2\.audit_events/);
   });
 
-  it('leaves running Ask-Hello drafts alone (0101 one-running-per-owner index)', () => {
+  it('leaves running Ask-Hiku drafts alone (0101 one-running-per-owner index)', () => {
     expect(fn).toMatch(/update screening_v2\.role_drafts[\s\S]*?and status <> 'running';/);
   });
 

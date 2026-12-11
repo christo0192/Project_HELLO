@@ -1,5 +1,5 @@
 /**
- * metric-draft.ts — "Ask Hello" for the Scorebar's Add-a-metric form.
+ * metric-draft.ts — "Ask Hiku" for the Scorebar's Add-a-metric form.
  *
  * Given a metric's NAME and optional DESCRIPTION, draft the two things an
  * admin finds hardest to write well: the scoring INSTRUCTION the scorer is
@@ -115,11 +115,11 @@ export type MetricDraftFailureReason =
  */
 export const METRIC_DRAFT_MESSAGES: Record<MetricDraftFailureReason, string> = {
   invalid_output:
-    'Hello could not draft a usable scoring instruction and rubric for this metric. Try again, or write them yourself.',
+    'Hiku could not draft a usable scoring instruction and rubric for this metric. Try again, or write them yourself.',
   output_too_long:
-    "Hello's draft came out longer than the form allows. Try again, or write it yourself.",
-  timeout: 'Hello took too long to answer. Try again in a moment.',
-  provider_error: 'Hello could not be reached just now. Try again in a moment.',
+    "Hiku's draft came out longer than the form allows. Try again, or write it yourself.",
+  timeout: 'Hiku took too long to answer. Try again in a moment.',
+  provider_error: 'Hiku could not be reached just now. Try again in a moment.',
 };
 
 function defaultSentinel(): string {
@@ -284,7 +284,7 @@ export function validateMetricDraft(raw: unknown): Verdict {
  *    on a synchronous request is worse than an honest "try again", and the
  *    runner's circuit breaker is shared with resume parsing and scoring.
  *  - `unknown`: a bug, not the provider. Re-thrown so it surfaces as a 500
- *    rather than being mislabelled "Hello could not".
+ *    rather than being mislabelled "Hiku could not".
  */
 function classifyThrow(err: unknown): 'unreadable' | 'timeout' | 'provider' | 'unknown' {
   if (err instanceof BusinessError) return 'unreadable';
