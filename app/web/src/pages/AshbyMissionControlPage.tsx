@@ -1421,7 +1421,7 @@ export function AshbyMissionControlPage() {
           belongs to the list it adds to. */}
       <PageHeader
         title="Ashby Live Jobs"
-        description="The Ashby jobs HELLO screens, and each application's progress. Candidate details never appear here."
+        description="The Ashby jobs HIKU screens, and each application's progress. Candidate details never appear here."
         actions={
           <SegmentedControl
             ariaLabel="Pipeline"

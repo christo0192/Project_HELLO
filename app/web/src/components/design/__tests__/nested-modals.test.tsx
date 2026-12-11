@@ -1,7 +1,7 @@
 /**
  * Nested modals — a `Dialog` opened on top of a `SlideOver`.
  *
- * The real shape: the Scorebar is a `SlideOver` on RolesPage, and Ask Hello's
+ * The real shape: the Scorebar is a `SlideOver` on RolesPage, and Ask Hiku's
  * "Replace what you've written?" is a `Dialog` PORTALLED to <body> on top of
  * it. Each open modal registers its own capture-phase listener on `document`,
  * and `stopPropagation` cannot silence a sibling listener on the same node —
@@ -95,7 +95,7 @@ function Nested({
             if (syncClose) setReboundDrawerClose(() => () => setDrawerOpen(false));
           }}
         >
-          Ask Hello
+          Ask Hiku
         </button>
         {portal ? createPortal(dialog, document.body) : dialog}
       </SlideOver>
@@ -110,7 +110,7 @@ const topDialog = () => screen.queryByRole('dialog', { name: "Replace what you'v
 async function openBoth() {
   await userEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
   await userEvent.type(screen.getByRole('textbox', { name: 'Metric name' }), 'Ownership');
-  await userEvent.click(screen.getByRole('button', { name: 'Ask Hello' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Ask Hiku' }));
   expect(topDialog()).not.toBeNull();
   expect(topDialog()).toHaveFocus();
 }
@@ -133,7 +133,7 @@ describe('Nested modals — only the TOPMOST one handles keys', () => {
     expect(drawer()).not.toBeNull();
     expect(screen.getByRole('textbox', { name: 'Metric name' })).toHaveValue('Ownership');
     // Focus went back to the control inside the drawer that opened the dialog.
-    expect(screen.getByRole('button', { name: 'Ask Hello' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Ask Hiku' })).toHaveFocus();
   });
 
   it('hands Escape back to the drawer once the dialog has closed', async () => {
@@ -173,10 +173,10 @@ describe('Nested modals — only the TOPMOST one handles keys', () => {
     render(<Nested />);
     await openBoth();
     await userEvent.keyboard('{Escape}');
-    const ask = screen.getByRole('button', { name: 'Ask Hello' });
+    const ask = screen.getByRole('button', { name: 'Ask Hiku' });
     expect(ask).toHaveFocus();
 
-    // Ask Hello is the drawer's LAST control: Tab wraps to its first.
+    // Ask Hiku is the drawer's LAST control: Tab wraps to its first.
     await userEvent.tab();
     expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
     expect(drawer()!.contains(document.activeElement)).toBe(true);

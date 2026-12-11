@@ -276,7 +276,7 @@ export interface SignalWorkerDeps {
   history?: ApplicationHistoryLister;
   /**
    * The progress nudge (M031 S4, progress-nudge.ts): a stage change for an
-   * application HELLO imported marks its progress row due now, so the
+   * application HIKU imported marks its progress row due now, so the
    * progress worker reads it on its next pass. Called once per
    * candidateStageChange signal that carries an application id and is not an
    * explicit backlog import (that is an admin's import run, not a stage

@@ -3,7 +3,7 @@
  * business-impact page relies on (plan section 3, checks 10 and 11).
  *
  * WHAT IT ANSWERS: for each permission — Candidates read, Jobs read,
- * Interviews read — does HELLO's key hold it? Each is reported as `ok`,
+ * Interviews read — does HIKU's key hold it? Each is reported as `ok`,
  * `missing_permission`, `error` (the call failed for another reason, with a
  * coarse code) or `not_tried` (nothing to try, or the time budget ran out).
  * It also reports, as COUNTS ONLY, which stage types appear in the history of
@@ -44,7 +44,7 @@
  * (developers.ashbyhq.com/docs/authentication), so a 403 that does not name
  * that code reads as `error: forbidden`: the key itself may be refused, and
  * ticking modules will not help. `forbidden` on every permission means the key
- * should be replaced. A 401 means Ashby saw no key at all; HELLO never sends a
+ * should be replaced. A 401 means Ashby saw no key at all; HIKU never sends a
  * request without one, so `unauthorized` should not occur in production.
  */
 
@@ -205,7 +205,7 @@ export interface AccessCheckReader {
   candidateSearch<T = OpaqueRecord[]>(email: string, options?: AshbyCallOptions): Promise<{ results: T; moreDataAvailable: boolean }>;
 }
 
-/** What the check needs from HELLO's own tables. Opaque ids only, never returned. */
+/** What the check needs from HIKU's own tables. Opaque ids only, never returned. */
 export interface AccessCheckTargets {
   enabledMappings: number;
   /** Distinct Ashby job ids of enabled mappings, newest mapping first. */
@@ -535,7 +535,7 @@ export async function runAccessCheck(
   };
 }
 
-// ── HELLO's side: which jobs and which application to try ───────────────────
+// ── HIKU's side: which jobs and which application to try ───────────────────
 
 /**
  * Reads ONLY: enabled, live mappings (id and job id), then the newest live

@@ -2,7 +2,7 @@
  * The `AuditEvent` union against `chk_audit_action`, the closed allowlist the
  * database actually enforces.
  *
- * WHY THIS TEST EXISTS. "Ask Hello" added the event `resource.generate` and
+ * WHY THIS TEST EXISTS. "Ask Hiku" added the event `resource.generate` and
  * shipped to CI with no migration widening the constraint. Every failure mode
  * in the chain is silent by design, and together they hide the bug completely:
  *

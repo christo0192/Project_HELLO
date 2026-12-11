@@ -61,9 +61,9 @@ test.describe('the Meet bookings page', () => {
     await expect(page.getByText('Showing 6 bookings, earliest first.', { exact: true })).toBeVisible();
     await expect(rows.nth(1)).toContainText('No one joined the meeting in time.');
     await expect(rows.nth(3)).toContainText('No candidate matched');
-    await expect(rows.nth(3)).toContainText('The Ashby application is not linked to a candidate in HELLO yet.');
+    await expect(rows.nth(3)).toContainText('The Ashby application is not linked to a candidate in HIKU yet.');
     await expect(rows.nth(3).getByRole('link')).toHaveCount(0);
-    await expect(rows.nth(4)).toContainText('The person who scheduled it in Ashby has no HELLO account.');
+    await expect(rows.nth(4)).toContainText('The person who scheduled it in Ashby has no HIKU account.');
     await expect(rows.nth(5)).toContainText('The slot is too far ahead to set up yet.');
     // A booking with nothing in the way says nothing more than its status.
     await expect(rows.nth(2).getByRole('link', { name: /^Open candidate for / })).toHaveAttribute('href', `/candidates/${STAR_CANDIDATE_ID}?tab=r1`);

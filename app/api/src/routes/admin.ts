@@ -395,7 +395,7 @@ adminRouter.post(
 );
 
 // ════════════════════════════════════════════════════════════════════
-//  HELLO access allowlist (0016) — admin management of the normalized-
+//  HIKU access allowlist (0016) — admin management of the normalized-
 //  email access gate. Every mutation is audited atomically inside its RPC;
 //  audit metadata never contains the full email (SHA-256 digest only).
 // ════════════════════════════════════════════════════════════════════
@@ -535,7 +535,7 @@ const HANDOVER_TABLES = [
 /**
  * POST /api/admin/allowlist/:id/handover
  * Move the records OWNED by entry :id's login (roles, candidates, call
- * sessions, Ashby job mappings, settled Ask-Hello drafts, and the R1 rounds
+ * sessions, Ashby job mappings, settled Ask-Hiku drafts, and the R1 rounds
  * it sent — interview_rounds.created_by is R1's owner) to the login of
  * `to_entry_id`, via the atomic handover_allowlist_records RPC (0133; audit
  * row in the same transaction, email digests only). For a person who comes

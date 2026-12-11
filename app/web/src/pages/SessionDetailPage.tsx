@@ -1,5 +1,5 @@
 /**
- * HELLO Session Detail — the read-only record of one screening (Lane 3).
+ * HIKU Session Detail — the read-only record of one screening (Lane 3).
  *
  * Uses the existing `GET /api/screening/:id` contract
  * (`SessionDetail = { session, transcript, assessment }`):

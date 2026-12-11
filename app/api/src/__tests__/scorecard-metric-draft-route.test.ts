@@ -1,5 +1,5 @@
 /**
- * POST /api/scorecards/metrics/draft — Ask Hello on the Scorebar's
+ * POST /api/scorecards/metrics/draft — Ask Hiku on the Scorebar's
  * Add-a-metric form.
  *
  * The route is short on purpose; the work lives in
@@ -8,7 +8,7 @@
  *   - WHO may call it (admin only — the metric library is admin-only);
  *   - that validation runs BEFORE a generation is spent;
  *   - that it WRITES NOTHING (no library insert, no update, no RPC);
- *   - the 422 shape for "Hello could not", with the stable reason, and that a
+ *   - the 422 shape for "Hiku could not", with the stable reason, and that a
  *     real fault is NOT relabelled as one;
  *   - that a dead audit sink cannot lose a draft.
  */
@@ -192,7 +192,7 @@ describe('POST /api/scorecards/metrics/draft — success', () => {
   });
 });
 
-describe('POST /api/scorecards/metrics/draft — "Hello could not"', () => {
+describe('POST /api/scorecards/metrics/draft — "Hiku could not"', () => {
   for (const reason of ['invalid_output', 'output_too_long', 'timeout', 'provider_error'] as const) {
     it(`422 in the rephrase error shape for reason ${reason}, and writes nothing`, async () => {
       vi.mocked(drafting.draftMetricRubric).mockRejectedValue(

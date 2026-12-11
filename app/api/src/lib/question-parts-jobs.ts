@@ -3,7 +3,7 @@
  *
  * TRIGGERS (all behind `QUESTION_PARTS_AUTO=on`, default off):
  *   * a role is created or its template saved (`routes/roles.ts`), which also
- *     covers an accepted Ask Hello draft: it reaches a role only through Save;
+ *     covers an accepted Ask Hiku draft: it reaches a role only through Save;
  *   * a per-candidate question set is written (`candidate-question-jobs.ts`):
  *     its rewritten questions are new texts, its fixed ones are the role's own;
  *   * a one-time backfill when the API runtime starts: every active role, and

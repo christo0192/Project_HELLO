@@ -1,5 +1,5 @@
 /**
- * ashby-access-check.test.ts — M031 S1: which Ashby permissions does HELLO's
+ * ashby-access-check.test.ts — M031 S1: which Ashby permissions does HIKU's
  * key hold for the business-impact page? (plan section 3, checks 10 and 11)
  *
  *   targets (enabled jobs + newest imported application)

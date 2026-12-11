@@ -1222,7 +1222,7 @@ describe('LLM-06 provenance integration', () => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  HELLO access allowlist (0016) — schema boundary validation
+//  HIKU access allowlist (0016) — schema boundary validation
 //  (Server-side normalization + duplicate detection live in the RPC; the
 //  API schema only bounds transport, the role enum, and the uuid param.)
 // ════════════════════════════════════════════════════════════════════

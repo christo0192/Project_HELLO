@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import cspPlugin from './vite-csp-plugin.js'
 
-// HELLO integration: route-level lazy chunks already split Dashboard /
+// HIKU integration: route-level lazy chunks already split Dashboard /
 // Session detail / Candidate detail / Mission Control out of the main
 // bundle. `manualChunks` below additionally keeps the two heavy vendor
 // groups (Apache ECharts + zrender; Motion) in dedicated cacheable chunks

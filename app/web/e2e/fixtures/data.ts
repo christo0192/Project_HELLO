@@ -1699,7 +1699,7 @@ const R1_MEET_BOOKINGS: R1MeetBooking[] = [
   r1MeetBooking(2, { ...meetSlot(FROZEN_NOW_MS - 1 * HOUR), status: 'failed', reason: 'no_show', candidate_id: meetCandidate('Arjun Rao'), version: 1, updated_at: ago(20 * MIN) }),
   // Later today: booked, nothing in the way.
   r1MeetBooking(3, { ...meetSlot(FROZEN_NOW_MS + 3 * HOUR), status: 'pending', reason: 'eligible', candidate_id: STAR_CANDIDATE_ID }),
-  // Tomorrow: two that HR has to sort out in Ashby or HELLO.
+  // Tomorrow: two that HR has to sort out in Ashby or HIKU.
   r1MeetBooking(4, { ...meetSlot(FROZEN_NOW_MS + 22 * HOUR), status: 'unmatched_application', reason: 'application_unknown', created_at: ago(1 * DAY), updated_at: ago(1 * DAY) }),
   r1MeetBooking(5, { ...meetSlot(FROZEN_NOW_MS + 23 * HOUR), status: 'unmapped_scheduler', reason: 'scheduler_unmapped', candidate_id: meetCandidate('Isha Kulkarni'), created_at: ago(1 * DAY), updated_at: ago(1 * DAY) }),
   // Three weeks out: too far ahead to set up yet.

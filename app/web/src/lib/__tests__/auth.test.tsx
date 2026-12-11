@@ -928,7 +928,7 @@ describe('useAuth throws outside provider', () => {
   });
 });
 
-// ── HELLO company-email UX helper (real module, real behavior) ────────
+// ── HIKU company-email UX helper (real module, real behavior) ────────
 
 describe('isCompanyEmail / ALLOWED_EMAIL_DOMAINS (UX-only helpers)', () => {
   it('exports exactly the two company domains, frozen, and their copy label (0133)', () => {

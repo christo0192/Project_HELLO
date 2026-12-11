@@ -2,7 +2,7 @@
  * GET /api/candidates/ashby-jobs — the Ashby jobs the Candidates page filters by.
  *
  * The owner (2026-12-07) wants the Candidates dropdown to list Ashby jobs by
- * name and show the candidates who came through the chosen job. One HELLO role
+ * name and show the candidates who came through the chosen job. One HIKU role
  * can be mapped to several Ashby jobs (an India job and a US job on one role),
  * so the role filter cannot tell them apart. This read gives the page every
  * NON-archived mapping with exactly four fields; each list row's

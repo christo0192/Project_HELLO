@@ -108,7 +108,7 @@ describe('0141 the nudge', () => {
     expect(lookup).toBeGreaterThan(-1);
     expect(notImported).toBeGreaterThan(lookup);
     // The coverage rule only for a link that exists: the common case (an
-    // application HELLO never imported) costs one index probe.
+    // application HIKU never imported) costs one index probe.
     expect(coverage).toBeGreaterThan(notImported);
     expect(notCovered).toBeGreaterThan(coverage);
     expect(write).toBeGreaterThan(notCovered);
@@ -150,7 +150,7 @@ describe('0141 registration', () => {
       '0141: a nudge only ever moves a due time earlier',
       '0141: a nudge never delays a row already due earlier',
       '0141: a nudge marks a gone application due once more',
-      '0141: a nudge for an application HELLO never imported writes nothing',
+      '0141: a nudge for an application HIKU never imported writes nothing',
       '0141: a link the erasure rules leave out is never nudged',
       '0141: a malformed nudge is refused and writes nothing',
       '0141: the next claim takes every nudged row',

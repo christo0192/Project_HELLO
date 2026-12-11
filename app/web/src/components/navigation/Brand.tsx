@@ -1,7 +1,7 @@
 import { cx } from '../design/cx';
 
 /**
- * Brand — authorized InterviewKickstart logo on a neutral plate + HELLO
+ * Brand — authorized InterviewKickstart logo on a neutral plate + HIKU
  * wordmark.
  *
  * Rule (mission): the brand logo is NEVER CSS-inverted; it sits on its own
@@ -40,7 +40,7 @@ export function Brand({ compact = false, sidebar = false }: BrandProps) {
       </div>
       <div className="min-w-0">
         <p className="truncate text-section text-ink">
-          HELLO
+          HIKU
         </p>
         {!compact && (
           // A short scope line: the full name ("Talent Workspace & Mission Control")

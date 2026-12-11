@@ -117,7 +117,7 @@ describe('what a refresh did', () => {
       failures: [{ code: 'missing_permission', count: 1 }],
     });
     expect(n.tone).toBe('warning');
-    expect(n.text).toContain("Ashby didn't return the stages for 1 of 3 jobs: HELLO's Ashby key is missing the Jobs read permission.");
+    expect(n.text).toContain("Ashby didn't return the stages for 1 of 3 jobs: HIKU's Ashby key is missing the Jobs read permission.");
     expect(n.text).not.toMatch(/_/);
   });
 
@@ -128,7 +128,7 @@ describe('what a refresh did', () => {
       failures: [{ code: 'forbidden', count: 3 }],
       stages: { seen: 0, inserted: 0, updated: 0, defaulted: 0, redefaulted: 0, leftPlan: 0 },
     });
-    expect(n).toEqual({ tone: 'danger', text: "Ashby didn't return the stages for 3 of 3 jobs: Ashby refused HELLO's key." });
+    expect(n).toEqual({ tone: 'danger', text: "Ashby didn't return the stages for 3 of 3 jobs: Ashby refused HIKU's key." });
   });
 
   it('an unknown code still reads as words', () => {

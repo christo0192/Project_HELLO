@@ -1,8 +1,8 @@
 /**
- * HELLO app shell: a tinted desk with one paper sheet laid on it.
+ * HIKU app shell: a tinted desk with one paper sheet laid on it.
  *
  * - Brand: authorized IK logo on its own white plate (never CSS-inverted),
- *   the HELLO wordmark and a scope line.
+ *   the HIKU wordmark and a scope line.
  * - Navigation: TA/HR daily items (Dashboard · Business impact · Candidates ·
  *   R1 interviews · Agents) under "Workspace"; Operations for admins/interviewers
  *   — Ashby Live Jobs and Mission Control stay admin-only, the phone calendar is
@@ -205,7 +205,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
 
 export function pageTitleFor(pathname: string): string {
   const hit = PAGE_TITLES.find(([pattern]) => pattern.test(pathname));
-  return hit ? hit[1] : 'HELLO';
+  return hit ? hit[1] : 'HIKU';
 }
 
 /**
@@ -241,7 +241,7 @@ export function Layout() {
 
   useEffect(() => {
     const title = ROUTE_TITLES.find(([path]) => path.test(location.pathname))?.[1];
-    document.title = title ? `${title} · HELLO` : 'HELLO';
+    document.title = title ? `${title} · HIKU` : 'HIKU';
   }, [location.pathname]);
 
   const [status, setStatus] = useState<Status>('checking');

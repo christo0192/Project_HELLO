@@ -5,7 +5,7 @@
  *   GET  /progress/status     the switch, coverage, counts by status and code, stale rows, runs
  *   POST /progress/backfill   { dryRun: true } counts only; { dryRun: false } every link due
  *
- * Admin only. The routes read and write HELLO's tables only (through the 0139
+ * Admin only. The routes read and write HIKU's tables only (through the 0139
  * functions, here an injected store) and never call Ashby: no reader is even
  * reachable from them. Each request writes one audit row with counts only; the
  * backfill's own audit row is written by start_ashby_progress_backfill in its

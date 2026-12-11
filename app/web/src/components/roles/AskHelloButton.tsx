@@ -1,5 +1,5 @@
 /**
- * "Ask Hello" — draft a role's JD, skills and questions from its job title.
+ * "Ask Hiku" — draft a role's JD, skills and questions from its job title.
  *
  * APP-SCOPE TOKENS ONLY. This briefly used `var(--c-accent)` and
  * `var(--c-ink-secondary)`, which are declared under `.candidate-scope` — a
@@ -42,7 +42,7 @@ export interface AskHelloButtonProps {
    * Called when a running job is ADOPTED on mount and the form's job role is
    * blank — a reload, typically. The form fills the field from it, so what is
    * on screen matches what is actually being drafted instead of showing an
-   * empty field above a button that says "Asking Hello…".
+   * empty field above a button that says "Asking Hiku…".
    */
   onResumed?: (jobRole: string) => void;
   /**
@@ -64,7 +64,7 @@ function phaseLabel(p: RoleDraftProgress | null): string {
   const of = `${p.attempt} of ${p.maxAttempts}`;
   if (p.phase === 'drafting') return `Writing the agent… (${of})`;
   if (p.phase === 'checking') return `Checking the questions are speakable… (${of})`;
-  if (p.phase === 'rereading') return `Hello's answer was unreadable — asking again… (${of})`;
+  if (p.phase === 'rereading') return `Hiku's answer was unreadable — asking again… (${of})`;
   return `Rephrasing ${p.rejected} question${p.rejected === 1 ? '' : 's'} the screener won't read aloud… (${of})`;
 }
 
@@ -176,7 +176,7 @@ export function AskHelloButton({
         // operator drafting", not "is this form's role drafting". Adopting
         // whatever it returns reached the exact end state the 409 on `start`
         // was added to prevent, by the sibling path: leave a Sales Advisor
-        // draft running, reopen New role, and the button says "Asking Hello…"
+        // draft running, reopen New role, and the button says "Asking Hiku…"
         // without being pressed. Type "Data Engineer", and when the draft
         // lands a fresh form has nothing to overwrite — so the confirm never
         // fires and a Sales Advisor script fills a form headed Data Engineer.
@@ -205,7 +205,7 @@ export function AskHelloButton({
           // `editing === null`), so the obvious reading of the shorter
           // sentence led to a button that is not on screen.
           cbs.current.onBusy?.(
-            `Hello is already drafting "${active.job_role}". Close this form and open a new agent with the job role left blank to watch or cancel it.`,
+            `Hiku is already drafting "${active.job_role}". Close this form and open a new agent with the job role left blank to watch or cancel it.`,
           );
           return;
         }
@@ -272,7 +272,7 @@ export function AskHelloButton({
         // is a silent lie.
         cbs.current.onDrafted(job.draft, job.repaired, job.job_role);
       } else if (job.status === 'failed') {
-        cbs.current.onError(job.error_message ?? 'Hello could not draft this agent.');
+        cbs.current.onError(job.error_message ?? 'Hiku could not draft this agent.');
       }
       // `cancelled` is the operator's own doing — nothing to report.
     };
@@ -288,7 +288,7 @@ export function AskHelloButton({
         // the job is still running server-side and the next tick finds it.
         //
         // It is NOT harmless for a 404 or a 403, where every subsequent tick
-        // fails the same way and the button sits on "Asking Hello…" forever.
+        // fails the same way and the button sits on "Asking Hiku…" forever.
         // Nothing deletes `role_drafts` rows today, so that is narrow rather
         // than theoretical-only; said plainly rather than left implied,
         // because the stale-heartbeat verdict does not help here (it needs a
@@ -338,7 +338,7 @@ export function AskHelloButton({
       if (pending.cancelled) {
         await api.cancelRoleDraft(job.id).catch(() => {
           cbs.current.onError(
-            'Hello may not have stopped — the cancel did not reach the server. Reopen this form to check.',
+            'Hiku may not have stopped — the cancel did not reach the server. Reopen this form to check.',
           );
         });
         return;
@@ -354,7 +354,7 @@ export function AskHelloButton({
       // A 409 carries a sentence written for a human — "A draft for
       // \"Sales Advisor\" is already running." — so it is shown as-is rather
       // than flattened into a generic failure.
-      cbs.current.onError(err instanceof Error ? err.message : 'Hello could not be started.');
+      cbs.current.onError(err instanceof Error ? err.message : 'Hiku could not be started.');
     } finally {
       setStarting(false);
     }
@@ -364,9 +364,9 @@ export function AskHelloButton({
     const id = jobId;
     // MARKED FIRST, and unconditionally. A start can be in flight even when a
     // job id already exists — adopt a running draft on mount, then press Ask
-    // Hello before the lookup settles — and the old code only recorded the
+    // Hiku before the lookup settles — and the old code only recorded the
     // decision on the no-job branch. In that overlap Cancel appeared to do
-    // nothing at all: the label stayed "Asking Hello…", the button stayed
+    // nothing at all: the label stayed "Asking Hiku…", the button stayed
     // mounted, and the start's job was adopted anyway.
     if (pendingStartRef.current) pendingStartRef.current.cancelled = true;
     // Cleared first, deliberately: the operator should not wait on the network
@@ -387,7 +387,7 @@ export function AskHelloButton({
       // stops only the spinner — v4-pro keeps running, for up to another ten
       // minutes, and the operator has been told otherwise. Say so.
       cbs.current.onError(
-        'Hello may not have stopped — the cancel did not reach the server. Reopen this form to check.',
+        'Hiku may not have stopped — the cancel did not reach the server. Reopen this form to check.',
       );
     }
   }, [jobId]);
@@ -417,7 +417,7 @@ export function AskHelloButton({
           //
           // Unavailability is carried by a flat measured fill instead, which
           // leaves the white label alone. There is no shortage of signal
-          // either way: the label itself changes to "Asking Hello…", the glyph
+          // either way: the label itself changes to "Asking Hiku…", the glyph
           // changes, Cancel appears, and the live region narrates the phase.
           className={`ask-hello relative inline-flex min-h-11 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
             idle ? 'ask-hello--idle cursor-not-allowed' : ''
@@ -426,7 +426,7 @@ export function AskHelloButton({
           <span aria-hidden="true" className="relative">
             {running ? '◐' : '✦'}
           </span>
-          <span className="relative">{running ? 'Asking Hello…' : 'Ask Hello'}</span>
+          <span className="relative">{running ? 'Asking Hiku…' : 'Ask Hiku'}</span>
         </button>
 
         {running && (

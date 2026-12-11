@@ -3715,7 +3715,7 @@ paths:
     post:
       tags: [scorecards]
       operationId: draftScorecardMetric
-      summary: Ask Hello to draft a metric's scoring instruction and 1-4 rubric from its name and description (admin only)
+      summary: Ask Hiku to draft a metric's scoring instruction and 1-4 rubric from its name and description (admin only)
       description: Synchronous, like /api/roles/questions/rephrase. AT MOST TWO provider calls per request, worst case - one generation through the non-retrying text runner (the JSON is parsed by the route's generator, not by a runner that silently re-asks), and one retry with the failure quoted back only when the answer was unparseable or failed the checks; a timeout or provider failure is not retried. The name and description are treated as untrusted data, fenced in the prompt. The answer is sanitized before it is checked - C0/C1 control, bidi and zero-width characters are stripped and every whitespace run, newlines included, becomes one space, because the instruction is later laid out unfenced in the scoring prompt - and is then checked against the same length bounds the create route enforces and never truncated. Every press is audited as resource.generate, a refused one with outcome failed and its reason code; the audit is best-effort and never changes the response. WRITES NOTHING - the draft goes back to the form, and the admin creates the metric through POST /api/scorecards/metrics. Model-invoking, so it takes the strict per-user rate-limit bucket.
       requestBody:
         required: true
@@ -3785,7 +3785,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '422':
-          description: Hello could not produce a usable draft. `error.details.reason` is one of invalid_output, output_too_long, timeout or provider_error, and `error.message` is operator-facing copy. Nothing was written.
+          description: Hiku could not produce a usable draft. `error.details.reason` is one of invalid_output, output_too_long, timeout or provider_error, and `error.message` is operator-facing copy. Nothing was written.
           content:
             application/json:
               schema:
@@ -7255,7 +7255,7 @@ paths:
       tags: [ashby]
       operationId: checkAshbyAccess
       summary: Read-only check of the Ashby permissions the business-impact page relies on (M031)
-      description: Admin-only. Reports, for Candidates read, Jobs read and Interviews read, whether HELLO's Ashby key holds the permission — `ok`, `missing_permission`, `error` (the call failed for another reason, with a coarse code) or `not_tried` (nothing to try, or `deadline` when the overall time budget ran out first). A call reads as `missing_permission` only when Ashby names the error missing_endpoint_permission, on HTTP 403 or on HTTP 200 with success false. Ashby also answers HTTP 403 when the key is wrong or deactivated, so a 403 without that code reads as `error` `forbidden` (replace the key rather than ask for modules); a 401 means Ashby saw no key and reads as `error` `unauthorized`. A 429 or 5xx whose Retry-After or backoff would outlast the budget is not waited on: it is reported at once as `rate_limited` or `server_error`. It makes only allowlisted READS, under one ~25 s deadline — jobInterviewPlan.info for each enabled mapping's job (at most five), interviewStage.list for each distinct plan those reads name, application.info and application.listHistory on the newest live imported application of an enabled mapping, and application.list by job with status Hired, then Archived (limit 1), followed by application.listHistory on what it finds. A listed application whose own status is not the one asked for is not used (`status_unconfirmed`). History rows carry no stage type, so each is matched by stage id against the job's plan and reported as counts by type. The body carries permission states, coarse codes, counts and stage types ONLY — never an application, candidate, job, plan, stage or actor id, and never a name or title. Concurrent requests share one run; nothing is cached. Writes nothing in Ashby or in HELLO's data; the one audit row per request carries counts only. 503 when the integration is disabled (no client is constructed, no table or provider read); 500 when HELLO's own mapping or link tables cannot be read; 502 when the check itself cannot run. Provider failures never fail the request — they are reported as states.
+      description: Admin-only. Reports, for Candidates read, Jobs read and Interviews read, whether HIKU's Ashby key holds the permission — `ok`, `missing_permission`, `error` (the call failed for another reason, with a coarse code) or `not_tried` (nothing to try, or `deadline` when the overall time budget ran out first). A call reads as `missing_permission` only when Ashby names the error missing_endpoint_permission, on HTTP 403 or on HTTP 200 with success false. Ashby also answers HTTP 403 when the key is wrong or deactivated, so a 403 without that code reads as `error` `forbidden` (replace the key rather than ask for modules); a 401 means Ashby saw no key and reads as `error` `unauthorized`. A 429 or 5xx whose Retry-After or backoff would outlast the budget is not waited on: it is reported at once as `rate_limited` or `server_error`. It makes only allowlisted READS, under one ~25 s deadline — jobInterviewPlan.info for each enabled mapping's job (at most five), interviewStage.list for each distinct plan those reads name, application.info and application.listHistory on the newest live imported application of an enabled mapping, and application.list by job with status Hired, then Archived (limit 1), followed by application.listHistory on what it finds. A listed application whose own status is not the one asked for is not used (`status_unconfirmed`). History rows carry no stage type, so each is matched by stage id against the job's plan and reported as counts by type. The body carries permission states, coarse codes, counts and stage types ONLY — never an application, candidate, job, plan, stage or actor id, and never a name or title. Concurrent requests share one run; nothing is cached. Writes nothing in Ashby or in HIKU's data; the one audit row per request carries counts only. 503 when the integration is disabled (no client is constructed, no table or provider read); 500 when HIKU's own mapping or link tables cannot be read; 502 when the check itself cannot run. Provider failures never fail the request — they are reported as states.
       security:
         - bearerAuth: []
       responses:
@@ -7268,7 +7268,7 @@ paths:
         '403':
           description: Insufficient role (admin required).
         '500':
-          description: HELLO's own mapping or link tables could not be read. No Ashby call was made.
+          description: HIKU's own mapping or link tables could not be read. No Ashby call was made.
           content:
             application/json:
               schema:
@@ -7290,7 +7290,7 @@ paths:
       tags: [ashby]
       operationId: listAshbyStageCatalog
       summary: The Ashby stage catalogue for the enabled mappings' interview plans (M031)
-      description: Admin-only. Lists the stages of every enabled mapping's interview plan, in plan order, as the catalogue last stored them, followed by any stage Ashby has since removed from those plans (`inPlan: false`, kept for history), with the milestone each counts as on the business-impact page (christy, r1..r5, reference, offer, hired, archived, other, or null for "Other, not labelled") and whether an admin or a default set it. A plan is found through the mapping's own Christy stage, so a mapping whose plan has not been read yet is counted in `unreadMappings` (run the refresh). Reads HELLO's tables only and makes no Ashby call. Stage ids, titles, Ashby types and plan order only; no candidate data and no staff id. One audit row per request, counts only.
+      description: Admin-only. Lists the stages of every enabled mapping's interview plan, in plan order, as the catalogue last stored them, followed by any stage Ashby has since removed from those plans (`inPlan: false`, kept for history), with the milestone each counts as on the business-impact page (christy, r1..r5, reference, offer, hired, archived, other, or null for "Other, not labelled") and whether an admin or a default set it. A plan is found through the mapping's own Christy stage, so a mapping whose plan has not been read yet is counted in `unreadMappings` (run the refresh). Reads HIKU's tables only and makes no Ashby call. Stage ids, titles, Ashby types and plan order only; no candidate data and no staff id. One audit row per request, counts only.
       security:
         - bearerAuth: []
       responses:
@@ -7303,7 +7303,7 @@ paths:
         '403':
           description: Insufficient role (admin required).
         '500':
-          description: HELLO's mapping or catalogue tables could not be read.
+          description: HIKU's mapping or catalogue tables could not be read.
           content:
             application/json:
               schema:
@@ -7313,7 +7313,7 @@ paths:
       tags: [ashby]
       operationId: refreshAshbyStageCatalog
       summary: Re-read each enabled job's interview plan from Ashby and upsert the stage catalogue (M031)
-      description: Admin-only. Calls the allowlisted READ jobInterviewPlan.info (Jobs read) for each enabled mapping's job, at most five distinct jobs under one ~20 s deadline, and upserts every stage it returns (title, Ashby type, zero-indexed plan order, stage group) through refresh_ashby_stage_catalog. Idempotent, and it never deletes a stage: one a plan read no longer lists is kept with its label and marked as no longer in the plan (`leftPlan`); a plan whose read failed is not judged. An admin's label is never overwritten. Every other label is recomputed on each refresh from the plan as it stands, so a stage Ashby renames or retypes, or one no mapping names as its Christy stage any more, takes its new default or none (counted as `redefaulted`). The rules — the Christy stage of any mapping not archived (paused included) is christy; Ashby type Offer, Hired and Archived are offer, hired and archived; an Active stage titled exactly R1 to R5 (trimmed, any case) is r1 to r5; a stage titled exactly "Reference Check" is reference; anything else stays unlabelled. A failed job read never fails the request; it is counted under `failures` by code (`missing_permission` when Ashby names missing_endpoint_permission). Concurrent requests share one run. Writes only the catalogue, never a link, candidate or assessment. The catalogue write and its audit row (counts only, under the admin whose request started the run) are one transaction in refresh_ashby_stage_catalog, so a 500 means nothing was written; the per-request audit trail after it never fails a refresh that was written. 503 when the integration is disabled (no client is constructed, no table or provider read); 500 when HELLO's mappings cannot be read (no Ashby call is made) or the catalogue cannot be written.
+      description: Admin-only. Calls the allowlisted READ jobInterviewPlan.info (Jobs read) for each enabled mapping's job, at most five distinct jobs under one ~20 s deadline, and upserts every stage it returns (title, Ashby type, zero-indexed plan order, stage group) through refresh_ashby_stage_catalog. Idempotent, and it never deletes a stage: one a plan read no longer lists is kept with its label and marked as no longer in the plan (`leftPlan`); a plan whose read failed is not judged. An admin's label is never overwritten. Every other label is recomputed on each refresh from the plan as it stands, so a stage Ashby renames or retypes, or one no mapping names as its Christy stage any more, takes its new default or none (counted as `redefaulted`). The rules — the Christy stage of any mapping not archived (paused included) is christy; Ashby type Offer, Hired and Archived are offer, hired and archived; an Active stage titled exactly R1 to R5 (trimmed, any case) is r1 to r5; a stage titled exactly "Reference Check" is reference; anything else stays unlabelled. A failed job read never fails the request; it is counted under `failures` by code (`missing_permission` when Ashby names missing_endpoint_permission). Concurrent requests share one run. Writes only the catalogue, never a link, candidate or assessment. The catalogue write and its audit row (counts only, under the admin whose request started the run) are one transaction in refresh_ashby_stage_catalog, so a 500 means nothing was written; the per-request audit trail after it never fails a refresh that was written. 503 when the integration is disabled (no client is constructed, no table or provider read); 500 when HIKU's mappings cannot be read (no Ashby call is made) or the catalogue cannot be written.
       security:
         - bearerAuth: []
       responses:
@@ -7326,7 +7326,7 @@ paths:
         '403':
           description: Insufficient role (admin required).
         '500':
-          description: HELLO's mappings could not be read, or the catalogue could not be written. Sanitized.
+          description: HIKU's mappings could not be read, or the catalogue could not be written. Sanitized.
           content:
             application/json:
               schema:
@@ -7390,7 +7390,7 @@ paths:
       tags: [ashby]
       operationId: getAshbyProgressStatus
       summary: The Ashby progress worker, as counts (M031)
-      description: Admin-only. Whether the `ashby-progress` worker is on (ASHBY_PROGRESS_ENABLED is 'true' and the Ashby runtime is active, as this process reads them), its pace and cadences, and counts only — coverage (covered links, how many have been read, never read, and links left out because a data-subject erasure ended them, they were already ended when their candidate was erased (ended, with no candidate left), or their candidate has a restriction or erasure request), rows due now, rows overdue by more than `staleAfterHours` (stale), applications Ashby no longer has (gone), applications by Ashby status, last read failures by sanitized code (`missing_endpoint_permission` when Ashby named it), stage intervals (open, and gone after an edit of the history in Ashby), stages known only from history, the open backfill, the last pass and the last ten runs (each with the rows it handed back unread and the passes skipped for a CPU-starved resume scanner just before it, apart from its failures), and the scanner pause over the last 24 hours. Reads HELLO's tables only and makes no Ashby call. No link, application, candidate, run or stage id, and no name. One audit row per request, counts only.
+      description: Admin-only. Whether the `ashby-progress` worker is on (ASHBY_PROGRESS_ENABLED is 'true' and the Ashby runtime is active, as this process reads them), its pace and cadences, and counts only — coverage (covered links, how many have been read, never read, and links left out because a data-subject erasure ended them, they were already ended when their candidate was erased (ended, with no candidate left), or their candidate has a restriction or erasure request), rows due now, rows overdue by more than `staleAfterHours` (stale), applications Ashby no longer has (gone), applications by Ashby status, last read failures by sanitized code (`missing_endpoint_permission` when Ashby named it), stage intervals (open, and gone after an edit of the history in Ashby), stages known only from history, the open backfill, the last pass and the last ten runs (each with the rows it handed back unread and the passes skipped for a CPU-starved resume scanner just before it, apart from its failures), and the scanner pause over the last 24 hours. Reads HIKU's tables only and makes no Ashby call. No link, application, candidate, run or stage id, and no name. One audit row per request, counts only.
       security:
         - bearerAuth: []
       responses:
@@ -7403,7 +7403,7 @@ paths:
         '403':
           description: Insufficient role (admin required).
         '500':
-          description: HELLO's progress tables could not be read. Sanitized.
+          description: HIKU's progress tables could not be read. Sanitized.
           content:
             application/json:
               schema:
@@ -7438,7 +7438,7 @@ paths:
         '403':
           description: Insufficient role (admin required).
         '500':
-          description: HELLO's progress tables could not be read, or the backfill could not be opened. Sanitized.
+          description: HIKU's progress tables could not be read, or the backfill could not be opened. Sanitized.
           content:
             application/json:
               schema:
@@ -9565,7 +9565,7 @@ paths:
       tags: [impact]
       operationId: getBusinessImpactSummary
       summary: The business-impact page's aggregates — what happened in Ashby to the applications Christy screened (M031). Interviewer and above.
-      description: One row per Ashby application HELLO imported, on mappings an admin has not left out (an archived mapping is out unless an admin keeps it; erased and restricted subjects are never counted), cohorted by the IST day it entered the Christy stage. The steps nest — each counts only applications that reached the step before — so no share is over 1. `connected` is consent given; `sub` under it is call answered (voicemail included); a browser_primary mapping's called and connected are its browser session starting and the consent bound to that session. `scored` is a Select, Borderline or Reject verdict (provisional included) of the newest non-R1 assessment on that application's OWN sessions, never the same person's other applications. The verdict table counts the connected applications by verdict, less any whose appeal blocks decision use (their verdict is suppressed everywhere; they still count in the pipeline). `decided` is leaving the Christy stage; `moved_forward` is reaching a later stage of the plan; `r1` to `hired` are the labelled milestones or later; Archived-type and Lead-type stages never count as reached. While ASHBY_PROGRESS_ENABLED is off, or none of the window's applications has been read from Ashby (`meta.coverage.checked` 0), every Ashby-side figure (decided onward, still and dropped, the verdict cells, leaves, Ashby timings and shares) is null, never 0. Timings give the median and p90 in days only from n 5 (`meta.minTimingN`); n is always given. Counts, shares, days, opaque ids and stage titles only, no personal data. One audit row per request with the filter and counts. Computed live by the 0140 function impact_summary.
+      description: One row per Ashby application HIKU imported, on mappings an admin has not left out (an archived mapping is out unless an admin keeps it; erased and restricted subjects are never counted), cohorted by the IST day it entered the Christy stage. The steps nest — each counts only applications that reached the step before — so no share is over 1. `connected` is consent given; `sub` under it is call answered (voicemail included); a browser_primary mapping's called and connected are its browser session starting and the consent bound to that session. `scored` is a Select, Borderline or Reject verdict (provisional included) of the newest non-R1 assessment on that application's OWN sessions, never the same person's other applications. The verdict table counts the connected applications by verdict, less any whose appeal blocks decision use (their verdict is suppressed everywhere; they still count in the pipeline). `decided` is leaving the Christy stage; `moved_forward` is reaching a later stage of the plan; `r1` to `hired` are the labelled milestones or later; Archived-type and Lead-type stages never count as reached. While ASHBY_PROGRESS_ENABLED is off, or none of the window's applications has been read from Ashby (`meta.coverage.checked` 0), every Ashby-side figure (decided onward, still and dropped, the verdict cells, leaves, Ashby timings and shares) is null, never 0. Timings give the median and p90 in days only from n 5 (`meta.minTimingN`); n is always given. Counts, shares, days, opaque ids and stage titles only, no personal data. One audit row per request with the filter and counts. Computed live by the 0140 function impact_summary.
       security:
         - bearerAuth: []
       parameters:
@@ -10195,7 +10195,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
 
-  # ── HELLO access allowlist (0016): normalized-email access gate ─────
+  # ── HIKU access allowlist (0016): normalized-email access gate ─────
   /api/admin/allowlist:
     get:
       tags: [admin]
@@ -10304,7 +10304,7 @@ paths:
     post:
       tags: [admin]
       operationId: handoverAdminAllowlistRecords
-      summary: Move the records owned by entry {id}'s login (roles, candidates, call sessions, Ashby job mappings, settled Ask-Hello drafts, R1 rounds it sent) to the login of to_entry_id, via the atomic handover_allowlist_records RPC (0133; audit in the same transaction). For a person who returns on the new company domain as a brand-new login. History columns are never rewritten.
+      summary: Move the records owned by entry {id}'s login (roles, candidates, call sessions, Ashby job mappings, settled Ask-Hiku drafts, R1 rounds it sent) to the login of to_entry_id, via the atomic handover_allowlist_records RPC (0133; audit in the same transaction). For a person who returns on the new company domain as a brand-new login. History columns are never rewritten.
       parameters:
         - name: id
           in: path
@@ -13622,7 +13622,7 @@ components:
             $ref: '#/components/schemas/AshbyScorecardFixedFieldCheck'
         overallOptions:
           type: array
-          description: The live Overall Recommendation field's options, value and label only, in form order, so an admin can confirm what the option values "1"-"4" say before HELLO writes the verdict as one of them. Empty when the field is missing or the definition carried no schema. Read-only; nothing is persisted.
+          description: The live Overall Recommendation field's options, value and label only, in form order, so an admin can confirm what the option values "1"-"4" say before HIKU writes the verdict as one of them. Empty when the field is missing or the definition carried no schema. Read-only; nothing is persisted.
           items:
             type: object
             required: [value, label]
@@ -14165,7 +14165,7 @@ components:
           type: string
           format: uuid
           nullable: true
-          description: The HELLO role the job screens for; null for a role-less (AI Interview) mapping.
+          description: The HIKU role the job screens for; null for a role-less (AI Interview) mapping.
         rubric_metrics:
           type: array
           description: 0183 (rubric filter). The metrics the job's agent (role) rates - the active scorecard's metrics in display order, then metrics only an older version of that scorecard has (retired). Metric keys, names and weights only, never instructions or rubric text. Empty for a role-less job. OMITTED from every job when the read failed, so a client shows no rubric filter. Optional so an older API stays valid.
@@ -17441,7 +17441,7 @@ components:
           maxLength: 200
       additionalProperties: false
 
-    # ── HELLO access allowlist (0016) ────────────────────────────────
+    # ── HIKU access allowlist (0016) ────────────────────────────────
     AdminAllowlistRow:
       type: object
       required: [id, email, role, active, linked_user_id, linked_at]

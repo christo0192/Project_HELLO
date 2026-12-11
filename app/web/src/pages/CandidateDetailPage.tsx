@@ -88,7 +88,7 @@ import type { IstDate } from "../lib/ist-datetime";
 import type { PhoneSlot } from "../types";
 
 /**
- * HELLO Lane 3 — CandidateDetail as one recruiter review workspace.
+ * HIKU Lane 3 — CandidateDetail as one recruiter review workspace.
  *
  * Three tabs, by pipeline, Phone screening first (it is the high-priority one):
  *   - Phone screening: the single authoritative phone review workspace —

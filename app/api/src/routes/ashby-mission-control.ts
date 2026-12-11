@@ -305,7 +305,7 @@ export interface AshbyMissionControlDeps {
    */
   accessCheckReader?: AccessCheckReader | null;
   /**
-   * Injected reader of HELLO's own tables for the access check: enabled
+   * Injected reader of HIKU's own tables for the access check: enabled
    * mappings' job ids and the newest imported application (tests).
    * Production reads them with the service role.
    */
@@ -433,7 +433,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
   };
   // The M031 stage-catalogue refresh reads through that same gated client,
   // closed by the same `probeReader: null` seam. Its GET and PATCH read and
-  // write HELLO's own table only, so they need no client.
+  // write HIKU's own table only, so they need no client.
   const resolveStageCatalogReader = (): StageCatalogReader | null => {
     if (deps.stageCatalogReader !== undefined) return deps.stageCatalogReader;
     if (deps.probeReader === null) return null;
@@ -444,7 +444,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
     if (!stageCatalogCached) stageCatalogCached = createStageCatalogStore(supabase as never);
     return stageCatalogCached;
   };
-  // The M031 progress worker's tables. Its routes read and write HELLO's
+  // The M031 progress worker's tables. Its routes read and write HIKU's
   // tables only and make no Ashby call, so they need no client.
   let progressCached: ProgressStore | undefined = deps.progress;
   const progressStore = (): ProgressStore => {
@@ -536,7 +536,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       try {
         targets = await accessSource().readTargets();
       } catch {
-        // HELLO's own tables, not Ashby: a different status, and no detail.
+        // HIKU's own tables, not Ashby: a different status, and no detail.
         throw new Error(ACCESS_TARGETS_UNREADABLE);
       }
       return runAccessCheck(reader, targets, { now });
@@ -559,7 +559,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
     if (refreshInFlight) return refreshInFlight;
     const store = stageCatalog();
     const flight = (async () => {
-      // HELLO's mappings are read first, apart, so their failure answers 500
+      // HIKU's mappings are read first, apart, so their failure answers 500
       // with no Ashby call; the refresh then reads them from this one answer.
       let targets: Awaited<ReturnType<StageCatalogStore['readTargets']>>;
       try {
@@ -1032,14 +1032,14 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
   });
 
   // ── Read-only Ashby access check (admin) — M031 S1 ────────────────────────
-  // Which Ashby permissions does HELLO's key hold for the business-impact
+  // Which Ashby permissions does HIKU's key hold for the business-impact
   // page? Reads only, bounded by one deadline (integrations/ashby/
   // access-check.ts): each enabled job's plan (Jobs read), those plans' stage
   // lists (Interviews read), the newest imported application and its history,
   // and one hired and one archived application's history matched against the
   // job plan (Candidates read). Answers permission states, coarse codes,
   // counts and stage types — never an id, a name or a title. Writes nothing in
-  // Ashby or in HELLO's data; the one audit row carries counts only.
+  // Ashby or in HIKU's data; the one audit row carries counts only.
   router.get('/access-check', requireRole('admin'), async (req: Request, res: Response) => {
     const reader = resolveAccessCheckReader();
     if (!reader) {
@@ -1080,7 +1080,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
   // the admin themself is in the audit row.
 
   // GET: the stages of the enabled mappings' plans, in plan order, and after
-  // them the stages Ashby removed from those plans (`inPlan: false`). HELLO's
+  // them the stages Ashby removed from those plans (`inPlan: false`). HIKU's
   // table only, no Ashby call. `unreadMappings` counts the live mappings whose
   // plan has not been read yet (press Refresh).
   router.get('/stage-catalog', requireRole('admin'), async (req: Request, res: Response) => {
@@ -1201,7 +1201,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
   // ── Ashby progress worker (admin) — M031 S3 ───────────────────────────────
   // The `ashby-progress` loop re-reads each imported application's status and
   // stage history (integrations/ashby/progress-worker.ts). These routes read
-  // and write HELLO's own tables only, through the 0139 functions, and never
+  // and write HIKU's own tables only, through the 0139 functions, and never
   // call Ashby: the worker makes every read. Counts and codes only: no link,
   // application, candidate or run id, no name.
 
@@ -1362,7 +1362,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
   // fixed fields are still where the verified binding expects them — BEFORE a
   // candidate is scored. It also lists the Overall Recommendation field's
   // option values and labels (M029, `preview.overallOptions`), so an admin can
-  // confirm from HELLO what "1".."4" say on the live form; value and label
+  // confirm from HIKU what "1".."4" say on the live form; value and label
   // only, never persisted. One allowlisted READ (feedbackFormDefinition.info) of
   // the verified form, plus two server-side table reads. Nothing is written,
   // persisted, bound, or submitted; no feedback content is read.

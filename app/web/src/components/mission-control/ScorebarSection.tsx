@@ -241,7 +241,7 @@ export function ScorebarSection() {
   function setDraftRubric(level: ScoreValue, value: string) {
     setDraft((prev) => ({ ...prev, rubric: { ...prev.rubric, [level]: value } }));
   }
-  /** Ask Hello's draft fills the create form; nothing is saved. */
+  /** Ask Hiku's draft fills the create form; nothing is saved. */
   function applyHelloDraft(instruction: string, rubric: RubricDraft) {
     setDraft((prev) => ({ ...prev, instruction, rubric: { ...rubric } }));
     setCreateIssues([]);
@@ -271,7 +271,7 @@ export function ScorebarSection() {
    * admin did during the wait: it lands only if focus is still on the control
    * that started the write, or was dropped to <body> when that control
    * disabled or unmounted. (Typing in a form opened meanwhile, or an Ask
-   * Hello dialog, keeps focus.)
+   * Hiku dialog, keeps focus.)
    */
   function focusAfterReload(startedOn: Element | null, target: NonNullable<typeof pendingFocus.current>) {
     const now = document.activeElement;
@@ -297,7 +297,7 @@ export function ScorebarSection() {
     const startedOn = document.activeElement;
     try {
       const created = await api.createScorecardMetric(draftToBody(draft));
-      // The panel unmounts, and Ask Hello's status goes with it.
+      // The panel unmounts, and Ask Hiku's status goes with it.
       setDraft(EMPTY_DRAFT);
       setCreateOpen(false);
       setMessage({ text: `Metric “${created.name}” created.`, tone: 'ok' });
@@ -478,7 +478,7 @@ export function ScorebarSection() {
             onField={setDraftField}
             onRubric={setDraftRubric}
             issues={createIssues}
-            // Ask Hello drafts the instruction AND the rubric from the name, so
+            // Ask Hiku drafts the instruction AND the rubric from the name, so
             // it sits above both. The create form only; editing has none.
             instructionAction={
               // No `resetKey`: Create and Cancel both unmount this panel, and a
@@ -723,7 +723,7 @@ function MetricFields({
   footer: ReactNode;
   /**
    * Optional row, right-aligned, above the Scoring instruction — the CREATE
-   * form's Ask Hello, which drafts the instruction and all four levels.
+   * form's Ask Hiku, which drafts the instruction and all four levels.
    */
   instructionAction?: ReactNode;
   className?: string;

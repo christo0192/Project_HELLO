@@ -2,7 +2,7 @@
  * Reviewed / Not reviewed (0171): every word the review marks say, in one place, so the owner can rename
  * them here. A mark is the team's, not a person's: one per phone screening or R1 round, with who and when.
  *
- * HELLO holds no staff names (0016), so the marker is "you" or a short id, as a note's author is
+ * HIKU holds no staff names (0016), so the marker is "you" or a short id, as a note's author is
  * (`noteAuthor`).
  */
 import { formatDateTime } from './datetime';

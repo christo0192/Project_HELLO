@@ -1,5 +1,5 @@
 /**
- * HELLO Talent Workspace — recruiter business dashboard (Lane 3).
+ * HIKU Talent Workspace — recruiter business dashboard (Lane 3).
  *
  * Every number, bar, queue row and CTA here is (a) derived from existing,
  * real API responses (nothing is fabricated) and (b) a real accessible

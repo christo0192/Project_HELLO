@@ -1,5 +1,5 @@
 /**
- * The three Ask Hello endpoints, and the `agent_name` round-trip.
+ * The three Ask Hiku endpoints, and the `agent_name` round-trip.
  *
  * These routes are short on purpose — the work lives in `role-draft-jobs.ts`.
  * What is worth testing here is everything a short route can still get wrong:
@@ -503,7 +503,7 @@ describe('POST /api/roles/questions/rephrase', () => {
   });
 
   it('answers 422, not 500, when the model cannot phrase it', async () => {
-    // "Hello could not rephrase that" is a true statement about a working
+    // "Hiku could not rephrase that" is a true statement about a working
     // system. A 500 would send the operator looking for an outage that is not
     // there, and their own text is still in the field either way.
     vi.mocked(authoring.rephraseQuestion).mockRejectedValue(

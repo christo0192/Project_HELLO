@@ -2,7 +2,7 @@
  * ashby/progress-nudge.ts: the webhook nudge (M031 S4, plan section 5
  * "Webhook nudge").
  *
- * A candidateStageChange signal for an application HELLO imported marks that
+ * A candidateStageChange signal for an application HIKU imported marks that
  * application's progress row due now, so the progress worker
  * (progress-worker.ts) reads it on its next pass instead of at its cadence.
  *

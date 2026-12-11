@@ -2,7 +2,7 @@
  * LoginPage tests.
  *
  * Verifies:
- *   - Renders email/password form with labels and HELLO branding
+ *   - Renders email/password form with labels and HIKU branding
  *   - Redirects to /candidates if already authenticated
  *   - Shows generic error on invalid credentials (never leaks allowlist state)
  *   - Company-only access messaging (exact @interviewkickstart.com or @dexity.com domain)
@@ -69,9 +69,9 @@ describe('LoginPage', () => {
     delete import.meta.env.VITE_SSO_PROVIDERS;
   });
 
-  it('renders the sign-in form with HELLO branding and company-only messaging', () => {
+  it('renders the sign-in form with HIKU branding and company-only messaging', () => {
     renderLoginPage();
-    expect(screen.getByText('HELLO')).toBeInTheDocument();
+    expect(screen.getByText('HIKU')).toBeInTheDocument();
     expect(screen.getByText('Recruiting workspace')).toBeInTheDocument();
     expect(screen.getByText('Recruiter sign-in')).toBeInTheDocument();
     expect(screen.getByLabelText('Email')).toBeInTheDocument();
@@ -88,7 +88,7 @@ describe('LoginPage', () => {
   it('renders the brand logo from the authorised asset path', () => {
     // The glass shell renders branding through the shared `Brand`
     // component, which puts the logo on a neutral plate and marks it
-    // decorative — the adjacent "HELLO" wordmark is the accessible name,
+    // decorative — the adjacent "HIKU" wordmark is the accessible name,
     // so a duplicated alt would be announced twice. The load-bearing part
     // of this assertion is the authorised asset path, which is pinned.
     const { container } = renderLoginPage();

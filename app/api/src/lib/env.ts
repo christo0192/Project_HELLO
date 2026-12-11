@@ -85,7 +85,7 @@ function positiveInt(name: string, defaultVal: number, min: number, max: number)
  *
  * Exported because `ROLE_DRAFT_STALE_MS` is DERIVED from it — two provider
  * calls plus slack — and the derivation is only sound while the two agree.
- * Raising this number alone would let a healthy Ask Hello worker outlive the
+ * Raising this number alone would let a healthy Ask Hiku worker outlive the
  * stale window and be reaped mid-draft, and that single edit kept 110 tests
  * green while it was a bare literal in each file.
  */

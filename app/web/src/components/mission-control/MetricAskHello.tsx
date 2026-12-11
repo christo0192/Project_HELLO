@@ -1,7 +1,7 @@
 /**
- * MetricAskHello — the "Ask Hello" button on the Scorebar's Add-a-metric form.
+ * MetricAskHello — the "Ask Hiku" button on the Scorebar's Add-a-metric form.
  *
- * From the Name and Description the admin has typed, Hello drafts the scoring
+ * From the Name and Description the admin has typed, Hiku drafts the scoring
  * instruction and all four rubric levels (POST /api/scorecards/metrics/draft)
  * and this fills them in. It NEVER creates the metric: the admin reviews the
  * draft and still presses "Create metric".
@@ -11,7 +11,7 @@
  *   - `aria-disabled`, NOT `disabled`, with the handler as the guard. A real
  *     `disabled` blurs the button the instant it is pressed by keyboard and
  *     drops focus to <body>. Focus therefore STAYS ON THIS BUTTON throughout —
- *     while Hello drafts, after the fill, and after the replace dialog closes
+ *     while Hiku drafts, after the fill, and after the replace dialog closes
  *     (its return-focus ref is this button). One place, every time.
  *   - Nothing fades. Unavailable is the measured flat `ask-hello--idle` fill;
  *     busy keeps the gradient and changes the glyph. See `AskHelloButton` and
@@ -21,9 +21,9 @@
  *     plus `aria-busy` and the ◐ glyph. An earlier version also swapped the
  *     focused button's `aria-label` to the same sentence, so a screen reader
  *     read the busy state twice (name change on the focused control, then the
- *     live region). A stable visible "Ask Hello" also keeps SC 2.5.3 true in
+ *     live region). A stable visible "Ask Hiku" also keeps SC 2.5.3 true in
  *     both states: a static name over a visible label that changed to
- *     "Hello is drafting…" would put the label outside the name.
+ *     "Hiku is drafting…" would put the label outside the name.
  *   - Text the admin already wrote is never replaced without asking — and the
  *     centred `Dialog` that asks is PORTALLED to the scaled staff shell, or
  *     <body> outside one (`scaledPortalHost`). Any ancestor with a
@@ -42,7 +42,7 @@
  *     form.
  *   - The status line and error describe the form AS IT IS. When the host
  *     resets the form (after Create), it bumps `resetKey` and both clear, so
- *     an empty form never says "Hello drafted… review before creating".
+ *     an empty form never says "Hiku drafted… review before creating".
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
@@ -76,20 +76,20 @@ export interface MetricAskHelloProps {
 }
 
 export const ASK_HELLO_DRAFTED =
-  'Hello drafted the scoring instruction and rubric — review before creating.';
-export const ASK_HELLO_DRAFTING = 'Hello is drafting the scoring instruction and rubric…';
+  'Hiku drafted the scoring instruction and rubric — review before creating.';
+export const ASK_HELLO_DRAFTING = 'Hiku is drafting the scoring instruction and rubric…';
 export const ASK_HELLO_DISCARDED =
-  'The form changed while Hello was drafting, so the draft was not applied. Ask again when you are ready.';
-export const ASK_HELLO_BUSY = 'Hello is busy — try again in a minute.';
-export const ASK_HELLO_FAILED = 'Hello could not draft this right now. Try again, or write it yourself.';
+  'The form changed while Hiku was drafting, so the draft was not applied. Ask again when you are ready.';
+export const ASK_HELLO_BUSY = 'Hiku is busy — try again in a minute.';
+export const ASK_HELLO_FAILED = 'Hiku could not draft this right now. Try again, or write it yourself.';
 
 /** Plain-English copy for a failed draft. The API's 422 message is already written for the admin. */
 function errorCopy(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 429) return ASK_HELLO_BUSY;
     if (err.status === 422 && err.message.trim()) return err.message;
-    if (err.status === 0) return 'Hello could not be reached. Check your connection and try again.';
-    if (err.status === 403) return 'Only admins can ask Hello to draft a metric.';
+    if (err.status === 0) return 'Hiku could not be reached. Check your connection and try again.';
+    if (err.status === 403) return 'Only admins can ask Hiku to draft a metric.';
   }
   return ASK_HELLO_FAILED;
 }
@@ -226,13 +226,13 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
           {/* Mounted from the first render, so it announces reliably. The
               ONLY place the busy state is put into words — on screen and to
               a screen reader alike — because the button's name and label
-              stay "Ask Hello" throughout (see the header). */}
+              stay "Ask Hiku" throughout (see the header). */}
           <p aria-live="polite" data-ask-hello-status="" className="text-ink-secondary">
             {drafting ? ASK_HELLO_DRAFTING : status}
           </p>
           {!nameReady && !drafting && (
             <p id={hintId} className="text-ink-tertiary">
-              Add a name and Hello can draft the instruction and rubric.
+              Add a name and Hiku can draft the instruction and rubric.
             </p>
           )}
         </div>
@@ -245,9 +245,9 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
           aria-describedby={!nameReady && !drafting ? hintId : undefined}
           // STABLE. Swapping it while busy made the focused button announce
           // the same sentence the live region was already announcing.
-          aria-label="Ask Hello to draft the scoring instruction and rubric"
+          aria-label="Ask Hiku to draft the scoring instruction and rubric"
           data-ask-hello=""
-          // The Ask Hello pill, verbatim — NO `opacity-*` anywhere in this
+          // The Ask Hiku pill, verbatim — NO `opacity-*` anywhere in this
           // component (ask-hello-contrast.test.ts reads this class list).
           className={`ask-hello relative inline-flex min-h-11 shrink-0 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
             drafting ? 'cursor-progress' : !nameReady ? 'ask-hello--idle cursor-not-allowed' : ''
@@ -256,7 +256,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
           <span aria-hidden="true" className="relative">
             {drafting ? '◐' : '✦'}
           </span>
-          <span className="relative">Ask Hello</span>
+          <span className="relative">Ask Hiku</span>
         </button>
       </div>
 
@@ -272,7 +272,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
           onClose={() => setConfirmOpen(false)}
           idPrefix={`${idPrefix}-ask-hello`}
           title="Replace what you've written?"
-          description="Hello will draft a new scoring instruction and all four rubric levels from the name and description, replacing the text already in those fields."
+          description="Hiku will draft a new scoring instruction and all four rubric levels from the name and description, replacing the text already in those fields."
           returnFocusRef={buttonRef}
         >
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -280,7 +280,7 @@ export function MetricAskHello({ idPrefix, draft, onApply, resetKey = 0 }: Metri
               Keep my text
             </Button>
             <Button variant="primary" onClick={confirmReplace}>
-              Replace with Hello's draft
+              Replace with Hiku's draft
             </Button>
           </div>
         </Dialog>,

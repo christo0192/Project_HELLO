@@ -651,7 +651,7 @@ describe('PATCH /api/admin/quotas/:id (OPS-05)', () => {
 });
 
 // ════════════════════════════════════════════════════════════════════
-//  HELLO access allowlist (0016) — admin management endpoints
+//  HIKU access allowlist (0016) — admin management endpoints
 // ════════════════════════════════════════════════════════════════════
 
 describe('GET /api/admin/allowlist (0016)', () => {

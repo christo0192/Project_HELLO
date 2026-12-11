@@ -523,7 +523,7 @@ describe('worker — a v2 scorecard auto-binds by name against the live form def
   });
 
   // ── M029 D10: the live overall field must offer exactly "1"-"4" ──────────
-  // HELLO sends the verdict as the option value "1".."4" on a card that cannot
+  // HIKU sends the verdict as the option value "1".."4" on a card that cannot
   // be retracted. A form whose Overall Recommendation offers anything else
   // would take a wrong value, or reject it, for every candidate.
   function withOverallOptions(options: ProbeFormField['options'], base: ProbeFeedbackForm = LIVE_FORM): ProbeFeedbackForm {
