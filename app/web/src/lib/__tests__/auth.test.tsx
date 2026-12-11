@@ -5,13 +5,15 @@
  * Focus on the state machine: loading → signed out / signed in → AAL check.
  */
 
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   AuthProvider,
   useAuth,
   useIsSharedViewer,
+  useAuthMe,
+  useAuthRole,
   getSsoProviders,
   isCompanyEmail,
   ALLOWED_EMAIL_DOMAINS,
@@ -393,9 +395,9 @@ describe('AuthProvider', () => {
 
     // Never gated again for the same user…
     expect(loadingFlips.every((flag) => flag === false)).toBe(true);
-    // …a token refresh asks the API nothing, and a same-user SIGNED_IN asks
-    // quietly (at most once) without the loading gate.
-    expect(getMe.mock.calls.length - callsBefore).toBeLessThanOrEqual(1);
+    // …a token refresh and a same-user SIGNED_IN each ask quietly (at most
+    // once each, M045 S8) without the loading gate.
+    expect(getMe.mock.calls.length - callsBefore).toBeLessThanOrEqual(2);
   });
 
   it('fails closed when a quiet role refresh is explicitly denied (403)', async () => {
@@ -971,5 +973,222 @@ describe('isCompanyEmail / ALLOWED_EMAIL_DOMAINS (UX-only helpers)', () => {
 
   it('strips a display-name wrapper like the server-side normalizer', () => {
     expect(isCompanyEmail('Gopu Nair <gopu.nair@interviewkickstart.com>')).toBe(true);
+  });
+});
+
+/**
+ * M045 S8: the provider keeps the /api/me answer it was given (`me`, `useAuthMe`), so no page asks
+ * /api/me again. It is set and cleared with the role and principal, and keeps its identity across a quiet
+ * re-check that answers the same, so a page effect keyed on it does not run again.
+ */
+describe('AuthProvider me (M045 S8)', () => {
+  const err = (status: number | undefined) => Object.assign(new Error(`status ${status}`), { status });
+  const admin = { userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true };
+  const shared = { userId: 'user-1', email: 'person@example.com', role: 'viewer', active: true, principal: 'shared_viewer' };
+
+  const held: Array<ReturnType<typeof useAuthMe>> = [];
+  function Probe() {
+    const me = useAuthMe();
+    const role = useAuthRole();
+    const { isLoading, isRoleLoading, signOut } = useAuth();
+    held.push(me);
+    return (
+      <>
+        <div data-testid="me">
+          {isLoading || isRoleLoading ? 'loading' : me ? `${me.userId}:${me.role}:${role ?? 'null'}` : `none:${role ?? 'null'}`}
+        </div>
+        <button onClick={() => void signOut()}>Sign out</button>
+      </>
+    );
+  }
+
+  let handler: ((event: string, session: unknown) => void) | null = null;
+
+  beforeEach(() => {
+    setupMockSupabase();
+    vi.clearAllMocks();
+    held.length = 0;
+    handler = null;
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: mockSession }, error: null });
+    mockSupabase.auth.onAuthStateChange = vi.fn((cb: (event: string, session: unknown) => void) => {
+      handler = cb;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+    getMe.mockResolvedValue(admin);
+  });
+
+  async function boot(expected: string) {
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent(expected));
+  }
+
+  const announce = (event: string, session: unknown = mockSession) => act(async () => handler!(event, session));
+  const last = () => held[held.length - 1];
+
+  it('holds the staff answer as sent, from one /api/me call', async () => {
+    getMe.mockResolvedValue({ ...admin, legacyBrowserScreeningEnabled: false });
+    await boot('user-1:admin:admin');
+    expect(last()).toEqual({ ...admin, legacyBrowserScreeningEnabled: false });
+    expect(getMe).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds a shared viewer's answer as sent, while the role stays null", async () => {
+    getMe.mockResolvedValue(shared);
+    await boot('user-1:viewer:null');
+    expect(last()?.principal).toBe('shared_viewer');
+  });
+
+  it.each([[403, 'denied'], [503, 'failed']])('holds nothing after a %s (%s)', async (status) => {
+    getMe.mockRejectedValue(err(status));
+    await boot('none:null');
+  });
+
+  it('keeps the same object across a quiet re-check that answers the same', async () => {
+    await boot('user-1:admin:admin');
+    const before = last();
+    getMe.mockResolvedValue({ ...admin });
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(2));
+    await act(async () => { await Promise.resolve(); });
+    expect(last()).toBe(before);
+  });
+
+  it('takes the new answer when a quiet re-check answers differently', async () => {
+    await boot('user-1:admin:admin');
+    getMe.mockResolvedValue({ ...admin, role: 'interviewer' });
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('user-1:interviewer:interviewer'));
+  });
+
+  it('keeps the answer across a transport failure on a quiet re-check', async () => {
+    await boot('user-1:admin:admin');
+    const before = last();
+    getMe.mockRejectedValue(err(0));
+    await announce('SIGNED_IN');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId('me')).toHaveTextContent('user-1:admin:admin');
+    expect(last()).toBe(before);
+  });
+
+  it('drops the answer when a quiet re-check is refused', async () => {
+    await boot('user-1:admin:admin');
+    getMe.mockRejectedValue(err(403));
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('none:null'));
+  });
+
+  it('drops the answer on sign-out and on a SIGNED_OUT event', async () => {
+    await boot('user-1:admin:admin');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('none:null'));
+    cleanup();
+    held.length = 0;
+    await boot('user-1:admin:admin');
+    await announce('SIGNED_OUT', null);
+    await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('none:null'));
+  });
+
+  it('is null outside a provider', () => {
+    function Bare() {
+      return <div data-testid="bare">{String(useAuthMe())}</div>;
+    }
+    render(<Bare />);
+    expect(screen.getByTestId('bare')).toHaveTextContent('null');
+  });
+});
+
+/**
+ * M045 S8 review: the quiet re-check runs on a token refresh too (about once an hour), and an answer that
+ * lands after the session moved to another user is dropped.
+ */
+describe('AuthProvider quiet re-check (M045 S8 review)', () => {
+  const admin = { userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true };
+  const userTwo = { ...mockSession, user: { ...mockSession.user, id: 'user-2' } };
+
+  function Probe() {
+    const me = useAuthMe();
+    const { role, isRoleLoading } = useAuth();
+    return <div data-testid="who">{isRoleLoading ? 'gating' : `${me?.userId ?? 'none'}:${role ?? 'null'}`}</div>;
+  }
+
+  let handler: ((event: string, session: unknown) => void) | null = null;
+
+  beforeEach(() => {
+    setupMockSupabase();
+    vi.clearAllMocks();
+    handler = null;
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: mockSession }, error: null });
+    mockSupabase.auth.onAuthStateChange = vi.fn((cb: (event: string, session: unknown) => void) => {
+      handler = cb;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+    getMe.mockResolvedValue(admin);
+  });
+
+  async function boot() {
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('user-1:admin'));
+  }
+
+  it('a token refresh re-reads the role quietly and picks up a change, never gating', async () => {
+    await boot();
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => seen.push(screen.getByTestId('who').textContent ?? ''));
+    observer.observe(screen.getByTestId('who'), { childList: true, characterData: true, subtree: true });
+    getMe.mockResolvedValue({ ...admin, role: 'interviewer' });
+    await act(async () => handler!('TOKEN_REFRESHED', mockSession));
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('user-1:interviewer'));
+    observer.disconnect();
+    expect(getMe).toHaveBeenCalledTimes(2);
+    expect(seen).not.toContain('gating');
+  });
+
+  it('a token refresh before any role is resolved asks nothing', async () => {
+    getMe.mockReturnValue(new Promise(() => {}));
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1));
+    await act(async () => handler!('TOKEN_REFRESHED', mockSession));
+    expect(getMe).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a quiet answer for user A that lands after a gated check for user B", async () => {
+    await boot();
+    let answerForA: (value: unknown) => void = () => undefined;
+    getMe.mockReturnValueOnce(new Promise((resolve) => { answerForA = resolve; }));
+    // A's quiet re-check goes out (tab focus), and is slow.
+    await act(async () => handler!('SIGNED_IN', mockSession));
+    // B signs in on the same tab: a gated check, answered at once.
+    getMe.mockResolvedValueOnce({ ...admin, userId: 'user-2', role: 'interviewer' });
+    await act(async () => handler!('SIGNED_IN', userTwo));
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('user-2:interviewer'));
+    // Now A's answer lands, late.
+    await act(async () => answerForA(admin));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.getByTestId('who')).toHaveTextContent('user-2:interviewer');
+  });
+
+  it('drops a late quiet answer that would deny after the session moved to another user', async () => {
+    await boot();
+    let refuseA: (reason: unknown) => void = () => undefined;
+    getMe.mockReturnValueOnce(new Promise((_resolve, reject) => { refuseA = reject; }));
+    await act(async () => handler!('SIGNED_IN', mockSession));
+    getMe.mockResolvedValueOnce({ ...admin, userId: 'user-2', role: 'viewer' });
+    await act(async () => handler!('SIGNED_IN', userTwo));
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('user-2:viewer'));
+    await act(async () => refuseA(Object.assign(new Error('forbidden'), { status: 403 })));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.getByTestId('who')).toHaveTextContent('user-2:viewer');
   });
 });

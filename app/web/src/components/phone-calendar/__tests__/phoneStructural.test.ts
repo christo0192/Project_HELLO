@@ -211,9 +211,10 @@ describe('no direct network access', () => {
       'cancelPhoneAppointment',
       'listCandidates',
       'scheduleCandidatePhoneAppointment',
-      'getMe',
+      // No `getMe`: who is asking comes from the sign-in check (`useAuthRole`,
+      // M045 S8), never a read of the page's own.
       // The Agent picker's names (M006/T04) — a GET, and the one non-phone
-      // read here besides `getMe`/`listCandidates`. Allowed deliberately
+      // read here besides `listCandidates`. Allowed deliberately
       // rather than having the phone API return role names: the calendar
       // carries only each call's bare `role_id`, so the phone projection
       // gains no text; `/api/roles` is already role-scoped server-side (an
@@ -225,7 +226,7 @@ describe('no direct network access', () => {
       'listRoles',
     ]);
     // Whitespace is permitted around the dot: the page writes several of
-    // these as `api\n  .getMe()`, and a pattern that missed those would
+    // these as `api\n  .getPhoneCalendar()`, and a pattern that missed those would
     // quietly shrink the set this allowlist is checking.
     const CALL = /\bapi\s*\.\s*([A-Za-z0-9_]+)\s*\(/g;
 
@@ -239,7 +240,6 @@ describe('no direct network access', () => {
     // call from the scan fails here rather than weakening the allowlist.
     expect([...used].sort()).toEqual([
       'cancelPhoneAppointment',
-      'getMe',
       'getPhoneCalendar',
       'getPhoneSlots',
       'listCandidates',

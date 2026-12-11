@@ -11,7 +11,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   R1RecordingSummary,
   R1ReviewAssessment,
@@ -21,6 +21,7 @@ import type {
   R1TurnPhase,
 } from '../lib/r1-types';
 import { R1ReviewRoute } from './R1ReviewPage';
+import { SHARED_VIEWER, signedIn } from '../test/signed-in';
 
 const mockApi = vi.hoisted(() => ({
   getR1Review: vi.fn(),
@@ -34,11 +35,10 @@ const mockApi = vi.hoisted(() => ({
   listR1Queue: vi.fn(),
 }));
 
-const shared = vi.hoisted(() => ({ on: false }));
-vi.mock('../lib/auth', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/auth')>()),
-  useIsSharedViewer: () => shared.on,
-}));
+// M045 S8: who is asking (and whether they are a shared viewer) comes from the sign-in check.
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
 
 vi.mock('../api', () => ({
   api: mockApi,
@@ -57,7 +57,7 @@ const R9 = uuid(9);
 const R1B = uuid(11);
 const CANDIDATE = 'cand-1';
 const START = 1_800_000_000_000;
-const ME_ADMIN = { userId: 'admin-1', role: 'admin' };
+const ME_ADMIN = { userId: 'admin-1', email: null, role: 'admin' as const, active: true };
 
 const recording = (over: Partial<R1RecordingSummary> = {}): R1RecordingSummary => ({
   state: 'ready', reason: null, mode: 'single', has_video: true, started_at_ms: START, duration_ms: 1_500_000,
@@ -157,10 +157,15 @@ const showing = () => document.querySelector('[data-next-not-reviewed]')?.getAtt
 
 beforeEach(() => {
   vi.clearAllMocks();
-  shared.on = false;
-  mockApi.getMe.mockResolvedValue(ME_ADMIN);
+  signedIn.me = ME_ADMIN;
   mockApi.listRoundNotes.mockResolvedValue({ notes: [] });
   mockApi.getR1Recording.mockReturnValue(new Promise(() => {}));
+});
+
+// M045 S8: each round is its own page (`R1ReviewRoute` keys it by id), so its effects run again on every
+// press. None of them may ask who is asking.
+afterEach(() => {
+  expect(mockApi.getMe).not.toHaveBeenCalled();
 });
 
 describe('Next not reviewed on the R1 review', () => {
@@ -321,7 +326,7 @@ describe('Next not reviewed on the R1 review', () => {
   });
 
   it('shows no link and reads nothing for a shared viewer, even with a queue in its history', async () => {
-    shared.on = true;
+    signedIn.me = SHARED_VIEWER;
     await opened(unmarked(), '', { reviewQueue: { order: [ROUND, R2], open: [ROUND, R2] } });
     expect(nextLink()).toBeNull();
     expect(mockApi.listR1Queue).not.toHaveBeenCalled();
@@ -381,10 +386,13 @@ describe('a Next press opens the next round on a page of its own', () => {
     await screen.findByRole('tablist', { name: 'R1 review sections' });
     expect(screen.getAllByText('Person 002').length).toBeGreaterThan(0);
     expect(screen.queryAllByText('Ava Example')).toHaveLength(0);
-    // READS for the press: the round's own review and who is asking (a new page), none of the view.
+    // READS for the press: the round's own review (a new page), none of the view, and never who is
+    // asking (M045 S8: the sign-in check already holds it).
     expect(mockApi.listR1Queue).not.toHaveBeenCalled();
     expect(mockApi.getR1Review).toHaveBeenCalledTimes(2);
-    expect(mockApi.getMe).toHaveBeenCalledTimes(2);
+    expect(mockApi.getMe).not.toHaveBeenCalled();
+    // The admin's controls are on the new page at once, from that held answer.
+    expect(screen.getByRole('button', { name: 'Mark reviewed' })).toBeInTheDocument();
     expect(nextLink()).toHaveAttribute('href', `/interviews/${R3}`);
   });
 

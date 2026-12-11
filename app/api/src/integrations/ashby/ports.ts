@@ -61,6 +61,17 @@ export interface ReceiptStore {
     enqueue?: EnqueueSpec;
   }): Promise<ReceiptOutcome>;
 
+  /**
+   * M045 S1, read-only: for at most 100 stage receipts, the receipt status and
+   * whether a live signal job holds the dedup key; the two facts `record`
+   * decides re-drive on. Keyed by webhook action id. Optional: without it the
+   * reconcile sends every admitted row through the fence and `record`, as before.
+   */
+  states?(input: {
+    action: string;
+    items: ReadonlyArray<{ webhookActionId: string; dedupKey: string }>;
+  }): Promise<Map<string, ReceiptState>>;
+
   /** Update a receipt's processing status (post-processing bookkeeping). */
   markStatus?(input: {
     webhookActionId: string;
@@ -128,6 +139,60 @@ export interface SyncCheckpoint {
   sweepHaltedAt?: string | null;
   /** Sanitized code for why the sweep halted. Never an id or a message. */
   sweepHaltReason?: string | null;
+  /** Sanitized reason the current full resync was forced (cleared when it drains). */
+  fullResyncReason?: string | null;
+  /** Consecutive runs that did not advance (0032). */
+  noProgressRuns?: number;
+  /**
+   * M045 S1: the stream is BLOCKED on this sanitized provider code (a refusal
+   * that is neither a token nor a cursor code), or null. While blocked and
+   * before `nextRetryAt`, a pass makes no Ashby call.
+   */
+  blockedCode?: string | null;
+  blockedSince?: string | null;
+  nextRetryAt?: string | null;
+  /** M045 S1: when a token-code full resync was last requested (the loop guard). */
+  tokenResyncAt?: string | null;
+  /** M045 S1: start of the current stall episode, or null. */
+  stalledSince?: string | null;
+  stalledReason?: string | null;
+  /**
+   * M045 S1: an open RECOVERY generation (a token-code resync or the 14-day
+   * token age). While open, every row handed to the receipt RPC reserves one
+   * unit of the hard cap first. Closed by a drained sweep or an operator's
+   * `operator_reviewed` resync.
+   */
+  recoveryStartedAt?: string | null;
+  recoveryEnqueued?: number;
+}
+
+/** Outcome of `CheckpointStore.reserveRecoveryEnqueue` (M045 S1). */
+export interface RecoveryReservation {
+  /**
+   * `not_in_recovery` (no limit), `reserved` (one unit taken), `exhausted`
+   * (the cap is reached: record nothing), `operator_cleared` (the operator's
+   * reviewed resync closed the generation: no limit); with `units: 0`,
+   * `opened` or `open`.
+   */
+  status: 'not_in_recovery' | 'reserved' | 'exhausted' | 'operator_cleared' | string;
+  recoveryEnqueued: number;
+}
+
+/** Outcome of `CheckpointStore.block` (M045 S1). */
+export interface BlockOutcome {
+  /** `entered` on the first refusal, `retry_scheduled` on a failed retry. */
+  status: 'entered' | 'retry_scheduled' | string;
+  attempts: number;
+  /** ISO time of the next allowed Ashby call, or null when unknown. */
+  nextRetryAt: string | null;
+}
+
+/** One receipt's state as `ashby_receipt_states` reports it (M045 S1). */
+export interface ReceiptState {
+  /** The receipt status, or null when no receipt exists. */
+  status: string | null;
+  /** A live (pending, active, delayed) signal job holds the dedup key. */
+  liveJob: boolean;
 }
 
 /** Durable checkpoint store for incremental reconciliation. */
@@ -261,6 +326,54 @@ export interface CheckpointStore {
     status: string;
     noProgressRuns: number;
   }>;
+
+  // ── M045 S1: recovery from a refused `application.list` ──────────────────
+  // All optional, like the seams above: the pure-domain fakes may omit them.
+  // Production always supplies them.
+
+  /**
+   * Ashby's documented recovery for a rejected sync token: one full resync
+   * (the code as its reason), unless one was requested for a token code inside
+   * `windowSeconds`; then `suppressed` and nothing is written.
+   */
+  requestTokenResync?(input: { checkpointKey: string; code: string; windowSeconds: number }): Promise<{
+    status: 'requested' | 'suppressed' | string;
+  }>;
+
+  /** Enter (or extend, on a failed retry) the BLOCKED state with back-off. */
+  block?(input: { checkpointKey: string; code: string }): Promise<BlockOutcome>;
+
+  /** Clear the blocked state; writes only when the stream was blocked. */
+  unblock?(checkpointKey: string): Promise<{ status: 'cleared' | 'not_blocked' | string }>;
+
+  /**
+   * Open (`stalled: true`) or close the stall episode, or record a new cause
+   * inside an open one. Writes, with one audit row, only on a change
+   * (`entered` / `changed` / `cleared`); otherwise `unchanged`.
+   */
+  setStall?(input: {
+    checkpointKey: string;
+    stalled: boolean;
+    reason?: 'blocked' | 'halted' | 'not_advancing';
+    code?: string | null;
+  }): Promise<{ status: 'entered' | 'changed' | 'cleared' | 'unchanged' | string }>;
+
+  /**
+   * THE HARD RECOVERY CAP. Called before EVERY row is handed to the receipt
+   * RPC; atomic under the checkpoint row lock. `startReason` opens a generation
+   * when none is open (the 14-day token age). A store failure must throw: the
+   * caller then records nothing.
+   */
+  reserveRecoveryEnqueue?(input: {
+    checkpointKey: string;
+    cap: number;
+    startReason?: string | null;
+    /** 0 opens the generation (with `startReason`) without taking a unit. Default 1. */
+    units?: 0 | 1;
+  }): Promise<RecoveryReservation>;
+
+  /** Close the recovery generation after a sweep drained. No write when none is open. */
+  endRecovery?(checkpointKey: string): Promise<{ status: 'cleared' | 'not_in_recovery' | string }>;
 }
 
 // ── Reconciliation admission: enabled-mapping index ─────────────────────────

@@ -18,7 +18,7 @@
  * replaces the network and is the only way to target a non-production endpoint.
  */
 
-import { AshbyError, sanitizeCodes } from './errors.js';
+import { AshbyError, identifierCode, sanitizeCodes } from './errors.js';
 import {
   ASHBY_OPERATIONS,
   ASHBY_APPLICATION_STATUSES,
@@ -101,6 +101,26 @@ export interface AshbyLogRecord {
   category?: string;
   httpStatus?: number;
   durationMs: number;
+  /**
+   * The provider's first error code on a failure answer (a 200 `success: false`
+   * or a permanent 4xx), passed through {@link loggableEndpointCode}: a short
+   * identifier such as `incremental_sync_too_large`, or `unrecognized_code`.
+   * Never a message, token, cursor or id. Absent when Ashby named no code.
+   */
+  errorType?: string;
+}
+
+/**
+ * The error code a failure log line carries. Takes the FIRST already-sanitized
+ * endpoint code and logs it only when it is a plain identifier; anything else
+ * becomes `unrecognized_code`, so a provider that ever put a token-like value in
+ * its error list could not get it into a log line. Undefined when there is none.
+ */
+export function loggableEndpointCode(codes: readonly string[]): string | undefined {
+  const first = codes[0];
+  if (typeof first !== 'string' || first.length === 0) return undefined;
+  // The same rule as every stored or audited code (errors.ts `identifierCode`).
+  return identifierCode(first);
 }
 
 export interface AshbyClientLogger {
@@ -417,9 +437,10 @@ export class AshbyClient {
         // both for a wrong or deactivated key and for a missing module; only
         // the second names `missing_endpoint_permission`, so the code is the one
         // way to tell them apart.
-        this.log(operation, attempt, 'failure', started, 'http_client_error', status);
+        const clientErrorCodes = endpointCodesFromBody(raw);
+        this.log(operation, attempt, 'failure', started, 'http_client_error', status, loggableEndpointCode(clientErrorCodes));
         throw new AshbyError('http_client_error', {
-          operation, attempt, httpStatus: status, retriable: false, endpointCodes: endpointCodesFromBody(raw),
+          operation, attempt, httpStatus: status, retriable: false, endpointCodes: clientErrorCodes,
         });
       }
 
@@ -438,7 +459,7 @@ export class AshbyClient {
       const envelope = parsed as AshbyEnvelope<T>;
       if (envelope.success === false) {
         const endpointCodes = extractEndpointCodes(envelope);
-        this.log(operation, attempt, 'failure', started, 'logical_failure', response.status);
+        this.log(operation, attempt, 'failure', started, 'logical_failure', response.status, loggableEndpointCode(endpointCodes));
         throw new AshbyError('logical_failure', { operation, attempt, httpStatus: response.status, retriable: false, endpointCodes });
       }
 
@@ -504,9 +525,13 @@ export class AshbyClient {
     startedAt: number,
     category?: string,
     httpStatus?: number,
+    errorType?: string,
   ): void {
     try {
-      this.logger.event({ operation, attempt, outcome, category, httpStatus, durationMs: Math.max(0, Date.now() - startedAt) });
+      const record: AshbyLogRecord = { operation, attempt, outcome, category, httpStatus, durationMs: Math.max(0, Date.now() - startedAt) };
+      // Only present when Ashby named a code, so every other record keeps its exact shape.
+      if (errorType !== undefined) record.errorType = errorType;
+      this.logger.event(record);
     } catch {
       // Logging must never break a request.
     }
