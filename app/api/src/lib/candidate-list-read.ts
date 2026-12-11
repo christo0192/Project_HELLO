@@ -115,8 +115,15 @@ export interface RubricGroupAnswer {
   metrics: Array<{ key: string; counts: [number, number, number, number] }>;
 }
 
-function rubricGroupOf(value: unknown): RubricGroupAnswer | null {
+/** The group when the request skipped it (`rubric_group=0`): the agent only. */
+export interface RubricGroupSkipped {
+  role_id: string;
+  skipped: true;
+}
+
+function rubricGroupOf(value: unknown): RubricGroupAnswer | RubricGroupSkipped | null {
   if (!isRecord(value) || typeof value.role_id !== 'string') return null;
+  if (value.skipped === true) return { role_id: value.role_id, skipped: true };
   return {
     role_id: value.role_id,
     rated_total: count(value.rated_total),
@@ -396,8 +403,15 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       }));
     },
 
-    async facets(principal: CandidateListPrincipal, filters: CandidateListFilters, view: CandidateListView): Promise<ReadResult<Json>> {
-      const r = await read('candidate_list_facets', { p_query: buildCandidateListQuery(principal, filters, view) }, ownerOf(principal));
+    async facets(
+      principal: CandidateListPrincipal,
+      filters: CandidateListFilters,
+      view: CandidateListView,
+      opts: { rubricGroup?: boolean } = {},
+    ): Promise<ReadResult<Json>> {
+      const r = await read('candidate_list_facets', {
+        p_query: { ...buildCandidateListQuery(principal, filters, view), rubric_group: opts.rubricGroup ?? true },
+      }, ownerOf(principal));
       return map(r, (data) => {
         const review = isRecord(data.review) ? data.review : {};
         const jobs = isRecord(data.job_state) ? data.job_state : {};

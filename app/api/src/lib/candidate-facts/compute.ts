@@ -17,7 +17,10 @@
  *
  * The rubric (0183, stored since 0194) is read by the legacy list's own read (loadListRubrics: the
  * ratings of each latest assessment, 500 ids per call, none for a decision-blocked candidate) and set by
- * the same row builder (rubricFields). A failed rubric read fails the batch (`rubric_read`).
+ * the same row builder (rubricFields). When the batch's rubric read fails it is retried one candidate
+ * at a time, so one candidate whose ratings cannot be read never holds back the others: that candidate
+ * is answered in `failed` (`rubric_read`) and backed off alone. When the first reads one by one all fail
+ * too (an outage, not one candidate), the whole batch fails (`rubric_read`).
  *
  * The candidate's name is read only to decide whether the row is an arriving shell; it is never
  * stored, logged or returned. No phone number or email is read at all.
@@ -44,6 +47,7 @@ import {
   loadR1SessionIdsAmong,
   readCandidateLinkRows,
   resumeReviewByCandidate,
+  type LatestAssessment,
   withoutR1Assessments,
   type ListCandidateRow,
   type ListEnrichment,
@@ -66,7 +70,12 @@ export type ComputeFailure =
   | 'compute_threw';
 
 export type ComputeResult =
-  | { ok: true; rows: CandidateFactsRow[]; missing: string[] }
+  /**
+   * `failed`: candidates of the batch whose own read failed while the rest succeeded (today only the
+   * rubric read, retried one by one after a failed batch read). They get no row: the refresher releases
+   * them with a back-off and applies the others.
+   */
+  | { ok: true; rows: CandidateFactsRow[]; missing: string[]; failed?: Array<{ id: string; reason: ComputeFailure }> }
   | { ok: false; reason: ComputeFailure };
 
 type CandidateRow = ListCandidateRow & {
@@ -122,6 +131,36 @@ async function readPhoneProgressStrict(ids: readonly string[]): Promise<Map<stri
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
+/** Reads in a row that may all fail before the one-by-one rubric retry calls it an outage. */
+export const RUBRIC_RETRY_OUTAGE_AFTER = 3;
+
+/**
+ * The rubric read again, one candidate at a time (only candidates with a latest assessment and no
+ * decision-use block read anything). Answers the ratings read and the candidates whose read still
+ * failed, or null when the first RUBRIC_RETRY_OUTAGE_AFTER reads all failed (an outage).
+ */
+async function readRubricsOneByOne(
+  latest: ReadonlyMap<string, LatestAssessment>,
+  candidates: readonly CandidateRow[],
+): Promise<{ rubrics: Map<string, CandidateRubric>; failed: string[] } | null> {
+  const rubrics = new Map<string, CandidateRubric>();
+  const failed: string[] = [];
+  let succeeded = 0;
+  for (const candidate of candidates) {
+    const one = latest.get(candidate.id);
+    if (!one || candidate.decision_use_blocked_at != null) continue;
+    const read = await loadListRubrics(new Map([[candidate.id, one]]), [candidate]).catch(() => null);
+    if (read === null) {
+      failed.push(candidate.id);
+      if (succeeded === 0 && failed.length >= RUBRIC_RETRY_OUTAGE_AFTER) return null;
+      continue;
+    }
+    succeeded += 1;
+    for (const [id, rubric] of read) rubrics.set(id, rubric);
+  }
+  return { rubrics, failed };
+}
+
 /** The facts of these candidates (ids of candidates that no longer exist are answered in `missing`). */
 export async function computeCandidateFacts(candidateIds: readonly string[]): Promise<ComputeResult> {
   try {
@@ -151,7 +190,15 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
     if (links === null || links.failed || !links.complete) return { ok: false, reason: 'links_read' };
     if (phoneProgress === null) return { ok: false, reason: 'phone_read' };
     if (reviewMarks === null) return { ok: false, reason: 'review_marks_read' };
-    if (rubrics === null) return { ok: false, reason: 'rubric_read' };
+    let rubricsRead = rubrics;
+    const rubricFailed: string[] = [];
+    if (rubricsRead === null) {
+      const alone = await readRubricsOneByOne(latest, candidates);
+      if (alone === null) return { ok: false, reason: 'rubric_read' };
+      rubricsRead = alone.rubrics;
+      rubricFailed.push(...alone.failed);
+    }
+    const failedSet = new Set(rubricFailed);
 
     const enrichment: ListEnrichment = {
       linkFacts: resumeReviewByCandidate(links.rows),
@@ -163,11 +210,11 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
       latest,
       phoneProgress,
       reviewMarks,
-      rubrics,
+      rubrics: rubricsRead,
     };
     const mappingByCandidate = jobMappingByCandidate(links.rows);
 
-    const rows = candidates.map((candidate): CandidateFactsRow => {
+    const rows = candidates.filter((candidate) => !failedSet.has(candidate.id)).map((candidate): CandidateFactsRow => {
       const row = buildCandidateListRow(candidate, enrichment, 'admin') as Record<string, unknown>;
       const status = typeof candidate.status === 'string' ? candidate.status : '';
       const phoneState = text(row.phone_state);
@@ -203,7 +250,9 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
         rubric: (row.rubric as CandidateRubric | null | undefined) ?? null,
       };
     });
-    return { ok: true, rows, missing };
+    return rubricFailed.length > 0
+      ? { ok: true, rows, missing, failed: rubricFailed.map((id) => ({ id, reason: 'rubric_read' as const })) }
+      : { ok: true, rows, missing };
   } catch {
     // The thrown value is never logged: it can carry a driver message or a URL.
     return { ok: false, reason: 'compute_threw' };

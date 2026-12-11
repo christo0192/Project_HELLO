@@ -22,7 +22,8 @@ import { supabase } from '../supabase.js';
 import { readJobMappingStatuses } from '../candidate-list-enrichment.js';
 import { loadCandidateFactsConfig } from './config.js';
 import { createCandidateFactsStore, type CandidateFactsStore } from './store.js';
-import { addToTally, compareListRowWithFacts, emptyTally, type ComparisonTally } from './facts.js';
+import { factsVersion } from './config.js';
+import { addToTally, compareListRowWithFacts, emptyTally, pendingRefreshOf, type ComparisonTally } from './facts.js';
 
 const logger = createLogger('candidate-facts');
 
@@ -34,6 +35,7 @@ export async function runShadowComparison(
   rows: ReadonlyArray<Record<string, unknown>>,
   role: string | null | undefined,
   store: CandidateFactsStore = createCandidateFactsStore(supabase as unknown as SupabaseClient),
+  version: number = factsVersion(),
 ): Promise<ComparisonTally | null> {
   try {
     const ids = rows.map((r) => r.id).filter((id): id is string => typeof id === 'string');
@@ -45,7 +47,7 @@ export async function runShadowComparison(
     const tally = emptyTally();
     for (const row of rows) {
       const id = typeof row.id === 'string' ? row.id : '';
-      addToTally(tally, compareListRowWithFacts(row, facts.get(id), { mappingStatus, role }), dirty.has(id));
+      addToTally(tally, compareListRowWithFacts(row, facts.get(id), { mappingStatus, role }), pendingRefreshOf(facts.get(id), dirty.has(id), version));
     }
     logger.info('unknown_event', {
       error_type: 'candidate_facts_shadow',

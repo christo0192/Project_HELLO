@@ -135,6 +135,9 @@ export interface RubricChoice {
   levels: RubricLevel[];
 }
 
+/** The facets-only `rubric_group` value: '0' skips the Rubric group, '1' (the default) computes it. */
+export const RUBRIC_GROUP_VALUES = ['0', '1'] as const;
+
 /** Most ticked metrics the server takes; more than any agent has (the SQL refuses more than 64). */
 export const RUBRIC_MAX_CHOICES = 50;
 const METRIC_KEY_RE = /^[a-z][a-z0-9_]{1,62}$/;
@@ -300,6 +303,8 @@ export interface CandidateListSqlQuery {
   review: 'reviewed' | 'not_reviewed' | null;
   /** The ticked rubric ratings (0194): the SQL keeps those the applied job's agent offers. */
   rubric: RubricChoice[];
+  /** Facets only (0194): false skips the Rubric group's pass. Absent elsewhere. */
+  rubric_group?: boolean;
   /** The search terms (the page's tokens). Named `terms` in the query object. */
   terms: string[];
   phone_terms: Array<string | null>;

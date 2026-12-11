@@ -209,7 +209,7 @@ export interface ComparisonTally {
   missing: number;
   /** Rows with at least one mismatch, whose candidate holds no pending mark. */
   mismatched_rows: number;
-  /** Rows with a mismatch whose candidate is marked dirty: a refresh is pending, not a defect. */
+  /** Rows with a mismatch whose candidate is marked dirty or whose stored row is of an older facts version: pending, not a defect. */
   mismatched_rows_pending_refresh: number;
   /** Per field: mismatches on rows with no pending mark. */
   fields: Record<string, number>;
@@ -226,6 +226,15 @@ export function emptyTally(): ComparisonTally {
     compared: 0, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {},
     not_compared: {}, unlisted_fields: {},
   };
+}
+
+/**
+ * Whether a compared row is waiting for a refresh rather than wrong: its candidate holds a dirty mark, or
+ * its stored row is of another facts version (written before a derivation change, such as the rubric
+ * of 0194, and not rebuilt yet): a mismatch there is pending, not a defect.
+ */
+export function pendingRefreshOf(stored: { facts_version?: unknown } | null | undefined, dirty: boolean, version: number): boolean {
+  return dirty || (stored != null && typeof stored.facts_version === 'number' && stored.facts_version !== version);
 }
 
 export function addToTally(tally: ComparisonTally, result: FieldComparison, pendingRefresh: boolean): void {

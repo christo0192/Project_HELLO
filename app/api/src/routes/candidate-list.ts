@@ -48,6 +48,7 @@ import {
   pickQueryUsable,
   PICK_DEFAULT_LIMIT,
   PICK_MAX_LIMIT,
+  RUBRIC_GROUP_VALUES,
   reviewIdOf,
   unsupportedListKeys,
   type CandidateListPrincipal,
@@ -69,7 +70,10 @@ const BOTH = { message: 'after and before cannot both be given', path: ['before'
 
 export const candidateListPageQuerySchema = candidateListQuerySchema.extend({ ...pageKeys, ...NO_Q_IN_URL }).refine(notBoth, BOTH);
 export const candidateListPageBodySchema = candidateListQuerySchema.extend(pageKeys).refine(notBoth, BOTH);
-export const candidateListFacetsQuerySchema = candidateListQuerySchema.extend(NO_Q_IN_URL);
+/** Facets only (0194): `rubric_group=0` skips the Rubric group's pass; `1` or absent computes it. */
+const rubricGroupKey = { rubric_group: z.enum(RUBRIC_GROUP_VALUES).optional() };
+export const candidateListFacetsQuerySchema = candidateListQuerySchema.extend({ ...rubricGroupKey, ...NO_Q_IN_URL });
+export const candidateListFacetsBodySchema = candidateListQuerySchema.extend(rubricGroupKey);
 export const candidateReviewNextQuerySchema = candidateListQuerySchema.extend({ current: ID, ...NO_Q_IN_URL });
 export const candidateReviewNextBodySchema = candidateListQuerySchema.extend({ current: ID });
 
@@ -135,7 +139,7 @@ export function answerRead<T>(res: Response, result: ReadResult<T>): void {
   }
 }
 
-const NUMERIC_BODY_KEYS = ['page', 'size', 'limit'] as const;
+const NUMERIC_BODY_KEYS = ['page', 'size', 'limit', 'rubric_group'] as const;
 
 /**
  * The list's keys from the query string or the JSON body: a body must be an object; a whole number for
@@ -177,7 +181,7 @@ function phoneTooLong(raw: CandidateListQueryRaw): boolean {
 
 const BAD_PHONE = { error: { type: 'validation_error', message: 'A phone search holds at most 64 digits' } } as const;
 
-type ListRaw = CandidateListQueryRaw & { after?: string; before?: string; current?: string };
+type ListRaw = CandidateListQueryRaw & { after?: string; before?: string; current?: string; rubric_group?: '0' | '1' };
 
 export function registerCandidateListRoutes(router: Router): void {
   const gate = [requireServerCandidateList, requireRole('viewer')];
@@ -207,14 +211,14 @@ export function registerCandidateListRoutes(router: Router): void {
       const parsed = parseCandidateListQuery(raw);
       if (!parsed.ok) return void res.status(400).json(BAD_REQUEST);
       if (phoneTooLong(raw)) return void res.status(400).json(BAD_PHONE);
-      answerRead(res, await reader().facets(principalOf(req), parsed.filters, parsed.view));
+      answerRead(res, await reader().facets(principalOf(req), parsed.filters, parsed.view, { rubricGroup: raw.rubric_group !== '0' }));
     } catch (e) {
       next(e);
     }
   };
-  router.get('/facets', ...gate, listInput('query', []), validateQuery(candidateListFacetsQuerySchema),
+  router.get('/facets', ...gate, listInput('query', ['rubric_group']), validateQuery(candidateListFacetsQuerySchema),
     (req, res, next) => facets(req, res, next, req.query as ListRaw));
-  router.post('/facets', ...gate, listInput('body', []), validateBody(candidateListQuerySchema),
+  router.post('/facets', ...gate, listInput('body', ['rubric_group']), validateBody(candidateListFacetsBodySchema),
     (req, res, next) => facets(req, res, next, req.body as ListRaw));
 
   const reviewNext = async (req: Request, res: Response, next: NextFunction, raw: ListRaw) => {

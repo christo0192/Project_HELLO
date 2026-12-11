@@ -4535,7 +4535,7 @@ paths:
         - name: rubric
           in: query
           required: false
-          description: "0194. The rubric filter, as the page writes it: <metric key>:<levels>;<metric key>:<levels>, levels 1..4 joined by a dot (communication:3.4;technical_depth:4). Read as the page reads it: a malformed entry, an unknown level or a repeated key is dropped, never refused. Applies only when a job is applied and its agent has a rubric; a key the agent does not offer is dropped. A candidate matches when its rubric is the agent's own and, for every ticked metric, its rating is one of the ticked levels and was scored under the metric's current definition."
+          description: "0194. The rubric filter, as the page writes it: <metric key>:<levels>;<metric key>:<levels>, levels 1..4 joined by a dot (communication:3.4;technical_depth:4). Read as the page reads it: a malformed entry, an unknown level or a repeated key is dropped, never refused. Limits the page never reaches: at most 2,048 characters (a longer value is a 400) and the first 50 metric choices are kept (an agent has a handful of metrics). Applies only when a job is applied and its agent has a rubric; a key the agent does not offer is dropped. A candidate matches when its rubric is the agent's own and, for every ticked metric, its rating is one of the ticked levels and was scored under the metric's current definition."
           schema:
             type: string
             maxLength: 2048
@@ -4696,7 +4696,7 @@ paths:
                 rubric:
                   type: string
                   maxLength: 2048
-                  description: The rubric filter, as in the GET query string (0194).
+                  description: The rubric filter, as in the GET query string (0194); at most 2,048 characters, the first 50 metric choices kept (limits the page never reaches).
                 sort:
                   type: string
                 dir:
@@ -4861,10 +4861,17 @@ paths:
           description: "reviewed or not_reviewed."
           schema:
             type: string
+        - name: rubric_group
+          in: query
+          required: false
+          description: "0194. 0 skips the Rubric group: the answer's rubric is then {role_id, skipped: true} for a job whose agent has a rubric (null otherwise) and nothing of the group is computed. 1 or absent computes it. The group depends only on owner, role, job and job state: ask for it when those change or the Filters panel opens, and send 0 on search keystrokes and ticks."
+          schema:
+            type: string
+            enum: ['0', '1']
         - name: rubric
           in: query
           required: false
-          description: "0194. The rubric filter, as the page writes it: <metric key>:<levels>;<metric key>:<levels>, levels 1..4 joined by a dot (communication:3.4;technical_depth:4). Read as the page reads it: a malformed entry, an unknown level or a repeated key is dropped, never refused. Applies only when a job is applied and its agent has a rubric; a key the agent does not offer is dropped. A candidate matches when its rubric is the agent's own and, for every ticked metric, its rating is one of the ticked levels and was scored under the metric's current definition."
+          description: "0194. The rubric filter, as the page writes it: <metric key>:<levels>;<metric key>:<levels>, levels 1..4 joined by a dot (communication:3.4;technical_depth:4). Read as the page reads it: a malformed entry, an unknown level or a repeated key is dropped, never refused. Limits the page never reaches: at most 2,048 characters (a longer value is a 400) and the first 50 metric choices are kept (an agent has a handful of metrics). Applies only when a job is applied and its agent has a rubric; a key the agent does not offer is dropped. A candidate matches when its rubric is the agent's own and, for every ticked metric, its rating is one of the ticked levels and was scored under the metric's current definition."
           schema:
             type: string
             maxLength: 2048
@@ -4941,10 +4948,11 @@ paths:
                   phone_searchable:
                     type: boolean
                   rubric:
-                    allOf:
+                    oneOf:
                       - $ref: '#/components/schemas/CandidateListRubricGroup'
+                      - $ref: '#/components/schemas/CandidateListRubricGroupSkipped'
                     nullable: true
-                    description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
+                    description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. With rubric_group=0 it is {role_id, skipped: true} instead of the group (still null when there is no group). Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
                   search_capped:
                     type: boolean
                   facts_as_of:
@@ -5023,7 +5031,10 @@ paths:
                 rubric:
                   type: string
                   maxLength: 2048
-                  description: The rubric filter, as in the GET query string (0194).
+                  description: The rubric filter, as in the GET query string (0194); at most 2,048 characters, the first 50 metric choices kept (limits the page never reaches).
+                rubric_group:
+                  description: "0194. '0' or 0 skips the Rubric group; '1', 1 or absent computes it (as in the GET query string)."
+
                 sort:
                   type: string
                 dir:
@@ -5078,10 +5089,11 @@ paths:
                   phone_searchable:
                     type: boolean
                   rubric:
-                    allOf:
+                    oneOf:
                       - $ref: '#/components/schemas/CandidateListRubricGroup'
+                      - $ref: '#/components/schemas/CandidateListRubricGroupSkipped'
                     nullable: true
-                    description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
+                    description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. With rubric_group=0 it is {role_id, skipped: true} instead of the group (still null when there is no group). Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
                   search_capped:
                     type: boolean
                   facts_as_of:
@@ -5195,7 +5207,7 @@ paths:
         - name: rubric
           in: query
           required: false
-          description: "0194. The rubric filter, as the page writes it: <metric key>:<levels>;<metric key>:<levels>, levels 1..4 joined by a dot (communication:3.4;technical_depth:4). Read as the page reads it: a malformed entry, an unknown level or a repeated key is dropped, never refused. Applies only when a job is applied and its agent has a rubric; a key the agent does not offer is dropped. A candidate matches when its rubric is the agent's own and, for every ticked metric, its rating is one of the ticked levels and was scored under the metric's current definition."
+          description: "0194. The rubric filter, as the page writes it: <metric key>:<levels>;<metric key>:<levels>, levels 1..4 joined by a dot (communication:3.4;technical_depth:4). Read as the page reads it: a malformed entry, an unknown level or a repeated key is dropped, never refused. Limits the page never reaches: at most 2,048 characters (a longer value is a 400) and the first 50 metric choices are kept (an agent has a handful of metrics). Applies only when a job is applied and its agent has a rubric; a key the agent does not offer is dropped. A candidate matches when its rubric is the agent's own and, for every ticked metric, its rating is one of the ticked levels and was scored under the metric's current definition."
           schema:
             type: string
             maxLength: 2048
@@ -5333,7 +5345,7 @@ paths:
                 rubric:
                   type: string
                   maxLength: 2048
-                  description: The rubric filter, as in the GET query string (0194).
+                  description: The rubric filter, as in the GET query string (0194); at most 2,048 characters, the first 50 metric choices kept (limits the page never reaches).
                 sort:
                   type: string
                 dir:
@@ -15429,7 +15441,7 @@ components:
       type: object
       additionalProperties: false
       required: [role_id, rated_total, earlier_version, metrics]
-      description: "0194. The Rubric group: the applied job's agent and, over the scope (owner, role, job, job state), how its candidates are rated. Names, weights and the retired flag of each metric are the jobs answer's (CandidateAshbyJob.rubric_metrics); this carries only counts."
+      description: "0194. The Rubric group: the applied job's agent and, over the scope (owner, role, job, job state), how its candidates are rated. Names, weights and the retired flag of each metric are the jobs answer's (CandidateAshbyJob.rubric_metrics); this carries only counts. When the request said rubric_group=0 the answer is CandidateListRubricGroupSkipped instead."
       properties:
         role_id:
           type: string
@@ -15461,6 +15473,19 @@ components:
                 items:
                   type: integer
                   minimum: 0
+    CandidateListRubricGroupSkipped:
+      type: object
+      additionalProperties: false
+      required: [role_id, skipped]
+      description: "0194. The Rubric group when the request said rubric_group=0: the agent only; nothing of the group was computed. Never carries rated_total, earlier_version or metrics: keep the group from the last request that asked for it."
+      properties:
+        role_id:
+          type: string
+          format: uuid
+          description: The agent (the job mapping's role) whose rubric the group would count.
+        skipped:
+          type: boolean
+          enum: [true]
     CandidateAshbyJobList:
       type: object
       additionalProperties: false

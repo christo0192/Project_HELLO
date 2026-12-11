@@ -230,6 +230,29 @@ describe('the refresher fails a batch rather than storing a degraded fact', () =
     }
   });
 
+  it('a rubric read failing for ONE candidate: retried one by one, that one fails alone, the rest are computed', async () => {
+    const real = engine.rpc!;
+    const bad = '1b000000-0000-4000-8000-000000000090'; // candidate 9's latest assessment
+    engine.rpc = (name, args) => {
+      const asked = ((args as { p_assessment_ids?: string[] })?.p_assessment_ids ?? []);
+      return name === 'assessment_rubrics' && asked.includes(bad)
+        ? { data: null, error: { message: 'failed', details: '', hint: '', code: 'XX000' } }
+        : real(name, args);
+    };
+    try {
+      const result = await computeCandidateFacts(ids);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.failed).toEqual([{ id: fcid(9), reason: 'rubric_read' }]);
+      expect(result.rows.map((r) => r.candidate_id)).not.toContain(fcid(9));
+      expect(result.rows).toHaveLength(26);
+      // The others still carry their ratings: candidate 17's latest is unrated (null), as on the list.
+      expect(result.rows.find((r) => r.candidate_id === fcid(17))!.rubric).toBeNull();
+    } finally {
+      engine.rpc = real;
+    }
+  });
+
   it('answers candidates that no longer exist as missing', async () => {
     const gone = '0d000000-0000-4000-8000-000000009999';
     const result = await computeCandidateFacts([fcid(0), gone]);
@@ -261,6 +284,24 @@ describe('the complete comparison (compare-all) over every candidate', () => {
   const deps = (store: CandidateFactsStore) => ({
     client: engine.client as unknown as SupabaseClient, store, enrich: enrichCandidateListRows,
     candidateColumns: LIST_CANDIDATE_COLUMNS, sleep: async () => {},
+  });
+
+  it('a stored row of an older facts version with no ratings is pending, not a rubric mismatch (0194)', async () => {
+    const facts = await storedFacts(ids);
+    // Candidate 9 is rated; its stored row is of the version before the rubric was stored.
+    facts.set(fcid(9), { ...facts.get(fcid(9))!, rubric: null });
+    const store = storeOver(facts);
+    const older = { ...store, readFacts: async (w: readonly string[]) => {
+      const m = await store.readFacts(w);
+      const f = m.get(fcid(9));
+      if (f) m.set(fcid(9), { ...f, facts_version: factsVersion() - 2 });
+      return m;
+    } } as CandidateFactsStore;
+    const result = await compareAllCandidates(deps(older), { offset: 0, batchSize: 500, budgetMs: 60_000, pauseMs: 0 });
+    expect(result.tally).toMatchObject({ mismatched_rows: 0, mismatched_rows_pending_refresh: 1, fields: {} });
+    // Of the current version, the same row is a mismatch.
+    const current = await compareAllCandidates(deps(store), { offset: 0, batchSize: 500, budgetMs: 60_000, pauseMs: 0 });
+    expect(current.tally).toMatchObject({ mismatched_rows: 1, fields: { rubric: 1 } });
   });
 
   it('answers zero on a consistent read model, across batches', async () => {
