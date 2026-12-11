@@ -5382,9 +5382,9 @@ staff reads are then exactly as before this slice. Nothing here changes a status
   - `POST …/integrity/flags/:flagId/review` (interviewer and above, owner or admin):
     `{"decision":"no_concern|concern|unclear","note":"<0..1000 characters>"}`. Append-only; the latest
     wins. Audited `resource.create` with the decision only, never the note.
-  - While `R1_MEET_INTEGRITY` is off nothing of integrity is read: the read answers `attempts: []`
-    (the tab is hidden), the still and the review answer 404. Turning the switch back on shows the
-    stored rows again.
+  - While `R1_MEET_INTEGRITY` is off all three answer 404 before anything is read or audited (not even
+    the round or the access check; review 552 S2); the review page reads that as "no integrity data"
+    and hides the tab. Turning the switch back on shows the stored rows again.
 - **Admin rule settings**: a refused `PUT /api/admin/r1/settings` with `integrity_rules` names the path
   at fault in `field` (ruling R11), e.g. `integrity_rules.face_absent.thresholds.absent_s`.
 - **Alerts** (closed words only): `r1_watch_url_invalid` (`unset` | `invalid`),

@@ -11,6 +11,8 @@ import { describe, expect, it } from 'vitest';
 import { RecallError } from '../integrations/recall/errors.js';
 import { R1_MEET_VIDEO_PART_BYTES, runR1MeetVideoFetch, sweepR1MeetVideos } from '../lib/r1/recording/meet-video.js';
 import { withMeetVideo } from '../lib/r1/recording/summary.js';
+import { purgePrefix } from '../lib/r1/recording/erase.js';
+import { recordingPrefix } from '../lib/r1/recording/keys.js';
 import {
   R1_COMPOSE_MAX_POLLS,
   R1_COMPOSE_PART_URLS,
@@ -343,6 +345,32 @@ describe('another person on camera, default setting: a candidate-only composite'
     expect(w.r2.openUploadIds()).toEqual([]);
     expect(w.jobs[0]).toMatchObject({ status: 'failed', error: 'erased' });
     expect(w.watcher.captureDeletes).toEqual([null]);
+  });
+
+  it('review 552 N4: the erase pipeline mid-compose aborts the composite\'s upload (parts already sent), removes the stills, and the lane never stores after it', async () => {
+    const w = createCandidateLaneWorld({ integrity: 'on', postcall: 'off' });
+    multiPerson(w);
+    await runR1MeetVideoFetch(w.deps, SESSION);
+    expect(w.row.status).toBe('composing');
+    const uploadId = String(w.row.upload_id);
+    // The watcher has sent two parts of the composite, and one evidence still sits under integrity/.
+    w.r2.putPart(uploadId, 1, new Uint8Array(R1_MEET_VIDEO_PART_BYTES));
+    w.r2.putPart(uploadId, 2, new Uint8Array(1024));
+    const prefix = recordingPrefix(ROUND, SESSION);
+    w.r2.putObject(`${prefix}integrity/7f155000-0000-4000-8000-00f1a6000001-1.jpg`, new Uint8Array(10), 'image/jpeg');
+    // erase.ts step 3-4, and what the 0155 erase trigger does to the video row (deleted, upload_id cleared).
+    const purged = await purgePrefix(w.r2, prefix);
+    expect(purged.uploads).toBeGreaterThanOrEqual(1);
+    Object.assign(w.row, { status: 'deleted', upload_id: null, bucket: null, key: null });
+    expect(w.r2.openUploadIds()).toEqual([]);
+    expect(w.r2.objectKeys().filter((key) => key.startsWith(prefix))).toEqual([]);
+    // The watcher answers done afterwards: the lane neither completes nor copies anything.
+    w.watcher.composeScript.push('done');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).outcome).toBe('done');
+    expect(await w.r2.head(KEY)).toBeNull();
+    expect(w.r2.objectKeys().filter((key) => key.startsWith(prefix))).toEqual([]);
+    expect(w.row.status).toBe('deleted');
+    expect(w.download.urls).toEqual([]);
   });
 
   it('an erase that lands after the watcher finished: nothing is stored', async () => {
