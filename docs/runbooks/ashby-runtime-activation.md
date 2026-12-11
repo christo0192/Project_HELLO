@@ -775,9 +775,9 @@ phone-screen assessment only.
 **Thin evidence still gets its lean (owner decision 2026-11-05, M028).** A result
 graded `insufficient` that carries a raw verdict is tagged with that verdict, the
 same as any other. The evidence grade does not change the tag; only a missing verdict
-does. HELLO still shows the result as held for insufficient evidence with a re-screen
+does. HIKU still shows the result as held for insufficient evidence with a re-screen
 recommended, and its scorecard is still not written to Ashby. So on a thin call the
-Ashby tag shows Christy's lean, while the HELLO card says to re-screen.
+Ashby tag shows Christy's lean, while the HIKU card says to re-screen.
 - The tag follows the stored verdict only, never the evidence reason. A call graded
   `no_candidate_speech` normally stores no verdict: the scorer marks every metric
   insufficient, giving `human_review`, stored as NULL. So it gets no tag. If such a
@@ -1051,7 +1051,7 @@ another application of the same candidate, the tag moves and the card keeps its
 number.
 
 Cards written before the cut-over used 25-point score bands (below 25 is 1, 25-49
-is 2, 50-74 is 3, 75 and above is 4) and keep that number: HELLO cannot change or
+is 2, 50-74 is 3, 75 and above is 4) and keep that number: HIKU cannot change or
 delete Ashby feedback. On an older card a 3 can be a Borderline (50-64) or a Select
 (65-74), and a 2 a Reject (25-44) or a Borderline (45-49), so read a card's number
 against its date. A card that was still queued, or failed and was retried, at the
@@ -1059,7 +1059,7 @@ cut-over gets the new number, because the worker rebuilds the card when it runs.
 
 When no card is written:
 
-- **No verdict or no score.** HELLO sends no card rather than make one up. For a
+- **No verdict or no score.** HIKU sends no card rather than make one up. For a
   legacy v1 row this is `scorecard_invalid_recommendation` or
   `scorecard_invalid_overall`. At queueing the refusal leaves no operation and no
   log line (the completion observer ignores the enqueue result); in the worker it
@@ -1081,8 +1081,8 @@ When no card is written:
 
 #### Deploy check for the 1-4 options (D8 and D10)
 
-The guard and the only HELLO-side view of the options (`preview.overallOptions`)
-ship in the same deploy, and HELLO has never seen what Ashby's API returns for this
+The guard and the only HIKU-side view of the options (`preview.overallOptions`)
+ship in the same deploy, and HIKU has never seen what Ashby's API returns for this
 field. Reading the labels in the Ashby UI confirms the labels. It does not confirm
 that the API lists the values "1" to "4" with no extra option. If it does not, every
 v2 card fails with `overall_options_mismatch` from the deploy on. So:

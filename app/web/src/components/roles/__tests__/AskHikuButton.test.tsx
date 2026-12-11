@@ -33,7 +33,7 @@ vi.mock('../../../api', () => ({
   ApiError: class extends Error {},
 }));
 
-import { AskHelloButton } from '../AskHelloButton';
+import { AskHikuButton } from '../AskHikuButton';
 
 const DRAFT = {
   jd: 'A job description.',
@@ -62,11 +62,11 @@ function succeeded(over: Record<string, unknown> = {}) {
   return { ...running(), status: 'succeeded', draft: DRAFT, ...over };
 }
 
-function setup(props: Partial<React.ComponentProps<typeof AskHelloButton>> = {}) {
+function setup(props: Partial<React.ComponentProps<typeof AskHikuButton>> = {}) {
   const onDrafted = vi.fn();
   const onError = vi.fn();
   const view = render(
-    <AskHelloButton
+    <AskHikuButton
       jobRole="Sales Advisor"
       onDrafted={onDrafted}
       onError={onError}
@@ -80,7 +80,7 @@ function setup(props: Partial<React.ComponentProps<typeof AskHelloButton>> = {})
 // The SAME button in both states. Its label changes to "Asking Hiku…" while a
 // job runs, so a /Ask Hiku/ matcher would stop finding it at exactly the
 // moment the tests care most about what it is doing.
-const askHello = () => screen.getByRole('button', { name: /Ask(ing)? Hiku/ });
+const askHiku = () => screen.getByRole('button', { name: /Ask(ing)? Hiku/ });
 
 /** One poll interval, flushing whatever the tick awaited. */
 async function poll() {
@@ -89,7 +89,7 @@ async function poll() {
   });
 }
 
-describe('AskHelloButton', () => {
+describe('AskHikuButton', () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.clearAllMocks();
@@ -107,8 +107,8 @@ describe('AskHelloButton', () => {
     // `aria-disabled`, NOT `disabled`: a disabled button loses keyboard focus
     // the instant it is pressed, dropping the user to <body> exactly when
     // Cancel appears. The handler is what refuses.
-    expect(askHello()).toHaveAttribute('aria-disabled', 'true');
-    await act(async () => askHello().click());
+    expect(askHiku()).toHaveAttribute('aria-disabled', 'true');
+    await act(async () => askHiku().click());
     expect(mockApi.startRoleDraft).not.toHaveBeenCalled();
   });
 
@@ -120,7 +120,7 @@ describe('AskHelloButton', () => {
       succeeded({ job_role: 'Sales Advisr', repaired: ['q2'] }),
     );
     const { onDrafted } = setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() =>
       expect(onDrafted).toHaveBeenCalledWith(DRAFT, ['q2'], 'Sales Advisr'),
     );
@@ -133,7 +133,7 @@ describe('AskHelloButton', () => {
       running({ phase: 'drafting', attempt: 1, maxAttempts: 3 }),
     );
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
 
     const status = await screen.findByRole('status');
     await waitFor(() => expect(status.textContent).toContain('Writing the agent'));
@@ -154,7 +154,7 @@ describe('AskHelloButton', () => {
       running({ phase: 'repairing', attempt: 2, maxAttempts: 3, rejected: 1 }),
     );
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const status = await screen.findByRole('status');
     await waitFor(() => expect(status.textContent).toContain('Rephrasing 1 question the'));
   });
@@ -167,7 +167,7 @@ describe('AskHelloButton', () => {
       running({ phase: 'rereading', attempt: 2, maxAttempts: 3 }),
     );
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const status = await screen.findByRole('status');
     await waitFor(() => expect(status.textContent).toContain('unreadable'));
     expect(status.textContent).toContain('2 of 3');
@@ -179,9 +179,9 @@ describe('AskHelloButton', () => {
     // polite queue never draining and nothing else on the page audible.
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const status = await screen.findByRole('status');
-    const elapsed = document.querySelector('[data-ask-hello-elapsed]');
+    const elapsed = document.querySelector('[data-ask-hiku-elapsed]');
     expect(elapsed).not.toBeNull();
     expect(elapsed).toHaveAttribute('aria-hidden', 'true');
     expect(status.contains(elapsed)).toBe(false);
@@ -191,7 +191,7 @@ describe('AskHelloButton', () => {
     // Aborting a fetch would leave v4-pro running and billing for ten minutes.
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
 
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     await act(async () => cancel.click());
@@ -202,7 +202,7 @@ describe('AskHelloButton', () => {
     // The user's own doing is not an error to show them.
     mockApi.getRoleDraft.mockResolvedValue({ ...running(), status: 'cancelled' });
     const { onError, onDrafted } = setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument(),
     );
@@ -217,7 +217,7 @@ describe('AskHelloButton', () => {
       error_message: 'could not phrase them',
     });
     const { onError, onDrafted } = setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() => expect(onError).toHaveBeenCalledWith('could not phrase them'));
     // A refused draft must never half-fill the form.
     expect(onDrafted).not.toHaveBeenCalled();
@@ -229,7 +229,7 @@ describe('AskHelloButton', () => {
     mockApi.getRoleDraft.mockRejectedValueOnce(new Error('network'));
     mockApi.getRoleDraft.mockResolvedValue(succeeded());
     const { onError, onDrafted } = setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await poll();
     await waitFor(() => expect(onDrafted).toHaveBeenCalled());
     expect(onError).not.toHaveBeenCalled();
@@ -240,7 +240,7 @@ describe('AskHelloButton', () => {
     // requesting forever and then writes into a component that is gone.
     mockApi.getRoleDraft.mockResolvedValue(running());
     const { unmount } = setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() => expect(mockApi.getRoleDraft).toHaveBeenCalled());
     unmount();
     const after = mockApi.getRoleDraft.mock.calls.length;
@@ -253,7 +253,7 @@ describe('AskHelloButton', () => {
   it('ASKS BEFORE OVERWRITING work already in the form', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const { onDrafted } = setup({ wouldOverwrite: () => true });
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
 
     expect(confirm).toHaveBeenCalled();
     expect(mockApi.startRoleDraft).not.toHaveBeenCalled();
@@ -264,7 +264,7 @@ describe('AskHelloButton', () => {
   it('does not ask when there is nothing to lose', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     setup({ wouldOverwrite: () => false });
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() => expect(mockApi.startRoleDraft).toHaveBeenCalled());
     expect(confirm).not.toHaveBeenCalled();
     confirm.mockRestore();
@@ -274,19 +274,19 @@ describe('AskHelloButton', () => {
     // Each start burns up to three v4-pro calls; a double click would double it.
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
-    await act(async () => askHello().click());
-    await waitFor(() => expect(askHello()).toHaveAttribute('aria-disabled', 'true'));
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
+    await waitFor(() => expect(askHiku()).toHaveAttribute('aria-disabled', 'true'));
+    await act(async () => askHiku().click());
     expect(mockApi.startRoleDraft).toHaveBeenCalledTimes(1);
   });
 
   it('reports a start that never got off the ground', async () => {
     mockApi.startRoleDraft.mockRejectedValue(new Error('Hiku is not configured.'));
     const { onError } = setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() => expect(onError).toHaveBeenCalledWith('Hiku is not configured.'));
     // And the button comes back, rather than staying stuck at "Asking Hiku…".
-    expect(askHello()).not.toHaveAttribute('aria-disabled', 'true');
+    expect(askHiku()).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   it('PICKS UP A JOB THAT IS ALREADY RUNNING', async () => {
@@ -332,7 +332,7 @@ describe('AskHelloButton', () => {
     expect(onBusy.mock.calls[0][0]).toContain('blank');
     // Not adopted: no poll, and the button is still pressable.
     expect(mockApi.getRoleDraft).not.toHaveBeenCalled();
-    expect(askHello()).not.toHaveAttribute('aria-disabled', 'true');
+    expect(askHiku()).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   it('ADOPTS one for the SAME role', async () => {
@@ -367,9 +367,9 @@ describe('AskHelloButton', () => {
     mockApi.startRoleDraft.mockResolvedValue({ ...running(), created_at: fiveMinutesAgo });
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() => {
-      expect(document.querySelector('[data-ask-hello-elapsed]')?.textContent).toMatch(/5m/);
+      expect(document.querySelector('[data-ask-hiku-elapsed]')?.textContent).toMatch(/5m/);
     });
   });
 
@@ -384,7 +384,7 @@ describe('AskHelloButton', () => {
     setup();
 
     await waitFor(() => {
-      const el = document.querySelector('[data-ask-hello-elapsed]');
+      const el = document.querySelector('[data-ask-hiku-elapsed]');
       expect(el?.textContent).toMatch(/5m/);
     });
   });
@@ -394,7 +394,7 @@ describe('AskHelloButton', () => {
     setup();
     await waitFor(() => expect(mockApi.getActiveRoleDraft).toHaveBeenCalled());
     expect(mockApi.getRoleDraft).not.toHaveBeenCalled();
-    expect(askHello()).not.toHaveAttribute('aria-disabled', 'true');
+    expect(askHiku()).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   it('survives a resume lookup that FAILS', async () => {
@@ -403,7 +403,7 @@ describe('AskHelloButton', () => {
     const { onError } = setup();
     await waitFor(() => expect(mockApi.getActiveRoleDraft).toHaveBeenCalled());
     expect(onError).not.toHaveBeenCalled();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() => expect(mockApi.startRoleDraft).toHaveBeenCalled());
   });
 
@@ -414,7 +414,7 @@ describe('AskHelloButton', () => {
     mockApi.getRoleDraft.mockResolvedValue(running());
     mockApi.cancelRoleDraft.mockRejectedValue(new Error('offline'));
     const { onError } = setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     await act(async () => cancel.click());
     await waitFor(() =>
@@ -430,13 +430,13 @@ describe('AskHelloButton', () => {
     // and the suite stayed green.
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     cancel.focus();
     expect(document.activeElement).toBe(cancel);
 
     await act(async () => cancel.click());
-    await waitFor(() => expect(document.activeElement).toBe(askHello()));
+    await waitFor(() => expect(document.activeElement).toBe(askHiku()));
     expect(document.activeElement).not.toBe(document.body);
   });
 
@@ -447,7 +447,7 @@ describe('AskHelloButton', () => {
     // the next Tab restarts from the top of the page.
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     cancel.focus();
     expect(document.activeElement).toBe(cancel);
@@ -458,7 +458,7 @@ describe('AskHelloButton', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument(),
     );
-    expect(document.activeElement).toBe(askHello());
+    expect(document.activeElement).toBe(askHiku());
     expect(document.activeElement).not.toBe(document.body);
   });
 
@@ -468,7 +468,7 @@ describe('AskHelloButton', () => {
     // not be yanked back when a draft settles.
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await screen.findByRole('button', { name: 'Cancel' });
 
     const outside = document.createElement('input');
@@ -498,7 +498,7 @@ describe('AskHelloButton', () => {
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
 
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     await waitFor(() => expect(mockApi.getRoleDraft).toHaveBeenCalledWith('started-here'));
 
     await act(async () => {
@@ -526,7 +526,7 @@ describe('AskHelloButton', () => {
     mockApi.getRoleDraft.mockResolvedValue(succeeded());
     const { onDrafted } = setup();
 
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     await act(async () => cancel.click());
 
@@ -558,7 +558,7 @@ describe('AskHelloButton', () => {
     );
     const { onDrafted } = setup();
 
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     // Let the interval fire again so a SECOND poll is outstanding.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000);
@@ -591,12 +591,12 @@ describe('AskHelloButton', () => {
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup();
 
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     await act(async () => cancel.click());
 
     // The operator tries again while the first request is still out.
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     // ...and only now does the first one land.
     await act(async () => {
       releaseFirst({ ...running(), id: 'first' });
@@ -633,7 +633,7 @@ describe('AskHelloButton', () => {
     mockApi.getRoleDraft.mockResolvedValue(running());
     setup({ jobRole: 'Sales Advisor' });
 
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     // The resume lands mid-start: now a job id exists AND a start is out.
     await act(async () => {
       releaseResume({ active: { ...running(), id: 'adopted', job_role: 'Sales Advisor' } });
@@ -669,7 +669,7 @@ describe('AskHelloButton', () => {
     );
     const { onError } = setup();
 
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     await act(async () => cancel.click());
     await act(async () => {
@@ -689,7 +689,7 @@ describe('AskHelloButton', () => {
     mockApi.cancelRoleDraft.mockRejectedValue(new Error('offline'));
     const { onError } = setup();
 
-    await act(async () => askHello().click());
+    await act(async () => askHiku().click());
     const cancel = await screen.findByRole('button', { name: 'Cancel' });
     await act(async () => cancel.click());
     await act(async () => {

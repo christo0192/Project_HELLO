@@ -1,6 +1,6 @@
 # Phone scheduling runbook
 
-This runbook covers the internal Project HELLO phone schedule. It does not send
+This runbook covers the internal Project HIKU phone schedule. It does not send
 notifications, synchronize an external calendar, or place a call directly.
 Every dial remains owned by the LiveKit phone worker and enters through
 `admit_phone_attempt`.

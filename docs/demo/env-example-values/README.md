@@ -25,7 +25,7 @@ generate them safely.
 
 ## Environment Variables Schema
 
-The following environment variables are used across Project HELLO components.
+The following environment variables are used across Project HIKU components.
 All secret values shown are **placeholders** — replace with real values in
 local `.env` files (which are gitignored).
 

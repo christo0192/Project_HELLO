@@ -1,6 +1,6 @@
-# HELLO Dashboard — Integration Runbook
+# HIKU Dashboard — Integration Runbook
 
-Scope: the integrated HELLO premium web dashboard — routes, navigation,
+Scope: the integrated HIKU premium web dashboard — routes, navigation,
 theme system, responsive shell, lazy chunks, accessibility and verification.
 This runbook is **truthful**: it documents what the app actually does, the
 intentional boundaries, and exactly how it was verified (including the
@@ -48,7 +48,7 @@ paper tab with a 3:1 edge + `aria-current="page"`.
 
 ## 3. Theme
 
-One light theme: Logsheet (`docs/design/hello-glass-design-system.md`). Tokens
+One light theme: Logsheet (`docs/design/hiku-glass-design-system.md`). Tokens
 live in `index.css`; every semantic name maps onto them. Dark mode was retired
 on 2026-11-05: production never rendered it. The exported candidate report is
 the exception, because a reader opens it under their own system theme.
@@ -72,7 +72,7 @@ the exception, because a reader opens it under their own system theme.
   (byte-identical to the SIP-dashboard source, md5
   `b3440bdbd91a65946c05928ba7f74e8a`) on its own **white plate**; the logo is
   never CSS-inverted.
-- Wordmark: **HELLO** + "Talent Workspace & Mission Control" tagline.
+- Wordmark: **HIKU** + "Talent Workspace & Mission Control" tagline.
 
 ## 6. Chunking / bundle
 

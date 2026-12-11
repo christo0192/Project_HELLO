@@ -10,7 +10,7 @@
 ## 1. What it does
 
 The `ashby-progress` loop (`app/api/src/integrations/ashby/progress-worker.ts`, registered in
-`runtime-workers.ts`) keeps, for every Ashby application HELLO imported, its Ashby status, current
+`runtime-workers.ts`) keeps, for every Ashby application HIKU imported, its Ashby status, current
 stage, archive reason and full stage history. The business-impact page (S5, S6) counts from these.
 
 Each pass:
@@ -65,7 +65,7 @@ never seeded, claimed, marked or counted when:
   leaves an already-ended link's state alone, then deletes the candidate, which nulls
   `candidate_id` and deletes the erasure request with it. So "ended, no candidate" is the only trace
   an erasure leaves on such a link. An import cancelled before it ever became a candidate drops
-  out too; HELLO had stopped work on it anyway;
+  out too; HIKU had stopped work on it anyway;
 - its candidate has a pending, in-progress or fulfilled restriction or erasure request.
 
 Progress rows such a link already had stay as they were (opaque ids and stage times, nothing
@@ -75,7 +75,7 @@ personal) and are not read again.
 timestamps. No name, email, phone, resume, custom field, hiring team, offer or Ashby staff id. Each
 field is copied off the payload by name and validated; `moved_by_person` replaces the actor id.
 
-**Webhook nudge (M031 S4).** A `candidateStageChange` webhook for an application HELLO imported
+**Webhook nudge (M031 S4).** A `candidateStageChange` webhook for an application HIKU imported
 marks its progress row due now, so the next pass (an idle loop ticks every 30 to 60 s) reads it
 instead of waiting for the cadence (6 h for a recently moved application). `integrations/ashby/progress-nudge.ts`, called by
 the signal worker (`processAshbySignal`), through `nudge_ashby_application_progress` (0141):
@@ -86,11 +86,11 @@ the signal worker (`processAshbySignal`), through `nudge_ashby_application_progr
   the pre-filter skips is still nudged. A signal reconciliation re-drives (only ever for an
   application sitting in a mapped Christy stage) is nudged too; an admin's explicit backlog import
   is not (it is an import run, not a stage move).
-- **Cost.** One database call and no Ashby call: the link on its unique key (an application HELLO
+- **Cost.** One database call and no Ashby call: the link on its unique key (an application HIKU
   never imported, the usual case, answers `not_imported` after one index probe), then the
   coverage rule (`ashby_progress_covered_links()`, the same one the worker uses) for a link that
   exists, then one write. Measured on Postgres 17 with 20,000 links: about 0.3 ms for an
-  application HELLO never imported, about 9 ms for one it did.
+  application HIKU never imported, about 9 ms for one it did.
 - **What it writes.** `ashby_application_progress` only. A missing row is created due now, as the
   claim seeds one (`created`); a row due later is moved to now (`marked`); a row already due is left
   alone (`already_due`). `next_check_at` only ever moves earlier, and nothing else on the row
@@ -138,7 +138,7 @@ Every failure is stored on its row as `check_error_code` and counted on `GET ...
 
 | Code | Means | Retried | Do |
 |---|---|---|---|
-| `missing_endpoint_permission` | Ashby named it, on HTTP 403 or HTTP 200 `success: false` (the S1 access check's rule). | daily | Ask the Ashby admin to tick Candidates read on HELLO's key. Run `GET .../access-check`. |
+| `missing_endpoint_permission` | Ashby named it, on HTTP 403 or HTTP 200 `success: false` (the S1 access check's rule). | daily | Ask the Ashby admin to tick Candidates read on HIKU's key. Run `GET .../access-check`. |
 | `forbidden` / `unauthorized` | A 403 without that code: the key itself was refused. | daily | Replace the `ASHBY_API_KEY` secret. |
 | `rate_limited` | A 429 the client could not wait out inside the pass. The rest of the batch is handed back for 5 minutes and the pass ends. | 15 min | Nothing; lower the pace (`ASHBY_PROGRESS_MIN_CALL_INTERVAL_MS`) if it persists. |
 | `application_not_found` | `application.info` answered 404 (or `success: false` naming it): Ashby no longer has it. The row is never due again. | never; a backfill reads it once more | Nothing. |
@@ -146,7 +146,7 @@ Every failure is stored on its row as `check_error_code` and counted on `GET ...
 | `malformed_response` | A payload or history row without an id, stage or time, or a broken cursor. | 15 min doubling | Check Ashby's changelog; nothing is written. |
 | `timeout` | A call that did not answer inside its own budget (20 s), or a row whose own slow reads ran the pass out after it began with more than one call budget left. | 15 min doubling, to a day | Nothing unless it persists; a growing count means Ashby is slow for those applications. |
 | `server_error`, `network`, ... | The access check's coarse codes. | 15 min doubling, to a day | Nothing unless it persists. |
-| `record_error`, `record_refused`, `internal_error` | HELLO's own write or read failed. Backed off like the above. | 15 min doubling | Check Supabase. |
+| `record_error`, `record_refused`, `internal_error` | HIKU's own write or read failed. Backed off like the above. | 15 min doubling | Check Supabase. |
 | `lease_lost` | Counted on the run only: a backfill or a webhook nudge re-marked the row while it was read. Nothing written; it is read again soon. | at once | Nothing. |
 
 A row the pass never started, or one the **pass's** deadline cut short after it began with no more

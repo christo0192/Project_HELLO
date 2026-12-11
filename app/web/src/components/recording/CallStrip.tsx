@@ -1,7 +1,7 @@
 /**
  * CallStrip: a call drawn to its own scale, under the player. Logsheet's signature.
  *
- * What each mark means, and nothing else (docs/design/hello-glass-design-system.md):
+ * What each mark means, and nothing else (docs/design/hiku-glass-design-system.md):
  *   - the candidate's turns are grease-pencil orange, the AI voices warm grey, in a row each;
  *   - a turn is a TICK at its start. A talk BAR needs a stored end time: drawing start-to-next-start
  *     would show every silence as talk, so a turn with no end stays a tick;

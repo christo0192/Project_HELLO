@@ -837,10 +837,10 @@ describe('shell and accessibility', () => {
 
   it('gives every filled button a transparent border, the edge forced colours can paint', () => {
     for (const rel of [
-      'src/components/roles/AskHelloButton.tsx',
-      'src/components/mission-control/MetricAskHello.tsx',
+      'src/components/roles/AskHikuButton.tsx',
+      'src/components/mission-control/MetricAskHiku.tsx',
     ]) {
-      expect(read(rel), rel).toMatch(/`ask-hello [^`]*border border-transparent/);
+      expect(read(rel), rel).toMatch(/`ask-hiku [^`]*border border-transparent/);
     }
     for (const [rel, selector] of [
       ['src/styles/candidate-experience.css', '.candidate-primary-cta'],

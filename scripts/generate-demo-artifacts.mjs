@@ -38,10 +38,10 @@ function generateHelloHTML() {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Synthetic Demo — HELLO Screening Bot</title>
+<title>Synthetic Demo — HIKU Screening Bot</title>
 </head>
 <body>
-<h1>Synthetic Demo — HELLO Screening Bot</h1>
+<h1>Synthetic Demo — HIKU Screening Bot</h1>
 <p class="badge">is_synthetic</p>
 <p class="meta">ID: demo-html-v1-${TIMESTAMP.slice(0, 10)}</p>
 <p>Safe synthetic replacement. No real candidate data.</p>
@@ -52,7 +52,7 @@ function generateHelloHTML() {
 }
 
 function generateHelloMD() {
-  return `# Synthetic Demo — HELLO Screening Bot
+  return `# Synthetic Demo — HIKU Screening Bot
 
 > **is_synthetic** — ID: demo-md-v1-${TIMESTAMP.slice(0, 10)}
 > Generated: ${TIMESTAMP}

@@ -38,7 +38,7 @@ const mockApi = {
   listRoles: vi.fn(),
   createRole: vi.fn(),
   updateRole: vi.fn(),
-  // The EDIT path mounts RoleScorecardEditor and AskHelloButton, which call
+  // The EDIT path mounts RoleScorecardEditor and AskHikuButton, which call
   // these on mount. A partial adapter here does not fail loudly — it throws
   // inside an effect, which React escalates into unmounting the page, and an
   // absent method reads as "this feature is off" rather than as a broken
@@ -281,10 +281,10 @@ describe('RolesPage', () => {
     // refuses; the price is that keyboard users tab THROUGH it, which is the
     // correct trade and is asserted here so nobody "fixes" it back.
     await user.tab();
-    const askHello = screen.getByRole('button', { name: /Ask Hiku/ });
-    expect(document.activeElement).toBe(askHello);
-    expect(askHello).toHaveAttribute('aria-disabled', 'true');
-    expect(askHello).not.toBeDisabled();
+    const askHiku = screen.getByRole('button', { name: /Ask Hiku/ });
+    expect(document.activeElement).toBe(askHiku);
+    expect(askHiku).toHaveAttribute('aria-disabled', 'true');
+    expect(askHiku).not.toBeDisabled();
 
     // Tab to Job description
     await user.tab();
@@ -2109,7 +2109,7 @@ describe('Unsaved scorecard edits', () => {
 
   it('keeps every Rephrase quiet, so Save is the one filled action', () => {
     const source = readFileSync(resolve(__dirname, 'RolesPage.tsx'), 'utf8');
-    expect(source).not.toMatch(/ask-hello/);
+    expect(source).not.toMatch(/ask-hiku/);
   });
 });
 

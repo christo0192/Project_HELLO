@@ -6,7 +6,7 @@ when the question is saved, so edits and new questions keep the precision."
 ## What it does
 
 - **API (`QUESTION_PARTS_AUTO`, default `off`).** When a role is created or its
-  template saved (this includes Save of an Ask Hello draft), when a candidate's
+  template saved (this includes Save of an Ask Hiku draft), when a candidate's
   own question set is written, and once per API start (every active role and the
   default plan), a background job splits every NEW question text into 1 to 4
   parts with one DeepSeek request per batch of up to 20 texts (scoring model,

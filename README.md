@@ -1,6 +1,6 @@
-# Project HELLO
+# Project HIKU
 
-Project HELLO is a browser-first AI voice-screening prototype for structured HR
+Project HIKU is a browser-first AI voice-screening prototype for structured HR
 interviews. The current implementation connects a React dashboard, a Node API,
 a LiveKit voice worker, and Supabase persistence.
 
