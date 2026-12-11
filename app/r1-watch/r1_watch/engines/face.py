@@ -188,12 +188,37 @@ def import_mediapipe() -> Any:
     return mp
 
 
+def load_mediapipe_tasks() -> tuple[Any, Any, Any]:
+    """(mp, BaseOptions, vision), or RuntimeError("face_system_library_missing").
+
+    On Linux MediaPipe loads ``libmediapipe.so`` with ctypes, which links ``libGLESv2.so.2`` and
+    ``libEGL.so.1`` (Dockerfile runtime stage: libgles2, libegl1) even though the graphs run on the
+    CPU. A missing system library raises OSError; it becomes a closed word, so the engine-load log
+    says what is wrong instead of a bare ``oserror`` (the library name is in the test, not the log).
+    """
+    try:
+        mp = import_mediapipe()
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        # the shared library is loaded lazily on first use in some releases: load it now
+        from mediapipe.tasks.python.core import mediapipe_c_bindings
+
+        mediapipe_c_bindings.load_raw_library()
+    except OSError as exc:
+        raise RuntimeError("face_system_library_missing") from exc
+    return mp, BaseOptions, vision
+
+
+def cpu_base_options(base_options_cls: Any, model_path: str) -> Any:
+    """Model options pinned to the CPU delegate: the watcher has no display and no GPU."""
+    return base_options_cls(model_asset_path=model_path, delegate=base_options_cls.Delegate.CPU)
+
+
 class MediaPipeFaceAnalyser:
     """One detector + one landmarker. Not thread-safe: the pool gives it to one thread at a time."""
 
     def __init__(self, model_dir: str) -> None:
-        mp = import_mediapipe()
-        from mediapipe.tasks.python import BaseOptions, vision
+        mp, BaseOptions, vision = load_mediapipe_tasks()
 
         detector_path = os.path.join(model_dir, "blaze_face_short_range.tflite")
         landmarker_path = os.path.join(model_dir, "face_landmarker.task")
@@ -203,14 +228,14 @@ class MediaPipeFaceAnalyser:
         self._mp = mp
         self._detector = vision.FaceDetector.create_from_options(
             vision.FaceDetectorOptions(
-                base_options=BaseOptions(model_asset_path=detector_path),
+                base_options=cpu_base_options(BaseOptions, detector_path),
                 running_mode=vision.RunningMode.IMAGE,
                 min_detection_confidence=DETECTOR_MIN_CONF,
             )
         )
         self._landmarker = vision.FaceLandmarker.create_from_options(
             vision.FaceLandmarkerOptions(
-                base_options=BaseOptions(model_asset_path=landmarker_path),
+                base_options=cpu_base_options(BaseOptions, landmarker_path),
                 running_mode=vision.RunningMode.IMAGE,
                 num_faces=NUM_FACES,
                 min_face_detection_confidence=PRESENCE_CONF,

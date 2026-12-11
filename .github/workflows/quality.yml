@@ -603,9 +603,12 @@ jobs:
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-${{ runner.arch }}-r1-watch-pip-${{ hashFiles('app/r1-watch/requirements*.txt') }}
-      # No PortAudio, exactly like the image: the watcher must load MediaPipe without an audio device.
-      - name: Install watcher system libraries (OpenCV for MediaPipe)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+      # Exactly the image's runtime libraries (Dockerfile, runtime stage): libgl1 + libglib2.0-0 for
+      # OpenCV, libgles2 + libegl1 because MediaPipe's libmediapipe.so links libGLESv2.so.2 and
+      # libEGL.so.1 at load time (it still runs on the CPU delegate). No PortAudio: the watcher must
+      # load MediaPipe without an audio device. tests/test_system_libraries.py names any missing one.
+      - name: Install watcher system libraries (OpenCV and MediaPipe)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgles2 libegl1
       - name: Install watcher dependencies (fully pinned)
         run: python -m venv /tmp/r1-watch-venv && /tmp/r1-watch-venv/bin/pip install -r app/r1-watch/requirements-test.txt
       - name: Fetch watcher models (pinned URLs, sha256 checked)

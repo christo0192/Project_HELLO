@@ -12,9 +12,16 @@
 #  - Build argument R1_WATCH_VOICE_EXPORTS (default "ecapa,redimnet2") lists the speaker models to
 #    export; the watcher loads only the one R1_WATCH_VOICE_ENGINE names (default ecapa).
 #  - Runtime: non-root (uid/gid 1000), only the service package, the venv and the models.
-#  - libgl1 + libglib2.0-0: OpenCV, which MediaPipe imports. Nothing else is added. No PortAudio:
-#    the watcher never opens an audio device, and r1_watch.engines.face.import_mediapipe keeps
-#    MediaPipe's microphone helper (the sounddevice package) from being imported at all.
+#  - Runtime system libraries, each needed, nothing else added (CI installs the same list):
+#      libgl1        libGL.so.1, which OpenCV (imported by MediaPipe) links;
+#      libglib2.0-0  libglib/libgthread, which OpenCV links;
+#      libgles2      libGLESv2.so.2, which MediaPipe's libmediapipe.so links at load time;
+#      libegl1       libEGL.so.1, likewise linked by libmediapipe.so.
+#    The GLES/EGL pair only has to resolve at load: both MediaPipe graphs run on the CPU delegate
+#    (no display, no GPU). tests/test_system_libraries.py fails naming any library that does not
+#    resolve. No PortAudio: the watcher never opens an audio device, and
+#    r1_watch.engines.face.import_mediapipe keeps MediaPipe's microphone helper (the sounddevice
+#    package) from being imported at all.
 #  - No secret is baked: every secret arrives as a Fly secret at run time; the process refuses to
 #    start (exit 78) when one is missing.
 
@@ -56,7 +63,7 @@ ENV PATH=/opt/venv/bin:$PATH \
     R1_WATCH_BUILD=${R1_WATCH_BUILD}
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgles2 libegl1 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 watch \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/watch watch

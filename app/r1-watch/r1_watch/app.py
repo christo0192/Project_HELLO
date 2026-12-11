@@ -28,6 +28,7 @@ ENGINE_LOAD_ATTEMPTS = 3
 KNOWN_LOAD_ERRORS = (
     "vad_model_missing",
     "face_model_missing",
+    "face_system_library_missing",
     "vad_model_unexpected_inputs",
     "face_id_model_missing",
     "face_id_model_unexpected_inputs",
