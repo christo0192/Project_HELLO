@@ -293,7 +293,7 @@ Every value is a number, a boolean or a closed word. Names never change once shi
 
 | Rule | Names |
 |---|---|
-| every episode closed at the call's end | `duration_s`, `ended_by` = `call_end` |
+| every episode still open when its socket closes (task B4, M7) | `duration_s`, `ended_by` = `call_end` (Recall closed the stream normally: the call ended), `socket_lost` (any other close), `superseded` (a newer socket of the booking took over, on this machine or the other), `shutdown` (this machine stopped); also `reclassified` (another-voice episode of an id that turned out to be a possible rejoin) and `not_candidate` (the bot's own tile, taken back) |
 | `face_absent` | `absent_ratio`, `frame_coverage`, `window_s`, `duration_s`, `ended_by` (`face_back`, `camera_off`, `call_end`) |
 | `faces_multiple` | `faces_max`, `hits`, `window`, `duration_s`, `ended_by` (`single_face`, `camera_off`, `call_end`) |
 | `still_face_in_view` | `still_s`, `presence`, `height_ratio`, `duration_s`, `ended_by` (`face_gone`, `call_end`) |
@@ -324,6 +324,19 @@ The B3 proposals were accepted as contracts v1.5 R19 to R25 and are built (task 
 - R23: `GET /v1/capture/<booking_id>`, every field in every answer.
 - R24: health `vlm_calls`, `vlm_fallbacks`, `vlm_tokens_in` (live: always 0 calls, the vision AI
   is not called live; fallbacks = rules set to a vision-AI engine that ran purpose-built).
+- R25: the `measured` table above is the reference.
+
+PROPOSED by task B4 (built behind a seam that works today without them):
+- M7a (3.1 bind, API side only): when a bind with `new_socket: true` raises the epoch, the API ends
+  every still-open LIVE flag of an older epoch of that booking itself (`ended_at` = the bind time,
+  `measured.ended_by = "superseded"`). The old socket's own `/flags/end` carries its old epoch and is
+  refused by the fence (409 `stale_epoch`), and a machine that died sends nothing, so without this
+  those rows stay open. No watcher change needed.
+- M7b (3.1 bind answer): optional `rule_counts` `{"<rule_id>": <live flags stored for this booking,
+  all epochs>}`, so the per-rule cap of 50 counts the booking's earlier sockets. The watcher reads it
+  when present (unknown rule ids and bad values skipped) and starts at 0 without it (today).
+- M7c (3.3 `measured`): the closed words of `ended_by` listed in the table above (`socket_lost`,
+  `superseded`, `shutdown`, `reclassified`, `not_candidate` beside `call_end`).
 
 ## Routes (contracts section 4)
 

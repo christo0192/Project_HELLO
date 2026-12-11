@@ -120,6 +120,7 @@ class FakeApi:
         self.after_checks: list[dict[str, Any]] = []
         #: answer bind like an API that does not know the proposal yet (no field at all)
         self.bind_without_interventions = False
+        self.bind_rule_counts = False
         #: a fixed flag8 per rule id (so a test can name a spoken line before the flag exists)
         self.flag8_for_rule: dict[str, str] = {}
         self.unknown_field_errors = 0
@@ -172,6 +173,12 @@ class FakeApi:
         body = self._bind_core(booking)
         if not self.bind_without_interventions:
             body["interventions"] = list(self.interventions.get(booking, []))
+        if self.bind_rule_counts:  # PROPOSED (B4 report, M7): live flags stored per rule
+            counts: dict[str, int] = {}
+            for flag in self.flags.values():
+                if flag["booking_id"] == booking and flag["origin"] == "live":
+                    counts[flag["rule_id"]] = counts.get(flag["rule_id"], 0) + 1
+            body["rule_counts"] = counts
         return body
 
     def _bind_core(self, booking: str) -> dict[str, Any]:

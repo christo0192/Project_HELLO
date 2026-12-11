@@ -192,7 +192,9 @@ class CallPipeline:
         self._interviewer: AudioFeeder | None = None
         self._interviewer_last_run_end: int | None = None
         self.media_now: int | None = None
-        self._episodes: dict[str, int] = {}
+        # M7: the per-rule cap counts the booking's earlier sockets too when the API says how many
+        # flags it already holds (PROPOSED bind ``rule_counts``); without it each socket starts at 0
+        self._episodes: dict[str, int] = dict(bind.rule_counts)
         self._capped: set[str] = set()
         self._unclear: Episode | None = None
         # health counters

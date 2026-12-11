@@ -354,6 +354,18 @@ class SpokenIntervention:
 MAX_INTERVENTIONS = 16
 
 
+def parse_rule_counts(raw: object) -> tuple[tuple[str, int], ...]:
+    """The proposed optional ``rule_counts`` object of a bind answer (M7): known rule ids to a
+    non-negative count; anything else is skipped (never an error: the field is optional)."""
+    if not isinstance(raw, dict):
+        return ()
+    out: list[tuple[str, int]] = []
+    for rule_id, n in raw.items():
+        if rule_id in RULE_IDS and isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 1_000_000:
+            out.append((rule_id, n))
+    return tuple(sorted(out))
+
+
 def parse_interventions(raw: object) -> tuple[SpokenIntervention, ...]:
     """The proposed optional ``interventions`` list of a bind answer; bad rows are skipped."""
     if not isinstance(raw, list):
@@ -389,6 +401,9 @@ class BindInfo:
     #: PROPOSED contract addition (B2 report): spoken interventions of the booking's session, so the
     #: watcher learns when Lexy said a line. Empty when the API does not send the field.
     interventions: tuple[SpokenIntervention, ...] = ()
+    #: PROPOSED contract addition (B4 report, M7): live flags already stored for this booking per
+    #: rule (all epochs), so the per-rule cap of a call survives a reconnect. Empty when absent.
+    rule_counts: tuple[tuple[str, int], ...] = ()
 
 
 class BindParseError(ValueError):
@@ -468,4 +483,5 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         rules=effective_rules(body.get("rules")),
         candidate_map=tuple(rows),
         interventions=parse_interventions(body.get("interventions")),
+        rule_counts=parse_rule_counts(body.get("rule_counts")),
     )

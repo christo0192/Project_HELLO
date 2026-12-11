@@ -482,7 +482,7 @@ class Watcher:
                 await ws.close()
             if entry.close_reason == "superseded":
                 status = "lost"
-            await session.finish(status)
+            await session.finish(status, ended_by_word(status, entry.close_reason))
             self.log.info(
                 "r1_watch_ended" if status == "ended" else "r1_watch_lost",
                 reason=entry.close_reason or ("peer_closed" if status == "ended" else "socket_closed"),
@@ -597,6 +597,21 @@ class Watcher:
             await asyncio.sleep(0.5)
         self.exit_reason = self.exit_reason or "shutdown"
         self.exit_event.set()
+
+
+def ended_by_word(status: str, close_reason: str | None) -> str:
+    """``measured.ended_by`` for the episodes still open when a socket closes (task B4, M7).
+
+    ``call_end`` only when Recall closed the socket normally (the call ended); ``superseded`` when a
+    newer socket of the booking took over (on this machine, or on the other one: ``stale_epoch``);
+    ``shutdown`` when this machine stops; ``socket_lost`` for every other close."""
+    if status == "ended":
+        return "call_end"
+    if close_reason in ("superseded", "stale_epoch"):
+        return "superseded"
+    if close_reason == "shutdown":
+        return "shutdown"
+    return "socket_lost"
 
 
 def _route_word(path: str) -> str:

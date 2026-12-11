@@ -270,3 +270,104 @@ def test_m5_a_takeover_row_counts_one_connection() -> None:
             await a.close()
 
     run_plain(body())
+
+
+# ── M7: a socket that closes for another reason than the call's end ───────────
+
+
+def test_m7_ended_by_word_unit() -> None:
+    from r1_watch.server import ended_by_word
+
+    assert ended_by_word("ended", None) == "call_end"
+    assert ended_by_word("lost", None) == "socket_lost"
+    assert ended_by_word("lost", "superseded") == "superseded"
+    assert ended_by_word("lost", "stale_epoch") == "superseded"
+    assert ended_by_word("lost", "shutdown") == "shutdown"
+    assert ended_by_word("lost", "bot_mismatch") == "socket_lost"
+
+
+async def _open_absence(w: Any, url: str) -> aiohttp.ClientWebSocketResponse:
+    """A socket whose call has a face absence still open (the candidate never comes back)."""
+    from fake_recall import synthetic_call
+
+    assert w.http is not None
+    ws = await w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET))
+    t0 = int(time.time() * 1000)
+    for msg in list(synthetic_call(BOT, t0, seconds=40, absent=(20, 60)))[:-1]:  # no leave
+        await _send(ws, msg)
+    await until(lambda: any(f["rule_id"] == "face_absent" for f in w.api.flags.values()), timeout=15)
+    return ws
+
+
+def _ended_by(w: Any) -> list[str]:
+    return [e["measured"]["ended_by"] for e in w.api.ends]
+
+
+def test_m7_open_episodes_end_with_the_reason_the_socket_closed() -> None:
+    async def normal() -> None:
+        async with world() as w:
+            _watcher, url, _log = await w.add_watcher()
+            ws = await _open_absence(w, url)
+            await ws.close()  # 1000: Recall ends the stream when the call ends
+            await until(lambda: len(w.api.ends) == 1, timeout=15)
+            assert _ended_by(w) == ["call_end"]
+
+    async def lost() -> None:
+        async with world() as w:
+            _watcher, url, _log = await w.add_watcher()
+            ws = await _open_absence(w, url)
+            await ws.close(code=4000)  # anything but a normal close: the socket was lost
+            await until(lambda: len(w.api.ends) == 1, timeout=15)
+            assert _ended_by(w) == ["socket_lost"]
+
+    async def superseded() -> None:
+        async with world() as w:
+            _watcher, url, _log = await w.add_watcher()
+            first = await _open_absence(w, url)
+            assert w.http is not None
+            second = await w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET))
+            # the old socket's end is sent with its own epoch, which the fence then refuses (409
+            # stale_epoch): the API must end older epochs' open flags itself (B4 report proposal)
+            tried = lambda: [b for p, b in w.api.requests if p == "/flags/end"]  # noqa: E731
+            await until(lambda: len(tried()) == 1, timeout=15)
+            assert tried()[0]["measured"]["ended_by"] == "superseded" and tried()[0]["epoch"] == 1
+            assert w.api.ends == []
+            await second.close()
+            await first.close()
+
+    async def shutdown() -> None:
+        async with world() as w:
+            watcher, url, _log = await w.add_watcher()
+            await _open_absence(w, url)
+            await watcher.shutdown()
+            await until(lambda: len(w.api.ends) == 1, timeout=15)
+            assert _ended_by(w) == ["shutdown"]
+
+    for case in (normal, lost, superseded, shutdown):
+        run_plain(case())
+
+
+def test_m7_the_per_rule_cap_counts_earlier_sockets_when_the_api_says_so() -> None:
+    from dataclasses import replace as dc_replace
+
+    from fake_recall import synthetic_call as call
+    from identity_helpers import build
+
+    from r1_watch.contracts import parse_rule_counts
+    from r1_watch.pipeline import MAX_EPISODES_PER_RULE
+
+    assert parse_rule_counts({"face_absent": 50, "nope": 3, "faces_multiple": -1, "head_turned_while_speaking": True}) == (
+        ("face_absent", 50),
+    )
+    assert parse_rule_counts(None) == () and parse_rule_counts([1]) == ()
+    for counts, expect in (((), 1), ((("face_absent", MAX_EPISODES_PER_RULE),), 0)):
+        _pipe, _outs, bind = build()
+        pipe2, outs2, _ = build(dc_replace(bind, rule_counts=counts))
+        msgs = list(call(bind.recall_bot_id, 1_765_000_000_000, seconds=60, absent=(20, 32), candidate=101))
+        for m in msgs:
+            pipe2.handle(m, (pipe2.media_now or 1_765_000_000_000) + 300)
+            if pipe2.media_now is not None:
+                pipe2.tick(pipe2.media_now + 300)
+        pipe2.finish()
+        starts = [o for o in outs2 if getattr(o, "kind", None) in ("start", "complete") and o.episode.rule_id == "face_absent"]
+        assert len(starts) == expect, (counts, len(starts))

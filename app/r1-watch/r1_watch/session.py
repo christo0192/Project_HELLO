@@ -166,6 +166,7 @@ class LiveSession:
         self.status = "bound"
         self.stale = False
         self.backpressure_drops = 0
+        self._ended_by = "call_end"
         #: messages past the soft bound the scan could not classify (parsed instead; expected 0)
         self.slow_classify = 0
         self.messages = 0
@@ -182,12 +183,14 @@ class LiveSession:
         self._tasks.append(self._loop.create_task(self._rebind_loop()))
         self.add_interventions(self._feed.extract(self.bind))
 
-    async def finish(self, status: str) -> None:
-        """The socket closed: drain the backlog, end open episodes, send the last health."""
+    async def finish(self, status: str, ended_by: str = "call_end") -> None:
+        """The socket closed: drain the backlog, end open episodes with ``measured.ended_by`` =
+        ``ended_by`` (``call_end`` only when the call ended; M7), send the last health."""
         if self._closing:
             return
         self._closing = True
         self.status = status
+        self._ended_by = ended_by
         for task in self._tasks:
             task.cancel()
         self._stop.set()
@@ -323,7 +326,7 @@ class LiveSession:
                 if not items or time.monotonic() > deadline:
                     break
         try:
-            self._pipeline.finish()
+            self._pipeline.finish(self._ended_by)
         except Exception:
             self._pipeline.invalid_messages += 1
         self._snapshot()
