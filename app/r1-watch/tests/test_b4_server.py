@@ -162,3 +162,89 @@ def test_m2_a_replayed_upgrade_is_refused_before_bind() -> None:
 
 def run_plain(coro: Any) -> None:
     asyncio.run(coro)
+
+
+# ── M3: strays cannot keep machines up or fill their slots ───────────────────
+
+
+def test_m3_lifecycle_unit() -> None:
+    from r1_watch.server import Lifecycle
+
+    now = [0.0]
+    life = Lifecycle(600.0, 3600.0, clock=lambda: now[0])
+    life.poll_result(True, False)
+    now[0] = 119.0
+    assert life.should_exit(False) is None
+    now[0] = 121.0  # nobody authenticated ever reached this machine: a stray start
+    assert life.should_exit(False) == "idle_unwoken"
+
+    now[0] = 0.0
+    life = Lifecycle(600.0, 3600.0, clock=lambda: now[0])
+    life.touch()  # a wake from the API
+    life.poll_result(True, False)
+    now[0] = 121.0
+    assert life.should_exit(False) is None
+    now[0] = 601.0
+    assert life.should_exit(False) == "idle"
+
+
+def test_m3_a_switched_off_api_lets_the_machine_exit_at_the_normal_idle_time() -> None:
+    async def body() -> None:
+        async with world() as w:
+            w.api.switch_off = True  # /live answers 404 not_found (contracts section 3)
+            watcher, _url, log = await w.add_watcher(live_poll_s=0.05, idle_exit_s=0.3, live_unreadable_exit_s=3600.0)
+            await asyncio.wait_for(watcher.exit_event.wait(), timeout=5)
+            assert watcher.exit_reason == "idle"
+            assert "r1_watch_live_poll_failed" not in log.getvalue()
+
+    run_plain(body())
+
+
+def test_m3_idle_keep_alive_connections_are_closed_quickly(monkeypatch: Any) -> None:
+    import r1_watch.server as server_mod
+
+    assert server_mod.KEEPALIVE_TIMEOUT_S <= 10
+    monkeypatch.setattr(server_mod, "KEEPALIVE_TIMEOUT_S", 0.3)
+
+    async def body() -> None:
+        async with world() as w:
+            watcher, _url, _log = await w.add_watcher()
+            runner = server_mod.app_runner(watcher.build_app())
+            await runner.setup()
+            site = aiohttp.web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n")
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readuntil(b"ok"), timeout=5)
+                assert b"200" in head
+                # the server closes the idle connection itself: EOF well before aiohttp's 3630 s
+                assert await asyncio.wait_for(reader.read(), timeout=3) == b""
+                writer.close()
+                # a plain GET on the websocket route is refused before any signature work
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(f"GET /v1/recall/{BOOKING}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+                await writer.drain()
+                line = await asyncio.wait_for(reader.readline(), timeout=5)
+                assert line.startswith(b"HTTP/1.1 400")
+                writer.close()
+                assert w.api.paths() == []
+            finally:
+                await runner.cleanup()
+
+    run_plain(body())
+
+
+def test_m3_fly_proxy_counts_requests_and_the_app_keeps_its_own_cap() -> None:
+    import pathlib
+    import tomllib
+
+    from r1_watch.config import Settings
+
+    fly = tomllib.loads((pathlib.Path(__file__).resolve().parent.parent / "fly.toml").read_text(encoding="utf-8"))
+    concurrency = fly["http_service"]["concurrency"]
+    assert concurrency["type"] == "requests"
+    assert concurrency["soft_limit"] == 12 and concurrency["hard_limit"] >= 48
+    assert Settings.__dataclass_fields__["max_sockets"].default == 12

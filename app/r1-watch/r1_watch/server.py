@@ -61,22 +61,43 @@ class _Socket:
     close_reason: str | None = None
 
 
+#: M3: a machine nobody authenticated to (started by a stray request through Fly's proxy) exits
+#: after this long once /live says nothing is due, instead of the full idle time
+UNWOKEN_EXIT_S = 120.0
+#: M3: an idle HTTP keep-alive connection is closed after this long (aiohttp's default is 3630 s),
+#: so idle connections cannot pile up in front of Recall's socket
+KEEPALIVE_TIMEOUT_S = 5.0
+
+
+def app_runner(app: web.Application) -> web.AppRunner:
+    """The runner the service uses (also used by tests, so they exercise the same settings)."""
+    return web.AppRunner(app, access_log=None, handle_signals=False, keepalive_timeout=KEEPALIVE_TIMEOUT_S)
+
+
 @dataclass
 class Lifecycle:
-    """Idle exit (design 1.6): only when /live is empty and nothing has run for ``idle_exit_s``."""
+    """Idle exit (design 1.6): only when /live is empty and nothing has run for ``idle_exit_s``.
+
+    M3: a machine that no authenticated request or socket ever reached exits after
+    ``unwoken_exit_s`` instead (a stray request through Fly's proxy starts a stopped machine), and a
+    404 from /live (the API switch is off: contracts section 3) means nothing is live."""
 
     idle_exit_s: float
     unreadable_exit_s: float
     clock: Callable[[], float] = time.monotonic
+    unwoken_exit_s: float = UNWOKEN_EXIT_S
     last_busy: float = field(default=0.0)
     live_nonempty: bool = True  # unknown until the first successful poll counts as busy
     live_ok_at: float | None = None
     live_fail_since: float | None = None
+    woken: bool = False
 
     def __post_init__(self) -> None:
         self.last_busy = self.clock()
 
     def touch(self) -> None:
+        """Authenticated activity (a wake, a job, a signed socket)."""
+        self.woken = True
         self.last_busy = self.clock()
 
     def poll_result(self, ok: bool, nonempty: bool) -> None:
@@ -93,15 +114,17 @@ class Lifecycle:
     def should_exit(self, busy: bool) -> str | None:
         now = self.clock()
         if busy:
+            self.woken = True
             self.last_busy = now
             return None
-        if now - self.last_busy < self.idle_exit_s:
+        idle_for = now - self.last_busy
+        if idle_for < (self.idle_exit_s if self.woken else min(self.idle_exit_s, self.unwoken_exit_s)):
             return None
         if self.live_fail_since is not None:
             return "live_unreadable" if now - self.live_fail_since >= self.unreadable_exit_s else None
         if self.live_ok_at is None or self.live_nonempty:
             return None
-        return "idle"
+        return "idle" if self.woken or idle_for >= self.idle_exit_s else "idle_unwoken"
 
 
 class Watcher:
@@ -347,6 +370,9 @@ class Watcher:
         if self.limiter.blocked(ip):
             self.log.warn("r1_watch_rate_limited")
             return web.Response(status=429)
+        if request.headers.get("Upgrade", "").lower() != "websocket":  # M3: cheap reject, no HMAC
+            self.limiter.record_failure(ip)
+            return web.Response(status=400)
         result = verify(
             b"",
             headers_from_multidict(lambda n: request.headers.getall(n, []), SIGNATURE_HEADER_NAMES),
@@ -527,6 +553,8 @@ class Watcher:
         bookings = res.body.get("bookings") if res.ok and isinstance(res.body, dict) else None
         if res.ok and isinstance(bookings, list):
             self.lifecycle.poll_result(True, len(bookings) > 0)
+        elif res.outcome == "not_found":  # M3: the API switch is off (contracts 3): nothing is live
+            self.lifecycle.poll_result(True, False)
         else:
             self.lifecycle.poll_result(False, True)
             self.log.warn("r1_watch_live_poll_failed", outcome=res.outcome)

@@ -21,7 +21,7 @@ from .contracts import BindInfo
 from .engines import AnalysisPool, EngineSet
 from .log import log
 from .pipeline import PipelineDeps
-from .server import Watcher
+from .server import Watcher, app_runner
 
 EXIT_CONFIG = 78
 ENGINE_LOAD_ATTEMPTS = 3
@@ -167,7 +167,7 @@ async def serve(settings: Settings) -> str:
         settings, engines, real_deps_factory(engines), log, capture=capture, job_deps=job_deps_factory(settings, engines), evals=evals
     )
     app = watcher.build_app()
-    runner = web.AppRunner(app, access_log=None, handle_signals=False)
+    runner = app_runner(app)
     await runner.setup()
     site = web.TCPSite(runner, host="0.0.0.0", port=settings.port, shutdown_timeout=5.0)
     await site.start()

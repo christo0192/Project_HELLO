@@ -112,6 +112,9 @@ class FakeApi:
         self.fail: dict[str, int] = {}
         self.force: dict[str, tuple[int, dict[str, Any]]] = {}
         self.live: list[dict[str, Any]] = []
+        #: contracts section 3: with the API switch off EVERY route answers 404 not_found
+        self.switch_off = False
+        self.live_polls = 0
         #: PROPOSED bind field (B2): spoken interventions per booking, [] by default
         self.interventions: dict[str, list[dict[str, Any]]] = {}
         self.after_checks: list[dict[str, Any]] = []
@@ -149,6 +152,9 @@ class FakeApi:
     async def _live(self, request: web.Request) -> web.Response:
         if not self._auth(request):
             return web.Response(status=401)
+        self.live_polls += 1
+        if self.switch_off:
+            return web.json_response({"error": "not_found"}, status=404)
         return web.json_response({"bookings": self.live})
 
     async def _put(self, request: web.Request) -> web.Response:
@@ -188,6 +194,8 @@ class FakeApi:
     async def _handle(self, request: web.Request) -> web.Response:
         if not self._auth(request):
             return web.Response(status=401)
+        if self.switch_off:
+            return web.json_response({"error": "not_found"}, status=404)
         path = request.path[len(BASE) :]
         body = await request.json()
         self.requests.append((path, body))

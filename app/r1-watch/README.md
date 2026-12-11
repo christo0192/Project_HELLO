@@ -31,7 +31,12 @@ the voice worker). It writes nothing itself: only the API writes data, through i
    minutes after it; flags are idempotent on `detection_id`. A `409 stale_epoch` closes the socket.
 4. Health (contracts 3.7) every 60 s and at close. The process exits on its own after 10 minutes
    with no socket, no pending delivery and an empty `GET /live`; Fly then leaves the machine stopped
-   until the next wake or connection.
+   until the next wake or connection. A 404 from `/live` (the API switch is off) counts as empty.
+   Any request through Fly's proxy starts a stopped machine, so a machine that no authenticated
+   request or signed socket has reached exits after 2 minutes instead (`idle_unwoken`, task B4 M3).
+   Idle keep-alive connections are closed after 5 s, a plain request on the websocket route is
+   refused (400) before any signature work, and the proxy counts requests, not connections
+   (`fly.toml`: soft 12, hard 64; the app's own cap of 12 Recall sockets answers 503 past it).
 
 Rules run live: `face_absent`, `faces_multiple`, `still_face_in_view`,
 `head_turned_while_speaking`, `eyes_away_while_speaking`, `speech_without_lip_movement`,
