@@ -256,3 +256,95 @@ describe('useServerCandidateList', () => {
     expect(page).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('the Rubric group held per key (S11b review M1, M2, N3)', () => {
+  const group = (rated: number) => ({ role_id: 'r1', rated_total: rated, earlier_version: 0, metrics: [{ key: 'communication', counts: { '1': 0, '2': 0, '3': 1, '4': rated - 1 } }] });
+  const skipped = { role_id: 'r1', skipped: true };
+  type Props = { q: string; g: string | null };
+  const mount = (initial: Props) =>
+    renderHook((props: Props) =>
+      useServerCandidateList({ enabled: true, filterQuery: props.q, view: view(), userKey: 'u', unsupportedKey: props.q, rubricGroupKey: props.g }), { initialProps: initial });
+  /** Whether each counts read asked the server to skip the group (the request log). */
+  const skips = () => facets.mock.calls.map((call) => Boolean((call[2] as { skipGroup?: boolean } | undefined)?.skipGroup));
+
+  it('exposes only the current key\'s group, never another address\'s answer', async () => {
+    page.mockResolvedValue(answer());
+    facets.mockResolvedValueOnce(counts({ rubric: group(4) }));
+    const { result, rerender } = mount({ q: 'job=a', g: 'A' });
+    await waitFor(() => expect(result.current.rubricGroup?.rated_total).toBe(4));
+    // Job B: its counts are out; A's group is never shown for B.
+    facets.mockReturnValueOnce(new Promise(() => undefined));
+    rerender({ q: 'job=b', g: 'B' });
+    expect(result.current.rubricGroup).toBeNull();
+    // All jobs: no group.
+    facets.mockResolvedValueOnce(counts({ rubric: null }));
+    rerender({ q: '', g: null });
+    expect(result.current.rubricGroup).toBeNull();
+    // Back to A: its held group at once.
+    facets.mockResolvedValueOnce(counts({ rubric: skipped }));
+    rerender({ q: 'job=a', g: 'A' });
+    expect(result.current.rubricGroup?.rated_total).toBe(4);
+    await waitFor(() => expect(result.current.facets.answerKey).toBe(result.current.facetsKey));
+    expect(skips()).toEqual([false, false, false, true]);
+  });
+
+  it('M2c: a held group older than a minute is counted again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    page.mockResolvedValue(answer());
+    facets.mockResolvedValueOnce(counts({ rubric: group(4) }));
+    const { result, rerender } = mount({ q: 'job=a', g: 'A' });
+    await waitFor(() => expect(result.current.rubricGroup?.rated_total).toBe(4));
+    facets.mockResolvedValueOnce(counts({ rubric: skipped }));
+    rerender({ q: 'job=a&status=new', g: 'A' });
+    await waitFor(() => expect(facets).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      vi.advanceTimersByTime(61_000);
+    });
+    facets.mockResolvedValueOnce(counts({ rubric: group(5) }));
+    rerender({ q: 'job=a&status=screened', g: 'A' });
+    await waitFor(() => expect(result.current.rubricGroup?.rated_total).toBe(5));
+    expect(skips()).toEqual([false, true, false]);
+  });
+
+  it('M2b: a group whose answer was still catching up is not reused', async () => {
+    page.mockResolvedValue(answer());
+    facets.mockResolvedValueOnce(counts({ rubric: group(4), pending_refresh: 2 }));
+    const { result, rerender } = mount({ q: 'job=a', g: 'A' });
+    await waitFor(() => expect(result.current.rubricGroup?.rated_total).toBe(4));
+    facets.mockResolvedValueOnce(counts({ rubric: group(6) }));
+    rerender({ q: 'job=a&status=new', g: 'A' });
+    await waitFor(() => expect(result.current.rubricGroup?.rated_total).toBe(6));
+    // Settled now: the next read may skip it.
+    facets.mockResolvedValueOnce(counts({ rubric: skipped }));
+    rerender({ q: 'job=a&status=screened', g: 'A' });
+    await waitFor(() => expect(facets).toHaveBeenCalledTimes(3));
+    expect(skips()).toEqual([false, false, true]);
+    expect(result.current.rubricGroup?.rated_total).toBe(6);
+  });
+
+  it('M2a: the re-ask after "still catching up" counts the group in full', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    page.mockResolvedValueOnce(answer({ pending_refresh: 3 })).mockResolvedValue(answer());
+    facets.mockResolvedValueOnce(counts({ rubric: group(4) })).mockResolvedValueOnce(counts({ rubric: group(7) }));
+    const { result } = mount({ q: 'job=a', g: 'A' });
+    await waitFor(() => expect(result.current.rubricGroup?.rated_total).toBe(4));
+    await act(async () => {
+      vi.advanceTimersByTime(2100);
+    });
+    await waitFor(() => expect(result.current.rubricGroup?.rated_total).toBe(7));
+    expect(skips()).toEqual([false, false]);
+  });
+
+  it('N3: a counts error is marked with the address it was read for', async () => {
+    page.mockResolvedValue(answer());
+    facets.mockRejectedValueOnce(Object.assign(new Error('x'), { status: 503 }));
+    const { result, rerender } = mount({ q: 'status=new', g: null });
+    await waitFor(() => expect(result.current.facets.error).not.toBeNull());
+    expect(result.current.facets.errorKey).toBe(result.current.facetsKey);
+    facets.mockReturnValueOnce(new Promise(() => undefined));
+    rerender({ q: 'job=a', g: 'A' });
+    // The old failure stays on screen, but it is not this address's.
+    expect(result.current.facets.error).not.toBeNull();
+    expect(result.current.facets.errorKey).not.toBe(result.current.facetsKey);
+  });
+});

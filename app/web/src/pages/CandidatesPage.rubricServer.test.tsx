@@ -305,6 +305,11 @@ describe('the rubric filter in server mode', () => {
     answerJobs({ jobs: JOBS });
     await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
     expect(mockApi.listCandidates).toHaveBeenCalled();
+    // Exactly one ask for that address (its rows and its counts, both refused), and nothing after: no
+    // server read ever carries rubric again for it.
+    const carrying = request.mock.calls.filter(([path, init]) => carriesRubric(path, init));
+    expect(carrying.map(([path]) => String(path).split('?')[0]).sort()).toEqual(['/api/candidates/facets', '/api/candidates/page']);
+    expect(request.mock.calls.length).toBe(carrying.length);
   });
 
   it('a job with ticks and a failing jobs read: the job and its ticks are dropped as on main, and the server answers the rest', async () => {
@@ -314,8 +319,8 @@ describe('the rubric filter in server mode', () => {
     expect(search()).not.toContain('rubric=');
     await waitFor(() => expect(serverReads('/api/candidates/page').length).toBeGreaterThan(0));
     await waitFor(() => expect(names()).toContain('Finley Support'));
-    // The last read (job and ticks dropped) carries no rubric.
-    const [lastPath, lastInit] = serverReads('/api/candidates/page').at(-1)!;
-    expect(carriesRubric(lastPath, lastInit)).toBe(false);
+    // No server read ever carries rubric: the ticks are sent only with a job whose agent metrics the
+    // jobs read gave.
+    expect(request.mock.calls.filter(([path, init]) => carriesRubric(path, init))).toEqual([]);
   });
 });

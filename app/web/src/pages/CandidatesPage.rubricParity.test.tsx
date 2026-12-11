@@ -10,13 +10,14 @@
  * Every name, email and id here is made up.
  */
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeFilters, openFilters } from '../test/candidateFilters';
 import { funnelTotals } from '../test/funnel';
 import { mockCandidate, mockRole } from '../test/helpers';
 import { CandidatesPage } from './CandidatesPage';
 import { resetServerListForTests } from '../lib/candidate-list-server';
+import { ApiError } from '../lib/api-client';
 import {
   isInFlightShell,
   matchesCandidateFilters,
@@ -127,8 +128,14 @@ const ROWS = [
 let seen: { path: string; state: unknown; search: string } = { path: '', state: null, search: '' };
 function Probe() {
   const location = useLocation();
+  const navigate = useNavigate();
   seen = { path: location.pathname, state: location.state, search: location.search };
-  return <output data-testid="location">{location.search}</output>;
+  return (
+    <>
+      <output data-testid="location">{location.search}</output>
+      <button type="button" data-testid="back" onClick={() => navigate(-1)}>back</button>
+    </>
+  );
 }
 
 function renderPage(entry = '/candidates') {
@@ -170,7 +177,12 @@ vi.mock('../lib/api-client', async () => {
 const auth = vi.hoisted(() => ({ me: null as unknown }));
 vi.mock('../lib/auth', async () => {
   const actual = await vi.importActual<typeof import('../lib/auth')>('../lib/auth');
-  return { ...actual, useAuthMe: () => auth.me, useAuthUserId: () => 'user-0001' };
+  return {
+    ...actual,
+    useAuthMe: () => auth.me,
+    useAuthUserId: () => 'user-0001',
+    useAuthRole: () => (auth.me as { role?: string } | null)?.role ?? null,
+  };
 });
 
 const ADMIN_LEGACY = { userId: 'user-0001', email: null, role: 'admin', active: true, principal: 'staff' };
@@ -201,7 +213,12 @@ function serverAnswer(path: string, init?: RequestInit): unknown {
   const roleId = job?.role_id ?? null;
   const metrics = (job?.rubric_metrics ?? []) as RubricMetric[];
   const scope = roleId && metrics.length > 0 ? rubricScopeOf(roleId, metrics) : null;
-  const ticks = scope ? pruneRubricSelection(filters.rubric ?? [], metrics) : [];
+  // The API's bounds (S10b): a `rubric` value over 2,048 characters is a 400; the first 50 choices kept.
+  if ((params.get('rubric') ?? '').length > 2048) throw new ApiError('Query parameter validation failed', 400, 'validation_error');
+  // The ticks the server applies (0194 candidate_list_rubric_resolve): only metrics the agent OFFERS in
+  // this scope; a tick on a retired metric nobody in the scope has a counted rating for is ignored.
+  const offered = scope && roleId ? offeredRubricMetrics(metrics, candidates, roleId) : [];
+  const ticks = scope ? pruneRubricSelection((filters.rubric ?? []).slice(0, 50), offered) : [];
   const keepArrivals = filters.arriving || filters.resumeReview.length > 0 || filters.query !== '';
   const fits = (c: Candidate, review: 'reviewed' | 'not_reviewed' | null) =>
     matchesCandidateFilters(c, { ...filters, jobId, rubric: ticks, review }, { rubricScope: scope }) && matchesCandidateSearch(c, filters.query);
@@ -216,7 +233,6 @@ function serverAnswer(path: string, init?: RequestInit): unknown {
       facts_as_of: null, pending_refresh: 0,
     };
   }
-  const offered = scope && roleId ? offeredRubricMetrics(metrics, candidates, roleId) : [];
   const arrivals = visible.filter(isInFlightShell);
   return {
     total: candidates.length,
@@ -290,7 +306,7 @@ beforeEach(() => {
   mockApi.listCandidates.mockImplementation(() => Promise.resolve(cohort));
   mockApi.listCandidateAshbyJobs.mockResolvedValue({ jobs: JOBS });
   mockApi.getScreeningFunnel.mockResolvedValue({ totals: funnelTotals({ candidates_total: ROWS.length }) });
-  request.mockImplementation((path: string, init?: RequestInit) => Promise.resolve(serverAnswer(path, init)));
+  request.mockImplementation(async (path: string, init?: RequestInit) => serverAnswer(path, init));
 });
 
 describe('the rubric filter: server mode shows exactly what legacy mode shows', () => {
@@ -300,6 +316,10 @@ describe('the rubric filter: server mode shows exactly what legacy mode shows', 
     ['ticks on one metric', at(`&rubric=${encodeURIComponent('communication:3.4')}`)],
     ['ticks on two metrics', at(`&rubric=${encodeURIComponent('communication:3.4;compensation_fit:3')}`)],
     ['ticks with a status and a search', at(`&status=screened&rubric=${encodeURIComponent('communication:3.4')}&q=sales`)],
+    ['a tick on a retired metric nobody in the scope rated (dropped by both, the rest applied)', at(`&rubric=${encodeURIComponent('night_shift_fit:3;communication:4')}`)],
+    ['a link above the server\'s bounds (over 2,048 characters, over 50 choices) of keys the agent lacks', at(`&rubric=${encodeURIComponent(
+      [...Array.from({ length: 90 }, (_, i) => `zz_unknown_metric_${String(i).padStart(3, '0')}:4`), 'communication:4'].join(';'),
+    )}`)],
     ['a job without a rubric', `/candidates?job=${JOB_MEET}`],
     ['no job chosen', '/candidates'],
   ];
@@ -431,7 +451,7 @@ describe('the Rubric group is counted once per job, not on every keystroke or ti
     request.mockImplementation((path: string, init?: RequestInit) => {
       const body = String(init?.body ?? '');
       if (String(path).includes('rubric_group') || body.includes('rubric_group')) {
-        return Promise.reject(new ApiError('unsupported_filter', 422, 'unsupported_filter'));
+        return Promise.reject(new ApiError('unsupported_filter', 422, 'unsupported_filter', null, ['rubric_group']));
       }
       return Promise.resolve(serverAnswer(path, init));
     });
@@ -448,5 +468,166 @@ describe('the Rubric group is counted once per job, not on every keystroke or ti
     expect(facetReads()[3]).toBeNull();
     expect(mockApi.listCandidates).not.toHaveBeenCalled();
     expect(rubricGroup()).toHaveTextContent('Of 4 with a rubric on this job.');
+  });
+});
+
+describe('while a read is out, and on Back / Forward (S11b review M1, S1, N1, N3)', () => {
+  /** Each counts read's `rubric_group` (in the address, or in a POST body), in order. */
+  const groupAsks = () =>
+    request.mock.calls
+      .filter(([path]) => String(path).startsWith('/api/candidates/facets'))
+      .map(([path, init]) => {
+        const body = (init as RequestInit | undefined)?.method === 'POST' ? (JSON.parse(String((init as RequestInit).body)) as Record<string, string>) : null;
+        return body ? (body.rubric_group ?? null) : new URLSearchParams(String(path).split('?')[1] ?? '').get('rubric_group');
+      });
+  /** Counts reads for addresses matching `hold` never answer (a slow read); every other read answers. */
+  const holdFacets = (hold: (path: string) => boolean) =>
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (String(path).startsWith('/api/candidates/facets') && hold(String(path))) return new Promise(() => undefined);
+      return serverAnswer(path, init);
+    });
+  const chipFor = (label: string) => screen.queryByRole('button', { name: `Remove filter ${label}` });
+  const filtersButton = () => screen.getByRole('button', { name: /^Filters/ });
+  const pickJob = async (name: string) => {
+    const { pickOption } = await import('../components/design/__tests__/helpers');
+    const userEvent = (await import('@testing-library/user-event')).default;
+    await pickOption(userEvent.setup(), /^Filter by Ashby job/, name);
+  };
+
+  it('M1: tick on a rubric job, choose a job without one, Back: the ticks stay in the address and the chip is back', async () => {
+    resetServerListForTests();
+    auth.me = ADMIN_SERVER;
+    renderPage(`/candidates?job=${JOB_SALES}`);
+    await waitFor(() => expect(queryRubricGroup()).not.toBeNull());
+    tick('Communication', 'Excellent');
+    closeFilters();
+    await waitFor(() => expect(search()).toContain('rubric=communication:4'));
+    await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
+    // From here the job's own counts reads never answer (the job without a rubric answers, `rubric:
+    // null`): only the group the page already holds for this job may decide what its ticks are.
+    holdFacets((path) => path.includes(`job=${JOB_SALES}`));
+    await pickJob('AI interview');
+    await waitFor(() => expect(search()).toContain(`job=${JOB_MEET}`));
+    fireEvent.click(screen.getByTestId('back'));
+    await waitFor(() => expect(search()).toContain(`job=${JOB_SALES}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(search()).toContain('rubric=communication:4');
+    expect(chipFor('Communication: Excellent')).not.toBeNull();
+    expect(mockApi.listCandidates).not.toHaveBeenCalled();
+  });
+
+  it('M1, retired metric: a tick on a retired metric someone rated survives Back too', async () => {
+    cohort = [...ROWS, cand('c9', 'Indy Night', JOB_SALES, 'advance', { role: ROLE_SALES, ratings: { night_shift_fit: [3, D.night], communication: [2, D.comm] } })];
+    resetServerListForTests();
+    auth.me = ADMIN_SERVER;
+    renderPage(`/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('night_shift_fit:3')}`);
+    await waitFor(() => expect(names()).toEqual(['Indy Night']));
+    await waitFor(() => expect(rubricGroup()).toHaveTextContent('Night-shift fit'));
+    closeFilters();
+    holdFacets((path) => path.includes(`job=${JOB_SALES}`));
+    await pickJob('AI interview');
+    await waitFor(() => expect(search()).toContain(`job=${JOB_MEET}`));
+    fireEvent.click(screen.getByTestId('back'));
+    await waitFor(() => expect(search()).toContain(`job=${JOB_SALES}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(search()).toContain('rubric=night_shift_fit:3');
+    expect(chipFor('Night-shift fit: Good')).not.toBeNull();
+  });
+
+  it('S1a + S1d: a job link with ticks, counts not in yet: no group (no false "no rubric"), and the chips and Filters count as legacy', async () => {
+    resetServerListForTests();
+    auth.me = ADMIN_LEGACY;
+    const link = `/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('communication:4')}`;
+    const legacy = renderPage(link);
+    await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
+    const legacyChips = chips();
+    const legacyFilters = filtersButton().getAttribute('aria-label') ?? filtersButton().textContent;
+    legacy.unmount();
+    resetServerListForTests();
+    auth.me = ADMIN_SERVER;
+    holdFacets(() => true);
+    renderPage(link);
+    await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
+    // Narrowed rows come with their chip, and the Filters count reads as on the legacy page.
+    expect(chips()).toEqual(legacyChips);
+    expect(filtersButton().getAttribute('aria-label') ?? filtersButton().textContent).toBe(legacyFilters);
+    // The group is not drawn until its counts are in (legacy draws none before its data either).
+    expect(queryRubricGroup()).toBeNull();
+    expect(openFilters()).not.toHaveTextContent("This job's agent has no rubric to filter by.");
+    closeFilters();
+  });
+
+  it('S1b: All jobs → a rubric job with its counts out: no empty group and no "Of 0"', async () => {
+    resetServerListForTests();
+    auth.me = ADMIN_SERVER;
+    renderPage('/candidates');
+    await waitFor(() => expect(names()).toContain('Finley Support'));
+    holdFacets((path) => path.includes(`job=${JOB_SALES}`));
+    await pickJob('Sales Advisor India');
+    await waitFor(() => expect(search()).toContain(`job=${JOB_SALES}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(queryRubricGroup()).toBeNull();
+    expect(openFilters()).not.toHaveTextContent('Of 0 with a rubric on this job.');
+    closeFilters();
+  });
+
+  it("S1c: job A → job B with B's counts out: never A's counts under B's names", async () => {
+    resetServerListForTests();
+    auth.me = ADMIN_SERVER;
+    renderPage(`/candidates?job=${JOB_SALES}`);
+    await waitFor(() => expect(rubricGroup()).toHaveTextContent('Of 4 with a rubric on this job.'));
+    closeFilters();
+    holdFacets((path) => path.includes(`job=${JOB_SUPPORT}`));
+    await pickJob('Support Associate');
+    await waitFor(() => expect(search()).toContain(`job=${JOB_SUPPORT}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(queryRubricGroup()).toBeNull();
+    closeFilters();
+    // Its own counts, once they are in.
+    request.mockImplementation(async (path: string, init?: RequestInit) => serverAnswer(path, init));
+  });
+
+  it('N1: the same person with another role does not reuse the Rubric group counted for the first', async () => {
+    resetServerListForTests();
+    auth.me = ADMIN_SERVER;
+    const ui = (
+      <MemoryRouter initialEntries={[`/candidates?job=${JOB_SALES}`]}>
+        <Routes>
+          <Route path="/candidates" element={<><CandidatesPage /><Probe /></>} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const view = render(ui);
+    await waitFor(() => expect(queryRubricGroup()).not.toBeNull());
+    closeFilters();
+    expect(groupAsks()).toEqual([null]);
+    auth.me = { ...ADMIN_SERVER, role: 'interviewer' };
+    view.rerender(ui);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search candidates' }), { target: { value: 'sales' } });
+    await waitFor(() => expect(groupAsks().length).toBe(2));
+    // Counted in full again (no rubric_group=0) for the new role; the same role would have skipped it.
+    expect(groupAsks()).toEqual([null, null]);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search candidates' }), { target: { value: 'sale' } });
+    await waitFor(() => expect(groupAsks().length).toBe(3));
+    expect(groupAsks()[2]).toBe('0');
+  });
+
+  it('N3: a counts error left on screen from a view without a rubric does not send the next rubric view to the whole list', async () => {
+    resetServerListForTests();
+    auth.me = ADMIN_SERVER;
+    let failing = true;
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (failing && String(path).startsWith('/api/candidates/facets')) throw new ApiError('Service unavailable', 503, 'service_unavailable');
+      return serverAnswer(path, init);
+    });
+    renderPage('/candidates?status=screened');
+    await screen.findByText("The filter counts couldn't load.");
+    // The next counts read (for the rubric job) is out when the page reads its old error.
+    holdFacets(() => true);
+    failing = false;
+    await pickJob('Sales Advisor India');
+    await waitFor(() => expect(search()).toContain(`job=${JOB_SALES}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mockApi.listCandidates).not.toHaveBeenCalled();
   });
 });

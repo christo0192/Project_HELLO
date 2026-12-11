@@ -41,6 +41,16 @@ import type { CandidateListView } from '../components/talent/candidateFilters';
 
 /** How long a read with `pending_refresh` waits before it is asked once more. */
 export const PENDING_REFRESH_RETRY_MS = 2000;
+/** A held Rubric group older than this is counted again on the next counts read. */
+export const RUBRIC_GROUP_MAX_AGE_MS = 60_000;
+
+/** One held Rubric group: when it was counted, and whether it may stand in for a recount. */
+interface HeldGroup {
+  group: ServerRubricGroup;
+  at: number;
+  /** False when its answer said the facts were still catching up (or a re-ask asked for fresh counts). */
+  settled: boolean;
+}
 
 export interface ServerRead<T> {
   /** The latest answer; it stays while a newer read is out. */
@@ -49,8 +59,10 @@ export interface ServerRead<T> {
   answerKey: string | null;
   /** A read for the current key is out. */
   loading: boolean;
-  /** The current key's read failed: copy for the page. */
+  /** The last read that failed: copy for the page (kept until a read succeeds). */
   error: string | null;
+  /** The key the failed read was for (an error is this address's only when this is its key). */
+  errorKey?: string | null;
 }
 
 export interface ServerPageRead extends ServerRead<CandidatePageAnswer> {
@@ -68,6 +80,12 @@ export interface ServerCandidateList {
   pending: number;
   /** What the page says about it: nothing, "Updating counts…", or "Counts may be a few seconds behind." */
   pendingState: 'none' | 'updating' | 'behind';
+  /**
+   * The Rubric group for the current `rubricGroupKey`, as last counted in full; null when none is held
+   * yet for this key (the page then hides the group, as the legacy page does before its data). Never
+   * another key's group, and never read from another address's counts answer.
+   */
+  rubricGroup: ServerRubricGroup | null;
   /** Ask both again (Retry, after an upload). */
   reload: () => void;
   reloadPage: () => void;
@@ -99,7 +117,9 @@ const EMPTY_READ = { answer: null, answerKey: null, loading: false, error: null 
 
 export function useServerCandidateList({ enabled: on, filterQuery, view, userKey, unsupportedKey, rubricGroupKey = null }: ServerCandidateListArgs): ServerCandidateList {
   /** The last full Rubric group per key (memory only, this page's life); a Retry or Refresh lets go. */
-  const groups = useRef(new Map<string, ServerRubricGroup>());
+  const groups = useRef(new Map<string, HeldGroup>());
+  /** Bumped when a group is stored, so the page draws it. */
+  const [, setGroupsVersion] = useState(0);
   // A query the server cannot filter is the legacy list's (the page reads `useUnsupportedListQuery`).
   const enabled = on && !isUnsupportedListQuery(unsupportedKey);
   const [pageNonce, setPageNonce] = useState(0);
@@ -220,27 +240,34 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     setFacets((current) => ({ ...current, loading: true }));
     const groupKey = rubricGroupKey;
     const held = groupKey !== null ? groups.current.get(groupKey) : undefined;
+    // The group may be skipped only when it is held, settled (its facts were not catching up) and
+    // younger than a minute; otherwise it is counted again with this read.
+    const reusable = held !== undefined && held.settled && Date.now() - held.at < RUBRIC_GROUP_MAX_AGE_MS;
     (async () => {
-      let answer = await fetchCandidateFacets(new URLSearchParams(filterQuery), signal, { skipGroup: held !== undefined });
+      let answer = await fetchCandidateFacets(new URLSearchParams(filterQuery), signal, { skipGroup: reusable });
       if (answer.rubric && !isFullRubricGroup(answer.rubric)) {
-        // Not counted this time: the group held for this job, never a blank one; none held (another
-        // page's group was let go), so asked once in full.
-        answer = held
-          ? { ...answer, rubric: held }
+        // Not counted this time: the group held for this job, never a blank one; none usable, so asked
+        // once in full.
+        answer = held && reusable
+          ? { ...answer, rubric: held.group }
           : await fetchCandidateFacets(new URLSearchParams(filterQuery), signal);
       }
-      if (groupKey !== null && isFullRubricGroup(answer.rubric)) groups.current.set(groupKey, answer.rubric);
+      // A newly counted group is held (a skipped answer carries the held one, which keeps its age).
+      if (groupKey !== null && isFullRubricGroup(answer.rubric) && answer.rubric !== held?.group && !signal.aborted) {
+        groups.current.set(groupKey, { group: answer.rubric, at: Date.now(), settled: answer.pending_refresh === 0 });
+      }
       return answer;
     })()
       .then((answer) => {
         if (signal.aborted) return;
-        setFacets({ answer, answerKey: key, loading: false, error: null });
+        setGroupsVersion((n) => n + 1);
+        setFacets({ answer, answerKey: key, loading: false, error: null, errorKey: null });
       })
       .catch((error: unknown) => {
         if (signal.aborted) return;
         if (error instanceof ServerListUnsupported) markUnsupportedListQuery(unsupportedKey);
         if (!isShownError(error)) return;
-        setFacets((current) => ({ ...current, loading: false, error: apiErrorCopy(error) }));
+        setFacets((current) => ({ ...current, loading: false, error: apiErrorCopy(error), errorKey: key }));
       });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -256,11 +283,14 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     if (!enabled || pending <= 0 || retriedFor === pendingKey) return undefined;
     const timer = window.setTimeout(() => {
       setRetriedFor(pendingKey);
+      // The re-ask counts the Rubric group afresh too: its numbers caught up with the rows.
+      const held = rubricGroupKey !== null ? groups.current.get(rubricGroupKey) : undefined;
+      if (held) held.settled = false;
       setPageNonce((n) => n + 1);
       setFacetsNonce((n) => n + 1);
     }, PENDING_REFRESH_RETRY_MS);
     return () => window.clearTimeout(timer);
-  }, [enabled, pending, pendingKey, retriedFor]);
+  }, [enabled, pending, pendingKey, retriedFor, rubricGroupKey]);
   /**
    * `pending_refresh` counts the caller's whole scope (capped), not this view, so no number is shown:
    * `updating` until the one re-ask, then `behind` while the answer still says so (the page offers a
@@ -280,5 +310,7 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     setFacetsNonce((n) => n + 1);
   }, []);
 
-  return { page, facets, pageKey, facetsKey, pending, pendingState, reload, reloadPage, reloadFacets };
+  const rubricGroup = rubricGroupKey !== null ? groups.current.get(rubricGroupKey)?.group ?? null : null;
+
+  return { page, facets, pageKey, facetsKey, pending, pendingState, rubricGroup, reload, reloadPage, reloadFacets };
 }
