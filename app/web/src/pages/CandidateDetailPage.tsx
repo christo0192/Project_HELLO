@@ -142,6 +142,17 @@ function ashbyDecisionUrl(workflow: AshbyCandidateWorkflow | null | undefined): 
   return typeof url === "string" && url.startsWith("https://app.ashbyhq.com/") ? url : null;
 }
 
+/**
+ * The route's element: one page per candidate. "Next not reviewed" moves between candidates on the same
+ * route, and the page's state (the loaded candidate, the session in review, a read still on its way)
+ * belongs to one candidate, so a new candidate mounts a new page: it opens loading, and a late answer for
+ * the candidate before can never land on it.
+ */
+export function CandidateDetailRoute() {
+  const { id = "" } = useParams<{ id: string }>();
+  return <CandidateDetailPage key={id} />;
+}
+
 export function CandidateDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [detail, setDetail] = useState<CandidateDetail | null>(null);
@@ -245,9 +256,10 @@ export function CandidateDetailPage() {
     setError(null);
     setDetail(null);
     setMe(null);
-    // The route keeps this page mounted from one candidate to the next, and the
-    // tab only reports a read that worked: another person's verdict must not wait
-    // here for it. Nulling the detail unmounts the tab, so it always reads again.
+    // A move to another candidate mounts a new page (CandidateDetailRoute); this
+    // clear is for a Retry, and for a host that renders the page unkeyed. The tab
+    // only reports a read that worked: another person's verdict must not wait here
+    // for it. Nulling the detail unmounts the tab, so it always reads again.
     setR1Rounds([]);
     setR1RoundsRead(false);
     // Older embedded candidate surfaces may provide only the candidate
@@ -498,15 +510,19 @@ export function CandidateDetailPage() {
 
   // "Next not reviewed" (owner-approved sample, 2026-12-10): the list the reviewer came from, as it handed
   // it over in router state (none from a bare link, and then no link). This candidate's own state is the
-  // page's, so a mark made here counts at once and travels on to the next page.
+  // page's, so a mark made here counts at once and travels on to the next page. As on the list (the API's
+  // `phoneReviewState`), a candidate is one to review only with a judged screening and no appeal blocking
+  // decision use; any other one ("—" on the list) is only ever taken out of the queue, never put in.
   const handedQueue = shared ? null : reviewQueueFrom(location.state);
   const marksShown = sessionsCarryReviewMark(sessions);
   const listJudged = latestAssessment ? sessions.find((session) => session.id === latestAssessment.session_id) : undefined;
+  const currentReviewable = Boolean(listJudged) && !decisionBlocked;
   const currentReviewed = Boolean(listJudged?.review_mark);
-  const reviewQueue = handedQueue && marksShown && listJudged
-    ? withReviewMark(handedQueue, candidate.id, currentReviewed)
+  const reviewQueue = handedQueue && marksShown
+    ? withReviewMark(handedQueue, candidate.id, currentReviewable ? currentReviewed : true)
     : handedQueue;
   const nextReviewId = reviewQueue ? nextNotReviewed(reviewQueue, candidate.id) : null;
+  const othersLeft = reviewQueue ? othersNotReviewed(reviewQueue, candidate.id) : { count: 0, atLeast: false };
   const listState = { listSearch: typeof listSearch === "string" ? listSearch : undefined, reviewQueue };
 
   // `type-dense`: every text on this page one step down the type scale (index.css), owner 2026-12-08.
@@ -554,9 +570,10 @@ export function CandidateDetailPage() {
             )}
             {tab === "phone" && reviewQueue && marksShown && (
               <NextNotReviewed
-                next={nextReviewId ? { to: `/candidates/${nextReviewId}?tab=phone`, state: listState } : null}
-                others={othersNotReviewed(reviewQueue, candidate.id)}
-                currentReviewed={currentReviewed}
+                next={nextReviewId ? { to: `/candidates/${encodeURIComponent(nextReviewId)}?tab=phone`, state: listState } : null}
+                others={othersLeft.count}
+                othersAtLeast={othersLeft.atLeast}
+                currentOpen={reviewQueue.open.includes(candidate.id)}
                 list={{ to: backToList }}
               />
             )}

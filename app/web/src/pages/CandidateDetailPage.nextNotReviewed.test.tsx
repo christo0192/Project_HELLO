@@ -2,16 +2,18 @@
  * Candidate page: "Next not reviewed" (owner-approved sample, 2026-12-10). The Candidates list hands its
  * order and its not-reviewed rows over in router state; the link opens the next one after this candidate,
  * wrapping once to the start, and a mark made here counts at once. None from a bare link, on an API without
- * marks, or for a shared viewer.
+ * marks, or for a shared viewer. A candidate the list shows as "—" (an appeal blocks decision use, or no
+ * judged screening) is only ever taken out of the queue. Each candidate is its own page: a Next press never
+ * leaves the one before on screen, and a late answer never lands on another.
  *
  * Every name and id here is made up.
  */
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { CandidateDetailPage } from './CandidateDetailPage';
-import { mockAssessment, mockCandidateDetail, mockSession, mockSessionDetail } from '../test/helpers';
+import { CandidateDetailRoute } from './CandidateDetailPage';
+import { mockAssessment, mockCandidate, mockCandidateDetail, mockSession, mockSessionDetail } from '../test/helpers';
 
 const shared = vi.hoisted(() => ({ on: false }));
 vi.mock('../lib/auth', async (importOriginal) => ({
@@ -175,31 +177,49 @@ vi.mock('../lib/supabase', () => {
 });
 
 let seen: { path: string; state: unknown } = { path: '', state: null };
+let goBack: () => void = () => undefined;
 function Probe() {
   const location = useLocation();
+  const navigate = useNavigate();
   seen = { path: `${location.pathname}${location.search}`, state: location.state };
+  goBack = () => navigate(-1);
   return null;
 }
 
-function renderWith(state: unknown, id = 'candidate-1') {
+/** Made-up UUIDs: a queue takes ids of that shape only. */
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const C0 = uuid(100);
+const C1 = uuid(1);
+const C2 = uuid(2);
+const C3 = uuid(3);
+
+function renderWith(state: unknown, id = C1) {
   return render(
     <MemoryRouter initialEntries={[{ pathname: `/candidates/${id}`, search: '?tab=phone', state }]}>
       <Probe />
       <Routes>
-        <Route path="/candidates/:id" element={<CandidateDetailPage />} />
+        <Route path="/candidates/:id" element={<CandidateDetailRoute />} />
       </Routes>
     </MemoryRouter>,
   );
 }
 
 const SESSION = { ...mockSession, id: 's-under-review', status: 'completed', mode: 'live', created_at: '2026-12-10T08:00:00.000Z', review_mark: null };
-const detailWith = (mark: unknown = null, carriesMarks = true) => {
+const detailWith = (mark: unknown = null, carriesMarks = true, candidate: Record<string, unknown> = {}) => {
   const session = carriesMarks ? { ...SESSION, review_mark: mark } : (({ review_mark: _drop, ...rest }) => rest)(SESSION);
-  return { ...mockCandidateDetail, sessions: [session], assessments: [{ ...mockAssessment, id: 'a-1', session_id: SESSION.id }] };
+  return {
+    ...mockCandidateDetail,
+    candidate: { ...mockCandidate, id: C1, ...candidate },
+    sessions: [session],
+    assessments: [{ ...mockAssessment, id: 'a-1', session_id: SESSION.id }],
+  };
 };
+/** Another made-up person, at their own id. */
+const otherDetail = (id: string, name: string) => detailWith(null, true, { id, name, email: `${name.split(' ')[0]!.toLowerCase()}@example.com` });
 const MARK = { reviewed_at: '2026-12-11T09:00:00.000Z', reviewed_by: 'u-admin' };
 const queue = (order: string[], open: string[]) => ({ listSearch: '?status=screened', reviewQueue: { order, open } });
 const nextLink = () => screen.queryByRole('link', { name: /^Next not reviewed/ });
+const showing = () => document.querySelector('[data-next-not-reviewed]')?.getAttribute('data-next-not-reviewed') ?? null;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -208,14 +228,14 @@ beforeEach(() => {
   mockApi.getMe.mockResolvedValue({ userId: 'u-admin', email: null, role: 'admin', active: true });
   mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ok: true, enabled: true, cycles: [], current_cycle: null });
   mockApi.getSession.mockResolvedValue(mockSessionDetail);
-  mockApi.getCandidate.mockResolvedValue(detailWith());
+  mockApi.getCandidate.mockImplementation((id: string) => Promise.resolve(id === C1 ? detailWith() : otherDetail(id, 'Ben Sample')));
 });
 
 describe('Next not reviewed on the candidate page', () => {
   it("links to the next not-reviewed candidate after this one, in the list's order", async () => {
-    renderWith(queue(['c-0', 'candidate-1', 'c-2', 'c-3'], ['c-0', 'candidate-1', 'c-3']));
+    renderWith(queue([C0, C1, C2, C3], [C0, C1, C3]));
     const link = await screen.findByRole('link', { name: /^Next not reviewed/ });
-    expect(link).toHaveAttribute('href', '/candidates/c-3?tab=phone');
+    expect(link).toHaveAttribute('href', `/candidates/${C3}?tab=phone`);
     expect(link).toHaveAccessibleDescription('2 others not reviewed in this list');
     // Right after the review mark, in the header line.
     const mark = screen.getByRole('button', { name: 'Mark reviewed' });
@@ -223,25 +243,25 @@ describe('Next not reviewed on the candidate page', () => {
   });
 
   it('wraps once to the start of the list', async () => {
-    renderWith(queue(['c-0', 'c-2', 'candidate-1'], ['c-0', 'candidate-1']));
-    expect(await screen.findByRole('link', { name: /^Next not reviewed/ })).toHaveAttribute('href', '/candidates/c-0?tab=phone');
+    renderWith(queue([C0, C2, C1], [C0, C1]));
+    expect(await screen.findByRole('link', { name: /^Next not reviewed/ })).toHaveAttribute('href', `/candidates/${C0}?tab=phone`);
   });
 
   it('a mark made here counts at once and travels on; the list address travels too', async () => {
     mockApi.markPhoneReviewed.mockResolvedValue({ review_mark: MARK });
-    renderWith(queue(['candidate-1', 'c-2'], ['candidate-1', 'c-2']));
+    renderWith(queue([C1, C2], [C1, C2]));
     await userEvent.click(await screen.findByRole('button', { name: 'Mark reviewed' }));
     await screen.findByRole('button', { name: /Undo/ });
     // Shown whether or not this one is marked: a reviewer may skip.
     await userEvent.click(screen.getByRole('link', { name: /^Next not reviewed/ }));
-    expect(seen.path).toBe('/candidates/c-2?tab=phone');
-    expect(seen.state).toEqual({ listSearch: '?status=screened', reviewQueue: { order: ['candidate-1', 'c-2'], open: ['c-2'] } });
+    expect(seen.path).toBe(`/candidates/${C2}?tab=phone`);
+    expect(seen.state).toEqual({ listSearch: '?status=screened', reviewQueue: { order: [C1, C2], open: [C2] } });
   });
 
   it('says only this one is left while it is not marked, and all reviewed once it is, with the way back', async () => {
     mockApi.markPhoneReviewed.mockResolvedValue({ review_mark: MARK });
-    renderWith(queue(['c-0', 'candidate-1'], ['candidate-1']));
-    await waitFor(() => expect(document.querySelector('[data-next-not-reviewed="only"]')).not.toBeNull());
+    renderWith(queue([C0, C1], [C1]));
+    await waitFor(() => expect(showing()).toBe('only'));
     expect(screen.getByText('All others reviewed')).toBeVisible();
     expect(nextLink()).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Mark reviewed' }));
@@ -254,15 +274,15 @@ describe('Next not reviewed on the candidate page', () => {
     expect(within(done).getByRole('link', { name: 'Back to the list' })).toHaveAttribute('href', '/candidates?status=screened');
   });
 
-  it('keeps one room for all three states, so nothing beside it moves', async () => {
-    renderWith(queue(['candidate-1', 'c-2'], ['candidate-1', 'c-2']));
+  it('keeps one room for all four states, so nothing beside it moves', async () => {
+    renderWith(queue([C1, C2], [C1, C2]));
     await screen.findByRole('link', { name: /^Next not reviewed/ });
     const room = document.querySelector('[data-next-not-reviewed]') as HTMLElement;
     expect(room.className).toContain('inline-grid');
-    // All three are drawn in the one cell; only one is visible, the others take room and no focus.
+    // All four are drawn in the one cell; only one is visible, the others take room and no focus.
     const layers = Array.from(room.children) as HTMLElement[];
-    expect(layers).toHaveLength(3);
-    expect(layers.filter((layer) => layer.className.includes('invisible'))).toHaveLength(2);
+    expect(layers).toHaveLength(4);
+    expect(layers.filter((layer) => layer.className.includes('invisible'))).toHaveLength(3);
     for (const hidden of layers.filter((layer) => layer.className.includes('invisible'))) {
       for (const link of hidden.querySelectorAll('a')) expect(link).toHaveAttribute('tabindex', '-1');
     }
@@ -277,21 +297,115 @@ describe('Next not reviewed on the candidate page', () => {
 
   it('shows no link on an API that does not answer review marks', async () => {
     mockApi.getCandidate.mockResolvedValue(detailWith(null, false));
-    renderWith(queue(['candidate-1', 'c-2'], ['candidate-1', 'c-2']));
+    renderWith(queue([C1, C2], [C1, C2]));
     await screen.findByRole('tab', { name: 'Phone screening' });
     expect(nextLink()).toBeNull();
   });
 
   it('shows no link for a shared viewer', async () => {
     shared.on = true;
-    renderWith(queue(['candidate-1', 'c-2'], ['candidate-1', 'c-2']));
+    renderWith(queue([C1, C2], [C1, C2]));
     await screen.findByRole('tab', { name: 'Phone screening' });
     expect(nextLink()).toBeNull();
   });
 
   it('ignores router state that is not a queue', async () => {
-    renderWith({ listSearch: '?x=1', reviewQueue: { order: 'c-2', open: [1, 2] } });
+    renderWith({ listSearch: '?x=1', reviewQueue: { order: C2, open: [1, 2] } });
     await screen.findByRole('button', { name: 'Mark reviewed' });
     expect(nextLink()).toBeNull();
+  });
+});
+
+describe('a candidate the list shows as "—" is never put in the queue', () => {
+  const BLOCKED = { decision_use_blocked_at: '2026-12-09T10:00:00.000Z' };
+
+  it('an appeal blocking decision use: Next hands on a queue without this candidate', async () => {
+    mockApi.getCandidate.mockImplementation((id: string) => Promise.resolve(id === C1 ? detailWith(null, true, BLOCKED) : otherDetail(id, 'Ben Sample')));
+    renderWith(queue([C1, C2], [C2]));
+    const link = await screen.findByRole('link', { name: /^Next not reviewed/ });
+    expect(link).toHaveAccessibleDescription('1 other not reviewed in this list');
+    await userEvent.click(link);
+    expect(seen.state).toEqual({ listSearch: '?status=screened', reviewQueue: { order: [C1, C2], open: [C2] } });
+  });
+
+  it('an appeal blocking decision use takes it out of a queue that had it, and the words say all are reviewed', async () => {
+    mockApi.getCandidate.mockResolvedValue(detailWith(null, true, BLOCKED));
+    renderWith(queue([C0, C1], [C1]));
+    await waitFor(() => expect(showing()).toBe('all'));
+    expect(nextLink()).toBeNull();
+  });
+
+  it('no judged screening: the words say all are reviewed, not "all others"', async () => {
+    mockApi.getCandidate.mockResolvedValue({ ...detailWith(), assessments: [] });
+    renderWith(queue([C0, C1], []));
+    await waitFor(() => expect(showing()).toBe('all'));
+  });
+
+  it('no judged screening, with a queue that had it: Next hands on a queue without it', async () => {
+    mockApi.getCandidate.mockImplementation((id: string) => Promise.resolve(id === C1 ? { ...detailWith(), assessments: [] } : otherDetail(id, 'Ben Sample')));
+    renderWith(queue([C1, C2], [C1, C2]));
+    await userEvent.click(await screen.findByRole('link', { name: /^Next not reviewed/ }));
+    expect(seen.state).toEqual({ listSearch: '?status=screened', reviewQueue: { order: [C1, C2], open: [C2] } });
+  });
+});
+
+describe('a crafted id never reaches an address', () => {
+  it.each(['../settings', 'x?tab=profile'])('a handed queue holding %s is no queue and gives no link', async (crafted) => {
+    renderWith(queue([C1, crafted], [C1, crafted]));
+    await screen.findByRole('button', { name: 'Mark reviewed' });
+    expect(nextLink()).toBeNull();
+    expect(document.querySelector('[data-next-not-reviewed]')).toBeNull();
+    for (const link of screen.queryAllByRole('link')) expect(link.getAttribute('href') ?? '').not.toContain(crafted.slice(0, 4));
+  });
+});
+
+describe('a Next press opens the next candidate on a page of its own', () => {
+  const pending = () => {
+    let settle: { resolve: (value: unknown) => void; reject: (error: unknown) => void } = { resolve: () => undefined, reject: () => undefined };
+    const promise = new Promise((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    return { promise, ...settle };
+  };
+
+  async function pressNext(next: { promise: Promise<unknown> }, first: Promise<unknown> = Promise.resolve(detailWith())) {
+    mockApi.getCandidate.mockImplementation((id: string) => (id === C1 ? first : next.promise));
+    renderWith(queue([C1, C2], [C1, C2]));
+    await userEvent.click(await screen.findByRole('link', { name: /^Next not reviewed/ }));
+    expect(seen.path).toBe(`/candidates/${C2}?tab=phone`);
+  }
+
+  it('shows the next candidate loading while its read is out, with nothing of the one before', async () => {
+    const next = pending();
+    await pressNext(next);
+    expect(screen.getByText('Loading candidate…')).toBeInTheDocument();
+    expect(screen.queryAllByText('Jane Doe')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Mark reviewed' })).toBeNull();
+    await act(async () => next.resolve(otherDetail(C2, 'Ben Sample')));
+    expect((await screen.findAllByText('Ben Sample')).length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('Jane Doe')).toHaveLength(0);
+  });
+
+  it('shows an error, not the one before, when the next candidate cannot be read', async () => {
+    const next = pending();
+    await pressNext(next);
+    await act(async () => next.reject(Object.assign(new Error('Candidate read failed'), { status: 500 })));
+    expect(await screen.findByText(/Candidate read failed/)).toBeInTheDocument();
+    expect(screen.queryAllByText('Jane Doe')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Mark reviewed' })).toBeNull();
+  });
+
+  it("a late answer for the next candidate never lands on the one before, after Back", async () => {
+    const next = pending();
+    await pressNext(next);
+    // Back to the first one before the second one's read is in.
+    await act(async () => goBack());
+    expect(seen.path).toBe(`/candidates/${C1}?tab=phone`);
+    expect((await screen.findAllByText('Jane Doe')).length).toBeGreaterThan(0);
+    // Now the second one's read comes in, late.
+    await act(async () => next.resolve(otherDetail(C2, 'Ben Sample')));
+    expect(screen.queryAllByText('Ben Sample')).toHaveLength(0);
+    expect(screen.getAllByText('Jane Doe').length).toBeGreaterThan(0);
+    expect(seen.path).toBe(`/candidates/${C1}?tab=phone`);
   });
 });

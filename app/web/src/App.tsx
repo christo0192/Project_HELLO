@@ -69,9 +69,10 @@ const R1BookPage = lazyPage(() => import('./pages/R1BookPage'), 'R1BookPage');
 // Its manage page (M035): move, cancel or re-consent from the link in the invite; same reasons.
 const R1BookManagePage = lazyPage(() => import('./pages/R1BookManagePage'), 'R1BookManagePage');
 const ScreeningPage = lazyPage(() => import('./pages/ScreeningPage'), 'ScreeningPage');
-const CandidateDetailPage = lazyPage(
+// Keyed by the candidate's id: a move to another candidate mounts a new page (see CandidateDetailRoute).
+const CandidateDetailRoute = lazyPage(
   () => import('./pages/CandidateDetailPage'),
-  'CandidateDetailPage',
+  'CandidateDetailRoute',
 );
 const SessionDetailPage = lazyPage(
   () => import('./pages/SessionDetailPage'),
@@ -82,7 +83,8 @@ const MissionControlPage = lazyPage(
   'MissionControlPage',
 );
 const R1SettingsPage = lazyPage(() => import('./pages/R1SettingsPage'), 'R1SettingsPage');
-const R1ReviewPage = lazyPage(() => import('./pages/R1ReviewPage'), 'R1ReviewPage');
+// Keyed by the round's id: a move to another round mounts a new page (see R1ReviewRoute).
+const R1ReviewRoute = lazyPage(() => import('./pages/R1ReviewPage'), 'R1ReviewRoute');
 const R1InterviewsPage = lazyPage(() => import('./pages/R1InterviewsPage'), 'R1InterviewsPage');
 const R1MeetBookingsPage = lazyPage(() => import('./pages/R1MeetBookingsPage'), 'R1MeetBookingsPage');
 const PhoneCalendarPage = lazyPage(
@@ -203,12 +205,12 @@ export default function App() {
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/roles" element={<RolesPage />} />
             <Route path="/candidates" element={<CandidatesPage />} />
-            <Route path="/candidates/:id" element={<CandidateDetailPage />} />
+            <Route path="/candidates/:id" element={<CandidateDetailRoute />} />
             {/* Every staff role: the API answers by the rule of the R1 video. */}
             <Route path="/interviews" element={<R1InterviewsPage />} />
             {/* Every staff role here too: the same rule. It ranks above the review's `:roundId`. */}
             <Route path="/interviews/meet-bookings" element={<R1MeetBookingsPage />} />
-            <Route path="/interviews/:roundId" element={<R1ReviewPage />} />
+            <Route path="/interviews/:roundId" element={<R1ReviewRoute />} />
             <Route path="/sessions/:sessionId" element={<SessionDetailPage />} />
             <Route path="/screening/:sessionId" element={<ScreeningPage />} />
             {/*

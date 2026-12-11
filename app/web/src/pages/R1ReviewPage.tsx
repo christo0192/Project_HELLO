@@ -46,8 +46,8 @@ import { clearReturnTo } from '../lib/return-to';
 import { useIsSharedViewer } from '../lib/auth';
 import { apiErrorCopy } from '../lib/api-error-copy';
 import { NextNotReviewed } from '../components/review/NextNotReviewed';
-import { defaultQueueSort, queueSortFrom, queueViewFrom } from '../lib/r1-queue';
-import { nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark, type ReviewQueue } from '../lib/review-queue';
+import { R1_QUEUE_LIST_PAGE_SIZE, R1_QUEUE_MAX_PAGE_SIZE, defaultQueueSort, queuePageFrom, queueSortFrom, queueViewFrom } from '../lib/r1-queue';
+import { isReviewId, nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark, type ReviewQueue } from '../lib/review-queue';
 import type { R1ReviewResponse } from '../lib/r1-types';
 import type { MeResponse } from '../types';
 
@@ -84,6 +84,16 @@ function ReviewSkeleton() {
       </div>
     </div>
   );
+}
+
+/**
+ * The route's element: one page per round. "Next not reviewed" moves between rounds on the same route, and
+ * the page's state (the loaded round, the place in the recording, the side tab, notes being typed) belongs
+ * to one round, so a new round mounts a new page: it opens loading, never on the round before.
+ */
+export function R1ReviewRoute() {
+  const { roundId = '' } = useParams<{ roundId: string }>();
+  return <R1ReviewPage key={roundId} />;
 }
 
 export function R1ReviewPage() {
@@ -161,17 +171,27 @@ export function R1ReviewPage() {
   /*
    * "Next not reviewed" (owner-approved sample, 2026-12-10): the next round in the queue's Not reviewed view,
    * in that view's order (the list's sort when the reviewer came from that view, else oldest first).
-   * READS: a Next press hands the queue on in router state, so the next page reads nothing; the view is read
-   * once (its first page, the queue's own paging) only when no queue was handed over, or the handed one has
-   * no other round left (to check against the list as it is now). Never for a shared viewer, nor on an API
-   * that does not answer marks (no `review_mark` on the round, or no `counts` on the view).
+   * READS: a Next press hands the queue on in router state, so the next page reads nothing for it; the view
+   * is read once per page open only when no queue was handed over, or the handed one has no other round left
+   * (to check against the list as it is now). That read is one page of 50 (the API's largest): when the
+   * reviewer came from the list's "Not reviewed" view, the page holding the list page they came from (the
+   * list shows 25 a page), with its sort and its dry-run setting, so the walk follows the list "Back to the
+   * list" returns to; otherwise the first page, oldest first. The view's count says how many are on its
+   * other pages. Never for a shared viewer, nor on an API that does not answer marks (no `review_mark` on
+   * the round, or no `counts` on the view).
    */
   const handedListSearch = (routerState as { listSearch?: unknown } | null)?.listSearch;
   const handedQueue = useMemo(() => (shared ? null : reviewQueueFrom(routerState)), [routerState, shared]);
   const marksAvailable = review !== null && review.round.review_mark !== undefined;
-  const queueSort = useMemo(() => {
+  const queueRead = useMemo(() => {
     const params = new URLSearchParams(typeof handedListSearch === 'string' ? handedListSearch : '');
-    return queueViewFrom(params.get('view')) === 'to-review' ? queueSortFrom(params.get('sort'), 'to-review') : defaultQueueSort('to-review');
+    if (queueViewFrom(params.get('view')) !== 'to-review') return { sort: defaultQueueSort('to-review'), page: 1, includeDryRuns: false };
+    return {
+      sort: queueSortFrom(params.get('sort'), 'to-review'),
+      // The 50-row page that holds the list's 25-row page: list page n is rows 25(n-1) to 25n-1.
+      page: Math.floor(((queuePageFrom(params.get('page')) - 1) * R1_QUEUE_LIST_PAGE_SIZE) / R1_QUEUE_MAX_PAGE_SIZE) + 1,
+      includeDryRuns: params.get('dry_runs') === 'include',
+    };
   }, [handedListSearch]);
   const handedHasNext = handedQueue !== null && nextNotReviewed(handedQueue, roundId) !== null;
   const needsRead = marksAvailable && !shared && !handedHasNext;
@@ -180,12 +200,19 @@ export function R1ReviewPage() {
     if (!needsRead) return undefined;
     let live = true;
     Promise.resolve()
-      .then(() => api.listR1Queue({ view: 'to-review', sort: queueSort }))
+      .then(() => api.listR1Queue({ view: 'to-review', ...queueRead, pageSize: R1_QUEUE_MAX_PAGE_SIZE }))
       .then((answer) => {
         if (!live) return;
         // No `counts`: this view is not "Not reviewed" on this API, so there is no list to walk.
-        const ids = answer.counts == null ? null : answer.rounds.map((one) => one.id);
-        setReadQueue({ roundId, queue: ids ? { order: ids, open: ids } : null });
+        const viewSize = answer.counts?.['to-review'];
+        const ids = answer.rounds.map((one) => one.id);
+        if (typeof viewSize !== 'number' || !ids.every(isReviewId)) {
+          setReadQueue({ roundId, queue: null });
+          return;
+        }
+        // The view's other pages: its count, less the rows on this one.
+        const beyond = Math.max(0, viewSize - ids.length);
+        setReadQueue({ roundId, queue: { order: ids, open: ids, ...(beyond > 0 ? { beyond } : {}) } });
       })
       .catch(() => {
         if (live) setReadQueue({ roundId, queue: null });
@@ -193,11 +220,12 @@ export function R1ReviewPage() {
     return () => {
       live = false;
     };
-  }, [needsRead, roundId, queueSort]);
+  }, [needsRead, roundId, queueRead]);
   const baseQueue = handedHasNext ? handedQueue : readQueue?.roundId === roundId ? readQueue.queue : null;
   const roundReviewed = Boolean(review?.round.review_mark && !review.round.review_mark.stale);
   const r1Queue = baseQueue && review ? withReviewMark(baseQueue, roundId, roundReviewed) : null;
   const nextRoundId = r1Queue ? nextNotReviewed(r1Queue, roundId) : null;
+  const others = r1Queue ? othersNotReviewed(r1Queue, roundId) : { count: 0, atLeast: false };
 
   const attempts = review?.attempts;
   const assessment = review?.assessment ?? null;
@@ -325,9 +353,10 @@ export function R1ReviewPage() {
         nextNotReviewed={
           r1Queue && marksAvailable && !shared ? (
             <NextNotReviewed
-              next={nextRoundId ? { to: `/interviews/${nextRoundId}`, state: { listSearch: handedListSearch, reviewQueue: r1Queue } } : null}
-              others={othersNotReviewed(r1Queue, roundId)}
-              currentReviewed={roundReviewed}
+              next={nextRoundId ? { to: `/interviews/${encodeURIComponent(nextRoundId)}`, state: { listSearch: handedListSearch, reviewQueue: r1Queue } } : null}
+              others={others.count}
+              othersAtLeast={others.atLeast}
+              currentOpen={r1Queue.open.includes(roundId)}
               list={{ to: typeof handedListSearch === 'string' && handedListSearch.startsWith('?') ? `/interviews${handedListSearch}` : '/interviews' }}
             />
           ) : null
