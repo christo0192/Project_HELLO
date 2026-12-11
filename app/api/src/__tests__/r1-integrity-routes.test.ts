@@ -238,6 +238,66 @@ describe('POST /bind', () => {
     expect(log.error).toHaveBeenCalledWith({ error_category: 'r1_integrity_settings_invalid', error_type: 'rules' });
   });
 
+  describe('a new socket supersedes the old one (contracts 1.6 R27, R28)', () => {
+    const bind = (body: Record<string, unknown>) => request(app()).post('/v1/bind').set(WATCHER).send({ booking_id: BOOKING.id, ...body });
+    const flag = (detection: string, overrides: Record<string, unknown> = {}) =>
+      request(app()).post('/v1/flags').set(WATCHER).send(flagBody({ detection_id: detection, ...overrides }));
+    const D = (n: number) => `7d000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
+
+    it('the first bind answers rule_counts {}; a raise counts the earlier epochs\' live flags per rule', async () => {
+      const first = await bind({ new_socket: true });
+      expect(first.body.rule_counts).toEqual({});
+      await flag(D(1));
+      await flag(D(2), { ended_at: '2026-12-14T10:44:58.000Z' });
+      await flag(D(3), { rule_id: 'faces_multiple' });
+      const second = await bind({ new_socket: true });
+      expect(second.body.epoch).toBe(2);
+      expect(second.body.rule_counts).toEqual({ face_absent: 2, faces_multiple: 1 });
+      // A re-bind of the same epoch answers the same counts; the new epoch's own flags are not earlier.
+      await flag(D(4), { epoch: 2 });
+      expect((await bind({ epoch: 2 })).body.rule_counts).toEqual({ face_absent: 2, faces_multiple: 1 });
+      expect((await bind({ new_socket: true })).body.rule_counts).toEqual({ face_absent: 3, faces_multiple: 1 });
+    });
+
+    it('never counts a post-call flag (the SQL proof is r1_integrity_contracts_v16_assert.sql V3)', async () => {
+      await bind({ new_socket: true });
+      fake.flags.push({ id: 'post', bookingId: BOOKING.id, origin: 'post_call', epoch: null, ruleId: 'face_absent', endedAt: null } as never);
+      expect((await bind({ new_socket: true })).body.rule_counts).toEqual({});
+    });
+
+    it('the raise ends the old socket\'s open live flags, superseded, and its /flags/end stays 409 stale_epoch', async () => {
+      await bind({ new_socket: true });
+      await flag(D(1));
+      await flag(D(2), { rule_id: 'faces_multiple', ended_at: '2026-12-14T10:44:58.000Z', measured: { faces_max: 2, ended_by: 'single_face' } });
+      await bind({ new_socket: true });
+      expect(fake.flags[0]).toMatchObject({ endedAt: new Date(NOW).toISOString(), measured: { absent_ratio: 0.95, frames: 40, ended_by: 'superseded' } });
+      expect(fake.flags[1]).toMatchObject({ endedAt: '2026-12-14T10:44:58.000Z', measured: { faces_max: 2, ended_by: 'single_face' } });
+      const late = await request(app()).post('/v1/flags/end').set(WATCHER).send({
+        booking_id: BOOKING.id, epoch: 1, detection_id: D(1), ended_at: '2026-12-14T10:44:59.000Z', measured: { ended_by: 'socket_lost' },
+      });
+      expect(late.status).toBe(409);
+      expect(late.body).toEqual({ error: 'stale_epoch' });
+      expect(fake.flags[0]!.measured).toMatchObject({ ended_by: 'superseded' });
+    });
+
+    it('a failed count leaves rule_counts out with one closed alert; the bind stands', async () => {
+      const { R1IntegrityStoreError } = await import('../lib/r1/meet/integrity/store.js');
+      fake.ruleCountsFailWith = new R1IntegrityStoreError('r1_integrity_db_error');
+      const res = await bind({ new_socket: true });
+      expect(res.status).toBe(200);
+      expect(res.body.epoch).toBe(1);
+      expect(res.body).not.toHaveProperty('rule_counts');
+      expect(log.error).toHaveBeenCalledWith({ error_category: 'r1_integrity_rule_counts_failed', error_type: 'r1_integrity_db_error' });
+    });
+
+    it('a stale or invalid bind reads no counts', async () => {
+      await bind({ new_socket: true });
+      fake.calls.length = 0;
+      expect((await bind({ epoch: 5 })).status).toBe(409);
+      expect(fake.calls).not.toContain('ruleCounts');
+    });
+  });
+
   it('a database failure is 503 service_unavailable with one closed log line', async () => {
     fake.failWith = new (await import('../lib/r1/meet/integrity/store.js')).R1IntegrityStoreError('r1_integrity_db_error');
     const res = await request(app()).post('/v1/bind').set(WATCHER).send({ booking_id: BOOKING.id, new_socket: true });

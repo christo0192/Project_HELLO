@@ -920,7 +920,7 @@ paths:
       tags: [r1]
       operationId: bindR1Integrity
       summary: The integrity watcher's lease of one Meet booking (watcher bearer; M044, dark)
-      description: 'Every integrity route answers 404 {"error":"not_found"} having read nothing while R1_MEET_INTEGRITY is off (the default), and 404 for a booking whose effective mode is off. Watcher bearer R1_INTEGRITY_SERVICE_SECRET (constant-time; unset or under 32 characters is 503 integrity_auth_not_configured; a missing or wrong bearer is 401 with no body). Strict bodies: an unknown or bad field is 400 {"error":"invalid_request","field":"<name>"}. Always Cache-Control: no-store; a database failure is 503 service_unavailable. Exactly one of new_socket:true (the epoch rises by one) or epoch (a re-bind of the current epoch). 404 for an unknown booking, one with no bot, or one past its call.'
+      description: 'Every integrity route answers 404 {"error":"not_found"} having read nothing while R1_MEET_INTEGRITY is off (the default), and 404 for a booking whose effective mode is off. Watcher bearer R1_INTEGRITY_SERVICE_SECRET (constant-time; unset or under 32 characters is 503 integrity_auth_not_configured; a missing or wrong bearer is 401 with no body). Strict bodies: an unknown or bad field is 400 {"error":"invalid_request","field":"<name>"}. Always Cache-Control: no-store; a database failure is 503 service_unavailable. Exactly one of new_socket:true (the epoch rises by one) or epoch (a re-bind of the current epoch). 404 for an unknown booking, one with no bot, or one past its call. Contracts 1.6 R27 (migration 0176): a new_socket bind that raises the epoch ends, in the same transaction, every still-open LIVE flag of that booking written by an older socket epoch (ended_at = the bind time, or the flag''s own start when that is later; measured.ended_by = superseded); post-call flags, API-made participant_joined flags and the new epoch''s flags are never touched, and the old socket stays fenced out (409 stale_epoch). Contracts 1.6 R28: the answer carries rule_counts {"<rule_id>": n}, the booking''s LIVE flags per rule written by socket epochs below the answered epoch (rules with none left out; {} when none); when that read fails the field is left out (alert r1_integrity_rule_counts_failed) and the bind stands.'
       requestBody:
         required: true
         content:
@@ -935,7 +935,7 @@ paths:
                 epoch: { type: integer, minimum: 1 }
       responses:
         '200':
-          description: 'The lease and what to watch: epoch, recall_bot_id, bot_participant_id, session_id, round_id, mode (observe or on), video, capture, postcall, ruleset_version, rules and candidate_map.'
+          description: 'The lease and what to watch: epoch, recall_bot_id, bot_participant_id, session_id, round_id, mode (observe or on), video, capture, postcall, ruleset_version, rules, candidate_map, interventions and (contracts 1.6 R28, optional) rule_counts.'
         '400': { description: invalid_request. }
         '401': { description: A missing or wrong watcher bearer (no body). }
         '404': { description: not_found. }
