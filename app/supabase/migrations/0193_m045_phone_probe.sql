@@ -19,12 +19,12 @@
 --     control_present, halted,   the halt switch exactly as phone_due_gate (0186) reports it
 --     halt_reason
 --     test_gate                  an unconsumed test gate expiring after p_now (phone_due_gate)
---     due_exists                 the due pass would find a row it may offer: under a test gate,
---                                today's due read narrowed to the gate's engagement; otherwise
---                                phone_due_any (0186) when p_params.phone_due_dialable = 1 (the
---                                pass reads list_phone_due), else today's due read (the reader's
---                                filters, lib/phone-runtime/read.ts) with the pass's own appointment
---                                gate. A superset of every row the pass would offer, never narrower
+--     due_exists                 the due pass would find a row it may offer: today's due read (the
+--                                reader's filters, lib/phone-runtime/read.ts; under a test gate, its
+--                                one engagement) with the pass's own appointment gate; and, when
+--                                p_params.phone_due_dialable = 1 (the pass reads list_phone_due) and
+--                                no gate is active, phone_due_any (0186) as well. Never narrower
+--                                than the read the pass makes
 --     expired_attempt_leases     reclaim_phone_attempt_leases (0112), its scan
 --     appointments_overdue       expire_phone_appointments (0114), its scan and its wedge release
 --     sweeps.dayroll             sweep_phone_day_rolled (0045)
@@ -33,7 +33,9 @@
 --                                the function's 14400 s)
 --     sweeps.stranded            sweep_phone_stranded_sessions (0125): the stranded scan, the late
 --                                completion scan and the zero-answer heal scan (the late_superseded
---                                COUNT is a standing number the sweep never changes: not work)
+--                                COUNT is a standing number the sweep never changes: not work). The
+--                                heal scan only on the once-a-minute `full` probe (p_params.full, as
+--                                0192): without it, and the other two scans empty, null (not looked at)
 --     sweeps.recstrand           sweep_phone_stranded_recordings (0071)
 --     sweeps.partialfin          finalize_phone_partial_sessions (0125), with the API's grace
 --     live_attempts              the phone-reconcile sweep's attempt read
@@ -44,6 +46,8 @@
 --   process whose PHONE_PROBE is off asks nothing phone-related). Guarded by
 --   app/api/src/__tests__/m045-s5b-phone-probe-sql.test.ts: if 0192 changes, this copy must be
 --   re-derived from it.
+--
+--   work_probe_phone_dialable(...): phone_due_any under the default plan cache mode (see 1b).
 --
 --   release_phone_sweep(p_sweep, p_owner): deletes the sweep lease row only when p_owner holds it,
 --   so a process that stops (a deploy) hands its leases back at once instead of leaving the next
@@ -97,9 +101,13 @@ language plpgsql
 stable
 security definer
 set search_path = pg_catalog, screening_v2
+-- As work_probe (0192): every statement planned with this call's values, never a generic plan.
+set plan_cache_mode = force_custom_plan
 as $$
 declare
   v_now        timestamptz := coalesce(p_now, now());
+  -- The once-a-minute `full` probe (0192): only it reads the zero-answer heal scan (see below).
+  v_full       boolean := coalesce(case when jsonb_typeof(p_params -> 'full') = 'boolean' then (p_params ->> 'full')::boolean end, false);
   v_params     jsonb := case when jsonb_typeof(p_params) = 'object' then p_params else '{}'::jsonb end;
   -- The pass reads list_phone_due (PHONE_DUE_READ_MODE=dialable) when 1, today's due read otherwise.
   v_dialable   boolean := case when jsonb_typeof(v_params -> 'phone_due_dialable') = 'number'
@@ -161,32 +169,35 @@ begin
   v_gate := found;
 
   -- ── due_exists ───────────────────────────────────────────────────────────────────────────────
-  if v_gate or not v_dialable then
-    -- Today's due read (read.ts readDueBatch, both batches; under a gate, its one engagement):
-    -- terminal_at null, a due state, the clock filter (a reconnect is due `backoff` after its
-    -- updated_at, anything else at next_eligible_at), the M017 hold on the ordinary batch (never on
-    -- a reconnect); plus the pass's own appointment gate (due-loop.ts: a scheduled row is offered
-    -- only once its live appointment has started), so a booked slot still ahead does not wake it.
-    v_due := exists (
-      select 1
-        from screening_v2.phone_engagements e
-        join screening_v2.ashby_application_links l on l.id = e.application_link_id
-       where e.terminal_at is null
-         and e.state in ('eligible', 'reconnecting', 'scheduled')
-         and (not v_gate or e.id = v_gate_eng)
-         and case when e.state = 'reconnecting'
-                  then e.updated_at <= v_now - make_interval(secs => v_backoff)
-                  else e.next_eligible_at is null or e.next_eligible_at <= v_now end
-         and (not v_hold or e.state = 'reconnecting' or l.intake_type <> 'phone_parsing')
-         and (e.state <> 'scheduled' or exists (
-                select 1 from screening_v2.phone_appointments a
-                 where a.engagement_id = e.id
-                   and a.status in ('scheduled', 'confirmed')
-                   and a.starts_at <= v_now)));
-  else
-    -- PHONE_DUE_READ_MODE=dialable: the pass reads list_phone_due, so the probe asks the same
-    -- predicate (0186 phone_due_any: list_phone_due with limit 2) and cannot disagree with it.
-    v_due := screening_v2.phone_due_any(v_now, v_backoff, v_hold);
+  -- Today's due read (read.ts readDueBatch, both batches; under a gate, its one engagement):
+  -- terminal_at null, a due state, the clock filter (a reconnect is due `backoff` after its
+  -- updated_at, anything else at next_eligible_at), the M017 hold on the ordinary batch (never on a
+  -- reconnect); plus the pass's own appointment gate (due-loop.ts: a scheduled row is offered only
+  -- once its live appointment has started), so a booked slot still ahead does not wake it.
+  v_due := exists (
+    select 1
+      from screening_v2.phone_engagements e
+      join screening_v2.ashby_application_links l on l.id = e.application_link_id
+     where e.terminal_at is null
+       and e.state in ('eligible', 'reconnecting', 'scheduled')
+       and (not v_gate or e.id = v_gate_eng)
+       and case when e.state = 'reconnecting'
+                then e.updated_at <= v_now - make_interval(secs => v_backoff)
+                else e.next_eligible_at is null or e.next_eligible_at <= v_now end
+       and (not v_hold or e.state = 'reconnecting' or l.intake_type <> 'phone_parsing')
+       and (e.state <> 'scheduled' or exists (
+              select 1 from screening_v2.phone_appointments a
+               where a.engagement_id = e.id
+                 and a.status in ('scheduled', 'confirmed')
+                 and a.starts_at <= v_now)));
+  -- PHONE_DUE_READ_MODE=dialable (no test gate: under a gate the pass makes today's read): the pass
+  -- reads list_phone_due, so the probe asks the same predicate (0186 phone_due_any, list_phone_due
+  -- with limit 2) and cannot disagree with it. Asked only when the read above found a row: every row
+  -- list_phone_due returns is one of them (its due CTE is the same filters, its hold the same, and
+  -- phone_due_row_dialable requires the same started appointment), so "none above" means "none
+  -- there" without paying list_phone_due's per-row checks on every probe.
+  if v_due and v_dialable and not v_gate then
+    v_due := screening_v2.work_probe_phone_dialable(v_now, v_backoff, v_hold);
   end if;
 
   -- ── expired_attempt_leases: reclaim_phone_attempt_leases (0112), its scan ────────────────────
@@ -333,8 +344,14 @@ begin
            select 1 from screening_v2.phone_engagements n
             where n.application_link_id = e.application_link_id
               and n.cycle_number > e.cycle_number));
-  -- (c) the zero-answer heal scan, under the same system_config gate the sweep reads.
-  if not v_stranded then
+  -- (c) the zero-answer heal scan, under the same system_config gate the sweep reads. Not an index
+  -- probe that stops at the first row (every engagement completed in the last 7 days is read with its
+  -- latest assessment), so it is read only on the once-a-minute `full` probe, the sweep's own cadence
+  -- today (30 to 60 s). Without `full`, and (a) and (b) false, the key answers null: not looked at,
+  -- which the API reads as neither work nor a "no" (as 0192's ashby_profile_due).
+  if not v_stranded and not v_full then
+    v_stranded := null;
+  elsif not v_stranded then
     begin
       select (c.value ->> 'since')::timestamptz
         into v_heal_since
@@ -528,6 +545,38 @@ comment on function screening_v2.work_probe_phone(timestamptz, jsonb) is
   'writes nothing, takes no row lock, returns no id. Service-role only.';
 
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
+-- 1b. work_probe_phone_dialable: phone_due_any (0186) under the default plan cache mode
+-- ─────────────────────────────────────────────────────────────────────────────────────────────
+-- work_probe and work_probe_phone plan every statement afresh (plan_cache_mode =
+-- force_custom_plan), and a SET clause holds for every function they call. list_phone_due calls
+-- its per-row checks once per due row, so under that setting every call would be planned again
+-- (measured on the PGlite harness: 2.3 s against 73 ms for 700 due rows). This wrapper puts the
+-- default back for that one call; its own statements are lookups by key, which a cached plan
+-- serves well.
+create or replace function screening_v2.work_probe_phone_dialable(
+  p_now                       timestamptz,
+  p_reconnect_backoff_seconds integer,
+  p_exclude_phone_parsing     boolean
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+set plan_cache_mode = auto
+as $$
+  select screening_v2.phone_due_any(p_now, p_reconnect_backoff_seconds, p_exclude_phone_parsing);
+$$;
+
+revoke all on function screening_v2.work_probe_phone_dialable(timestamptz, integer, boolean) from public, anon, authenticated;
+grant execute on function screening_v2.work_probe_phone_dialable(timestamptz, integer, boolean) to service_role;
+
+comment on function screening_v2.work_probe_phone_dialable(timestamptz, integer, boolean) is
+  '0193 (M045 S5b): phone_due_any (0186) for work_probe_phone in dialable mode, under the default '
+  'plan cache mode (list_phone_due''s per-row checks keep their cached plans). Read-only. '
+  'Service-role only.';
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────
 -- 2. release_phone_sweep
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
 create or replace function screening_v2.release_phone_sweep(
@@ -576,6 +625,9 @@ language plpgsql
 stable
 security definer
 set search_path = pg_catalog, screening_v2
+-- Every statement is planned with this call's values (p_now, the names), never a cached generic plan:
+-- a generic plan cannot know a range is narrow and may read a whole index or table (measured).
+set plan_cache_mode = force_custom_plan
 as $$
 declare
   v_now       timestamptz := coalesce(p_now, now());
@@ -593,11 +645,16 @@ declare
   v_max_age   integer := least(greatest(coalesce(case when jsonb_typeof(v_params -> 'recording_max_age_seconds') = 'number'
                            then least(greatest((v_params ->> 'recording_max_age_seconds')::numeric, 0), 100000000) end, 604800),
                            0), 100000000)::integer;
-  v_wgrace    integer := least(greatest(coalesce(case when jsonb_typeof(v_params -> 'worker_reaper_grace_seconds') = 'number'
-                           then least(greatest((v_params ->> 'worker_reaper_grace_seconds')::numeric, 0), 100000000) end, 180),
-                           0), 100000000)::integer;
+  -- The queue names to check (strings only, at most 64), the previous answer's instant, the full checks.
+  v_names     text[] := array(select x from jsonb_array_elements_text(
+                           case when jsonb_typeof(v_params -> 'queues') = 'array' then v_params -> 'queues' else '[]'::jsonb end) x
+                         where length(x) between 1 and 200 limit 64);
+  v_since     timestamptz := case when jsonb_typeof(v_params -> 'since') = 'string'
+                               and (v_params ->> 'since') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+([+-][0-9:]+|Z)?$'
+                             then (v_params ->> 'since')::timestamptz end;
+  v_full      boolean := coalesce(case when jsonb_typeof(v_params -> 'full') = 'boolean' then (v_params ->> 'full')::boolean end, false);
   v_queues    jsonb := null;
-  v_next      timestamptz := null;
+  v_fresh     jsonb := null;
   v_expired   boolean := null;
   v_ops       jsonb := null;
   v_profile   boolean := null;
@@ -606,23 +663,31 @@ declare
   v_rec_sweep boolean := null;
   v_reap      boolean := null;
   v_w_term    jsonb := null;
-  v_w_reap    jsonb := null;
 begin
   v_all := v_groups is null or jsonb_typeof(v_groups) <> 'array';
 
   -- ── queues: claim_job (0028) ─────────────────────────────────────────────────────────────
   if v_all or v_groups ? 'queues' then
-    -- claim_job's WHERE, without the name: status in ('pending', 'delayed') and scheduled_at <= p_now.
-    select coalesce(jsonb_agg(q.name order by q.name), '[]'::jsonb) into v_queues
-      from (select distinct j.name
-              from screening_v2.job_queue j
-             where j.status in ('pending', 'delayed')
-               and j.scheduled_at <= v_now) q;
-    select min(j.scheduled_at) into v_next
-      from screening_v2.job_queue j
-     where j.status in ('pending', 'delayed')
-       and j.scheduled_at > v_now
-       and j.scheduled_at <= v_now + interval '1 hour';
+    -- claim_job's WHERE, name by name: name = p_queue_name and status in ('pending', 'delayed') and
+    -- scheduled_at <= p_now. queues_fresh: the same rows, scheduled after `since` (a job enqueued, or a
+    -- delayed job that came due, since the previous answer).
+    select coalesce(jsonb_agg(q.n order by q.n) filter (where q.due), '[]'::jsonb),
+           coalesce(jsonb_agg(q.n order by q.n) filter (where q.fresh), '[]'::jsonb)
+      into v_queues, v_fresh
+      -- Asked as the first and last index entries of the name (min / max), which the planner always
+      -- reads from the index whatever the backlog (an EXISTS with a range can be planned as a table
+      -- scan that stops at the first match, which reads every row when none matches):
+      --   due   <=> the earliest claimable job of the name is scheduled at or before p_now;
+      --   fresh <=> the latest job scheduled at or before p_now was scheduled after `since`.
+      from (select n.n,
+                   coalesce((select min(j.scheduled_at) from screening_v2.job_queue j
+                              where j.name = n.n
+                                and j.status in ('pending', 'delayed')) <= v_now, false) as due,
+                   coalesce((select max(j.scheduled_at) from screening_v2.job_queue j
+                              where j.name = n.n
+                                and j.status in ('pending', 'delayed')
+                                and j.scheduled_at <= v_now) > v_since, false) as fresh
+              from (select distinct u as n from unnest(v_names) u) n) q;
     -- reclaim_expired_jobs' WHERE (status = 'active' and lease_expires_at is not null and
     -- lease_expires_at <= p_now), asked as "the earliest lease of an active job is due": the same
     -- answer, read as the first entry of the 0028 partial index (an EXISTS with a range here can be
@@ -676,7 +741,11 @@ begin
       from (values ('invite_delivery'), ('scorecard_write'), ('recommendation_tag')) as t(op);
 
     -- claim_ashby_profile_due (0152), its WHERE with the constants the API passes
-    -- (workflow-stores.ts): p_min_age_seconds 900, p_retry_seconds 21600, p_max_attempts 4.
+    -- (workflow-stores.ts): p_min_age_seconds 900, p_retry_seconds 21600, p_max_attempts 4. Only with
+    -- `full` (once a minute: the profile sweep's own cadence today, and every arm of it waits at least
+    -- 15 minutes anyway): it reads every link of the enabled phone mappings and their candidates.
+    -- Without `full` it answers null (not looked at), which the API reads as neither work nor a "no".
+    if v_full then
     v_profile := exists (
       select 1
         from screening_v2.ashby_application_links l
@@ -725,20 +794,68 @@ begin
                              where e.application_link_id = l.id
                                and (e.terminal_at is not null or e.state <> 'pending_prereqs')))
          ));
+    end if;
 
-    -- claim_ashby_progress_due (0139): a covered link with no progress row (the seed, the API
-    -- passes p_seed_limit SEED_PER_PASS = 500 > 0), or a covered progress row due now; and
-    -- record_ashby_progress_run (0139), which the pass calls whenever a backfill is open: an open
-    -- backfill that an empty pass would close (every covered row written since it began).
+    -- claim_ashby_progress_due (0139), with the coverage rule of ashby_progress_covered_links (0139)
+    -- inlined (provider ashby; not ended by a data-subject erasure; not ended with no candidate left;
+    -- no restriction or erasure request on the candidate):
+    --   1. a covered progress row due now (from the next_check_at index, first row);
+    --   2. a covered link with no progress row (the seed; the API passes p_seed_limit SEED_PER_PASS =
+    --      500 > 0): links of the last hour on every probe (created_at index), every link with `full`;
+    --   3. with `full`: record_ashby_progress_run (0139), which the pass calls whenever a backfill is
+    --      open, would close the open backfill (every covered row written since it began).
+    -- Without `full` and nothing found, the answer is null (not every link was looked at): the API
+    -- reads it as neither work nor a "no". Each check is its own statement, so each is planned for
+    -- its own index (one statement with `v_full or ...` would be planned for the case that reads all).
     v_progress := exists (
-        select 1 from screening_v2.ashby_progress_covered_links() c
-         where not exists (select 1 from screening_v2.ashby_application_progress p
-                            where p.application_link_id = c.link_id))
-      or exists (
-        select 1 from screening_v2.ashby_application_progress p
-          join screening_v2.ashby_progress_covered_links() c on c.link_id = p.application_link_id
-         where p.next_check_at <= v_now)
-      or exists (
+      select 1
+        from screening_v2.ashby_application_progress p
+        join screening_v2.ashby_application_links l on l.id = p.application_link_id
+       where p.next_check_at <= v_now
+         and l.provider = 'ashby'
+         and l.terminal_reason is distinct from 'subject_erasure'
+         and (l.terminal_state is null or l.candidate_id is not null)
+         and not exists (
+           select 1 from screening_v2.data_subject_requests d
+            where d.candidate_id = l.candidate_id
+              and d.request_type in ('restrict', 'delete')
+              and d.request_status in ('pending', 'in_progress', 'fulfilled')));
+    if not v_progress and not v_full then
+      v_progress := exists (
+        select 1
+          from screening_v2.ashby_application_links l
+         where l.created_at >= v_now - interval '1 hour'
+           and l.provider = 'ashby'
+           and l.terminal_reason is distinct from 'subject_erasure'
+           and (l.terminal_state is null or l.candidate_id is not null)
+           and not exists (
+             select 1 from screening_v2.data_subject_requests d
+              where d.candidate_id = l.candidate_id
+                and d.request_type in ('restrict', 'delete')
+                and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+           and not exists (select 1 from screening_v2.ashby_application_progress p
+                            where p.application_link_id = l.id));
+      if not v_progress then
+        v_progress := null;
+      end if;
+    end if;
+    if not v_progress and v_full then
+      v_progress := exists (
+        select 1
+          from screening_v2.ashby_application_links l
+         where l.provider = 'ashby'
+           and l.terminal_reason is distinct from 'subject_erasure'
+           and (l.terminal_state is null or l.candidate_id is not null)
+           and not exists (
+             select 1 from screening_v2.data_subject_requests d
+              where d.candidate_id = l.candidate_id
+                and d.request_type in ('restrict', 'delete')
+                and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+           and not exists (select 1 from screening_v2.ashby_application_progress p
+                            where p.application_link_id = l.id));
+    end if;
+    if not v_progress and v_full then
+      v_progress := exists (
         select 1
           from (select r.started_at from screening_v2.ashby_progress_runs r
                  where r.mode = 'backfill' and r.finished_at is null
@@ -747,8 +864,17 @@ begin
          where not exists (
            select 1
              from screening_v2.ashby_application_progress p
-             join screening_v2.ashby_progress_covered_links() c on c.link_id = p.application_link_id
-            where p.updated_at <= bf.started_at));
+             join screening_v2.ashby_application_links l on l.id = p.application_link_id
+            where p.updated_at <= bf.started_at
+              and l.provider = 'ashby'
+              and l.terminal_reason is distinct from 'subject_erasure'
+              and (l.terminal_state is null or l.candidate_id is not null)
+              and not exists (
+                select 1 from screening_v2.data_subject_requests d
+                 where d.candidate_id = l.candidate_id
+                   and d.request_type in ('restrict', 'delete')
+                   and d.request_status in ('pending', 'in_progress', 'fulfilled'))));
+    end if;
   end if;
 
   -- ── r1 ───────────────────────────────────────────────────────────────────────────────────
@@ -850,19 +976,13 @@ begin
       join screening_v2.call_sessions s on s.id = l.claimed_session_id
      where l.state in ('starting', 'ready', 'busy', 'draining')
        and s.status in ('completed', 'failed', 'cancelled', 'expired');
-    -- list_reapable_voice_workers (0079), per app.
-    select coalesce(jsonb_agg(distinct l.app order by l.app), '[]'::jsonb) into v_w_reap
-      from screening_v2.voice_worker_leases l
-     where l.state <> 'stopped'
-       and coalesce(l.last_heartbeat_at, l.started_at, l.updated_at)
-             <= v_now - (greatest(0, v_wgrace) * interval '1 second');
   end if;
 
   return jsonb_build_object(
     'v', 1,
     'at', v_now,
     'queues', v_queues,
-    'next_job_at', v_next,
+    'queues_fresh', v_fresh,
     'expired_job_leases', v_expired,
     'ashby_ops_due', v_ops,
     'ashby_profile_due', v_profile,
@@ -871,7 +991,6 @@ begin
     'recording_sweep_due', v_rec_sweep,
     'completed_jobs_to_reap', v_reap,
     'worker_terminal_leases', v_w_term,
-    'worker_reapable', v_w_reap,
     -- RESERVED: the candidate-facts keys (S9).
     -- 0193 (M045 S5b): the phone keys, answered only when the `phone` group is asked for.
     'phone', case when v_all or v_groups ? 'phone' then screening_v2.work_probe_phone(v_now, v_params) end,

@@ -753,6 +753,8 @@ export function createPhoneRuntime(
     client,
     owner,
     queues: [PHONE_DIAL_QUEUE, PHONE_ASSESSMENT_QUEUE],
+    // A dial-queue runner with jobs in flight keeps today's cadence (read at tick time).
+    busyOf: (loop) => loop === 'phone-dial' && runner.inFlight() > 0,
     windowOpen: (at) => istWindowOpen(at),
     reconcileActive: () => isPhoneWebhookActive(loadLiveKitPhoneConfig()),
     params: () => ({

@@ -985,6 +985,21 @@ fi
 log '0186: PASS — phone due assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0193 (M045 S5b): the phone part of the work probe — key by key against
+# the real phone sweeps, the lease reclaim and the appointment expiry in
+# every fixture state (probe false => the function finds nothing and
+# changes nothing), the sweep-lease release, read-only, and no sequential
+# scan of the phone tables, in one rolled-back transaction.
+# =====================================================================
+log '0193: phone work probe parity, release and plan assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-phone-probe.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0193 phone work probe assertions FAILED.'
+  exit 1
+fi
+log '0193: PASS — phone work probe assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

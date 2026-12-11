@@ -25,7 +25,12 @@ export interface PhoneProbeAnswer {
   dueExists: boolean;
   expiredAttemptLeases: boolean;
   appointmentsOverdue: boolean;
-  sweeps: Readonly<Record<PhoneProbeSweep, boolean>>;
+  /**
+   * null: not looked at on this probe. Only `stranded` can be null: its zero-answer heal scan is read
+   * only on the once-a-minute `full` probe, so without it (and its other two scans empty) the answer is
+   * "not looked at", which the phone map reads as work that waits (neither a wake nor a "no").
+   */
+  sweeps: Readonly<Record<PhoneProbeSweep, boolean | null>>;
   liveAttempts: boolean;
 }
 
@@ -63,9 +68,15 @@ export function parsePhoneProbeAnswer(raw: unknown): PhoneProbeAnswer | null {
       || expired === null || overdue === null || live === null) return null;
     if (!(reason === null || typeof reason === 'string')) return null;
     if (!isObj(raw.sweeps)) return null;
-    const sweeps = {} as Record<PhoneProbeSweep, boolean>;
+    const sweeps = {} as Record<PhoneProbeSweep, boolean | null>;
     for (const name of PHONE_PROBE_SWEEPS) {
-      const v = bool(raw.sweeps[name]);
+      const value = raw.sweeps[name];
+      // null only for `stranded` (its heal scan waits for the `full` probe); a missing key never.
+      if (value === null && name === 'stranded') {
+        sweeps[name] = null;
+        continue;
+      }
+      const v = bool(value);
       if (v === null) return null;
       sweeps[name] = v;
     }

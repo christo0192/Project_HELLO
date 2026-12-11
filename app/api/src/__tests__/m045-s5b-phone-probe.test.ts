@@ -92,11 +92,13 @@ interface World {
   /** Rows each sweep reports changed (0: an idle sweep). */
   sweepWork: Record<string, number>;
   reclaimable: number;
+  /** When true, every other reclaim finds a lease (a predicate that has drifted from the probe's). */
+  reclaimAlternate: boolean;
   gate: boolean;
 }
 
 function world(): World {
-  return { due: [], halted: false, sweepWork: {}, reclaimable: 0, gate: false };
+  return { due: [], halted: false, sweepWork: {}, reclaimable: 0, reclaimAlternate: false, gate: false };
 }
 
 function makeReader(w: World, c: Calls): PhoneRuntimeReader {
@@ -134,6 +136,7 @@ function makeStores(w: World, c: Calls): PhoneStores {
     },
     async reclaimAttemptLeases() {
       c.reclaims.push(Date.now());
+      if (w.reclaimAlternate) return { status: 'ok', reclaimed: c.reclaims.length % 2 === 0 ? 1 : 0 };
       const n = w.reclaimable;
       w.reclaimable = 0;
       return { status: 'ok', reclaimed: n };
@@ -207,7 +210,7 @@ interface PhoneAnswerOverrides {
 function rawAnswer(p: PhoneAnswerOverrides = {}, queues: string[] = []): Record<string, unknown> {
   const sweeps = Object.fromEntries(PHONE_PROBE_SWEEPS.map((s) => [s, p.sweeps?.[s] ?? false]));
   return {
-    v: 1, at: null, queues, next_job_at: null, expired_job_leases: false,
+    v: 1, queues, queues_fresh: [], expired_job_leases: false,
     phone: {
       control_present: p.control_present ?? true, halted: p.halted ?? false, halt_reason: p.halt_reason ?? null,
       test_gate: p.test_gate ?? false, due_exists: p.due_exists ?? false,
@@ -312,7 +315,7 @@ describe('B. the phone answer and which key wakes which loop', () => {
     expect(parseWorkProbeAnswer({ ...rawAnswer(), phone: null }, ['queues'])).not.toBeNull();
     // The knobs travel as numbers (the request drops anything else).
     expect(probeRequestBody(['phone'], { phone_due_dialable: 1, phone_reconnect_backoff_seconds: 120 }).p_params)
-      .toEqual({ groups: ['phone'], phone_due_dialable: 1, phone_reconnect_backoff_seconds: 120 });
+      .toMatchObject({ groups: ['phone'], phone_due_dialable: 1, phone_reconnect_backoff_seconds: 120 });
   });
 
   it('every loop of the runtime is under the probe; each sweep key wakes its own sweep', () => {
@@ -326,7 +329,7 @@ describe('B. the phone answer and which key wakes which loop', () => {
       due_exists: true, expired_attempt_leases: true, appointments_overdue: true, live_attempts: true,
       sweeps: { dayroll: true, sameday: true, orphansess: true, stranded: true, recstrand: true, partialfin: true },
     }, [PHONE_ASSESSMENT_QUEUE, 'ashby.signal']);
-    expect(busy.get('phone-dial')).toBe(PHONE_ASSESSMENT_QUEUE);
+    expect(busy.get('phone-dial')).toEqual({ sig: PHONE_ASSESSMENT_QUEUE, fresh: false });
     expect(busy.get('phone-due')).toMatch(/^due\.\d+$/);
     expect(busy.get('phone-reclaim')).toMatch(/^expired_attempt_leases\.\d+$/);
     expect(busy.get('phone-maintain')).toBe('appointments_overdue');
@@ -432,9 +435,10 @@ describe('C. the bounds', () => {
     expect(c.reclaims[before]! - t0).toBeLessThanOrEqual(10_300);
   });
 
-  it('outside the IST window nothing wakes the due pass all night; it runs within one interval of the window opening', async () => {
-    // 21:30 IST: the window is closed.
-    vi.setSystemTime(new Date('2026-08-24T16:00:00.000Z'));
+  it('outside the IST window the probe never wakes the due pass (only the 10.5 min safety floor runs it); it runs within one interval of the window opening', async () => {
+    // 21:30 IST on a day under the permanent 09:00-21:00 window (the reviewed all-day allowance ended
+    // on 2026-09-09): the window is closed.
+    vi.setSystemTime(new Date('2026-12-14T16:00:00.000Z'));
     const w = world();
     w.due = [dueRow(1)];
     const c = calls();
@@ -444,15 +448,22 @@ describe('C. the bounds', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     const afterBoot = c.due.length; // the boot run only
     expect(afterBoot).toBeLessThanOrEqual(1);
-    // To 08:59:50 IST next morning: no due pass at all (not even the safety net).
-    const open = Date.parse('2026-08-25T03:30:00.000Z');
-    await vi.advanceTimersByTimeAsync(open - 10_000 - Date.now());
-    expect(c.due.length).toBe(afterBoot);
+    // To 08:59:50 IST next morning (11.5 h): today the pass runs every 7.5 to 15 s all night (about
+    // 3,700 passes); under the probe only the gate's safety floor (no run for 10 min + 30 s) runs it.
+    const open = Date.parse('2026-12-15T03:30:00.000Z');
+    const nightMs = open - 10_000 - Date.now();
+    await vi.advanceTimersByTimeAsync(nightMs);
+    const night = c.due.length - afterBoot;
+    expect(night).toBeLessThanOrEqual(Math.ceil(nightMs / 630_000) + 1);
+    // Every one of those passes found the window closed and offered nothing.
+    expect(rt.snapshot().lastDue?.offered).toBe(0);
+    const beforeOpen = c.due.length;
     await vi.advanceTimersByTimeAsync(10_000);
     const t0 = Date.now();
-    while (c.due.length === afterBoot && Date.now() - t0 < 60_000) await vi.advanceTimersByTimeAsync(100);
-    expect(c.due.length).toBeGreaterThan(afterBoot);
-    expect(c.due[afterBoot]! - open).toBeLessThanOrEqual(10_300);
+    while (c.due.length === beforeOpen && Date.now() - t0 < 60_000) await vi.advanceTimersByTimeAsync(100);
+    expect(c.due.length).toBeGreaterThan(beforeOpen);
+    expect(c.due[beforeOpen]! - open).toBeLessThanOrEqual(10_300);
+    expect(rt.snapshot().lastDue?.offered).toBeGreaterThan(0);
   });
 
   it('the halt is still read by the pass itself: a probe that says "running" cannot make a halted lane dial', async () => {
@@ -510,9 +521,10 @@ describe('D. silent when idle', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     const settled = c.claims.length;
     expect(c.claims.slice(boot).every((x) => x.sweep === 'dayroll')).toBe(true);
-    // The probe keeps over-reporting: at most one claim a minute (the S4 cool-down), never a hot loop.
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(c.claims.length - settled).toBeLessThanOrEqual(3);
+    // The probe keeps over-reporting: the S4 cool-down (10, 20, 40 s, then 50 s) spaces the claims to
+    // about today's rate (one every 45 s at this jitter: about 13 in ten minutes), never a hot loop.
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(c.claims.length - settled).toBeLessThanOrEqual(15);
     expect(c.claims.slice(boot).every((x) => x.sweep === 'dayroll')).toBe(true);
   });
 
@@ -526,7 +538,7 @@ describe('D. silent when idle', () => {
     while (live.length > 0) await live.shift()!.stop();
     const releases = c.rpc.filter((r) => r.fn === 'release_phone_sweep');
     expect(releases.map((r) => (r.args as { p_sweep: string }).p_sweep).sort())
-      .toEqual(['dayroll', 'orphansess', 'partialfin', 'recstrand', 'reconcile', 'sameday', 'stranded']);
+      .toEqual(['dayroll', 'orphansess', 'partialfin', 'reconcile', 'recstrand', 'sameday', 'stranded']);
     for (const r of releases) expect((r.args as { p_owner: string }).p_owner).toBe('phone-test-owner');
     // No claim after the releases (the scheduler had stopped).
     const lastClaim = Math.max(...c.claims.map((x) => x.at));
@@ -572,7 +584,11 @@ describe('E. fail-safes', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect((await rate(c, 120_000)).due).toBe(0);
     fail = true;
-    await vi.advanceTimersByTimeAsync(60_000);
+    // One failed probe already passes every tick through; three in a row (the probe backs off: about
+    // 10, 19 and 38 s apart) set `degraded`.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(rt.probeGate!.snapshot().failing).toBe(true);
+    await vi.advanceTimersByTimeAsync(100_000);
     expect(rt.probeGate!.mode()).toBe('degraded');
     const degraded = await rate(c, 120_000);
     expect(degraded.due).toBeGreaterThanOrEqual(9); // every 11.25 s, as today
@@ -593,16 +609,17 @@ describe('E. fail-safes', () => {
     expect(silent.claims).toBeGreaterThanOrEqual(2);
   });
 
-  it('miss: a safety-net run that finds work the probe denied returns the phone runtime to today\'s cadence for good', async () => {
+  it('miss: two safety runs in a row that find work the probe denied return the phone runtime to today\'s cadence for good', async () => {
     const w = world();
     const c = calls();
     const rt = build({ w, c, source: ON });
-    probeOf(rt, () => rawAnswer({})).handle.start(); // the probe never reports the day roll
+    probeOf(rt, () => rawAnswer({})).handle.start(); // the probe never reports an expired lease
     rt.scheduler.start();
     await vi.advanceTimersByTimeAsync(61_000);
-    w.sweepWork.dayroll = 1; // ...but there is one: the predicate has drifted
-    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    w.reclaimAlternate = true; // ...but every other reclaim finds one: the predicate has drifted
+    await vi.advanceTimersByTimeAsync(12 * 60_000);
     expect(rt.probeGate!.mode()).toBe('miss');
+    expect(rt.probeGate!.snapshot().suspects).toBeGreaterThanOrEqual(2);
     const after = await rate(c, 120_000);
     expect(after.due).toBeGreaterThanOrEqual(9);
     expect(after.claims).toBeGreaterThanOrEqual(2);

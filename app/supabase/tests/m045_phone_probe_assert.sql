@@ -159,6 +159,7 @@ declare
   w jsonb;
 begin
   foreach f in array array['screening_v2.work_probe_phone(timestamptz, jsonb)'::regprocedure,
+                           'screening_v2.work_probe_phone_dialable(timestamptz, integer, boolean)'::regprocedure,
                            'screening_v2.release_phone_sweep(text, text)'::regprocedure] loop
     select provolatile, prosecdef, proconfig, proname into p from pg_proc where oid = f;
     perform _pp.ok('frame: ' || p.proname || ' SECURITY DEFINER', p.prosecdef, '');
@@ -186,7 +187,8 @@ begin
       = array['dayroll', 'orphansess', 'partialfin', 'recstrand', 'sameday', 'stranded'], v::text);
   perform _pp.ok('shape: booleans and a reason only',
     (select bool_and(jsonb_typeof(x.value) = 'boolean') from jsonb_each(v - 'halt_reason' - 'sweeps') x)
-    and (select bool_and(jsonb_typeof(x.value) = 'boolean') from jsonb_each(v -> 'sweeps') x)
+    and (select bool_and(jsonb_typeof(x.value) = 'boolean' or (x.key = 'stranded' and jsonb_typeof(x.value) = 'null')) from jsonb_each(v -> 'sweeps') x)
+    and (select bool_and(jsonb_typeof(x.value) = 'boolean') from jsonb_each(_pp.probe('{"full": true}') -> 'sweeps') x)
     and jsonb_typeof(v -> 'halt_reason') in ('null', 'string'), v::text);
 
   w := screening_v2.work_probe(_pp.t(), '{"groups": ["phone"]}');
@@ -277,7 +279,7 @@ begin
   alter table screening_v2.phone_call_attempts disable trigger user;
   insert into screening_v2.phone_call_attempts (id, engagement_id, attempt_seq, epoch, kind, state, ist_date, ist_day_seq,
                                                 prior_engagement_state, admitted_at, lease_expires_at, ended_at)
-  values (_pp.id(23, p_n), _pp.id(25, p_e), p_n, 0, 'initial', p_state, screening_v2.phone_ist_date(_pp.ago(600)), 1,
+  values (_pp.id(23, p_n), _pp.id(25, p_e), p_n, 0, 'initial', p_state, screening_v2.phone_ist_date(_pp.ago(600)), 1 + (p_n - 1) % 2,
           'eligible', _pp.ago(600),
           case when p_state in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine') then _pp.ago(-60) end,
           case when p_state not in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine') then _pp.ago(300) end);
@@ -450,9 +452,10 @@ select _pp.scenario('expire wedge young', $s$ select _pp.chain(1, 'scheduled', f
   $c$ select _pp.expire('expire: a scheduled engagement with no slot, rested 5 min', false); $c$);
 
 -- sweeps.dayroll <-> sweep_phone_day_rolled; sweeps.sameday <-> sweep_phone_same_day_retry
-create function _pp.sweep(p_label text, p_key text, p_expect boolean, p_call text, p_acted text default $a$(r ->> 'examined')::int > 0$a$)
+create function _pp.sweep(p_label text, p_key text, p_expect boolean, p_call text, p_acted text default $a$(r ->> 'examined')::int > 0$a$,
+                          p_params jsonb default '{}'::jsonb)
 returns void language sql as $$
-  select _pp.parity(p_label, array['sweeps', p_key], p_expect, p_call, p_acted)
+  select _pp.parity(p_label, array['sweeps', p_key], p_expect, p_call, p_acted, p_params)
 $$;
 create function _pp.dayroll(p_label text, p_expect boolean) returns void language sql as $$
   select _pp.sweep(p_label, 'dayroll', p_expect, format('select screening_v2.sweep_phone_day_rolled(25, %L::timestamptz)', _pp.t()))
@@ -502,7 +505,9 @@ select _pp.scenario('orphan call in flight', $s$ select _pp.chain(1, 'eligible')
 -- sweeps.stranded <-> sweep_phone_stranded_sessions (its three scans)
 create function _pp.stranded(p_label text, p_expect boolean) returns void language sql as $$
   select _pp.sweep(p_label, 'stranded', p_expect, format('select screening_v2.sweep_phone_stranded_sessions(25, %L::timestamptz)', _pp.t()),
-    $a$(r ->> 'examined')::int + (r ->> 'late_completed')::int + (r ->> 'zero_answer_relabelled')::int + (r ->> 'zero_answer_relabel_errors')::int > 0$a$)
+    $a$(r ->> 'examined')::int + (r ->> 'late_completed')::int + (r ->> 'zero_answer_relabelled')::int + (r ->> 'zero_answer_relabel_errors')::int > 0$a$,
+    -- The once-a-minute `full` probe: the only one that reads the heal scan.
+    '{"full": true}')
 $$;
 create function _pp.bind(p_e integer, p_s integer) returns void language plpgsql as $$
 begin
@@ -516,7 +521,7 @@ begin
   alter table screening_v2.assessments disable trigger user;
   insert into screening_v2.assessments (session_id, candidate_id, source, recommendation, scoring_status, evidence_grade, evidence_answered,
                                         evidence_reason, overall_score, provenance, created_at)
-  values (_pp.id(24, p_s), _pp.id(10, p_c), 'phone', 'reject', 'scored', p_grade, p_answered,
+  values (_pp.id(24, p_s), _pp.id(10, p_c), 'phone', 'reject', 'complete', p_grade, p_answered,
           case p_grade when 'insufficient' then 'partial_thin' else 'complete_call' end, 1,
           '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"pp-test","timestamp":"2031-06-01T00:00:00Z"}'::jsonb,
           _pp.ago(3000));
@@ -525,7 +530,8 @@ end;
 $$;
 select _pp.scenario('stranded old', $s$ select _pp.chain(1, 'eligible', format('updated_at = %L', _pp.ago(1800)));
   select _pp.session(1, 1, 'completed', format('ended_at = %L', _pp.ago(1800))); select _pp.bind(1, 1); $s$,
-  $c$ select _pp.stranded('stranded: bound to a session that ended 30 min ago', true); $c$);
+  $c$ select _pp.stranded('stranded: bound to a session that ended 30 min ago', true);
+      select _pp.ok('stranded: the stranded scan answers without `full` too', (_pp.probe() #>> '{sweeps,stranded}')::boolean, _pp.probe()::text); $c$);
 select _pp.scenario('stranded in grace', $s$ select _pp.chain(1, 'eligible', format('updated_at = %L', _pp.ago(300)));
   select _pp.session(1, 1, 'completed', format('ended_at = %L', _pp.ago(1800))); select _pp.bind(1, 1); $s$,
   $c$ select _pp.stranded('stranded: the engagement moved 5 min ago (grace 15 min)', false); $c$);
@@ -557,7 +563,9 @@ select _pp.scenario('stranded heal', $s$
   select _pp.chain(1, 'completed', format('terminal_at = %L', _pp.ago(86400)));
   select _pp.session(1, 1, 'completed', format('ended_at = %L', _pp.ago(86400))); select _pp.bind(1, 1);
   select _pp.assessment(1, 1, 'insufficient', 0); $s$,
-  $c$ select _pp.stranded('stranded: a completed engagement scored on 0 answers (the heal)', true); $c$);
+  $c$ select _pp.stranded('stranded: a completed engagement scored on 0 answers (the heal)', true);
+      select _pp.ok('stranded: without `full` the heal is not looked at (null: waits, neither work nor a no)',
+        (_pp.probe() #>> '{sweeps,stranded}') is null and jsonb_typeof(_pp.probe() #> '{sweeps,stranded}') = 'null', _pp.probe()::text); $c$);
 select _pp.scenario('stranded heal answered', $s$
   insert into screening_v2.system_config (key, value) values ('phone_zero_answer_relabel_heal', jsonb_build_object('since', _pp.ago(30 * 86400)))
     on conflict (key) do update set value = excluded.value;
@@ -577,13 +585,13 @@ create function _pp.recstrand(p_label text, p_expect boolean) returns void langu
   select _pp.sweep(p_label, 'recstrand', p_expect, format('select screening_v2.sweep_phone_stranded_recordings(25, null, %L::timestamptz)', _pp.t()))
 $$;
 select _pp.scenario('recstrand old', $s$ select _pp.chain(1, 'in_call');
-  select _pp.session(1, 1, 'in_progress', format('recording_egress_id = %L, recording_egress_status = %L, updated_at = %L, started_at = %L', 'EG_pp1', 'active', _pp.ago(3 * 3600), _pp.ago(4 * 3600))); $s$,
+  select _pp.session(1, 1, 'in_progress', format('recording_egress_id = %L, recording_egress_status = %L, updated_at = %L, started_at = %L', 'EG_ppone1', 'active', _pp.ago(3 * 3600), _pp.ago(4 * 3600))); $s$,
   $c$ select _pp.recstrand('recstrand: a crashed call with a live egress, quiet 3 h', true); $c$);
 select _pp.scenario('recstrand recent', $s$ select _pp.chain(1, 'in_call');
-  select _pp.session(1, 1, 'in_progress', format('recording_egress_id = %L, recording_egress_status = %L, updated_at = %L, started_at = %L', 'EG_pp1', 'active', _pp.ago(3600), _pp.ago(4 * 3600))); $s$,
+  select _pp.session(1, 1, 'in_progress', format('recording_egress_id = %L, recording_egress_status = %L, updated_at = %L, started_at = %L', 'EG_ppone1', 'active', _pp.ago(3600), _pp.ago(4 * 3600))); $s$,
   $c$ select _pp.recstrand('recstrand: touched an hour ago (grace 2 h)', false); $c$);
 select _pp.scenario('recstrand stored', $s$ select _pp.chain(1, 'in_call');
-  select _pp.session(1, 1, 'in_progress', format('recording_egress_id = %L, recording_egress_status = %L, recording_object_key = %L, updated_at = %L, started_at = %L', 'EG_pp1', 'active', 'pp/1.ogg', _pp.ago(3 * 3600), _pp.ago(4 * 3600))); $s$,
+  select _pp.session(1, 1, 'in_progress', format('recording_egress_id = %L, recording_egress_status = %L, recording_object_key = %L, updated_at = %L, started_at = %L', 'EG_ppone1', 'active', 'pp/1.ogg', _pp.ago(3 * 3600), _pp.ago(4 * 3600))); $s$,
   $c$ select _pp.recstrand('recstrand: the recording is already stored', false); $c$);
 
 -- sweeps.partialfin <-> finalize_phone_partial_sessions (the API's grace, default 180 s)
@@ -779,7 +787,7 @@ declare
   q text;
   p text;
 begin
-  foreach mode in array array['{}'::jsonb, '{"phone_due_dialable": 1}'::jsonb] loop
+  foreach mode in array array['{}'::jsonb, '{"phone_due_dialable": 1}'::jsonb, '{"full": true}'::jsonb] loop
     pe := pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass);
     pa := pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass);
     cs := pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass);
@@ -787,7 +795,8 @@ begin
     perform _pp.ok('cost ' || mode::text || ': the idle lane answers no work',
       not (v ->> 'due_exists')::boolean and not (v ->> 'expired_attempt_leases')::boolean and not (v ->> 'appointments_overdue')::boolean
       and not (v ->> 'live_attempts')::boolean
-      and not exists (select 1 from jsonb_each(v -> 'sweeps') x where x.value = 'true'::jsonb), v::text);
+      and not exists (select 1 from jsonb_each(v -> 'sweeps') x where x.value = 'true'::jsonb)
+      and jsonb_typeof(v #> '{sweeps,stranded}') = case when mode ? 'full' then 'boolean' else 'null' end, v::text);
     perform _pp.ok('cost ' || mode::text || ': no sequential scan of phone_engagements',
       pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) = pe, (pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) - pe)::text);
     perform _pp.ok('cost ' || mode::text || ': no sequential scan of phone_call_attempts',
@@ -839,6 +848,44 @@ begin
     raise notice 'phone probe EXPLAIN %', replace(p, E'\n', ' / ');
     perform _pp.ok('cost: plan reads an index, no Seq Scan of a phone table: ' || left(regexp_replace(q, '\s+', ' ', 'g'), 70),
       p !~* 'seq scan on (phone_engagements|phone_call_attempts|call_sessions)', p);
+  end loop;
+end $$;
+
+-- The same lane with a backlog that cannot dial (300 eligible profile-only rows due now, none with
+-- consent): the
+-- legacy read answers due at its first row; the dialable read pays list_phone_due's per-row checks.
+alter table screening_v2.phone_engagements disable trigger user;
+update screening_v2.phone_engagements set next_eligible_at = _pp.ago(60)
+ where id in (select _pp.id(43, i) from generate_series(14001, 14300) i);
+alter table screening_v2.phone_engagements enable trigger user;
+-- Profile-only applications (no resume to wait for), so admission's first refusal is the missing
+-- consent: list_phone_due drops them (a resume-backed one would be kept as starving, by design).
+alter table screening_v2.ashby_application_links disable trigger user;
+update screening_v2.ashby_application_links set intake_type = 'phone_parsing'
+ where id in (select _pp.id(41, i) from generate_series(14001, 14300) i);
+alter table screening_v2.ashby_application_links enable trigger user;
+analyze screening_v2.phone_engagements;
+do $$
+declare
+  v jsonb;
+  t0 timestamptz;
+  i integer;
+  mode jsonb;
+  pe bigint;
+begin
+  foreach mode in array array['{}'::jsonb, '{"phone_due_dialable": 1}'::jsonb] loop
+    pe := pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass);
+    v := _pp.probe(mode);
+    perform _pp.ok('cost (undialable backlog) ' || mode::text || ': legacy due, dialable not',
+      (v ->> 'due_exists')::boolean = not (mode ? 'phone_due_dialable'), v::text);
+    perform _pp.ok('cost (undialable backlog) ' || mode::text || ': no sequential scan of phone_engagements',
+      pg_stat_get_xact_numscans('screening_v2.phone_engagements'::regclass) = pe, '');
+    t0 := clock_timestamp();
+    for i in 1..5 loop
+      v := _pp.probe(mode);
+    end loop;
+    raise notice 'phone probe EXPLAIN mean of 5 calls with 300 undialable due rows %: % ms', mode,
+      round((extract(epoch from clock_timestamp() - t0) * 1000 / 5)::numeric, 2);
   end loop;
 end $$;
 

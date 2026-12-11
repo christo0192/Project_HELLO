@@ -41,6 +41,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { LoopSchedulerHandle, SchedulerLoopConfig } from '../scheduler.js';
 import {
+  PHONE_BEAT_LOOPS,
   PHONE_PROBE_LOOPS,
   loadWorkProbeConfig,
   phoneProbeWork,
@@ -100,8 +101,10 @@ export interface PhoneProbeOptions {
   client: unknown;
   /** This process's sweep-lease owner (`phone-<pid>-<random>`, runtime.ts). */
   owner: string;
-  /** The phone-dial runner's queues. */
+  /** The phone-dial runner's queues (the probe checks each by name). */
   queues: readonly string[];
+  /** True while the phone-dial runner has jobs in flight (that loop keeps today's cadence). */
+  busyOf?: (loop: string) => boolean;
   /** The due pass's own IST window predicate. */
   windowOpen: (at: Date) => boolean;
   /** Whether the reconcile sweep can run at all (its master switch and credentials). */
@@ -132,6 +135,10 @@ export function createPhoneProbe(options: PhoneProbeOptions): PhoneProbe {
   const config = loadWorkProbeConfig(source);
   const gate = probeGateFor('phone', {
     loops: PHONE_PROBE_LOOPS,
+    queueNames: options.queues,
+    ...(options.busyOf ? { busyOf: options.busyOf } : {}),
+    // The seven sweeps that claim a lease (a write) take their safety runs on the shared beat.
+    beatLoops: PHONE_BEAT_LOOPS,
     workOf: phoneProbeWork({
       queues: options.queues,
       windowOpen: options.windowOpen,

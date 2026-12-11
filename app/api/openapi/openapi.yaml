@@ -18772,6 +18772,25 @@ components:
             read:
               type: integer
           additionalProperties: false
+        work_probe:
+          description: M045 S5b (0193). The phone loops' work-probe gate in THIS process, present only with PHONE_PROBE on. mode is probe, or a fail-safe (degraded after 3 probe errors in a row until 5 successes; miss for the life of the process after two safety runs in a row found work the probe had denied) in which every phone loop runs at today's cadence; failing is true while ticks pass through because the last probe failed or its answer could not be read (a probe silent for 3 intervals also passes ticks through; last_answer_age_ms shows it). Modes, an age and a count only - no id or row.
+          type: object
+          required: [mode, since, failing, last_answer_age_ms, suspects]
+          properties:
+            mode:
+              type: string
+              enum: [probe, degraded, miss]
+            since:
+              type: string
+              format: date-time
+            failing:
+              type: boolean
+            last_answer_age_ms:
+              type: integer
+              nullable: true
+            suspects:
+              type: integer
+          additionalProperties: false
         start_failed:
           description: Whether createPhoneRuntime THREW in this process. The ONE field that separates "this process was deliberately not armed" from "arming it FAILED" - the composition root catches the throw, logs phone_runtime_start_failed and leaves phoneRuntime null, so a broken replica and a deliberately-disabled one both report enabled false and the fault was invisible on the surface whose most important question is health truth. A BOOLEAN ONLY, deliberately: it carries nothing about WHY, because the reason stays in the sanitized startup log and a health surface is not where a configuration error gets rendered. True contributes the phone_runtime_start_failed degradation reason - the only reason a disabled process contributes at all, since enabled false is the shipped default and marking every healthy deployment degraded would make the surface useless. Always false when enabled is true, a registered runtime being proof that construction succeeded.
           type: boolean
