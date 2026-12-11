@@ -2,10 +2,10 @@
  * M044: the Integrity tab on its own. Its states, the structure a screen reader walks, every part of a
  * flag (sentence, origin, Lexy, frames, the moment, the decision) and the rules on colour and words.
  */
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readR1Integrity } from '../../lib/r1-integrity';
 import type { IntegrityRead, IntegrityReview } from '../../lib/r1-integrity';
 import type { R1RecordingSummary, R1ReviewAttempt } from '../../lib/r1-types';
@@ -311,13 +311,26 @@ describe('camera frames', () => {
   });
 
   it('drops the frames when their links expire, and offers them again', async () => {
-    mockApi.getR1IntegrityFrame.mockResolvedValue({ url: 'https://storage.example/f.jpg', expiresInSec: 1 });
+    // The link's own life (300 s) is jumped over on a fake clock that still moves with real time, so the
+    // test never waits for it and never races it.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mockApi.getR1IntegrityFrame.mockResolvedValue({ url: 'https://storage.example/f.jpg', expiresInSec: 300 });
     open(ready(readOf([wireFlag({ evidence_frames: 1 })])));
-    await userEvent.click(screen.getByRole('button', { name: 'Show the camera frame' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show the camera frame' }));
     expect(await screen.findByRole('img', { name: 'Camera frame 1 of 1 at 12:03' })).toBeInTheDocument();
-    expect(await screen.findByText('The links to these camera frames have expired.', {}, { timeout: 3000 })).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(299_000);
+    });
+    expect(screen.getByRole('img')).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getByText('The links to these camera frames have expired.')).toBeInTheDocument();
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Show them again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show them again' }));
     expect(await screen.findByRole('img')).toBeInTheDocument();
     expect(mockApi.getR1IntegrityFrame).toHaveBeenCalledTimes(2);
   });

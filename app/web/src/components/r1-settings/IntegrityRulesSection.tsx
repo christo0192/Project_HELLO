@@ -83,7 +83,7 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
 
   if (read.state !== 'ready') {
     return (
-      <GlassPanel as="section" aria-labelledby={headingId}>
+      <GlassPanel as="section" aria-labelledby={headingId} data-integrity-section="">
         <SectionHeader id={headingId} level={2} title="Integrity checks" description={DESCRIPTION} />
         <p className="mt-3 text-sm text-ink-secondary" data-integrity-rules={read.state}>
           {read.state === 'absent'
@@ -219,7 +219,7 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
   const names = (ids: readonly R1IntegrityRuleId[]) => ids.map((id) => INTEGRITY_RULE_NAMES[id]).join(', ');
 
   return (
-    <GlassPanel as="section" aria-labelledby={headingId}>
+    <GlassPanel as="section" aria-labelledby={headingId} data-integrity-section="">
       <SectionHeader id={headingId} level={2} title="Integrity checks" description={DESCRIPTION} />
       <form onSubmit={submit} noValidate aria-label="Integrity checks" className="mt-4 space-y-4">
         <ul className="divide-y divide-line border-y border-line">
@@ -271,96 +271,103 @@ export function IntegrityRulesSection({ saved, onSaved, onNotice }: IntegrityRul
                   </p>
                 )}
                 {rule.state === 'ok' && draft && (
+                  // A closed check draws only its row: its controls are built when it opens (its edits live
+                  // in this section's state, so closing loses nothing), so twelve sets of fields never weigh
+                  // on the page.
                   <div id={panelId} role="group" aria-labelledby={titleId} hidden={!expanded} className="mt-3 space-y-4">
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <Switch
-                        id={fieldId(id, 'enabled')}
-                        size="sm"
-                        checked={draft.enabled}
-                        onCheckedChange={(next) => edit(id, (current) => ({ ...current, enabled: next }))}
-                        label="On"
-                        description="Off: this check notes nothing."
-                      />
-                      <Switch
-                        id={fieldId(id, 'visible')}
-                        size="sm"
-                        checked={draft.visible_to_reviewers}
-                        onCheckedChange={(next) => edit(id, (current) => ({ ...current, visible_to_reviewers: next }))}
-                        label="Shown to reviewers"
-                        description="Off: kept for calibration, left off the Integrity tab."
-                      />
-                      <Switch
-                        id={fieldId(id, 'calibrating')}
-                        size="sm"
-                        checked={draft.calibrating}
-                        onCheckedChange={(next) => edit(id, (current) => ({ ...current, calibrating: next }))}
-                        label="Calibrating"
-                        description="Reviewers see a Calibrating tag: its limits are still being tuned."
-                      />
-                    </div>
-
-                    {ruleCanSpeak(id) ? (
-                      <fieldset className="space-y-1.5" aria-describedby={own.action ? `${fieldId(id, 'action')}-error` : undefined}>
-                        <legend className="form-label">What happens</legend>
-                        <div className="flex flex-col gap-1.5">
-                          {ACTION_OPTIONS.map((option) => (
-                            <label key={option.value} className="flex items-start gap-2 text-sm text-ink">
-                              <input
-                                type="radio"
-                                id={option.value === 'record' ? fieldId(id, 'action') : undefined}
-                                name={`integrity-action-${id}-${uid}`}
-                                value={option.value}
-                                checked={draft.action === option.value}
-                                onChange={() => edit(id, (current) => ({ ...current, action: option.value }), 'action')}
-                                className="mt-0.5 h-4 w-4 accent-[var(--ink)]"
-                              />
-                              <span>
-                                {option.label}
-                                <span className="block text-label text-ink-tertiary">{option.hint}</span>
-                              </span>
-                            </label>
-                          ))}
+                    {expanded && (
+                      <>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <Switch
+                            id={fieldId(id, 'enabled')}
+                            size="sm"
+                            checked={draft.enabled}
+                            onCheckedChange={(next) => edit(id, (current) => ({ ...current, enabled: next }))}
+                            label="On"
+                            description="Off: this check notes nothing."
+                          />
+                          <Switch
+                            id={fieldId(id, 'visible')}
+                            size="sm"
+                            checked={draft.visible_to_reviewers}
+                            onCheckedChange={(next) => edit(id, (current) => ({ ...current, visible_to_reviewers: next }))}
+                            label="Shown to reviewers"
+                            description="Off: kept for calibration, left off the Integrity tab."
+                          />
+                          <Switch
+                            id={fieldId(id, 'calibrating')}
+                            size="sm"
+                            checked={draft.calibrating}
+                            onCheckedChange={(next) => edit(id, (current) => ({ ...current, calibrating: next }))}
+                            label="Calibrating"
+                            description="Reviewers see a Calibrating tag: its limits are still being tuned."
+                          />
                         </div>
-                        {own.action && (
-                          <p id={`${fieldId(id, 'action')}-error`} role="alert" className="text-xs leading-5 text-error-text">
-                            {own.action}
-                          </p>
-                        )}
-                      </fieldset>
-                    ) : (
-                      <p className="text-meta text-ink-secondary">Record only: this check has no line for Lexy, so she never speaks about it.</p>
-                    )}
 
-                    {integrityFieldsOf(id).some((spec) => draft.values[spec.key] !== undefined) && (
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                        {integrityFieldsOf(id)
-                          .filter((spec) => draft.values[spec.key] !== undefined)
-                          .map((spec) => (
-                            <Field key={spec.key} id={fieldId(id, spec.key)} label={spec.label} hint={integrityHintText(spec)} error={own[spec.key]}>
-                              {({ id: control, describedBy, invalid }) => (
-                                <div className="flex items-center gap-2">
-                                  <TextField
-                                    id={control}
-                                    inputMode={spec.integer ? 'numeric' : 'decimal'}
-                                    autoComplete="off"
-                                    value={draft.values[spec.key]}
-                                    onChange={(event) =>
-                                      edit(id, (current) => ({ ...current, values: { ...current.values, [spec.key]: event.target.value } }), spec.key)
-                                    }
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid || undefined}
-                                    className="w-28"
+                        {ruleCanSpeak(id) ? (
+                          <fieldset className="space-y-1.5" aria-describedby={own.action ? `${fieldId(id, 'action')}-error` : undefined}>
+                            <legend className="form-label">What happens</legend>
+                            <div className="flex flex-col gap-1.5">
+                              {ACTION_OPTIONS.map((option) => (
+                                <label key={option.value} className="flex items-start gap-2 text-sm text-ink">
+                                  <input
+                                    type="radio"
+                                    id={option.value === 'record' ? fieldId(id, 'action') : undefined}
+                                    name={`integrity-action-${id}-${uid}`}
+                                    value={option.value}
+                                    checked={draft.action === option.value}
+                                    onChange={() => edit(id, (current) => ({ ...current, action: option.value }), 'action')}
+                                    className="mt-0.5 h-4 w-4 accent-[var(--ink)]"
                                   />
-                                  <span aria-hidden="true" className="text-sm text-ink-secondary">
-                                    {spec.unit}
+                                  <span>
+                                    {option.label}
+                                    <span className="block text-label text-ink-tertiary">{option.hint}</span>
                                   </span>
-                                </div>
-                              )}
-                            </Field>
-                          ))}
-                      </div>
+                                </label>
+                              ))}
+                            </div>
+                            {own.action && (
+                              <p id={`${fieldId(id, 'action')}-error`} role="alert" className="text-xs leading-5 text-error-text">
+                                {own.action}
+                              </p>
+                            )}
+                          </fieldset>
+                        ) : (
+                          <p className="text-meta text-ink-secondary">Record only: this check has no line for Lexy, so she never speaks about it.</p>
+                        )}
+
+                        {integrityFieldsOf(id).some((spec) => draft.values[spec.key] !== undefined) && (
+                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                            {integrityFieldsOf(id)
+                              .filter((spec) => draft.values[spec.key] !== undefined)
+                              .map((spec) => (
+                                <Field key={spec.key} id={fieldId(id, spec.key)} label={spec.label} hint={integrityHintText(spec)} error={own[spec.key]}>
+                                  {({ id: control, describedBy, invalid }) => (
+                                    <div className="flex items-center gap-2">
+                                      <TextField
+                                        id={control}
+                                        inputMode={spec.integer ? 'numeric' : 'decimal'}
+                                        autoComplete="off"
+                                        value={draft.values[spec.key]}
+                                        onChange={(event) =>
+                                          edit(id, (current) => ({ ...current, values: { ...current.values, [spec.key]: event.target.value } }), spec.key)
+                                        }
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid || undefined}
+                                        className="w-28"
+                                      />
+                                      <span aria-hidden="true" className="text-sm text-ink-secondary">
+                                        {spec.unit}
+                                      </span>
+                                    </div>
+                                  )}
+                                </Field>
+                              ))}
+                          </div>
+                        )}
+                        <p className="text-meta text-ink-tertiary">Measured by: {integrityEngineText(rule.setting.engine)}.</p>
+                      </>
                     )}
-                    <p className="text-meta text-ink-tertiary">Measured by: {integrityEngineText(rule.setting.engine)}.</p>
                   </div>
                 )}
               </li>
