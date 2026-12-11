@@ -54,3 +54,13 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   < "$TESTS/r1_integrity_watch_assert.sql"
 
 log 'PASS: R1 Meet integrity watcher bots, pre-wake mark, update rule, cascade and privilege assertions'
+
+# M044 A7 (migration 0176, contracts version 1.6): a raised socket epoch ends the older sockets' open
+# live flags (R27), the per-rule counts of earlier epochs (R28), the two health counters (R30), the
+# privileges. One transaction, rolled back.
+log 'Running R1 Meet integrity contracts 1.6 assertions against the complete schema...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/r1_integrity_contracts_v16_assert.sql"
+
+log 'PASS: R1 Meet integrity superseded flags, rule counts, health counters and privilege assertions'
