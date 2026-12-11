@@ -1,0 +1,55 @@
+# R1 Meet integrity watcher (M044). Deployed ONLY by the separate, manual workflow
+# .github/workflows/deploy-r1-watch.yml (never by deploy-fly.yml), and only once the owner has
+# created the app and set its secrets (README "One-time setup").
+#
+# Two machines are intended (`fly deploy` creates two for an app with an http service; keep
+# `fly scale count 2`). Both start on demand: Fly's proxy starts a stopped machine when Recall's
+# websocket or the API's pre-wake arrives (auto_start_machines). Fly never stops them itself
+# (auto_stop_machines = "off"): the process exits on its own after 10 idle minutes with an empty
+# live list, exit code 0, and the "on-failure" restart policy then leaves the machine stopped.
+app = "project-hello-r1-watch"
+primary_region = "sin" # the only approved region (scripts/fly-region-policy.mjs)
+kill_signal = "SIGTERM" # the watcher hands live sockets to the other machine and flushes its results
+kill_timeout = 300
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Non-secret settings only. Secrets (names in the README) are Fly secrets, never here.
+  R1_WATCH_PORT = "8080"
+  R1_WATCH_MODEL_DIR = "/app/models"
+  R1_WATCH_FACE_WORKERS = "2"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 0
+  # Counted in REQUESTS, not connections (task B4, M3): an idle keep-alive connection is not a
+  # request, so idle connections cannot fill the machine in front of Recall's socket (and the app
+  # closes them after 5 s anyway). An open websocket is one request for its whole life. The cap of
+  # 12 Recall sockets is the app's own (R1_WATCH max_sockets, answered 503 past it); the proxy's
+  # soft limit only steers new requests to the other machine, and the hard limit leaves room for
+  # control requests (wake, ready, capture, jobs) and refused strays beside 12 calls.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 12
+    hard_limit = 64
+
+  [[http_service.checks]]
+    grace_period = "60s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[[restart]]
+  policy = "on-failure"
+  retries = 5
+
+[[vm]]
+  cpu_kind = "performance"
+  cpus = 2
+  memory_mb = 4096

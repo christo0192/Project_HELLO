@@ -21,7 +21,7 @@ function jobs(text) {
     .map(([, name, body]) => [name, body]));
 }
 const graph = jobs(workflow);
-const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union'];
+const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch'];
 
 function assertGraph(text) {
   const graph = jobs(text);
@@ -38,8 +38,8 @@ function assertGraph(text) {
   const verdict = graph.quality;
   assert.match(verdict, /^    name: quality$/m);
   assert.match(verdict, /^    if: always\(\)$/m);
-  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union\]$/m);
-  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT'];
+  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch\]$/m);
+  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT', 'WATCH_RESULT'];
   for (const [index, name] of required.entries()) {
     assert.ok(verdict.includes(`${vars[index]}: \${{ needs.${name}.result }}`));
   }
@@ -52,7 +52,8 @@ function assertGraph(text) {
 check('parallel jobs feed the unchanged, always-running quality check', () => assertGraph(workflow));
 check('a missing dependency, bypassed verdict or conditional job is rejected', () => {
   for (const bad of [
-    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union]', 'needs: [scope, node, voice-worker]'),
+    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch]', 'needs: [scope, node, voice-worker]'),
+    workflow.replace('test "$WATCH_RESULT" = success', 'true'),
     workflow.replaceAll('if: always()', 'if: success()'),
     workflow.replace('test "$NODE_RESULT" = success', 'true'),
     workflow.replace('needs.node.result', 'needs.scope.result'),
@@ -197,6 +198,13 @@ check('all evidence is uploaded on failure and the union is required and fail cl
     assert.ok(union.includes(`test "$${variable}_RESULT" = success`));
   }
   assert.ok(graph.node.includes('python3 scripts/voice-test-shards.test.py'));
+});
+check('the watcher job runs its engine tests and refuses skips', () => {
+  const job = graph['r1-watch'];
+  assert.match(job, /R1_WATCH_REQUIRE_HEAVY: "1"/);
+  assert.ok(job.includes('app/r1-watch/requirements-test.txt'));
+  assert.ok(job.includes('app/r1-watch/tools/fetch_models.py'));
+  assert.match(job, /grep -Eq '\[0-9\]\+ skipped' \/tmp\/r1-watch-test\.log/);
 });
 check('deploy and branch governance still consume the same public check names', () => {
   assert.ok(read('.github/workflows/deploy-fly.yml').includes('workflows: ["Quality"]'));

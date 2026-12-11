@@ -236,7 +236,7 @@ const nodeJob = wf.match(/^  node:\n([\s\S]*?)(?=^  [\w-]+:|$(?![\s\S]))/m)?.[1]
 const qualityJob = wf.match(/^  quality:\n([\s\S]*)/m)?.[1] ?? "";
 ok(!/^    if:/m.test(nodeJob) && /^    needs: scope$/m.test(nodeJob),
   "the node job must run unconditionally after scope");
-ok(/^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union\]$/m.test(qualityJob)
+ok(/^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch\]$/m.test(qualityJob)
   && /^    if: always\(\)$/m.test(qualityJob)
   && qualityJob.includes('NODE_RESULT: ${{ needs.node.result }}')
   && qualityJob.includes('test "$NODE_RESULT" = success'),

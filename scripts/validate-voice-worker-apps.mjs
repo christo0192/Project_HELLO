@@ -548,10 +548,16 @@ for (const problem of assertPolicyConsistent()) ok(false, problem);
 // included because the creation-time trap belongs to the field, not to the app
 // — and because a class swept in two files out of three is not swept.
 const apiFlyText = readApiOptional("fly.toml");
+// The R1 Meet integrity watcher (M044) is a Fly app of this repo too, so its region is held to the
+// same contract. It is read from the repo root in every invocation (fixture runs included).
+const watchFlyText = (() => {
+  try { return readFileSync(path.join(root, "app/r1-watch/fly.toml"), "utf8"); } catch { return null; }
+})();
 const REGION_SCOPED = [
   ["fly.toml", browser],
   ["fly.phone.toml", phoneCfg],
   ...(apiFlyText !== null ? [["app/api/fly.toml", apiFlyText]] : []),
+  ...(watchFlyText !== null ? [["app/r1-watch/fly.toml", watchFlyText]] : []),
 ];
 for (const [label, text] of REGION_SCOPED) {
   const declared = topLevelStringAll(text, "primary_region");
@@ -567,6 +573,18 @@ for (const [label, text] of REGION_SCOPED) {
 // invocation: that is the file whose region this contract was extended to hold.
 ok(process.argv[3] !== undefined || apiFlyText !== null,
   "app/api/fly.toml is missing — the region contract covers all three Fly app configs and cannot verify one it cannot read");
+// The watcher's own invariants: its name, no secret in [env] (they are Fly secrets; the process
+// refuses to start without them), and a kill_timeout within Fly's 300 s maximum.
+if (watchFlyText !== null) {
+  ok(topLevelString(watchFlyText, "app") === "project-hello-r1-watch",
+    "app/r1-watch/fly.toml must name the app project-hello-r1-watch");
+  for (const name of ["RECALL_WEBHOOK_SECRET", "R1_INTEGRITY_SERVICE_SECRET", "R1_WATCH_INBOUND_SECRET"]) {
+    ok(!envKeys(watchFlyText).includes(name), `app/r1-watch/fly.toml must not set ${name} in [env]: it is a Fly secret`);
+  }
+  const killTimeout = watchFlyText.match(/^kill_timeout\s*=\s*(\d+)\s*(#.*)?$/m);
+  ok(killTimeout !== null && Number(killTimeout[1]) >= 1 && Number(killTimeout[1]) <= 300,
+    "app/r1-watch/fly.toml must declare kill_timeout (1..300 s)");
+}
 notes.push(`worker_regions_approved=${APPROVED_WORKER_REGIONS.join(",")}`);
 notes.push(`region_configs_checked=${REGION_SCOPED.map(([l]) => l).join(",")}`);
 
