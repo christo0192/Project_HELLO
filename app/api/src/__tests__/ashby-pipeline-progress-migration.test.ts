@@ -172,6 +172,9 @@ describe('0138 shape', () => {
       // 0182_staff_access_check.sql (M045 S7) adds one read-only access function over the allowlist,
       // the memberships and the auth login and session; it touches nothing this test pins.
       '0182_staff_access_check.sql',
+      // 0183_candidates_rubric_filter.sql (rubric filter) adds three read-only scorecard functions; no
+      // column, row or function of these tables changes.
+      '0183_candidates_rubric_filter.sql',
       // 0188_candidate_list_facts.sql (M045 S9, the Candidates list read model) adds three candidate_list_*
       // tables, a totals view, row triggers that only mark candidates dirty and refresher RPCs; it changes no
       // column, constraint or function this test pins.

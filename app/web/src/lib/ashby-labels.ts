@@ -32,6 +32,13 @@ export const ASHBY_ERROR_CODE_LABELS: Readonly<Record<string, string>> = {
   // The catch-all several lanes record for an error they did not expect. Neutral,
   // because it is not only the tag lane's.
   operation_error: 'Unexpected error',
+  // M045 S1: the codes Ashby answers the reconcile (sync) with, as documented by Ashby.
+  sync_token_invalid: 'Ashby rejected the sync token',
+  sync_token_expired: 'The Ashby sync token expired',
+  incremental_sync_too_large: 'Too many changes in Ashby for an incremental sync',
+  cursor_invalid: 'Ashby rejected the page cursor',
+  invalid_next_cursor: 'Ashby rejected the page cursor',
+  next_cursor_expired: 'The Ashby page cursor expired',
 };
 
 /**

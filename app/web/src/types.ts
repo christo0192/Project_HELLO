@@ -174,6 +174,35 @@ export interface CandidateAshbyJob {
   status: 'enabled' | 'paused' | 'drift';
   /** The HELLO role the job screens for; null for an AI Interview mapping. */
   role_id: string | null;
+  /**
+   * Rubric filter (0183): the metrics the job's agent rates, the active scorecard's first in display
+   * order, then retired ones. Empty for a role-less job. ABSENT on an older API or a failed read.
+   */
+  rubric_metrics?: RubricMetric[];
+}
+
+/** One rubric metric a job's agent rates (`GET /api/candidates/ashby-jobs`, 0183). */
+export interface RubricMetric {
+  key: string;
+  name: string;
+  /** Percent of the scorecard. */
+  weight_pct: number;
+  /** Only an older version of the agent's scorecard has it. */
+  retired: boolean;
+  /**
+   * Fingerprint of the metric's definition (instruction and rubric text; never weight, name or order):
+   * the active version's, or for a retired metric the newest version's that has it.
+   */
+  def: string;
+}
+
+/**
+ * A candidate's latest phone scorecard as the rubric filter reads it (0183): per metric key, the level
+ * (1..4, null without evidence) and the fingerprint of the definition it was scored under.
+ */
+export interface CandidateRubric {
+  role_id: string;
+  ratings: Record<string, [1 | 2 | 3 | 4 | null, string]>;
 }
 
 export interface Role {
@@ -462,6 +491,14 @@ export interface Candidate {
   review_state?: ReviewState | null;
   reviewed_at?: string | null;
   reviewed_by?: string | null;
+  /**
+   * Rubric filter (0183, list only): the per-metric ratings (1..4, null = not enough evidence) of the
+   * SAME phone scorecard the row's recommendation comes from, and the role (agent) whose rubric scored
+   * them. null: no four-level role scorecard (an older or legacy screening, or none yet), or a
+   * decision-use block. ABSENT on an API that predates it, or when the ratings could not be read: the
+   * rubric filter is then not shown at all.
+   */
+  rubric?: CandidateRubric | null;
   /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.
@@ -1967,6 +2004,37 @@ export interface AshbyCandidateWorkflowResponse {
   workflow: AshbyCandidateWorkflow | null;
 }
 
+/**
+ * M045 S1w: the part of `GET /api/integrations/ashby/mission-control/health` the Ashby sync
+ * line reads. Counts, codes and instants only. The `reconcileBlocked*`, `reconcileStalled*`
+ * and `reconcileSyncDegraded` fields come with M045 S1 (#554); an older API omits them, and
+ * the line then falls back to `reconcileLastSuccessAt`, `reconcileNoProgressRuns` and the
+ * degrade reasons.
+ */
+export interface AshbyMcHealthResponse {
+  ok: boolean;
+  /** `idle` when no Ashby runtime is enabled: nothing to sync. */
+  status?: 'healthy' | 'degraded' | 'idle';
+  /** Sanitized degrade reasons, e.g. `reconciliation_not_advancing`, `reconciliation_blocked`. */
+  reasons?: string[];
+  /** True when the backlog could not be read: `backlog` is then null. */
+  backlogError?: boolean;
+  backlog?: AshbyMcHealthBacklog | null;
+  thresholds?: { reconcileNoProgressRuns?: number };
+}
+
+export interface AshbyMcHealthBacklog {
+  reconcileNoProgressRuns?: number;
+  reconcileLastSuccessAt?: string | null;
+  reconcileBlockedCode?: string | null;
+  reconcileBlockedSince?: string | null;
+  reconcileNextRetryAt?: string | null;
+  reconcileStalledSince?: string | null;
+  /** `blocked`, `halted` or `not_advancing`, or null. */
+  reconcileStalledReason?: string | null;
+  reconcileSyncDegraded?: boolean;
+}
+
 export interface AshbyMcMappingsResponse {
   ok: boolean;
   mappings: AshbyMcMapping[];
@@ -2460,6 +2528,23 @@ export interface PhoneAdmissionState {
   control_present: boolean;
   halted: boolean;
   halt_reason: string | null;
+}
+
+/**
+ * M045 S1w: `GET /api/phone/halt-state` (M045 S5a), the halt switch without the backlog
+ * count and without an audit row. An API without the route answers 404, and the shell
+ * reads `/api/phone/health` instead. Read as the health route's `enabled` and `admission`
+ * blocks; `lib/phone-halt-read.ts` also accepts the switch's three fields at the top level.
+ * An answer in neither shape is treated as the route missing (see that file).
+ */
+export interface PhoneHaltStateResponse {
+  enabled?: boolean;
+  admission?: PhoneAdmissionState | null;
+  control_present?: boolean;
+  halted?: boolean;
+  halt_reason?: string | null;
+  controlPresent?: boolean;
+  haltReason?: string | null;
 }
 
 /**
