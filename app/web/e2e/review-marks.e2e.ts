@@ -135,7 +135,8 @@ const tableBox = (page: Page) =>
 test.describe('the Candidates list Review column, by width', () => {
   // One rule (useReviewColumn): its own column from 1060px wide, a line under Status narrower. Measured
   // against the panel, never in pixel constants: wherever the column is drawn the table fits its panel.
-  for (const width of [1024, 1100, 1280, 1366, 1440]) {
+  // 1059 and 1060 are the two sides of the switch: the line at 1059, the column at 1060.
+  for (const width of [1024, 1059, 1060, 1100, 1280, 1366, 1440]) {
     test(`at ${width} the review state shows and the table does not scroll sideways`, async ({ app, page }, testInfo) => {
       test.skip(testInfo.project.name !== 'desktop', 'desk widths');
       markEveryThird(app);
