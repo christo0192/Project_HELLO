@@ -36,13 +36,25 @@ def test_parity_with_the_api_rule() -> None:
     assert pre_enrolment_candidate([join(5, False), join(6, True), join(5, True)], None) == 5
 
 
+def tracker() -> CandidateTracker:
+    """A tracker that knows the bot's id (900), like a bind that carries it."""
+    tr = CandidateTracker()
+    tr.set_bot_participant(900, 0)
+    return tr
+
+
+def arrive(tr: CandidateTracker, pid: int, t_ms: int, is_host: bool = False) -> list[object]:
+    """A join plus the participant's own media (a candidate needs media of its own, H2)."""
+    return tr.on_join(pid, is_host, False, t_ms) + tr.on_media(pid, is_host, "video", t_ms)
+
+
 def writes(outputs: list[object]) -> list[MapWrite]:
     return [o for o in outputs if isinstance(o, MapWrite)]
 
 
 def test_established_after_ten_continuous_seconds() -> None:
-    tr = CandidateTracker()
-    assert tr.on_join(101, False, False, 0) == []
+    tr = tracker()
+    assert arrive(tr, 101, 0, False) == []
     assert tr.tick(ESTABLISH_MS - 1) == []
     out = writes(tr.tick(ESTABLISH_MS))
     assert out == [MapWrite(101, "candidate", "rule", ESTABLISH_MS)]
@@ -50,59 +62,59 @@ def test_established_after_ten_continuous_seconds() -> None:
 
 
 def test_a_change_of_pick_restarts_the_clock() -> None:
-    tr = CandidateTracker()
-    tr.on_join(101, False, False, 0)
-    tr.on_join(102, False, False, 5_000)  # two guests: nobody
+    tr = tracker()
+    arrive(tr, 101, 0, False)
+    arrive(tr, 102, 5_000, False)  # two guests: nobody
     tr.on_leave(102, 6_000)  # back to one: the clock restarts
     assert tr.tick(6_000 + ESTABLISH_MS - 1) == []
     assert writes(tr.tick(6_000 + ESTABLISH_MS))[0].participant_id == 101
 
 
 def test_joiners_are_other_or_host_and_checks_continue_on_the_candidate() -> None:
-    tr = CandidateTracker()
-    tr.on_join(101, False, False, 0)
+    tr = tracker()
+    arrive(tr, 101, 0, False)
     tr.tick(ESTABLISH_MS)
-    out = writes(tr.on_join(102, False, False, 20_000))
+    out = writes(arrive(tr, 102, 20_000, False))
     assert out == [MapWrite(102, "other", "rule", 20_000)]
-    assert writes(tr.on_join(103, True, False, 21_000)) == [MapWrite(103, "host", "rule", 21_000)]
+    assert writes(arrive(tr, 103, 21_000, True)) == [MapWrite(103, "host", "rule", 21_000)]
     assert tr.analysis_targets() == {101}
     assert tr.others_present() == {102, 103}
 
 
 def test_evasion_guest_does_not_become_the_candidate() -> None:
-    tr = CandidateTracker()
-    tr.on_join(101, False, False, 0)
+    tr = tracker()
+    arrive(tr, 101, 0, False)
     tr.tick(ESTABLISH_MS)
-    tr.on_join(102, False, False, 15_000)
+    arrive(tr, 102, 15_000, False)
     tr.tick(60_000)
     assert tr.candidate_id == 101 and tr.role_of(102) == "other"
 
 
 def test_rejoin_with_a_new_id_is_provisional_and_still_analysed() -> None:
-    tr = CandidateTracker()
-    tr.on_join(101, False, False, 0)
+    tr = tracker()
+    arrive(tr, 101, 0, False)
     tr.tick(ESTABLISH_MS)
     tr.on_leave(101, 30_000)
-    out = writes(tr.on_join(205, False, False, 35_000))
+    out = writes(arrive(tr, 205, 35_000, False))
     assert out == [MapWrite(205, "provisional", "rule", 35_000)]
     assert tr.role_of(205) == "provisional" and tr.analysis_targets() == {205}
     # The same id coming back is simply the candidate again.
-    tr.on_join(101, False, False, 40_000)
+    arrive(tr, 101, 40_000, False)
     assert tr.role_of(101) == "candidate" and tr.analysis_targets() == {101, 205}
 
 
 def test_host_joining_while_the_candidate_is_away_is_host_not_provisional() -> None:
-    tr = CandidateTracker()
-    tr.on_join(101, False, False, 0)
+    tr = tracker()
+    arrive(tr, 101, 0, False)
     tr.tick(ESTABLISH_MS)
     tr.on_leave(101, 30_000)
-    assert writes(tr.on_join(300, True, False, 31_000)) == [MapWrite(300, "host", "rule", 31_000)]
+    assert writes(arrive(tr, 300, 31_000, True)) == [MapWrite(300, "host", "rule", 31_000)]
 
 
 def test_unclear_from_the_first_second_then_resolved() -> None:
-    tr = CandidateTracker()
-    tr.on_join(101, False, False, 0)
-    tr.on_join(102, False, False, 0)
+    tr = tracker()
+    arrive(tr, 101, 0, False)
+    arrive(tr, 102, 0, False)
     assert tr.analysis_targets() == {101, 102}
     assert tr.role_of(101) == "provisional"
     starts = [o for o in tr.tick(UNCLEAR_MS) if isinstance(o, UnclearChange)]
@@ -114,18 +126,18 @@ def test_unclear_from_the_first_second_then_resolved() -> None:
 
 
 def test_bot_is_never_a_human() -> None:
-    tr = CandidateTracker()
+    tr = tracker()
     tr.set_bot_participant(900)
     tr.on_join(900, False, None, 0)
     tr.on_join(5, False, True, 0)  # Recall says is_bot
-    tr.on_join(101, False, False, 0)
+    arrive(tr, 101, 0, False)
     assert tr.present() == {101}
     assert writes(tr.tick(ESTABLISH_MS))[0].participant_id == 101
     assert tr.role_of(900) is None and tr.is_bot(5)
 
 
 def test_map_from_bind_keeps_identity_sticky_across_a_reconnect() -> None:
-    tr = CandidateTracker()
+    tr = tracker()
     tr.load_map(
         [
             CandidateMapRow(101, "candidate", "rule", 1_000),
@@ -141,7 +153,7 @@ def test_map_from_bind_keeps_identity_sticky_across_a_reconnect() -> None:
 
 
 def test_audio_from_an_unknown_id_does_not_create_a_human() -> None:
-    tr = CandidateTracker()
+    tr = tracker()
     assert tr.on_media(777, False, "audio", 0) == []
     assert tr.present() == set()
     tr.on_media(101, False, "video", 0)

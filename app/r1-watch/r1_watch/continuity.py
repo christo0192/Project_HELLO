@@ -416,6 +416,7 @@ class IdentityHub:
             FaceMismatchRule(ft, None, cand, ids) if ft is not None and face_embedder is not None and face_cropper and video else None
         )
         self.rejoin_rule = RejoinRule(rt, None, prov, ids) if rt is not None else None
+        self._vt, self._ft = vt, ft
         self._voice_sim = float(vt["sim"]) if vt is not None else 0.30
         self._face_sim = float(ft["sim"]) if ft is not None else 0.30
         self._face_wait_ms = int(float(rt["face_wait_s"]) * 1000) if rt is not None else 30_000
@@ -810,16 +811,50 @@ class IdentityHub:
             m["voice_sim_med"] = _r(statistics.median(case.voice_sims))
         return m
 
-    def finish(self, now: int) -> list[IdentityOut]:
-        out = self.tick(now)
+    def _close_open(self, now: int, reason: str) -> list[IdentityOut]:
+        out: list[IdentityOut] = []
         for rule, tl, other in ((self.voice_rule, self.voice_tl, self.face_tl), (self.face_rule, self.face_tl, self.voice_tl)):
             if rule is not None and rule.open is not None:
                 start = rule.open.started_ms
-                for ev in rule.close(now):
+                for ev in rule.close(now, reason):
                     tl.close_episode(now)
                     ev.episode.measured.update(fuse(other, start, now))
                     out.append(ev)
+        return out
+
+    def finish(self, now: int, reason: str = "call_end") -> list[IdentityOut]:
+        out = self.tick(now)
+        out += self._close_open(now, reason)
         self.drop_templates()
+        return out
+
+    def reset_candidate(self, now: int) -> list[IdentityOut]:
+        """The established candidate was the bot (H2): end its same-person episodes, forget every
+        template made from it and enrol again from the next candidate."""
+        out = self._close_open(now, "not_candidate")
+        old = self.candidate_id
+        self.candidate_id = None
+        self._centroid = None
+        self._enrol = []
+        self._enrol_net_ms = 0
+        self.voice_status = "collecting"
+        self._voice_anchor = None
+        self.enrol_windows = 0
+        self.enrol_sim_med = self.enrol_sim_p10 = 0.0
+        self._gallery = []
+        self.face_status = "collecting"
+        self._face_anchor = None
+        self.voice_tl = Timeline()
+        self.face_tl = Timeline()
+        if old is not None:
+            self._windowers.pop(old, None)
+            self._faces.pop(old, None)
+            self._pending = deque(((p, w) for p, w in self._pending if p != old), maxlen=self._pending.maxlen)
+        cand = lambda: "candidate"  # noqa: E731
+        if self.voice_rule is not None and self._vt is not None:
+            self.voice_rule = VoiceMismatchRule(self._vt, None, cand, self._ids)
+        if self.face_rule is not None and self._ft is not None:
+            self.face_rule = FaceMismatchRule(self._ft, None, cand, self._ids)
         return out
 
     def drop_templates(self) -> None:

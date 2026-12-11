@@ -30,6 +30,11 @@ BASELINE_MIN_SAMPLES = 20
 END_HITS = 4  # "a face in 4 of 5 frames" / "one face or none in 4 of 5 frames"
 END_WINDOW = 5
 CAMERA_GAP_MS = 2_000
+#: ``measured.ended_by`` of an episode the watcher ends because its analysis of that stream stops
+#: (task B4 M7): the call ended; the socket was lost; a newer socket for the booking took over (this
+#: machine or another); the machine shuts down; the id turned out to be a possible rejoin of the
+#: candidate (``other`` -> ``provisional``); the id was the bot's own (taken back)
+ENDED_BY_CLOSE = ("call_end", "socket_lost", "superseded", "shutdown", "reclassified", "not_candidate")
 STILL_ASSOC = 0.06  # normalised centre distance that is "the same face"
 STILL_TOLERANCE = 0.015  # normalised centre distance within which a face has "not moved"
 STILL_SIZE_TOLERANCE = 0.08
@@ -110,11 +115,13 @@ class _RuleBase:
         ep = Episode(self._ids(), self.rule_id, self.pid, self._role(), start_ms, max(end_ms, start_ms), dict(measured))
         return RuleEvent("complete", ep)
 
-    def close(self, t_ms: int) -> list[RuleEvent]:
+    def close(self, t_ms: int, reason: str = "call_end") -> list[RuleEvent]:
+        """End the open episode: the call ended (``call_end``) or this socket's analysis stops for
+        another reason (``ENDED_BY_CLOSE`` words, task B4 M7)."""
         if self.open is None:
             return []
         dur = (t_ms - self.open.started_ms) / 1000
-        return [self._end(t_ms, {"duration_s": round(max(dur, 0.0), 1), "ended_by": "call_end"})]
+        return [self._end(t_ms, {"duration_s": round(max(dur, 0.0), 1), "ended_by": reason})]
 
 
 # ── face_absent ─────────────────────────────────────────────────────────────
@@ -270,11 +277,11 @@ class StillFaceRule(_RuleBase):
                 out.append(ev)
         return out
 
-    def close(self, t_ms: int) -> list[RuleEvent]:
+    def close(self, t_ms: int, reason: str = "call_end") -> list[RuleEvent]:
         out: list[RuleEvent] = []
         for key, ep in list(self._episodes.items()):
             self.open = ep
-            out.append(self._end(t_ms, {"duration_s": round((t_ms - ep.started_ms) / 1000, 1), "ended_by": "call_end"}))
+            out.append(self._end(t_ms, {"duration_s": round((t_ms - ep.started_ms) / 1000, 1), "ended_by": reason}))
             del self._episodes[key]
         return out
 

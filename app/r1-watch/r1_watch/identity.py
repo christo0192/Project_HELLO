@@ -12,6 +12,22 @@ and the face/voice rejoin decision is a later task behind ``RejoinDecider`` (und
 When nobody can ever be established, ``candidate_unclear`` opens after the same 10 s and every
 non-host guest is analysed as ``provisional``.
 
+Task B4 (independent review H1, H2), the scenarios are tests in ``tests/test_b4_identity.py``:
+
+- Nobody is established while the bot's own participant id is unknown (bind may carry
+  ``bot_participant_id: null`` early, and Recall does not mark its own bot in participant events):
+  the bot joins about two minutes before the slot and would otherwise be the only "human" for more
+  than 10 s. ``candidate_unclear`` does not open while the bot's id is unknown either (the bot would
+  count as a second guest). A candidate also needs media of its own (video or audio) first.
+- When the bot's id becomes known (a re-bind), its join is removed from the history; if a map row had
+  made it the candidate, the tracker takes that back (a corrected ``other`` row for the bot, every
+  role it assigned dropped) and establishes again (``BotCorrection``).
+- A candidate who rejoins under a new id BEFORE the old id leaves (common in Meet) is first
+  ``other``; when the old id then leaves, every non-host ``other`` that arrived within
+  ``REJOIN_LOOKBACK_MS`` before the leave becomes ``provisional`` (a corrected map row), so the
+  face and voice comparison decides. If the candidate's id stays gone for ``REJOIN_FALLBACK_MS``
+  and no provisional id is present, every remaining non-host ``other`` becomes ``provisional`` too.
+
 The face/voice rejoin decision itself lives in ``continuity.IdentityHub`` (task B2); when it finds a
 match it calls ``decide_rejoin`` and the id becomes the candidate with ``decided_by`` face or voice.
 """
@@ -27,6 +43,11 @@ from .contracts import CandidateMapRow
 ESTABLISH_MS = 10_000
 UNCLEAR_MS = 10_000
 MAX_EVENTS = 2000
+#: an ``other`` that arrived this long before the candidate's id left may be the candidate's rejoin
+REJOIN_LOOKBACK_MS = 120_000
+#: after the candidate's id has been gone this long with no provisional id, every non-host other
+#: still present is compared with the baseline
+REJOIN_FALLBACK_MS = 60_000
 
 
 @dataclass(frozen=True)
@@ -76,6 +97,23 @@ class MapWrite:
 
 
 @dataclass(frozen=True)
+class BotCorrection:
+    """The bot's id became known after the bot had been taken for the candidate (H2): the call's
+    identity state for that id is void (the pipeline drops it and restarts enrolment)."""
+
+    participant_id: int
+    t_ms: int
+
+
+@dataclass(frozen=True)
+class Reclassified:
+    """An ``other`` became ``provisional`` (H1): any episode raised for it as an other ends."""
+
+    participant_id: int
+    t_ms: int
+
+
+@dataclass(frozen=True)
 class UnclearChange:
     kind: Literal["start", "end"]
     t_ms: int
@@ -99,6 +137,11 @@ class CandidateTracker:
         self._ambiguous_mark: int | None = None
         self.unclear_open = False
         self._candidate_left = False
+        self._candidate_left_at: int | None = None
+        self._fallback_done = False
+        self._joined_at: dict[int, int] = {}
+        #: ids that sent media of their own (video or audio): only they can be established
+        self._media_seen: set[int] = set()
         self._rejoin = rejoin or UndecidedRejoin()
 
     # ── inputs ──────────────────────────────────────────────────────────
@@ -118,12 +161,42 @@ class CandidateTracker:
             self.candidate_id = newest.participant_id
             self.established_at_ms = newest.at_ms
 
-    def set_bot_participant(self, pid: int | None) -> None:
-        if pid is None:
-            return
+    @property
+    def bot_known(self) -> bool:
+        return self.bot_participant_id is not None
+
+    def set_bot_participant(self, pid: int | None, t_ms: int = 0) -> list[object]:
+        """The bot's own participant id (bind or re-bind). Returns map corrections (H2)."""
+        if pid is None or pid == self.bot_participant_id:
+            return []
         self.bot_participant_id = pid
         self._bot_ids.add(pid)
         self._present.pop(pid, None)
+        self._media_seen.discard(pid)
+        self._joined_at.pop(pid, None)
+        self._events = [e for e in self._events if e.participant_id != pid]
+        if self._pending is not None and self._pending[0] == pid:
+            self._pending = None
+        if self._ambiguous_since is not None:
+            # the ambiguity clock restarts now that the bot can be told apart (its time still counts)
+            self._ambiguous_since = max(self._ambiguous_since, t_ms)
+        out: list[object] = []
+        if self.candidate_id == pid:
+            # The bot had been taken for the candidate: take it back and decide again.
+            self.candidate_id = None
+            self.established_at_ms = None
+            self._candidate_left = False
+            self._candidate_left_at = None
+            for other, role in list(self._roles.items()):
+                if role in ("other", "host", "provisional"):
+                    del self._roles[other]
+            self._roles[pid] = "other"
+            out.append(MapWrite(pid, "other", "rule", t_ms))
+            out.append(BotCorrection(pid, t_ms))
+        else:
+            self._roles.pop(pid, None)
+        out.extend(self.tick(t_ms))
+        return out
 
     def _remember(self, event: ParticipantEvent) -> None:
         self._events.append(event)
@@ -139,6 +212,7 @@ class CandidateTracker:
             return self.tick(t_ms)
         self._remember(ParticipantEvent("join", pid, is_host))
         self._present[pid] = is_host is True
+        self._joined_at[pid] = t_ms
         return self._after_arrival(pid, t_ms)
 
     def on_leave(self, pid: int | None, t_ms: int) -> list[object]:
@@ -146,11 +220,31 @@ class CandidateTracker:
             return self.tick(t_ms)
         self._remember(ParticipantEvent("leave", pid))
         self._present.pop(pid, None)
+        self._joined_at.pop(pid, None)
+        out: list[object] = []
         if pid == self.candidate_id:
             self._candidate_left = True
+            self._candidate_left_at = t_ms
+            self._fallback_done = False
+            # H1: the candidate may already be back under a new id that joined before this leave.
+            recent = [
+                p
+                for p, is_host in self._present.items()
+                if not is_host and self._roles.get(p) == "other" and self._joined_at.get(p, t_ms) >= t_ms - REJOIN_LOOKBACK_MS
+            ]
+            out.extend(self._make_provisional(sorted(recent), t_ms))
         if self._pending and self._pending[0] == pid:
             self._pending = None
-        return self.tick(t_ms)
+        out.extend(self.tick(t_ms))
+        return out
+
+    def _make_provisional(self, pids: list[int], t_ms: int) -> list[object]:
+        out: list[object] = []
+        for p in pids:
+            self._roles[p] = "provisional"
+            out.append(MapWrite(p, "provisional", "rule", t_ms))
+            out.append(Reclassified(p, t_ms))
+        return out
 
     def on_media(self, pid: int | None, is_host: bool | None, kind: Literal["video", "audio"], t_ms: int) -> list[object]:
         """Media implies presence (needed after a reconnect, when the joins happened earlier).
@@ -159,12 +253,16 @@ class CandidateTracker:
         bot's own audio stream (when Recall sends one before the bot's id is known) cannot be taken
         for a human.
         """
-        if pid is None or pid in self._bot_ids or pid in self._present:
+        if pid is None or pid in self._bot_ids:
+            return []
+        self._media_seen.add(pid)
+        if pid in self._present:
             return []
         if kind == "audio" and pid not in self._roles:
             return []
         self._remember(ParticipantEvent("join", pid, is_host))
         self._present[pid] = is_host is True
+        self._joined_at[pid] = t_ms
         return self._after_arrival(pid, t_ms)
 
     def _after_arrival(self, pid: int, t_ms: int) -> list[object]:
@@ -184,6 +282,7 @@ class CandidateTracker:
                 out.append(MapWrite(pid, role, "rule", t_ms))
         elif pid == self.candidate_id:
             self._candidate_left = False
+            self._candidate_left_at = None
         out.extend(self.tick(t_ms))
         return out
 
@@ -195,6 +294,7 @@ class CandidateTracker:
         self.established_at_ms = t_ms
         self._roles[pid] = "candidate"
         self._candidate_left = False
+        self._candidate_left_at = None
         out: list[object] = [MapWrite(pid, "candidate", decided_by, t_ms)]
         # Everyone else present now has a role too.
         for other, is_host in self._present.items():
@@ -221,13 +321,26 @@ class CandidateTracker:
             if pick is not None and pick in self._present:
                 if self._pending is None or self._pending[0] != pick:
                     self._pending = (pick, t_ms)
-                elif t_ms - self._pending[1] >= ESTABLISH_MS:
+                elif t_ms - self._pending[1] >= ESTABLISH_MS and self.bot_known and pick in self._media_seen:
+                    # H2: never while the bot's own id is unknown (the bot may be the one "human"),
+                    # and never an id without media of its own
                     out.extend(self._establish(pick, t_ms, "rule"))
                     self._pending = None
             else:
                 self._pending = None
-        # Ambiguity: humans are present and no candidate can be told.
-        ambiguous = self.candidate_id is None and humans > 0 and self._pending is None
+        elif (
+            self._candidate_left_at is not None
+            and not self._fallback_done
+            and not self._candidate_present()
+            and t_ms - self._candidate_left_at >= REJOIN_FALLBACK_MS
+        ):
+            self._fallback_done = True
+            if not any(self._roles.get(p) == "provisional" for p in self._present):
+                rest = [p for p, is_host in self._present.items() if not is_host and self._roles.get(p) == "other"]
+                out.extend(self._make_provisional(sorted(rest), t_ms))
+        # Ambiguity: humans are present and no candidate can be told (or the bot's id is unknown,
+        # so nobody may be established yet).
+        ambiguous = self.candidate_id is None and humans > 0 and (self._pending is None or not self.bot_known)
         if ambiguous:
             if self._ambiguous_since is None:
                 self._ambiguous_since = t_ms
@@ -235,7 +348,7 @@ class CandidateTracker:
             if self._ambiguous_mark is not None and t_ms > self._ambiguous_mark:
                 self._ambiguous_ms_total += t_ms - self._ambiguous_mark
                 self._ambiguous_mark = t_ms
-            if not self.unclear_open and t_ms - self._ambiguous_since >= UNCLEAR_MS:
+            if not self.unclear_open and self.bot_known and self._pending is None and t_ms - self._ambiguous_since >= UNCLEAR_MS:
                 self.unclear_open = True
                 guests = [p for p, h in self._present.items() if not h]
                 out.append(UnclearChange("start", self._ambiguous_since, min(guests or list(self._present)), humans, len(guests)))

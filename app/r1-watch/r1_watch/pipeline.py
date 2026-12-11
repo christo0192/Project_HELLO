@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from .capture import CallCapture
 from .continuity import IdentityHub, RejoinDecision, threshold_map
 from .contracts import STILL_RULE_IDS, BindInfo, RuleSettings, SpokenIntervention, parse_iso_ms
 from .engines import AnalysisPool
-from .identity import CandidateTracker, MapWrite, UnclearChange
+from .identity import BotCorrection, CandidateTracker, MapWrite, Reclassified, UnclearChange
 from .media import (
     STALE_MS,
     DecodedFrame,
@@ -161,7 +162,9 @@ class CallPipeline:
         self._sink = sink
         self.tracker = CandidateTracker()
         self.tracker.load_map(bind.candidate_map)
-        self.tracker.set_bot_participant(bind.bot_participant_id)
+        #: tracker outputs made before the first message (no media time yet to stamp them with)
+        self._early: list[object] = []
+        self._early = self.tracker.set_bot_participant(bind.bot_participant_id, 0)
         # A candidate established before this socket means the live baselines (memory only) are
         # gone: enrol=restarted, a new baseline for live hints, rejoin decisions left open.
         restarted = any(row.role == "candidate" for row in bind.candidate_map)
@@ -206,9 +209,20 @@ class CallPipeline:
     # ── bind updates ────────────────────────────────────────────────────
 
     def update_bind(self, bind: BindInfo) -> None:
-        """A re-bind (every 30 s until the session id is known): bot id and ids, same rules."""
+        """A re-bind (every 30 s for the whole socket): the bot's id may arrive now (H2), same rules."""
         self.bind = bind
-        self.tracker.set_bot_participant(bind.bot_participant_id)
+        outputs = self.tracker.set_bot_participant(bind.bot_participant_id, self.media_now or 0)
+        if self.media_now is None:
+            self._early.extend(outputs)
+        else:
+            self._emit_tracker(outputs)
+
+    def _emit_early(self) -> None:
+        if not self._early or self.media_now is None:
+            return
+        early, self._early = self._early, []
+        t = self.media_now
+        self._emit_tracker([dataclasses.replace(o, at_ms=t) if isinstance(o, MapWrite) else o for o in early])
 
     def _rule(self, rule_id: str) -> RuleSettings | None:
         """An enabled rule's settings. A rule set to ``vlm`` or ``pb_vlm_confirm`` runs its
@@ -256,6 +270,8 @@ class CallPipeline:
             self.invalid_messages += 1
             return None
         self.media_now = t_ms if self.media_now is None else max(self.media_now, t_ms)
+        if self._early:
+            self._emit_early()
         if self.capture is not None:
             self.capture.mark(t_ms)
         # Rule time is media time: tick on media progress, whatever speed the messages arrive at
@@ -584,10 +600,15 @@ class CallPipeline:
         for result in self.after.due(now, self._view()):
             self._sink(AfterCheckOut(result))
 
-    def finish(self) -> None:
-        """End of the call: flush speech, settle answers, end every open episode."""
+    def finish(self, reason: str = "call_end") -> None:
+        """This socket's analysis ends: flush speech, settle answers, end every open episode with
+        ``measured.ended_by = reason`` (``ENDED_BY_CLOSE``: ``call_end`` only when the call ended)."""
         now = self.media_now
         if now is None:
+            if self.capture is not None:
+                self.capture.close()
+            if self.deps.eval_capture is not None:
+                self.deps.eval_capture.close()
             return
         for person in list(self._people.values()):
             if person.feeder is not None:
@@ -595,13 +616,13 @@ class CallPipeline:
             self._settle_answers(person, force=True)
             events: list[RuleEvent] = []
             for rule in person.visual.values():
-                events += rule.close(now)
+                events += rule.close(now, reason)
             if person.other is not None:
-                events += person.other.close(now)
+                events += person.other.close(now, reason)
             self._emit_rule_events(events, person)
         if self._unclear is not None:
-            self._end_unclear(now)
-        self._emit_identity(self.identity.finish(now))
+            self._end_unclear(now, reason)
+        self._emit_identity(self.identity.finish(now, reason))
         for result in self.after.due(now, self._view(), final=True):
             self._sink(AfterCheckOut(result))
         if self.capture is not None:
@@ -692,6 +713,28 @@ class CallPipeline:
                     self._start_unclear(out)
                 else:
                     self._end_unclear(out.t_ms)
+            elif isinstance(out, Reclassified):
+                # H1: an "other" may be the candidate's rejoin: what was raised for it as an other
+                # (another voice on the call) ends here; it is now analysed as provisional
+                person = self._people.get(out.participant_id)
+                if person is not None and person.other is not None:
+                    self._emit_rule_events(person.other.close(out.t_ms, "reclassified"), person)
+                    person.other = None
+            elif isinstance(out, BotCorrection):
+                # H2: the "candidate" was the bot itself: drop its state and enrol again
+                self._drop_person(out.participant_id, out.t_ms, "not_candidate")
+                self._emit_identity(self.identity.reset_candidate(out.t_ms))
+
+    def _drop_person(self, pid: int, t_ms: int, reason: str) -> None:
+        person = self._people.pop(pid, None)
+        if person is None:
+            return
+        events: list[RuleEvent] = []
+        for rule in person.visual.values():
+            events += rule.close(t_ms, reason)
+        if person.other is not None:
+            events += person.other.close(t_ms, reason)
+        self._emit_rule_events(events, person)
 
     def _start_unclear(self, change: UnclearChange) -> None:
         settings = self._rule("candidate_unclear")
@@ -709,7 +752,7 @@ class CallPipeline:
         self._unclear = ep
         self._sink(FlagOut("start", ep, settings))
 
-    def _end_unclear(self, t_ms: int) -> None:
+    def _end_unclear(self, t_ms: int, reason: str | None = None) -> None:
         ep = self._unclear
         settings = self._rule("candidate_unclear") or self.bind.rules.get("candidate_unclear")
         self._unclear = None
@@ -717,6 +760,8 @@ class CallPipeline:
             return
         ep.ended_ms = max(t_ms, ep.started_ms)
         ep.measured = {**ep.measured, "duration_s": round((ep.ended_ms - ep.started_ms) / 1000, 1)}
+        if reason is not None:
+            ep.measured["ended_by"] = reason
         self._sink(FlagOut("end", ep, settings))
 
     def _allow(self, rule_id: str) -> bool:
