@@ -58,6 +58,13 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref } from 'react'
 import { ButtonSpinner } from './Button';
 import { cx } from './cx';
 
+/**
+ * The surface of a floating list (the combobox's own list, and any other list that floats under a
+ * field the same way, such as the booking panel's candidate type-ahead): the ink edge, the surface and
+ * the one shadow a floating layer takes. Kept here, with the list it was made for.
+ */
+export const FLOATING_LIST_SURFACE = 'combobox-panel border border-[var(--ink)] bg-surface shadow-pop';
+
 export interface ComboboxOption {
   /** Opaque key. Never rendered. */
   value: string;
@@ -492,7 +499,8 @@ export function Combobox({
             if (e.target !== searchRef.current) e.preventDefault();
           }}
           className={cx(
-            'combobox-panel overflow-hidden border border-[var(--ink)] bg-surface shadow-pop',
+            FLOATING_LIST_SURFACE,
+            'overflow-hidden',
             !floating && '-mt-px rounded-b-control',
             floating === true && 'absolute left-0 top-full z-30 -mt-px w-full min-w-[12rem] rounded-b-control',
             floating === 'up' && 'absolute bottom-full left-0 z-30 -mb-px w-full rounded-t-control',

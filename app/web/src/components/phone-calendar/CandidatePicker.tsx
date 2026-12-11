@@ -22,6 +22,7 @@ import {
 } from '../../lib/candidate-list-server';
 import { candidateStatusLabel } from '../talent/status';
 import { cx } from '../design/cx';
+import { FLOATING_LIST_SURFACE } from '../design/Combobox';
 import { CandidateInput } from '../design/CandidateControls';
 
 /** How long typing settles before the names are asked for. */
@@ -187,7 +188,8 @@ export function CandidatePicker({ id, labelId, value, onChange, className }: Can
         role="listbox"
         aria-labelledby={labelId}
         hidden={!listShown}
-        className="mt-1 max-h-72 overflow-y-auto overscroll-contain combobox-panel rounded-control border border-[var(--ink)] bg-surface p-1.5 shadow-pop"
+        // The design system's floating-list surface (Combobox.tsx), so its shadow stays where it is kept.
+        className={cx(FLOATING_LIST_SURFACE, 'mt-1 max-h-72 overflow-y-auto overscroll-contain rounded-control p-1.5')}
       >
         {rows.map((row, index) => {
           const status = statusOf(row);
