@@ -16,6 +16,7 @@ import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { requireInterviewer } from '../lib/rbac.js';
 import { chunkIds, mapChunks, readAllPages } from '../lib/id-batches.js';
+import { serverCandidateListOn } from './candidate-list.js';
 import type {
   NotificationIntentListResponse,
   NotificationIntentResponse,
@@ -96,7 +97,22 @@ notificationsRouter.get('/', requireInterviewer, async (req, res, next) => {
     const user = req.authUser!;
     let data: IntentRow[];
 
-    if (user.appRole === 'interviewer') {
+    if (user.appRole === 'interviewer' && serverCandidateListOn()) {
+      // M045 S10 (design 3g), with CANDIDATE_LIST_MODE=server: ONE read that joins the intents to
+      // their candidate and keeps the interviewer's own, in SQL, instead of reading every owned
+      // candidate id and then the intents in batches. Same rows, same order, same limit: the newest
+      // INTENT_LIMIT intents of candidates this interviewer owns (an intent with no candidate is in
+      // neither). The embedded owner is only a filter; it is not answered.
+      const { data: rows, error } = await supabase
+        .from('notification_intents')
+        .select(`${INTENT_COLUMNS}, candidates!inner(owner_id)`)
+        .eq('candidates.owner_id', user.id)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .limit(INTENT_LIMIT);
+      if (error) return next(new Error('failed to list notification intents'));
+      data = (rows ?? []) as IntentRow[];
+    } else if (user.appRole === 'interviewer') {
       // Every candidate the interviewer owns, paged past PostgREST's row cap
       // (which would otherwise drop owners' candidates past the first 1000
       // without an error). `id` gives the pages a total order.

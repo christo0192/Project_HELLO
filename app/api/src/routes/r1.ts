@@ -12,6 +12,8 @@ import { projectRecordingContext } from '../lib/r1/recording/context.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
 import { withRecordingAttempts } from '../lib/r1/recording/summary.js';
 import { parseR1QueueQuery, readR1Queue, readR1RoundResults } from '../lib/r1/queue.js';
+import { readR1ReviewNext } from '../lib/r1/review-next.js';
+import { requireServerCandidateList } from './candidate-list.js';
 import { STAFF_LOCALE, readR1Review } from '../lib/r1/review.js';
 import { Queue } from '../lib/queue/index.js';
 import { PgAdapter } from '../lib/queue/pg-adapter.js';
@@ -122,6 +124,29 @@ const answerR1Queue = async (req: Request, res: Response, next: NextFunction, se
 } catch (e) { next(e); } };
 
 r1Router.get('/interview-rounds', requireRole('viewer'), (req, res, next) => answerR1Queue(req, res, next));
+
+/**
+ * M045 S10: "Next not reviewed" on the R1 review page, from the R1 list's query
+ * (`view`, `sort`, `page`, `dry_runs`) and `current` (the round on screen): the next round of the "Not
+ * reviewed" view and how many others are left, as pull request #551 worked them out in the browser
+ * (lib/r1/review-next.ts). 404 unless CANDIDATE_LIST_MODE=server. Viewer and above, scoped like the
+ * list (the same read). A list read: unaudited, like the list. Declared before the `/:id` routes.
+ */
+r1Router.get('/interview-rounds/review-next', requireServerCandidateList, requireRole('viewer'), async (req, res, next) => { try {
+  res.setHeader('Cache-Control', 'no-store');
+  const q = req.query as Record<string, unknown>;
+  const current = typeof q.current === 'string' ? toCanonicalUuid(q.current) : null;
+  const listOk = ['view', 'sort', 'page', 'dry_runs'].every((key) => q[key] === undefined || (typeof q[key] === 'string' && (q[key] as string).length <= 32));
+  if (!current || !listOk) return res.status(400).json({ error: 'invalid_query' });
+  const actor = req.authUser!;
+  const result = await readR1ReviewNext(supabase as never, { id: actor.id, appRole: actor.appRole, active: actor.active }, q, current);
+  if (result.kind === 'forbidden') {
+    await auditAccessDenied(req, 'r1_queue_access_denied').catch(() => undefined);
+    return res.status(403).json({ error: 'access_denied' });
+  }
+  if (result.kind === 'unavailable') return res.status(503).json({ error: 'service_unavailable' });
+  res.json(result.body);
+} catch (e) { next(e); } });
 
 /**
  * The same read, searched by name. The text is a candidate's name, so it comes in this body and goes in no

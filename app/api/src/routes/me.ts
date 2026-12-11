@@ -11,6 +11,7 @@ import { Router } from 'express';
 import { requireRole } from '../lib/rbac.js';
 import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.js';
 import type { MeResponse } from '../schemas/me.js';
+import { serverCandidateListOn } from './candidate-list.js';
 
 export const meRouter = Router();
 
@@ -32,6 +33,11 @@ meRouter.get('/', (req, res) => {
     // M039: a shared viewer (organisation Google sign-in, no app role) is role `viewer` with this
     // principal; the web renders only the two shared pages for it. Every staff answer says `staff`.
     principal: user.shared === true ? 'shared_viewer' : 'staff',
+    // M045 S10 (design 3d): the web uses the server-side Candidates list, Dashboard numbers and pick only
+    // when this is true (CANDIDATE_LIST_MODE=server, read per request, so switching back needs no web
+    // deploy). Sent only when true: an absent value means the legacy list, which is also what every
+    // older API means. Never for a shared viewer, who cannot call those routes.
+    ...(user.shared !== true && serverCandidateListOn() ? { serverCandidateList: true } : {}),
   };
   res.json(body);
 });

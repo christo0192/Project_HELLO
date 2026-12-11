@@ -810,7 +810,10 @@ describe('OpenAPI document integrity', () => {
     //   schema). 211 + 10 = 221.
     // M044 S03 (dark) adds THREE staff paths under /api/interview-rounds/{id}/integrity: the read, one
     //   evidence still and the review decision (inline bodies, no new schema). 221 + 3 = 224.
-    expect(Object.keys(paths).length).toBe(224);
+    // M045 S10 (dark, 404 unless CANDIDATE_LIST_MODE=server) adds SIX reads: GET /api/candidates/page,
+    //   /facets, /review-next and /pick, GET /api/dashboard/summary and GET
+    //   /api/interview-rounds/review-next (inline bodies, no new schema). 224 + 6 = 230.
+    expect(Object.keys(paths).length).toBe(230);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
