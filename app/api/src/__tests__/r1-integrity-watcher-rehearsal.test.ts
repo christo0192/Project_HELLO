@@ -361,7 +361,10 @@ async function startApi(): Promise<void> {
     if (req.header('authorization') !== `Bearer ${WORKER_SECRET}`) return void res.status(403).json({ error: 'access_denied' });
     next();
   };
-  app.use(API_BASE, express.json({ limit: '64kb' }), recorder, createR1IntegrityInternalRouter({
+  // The recorder goes BEFORE the body parser: a request the parser refuses (413, 400) never reaches what
+  // follows it, and must still be in the table. The recorder reads req.body when the answer finishes,
+  // so it still sees the parsed body of every accepted request.
+  app.use(API_BASE, recorder, express.json({ limit: '64kb' }), createR1IntegrityInternalRouter({
     store: fake.store,
     push: async (sessionId, attributes) => { pushes.push({ sessionId, attributes }); return 'ok'; },
     participantEvents: async () => [
@@ -450,6 +453,27 @@ function sizeOf(dir: string): number {
   }
   return total;
 }
+
+describe.skipIf(!ENABLED)('M044 B5 rehearsal self-check: a request the body parser refuses is recorded (no watcher)', () => {
+  it('an oversized body (413) and a malformed one (400) appear in the table and fail "every request accepted"', async () => {
+    await startApi();
+    try {
+      const url = `http://127.0.0.1:${apiPort}${API_BASE}/flags`;
+      const headers = { 'content-type': 'application/json', authorization: `Bearer ${SERVICE_SECRET}` };
+      const big = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ pad: 'x'.repeat(70 * 1024) }) });
+      expect(big.status).toBe(413);
+      const broken = await fetch(url, { method: 'POST', headers, body: '{"booking_id":' });
+      expect(broken.status).toBe(400);
+      expect(calls.map((c) => [c.method, c.route, c.status])).toEqual([['POST', '/flags', 413], ['POST', '/flags', 400]]);
+      expect(calls.filter(unexpected)).toHaveLength(2);
+      expect(table()).toContain('413 x1');
+    } finally {
+      await new Promise((r) => apiServer!.close(() => r(undefined)));
+      apiServer = null;
+      calls.length = 0;
+    }
+  });
+});
 
 describe.skipIf(!ENABLED)('M044 B5 rehearsal: the real watcher process against the real internal router', () => {
   beforeAll(async () => {
