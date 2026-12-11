@@ -4,6 +4,11 @@
  * built from the Meet configuration (the same key and base URL as the Meet runtime) on first use;
  * without it (Meet off, no key) the lane waits. The download is a plain `fetch` of the pre-signed link
  * with NO Authorization header; a redirect is re-checked against the host allow-list hop by hop.
+ *
+ * M044 A4: the candidate lane (lib/r1/meet/integrity/recording-lane.ts) is plugged in as the lane's
+ * `candidate` port: rows whose bot did not record the candidate source keep today's lane exactly, and
+ * with R1_MEET_INTEGRITY off its after-step reads nothing. Its Recall port is read-only (the recording
+ * id and the per-participant video list) and shares the client built here.
  */
 import { createRecallClient } from '../../../integrations/recall/client.js';
 import type { QueueHandler } from '../../queue/runner.js';
@@ -14,6 +19,7 @@ import { r1MeetVideoHostAllowed, r1MeetVideoHostClass } from './meet-video-facts
 import {
   R1_MEET_VIDEO_MAX_REDIRECTS,
   R1_MEET_VIDEO_QUEUE,
+  deleteAtRecall,
   runR1MeetVideoFetch,
   sweepR1MeetVideos,
   type R1MeetVideoDeps,
@@ -23,6 +29,9 @@ import {
 } from './meet-video.js';
 import { createR1MeetVideoStore } from './meet-video-store.js';
 import type { R1ObjectStore } from './store.js';
+import { createR1IntegrityJobsStore, type R1IntegrityJobsStore } from '../meet/integrity/jobs-store.js';
+import { createR1CandidateLane, type R1CandidateRecallPort } from '../meet/integrity/recording-lane.js';
+import { createR1WatchJobsClient, type R1WatchJobsClient } from '../meet/integrity/watch-jobs-client.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -37,6 +46,11 @@ export interface R1MeetVideoLaneDeps {
   /** Test seams. */
   readonly recall?: R1MeetVideoRecallPort;
   readonly download?: R1MeetVideoDownload;
+  /** M044 A4 test seams (production: the integrity job store, the watcher client, the Meet Recall client). */
+  readonly candidateRecall?: R1CandidateRecallPort;
+  readonly jobs?: R1IntegrityJobsStore;
+  readonly watcher?: R1WatchJobsClient;
+  readonly env?: () => NodeJS.ProcessEnv;
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -76,7 +90,16 @@ export function createR1MeetVideoLane(deps: R1MeetVideoLaneDeps): {
   readonly sweep: () => Promise<void>;
 } {
   let recall: R1MeetVideoRecallPort | null = deps.recall ?? null;
-  const videoDeps: R1MeetVideoDeps = {
+  let candidateRecall: R1CandidateRecallPort | null = deps.candidateRecall ?? null;
+  let client: ReturnType<typeof createRecallClient> | null = null;
+  const meetClient = (): ReturnType<typeof createRecallClient> | null => {
+    if (client !== null) return client;
+    const meet = deps.meetConfig();
+    if (!meet.enabled) return null;
+    client = createRecallClient({ apiKey: meet.recall.apiKey, baseUrl: meet.recall.baseUrl });
+    return client;
+  };
+  const baseDeps: R1MeetVideoDeps = {
     rows: createR1MeetVideoStore(deps.db),
     storage: () => {
       const config = deps.recordingConfig();
@@ -84,13 +107,12 @@ export function createR1MeetVideoLane(deps: R1MeetVideoLaneDeps): {
     },
     recall: () => {
       if (recall !== null) return recall;
-      const meet = deps.meetConfig();
-      if (!meet.enabled) return null;
-      const client = createRecallClient({ apiKey: meet.recall.apiKey, baseUrl: meet.recall.baseUrl });
+      const meet = meetClient();
+      if (meet === null) return null;
       // ONLY the two media calls: the lane holds no handle that could make a bot leave or end a call.
       recall = Object.freeze({
-        getBotMedia: (id: string) => client.getBotMedia(id),
-        deleteBotMedia: (id: string) => client.deleteBotMedia(id),
+        getBotMedia: (id: string) => meet.getBotMedia(id),
+        deleteBotMedia: (id: string) => meet.deleteBotMedia(id),
       });
       return recall;
     },
@@ -98,6 +120,28 @@ export function createR1MeetVideoLane(deps: R1MeetVideoLaneDeps): {
     now: deps.now ?? Date.now,
     log: deps.log,
   };
+  // M044 A4: the candidate lane (read-only Recall calls: the recording id and the per-participant list).
+  const videoDeps: R1MeetVideoDeps = { ...baseDeps, candidate: createR1CandidateLane({
+    rows: baseDeps.rows,
+    jobs: deps.jobs ?? createR1IntegrityJobsStore(deps.db as never),
+    storage: baseDeps.storage,
+    recall: () => {
+      if (candidateRecall !== null) return candidateRecall;
+      const meet = meetClient();
+      if (meet === null) return null;
+      candidateRecall = Object.freeze({
+        getBotRecording: (id: string) => meet.getBotRecording(id),
+        listVideoSeparate: (recordingId: string) => meet.listVideoSeparate(recordingId),
+      });
+      return candidateRecall;
+    },
+    download: baseDeps.download,
+    watcher: deps.watcher ?? createR1WatchJobsClient({ env: deps.env }),
+    deleteAtRecall: (row) => deleteAtRecall(baseDeps, row),
+    env: deps.env ?? ((): NodeJS.ProcessEnv => process.env),
+    now: baseDeps.now,
+    log: deps.log,
+  }) };
   const enqueueFetch = (sessionId: string) =>
     deps.enqueue(R1_MEET_VIDEO_QUEUE, { session_id: sessionId }, { dedupKey: `${R1_MEET_VIDEO_QUEUE}:${sessionId}`, maxAttempts: 5 });
   return Object.freeze({

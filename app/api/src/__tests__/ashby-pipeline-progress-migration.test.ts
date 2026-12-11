@@ -152,6 +152,10 @@ describe('0138 shape', () => {
       // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
       // it touches nothing this test pins.
       '0173_r1_integrity_data.sql',
+      // 0174_r1_integrity_jobs.sql (M044 A4) adds r1_integrity_jobs and its triggers, two columns and the
+      // composing status on interview_round_meet_videos, three r1_integrity_health counters and one
+      // widened r1_integrity_flags CHECK; it touches nothing this test pins.
+      '0174_r1_integrity_jobs.sql',
     ]);
   });
 

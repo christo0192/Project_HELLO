@@ -193,6 +193,12 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'app/api/src/lib/r1/recording/meet-video-runtime.ts': [
     'app/api/src/integrations/recall/client.js',
     'app/api/src/lib/r1/meet/config.js',
+    // M044 A4: the candidate recording lane (a candidate-source bot only; with R1_MEET_INTEGRITY off its
+    // after-step reads nothing; r1-meet-video-candidate-lane.test.ts), its job registry and the watcher
+    // client.
+    'app/api/src/lib/r1/meet/integrity/jobs-store.js',
+    'app/api/src/lib/r1/meet/integrity/recording-lane.js',
+    'app/api/src/lib/r1/meet/integrity/watch-jobs-client.js',
   ],
   'app/api/src/lib/r1/recording/meet-video.ts': [
     'app/api/src/integrations/recall/errors.js',
@@ -268,6 +274,10 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'app/api/src/routes/r1-integrity.ts': [
     'app/api/src/lib/r1/meet/event-handler.js',
     'app/api/src/lib/r1/meet/integrity/ask.js',
+    // M044 A4: the job registry (ruling R15), the post-call reconciliation and the pin (off by default).
+    'app/api/src/lib/r1/meet/integrity/jobs-store.js',
+    'app/api/src/lib/r1/meet/integrity/pin.js',
+    'app/api/src/lib/r1/meet/integrity/postcall.js',
     'app/api/src/lib/r1/meet/integrity/rules.js',
     'app/api/src/lib/r1/meet/integrity/store.js',
     'app/api/src/lib/r1/meet/integrity/switch.js',

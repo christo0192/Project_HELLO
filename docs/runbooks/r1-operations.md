@@ -5301,6 +5301,88 @@ is exactly an integrity rule line or the neutral answer; never "Thank you.").
   post-call pass and its jobs (a post-call flag is refused with 409 `unknown_job` until then), the
   recording lane's compose, pinning.
 
+### Meet integrity: the candidate recording lane, the watcher jobs, the after-call pass (migration 0174, M044 A4, dark)
+
+Code: `app/api/src/lib/r1/meet/integrity/recording-lane.ts` (plugged into the Meet video lane,
+`lib/r1/recording/meet-video.ts`, as its `candidate` port), `watch-jobs-client.ts`, `jobs-store.ts`,
+`postcall.ts`, `pin.ts`; SQL proof `app/supabase/tests/r1_integrity_jobs_assert.sql`.
+
+- **Who it touches.** Only Meet attempts whose bot was created for the candidate source
+  (`r1_meet_bookings.video_source = 'candidate'`, `R1_MEET_VIDEO_SOURCE` staff or candidate, 0172).
+  Every other attempt's copy runs exactly as before (one extra read of the booking row). With
+  `R1_MEET_INTEGRITY` off, nothing of the capture or the after-call pass runs and nothing is read for it.
+- **One person on camera** (the normal case): Recall's mixed MP4 is copied as before, the row says
+  `content = mixed_single`, then the watcher is asked to delete its temporary capture (contracts 4.6,
+  every machine of `R1_WATCH_MACHINE_IDS`; the watcher's own sweeper removes any capture within 24 h).
+- **How "another person" is decided.** After the mixed MP4 is done, the lane reads Recall's
+  per-participant video list (`video_separate`; names and emails in it are never read or kept). With the
+  watcher's candidate map: multi-person when anyone on camera is `other`, `host`, or not in the map at all
+  (`provisional`, the candidate's own rejoin, is not). Without a map: more than one person on camera is
+  multi-person, and the candidate is the only non-host among them. `classified_by` on the row says which
+  (`candidate_map` or `recall_parts`). The list is waited for up to 6 h; without it the map alone decides,
+  and with neither the call cannot be classified (failed `parts_unavailable`, the audio plays).
+- **Multi-person, default** (`R1_MEET_MULTI_PERSON_VIDEO` unset or `candidate`): the mixed file is NEVER
+  copied. The row turns `composing`, the lane asks every watcher machine who holds the capture
+  (`GET /v1/capture/<booking>`), registers a compose job (`r1_integrity_jobs`) and sends it there with
+  presigned part PUTs (16 MiB parts) to today's key, a presigned GET of the worker's stereo OGG, and only
+  the candidate's own Recall parts as the 360p last resort. It polls once a minute, at most 12 polls
+  across at most 3 tries, then completes the upload with the reported etags, HEADs it, reads it back once
+  (sha256 must match, an MP4 with a video AND a sound track or nothing is stored), marks it `ready` with
+  `content = composite_source` (from the capture) or `composite_360` (from Recall's parts; the Recording
+  tab notes the lower quality), deletes the media at Recall and drops the capture. Alert
+  `r1_meet_video_multi_person` (warn) with the basis and the decision.
+- **The other setting** (`R1_MEET_MULTI_PERSON_VIDEO=mixed`, owner question Q1): the mixed file is copied
+  as today with `content = mixed_multi` (other people visible).
+- **Failures.** Compose failed, out of polls, a watcher that is down or unconfigured, no worker audio,
+  neither a capture nor a candidate part: the row ends `failed` with a closed reason, alert
+  `r1_meet_video_compose_failed`, the worker's audio plays as today, and Recall's media follows the failed
+  row's existing schedule (left at Recall for its 48 h, never deleted early, recoverable by hand). An
+  erase asked for at any point aborts the upload, ends the job `erased` and the row `none`.
+- **The after-call pass** (`R1_MEET_INTEGRITY_POSTCALL`, default on; a temporary testing aid, nothing
+  depends on it): for every Meet attempt whose booking's effective integrity mode is not off, once the
+  video row settled and the worker audio is stored, the lane registers a post-call job and starts it
+  (contracts 4.4 and 1.5 R19): the stored video only when it is candidate-only (mixed_single or a
+  composite); a candidate-source call whose stored file is not hands over `candidate_only_inputs` (the
+  capture flag and the candidate's parts) instead; a speaker-view file is never handed over. Polled a
+  minute apart (12 polls per try, 3 tries). Its coverage, both measured offsets with their confidences
+  and the source are kept on the job row. Post-call flags are accepted only from a registered, running
+  post-call job of the booking (ruling R15, else 409 `unknown_job`), never ask Lexy, and are reconciled:
+  the same rule overlapping or within 10 s of a live flag is one episode (`post_call_status confirmed`);
+  at the end unmatched live flags inside coverage read `not_confirmed`, others `not_covered`. Their
+  stills come with `epoch: 0` and the job id (R21). Off: nothing is started; the Integrity tab reads
+  every flag as live.
+- **Pinning** (`R1_MEET_PIN_CANDIDATE`, default off). **KEEP IT OFF UNTIL RECALL CONFIRMS IN WRITING** what
+  pinning does on Google Meet (whether it raises the candidate's resolution, whether the candidate can
+  see it). When on, the first `candidate` row of a live bot's map pins that participant once (at most two
+  retries on a retriable error; `r1_integrity_pin_done` / `r1_integrity_pin_failed`). It never waits on
+  the watcher's request and never affects the call.
+- **Alerts and logs** (closed words only, never a URL, key, id or name): `r1_meet_video_multi_person`,
+  `r1_meet_video_parts_unavailable`, `r1_meet_video_compose_started`, `r1_meet_video_composed`,
+  `r1_meet_video_compose_failed`, `r1_integrity_capture_delete_failed`, `r1_integrity_postcall_started`,
+  `_done`, `_failed`, `_skipped`, `r1_meet_multi_person_video_invalid`, `r1_meet_pin_candidate_invalid`.
+- **Read-only SQL:**
+
+  ```sql
+  -- The Meet video row: what it shows and how that was decided.
+  select status, content, classified_by, width, height, failure_reason, recall_media_deleted_at
+    from screening_v2.interview_round_meet_videos where session_id = '<session>';
+  -- The watcher jobs of one attempt, their tries and results.
+  select kind, attempt, status, machine_id, polls, error, content, source, coverage_video_s, coverage_audio_s,
+         offset_file_ms, offset_file_confidence, offset_audio_ms, offset_audio_confidence, started_at, finished_at
+    from screening_v2.r1_integrity_jobs where session_id = '<session>' order by kind, attempt;
+  ```
+- **Deploy.** Migration 0174 before the API (as always: `supabase db push` runs first); the API reads
+  `content`, `classified_by` and the job table. Secrets on the API (owner, in his own terminal):
+  `R1_WATCH_INBOUND_SECRET`; non-secret settings `R1_WATCH_URL`, `R1_WATCH_MACHINE_IDS`.
+- **Rollback, fastest first.** `R1_MEET_INTEGRITY_POSTCALL=off` stops new after-call jobs (running ones
+  are left to the watcher). `R1_MEET_MULTI_PERSON_VIDEO=mixed` stores Recall's mixed file instead of
+  composing. `R1_MEET_VIDEO_SOURCE=speaker` stops new candidate-source bots (the lane then never runs).
+  `R1_MEET_INTEGRITY=off` stops the capture and the pass. Reverting the code leaves 0174 in place
+  harmlessly (forward-only, additive); a row stuck `composing` after a revert is set back with
+  `update screening_v2.interview_round_meet_videos set status = 'failed', failure_reason = 'compose_reverted',
+  upload_id = null, updated_at = now() where status = 'composing';` (the erase and the sweep abort its
+  upload).
+
 ### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
 
 Owner, 2026-12-03: the tile Lexy shows as her camera in Google Meet is the approved "V1 reworked"

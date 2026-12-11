@@ -10,7 +10,10 @@ export const R1_MEET_VIDEO_PURGE_TABLE = 'r1_meet_video_recall_purge';
 export const R1_MEET_VIDEO_OPEN_MISSING_RPC = 'open_missing_r1_meet_video_rows';
 export const R1_MEET_VIDEO_DB_ERROR = 'r1_meet_video_db_error';
 
-export type R1MeetVideoStatus = 'awaiting' | 'fetching' | 'ready' | 'none' | 'failed' | 'deleted';
+/** `composing` (0174, M044 A4): the integrity watcher is building the candidate-only file. */
+export type R1MeetVideoStatus = 'awaiting' | 'fetching' | 'composing' | 'ready' | 'none' | 'failed' | 'deleted';
+/** 0174: what a stored file shows (null before 0174 and for rows that did not record the candidate source). */
+export type R1MeetVideoContent = 'mixed_single' | 'mixed_multi' | 'composite_source' | 'composite_360';
 
 export interface R1MeetVideoRow {
   readonly session_id: string;
@@ -31,10 +34,16 @@ export interface R1MeetVideoRow {
   readonly recall_delete_attempts: number;
   readonly created_at: string;
   readonly updated_at: string;
+  /** The stored file's own facts (0155; display only). */
+  readonly width?: number | null;
+  readonly height?: number | null;
+  /** 0174 (M044 A4). */
+  readonly content?: R1MeetVideoContent | null;
+  readonly classified_by?: 'candidate_map' | 'recall_parts' | null;
 }
 
 const COLUMNS = 'session_id,round_id,booking_id,recall_bot_id,status,bucket,key,upload_id,bytes,etag,recording_started_at,duration_ms,'
-  + 'attempts,failure_reason,recall_media_deleted_at,recall_delete_attempts,created_at,updated_at';
+  + 'attempts,failure_reason,recall_media_deleted_at,recall_delete_attempts,created_at,updated_at,width,height,content,classified_by';
 
 export interface R1MeetVideoPurgeRow {
   readonly id: string;

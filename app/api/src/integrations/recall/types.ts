@@ -21,7 +21,12 @@ export type RecallOperation =
   | 'bot.output_media.stop'
   // R1 Meet video (R1_MEET_VIDEO_ENABLED): the mixed MP4's state and link, and its early delete.
   | 'bot.get_media'
-  | 'bot.delete_media';
+  | 'bot.delete_media'
+  // M044 A4, the candidate recording lane: the recording id, its per-participant video list, and the
+  // pin of the established candidate (R1_MEET_PIN_CANDIDATE, off until Recall confirms it in writing).
+  | 'bot.get_recording'
+  | 'video_separate.list'
+  | 'bot.pin_participant';
 
 /** Google Meet bot machine sizes Recall offers. R1 uses `web_4_core`. */
 export const RECALL_GOOGLE_MEET_VARIANTS = Object.freeze(['web', 'web_4_core', 'web_gpu'] as const);
@@ -181,4 +186,45 @@ export interface RecallBot {
   readonly latestStatus: string | null;
   /** At most 16 string entries. */
   readonly metadata: Readonly<Record<string, string>>;
+}
+
+/**
+ * M044 A4: the bot's FIRST recording id (`recordings[0].id`), the key of its per-participant video
+ * list. Nothing else of the bot is kept.
+ */
+export interface RecallBotRecording {
+  readonly id: string;
+  /** `recordings[0].id` (a UUID, lower case), or null when the bot has no recording yet. */
+  readonly recordingId: string | null;
+}
+
+/**
+ * M044 A4: the per-participant video artifact of one recording, as `GET /api/v1/video_separate/
+ * ?recording_id=` lists it (`results[0]`). `downloadUrl` is a pre-signed https link to a JSON list of
+ * the parts (fetched with NO Authorization header; it expires) and is never logged or stored.
+ */
+export interface RecallVideoSeparate {
+  /** How many artifacts Recall listed (only the first is read). */
+  readonly count: number;
+  /** `status.code` (`processing`, `done`, `failed`, `deleted`), lower-cased, or null. */
+  readonly status: string | null;
+  readonly downloadUrl: string | null;
+  /** `format`: `mp4` (the after-call files) or `h264`, or null. */
+  readonly format: 'mp4' | 'h264' | null;
+}
+
+/**
+ * M044 A4: one part of the per-participant video list (Recall's "separate video parts" JSON). Closed:
+ * the participant's name, email, platform and extra data are DROPPED by the parser and never kept.
+ * `url` is a pre-signed https link (Secret-class: never logged, never stored).
+ */
+export interface RecallVideoSeparatePart {
+  readonly participantId: number;
+  readonly isHost: boolean | null;
+  readonly type: 'webcam' | 'screenshare';
+  /** `start_timestamp.absolute` in ms since the Unix epoch. */
+  readonly startAbsMs: number;
+  /** `duration` (seconds) in whole milliseconds. */
+  readonly durationMs: number;
+  readonly url: string;
 }

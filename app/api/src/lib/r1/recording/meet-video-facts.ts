@@ -32,8 +32,52 @@ export interface R1Mp4FactsScanner {
   facts(): R1Mp4Facts;
 }
 
+/** M044 A4: the facts plus which track kinds the `moov` declares (`hdlr` handler types). */
+export interface R1Mp4TrackFacts extends R1Mp4Facts {
+  readonly hasVideo: boolean;
+  readonly hasAudio: boolean;
+}
+
+export interface R1Mp4TrackScanner {
+  push(chunk: Uint8Array): void;
+  facts(): R1Mp4TrackFacts;
+}
+
+/**
+ * M044 A4: the same streaming scanner, also reporting whether the movie has a video (`vide`) and a
+ * sound (`soun`) track, read from each `trak > mdia > hdlr` of the `moov` it captured (the candidate
+ * lane never stores a video without audio). Never throws.
+ */
+export function createMp4TrackScanner(): R1Mp4TrackScanner {
+  const handlers = new Set<string>();
+  const inner = scanner((moov) => {
+    try { collectHandlers(moov, handlers); } catch { /* unknown: no track kinds */ }
+  });
+  return {
+    push: (chunk) => inner.push(chunk),
+    facts: () => Object.freeze({ ...inner.facts(), hasVideo: handlers.has('vide'), hasAudio: handlers.has('soun') }),
+  };
+}
+
+function collectHandlers(moov: Buffer, out: Set<string>): void {
+  boxes(moov, (type, trak) => {
+    if (type !== 'trak') return;
+    boxes(trak, (inner, mdia) => {
+      if (inner !== 'mdia') return;
+      boxes(mdia, (leaf, hdlr) => {
+        // hdlr: version and flags (4), pre_defined (4), handler_type (4).
+        if (leaf === 'hdlr' && hdlr.length >= 12) out.add(hdlr.toString('latin1', 8, 12));
+      });
+    });
+  });
+}
+
 /** A streaming top-level box scanner (see the header). Never throws. */
 export function createMp4FactsScanner(): R1Mp4FactsScanner {
+  return scanner();
+}
+
+function scanner(onMoov?: (moov: Buffer) => void): R1Mp4FactsScanner {
   let header = Buffer.alloc(0);
   let boxIndex = 0;
   let remaining = 0; // bytes of the current box's payload still to pass
@@ -44,6 +88,7 @@ export function createMp4FactsScanner(): R1Mp4FactsScanner {
 
   const finishMoov = (moov: Buffer): void => {
     try { facts = parseMoov(moov); } catch { /* facts stay unknown */ }
+    onMoov?.(moov);
   };
 
   return {
