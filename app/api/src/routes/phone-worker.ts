@@ -112,7 +112,8 @@ const phoneWorkerLog = createLogger('phone-worker');
  * need finalizing. After one is APPLIED (not a duplicate re-post) the route
  * wakes the due pass (`phone:due`) and the finalizers (`phone:finalize`), so
  * the next dial need not wait for the due pass's 7.5 to 15 s timer. A wake is
- * synchronous, never throws, and is a no-op unless LOOP_WAKE_MODE=on.
+ * synchronous, never throws, and is a no-op unless LOOP_WAKE_MODE=on and
+ * PHONE_WAKE_MODE=on.
  * `call.answered`, `classify.human`, `disclosure.delivered` and
  * `consent.resumed` keep the call going and wake nothing.
  */
@@ -1234,8 +1235,8 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       // M045 S3: after the answer (the ledger write returned; see the set).
       if (result.status === 'applied' && result.duplicate !== true
           && PHONE_EVENTS_ENDING_ATTEMPT.has(parsed.data.event_type)) {
-        wake('phone:due');
-        wake('phone:finalize');
+        wake('phone:due', 'call_ended');
+        wake('phone:finalize', 'call_ended');
       }
       return;
     } catch {

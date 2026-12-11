@@ -1821,7 +1821,7 @@ candidatesRouter.post(
           // still pending). null on a replay that evaluated nothing.
           prerequisite_status: prerequisiteStatus(data),
         });
-        // M045 S3: a new cycle may be dialable now (no-op unless LOOP_WAKE_MODE=on).
+        // M045 S3: a new cycle may be dialable now (no-op unless LOOP_WAKE_MODE and PHONE_WAKE_MODE are on).
         wake('phone:due');
         return;
       }
@@ -1900,7 +1900,7 @@ candidatesRouter.post(
         engagement_id: engagementId,
         cycle_number: typeof cycleNumber === 'number' ? cycleNumber : null,
       });
-      // M045 S3: the armed test call may be due now (no-op unless LOOP_WAKE_MODE=on).
+      // M045 S3: the armed test call may be due now (no-op unless LOOP_WAKE_MODE and PHONE_WAKE_MODE are on).
       wake('phone:due');
       return true;
     };

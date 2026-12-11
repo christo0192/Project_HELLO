@@ -171,10 +171,10 @@ export function createPhoneWebhookRouter(deps: PhoneWebhookRouterDeps = {}): Rou
           res.status(200).json({ ok: true, status: outcome.code });
           // M045 S3: a recorded LiveKit verdict can end an attempt (free a
           // fleet slot) or need finalizing. After the answer; synchronous,
-          // never throws, a no-op unless LOOP_WAKE_MODE=on.
+          // never throws, a no-op unless LOOP_WAKE_MODE=on and PHONE_WAKE_MODE=on.
           if (outcome.recorded && outcome.code === 'applied') {
-            wake('phone:due');
-            wake('phone:finalize');
+            wake('phone:due', 'call_ended');
+            wake('phone:finalize', 'call_ended');
           }
           return;
         }

@@ -18,16 +18,19 @@
  * SWITCH `LOOP_WAKE_MODE` = `off` (default) | `on`. Off, {@link wake} returns
  * at once and delivers nothing, so every loop runs on its timer exactly as
  * before this module existed. Read on every call, so a test (or a restarted
- * process) sees the current value.
+ * process) sees the current value. Phone keys also need `PHONE_WAKE_MODE=on`
+ * (default off), so turning wakes on for Ashby changes no phone timing.
  *
  * NEVER IN THE WAY. {@link wake} is synchronous, never throws, never awaits and
  * never does I/O: a subscriber only re-arms a timer. A caller on a request path
  * (a webhook) can therefore call it without delaying its answer.
  *
  * BOUNDED. A wake storm costs at most what the scheduler's coalescing and
- * single-flight allow (one tick per loop per coalescing window). Keys fed by an
- * unauthenticated source (a rejected webhook wakes the reconcile) are also
- * rate-limited here ({@link WAKE_MIN_GAP_MS}).
+ * single-flight allow (one tick per loop per coalescing window). Sources that
+ * can arrive in bulk or unauthenticated (a rejected webhook waking the
+ * reconcile, an import ensuring engagements) are also rate-limited here per
+ * source, with one trailing wake at the end of the gap
+ * ({@link WAKE_MIN_GAP_MS}).
  *
  * PRIVACY. Keys are fixed names. No id, payload or provider text ever passes
  * through the bus.
@@ -39,7 +42,7 @@
 // So no metrics counter either (its sink is a no-op in production anyway).
 
 // The env-contract checker scans for `process.env.<VAR>` literals.
-const _contractVisibleEnvReads = [process.env.LOOP_WAKE_MODE];
+const _contractVisibleEnvReads = [process.env.LOOP_WAKE_MODE, process.env.PHONE_WAKE_MODE];
 void _contractVisibleEnvReads;
 
 /**
@@ -96,32 +99,73 @@ export function queueWakeKey(queueName: string): WakeKey | null {
 
 export type LoopWakeMode = 'off' | 'on';
 
-/** `LOOP_WAKE_MODE`: exactly `on` (case and space ignored) turns wakes on; anything else is off. */
+/**
+ * `LOOP_WAKE_MODE`: exactly `on` (case and surrounding space ignored) turns
+ * wakes on; unset, empty or anything else is off (today). The repo's on/off
+ * switches (QUESTION_PARTS_AUTO, PHONE_M036_BUNDLE, ...) accept exactly `on`, so
+ * `true` and `1` are NOT accepted here either; an unrecognised value is
+ * reported once at boot (`lib/scheduler-modes.ts`) and means off.
+ */
 export function loopWakeMode(source: NodeJS.ProcessEnv = process.env): LoopWakeMode {
   return (source.LOOP_WAKE_MODE ?? '').trim().toLowerCase() === 'on' ? 'on' : 'off';
 }
 
 /**
- * Minimum gap between two DELIVERED wakes of one key, for keys whose loop is
- * expensive or that an unauthenticated request can trigger. A rejected webhook
- * wakes the reconcile; without this, anyone able to post garbage to the
- * webhook URL could run a reconcile pass (Ashby calls) every coalescing
- * window. 30 s keeps that below the reconcile's own legacy cadence (30 to
- * 60 s). A wake inside the gap is dropped, not deferred: that event waits for
- * the loop's timer, which is never longer than before M045.
+ * `PHONE_WAKE_MODE` (default off): the phone lane's own wake switch, on top of
+ * LOOP_WAKE_MODE. Off, no phone loop subscribes and no `phone:*` or
+ * `queue:phone.dial` wake is delivered, so phone timing is exactly today's
+ * even with every other wake on. The owner decides the phone flow.
  */
-export const WAKE_MIN_GAP_MS: Readonly<Partial<Record<WakeKey, number>>> = Object.freeze({
-  'ashby:reconcile': 30_000,
-  // A due pass is the phone lane's most expensive read (gate, backlog, due
-  // rows). An import of hundreds of candidates ensures hundreds of
-  // engagements; without a gap the due pass would run back to back for the
-  // whole import. 2 s still beats its own 7.5 to 15 s cadence by far.
-  'phone:due': 2_000,
+export function phoneWakeMode(source: NodeJS.ProcessEnv = process.env): LoopWakeMode {
+  return (source.PHONE_WAKE_MODE ?? '').trim().toLowerCase() === 'on' ? 'on' : 'off';
+}
+
+/** True for the keys that belong to the phone lane (gated by PHONE_WAKE_MODE too). */
+export function isPhoneWakeKey(key: WakeKey): boolean {
+  return key.startsWith('phone:') || key === 'queue:phone.dial';
+}
+
+/**
+ * Where a wake comes from, for the keys whose rate depends on it. Closed list.
+ *  - `unauthenticated`: a rejected webhook (anyone can post to the URL).
+ *  - `engagement_ensured`: an import ensured a phone engagement (hundreds per batch).
+ *  - `call_ended`: an attempt ended (a fleet slot is free).
+ *  - `default`: everything else (an admin action, a 5xx we owe a retry for, ...).
+ */
+export type WakeSource = 'default' | 'unauthenticated' | 'engagement_ensured' | 'call_ended';
+
+/**
+ * Minimum gap between two DELIVERED wakes of one key from one source. A wake
+ * inside the gap is DEFERRED, not dropped: one trailing wake is delivered at
+ * the end of the gap (a burst inside the gap coalesces into it), so no event
+ * waits longer than the gap.
+ *  - `ashby:reconcile` from a rejected (unauthenticated) webhook: 30 s, so
+ *    posting garbage to the webhook URL cannot run a reconcile pass (Ashby
+ *    calls) more than twice a minute. Admin actions and 5xx recovery are
+ *    authenticated and go through at once (the scheduler's 200 ms coalescing
+ *    still applies).
+ *  - `phone:due` from an import's ensured engagement: 7.5 s, the due loop's
+ *    shortest base interval (15 s x 0.5), so an import never runs the due pass
+ *    more often than its own cadence could. From an ended call: 2 s.
+ */
+export const WAKE_MIN_GAP_MS: Readonly<Partial<Record<WakeKey, Partial<Record<WakeSource, number>>>>> = Object.freeze({
+  'ashby:reconcile': { unauthenticated: 30_000 },
+  'phone:due': { default: 2_000, call_ended: 2_000, engagement_ensured: 7_500 },
 });
 
+/** The gap for a key and source (0 = none). */
+export function wakeMinGapMs(key: WakeKey, source: WakeSource = 'default'): number {
+  return WAKE_MIN_GAP_MS[key]?.[source] ?? 0;
+}
+
+type TimerHandle = { unref?: () => void } | unknown;
+
 const subscribers = new Map<WakeKey, Set<() => void>>();
-const lastDeliveredAt = new Map<WakeKey, number>();
+const lastDeliveredAt = new Map<string, number>();
+const trailing = new Map<string, TimerHandle>();
 let clock: () => number = () => Date.now();
+let setTimer: (fn: () => void, ms: number) => TimerHandle = (fn, ms) => setTimeout(fn, ms);
+let clearTimer: (h: TimerHandle) => void = (h) => clearTimeout(h as ReturnType<typeof setTimeout>);
 
 /**
  * Subscribe `fn` to `key`. Returns the unsubscribe function (idempotent). An
@@ -147,37 +191,64 @@ export function registerWake(key: WakeKey, fn: () => void): () => void {
   };
 }
 
+function enabledFor(key: WakeKey): boolean {
+  if (loopWakeMode() !== 'on') return false;
+  return !isPhoneWakeKey(key) || phoneWakeMode() === 'on';
+}
+
+function deliver(key: WakeKey): boolean {
+  const set = subscribers.get(key);
+  if (!set || set.size === 0) return false;
+  let delivered = false;
+  for (const fn of [...set]) {
+    try {
+      fn();
+      delivered = true;
+    } catch {
+      // A subscriber must never break the writer that woke it.
+    }
+  }
+  return delivered;
+}
+
 /**
- * Signal that work for `key` exists now. Returns true when at least one
- * subscriber was told. With `LOOP_WAKE_MODE` off, an unknown key, no
- * subscriber, or inside the key's minimum gap: returns false and does nothing.
- * Never throws.
+ * Signal that work for `key` exists now. Returns true when the wake was taken:
+ * delivered now, or (inside the source's minimum gap) deferred to one trailing
+ * delivery at the end of the gap. False, doing nothing: LOOP_WAKE_MODE off
+ * (or PHONE_WAKE_MODE off for a phone key), an unknown key, or no subscriber.
+ * Synchronous, no I/O, never throws.
  */
-export function wake(key: WakeKey): boolean {
+export function wake(key: WakeKey, source: WakeSource = 'default'): boolean {
   try {
-    if (loopWakeMode() !== 'on') return false;
-    if (!isWakeKey(key)) return false;
+    if (!isWakeKey(key) || !enabledFor(key)) return false;
     const set = subscribers.get(key);
     if (!set || set.size === 0) return false;
-    const gap = WAKE_MIN_GAP_MS[key];
-    if (gap !== undefined) {
-      const nowMs = clock();
-      const last = lastDeliveredAt.get(key);
-      if (last !== undefined && nowMs - last < gap) {
-        return false;
-      }
-      lastDeliveredAt.set(key, nowMs);
+    const gap = wakeMinGapMs(key, source);
+    if (gap <= 0) return deliver(key);
+    const slot = `${key}|${source}`;
+    const nowMs = clock();
+    const last = lastDeliveredAt.get(slot);
+    if (last === undefined || nowMs - last >= gap) {
+      lastDeliveredAt.set(slot, nowMs);
+      return deliver(key);
     }
-    let delivered = false;
-    for (const fn of [...set]) {
-      try {
-        fn();
-        delivered = true;
-      } catch {
-        // A subscriber must never break the writer that woke it.
-      }
+    // Inside the gap: ONE trailing wake at its end (a burst coalesces into it).
+    if (!trailing.has(slot)) {
+      const handle = setTimer(() => {
+        trailing.delete(slot);
+        try {
+          if (!enabledFor(key)) return;
+          lastDeliveredAt.set(slot, clock());
+          deliver(key);
+        } catch {
+          /* never throws */
+        }
+      }, Math.max(1, last + gap - nowMs));
+      const h = handle as { unref?: () => void } | undefined;
+      if (h && typeof h.unref === 'function') h.unref();
+      trailing.set(slot, handle);
     }
-    return delivered;
+    return true;
   } catch {
     return false;
   }
@@ -189,11 +260,23 @@ export function wakeQueue(queueName: string): boolean {
   return key === null ? false : wake(key);
 }
 
-/** Test seam: forget every subscription and throttle stamp; optionally pin the clock. */
-export function resetWakeBusForTests(nowMs?: () => number): void {
+/**
+ * Test seam: forget every subscription, throttle stamp and pending trailing
+ * wake; optionally pin the clock and the timer.
+ */
+export function resetWakeBusForTests(
+  nowMs?: () => number,
+  timers?: { setTimer: (fn: () => void, ms: number) => unknown; clearTimer: (h: unknown) => void },
+): void {
+  for (const h of trailing.values()) {
+    try { clearTimer(h); } catch { /* ignore */ }
+  }
+  trailing.clear();
   subscribers.clear();
   lastDeliveredAt.clear();
   clock = nowMs ?? (() => Date.now());
+  setTimer = timers?.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  clearTimer = timers?.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
 }
 
 /** Number of live subscriptions for `key` (tests and health only). */

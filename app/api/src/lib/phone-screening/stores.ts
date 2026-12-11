@@ -26,7 +26,8 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-// M045 S3: wake the due pass after a write that can make an engagement dialable.
+// M045 S3: wake the due pass after a write that can make an engagement dialable
+// (a no-op unless LOOP_WAKE_MODE and PHONE_WAKE_MODE are both on).
 import { wake } from '../wake-bus.js';
 import {
   narrowPhoneRpcStatus,

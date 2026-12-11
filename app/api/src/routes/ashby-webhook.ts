@@ -181,9 +181,10 @@ export function createAshbyWebhookRouter(deps: AshbyWebhookRouterDeps = {}): Rou
         res.status(status).json({ ok: false, error: verdict.reason });
         // M045 S3: a rejected delivery may be a real event we could not
         // accept; the reconcile recovers it. Woken AFTER the answer is handed
-        // to the socket; synchronous, never throws, rate-limited on the bus
-        // (unauthenticated input), and a no-op unless LOOP_WAKE_MODE=on.
-        wake('ashby:reconcile');
+        // to the socket; synchronous, never throws, rate-limited on the bus as
+        // an UNAUTHENTICATED source (one wake per 30 s, trailing), and a no-op
+        // unless LOOP_WAKE_MODE=on.
+        wake('ashby:reconcile', 'unauthenticated');
         return;
       }
 
