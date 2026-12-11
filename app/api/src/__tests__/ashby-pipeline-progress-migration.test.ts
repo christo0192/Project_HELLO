@@ -193,6 +193,10 @@ describe('0138 shape', () => {
       // 0191_candidate_list_reads.sql (M045 S10, the server-side Candidates list) adds read-only functions over
       // the list read model, its sort indexes and a search table; it touches nothing this test pins.
       '0191_candidate_list_reads.sql',
+      // 0190_impact_application_facts.sql (M045 S12, the Business impact read model) adds two impact_application_*
+      // tables, statement triggers that only write dirty marks, the refresh RPCs and NEW _v2 copies of the three
+      // impact functions; it changes no table, view or function this test pins.
+      '0190_impact_application_facts.sql',
     ]);
   });
 
