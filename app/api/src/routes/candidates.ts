@@ -32,6 +32,8 @@ import { createLogger } from '../lib/logger.js';
 import { logReviewMarksUnavailable, phoneReviewState, readPhoneMarks, type ReviewMark } from '../lib/review-marks.js';
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../lib/id-batches.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
+import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
+import { candidateWordCountMode } from '../lib/read-paths-config.js';
 import {
   isR1PublicBookingEngagementRefusal,
   type AshbyScreeningIntakeType,
@@ -2098,6 +2100,32 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     authorizedId,
     (candidate as { resume_id?: unknown } | null)?.resume_id,
   );
+  // M045 S13: every read below that needs only the authorized candidate starts
+  // now, together, and is awaited where its answer is used: the assessments,
+  // the role's title (`role_title`, the roles list's own visibility rule) and,
+  // with CANDIDATE_WORD_COUNT_MODE=sql, the word counts (migration 0185).
+  // Nothing here is read before the candidate read above has authorized it.
+  // The reads that need the session ids (the turns, the legs, the marks) start
+  // together once the sessions are in. The answer is unchanged byte for byte,
+  // plus `role_title` at its end.
+  //
+  // A PostgREST builder sends nothing until it is awaited: `Promise.resolve`
+  // sends it now. The no-op `catch` only keeps a rejection, if one ever came
+  // before the await below, from counting as unhandled; the await still
+  // throws it exactly where the sequential read used to.
+  const assessmentsPromise = Promise.resolve(supabase
+    .from('assessments')
+    .select('*')
+    .eq('candidate_id', req.params.id)
+    .order('created_at', { ascending: false }));
+  assessmentsPromise.catch(() => {});
+  const roleTitlePromise = loadCandidateRoleTitle(
+    (candidate as { role_id?: unknown } | null)?.role_id,
+    req.authUser,
+  );
+  const sqlWordCountsPromise = candidateWordCountMode() === 'sql'
+    ? readSessionWordCounts(authorizedId)
+    : Promise.resolve(null);
 
   const { data: sessions } = await supabase
     .from('call_sessions')
@@ -2149,7 +2177,10 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
    */
   let wordCountsUsable = true;
 
-  if (sessionIds.length > 0) {
+  // PAGE and MAX_PAGES are the turn read's (below); the SQL count keeps its cap.
+  const PAGE = 500;
+  const MAX_PAGES = 200;
+  const countWordsFromTurns = async (): Promise<void> => {
     // PAGINATED, AND THE PAGE IS DELIBERATELY SMALLER THAN THE CAP.
     //
     // PostgREST truncates a response at `max_rows` and signals it in no way
@@ -2164,8 +2195,6 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     // A hard iteration cap sits underneath: if the data ever outgrows it, the
     // count is marked unusable rather than reported short. A missing badge is
     // recoverable; a confident wrong number is not.
-    const PAGE = 500;
-    const MAX_PAGES = 200;
     let pages = 0;
     for (let from = 0; ; from += PAGE) {
       if (pages >= MAX_PAGES) {
@@ -2211,23 +2240,47 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
       }
       if (rows.length < PAGE) break;
     }
-  }
+  };
 
-  const { data: assessments } = await supabase
-    .from('assessments')
-    .select('*')
-    .eq('candidate_id', req.params.id)
-    .order('created_at', { ascending: false });
+  /**
+   * The same three facts (words per session, which sessions have a
+   * transcript, whether the count is usable), from the turns or, with
+   * CANDIDATE_WORD_COUNT_MODE=sql, from one call of 0185's
+   * `candidate_session_word_counts`, which counts in SQL with this split rule.
+   * A failed or malformed call counts from the turns instead.
+   */
+  const countWords = async (): Promise<void> => {
+    if (sessionIds.length === 0) return;
+    const sqlCounts = await sqlWordCountsPromise;
+    if (!sqlCounts) {
+      await countWordsFromTurns();
+      return;
+    }
+    let turns = 0;
+    for (const [sessionId, counted] of sqlCounts) {
+      turns += counted.turns;
+      transcribedSessions.add(sessionId);
+      wordsBySession.set(sessionId, counted.words);
+    }
+    // The turn read gives up past MAX_PAGES pages of PAGE turns (100,000 or
+    // more): no count then, from either read.
+    if (turns >= PAGE * MAX_PAGES) wordCountsUsable = false;
+  };
 
   // M013 S02 (T07): recorded / connected facts per session, from its legs.
   // These replace `duration_sec` as the header's call length: for a phone
   // session that column summed every leg up to the lease reclaim (9f60523d:
   // 443 s for 53 s + 18 s of audio).
-  const recordedFacts = await loadSessionRecordedFacts(sessionIds);
   // Reviewed / Not reviewed (0171): each session's mark, or null. A failed read leaves `review_mark` off
   // every session, so the page shows no review control rather than a wrong one.
-  const sessionMarks = await readPhoneMarks(supabase, sessionIds);
+  // The three need only the session ids, so they run together (M045 S13).
+  const [, recordedFacts, sessionMarks] = await Promise.all([
+    countWords(),
+    loadSessionRecordedFacts(sessionIds),
+    readPhoneMarks(supabase, sessionIds),
+  ]);
   if (sessionMarks === null) logReviewMarksUnavailable('candidate_detail');
+  const { data: assessments } = await assessmentsPromise;
   const viewerRole = req.authUser?.appRole;
   const viewerId = req.authUser?.id;
 
@@ -2236,6 +2289,7 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
   // future column cannot be redacted in one route and forgotten in another.
   const phoneProgress = await phoneProgressPromise;
   const intakeType = await intakeTypePromise;
+  const roleTitle = await roleTitlePromise;
   res.json({
     candidate: {
       ...redactCandidatePhone(candidate as Record<string, unknown>, req.authUser?.appRole),
@@ -2271,5 +2325,8 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
       };
     }),
     assessments: assessments ?? [],
+    // M045 S13: the title of the candidate's role, so the page need not load
+    // every role (null: no role, not visible to this person, or a failed read).
+    role_title: roleTitle,
   });
 });
