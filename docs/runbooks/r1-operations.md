@@ -5415,9 +5415,9 @@ flags per rule from the earlier epochs, so the watcher's per-call cap survives a
 read leaves it out with the closed alert `r1_integrity_rule_counts_failed` and the bind stands);
 `measured.ended_by` must be one of the watcher README's 13 words (else 400 `measured`; a test fails when
 the README changes); `/health` takes `loop_lag_max_ms` (the row keeps the largest) and `task_failures`
-(the latest), and the staff read shows their maximum and sum across epochs (null when never sent;
-`task_failures` is the watcher process's own running total, so two epochs on one machine can count the
-same failure twice); each staff-read flag lists `evidence_frame_numbers`. To look:
+(the latest), and the staff read shows the maximum of each across epochs (null when never sent;
+`task_failures` is the watcher process's own running total, a machine-level indicator of that watcher
+machine's health, not a count for this booking, contracts 1.7 R34); each staff-read flag lists `evidence_frame_numbers`. To look:
 `select epoch, ended_at, measured->>'ended_by' from screening_v2.r1_integrity_flags where booking_id =
 '<booking>' order by started_at;` and `select screening_v2.r1_integrity_rule_counts('<booking>', 99);`.
 Nothing here reads or writes a status, a score or a verdict. Rollback: redeploy the previous API (0176

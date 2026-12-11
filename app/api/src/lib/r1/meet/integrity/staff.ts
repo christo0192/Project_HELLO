@@ -460,8 +460,10 @@ export function r1IntegrityHealthOf(input: {
   const word = (value: unknown, allowed: readonly string[]): string | null =>
     typeof value === 'string' && allowed.includes(value) ? value : null;
   const enrol = ['done', 'insufficient', 'restarted', 'off'];
-  // Contracts 1.6 R30: the worst event-loop lag across the epoch rows (max) and the dead background tasks
-  // (sum); null when no row carries the field.
+  // Contracts 1.6 R30 / 1.7 R34: the worst event-loop lag across the epoch rows and the dead background
+  // tasks, each the maximum (task_failures is the watcher process's running total: a machine-level
+  // indicator, not a per-booking count; a sum would count one failure once per reconnect); null when no
+  // row carries the field.
   const sent = (name: string): number[] => byTime.map((row) => nonNegativeInt(row.fields[name])).filter((n): n is number => n !== null);
   const lags = sent('loop_lag_max_ms');
   const failures = sent('task_failures');
@@ -481,7 +483,7 @@ export function r1IntegrityHealthOf(input: {
     stored_height: input.storedHeight,
     prewake,
     loop_lag_max_ms: lags.length === 0 ? null : Math.max(...lags),
-    task_failures: failures.length === 0 ? null : failures.reduce((total, n) => total + n, 0),
+    task_failures: failures.length === 0 ? null : Math.max(...failures),
   };
 }
 

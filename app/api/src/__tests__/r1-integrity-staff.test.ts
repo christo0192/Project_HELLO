@@ -405,13 +405,16 @@ describe('9.1 the read: the exact shape', () => {
     expect((await request(app(admin)).get(READ)).body.attempts).toEqual([]);
   });
 
-  it('contracts 1.6 R30: loop_lag_max_ms is the maximum and task_failures the sum across the epoch rows; null when never sent', async () => {
+  it('contracts 1.6 R30 / 1.7 R34: loop_lag_max_ms and task_failures are each the maximum across the epoch rows; null when never sent', async () => {
     const withFields = (i: number, fields: Record<string, number | null>) => {
       data.health[i] = { ...data.health[i]!, fields: { ...data.health[i]!.fields, ...fields } };
     };
     withFields(0, { loop_lag_max_ms: 850, task_failures: 1 });
     withFields(1, { loop_lag_max_ms: 120, task_failures: 2 });
-    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ loop_lag_max_ms: 850, task_failures: 3 });
+    // R34: the watcher sends its process's running total, so the largest row is the total, never a sum.
+    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ loop_lag_max_ms: 850, task_failures: 2 });
+    withFields(1, { task_failures: 1 });
+    expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ task_failures: 1 });
     // Only one row sent them: that row's values; a row without them does not count as zero.
     withFields(1, { loop_lag_max_ms: null, task_failures: null });
     expect((await request(app(admin)).get(READ)).body.attempts[0].health).toMatchObject({ loop_lag_max_ms: 850, task_failures: 1 });
