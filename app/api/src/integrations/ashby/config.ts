@@ -67,6 +67,13 @@ const _contractVisibleEnvReads = [
   process.env.ASHBY_PROGRESS_TERMINAL_HOURS,
   process.env.ASHBY_PROGRESS_TERMINAL_OLD_HOURS,
   process.env.ASHBY_PROGRESS_HISTORY_MAX_AGE_HOURS,
+  // M045 S3: burst drain knobs (read only under QUEUE_DRAIN_MODE=on).
+  process.env.ASHBY_RUNNER_CONCURRENCY,
+  process.env.ASHBY_QUEUE_CONCURRENCY_SIGNAL,
+  process.env.ASHBY_QUEUE_CONCURRENCY_IMPORT,
+  process.env.ASHBY_QUEUE_CONCURRENCY_INGESTION,
+  process.env.ASHBY_QUEUE_CONCURRENCY_PROFILE,
+  process.env.ASHBY_MAX_RPS,
 ];
 void _contractVisibleEnvReads;
 
@@ -604,5 +611,61 @@ export function describeAshbyRuntime(
     // Read-back for the kill switch: a Fly secret overrides [env], so the
     // effective value is only knowable from the running process.
     phoneParsingEnabled: runtime.phoneParsingEnabled,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// M045 S3: burst drain of the Ashby runner (design 1J)
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Read only when QUEUE_DRAIN_MODE=on (lib/queue/runner.ts `queueDrainMode`).
+// Off, the Ashby runner keeps today's two slots, its rotation and its rest
+// between ticks, and no Ashby request is rate limited here.
+//
+// The TOTAL is deliberately small. The database is short of memory (swap in
+// constant use, memory commitment flagged severe), and every in-flight job
+// makes its database calls one after another, so the total bounds the extra
+// concurrent PostgREST requests a burst can add. The bound is 6; the default 4
+// is the design's cap and must not be raised without the memory charts.
+
+export const ASHBY_DRAIN_BOUNDS = {
+  /** In-flight Ashby jobs across signal, import, ingestion and profile. */
+  totalConcurrency: { def: 4, min: 1, max: 6 },
+  signal: { def: 2, min: 1, max: 6 },
+  import: { def: 2, min: 1, max: 6 },
+  /** The scanner is process-serialised anyway: a second slot would only queue. */
+  ingestion: { def: 1, min: 1, max: 6 },
+  profile: { def: 1, min: 1, max: 6 },
+  /**
+   * Process-wide Ashby requests a second (every client: signal, import,
+   * profile, progress, reconcile, operations). Ashby publishes no limit for
+   * these reads; the design assumes 4 a second is safe. The default is 3, one
+   * below that assumption, so the first large batch under drain is not the
+   * one that finds the real limit. 0 turns the limiter off. A 429 and its
+   * Retry-After are handled exactly as before, in the client.
+   */
+  maxRps: { def: 3, min: 0, max: 10 },
+} as const;
+
+export interface AshbyDrainConfig {
+  totalConcurrency: number;
+  perQueue: { signal: number; import: number; ingestion: number; profile: number };
+  maxRps: number;
+}
+
+/** The drain knobs, clamped. Pure: reads the env map it is given. */
+export function loadAshbyDrainConfig(source: NodeJS.ProcessEnv = process.env): AshbyDrainConfig {
+  const total = boundedMs(source.ASHBY_RUNNER_CONCURRENCY, ASHBY_DRAIN_BOUNDS.totalConcurrency);
+  const perQueue = (raw: string | undefined, bound: { def: number; min: number; max: number }): number =>
+    Math.min(boundedMs(raw, bound), total);
+  return {
+    totalConcurrency: total,
+    perQueue: {
+      signal: perQueue(source.ASHBY_QUEUE_CONCURRENCY_SIGNAL, ASHBY_DRAIN_BOUNDS.signal),
+      import: perQueue(source.ASHBY_QUEUE_CONCURRENCY_IMPORT, ASHBY_DRAIN_BOUNDS.import),
+      ingestion: perQueue(source.ASHBY_QUEUE_CONCURRENCY_INGESTION, ASHBY_DRAIN_BOUNDS.ingestion),
+      profile: perQueue(source.ASHBY_QUEUE_CONCURRENCY_PROFILE, ASHBY_DRAIN_BOUNDS.profile),
+    },
+    maxRps: boundedMs(source.ASHBY_MAX_RPS, ASHBY_DRAIN_BOUNDS.maxRps),
   };
 }

@@ -37,6 +37,79 @@ import {
   type OpaqueRecord,
   type PaginatedList,
 } from './types.js';
+import { loadAshbyDrainConfig } from './config.js';
+import { queueDrainMode } from '../../lib/queue/runner.js';
+
+// ── M045 S3: process-wide request limiter (design 1J.4) ────────────────────
+//
+// Drain mode raises the Ashby runner to four jobs in flight, and the progress
+// worker, the reconcile and the operation pass call Ashby on their own. One
+// token bucket per PROCESS paces every request any client sends, before each
+// attempt (a retry included). It is active only under QUEUE_DRAIN_MODE=on and
+// with ASHBY_MAX_RPS > 0; otherwise no client has one and requests go out
+// exactly as before. A 429 and its Retry-After are handled by `request()`
+// exactly as before: the limiter only spaces sends, it never replaces that.
+
+/** Spaces requests to at most `ratePerSec` a second, `burst` at once. */
+export interface AshbyRateLimiter {
+  /** Resolves when this caller may send. FIFO by call order. Never rejects. */
+  acquire(): Promise<void>;
+}
+
+export interface AshbyRateLimiterOptions {
+  ratePerSec: number;
+  /** Tokens available at once (default: one second's worth, at least 1). */
+  burst?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** A token bucket. Reservations go negative so concurrent callers queue in order. */
+export function createAshbyRateLimiter(options: AshbyRateLimiterOptions): AshbyRateLimiter {
+  const rate = Number.isFinite(options.ratePerSec) && options.ratePerSec > 0 ? options.ratePerSec : 1;
+  const burst = typeof options.burst === 'number' && Number.isFinite(options.burst) && options.burst >= 1
+    ? Math.floor(options.burst)
+    : Math.max(1, Math.floor(rate));
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    if (typeof t.unref === 'function') t.unref();
+  }));
+  let tokens = burst;
+  let last = now();
+  return {
+    async acquire(): Promise<void> {
+      try {
+        const t = now();
+        tokens = Math.min(burst, tokens + ((t - last) / 1_000) * rate);
+        last = t;
+        tokens -= 1;
+        if (tokens >= 0) return;
+        await sleep(Math.ceil((-tokens / rate) * 1_000));
+      } catch {
+        // A limiter fault must never block or fail a request.
+      }
+    },
+  };
+}
+
+let processLimiter: AshbyRateLimiter | null | undefined;
+
+/**
+ * The process's shared limiter, decided once per process from the env:
+ * null (no limiting) unless QUEUE_DRAIN_MODE=on and ASHBY_MAX_RPS > 0.
+ */
+export function processAshbyRateLimiter(source: NodeJS.ProcessEnv = process.env): AshbyRateLimiter | null {
+  if (processLimiter !== undefined) return processLimiter;
+  const maxRps = queueDrainMode(source) === 'on' ? loadAshbyDrainConfig(source).maxRps : 0;
+  processLimiter = maxRps > 0 ? createAshbyRateLimiter({ ratePerSec: maxRps }) : null;
+  return processLimiter;
+}
+
+/** Test seam: forget the process limiter so the next client re-reads the env. */
+export function resetProcessAshbyRateLimiterForTests(): void {
+  processLimiter = undefined;
+}
 
 /** The single allowlisted production origin for the Ashby API. */
 export const ASHBY_API_BASE_URL = 'https://api.ashbyhq.com';
@@ -153,6 +226,11 @@ export interface AshbyClientConfig {
   backoffMaxMs?: number;
   maxRetryAfterMs?: number;
   maxResponseBytes?: number;
+  /**
+   * M045 S3. Request pacing. Omitted: the process-wide limiter (none unless
+   * QUEUE_DRAIN_MODE=on and ASHBY_MAX_RPS > 0). `null`: never limited.
+   */
+  rateLimiter?: AshbyRateLimiter | null;
 }
 
 export interface RequestOptions {
@@ -304,6 +382,7 @@ export class AshbyClient {
   private readonly backoffMaxMs: number;
   private readonly maxRetryAfterMs: number;
   private readonly maxResponseBytes: number;
+  private readonly rateLimiter: AshbyRateLimiter | null;
 
   constructor(config: AshbyClientConfig) {
     if (typeof config?.apiKey !== 'string' || config.apiKey.length === 0) {
@@ -332,6 +411,11 @@ export class AshbyClient {
     this.backoffMaxMs = boundedInt(config.backoffMaxMs, DEFAULT_BACKOFF_MAX_MS, this.backoffBaseMs, 120_000);
     this.maxRetryAfterMs = boundedInt(config.maxRetryAfterMs, DEFAULT_MAX_RETRY_AFTER_MS, 0, 120_000);
     this.maxResponseBytes = boundedInt(config.maxResponseBytes, DEFAULT_MAX_RESPONSE_BYTES, 1024, 100 * 1024 * 1024);
+    // A test transport never shares the process limiter unless handed one:
+    // fixtures must not pace each other through a module-level bucket.
+    this.rateLimiter = config.rateLimiter !== undefined
+      ? config.rateLimiter
+      : injectedTransport ? null : processAshbyRateLimiter();
   }
 
   // ── Core request with envelope parsing + bounded retry ────────────────────
@@ -371,6 +455,10 @@ export class AshbyClient {
       retriable: false,
     });
     for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+      // M045 S3: pace this attempt through the process limiter (when there is
+      // one). Before `started`, so the logged duration stays the request's own
+      // time; the deadline check just below still governs. Never throws.
+      if (this.rateLimiter) await this.rateLimiter.acquire();
       const started = Date.now();
       if (deadlineAt !== undefined && started >= deadlineAt) {
         // A sleep that overran the deadline: under fail-fast, keep the cause.

@@ -56,9 +56,13 @@ import { env } from '../../lib/env.js';
 import { deriveAshbyProfilePhone, deriveCandidatePhone } from '../../lib/candidate-phone.js';
 import {
   createQueueRunner,
+  claimLagBucket,
+  queueDrainMode,
   type QueueDeferDirective,
   type QueueHandler,
 } from '../../lib/queue/runner.js';
+import { loopWakeMode, queueWakeKey, wake, type WakeKey } from '../../lib/wake-bus.js';
+import type { SchedulerLoopConfig } from '../../lib/scheduler.js';
 import { createAshbyScheduler, queueRunnerTick, type AshbySchedulerHandle } from './scheduler.js';
 import {
   processAshbySignal,
@@ -88,7 +92,7 @@ import { LEGACY_INVITE_SKIPPED_EVENT, runAshbyOperationPass } from './operation-
 import { createChristyTagResolver, recommendationTagsEnabled } from './recommendation-tags.js';
 import { runProgressPass, type ProgressPassResult } from './progress-worker.js';
 import { createProgressNudge } from './progress-nudge.js';
-import { loadAshbyProgressConfig } from './config.js';
+import { loadAshbyDrainConfig, loadAshbyProgressConfig } from './config.js';
 import { probeFeedbackFormDefinition, type FormDefinitionReader, type ProbeFeedbackForm } from './probe.js';
 
 /**
@@ -1597,6 +1601,9 @@ export function buildAshbyHandlers(
         && result.outcome.state === 'ready'
         && runtime.stores.ensurePhoneEngagement) {
         const engagement = await runtime.stores.ensurePhoneEngagement(linkId);
+        // M045 S3: an engagement may now be dialable; the due pass need not
+        // wait for its timer. No-op unless LOOP_WAKE_MODE=on; rate-limited.
+        if (engagement?.engagementId) wake('phone:due');
 
         // ── D3: THE RESUME CARRIED NO DIALABLE NUMBER (ADR-0018) ─────────
         // Ask the profile job for the candidate's Ashby number now, rather
@@ -2312,6 +2319,46 @@ export function describeResumeShape(candidateInfoResults: unknown): string {
 export { extractFileUrl };
 
 /**
+ * M045 S3: what each Ashby loop rests at under SCHEDULER_INTERVAL_MODE=honor,
+ * and which wake-bus keys wake it. Applied by name, so the loop definitions
+ * themselves stay untouched.
+ *
+ *   signal (5 s)        unchanged by honor (under 60 s). Woken by every queue
+ *                       its runner serves.
+ *   questions (5 s)     unchanged by honor. Woken by its two queues.
+ *   operation (5 s)     unchanged by honor. Woken on `ashby:operation`.
+ *   reconcile (15 min)  a pure safety net behind the webhook path, but its
+ *                       rest is what bounds recovery of a LOST webhook, and
+ *                       mapping changes reach it only by a wake. So: 60 s
+ *                       (today) while wakes are off; 120 s (the design's
+ *                       2-minute bound, 1A.7) once LOOP_WAKE_MODE=on wakes it on
+ *                       mapping changes and rejected / 5xx webhooks.
+ *   reclaim (60 s)      unchanged by honor (exactly 60 s).
+ *   profile_sweep       PINNED at 60 s: it is not only a backstop, it is the
+ *   (10 min)            only path that profiles a candidate whose resume
+ *                       failed review, and the retry path of a failed profile.
+ *   ashby-progress      60 s while wakes are off (the webhook nudge marks a
+ *   (2 min)             row due and only the timer reads it); its own 2-minute
+ *                       interval once LOOP_WAKE_MODE=on wakes it on the nudge.
+ */
+export function ashbyLoopWiring(
+  input: { signalQueues: readonly string[]; questionQueues: readonly string[]; wakeModeOn: boolean },
+  loops: SchedulerLoopConfig[],
+): SchedulerLoopConfig[] {
+  const queueKeys = (names: readonly string[]): WakeKey[] =>
+    names.map((n) => queueWakeKey(n)).filter((k): k is WakeKey => k !== null);
+  const wiring: Record<string, Pick<SchedulerLoopConfig, 'idleCeilingMs' | 'wakeKeys'>> = {
+    signal: { wakeKeys: queueKeys(input.signalQueues) },
+    questions: { wakeKeys: queueKeys(input.questionQueues) },
+    operation: { wakeKeys: ['ashby:operation'] },
+    reconcile: { idleCeilingMs: input.wakeModeOn ? 120_000 : 60_000, wakeKeys: ['ashby:reconcile'] },
+    profile_sweep: { idleCeilingMs: 60_000 },
+    [ASHBY_PROGRESS_LOOP]: input.wakeModeOn ? { wakeKeys: ['ashby:progress'] } : { idleCeilingMs: 60_000, wakeKeys: ['ashby:progress'] },
+  };
+  return loops.map((loop) => ({ ...loop, ...(wiring[loop.name] ?? {}) }));
+}
+
+/**
  * Wire the runtime into a scheduler. Nothing is armed until `scheduler.start()`.
  */
 export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
@@ -2407,16 +2454,49 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
     ...ashbyHandlers
   } = handlers;
 
+  // ── M045 S3: burst drain (design 1J), QUEUE_DRAIN_MODE=on only ──────────
+  // Off (default): two slots, the legacy rotation, a rest between ticks,
+  // exactly as before. On: four slots in total (ASHBY_RUNNER_CONCURRENCY),
+  // per-queue caps (signal 2, import 2, ingestion 1, profile 1), claims in
+  // the order signal, import, ingestion, profile so a candidate becomes a
+  // visible row first, and a new claim the moment a job settles. The
+  // ingestion admission gate below is consulted exactly as before.
+  const drainConfig = queueDrainMode() === 'on' ? loadAshbyDrainConfig() : null;
   const runner = createQueueRunner({
     queue: runtime.queue,
     handlers: ashbyHandlers,
     owner,
     leaseSeconds: rc.leaseSeconds,
-    concurrency: 2,
+    concurrency: drainConfig ? drainConfig.totalConcurrency : 2,
     pollMs: rc.signalPollMs,
     shouldClaim: ingestionAdmitted,
+    ...(drainConfig
+      ? {
+          drain: {
+            perQueueConcurrency: {
+              [ASHBY_SIGNAL_QUEUE]: drainConfig.perQueue.signal,
+              [ASHBY_IMPORT_QUEUE]: drainConfig.perQueue.import,
+              [ASHBY_INGESTION_QUEUE]: drainConfig.perQueue.ingestion,
+              [ASHBY_PROFILE_QUEUE]: drainConfig.perQueue.profile,
+            },
+            priority: [[ASHBY_SIGNAL_QUEUE], [ASHBY_IMPORT_QUEUE], [ASHBY_INGESTION_QUEUE], [ASHBY_PROFILE_QUEUE]],
+          },
+        }
+      : {}),
+    // The claim-lag line (both modes): whole seconds from "claimable" to
+    // "claimed" per queue, bucketed, no ids. It is how T5 and T14 are proven.
+    reportClaimLag: true,
     onEvent: (e) => {
       // Metadata only: queue name + sanitized code. Never a payload or token.
+      if (e.kind === 'claim_lag') {
+        logger.info('unknown_event', {
+          error_category: 'queue_claim_lag',
+          error_type: e.queueName,
+          duration_sec: e.lagSec ?? 0,
+          phase: claimLagBucket(e.lagSec ?? 0),
+        });
+        return;
+      }
       logger.info('unknown_event', { error_category: `queue_${e.kind}`, error_type: e.queueName });
     },
   });
@@ -2430,14 +2510,15 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   // it rather than to the Ashby drain. No `shouldClaim`: that gate is the
   // resume scanner's readiness, which has nothing to say about writing a
   // question.
+  // The question-parts handler rides the same single slot: never
+  // latency-critical, and never gated on the résumé scanner.
+  const questionHandlers: Record<string, QueueHandler> = {
+    ...(candidateQuestionsHandler ? { [CANDIDATE_QUESTIONS_QUEUE]: candidateQuestionsHandler } : {}),
+    ...(questionPartsHandler ? { [QUESTION_PARTS_QUEUE]: questionPartsHandler } : {}),
+  };
   const questionsRunner = createQueueRunner({
     queue: runtime.queue,
-    // The question-parts handler rides the same single slot: never
-    // latency-critical, and never gated on the résumé scanner.
-    handlers: {
-      ...(candidateQuestionsHandler ? { [CANDIDATE_QUESTIONS_QUEUE]: candidateQuestionsHandler } : {}),
-      ...(questionPartsHandler ? { [QUESTION_PARTS_QUEUE]: questionPartsHandler } : {}),
-    },
+    handlers: questionHandlers,
     owner: `${owner}-questions`,
     leaseSeconds: rc.leaseSeconds,
     concurrency: 1,
@@ -2466,7 +2547,12 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   let questionPartsBackfillQueued = false;
   const scheduler = createAshbyScheduler({
     ...(options.scheduler ?? {}),
-    loops: [
+    // M045 S3: idle ceilings and wake keys per loop (see ashbyLoopWiring).
+    loops: ashbyLoopWiring({
+      signalQueues: Object.keys(ashbyHandlers),
+      questionQueues: Object.keys(questionHandlers),
+      wakeModeOn: loopWakeMode() === 'on',
+    }, [
       {
         name: 'signal',
         intervalMs: rc.signalPollMs,
@@ -2810,7 +2896,7 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
           return r.checked > 0;
         },
       },
-    ],
+    ]),
   });
 
   return {
