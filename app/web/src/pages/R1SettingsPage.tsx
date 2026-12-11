@@ -13,7 +13,13 @@
  *     machines the server reports: admission never runs more than that, the server refuses a
  *     higher value, and raising it asks for a second click;
  *   - the LiveKit dashboard reading, which the Cloud pool's guard never goes
- *     below.
+ *     below;
+ *   - M044: the integrity checks (`IntegrityRulesSection`), in their own form with their own Save, as
+ *     the reading has: only the changed rules are sent, and letting Lexy speak asks for a second click.
+ *     Shown only for an address with `?integrity=1`: today's API says nothing about whether the
+ *     integrity system is on, so with it off the page looks exactly as before (S4). Saves of the main
+ *     form, the reading and the integrity checks may land in any order; a later reply never puts back
+ *     what an earlier-started one replaced.
  * `livekit_target` is shown but not editable: moving R1 to another media
  * server is an infrastructure change, not a setting.
  *
@@ -41,7 +47,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import {
   Button,
@@ -56,6 +62,7 @@ import {
   TextField,
 } from '../components/design';
 import { buttonClass } from '../components/design/Button';
+import { IntegrityRulesSection } from '../components/r1-settings/IntegrityRulesSection';
 import type { NoticeTone } from '../components/design';
 import { formatDateTime } from '../lib/datetime';
 import {
@@ -167,6 +174,13 @@ export function R1SettingsPage() {
   const [saved, setSaved] = useState<R1SettingsResponse | null>(null);
   // The latest saved row, for the reading form's async rebase (its closure is stale by then).
   const savedRef = useRef<R1SettingsResponse | null>(null);
+  // Save order across the three forms that PUT the same row: a logical clock, and when each last landed.
+  const saveClockRef = useRef(0);
+  const integrityLandedRef = useRef(0);
+  const otherLandedRef = useRef(0);
+  const [searchParams] = useSearchParams();
+  // S4: no signal in today's API says the integrity system is on, so the section waits for the address.
+  const integrityShown = searchParams.get('integrity') === '1';
   const [draft, setDraft] = useState<R1SettingsDraft | null>(null);
   const [errors, setErrors] = useState<R1SettingsDraftErrors>({});
   const [saving, setSaving] = useState(false);
@@ -257,17 +271,22 @@ export function R1SettingsPage() {
   async function persist() {
     if (!saved || !draft) return;
     const patch = settingsPatch(draft, saved);
+    const started = ++saveClockRef.current;
     setSaving(true);
     setSaveError(null);
     setNotice(null);
     try {
       const next = await api.updateR1Settings(patch);
+      const integrityLater = integrityLandedRef.current > started;
+      otherLandedRef.current = ++saveClockRef.current;
       // The PUT carries neither the runtime nor the (GET-only) machine count: keep the last known.
-      setSaved({
+      // Integrity checks saved while this was out are newer than this answer's copy: they stay.
+      setSaved((current) => ({
         ...next,
+        integrity_rules: integrityLater && current ? current.integrity_rules : next.integrity_rules,
         runtime: saved.runtime,
         browser_worker_pool_size: saved.browser_worker_pool_size,
-      });
+      }));
       setDraft(draftFromSettings(next));
       setConfirming(null);
       setNotice('Settings saved.');
@@ -316,6 +335,33 @@ export function R1SettingsPage() {
     void persist();
   }
 
+  /** An integrity save starts: its place in the save order. */
+  function integritySaveStart(): number {
+    return ++saveClockRef.current;
+  }
+
+  /**
+   * The integrity section saved: the saved copy moves to the server's row, as after a reading. When the
+   * main form or a reading landed while it was out, that row is older than theirs: only the integrity
+   * checks are taken from it.
+   */
+  function integritySaved(next: R1SettingsResponse, started: number) {
+    const othersLater = otherLandedRef.current > started;
+    integrityLandedRef.current = ++saveClockRef.current;
+    if (othersLater) {
+      setSaved((current) => (current ? { ...current, integrity_rules: next.integrity_rules } : current));
+      return;
+    }
+    const previous = savedRef.current;
+    if (previous) setDraft((current) => (current ? rebaseDraft(current, previous, next) : current));
+    setSaved((current) => ({
+      ...next,
+      runtime: current?.runtime,
+      browser_worker_pool_size: current?.browser_worker_pool_size,
+    }));
+    setConfirming(null);
+  }
+
   async function recordReading(event: FormEvent) {
     event.preventDefault();
     if (readingSaving) return;
@@ -327,6 +373,7 @@ export function R1SettingsPage() {
       document.getElementById(`r1-reading-${uid}`)?.focus();
       return;
     }
+    const started = ++saveClockRef.current;
     setReadingSaving(true);
     setReadingError(null);
     setNotice(null);
@@ -335,6 +382,8 @@ export function R1SettingsPage() {
         dashboard_minutes: minutes,
         dashboard_read_at: new Date().toISOString(),
       });
+      const integrityLater = integrityLandedRef.current > started;
+      otherLandedRef.current = ++saveClockRef.current;
       // The saved copy moves to the server's row. The main form keeps the person's own
       // unsaved edits and follows the server on every field they have not touched, so a
       // change another admin made (a pause) is not undone by the next Save.
@@ -344,6 +393,7 @@ export function R1SettingsPage() {
       }
       setSaved((current) => ({
         ...next,
+        integrity_rules: integrityLater && current ? current.integrity_rules : next.integrity_rules,
         runtime: current?.runtime,
         browser_worker_pool_size: current?.browser_worker_pool_size,
       }));
@@ -618,6 +668,10 @@ export function R1SettingsPage() {
         <InlineNotice tone="danger" role="alert">
           {saveError}
         </InlineNotice>
+      )}
+
+      {integrityShown && (
+        <IntegrityRulesSection saved={saved} onSaveStart={integritySaveStart} onSaved={integritySaved} onNotice={setNotice} />
       )}
 
       <GlassPanel as="section" aria-labelledby={`r1-reading-heading-${uid}`}>

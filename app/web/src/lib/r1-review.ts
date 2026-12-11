@@ -57,12 +57,23 @@ export function r1SessionHref(
   return `/interviews/${encodeURIComponent(String(round))}?${attempt}tab=recording`;
 }
 
+/** The tabs every reader of the review has, a shared viewer included (and the sign-in return-to keeps). */
 export const R1_REVIEW_TABS = ['overview', 'briefing', 'resume', 'recording'] as const;
-export type R1ReviewTab = (typeof R1_REVIEW_TABS)[number];
+/**
+ * M044: tabs for staff only, never for a shared viewer and never in the shared return-to allowlist. The
+ * page draws Integrity only when the integrity read has something to show.
+ */
+export const R1_STAFF_REVIEW_TABS = ['integrity'] as const;
+export type R1ReviewTab = (typeof R1_REVIEW_TABS)[number] | (typeof R1_STAFF_REVIEW_TABS)[number];
 
-/** An unknown tab opens Overview: a feedback link from a later build must not break the page. */
-export function reviewTabFrom(value: string | null): R1ReviewTab {
-  return (R1_REVIEW_TABS as readonly string[]).includes(value ?? '') ? (value as R1ReviewTab) : 'overview';
+/**
+ * An unknown tab opens Overview: a feedback link from a later build must not break the page. A staff tab
+ * is read only when `staff` says this reader may have it.
+ */
+export function reviewTabFrom(value: string | null, staff = false): R1ReviewTab {
+  if ((R1_REVIEW_TABS as readonly string[]).includes(value ?? '')) return value as R1ReviewTab;
+  if (staff && (R1_STAFF_REVIEW_TABS as readonly string[]).includes(value ?? '')) return value as R1ReviewTab;
+  return 'overview';
 }
 
 /** Seconds into the recording, from `?t=`. Null for anything that is not a position. */

@@ -56,10 +56,12 @@ function Words({ text, quotes }: { text: string; quotes: readonly string[] }) {
 interface RowProps {
   turn: PlacedTurn;
   active: boolean;
+  /** M044: an integrity line or a held reply. Its words stay as they were; the label says what it is. */
+  integrity: boolean;
   onSeek: (row: number) => void;
 }
 
-const Row = memo(function Row({ turn, active, onSeek }: RowProps) {
+const Row = memo(function Row({ turn, active, integrity, onSeek }: RowProps) {
   const metrics = [...new Set(turn.citations.map((citation) => citation.metric))];
   const time = turn.startSec ?? turn.callSec;
   return (
@@ -95,6 +97,11 @@ const Row = memo(function Row({ turn, active, onSeek }: RowProps) {
           <span className={turn.speakerKind === 'candidate' ? 'font-semibold text-voice' : 'text-ink-secondary'}>
             {turn.speakerLabel}
           </span>
+          {integrity && (
+            <span data-integrity-turn="" className="rounded-chip border border-line-strong px-1.5 font-medium text-ink-secondary">
+              Integrity check
+            </span>
+          )}
           {metrics.length > 0 && <span className="font-medium text-ink-secondary">Cited · {metrics.join(', ')}</span>}
         </p>
         <p className={cx('whitespace-pre-wrap text-sm leading-normal', turn.speakerKind === 'candidate' ? 'text-ink' : 'text-ink-secondary')}>
@@ -108,6 +115,8 @@ const Row = memo(function Row({ turn, active, onSeek }: RowProps) {
 
 export interface ReviewTranscriptProps {
   turns: readonly PlacedTurn[];
+  /** M044: the `turn_index` of each integrity line and held reply, labelled "Integrity check". */
+  integrityTurns?: ReadonlySet<number>;
   activeRow: number | null;
   onSeek: (row: number) => void;
   /** False while the tab hiding this panel is closed. */
@@ -117,7 +126,7 @@ export interface ReviewTranscriptProps {
   className?: string;
 }
 
-export function ReviewTranscript({ turns, activeRow, onSeek, visible, emptyText, className }: ReviewTranscriptProps) {
+export function ReviewTranscript({ turns, integrityTurns, activeRow, onSeek, visible, emptyText, className }: ReviewTranscriptProps) {
   const headingId = useId();
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
@@ -242,7 +251,13 @@ export function ReviewTranscript({ turns, activeRow, onSeek, visible, emptyText,
                         </li>,
                       ]
                     : []),
-                  <Row key={turn.row} turn={turn} active={turn.row === activeRow} onSeek={seek} />,
+                  <Row
+                    key={turn.row}
+                    turn={turn}
+                    active={turn.row === activeRow}
+                    integrity={integrityTurns?.has(turn.turn_index) === true}
+                    onSeek={seek}
+                  />,
                 ];
               })}
             </ul>

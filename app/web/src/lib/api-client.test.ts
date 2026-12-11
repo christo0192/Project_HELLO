@@ -41,4 +41,21 @@ describe('apiClient error parsing', () => {
     });
     (globalThis as any).__resetNetworkCount?.();
   });
+
+  it('keeps the field a refusal names (M044), and only a short dotted name', async () => {
+    const refuse = (body: unknown) =>
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 400, statusText: 'Bad Request', headers: { 'content-type': 'application/json' } }));
+    globalThis.fetch = refuse({ error: 'invalid_r1_settings', field: 'integrity_rules.face_absent.thresholds.absent_s' }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/admin/r1/settings', { method: 'PUT', body: '{}' })).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_r1_settings',
+      field: 'integrity_rules.face_absent.thresholds.absent_s',
+    });
+    for (const field of ['<script>', 'a b', 7, null]) {
+      globalThis.fetch = refuse({ error: 'invalid_r1_settings', field }) as unknown as typeof fetch;
+      await expect(apiClient.request('/api/admin/r1/settings')).rejects.toMatchObject({ field: null });
+    }
+    expect(new ApiError('x', 500).field).toBeNull();
+    (globalThis as any).__resetNetworkCount?.();
+  });
 });
