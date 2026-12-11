@@ -158,11 +158,11 @@ describe('switches on', () => {
 // ── Which key wakes which loop ─────────────────────────────────────────────
 
 const base = (over: Partial<WorkProbeAnswer> = {}): WorkProbeAnswer => ({
-  queues: { names: new Set<string>(), nextJobAt: null, expiredJobLeases: false },
+  queues: { names: new Set<string>(), fresh: new Set<string>(), expiredJobLeases: false },
   ashby: { opsDue: { inviteDelivery: false, scorecardWrite: false, recommendationTag: false }, profileDue: false, progressDue: false },
   r1: { enabled: true, pendingRejectsDue: false, overrideCheckDue: false, orphansDue: false },
   recording: { sweepDue: false, completedJobsToReap: false },
-  worker: { terminalLeases: new Set<string>(), reapable: new Set<string>() },
+  worker: { terminalLeases: new Set<string>() },
   ...over,
 });
 
@@ -182,15 +182,21 @@ describe('key to loop', () => {
     const idle = work(base());
     expect([...idle.values()].every((v) => v === null)).toBe(true);
     const busy = work(base({
-      queues: { names: new Set(['ashby.import', 'question.parts', 'phone.dial']), nextJobAt: null, expiredJobLeases: true },
+      queues: { names: new Set(['ashby.import', 'question.parts', 'phone.dial']), fresh: new Set<string>(), expiredJobLeases: true },
       ashby: { opsDue: { inviteDelivery: false, scorecardWrite: true, recommendationTag: true }, profileDue: true, progressDue: true },
     }));
-    expect(busy.get('signal')).toBe('ashby.import');
-    expect(busy.get('questions')).toBe('question.parts');
+    expect(busy.get('signal')).toEqual({ sig: 'ashby.import', fresh: false });
+    expect(busy.get('questions')).toEqual({ sig: 'question.parts', fresh: false });
     expect(busy.get('operation')).toBe('scorecard_write');
     expect(busy.get('reclaim')).toBe('expired_job_leases');
     expect(busy.get('profile_sweep')).toBeNull(); // phone parsing off: the sweep would not claim
     expect(busy.get(ASHBY_PROGRESS_LOOP)).toBe('ashby_progress_due');
+    // null (not looked at without `full`): waits, neither a wake nor a "no".
+    const unknown = ashbyProbeWork({
+      signalQueues: [], questionQueues: [], recommendationTags: () => false, phoneParsing: true, progressEnabled: true, progressLoop: ASHBY_PROGRESS_LOOP,
+    })(base({ ashby: { opsDue: { inviteDelivery: false, scorecardWrite: false, recommendationTag: false }, profileDue: null, progressDue: null } }));
+    expect(unknown.get('profile_sweep')).toBe(false);
+    expect(unknown.get(ASHBY_PROGRESS_LOOP)).toBe(false);
     tags = true;
     expect(work(base({ ashby: { opsDue: { inviteDelivery: false, scorecardWrite: false, recommendationTag: true }, profileDue: false, progressDue: false } }))
       .get('operation')).toBe('recommendation_tag');
@@ -201,26 +207,26 @@ describe('key to loop', () => {
       assessmentQueues: [R1_ASSESSMENT_QUEUE],
       storageQueues: [R1_RECORDING_FINALIZE_QUEUE, R1_RECORDING_ERASE_QUEUE, R1_SWEEP_QUEUE, R1_MEET_VIDEO_QUEUE, 'r1-meet'],
     });
-    const q = { names: new Set([R1_ASSESSMENT_QUEUE, R1_SWEEP_QUEUE]), nextJobAt: null, expiredJobLeases: false };
+    const q = { names: new Set([R1_ASSESSMENT_QUEUE, R1_SWEEP_QUEUE]), fresh: new Set<string>(), expiredJobLeases: false };
     const on = work(base({ queues: q, r1: { enabled: true, pendingRejectsDue: true, overrideCheckDue: false, orphansDue: true } }));
-    expect(on.get('r1-assessment')).toBe(R1_ASSESSMENT_QUEUE);
+    expect(on.get('r1-assessment')).toEqual({ sig: R1_ASSESSMENT_QUEUE, fresh: false });
     expect(on.get('r1-status')).toBe('pending_rejects,orphans');
-    expect(on.get('r1-storage')).toBe(R1_SWEEP_QUEUE);
+    expect(on.get('r1-storage')).toEqual({ sig: R1_SWEEP_QUEUE, fresh: false });
     const off = work(base({ queues: q, r1: { enabled: false, pendingRejectsDue: true, overrideCheckDue: true, orphansDue: true } }));
     expect(off.get('r1-assessment')).toBeNull();
     expect(off.get('r1-status')).toBeNull();
-    expect(off.get('r1-storage')).toBe(R1_SWEEP_QUEUE);
+    expect(off.get('r1-storage')).toEqual({ sig: R1_SWEEP_QUEUE, fresh: false });
   });
 
   it('recording: the reap only in the 2 minutes after a quarter-hour beat; outside, its work waits (neither a wake nor a no)', () => {
     let now = Date.UTC(2026, 11, 12, 10, 15, 30);
     const work = recordingProbeWork({ finalizeQueue: RECORDING_FINALIZE_QUEUE, now: () => now });
     const a = base({
-      queues: { names: new Set([RECORDING_FINALIZE_QUEUE]), nextJobAt: null, expiredJobLeases: true },
+      queues: { names: new Set([RECORDING_FINALIZE_QUEUE]), fresh: new Set<string>(), expiredJobLeases: true },
       recording: { sweepDue: true, completedJobsToReap: true },
     });
     const inside = work(a);
-    expect(inside.get('recording-finalize')).toBe(RECORDING_FINALIZE_QUEUE);
+    expect(inside.get('recording-finalize')).toEqual({ sig: RECORDING_FINALIZE_QUEUE, fresh: false });
     expect(inside.get('recording-sweep')).toBe('recording_sweep_due');
     expect(inside.get('recording-reclaim')).toBe('expired_job_leases');
     expect(inside.get('recording-reap')).toBe('completed_jobs_to_reap');
@@ -233,9 +239,31 @@ describe('key to loop', () => {
     expect(inBeatWindow(Date.UTC(2026, 11, 12, 10, 14, 59))).toBe(false);
   });
 
+  it('new work in a queue already reported is fresh (it overrides an over-report cool-down)', () => {
+    const work = ashbyProbeWork({
+      signalQueues: ['ashby.signal', 'ashby.import'], questionQueues: [], recommendationTags: () => false,
+      phoneParsing: false, progressEnabled: false, progressLoop: ASHBY_PROGRESS_LOOP,
+    });
+    const q = { names: new Set(['ashby.signal', 'ashby.import']), fresh: new Set(['ashby.import']), expiredJobLeases: false };
+    expect(work(base({ queues: q })).get('signal')).toEqual({ sig: 'ashby.import,ashby.signal', fresh: true });
+  });
+
+  it('NEW WORK IN A GATED TICK NEEDS A PROBE KEY: every governed loop of every runtime has one in its map', () => {
+    const maps: Array<[readonly string[], Map<string, unknown> | ReadonlyMap<string, unknown>]> = [
+      [ASHBY_PROBE_LOOPS, ashbyProbeWork({ signalQueues: ['ashby.signal'], questionQueues: ['question.parts'], recommendationTags: () => true,
+        phoneParsing: true, progressEnabled: true, progressLoop: ASHBY_PROGRESS_LOOP })(base())],
+      [R1_PROBE_LOOPS, r1ProbeWork({ assessmentQueues: [R1_ASSESSMENT_QUEUE], storageQueues: [R1_SWEEP_QUEUE] })(base())],
+      [RECORDING_PROBE_LOOPS, recordingProbeWork({ finalizeQueue: RECORDING_FINALIZE_QUEUE })(base())],
+      [WORKER_ORCH_PROBE_LOOPS, workerOrchProbeWork({ apps: [PHONE_FLY_APP] })(base())],
+    ];
+    for (const [loops, map] of maps) {
+      for (const loop of loops) expect(map.has(loop), `${loop} has no probe key`).toBe(true);
+    }
+  });
+
   it('worker orchestration: only this runtime\'s apps', () => {
     const work = workerOrchProbeWork({ apps: [PHONE_FLY_APP, BROWSER_FLY_APP] });
-    expect(work(base({ worker: { terminalLeases: new Set(['other-app']), reapable: new Set() } })).get('worker-orchestration-terminal-release')).toBeNull();
-    expect(work(base({ worker: { terminalLeases: new Set([BROWSER_FLY_APP]), reapable: new Set() } })).get('worker-orchestration-terminal-release')).toBe(BROWSER_FLY_APP);
+    expect(work(base({ worker: { terminalLeases: new Set(['other-app']) } })).get('worker-orchestration-terminal-release')).toBeNull();
+    expect(work(base({ worker: { terminalLeases: new Set([BROWSER_FLY_APP]) } })).get('worker-orchestration-terminal-release')).toBe(BROWSER_FLY_APP);
   });
 });

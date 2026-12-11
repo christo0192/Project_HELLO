@@ -31,7 +31,9 @@ import {
   WORK_PROBE_FAILSAFE,
   createProbeGate,
   createWorkProbe,
+  inBeatWindow,
   isProbeGatedLoop,
+  overreportCooldownMs,
   loadWorkProbeConfig,
   parseWorkProbeAnswer,
   probeGateFor,
@@ -137,7 +139,6 @@ function world(specs: LoopSpec[]) {
       return {
         v: 1,
         worker_terminal_leases: [...work].filter(([n, c]) => c > 0 && !hidden.has(n)).map(([n]) => n),
-        worker_reapable: [],
       };
     },
   };
@@ -247,7 +248,13 @@ describe('switches and knobs', () => {
     expect(loadWorkProbeConfig({ WORK_PROBE_MS: '99999', WORK_PROBE_SAFETY_NET_MS: '99999999' })).toEqual({ probeMs: 15_000, safetyNetMs: 900_000 });
     expect(loadWorkProbeConfig({ WORK_PROBE_MS: '12s', WORK_PROBE_SAFETY_NET_MS: '-1' })).toEqual({ probeMs: 10_000, safetyNetMs: 600_000 });
     expect(WORK_PROBE_BOUNDS.probeMs).toEqual({ def: 10_000, min: 5_000, max: 15_000 });
-    expect(WORK_PROBE_FAILSAFE).toEqual({ degradeAfterErrors: 3, restoreAfterSuccesses: 5, missWindowMs: 30_000, overreportCooldownMs: 60_000 });
+    expect(WORK_PROBE_FAILSAFE).toEqual({
+      degradeAfterErrors: 3, restoreAfterSuccesses: 5, missWindowMs: 30_000,
+      overreportFirstMs: 10_000, overreportCooldownMs: 60_000, fullEveryProbes: 6,
+    });
+    // The cool-down grows 10, 20, 40 s and is capped so cool-down + one probe interval <= 60 s.
+    expect([1, 2, 3, 4, 5].map((n) => overreportCooldownMs(n, 10_000))).toEqual([10_000, 20_000, 40_000, 50_000, 50_000]);
+    expect(overreportCooldownMs(9, 15_000) + 15_000).toBeLessThanOrEqual(60_000);
   });
 
   it('the boot line: a second line beside S3\'s, switch names only for unrecognised values', () => {
@@ -272,12 +279,12 @@ describe('switches and knobs', () => {
 describe('the answer', () => {
   const full = {
     v: 1, at: '2026-12-12T00:00:00Z',
-    queues: ['ashby.signal'], next_job_at: null, expired_job_leases: false,
+    queues: ['ashby.signal'], queues_fresh: [], expired_job_leases: false,
     ashby_ops_due: { invite_delivery: false, scorecard_write: true, recommendation_tag: false },
     ashby_profile_due: false, ashby_progress_due: true,
     r1: { enabled: true, pending_rejects_due: false, override_check_due: false, orphans_due: true },
     recording_sweep_due: false, completed_jobs_to_reap: true,
-    worker_terminal_leases: ['app-a'], worker_reapable: [],
+    worker_terminal_leases: ['app-a'],
     phone: null, facts_dirty: null, impact_dirty: null,
   };
 
@@ -299,18 +306,29 @@ describe('the answer', () => {
     expect(parseWorkProbeAnswer({ ...full, ashby_ops_due: { invite_delivery: false } }, ['ashby'])).toBeNull();
     expect(parseWorkProbeAnswer({ ...full, r1: { ...full.r1, orphans_due: 'yes' } }, ['r1'])).toBeNull();
     expect(parseWorkProbeAnswer({ ...full, completed_jobs_to_reap: null }, ['recording'])).toBeNull();
-    expect(parseWorkProbeAnswer({ ...full, worker_reapable: null }, ['worker'])).toBeNull();
+    expect(parseWorkProbeAnswer({ ...full, worker_terminal_leases: null }, ['worker'])).toBeNull();
+    expect(parseWorkProbeAnswer({ ...full, queues_fresh: null }, ['queues'])).toBeNull();
+  });
+
+  it('profile and progress may be null (not looked at on a probe without `full`); any other non-boolean is unreadable', () => {
+    const a = parseWorkProbeAnswer({ ...full, ashby_profile_due: null, ashby_progress_due: null }, ['ashby'])!;
+    expect(a.ashby!.profileDue).toBeNull();
+    expect(a.ashby!.progressDue).toBeNull();
+    expect(parseWorkProbeAnswer({ ...full, ashby_profile_due: 'no' }, ['ashby'])).toBeNull();
+    expect(parseWorkProbeAnswer({ ...full, ashby_progress_due: 1 }, ['ashby'])).toBeNull();
   });
 
   it('a group not asked for is not read (it may be null)', () => {
-    const a = parseWorkProbeAnswer({ v: 1, worker_terminal_leases: [], worker_reapable: [], queues: null, r1: null }, ['worker']);
+    const a = parseWorkProbeAnswer({ v: 1, worker_terminal_leases: [], queues: null, r1: null }, ['worker']);
     expect(a).not.toBeNull();
     expect(a!.queues).toBeUndefined();
   });
 
   it('the request names its groups (sorted, once) and integer knobs only', () => {
     expect(probeRequestBody(['recording', 'queues', 'queues'], { reap_older_than_seconds: 604800.7, recording_grace_seconds: Number.NaN }))
-      .toEqual({ p_params: { groups: ['queues', 'recording'], reap_older_than_seconds: 604800 } });
+      .toEqual({ p_params: { groups: ['queues', 'recording'], reap_older_than_seconds: 604800, queues: [], full: false } });
+    expect(probeRequestBody(['queues'], {}, { queues: ['b', 'a', 'b'], since: '2026-12-12T00:00:00+00:00', full: true }))
+      .toEqual({ p_params: { groups: ['queues'], queues: ['a', 'b'], since: '2026-12-12T00:00:00+00:00', full: true } });
   });
 
   it('the probe\'s jitter keeps every interval in [0.9, 1.0) of WORK_PROBE_MS', () => {
@@ -323,7 +341,7 @@ describe('the answer', () => {
   });
 });
 
-// ── Switch off: today's behaviour, byte for byte ───────────────────────────
+// ── Switch off: the same loops and timers ──────────────────────────────────
 
 describe('switch off', () => {
   it('a disabled gate returns each loop object itself and registers nothing', () => {
@@ -572,31 +590,36 @@ describe('fail-safe 1: probe errors', () => {
   });
 });
 
-describe('fail-safe 2: a probe miss', () => {
-  it('a safety-net run that finds work the probe denied: work_probe_miss with the loop name, today\'s cadence for good', async () => {
+describe('fail-safe 2: a probe miss (two safety runs in a row that find work the probe denied)', () => {
+  it('drift: work_probe_miss with the loop name, the runtime on today\'s cadence for good, and no further probe call', async () => {
     const specs: LoopSpec[] = [{ name: 'a', intervalMs: 5_000 }, { name: 'b', intervalMs: 5_000 }];
-    const control = rig(specs, { gate: false, probe: false });
     const r = rig(specs);
     await r.clock.advance(60_000);
-    await control.clock.advance(60_000);
-    r.w.hidden.add('a');
-    r.w.work.set('a', 1); // the probe's copy does not see it: drift
-    control.w.work.set('a', 1);
+    r.w.hidden.add('a'); // the probe's copy never sees this kind of work: drift
     const start = r.clock.now();
-    await r.clock.advance(11 * 60_000);
-    await control.clock.advance(11 * 60_000);
-    const found = r.w.runs.find((x) => x.name === 'a' && x.found)!;
-    expect(found.at - start).toBeLessThanOrEqual(600_000 + 10_000 + 200);
+    let first = Number.NaN;
+    for (let s = 0; s < 13 * 60 && r.gate.mode() !== 'miss'; s += 10) {
+      if (s % 30 === 0) r.w.work.set('a', (r.w.work.get('a') ?? 0) + 1); // keeps arriving
+      await r.clock.advance(10_000);
+      if (Number.isNaN(first)) {
+        const found = r.w.runs.find((x) => x.name === 'a' && x.found && x.at >= start);
+        if (found) first = found.at - start;
+      }
+    }
+    // The first such work waited for the safety net (10 min after the last run); from then on the
+    // loop was suspect and ran at today's cadence until the second find made it a miss.
+    expect(first).toBeLessThanOrEqual(600_000 + 60_000 + 10_200);
     expect(r.gate.mode()).toBe('miss');
+    expect(LOG.filter(([, m]) => m.error_category === 'work_probe_miss_suspect')).toHaveLength(1);
     expect(LOG.filter(([, m]) => m.error_category === 'work_probe_miss')).toEqual([
       ['warn', { error_category: 'work_probe_miss', error_type: 'a', phase: 'worker_orch' }],
     ]);
-    // For good: answers no longer move it, and every timer tick runs the loop (no tick is skipped),
-    // so it polls at its own cadence as with the switch off (at least once a minute under legacy).
-    // (Exact instants are compared in the degraded test: here the safety-net wake moved the timers.)
+    // For good: every timer tick runs the loop (none skipped), at least once a minute under legacy.
     const skipped = () => r.gate.snapshot().loops.reduce((n, l) => n + l.skippedTicks, 0);
     const skippedAtMiss = skipped();
     const from = r.clock.now();
+    await r.clock.advance(20_000);
+    const calls = r.probeCalls();
     await r.clock.advance(30 * 60_000);
     expect(r.gate.mode()).toBe('miss');
     expect(skipped()).toBe(skippedAtMiss);
@@ -605,11 +628,33 @@ describe('fail-safe 2: a probe miss', () => {
       expect(at.length).toBeGreaterThanOrEqual(30);
       for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeLessThanOrEqual(LEGACY_IDLE_CEILING_MS);
     }
+    // S2: a runtime in miss is not probed; with no gate left the probe stops itself.
+    expect(r.probeCalls()).toBe(calls);
+    expect(r.probe!.snapshot().idle).toBe(true);
+    expect(r.probe!.scheduler.running()).toBe(false);
     r.gate.setDegraded(false);
     expect(r.gate.mode()).toBe('miss');
     await r.probe!.stop();
     await r.scheduler.stop();
-    await control.scheduler.stop();
+  });
+
+  it('work that arrives between the probe\'s read and the safety run is one suspect, never a miss', async () => {
+    const r = rig([{ name: 'a', intervalMs: 5_000 }]);
+    await r.clock.advance(60_000);
+    // Arrives, unseen by the probe, just before the safety run (a race, not drift), once.
+    r.w.hidden.add('a');
+    await r.clock.advance(9 * 60_000 + 50_000);
+    r.w.work.set('a', 1);
+    await r.clock.advance(30 * 60_000);
+    expect(r.w.work.get('a')).toBe(0);
+    expect(r.gate.mode()).toBe('probe');
+    expect(LOG.filter(([, m]) => m.error_category === 'work_probe_miss_suspect')).toHaveLength(1);
+    expect(LOG.some(([, m]) => m.error_category === 'work_probe_miss')).toBe(false);
+    // The suspect cleared at the next safety run that found nothing.
+    expect(r.gate.snapshot().loops[0]!.suspect).toBe(false);
+    expect(r.gate.snapshot().suspects).toBe(1);
+    await r.probe!.stop();
+    await r.scheduler.stop();
   });
 
   it('no miss when the probe sees the work: hours of arrivals, the mode never leaves probe', async () => {
@@ -622,62 +667,261 @@ describe('fail-safe 2: a probe miss', () => {
     expect(r.gate.mode()).toBe('probe');
     expect(r.w.work.get('a')).toBe(0);
     expect(r.w.work.get('b')).toBe(0);
-    expect(LOG.some(([, m]) => m.error_category === 'work_probe_miss')).toBe(false);
-    await r.probe!.stop();
-    await r.scheduler.stop();
-  });
-
-  it('a safety-net run that finds nothing is no miss; a woken run that finds work is no miss', async () => {
-    const r = rig([{ name: 'a', intervalMs: 5_000 }]);
-    await r.clock.advance(25 * 60_000); // two safety nets, nothing found
-    r.w.work.set('a', 1);
-    await r.clock.advance(20_000);
-    expect(r.gate.mode()).toBe('probe');
+    expect(LOG.some(([, m]) => m.error_category === 'work_probe_miss' || m.error_category === 'work_probe_miss_suspect')).toBe(false);
     await r.probe!.stop();
     await r.scheduler.stop();
   });
 });
 
-describe('over-report', () => {
-  it('work the loop cannot take wakes it at most once a minute (today\'s ceiling); logged once; a new report wakes at once', async () => {
+describe('fail-safe: one failed or slow probe', () => {
+  it('ONE failed probe: every gate passes through at once (no 3-error wait), and gates again after the next good answer', async () => {
     const clock = fakeClock();
-    const runs: number[] = [];
-    let sig = 'q1';
-    const loop: SchedulerLoopConfig = { name: 'a', intervalMs: 5_000, tick: async () => { runs.push(clock.now()); return false; } };
-    const gate = createProbeGate({
-      runtime: 'worker_orch', enabled: true, loops: ['a'], workOf: () => new Map([['a', sig]]),
-      safetyNetMs: 600_000, probeMs: 10_000, now: clock.now, log,
-    });
-    const scheduler = createLoopScheduler({ loops: gate.wrapAll([loop]), setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(3) });
-    gate.bind(scheduler);
+    let calls = 0;
+    const gate = gateFor(['a'], clock);
+    const [g] = gate.wrapAll([{ name: 'a', intervalMs: 5_000, tick: async () => { calls += 1; return false; } }]);
+    gate.bind({ wake: () => true });
+    let fail = false;
     const probe = createWorkProbe({
       gates: [gate],
-      rpc: async () => ({ data: { v: 1, worker_terminal_leases: [], worker_reapable: [] }, error: null }),
+      rpc: async () => (fail ? { data: null, error: { message: 'x' } } : { data: { v: 1, worker_terminal_leases: [] }, error: null }),
       config: { probeMs: 10_000, safetyNetMs: 600_000 },
-      log,
+      scheduler: { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(5) },
+    })!;
+    expect(await probe.probeOnce()).toBe(true);
+    await g!.tick(); // boot
+    await g!.tick(); // gated: nothing reported, skipped
+    expect(calls).toBe(1);
+    fail = true;
+    expect(await probe.probeOnce()).toBe(false);
+    expect(gate.snapshot().failing).toBe(true);
+    expect(gate.mode()).toBe('probe'); // one error is not "degraded"
+    await g!.tick();
+    await g!.tick();
+    expect(calls).toBe(3); // every tick runs, as with the switch off
+    fail = false;
+    expect(await probe.probeOnce()).toBe(true);
+    expect(gate.snapshot().failing).toBe(false);
+    await g!.tick();
+    expect(calls).toBe(3); // gated again
+    await probe.stop();
+  });
+
+  it('an answer slower than one probe interval is dropped as a failure; an answer is stamped with its start', async () => {
+    const clock = fakeClock();
+    const gate = gateFor(['a'], clock);
+    gate.wrap({ name: 'a', intervalMs: 5_000, tick: async () => false });
+    let delay = 11_000;
+    const probe = createWorkProbe({
+      gates: [gate],
+      rpc: () => new Promise((resolve) => {
+        clock.setTimer(() => resolve({ data: { v: 1, at: '2026-12-12T00:00:00+00:00', worker_terminal_leases: [] }, error: null }), delay);
+      }),
+      config: { probeMs: 10_000, safetyNetMs: 600_000 },
+      scheduler: { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(5) },
+    })!;
+    let done = probe.probeOnce();
+    await clock.advance(11_000);
+    expect(await done).toBe(false);
+    expect(gate.snapshot().failing).toBe(true);
+    delay = 2_000;
+    const startedAt = clock.now();
+    done = probe.probeOnce();
+    await clock.advance(2_000);
+    expect(await done).toBe(true);
+    expect(gate.snapshot().failing).toBe(false);
+    // The answer's age is counted from the request's start, not its return.
+    expect(gate.snapshot().lastAnswerAgeMs).toBe(clock.now() - startedAt);
+    await probe.stop();
+  });
+
+  it('a runtime map that throws: that runtime passes through until it reads an answer again', async () => {
+    const clock = fakeClock();
+    let throwNow = true;
+    const gate = createProbeGate({
+      runtime: 'worker_orch', enabled: true, loops: ['a'],
+      workOf: () => { if (throwNow) throw new Error('map'); return new Map(); },
+      safetyNetMs: 600_000, probeMs: 10_000, now: clock.now, log,
+    });
+    let calls = 0;
+    const [g] = gate.wrapAll([{ name: 'a', intervalMs: 5_000, tick: async () => { calls += 1; return false; } }]);
+    gate.bind({ wake: () => true });
+    gate.onAnswer({}, clock.now());
+    await g!.tick();
+    await g!.tick();
+    expect(calls).toBe(2); // passed through
+    throwNow = false;
+    gate.onAnswer({}, clock.now());
+    await g!.tick();
+    expect(calls).toBe(2); // gated again (booted, nothing reported)
+  });
+});
+
+describe('the safety net is a floor; writers keep to the beat', () => {
+  it('a key that never reports (stuck): the loop still runs within the safety net + 30 s + one timer ceiling', async () => {
+    const clock = fakeClock();
+    const runs: number[] = [];
+    const gate = createProbeGate({
+      runtime: 'worker_orch', enabled: true, loops: ['a'],
+      workOf: () => new Map([['a', false]]), // "work that waits", forever: never a no, never a wake
+      safetyNetMs: 600_000, probeMs: 10_000, now: clock.now, log,
+    });
+    const scheduler = createLoopScheduler({
+      loops: gate.wrapAll([{ name: 'a', intervalMs: 5_000, tick: async () => { runs.push(clock.now()); return false; } }]),
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(3),
+    });
+    gate.bind(scheduler);
+    const probe = createWorkProbe({
+      gates: [gate], rpc: async () => ({ data: { v: 1, worker_terminal_leases: [] }, error: null }),
+      config: { probeMs: 10_000, safetyNetMs: 600_000 },
       scheduler: { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(5) },
     })!;
     scheduler.start();
     probe.start();
-    await clock.advance(60_000);
+    await clock.advance(60 * 60_000);
+    expect(runs.length).toBeGreaterThanOrEqual(6);
+    for (let i = 1; i < runs.length; i++) expect(runs[i]! - runs[i - 1]!).toBeLessThanOrEqual(600_000 + 30_000 + LEGACY_IDLE_CEILING_MS);
+    await probe.stop();
+    await scheduler.stop();
+  });
+
+  it('a beat loop\'s safety runs happen only in the 2 minutes after a quarter hour', async () => {
+    const clock = fakeClock();
+    const runs: number[] = [];
+    const gate = createProbeGate({
+      runtime: 'worker_orch', enabled: true, loops: ['a'], beatLoops: ['a'],
+      workOf: () => new Map([['a', null]]),
+      safetyNetMs: 600_000, probeMs: 10_000, now: clock.now, log,
+    });
+    const scheduler = createLoopScheduler({
+      loops: gate.wrapAll([{ name: 'a', intervalMs: 60_000, tick: async () => { runs.push(clock.now()); return false; } }]),
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(3),
+    });
+    gate.bind(scheduler);
+    const probe = createWorkProbe({
+      gates: [gate], rpc: async () => ({ data: { v: 1, worker_terminal_leases: [] }, error: null }),
+      config: { probeMs: 10_000, safetyNetMs: 600_000 },
+      scheduler: { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(5) },
+    })!;
+    scheduler.start();
+    probe.start();
+    await clock.advance(2 * 60 * 60_000);
+    const after = runs.slice(1); // the boot run is not a safety run
+    expect(after.length).toBeGreaterThanOrEqual(6);
+    for (const t of after) expect(inBeatWindow(t)).toBe(true);
+    await probe.stop();
+    await scheduler.stop();
+  });
+});
+
+describe('over-report and a busy runner', () => {
+  function overreportRig(opts: { sig: () => string | null; fresh?: () => boolean; busy?: () => boolean; tick: () => Promise<boolean> }) {
+    const clock = fakeClock();
+    const gate = createProbeGate({
+      runtime: 'worker_orch', enabled: true, loops: ['a'],
+      workOf: () => {
+        const sig = opts.sig();
+        return new Map([['a', sig === null ? null : { sig, fresh: opts.fresh?.() === true }]]);
+      },
+      ...(opts.busy ? { busyOf: () => opts.busy!() } : {}),
+      safetyNetMs: 600_000, probeMs: 10_000, now: clock.now, log,
+    });
+    const scheduler = createLoopScheduler({
+      loops: gate.wrapAll([{ name: 'a', intervalMs: 5_000, tick: opts.tick }]),
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(3),
+    });
+    gate.bind(scheduler);
+    const probe = createWorkProbe({
+      gates: [gate], rpc: async () => ({ data: { v: 1, worker_terminal_leases: [] }, error: null }),
+      config: { probeMs: 10_000, safetyNetMs: 600_000 }, log,
+      scheduler: { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(5) },
+    })!;
+    scheduler.start();
+    probe.start();
+    return { clock, gate, scheduler, probe };
+  }
+
+  it('work the loop cannot take (a held scanner): the cool-down grows 10, 20, 40 s and every gap stays within today\'s 60 s', async () => {
+    const runs: number[] = [];
+    let now = (): number => 0;
+    const r = overreportRig({ sig: () => 'q1', tick: async () => { runs.push(now()); return false; } });
+    now = r.clock.now;
+    await r.clock.advance(60_000);
     const before = runs.length;
-    await clock.advance(10 * 60_000);
+    await r.clock.advance(10 * 60_000);
     const window = runs.slice(before);
-    expect(window.length).toBeLessThanOrEqual(11);
-    expect(window.length).toBeGreaterThanOrEqual(9);
-    for (let i = 1; i < window.length; i++) expect(window[i]! - window[i - 1]!).toBeGreaterThanOrEqual(60_000);
+    expect(window.length).toBeGreaterThanOrEqual(10);
+    for (let i = 1; i < window.length; i++) {
+      expect(window[i]! - window[i - 1]!).toBeGreaterThanOrEqual(10_000);
+      expect(window[i]! - window[i - 1]!).toBeLessThanOrEqual(60_000 + 300);
+    }
     expect(LOG.filter(([, m]) => m.error_category === 'work_probe_overreport')).toEqual([
       ['info', { error_category: 'work_probe_overreport', error_type: 'a', phase: 'worker_orch' }],
     ]);
-    // A different report (new work) wakes it at the next answer, cool-down or not.
-    sig = 'q2';
-    const t = clock.now();
+    await r.probe.stop();
+    await r.scheduler.stop();
+  });
+
+  it('new work in a queue already reported (fresh) wakes it at once during a cool-down', async () => {
+    const runs: number[] = [];
+    let fresh = false;
+    let now = (): number => 0;
+    const r = overreportRig({ sig: () => 'q1', fresh: () => fresh, tick: async () => { runs.push(now()); return false; } });
+    now = r.clock.now;
+    await r.clock.advance(4 * 60_000); // deep in cool-down (50 s)
+    const last = runs[runs.length - 1]!;
+    await r.clock.advance(Math.max(0, last + 5_000 - r.clock.now()));
     const n = runs.length;
-    await clock.advance(10_500);
+    fresh = true;
+    const t = r.clock.now();
+    await r.clock.advance(10_500);
     expect(runs.length).toBe(n + 1);
     expect(runs[n]! - t).toBeLessThanOrEqual(10_200);
-    await probe.stop();
-    await scheduler.stop();
+    await r.probe.stop();
+    await r.scheduler.stop();
+  });
+
+  it('a full runner (both slots busy during an import) never cools down: every freed slot is claimed no later than without the gate', async () => {
+    const run = async (gated: boolean): Promise<number[]> => {
+      let inFlight = 0;
+      let backlog = 12;
+      const claims: number[] = [];
+      let clockRef: ReturnType<typeof fakeClock> | null = null;
+      const tick = async (): Promise<boolean> => {
+        let took = 0;
+        while (inFlight < 2 && backlog > 0) {
+          inFlight += 1;
+          backlog -= 1;
+          took += 1;
+          claims.push(clockRef!.now());
+          clockRef!.setTimer(() => { inFlight -= 1; }, 20_000);
+        }
+        return took > 0;
+      };
+      if (gated) {
+        const r = overreportRig({ sig: () => (backlog > 0 ? 'ashby.ingestion' : null), busy: () => inFlight > 0, tick });
+        clockRef = r.clock;
+        await r.clock.advance(6 * 60_000);
+        await r.probe.stop();
+        await r.scheduler.stop();
+      } else {
+        const clock = fakeClock();
+        clockRef = clock;
+        const scheduler = createLoopScheduler({
+          loops: [{ name: 'a', intervalMs: 5_000, tick }],
+          setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, random: seeded(3),
+        });
+        scheduler.start();
+        await clock.advance(6 * 60_000);
+        await scheduler.stop();
+      }
+      expect(backlog).toBe(0);
+      return claims;
+    };
+    const today = await run(false);
+    const gated = await run(true);
+    expect(gated).toHaveLength(today.length);
+    for (let i = 0; i < today.length; i++) expect(gated[i]!).toBeLessThanOrEqual(today[i]!);
+    expect(LOG.some(([, m]) => m.error_category === 'work_probe_overreport')).toBe(false);
   });
 });
 
@@ -699,16 +943,16 @@ describe('stop', () => {
     })!;
     // First answer, normally: the loop has not booted, so nothing is woken yet.
     const once = probe.probeOnce();
-    release({ data: { v: 1, worker_terminal_leases: ['a'], worker_reapable: [] }, error: null });
+    release({ data: { v: 1, worker_terminal_leases: ['a'] }, error: null });
     expect(await once).toBe(true);
     // An answer in flight when stop begins.
     const inflight = probe.probeOnce();
     const stopping = probe.stop();
-    release({ data: { v: 1, worker_terminal_leases: ['a'], worker_reapable: [] }, error: null });
+    release({ data: { v: 1, worker_terminal_leases: ['a'] }, error: null });
     expect(await inflight).toBe(false);
     await stopping;
     expect(woke).toBe(0);
-    gate.onAnswer({ worker: { terminalLeases: new Set(['a']), reapable: new Set() } }, clock.now());
+    gate.onAnswer({ worker: { terminalLeases: new Set(['a']) } }, clock.now());
     expect(woke).toBe(0);
     expect(probe.scheduler.running()).toBe(false);
     expect(clock.pendingCount()).toBe(0);
@@ -746,7 +990,7 @@ describe('the gate', () => {
     const gate = gateFor(['a'], clock);
     const [g] = gate.wrapAll([{ name: 'a', intervalMs: 5_000, tick: async () => { calls += 1; if (fail) throw new Error('db'); return false; } }]);
     gate.bind({ wake: () => true });
-    gate.onAnswer({ worker: { terminalLeases: new Set(), reapable: new Set() } }, clock.now());
+    gate.onAnswer({ worker: { terminalLeases: new Set() } }, clock.now());
     await expect(g!.tick()).rejects.toThrow('db'); // boot run fails
     fail = false;
     expect(await g!.tick()).toBe(false); // retried
