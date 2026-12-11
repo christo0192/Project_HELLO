@@ -1,8 +1,9 @@
 /**
- * M045 S11: the rubric filter while the API serves the Candidates list (server mode). The server cannot
- * apply a rubric rating (422 `unsupported_filter` for `rubric`), and the rubric group counts the loaded
- * rows' own ratings, so a query with rubric ticks, or one whose chosen job's agent has a rubric, is
- * shown from the legacy list, exactly as on main; every other query from the server. The journey goes
+ * M045 S11 / S11b: the rubric filter in server mode against an API that does NOT count ratings yet
+ * (its counts answer has no `rubric` field, and it refuses `rubric` with 422 `unsupported_filter`): the
+ * fallback kept for a deploy in progress. A query with rubric ticks, or one whose chosen job's agent has
+ * a rubric, is then shown from the legacy list, exactly as on main; every other query from the server.
+ * (CandidatesPage.rubricParity.test.tsx covers the API that does count them.) The journey goes
  * both ways without stale rows or counts, a link with ticks opens on the legacy list, the group's own
  * lines read as on main, and "Next not reviewed" from a rubric view hands over the legacy id lists.
  *
@@ -145,15 +146,18 @@ beforeEach(() => {
 
 
 const request = vi.hoisted(() => vi.fn());
+const refuseRubric = vi.hoisted(() => ({ make: (): Error => new Error('unset') }));
 vi.mock('../lib/api-client', async () => {
   const actual = await vi.importActual<typeof import('../lib/api-client')>('../lib/api-client');
   return { ...actual, apiClient: { ...actual.apiClient, request: (...args: unknown[]) => request(...args) } };
 });
+const SERVER_ME = vi.hoisted(() => ({ userId: 'user-0001', email: null, role: 'admin', active: true, principal: 'staff', serverCandidateList: true }));
 vi.mock('../lib/auth', async () => {
   const actual = await vi.importActual<typeof import('../lib/auth')>('../lib/auth');
   return {
     ...actual,
-    useAuthMe: () => ({ userId: 'user-0001', email: null, role: 'admin', active: true, principal: 'staff', serverCandidateList: true }),
+    // One answer object, as the provider keeps it (a new object is a new /api/me answer).
+    useAuthMe: () => SERVER_ME,
     useAuthUserId: () => 'user-0001',
   };
 });
@@ -174,16 +178,20 @@ const pageAnswer = (rows: unknown[]) => ({
   anchor_missing: false, facts_as_of: null, pending_refresh: 0,
 });
 const serverReads = (path: string) => request.mock.calls.filter(([p]) => String(p).startsWith(path));
+const carriesRubric = (path: unknown, init: unknown) =>
+  String(path).includes('rubric') || String((init as RequestInit | undefined)?.body ?? '').includes('rubric');
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   resetServerListForTests();
+  const { ApiError } = await import('../lib/api-client');
+  refuseRubric.make = () => new ApiError('unsupported_filter', 422, 'unsupported_filter');
   mockApi.listRoles.mockResolvedValue(ROLES);
   mockApi.listCandidates.mockResolvedValue(ROWS);
   mockApi.listCandidateAshbyJobs.mockResolvedValue({ jobs: JOBS });
   mockApi.getScreeningFunnel.mockResolvedValue({ totals: funnelTotals({ candidates_total: ROWS.length }) });
-  request.mockImplementation((path: string) => {
-    if (path.includes('rubric')) return Promise.reject(Object.assign(new Error('unsupported_filter'), { status: 422 }));
+  request.mockImplementation((path: string, init?: RequestInit) => {
+    if (carriesRubric(path, init)) return Promise.reject(refuseRubric.make());
     if (path.startsWith('/api/candidates/page')) {
       const job = new URLSearchParams(path.split('?')[1] ?? '').get('job');
       return Promise.resolve(pageAnswer(ROWS.filter((r) => !job || r.ashby_job_id === job).map(serverRow)));
@@ -247,7 +255,9 @@ describe('the rubric filter in server mode', () => {
     await screen.findByText('Avery Sales');
     await waitFor(() => expect(names()).toEqual(['Avery Sales']));
     expect(mockApi.listCandidates).toHaveBeenCalled();
-    expect(request).not.toHaveBeenCalled();
+    // The first view of the session is a rubric view: the server is asked once, refuses `rubric`, and
+    // that query is the legacy list's.
+    expect(request.mock.calls.every(([path, init]) => carriesRubric(path, init))).toBe(true);
     expect(screen.getByRole('button', { name: 'Remove filter Stability: Average' })).toBeInTheDocument();
   });
 
@@ -286,7 +296,7 @@ describe('the rubric filter in server mode', () => {
     expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
   });
 
-  it('a job link with ticks while the jobs read is slow: nothing is asked until it answers, and no server read ever carries rubric', async () => {
+  it('a job link with ticks while the jobs read is slow: nothing is asked until it answers, then a refused rubric query is the legacy list\'s', async () => {
     let answerJobs!: (value: unknown) => void;
     mockApi.listCandidateAshbyJobs.mockReturnValue(new Promise((resolve) => { answerJobs = resolve; }));
     renderPage(`/candidates?job=${JOB_SALES}&rubric=${encodeURIComponent('communication:4')}`);
@@ -294,7 +304,7 @@ describe('the rubric filter in server mode', () => {
     expect(request).not.toHaveBeenCalled();
     answerJobs({ jobs: JOBS });
     await waitFor(() => expect(names().sort()).toEqual(['Avery Sales', 'Casey Sales']));
-    expect(request.mock.calls.filter(([path, init]) => String(path).includes('rubric') || String((init as RequestInit | undefined)?.body ?? '').includes('rubric'))).toEqual([]);
+    expect(mockApi.listCandidates).toHaveBeenCalled();
   });
 
   it('a job with ticks and a failing jobs read: the job and its ticks are dropped as on main, and the server answers the rest', async () => {
@@ -304,6 +314,8 @@ describe('the rubric filter in server mode', () => {
     expect(search()).not.toContain('rubric=');
     await waitFor(() => expect(serverReads('/api/candidates/page').length).toBeGreaterThan(0));
     await waitFor(() => expect(names()).toContain('Finley Support'));
-    expect(request.mock.calls.filter(([path, init]) => String(path).includes('rubric') || String((init as RequestInit | undefined)?.body ?? '').includes('rubric'))).toEqual([]);
+    // The last read (job and ticks dropped) carries no rubric.
+    const [lastPath, lastInit] = serverReads('/api/candidates/page').at(-1)!;
+    expect(carriesRubric(lastPath, lastInit)).toBe(false);
   });
 });

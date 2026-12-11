@@ -26,6 +26,7 @@ import {
   fetchCandidateFacets,
   fetchCandidatePage,
   forgetAnchors,
+  isFullRubricGroup,
   isShownError,
   isUnsupportedListQuery,
   markUnsupportedListQuery,
@@ -34,6 +35,7 @@ import {
   rememberAnchor,
   type CandidateFacetsAnswer,
   type CandidatePageAnswer,
+  type ServerRubricGroup,
 } from './candidate-list-server';
 import type { CandidateListView } from '../components/talent/candidateFilters';
 
@@ -85,11 +87,19 @@ export interface ServerCandidateListArgs {
    * it, and the page then shows this query from the legacy list; nothing is asked for it here.
    */
   unsupportedKey: string;
+  /**
+   * The Rubric group's own key (scope, role, job, job state) when the applied job's agent has a rubric,
+   * else null. Its counts depend on nothing else, so the group is asked once per key and kept here; every
+   * other counts read tells the server not to count it (`rubric_group=0`).
+   */
+  rubricGroupKey?: string | null;
 }
 
 const EMPTY_READ = { answer: null, answerKey: null, loading: false, error: null };
 
-export function useServerCandidateList({ enabled: on, filterQuery, view, userKey, unsupportedKey }: ServerCandidateListArgs): ServerCandidateList {
+export function useServerCandidateList({ enabled: on, filterQuery, view, userKey, unsupportedKey, rubricGroupKey = null }: ServerCandidateListArgs): ServerCandidateList {
+  /** The last full Rubric group per key (memory only, this page's life); a Retry or Refresh lets go. */
+  const groups = useRef(new Map<string, ServerRubricGroup>());
   // A query the server cannot filter is the legacy list's (the page reads `useUnsupportedListQuery`).
   const enabled = on && !isUnsupportedListQuery(unsupportedKey);
   const [pageNonce, setPageNonce] = useState(0);
@@ -208,7 +218,20 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     // A failure stays on screen until a read succeeds: the notice is not taken down and put back (and
     // so announced again) on every keystroke while the counts keep failing.
     setFacets((current) => ({ ...current, loading: true }));
-    fetchCandidateFacets(new URLSearchParams(filterQuery), signal)
+    const groupKey = rubricGroupKey;
+    const held = groupKey !== null ? groups.current.get(groupKey) : undefined;
+    (async () => {
+      let answer = await fetchCandidateFacets(new URLSearchParams(filterQuery), signal, { skipGroup: held !== undefined });
+      if (answer.rubric && !isFullRubricGroup(answer.rubric)) {
+        // Not counted this time: the group held for this job, never a blank one; none held (another
+        // page's group was let go), so asked once in full.
+        answer = held
+          ? { ...answer, rubric: held }
+          : await fetchCandidateFacets(new URLSearchParams(filterQuery), signal);
+      }
+      if (groupKey !== null && isFullRubricGroup(answer.rubric)) groups.current.set(groupKey, answer.rubric);
+      return answer;
+    })()
       .then((answer) => {
         if (signal.aborted) return;
         setFacets({ answer, answerKey: key, loading: false, error: null });
@@ -221,7 +244,7 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
       });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, facetsKey, facetsNonce]);
+  }, [enabled, facetsKey, facetsNonce, rubricGroupKey]);
 
   // ── Counts a few seconds behind: ask once more after 2 s ───────────
   const pageCurrent = page.answerKey === pageKey ? page.answer : null;
@@ -247,8 +270,12 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     !enabled || pending <= 0 ? 'none' : retriedFor === pendingKey ? 'behind' : 'updating';
 
   const reloadPage = useCallback(() => setPageNonce((n) => n + 1), []);
-  const reloadFacets = useCallback(() => setFacetsNonce((n) => n + 1), []);
+  const reloadFacets = useCallback(() => {
+    groups.current.clear();
+    setFacetsNonce((n) => n + 1);
+  }, []);
   const reload = useCallback(() => {
+    groups.current.clear();
     setPageNonce((n) => n + 1);
     setFacetsNonce((n) => n + 1);
   }, []);

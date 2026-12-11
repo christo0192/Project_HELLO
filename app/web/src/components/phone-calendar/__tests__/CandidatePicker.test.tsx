@@ -121,4 +121,20 @@ describe('CandidatePicker', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(pick).toHaveBeenCalledTimes(2));
   });
+
+  it('words the status line as the legacy panel does, "(dialed N)" included', async () => {
+    pick.mockResolvedValue([
+      { id: 'c3', name: 'Made Up Three', role_id: null, status_key: 'queued', status: 'queued', phone_state: 'awaiting_retry', phone_state_reason: null, dial_count: 2 },
+      { id: 'c4', name: 'Made Up Four', role_id: null, status_key: 'screened' },
+    ]);
+    const { candidateDisplayStatus } = await import('../../talent/status');
+    const user = userEvent.setup();
+    render(<Host />);
+    await user.type(screen.getByRole('combobox', { name: 'Candidate' }), 'made');
+    const three = await screen.findByRole('option', { name: /Made Up Three/ });
+    const expected = candidateDisplayStatus({ status: 'queued', phone_state: 'awaiting_retry', phone_state_reason: null, dial_count: 2 }).label;
+    expect(expected).toContain('dialed 2');
+    expect(three).toHaveTextContent(expected);
+    expect(screen.getByRole('option', { name: /Made Up Four/ })).toHaveTextContent('Screened');
+  });
 });

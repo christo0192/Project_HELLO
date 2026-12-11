@@ -171,8 +171,11 @@ import {
   listQueryForState,
   serverFilterParams,
   useServerCandidateListMode,
+  isFullRubricGroup,
+  useServerRubricCapability,
   useUnsupportedListQuery,
 } from "../lib/candidate-list-server";
+import { offeredServerRubricMetrics, serverRubricCounts } from "../components/talent/rubricServer";
 import { useServerCandidateList } from "../lib/useServerCandidateList";
 
 /**
@@ -600,14 +603,21 @@ export function CandidatesPage() {
   }, []);
 
   /**
-   * THE RUBRIC FILTER IN SERVER MODE. The server cannot apply a rubric rating (it answers 422 for
-   * `rubric`), and the Filters panel's rubric counts are counted over the loaded rows. So a query with
-   * rubric ticks, or one whose chosen job's agent HAS a rubric (its counts and ticks need the rows' own
-   * ratings), is shown from the legacy list, exactly as on main; any other query from the server. Known
-   * from the URL and the jobs read before anything is asked, so no 422 round trip is spent on it.
+   * THE RUBRIC FILTER IN SERVER MODE (S11b). The server applies the rubric ticks and counts the Rubric
+   * group (`/facets` `rubric`), so a rubric view (ticks, or a chosen job whose agent has a rubric) stays
+   * on the server. It is the legacy list's only when the server cannot answer it:
+   *   - an API that does not count ratings yet (its counts answer has no `rubric` field: the capability,
+   *     decided from the first counts answer and again after each /api/me read), or one that refuses
+   *     `rubric` (422, the per-query store below);
+   *   - the counts read failed for this rubric view (the group cannot be drawn from the rows' read):
+   *     the legacy list for that query, whose own ratings read then decides "unavailable".
    */
+  const serverRubric = useServerRubricCapability();
   const urlRubricJob = filters.jobId !== null ? jobs.find((job) => job.id === filters.jobId) : undefined;
-  const rubricNeedsLegacy = (filters.rubric?.length ?? 0) > 0 || (urlRubricJob?.rubric_metrics?.length ?? 0) > 0;
+  const rubricView = (filters.rubric?.length ?? 0) > 0 || (urlRubricJob?.rubric_metrics?.length ?? 0) > 0;
+  /** The rubric view whose counts read failed (that query only: the next one asks the server again). */
+  const [rubricCountsFailedFor, setRubricCountsFailedFor] = useState<string | null>(null);
+  const rubricNeedsLegacy = rubricView && (serverRubric === "no" || rubricCountsFailedFor === filterKey);
   /** This query's mode: the server list, unless it cannot answer this query (422, or a rubric view). */
   const serverMode = serverSession && !serverUnsupported && !rubricNeedsLegacy;
 
@@ -834,17 +844,30 @@ export function CandidatesPage() {
    */
   const serverUserKey = useAuthUserId();
   const serverFilterQuery = serverFilterParams({ ...filters, jobId }).toString();
+  // The Rubric group's key: its counts depend only on the scope, role, job and job state (S11b).
+  const appliedRubricJob = jobId !== null ? jobs.find((job) => job.id === jobId) : undefined;
+  const rubricGroupKey =
+    appliedRubricJob && (appliedRubricJob.rubric_metrics?.length ?? 0) > 0
+      ? `${serverUserKey ?? ""}|${filters.roleId ?? ""}|${jobId}|${filters.jobState ?? ""}`
+      : null;
   const server = useServerCandidateList({
     enabled: serverSession && !rubricNeedsLegacy && !awaitingJobs,
     filterQuery: serverFilterQuery,
     view,
     userKey: serverUserKey,
     unsupportedKey: filterKey,
+    rubricGroupKey,
   });
   const sf = serverMode ? server.facets.answer : null;
   const sp = serverMode ? server.page.answer : null;
   /** The counts for the URL as it is now (not the last one's), for what is announced. */
   const sfCurrent = sf && server.facets.answerKey === server.facetsKey ? sf : null;
+  // S11b: a rubric view whose counts read failed is shown from the legacy list (that query only), so
+  // the Rubric group is never drawn without counts while the rows are narrowed by its ticks.
+  const rubricCountsFailed = serverMode && rubricView && server.facets.error !== null && !server.facets.loading;
+  useEffect(() => {
+    if (rubricCountsFailed) setRubricCountsFailedFor(filterKey);
+  }, [rubricCountsFailed, filterKey]);
   /**
    * Server mode's "no candidates at all" (legacy: the role's load came back empty): nothing in the
    * caller's scope for this role (`job_state.all` counts owner, role and job, before Active / Paused).
@@ -887,16 +910,30 @@ export function CandidatesPage() {
    * alone, no rubric filter applies, and the panel and the chips area say so: a filter the user set is
    * never dropped while the list quietly widens.
    */
-  const rubricRowsPresent = rawCandidates !== null && rowsCarryRubric(rawCandidates);
+  // Server mode (S11b): the ratings are "present" when the counts answer carries the `rubric` field
+  // (null with no job or a job without a rubric); the group's counts come from it (rubricServer.ts).
+  const serverRubricRaw = serverMode ? sf?.rubric : undefined;
+  // Only a counted group is drawn (a `skipped` one never reaches here: the reads keep the last full one).
+  const serverRubricGroup =
+    serverRubricRaw === null ? null : isFullRubricGroup(serverRubricRaw) ? serverRubricRaw : undefined;
+  const rubricRowsPresent = serverMode
+    ? sf !== null && sf.rubric !== undefined
+    : rawCandidates !== null && rowsCarryRubric(rawCandidates);
   const rubricJobsPresent = jobsLoaded && jobs.every((job) => Array.isArray(job.rubric_metrics));
   const rubricDataPresent = jobMode && rubricRowsPresent && rubricJobsPresent;
-  const rubricSettled = jobMode && jobsSettled && rawCandidates !== null && candidates !== null;
+  const rubricSettled = serverMode
+    ? jobMode && jobsSettled && sf !== null
+    : jobMode && jobsSettled && rawCandidates !== null && candidates !== null;
   const rubricUnavailable = rubricSettled && !rubricDataPresent;
   const rubricJob = rubricDataPresent && selectedJob ? jobs.find((job) => job.id === selectedJob.id) : undefined;
   const rubricRoleId = rubricJob?.role_id && (rubricJob.rubric_metrics?.length ?? 0) > 0 ? rubricJob.role_id : null;
   const rubricMetrics = useMemo(
-    () => (rubricRoleId && rubricJob?.rubric_metrics ? offeredRubricMetrics(rubricJob.rubric_metrics, candidates ?? [], rubricRoleId) : []),
-    [rubricRoleId, rubricJob, candidates],
+    () => {
+      if (!rubricRoleId || !rubricJob?.rubric_metrics) return [];
+      if (serverMode) return serverRubricGroup ? offeredServerRubricMetrics(rubricJob.rubric_metrics, serverRubricGroup) : [];
+      return offeredRubricMetrics(rubricJob.rubric_metrics, candidates ?? [], rubricRoleId);
+    },
+    [rubricRoleId, rubricJob, candidates, serverMode, serverRubricGroup],
   );
   /** Current definitions of EVERY metric of the job's agent (retired ones: their newest version's). */
   const rubricScope = useMemo(
@@ -1322,9 +1359,9 @@ export function CandidatesPage() {
 
   /** The Rubric group (0183): counts over the same loaded set as every other count in the panel. */
   const rubricGroup = useMemo<RubricGroupProps | null>(() => {
-    // Server mode never has a job whose agent has a rubric (that view is the legacy list's): only the
-    // group's lines, from the jobs read.
-    if (serverMode) {
+    // Server mode, an API without rubric counts (or before the counts answer): only the group's lines,
+    // from the jobs read, as in S11 (a rubric view on such an API is the legacy list's).
+    if (serverMode && serverRubricGroup === undefined) {
       if (!jobMode || !jobsSettled) return null;
       if (!rubricJobsPresent) return { kind: "note", note: "unavailable" };
       return { kind: "note", note: selectedJob ? "no_rubric" : "no_job" };
@@ -1336,7 +1373,10 @@ export function CandidatesPage() {
     const role = roleById.get(rubricRoleId);
     const agent = role?.agent_name?.trim() || role?.title?.trim() || selectedJob.label;
     const keys = rubricMetrics.map((m) => m.key);
-    const counts = rubricLevelCounts(candidates ?? [], keys, rubricScope);
+    // Server mode: the same numbers, counted by the server over the same scope.
+    const counts = serverMode && serverRubricGroup
+      ? serverRubricCounts(serverRubricGroup, keys)
+      : rubricLevelCounts(candidates ?? [], keys, rubricScope);
     return {
       kind: "metrics",
       agent,
@@ -1347,11 +1387,11 @@ export function CandidatesPage() {
         counts: counts.get(m.key) ?? [0, 0, 0, 0],
         selected: rubric.find((c) => c.key === m.key)?.levels ?? [],
       })),
-      scoredTotal: rubricScoredCount(candidates ?? [], rubricRoleId),
-      earlierTotal: earlierDefinitionCount(candidates ?? [], keys, rubricScope),
+      scoredTotal: serverMode && serverRubricGroup ? serverRubricGroup.rated_total : rubricScoredCount(candidates ?? [], rubricRoleId),
+      earlierTotal: serverMode && serverRubricGroup ? serverRubricGroup.earlier_version : earlierDefinitionCount(candidates ?? [], keys, rubricScope),
       onToggle: toggleRubric,
     };
-  }, [jobMode, rubricSettled, rubricUnavailable, selectedJob, rubricRoleId, rubricScope, roleById, rubricMetrics, candidates, rubric, toggleRubric, serverMode, jobsSettled, rubricJobsPresent]);
+  }, [jobMode, rubricSettled, rubricUnavailable, selectedJob, rubricRoleId, rubricScope, roleById, rubricMetrics, candidates, rubric, toggleRubric, serverMode, jobsSettled, rubricJobsPresent, serverRubricGroup]);
 
   // The facet is only meaningful where the signal exists. A deep link keeps
   // it visible so its own toggles stay reachable and removable.

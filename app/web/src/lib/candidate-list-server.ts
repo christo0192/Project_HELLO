@@ -71,6 +71,9 @@ function subscribeFallback(listener: () => void): () => void {
 export function resetServerListForTests(): void {
   fellBack = false;
   boundUser = undefined;
+  boundMe = undefined;
+  rubricCapability = 'unknown';
+  groupFlagRefused = false;
   anchorStore.clear();
   unsupportedQueries.clear();
   unsupportedVersion += 1;
@@ -90,12 +93,21 @@ export function serverListOn(me: { serverCandidateList?: unknown } | null | unde
 export function useServerCandidateListMode(): boolean {
   const me = useAuthMe();
   forgetOnUserChange(me?.userId ?? null);
+  // A new /api/me answer (a quiet re-check after a deploy, a change of user) decides the rubric
+  // capability again from the next counts answer. No listener is told: this render reads it anyway.
+  if (me !== boundMe) {
+    boundMe = me;
+    rubricCapability = 'unknown';
+    groupFlagRefused = false;
+  }
   const backed = useSyncExternalStore(subscribeFallback, serverListFellBack, serverListFellBack);
   return me?.serverCandidateList === true && !backed;
 }
 
 /** The user the tab's memory (fallback flag, 422 store, anchors) was built for. */
 let boundUser: string | null | undefined;
+/** The /api/me answer the rubric capability was decided under. */
+let boundMe: unknown;
 
 /**
  * A different signed-in user starts from nothing: the fallback flag, the queries the server refused
@@ -359,6 +371,34 @@ export interface CandidateFacetsAnswer {
   search_capped: boolean;
   facts_as_of: string | null;
   pending_refresh: number;
+  /**
+   * The Rubric group (0194): null with no job applied or a job whose agent has no rubric; ABSENT
+   * (undefined) from an API that does not count ratings yet, which means "rubric views are the legacy
+   * list's" (see `rubricCapability`).
+   */
+  rubric?: ServerRubricGroup | ServerRubricSkipped | null;
+}
+
+/** The group not counted this time (`rubric_group=0`): the caller keeps the last full one for the job. */
+export interface ServerRubricSkipped {
+  role_id: string;
+  skipped: true;
+}
+
+/** A full group (counted), as opposed to null, absent or skipped. */
+export function isFullRubricGroup(value: unknown): value is ServerRubricGroup {
+  return isRecord(value) && typeof value.role_id === 'string' && value.skipped !== true && Array.isArray(value.metrics);
+}
+
+/** The facets' Rubric group as the server counts it (over owner, role, job and job state only). */
+export interface ServerRubricGroup {
+  role_id: string;
+  /** "Of N with a rubric on this job." */
+  rated_total: number;
+  /** "M rated on an earlier version of this rubric are not counted." */
+  earlier_version: number;
+  /** Every metric of the agent, in the jobs answer's order: counts per level (Poor .. Excellent). */
+  metrics: Array<{ key: string; counts: [number, number, number, number] }>;
 }
 
 export interface CandidateReviewNextAnswer {
@@ -375,6 +415,11 @@ export interface CandidatePickRow {
   name: string | null;
   role_id: string | null;
   status_key: string | null;
+  /** What the legacy panel's status line reads (candidateDisplayStatus); absent from an older API. */
+  status?: string | null;
+  phone_state?: string | null;
+  phone_state_reason?: string | null;
+  dial_count?: number | null;
 }
 
 export interface DashboardSummaryAnswer {
@@ -446,6 +491,54 @@ export function readPageAnswer(raw: unknown): CandidatePageAnswer {
   };
 }
 
+function rubricGroupOf(value: unknown): ServerRubricGroup | ServerRubricSkipped | null {
+  if (!isRecord(value) || typeof value.role_id !== 'string') return null;
+  if (value.skipped === true) return { role_id: value.role_id, skipped: true };
+  return {
+    role_id: value.role_id,
+    rated_total: num(value.rated_total),
+    earlier_version: num(value.earlier_version),
+    metrics: (Array.isArray(value.metrics) ? value.metrics : [])
+      .filter((m): m is Json => isRecord(m) && typeof m.key === 'string')
+      .map((m) => {
+        const c = Array.isArray(m.counts) ? m.counts : [];
+        return { key: m.key as string, counts: [num(c[0]), num(c[1]), num(c[2]), num(c[3])] as [number, number, number, number] };
+      }),
+  };
+}
+
+/* ── Can the server answer rubric views? ──────────────────────────────── */
+
+/**
+ * Decided once per session from the first counts answer (does it carry the `rubric` field?), and
+ * decided again after each new `/api/me` answer (a deploy may have finished). 'no' means an API that
+ * does not count ratings yet: rubric views are then shown from the legacy list, as before.
+ */
+let rubricCapability: 'unknown' | 'yes' | 'no' = 'unknown';
+const rubricListeners = new Set<() => void>();
+
+function setRubricCapability(next: 'unknown' | 'yes' | 'no'): void {
+  if (rubricCapability === next) return;
+  rubricCapability = next;
+  for (const listener of [...rubricListeners]) listener();
+}
+
+export function serverRubricCapability(): 'unknown' | 'yes' | 'no' {
+  return rubricCapability;
+}
+
+/** The capability as a page reads it (re-renders when the first counts answer decides it). */
+export function useServerRubricCapability(): 'unknown' | 'yes' | 'no' {
+  return useSyncExternalStore(
+    (listener) => {
+      rubricListeners.add(listener);
+      return () => rubricListeners.delete(listener);
+    },
+    serverRubricCapability,
+    serverRubricCapability,
+  );
+}
+
 export function readFacetsAnswer(raw: unknown): CandidateFacetsAnswer {
   if (!isRecord(raw)) throw new ServerListMalformed('facets');
   const jobs = isRecord(raw.job_state) ? raw.job_state : {};
@@ -468,6 +561,7 @@ export function readFacetsAnswer(raw: unknown): CandidateFacetsAnswer {
     search_capped: raw.search_capped === true,
     facts_as_of: str(raw.facts_as_of),
     pending_refresh: num(raw.pending_refresh),
+    ...('rubric' in raw ? { rubric: rubricGroupOf(raw.rubric) } : {}),
   };
 }
 
@@ -500,7 +594,18 @@ export function readPickAnswer(raw: unknown): CandidatePickRow[] {
   if (!isRecord(raw) || !Array.isArray(raw.candidates)) throw new ServerListMalformed('pick');
   return raw.candidates
     .filter((row): row is Json => isRecord(row) && typeof row.id === 'string')
-    .map((row) => ({ id: row.id as string, name: str(row.name), role_id: str(row.role_id), status_key: str(row.status_key) }));
+    .map((row) => ({
+      id: row.id as string,
+      name: str(row.name),
+      role_id: str(row.role_id),
+      status_key: str(row.status_key),
+      ...('status' in row ? { status: str(row.status) } : {}),
+      ...('phone_state' in row ? { phone_state: str(row.phone_state) } : {}),
+      ...('phone_state_reason' in row ? { phone_state_reason: str(row.phone_state_reason) } : {}),
+      ...('dial_count' in row
+        ? { dial_count: typeof row.dial_count === 'number' && Number.isInteger(row.dial_count) && row.dial_count >= 0 ? row.dial_count : null }
+        : {}),
+    }));
 }
 
 export function readDashboardSummary(raw: unknown): DashboardSummaryAnswer {
@@ -541,10 +646,39 @@ export async function fetchCandidatePage(
 }
 
 /** Every count the Candidates page shows, for these filters. */
-export async function fetchCandidateFacets(params: URLSearchParams, signal?: AbortSignal): Promise<CandidateFacetsAnswer> {
+/**
+ * An API that does not know `rubric_group` yet refuses it as an unknown key (422). Then it is not sent
+ * again this session (reset with the rest after a new /api/me answer), and the read is asked again
+ * without it: that API counts the group every time, which is correct, only slower.
+ */
+let groupFlagRefused = false;
+
+/**
+ * Every count the Candidates page shows, for these filters. `skipGroup`: the caller already holds this
+ * job's Rubric group (its counts depend only on the scope, role, job and job state), so the server is
+ * told not to count it again (`rubric_group=0`; the answer then says `skipped`).
+ */
+export async function fetchCandidateFacets(
+  params: URLSearchParams,
+  signal?: AbortSignal,
+  { skipGroup = false }: { skipGroup?: boolean } = {},
+): Promise<CandidateFacetsAnswer> {
   const query = new URLSearchParams(params);
   for (const key of LIST_VIEW_KEYS) query.delete(key);
-  return readFacetsAnswer(await read<unknown>('/api/candidates/facets', query, signal));
+  const flagged = skipGroup && !groupFlagRefused;
+  if (flagged) query.set('rubric_group', '0');
+  let raw: unknown;
+  try {
+    raw = await read<unknown>('/api/candidates/facets', query, signal);
+  } catch (error) {
+    if (!(flagged && error instanceof ServerListUnsupported)) throw error;
+    groupFlagRefused = true;
+    query.delete('rubric_group');
+    raw = await read<unknown>('/api/candidates/facets', query, signal);
+  }
+  const answer = readFacetsAnswer(raw);
+  if (rubricCapability === 'unknown') setRubricCapability(answer.rubric === undefined ? 'no' : 'yes');
+  return answer;
 }
 
 /** "Next not reviewed" after `currentId` in the list a query names (sanitized). */
