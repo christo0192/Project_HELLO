@@ -152,6 +152,9 @@ describe('0138 shape', () => {
       // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
       // it touches nothing this test pins.
       '0173_r1_integrity_data.sql',
+      // 0182_staff_access_check.sql (M045 S7) adds one read-only access function over the allowlist,
+      // the memberships and the auth login and session; it touches nothing this test pins.
+      '0182_staff_access_check.sql',
     ]);
   });
 
