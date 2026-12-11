@@ -1112,7 +1112,7 @@ describe('POST /api/livekit/:sessionId/recording (hardened upload)', () => {
     expect(res.status).toBe(200);
   });
 
-  // ── HELLO allowlist gate on the recruiter upload path (0016) ─────
+  // ── HIKU allowlist gate on the recruiter upload path (0016) ─────
   // Regression: the in-route recruiter auth now uses the SAME shared
   // resolveFullAuth seam as the global middleware — a valid old JWT and an
   // active membership row are NOT enough; the allowlist resolver must pass.

@@ -109,7 +109,7 @@ describe('previewScorecardBinding', () => {
   });
 
   // M029: the Overall Recommendation's option values and labels, so an admin
-  // can confirm from HELLO what "1".."4" say on the live form (D8).
+  // can confirm from HIKU what "1".."4" say on the live form (D8).
   it('carries the overall field’s option values and labels, in form order, and nothing else', () => {
     const labelled = [
       { value: '1', label: '1 - Strong No' }, { value: '2', label: '2 - No' },

@@ -108,7 +108,7 @@ describe('0141 the nudge', () => {
     expect(lookup).toBeGreaterThan(-1);
     expect(notImported).toBeGreaterThan(lookup);
     // The coverage rule only for a link that exists: the common case (an
-    // application HELLO never imported) costs one index probe.
+    // application HIKU never imported) costs one index probe.
     expect(coverage).toBeGreaterThan(notImported);
     expect(notCovered).toBeGreaterThan(coverage);
     expect(write).toBeGreaterThan(notCovered);

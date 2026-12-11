@@ -439,7 +439,7 @@ describe('the refresh', () => {
   });
 });
 
-// ── HELLO's side: the service-role store ────────────────────────────────────
+// ── HIKU's side: the service-role store ────────────────────────────────────
 
 type Ops = Array<[string, unknown[]]>;
 

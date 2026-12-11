@@ -27,12 +27,12 @@ describe('SkipLink', () => {
 });
 
 describe('Brand', () => {
-  it('renders the IK logo on a neutral plate with the HELLO wordmark', () => {
+  it('renders the IK logo on a neutral plate with the HIKU wordmark', () => {
     render(<Brand />);
     const img = document.querySelector('img[src="/ik-logo.png"]');
     expect(img).toBeInTheDocument();
     expect(img?.getAttribute('class')).not.toMatch(/invert/i);
-    expect(screen.getByText('HELLO')).toBeInTheDocument();
+    expect(screen.getByText('HIKU')).toBeInTheDocument();
     expect(screen.getByText('Recruiting workspace')).toBeInTheDocument();
   });
 

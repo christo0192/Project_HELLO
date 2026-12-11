@@ -5,7 +5,7 @@
  * types; never an application, candidate, job, plan, stage or actor id, and
  * never a name or title. One audit row per request, counts only.
  *
- * Zero network: the Ashby reader and HELLO's target source are injected.
+ * Zero network: the Ashby reader and HIKU's target source are injected.
  */
 import { describe, it, expect, vi } from 'vitest';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -278,7 +278,7 @@ describe('GET /access-check — audit and failures', () => {
     expect(source.readTargets).not.toHaveBeenCalled();
   });
 
-  it('answers 500 when HELLO\'s own tables cannot be read, and calls Ashby for nothing', async () => {
+  it('answers 500 when HIKU\'s own tables cannot be read, and calls Ashby for nothing', async () => {
     const reader = fakeReader();
     const source = { readTargets: vi.fn(async () => { throw new Error('ashby_access_check_mappings_error: secret detail'); }) };
     await withAudits(async (entries) => {

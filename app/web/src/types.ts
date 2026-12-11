@@ -172,7 +172,7 @@ export interface CandidateAshbyJob {
   /** The job's saved name, trimmed; null when the mapping has none. */
   name: string | null;
   status: 'enabled' | 'paused' | 'drift';
-  /** The HELLO role the job screens for; null for an AI Interview mapping. */
+  /** The HIKU role the job screens for; null for an AI Interview mapping. */
   role_id: string | null;
   /**
    * Rubric filter (0183): the metrics the job's agent rates, the active scorecard's first in display
@@ -257,7 +257,7 @@ export interface Role {
   interview_kind?: string | null;
 }
 
-/** Where an Ask Hello job currently is. */
+/** Where an Ask Hiku job currently is. */
 export type RoleDraftProgress =
   | { phase: 'drafting'; attempt: number; maxAttempts: number }
   | { phase: 'checking'; attempt: number; maxAttempts: number }
@@ -265,7 +265,7 @@ export type RoleDraftProgress =
   | { phase: 'rereading'; attempt: number; maxAttempts: number };
 
 /**
- * An Ask Hello job.
+ * An Ask Hiku job.
  *
  * A JOB, not a request: drafting runs v4-pro up to three times at 133-206s a
  * call, so the work outlives the HTTP call that starts it and a refresh picks
@@ -890,14 +890,14 @@ export interface ScorecardMetricUpdateInput {
   rubric?: ScorecardRubric;
 }
 
-/** Ask Hello on the Add-a-metric form: what the admin has typed so far. */
+/** Ask Hiku on the Add-a-metric form: what the admin has typed so far. */
 export interface ScorecardMetricDraftInput {
   name: string;
   description: string | null;
 }
 
 /**
- * Ask Hello's draft (POST /api/scorecards/metrics/draft). Already checked
+ * Ask Hiku's draft (POST /api/scorecards/metrics/draft). Already checked
  * server-side against the create bounds; nothing is saved until the admin
  * presses Create.
  */
@@ -1773,7 +1773,7 @@ export interface ConsentWithdrawResponse {
   updated_at: string;
 }
 
-// ── HELLO access allowlist (0016): normalized-email access gate ────────
+// ── HIKU access allowlist (0016): normalized-email access gate ────────
 // Lane 2 backend contract (GET/POST /api/admin/allowlist,
 // PATCH /api/admin/allowlist/:id). Emails are the admin management
 // surface only — they never appear in audit metadata or non-admin

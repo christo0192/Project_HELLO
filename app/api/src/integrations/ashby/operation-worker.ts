@@ -352,7 +352,7 @@ export async function runClaimedAshbyOperation(
           emit('blocked', 'form_definition_mismatch');
           return { claimed: true, operationType: claim.operationType, committed: false, staleLease: r === 'not_owned', code: 'form_definition_mismatch' };
         }
-        // M029 D10: HELLO writes the verdict as the option value "1".."4". If
+        // M029 D10: HIKU writes the verdict as the option value "1".."4". If
         // the live Overall Recommendation does not offer exactly those, the
         // value would be rejected or mean something else on a card that cannot
         // be retracted. Checked on an UNCACHED read (above), so it is

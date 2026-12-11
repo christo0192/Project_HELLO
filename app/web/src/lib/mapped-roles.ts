@@ -139,7 +139,7 @@ export function shouldResetRoleFilter(
 
 // ── The Ashby job filter (Candidates page, owner request 2026-12-07) ─────────
 //
-// One HELLO role can be mapped to several Ashby jobs (an India job and a US
+// One HIKU role can be mapped to several Ashby jobs (an India job and a US
 // job on one role), so a role filter cannot tell them apart. The Candidates
 // dropdown lists the Ashby JOBS instead, by the name saved on each mapping
 // (`GET /api/candidates/ashby-jobs`), and filters the loaded rows on their own
@@ -162,7 +162,7 @@ export interface JobFilterOption {
   id: string;
   /** What the option reads; unique among the options. */
   label: string;
-  /** The job's HELLO role, if any (narrows the Pipeline-by-role panel). */
+  /** The job's HIKU role, if any (narrows the Pipeline-by-role panel). */
   roleId: string | null;
 }
 

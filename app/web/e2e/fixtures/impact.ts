@@ -106,7 +106,7 @@ function seeded(seed: number): () => number {
 }
 
 interface Application {
-  /** Null for a stuck import: HELLO imported the application but it never became a candidate. */
+  /** Null for a stuck import: HIKU imported the application but it never became a candidate. */
   candidateId: string | null;
   name: string | null;
   /** The candidate's owner is the viewer, so an interviewer viewer can open it (`listScope: 'own'`). */
@@ -294,7 +294,7 @@ function build(): Application[] {
     days: { entry_to_first_call: 0.2, entry_to_verdict: 0.4, verdict_to_decision: 3, christy_to_r1: 12 },
   };
 
-  // A stuck import (plan section 4): the newest application Christy never called stands for one HELLO
+  // A stuck import (plan section 4): the newest application Christy never called stands for one HIKU
   // imported that never became a candidate, so it has no candidate record and no name. It still came
   // in, so its lists must still show it. Only its two ids change: every count stays as it was.
   const stuck = apps.filter((a) => !a.called).sort((x, y) => y.enteredMs - x.enteredMs)[0]!;

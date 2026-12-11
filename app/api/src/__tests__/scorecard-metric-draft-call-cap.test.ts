@@ -1,5 +1,5 @@
 /**
- * Ask Hello on the Scorebar — the PROVIDER-CALL cap: at most two calls per
+ * Ask Hiku on the Scorebar — the PROVIDER-CALL cap: at most two calls per
  * press, worst case.
  *
  * WHY THIS FILE EXISTS. The generator used to run each of its two attempts

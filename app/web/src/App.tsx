@@ -1,5 +1,5 @@
 /**
- * HELLO application routes (integration lane).
+ * HIKU application routes (integration lane).
  *
  * - Lazy route chunks: Dashboard, Candidate detail, Session detail and
  *   Mission Control are `React.lazy` so ECharts/motion-heavy code is split

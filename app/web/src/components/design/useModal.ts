@@ -28,7 +28,7 @@
  *     Escape for itself (an open listbox) listens on WINDOW capture and stops
  *     propagation, so it runs first and closes only itself.
  *   - A module-level STACK of open modals, because modals NEST: the Scorebar
- *     is a `SlideOver`, and Ask Hello's "Replace what you've written?" is a
+ *     is a `SlideOver`, and Ask Hiku's "Replace what you've written?" is a
  *     `Dialog` opened on top of it. Every open modal has its own document
  *     listener, and `stopPropagation` cannot silence a sibling listener on
  *     the same node — so without the stack one Escape closed BOTH (unmounting

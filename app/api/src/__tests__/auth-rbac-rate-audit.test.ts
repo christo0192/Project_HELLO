@@ -947,7 +947,7 @@ describe('role-based access matrix', () => {
 });
 
 // ===================================================================
-//  HELLO ACCESS GATE (0016) — normalized company email allowlist
+//  HIKU ACCESS GATE (0016) — normalized company email allowlist
 // ===================================================================
 
 describe('normalizeEmailForAccess — strict ASCII company-email gate', () => {
@@ -1090,7 +1090,7 @@ describe('defaultAccessResolver — live per-request allowlist RPC gate', () => 
   });
 });
 
-describe('HELLO access gate — middleware enforces allowlist on every request', () => {
+describe('HIKU access gate — middleware enforces allowlist on every request', () => {
   async function createGateApp(resolveAccess: import('../lib/auth.js').AccessResolver) {
     const authMod = await import('../lib/auth.js');
     const rbacMod = await import('../lib/rbac.js');
@@ -1178,7 +1178,7 @@ describe('HELLO access gate — middleware enforces allowlist on every request',
 
 
 // ===================================================================
-//  ASK HELLO: THE SIX-CALL ENDPOINT NEEDS ITS OWN BUCKET
+//  ASK HIKU: THE SIX-CALL ENDPOINT NEEDS ITS OWN BUCKET
 // ===================================================================
 
 describe('POST /api/roles/draft is rate limited apart from the rest of /api/roles', () => {
@@ -1260,7 +1260,7 @@ describe('POST /api/roles/draft is rate limited apart from the rest of /api/role
     expect(res.headers['x-ratelimit-limit']).toBe('20');
   });
 
-  it('SCOREBAR ASK HELLO HAS THE STRICT BUCKET too, and only on its POST', async () => {
+  it('SCOREBAR ASK HIKU HAS THE STRICT BUCKET too, and only on its POST', async () => {
     // The same hole as Rephrase: without its own `app.post(...)` registration
     // the model-invoking metric draft silently falls back to the loose
     // `/api/scorecards` bucket. A blank name keeps this from ever reaching the

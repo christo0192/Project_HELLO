@@ -1,5 +1,5 @@
 /**
- * ReviewCallStrip: the call drawn to scale, the one thing on Review that only HELLO has.
+ * ReviewCallStrip: the call drawn to scale, the one thing on Review that only HIKU has.
  *
  * 24px tall. The candidate's turns stand full height in the voice mark, the interviewer's a third of
  * that in `--ai`, the consent gate is hatched, a line drop runs on a dotted baseline, and every

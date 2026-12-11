@@ -1,5 +1,5 @@
 /**
- * Ask Hello drafting, as a JOB rather than a ten-minute HTTP call.
+ * Ask Hiku drafting, as a JOB rather than a ten-minute HTTP call.
  *
  * WHY. Drafting runs v4-pro up to three times at 133-206s a call. As a single
  * streamed response that meant: nothing survived a refresh or a closed laptop;
@@ -40,7 +40,7 @@ import {
  *
  * At the env ceiling (`DEEPSEEK_TIMEOUT_MS` is validated to at most 300000)
  * that gap is 600000 — exactly the old constant. Any overhead at all pushed a
- * HEALTHY job past it, and the client was told "Hello stopped partway
+ * HEALTHY job past it, and the client was told "Hiku stopped partway
  * through" about a draft that was still running, still billing, and would
  * shortly succeed into a row nobody was reading any more.
  *
@@ -147,7 +147,7 @@ function errorCode(err: unknown): string {
 /**
  * A dropped heartbeat is not cosmetic: `readRoleDraft` reads its absence as a
  * dead worker, so losing these quietly turns a healthy ten-minute draft into
- * "Hello stopped partway through". Logged rather than thrown, because failing
+ * "Hiku stopped partway through". Logged rather than thrown, because failing
  * a draft over a failed DESCRIPTION of it would be the worse trade.
  */
 function onHeartbeatFailure(_id: string, err: unknown): void {
@@ -270,7 +270,7 @@ async function expireStaleRoleDraft(ownerId: string, staleBefore: string): Promi
     .update({
       status: 'failed',
       error_reason: 'abandoned',
-      error_message: 'Hello stopped partway through. Try again.',
+      error_message: 'Hiku stopped partway through. Try again.',
       phase: null,
       updated_at: new Date().toISOString(),
     })
@@ -332,7 +332,7 @@ export async function startRoleDraft(
   //
   // Returning any live job regardless of what it was drafting put someone
   // else's subject into this form: start "Sales Advisor", close the tab, open
-  // the form again, type "Data Engineer", press Ask Hello — and eight minutes
+  // the form again, type "Data Engineer", press Ask Hiku — and eight minutes
   // later a Sales Advisor JD, skills and six Sales Advisor questions land in a
   // form whose Job role says Data Engineer. On a fresh form there is nothing
   // to overwrite, so the confirm never fires and only an info notice mentions
@@ -375,7 +375,7 @@ export async function startRoleDraft(
     }
     // NO ROW AT ALL is the third case, and it used to fall through to a 500.
     // The conflicting job settled between the insert and this read — two tabs
-    // press Ask Hello, the first wins, and its draft fails on a provider 502
+    // press Ask Hiku, the first wins, and its draft fails on a provider 502
     // before the second tab's read lands. Retrying is simply correct: the
     // constraint that refused is no longer being violated.
     if (row) {
@@ -441,7 +441,7 @@ async function runDraft(id: string, jobRole: string, deps: RoleDraftRunnerDeps):
         // Best-effort for the DRAFT, load-bearing for the READER: this write
         // is also the heartbeat, and a job whose heartbeat stops is reported
         // as `abandoned`. Losing these silently turns a healthy ten-minute
-        // draft into "Hello stopped partway through".
+        // draft into "Hiku stopped partway through".
         //
         // FENCED on `status = 'running'` because two PostgREST requests have
         // no ordering guarantee: without it, a late `checking` write can land
@@ -551,7 +551,7 @@ async function runDraft(id: string, jobRole: string, deps: RoleDraftRunnerDeps):
         error_reason: isDraftError ? err.reason : 'provider_unavailable',
         error_message: isDraftError
           ? err.message
-          : 'Hello could not be reached. Try again in a moment.',
+          : 'Hiku could not be reached. Try again in a moment.',
         // WRITTEN HERE TOO, and the KEY IS OMITTED when there is no number.
         //
         // Without it every failed job reported `attempts: 0`, so a job that
@@ -609,7 +609,7 @@ export async function readRoleDraft(
       ...toJob(row),
       status: 'failed',
       error_reason: 'abandoned',
-      error_message: 'Hello stopped partway through. Try again.',
+      error_message: 'Hiku stopped partway through. Try again.',
     };
   }
   return toJob(row);

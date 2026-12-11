@@ -1,5 +1,5 @@
 /**
- * HELLO navigation barrel.
+ * HIKU navigation barrel.
  */
 export { SkipLink } from './SkipLink';
 export { Brand } from './Brand';

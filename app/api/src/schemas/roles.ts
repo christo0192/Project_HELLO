@@ -34,7 +34,7 @@ const screeningQuestionSchema = z
   .strict();
 
 /**
- * Ask Hello's input. Just the job title — everything else is what it produces.
+ * Ask Hiku's input. Just the job title — everything else is what it produces.
  *
  * Bounded at the same 200 as `title`, because that is what it will become.
  */

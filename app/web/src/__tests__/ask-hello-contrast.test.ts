@@ -1,5 +1,5 @@
 /**
- * The Ask Hello button's contrast and focus indicator, asserted from the CSS.
+ * The Ask Hiku button's contrast and focus indicator, asserted from the CSS.
  *
  * WHY THIS FILE EXISTS. Three accessibility defects shipped in this button in
  * three consecutive review rounds, and each was introduced while fixing the
@@ -7,7 +7,7 @@
  *
  *   1. `opacity-60` composited the whole subtree, so the white label faded
  *      with the fill: 2.82:1 for the entire ten minutes the button spends
- *      saying "Asking Hello…".
+ *      saying "Asking Hiku…".
  *   2. the focus ring used `var(--c-accent)`, which is declared only under
  *      `.candidate-scope`. The Roles page does not apply that class, so the
  *      custom property was invalid at computed-value time and Tailwind's
@@ -82,7 +82,7 @@ const BUTTON = readFileSync(
  */
 function buttonClassName(): string {
   const start = BUTTON.indexOf('data-ask-hello=""');
-  if (start < 0) throw new Error('could not find the Ask Hello button element');
+  if (start < 0) throw new Error('could not find the Ask Hiku button element');
   const open = BUTTON.indexOf('className={', start);
   if (open < 0) throw new Error('could not find the button className');
   // THROWS rather than returning -1. `slice(open, -1)` is not an error: it
@@ -212,7 +212,7 @@ const WHITE = '#ffffff';
 /** 14px semibold is not WCAG "large text", so the bar is 4.5:1, not 3:1. */
 const TEXT_BAR = 4.5;
 
-describe('Ask Hello — label contrast, from the stylesheet', () => {
+describe('Ask Hiku — label contrast, from the stylesheet', () => {
   it('reads the fills out of the CSS at all', () => {
     // Without this, a renamed class would leave every assertion below passing.
     expect(fillOf('.ask-hello')).toMatch(/^#[0-9a-f]{6}$/i);
@@ -298,7 +298,7 @@ describe('Ask Hello — label contrast, from the stylesheet', () => {
 
 });
 
-describe('Ask Hello — the focus indicator survives hover', () => {
+describe('Ask Hiku — the focus indicator survives hover', () => {
   it('the hover rule EXCLUDES the focus-visible state', () => {
     // Defect 3, pinned as itself. `.ask-hello:hover:not([aria-disabled='true'])`
     // is (0,3,0) and the Tailwind ring utility is (0,2,0), so without this the
@@ -395,7 +395,7 @@ describe('Ask Hello — the focus indicator survives hover', () => {
   });
 });
 
-describe('Ask Hello — the class list, where two of the three defects lived', () => {
+describe('Ask Hiku — the class list, where two of the three defects lived', () => {
   it('finds the button and its className at all', () => {
     // Same scaffolding rule as the CSS side: a parser that matches nothing
     // makes every assertion below pass against an empty string.
@@ -420,7 +420,7 @@ describe('Ask Hello — the class list, where two of the three defects lived', (
   it('applies NO opacity utility on the button element itself — defect 1 verbatim', () => {
     // `disabled:opacity-60` on this element faded the whole subtree, label
     // included: 2.82-3.05:1, and 2.39-2.53:1 under the sheen, for the entire
-    // ten minutes the button spends saying "Asking Hello…". The stylesheet
+    // ten minutes the button spends saying "Asking Hiku…". The stylesheet
     // guard cannot see this, because the utility never appears there.
     expect(buttonClassName()).not.toMatch(/\bopacity-\d/);
   });
@@ -511,13 +511,13 @@ describe('Ask Hello — the class list, where two of the three defects lived', (
 });
 
 /**
- * THE SCOREBAR'S ASK HELLO wears the same fill, so it carries the same three
+ * THE SCOREBAR'S ASK HIKU wears the same fill, so it carries the same three
  * risks — and this file only ever read `AskHelloButton.tsx`. The stylesheet
  * maths above covers every `.ask-hello` element; what it cannot see is a
  * utility in THIS component's class list, which is exactly where defects 1
  * and 2 lived. So the class-list guards run here too.
  */
-describe('Ask Hello — the Scorebar metric button (MetricAskHello)', () => {
+describe('Ask Hiku — the Scorebar metric button (MetricAskHello)', () => {
   const SOURCE = readFileSync(
     path.resolve(HERE, '../components/mission-control/MetricAskHello.tsx'),
     'utf8',
@@ -533,7 +533,7 @@ describe('Ask Hello — the Scorebar metric button (MetricAskHello)', () => {
    */
   function metricClassName(): string {
     const start = CODE.indexOf('data-ask-hello=""');
-    if (start < 0) throw new Error('could not find the metric Ask Hello button element');
+    if (start < 0) throw new Error('could not find the metric Ask Hiku button element');
     const open = CODE.indexOf('className={', start);
     if (open < 0) throw new Error('could not find the metric button className');
     let depth = 0;

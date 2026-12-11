@@ -946,12 +946,12 @@ describe('R1BookManagePage privacy', () => {
   });
 
   it('names the browser tab after the page (WCAG 2.4.2), and puts the old title back on leaving', async () => {
-    document.title = 'HELLO — Talent Workspace & Mission Control';
+    document.title = 'HIKU — Talent Workspace & Mission Control';
     const view = openPage(`#m=${TOKEN}`, true);
     await findView();
     expect(document.title).toBe(copy.pageTitle);
     view.unmount();
-    expect(document.title).toBe('HELLO — Talent Workspace & Mission Control');
+    expect(document.title).toBe('HIKU — Talent Workspace & Mission Control');
   });
 
   it('names the tab even when the link is no longer active', async () => {

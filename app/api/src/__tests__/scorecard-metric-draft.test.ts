@@ -1,5 +1,5 @@
 /**
- * Ask Hello on the Scorebar — `draftMetricRubric`, the generator behind
+ * Ask Hiku on the Scorebar — `draftMetricRubric`, the generator behind
  * POST /api/scorecards/metrics/draft.
  *
  * The load-bearing claims:
@@ -261,7 +261,7 @@ describe('draftMetricRubric — output that must be refused, never truncated', (
 
   it('the error carries operator-facing copy, not a log line', async () => {
     const infer = vi.fn(async () => ({}));
-    await expect(draftMetricRubric(INPUT, { infer })).rejects.toThrow(/^Hello could not draft/);
+    await expect(draftMetricRubric(INPUT, { infer })).rejects.toThrow(/^Hiku could not draft/);
   });
 });
 
@@ -289,7 +289,7 @@ describe('draftMetricRubric — no answer at all', () => {
     expect(await reason(draftMetricRubric(INPUT, { infer }))).toBe('provider_error');
   });
 
-  it('a BUG is not relabelled "Hello could not" — it propagates as itself', async () => {
+  it('a BUG is not relabelled "Hiku could not" — it propagates as itself', async () => {
     const bug = new TypeError('cannot read properties of undefined');
     const infer = vi.fn(async () => {
       throw bug;

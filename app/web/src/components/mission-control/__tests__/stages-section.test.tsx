@@ -231,7 +231,7 @@ describe('StagesSection', () => {
     renderSection();
     await table();
     await user.click(screen.getByRole('button', { name: 'Refresh from Ashby' }));
-    expect(await screen.findByText(/Ashby didn't return the stages for 1 of 3 jobs: HELLO's Ashby key is missing the Jobs read permission\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Ashby didn't return the stages for 1 of 3 jobs: HIKU's Ashby key is missing the Jobs read permission\./)).toBeInTheDocument();
     expect(screen.queryByText(/missing_permission/)).not.toBeInTheDocument();
   });
 
@@ -242,7 +242,7 @@ describe('StagesSection', () => {
     await table();
     await user.click(screen.getByRole('button', { name: 'Refresh from Ashby' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      "Couldn't refresh from Ashby. The Ashby integration is turned off, so HELLO can't read the interview plans.",
+      "Couldn't refresh from Ashby. The Ashby integration is turned off, so HIKU can't read the interview plans.",
     );
     expect(apiFns.listAshbyStageCatalog).toHaveBeenCalledTimes(1);
   });

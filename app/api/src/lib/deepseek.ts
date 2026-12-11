@@ -156,8 +156,8 @@ function validateRuntimeOverrides(opts: DeepseekOptions): void {
     // linking them meant raising one alone left 110 tests green — and raising
     // only the env ceiling would let a configured value past validation and
     // then throw HERE, a TypeError rather than a BusinessError, so every Ask
-    // Hello attempt would land in the provider branch and the operator be told
-    // "Hello could not be reached" about a call that was never made.
+    // Hiku attempt would land in the provider branch and the operator be told
+    // "Hiku could not be reached" about a call that was never made.
     if (t > DEEPSEEK_TIMEOUT_CEILING_MS) {
       throw new TypeError(`timeoutMs must not exceed ${DEEPSEEK_TIMEOUT_CEILING_MS}`);
     }

@@ -2,7 +2,7 @@
  * The what-if line in "Check before deciding": what a provisional score would read once its unscored
  * metrics are scored.
  *
- * The arithmetic is HELLO's own, so these figures are the ones the scorer would produce. It mirrors
+ * The arithmetic is HIKU's own, so these figures are the ones the scorer would produce. It mirrors
  * `calculateWeightedScore`, `weightedScoreToOverall` and `recommendationForOverall` in
  * app/api/src/lib/scorecards/domain.ts and the two must stay in step: the same weighted mean, rounded
  * to four places first, then the same projection onto 0-100 and the same cut-offs. Text only, computed

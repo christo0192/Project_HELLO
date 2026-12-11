@@ -313,7 +313,7 @@ describe('a row', () => {
     const [line] = bodyRows();
     expect(line).toHaveTextContent('No candidate matched');
     expect(line).toHaveTextContent('Status: No matching candidate');
-    expect(line).toHaveTextContent('The Ashby application is not linked to a candidate in HELLO yet.');
+    expect(line).toHaveTextContent('The Ashby application is not linked to a candidate in HIKU yet.');
     expect(within(line).queryByRole('link')).toBeNull();
   });
 
@@ -797,7 +797,7 @@ describe('loading, empty and failed', () => {
     open();
     const panel = await screen.findByRole('alert');
     expect(panel).not.toHaveTextContent('service_unavailable');
-    expect(panel).toHaveTextContent('HELLO could not complete this just now.');
+    expect(panel).toHaveTextContent('HIKU could not complete this just now.');
     await userEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
     await table();
     expect(asked()).toBe(2);
@@ -1046,7 +1046,7 @@ describe('the pages', () => {
     await table();
     await userEvent.click(loadMoreButton());
     const notice = await screen.findByRole('alert');
-    expect(notice).toHaveTextContent('More bookings couldn’t load. HELLO could not complete this just now.');
+    expect(notice).toHaveTextContent('More bookings couldn’t load. HIKU could not complete this just now.');
     expect(notice).not.toHaveTextContent('service_unavailable');
     expect(bodyRows()).toHaveLength(2);
     const retry = screen.getByRole('button', { name: 'Try again' });
@@ -1135,7 +1135,7 @@ describe('accessibility', () => {
     ['with no booking from today on', '', () => mockApi.listR1MeetBookings.mockResolvedValue(body({ bookings: [] })), 'No Meet booking from today on.'],
     ['with no booking for a filter', '?status=blocked', () => mockApi.listR1MeetBookings.mockResolvedValue(body({ bookings: [] })), 'No booking matches these filters.'],
     ['while Meet is off', '', () => mockApi.listR1MeetBookings.mockResolvedValue(OFF), 'Google Meet interviews are off.'],
-    ['when the read fails', '', () => mockApi.listR1MeetBookings.mockRejectedValue(failure(503, 'service_unavailable')), /^HELLO could not complete this/],
+    ['when the read fails', '', () => mockApi.listR1MeetBookings.mockRejectedValue(failure(503, 'service_unavailable')), /^HIKU could not complete this/],
   ] as const)('has none %s', async (_what, search, answer, words) => {
     answer();
     const { container } = open(search);

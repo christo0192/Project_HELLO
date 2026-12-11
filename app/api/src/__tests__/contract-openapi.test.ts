@@ -704,7 +704,7 @@ describe('OpenAPI document integrity', () => {
     // same implementation at a lower privilege with the per-day latency
     // percentiles stripped. Its response body is INLINE (opaque object), like
     // its admin twin, so the schema count below is unchanged. 131 + 1 = 132.
-    // "Ask Hello" adds THREE paths: POST /api/roles/draft starts a job that
+    // "Ask Hiku" adds THREE paths: POST /api/roles/draft starts a job that
     // drafts a role's JD, skills and questions from its job title, GET
     // /api/roles/draft/{id} polls it, POST /api/roles/draft/{id}/cancel stops
     // it. THREE rather than one because the model takes 133-206s a call and
@@ -719,7 +719,7 @@ describe('OpenAPI document integrity', () => {
     // number is deliberately unchanged at 135. (Writing it as a separate key
     // is how the first attempt broke — two `/api/roles/draft:` blocks in the
     // YAML, and the duplicate silently ate the POST.)
-    // Ask Hello's per-question Rephrase adds ONE recruiter-facing path —
+    // Ask Hiku's per-question Rephrase adds ONE recruiter-facing path —
     // POST /api/roles/questions/rephrase. It is its own URL rather than a verb
     // on /api/roles/draft because it is synchronous and question-scoped, where
     // every /draft route is job-scoped. 135 + 1 = 136.
@@ -732,7 +732,7 @@ describe('OpenAPI document integrity', () => {
     // 0109 adds ONE admin action — POST .../mission-control/mappings/{id}/
     // archive, Mission Control's "Delete", which archives a paused mapping
     // and keeps its history. 141 + 1 = 142.
-    // Ask Hello on the Scorebar adds ONE admin path — POST
+    // Ask Hiku on the Scorebar adds ONE admin path — POST
     // /api/scorecards/metrics/draft, which drafts a metric's scoring
     // instruction and 1-4 rubric from its name and description and writes
     // nothing. Its bodies are documented inline, so the schema count below is
@@ -907,7 +907,7 @@ describe('OpenAPI document integrity', () => {
     //   the four stated facts the dashboard renders INSTEAD of inferring. An
     //   undocumented contract that both sides must agree on exactly is the one
     //   most worth writing down. 245 + 2 = 247.
-    // + RoleDraftJob, the Ask Hello job as the poll returns it. ONE schema for
+    // + RoleDraftJob, the Ask Hiku job as the poll returns it. ONE schema for
     //   three paths: start and poll both answer with the whole job, and cancel
     //   answers {cancelled} inline. It is worth naming rather than leaving
     //   `type: object` because `phase` is the contract that makes a ten-minute
@@ -2843,7 +2843,7 @@ describe('live handler shapes match documented schemas', () => {
     expect(validateResponseBody(res.body, 'QuotaPolicyUpdateResponse', spec)).toEqual([]);
   });
 
-  // ── HELLO access allowlist (0016): normalized-email access gate ──
+  // ── HIKU access allowlist (0016): normalized-email access gate ──
   it('GET /api/admin/allowlist → AdminAllowlistListResponse (admin-only, no internal fields)', async () => {
     configureTables({
       email_allowlist: ok([

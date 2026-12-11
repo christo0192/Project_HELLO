@@ -1,6 +1,6 @@
 /**
  * M031 S4: the webhook nudge. A candidateStageChange signal for an application
- * HELLO imported marks its progress row due now, so the progress worker reads
+ * HIKU imported marks its progress row due now, so the progress worker reads
  * it on its next pass instead of at the cadence (6 h for a recent one).
  *
  *   signal ─► processAshbySignal ─► nudgeProgress (before the pre-filter)

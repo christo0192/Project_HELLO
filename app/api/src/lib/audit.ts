@@ -40,7 +40,7 @@ export type AuditEvent =
   | 'audit.configuration_error'
   /**
    * A model was asked to author content a human may then publish — today,
-   * Ask Hello drafting a role's questions. Recorded because the output is one
+   * Ask Hiku drafting a role's questions. Recorded because the output is one
    * Save away from being spoken to a real candidate, so "who asked for what"
    * has to be answerable afterwards. NOT fail-closed: it writes nothing.
    */

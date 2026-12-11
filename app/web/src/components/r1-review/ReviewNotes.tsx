@@ -20,7 +20,7 @@
  * selected and copied. It moves the position and starts nothing: with no link yet it only cues, and the
  * first play starts from there.
  *
- * THE AUTHOR. HELLO's tables hold no staff name, and an email belongs to the admin allowlist screen alone
+ * THE AUTHOR. HIKU's tables hold no staff name, and an email belongs to the admin allowlist screen alone
  * (0016), so a note says You or a short id (`noteAuthor`).
  *
  * The rows scroll in their own box, by that box's scroll position, so the page behind never jumps.
