@@ -145,6 +145,9 @@ describe('0140 shape', () => {
       // 0182_staff_access_check.sql (M045 S7) adds one read-only access function over the allowlist,
       // the memberships and the auth login and session; it touches nothing this test pins.
       '0182_staff_access_check.sql',
+      // 0187_candidate_list_reads.sql (M045 S10, the server-side Candidates list) adds read-only functions over
+      // the list read model; it touches nothing this test pins.
+      '0187_candidate_list_reads.sql',
       // 0188_candidate_list_facts.sql (M045 S9, the Candidates list read model) adds three candidate_list_*
       // tables, a totals view, row triggers that only mark candidates dirty and refresher RPCs; it changes no
       // column, constraint or function this test pins.

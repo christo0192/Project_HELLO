@@ -917,6 +917,20 @@ fi
 log '0182: PASS — staff_access_check assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0187 (M045 S10): the server-side Candidates list reads — every case of
+# the Candidates page's own oracle (rows, counts, the review walk), every
+# row field, keyset, bounds, privacy, the pick, the Dashboard summary and
+# the plans on 30,000 rows, in one rolled-back transaction.
+# =====================================================================
+log '0187: server-side Candidates list read assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-reads.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0187 server-side Candidates list read assertions FAILED.'
+  exit 1
+fi
+log '0187: PASS — server-side Candidates list read assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
