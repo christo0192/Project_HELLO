@@ -35,6 +35,9 @@
  * - `ashby` is `active` | `paused`: scope to roles whose Ashby job mapping is
  *   Live (enabled) or Paused in Ashby Live Jobs. Applied client-side from the
  *   roles list (`ashby_mapping_statuses`), never sent to the candidates API.
+ * - `rubric` (0183) is the rubric filter: `<metric key>:<levels>;…`, levels 1..4 joined by `.`.
+ *   Client-side, AND-ed with everything else, and only with a job chosen (rubricFilter.ts holds the
+ *   rules and the parser). Changing or clearing the job clears it.
  * - `q` is a free-text search (name / email / phone digits). Applied
  *   client-side over the already-loaded rows by `matchesCandidateSearch`
  *   (candidateSearch.ts) and NEVER sent to the API, so it can only narrow
@@ -52,6 +55,7 @@ import { PAGE_SIZES } from '../design/Pagination';
 import type { PageSize } from '../design/Pagination';
 import type { AshbyJobState } from '../../lib/mapped-roles';
 import { RECOMMENDATION_LABELS } from '../../lib/recommendation-labels';
+import { formatRubricParam, matchesRubricFilter, parseRubricParam, type RubricScope, type RubricSelection } from './rubricFilter';
 
 /**
  * Canonical funnel order for the candidate display-status vocabulary. The
@@ -137,6 +141,11 @@ export interface CandidateFilters {
    */
   review?: ReviewState | null;
   /**
+   * 0183: the rubric filter's ticked ratings, per metric of the chosen job's agent (rubricFilter.ts).
+   * Optional, so a filter object written before it stays valid.
+   */
+  rubric?: RubricSelection;
+  /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
    * it so the two predicates stay independently testable.
@@ -210,6 +219,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
   const rawAshby = params.get('ashby');
   const rawJob = params.get('job');
   const rawReview = params.get('review');
+  const rubric = parseRubricParam(params.get('rubric'));
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -222,6 +232,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     jobId: rawJob && CANONICAL_UUID.test(rawJob) ? rawJob : null,
     // Only when asked for, so every filter object read from an older link is exactly as it was.
     ...(rawReview === 'reviewed' || rawReview === 'not_reviewed' ? { review: rawReview } : {}),
+    ...(rubric.length > 0 ? { rubric } : {}),
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -258,6 +269,9 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   if (filters.jobId) params.set('job', filters.jobId);
   // 0171, after the older keys for the same reason.
   if (filters.review) params.set('review', filters.review);
+  // 0183, after the older keys for the same reason.
+  const rubric = formatRubricParam(filters.rubric ?? []);
+  if (rubric) params.set('rubric', rubric);
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -290,7 +304,12 @@ export function matchesCandidateStatus(candidate: Candidate, filters: CandidateF
  * `matchesCandidateSearch` and ignored here. Recommendation/assessed use the
  * list-enriched latest_recommendation / latest_score fields.
  */
-export function matchesCandidateFilters(candidate: Candidate, filters: CandidateFilters): boolean {
+export function matchesCandidateFilters(
+  candidate: Candidate,
+  filters: CandidateFilters,
+  /** The chosen job's agent (role) and its metrics' current definitions: the only rubric a ticked rating is read against (0183). */
+  context: { rubricScope?: RubricScope | null } = {},
+): boolean {
   if (!matchesCandidateStatus(candidate, filters)) return false;
   if (
     filters.recommendations.length > 0 &&
@@ -314,6 +333,9 @@ export function matchesCandidateFilters(candidate: Candidate, filters: Candidate
   if (filters.assessed && candidate.latest_score == null) return false;
   // 0171: a candidate with nothing to review (null) is in neither Reviewed nor Not reviewed.
   if (filters.review && candidate.review_state !== filters.review) return false;
+  // 0183: every ticked metric must fit (rubricFilter.ts); no job, no rating, another role's rubric or an
+  // earlier definition of the metric never fits.
+  if (!matchesRubricFilter(candidate, filters.rubric ?? [], context.rubricScope)) return false;
   return true;
 }
 
@@ -441,6 +463,7 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     filters.jobState !== null ||
     filters.jobId !== null ||
     (filters.review ?? null) !== null ||
+    (filters.rubric?.length ?? 0) > 0 ||
     filters.query !== ''
   );
 }
@@ -561,7 +584,8 @@ export function offeredStatuses(counts: ReadonlyMap<string, number>, selected: r
   );
 }
 
-/** How many choices the Filters panel holds: statuses, recommendations, intake and resume. */
+/** How many choices the Filters panel holds: statuses, recommendations, intake, resume, and each ticked rubric metric once. */
 export function panelFilterCount(filters: CandidateFilters): number {
-  return filters.statuses.length + filters.recommendations.length + filters.intakeType.length + filters.resumeReview.length;
+  return filters.statuses.length + filters.recommendations.length + filters.intakeType.length + filters.resumeReview.length
+    + (filters.rubric?.length ?? 0);
 }

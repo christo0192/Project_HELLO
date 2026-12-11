@@ -82,7 +82,11 @@ describe('the stored facts equal the legacy list, field by field', () => {
         expect(result.mismatched, `${label} ${String(row.id).slice(-2)}`).toEqual([]);
         addToTally(tally, result, false);
       }
-      expect(tally).toMatchObject({ compared: rows.length, missing: 0, mismatched_rows: 0, skipped: {} });
+      expect(tally).toMatchObject({
+        compared: rows.length, missing: 0, mismatched_rows: 0, skipped: {},
+        // The rubric filter's ratings (0183) are on every legacy row and deliberately not in the facts.
+        not_compared: { rubric: rows.length }, unlisted_fields: {},
+      });
       expect(rows.length).toBeGreaterThanOrEqual(26);
     });
   }
@@ -164,7 +168,24 @@ describe('the comparison finds what is wrong, by field name only', () => {
       mismatched_rows_pending_refresh: 1,
       fields: { dial_count: 1, status_key: 1, review_state: 1, ashby_job_status: 1, ashby_job_id: 1 },
       skipped: {},
+      not_compared: { rubric: 27 },
+      unlisted_fields: {},
     });
+  });
+
+  it('rubric is named as not compared (never a mismatch, never silent), and an unknown list field is counted', async () => {
+    const f = await storedFacts(ids);
+    const rows = await legacyList(ADMIN);
+    const mappingStatus = (await readJobMappingStatuses([MAP_ENABLED, MAP_PAUSED, MAP_DRIFT]))!;
+    const rated = rows.find((r) => r.id === fcid(9))!;
+    expect(rated.rubric).toMatchObject({ ratings: { communication: [3, 'a1b2c3d4e5f6'] } });
+    // Whatever the rubric says, it is not compared: the facts do not hold it.
+    const changed = { ...rated, rubric: { role_id: 'x', ratings: {} }, brand_new_field: 1 };
+    const result = compareListRowWithFacts(changed, f.get(fcid(9)), { mappingStatus, role: 'admin' });
+    expect(result).toMatchObject({ mismatched: [], notCompared: ['rubric'], unlisted: ['brand_new_field'] });
+    const tally = emptyTally();
+    addToTally(tally, result, false);
+    expect(tally).toMatchObject({ mismatched_rows: 0, not_compared: { rubric: 1 }, unlisted_fields: { brand_new_field: 1 } });
   });
 
   it('skips what a degraded legacy read cannot vouch for, instead of calling it a mismatch', async () => {
@@ -226,7 +247,10 @@ describe('the complete comparison (compare-all) over every candidate', () => {
     const facts = await storedFacts(ids);
     const result = await compareAllCandidates(deps(storeOver(facts)), { offset: 0, batchSize: 10, budgetMs: 60_000, pauseMs: 0 });
     expect(result).toEqual({
-      tally: { compared: 27, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {} },
+      tally: {
+        compared: 27, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {},
+        not_compared: { rubric: 27 }, unlisted_fields: {},
+      },
       extra: 0, failed_batches: 0, next_offset: null,
     });
   });
@@ -238,7 +262,10 @@ describe('the complete comparison (compare-all) over every candidate', () => {
     facts.set(fcid(15), { ...facts.get(fcid(15))!, latest_recommendation: 'advance' });
     const result = await compareAllCandidates(deps(storeOver(facts, new Set([fcid(15)]), 2)), { offset: 0, batchSize: 500, budgetMs: 60_000, pauseMs: 0 });
     expect(result).toEqual({
-      tally: { compared: 27, missing: 1, mismatched_rows: 1, mismatched_rows_pending_refresh: 1, fields: { in_flight_shell: 1 }, skipped: {} },
+      tally: {
+        compared: 27, missing: 1, mismatched_rows: 1, mismatched_rows_pending_refresh: 1, fields: { in_flight_shell: 1 }, skipped: {},
+        not_compared: { rubric: 27 }, unlisted_fields: {},
+      },
       extra: 2, failed_batches: 0, next_offset: null,
     });
     expect(JSON.stringify(result)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-|Made Up|example/);

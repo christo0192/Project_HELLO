@@ -221,7 +221,7 @@ describe('GET /api/candidates — resume_review', () => {
     expect(eqCalls).toContainEqual({ table: 'candidates', column: 'owner_id', value: interviewer.id });
   });
 
-  it('the row shape is otherwise byte-identical — only resume_review, intake_type, ashby_job_status, ashby_job_id, the four phone-progress fields and the three review fields (0171) are added', async () => {
+  it('the row shape is otherwise byte-identical — only resume_review, intake_type, ashby_job_status, ashby_job_id, the four phone-progress fields, the three review fields (0171) and rubric (0183) are added', async () => {
     configure({
       candidates: ok([{ ...PARSED_CANDIDATE, resume_id: RESUME_ID }]),
       assessments: ok([]),
@@ -233,8 +233,10 @@ describe('GET /api/candidates — resume_review', () => {
     expect(Object.keys(res.body[0]).sort()).toEqual([
       'ashby_job_id', 'ashby_job_status', 'created_at', 'dial_count', 'email', 'experience_years', 'id', 'intake_type',
       'last_dialed_at', 'latest_recommendation', 'latest_score', 'name', 'phone_e164', 'phone_state',
-      'phone_state_reason', 'phone_valid', 'resume_review', 'review_state', 'reviewed_at', 'reviewed_by', 'role_id', 'skills', 'status',
+      'phone_state_reason', 'phone_valid', 'resume_review', 'review_state', 'reviewed_at', 'reviewed_by', 'role_id', 'rubric', 'skills', 'status',
     ]);
+    // 0183: no assessment, so no rubric to read: null, never a guess.
+    expect(res.body[0].rubric).toBeNull();
     // The internal suppression field never leaks, as before; nor does
     // `resume_id`, which only drives the intake rule.
     expect(res.body[0]).not.toHaveProperty('decision_use_blocked_at');

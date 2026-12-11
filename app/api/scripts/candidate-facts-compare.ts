@@ -91,6 +91,8 @@ async function main(): Promise<void> {
     failed_batches: result.failed_batches,
     fields: result.tally.fields,
     skipped: result.tally.skipped,
+    not_compared: result.tally.not_compared,
+    unlisted_fields: result.tally.unlisted_fields,
     next_offset: result.next_offset,
     elapsed_ms: Date.now() - started,
     facts_version: version,
