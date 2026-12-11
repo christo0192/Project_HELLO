@@ -152,6 +152,10 @@ describe('0138 shape', () => {
       // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
       // it touches nothing this test pins.
       '0173_r1_integrity_data.sql',
+      // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds one partial index on ashby_progress_runs
+      // (mode = 'backfill' and finished_at is null) and one on job_queue; no column, row or function
+      // of these tables changes.
+      '0181_m045_reap_and_backfill_indexes.sql',
     ]);
   });
 
