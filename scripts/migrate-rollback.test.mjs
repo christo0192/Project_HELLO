@@ -710,8 +710,10 @@ function analyzeMigrations(files) {
       }
 
       // ── CREATE / DROP TRIGGER ────────────────────────────────────
-      if (/^create\s+(?:constraint\s+)?trigger\b/.test(low)) {
-        const m = /create\s+(?:constraint\s+)?trigger\s+("?[a-z0-9_.-]+"?)/i.exec(stmt);
+      // CREATE OR REPLACE TRIGGER (PostgreSQL 14+) is the same additive statement: it replaces the
+      // definition in place under SHARE ROW EXCLUSIVE, with no drop (so no ACCESS EXCLUSIVE lock).
+      if (/^create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\b/.test(low)) {
+        const m = /create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+("?[a-z0-9_.-]+"?)/i.exec(stmt);
         const on = tableFromOn(stmt);
         if (on && !model.tables.has(on.name)) {
           red(migration, stmt, "CONTRACT_UNKNOWN_TABLE", `CREATE TRIGGER targets '${on.name}' which is not in the contract`);
@@ -932,6 +934,22 @@ function runSelfTests() {
       { name: "0002_drop_trigger_guarded.sql", sql: "drop trigger if exists trg_roles_updated on screening_v2.roles; create trigger trg_roles_updated before update on screening_v2.roles for each row execute function screening_v2.set_updated();" },
     ]);
     check("P5 guarded trigger drop+recreate → not RED", reds.length === 0, `unexpected reds: ${JSON.stringify(reds.map((r) => r.rule))}`);
+  }
+  {
+    const { reds, findings } = runScannerOn([
+      { name: "0001_base.sql", sql: "create table screening_v2.roles (id uuid primary key);" },
+      { name: "0002_trigger.sql", sql: "create trigger trg_roles_updated before update on screening_v2.roles for each row execute function screening_v2.touch();" },
+      { name: "0003_trigger_replaced.sql", sql: "create or replace trigger trg_roles_updated before update on screening_v2.roles for each row when (old.id is distinct from new.id) execute function screening_v2.touch();" },
+    ]);
+    check("P5b CREATE OR REPLACE TRIGGER on a known table → not RED", reds.length === 0, `unexpected reds: ${JSON.stringify(reds.map((r) => r.rule))}`);
+    check("P5b the replace form is tracked as trigger creation", findings.filter((f) => f.rule === "CREATE_TRIGGER").length === 2, "expected two CREATE_TRIGGER findings");
+  }
+  {
+    const { reds } = runScannerOn([
+      { name: "0001_base.sql", sql: "create table screening_v2.roles (id uuid primary key);" },
+      { name: "0002_trigger_unknown.sql", sql: "create or replace trigger trg_x before update on screening_v2.nowhere for each row execute function screening_v2.touch();" },
+    ]);
+    check("N-trigger CREATE OR REPLACE TRIGGER on an unknown table → RED", reds.some((r) => r.rule === "CONTRACT_UNKNOWN_TABLE"), `reds: ${JSON.stringify(reds.map((r) => r.rule))}`);
   }
   {
     // 0026 pattern: additive nullable column, guarded CHECK drop+recreate,
