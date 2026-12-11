@@ -367,6 +367,9 @@ def test_postcall_job_over_the_routes_posts_post_call_flags(tmp_path: Path) -> N
         ("/moved/v.mp4", "redirect_refused"),
         ("/f/missing.mp4", "download_refused"),
         ("https://example.com/v.mp4", "host_not_allowed"),
+        # our own store's links (video_url, audio_url) stay exact-list only: a Recall host is refused there
+        ("https://us-west-2.recall.ai/v.mp4", "host_not_allowed"),
+        ("https://bucket.s3.us-west-2.amazonaws.com/v.mp4", "host_not_allowed"),
         ("unknown_job", "unknown_job"),
     ],
 )

@@ -182,7 +182,9 @@ watcher depends on it; stills and flags work from the live path alone.
 
 1. Downloads `video_url` (may be null) and `audio_url` (the worker's stereo OGG: left = candidate
    side, right = interviewer) to `R1_WATCH_JOB_DIR` (allowed hosts only, https, no redirects, 2 GiB
-   a file, 3 GiB a job, 20 min a transfer, a free-disk floor; streamed, never held whole).
+   a file, 3 GiB a job, 20 min a transfer, a free-disk floor; streamed, never held whole). Recall's
+   part links (`candidate_only_inputs.parts`, compose `fallback_parts`) also pass on the API's Recall
+   host classes (see "One-time setup").
 2. Clocks (design 1.7): when this machine still holds the call's capture, the stored file's audio
    energy is cross-correlated with the live candidate + bot energy to MEASURE `offset_file_ms`
    (abs = `recording_started_at` + file time + `offset_file_ms`); the OGG is placed against the
@@ -516,13 +518,20 @@ fly secrets set -a project-hello-r1-watch \
   R1_INTEGRITY_SERVICE_SECRET=<32+ chars, same value on project-hello-api> \
   R1_WATCH_INBOUND_SECRET=<32+ chars, different, same value on project-hello-api> \
   R1_WATCH_API_URL=https://project-hello-api.fly.dev \
-  R1_WATCH_ALLOWED_HOSTS=<the R2 endpoint host>,<Recall download hosts> \
+  R1_WATCH_ALLOWED_HOSTS=<account id>.r2.cloudflarestorage.com \
   --stage
 fly secrets set -a project-hello-api R1_INTEGRITY_SERVICE_SECRET=<same> R1_WATCH_INBOUND_SECRET=<same> --stage
 fly tokens create deploy -a project-hello-r1-watch   # store as repository secret FLY_API_TOKEN_R1_WATCH
 # also store R1_INTEGRITY_SERVICE_SECRET and R1_WATCH_INBOUND_SECRET (the same values) as repository
 # secrets: the deploy workflow asks the API's /live before deploying and every machine's /v1/ready after
 ```
+
+`R1_WATCH_ALLOWED_HOSTS` is only our own object store's endpoint host (the R2 endpoint the API's
+recording storage uses; path-style links, so the bucket is not part of the host). Recall's media part
+links need no entry: their downloads also accept the closed host classes the API accepts for them
+(`recall.ai` and its subdomains, and Amazon S3 hosts, https only, no user name, no port but the
+default, redirects refused; `r1_watch/transfer.py: recall_media_class`). Uploads and downloads of our
+own store's links use the exact list only.
 
 Then run the GitHub workflow "Deploy R1 watcher (Fly)" (manual, main only; type the app name),
 check `fly scale count 2 -a project-hello-r1-watch`, and give the API `R1_WATCH_URL`
