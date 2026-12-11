@@ -48,6 +48,10 @@ const _contractVisibleEnvReads = [
   // 0114 (C10d): how long a due-loop starvation episode lasts before the lane
   // reports `phone_due_starved`.
   process.env.PHONE_DUE_STARVATION_ALERT_SEC,
+  // M045 S5a (0186): the due pass's halt read and due read. Both default to
+  // today's reads; see `loadPhoneDueModes`.
+  process.env.PHONE_DUE_GATE_MODE,
+  process.env.PHONE_DUE_READ_MODE,
 ];
 void _contractVisibleEnvReads;
 
@@ -208,6 +212,44 @@ export function loadPhoneDueStarvationAlertSec(
   source: NodeJS.ProcessEnv = process.env,
 ): number {
   return boundedInt(source.PHONE_DUE_STARVATION_ALERT_SEC, PHONE_DUE_STARVATION_ALERT_BOUNDS);
+}
+
+/**
+ * M045 S5a (0186). Which reads the due pass makes. Two switches, each with ONE
+ * value that changes anything; every other value, absent included, is today.
+ *
+ *   PHONE_DUE_GATE_MODE  `backlog` (default): the halt from `phone_backlog` and
+ *                        the test gate from `phone_test_gates`, as today.
+ *                        `gate`: both from one `phone_due_gate` read. Same
+ *                        fail-closed meaning: an error or a missing control
+ *                        row is a halt.
+ *   PHONE_DUE_READ_MODE  `legacy` (default): `listDueEngagements`, as today.
+ *                        `dialable`: `list_phone_due`, the rows that can dial
+ *                        now. Admission still decides every offered row.
+ *
+ * Kept out of `PhoneRuntimeConfig` (the published integer cadences) on
+ * purpose, like the starvation threshold above. Exact, lower-case values only:
+ * a typo is today's behaviour, never the new one.
+ */
+export type PhoneDueGateMode = 'backlog' | 'gate';
+export type PhoneDueReadMode = 'legacy' | 'dialable';
+
+export interface PhoneDueModes {
+  readonly gate: PhoneDueGateMode;
+  readonly read: PhoneDueReadMode;
+}
+
+export const PHONE_DUE_MODES_DEFAULT: PhoneDueModes = Object.freeze({
+  gate: 'backlog',
+  read: 'legacy',
+});
+
+/** Parse both switches. Never throws; anything unrecognised is the default. */
+export function loadPhoneDueModes(source: NodeJS.ProcessEnv = process.env): PhoneDueModes {
+  return Object.freeze({
+    gate: (source.PHONE_DUE_GATE_MODE ?? '').trim() === 'gate' ? 'gate' : 'backlog',
+    read: (source.PHONE_DUE_READ_MODE ?? '').trim() === 'dialable' ? 'dialable' : 'legacy',
+  });
 }
 
 /**

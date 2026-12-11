@@ -157,6 +157,8 @@ describe('0140 shape', () => {
       // 0185_m045_r1_list_and_detail_reads.sql (M045 S13) adds one index on interview_rounds and two read-only
       // functions (r1_queue_search, candidate_session_word_counts); it touches nothing this test pins.
       '0185_m045_r1_list_and_detail_reads.sql',
+      // 0186_m045_phone_due_read.sql (M045 S5a) adds three read-only phone due functions; it changes no table, view or function this read model uses.
+      '0186_m045_phone_due_read.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

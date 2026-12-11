@@ -928,6 +928,8 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/phone/calendar/slots': 'one IST day, capped at 400 live appointments with an explicit occupancy_truncated flag, and no id-list read',
   '/api/phone/engagements/:id': ONE_RECORD,
   '/api/phone/health': COUNTS_ONLY,
+  // M045 S5a: one phone_due_gate read (the control singleton and at most one test gate row).
+  '/api/phone/halt-state': ONE_RECORD,
   '/api/phone/suppressions/:candidateId': ONE_CANDIDATE,
   // M035 S06 (dark): Lexy's public booking link. The notice is the newest template (one read per
   // locale filter); the grid is ONE capacity RPC over the bounded booking window (the configured

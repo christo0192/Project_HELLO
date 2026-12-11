@@ -11267,6 +11267,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
+  /api/phone/halt-state:
+    get:
+      tags: [phone]
+      operationId: getPhoneHaltState
+      summary: The phone calling-halt switch only, for the app shell
+      description: Interviewer role or above. M045 S5a. Answers only what the shell's halt banner needs, from one phone_due_gate read (migration 0186) instead of the whole-table phone_backlog counts, and writes NO audit row because it reads no candidate data. When phone_due_gate cannot be read the switch is read from phone_backlog instead, as GET /api/phone/health reads it (still unaudited). enabled and admission agree field for field with GET /api/phone/health; a missing phone_control singleton reads halted with halt_unreadable; admission is null when phone screening is off (answered with no database work) or the switch cannot be read at all. GET /api/phone/health stays audited.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The switch, or null when it is off or unreadable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneHaltStateResponse'
+        '500':
+          description: phone_read_error. The handler itself failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneApiError'
+        '401':
+          description: No bearer token, or a token the server could not validate. Emitted by the global auth middleware before the router is reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: Authenticated but insufficiently privileged — reads need interviewer or above.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '429':
+          description: Per-user rate limit exceeded. NOT a halt signal — retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
   /api/phone/appointments:
     post:
       tags: [phone]
@@ -18371,6 +18410,21 @@ components:
           nullable: true
       additionalProperties: false
 
+    PhoneHaltStateResponse:
+      description: M045 S5a. The halt switch only, from phone_due_gate (migration 0186). enabled and admission agree field for field with GET /api/phone/health; admission is null when phone screening is off or the switch cannot be read. No other field, and never the test gate.
+      type: object
+      required: [ok, enabled, admission]
+      properties:
+        ok:
+          type: boolean
+        enabled:
+          type: boolean
+        admission:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/PhoneAdmissionState'
+      additionalProperties: false
+
     PhoneConcurrencyState:
       description: Fleet concurrency. live counts attempts in a live state; live_with_unexpired_lease additionally requires an unexpired lease, and a gap between the two means slots are held by attempts no worker is heartbeating.
       type: object
@@ -18564,7 +18618,7 @@ components:
     PhoneHealthResponse:
       description: Always 200. Degradation is reported in the body. Every count block is NULL rather than zero when the backlog cannot be read, because we could not read it and there is none are different answers and only one of them means everything is fine.
       type: object
-      required: [ok, enabled, status, reasons, config, window, admission, concurrency, engagements_by_state, appointments, ingress, backlog_unavailable, identity_holds, residuals, runtime]
+      required: [ok, enabled, status, reasons, config, window, admission, concurrency, engagements_by_state, appointments, ingress, backlog_unavailable, identity_holds, stuck_terminal_sessions, residuals, runtime]
       properties:
         ok:
           type: boolean
@@ -18607,6 +18661,10 @@ components:
           type: boolean
         identity_holds:
           description: 0114 (C8). How many non-terminal engagements are held as a same-role duplicate application (pending_prereqs with state_reason duplicate_application) and will not be dialled until a recruiter releases them. A bare count - never which engagement, candidate or line. Not a degradation reason, since a hold is the guard working. Null when phone screening is disabled, the backlog is unavailable, or the count could not be read.
+          type: integer
+          nullable: true
+        stuck_terminal_sessions:
+          description: M045 S5a (0186). How many due phone engagements (eligible, reconnecting or scheduled) are bound to a session that can never resume (missing, not a live phone session, or terminal). The due pass cannot dial them, and in the dialable read mode they are dropped rather than refused every pass, so this count is where they stay visible. A bare count - never which engagement or candidate. Not a degradation reason. Null when phone screening is disabled, the backlog is unavailable, or the count could not be read.
           type: integer
           nullable: true
         residuals:
@@ -18699,6 +18757,16 @@ components:
               type: array
               items:
                 type: string
+          additionalProperties: false
+        due_fallbacks:
+          description: M045 S5a (0186). Due passes THIS process ran on today's reads because the switched-on read failed (an error or an answer that could not be read) - gate counts phone_due_gate failures (the pass then read phone_test_gates and phone_backlog), read counts list_phone_due failures (the pass then made the legacy due read). Counts since the process started. Present whenever a registered runtime reports it; absent on the unregistered shape.
+          type: object
+          required: [gate, read]
+          properties:
+            gate:
+              type: integer
+            read:
+              type: integer
           additionalProperties: false
         start_failed:
           description: Whether createPhoneRuntime THREW in this process. The ONE field that separates "this process was deliberately not armed" from "arming it FAILED" - the composition root catches the throw, logs phone_runtime_start_failed and leaves phoneRuntime null, so a broken replica and a deliberately-disabled one both report enabled false and the fault was invisible on the surface whose most important question is health truth. A BOOLEAN ONLY, deliberately: it carries nothing about WHY, because the reason stays in the sanitized startup log and a health surface is not where a configuration error gets rendered. True contributes the phone_runtime_start_failed degradation reason - the only reason a disabled process contributes at all, since enabled false is the shipped default and marking every healthy deployment degraded would make the surface useless. Always false when enabled is true, a registered runtime being proof that construction succeeded.

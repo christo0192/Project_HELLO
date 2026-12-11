@@ -952,6 +952,17 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0185: PASS — R1 reads assertions ran against the complete migration chain in supabase-check.'
+# 0186 (M045 S5a): the phone due gate against phone_backlog, and the
+# dialable due read against admit_phone_attempt refusal by refusal, in
+# one rolled-back transaction.
+# =====================================================================
+log '0186: phone due gate and dialable due read assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-phone-due.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0186 phone due assertions FAILED.'
+  exit 1
+fi
+log '0186: PASS — phone due assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

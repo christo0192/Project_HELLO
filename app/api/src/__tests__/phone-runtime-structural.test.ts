@@ -97,6 +97,10 @@ describe('1. file inventory', () => {
     'config.ts',
     'dial-handler.ts',
     'due-loop.ts',
+    // M045 S5a (0186): the two read-only due RPCs (`phone_due_gate`,
+    // `list_phone_due`). Kept out of read.ts, which section 10 pins to call
+    // no RPC; it holds no number, no logger and no write.
+    'due-read.ts',
     'health.ts',
     'index.ts',
     'livekit-clients.ts',
@@ -461,7 +465,8 @@ describe('11. CONTROLS — the extractors above are not vacuous', () => {
     // Every rule in this suite is a `for` over MODULE_FILES. If the directory
     // moved or the filter stopped matching, all of them would pass while
     // asserting nothing. This is the assertion that would fail instead.
-    expect(MODULE_FILES.length).toBe(9);
+    // 10 since M045 S5a added due-read.ts (section 1 pins the inventory).
+    expect(MODULE_FILES.length).toBe(10);
     expect(MODULE_FILES.every((f) => f.source.length > 0)).toBe(true);
   });
 
