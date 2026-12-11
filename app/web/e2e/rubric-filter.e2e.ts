@@ -2,7 +2,9 @@
  * The Candidates rubric filter (0183, owner-approved picture "Variant A, pick a job first") in a real
  * browser, on the fixture API: choose a job, tick Select and two metric ratings, see the chips and the
  * narrowed list and its count, remove one chip, change the job and see the ticks cleared; desktop and
- * phone width. A candidate scored on another agent's rubric (sharing a metric key) never matches.
+ * phone width. A candidate scored on another agent's rubric (sharing a metric key) never matches, nor
+ * one rated under an earlier definition of a metric (the panel says how many). A failed ratings read
+ * keeps a link's ticks and says so; a job whose agent has no rubric says that.
  *
  * Screenshots go to RUBRIC_SHOTS_DIR (or the artifacts folder).
  */
@@ -29,6 +31,9 @@ const rowNames = async (page: Page) =>
 
 const BACKEND_JOB = '80000001-0000-4000-8000-000000000001';
 const DATA_JOB = '80000002-0000-4000-8000-000000000002';
+/** The fixture's Frontend Engineer job: its agent has no rubric. */
+const FRONTEND_JOB = '80000003-0000-4000-8000-000000000003';
+const EARLIER = '1 rated on an earlier version of this rubric are not counted.';
 
 test.describe('desktop', () => {
   test.skip(({ isMobile }) => isMobile, 'the phone sheet has its own test');
@@ -51,6 +56,8 @@ test.describe('desktop', () => {
     await expect(rubric(page)).toContainText('Asha · backend screens · rating out of 4');
     await expect(rubric(page).getByRole('group')).toHaveCount(5);
     await expect(metric(page, 'Communication clarity')).toContainText('25%');
+    // Ines Moreau was rated on an earlier Communication clarity definition: not counted, and said.
+    await expect(rubric(page)).toContainText(EARLIER);
     const order = await panel(page).locator('fieldset').evaluateAll((sets) => sets.map((s) => s.querySelector('legend')?.textContent));
     expect(order.indexOf('Rubric')).toBe(order.indexOf('AI recommendation') + 1);
     await look(page, 'm1-job-open');
@@ -66,7 +73,8 @@ test.describe('desktop', () => {
     await auditA11y(page, testInfo, 'rubric-filter-ticked', { strict: true });
     await panel(page).getByRole('button', { name: 'Done' }).click();
 
-    // Chips, the narrowed list, its count. Noor Siddiqui (data agent's rubric) never matches.
+    // Chips, the narrowed list, its count. Noor Siddiqui (data agent's rubric) and Ines Moreau (an earlier
+    // Communication clarity definition, Excellent everywhere) never match.
     await expect(line(page).getByRole('button', { name: 'Remove filter Communication clarity: Good, Excellent' })).toBeVisible();
     await expect(line(page).getByRole('button', { name: 'Remove filter Technical depth: Excellent' })).toBeVisible();
     await expect(button(page)).toHaveAccessibleName('Filters, 3 active');
@@ -96,6 +104,40 @@ test.describe('desktop', () => {
     await button(page).click();
     await expect(rubric(page)).toContainText('Meera · analytics · rating out of 4');
     await expect(rubric(page).getByRole('group')).toHaveCount(4);
+    await panel(page).getByRole('button', { name: 'Done' }).click();
+
+    // A job whose agent has no rubric: the group says so.
+    await page.goto(`/candidates?job=${FRONTEND_JOB}`);
+    await app.settle();
+    await button(page).click();
+    await expect(rubric(page)).toContainText("This job's agent has no rubric to filter by.");
+    await expect(rubric(page).getByRole('checkbox')).toHaveCount(0);
+    await look(page, 'm4-no-rubric');
+    app.expectHealthy();
+  });
+
+  test('a failed ratings read keeps the link\'s ticks, says so, and a good read restores the filter', async ({ app, page }) => {
+    addRubricCohort(app.db);
+    const db = app.db as typeof app.db & { rubricReadFails?: boolean };
+    db.rubricReadFails = true;
+    const link = `/candidates?recommendation=advance&job=${BACKEND_JOB}&rubric=${encodeURIComponent('communication_clarity:3.4;technical_depth:4')}`;
+    await page.goto(link);
+    await app.settle();
+    // Not narrowed by a filter it cannot apply, and the ticks are still in the address.
+    await expect.poll(() => rowNames(page)).toContain('Tomás Silva');
+    await expect(page).toHaveURL(/rubric=communication_clarity%3A3\.4%3Btechnical_depth%3A4/);
+    await expect(page.locator('[data-rubric-unavailable]')).toHaveText('Rubric ratings are unavailable right now.');
+    await button(page).click();
+    await expect(rubric(page)).toContainText('Rubric ratings are unavailable right now.');
+    await look(page, 'm5-unavailable');
+    await panel(page).getByRole('button', { name: 'Done' }).click();
+
+    db.rubricReadFails = false;
+    await page.reload();
+    await app.settle();
+    await expect.poll(() => rowNames(page)).toEqual(['Aisha Khan', 'Kavya Nair', 'Lena Fischer', 'Priya Raman']);
+    await expect(page.locator('[data-rubric-unavailable]')).toHaveCount(0);
+    await expect(line(page).getByRole('button', { name: 'Remove filter Technical depth: Excellent' })).toBeVisible();
     app.expectHealthy();
   });
 
