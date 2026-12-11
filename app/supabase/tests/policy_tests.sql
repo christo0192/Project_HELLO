@@ -26466,25 +26466,12 @@ select _policy_tests.assert(
              and not has_function_privilege('authenticated', f.oid, 'execute')),
   'AFTER UPDATE, FOR EACH ROW, SECURITY DEFINER, search_path pinned, no browser role');
 
--- 0188 (M045 S9) adds exactly three triggers to phone_review_marks: the Candidates list read model's
--- dirty marks. Each is AFTER, FOR EACH ROW, and runs candidate_list_dirty_trigger(), which only marks
--- the candidate for the list read model, never changes the mark row, catches its own error (so it can
--- never fail or block a write or an erasure) and returns null. Any other trigger, and any BEFORE
--- trigger, still fails this; r1_review_marks still has none.
 select _policy_tests.assert(
   '0171: no trigger guards a mark',
-  (select coalesce(array_agg(t.tgname::text order by t.tgname), '{}')
-     from pg_trigger t
-    where t.tgrelid in ('screening_v2.phone_review_marks'::regclass, 'screening_v2.r1_review_marks'::regclass)
-      and not t.tgisinternal)
-    = array['trg_candidate_list_dirty_del', 'trg_candidate_list_dirty_ins', 'trg_candidate_list_dirty_upd']
-  and not exists (select 1 from pg_trigger t
-                   where t.tgrelid = 'screening_v2.r1_review_marks'::regclass and not t.tgisinternal)
-  and not exists (select 1 from pg_trigger t
-                   where t.tgrelid = 'screening_v2.phone_review_marks'::regclass and not t.tgisinternal
-                     and ((t.tgtype & 2) = 2 or (t.tgtype & 1) = 0
-                          or t.tgfoid <> 'screening_v2.candidate_list_dirty_trigger()'::regprocedure)),
-  'undo deletes, and nothing may block an erasure (only the AFTER list-read-model marks, which cannot fail a write)');
+  not exists (select 1 from pg_trigger
+               where tgrelid in ('screening_v2.phone_review_marks'::regclass, 'screening_v2.r1_review_marks'::regclass)
+                 and not tgisinternal),
+  'undo deletes, and nothing may block an erasure');
 
 do $$
 declare
