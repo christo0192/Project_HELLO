@@ -18,6 +18,7 @@ import { createApp } from '../app.js';
 import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
 import { scaleDb as engine } from './support/scale-db.js';
 import { isSharedViewerRoute } from '../lib/shared-viewer-routes.js';
+import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
 import {
   candidateListReady,
   candidateListRepairsStarted,
@@ -111,6 +112,8 @@ beforeEach(() => {
   ready = { other_version: false, missing: false };
   resetCandidateListReadiness();
   resetCandidateListRepairs();
+  // The rate buckets are per process: a fresh store per test, so the file's request count never trips them.
+  setRateLimitStore(new MemoryRateLimitStore());
   vi.stubEnv('CANDIDATE_LIST_MODE', 'server');
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   engine.rpc = (name, args) => {
@@ -377,6 +380,30 @@ describe('facets, review-next, pick and the Dashboard', () => {
     expect(listCalls()[0]!.args).toMatchObject({ p_limit: 5 });
     expect(listCalls()[0]!.args.p_query).toMatchObject({ owner_id: null, terms: ['Made', 'Up'], with_phone: true });
     expect(res.body).toEqual({ candidates: [{ id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued' }] });
+  });
+
+  it('no server row carries rubric, not even null (absent = ratings unavailable on the web)', async () => {
+    // Even if the SQL answered one, as null or as ratings, the rows leave without it.
+    const base = engine.rpc!;
+    const withRubric = (r: Record<string, unknown>, i: number) => ({ ...r, rubric: i === 0 ? null : { role_id: null, ratings: {} } });
+    engine.rpc = (name, args) => {
+      const out = base(name, args) as { data: Record<string, unknown> | null; error: null };
+      const d = out.data;
+      if (d && Array.isArray(d.rows)) return { data: { ...d, rows: [sqlRow(C1), sqlRow(C2)].map(withRubric) }, error: null };
+      if (d && Array.isArray(d.recent)) return { data: { ...d, recent: [sqlRow(C1), sqlRow(C2)].map(withRubric) }, error: null };
+      return out;
+    };
+    const answers = [
+      (await get(ADMIN, '/api/candidates/page')).body.rows,
+      (await post(ADMIN, '/api/candidates/page', { q: 'Made' })).body.rows,
+      (await get(VIEWER, '/api/candidates/page?status=queued')).body.rows,
+      (await get(ADMIN, '/api/dashboard/summary')).body.recent,
+      (await get(VIEWER, '/api/dashboard/summary')).body.recent,
+    ] as Record<string, unknown>[][];
+    for (const rows of answers) {
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(Object.prototype.hasOwnProperty.call(row, 'rubric')).toBe(false);
+    }
   });
 
   it('dashboard: the average rounded as /candidates/summary rounds it; recent rows redacted', async () => {

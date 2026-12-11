@@ -437,8 +437,14 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       });
       if (answer.status === 'detection_conflict') return invalid(res, 'detection_id');
       if (answer.status !== 'ok') return send(res, 409, { error: answer.status });
-      // Contracts 3.3: a post-call flag never triggers Lexy.
-      return send(res, 200, { flag_id: answer.flagId, flag8: answer.flag8, lexy: 'none' });
+      // Contracts 3.3: a post-call flag never triggers Lexy. R36: `stills: false` only when the detection
+      // was not recorded on the flag (the watcher then sends none of its stills); absent otherwise.
+      return send(res, 200, {
+        flag_id: answer.flagId,
+        flag8: answer.flag8,
+        lexy: 'none',
+        ...(answer.stills === false ? { stills: false } : {}),
+      });
     }
     if (booking.sessionId === null || booking.roundId === null) return send(res, 409, { error: 'no_session' });
     const current = await rules();

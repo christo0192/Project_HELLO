@@ -767,6 +767,7 @@ begin
       select t.r into got from jsonb_array_elements(v->'rows') t(r) where t.r->>'id' = exp->>'id';
       d := _clr_tests.row_diff(got, exp);
       perform _clr_tests.assert('R3 row ' || (exp->>'id') || ' as ' || l.role, d is null, coalesce(d, '') || ': ' || coalesce(got::text, 'missing'));
+      perform _clr_tests.assert('R3 no rubric on row ' || (exp->>'id') || ' as ' || l.role, not coalesce(got ? 'rubric', false));
     end loop;
   end loop;
 end;
@@ -938,6 +939,8 @@ begin
     perform _clr_tests.assert('R9 arriving ' || d.role, (v->'arriving') = (facets->'arriving'->'count'));
     perform _clr_tests.assert('R9 recent rows ' || d.role,
       (select array_agg(x->>'id' order by i) from jsonb_array_elements(v->'recent') with ordinality t(x, i)) = _clr_tests.texts(d.exp->'recent'), (v->'recent')::text);
+    perform _clr_tests.assert('R9 no rubric on a recent row ' || d.role,
+      not exists (select 1 from jsonb_array_elements(v->'recent') t(x) where x ? 'rubric'));
     perform _clr_tests.assert('R9 recommendation distribution ' || d.role, (v->'recommendation_distribution') = (d.exp->'distribution'), v::text);
     perform _clr_tests.assert('R9 added per day ' || d.role, (v->'added_per_day') = (d.exp->'added_per_day'),
       (v->'added_per_day')::text || ' expected ' || (d.exp->'added_per_day')::text);

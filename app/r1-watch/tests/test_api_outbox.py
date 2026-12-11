@@ -7,6 +7,7 @@ import io
 from typing import Any
 
 import aiohttp
+import pytest
 from aiohttp import web
 from conftest import SERVICE_SECRET
 from fake_api import FakeApi, start
@@ -316,3 +317,81 @@ def test_h4_the_still_queue_is_bounded_by_bytes_and_count() -> None:
     # the flag queue is untouched
     box.put(start_op(D9))
     assert [o.kind for o in box._ops] == ["start"]  # noqa: SLF001
+
+
+# ── contracts v1.8 R36: a detection the API did not record sends no stills ────
+
+
+def test_r36_stills_false_skips_that_detections_stills_quietly_and_the_flags_behind_it_flow() -> None:
+    """The API folded D1 into a flag without recording it (``stills: false``): its stills are never
+    asked for (no still-url, no still-done), nothing counts as failed, one closed info line at most;
+    the end and the next flag still go out and D2's stills upload as before."""
+    w = World()
+    w.api.stills_false_dets.add(D1)
+    ops = [start_op(D1), still_op(D1, 1), still_op(D1, 2), end_op(D1), start_op(D2), still_op(D2, 1), end_op(D2)]
+    box = asyncio.run(run_outbox(w, ops))
+    assert w.api.unrecorded == {D1} and w.api.unrecorded_still_asks == 0
+    assert [b["detection_id"] for p, b in w.api.requests if p.startswith("/flags/still")] == [D2, D2]
+    assert sorted(w.api.flags) == [D1, D2] and len(w.api.ends) == 2
+    assert box.stills_skipped == 2 and box.stills_failed == 0 and box.stills_uploaded == 1 and box.dropped == 0
+    assert box.delivered == 4 and box.pending == 0
+    log = w.log.getvalue()
+    assert log.count('"r1_watch_stills_skipped"') == 1 and '"reason":"not_recorded"' in log
+    assert "r1_watch_still_failed" not in log and D1 not in log
+
+
+def test_r36_a_still_put_after_the_answer_is_skipped_too_and_each_detection_logs_nothing_more() -> None:
+    w = World()
+    w.api.stills_false_dets.update({D1, D2})
+
+    async def body() -> FlagOutbox:
+        runner, url = await start(w.api.app())
+        w.api.base_url = url
+        async with aiohttp.ClientSession() as http:
+            box = FlagOutbox(
+                ApiClient(url, SERVICE_SECRET, http, sleep=no_sleep),
+                frozenset({"127.0.0.1"}),
+                StructuredLogger(stream=w.log),
+                on_stale=lambda: None,
+                drain_s=5.0,
+                sleep=no_sleep,
+            )
+            box.start()
+            box.put(start_op(D1))
+            box.put(start_op(D2))
+            for _ in range(200):
+                if box.delivered == 2:
+                    break
+                await asyncio.sleep(0.01)
+            box.put(still_op(D1, 1))  # the analysis made it after the answer came back
+            box.put(still_op(D2, 3))
+            box.close()
+            await box.wait_drained(10)
+        await runner.cleanup()
+        return box
+
+    box = asyncio.run(body())
+    assert box.stills_skipped == 2 and box.stills_failed == 0 and box.dropped == 0
+    assert not [p for p in w.api.paths() if p.startswith("/flags/still")]
+    assert w.log.getvalue().count('"r1_watch_stills_skipped"') == 1
+
+
+@pytest.mark.parametrize("value", [None, True, "false", 0, "missing"])
+def test_r36_only_stills_exactly_false_skips_any_other_answer_uploads_as_before(value: Any) -> None:
+    w = World()
+    original = w.api._answer  # noqa: SLF001
+
+    def answer(path: str, body: dict[str, Any]) -> web.Response:
+        res = original(path, body)
+        if path != "/flags" or value == "missing":
+            return res
+        import json
+
+        data = json.loads(res.text or "{}")
+        data["stills"] = value
+        return web.json_response(data)
+
+    w.api._answer = answer  # type: ignore[method-assign]  # noqa: SLF001
+    box = asyncio.run(run_outbox(w, [start_op(D1), still_op(D1, 1), end_op(D1)]))
+    assert box.stills_uploaded == 1 and box.stills_skipped == 0 and w.api.still_done == [(D1, 1)]
+    assert "r1_watch_stills_skipped" not in w.log.getvalue()

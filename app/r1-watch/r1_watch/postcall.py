@@ -1066,7 +1066,7 @@ async def run_postcall(job: Any, req: PostCallRequest, ctx: JobContext) -> dict[
                     if part.type != "webcam":
                         continue  # a share part is only needed for its times
                     path = os.path.join(work, f"part{i}.mp4")
-                    await download(ctx.http, part.url, path, ctx.allowed_hosts, budget, ctx.limits)
+                    await download(ctx.http, part.url, path, ctx.allowed_hosts, budget, ctx.limits, recall_media=True)
                     part_paths[i] = path
         except TransferError as exc:
             raise JobFailed(exc.word) from None

@@ -197,6 +197,8 @@ def test_good_environment_loads_and_repr_hides_secrets() -> None:
         ({"R1_WATCH_VOICE_ENGINE": "xvector"}, "invalid_voice_engine"),
         ({"R1_WATCH_CAPTURE_CALL_MB": "0"}, "invalid_capture_call_mb"),
         ({"R1_WATCH_CAPTURE_MIN_FREE_MB": "abc"}, "invalid_capture_min_free_mb"),
+        ({"R1_WATCH_HEALTH_EXTRAS": "2"}, "invalid_health_extras"),
+        ({"R1_WATCH_HEALTH_EXTRAS": "on"}, "invalid_health_extras"),
     ],
 )
 def test_missing_or_bad_settings_refuse_to_start(change: dict, word: str) -> None:
@@ -263,6 +265,15 @@ def test_identity_and_capture_settings() -> None:
     assert (s.identity, s.voice_engine, s.capture_hold_s) == (False, "redimnet2", 0.0)
     for word in ("invalid_capture_total_mb", "invalid_capture_min_free_mb", "invalid_identity_switch"):
         assert is_closed_word(word)  # config refusals are logged as closed words
+
+
+def test_the_health_extras_are_on_by_default_and_0_turns_them_off() -> None:
+    """Contracts v1.7 R30/R34/R35: ``loop_lag_max_ms`` and ``task_failures`` go in every health row
+    unless ``R1_WATCH_HEALTH_EXTRAS=0`` (the way back while an API older than R30 is live)."""
+    assert load_settings(GOOD_ENV).health_extras is True
+    assert load_settings({**GOOD_ENV, "R1_WATCH_HEALTH_EXTRAS": "1"}).health_extras is True
+    assert load_settings({**GOOD_ENV, "R1_WATCH_HEALTH_EXTRAS": "0"}).health_extras is False
+    assert load_settings({**GOOD_ENV, "R1_WATCH_HEALTH_EXTRAS": " "}).health_extras is True
 
 
 def test_the_same_person_rules_are_watcher_rules_with_section_7_defaults() -> None:

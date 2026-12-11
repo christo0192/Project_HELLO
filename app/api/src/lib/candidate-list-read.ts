@@ -91,7 +91,14 @@ const MISSING_CODES = new Set(['PGRST202', '42883']);
 /** A value the database refused as out of its bounds (the functions raise 22023). */
 const INVALID_CODES = new Set(['22023', '22P02']);
 
-/** One row in the legacy key order, with the role's redactions applied once more. */
+/**
+ * One row in the legacy key order, with the role's redactions applied once more.
+ *
+ * A server row NEVER carries `rubric` (the legacy list's 0183 ratings), not even as null: the read
+ * model holds no ratings, and on the web an absent field means "ratings unavailable" (no rubric
+ * filter), while null would mean "this candidate has no rating". Only LIST_ROW_KEYS are copied, so a
+ * field the SQL might add is dropped here.
+ */
 export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole']): ListRow {
   const ordered: Json = {};
   for (const key of LIST_ROW_KEYS) ordered[key] = raw[key] ?? null;
