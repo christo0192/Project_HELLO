@@ -77,9 +77,10 @@ describe('the migration', () => {
     expect(CODE).not.toMatch(/\btruncate\b/i);
     expect(CODE).not.toMatch(/\bdelete\s+from\b/i);
     expect(CODE).not.toMatch(/chk_audit_action/);
-    // Only these five functions, all new.
+    // Only these seven functions, all new.
     expect([...CODE.matchAll(/create or replace function screening_v2\.([a-z_]+)\(/g)].map((m) => m[1]).sort()).toEqual([
-      'ashby_receipt_states', 'block_ashby_sync', 'request_ashby_token_resync', 'set_ashby_reconcile_stall', 'unblock_ashby_sync',
+      'ashby_receipt_states', 'block_ashby_sync', 'end_ashby_recovery', 'request_ashby_token_resync',
+      'reserve_ashby_recovery_enqueue', 'set_ashby_reconcile_stall', 'unblock_ashby_sync',
     ]);
     for (const existing of ['mark_ashby_sync_full_resync', 'advance_ashby_sync_checkpoint', 'begin_ashby_sync_run',
       'end_ashby_sync_run', 'save_ashby_resync_cursor', 'halt_ashby_sync_sweep', 'record_ashby_event_receipt']) {
@@ -92,11 +93,12 @@ describe('the migration', () => {
     expect(CODE).not.toMatch(/\badd column (?!if not exists)/);
     expect(CODE).not.toMatch(/\bupdate screening_v2\.(?!ashby_sync_checkpoints\b)/);
     expect([...CODE.matchAll(/insert into screening_v2\.([a-z_]+)/g)].map((m) => m[1]).sort())
-      .toEqual(['ashby_sync_checkpoints', 'ashby_sync_checkpoints', 'audit_events', 'audit_events']);
+      .toEqual(['ashby_sync_checkpoints', 'ashby_sync_checkpoints', 'audit_events', 'audit_events', 'audit_events']);
   });
 
   it('every function is SECURITY DEFINER with a pinned search_path, revoked from browser roles, granted to service_role', () => {
-    for (const fn of ['ashby_receipt_states', 'block_ashby_sync', 'unblock_ashby_sync', 'request_ashby_token_resync', 'set_ashby_reconcile_stall']) {
+    for (const fn of ['ashby_receipt_states', 'block_ashby_sync', 'unblock_ashby_sync', 'request_ashby_token_resync',
+      'set_ashby_reconcile_stall', 'reserve_ashby_recovery_enqueue', 'end_ashby_recovery']) {
       const body = CODE.slice(CODE.indexOf(`function screening_v2.${fn}(`));
       expect(body.slice(0, 600)).toMatch(/security definer\s+set search_path = pg_catalog, screening_v2/);
       expect(CODE).toMatch(new RegExp(`revoke all on function screening_v2\\.${fn}\\([^)]*\\)\\s+from public, anon, authenticated;`));
@@ -138,17 +140,23 @@ describe('stores.ts wiring', () => {
     const block = await store.block!({ checkpointKey: 'application.list', code: 'missing_endpoint_permission' });
     await store.unblock!('application.list');
     await store.setStall!({ checkpointKey: 'application.list', stalled: true, reason: 'blocked', code: 'missing_endpoint_permission' });
+    await store.reserveRecoveryEnqueue!({ checkpointKey: 'application.list', cap: 100, startReason: 'sync_token_age', units: 0 });
+    await store.endRecovery!('application.list');
 
     const named = (fn: string) => calls.find((c) => c.fn === fn)!;
     // The API sends every parameter but the clock (`p_now` keeps its default).
     const declared = (fn: string) => params(fn).filter((p) => p !== 'p_now');
-    for (const fn of ['request_ashby_token_resync', 'block_ashby_sync', 'unblock_ashby_sync', 'set_ashby_reconcile_stall']) {
+    for (const fn of ['request_ashby_token_resync', 'block_ashby_sync', 'unblock_ashby_sync', 'set_ashby_reconcile_stall',
+      'reserve_ashby_recovery_enqueue', 'end_ashby_recovery']) {
       expect(Object.keys(named(fn).args).sort(), fn).toEqual(declared(fn).sort());
     }
     expect(named('request_ashby_token_resync').args).toEqual({
       p_checkpoint_key: 'application.list', p_code: 'sync_token_invalid', p_window_seconds: 21_600,
     });
     expect(block).toEqual({ status: 'entered', attempts: 1, nextRetryAt: '2026-12-11T10:02:00.000Z' });
+    expect(named('reserve_ashby_recovery_enqueue').args).toEqual({
+      p_checkpoint_key: 'application.list', p_cap: 100, p_start_reason: 'sync_token_age', p_units: 0,
+    });
   });
 
   it('a failed RPC throws (the pass fails loudly rather than pretending it recovered)', async () => {
@@ -156,6 +164,8 @@ describe('stores.ts wiring', () => {
     const store = createCheckpointStore(client);
     await expect(store.requestTokenResync!({ checkpointKey: 'k', code: 'sync_token_invalid', windowSeconds: 60 })).rejects.toThrow('ashby_token_resync_error');
     await expect(store.block!({ checkpointKey: 'k', code: 'x' })).rejects.toThrow('ashby_sync_block_error');
+    // The hard cap fails closed: a reservation error throws, so nothing is recorded.
+    await expect(store.reserveRecoveryEnqueue!({ checkpointKey: 'k', cap: 100 })).rejects.toThrow('ashby_recovery_reserve_error');
   });
 
   it('receipt states: the migration\'s parameter names, chunks of 100, keyed by receipt id', async () => {
@@ -233,7 +243,7 @@ describe('health', () => {
     expect(blocked.reasons).toContain('reconciliation_blocked');
     // The code is a separate field, never part of the reason.
     expect(blocked.reasons.join(',')).not.toContain('missing_endpoint_permission');
-    const halted = evaluateDegradation({ active: true, scheduler: SCHEDULER, backlog: { ...BASE_BACKLOG, reconcileStalledReason: 'halted' } });
+    const halted = evaluateDegradation({ active: true, scheduler: SCHEDULER, backlog: { ...BASE_BACKLOG, reconcileHaltedAt: '2026-12-11T10:00:00.000Z' } });
     expect(halted.reasons).toContain('reconciliation_halted');
     expect(evaluateDegradation({ active: true, scheduler: SCHEDULER, backlog: BASE_BACKLOG }).reasons).toEqual([]);
   });
@@ -270,12 +280,38 @@ describe('health', () => {
     expect(isReconcileSyncDegraded(since, t + 900_001)).toBe(true);
     expect(isReconcileSyncDegraded(null, t + 10 * 900_000)).toBe(false);
     expect(isReconcileSyncDegraded('not a time', t)).toBe(false);
+    // The earliest of several instants counts.
+    expect(isReconcileSyncDegraded([null, '2026-12-11T10:10:00.000Z', since], t + 900_001)).toBe(true);
+    expect(isReconcileSyncDegraded([null, undefined], t + 10 * 900_000)).toBe(false);
   });
 
-  it('a code or instant that is not clean never reaches the surface', async () => {
-    const b = await readBacklog(backlogClient({ blocked_code: 'has a space', stalled_since: 'nonsense' }).client, now);
-    expect(b.reconcileBlockedCode).toBeNull();
-    expect(b.reconcileStalledSince).toBeNull();
+  it('a code that is not an identifier (a UUID, a dotted id) or an instant that is not clean never reaches the surface', async () => {
+    for (const code of ['has a space', '1b4e28ba-2fa1-11d2-883f-0016d3cca427', 'app.12345.stage']) {
+      const b = await readBacklog(backlogClient({
+        blocked_code: code, stalled_since: 'nonsense', sweep_halted_at: '2026-12-11T10:00:00.000Z', sweep_halt_reason: code,
+      }).client, now);
+      expect(b.reconcileBlockedCode).toBe('unrecognized_code');
+      expect(b.reconcileHaltReason).toBe('unrecognized_code');
+      expect(b.reconcileStalledSince).toBeNull();
+      expect(JSON.stringify(b)).not.toContain(code);
+    }
+  });
+
+  it('a halt is read from the checkpoint row itself, with its reason in its own field', async () => {
+    const b = await readBacklog(backlogClient({
+      no_progress_runs: 0, sweep_halted_at: '2026-12-11T10:10:00.000Z', sweep_halt_reason: 'recovery_enqueue_budget',
+      recovery_started_at: '2026-12-11T10:00:00.000Z', recovery_enqueued: 100,
+      // A stale episode says something else entirely.
+      stalled_since: '2026-12-11T10:00:00.000Z', stalled_reason: 'not_advancing',
+    }).client, now);
+    expect(b).toMatchObject({
+      reconcileHaltedAt: '2026-12-11T10:10:00.000Z', reconcileHaltReason: 'recovery_enqueue_budget',
+      reconcileRecoveryStartedAt: '2026-12-11T10:00:00.000Z', reconcileRecoveryEnqueued: 100,
+      reconcileSyncDegraded: true,
+    });
+    const verdict = evaluateDegradation({ active: true, scheduler: SCHEDULER, backlog: b });
+    expect(verdict.reasons).toContain('reconciliation_halted');
+    expect(verdict.reasons.join(',')).not.toContain('recovery_enqueue_budget');
   });
 });
 
@@ -291,6 +327,12 @@ describe('the switch', () => {
     expect(loadAshbyRuntimeConfig({}).reconcileIntervalMs).toBe(900_000);
     expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_MODE: 'probe_first' }).reconcileIntervalMs).toBe(120_000);
     expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_MODE: 'probe_first', ASHBY_RECONCILE_INTERVAL_MS: '900000' }).reconcileIntervalMs).toBe(900_000);
+  });
+
+  it('ASHBY_RECONCILE_RECEIPT_LOOKUP is on unless it is the literal off', () => {
+    expect(loadAshbyRuntimeConfig({}).reconcileCaps.receiptLookup).toBe(true);
+    expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_RECEIPT_LOOKUP: 'off' }).reconcileCaps.receiptLookup).toBe(false);
+    expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_RECEIPT_LOOKUP: 'false' }).reconcileCaps.receiptLookup).toBe(true);
   });
 
   it('the per-row budget and the recovery ceiling are clamped, and the mode is read back on /health', () => {

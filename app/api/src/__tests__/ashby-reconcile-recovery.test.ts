@@ -32,6 +32,7 @@ import {
   type ReconcileDeps,
 } from '../integrations/ashby/reconciliation.js';
 import { AshbyError } from '../integrations/ashby/errors.js';
+import { evaluateDegradation, readBacklog } from '../integrations/ashby/runtime-health.js';
 import type {
   CheckpointStore,
   ReceiptStore,
@@ -61,11 +62,16 @@ type Clock = ReturnType<typeof clock>;
 
 const WRITES = new Set([
   'beginRun', 'endRun', 'advance', 'requireFullResync', 'saveResyncCursor', 'haltSweep',
-  'requestTokenResync', 'block', 'unblock', 'setStall',
+  'requestTokenResync', 'block', 'unblock', 'setStall', 'reserveRecoveryEnqueue', 'endRecovery',
 ]);
 
+/** Default hard cap the tests use unless they set one. */
+const CAP = 100;
+
 function checkpointStore(c: Clock, initial: Partial<SyncCheckpoint> = {}) {
-  const state: SyncCheckpoint & { blockedAttempts: number; stalledCode?: string | null } = {
+  const state: SyncCheckpoint & {
+    blockedAttempts: number; stalledCode?: string | null; recoveryReason?: string | null;
+  } = {
     syncToken: 'fixture-token-1',
     status: 'idle',
     tokenIssuedAt: c.iso(-HOUR),
@@ -90,8 +96,13 @@ function checkpointStore(c: Clock, initial: Partial<SyncCheckpoint> = {}) {
     stalledSince: null,
     stalledReason: null,
     blockedAttempts: 0,
+    recoveryStartedAt: null,
+    recoveryEnqueued: 0,
+    recoveryReason: null,
     ...initial,
   };
+  /** Units ever reserved in recovery: what the hard cap actually bounds. */
+  let reservedTotal = 0;
   let lease: string | null = null;
   const calls: string[] = [];
   const audits: Array<{ stage: string; reason?: string | null; code?: string | null }> = [];
@@ -168,6 +179,7 @@ function checkpointStore(c: Clock, initial: Partial<SyncCheckpoint> = {}) {
       const last = state.tokenResyncAt ? Date.parse(state.tokenResyncAt) : NaN;
       if (Number.isFinite(last) && c.nowMs() - last < windowSeconds * 1000) return { status: 'suppressed' };
       state.tokenResyncAt = c.iso();
+      if (!state.recoveryStartedAt) { state.recoveryStartedAt = c.iso(); state.recoveryReason = code; state.recoveryEnqueued = 0; }
       forceResync(code);
       return { status: 'requested' };
     },
@@ -190,7 +202,12 @@ function checkpointStore(c: Clock, initial: Partial<SyncCheckpoint> = {}) {
     async setStall({ stalled, reason, code }) {
       calls.push(`setStall:${stalled}`);
       if (stalled) {
-        if (state.stalledSince) return { status: 'unchanged' };
+        if (state.stalledSince && state.stalledReason === reason) return { status: 'unchanged' };
+        if (state.stalledSince) {
+          audits.push({ stage: 'stall_changed', reason, code });
+          state.stalledReason = reason ?? null; state.stalledCode = code ?? null;
+          return { status: 'changed' };
+        }
         state.stalledSince = c.iso(); state.stalledReason = reason ?? null; state.stalledCode = code ?? null;
         audits.push({ stage: 'stalled', reason, code });
         return { status: 'entered' };
@@ -200,6 +217,34 @@ function checkpointStore(c: Clock, initial: Partial<SyncCheckpoint> = {}) {
       state.stalledSince = null; state.stalledReason = null; state.stalledCode = null;
       return { status: 'cleared' };
     },
+    // Mirrors reserve_ashby_recovery_enqueue / end_ashby_recovery.
+    async reserveRecoveryEnqueue({ cap, startReason, units }) {
+      calls.push('reserveRecoveryEnqueue');
+      const n = units === 0 ? 0 : 1;
+      if (state.fullResyncReason === 'operator_reviewed') {
+        if (state.recoveryStartedAt) {
+          state.recoveryStartedAt = null; state.recoveryReason = null; state.recoveryEnqueued = 0;
+          return { status: 'operator_cleared', recoveryEnqueued: 0 };
+        }
+        return { status: 'not_in_recovery', recoveryEnqueued: 0 };
+      }
+      if (!state.recoveryStartedAt) {
+        if (!startReason) return { status: 'not_in_recovery', recoveryEnqueued: 0 };
+        state.recoveryStartedAt = c.iso(); state.recoveryReason = startReason; state.recoveryEnqueued = 0;
+        if (n === 0) return { status: 'opened', recoveryEnqueued: 0 };
+      }
+      if ((state.recoveryEnqueued ?? 0) >= cap) return { status: 'exhausted', recoveryEnqueued: state.recoveryEnqueued ?? 0 };
+      if (n === 0) return { status: 'open', recoveryEnqueued: state.recoveryEnqueued ?? 0 };
+      state.recoveryEnqueued = (state.recoveryEnqueued ?? 0) + 1;
+      reservedTotal += 1;
+      return { status: 'reserved', recoveryEnqueued: state.recoveryEnqueued };
+    },
+    async endRecovery() {
+      calls.push('endRecovery');
+      if (!state.recoveryStartedAt) return { status: 'not_in_recovery' };
+      state.recoveryStartedAt = null; state.recoveryReason = null; state.recoveryEnqueued = 0;
+      return { status: 'cleared' };
+    },
   };
   return {
     store, state, calls, audits,
@@ -207,6 +252,7 @@ function checkpointStore(c: Clock, initial: Partial<SyncCheckpoint> = {}) {
     count: (prefix: string) => calls.filter((x) => x === prefix || x.startsWith(`${prefix}:`)).length,
     reset: () => { calls.length = 0; },
     heldBy: () => lease,
+    reservedTotal: () => reservedTotal,
   };
 }
 
@@ -219,6 +265,7 @@ function receiptDb(opts: { lookup?: boolean } = {}) {
   const live = new Set<string>();
   const calls: string[] = [];
   const recorded: string[] = [];
+  let enqueuedTotal = 0;
   const store: ReceiptStore = {
     async record(input) {
       calls.push('record');
@@ -230,6 +277,7 @@ function receiptDb(opts: { lookup?: boolean } = {}) {
       if (input.enqueue && !TERMINAL.has(status) && !live.has(input.enqueue.dedupKey)) {
         live.add(input.enqueue.dedupKey);
         enqueued = true;
+        enqueuedTotal += 1;
       }
       return { status: existed ? 'duplicate' : 'inserted', id: `r-${input.webhookActionId}`, enqueued, workPending: true };
     },
@@ -244,7 +292,7 @@ function receiptDb(opts: { lookup?: boolean } = {}) {
       return out;
     };
   }
-  return { store, receipts, live, calls, recorded };
+  return { store, receipts, live, calls, recorded, enqueued: () => enqueuedTotal };
 }
 
 const dedupOf = (app: string) => `stage:${app}:stage_ai`;
@@ -731,26 +779,65 @@ describe('8. probe_first', () => {
   });
 });
 
-describe('9. legacy, no codes involved: today\'s exact sequence', () => {
-  it('lease, read, page, receipts, advance, release, and nothing else', async () => {
+describe('9. legacy call sequences', () => {
+  it('the shipped default (receipt lookup on): lease, read, one lookup, a reservation per recorded row, advance, release', async () => {
     const c = clock();
     const cp = checkpointStore(c);
-    const r = receiptDb({ lookup: false });
+    const r = receiptDb();
     const p = provider(pagesOf(1, 2));
     const res = await runReconciliation(deps(c, cp, p, r));
     expect(res.stop).toBe('drained');
+    expect(cp.calls).toEqual(['beginRun', 'get', 'reserveRecoveryEnqueue', 'reserveRecoveryEnqueue', 'advance', 'endRun']);
+    expect(r.calls).toEqual(['states', 'record', 'record']);
+    expect(p.calls).toHaveLength(1);
+  });
+
+  it('ASHBY_RECONCILE_RECEIPT_LOOKUP=off: no lookup and no per-row budget (the pre-S1 page loop); the recovery reservation stays', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb(); // the store CAN look up; the switch must stop it
+    const res = await runReconciliation(deps(c, cp, provider(pagesOf(1, 2)), r, { caps: { receiptLookup: false } }));
+    expect(res.stop).toBe('drained');
+    expect(r.calls).toEqual(['record', 'record']);
+    expect(cp.calls).toEqual(['beginRun', 'get', 'reserveRecoveryEnqueue', 'reserveRecoveryEnqueue', 'advance', 'endRun']);
+
+    // And the fence shares the PASS budget again: a slow row stops the pass instead of being deferred.
+    const c2 = clock();
+    const cp2 = checkpointStore(c2);
+    const r2 = receiptDb();
+    const admit = async (input: { applicationId: string; deadlineAt: number }) => {
+      if (input.applicationId === 'app_slow') { c2.advance(300); if (c2.nowMs() >= input.deadlineAt) throw new Error('ashby_history_deadline'); }
+      return 'admit' as const;
+    };
+    const off = await runReconciliation(deps(c2, cp2, provider([[row('app_slow'), row('app_a')]]), r2, {
+      admitByHistory: admit, caps: { receiptLookup: false, historyRowMs: 200 },
+    }));
+    // With the pass budget (60 s) the 300 ms read is not a timeout at all: both rows are recorded.
+    expect(off.stop).toBe('drained');
+    expect(r2.recorded).toEqual([dedupOf('app_slow'), dedupOf('app_a')]);
+  });
+
+  it('a store without the S1 seams is exactly the pre-S1 sequence', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const bare: CheckpointStore = { ...cp.store };
+    delete bare.reserveRecoveryEnqueue;
+    delete bare.endRecovery;
+    const r = receiptDb({ lookup: false });
+    const res = await runReconciliation({ ...deps(c, cp, provider(pagesOf(1, 2)), r), checkpoints: bare });
+    expect(res.stop).toBe('drained');
     expect(cp.calls).toEqual(['beginRun', 'get', 'advance', 'endRun']);
     expect(r.calls).toEqual(['record', 'record']);
-    expect(p.calls).toHaveLength(1);
   });
 
   it('a multi-page full sweep anchors each page exactly as before', async () => {
     const c = clock();
     const cp = checkpointStore(c, { syncToken: null, tokenIssuedAt: null });
     const r = receiptDb({ lookup: false });
-    const res = await runReconciliation(deps(c, cp, provider(pagesOf(3, 2)), r));
+    const res = await runReconciliation(deps(c, cp, provider(pagesOf(3, 2)), r, { caps: { receiptLookup: false } }));
     expect(res.stop).toBe('drained');
-    expect(cp.calls).toEqual(['beginRun', 'get', 'saveResyncCursor', 'saveResyncCursor', 'advance', 'endRun']);
+    expect(cp.calls.filter((x) => x !== 'reserveRecoveryEnqueue'))
+      .toEqual(['beginRun', 'get', 'saveResyncCursor', 'saveResyncCursor', 'advance', 'endRun']);
   });
 });
 
@@ -832,78 +919,421 @@ describe('10. stall episodes', () => {
   });
 });
 
-describe('the recovery sweep ceiling', () => {
-  it('a token-recovery sweep halts at its ceiling for an operator; a forced resync under another reason lifts it', async () => {
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The hard recovery cap (review finding 1). Every test asserts, after EVERY
+// pass, that the signal jobs the reconcile created since the recovery opened
+// never exceed the cap: the bound the owner was given.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Fresh admitted rows: `n` new applications nobody has seen. */
+let freshSeq = 0;
+const fresh = (n: number) => Array.from({ length: n }, () => row(`fresh_${freshSeq++}`));
+
+/** Open a recovery the documented way: a token code on an incremental pass. */
+async function openRecovery(c: Clock, cp: ReturnType<typeof checkpointStore>, r: ReturnType<typeof receiptDb>) {
+  const res = await runReconciliation(deps(c, cp, provider(refused('incremental_sync_too_large')), r));
+  expect(res.stop).toBe('token_rejected');
+  expect(cp.state.recoveryStartedAt).not.toBeNull();
+}
+
+describe('the hard recovery cap', () => {
+  it('halts EXACTLY at the cap, records nothing more, and an operator_reviewed resync lifts it', async () => {
     const c = clock();
     const cp = checkpointStore(c);
-    const p = provider(refused('incremental_sync_too_large'));
     const r = receiptDb();
     const episodes: ReconcileEpisode[] = [];
-    expect((await runReconciliation(deps(c, cp, p, r))).stop).toBe('token_rejected');
+    await openRecovery(c, cp, r);
 
-    // 6 pages of 30 new admitted applications each: 180 would be enqueued.
-    p.set(pagesOf(6, 30, 'new'));
+    const p = provider(pagesOf(6, 30, 'new'));
     let res;
     for (let pass = 0; pass < 10; pass += 1) {
       c.advance(10_000);
       res = await runReconciliation(deps(c, cp, p, r, {
-        caps: { maxPages: 2, recoveryMaxEnqueue: 100 }, onEpisode: (e) => episodes.push(e),
+        caps: { maxPages: 2, recoveryMaxEnqueue: CAP }, onEpisode: (e) => episodes.push(e),
       }));
+      expect(r.enqueued()).toBeLessThanOrEqual(CAP);
       if (res.stop === 'halted') break;
     }
     expect(res!.stop).toBe('halted');
+    expect(r.enqueued()).toBe(CAP);
+    expect(cp.reservedTotal()).toBe(CAP);
+    expect(cp.state.sweepHaltReason).toBe(HALT_RECOVERY_BUDGET);
     expect(cp.calls).toContain(`haltSweep:${HALT_RECOVERY_BUDGET}`);
-    // Page-aligned: it stops at the first page boundary at or past 100.
-    expect(r.live.size).toBe(120);
-    expect(episodes.at(-1)).toEqual({ kind: 'stalled', reason: 'halted', code: HALT_RECOVERY_BUDGET });
+    expect(episodes.at(-1)?.reason).toBe('halted');
 
-    // Halted: no Ashby call at all until an operator clears it.
-    const callsBefore = p.calls.length;
-    c.advance(MIN);
-    expect((await runReconciliation(deps(c, cp, p, r))).stop).toBe('halted');
-    expect(p.calls.length).toBe(callsBefore);
+    // Halted: no Ashby call and nothing recorded until an operator acts.
+    const before = p.calls.length;
+    for (let i = 0; i < 3; i += 1) {
+      c.advance(MIN);
+      expect((await runReconciliation(deps(c, cp, p, r))).stop).toBe('halted');
+      expect((await runReconciliation(deps(c, cp, p, r, { mode: 'probe_first' }))).stop).toBe('halted');
+    }
+    expect(p.calls.length).toBe(before);
+    expect(r.enqueued()).toBe(CAP);
 
-    // The operator clears it with a forced resync under their own reason: the general budget applies.
+    // The operator's reviewed resync ends the generation: the sweep may finish.
     await cp.store.requireFullResync(DEFAULT_CHECKPOINT_KEY, 'operator_reviewed');
     for (let pass = 0; pass < 10; pass += 1) {
       c.advance(10_000);
-      res = await runReconciliation(deps(c, cp, p, r, { caps: { maxPages: 2, recoveryMaxEnqueue: 100 } }));
+      res = await runReconciliation(deps(c, cp, p, r, { caps: { maxPages: 2, recoveryMaxEnqueue: CAP } }));
       if (res.stop === 'drained') break;
     }
     expect(res!.stop).toBe('drained');
-    expect(r.live.size).toBe(180);
+    expect(r.enqueued()).toBe(180);
+    expect(cp.state.recoveryStartedAt).toBeNull();
   });
 
-  it('an ordinary full sweep (no token ever, or an operator resync) keeps the general budget', async () => {
+  it('(a) a page that is never saved as a resume point: replays and new rows on it are still counted', async () => {
     const c = clock();
-    const cp = checkpointStore(c, { syncToken: null, tokenIssuedAt: null });
+    const cp = checkpointStore(c);
     const r = receiptDb();
+    await openRecovery(c, cp, r);
+    // Page 1 always holds one row whose history never answers in its own budget,
+    // so the page is processed to its end, never anchored, and replayed; and new
+    // applications keep arriving on it.
+    const admit = async (input: { applicationId: string; deadlineAt: number }) => {
+      if (input.applicationId === 'app_never') { c.advance(300); throw new Error('ashby_history_deadline'); }
+      return 'admit' as const;
+    };
+    const p = provider([[row('app_never'), ...fresh(30)]]);
     let res;
-    for (let pass = 0; pass < 10; pass += 1) {
-      res = await runReconciliation(deps(c, cp, provider(pagesOf(6, 30, 'new')), r, {
-        caps: { maxPages: 2, recoveryMaxEnqueue: 100 },
-      }));
-      if (res.stop === 'drained') break;
+    for (let pass = 0; pass < 12; pass += 1) {
       c.advance(10_000);
+      res = await runReconciliation(deps(c, cp, p, r, {
+        admitByHistory: admit, caps: { historyRowMs: 200, recoveryMaxEnqueue: CAP },
+      }));
+      expect(r.enqueued(), `pass ${pass}`).toBeLessThanOrEqual(CAP);
+      expect(cp.count('saveResyncCursor')).toBe(0);
+      if (res.stop === 'halted') break;
+      p.set([[row('app_never'), ...fresh(30)]]);
     }
-    expect(res!.stop).toBe('drained');
-    expect(r.live.size).toBe(180);
+    expect(res!.stop).toBe('halted');
+    expect(r.enqueued()).toBe(CAP);
   });
 
-  it('a sweep forced by the 14-day token age is a recovery sweep too', async () => {
+  it('(a) replaying a page after a deferred row: the replayed rows cost no unit, the bound holds', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    await openRecovery(c, cp, r);
+    let slow = 0;
+    const admit = async (input: { applicationId: string; deadlineAt: number }) => {
+      if (input.applicationId === 'app_slow' && slow++ < 2) { c.advance(300); throw new Error('ashby_history_deadline'); }
+      return 'admit' as const;
+    };
+    const page = [[row('app_slow'), ...fresh(40)]];
+    for (let pass = 0; pass < 3; pass += 1) {
+      c.advance(10_000);
+      await runReconciliation(deps(c, cp, provider(page), r, {
+        admitByHistory: admit, caps: { historyRowMs: 200, recoveryMaxEnqueue: 45 },
+      }));
+      expect(r.enqueued()).toBeLessThanOrEqual(45);
+    }
+    // 40 recorded on the first pass; the replays reserve only the slow row.
+    expect(r.enqueued()).toBe(41);
+    expect(cp.reservedTotal()).toBe(41);
+  });
+
+  it('(b) sweep restarts do not reset the count', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    await openRecovery(c, cp, r);
+    let res;
+    const restarts: string[] = [];
+    for (let pass = 0; pass < 8; pass += 1) {
+      // The anchor goes stale between passes (more than 6 hours): every pass restarts the sweep
+      // from page 1, which resets the sweep's own counter, and finds 30 new applications.
+      c.advance(7 * HOUR);
+      res = await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, {
+        caps: { maxPages: 1, recoveryMaxEnqueue: 50, sweepMaxRestarts: 100 },
+      }));
+      restarts.push(res.partialProgress.restartReason);
+      expect(r.enqueued(), `pass ${pass}`).toBeLessThanOrEqual(50);
+      if (res.stop === 'halted') break;
+    }
+    expect(res!.stop).toBe('halted');
+    expect(restarts).toContain('anchor_stale');
+    expect(r.enqueued()).toBe(50);
+  });
+
+  describe('(c) an internal resync under another reason does not leave the recovery', () => {
+    it('a rejected resumed cursor (resume_cursor_rejected)', async () => {
+      const c = clock();
+      const cp = checkpointStore(c);
+      const r = receiptDb();
+      await openRecovery(c, cp, r);
+      const caps = { maxPages: 1, recoveryMaxEnqueue: 50 };
+      await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, { caps }));
+      expect(cp.state.resyncCursor).toBe('c1');
+      c.advance(10_000);
+      await expect(runReconciliation(deps(c, cp, provider(refused('next_cursor_expired')), r, { caps }))).rejects.toBeInstanceOf(AshbyError);
+      expect(cp.state.fullResyncReason).toBe('resume_cursor_rejected');
+      let res;
+      for (let pass = 0; pass < 5; pass += 1) {
+        c.advance(10_000);
+        res = await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, { caps }));
+        expect(r.enqueued()).toBeLessThanOrEqual(50);
+        if (res.stop === 'halted') break;
+      }
+      expect(res!.stop).toBe('halted');
+      expect(r.enqueued()).toBe(50);
+    });
+
+    it('an abandoned sweep (sweep_page_budget)', async () => {
+      const c = clock();
+      const cp = checkpointStore(c);
+      const r = receiptDb();
+      await openRecovery(c, cp, r);
+      let res;
+      for (let pass = 0; pass < 8; pass += 1) {
+        c.advance(10_000);
+        res = await runReconciliation(deps(c, cp, provider([fresh(20), fresh(20), fresh(20)]), r, {
+          caps: { sweepMaxPages: 1, recoveryMaxEnqueue: 50 },
+        }));
+        expect(r.enqueued()).toBeLessThanOrEqual(50);
+        if (res.stop === 'halted') break;
+      }
+      expect(cp.calls).toContain('requireFullResync:sweep_page_budget');
+      expect(res!.stop).toBe('halted');
+      expect(r.enqueued()).toBe(50);
+    });
+
+    it('schema drift (list_schema_unclassified)', async () => {
+      const c = clock();
+      const cp = checkpointStore(c);
+      const r = receiptDb();
+      await openRecovery(c, cp, r);
+      const drift = { id: 'app_unreadable' } as OpaqueRecord;
+      let res;
+      for (let pass = 0; pass < 8; pass += 1) {
+        c.advance(10_000);
+        res = await runReconciliation(deps(c, cp, provider([[...fresh(20), drift, drift]]), r, {
+          caps: { maxUnclassified: 1, recoveryMaxEnqueue: 50 },
+        }));
+        expect(r.enqueued()).toBeLessThanOrEqual(50);
+        if (res.stop === 'halted') break;
+      }
+      expect(cp.calls).toContain('requireFullResync:list_schema_unclassified');
+      expect(res!.stop).toBe('halted');
+      expect(r.enqueued()).toBe(50);
+    });
+
+    it('a token code on a RESUMED full sweep that sent no token (the cursor is dropped, resume_cursor_rejected)', async () => {
+      const c = clock();
+      const cp = checkpointStore(c);
+      const r = receiptDb();
+      await openRecovery(c, cp, r);
+      const caps = { maxPages: 1, recoveryMaxEnqueue: 50 };
+      await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, { caps }));
+      c.advance(10_000);
+      await expect(runReconciliation(deps(c, cp, provider(refused('sync_token_invalid')), r, { caps }))).rejects.toBeInstanceOf(AshbyError);
+      expect(cp.state.fullResyncReason).toBe('resume_cursor_rejected');
+      expect(cp.count('requestTokenResync')).toBe(1);
+      let res;
+      for (let pass = 0; pass < 6; pass += 1) {
+        c.advance(HOUR);
+        res = await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, { caps }));
+        expect(r.enqueued()).toBeLessThanOrEqual(50);
+        if (res.stop === 'halted') break;
+      }
+      expect(res!.stop).toBe('halted');
+      expect(r.enqueued()).toBe(50);
+    });
+  });
+
+  it('a rejected cursor after a block, across two machines: still one count', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    await openRecovery(c, cp, r);
+    const caps = { maxPages: 1, recoveryMaxEnqueue: 50 };
+    const machine = (i: number) => ({ owner: `fixture-machine-${i % 2}`, caps });
+    await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, machine(0)));
+    c.advance(10_000);
+    // Machine 1 resumes, records 10 more, anchors, and is then refused on its next page: blocked.
+    const resumedThenRefused = {
+      applicationList: async (params: ApplicationListParams = {}) => {
+        if (params.cursor === 'c1') {
+          return { results: fresh(10), moreDataAvailable: true, moreDataAvailablePresent: true, nextCursor: 'c2' } as never;
+        }
+        throw refused('missing_endpoint_permission');
+      },
+    };
+    const blocked = await runReconciliation({
+      ...deps(c, cp, provider([]), r, { owner: 'fixture-machine-1', caps: { maxPages: 2, recoveryMaxEnqueue: 50 } }),
+      client: resumedThenRefused,
+    });
+    expect(blocked.stop).toBe('blocked');
+    expect(r.enqueued()).toBe(40);
+    // After the retry time machine 0 resumes the saved cursor and Ashby rejects it.
+    c.advance(HOUR);
+    await expect(runReconciliation(deps(c, cp, provider(refused('cursor_invalid')), r, machine(2)))).rejects.toBeInstanceOf(AshbyError);
+    expect(cp.state.fullResyncReason).toBe('resume_cursor_rejected');
+    let res;
+    for (let pass = 3; pass < 10; pass += 1) {
+      c.advance(10_000);
+      res = await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, machine(pass)));
+      expect(r.enqueued()).toBeLessThanOrEqual(50);
+      if (res.stop === 'halted') break;
+    }
+    expect(res!.stop).toBe('halted');
+    expect(r.enqueued()).toBe(50);
+  });
+
+  it('a sweep forced by the 14-day token age opens the recovery before paging, so an early resync cannot escape it', async () => {
     const c = clock();
     const cp = checkpointStore(c, { tokenIssuedAt: c.iso(-15 * 24 * HOUR) });
     const r = receiptDb();
+    // First pass: nothing admitted, and the sweep is abandoned at once.
+    const unmapped = [[row('x1', 'job_unmapped'), row('x2', 'job_unmapped')], [row('x3', 'job_unmapped')]];
+    const first = await runReconciliation(deps(c, cp, provider(unmapped), r, { caps: { sweepMaxPages: 1 } }));
+    expect(first.mode).toBe('full');
+    expect(cp.state.recoveryStartedAt).not.toBeNull();
+    expect(cp.state.fullResyncReason).toBe('sweep_page_budget');
     let res;
-    for (let pass = 0; pass < 10; pass += 1) {
-      res = await runReconciliation(deps(c, cp, provider(pagesOf(6, 30, 'aged')), r, {
-        caps: { maxPages: 2, recoveryMaxEnqueue: 100 },
-      }));
-      expect(res.mode).toBe('full');
-      if (res.stop === 'halted' || res.stop === 'drained') break;
+    for (let pass = 0; pass < 6; pass += 1) {
       c.advance(10_000);
+      res = await runReconciliation(deps(c, cp, provider([fresh(30), fresh(30)]), r, { caps: { maxPages: 1, recoveryMaxEnqueue: 40 } }));
+      expect(r.enqueued()).toBeLessThanOrEqual(40);
+      if (res.stop === 'halted') break;
     }
     expect(res!.stop).toBe('halted');
-    expect(cp.state.sweepHaltReason).toBe(HALT_RECOVERY_BUDGET);
+    expect(r.enqueued()).toBe(40);
+  });
+
+  it('a drained sweep ends the recovery; an ordinary sweep afterwards uses the general budget', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    await openRecovery(c, cp, r);
+    const done = await runReconciliation(deps(c, cp, provider([fresh(10), fresh(10)]), r, { caps: { recoveryMaxEnqueue: CAP } }));
+    expect(done.stop).toBe('drained');
+    expect(cp.state.recoveryStartedAt).toBeNull();
+    expect(cp.count('endRecovery')).toBe(1);
+    // No token ever since? A full sweep with no recovery open is not capped.
+    await cp.store.requireFullResync(DEFAULT_CHECKPOINT_KEY, 'fixture_reason');
+    let res;
+    for (let pass = 0; pass < 10; pass += 1) {
+      c.advance(10_000);
+      res = await runReconciliation(deps(c, cp, provider([fresh(60), fresh(60), fresh(60)]), r, { caps: { maxPages: 1, recoveryMaxEnqueue: CAP } }));
+      if (res.stop === 'drained') break;
+    }
+    expect(res!.stop).toBe('drained');
+    expect(r.enqueued()).toBe(200);
+  });
+
+  it('a failed reservation records nothing (fails closed)', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    await openRecovery(c, cp, r);
+    cp.store.reserveRecoveryEnqueue = async () => { throw new Error('ashby_recovery_reserve_error'); };
+    await expect(runReconciliation(deps(c, cp, provider([fresh(5)]), r))).rejects.toThrow('ashby_recovery_reserve_error');
+    expect(r.enqueued()).toBe(0);
+  });
+});
+
+// ── Review finding 2: a halt is visible, whatever the order of events ────────
+
+/** readBacklog over the fake store's row (snake_case, as PostgREST returns it). */
+function backlogFromState(state: Record<string, unknown>) {
+  const row = {
+    no_progress_runs: state.noProgressRuns, last_success_at: state.lastSuccessAt,
+    blocked_code: state.blockedCode, blocked_since: state.blockedSince, next_retry_at: state.nextRetryAt,
+    stalled_since: state.stalledSince, stalled_reason: state.stalledReason,
+    sweep_halted_at: state.sweepHaltedAt, sweep_halt_reason: state.sweepHaltReason,
+    recovery_started_at: state.recoveryStartedAt, recovery_enqueued: state.recoveryEnqueued,
+  };
+  const make = (table: string, head: boolean) => {
+    const api: Record<string, unknown> = {
+      eq: () => api, in: () => api, like: () => api, order: () => api, limit: () => api,
+      maybeSingle: async () => ({ data: table === 'ashby_sync_checkpoints' ? row : null, error: null }),
+      then: (onOk: (r: unknown) => unknown) => Promise.resolve(onOk(head ? { count: 0, error: null } : { data: [], error: null })),
+    };
+    return api;
+  };
+  return {
+    from: (table: string) => ({ select: (_s: string, o?: { head?: boolean }) => make(table, Boolean(o?.head)) }),
+    rpc: async () => ({ data: {}, error: null }),
+  } as never;
+}
+
+describe('a halt is always visible (finding 2)', () => {
+  it.each(['legacy', 'probe_first'] as const)('the deploy sequence in %s mode ends halted, visible and degraded', async (mode) => {
+    const c = clock();
+    const cp = checkpointStore(c, { noProgressRuns: 18_729 });
+    const r = receiptDb();
+    const caps = { recoveryMaxEnqueue: 5 };
+    const p = provider(refused('incremental_sync_too_large'));
+    // 1: the token is refused (legacy: the long-stuck stream opens a not_advancing episode).
+    expect((await runReconciliation(deps(c, cp, p, r, { mode, caps }))).stop).toBe('token_rejected');
+    // 2: the recovery sweep reaches the cap on its first page, without anchoring anything.
+    p.set([fresh(30), fresh(30)]);
+    c.advance(MIN);
+    expect((await runReconciliation(deps(c, cp, p, r, { mode, caps }))).stop).toBe('halted');
+    expect(r.enqueued()).toBe(5);
+    // 3: further passes do nothing (probe_first: no lease at all).
+    c.advance(MIN);
+    expect((await runReconciliation(deps(c, cp, p, r, { mode, caps }))).stop).toBe('halted');
+
+    expect(cp.state.stalledReason).toBe('halted');
+    const now = c.nowMs();
+    const backlog = await readBacklog(backlogFromState(cp.state as never), now);
+    expect(backlog.reconcileHaltReason).toBe(HALT_RECOVERY_BUDGET);
+    const verdict = evaluateDegradation({ active: true, scheduler: { registeredInThisProcess: false, running: false, loops: [] } as never, backlog });
+    expect(verdict.reasons).toContain('reconciliation_halted');
+    expect(backlog.reconcileSyncDegraded).toBe(false);
+    const later = await readBacklog(backlogFromState(cp.state as never), now + 16 * MIN);
+    expect(later.reconcileSyncDegraded).toBe(true);
+  });
+
+  it('a stale not_advancing episode is updated to halted once (one write, one audit row)', async () => {
+    const c = clock();
+    const cp = checkpointStore(c, {
+      stalledSince: c.iso(-HOUR), stalledReason: 'not_advancing',
+      sweepHaltedAt: c.iso(-MIN), sweepHaltReason: HALT_RECOVERY_BUDGET,
+    });
+    const episodes: ReconcileEpisode[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      await runReconciliation(deps(c, cp, provider([[]]), receiptDb(), { mode: 'probe_first', onEpisode: (e) => episodes.push(e) }));
+      c.advance(MIN);
+    }
+    expect(episodes).toEqual([{ kind: 'changed', reason: 'halted', code: HALT_RECOVERY_BUDGET }]);
+    expect(cp.audits).toEqual([{ stage: 'stall_changed', reason: 'halted', code: HALT_RECOVERY_BUDGET }]);
+    expect(cp.state.stalledSince).toBe(new Date(T0 - HOUR).toISOString());
+  });
+
+  it('health shows a halt from the checkpoint even when no episode says so', async () => {
+    const c = clock();
+    const backlog = await readBacklog(backlogFromState({
+      noProgressRuns: 0, sweepHaltedAt: c.iso(-20 * MIN), sweepHaltReason: HALT_RECOVERY_BUDGET,
+      stalledSince: null, stalledReason: null,
+    }), c.nowMs());
+    expect(backlog.reconcileHaltedAt).toBe(c.iso(-20 * MIN));
+    expect(backlog.reconcileSyncDegraded).toBe(true);
+    expect(evaluateDegradation({ active: true, scheduler: { registeredInThisProcess: false, running: false, loops: [] } as never, backlog }).reasons)
+      .toContain('reconciliation_halted');
+  });
+});
+
+// ── Review finding 4: no id-shaped "code" is ever stored, audited or reported ──
+
+describe('a provider code that is not an identifier (finding 4)', () => {
+  it.each([
+    ['a UUID', '1b4e28ba-2fa1-11d2-883f-0016d3cca427'],
+    ['a dotted id', 'app.12345.stage'],
+  ])('%s becomes unrecognized_code in the block, the episode and the result', async (_label, code) => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const episodes: ReconcileEpisode[] = [];
+    expect(classifyListFailure(refused(code))).toEqual({ kind: 'block', code: 'unrecognized_code' });
+    const res = await runReconciliation(deps(c, cp, provider(refused(code)), receiptDb(), { onEpisode: (e) => episodes.push(e) }));
+    expect(res.blocked?.code).toBe('unrecognized_code');
+    expect(cp.state.blockedCode).toBe('unrecognized_code');
+    expect(episodes[0]?.code).toBe('unrecognized_code');
+    const everything = JSON.stringify([cp.calls, cp.audits, cp.state, res, episodes]);
+    expect(everything).not.toContain(code);
   });
 });
