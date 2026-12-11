@@ -1,0 +1,198 @@
+/**
+ * lib/candidate-facts/facts.ts — the stored facts row, and the ONE field-by-field comparison of a
+ * stored row with what the legacy list answers for the same candidate (M045 S9).
+ *
+ * The comparison is used by shadow mode (a sample of live list answers, shadow.ts), by the
+ * complete comparison an operator runs on demand (compare-all.ts) and by the parity tests. It
+ * answers field NAMES only; callers count them and log or print counts, never ids or values.
+ *
+ * What the legacy row cannot vouch for is SKIPPED, not counted as a mismatch: the legacy list
+ * degrades a failed read (dial_count null = unknown; the review fields or the job fields left off
+ * every row), and a degraded legacy value says nothing about the stored one.
+ */
+import type { AshbyJobStatus } from '../candidate-list-enrichment.js';
+import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from './status-key.js';
+
+/** One stored row as the refresher writes it (the apply RPC adds version and times). */
+export interface CandidateFactsRow {
+  candidate_id: string;
+  role_id: string | null;
+  owner_id: string | null;
+  created_at: string;
+  status: string;
+  status_key: string;
+  status_key_viewer: string;
+  decision_blocked: boolean;
+  latest_session_id: string | null;
+  latest_recommendation: string | null;
+  latest_score: number | null;
+  resume_review: string | null;
+  intake_type: string | null;
+  ashby_job_mapping_id: string | null;
+  dial_count: number | null;
+  phone_state: string | null;
+  phone_state_reason: string | null;
+  last_dialed_at: string | null;
+  review_state: string | null;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  in_flight_shell: boolean;
+  waiting_since: string | null;
+}
+
+/** A row ready to apply: the facts and the source stamp taken when its mark was claimed. */
+export interface StampedFactsRow extends CandidateFactsRow {
+  source_stamp: string;
+}
+
+/** A row as read back from the table. */
+export interface StoredFactsRow extends StampedFactsRow {
+  facts_version: number;
+  source_claimed_at: string;
+  refreshed_at: string;
+}
+
+/** The columns read back (every column: there is nothing personal in the table). */
+export const FACTS_COLUMNS = [
+  'candidate_id', 'role_id', 'owner_id', 'created_at', 'status', 'status_key', 'status_key_viewer',
+  'decision_blocked', 'latest_session_id', 'latest_recommendation', 'latest_score', 'resume_review',
+  'intake_type', 'ashby_job_mapping_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
+  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'source_stamp',
+  'facts_version', 'source_claimed_at', 'refreshed_at',
+].join(',');
+
+/** The field names the comparison reports. */
+export const COMPARED_FIELDS = [
+  'status', 'role_id', 'status_key', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type',
+  'ashby_job_status', 'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
+  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since',
+] as const;
+export type ComparedField = (typeof COMPARED_FIELDS)[number];
+
+const isStaff = (role: string | null | undefined): boolean => role === 'admin' || role === 'interviewer';
+
+function sameText(a: unknown, b: unknown): boolean {
+  return (a ?? null) === (b ?? null);
+}
+
+function sameNumber(a: unknown, b: unknown): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);
+  return Number(a) === Number(b);
+}
+
+/** Two timestamps as instants (PostgREST writes `+00:00`, JavaScript writes `Z`). */
+function sameInstant(a: unknown, b: unknown): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);
+  const x = Date.parse(String(a));
+  const y = Date.parse(String(b));
+  return Number.isFinite(x) && Number.isFinite(y) ? x === y : a === b;
+}
+
+export interface FieldComparison {
+  /** The stored row is missing altogether. */
+  missing: boolean;
+  /** Fields whose stored value differs from the legacy one. */
+  mismatched: ComparedField[];
+  /** Fields the legacy row could not vouch for (a degraded read). */
+  skipped: ComparedField[];
+}
+
+/**
+ * Compares one legacy list row (as `GET /api/candidates` answered it for `role`) with the stored
+ * facts of the same candidate. `mappingStatus` is the status of every non-archived mapping with a
+ * known status (readJobMappingStatuses): the job fields are not stored, they are joined at read.
+ */
+export function compareListRowWithFacts(
+  legacy: Record<string, unknown>,
+  facts: CandidateFactsRow | null | undefined,
+  ctx: { mappingStatus: ReadonlyMap<string, AshbyJobStatus>; role: string | null | undefined },
+): FieldComparison {
+  if (!facts) return { missing: true, mismatched: [], skipped: [] };
+  const mismatched: ComparedField[] = [];
+  const skipped: ComparedField[] = [];
+  const check = (field: ComparedField, same: boolean, vouched = true): void => {
+    if (!vouched) skipped.push(field);
+    else if (!same) mismatched.push(field);
+  };
+
+  // The legacy list says the links (and the job mappings) were read in full only by sending the job
+  // fields; without them its resume review, intake type and shell flag may be degraded.
+  const linksVouched = 'ashby_job_status' in legacy;
+  // dial_count null in the legacy row is UNKNOWN (a failed or capped read) unless the stored row
+  // says unknown too.
+  const phoneVouched = !(legacy.dial_count === null && facts.dial_count !== null);
+  const reviewVouched = 'review_state' in legacy;
+  const staff = isStaff(ctx.role);
+
+  check('status', sameText(legacy.status, facts.status));
+  check('role_id', sameText(legacy.role_id, facts.role_id));
+  const legacyKey = candidateStatusKeyOf({
+    status: legacy.status, phone_state: legacy.phone_state, phone_state_reason: legacy.phone_state_reason,
+  });
+  check('status_key', legacyKey === (staff ? facts.status_key : facts.status_key_viewer), phoneVouched);
+  check('latest_recommendation', sameText(legacy.latest_recommendation, facts.latest_recommendation));
+  check('latest_score', sameNumber(legacy.latest_score, facts.latest_score));
+  check('resume_review', sameText(legacy.resume_review, facts.resume_review), linksVouched);
+  check('intake_type', sameText(legacy.intake_type, facts.intake_type), linksVouched);
+
+  const mappingId = facts.ashby_job_mapping_id;
+  const storedJobStatus = mappingId ? ctx.mappingStatus.get(mappingId) ?? null : null;
+  check('ashby_job_status', sameText(legacy.ashby_job_status, storedJobStatus), linksVouched);
+  check('ashby_job_id', sameText(legacy.ashby_job_id, storedJobStatus ? mappingId : null), linksVouched);
+
+  check('dial_count', sameNumber(legacy.dial_count, facts.dial_count), phoneVouched);
+  check('phone_state', sameText(legacy.phone_state, facts.phone_state), phoneVouched);
+  check('phone_state_reason', sameText(legacy.phone_state_reason, staff ? facts.phone_state_reason : null), phoneVouched);
+  check('last_dialed_at', sameInstant(legacy.last_dialed_at, facts.last_dialed_at), phoneVouched);
+
+  check('review_state', sameText(legacy.review_state, facts.review_state), reviewVouched);
+  check('reviewed_at', sameInstant(legacy.reviewed_at, facts.reviewed_at), reviewVouched);
+  check('reviewed_by', sameText(legacy.reviewed_by, facts.reviewed_by), reviewVouched);
+
+  check('in_flight_shell', isInFlightShellOf(legacy) === facts.in_flight_shell, linksVouched);
+  check('waiting_since', sameInstant(waitingSinceOf(legacyKey, legacy.created_at), facts.waiting_since), phoneVouched);
+  return { missing: false, mismatched, skipped };
+}
+
+/** Counts of a comparison run: totals and, per field name, mismatches and skips. No id, no value. */
+export interface ComparisonTally {
+  compared: number;
+  missing: number;
+  /** Rows with at least one mismatch, whose candidate holds no pending mark. */
+  mismatched_rows: number;
+  /** Rows with a mismatch whose candidate is marked dirty: a refresh is pending, not a defect. */
+  mismatched_rows_pending_refresh: number;
+  /** Per field: mismatches on rows with no pending mark. */
+  fields: Record<string, number>;
+  /** Per field: rows the legacy answer could not vouch for. */
+  skipped: Record<string, number>;
+}
+
+export function emptyTally(): ComparisonTally {
+  return { compared: 0, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {} };
+}
+
+export function addToTally(tally: ComparisonTally, result: FieldComparison, pendingRefresh: boolean): void {
+  tally.compared += 1;
+  for (const f of result.skipped) tally.skipped[f] = (tally.skipped[f] ?? 0) + 1;
+  if (result.missing) {
+    tally.missing += 1;
+    return;
+  }
+  if (result.mismatched.length === 0) return;
+  if (pendingRefresh) {
+    tally.mismatched_rows_pending_refresh += 1;
+    return;
+  }
+  tally.mismatched_rows += 1;
+  for (const f of result.mismatched) tally.fields[f] = (tally.fields[f] ?? 0) + 1;
+}
+
+export function mergeTally(into: ComparisonTally, from: ComparisonTally): void {
+  into.compared += from.compared;
+  into.missing += from.missing;
+  into.mismatched_rows += from.mismatched_rows;
+  into.mismatched_rows_pending_refresh += from.mismatched_rows_pending_refresh;
+  for (const [k, v] of Object.entries(from.fields)) into.fields[k] = (into.fields[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(from.skipped)) into.skipped[k] = (into.skipped[k] ?? 0) + v;
+}
