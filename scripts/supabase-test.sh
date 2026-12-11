@@ -890,6 +890,19 @@ fi
 log '0181: PASS — index assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0184 (M045 S6): refresh_funnel_rollup_diff — value-for-value parity
+# with refresh_funnel_rollup, and no row written (heartbeat included)
+# when nothing changed, in one rolled-back transaction.
+# =====================================================================
+log '0184: funnel roll-up diff assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-funnel-diff.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0184 funnel roll-up diff assertions FAILED.'
+  exit 1
+fi
+log '0184: PASS — funnel roll-up diff assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
