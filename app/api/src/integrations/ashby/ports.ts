@@ -156,6 +156,26 @@ export interface SyncCheckpoint {
   /** M045 S1: start of the current stall episode, or null. */
   stalledSince?: string | null;
   stalledReason?: string | null;
+  /**
+   * M045 S1: an open RECOVERY generation (a token-code resync or the 14-day
+   * token age). While open, every row handed to the receipt RPC reserves one
+   * unit of the hard cap first. Closed by a drained sweep or an operator's
+   * `operator_reviewed` resync.
+   */
+  recoveryStartedAt?: string | null;
+  recoveryEnqueued?: number;
+}
+
+/** Outcome of `CheckpointStore.reserveRecoveryEnqueue` (M045 S1). */
+export interface RecoveryReservation {
+  /**
+   * `not_in_recovery` (no limit), `reserved` (one unit taken), `exhausted`
+   * (the cap is reached: record nothing), `operator_cleared` (the operator's
+   * reviewed resync closed the generation: no limit); with `units: 0`,
+   * `opened` or `open`.
+   */
+  status: 'not_in_recovery' | 'reserved' | 'exhausted' | 'operator_cleared' | string;
+  recoveryEnqueued: number;
 }
 
 /** Outcome of `CheckpointStore.block` (M045 S1). */
@@ -327,15 +347,33 @@ export interface CheckpointStore {
   unblock?(checkpointKey: string): Promise<{ status: 'cleared' | 'not_blocked' | string }>;
 
   /**
-   * Open (`stalled: true`) or close the stall episode. Writes, with one audit
-   * row, only on a change (`entered` / `cleared`); otherwise `unchanged`.
+   * Open (`stalled: true`) or close the stall episode, or record a new cause
+   * inside an open one. Writes, with one audit row, only on a change
+   * (`entered` / `changed` / `cleared`); otherwise `unchanged`.
    */
   setStall?(input: {
     checkpointKey: string;
     stalled: boolean;
     reason?: 'blocked' | 'halted' | 'not_advancing';
     code?: string | null;
-  }): Promise<{ status: 'entered' | 'cleared' | 'unchanged' | string }>;
+  }): Promise<{ status: 'entered' | 'changed' | 'cleared' | 'unchanged' | string }>;
+
+  /**
+   * THE HARD RECOVERY CAP. Called before EVERY row is handed to the receipt
+   * RPC; atomic under the checkpoint row lock. `startReason` opens a generation
+   * when none is open (the 14-day token age). A store failure must throw: the
+   * caller then records nothing.
+   */
+  reserveRecoveryEnqueue?(input: {
+    checkpointKey: string;
+    cap: number;
+    startReason?: string | null;
+    /** 0 opens the generation (with `startReason`) without taking a unit. Default 1. */
+    units?: 0 | 1;
+  }): Promise<RecoveryReservation>;
+
+  /** Close the recovery generation after a sweep drained. No write when none is open. */
+  endRecovery?(checkpointKey: string): Promise<{ status: 'cleared' | 'not_in_recovery' | string }>;
 }
 
 // ── Reconciliation admission: enabled-mapping index ─────────────────────────

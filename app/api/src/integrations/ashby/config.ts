@@ -48,9 +48,10 @@ const _contractVisibleEnvReads = [
   process.env.ASHBY_RECONCILE_SWEEP_MAX_RESTARTS,
   process.env.ASHBY_RECONCILE_ANCHOR_MAX_AGE_MS,
   // M045 S1: the reconcile mode switch, the fence's per-row budget, and the
-  // enqueue ceiling of a recovery sweep.
+  // hard cap of a recovery generation, and the receipt-lookup kill switch.
   process.env.ASHBY_RECONCILE_MODE,
   process.env.ASHBY_RECONCILE_HISTORY_ROW_MS,
+  process.env.ASHBY_RECONCILE_RECEIPT_LOOKUP,
   process.env.ASHBY_RECONCILE_RECOVERY_MAX_ENQUEUE,
   // Phone-parsing intake kill switch (M017, ADR-0018).
   process.env.ASHBY_PHONE_PARSING_ENABLED,
@@ -216,9 +217,11 @@ export const RUNTIME_BOUNDS = {
    */
   reconcileHistoryRowMs: { def: 10_000, min: 0, max: 1_800_000 },
   /**
-   * M045 S1: signal jobs a RECOVERY sweep (a full sweep forced by a rejected
-   * or aged sync token) may create before it HALTS for an operator. Far below
-   * `reconcileSweepMaxEnqueue` because each one can become a phoned candidate.
+   * M045 S1: the HARD cap of a RECOVERY generation (opened by a rejected or
+   * aged sync token): rows the reconcile may hand to the receipt RPC before it
+   * HALTS for an operator, across every pass, sweep, restart and machine until a
+   * sweep drains or the operator resyncs with `operator_reviewed`. Each one can
+   * become a phoned candidate.
    */
   reconcileRecoveryMaxEnqueue: { def: 100, min: 1, max: 100_000 },
 } as const;
@@ -275,8 +278,14 @@ export interface AshbyRuntimeConfig {
     anchorMaxAgeMs: number;
     /** M045 S1: per-row fence budget (ms); 0 = the pass budget. Absent = the default. */
     historyRowMs?: number;
-    /** M045 S1: enqueue ceiling of a recovery sweep. Absent = the default. */
+    /** M045 S1: the hard cap of a recovery generation. Absent = the default. */
     recoveryMaxEnqueue?: number;
+    /**
+     * M045 S1 kill switch `ASHBY_RECONCILE_RECEIPT_LOOKUP` (default on; only the
+     * literal `off` turns it off): off = no receipt lookup and no per-row fence
+     * budget, the pre-S1 page loop. Absent = on.
+     */
+    receiptLookup?: boolean;
   };
   /**
    * M045 S1 switch (`ASHBY_RECONCILE_MODE`): `legacy` (default) or
@@ -493,6 +502,7 @@ export function loadAshbyRuntimeConfig(
       recoveryMaxEnqueue: boundedMs(
         source.ASHBY_RECONCILE_RECOVERY_MAX_ENQUEUE, RUNTIME_BOUNDS.reconcileRecoveryMaxEnqueue,
       ),
+      receiptLookup: (source.ASHBY_RECONCILE_RECEIPT_LOOKUP ?? '').trim() !== 'off',
     },
     reconcileMode,
     reconcileAnchorDisabled: source.ASHBY_RECONCILE_ANCHOR_DISABLED === 'true',

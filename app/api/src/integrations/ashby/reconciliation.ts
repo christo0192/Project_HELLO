@@ -97,26 +97,40 @@
  *    is BLOCKED with back-off (2, 4, 8, 16, 32, then 60 minutes; no Ashby call
  *    before `next_retry_at`) until an answer succeeds (stop `blocked`);
  *  - transient failures (5xx, 429, timeout, network) throw, as before.
- * The first full sweep after a token recovery is capped tighter
- * ({@link DEFAULT_RECOVERY_MAX_ENQUEUE} signal jobs, then HALT until an operator
- * clears it), because every unhandled application it admits is imported and
- * phoned.
+ * THE HARD RECOVERY CAP. A token-code resync, or a full sweep forced by the
+ * 14-day token age, opens a RECOVERY GENERATION on the checkpoint row. While it
+ * is open, every row about to be handed to the receipt RPC first reserves one
+ * unit (`reserve_ashby_recovery_enqueue`, atomic under the row lock, BEFORE the
+ * enqueue, so it can only over-count). At {@link DEFAULT_RECOVERY_MAX_ENQUEUE}
+ * (`ASHBY_RECONCILE_RECOVERY_MAX_ENQUEUE`) the reservation is refused, nothing
+ * more is recorded and the stream HALTS (`recovery_enqueue_budget`). The count
+ * is not tied to a page anchor, a sweep, a resync reason or a process, so
+ * unsaved pages, replays, restarts, internal resyncs, blocks, deploys and other
+ * machines cannot reset it. It ends only when a sweep DRAINS or an operator
+ * forces a resync with the reason `operator_reviewed`. Every unhandled
+ * application a recovery admits is imported and phoned; that is why it is hard.
  *
  * A stall (blocked, halted, or {@link RECONCILE_STALL_NO_PROGRESS_RUNS} runs not
- * advancing) is ONE durable episode: written, with one audit row, on entry and
- * on exit only (`set_ashby_reconcile_stall`), and reported through `onEpisode`.
+ * advancing) is ONE durable episode: written, with one audit row, on entry, on a
+ * change of cause and on exit only (`set_ashby_reconcile_stall`), and reported
+ * through `onEpisode`.
  *
  * Admitted rows whose receipt is already terminal or whose signal job is still
  * live cost no history read and no receipt call (`ReceiptStore.states`), and the
  * activation fence has a per-row budget, so a page larger than one pass's budget
- * still completes over consecutive passes instead of replaying forever.
+ * still completes over consecutive passes instead of replaying forever. Both are
+ * on by default in BOTH modes; `ASHBY_RECONCILE_RECEIPT_LOOKUP=off` turns both
+ * off and restores the pre-S1 page loop (the recovery reservation stays: it is a
+ * guard, not an optimisation).
  *
  * `mode: 'probe_first'` (switch `ASHBY_RECONCILE_MODE`) makes an idle pass one
  * Ashby call with no lease and no database write.
  *
  * SECURITY: sync tokens and cursors are opaque black boxes — never logged or
  * returned. Only opaque application/stage ids flow into receipts; no contact or
- * resume data is read. Error codes are sanitized identifiers only.
+ * resume data is read. Every provider code that is stored, logged, audited or
+ * shown passes the one identifier rule (`errors.ts` `identifierCode`), else it
+ * is `unrecognized_code`: never a UUID, a dotted id or free text.
  */
 
 import { counter } from '../../lib/metrics.js';
@@ -133,6 +147,7 @@ import type {
 } from './ports.js';
 import type { AshbyResult, ApplicationListParams, OpaqueRecord } from './types.js';
 import { admitStageAfterActivation } from './activation-admission.js';
+import { IDENTIFIER_CODE_RE, identifierCode } from './errors.js';
 export { admitStageAfterActivation } from './activation-admission.js';
 export type { ApplicationHistoryLister, HistoryAdmission } from './activation-admission.js';
 import type { ApplicationHistoryLister } from './activation-admission.js';
@@ -178,11 +193,17 @@ export interface ReconcileCaps {
    */
   historyRowMs?: number;
   /**
-   * M045 S1: the enqueue ceiling of a RECOVERY sweep (a full sweep forced by a
-   * rejected or missing sync token), below `sweepMaxEnqueue`. Reaching it HALTS
-   * the stream (`recovery_enqueue_budget`) until an operator clears it.
+   * M045 S1: the HARD cap of a recovery generation: rows the reconcile may hand
+   * to the receipt RPC between a token-code resync (or the 14-day token age) and
+   * a drained sweep or an operator's `operator_reviewed` resync. Reaching it
+   * HALTS the stream (`recovery_enqueue_budget`).
    */
   recoveryMaxEnqueue?: number;
+  /**
+   * M045 S1 kill switch (`ASHBY_RECONCILE_RECEIPT_LOOKUP`, default on). Off:
+   * no receipt lookup and no per-row fence budget, i.e. the pre-S1 page loop.
+   */
+  receiptLookup?: boolean;
 }
 
 /** Ashby's sync-token error codes: discard the token and run a full sync. */
@@ -215,24 +236,25 @@ export const RECONCILE_STALL_NO_PROGRESS_RUNS = 3;
 export const DEFAULT_HISTORY_ROW_MS = 10_000;
 
 /**
- * Default enqueue ceiling of a recovery sweep. Evidence (design 1A): webhooks
+ * Default hard cap of a recovery generation. Evidence (design 1A): webhooks
  * carry the intake (about 24,000 receipts in ten weeks against 40 recovered by
- * reconcile), so a recovery sweep that needs more than this is not the expected
+ * reconcile), so a recovery that needs more than this is not the expected
  * handful of lost webhooks and a human should look before it goes on.
  */
 export const DEFAULT_RECOVERY_MAX_ENQUEUE = 100;
 
-/** Sanitized halt code of a recovery sweep that reached its ceiling. */
+/** Sanitized halt code of a recovery generation that reached its hard cap. */
 export const HALT_RECOVERY_BUDGET = 'recovery_enqueue_budget';
 
 /** Receipt statuses that mean the worker reached a decision (0030). */
 const TERMINAL_RECEIPT_STATUSES: ReadonlySet<string> = new Set(['processed', 'ignored', 'failed']);
 
-/** A sanitized code as stored and reported: an identifier, never free text. */
-const SAFE_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+/** Start reason of a recovery generation opened by the 14-day token age. */
+export const RECOVERY_AGE_REASON = 'sync_token_age';
 
+/** A code we wrote ourselves or read back: the identifier rule, else null. */
 function safeCode(value: unknown): string | null {
-  return typeof value === 'string' && SAFE_CODE_RE.test(value) ? value : null;
+  return typeof value === 'string' && IDENTIFIER_CODE_RE.test(value) ? value : null;
 }
 
 /**
@@ -258,8 +280,9 @@ export function classifyListFailure(err: unknown): ListFailureClass {
   if (token) return { kind: 'token', code: token };
   const cursor = codes.find((c) => CURSOR_REJECTION_CODES.has(c));
   if (cursor) return { kind: 'cursor', code: cursor };
-  const first = codes.map(safeCode).find((c): c is string => c !== null);
-  if (first) return { kind: 'block', code: first };
+  // The first code, through the one identifier rule: a UUID, a dotted id or
+  // any other non-identifier becomes `unrecognized_code`, never stored as is.
+  if (codes.length > 0) return { kind: 'block', code: identifierCode(codes[0]) };
   return {
     kind: 'block',
     code: e.category === 'logical_failure'
@@ -270,7 +293,8 @@ export function classifyListFailure(err: unknown): ListFailureClass {
 
 /** A stall episode transition, as reported to the caller (M045 S1). */
 export interface ReconcileEpisode {
-  kind: 'stalled' | 'recovered';
+  /** `changed`: the episode stays open but its cause changed (for example to `halted`). */
+  kind: 'stalled' | 'changed' | 'recovered';
   /** `blocked`, `halted` or `not_advancing`; on recovery, the episode's reason. */
   reason: string | null;
   /** Sanitized code (the blocked code, the halt reason, or the last stop). */
@@ -940,8 +964,13 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     deps.caps?.sweepMaxRestarts, DEFAULT_SWEEP_MAX_RESTARTS, 1, HARD_SWEEP_MAX_RESTARTS,
   );
 
+  // M045 S1 kill switch: off = no receipt lookup and no per-row fence budget,
+  // the pre-S1 page loop. The recovery reservation is not affected.
+  const receiptLookup = deps.caps?.receiptLookup !== false;
   // M045 S1: 0 keeps the pre-S1 behaviour (the fence shares the pass budget).
-  const historyRowMs = bounded(deps.caps?.historyRowMs, DEFAULT_HISTORY_ROW_MS, 0, 30 * 60_000);
+  const historyRowMs = receiptLookup
+    ? bounded(deps.caps?.historyRowMs, DEFAULT_HISTORY_ROW_MS, 0, 30 * 60_000)
+    : 0;
   const recoveryMaxEnqueue = bounded(
     deps.caps?.recoveryMaxEnqueue, DEFAULT_RECOVERY_MAX_ENQUEUE, 1, HARD_SWEEP_MAX_ENQUEUE,
   );
@@ -1077,13 +1106,17 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     // Unknown (no checkpoint read) is treated as "not stalled" for entry, which
     // the RPC makes idempotent, and as "nothing to close" for exit.
     const wasStalled = Boolean(checkpoint?.stalledSince);
+    // A change of CAUSE inside an open episode is written too (once: the RPC
+    // compares the reason), so a stale `not_advancing` cannot hide a halt.
+    const causeChanged = Boolean(cause && wasStalled && checkpoint?.stalledReason !== cause.reason);
     let episode: ReconcileEpisode | null = null;
     try {
-      if (cause && !wasStalled) {
+      if (cause && (!wasStalled || causeChanged)) {
         const r = await deps.checkpoints.setStall({
           checkpointKey, stalled: true, reason: cause.reason, code: cause.code,
         });
         if (r.status === 'entered') episode = { kind: 'stalled', reason: cause.reason, code: cause.code };
+        if (r.status === 'changed') episode = { kind: 'changed', reason: cause.reason, code: cause.code };
       } else if (!cause && wasStalled && input.progressed) {
         const r = await deps.checkpoints.setStall({ checkpointKey, stalled: false });
         if (r.status === 'cleared') {
@@ -1092,7 +1125,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       }
     } catch { /* observability must never change the pass */ }
     if (episode) {
-      counter(episode.kind === 'stalled' ? 'ashby_reconcile_stalled' : 'ashby_reconcile_recovered', 1);
+      counter(episode.kind === 'recovered' ? 'ashby_reconcile_recovered' : 'ashby_reconcile_stalled', 1);
       try { deps.onEpisode?.(episode); } catch { /* a logger must never change the pass */ }
     }
     return episode;
@@ -1162,7 +1195,9 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     let needsLease = page.moreDataAvailable === true
       || !Number.isFinite(issued) || nowMs() - issued > TOKEN_REFRESH_AGE_MS
       || safeProgress(checkpoint?.noProgressRuns) > 0
-      || Boolean(checkpoint?.stalledSince);
+      || Boolean(checkpoint?.stalledSince)
+      // An open recovery generation closes only on a drained LEASED pass.
+      || Boolean(checkpoint?.recoveryStartedAt);
     const skipped = emptySkips();
     let mappingsLoaded = 0;
     if (!needsLease && rows.length > 0) {
@@ -1329,25 +1364,25 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     };
   }
 
-  // ── Recovery ceiling (M045 S1) ─────────────────────────────────────────
-  // A full sweep forced by a rejected, expired or missing sync token re-drives
-  // EVERY admitted application without a finished receipt into the import,
-  // and an imported candidate is phoned. The expected number is a handful (the
-  // webhooks that were lost), so such a sweep halts far below the general
-  // per-sweep budget; an operator who has looked clears it with a forced
-  // resync under another reason, which applies the general budget.
-  // Two shapes: a sweep requested for a token code (the reason is that code),
-  // and a sweep forced by the 14-day token age (a token is still stored, no
-  // resync was requested). A stream that never had a token is not one.
+  // ── The hard recovery cap (M045 S1) ───────────────────────────────────
+  // A full sweep forced by the 14-day token age (a token is still stored and
+  // no resync was requested) is a recovery like a token-code resync: open the
+  // generation NOW, before anything is paged, so no later internal resync
+  // (a rejected cursor, an abandoned sweep, schema drift) can take the sweep
+  // out of it. A token-code resync opened it already (request_ashby_token_resync).
   const fullResyncReason = checkpoint?.fullResyncReason ?? null;
-  const recoverySweep = decided.mode === 'full' && (
-    (fullResyncReason !== null && TOKEN_REJECTION_CODES.has(fullResyncReason))
-    || (fullResyncReason === null && checkpoint?.status !== 'full_resync_required' && Boolean(checkpoint?.syncToken))
-  );
-  const sweepEnqueueCeiling = recoverySweep ? Math.min(sweepMaxEnqueue, recoveryMaxEnqueue) : sweepMaxEnqueue;
-  const sweepEnqueueHaltCode = recoverySweep && recoveryMaxEnqueue < sweepMaxEnqueue
-    ? HALT_RECOVERY_BUDGET
-    : HALT_ENQUEUE_BUDGET;
+  const ageRecoveryStart = decided.mode === 'full' && fullResyncReason === null
+    && checkpoint?.status !== 'full_resync_required' && Boolean(checkpoint?.syncToken)
+    ? RECOVERY_AGE_REASON
+    : null;
+  let recoveryOpen = Boolean(checkpoint?.recoveryStartedAt);
+  if (ageRecoveryStart && !recoveryOpen && deps.checkpoints.reserveRecoveryEnqueue) {
+    const opened = await deps.checkpoints.reserveRecoveryEnqueue({
+      checkpointKey, cap: recoveryMaxEnqueue, startReason: ageRecoveryStart, units: 0,
+    });
+    recoveryOpen = opened.status === 'opened' || opened.status === 'open' || opened.status === 'exhausted';
+  }
+  let recoveryCapHit = false;
 
   // ── Restart budget (M2) ────────────────────────────────────────────────
   // A resume that never holds re-pages the whole corpus every run forever.
@@ -1436,10 +1471,9 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     // breaker only bounds a pass, and a pass fires every few seconds while a
     // sweep is in flight — so without this the guard is a rate, not a limit.
     // Exhausting it HALTS the stream rather than merely ending the run.
-    // M045 S1: a recovery sweep's ceiling is lower (see `sweepEnqueueCeiling`).
-    if (canAnchor && sweepEnqueued >= sweepEnqueueCeiling) {
+    if (canAnchor && sweepEnqueued >= sweepMaxEnqueue) {
       stop = 'halted';
-      await haltStream(sweepEnqueueHaltCode);
+      await haltStream(HALT_ENQUEUE_BUDGET);
       break;
     }
 
@@ -1498,7 +1532,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     // receipt call. An unavailable lookup changes nothing: every row then goes
     // through the fence and `record` exactly as before.
     let pageStates: Map<string, ReceiptState> | null = null;
-    if (deps.receipts.states) {
+    if (receiptLookup && deps.receipts.states) {
       const lookup: Array<{ webhookActionId: string; dedupKey: string }> = [];
       for (const raw of pageItems) {
         const v = admitApplication(extractApplicationInfo(raw), index);
@@ -1636,6 +1670,24 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       // exactly one scheduled import. The worker re-reads `application.info`
       // authoritatively and re-applies the mapping/stage gate, so admission
       // here is a pre-filter that can only ever reduce work, never widen it.
+      // ── THE HARD RECOVERY CAP (M045 S1) ──────────────────────────────────
+      // One unit is reserved, durably and atomically, BEFORE this row can
+      // enqueue anything. Exhausted: record nothing more, halt the stream. A
+      // store failure throws (nothing recorded). Counted whether or not
+      // `record` then enqueues, so the count can only be too high, never too low.
+      if (deps.checkpoints.reserveRecoveryEnqueue) {
+        const reservation = await deps.checkpoints.reserveRecoveryEnqueue({
+          checkpointKey, cap: recoveryMaxEnqueue, startReason: ageRecoveryStart,
+        });
+        if (reservation.status === 'exhausted') {
+          admitted -= 1;
+          recoveryCapHit = true;
+          break;
+        }
+        if (reservation.status === 'reserved') recoveryOpen = true;
+        else if (reservation.status === 'not_in_recovery' || reservation.status === 'operator_cleared') recoveryOpen = false;
+        else throw new Error('ashby_recovery_reserve_refused');
+      }
       const outcome = await deps.receipts.record({
         webhookActionId: dedupId,
         action: CANDIDATE_STAGE_CHANGE_ACTION,
@@ -1669,12 +1721,19 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     // replays it whole — dedup-safe, and the only ordering in which no
     // application can be skipped.
     const pageComplete = !unclassifiedAbort && !enqueueCapHit && !itemCapHit
-      && !historyUnavailableStop && !rowDeferred;
+      && !historyUnavailableStop && !rowDeferred && !recoveryCapHit;
     if (pageComplete) {
       handledPages += 1;
       handledItems += pageHandled;
     }
 
+    if (recoveryCapHit) {
+      // The page stops mid-way and is not anchored; the halt drops the anchor.
+      stop = 'halted';
+      counter('ashby_reconcile_recovery_cap', 1);
+      await haltStream(HALT_RECOVERY_BUDGET);
+      break;
+    }
     if (historyUnavailableStop || rowDeferred) { stop = 'history_unavailable'; break; }
     if (unclassifiedAbort || enqueueCapHit) break;
     if (itemCapHit) { stop = 'item_cap'; break; }
@@ -1767,6 +1826,14 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     });
     advanced = true;
     progressed = true;
+    // M045 S1: a sweep DRAINED, so the recovery generation is over. A failure
+    // leaves it open (the safe direction) and the next drained pass retries.
+    if (recoveryOpen && deps.checkpoints.endRecovery) {
+      try {
+        const ended = await deps.checkpoints.endRecovery(checkpointKey);
+        if (ended.status === 'cleared') counter('ashby_reconcile_recovery_ended', 1);
+      } catch { /* stays open: over-limiting is the safe direction */ }
+    }
   }
 
   // Admission counters (review L1). Nothing here would have alarmed on "one

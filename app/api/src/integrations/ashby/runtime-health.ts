@@ -35,6 +35,7 @@ import { isLoopStale } from '../../lib/scheduler.js';
 import { ASHBY_SIGNAL_QUEUE, ASHBY_IMPORT_QUEUE } from './signal-worker.js';
 import { ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE } from './runtime-workers.js';
 import { DEFAULT_CHECKPOINT_KEY, RECONCILE_STALL_NO_PROGRESS_RUNS } from './reconciliation.js';
+import { identifierCode } from './errors.js';
 import {
   defaultSignatureFreshnessReader,
   type SignatureFreshnessReader,
@@ -470,9 +471,21 @@ export interface BacklogView {
   /** M045 S1: `blocked`, `halted` or `not_advancing`, or null. */
   reconcileStalledReason?: string | null;
   /**
-   * M045 S1: the reconcile has been stalled for longer than
-   * {@link RECONCILE_SYNC_DEGRADED_AFTER_SEC}. The one boolean an admin banner
-   * needs; it reads the durable episode, so it is true on every machine.
+   * M045 S1: the stream is HALTED (read straight from `sweep_halted_at`, not
+   * from the episode, so it shows in every mode and after any order of events).
+   * Reconciliation makes no Ashby call until an operator forces a resync.
+   */
+  reconcileHaltedAt?: string | null;
+  /** M045 S1: why it halted (`recovery_enqueue_budget`, `sweep_enqueue_budget`, ...), an identifier. */
+  reconcileHaltReason?: string | null;
+  /** M045 S1: an open recovery generation and the units it has used of the hard cap. */
+  reconcileRecoveryStartedAt?: string | null;
+  reconcileRecoveryEnqueued?: number;
+  /**
+   * M045 S1: the reconcile has been stalled, blocked or halted for longer than
+   * {@link RECONCILE_SYNC_DEGRADED_AFTER_SEC} (the earliest of the three
+   * instants counts). The one boolean an admin banner needs; it reads durable
+   * state, so it is true on every machine.
    */
   reconcileSyncDegraded?: boolean;
 }
@@ -491,12 +504,18 @@ const EMPTY_BACKLOG: BacklogView = {
   scannerDeferredJobs: 0, scannerDeferredOldestAgeSec: null,
   writebackPending: 0, reconcileNoProgressRuns: 0, reconcileLastSuccessAt: null,
   reconcileBlockedCode: null, reconcileBlockedSince: null, reconcileNextRetryAt: null,
-  reconcileStalledSince: null, reconcileStalledReason: null, reconcileSyncDegraded: false,
+  reconcileStalledSince: null, reconcileStalledReason: null,
+  reconcileHaltedAt: null, reconcileHaltReason: null,
+  reconcileRecoveryStartedAt: null, reconcileRecoveryEnqueued: 0, reconcileSyncDegraded: false,
 };
 
-/** A stored reconcile code as the health surface shows it: an identifier or null. */
+/**
+ * A stored reconcile code as the health surface shows it: the one identifier
+ * rule (`errors.ts`), else `unrecognized_code`; null when absent.
+ */
 function reconcileCode(value: unknown): string | null {
-  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(value) ? value : null;
+  if (value === null || value === undefined || value === '') return null;
+  return identifierCode(value);
 }
 
 /** A stored instant as the health surface shows it: a parseable string or null. */
@@ -508,9 +527,16 @@ function reconcileInstant(value: unknown): string | null {
  * M045 S1: whether a reconcile stall has lasted longer than
  * {@link RECONCILE_SYNC_DEGRADED_AFTER_SEC}. Pure; the clock is a parameter.
  */
-export function isReconcileSyncDegraded(stalledSince: string | null | undefined, nowMs: number): boolean {
-  const since = typeof stalledSince === 'string' ? Date.parse(stalledSince) : NaN;
-  return Number.isFinite(since) && nowMs - since > RECONCILE_SYNC_DEGRADED_AFTER_SEC * 1000;
+export function isReconcileSyncDegraded(
+  since: string | null | undefined | ReadonlyArray<string | null | undefined>,
+  nowMs: number,
+): boolean {
+  const all = Array.isArray(since) ? since : [since];
+  const instants = all
+    .map((s) => (typeof s === 'string' ? Date.parse(s) : NaN))
+    .filter((t) => Number.isFinite(t));
+  if (instants.length === 0) return false;
+  return nowMs - Math.min(...instants) > RECONCILE_SYNC_DEGRADED_AFTER_SEC * 1000;
 }
 
 /**
@@ -601,7 +627,7 @@ export async function readBacklog(
 
   const { data: checkpoint, error: cpErr } = await client
     .from('ashby_sync_checkpoints')
-    .select('no_progress_runs, last_success_at, blocked_code, blocked_since, next_retry_at, stalled_since, stalled_reason')
+    .select('no_progress_runs, last_success_at, blocked_code, blocked_since, next_retry_at, stalled_since, stalled_reason, sweep_halted_at, sweep_halt_reason, recovery_started_at, recovery_enqueued')
     .eq('provider', 'ashby')
     .eq('checkpoint_key', DEFAULT_CHECKPOINT_KEY)
     .maybeSingle();
@@ -610,8 +636,12 @@ export async function readBacklog(
     no_progress_runs?: number; last_success_at?: string | null;
     blocked_code?: string | null; blocked_since?: string | null; next_retry_at?: string | null;
     stalled_since?: string | null; stalled_reason?: string | null;
+    sweep_halted_at?: string | null; sweep_halt_reason?: string | null;
+    recovery_started_at?: string | null; recovery_enqueued?: number | null;
   } | null;
   const stalledSince = reconcileInstant(cp?.stalled_since);
+  const haltedAt = reconcileInstant(cp?.sweep_halted_at);
+  const blockedSince = reconcileInstant(cp?.blocked_since);
 
   // Prerequisite/stuck counters come from ONE service-role RPC: the predicates
   // need joins across operations, links, mappings and ingestions, which a
@@ -644,11 +674,16 @@ export async function readBacklog(
     reconcileLastSuccessAt: cp?.last_success_at ?? null,
     // M045 S1. Codes and instants only: never the token, a cursor or an id.
     reconcileBlockedCode: reconcileCode(cp?.blocked_code),
-    reconcileBlockedSince: reconcileInstant(cp?.blocked_since),
+    reconcileBlockedSince: blockedSince,
     reconcileNextRetryAt: reconcileInstant(cp?.next_retry_at),
     reconcileStalledSince: stalledSince,
     reconcileStalledReason: reconcileCode(cp?.stalled_reason),
-    reconcileSyncDegraded: isReconcileSyncDegraded(stalledSince, nowMs),
+    reconcileHaltedAt: haltedAt,
+    reconcileHaltReason: haltedAt ? (reconcileCode(cp?.sweep_halt_reason) ?? 'halted') : null,
+    reconcileRecoveryStartedAt: reconcileInstant(cp?.recovery_started_at),
+    reconcileRecoveryEnqueued: typeof cp?.recovery_enqueued === 'number' && cp.recovery_enqueued >= 0
+      ? Math.floor(cp.recovery_enqueued) : 0,
+    reconcileSyncDegraded: isReconcileSyncDegraded([stalledSince, haltedAt, blockedSince], nowMs),
   };
 }
 
@@ -917,7 +952,11 @@ export function evaluateDegradation(input: {
   // `backlog.reconcileBlockedCode`); and a HALTED stream, which under
   // probe_first no longer climbs the no-progress counter.
   if (input.backlog.reconcileBlockedCode) reasons.push('reconciliation_blocked');
-  if (input.backlog.reconcileStalledReason === 'halted') reasons.push('reconciliation_halted');
+  // Read from the checkpoint's own halt column (with the episode as a second
+  // source), so a halt is visible even when no episode recorded it.
+  if (input.backlog.reconcileHaltedAt || input.backlog.reconcileStalledReason === 'halted') {
+    reasons.push('reconciliation_halted');
+  }
   // A stranded ingestion is the failure shape the live canary produced, and it
   // had no health signal at all: the durable row sat in `queued` forever while
   // /health reported a perfectly ordinary backlog.

@@ -2567,9 +2567,11 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
             // One line per stall episode transition (the durable row and the
             // audit row are written by set_ashby_reconcile_stall). Codes only.
             onEpisode: (episode) => {
-              if (episode.kind === 'stalled') {
+              // `changed`: the open episode's cause changed (for example to
+              // `halted`); logged like an entry so the new cause is visible.
+              if (episode.kind === 'stalled' || episode.kind === 'changed') {
                 logger.warn('unknown_event', {
-                  error_category: 'ashby_reconcile_stalled',
+                  error_category: episode.kind === 'changed' ? 'ashby_reconcile_stall_changed' : 'ashby_reconcile_stalled',
                   error_type: episode.code ?? episode.reason ?? 'unknown',
                   ...(episode.reason ? { phase: episode.reason } : {}),
                 });

@@ -113,7 +113,7 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
     async get(checkpointKey): Promise<SyncCheckpoint | null> {
       const { data, error } = await client
         .from('ashby_sync_checkpoints')
-        .select('sync_token, status, token_issued_at, last_success_at, resync_epoch, resync_cursor, resync_cursor_epoch, resync_cursor_at, sweep_mode, sweep_restarts, sweep_enqueued, sweep_halted_at, sweep_halt_reason, resync_pages_done, resync_items_done, full_resync_reason, no_progress_runs, blocked_code, blocked_since, next_retry_at, token_resync_at, stalled_since, stalled_reason')
+        .select('sync_token, status, token_issued_at, last_success_at, resync_epoch, resync_cursor, resync_cursor_epoch, resync_cursor_at, sweep_mode, sweep_restarts, sweep_enqueued, sweep_halted_at, sweep_halt_reason, resync_pages_done, resync_items_done, full_resync_reason, no_progress_runs, blocked_code, blocked_since, next_retry_at, token_resync_at, stalled_since, stalled_reason, recovery_started_at, recovery_enqueued')
         .eq('provider', 'ashby')
         .eq('checkpoint_key', checkpointKey)
         .maybeSingle();
@@ -143,6 +143,8 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         token_resync_at?: string | null;
         stalled_since?: string | null;
         stalled_reason?: string | null;
+        recovery_started_at?: string | null;
+        recovery_enqueued?: number | null;
       };
       const status: SyncCheckpoint['status'] =
         row.status === 'running' || row.status === 'full_resync_required' ? row.status : 'idle';
@@ -180,6 +182,8 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         tokenResyncAt: text(row.token_resync_at),
         stalledSince: text(row.stalled_since),
         stalledReason: text(row.stalled_reason),
+        recoveryStartedAt: text(row.recovery_started_at),
+        recoveryEnqueued: typeof row.recovery_enqueued === 'number' ? row.recovery_enqueued : 0,
       };
     },
     async advance(input): Promise<void> {
@@ -342,6 +346,28 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         p_code: input.code ?? null,
       });
       if (error) throw new Error('ashby_sync_stall_error');
+      const row = data as Record<string, unknown> | null;
+      return { status: typeof row?.status === 'string' ? row.status : 'error' };
+    },
+    async reserveRecoveryEnqueue(input) {
+      // The hard recovery cap. A transport error THROWS, so the caller records
+      // nothing: failing closed is the only safe direction for a budget.
+      const { data, error } = await client.rpc('reserve_ashby_recovery_enqueue', {
+        p_checkpoint_key: input.checkpointKey,
+        p_cap: input.cap,
+        p_start_reason: input.startReason ?? null,
+        p_units: input.units === 0 ? 0 : 1,
+      });
+      if (error) throw new Error('ashby_recovery_reserve_error');
+      const row = data as Record<string, unknown> | null;
+      return {
+        status: typeof row?.status === 'string' ? row.status : 'error',
+        recoveryEnqueued: typeof row?.recovery_enqueued === 'number' ? row.recovery_enqueued : 0,
+      };
+    },
+    async endRecovery(checkpointKey) {
+      const { data, error } = await client.rpc('end_ashby_recovery', { p_checkpoint_key: checkpointKey });
+      if (error) throw new Error('ashby_recovery_end_error');
       const row = data as Record<string, unknown> | null;
       return { status: typeof row?.status === 'string' ? row.status : 'error' };
     },

@@ -8,20 +8,29 @@
 --   §1 ashby_sync_checkpoints gains the BLOCKED state (`blocked_code`, `blocked_since`,
 --      `blocked_attempts`, `next_retry_at`), the token-recovery loop guard (`token_resync_code`,
 --      `token_resync_at`) and the STALLED episode (`stalled_since`, `stalled_reason`,
---      `stalled_code`). Codes are sanitized provider error codes or closed words, never a token,
---      a cursor, a message or an id.
+--      `stalled_code`), and the RECOVERY budget (`recovery_started_at`, `recovery_reason`,
+--      `recovery_enqueued`). Codes are identifiers (`^[A-Za-z][A-Za-z0-9_]{0,63}$`): sanitized
+--      provider error codes or closed words, never a token, a cursor, a message or an id.
 --   §2 request_ashby_token_resync: Ashby's documented recovery for `sync_token_expired`,
 --      `sync_token_invalid` and `incremental_sync_too_large` (discard the token and the cursor, run
 --      a full sync) through the existing mark_ashby_sync_full_resync, at most once per window
---      (default 6 hours); a second request inside the window is refused without a write.
+--      (default 6 hours); a second request inside the window is refused without a write. It also
+--      opens the recovery generation (§6) if none is open.
 --   §3 block_ashby_sync / unblock_ashby_sync: any other refusal blocks the stream with a retry
 --      back-off of 2, 4, 8, 16, 32, then 60 minutes. Each writes only when the state changes.
 --   §4 set_ashby_reconcile_stall: one durable episode per stall (blocked, halted, or not advancing),
---      written on entry and on exit only, each with one audit row under the existing action
---      `resource_update` (so chk_audit_action is not re-created).
+--      written on entry, on a change of cause and on exit only, each with one audit row under the
+--      existing action `resource_update` (so chk_audit_action is not re-created).
 --   §5 ashby_receipt_states: read-only. For up to 100 stage receipts, the receipt status and
 --      whether a live signal job exists: the same two facts record_ashby_event_receipt decides
 --      re-drive on, so the reconcile can skip work that is already done or already queued.
+--   §6 reserve_ashby_recovery_enqueue / end_ashby_recovery: the HARD recovery cap. While a recovery
+--      generation is open (opened by a token-code resync or the 14-day token age), every row the
+--      reconcile is about to hand to record_ashby_event_receipt first reserves one unit, atomically
+--      under the row lock; at the cap the reservation is refused and nothing more is recorded. The
+--      count is durable and monotonic: unsaved pages, replays, sweep restarts, other resync reasons,
+--      blocks, deploys and other machines cannot reset it. It ends only when a sweep drains
+--      (end_ashby_recovery) or an operator forces a resync with the reason `operator_reviewed`.
 --
 -- Security posture (as 0030 to 0034): the table keeps RLS on and no browser grant; every function
 -- is SECURITY DEFINER with a pinned search_path, revoked from public, anon and authenticated, and
@@ -42,7 +51,10 @@ alter table screening_v2.ashby_sync_checkpoints
   add column if not exists token_resync_at    timestamptz,
   add column if not exists stalled_since      timestamptz,
   add column if not exists stalled_reason     text,
-  add column if not exists stalled_code       text;
+  add column if not exists stalled_code       text,
+  add column if not exists recovery_started_at timestamptz,
+  add column if not exists recovery_reason    text,
+  add column if not exists recovery_enqueued  integer not null default 0;
 
 do $$
 begin
@@ -53,7 +65,7 @@ begin
   ) then
     alter table screening_v2.ashby_sync_checkpoints
       add constraint chk_ashby_sync_checkpoints_blocked
-        check ((blocked_code is null or length(blocked_code) between 1 and 64)
+        check ((blocked_code is null or blocked_code ~ '^[A-Za-z][A-Za-z0-9_]{0,63}$')
                and blocked_attempts >= 0);
   end if;
   if not exists (
@@ -73,7 +85,17 @@ begin
     alter table screening_v2.ashby_sync_checkpoints
       add constraint chk_ashby_sync_checkpoints_stalled
         check ((stalled_reason is null or stalled_reason in ('blocked', 'halted', 'not_advancing'))
-               and (stalled_code is null or length(stalled_code) between 1 and 64));
+               and (stalled_code is null or stalled_code ~ '^[A-Za-z][A-Za-z0-9_]{0,63}$'));
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'chk_ashby_sync_checkpoints_recovery'
+       and conrelid = 'screening_v2.ashby_sync_checkpoints'::regclass
+  ) then
+    alter table screening_v2.ashby_sync_checkpoints
+      add constraint chk_ashby_sync_checkpoints_recovery
+        check (recovery_enqueued >= 0
+               and (recovery_reason is null or recovery_reason ~ '^[A-Za-z][A-Za-z0-9_]{0,63}$'));
   end if;
 end;
 $$;
@@ -86,6 +108,9 @@ comment on column screening_v2.ashby_sync_checkpoints.token_resync_at is
   'M045 S1: when a full resync was last requested for a rejected sync token (loop guard). Survives the resync completing.';
 comment on column screening_v2.ashby_sync_checkpoints.stalled_since is
   'M045 S1: start of the current stall episode (blocked, halted, or not advancing), or null.';
+comment on column screening_v2.ashby_sync_checkpoints.recovery_enqueued is
+  'M045 S1: rows the reconcile handed to the receipt RPC since the recovery generation opened '
+  '(reserved before each one, so it can only over-count). Never above the cap.';
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- §2 request_ashby_token_resync
@@ -130,10 +155,15 @@ begin
     return jsonb_build_object('status', 'suppressed', 'token_resync_at', v_row.token_resync_at);
   end if;
 
+  -- Opens the recovery generation (§6) unless one is already open: an open generation keeps its
+  -- count, so a second token refusal can never hand out a fresh budget.
   update screening_v2.ashby_sync_checkpoints
-     set token_resync_code = p_code,
-         token_resync_at   = p_now,
-         updated_at        = p_now
+     set token_resync_code   = p_code,
+         token_resync_at     = p_now,
+         recovery_started_at = coalesce(recovery_started_at, p_now),
+         recovery_reason     = coalesce(recovery_reason, p_code),
+         recovery_enqueued   = case when recovery_started_at is null then 0 else recovery_enqueued end,
+         updated_at          = p_now
    where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
 
   -- Ashby's documented recovery: discard the token and the cursor, run a full sync. The existing
@@ -182,7 +212,7 @@ begin
   if p_checkpoint_key is null or length(p_checkpoint_key) < 1 or length(p_checkpoint_key) > 128 then
     return jsonb_build_object('status', 'invalid_checkpoint_key');
   end if;
-  if p_code is null or p_code !~ '^[A-Za-z0-9_.:-]{1,64}$' then
+  if p_code is null or p_code !~ '^[A-Za-z][A-Za-z0-9_]{0,63}$' then
     return jsonb_build_object('status', 'invalid_code');
   end if;
 
@@ -307,7 +337,7 @@ begin
   if p_stalled and (p_reason is null or p_reason not in ('blocked', 'halted', 'not_advancing')) then
     return jsonb_build_object('status', 'invalid_reason');
   end if;
-  if p_code is not null and p_code !~ '^[A-Za-z0-9_.:-]{1,64}$' then
+  if p_code is not null and p_code !~ '^[A-Za-z][A-Za-z0-9_]{0,63}$' then
     return jsonb_build_object('status', 'invalid_code');
   end if;
 
@@ -320,8 +350,26 @@ begin
   end if;
 
   if p_stalled then
-    if v_row.stalled_since is not null then
+    if v_row.stalled_since is not null and v_row.stalled_reason is not distinct from p_reason then
       return jsonb_build_object('status', 'unchanged');
+    end if;
+    if v_row.stalled_since is not null then
+      -- The cause changed inside one episode (for example not advancing, then halted): keep the
+      -- episode's start, record the new cause. One write and one audit row per change, not per pass.
+      update screening_v2.ashby_sync_checkpoints
+         set stalled_reason = p_reason,
+             stalled_code   = p_code,
+             updated_at     = p_now
+       where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
+      insert into screening_v2.audit_events
+        (actor_id, actor_type, action, target_type, target_id, result, metadata)
+      values
+        ('00000000-0000-0000-0000-000000000000'::uuid, 'system', 'resource_update',
+         'ashby_sync_checkpoint', p_checkpoint_key, 'failure',
+         jsonb_build_object('actor', 'system:ashby_reconcile', 'resource', 'ashby_reconcile',
+                            'stage', 'stall_changed', 'reason', p_reason, 'code', p_code,
+                            'previous_reason', v_row.stalled_reason));
+      return jsonb_build_object('status', 'changed');
     end if;
     update screening_v2.ashby_sync_checkpoints
        set stalled_since  = p_now,
@@ -368,8 +416,9 @@ grant execute on function screening_v2.set_ashby_reconcile_stall(text, boolean, 
   to service_role;
 
 comment on function screening_v2.set_ashby_reconcile_stall is
-  'M045 S1: open (p_stalled true) or close (false) the reconcile stall episode. Writes, and adds one '
-  'audit row, only on a change (entered or cleared); otherwise unchanged and no write. '
+  'M045 S1: open (p_stalled true) or close (false) the reconcile stall episode, or record a new cause '
+  'inside it. Writes, and adds one audit row, only on a change (entered, changed or cleared); '
+  'otherwise unchanged and no write. '
   'Service-role-only.';
 
 -- ═══════════════════════════════════════════════════════════════════════
@@ -434,5 +483,150 @@ comment on function screening_v2.ashby_receipt_states is
   'M045 S1: read-only. For at most 100 stage receipts: the receipt status (null when absent) and '
   'whether a live signal job holds the dedup key; the two facts record_ashby_event_receipt '
   're-drives on. Service-role-only.';
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- §6 reserve_ashby_recovery_enqueue / end_ashby_recovery (the hard recovery cap)
+-- ═══════════════════════════════════════════════════════════════════════
+-- Called once for EVERY row the reconcile is about to hand to record_ashby_event_receipt (which
+-- is unchanged: the reservation is taken before it, in its own statement). Reserving before the
+-- enqueue means a crash, a refused fence or a receipt that enqueues nothing can only OVER-count,
+-- the safe direction. Under the row lock, so two machines cannot both take the last unit.
+--
+--   not_in_recovery  no generation is open and p_start_reason is null: no limit, NO write.
+--   reserved         one unit taken (the generation is opened first when p_start_reason is given).
+--   exhausted        recovery_enqueued has reached p_cap: nothing may be recorded. NO write.
+--   operator_cleared the operator forced a resync with the reason `operator_reviewed`: the
+--                    generation is closed (one write) and this row is not limited.
+--   opened           p_units = 0 with p_start_reason: the generation is opened (one write) and no
+--                    unit is taken. The reconcile does this at the START of a sweep forced by the
+--                    14-day token age, so the generation exists before any internal resync can
+--                    change the sweep's reason.
+
+create or replace function screening_v2.reserve_ashby_recovery_enqueue(
+  p_checkpoint_key text,
+  p_cap            integer,
+  p_start_reason   text default null,
+  p_units          integer default 1,
+  p_now            timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_row screening_v2.ashby_sync_checkpoints%rowtype;
+  v_cap   integer := greatest(coalesce(p_cap, 0), 0);
+  v_units integer := least(greatest(coalesce(p_units, 1), 0), 1);
+begin
+  if p_checkpoint_key is null or length(p_checkpoint_key) < 1 or length(p_checkpoint_key) > 128 then
+    return jsonb_build_object('status', 'invalid_checkpoint_key');
+  end if;
+  if p_start_reason is not null and p_start_reason !~ '^[A-Za-z][A-Za-z0-9_]{0,63}$' then
+    return jsonb_build_object('status', 'invalid_reason');
+  end if;
+
+  select * into v_row
+    from screening_v2.ashby_sync_checkpoints
+   where provider = 'ashby' and checkpoint_key = p_checkpoint_key
+   for update;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  -- The operator's reviewed resync ends the generation and lifts the limit for its sweep.
+  if v_row.full_resync_reason = 'operator_reviewed' then
+    if v_row.recovery_started_at is not null then
+      update screening_v2.ashby_sync_checkpoints
+         set recovery_started_at = null, recovery_reason = null, recovery_enqueued = 0, updated_at = p_now
+       where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
+      return jsonb_build_object('status', 'operator_cleared');
+    end if;
+    return jsonb_build_object('status', 'not_in_recovery');
+  end if;
+
+  if v_row.recovery_started_at is null then
+    if p_start_reason is null then
+      return jsonb_build_object('status', 'not_in_recovery');
+    end if;
+    if v_units = 0 then
+      update screening_v2.ashby_sync_checkpoints
+         set recovery_started_at = p_now, recovery_reason = p_start_reason, recovery_enqueued = 0, updated_at = p_now
+       where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
+      return jsonb_build_object('status', 'opened', 'recovery_enqueued', 0);
+    end if;
+    if v_cap < 1 then
+      update screening_v2.ashby_sync_checkpoints
+         set recovery_started_at = p_now, recovery_reason = p_start_reason, recovery_enqueued = 0, updated_at = p_now
+       where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
+      return jsonb_build_object('status', 'exhausted', 'recovery_enqueued', 0);
+    end if;
+    update screening_v2.ashby_sync_checkpoints
+       set recovery_started_at = p_now, recovery_reason = p_start_reason, recovery_enqueued = 1, updated_at = p_now
+     where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
+    return jsonb_build_object('status', 'reserved', 'recovery_enqueued', 1);
+  end if;
+
+  if v_row.recovery_enqueued >= v_cap then
+    return jsonb_build_object('status', 'exhausted', 'recovery_enqueued', v_row.recovery_enqueued);
+  end if;
+  if v_units = 0 then
+    return jsonb_build_object('status', 'open', 'recovery_enqueued', v_row.recovery_enqueued);
+  end if;
+  update screening_v2.ashby_sync_checkpoints
+     set recovery_enqueued = recovery_enqueued + 1, updated_at = p_now
+   where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
+  return jsonb_build_object('status', 'reserved', 'recovery_enqueued', v_row.recovery_enqueued + 1);
+end;
+$$;
+
+revoke all on function screening_v2.reserve_ashby_recovery_enqueue(text, integer, text, integer, timestamptz)
+  from public, anon, authenticated;
+grant execute on function screening_v2.reserve_ashby_recovery_enqueue(text, integer, text, integer, timestamptz)
+  to service_role;
+
+comment on function screening_v2.reserve_ashby_recovery_enqueue is
+  'M045 S1: the hard recovery cap. Reserve one unit before the reconcile hands a row to the receipt '
+  'RPC while a recovery generation is open; exhausted at p_cap. Writes only when a unit is taken or '
+  'a generation opens or closes. Service-role-only.';
+
+create or replace function screening_v2.end_ashby_recovery(
+  p_checkpoint_key text,
+  p_now            timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_count integer;
+begin
+  if p_checkpoint_key is null or length(p_checkpoint_key) < 1 or length(p_checkpoint_key) > 128 then
+    return jsonb_build_object('status', 'invalid_checkpoint_key');
+  end if;
+  select recovery_enqueued into v_count
+    from screening_v2.ashby_sync_checkpoints
+   where provider = 'ashby' and checkpoint_key = p_checkpoint_key
+     and recovery_started_at is not null
+   for update;
+  if not found then
+    return jsonb_build_object('status', 'not_in_recovery');
+  end if;
+  update screening_v2.ashby_sync_checkpoints
+     set recovery_started_at = null, recovery_reason = null, recovery_enqueued = 0, updated_at = p_now
+   where provider = 'ashby' and checkpoint_key = p_checkpoint_key;
+  return jsonb_build_object('status', 'cleared', 'recovery_enqueued', v_count);
+end;
+$$;
+
+revoke all on function screening_v2.end_ashby_recovery(text, timestamptz)
+  from public, anon, authenticated;
+grant execute on function screening_v2.end_ashby_recovery(text, timestamptz)
+  to service_role;
+
+comment on function screening_v2.end_ashby_recovery is
+  'M045 S1: close the recovery generation after a sweep DRAINED. No write when none is open. '
+  'Service-role-only.';
 
 notify pgrst, 'reload schema';

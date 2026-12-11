@@ -7,8 +7,11 @@
 --   B. block_ashby_sync / unblock_ashby_sync: entry, the back-off 2, 4, 8, 16, 32, 60, 60 minutes,
 --      no write when not blocked, one write to clear.
 --   C. request_ashby_token_resync: one full resync per window, refused (no write) inside it.
---   D. set_ashby_reconcile_stall: writes and audits only on a change.
+--   D. set_ashby_reconcile_stall: writes and audits only on a change (entry, change of cause, exit).
 --   E. Privileges: service_role only.
+--   F. The hard recovery cap: a token resync opens the generation; every reservation counts; the
+--      cap refuses without a write; resyncs under other reasons and restarts do not reset it; a
+--      second token resync keeps the count; only end_ashby_recovery or `operator_reviewed` ends it.
 
 begin;
 
@@ -130,9 +133,11 @@ begin
     v_now := v_row.next_retry_at;
   end loop;
 
-  -- Unsafe codes are refused.
-  if (screening_v2.block_ashby_sync(v_key, 'has a space', v_now))->>'status' <> 'invalid_code' then
-    raise exception 'B: unsafe code accepted';
+  -- Anything but an identifier is refused (a UUID and a dotted id included).
+  if (screening_v2.block_ashby_sync(v_key, 'has a space', v_now))->>'status' <> 'invalid_code'
+     or (screening_v2.block_ashby_sync(v_key, '1b4e28ba-2fa1-11d2-883f-0016d3cca427', v_now))->>'status' <> 'invalid_code'
+     or (screening_v2.block_ashby_sync(v_key, 'app.12345.stage', v_now))->>'status' <> 'invalid_code' then
+    raise exception 'B: a non-identifier code was accepted';
   end if;
 
   v_r := screening_v2.unblock_ashby_sync(v_key, v_now);
@@ -235,12 +240,15 @@ begin
 
   v_r := screening_v2.set_ashby_reconcile_stall(v_key, true, 'not_advancing', 'history_unavailable', v_now);
   if v_r->>'status' <> 'entered' then raise exception 'D: entry %', v_r; end if;
-  -- Second entry while stalled: no write, no second audit.
+  -- The same cause again (another code): no write, no second audit.
   select xmin into v_xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key;
-  v_r := screening_v2.set_ashby_reconcile_stall(v_key, true, 'blocked', 'x', v_now + interval '1 minute');
+  v_r := screening_v2.set_ashby_reconcile_stall(v_key, true, 'not_advancing', 'page_cap', v_now + interval '1 minute');
   if v_r->>'status' <> 'unchanged'
      or (select xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key) <> v_xmin then
-    raise exception 'D: a second entry wrote';
+    raise exception 'D: the same cause wrote';
+  end if;
+  if (screening_v2.set_ashby_reconcile_stall(v_key, true, 'halted', '1b4e28ba-2fa1-11d2-883f-0016d3cca427', v_now))->>'status' <> 'invalid_code' then
+    raise exception 'D: a UUID was accepted as a code';
   end if;
   select count(*) into v_audits from screening_v2.audit_events where target_id = v_key;
   if v_audits <> 1 then raise exception 'D: % audit rows after entry', v_audits; end if;
@@ -249,12 +257,27 @@ begin
     raise exception 'D: entry audit %', v_meta;
   end if;
 
+  -- A change of cause inside the episode: one write, one audit row, the start kept.
+  v_r := screening_v2.set_ashby_reconcile_stall(v_key, true, 'halted', 'recovery_enqueue_budget', v_now + interval '5 minutes');
+  if v_r->>'status' <> 'changed' then raise exception 'D: change %', v_r; end if;
+  if not exists (select 1 from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key
+                  and stalled_since = v_now and stalled_reason = 'halted' and stalled_code = 'recovery_enqueue_budget') then
+    raise exception 'D: the change did not keep the start or record the cause';
+  end if;
+  select xmin into v_xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key;
+  if (screening_v2.set_ashby_reconcile_stall(v_key, true, 'halted', 'recovery_enqueue_budget', v_now + interval '6 minutes'))->>'status' <> 'unchanged'
+     or (select xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key) <> v_xmin then
+    raise exception 'D: the same new cause wrote again';
+  end if;
+  select count(*) into v_audits from screening_v2.audit_events where target_id = v_key;
+  if v_audits <> 2 then raise exception 'D: % audit rows after the change', v_audits; end if;
+
   v_r := screening_v2.set_ashby_reconcile_stall(v_key, false, null, null, v_now + interval '20 minutes');
   if v_r->>'status' <> 'cleared' or (v_r->>'episode_sec')::integer <> 1200 then
     raise exception 'D: clear %', v_r;
   end if;
   select count(*) into v_audits from screening_v2.audit_events where target_id = v_key;
-  if v_audits <> 2 then raise exception 'D: % audit rows after recovery', v_audits; end if;
+  if v_audits <> 3 then raise exception 'D: % audit rows after recovery', v_audits; end if;
   if exists (select 1 from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key and stalled_since is not null) then
     raise exception 'D: the episode did not close';
   end if;
@@ -276,7 +299,9 @@ begin
     'screening_v2.block_ashby_sync(text, text, timestamptz)',
     'screening_v2.unblock_ashby_sync(text, timestamptz)',
     'screening_v2.request_ashby_token_resync(text, text, integer, timestamptz)',
-    'screening_v2.set_ashby_reconcile_stall(text, boolean, text, text, timestamptz)'
+    'screening_v2.set_ashby_reconcile_stall(text, boolean, text, text, timestamptz)',
+    'screening_v2.reserve_ashby_recovery_enqueue(text, integer, text, integer, timestamptz)',
+    'screening_v2.end_ashby_recovery(text, timestamptz)'
   ] loop
     if has_function_privilege('anon', v_fn, 'execute') or has_function_privilege('authenticated', v_fn, 'execute') then
       raise exception 'E: % is executable by a browser role', v_fn;
@@ -286,6 +311,97 @@ begin
     end if;
   end loop;
   raise notice 'E: privileges ok';
+end;
+$$;
+
+-- ── F ──────────────────────────────────────────────────────────────────
+do $$
+declare
+  v_key  text := 's1-fixture-stream-f';
+  v_now  timestamptz := '2026-12-11T10:00:00Z';
+  v_r    jsonb;
+  v_i    integer;
+  v_xmin xid;
+  v_row  screening_v2.ashby_sync_checkpoints%rowtype;
+begin
+  insert into screening_v2.ashby_sync_checkpoints (provider, checkpoint_key, status, sync_token, token_issued_at)
+  values ('ashby', v_key, 'idle', 'fixture-token', v_now - interval '2 days');
+
+  -- No generation and no start reason: no limit and no write.
+  select xmin into v_xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key;
+  if (screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, null, 1, v_now))->>'status' <> 'not_in_recovery'
+     or (select xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key) <> v_xmin then
+    raise exception 'F: a reservation outside recovery wrote';
+  end if;
+
+  -- A token resync opens the generation.
+  if (screening_v2.request_ashby_token_resync(v_key, 'incremental_sync_too_large', 21600, v_now))->>'status' <> 'requested' then
+    raise exception 'F: token resync';
+  end if;
+  select * into v_row from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key;
+  if v_row.recovery_started_at <> v_now or v_row.recovery_reason <> 'incremental_sync_too_large' or v_row.recovery_enqueued <> 0 then
+    raise exception 'F: generation not opened %', row_to_json(v_row);
+  end if;
+
+  -- Two units, then resyncs under OTHER reasons (the three internal ones) and a sweep restart:
+  -- the count stays.
+  for v_i in 1..2 loop
+    if (screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, null, 1, v_now))->>'status' <> 'reserved' then
+      raise exception 'F: reservation % refused', v_i;
+    end if;
+  end loop;
+  perform screening_v2.mark_ashby_sync_full_resync(v_key, 'resume_cursor_rejected', v_now);
+  perform screening_v2.mark_ashby_sync_full_resync(v_key, 'sweep_page_budget', v_now);
+  perform screening_v2.mark_ashby_sync_full_resync(v_key, 'list_schema_unclassified', v_now);
+  update screening_v2.ashby_sync_checkpoints set sweep_enqueued = 0, sweep_restarts = sweep_restarts + 1 where checkpoint_key = v_key;
+  if (select recovery_enqueued from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key) <> 2 then
+    raise exception 'F: a resync or restart reset the count';
+  end if;
+  -- A second token resync (after the window) keeps the open generation and its count.
+  if (screening_v2.request_ashby_token_resync(v_key, 'sync_token_expired', 21600, v_now + interval '7 hours'))->>'status' <> 'requested' then
+    raise exception 'F: second token resync';
+  end if;
+  select * into v_row from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key;
+  if v_row.recovery_enqueued <> 2 or v_row.recovery_started_at <> v_now or v_row.recovery_reason <> 'incremental_sync_too_large' then
+    raise exception 'F: a second token resync reset the generation %', row_to_json(v_row);
+  end if;
+
+  -- The third unit is the last; the fourth is refused WITHOUT a write.
+  if (screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, null, 1, v_now))->>'status' <> 'reserved' then
+    raise exception 'F: third reservation';
+  end if;
+  select xmin into v_xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key;
+  v_r := screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, 'sync_token_age', 1, v_now);
+  if v_r->>'status' <> 'exhausted' or (v_r->>'recovery_enqueued')::integer <> 3
+     or (select xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key) <> v_xmin then
+    raise exception 'F: the cap did not hold %', v_r;
+  end if;
+
+  -- The operator's reviewed resync closes the generation (one write) and lifts the limit.
+  perform screening_v2.mark_ashby_sync_full_resync(v_key, 'operator_reviewed', v_now);
+  if (screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, null, 1, v_now))->>'status' <> 'operator_cleared' then
+    raise exception 'F: operator clear';
+  end if;
+  if (screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, null, 1, v_now))->>'status' <> 'not_in_recovery' then
+    raise exception 'F: still limited after the operator cleared it';
+  end if;
+
+  -- The 14-day age: units 0 opens without taking a unit; end_ashby_recovery closes after a drain.
+  update screening_v2.ashby_sync_checkpoints set full_resync_reason = null, status = 'idle' where checkpoint_key = v_key;
+  v_r := screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, 'sync_token_age', 0, v_now);
+  if v_r->>'status' <> 'opened' or (select recovery_enqueued from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key) <> 0 then
+    raise exception 'F: age open %', v_r;
+  end if;
+  if (screening_v2.reserve_ashby_recovery_enqueue(v_key, 3, 'not an identifier', 1, v_now))->>'status' <> 'invalid_reason' then
+    raise exception 'F: a non-identifier reason was accepted';
+  end if;
+  if (screening_v2.end_ashby_recovery(v_key, v_now))->>'status' <> 'cleared' then raise exception 'F: end'; end if;
+  select xmin into v_xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key;
+  if (screening_v2.end_ashby_recovery(v_key, v_now))->>'status' <> 'not_in_recovery'
+     or (select xmin from screening_v2.ashby_sync_checkpoints where checkpoint_key = v_key) <> v_xmin then
+    raise exception 'F: a second end wrote';
+  end if;
+  raise notice 'F: the hard recovery cap holds';
 end;
 $$;
 
