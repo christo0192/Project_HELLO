@@ -69,6 +69,23 @@ export const COMPARED_FIELDS = [
 ] as const;
 export type ComparedField = (typeof COMPARED_FIELDS)[number];
 
+/**
+ * Fields of a legacy list row that are the candidate row as read, not a derived fact: never compared,
+ * never counted (owner_id appears only in test doubles that return whole rows).
+ */
+export const PASSTHROUGH_FIELDS: ReadonlySet<string> = new Set([
+  'id', 'name', 'email', 'phone_e164', 'phone_valid', 'skills', 'experience_years', 'created_at', 'owner_id',
+]);
+
+/**
+ * Derived fields of a legacy list row that the stored facts deliberately do NOT hold, so they are not
+ * compared: an explicit list, counted per field in the tally's `not_compared`, never a silent skip.
+ *   rubric  the rubric filter's ratings (0183): read at query time, not stored in candidate_list_facts.
+ */
+export const NOT_COMPARED_FIELDS: ReadonlySet<string> = new Set(['rubric']);
+
+const KNOWN_FIELDS: ReadonlySet<string> = new Set([...COMPARED_FIELDS, ...PASSTHROUGH_FIELDS, ...NOT_COMPARED_FIELDS]);
+
 const isStaff = (role: string | null | undefined): boolean => role === 'admin' || role === 'interviewer';
 
 function sameText(a: unknown, b: unknown): boolean {
@@ -95,6 +112,13 @@ export interface FieldComparison {
   mismatched: ComparedField[];
   /** Fields the legacy row could not vouch for (a degraded read). */
   skipped: ComparedField[];
+  /** Fields of the legacy row in NOT_COMPARED_FIELDS (derived, not held by the facts). */
+  notCompared: string[];
+  /**
+   * Fields of the legacy row this comparison does not know at all: a field the list gained after the
+   * read model was built. Counted and logged (field names only) so it cannot pass unnoticed.
+   */
+  unlisted: string[];
 }
 
 /**
@@ -107,7 +131,9 @@ export function compareListRowWithFacts(
   facts: CandidateFactsRow | null | undefined,
   ctx: { mappingStatus: ReadonlyMap<string, AshbyJobStatus>; role: string | null | undefined },
 ): FieldComparison {
-  if (!facts) return { missing: true, mismatched: [], skipped: [] };
+  const notCompared = Object.keys(legacy).filter((k) => NOT_COMPARED_FIELDS.has(k));
+  const unlisted = Object.keys(legacy).filter((k) => !KNOWN_FIELDS.has(k));
+  if (!facts) return { missing: true, mismatched: [], skipped: [], notCompared, unlisted };
   const mismatched: ComparedField[] = [];
   const skipped: ComparedField[] = [];
   const check = (field: ComparedField, same: boolean, vouched = true): void => {
@@ -151,7 +177,7 @@ export function compareListRowWithFacts(
 
   check('in_flight_shell', isInFlightShellOf(legacy) === facts.in_flight_shell, linksVouched);
   check('waiting_since', sameInstant(waitingSinceOf(legacyKey, legacy.created_at), facts.waiting_since), phoneVouched);
-  return { missing: false, mismatched, skipped };
+  return { missing: false, mismatched, skipped, notCompared, unlisted };
 }
 
 /** Counts of a comparison run: totals and, per field name, mismatches and skips. No id, no value. */
@@ -166,15 +192,24 @@ export interface ComparisonTally {
   fields: Record<string, number>;
   /** Per field: rows the legacy answer could not vouch for. */
   skipped: Record<string, number>;
+  /** Per field: rows that carried a field the facts deliberately do not hold (NOT_COMPARED_FIELDS). */
+  not_compared: Record<string, number>;
+  /** Per field: rows that carried a field this comparison does not know (a new list field). */
+  unlisted_fields: Record<string, number>;
 }
 
 export function emptyTally(): ComparisonTally {
-  return { compared: 0, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {} };
+  return {
+    compared: 0, missing: 0, mismatched_rows: 0, mismatched_rows_pending_refresh: 0, fields: {}, skipped: {},
+    not_compared: {}, unlisted_fields: {},
+  };
 }
 
 export function addToTally(tally: ComparisonTally, result: FieldComparison, pendingRefresh: boolean): void {
   tally.compared += 1;
   for (const f of result.skipped) tally.skipped[f] = (tally.skipped[f] ?? 0) + 1;
+  for (const f of result.notCompared) tally.not_compared[f] = (tally.not_compared[f] ?? 0) + 1;
+  for (const f of result.unlisted) tally.unlisted_fields[f] = (tally.unlisted_fields[f] ?? 0) + 1;
   if (result.missing) {
     tally.missing += 1;
     return;
@@ -195,4 +230,6 @@ export function mergeTally(into: ComparisonTally, from: ComparisonTally): void {
   into.mismatched_rows_pending_refresh += from.mismatched_rows_pending_refresh;
   for (const [k, v] of Object.entries(from.fields)) into.fields[k] = (into.fields[k] ?? 0) + v;
   for (const [k, v] of Object.entries(from.skipped)) into.skipped[k] = (into.skipped[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(from.not_compared)) into.not_compared[k] = (into.not_compared[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(from.unlisted_fields)) into.unlisted_fields[k] = (into.unlisted_fields[k] ?? 0) + v;
 }

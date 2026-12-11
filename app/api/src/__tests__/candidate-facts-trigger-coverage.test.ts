@@ -167,7 +167,8 @@ describe('each UPDATE trigger watches every column the code reads', () => {
 
   const cases: Array<[string, string[]]> = [
     ['candidates', cols(FACTS_CANDIDATE_COLUMNS).filter((c) => c !== 'id')],
-    ['assessments', cols(assessmentSelect)],
+    // `id` (read since the rubric filter, 0183) is the primary key: it never changes in an update.
+    ['assessments', cols(assessmentSelect).filter((c) => c !== 'id')],
     ['ashby_application_links', [...topLevel(linkSelect), 'provider']],
     ['ashby_resume_ingestions', [...embedded(linkSelect, 'ashby_resume_ingestions'), 'application_link_id']],
     ['phone_engagements', topLevel(PHONE_PROGRESS_SELECT)],

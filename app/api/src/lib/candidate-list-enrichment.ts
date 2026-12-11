@@ -32,6 +32,7 @@ import { phoneProgressFields, type PhoneProgress } from './candidate-phone-progr
 import { phoneReviewState, type ReviewMark } from './review-marks.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import type { AshbyScreeningIntakeType } from '../integrations/ashby/orchestration.js';
+import { loadAssessmentRubrics, type CandidateRubric, type RubricRpcClient } from './candidate-rubric.js';
 
 /** The same logger name the route uses, so every log line it wrote is unchanged. */
 const candidateLogger = createLogger('candidates');
@@ -44,6 +45,8 @@ export interface LatestAssessment {
   recommendation: Recommendation | null;
   /** The phone screening this scorecard is about: the one the list's review state follows (0171). */
   session_id: string | null;
+  /** The assessment row itself: the one the rubric filter (0183) reads the ratings of. */
+  assessment_id: string | null; // rubric filter (0183)
 }
 
 /**
@@ -68,6 +71,7 @@ export interface LatestAssessment {
 const R1_SESSION_PAGE_SIZE = 1000;
 const R1_SESSION_MAX_PAGES = 50;
 export interface LatestAssessmentRow {
+  id?: string; // rubric filter (0183)
   candidate_id: string;
   session_id?: string | null;
   overall_score: number | string | null;
@@ -178,7 +182,7 @@ export async function loadAssessmentRows(candidateIds: readonly string[]): Promi
         // failure signal (as in the R1 lookup above).
         const read = await readAllPages<LatestAssessmentRow>((from, to) => supabase
           .from('assessments')
-          .select('candidate_id, session_id, overall_score, recommendation, created_at')
+          .select('id, candidate_id, session_id, overall_score, recommendation, created_at') // rubric filter (0183)
           .in('candidate_id', chunk)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true })
@@ -210,6 +214,7 @@ export async function loadAssessmentRows(candidateIds: readonly string[]): Promi
  */
 export function latestAssessmentByCandidate(
   rows: Array<{
+    id?: string; // rubric filter (0183)
     candidate_id: string;
     session_id?: string | null;
     overall_score: number | string | null;
@@ -231,9 +236,49 @@ export function latestAssessmentByCandidate(
       overall_score: score,
       recommendation: rec,
       session_id: typeof row.session_id === 'string' && row.session_id !== '' ? row.session_id : null,
+      assessment_id: typeof row.id === 'string' && row.id !== '' ? row.id : null, // rubric filter (0183)
     });
   }
   return map;
+}
+
+/**
+ * Rubric filter (0183): the ratings of each candidate's LATEST phone assessment (the one the row's
+ * recommendation comes from), keyed by candidate id; null when the read failed (lib/candidate-rubric).
+ * Moved here from routes/candidates.ts with the rest of the list enrichment (M045 S9), unchanged.
+ */
+export async function loadListRubrics(
+  latest: ReadonlyMap<string, LatestAssessment>,
+  rows: ReadonlyArray<{ id: string; decision_use_blocked_at: string | null }>,
+): Promise<Map<string, CandidateRubric> | null> {
+  // A candidate under a decision-use block shows no rubric, so its ratings are not even read.
+  const blocked = new Set(rows.filter((row) => row.decision_use_blocked_at != null).map((row) => row.id));
+  const ids = [...latest.entries()]
+    .filter(([candidateId]) => !blocked.has(candidateId))
+    .map(([, la]) => la.assessment_id)
+    .filter((id): id is string => id !== null);
+  const byAssessment = await loadAssessmentRubrics(supabase as unknown as RubricRpcClient, ids);
+  if (byAssessment === null) return null;
+  const byCandidate = new Map<string, CandidateRubric>();
+  for (const [candidateId, la] of latest) {
+    const rubric = la.assessment_id ? byAssessment.get(la.assessment_id) : undefined;
+    if (rubric) byCandidate.set(candidateId, rubric);
+  }
+  return byCandidate;
+}
+
+/**
+ * A list row's `rubric`: on every row (null when its latest phone assessment has no four-level role
+ * scorecard, or a decision-use block hides its recommendation) or, when the read failed, on none,
+ * so the page can tell "unrated" from "unknown" and hide the filter instead of showing zeros.
+ */
+export function rubricFields(
+  rubrics: ReadonlyMap<string, CandidateRubric> | null,
+  candidateId: string,
+  blocked: boolean,
+): { rubric?: CandidateRubric | null } {
+  if (rubrics === null) return {};
+  return { rubric: blocked ? null : rubrics.get(candidateId) ?? null };
 }
 
 
@@ -523,6 +568,12 @@ export interface ListEnrichment extends ListLinkFacts {
   phoneProgress: Map<string, PhoneProgress>;
   /** Null when the marks could not all be read: the three review fields are then left off every row. */
   reviewMarks: Map<string, ReviewMark> | null;
+  /**
+   * Rubric filter (0183): the latest phone assessment's ratings per candidate; null when the read
+   * failed (the field is then left off every row). Undefined when the caller did not read them at all
+   * (the read model's refresher: the facts do not hold ratings), which also leaves the field off.
+   */
+  rubrics?: Map<string, CandidateRubric> | null;
 }
 
 /** A candidate row as the list reads it: at least its id and its decision block. */
@@ -569,6 +620,7 @@ export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, 
     ...(e.reviewMarks
       ? phoneReviewState({ blocked, latestSessionId: la?.session_id, marks: e.reviewMarks })
       : {}),
+    ...rubricFields(e.rubrics ?? null, row.id, blocked), // rubric filter (0183)
   };
 }
 
