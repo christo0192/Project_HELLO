@@ -2,8 +2,10 @@
 --
 -- Executed by scripts/test-m045-indexes.sh inside scripts/supabase-test.sh's local Supabase
 -- stack, against the complete schema (every migration applied; never stubs). Everything runs in
--- ONE transaction that is rolled back at the end, so the fixtures, the statistics and the writes
--- of the functions never outlive the run. Any failed assertion raises and stops psql.
+-- ONE transaction that is rolled back at the end, so the fixture rows and the writes of the
+-- functions never outlive the run. (ANALYZE's table size estimate in pg_class and the activity
+-- counters are not transactional and do stay until the next ANALYZE or vacuum; nothing after this
+-- suite depends on them.) Any failed assertion raises and stops psql.
 --
 -- What it proves, for each index:
 --   1. it exists with exactly the function's predicate;

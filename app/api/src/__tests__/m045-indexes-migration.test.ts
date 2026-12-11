@@ -43,7 +43,8 @@ describe('0181 shape', () => {
 
   it('creates exactly the two indexes, idempotently, and nothing else', () => {
     const created = [...CODE.matchAll(/create (unique )?index (if not exists )?([a-z0-9_]+)/g)];
-    expect(created.map((m) => m[3])).toEqual(['idx_job_queue_completed_at', 'idx_ashby_progress_runs_open_backfill']);
+    // job_queue LAST: its SHARE lock is then held only for its own build and the commit.
+    expect(created.map((m) => m[3])).toEqual(['idx_ashby_progress_runs_open_backfill', 'idx_job_queue_completed_at']);
     expect(created.every((m) => m[1] === undefined && m[2] === 'if not exists ')).toBe(true);
     expect(CODE).not.toMatch(/\bconcurrently\b/);
     expect(CODE).not.toMatch(/\b(drop|alter|truncate|insert|update|delete|grant|revoke)\b/);
