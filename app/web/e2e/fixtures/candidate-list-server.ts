@@ -7,23 +7,23 @@
  * The contract as the API builds it (routes/candidate-list.ts, routes/dashboard.ts, routes/r1.ts):
  *   - every route answers 404 `{ error: 'not_found' }` unless `db.me.serverCandidateList` is true
  *     (the switch), or while `serverListOf(db).off` is set (the API switched back mid-session);
+ *   - an unknown key (the rubric filter's `rubric` among them) answers 422 `unsupported_filter`
+ *     before anything else is checked; so does a key named in `serverListOf(db).unsupported`;
  *   - a request carrying search text (`q`) is a POST with the keys in a JSON body, and a GET with `q`
  *     is a 400; a repeated key is a 400; `role` must be a UUID;
- *   - a key named in `serverListOf(db).unsupported` answers 422 `unsupported_filter` (the rubric
- *     filter, until the server reads it);
- *   - the pick is admin-only, POST, and needs a word of 3 characters or more.
+ *   - a page number at or past row 2,000 answers `capped` with `total: null`;
+ *   - both review-next answers carry `current_open`; the Dashboard summary carries `added_per_day`
+ *     and `phone_progress_unknown`; the work queue's intents carry `candidate_name`;
+ *   - a `job` the page would not offer (no such mapping) filters nothing;
+ *   - the pick is POST only (a GET is a 400), admin only, body `q` and `limit` only, a word of 3+.
  * Every call is recorded by the harness (`app.calls`), so a spec can count requests per page.
  */
 import type { Candidate } from '../../src/types';
-import {
-  isInFlightShell,
-  matchesCandidateFilters,
-  orderCandidates,
-  parseCandidateFilters,
-  parseCandidateListView,
-} from '../../src/components/talent/candidateFilters';
+// Only modules with no component in their imports: this program is type-checked without JSX
+// (e2e/tsconfig.json). The page's filter, order and status rules are restated below from
+// candidateFilters.ts and status.ts, on the shared dependency-free helpers.
 import { matchesCandidateSearch } from '../../src/components/talent/candidateSearch';
-import { anyPhoneProgressUnknown, candidateStatusKey } from '../../src/components/talent/status';
+import { candidateStatusKeyOf, candidateStatusKeyParts, isInFlightShellOf, waitingSinceOf } from '../../src/components/talent/status-key';
 import { candidateMatchesJobState, type FilterableRole } from '../../src/lib/mapped-roles';
 import { nextNotReviewed, othersNotReviewed, reviewQueueOf } from '../../src/lib/review-queue';
 import type { Dataset } from './data';
@@ -58,6 +58,9 @@ export function serverListOf(db: Dataset): ServerListSwitches {
   return switches;
 }
 
+/** The keys the list routes know (lib/candidate-list-query.ts LIST_FILTER_KEYS), and each route's own. */
+const LIST_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'page', 'size', 'sort', 'dir'];
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ok = (json: unknown): Res => ({ status: 200, json });
 const NOT_FOUND: Res = { status: 404, json: { error: 'not_found' } };
@@ -65,8 +68,113 @@ const invalid = (message: string): Res => ({ status: 400, json: { error: { type:
 
 const on = (db: Dataset) => db.me.serverCandidateList === true && serverListOf(db).off !== true;
 
-/** The request's keys: the query string for a GET, the JSON body for a POST. Null for a bad request. */
-function paramsOf(req: Req): URLSearchParams | Res {
+
+/* ── The page's reading of its URL and its rules (candidateFilters.ts), restated ─────────── */
+
+const STATUS_ORDER = ['new', 'queued', 'screening', 'screened', 'advanced', 'rejected', 'consent_declined',
+  'abandoned_no_answer', 'phone_failed', 'screening_abandoned', 'wrong_number', 'opted_out', 'phone_cancelled'];
+const REC_ORDER = ['advance', 'hold', 'reject'];
+const RESUME_ORDER = ['processing', 'needs_review', 'cancelled'];
+const INTAKE_ORDER = ['resume_parsing', 'phone_parsing'];
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+interface ListFilters {
+  statuses: string[];
+  recommendations: string[];
+  resumeReview: string[];
+  intakeType: string[];
+  arriving: boolean;
+  assessed: boolean;
+  roleId: string | null;
+  jobState: 'active' | 'paused' | null;
+  jobId: string | null;
+  review: 'reviewed' | 'not_reviewed' | null;
+  query: string;
+}
+interface ListView {
+  page: number;
+  size: number;
+  sort: 'score' | 'waiting' | null;
+  dir: 'asc' | 'desc';
+}
+
+const pickIn = (raw: string | null, order: readonly string[]) => {
+  if (!raw) return [];
+  const wanted = new Set(raw.split(',').map((x) => x.trim()));
+  return order.filter((value) => wanted.has(value));
+};
+
+function parseList(params: URLSearchParams): { filters: ListFilters; view: ListView } {
+  const role = params.get('role');
+  const ashby = params.get('ashby');
+  const job = params.get('job');
+  const review = params.get('review');
+  const collapsed = (params.get('q') ?? '').replace(/\s+/g, ' ').trim();
+  const page = Number(params.get('page'));
+  const size = Number(params.get('size'));
+  const rawSort = params.get('sort');
+  const sort = rawSort === 'score' || rawSort === 'waiting' ? rawSort : null;
+  return {
+    filters: {
+      statuses: pickIn(params.get('status'), STATUS_ORDER),
+      recommendations: pickIn(params.get('recommendation'), REC_ORDER),
+      resumeReview: pickIn(params.get('resume'), RESUME_ORDER),
+      intakeType: pickIn(params.get('intake'), INTAKE_ORDER),
+      arriving: params.get('arriving') === '1',
+      assessed: params.get('assessed') === '1',
+      roleId: role && role.trim() ? role.trim() : null,
+      jobState: ashby === 'active' || ashby === 'paused' ? ashby : null,
+      jobId: job && CANONICAL_UUID.test(job) ? job : null,
+      review: review === 'reviewed' || review === 'not_reviewed' ? review : null,
+      query: Array.from(collapsed).slice(0, 100).join('').trim(),
+    },
+    view: {
+      page: Number.isInteger(page) && page > 0 ? page : 1,
+      size: [10, 25, 50].includes(size) ? size : 10,
+      sort,
+      dir: sort !== null && params.get('dir') === 'asc' ? 'asc' : 'desc',
+    },
+  };
+}
+
+const statusKey = (c: Candidate) => candidateStatusKeyOf(c);
+const isShell = (c: Candidate) => isInFlightShellOf(c);
+
+function matchesList(c: Candidate, f: ListFilters, review: ListFilters['review']): boolean {
+  if (f.statuses.length > 0 && !f.statuses.includes(statusKey(c))) return false;
+  if (f.recommendations.length > 0 && !(c.latest_recommendation && f.recommendations.includes(c.latest_recommendation))) return false;
+  if (f.resumeReview.length > 0 && !(c.resume_review && f.resumeReview.includes(c.resume_review))) return false;
+  if (f.intakeType.length > 0 && !(c.intake_type && f.intakeType.includes(c.intake_type))) return false;
+  if (f.arriving && !isShell(c)) return false;
+  if (f.assessed && c.latest_score == null) return false;
+  if (review && c.review_state !== review) return false;
+  return true;
+}
+
+function orderList(rows: readonly Candidate[], view: ListView, keepArrivals: boolean): Candidate[] {
+  if (view.sort === null) return keepArrivals ? [...rows] : [...rows.filter((c) => !isShell(c)), ...rows.filter(isShell)];
+  const keyOf = (c: Candidate): number | null => {
+    if (view.sort === 'score') return c.latest_score ?? null;
+    const since = waitingSinceOf(statusKey(c), c.created_at);
+    return since === null ? null : -Date.parse(since);
+  };
+  const direction = view.dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const [x, y] = [keyOf(a), keyOf(b)];
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    return (x - y) * direction;
+  });
+}
+
+/** `anyPhoneProgressUnknown`: a row whose dial count is unknown and whose stored status is not settled. */
+const phoneProgressUnknown = (rows: readonly Candidate[]) =>
+  rows.some((c) => !candidateStatusKeyParts(c).settled && c.dial_count === null);
+
+/** The request's keys: the query string for a GET, the JSON body for a POST; else the refusal. */
+function paramsOf(req: Req, routeKeys: readonly string[] = []): URLSearchParams | Res {
+  const keys = req.method === 'GET' ? [...new Set(req.query.keys())] : Object.keys(req.body ?? {});
+  const unknown = keys.filter((key) => !LIST_KEYS.includes(key) && !routeKeys.includes(key)).sort();
+  if (unknown.length > 0) return { status: 422, json: { error: 'unsupported_filter', keys: unknown } };
   if (req.method === 'GET') {
     const keys = [...req.query.keys()];
     if (new Set(keys).size !== keys.length) return invalid('Query parameter validation failed');
@@ -90,19 +198,24 @@ function refused(db: Dataset, params: URLSearchParams): Res | null {
 
 /** What the page computes from the legacy list, for these keys (the oracle's rules). */
 function listOf(db: Dataset, rows: Rows, params: URLSearchParams) {
-  const filters = parseCandidateFilters(params);
-  const view = parseCandidateListView(params);
-  const raw = rows(db, filters.roleId);
+  const { filters: parsed, view } = parseList(params);
+  // A job the page would not offer (no such mapping) filters nothing.
+  const filters = parsed.jobId && !db.ashby.mappings.some((m) => m.id === parsed.jobId) ? { ...parsed, jobId: null } : parsed;
+  // The server's rows carry the legacy row's fields, not the rubric ratings (that filter is the legacy list's).
+  const raw = rows(db, filters.roleId).map((c) => {
+    const { rubric: _ratings, ...row } = c as Candidate & { rubric?: unknown };
+    return row as Candidate;
+  });
   const roleById = new Map<string, FilterableRole>();
   const jobScoped = filters.jobId ? raw.filter((c) => c.ashby_job_id === filters.jobId) : raw;
   const candidates = filters.jobState
     ? jobScoped.filter((c) => candidateMatchesJobState(c, filters.jobState!, true, roleById))
     : jobScoped;
-  const review = filters.review ?? null;
+  const review = filters.review;
   const keepArrivals = filters.arriving || filters.resumeReview.length > 0 || filters.query !== '';
-  const visible = candidates.filter((c) => matchesCandidateFilters(c, { ...filters, review }) && matchesCandidateSearch(c, filters.query));
-  const ordered = orderCandidates(visible, view, { keepArrivals });
-  const reviewBase = candidates.filter((c) => matchesCandidateFilters(c, { ...filters, review: null }) && matchesCandidateSearch(c, filters.query));
+  const visible = candidates.filter((c) => matchesList(c, filters, review) && matchesCandidateSearch(c, filters.query));
+  const ordered = orderList(visible, view, keepArrivals);
+  const reviewBase = candidates.filter((c) => matchesList(c, filters, null) && matchesCandidateSearch(c, filters.query));
   return { filters, view, candidates, jobScoped, roleById, visible, ordered, reviewBase, keepArrivals };
 }
 
@@ -119,7 +232,7 @@ const NOW = () => new Date().toISOString();
 
 function page(db: Dataset, rows: Rows, req: Req): Res {
   if (!on(db)) return NOT_FOUND;
-  const params = paramsOf(req);
+  const params = paramsOf(req, ['after', 'before']);
   if (!(params instanceof URLSearchParams)) return params;
   const refusal = refused(db, params);
   if (refusal) return refusal;
@@ -149,7 +262,7 @@ function page(db: Dataset, rows: Rows, req: Req): Res {
     rows: slice,
     page: after ? null : view.page,
     size,
-    total: ordered.length,
+    total: capped ? null : ordered.length,
     total_capped: false,
     has_more: hasMore,
     capped,
@@ -167,11 +280,11 @@ function facets(db: Dataset, rows: Rows, req: Req): Res {
   const refusal = refused(db, params);
   if (refusal) return refusal;
   const { candidates, jobScoped, roleById, visible, reviewBase } = listOf(db, rows, params);
-  const arrivals = visible.filter(isInFlightShell);
+  const arrivals = visible.filter(isShell);
   const oldest = arrivals.reduce<string | null>((o, c) => (o === null || c.created_at < o ? c.created_at : o), null);
   return ok({
     total: candidates.length,
-    status: countBy(candidates, (c) => candidateStatusKey(c)),
+    status: countBy(candidates, (c) => statusKey(c)),
     recommendation: countBy(candidates, (c) => c.latest_recommendation),
     resume_review: countBy(candidates, (c) => c.resume_review),
     intake_type: countBy(candidates, (c) => c.intake_type),
@@ -189,7 +302,7 @@ function facets(db: Dataset, rows: Rows, req: Req): Res {
     },
     visible: visible.length,
     arriving: { count: arrivals.length, oldest_created_at: oldest },
-    phone_progress_unknown: anyPhoneProgressUnknown(candidates),
+    phone_progress_unknown: phoneProgressUnknown(candidates),
     phone_searchable: candidates.some((c) => Boolean(c.phone_e164)),
     search_capped: false,
     facts_as_of: NOW(),
@@ -199,7 +312,7 @@ function facets(db: Dataset, rows: Rows, req: Req): Res {
 
 function reviewNext(db: Dataset, rows: Rows, req: Req): Res {
   if (!on(db)) return NOT_FOUND;
-  const params = paramsOf(req);
+  const params = paramsOf(req, ['current']);
   if (!(params instanceof URLSearchParams)) return params;
   const current = params.get('current');
   if (!current || !UUID.test(current)) return invalid('Query parameter validation failed');
@@ -208,16 +321,13 @@ function reviewNext(db: Dataset, rows: Rows, req: Req): Res {
   const { view, visible, reviewBase, keepArrivals } = listOf(db, rows, params);
   // The current one keeps its place even when it no longer matches (just marked): the server reads
   // its keys from the read model. The walk covers the list's not-reviewed rows.
-  const placed = orderCandidates(
-    reviewBase.filter((c) => c.id === current || visible.includes(c)),
-    view,
-    { keepArrivals },
-  );
+  const placed = orderList(reviewBase.filter((c) => c.id === current || visible.includes(c)), view, keepArrivals);
   const open = new Set(visible.filter((c) => c.review_state === 'not_reviewed').map((c) => c.id));
   const queue = { ...reviewQueueOf(placed), open: placed.filter((c) => open.has(c.id)).map((c) => c.id) };
   return ok({
     next_id: nextNotReviewed(queue, current),
     others_not_reviewed: othersNotReviewed(queue, current).count,
+    current_open: queue.open.includes(current),
     search_capped: false,
     facts_as_of: NOW(),
     pending_refresh: 0,
@@ -226,13 +336,14 @@ function reviewNext(db: Dataset, rows: Rows, req: Req): Res {
 
 function pick(db: Dataset, rows: Rows, req: Req): Res {
   if (!on(db)) return NOT_FOUND;
-  if (req.method !== 'POST') return invalid('Search text travels in a POST body');
   if (db.me.role !== 'admin') return { status: 403, json: { error: 'Insufficient permissions' } };
+  if (req.method !== 'POST') return invalid('Request validation failed');
+  if (Object.keys(req.body ?? {}).some((key) => key !== 'q' && key !== 'limit')) return invalid('Request validation failed');
   const q = typeof req.body?.q === 'string' ? req.body.q.trim() : '';
   if (!q.split(/\s+/).some((word) => Array.from(word).length >= 3)) return invalid('Request validation failed');
   const limit = Number(req.body?.limit ?? 20);
   const found = rows(db, null).filter((c) => matchesCandidateSearch(c, q)).slice(0, limit);
-  return ok({ candidates: found.map((c) => ({ id: c.id, name: c.name, role_id: c.role_id, status_key: candidateStatusKey(c) })) });
+  return ok({ candidates: found.map((c) => ({ id: c.id, name: c.name, role_id: c.role_id, status_key: statusKey(c) })) });
 }
 
 function dashboard(db: Dataset, rows: Rows): Res {
@@ -243,16 +354,39 @@ function dashboard(db: Dataset, rows: Rows): Res {
   for (const c of assessed) if (c.latest_recommendation) dist[c.latest_recommendation] += 1;
   return ok({
     total: all.length,
-    arriving: all.filter(isInFlightShell).length,
-    status: countBy(all, (c) => candidateStatusKey(c)),
+    arriving: all.filter(isShell).length,
+    status: countBy(all, (c) => statusKey(c)),
     recommendation_distribution: dist,
     assessed_count: assessed.length,
     // The legacy fake's summary rounds to a whole number; the same here, so both modes read alike.
     average_score: assessed.length ? Math.round(assessed.reduce((s, c) => s + (c.latest_score ?? 0), 0) / assessed.length) : null,
+    added_per_day: addedPerDay(all),
+    phone_progress_unknown: phoneProgressUnknown(all),
     recent: all.slice(0, 5),
     facts_as_of: NOW(),
     pending_refresh: 0,
   });
+}
+
+/** The 14 UTC days ending today (the frozen clock), oldest first, every day present. */
+function addedPerDay(all: readonly Candidate[]): Array<{ day: string; count: number }> {
+  const today = new Date(Date.now());
+  today.setUTCHours(0, 0, 0, 0);
+  return Array.from({ length: 14 }, (_, i) => {
+    const day = new Date(today);
+    day.setUTCDate(day.getUTCDate() - (13 - i));
+    const ymd = day.toISOString().slice(0, 10);
+    return { day: ymd, count: all.filter((c) => !Number.isNaN(Date.parse(c.created_at)) && new Date(c.created_at).toISOString().slice(0, 10) === ymd).length };
+  });
+}
+
+/** The work queue's intents: in server mode each carries its candidate's name. */
+export function notificationIntents(db: Dataset): unknown[] {
+  if (!on(db)) return db.intents;
+  return db.intents.map((intent) => ({
+    ...intent,
+    candidate_name: intent.candidate_id ? (db.candidates.find((c) => c.id === intent.candidate_id)?.name ?? null) : null,
+  }));
 }
 
 type Handler = (req: { method: string; query: URLSearchParams; body: Record<string, unknown> | null }, db: Dataset) => Res;
@@ -294,10 +428,10 @@ export function r1ReviewNext(
   const answer = readQueue(read, db).json as { rounds: Array<{ id: string; review_mark?: unknown }>; counts?: Record<string, number> | null };
   const viewSize = answer.counts?.['to-review'];
   const order = answer.rounds.map((round) => round.id);
-  if (typeof viewSize !== 'number') return ok({ available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false });
+  if (typeof viewSize !== 'number') return ok({ available: false, next_id: null, others_not_reviewed: 0, at_least: false, beyond: false, current_open: false });
   const open = answer.rounds.filter((round) => round.review_mark == null).map((round) => round.id);
   const beyond = Math.max(0, viewSize - order.length);
   const queue = { order, open, ...(beyond > 0 ? { beyond } : {}) };
   const others = othersNotReviewed(queue, current);
-  return ok({ available: true, next_id: nextNotReviewed(queue, current), others_not_reviewed: others.count, at_least: others.atLeast, beyond: beyond > 0 });
+  return ok({ available: true, next_id: nextNotReviewed(queue, current), others_not_reviewed: others.count, at_least: others.atLeast, beyond: beyond > 0, current_open: open.includes(current) });
 }

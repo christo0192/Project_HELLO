@@ -45,7 +45,7 @@ import type { R1MeetBooking, R1MeetBookingsBody } from '../../src/lib/r1-meet-bo
 import { ADMIN_USER_ID, PHONE_WINDOW, R1_CANDIDATE_ID, R1_ROUND_ID, SCOPED_REVIEW_LINK_ID, SEEK_ATTEMPT_IDS, SEEK_LEGLESS_SESSION_ID, STAR_CANDIDATE_ID, funnelSummary, phoneSlots, type Dataset } from './data';
 import { FROZEN_NOW_MS } from './env';
 import { impactCandidates, impactSummary } from './impact';
-import { candidateListServerRoutes, r1ReviewNext } from './candidate-list-server';
+import { candidateListServerRoutes, notificationIntents, r1ReviewNext } from './candidate-list-server';
 import { fixtureDef } from './rubric';
 
 export interface MockRequest {
@@ -621,7 +621,8 @@ const ROUTES: Array<[string, string, Handler]> = [
     c.status = String(body?.status ?? from);
     return ok({ ok: true, from, to: c.status });
   }],
-  ['GET', '/api/notifications', (_r, db) => ok({ intents: db.intents })],
+  // M045 S11: in server mode each intent carries `candidate_name` (the API's notifications route).
+  ['GET', '/api/notifications', (_r, db) => ok({ intents: notificationIntents(db) })],
   // The stakeholder report is built in the browser; this only audits that it was (counts, no content).
   ['POST', '/api/export/:id/report-audit', () => ({ status: 204 })],
   ['GET', '/api/appeals', ({ query }, db) => ok({ appeals: db.appeals.filter((a) => a.candidate_id === query.get('candidate_id')) })],

@@ -7,7 +7,7 @@
  *     mode reads one page and the counts, never the whole list (request counts printed per page);
  *   - a search is POSTed, never put in an address; a filter or a page turn reads again;
  *   - a 404 (the API switched back) falls back to the legacy list; a 422 shows that query from it;
- *   - the Dashboard's figures come from one summary read;
+ *   - the Dashboard reads one summary and no candidate list;
  *   - the booking panel's type-ahead works by keyboard;
  *   - both "Next not reviewed" walks ask the server from the list's query.
  *
@@ -19,6 +19,7 @@ import { expect, test, type AppHarness } from './fixtures/harness';
 import { serverListOf } from './fixtures/candidate-list-server';
 import { MOCK_API_ORIGIN } from './fixtures/env';
 import { R1_ROUND_ID } from './fixtures/data';
+import { addRubricCohort } from './fixtures/rubric';
 
 test.skip(({ isMobile }) => isMobile, 'the desktop project covers the reads; the phone layout is the same page');
 
@@ -82,6 +83,7 @@ test.describe('Candidates page', () => {
     const from = app.calls.length;
     await page.getByRole('searchbox', { name: 'Search candidates' }).pressSequentially('an', { delay: 40 });
     await expect(page).toHaveURL(/q=an/);
+    await expect.poll(() => apiCalls(app, from)).toContain('POST /api/candidates/page');
     await app.settle();
     const calls = app.calls.slice(from).filter((c) => c.method !== 'OPTIONS');
     expect(calls.filter((c) => c.url.includes('q=an'))).toEqual([]);
@@ -140,6 +142,53 @@ test.describe('Candidates page', () => {
   });
 });
 
+test.describe('the rubric filter in server mode', () => {
+  const BACKEND_JOB = '80000001-0000-4000-8000-000000000001';
+  const rubric = (page: Page) => page.getByRole('dialog', { name: 'Filters' }).getByRole('group', { name: 'Rubric' });
+
+  test('server list → a job with a rubric (legacy) → a rating (legacy) → no job (server), as in legacy mode', async ({ app, page }) => {
+    addRubricCohort(app.db);
+    app.db.reviewMarks.enabled = true;
+    // Legacy mode first: what the rubric view shows.
+    await app.goto(`/candidates?job=${BACKEND_JOB}&rubric=communication_clarity%3A4`);
+    const legacyTicked = await shownState(page);
+
+    serverOn(app);
+    let from = app.calls.length;
+    await app.goto('/candidates');
+    expect(count(apiCalls(app, from), 'GET /api/candidates')).toBe(0);
+    await page.getByRole('button', { name: /^Filters(, \d+ active)?$/ }).click();
+    await expect(rubric(page)).toContainText('Choose a job in the jobs list to filter by its rubric ratings.');
+    await page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: 'Done' }).click();
+
+    // The job whose agent has a rubric: the legacy list, never a server read for it (no 422 spent).
+    from = app.calls.length;
+    await app.goto(`/candidates?job=${BACKEND_JOB}`);
+    const calls = apiCalls(app, from);
+    expect(count(calls, 'GET /api/candidates')).toBeGreaterThanOrEqual(1);
+    expect(calls.filter((c) => c.includes('/api/candidates/page') || c.includes('/api/candidates/facets'))).toEqual([]);
+    await page.getByRole('button', { name: /^Filters(, \d+ active)?$/ }).click();
+    await rubric(page).getByRole('group', { name: 'Communication clarity' }).getByRole('checkbox', { name: 'Communication clarity: Excellent' }).check();
+    await page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: 'Done' }).click();
+    await expect(page).toHaveURL(/rubric=communication_clarity%3A4/);
+    await app.settle();
+    expect(await shownState(page)).toEqual(legacyTicked);
+
+    // Clear the job: the server answers again (no stale legacy rows or counts).
+    from = app.calls.length;
+    await page.locator('[data-active-filters]').getByRole('button', { name: /^Remove filter Job:/ }).click();
+    await expect(page).not.toHaveURL(/job=/);
+    await expect.poll(() => apiCalls(app, from).filter((c) => c.endsWith('/api/candidates/page'))).not.toEqual([]);
+    await app.settle();
+    serverOn(app);
+    const serverAll = await shownState(page);
+    app.db.me = { ...app.db.me, serverCandidateList: undefined };
+    await app.goto('/candidates');
+    expect(serverAll).toEqual(await shownState(page));
+    app.expectHealthy();
+  });
+});
+
 test.describe('Dashboard', () => {
   test('reads its figures from one summary, and shows the same figures as legacy', async ({ app, page }) => {
     await app.goto('/dashboard');
@@ -154,6 +203,9 @@ test.describe('Dashboard', () => {
     expect(count(serverCalls, 'GET /api/dashboard/summary')).toBeGreaterThanOrEqual(1);
     expect(count(serverCalls, 'GET /api/dashboard/summary')).toBe(count(legacyCalls, 'GET /api/candidates/summary'));
     expect(count(serverCalls, 'GET /api/candidates/summary')).toBe(0);
+    // No candidate list at all: the chart, the phone notice and the work queue's names come with the
+    // summary and the intents.
+    expect(count(serverCalls, 'GET /api/candidates')).toBe(0);
     console.log(`[s11] /dashboard legacy ${legacyCalls.length} requests (${legacyCalls.join(', ')}); server ${serverCalls.length} (${serverCalls.join(', ')})`);
     app.expectHealthy();
   });
