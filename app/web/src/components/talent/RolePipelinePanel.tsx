@@ -31,14 +31,17 @@
  * as an explicit caveat rather than a zero, because a zero here would read as
  * an outcome and quietly misinform every decision made from this panel.
  *
- * One request per role, in parallel: `/api/funnel/summary` aggregates a
- * single `role_id`, so there is no one-shot per-role breakdown to call
- * instead. Roles with no candidates in the window are dropped rather than
- * drawn as empty tracks.
+ * ONE request for every role (M045 S6): `/api/funnel/summary?breakdown=role`
+ * answers each role's totals over the window, summed from the same rows a
+ * `role_id` request sums. It used to be one request per role (ten on one
+ * Candidates page open, 0.7 to 1.6 s each). An API from before that answers
+ * 400 to the parameter, and then the panel asks once per role exactly as it
+ * did. Roles with no candidates in the window are dropped rather than drawn
+ * as empty tracks.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
-import type { FunnelSummaryTotals, Role } from '../../types';
+import type { FunnelSummaryResponse, FunnelSummaryTotals, Role } from '../../types';
 import { GlassPanel, InlineNotice } from '../design';
 import { agentWithRoleLabel } from '../../lib/role-label';
 import { PipelineBar } from './PipelineBar';
@@ -139,6 +142,51 @@ async function runPooled<T, R>(
   return out;
 }
 
+/** Set once the API has refused `breakdown=role`; module-level, so it lasts the page session. */
+let breakdownRefused = false;
+
+/** Tests only: forget a remembered refusal. */
+export function resetRoleBreakdownSupportForTests(): void {
+  breakdownRefused = false;
+}
+
+/**
+ * Every charted role's totals from ONE `breakdown=role` read, or null when that
+ * read is unavailable (an older API refuses the parameter, the request fails,
+ * or the answer carries no `by_role`) so the caller asks per role instead.
+ *
+ * A role the answer does not list has no roll-up row in the window, which is
+ * what a per-role request answers with all-zero totals; it gets zeros of the
+ * same shape, so the "has candidates" filter drops it exactly as before.
+ *
+ * NEVER REJECTS: a synchronous throw (a client without the method) is caught
+ * like a rejection.
+ */
+async function readAllRoles(charted: readonly Role[]): Promise<RoleTotals[] | null> {
+  if (breakdownRefused) return null;
+  let res: FunnelSummaryResponse;
+  try {
+    res = await api.getScreeningFunnelByRole();
+  } catch (e) {
+    // An API from before the breakdown refuses the parameter (400; 404 for a
+    // route it does not have). Remember it for the rest of the page session,
+    // so a web that deploys first pays ONE failed request, not one per mount.
+    // Any other failure (a 5xx, the network) is retried on the next mount.
+    const status = (e as { status?: unknown } | null)?.status;
+    if (status === 400 || status === 404) breakdownRefused = true;
+    return null;
+  }
+  if (!res || !Array.isArray(res.by_role) || !res.totals) return null;
+  const byId = new Map<string, FunnelSummaryTotals>();
+  for (const entry of res.by_role) {
+    if (entry && typeof entry.role_id === 'string' && entry.totals) byId.set(entry.role_id, entry.totals);
+  }
+  const zeros = Object.fromEntries(
+    Object.keys(res.totals).map((k) => [k, 0]),
+  ) as unknown as FunnelSummaryTotals;
+  return charted.map((role) => ({ role, totals: byId.get(role.id) ?? zeros }));
+}
+
 export function segmentsFor(totals: FunnelSummaryTotals): PipelineSegment[] {
   const { total, dialed, connected, scored } = clampChain(totals);
   return [
@@ -223,20 +271,26 @@ export function RolePipelinePanel({ roles, roleId }: RolePipelinePanelProps) {
       return;
     }
     setRows(null);
-    // A BOUNDED pool, not `charted.map(...)` straight into `Promise.all`.
-    // One funnel aggregate per role, unbounded, means a 40-role workspace
-    // fires 40 concurrent rollup queries every time Candidates is opened — and
-    // on HTTP/1.1 they queue ahead of whatever the page asks for next,
-    // delaying the candidate list, which is the page's actual subject.
-    // `/api/funnel/summary` takes a single role_id, so a pool is the fix
-    // available here; a server-side all-roles breakdown would be better.
-    runPooled(charted, MAX_PARALLEL_FUNNEL_READS, (role) =>
-      api
-        .getScreeningFunnel({ role_id: role.id })
-        .then((res) => ({ role, totals: res.totals }))
-        // One role failing must not blank the whole panel.
-        .catch(() => null),
-    )
+    // ONE request for two or more roles (the server-side all-roles breakdown);
+    // a single charted role is one request either way and keeps its own.
+    // Fallback, for an API that predates the breakdown: a BOUNDED pool, not
+    // `charted.map(...)` straight into `Promise.all`. One funnel aggregate per
+    // role, unbounded, means a 40-role workspace fires 40 concurrent rollup
+    // queries every time Candidates is opened — and on HTTP/1.1 they queue
+    // ahead of whatever the page asks for next, delaying the candidate list,
+    // which is the page's actual subject.
+    const perRole = () =>
+      runPooled(charted, MAX_PARALLEL_FUNNEL_READS, (role) =>
+        api
+          .getScreeningFunnel({ role_id: role.id })
+          .then((res) => ({ role, totals: res.totals }))
+          // One role failing must not blank the whole panel.
+          .catch(() => null),
+      );
+    const load: Promise<Array<RoleTotals | null>> = charted.length > 1
+      ? readAllRoles(charted).then((all) => all ?? perRole())
+      : perRole();
+    load
       .then((settled) => {
         if (mine !== gen.current) return;
         const ok = settled.filter((r): r is RoleTotals => r !== null);
@@ -248,9 +302,10 @@ export function RolePipelinePanel({ roles, roleId }: RolePipelinePanelProps) {
         }
         setRows(ok);
       });
-    // No outer `.catch`: every inner promise is already caught to `null`, so
-    // `Promise.all` cannot reject. A handler here would be dead code that
-    // reads as safety.
+    // No outer `.catch`: `readAllRoles` never rejects (a failure is `null`,
+    // which falls back) and every pooled read is already caught to `null`, so
+    // `load` cannot reject. A handler here would be dead code that reads as
+    // safety.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chartedKey]);
 

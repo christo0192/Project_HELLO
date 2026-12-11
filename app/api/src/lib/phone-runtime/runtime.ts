@@ -63,6 +63,7 @@ import {
   type LoopSchedulerHandle,
   type SchedulerLoopConfig,
 } from '../scheduler.js';
+import { loopWakeMode, phoneWakeMode, type WakeKey } from '../wake-bus.js';
 import { createLogger } from '../logger.js';
 import { createAgentJoinObservationSink } from '../phone-join-observation-log.js';
 import { supabase } from '../supabase.js';
@@ -109,9 +110,12 @@ import {
   phoneAssessmentDedupKey,
   describePhoneRuntimeConfig,
   loadPhoneDueStarvationAlertSec,
+  loadPhoneDueModes,
   loadPhoneRuntimeConfig,
+  type PhoneDueModes,
   type PhoneRuntimeConfig,
 } from './config.js';
+import { createPhoneDueRpcReader, type PhoneDueRpcReader } from './due-read.js';
 import { createPhoneDialHandler, type PhoneDialJobOutcome } from './dial-handler.js';
 import { createPhoneAssessmentHandler } from './assessment-handler.js';
 import {
@@ -151,6 +155,14 @@ export interface PhoneRuntimeOptions {
    * episode across its threshold without waiting half an hour.
    */
   readonly starvationClock?: () => number;
+  /**
+   * M045 S5a (0186). Which reads the due pass makes. Defaults to
+   * `PHONE_DUE_GATE_MODE` / `PHONE_DUE_READ_MODE`, both today's reads unless
+   * set to `gate` / `dialable`.
+   */
+  readonly dueModes?: PhoneDueModes;
+  /** M045 S5a. The 0186 RPC reads; built from `client` when absent. */
+  readonly dueReader?: PhoneDueRpcReader;
 }
 
 export interface PhoneRuntimeSnapshot {
@@ -211,6 +223,11 @@ export interface PhoneRuntimeSnapshot {
    * runtime always carries it.
    */
   readonly dueStarvation?: PhoneDueStarvationState;
+  /**
+   * M045 S5a. Passes that fell back to today's reads because the switched-on
+   * read failed, by which read. Optional for hand-built snapshots.
+   */
+  readonly dueFallbacks?: { readonly gate: number; readonly read: number };
 }
 
 export interface PhoneRuntimeHandle {
@@ -623,6 +640,35 @@ const HOLD_BASE_CADENCE = true;
  */
 const ALLOW_IDLE_BACKOFF = false;
 
+/**
+ * M045 S3. Every loop of THIS runtime keeps today's 60 s idle ceiling under
+ * SCHEDULER_INTERVAL_MODE=honor: its cadences are correctness bounds reasoned
+ * against that ceiling (`config.ts`, "THE ONE CORRECTNESS BOUND"), so honor
+ * changes none of them. (Outside this runtime, honor does let the phone voice
+ * app's backstop machine reaper in worker-orchestration rest its 90 s
+ * interval instead of 30 to 60 s; the 15 s prompt release is unchanged.)
+ * Two loops can be woken, and only with LOOP_WAKE_MODE=on AND
+ * PHONE_WAKE_MODE=on (default off): `phone-due` on `phone:due` (an engagement
+ * may have become dialable, or a call ended and freed a fleet slot) and
+ * `phone-dial` on its queue. With PHONE_WAKE_MODE off no phone loop
+ * subscribes at all. Nothing else about any loop is touched.
+ */
+export const PHONE_LOOP_IDLE_CEILING_MS = 60_000;
+const PHONE_LOOP_WAKE_KEYS: Readonly<Record<string, readonly WakeKey[]>> = Object.freeze({
+  'phone-due': ['phone:due'],
+  'phone-dial': ['queue:phone.dial'],
+});
+export function phoneLoopWiring(
+  loops: SchedulerLoopConfig[],
+  phoneWakesOn: boolean = phoneWakeMode() === 'on' && loopWakeMode() === 'on',
+): SchedulerLoopConfig[] {
+  return loops.map((loop) => ({
+    ...loop,
+    idleCeilingMs: PHONE_LOOP_IDLE_CEILING_MS,
+    ...(phoneWakesOn && PHONE_LOOP_WAKE_KEYS[loop.name] ? { wakeKeys: PHONE_LOOP_WAKE_KEYS[loop.name] } : {}),
+  }));
+}
+
 export function createPhoneRuntime(
   options: PhoneRuntimeOptions = {},
 ): PhoneRuntimeHandle | null {
@@ -663,6 +709,60 @@ export function createPhoneRuntime(
   const stores = options.stores ?? createPhoneStores(client as never);
   const reader = options.reader ?? createPhoneRuntimeReader(client);
   const readStore = createPhoneReadStore(client as never);
+  // M045 S5a (0186): the due pass's halt and due reads. Both default to
+  // today's; the RPC reader is built either way (it only holds the client)
+  // and is called only when its switch is on.
+  const dueModes = options.dueModes ?? loadPhoneDueModes();
+  const dueReader = options.dueReader ?? createPhoneDueRpcReader(client);
+  if (dueModes.gate !== 'backlog' || dueModes.read !== 'legacy') {
+    // Once, at boot, and only when a switch is on: which reads this process
+    // makes. Two closed codes, nothing else.
+    logger.info('unknown_event', {
+      error_type: 'phone_due_modes',
+      error_category: `gate.${dueModes.gate}:read.${dueModes.read}`,
+    });
+  }
+  // M045 S5a. Fallbacks to today's reads, counted for the health view and
+  // warned about at most once a minute per read (a fixed code, no ids).
+  const dueFallbacks = { gate: 0, read: 0 };
+  const fallbackWarnedAtMs = { gate: 0, read: 0 };
+  const PHONE_DUE_FALLBACK_WARN_MS = 60_000;
+  const onDueFallback = (kind: 'gate' | 'read'): void => {
+    dueFallbacks[kind] += 1;
+    const nowMs = Date.now();
+    if (fallbackWarnedAtMs[kind] !== 0 && nowMs - fallbackWarnedAtMs[kind] < PHONE_DUE_FALLBACK_WARN_MS) return;
+    fallbackWarnedAtMs[kind] = nowMs;
+    logger.warn('unknown_event', {
+      error_type: kind === 'gate' ? 'phone_due_gate_fallback' : 'phone_due_read_fallback',
+      error_category: 'phone_due_fallback',
+    });
+  };
+  // M045 S5a. In `dialable` mode a due engagement bound to a dead session is
+  // dropped by the read instead of being refused (and logged) every pass, so
+  // its count is read and warned about here: at most once every 10 minutes,
+  // and only when above zero. Numbers only.
+  const PHONE_DUE_STUCK_WARN_MS = 600_000;
+  let stuckCheckedAtMs = 0;
+  const warnStuckSessions = async (): Promise<void> => {
+    if (dueModes.read !== 'dialable') return;
+    const nowMs = Date.now();
+    if (stuckCheckedAtMs !== 0 && nowMs - stuckCheckedAtMs < PHONE_DUE_STUCK_WARN_MS) return;
+    stuckCheckedAtMs = nowMs;
+    try {
+      const stuck = await dueReader.stuckSessions();
+      if (stuck > 0) {
+        // The count rides in the category, clamped to six digits like the
+        // diagnostic summary (the logger's numeric fields are typed for other
+        // meanings, and ten digits in a row read as a number to its filter).
+        logger.warn('unknown_event', {
+          error_type: 'phone_due_stuck_sessions',
+          error_category: `stuck.${Math.min(999_999, Math.trunc(stuck))}`,
+        });
+      }
+    } catch {
+      // Diagnostics must never affect the tick; the next window tries again.
+    }
+  };
 
   const dialJobOutcomes: Record<string, number> = {};
   let lastDue: PhoneDueResult | null = null;
@@ -912,6 +1012,11 @@ export function createPhoneRuntime(
             // `phone_parsing` engagements (reconnects still flow). Read per
             // pass rather than captured at construction.
             holdPhoneParsing: () => !ashbyPhoneParsingEnabled(),
+            // M045 S5a (0186): honoured only when their switch is on.
+            modes: dueModes,
+            dueGate: (input) => dueReader.dueGate(input),
+            listDialableDue: (input) => dueReader.listDialableDue(input),
+            onFallback: onDueFallback,
             dialer: {
               dial: async (input) => {
                 if (roomClients === null) {
@@ -961,6 +1066,7 @@ export function createPhoneRuntime(
           { now, limit: runtimeConfig.dueLimit },
         );
         lastDue = result;
+        await warnStuckSessions();
         // ── 0114 (C10d): THE STARVATION ALARM ───────────────────────
         // Observed on EVERY completed pass (a throw never reaches here and
         // changes nothing). Lines carry codes from the closed vocabulary and
@@ -1613,7 +1719,7 @@ export function createPhoneRuntime(
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'phone',
-    loops,
+    loops: phoneLoopWiring(loops),
   });
 
   return {
@@ -1638,6 +1744,7 @@ export function createPhoneRuntime(
       lastPartialFinalized,
       sweepNotOk: { ...sweepNotOk },
       dueStarvation: starvation.state(),
+      dueFallbacks: { gate: dueFallbacks.gate, read: dueFallbacks.read },
     }),
     async tickAll(): Promise<void> {
       await runner.tick();

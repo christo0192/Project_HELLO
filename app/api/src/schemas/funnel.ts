@@ -48,6 +48,31 @@ export const funnelSummaryQuerySchema = z
 
 export type FunnelSummaryQueryInput = z.infer<typeof funnelSummaryQuerySchema>;
 
+/**
+ * GET /api/funnel/summary (interviewer and above) — the admin query above plus
+ * M045 S6's `breakdown=role`: the same summary, and `by_role`, the window's
+ * totals per role, in ONE request (the Candidates page's "Pipeline by role"
+ * panel asked once per role). Not with `job_id`: the job rollup has no role.
+ * The admin route keeps the schema above, so it still refuses `breakdown`.
+ */
+export const screeningFunnelSummaryQuerySchema = z
+  .object({
+    from: dayString.optional(),
+    to: dayString.optional(),
+    role_id: uuidSchema.optional(),
+    job_id: uuidSchema.optional(),
+    breakdown: z.enum(['role']).optional(),
+  })
+  .strict()
+  .refine((v) => !(v.role_id && v.job_id), {
+    message: 'filter by role_id or by job_id, not both',
+    path: ['job_id'],
+  })
+  .refine((v) => !(v.breakdown && v.job_id), {
+    message: 'the role breakdown reads the role rollup; it cannot be combined with job_id',
+    path: ['breakdown'],
+  });
+
 /** GET /api/admin/funnel/failures — optional window + stage filter + bounded page. */
 export const funnelFailuresQuerySchema = z
   .object({

@@ -1568,6 +1568,18 @@ export interface FunnelSummaryResponse {
   refreshed_at: string | null;
   meta?: FunnelMeta;
   filters?: FunnelSummaryFilters;
+  /**
+   * M045 S6: present only when asked for with `breakdown=role` (an API from
+   * before it refuses the parameter with a 400): the window's totals per role,
+   * `role_id` null being the no-role bucket. A role with no row is absent.
+   */
+  by_role?: FunnelRoleTotals[];
+}
+
+/** One role's totals over the window (`GET /api/funnel/summary?breakdown=role`). */
+export interface FunnelRoleTotals {
+  role_id: string | null;
+  totals: FunnelSummaryTotals;
 }
 
 export interface FunnelFailureGroup {

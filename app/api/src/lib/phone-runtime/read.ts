@@ -464,8 +464,12 @@ function dueClockPredicate(nowIso: string): string {
   );
 }
 
-/** Project a raw PostgREST payload into the due-engagement shape. */
-function projectDueRows(data: unknown): DuePhoneEngagement[] {
+/**
+ * Project a raw PostgREST payload into the due-engagement shape. Exported for
+ * `due-read.ts` (0186), whose `list_phone_due` answers the same columns, so
+ * both reads are narrowed by ONE projection and cannot drift apart.
+ */
+export function projectDueRows(data: unknown): DuePhoneEngagement[] {
   const rows = Array.isArray(data) ? (data as Row[]) : [];
   const out: DuePhoneEngagement[] = [];
   for (const row of rows) {

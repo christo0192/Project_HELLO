@@ -11,6 +11,7 @@
  *   GET    /calendar/slots?date=      interviewer+  one IST day's slot grid
  *   GET    /engagements/:id           interviewer+  one engagement, sanitized
  *   GET    /health                    interviewer+  backlog, halt, window, concurrency
+ *   GET    /halt-state                interviewer+  the halt switch only (0186), unaudited
  *   POST   /appointments              admin         book a slot
  *   PATCH  /appointments/:id          admin         reschedule (atomic supersede)
  *   DELETE /appointments/:id          admin         cancel
@@ -96,6 +97,12 @@ import {
   phoneRuntimeView,
   phoneRuntimeDegradeReasons,
 } from '../lib/phone-runtime/health.js';
+import { wake } from '../lib/wake-bus.js'; // M045 S3
+import {
+  createPhoneDueRpcReader,
+  type PhoneDueGateAnswer,
+  type PhoneDueRpcReader,
+} from '../lib/phone-runtime/due-read.js';
 
 // ═══════════════════════════════════════════════════════════════════════
 // Bounds
@@ -265,6 +272,10 @@ export interface PhoneApiDeps {
   configSource?: NodeJS.ProcessEnv;
   /** Injected clock. Every RPC is handed `p_now` explicitly. */
   now?: () => Date;
+  /** M045 S5a. Injected `phone_due_gate` read for `/halt-state`. Production builds one lazily. */
+  dueGate?: (input: { now: Date }) => Promise<PhoneDueGateAnswer>;
+  /** M045 S5a. Injected `phone_due_stuck_sessions` read for `/health`. Production builds one lazily. */
+  stuckSessions?: () => Promise<number>;
 }
 
 export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
@@ -281,6 +292,22 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
     if (!cachedWrite) cachedWrite = createPhoneStores(supabase as never);
     return cachedWrite;
   };
+
+  // M045 S5a. The 0186 reads. Injected ones are used as given. A router built
+  // with injected stores but none of these has not been given that seam, and
+  // must not reach for the global client behind its caller's back (in a test
+  // that would be a live network call), so each answers "not read" instead,
+  // exactly as the duplicate-holds read on /health does. Production injects
+  // nothing and builds one reader lazily from the same client.
+  let cachedDueReader: PhoneDueRpcReader | undefined;
+  const dueReader = (): PhoneDueRpcReader => {
+    if (!cachedDueReader) cachedDueReader = createPhoneDueRpcReader(supabase as never);
+    return cachedDueReader;
+  };
+  const dueGate: ((input: { now: Date }) => Promise<PhoneDueGateAnswer>) | undefined =
+    deps.dueGate ?? (deps.stores ? undefined : (input) => dueReader().dueGate(input));
+  const stuckSessions: (() => Promise<number>) | undefined =
+    deps.stuckSessions ?? (deps.stores ? undefined : () => dueReader().stuckSessions());
 
   const config = () => loadPhoneScreeningConfig(deps.configSource ?? process.env);
   const now = (): Date => deps.now?.() ?? new Date();
@@ -649,6 +676,8 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         backlog_unavailable: false,
         // 0114 (C8): not read while the lane is off.
         identity_holds: null,
+        // M045 S5a: not read while the lane is off.
+        stuck_terminal_sessions: null,
         residuals: residualBlock(),
         runtime: runtimeBlock,
       });
@@ -688,6 +717,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         backlog_unavailable: true,
         // 0114 (C8): null with every other count block — "could not read".
         identity_holds: null,
+        stuck_terminal_sessions: null,
         residuals: residualBlock(),
         runtime: runtimeBlock,
       });
@@ -741,6 +771,20 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
       }
     }
 
+    // M045 S5a. Due engagements bound to a session that can never resume: the
+    // dialable read drops them (the session port would refuse them every pass),
+    // so they are counted here instead. A bare count, not a degradation reason;
+    // null (never 0) when it could not be read or this router was not given
+    // the read.
+    let stuckTerminalSessions: number | null = null;
+    if (stuckSessions !== undefined) {
+      try {
+        stuckTerminalSessions = await stuckSessions();
+      } catch {
+        stuckTerminalSessions = null;
+      }
+    }
+
     await recordAudit(req, 'resource.read', 200, {
       metadata: { resource: 'phone_health', reason_count: reasons.length },
     });
@@ -785,10 +829,77 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
       },
       backlog_unavailable: false,
       identity_holds: identityHolds,
+      stuck_terminal_sessions: stuckTerminalSessions,
       residuals: residualBlock(),
       runtime: runtimeBlock,
     });
   }
+
+  // ══════════════════════════════════════════════════════════════════
+  //  GET /halt-state (M045 S5a)
+  // ══════════════════════════════════════════════════════════════════
+  //
+  // The calling-halt switch and nothing else, for the app shell's halt
+  // banner, which asks on every page change. `/health` answers the same three
+  // fields but counts whole tables to do it (`phone_backlog`) and writes an
+  // audit row per call; this reads one row through `phone_due_gate` (0186)
+  // and writes NO audit row, because it reads no candidate data: the halt
+  // switch is one fleet-wide row (a time, a reason code, an actor), and the
+  // test gate the same function returns is dropped here, never sent.
+  //
+  // It agrees with `/health` field for field, and a test holds it to that for
+  // every control-row state: `enabled` is the screening flag; `admission` is
+  // null when phone screening is off or the switch cannot be read, and is
+  // otherwise `{ control_present, halted, halt_reason }`, where a missing
+  // control row reads halted with `halt_unreadable`, exactly as `/health`
+  // reports it. `/health` itself stays audited.
+  //
+  // If `phone_due_gate` cannot be read (0186 not applied, a stale schema
+  // cache, a grant) or no gate read was given to this router, the switch is
+  // read from `phone_backlog` instead, exactly as `/health` reads it (still
+  // no audit row: it is counts and the switch, no candidate data), so the
+  // banner never disagrees with `/health` because of the new read.
+  router.get('/halt-state', requireRole('interviewer'), async (_req: Request, res: Response) => {
+    try {
+      // Off: answered with ZERO database work, as every read here is.
+      if (!config().screeningEnabled) {
+        res.json({ ok: true, enabled: false, admission: null });
+        return;
+      }
+      let admission: { control_present: boolean; halted: boolean; halt_reason: string | null } | null = null;
+      if (dueGate !== undefined) {
+        try {
+          const answer = await dueGate({ now: now() });
+          admission = {
+            control_present: answer.controlPresent,
+            halted: answer.halted,
+            halt_reason: answer.haltReason,
+          };
+        } catch {
+          admission = null;
+        }
+      }
+      if (admission === null) {
+        try {
+          const backlog = await writeStore().backlog({ now: now() });
+          admission = backlog.status === 'ok' && backlog.admission
+            ? {
+              control_present: backlog.admission.controlPresent,
+              halted: backlog.admission.halted,
+              halt_reason: backlog.admission.haltReason,
+            }
+            : null;
+        } catch {
+          // "Could not read the switch" is null, as `/health` reports an
+          // unreadable backlog: never a healthy-looking false.
+          admission = null;
+        }
+      }
+      res.json({ ok: true, enabled: true, admission });
+    } catch {
+      res.status(500).json({ ok: false, error: 'phone_read_error' });
+    }
+  });
 
   // ══════════════════════════════════════════════════════════════════
   //  POST /appointments — book
@@ -1258,6 +1369,10 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         );
         if (!ok) return;
         res.json({ ok: true, halted: false, was_halted: wasHalted, previous_reason: priorReason });
+        // M045 S3: the dialler may dial again; wake the due pass after the
+        // answer. Synchronous, never throws, and a no-op unless LOOP_WAKE_MODE
+        // and PHONE_WAKE_MODE are both on.
+        wake('phone:due');
       } catch {
         res.status(500).json({ ok: false, error: 'phone_action_error' });
       }

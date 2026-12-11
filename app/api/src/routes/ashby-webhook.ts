@@ -58,6 +58,7 @@ import { getR1Config } from '../lib/r1/config.js';
 import { getR1MeetConfig, r1MeetActive, type R1MeetConfig } from '../lib/r1/meet/config.js';
 import { isR1MeetAshbyScheduleAction } from '../lib/r1/meet/ashby-schedule.js';
 import { ingestR1MeetAshbySchedule } from '../lib/r1/meet/ashby-schedule-jobs.js';
+import { wake } from '../lib/wake-bus.js';
 import { createR1MeetReceiptStore, type R1MeetReceiptPort } from '../lib/r1/meet/receipts.js';
 
 /** Canonical Ashby signature header (case-insensitive on read). */
@@ -177,7 +178,14 @@ export function createAshbyWebhookRouter(deps: AshbyWebhookRouterDeps = {}): Rou
         const status = verifyStatus(verdict.reason);
         // Only the sanitized reason is logged — never the body/signature/secret.
         logger.warn('unknown_event', { error_category: 'ashby_webhook_rejected', http_status: status });
-        return res.status(status).json({ ok: false, error: verdict.reason });
+        res.status(status).json({ ok: false, error: verdict.reason });
+        // M045 S3: a rejected delivery may be a real event we could not
+        // accept; the reconcile recovers it. Woken AFTER the answer is handed
+        // to the socket; synchronous, never throws, rate-limited on the bus as
+        // an UNAUTHENTICATED source (one wake per 30 s, trailing), and a no-op
+        // unless LOOP_WAKE_MODE=on.
+        wake('ashby:reconcile', 'unauthenticated');
+        return;
       }
 
       // Signature verified over the exact bytes — parse the JSON transiently.
@@ -252,13 +260,26 @@ export function createAshbyWebhookRouter(deps: AshbyWebhookRouterDeps = {}): Rou
           http_status: outcome.httpStatus,
         });
         if (outcome.httpStatus === 200) {
-          return res.status(200).json({ ok: true, status: outcome.code });
+          res.status(200).json({ ok: true, status: outcome.code });
+          // M045 S3: the receipt and its signal job are committed (the RPC
+          // returned with work pending), so wake the signal loop now instead of
+          // at its timer. AFTER the 200 is handed to the socket: `wake` is
+          // synchronous, does no I/O and never throws (it only re-arms a timer),
+          // so it cannot delay or fail the answer. No-op unless LOOP_WAKE_MODE=on.
+          if (outcome.kind === 'accepted' || outcome.kind === 'duplicate') wake('queue:ashby.signal');
+          return;
         }
-        return res.status(outcome.httpStatus).json({ ok: false, error: outcome.code });
+        res.status(outcome.httpStatus).json({ ok: false, error: outcome.code });
+        // M045 S3: a 5xx asks Ashby to redeliver; the reconcile is the net if
+        // it does not. Same rules as above.
+        if (outcome.httpStatus >= 500) wake('ashby:reconcile');
+        return;
       } catch {
         // Any unexpected internal failure is retryable — Ashby will redeliver.
         logger.warn('unknown_event', { error_category: 'ashby_webhook_internal', http_status: 500 });
-        return res.status(500).json({ ok: false, error: 'internal_error' });
+        res.status(500).json({ ok: false, error: 'internal_error' });
+        wake('ashby:reconcile');
+        return;
       }
     },
   );

@@ -81,6 +81,19 @@
  * row with no attempts would say "no recording" about something that exists. A search is the exception:
  * it reads every round of its view, one read per 1000, because its match cannot be a filter. It fails
  * rather than miss a name past `SEARCH_MAX_PAGES`.
+ *
+ * THE SEARCH IN SQL (M045 S13, migration 0185, `R1_QUEUE_SEARCH_MODE=sql`, default off). One call of
+ * `r1_queue_search` applies the same view, who-sees-what and dry-run rules in SQL and returns, in page
+ * order, the rounds whose candidate name contains the search under a case fold that matches at least
+ * everything `toLowerCase().includes` matches: a superset for characters whose case mapping exists in
+ * Unicode 15.1 (Postgres 17's case tables); newer case pairs (Unicode 16.0, e.g. U+A7CB) are matched
+ * by the scan only (see the migration's FOLD). The exact match below is then applied to that list
+ * here, so the SQL search never finds more than the scan; the list is paged
+ * here and only the page's rows are read, by id, through the same filters as a page. The name goes in
+ * the body of the call, never a URL. A failed call is logged (`db_error`, `r1_queue_search_rpc`) and
+ * the search is read the old way. More than `SEARCH_MAX_ROUNDS` candidates fails the search, as the
+ * scan fails past its bound. Reads per search: the call and the page's rows (then the same id-batched
+ * reads as a page), instead of one read per 1,000 rounds of the view.
  */
 
 import { chunkIds, mapChunks, readAllPages, type PageResult } from '../id-batches.js';
@@ -93,6 +106,10 @@ import { STAFF_LOCALE } from './review.js';
 import { r1VerdictAlwaysActsEnabled } from './config.js';
 import { R1_SHOWN_VERDICT_COLUMNS, r1ShownVerdictOfSelect, type R1ShownVerdict } from './verdict.js';
 import { R1_REVIEW_MARKS, logReviewMarksUnavailable, markOf, type ReviewMark } from '../review-marks.js';
+import { r1QueueSearchMode } from '../read-paths-config.js';
+import { createLogger } from '../logger.js';
+
+const queueLogger = createLogger('r1-queue');
 
 export const R1_QUEUE_VIEWS = ['to-review', 'in-progress', 'reviewed', 'all'] as const;
 export type R1QueueView = (typeof R1_QUEUE_VIEWS)[number];
@@ -109,6 +126,9 @@ const MAX_PAGES = 2;
 
 /** A search reads its whole view, up to here: 50,000 rounds. */
 const SEARCH_MAX_PAGES = 50;
+
+/** The SQL search (0185) answers at most this many candidates, the scan's bound, or fails. */
+export const SEARCH_MAX_ROUNDS = SEARCH_MAX_PAGES * 1000;
 
 /** The R1 statuses that settle a round: R1 Selected, R1 Rejected, or HR overrode the rejection (0122, 0156). */
 const SETTLED_WRITES = ['advanced', 'rejected', 'pending_reject_cancelled'] as const;
@@ -323,6 +343,8 @@ function roundsRead(db: R1DbClient, actor: R1StaffActor, query: R1QueueQuery, no
     page: (from: number, to: number) => inPageOrder({ count: 'exact' }).range(from, to),
     // Uncounted: a view of exactly 1000 rounds ends on a read past the end, which is refused when counted.
     scan: (from: number, to: number) => inPageOrder().range(from, to),
+    // 0185: the rows of one page of a SQL search, by id, through the same filters and in page order.
+    byIds: (ids: readonly string[]) => inPageOrder().in('id', [...ids]),
   };
 }
 
@@ -343,12 +365,92 @@ function candidateNameOf(round: Row): string | null {
 async function searchRoundsWindow(reads: ReturnType<typeof roundsRead>, query: R1QueueQuery): Promise<RoundsWindow | null> {
   const scanned = await readAllPages<Row>(reads.scan, SEARCH_MAX_PAGES);
   if (!scanned.ok) return null;
-  const wanted = query.search.toLowerCase();
   const found = [...new Map(scanned.rows.map((round) => [String(round.id), round])).values()]
-    .filter((round) => candidateNameOf(round)?.toLowerCase().includes(wanted));
+    .filter((round) => nameMatches(candidateNameOf(round), query.search));
   const page = Math.min(query.page, Math.max(1, Math.ceil(found.length / query.pageSize)));
   const from = (page - 1) * query.pageSize;
   return { rows: found.slice(from, from + query.pageSize), total: found.length, page };
+}
+
+/**
+ * What a search finds: the candidate's name contains the search, in any case (JavaScript's
+ * `toLowerCase`, no accent folding). The ONE rule for both the scan and the SQL search (0185), whose
+ * SQL only narrows the list to a superset of it (for Unicode 15.1 case pairs; see the header).
+ */
+export function nameMatches(name: string | null | undefined, search: string): boolean {
+  return typeof name === 'string' && name.toLowerCase().includes(search.toLowerCase());
+}
+
+/** The SQL search's answer could not be had: the caller reads the search the old way. */
+const SQL_SEARCH_FAILED = Symbol('sql_search_failed');
+
+/**
+ * 0185: the SQL search. One call returns the view's candidates for the search, in page order, each
+ * with its name; the exact match is applied here and the page's rows read by id. Null when the search
+ * cannot be answered without missing a name (more than `SEARCH_MAX_ROUNDS` candidates, or the page's
+ * read failed), as the scan answers; `SQL_SEARCH_FAILED` when the call itself failed.
+ */
+async function sqlSearchRoundsWindow(
+  db: R1DbClient,
+  reads: ReturnType<typeof roundsRead>,
+  actor: R1StaffActor,
+  query: R1QueueQuery,
+  nowMs: number,
+  marks: boolean,
+): Promise<RoundsWindow | null | typeof SQL_SEARCH_FAILED> {
+  const everyone = seesEveryCandidate(actor);
+  let answer: { data: unknown; error: unknown };
+  try {
+    answer = await db.rpc('r1_queue_search', {
+      p_search: query.search,
+      p_view: query.view,
+      p_sort: query.sort,
+      p_sees_all: everyone,
+      p_owner_id: everyone ? null : actor.id,
+      p_include_dry_runs: query.includeDryRuns,
+      p_marks: marks,
+      p_now: new Date(nowMs).toISOString(),
+      p_limit: SEARCH_MAX_ROUNDS,
+    });
+  } catch {
+    return SQL_SEARCH_FAILED;
+  }
+  const data = answer.data;
+  if (answer.error || !isRecord(data) || !Array.isArray(data.rows) || typeof data.more !== 'boolean') return SQL_SEARCH_FAILED;
+  if (data.more) return null;
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of data.rows as unknown[]) {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string') return SQL_SEARCH_FAILED;
+    const name = typeof entry[1] === 'string' ? entry[1] : null;
+    if (seen.has(entry[0]) || !nameMatches(name, query.search)) continue;
+    seen.add(entry[0]);
+    found.push(entry[0]);
+  }
+  const page = Math.min(query.page, Math.max(1, Math.ceil(found.length / query.pageSize)));
+  const from = (page - 1) * query.pageSize;
+  const ids = found.slice(from, from + query.pageSize);
+  if (ids.length === 0) return { rows: [], total: found.length, page };
+  const read = await reads.byIds(ids);
+  if (read.error || !Array.isArray(read.data)) return null;
+  return { rows: read.data as Row[], total: found.length, page };
+}
+
+/** The search, in SQL when switched on (0185) and the call answers, otherwise the scan. */
+async function searchWindow(
+  db: R1DbClient,
+  reads: ReturnType<typeof roundsRead>,
+  actor: R1StaffActor,
+  query: R1QueueQuery,
+  nowMs: number,
+  marks: boolean,
+): Promise<RoundsWindow | null> {
+  if (r1QueueSearchMode() === 'sql') {
+    const answered = await sqlSearchRoundsWindow(db, reads, actor, query, nowMs, marks);
+    if (answered !== SQL_SEARCH_FAILED) return answered;
+    queueLogger.warn('db_error', { error_category: 'r1_queue_search_rpc', error_type: 'fallback_scan' });
+  }
+  return searchRoundsWindow(reads, query);
 }
 
 /**
@@ -358,7 +460,7 @@ async function searchRoundsWindow(reads: ReturnType<typeof roundsRead>, query: R
  */
 async function readRoundsWindow(db: R1DbClient, actor: R1StaffActor, query: R1QueueQuery, nowMs: number, marks: boolean): Promise<RoundsWindow | null> {
   const reads = roundsRead(db, actor, query, nowMs, marks);
-  if (query.search !== '') return searchRoundsWindow(reads, query);
+  if (query.search !== '') return searchWindow(db, reads, actor, query, nowMs, marks);
   const readPage = (page: number) => {
     const from = (page - 1) * query.pageSize;
     return reads.page(from, from + query.pageSize - 1);
@@ -476,6 +578,13 @@ async function readQueue(
       : null;
     const roundIds = window.rows.map((round) => String(round.id));
 
+    // The result each row shows needs only the page's rows, so it is read with the rest (M045 S13: one
+    // round trip less per page). Withheld rounds are not asked for.
+    const shownResultsPromise = readR1RoundResults(db, window.rows.filter((round) => {
+      const candidate = isRecord(round.candidates) ? round.candidates : null;
+      return candidate !== null && (candidate.decision_use_blocked_at === null || candidate.decision_use_blocked_at === undefined);
+    }));
+    shownResultsPromise.catch(() => {});
     const [attemptRows, recordingRows, sessionRows, cutoffs] = roundIds.length === 0
       ? [[], [], [], new Map<string, number>()]
       : await Promise.all([
@@ -488,11 +597,7 @@ async function readQueue(
           withdrawalCutoffs(db, roundIds),
         ]);
     if (attemptRows === null || recordingRows === null || sessionRows === null) return UNAVAILABLE;
-    // The result each row shows. Withheld rounds are not asked for.
-    const shownResults = await readR1RoundResults(db, window.rows.filter((round) => {
-      const candidate = isRecord(round.candidates) ? round.candidates : null;
-      return candidate !== null && (candidate.decision_use_blocked_at === null || candidate.decision_use_blocked_at === undefined);
-    }));
+    const shownResults = await shownResultsPromise;
     if (shownResults === null) return UNAVAILABLE;
 
     const sessions = new Map(sessionRows.map((row) => [String(row.id), row]));

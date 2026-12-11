@@ -810,7 +810,9 @@ describe('OpenAPI document integrity', () => {
     //   schema). 211 + 10 = 221.
     // M044 S03 (dark) adds THREE staff paths under /api/interview-rounds/{id}/integrity: the read, one
     //   evidence still and the review decision (inline bodies, no new schema). 221 + 3 = 224.
-    expect(Object.keys(paths).length).toBe(224);
+    // M045 S5a adds ONE interviewer read: GET /api/phone/halt-state (the halt switch only, from
+    //   phone_due_gate, unaudited; PhoneHaltStateResponse). 224 + 1 = 225.
+    expect(Object.keys(paths).length).toBe(225);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -955,7 +957,9 @@ describe('OpenAPI document integrity', () => {
     // The rubric filter (0183) adds TWO: one job metric (CandidateRubricMetric: key, name, weight_pct,
     //   retired - never instructions or rubric text) and one list row's ratings (CandidateRubric:
     //   role_id, scores). Both additionalProperties:false. 302 + 2 = 304.
-    expect(Object.keys(schemas).length).toBe(304);
+    // M045 S5a adds ONE: PhoneHaltStateResponse (ok, enabled, admission), additionalProperties:false.
+    //   304 + 1 = 305.
+    expect(Object.keys(schemas).length).toBe(305);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.
@@ -3153,6 +3157,7 @@ describe('phone operator API bodies match the documented schemas', () => {
     ['/api/phone/calendar/slots?date=2026-08-24', 'PhoneSlotsResponse'],
     [`/api/phone/engagements/${PHONE_ENGAGEMENT}`, 'PhoneEngagementResponse'],
     ['/api/phone/health', 'PhoneHealthResponse'],
+    ['/api/phone/halt-state', 'PhoneHaltStateResponse'],
   ];
 
   it('the DISABLED default answers each read with its documented envelope', async () => {
@@ -3285,6 +3290,12 @@ describe('phone operator API bodies match the documented schemas', () => {
       stores: stores as never,
       configSource: { PHONE_SCREENING_ENABLED: 'true' },
       now: () => PHONE_NOW,
+      // M045 S5a: the halt-state read, as phone_due_gate answers it.
+      dueGate: async () => ({
+        controlPresent: true, halted: false, haltReason: null, testGate: null,
+      }),
+      // M045 S5a: the health count of due engagements bound to a dead session.
+      stuckSessions: async () => 2,
     }));
 
     const originalSink = getAuditSink();

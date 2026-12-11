@@ -33,7 +33,10 @@ vi.mock('../integrations/ashby/scheduler.js', () => ({
   },
 }));
 
-vi.mock('../lib/queue/runner.js', () => ({
+// M045 S3: the runner's real helpers (queueDrainMode, claimLagBucket, ...)
+// stay real; only the runner itself is replaced.
+vi.mock('../lib/queue/runner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/queue/runner.js')>()),
   createQueueRunner: () => ({
     tick: vi.fn().mockResolvedValue({ processed: 0 }),
     stop: vi.fn().mockResolvedValue(undefined),

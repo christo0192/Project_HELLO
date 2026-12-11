@@ -35,6 +35,7 @@ import type { AshbyCandidateWorkflow, AshbyCandidateWorkflowOperation } from '..
 import { cx, figureToneClass, StatusBadge } from '../design';
 import { SurfaceCard } from '../design/candidate';
 import { formatDateTime } from '../../lib/datetime';
+import type { AshbyWorkflowRead } from './ashbyWorkflowRead';
 import {
   ashbyIngestionTone,
   ashbyLifecycleTone,
@@ -279,6 +280,11 @@ export function AshbyWorkflowCardView({ workflow }: AshbyWorkflowCardViewProps) 
 
 export interface AshbyWorkflowCardProps {
   source: AshbyWorkflowSource;
+  /**
+   * M045 S13: the read the candidate page already made of this same candidate's workflow. Given, the
+   * card shows that read and makes no request of its own (the page and this card used to ask twice).
+   */
+  read?: AshbyWorkflowRead;
 }
 
 type LoadState =
@@ -289,11 +295,31 @@ type LoadState =
 
 const ERROR_MESSAGE = 'Ashby screening status is unavailable right now.';
 
-export function AshbyWorkflowCard({ source }: AshbyWorkflowCardProps) {
+/** A failed read on this surface: 404/403 is "not applicable", anything else the sanitized message. */
+function failedState(e: unknown): LoadState {
+  const status = e instanceof ApiError ? e.status : undefined;
+  return status === 404 || status === 403 ? { phase: 'absent' } : { phase: 'error', message: ERROR_MESSAGE };
+}
+
+/** A read made by the page, read exactly as the card reads its own. */
+function stateOfRead(read: AshbyWorkflowRead): LoadState {
+  if (read.phase === 'loading') return { phase: 'loading' };
+  if (read.phase === 'answered') {
+    return read.response.workflow ? { phase: 'ready', workflow: read.response.workflow } : { phase: 'absent' };
+  }
+  // An adapter without the read: the card's own call would throw a TypeError, which reads as an error.
+  if (read.phase === 'unsupported') return { phase: 'error', message: ERROR_MESSAGE };
+  return failedState(read.error);
+}
+
+export function AshbyWorkflowCard({ source, read }: AshbyWorkflowCardProps) {
   const key = source.kind === 'candidate' ? source.candidateId : source.applicationLinkId;
-  const [state, setState] = useState<LoadState>({ phase: 'loading' });
+  const [ownState, setState] = useState<LoadState>({ phase: 'loading' });
+  const handedRead = read !== undefined;
 
   useEffect(() => {
+    // The page's read is shown instead (see `read`): no second request.
+    if (handedRead) return;
     let cancelled = false;
     setState({ phase: 'loading' });
     // Started inside a promise so that even a SYNCHRONOUS throw from the API
@@ -316,12 +342,7 @@ export function AshbyWorkflowCard({ source }: AshbyWorkflowCardProps) {
         // be the only way to tell a missing candidate from an unowned one.
         // Anything else — including a non-ApiError thrown by the API layer —
         // is reported as the same sanitized, detail-free message.
-        const status = e instanceof ApiError ? e.status : undefined;
-        setState(
-          status === 404 || status === 403
-            ? { phase: 'absent' }
-            : { phase: 'error', message: ERROR_MESSAGE },
-        );
+        setState(failedState(e));
       });
     return () => {
       cancelled = true;
@@ -329,7 +350,9 @@ export function AshbyWorkflowCard({ source }: AshbyWorkflowCardProps) {
     // `key` re-runs the effect when the scoped identifier changes; `source.kind`
     // is fixed per call site.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, source.kind]);
+  }, [key, source.kind, handedRead]);
+
+  const state = read !== undefined ? stateOfRead(read) : ownState;
 
   // A non-Ashby candidate contributes nothing to the Overview at all.
   if (state.phase === 'absent') return null;

@@ -806,6 +806,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0122: PASS — R1 scorer assertions ran against migrations 0001..0122 in supabase-check.'
+
+# =====================================================================
 # 0127 R1 recordings: constraints, finalize/erase/purge triggers, recording_mode, privileges (set -e + pipefail).
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-r1-recordings.sh 2>&1 | tee -a "$RESULTS_FILE"
 
@@ -902,6 +904,8 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0181: PASS — index assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0182 (M045 S7): staff_access_check, the read-only twin of the per-request
 # access check — state by state against resolve_allowlist_access on the real
 # auth schema and grants (one rolled-back transaction), then two real sessions:
@@ -944,6 +948,45 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0188: PASS — Candidates list read model assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0184 (M045 S6): refresh_funnel_rollup_diff — value-for-value parity
+# with refresh_funnel_rollup, and no row written (heartbeat included)
+# when nothing changed, in one rolled-back transaction.
+# =====================================================================
+log '0184: funnel roll-up diff assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-funnel-diff.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0184 funnel roll-up diff assertions FAILED.'
+  exit 1
+fi
+log '0184: PASS — funnel roll-up diff assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0185 (M045 S13): the R1 queue's page index, the R1 search function
+# (every view, both review-mark paths, the name match) and the word-count
+# function (the TypeScript split rule) — in one rolled-back transaction.
+# =====================================================================
+log '0185: R1 queue index, R1 search and word-count assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-r1-reads.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0185 R1 reads assertions FAILED.'
+  exit 1
+fi
+log '0185: PASS — R1 reads assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0186 (M045 S5a): the phone due gate against phone_backlog, and the
+# dialable due read against admit_phone_attempt refusal by refusal, in
+# one rolled-back transaction.
+# =====================================================================
+log '0186: phone due gate and dialable due read assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m045-phone-due.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0186 phone due assertions FAILED.'
+  exit 1
+fi
+log '0186: PASS — phone due assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
