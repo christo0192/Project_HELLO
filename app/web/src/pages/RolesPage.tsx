@@ -44,7 +44,7 @@ import {
 } from "../components/design";
 import { buttonClass } from "../components/design";
 import { RoleScorecardEditor } from "../components/roles/RoleScorecardEditor";
-import { AskHelloButton } from "../components/roles/AskHelloButton";
+import { AskHikuButton } from "../components/roles/AskHikuButton";
 // The metric library lives in `mission-control/` and STAYS there. It depends on
 // `ConfirmButton` and `statusMeta` from that folder, so relocating it to
 // `roles/` would drag two more components across for a cosmetic win. Mission
@@ -1600,7 +1600,7 @@ function RoleForm({
         {/* Drafts the three fields below from the job role above. Placed
             here, between the input it reads and the fields it writes, so the
             direction is obvious. */}
-        <AskHelloButton
+        <AskHikuButton
           className="mt-1"
           jobRole={title}
           // A FUNCTION, read when the draft LANDS, not when it starts. The
@@ -1751,7 +1751,7 @@ function RoleForm({
             * and the operator who pressed the button is the one person who
             * needs to know it landed. A region mounted WITH its content is
             * not reliably announced, which is why this is always present and
-            * only its text changes (the same conclusion `AskHelloButton`
+            * only its text changes (the same conclusion `AskHikuButton`
             * reached and documents). Moves and inserts say where the question
             * went through the same region, one sentence per action.
             */}
@@ -1928,7 +1928,7 @@ function RoleForm({
                         type="button"
                         onClick={() => void rephrase(q.rowKey)}
                         // `aria-disabled`, NOT `disabled`, and the handler
-                        // guards — the idiom `AskHelloButton` already uses
+                        // guards — the idiom `AskHikuButton` already uses
                         // twice in this codebase, for the reason stated
                         // there: a real `disabled` blurs the element the
                         // instant it is pressed by keyboard, dropping the

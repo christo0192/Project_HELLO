@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The design-system gate: Logsheet (docs/design/hello-glass-design-system.md).
+ * The design-system gate: Logsheet (docs/design/hiku-glass-design-system.md).
  *
  * Offline and dependency-free. It reads the stylesheets and the web source and
  * refuses anything that would quietly undo the approved system. Each check here

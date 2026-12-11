@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "version": 1,
-  "title": "Project HELLO Current State Manifest",
+  "title": "Project HIKU Current State Manifest",
   "description": "Machine-readable current implementation and deployment status. This is NOT a roadmap — PLAN.md remains the roadmap authority.",
   "type": "object",
   "required": [

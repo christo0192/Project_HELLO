@@ -443,7 +443,7 @@ Public allowlist: `lib/auth.ts:585-603`. Rate limit on `/api/livekit` is a stric
 - A role may override only the per-metric **instruction** (1000 characters or less). Rubric, name and key are copied from the library (`schemas/scorecards.ts:95-102`; `scorecards.ts:443-455`), so sales-specific anchors belong in sales-specific library rows.
 - There is no "section" or grouping concept.
 - Library edits never change role snapshots (`0088:104-119`).
-- "Ask Hello" drafts assume a generic phone screen (`metric-draft.ts:151`), so write R1 rubrics by hand.
+- "Ask Hiku" drafts assume a generic phone screen (`metric-draft.ts:151`), so write R1 rubrics by hand.
 
 **What needs code for R1.**
 1. **Scorecard per R1.** Use a dedicated R1 role row (configuration only; recommended) or per-session scorecard selection (shared code; riskier). Before any R1 session is scored, re-save the new role to replace the 0089 defaults (night_shift_fit, compensation_fit, …).

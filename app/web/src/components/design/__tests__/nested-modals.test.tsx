@@ -23,7 +23,7 @@ import { Dialog } from '../Dialog';
 import { SlideOver } from '../SlideOver';
 
 interface NestedProps {
-  /** Render the dialog through a portal, as MetricAskHello does. */
+  /** Render the dialog through a portal, as MetricAskHiku does. */
   portal?: boolean;
   dialogBusy?: boolean;
   /** The dialog unmounts SYNCHRONOUSLY inside its own Escape handler. */

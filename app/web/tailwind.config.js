@@ -142,7 +142,7 @@ export default {
           'monospace',
         ],
       },
-      // The type scale (docs/design/hello-glass-design-system.md §3): 12, 13,
+      // The type scale (docs/design/hiku-glass-design-system.md §3): 12, 13,
       // 14, 16, 20, 24 and 30, and nothing between them. Weight and ink do the
       // rest of the work.
       //   text-stat     30/36 600  the one answer figure on a screen

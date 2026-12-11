@@ -92,7 +92,7 @@ Ashby also answers HTTP 403 when the key is wrong or deactivated
 (developers.ashbyhq.com/docs/authentication), so a 403 without that code reads
 as `error: forbidden`. `forbidden` on every permission means the key was
 rejected: replace the `ASHBY_API_KEY` secret rather than ask the Ashby admin to
-tick modules. A 401 means Ashby saw no key at all (`error: unauthorized`); HELLO
+tick modules. A 401 means Ashby saw no key at all (`error: unauthorized`); HIKU
 never sends a request without one. A 429 or 5xx whose `Retry-After` or backoff
 would outlast the check's ~25 s budget is not waited on: it reads at once as
 `error: rate_limited` or `error: server_error` (never as a missing permission or

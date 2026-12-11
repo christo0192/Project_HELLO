@@ -6397,7 +6397,7 @@ needed.
 3. Clear the variables afterwards (step 4 above).
 
 A live run creates ONE event about an hour ahead on Dex's primary calendar, titled
-`Hello R1 spike (delete me)`, with no guest and `sendUpdates=none` (nobody gets mail), and deletes it at
+`Hiku R1 spike (delete me)`, with no guest and `sendUpdates=none` (nobody gets mail), and deletes it at
 the end, also after a failed step. If a run is interrupted (Ctrl+C), delete that event by hand in Dex's
 calendar. Space mode also leaves one unused Meet space, which expires on its own.
 
