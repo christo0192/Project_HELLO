@@ -334,7 +334,9 @@ interface OracleCase {
   /** 'base': the fixture; 'extra': plus EXTRA_CANDIDATES; 'rubric': plus RUBRIC_CANDIDATES. */
   group: Group;
   search: string;
-  parsed: { filters: Required<CandidateFilters>; view: ReturnType<typeof parseCandidateListView> };
+  // `rubric` (0183) is left out: the server-side list does not read it (it answers 422 for it), so the
+  // oracle's addresses never carry it.
+  parsed: { filters: Required<Omit<CandidateFilters, 'rubric'>>; view: ReturnType<typeof parseCandidateListView> };
   page: { ids: string[]; total: number };
   facets: Record<string, unknown>;
   review_next: Array<{ current: string; next_id: string | null; others_not_reviewed: number; current_open: boolean }>;
