@@ -39,6 +39,10 @@ import {
   clampDeferSeconds,
   DEFAULT_DEFER_SECONDS,
 } from './types.js';
+import { wakeQueue } from '../wake-bus.js';
+
+/** M045 S3: a job scheduled at most this far ahead still wakes its loop on enqueue. */
+const ENQUEUE_WAKE_TOLERANCE_MS = 1_000;
 
 /** Stable sanitized error code — adapter does not support the lease API. */
 export const ERR_LEASE_UNSUPPORTED = 'ERR_LEASE_UNSUPPORTED';
@@ -95,6 +99,13 @@ export class Queue {
       priority: options.priority ?? 0,
       scheduledAt,
     });
+
+    // M045 S3 (1B): the row is written (the adapter returned), so wake the
+    // loop that serves this queue. Only for a job claimable now: a job
+    // scheduled for later is found by that loop's own timer (a caller's clock
+    // a moment ahead of this one still counts as now: 1 s tolerance).
+    // Synchronous, never throws, and a no-op unless LOOP_WAKE_MODE=on.
+    if (Date.parse(scheduledAt) <= Date.parse(now) + ENQUEUE_WAKE_TOLERANCE_MS) wakeQueue(name);
 
     return job as QueueJob<T>;
   }
