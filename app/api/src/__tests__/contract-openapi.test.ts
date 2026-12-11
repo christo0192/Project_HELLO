@@ -804,7 +804,11 @@ describe('OpenAPI document integrity', () => {
     //   /api/review-marks/r1/{roundId} (inline bodies, no new schema). 207 + 3 = 210.
     // 0172 (M044 S01, dark) adds ONE admin write: PUT /api/interview-rounds/meet-bookings/{id}/staff-trial
     //   (the staff-trial marker; inline bodies, no new schema). 210 + 1 = 211.
-    expect(Object.keys(paths).length).toBe(211);
+    // 0173 (M044 S02, dark) adds TEN internal paths under /api/internal/r1/integrity/v1: nine for the
+    //   integrity watcher (bind, candidate-map, flags, flags/end, flags/after-check, flags/still-url,
+    //   flags/still-done, health, live) and the voice worker's intervention (inline bodies, no new
+    //   schema). 211 + 10 = 221.
+    expect(Object.keys(paths).length).toBe(221);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1262,6 +1266,19 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/internal/r1/recording/part-url',
     'POST /api/internal/r1/recording/object-url',
     'POST /api/internal/r1/recording/complete',
+    // M044 S02: the integrity routes carry their own bearers (the watcher's, and the worker's for
+    // /intervention) and answer 404 while R1_MEET_INTEGRITY is off, so their unauthenticated answer is
+    // not the recruiter envelope.
+    'POST /api/internal/r1/integrity/v1/bind',
+    'POST /api/internal/r1/integrity/v1/candidate-map',
+    'POST /api/internal/r1/integrity/v1/flags',
+    'POST /api/internal/r1/integrity/v1/flags/end',
+    'POST /api/internal/r1/integrity/v1/flags/after-check',
+    'POST /api/internal/r1/integrity/v1/flags/still-url',
+    'POST /api/internal/r1/integrity/v1/flags/still-done',
+    'POST /api/internal/r1/integrity/v1/health',
+    'GET /api/internal/r1/integrity/v1/live',
+    'POST /api/internal/r1/integrity/v1/intervention',
     // P4 internal phone-worker surface. Mounted pre-auth for exactly the same
     // reason as the scoring callback beside it: the trust boundary is the
     // constant-time WORKER_CONTEXT_SECRET comparison, not a recruiter session.

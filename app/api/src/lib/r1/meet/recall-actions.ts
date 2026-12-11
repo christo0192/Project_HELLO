@@ -47,6 +47,7 @@ import type { R1MeetAshbyTagDeps } from './ashby-booked-tag.js';
 import type { R1MeetMultiHumanPolicy } from './config.js';
 import type { R1MeetFeedbackDeps } from './feedback.js';
 import type { R1MeetMediaDeps } from './media.js';
+import type { R1IntegrityMeetDeps } from './integrity/participant.js';
 import {
   R1MeetJobError,
   canDeferR1MeetJob,
@@ -146,6 +147,13 @@ export interface R1MeetFlowDeps {
    * absent, a media event or `media_sync` job with the switch on throws `r1_meet_media_unwired`.
    */
   readonly media?: R1MeetMediaDeps;
+  /**
+   * The integrity watcher's ports (M044 S02, `integrity/participant.ts`): the integrity store and the
+   * same LiveKit attribute push. Optional so the older flows and harnesses compile unchanged; read
+   * only while `R1_MEET_INTEGRITY` makes the booking's mode other than off (absent then: one closed
+   * alert, nothing stored).
+   */
+  readonly integrity?: R1IntegrityMeetDeps;
 }
 
 /**

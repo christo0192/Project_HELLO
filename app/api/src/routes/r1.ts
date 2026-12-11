@@ -16,6 +16,8 @@ import { STAFF_LOCALE, readR1Review } from '../lib/r1/review.js';
 import { Queue } from '../lib/queue/index.js';
 import { PgAdapter } from '../lib/queue/pg-adapter.js';
 import { notifyR1MeetAttemptEnded, type R1MeetAttemptEndedDeps } from '../lib/r1/meet/attempt-ended.js';
+import { parseR1IntegrityRulesPatch, withEffectiveIntegrityRules } from '../lib/r1/meet/integrity/settings.js';
+import { createLogger } from '../lib/logger.js';
 
 export const r1Router = Router();
 export const r1InternalRouter = Router();
@@ -195,7 +197,10 @@ async function browserWorkerPoolSize(): Promise<number | null> {
 const R1_MAX_CONCURRENT_SESSIONS = 15;
 // `browser_worker_pool_size` is read-only and informational: admission caps the setting at it, and
 // the PUT refuses to raise the setting above it. Null when it could not be read.
-r1Router.get('/admin/r1/settings', requireRole('admin'), async (_req, res, next) => { try { const { data, error } = await supabase.from('r1_settings').select('*').eq('singleton', true).single(); if (error) throw error; res.json({ ...data, browser_worker_pool_size: await browserWorkerPoolSize(), runtime: getR1Config() }); } catch (e) { next(e); } });
+// M044 S02: `integrity_rules` is answered as the EFFECTIVE rules (lib/r1/meet/integrity/settings.ts).
+const integritySettingsLogger = createLogger('r1-integrity');
+const integritySettingsLog = { error: (meta: { error_category: string; error_type?: string }) => integritySettingsLogger.error('unknown_event', meta) };
+r1Router.get('/admin/r1/settings', requireRole('admin'), async (_req, res, next) => { try { const { data, error } = await supabase.from('r1_settings').select('*').eq('singleton', true).single(); if (error) throw error; res.json({ ...withEffectiveIntegrityRules(data, integritySettingsLog), browser_worker_pool_size: await browserWorkerPoolSize(), runtime: getR1Config() }); } catch (e) { next(e); } });
 // Settings meaning (0119): `monthly_cap_minutes` is the owner-approved R1 allocation in minutes (sessions x 65)
 // and applies in BOTH livekit targets; `pause_line_minutes` is the total Cloud-pool pause line and applies only
 // while `livekit_target` is 'cloud'. A dashboard reading is stamped by the database (its own clock and its own
@@ -226,6 +231,15 @@ r1Router.put('/admin/r1/settings', requireRole('admin'), async (req, res, next) 
   };
   // A whole number 1..15 (0131's CHECK); a string, a fraction or null is refused, never coerced.
   const validConcurrency = (v: unknown) => Number.isInteger(v) && Number(v) >= 1 && Number(v) <= R1_MAX_CONCURRENT_SESSIONS;
+  // M044 S02 (contracts 9.4): a partial object of COMPLETE rules; unknown ids and out-of-range values
+  // are refused before anything is written. The route audit carries the rule ids it changed.
+  let integrityPatch: Record<string, unknown> | null = null;
+  if ('integrity_rules' in body) {
+    const parsed = parseR1IntegrityRulesPatch(body.integrity_rules);
+    if (!parsed.ok) return res.status(400).json({ error: 'invalid_r1_settings', field: parsed.field });
+    integrityPatch = parsed.patch;
+    settingsAuditExtra.integrity_rules = Object.keys(parsed.patch).sort().join(',');
+  }
   if ((patch.monthly_cap_minutes !== undefined && !validInt(patch.monthly_cap_minutes)) || (patch.pause_line_minutes !== undefined && !validInt(patch.pause_line_minutes)) || (dashboard && !validMinutes(body.dashboard_minutes)) || (patch.advance_threshold !== undefined && !validScore(patch.advance_threshold)) || (patch.hold_threshold !== undefined && !validScore(patch.hold_threshold)) || (patch.livekit_target !== undefined && !['cloud', 'r1'].includes(String(patch.livekit_target))) || (patch.recording_mode !== undefined && !(typeof patch.recording_mode === 'string' && ['off', 'audio', 'av'].includes(patch.recording_mode))) || (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') || (patch.max_concurrent_sessions !== undefined && !validConcurrency(patch.max_concurrent_sessions))) return res.status(400).json({ error: 'invalid_r1_settings' });
   // More live interviews than there are browser worker machines can never run (one session per
   // machine, 0079), and admission would cap the setting at the pool anyway (0131). So a value above
@@ -246,11 +260,26 @@ r1Router.put('/admin/r1/settings', requireRole('admin'), async (req, res, next) 
     if (current.monthly_cap_minutes === R1_DEFAULT_ALLOCATION_MINUTES && !current.allocation_set_at) return res.status(409).json({ error: 'r1_allocation_not_set' });
   }
   let settings: unknown = null;
-  // A body carrying only a dashboard reading has nothing for the table update to do.
-  const applied = Object.keys(patch).length > 1 || !dashboard;
+  // A body carrying only a dashboard reading has nothing for the table update to do; nor does one
+  // carrying only integrity rules (their own merge below writes the row).
+  const applied = Object.keys(patch).length > 1 || (!dashboard && integrityPatch === null);
   if (applied) {
     const { data, error } = await supabase.from('r1_settings').update(patch).eq('singleton', true).select('*').single();
     if (error) return res.status(400).json({ error: 'invalid_r1_settings' });
+    settings = data;
+  }
+  if (integrityPatch !== null) {
+    const { error } = await supabase.rpc('r1_integrity_set_rules', { p_rules: integrityPatch, p_updated_by: req.authUser!.id });
+    if (error) {
+      // Other validated fields may already be saved: keep the audit trail honest before failing.
+      if (applied) await recordAudit(req, 'resource.update', 200, { metadata: { resource: 'r1_settings', ...settingsAuditExtra, integrity_rules: '' } });
+      return res.status(503).json({ error: 'service_unavailable' });
+    }
+    const { data, error: readError } = await supabase.from('r1_settings').select('*').eq('singleton', true).single();
+    if (readError) {
+      await recordAudit(req, 'resource.update', 200, { metadata: { resource: 'r1_settings', ...settingsAuditExtra } });
+      return res.status(503).json({ error: 'service_unavailable' });
+    }
     settings = data;
   }
   if (dashboard) {
@@ -263,7 +292,7 @@ r1Router.put('/admin/r1/settings', requireRole('admin'), async (req, res, next) 
     settings = stamped.settings;
   }
   await recordAudit(req, 'resource.update', 200, { metadata: { resource: 'r1_settings', ...settingsAuditExtra } });
-  res.json(settings);
+  res.json(withEffectiveIntegrityRules(settings, integritySettingsLog));
 } catch (e) { next(e); } });
 
 export function workerAuth(req: Request, res: Response, next: NextFunction): void { const secret = process.env.WORKER_CONTEXT_SECRET; const token = req.header('authorization')?.replace(/^Bearer /, ''); if (!secret || secret.length < 32) { res.status(503).json({ error: 'worker_auth_not_configured' }); return; } if (!token) { res.status(401).json({ error: 'authentication_required' }); return; } const a = Buffer.from(secret), b = Buffer.from(token); if (a.length !== b.length || !timingSafeEqual(a, b)) { res.status(403).json({ error: 'access_denied' }); return; } next(); }

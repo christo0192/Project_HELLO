@@ -907,6 +907,9 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/integrations/ashby/review/:applicationLinkId/notes': ONE_CANDIDATE,
   '/api/integrations/ashby/review/:applicationLinkId/workflow': ONE_CANDIDATE,
   '/api/internal/phone/attempt/:attemptId/answered': ONE_RECORD,
+  // M044 S02 (dark, 404 while R1_MEET_INTEGRITY is off): the Meet bookings that hold a bot and are not
+  // over (bot_scheduled to in_call), at most 200 by start time; it grows with live calls, not candidates.
+  '/api/internal/r1/integrity/v1/live': 'the live Meet bookings only (holding a bot, not over), at most 200 rows; no id-list read',
   '/api/interview-rounds/:id/recording': ONE_RECORD,
   '/api/interview-rounds/:id/review': "one round and one candidate's sessions: each read is keyed by the round or a session, and the transcript and the log page past the row cap",
   '/api/interview-rounds/availability': ONE_RECORD,

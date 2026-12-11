@@ -77,6 +77,8 @@
  */
 
 import { createR1MeetMediaPorts } from './media-ports.js';
+import { createR1IntegrityStore } from './integrity/store.js';
+import type { R1IntegrityMeetDeps } from './integrity/participant.js';
 import type { R1MeetMediaDeps } from './media.js';
 import { isAshbyWebhookActive, loadAshbyConfig, loadAshbyRuntimeConfig } from '../../../integrations/ashby/config.js';
 import { createAshbyClient } from '../../../integrations/ashby/client.js';
@@ -177,6 +179,8 @@ export interface R1MeetLaneDeps {
   readonly ashbyTag?: R1MeetAshbyTagDeps;
   /** Test seam for the media ports (media-ports.ts); production passes nothing. */
   readonly media?: R1MeetMediaDeps;
+  /** Test seam for the integrity ports (integrity/participant.ts); production passes nothing. */
+  readonly integrity?: R1IntegrityMeetDeps;
 }
 
 export interface R1MeetLaneTick {
@@ -381,6 +385,12 @@ export function createR1MeetLane(deps: R1MeetLaneDeps): R1MeetLane | null {
       ashbyTag: deps.ashbyTag ?? createR1MeetAshbyTagPorts(deps.client, log),
       // Microphone and camera required (media.ts): read and used only while R1_MEET_MEDIA_REQUIRED is on.
       media: deps.media ?? createR1MeetMediaPorts(deps.client),
+      // M044 S02 (dark): the integrity watcher's participant_joined; used only while R1_MEET_INTEGRITY
+      // makes a booking's mode other than off. Building the ports performs no I/O.
+      integrity: deps.integrity ?? {
+        store: createR1IntegrityStore(deps.client),
+        push: (deps.media ?? createR1MeetMediaPorts(deps.client)).push,
+      },
     }));
 
   const dispatcher = createR1MeetDispatcher({

@@ -125,6 +125,10 @@ describe('0140 shape', () => {
       // 0172_r1_meet_integrity_s01.sql (M044 S01) adds two columns to r1_meet_bookings and redefines r1_meet_set_bot;
       // it touches nothing this test pins.
       '0172_r1_meet_integrity_s01.sql',
+      // 0173_r1_integrity_data.sql (M044 S02) adds the six r1_integrity_* tables, their triggers and three
+      // RPCs, one nullable r1_settings column and one erase trigger on interview_round_recordings;
+      // it touches nothing this test pins.
+      '0173_r1_integrity_data.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

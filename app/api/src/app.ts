@@ -36,6 +36,7 @@ import { ashbyReviewRouter } from './routes/ashby-review.js';
 import { phoneApiRouter } from './routes/phone.js';
 import { r1Router, r1InternalRouter } from './routes/r1.js';
 import { r1RecordingInternalRouter, r1RecordingStaffRouter } from './routes/r1-recording.js';
+import { r1IntegrityInternalRouter } from './routes/r1-integrity.js';
 import { r1HrRouter } from './routes/r1-hr.js';
 import { r1CandidateRouter } from './routes/r1-candidate.js';
 import { r1MeetBookingsRouter } from './routes/r1-meet-bookings.js';
@@ -281,6 +282,11 @@ export function createApp(opts: CreateAppOptions = {}) {
   // until the R1_RECORDING_S3_* secrets, r1_settings.recording_mode and the candidate's consent are
   // all in place; the config is lazy and never throws, so this mount cannot affect boot.
   app.use('/api/internal/r1/recording', express.json({ limit: '64kb' }), r1RecordingInternalRouter);
+  // M044 S02 (dark): the integrity watcher's internal routes (watcher bearer
+  // R1_INTEGRITY_SERVICE_SECRET) and the voice worker's intervention report (the worker bearer above).
+  // Every path answers 404 having read nothing while R1_MEET_INTEGRITY is off (the default). The
+  // largest body is a flag: two flat objects under 4 KB each, so 64kb is generous.
+  app.use('/api/internal/r1/integrity/v1', express.json({ limit: '64kb' }), r1IntegrityInternalRouter);
 
   // Internal phone-worker surface for the named phone voice worker. Mounted
   // beside the scoring callback and for the same reason: it uses the SAME
