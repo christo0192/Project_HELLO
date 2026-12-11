@@ -44,6 +44,7 @@ import type { R1MeetBooking, R1MeetBookingsBody } from '../../src/lib/r1-meet-bo
 import { ADMIN_USER_ID, PHONE_WINDOW, R1_CANDIDATE_ID, R1_ROUND_ID, SCOPED_REVIEW_LINK_ID, SEEK_ATTEMPT_IDS, SEEK_LEGLESS_SESSION_ID, STAR_CANDIDATE_ID, funnelSummary, phoneSlots, type Dataset } from './data';
 import { FROZEN_NOW_MS } from './env';
 import { impactCandidates, impactSummary } from './impact';
+import { candidateListServerRoutes, r1ReviewNext } from './candidate-list-server';
 
 export interface MockRequest {
   method: string;
@@ -367,6 +368,26 @@ function bareSessionRow(session: Session): Session {
   return row;
 }
 
+/**
+ * The legacy list's rows: `ashby_job_status` is the status of the Ashby job mapping the candidate's
+ * application link points at. The fixture has one mapping per mapped role and links each candidate to
+ * their role's mapping; unmapped roles (and role-less candidates) have no link, so null.
+ * `ashby_job_id` is that same mapping's id (the Candidates job filter).
+ */
+function legacyListRows(db: Dataset, roleId: string | null): Dataset['candidates'] {
+  const rows = roleId ? db.candidates.filter((c) => c.role_id === roleId) : db.candidates;
+  const mappingOf = (roleKey: string | null) => db.ashby.mappings.find((m) => m.roleId === roleKey) ?? null;
+  return rows.map((c) => {
+    const mapping = c.role_id ? mappingOf(c.role_id) : null;
+    return {
+      ...c,
+      ashby_job_status: mapping?.status ?? null,
+      ashby_job_id: mapping?.id ?? null,
+      ...(db.reviewMarks.enabled ? phoneReviewFields(db, c) : {}),
+    } as Dataset['candidates'][number];
+  });
+}
+
 /** [METHOD, pattern, handler]. `:name` matches exactly one path segment. */
 const ROUTES: Array<[string, string, Handler]> = [
   // ── Platform + identity ────────────────────────────────────────────
@@ -443,25 +464,10 @@ const ROUTES: Array<[string, string, Handler]> = [
     return created({ candidate, resume: { id: mintId(), candidate_id: candidate.id, created_at: nowIso() }, phone: { raw: '(202) 555-0199', e164: '+12025550199', valid: true } });
   }],
   ['GET', '/api/candidates/summary', (_r, db) => ok(summaryOf(db))],
-  ['GET', '/api/candidates', ({ query }, db) => {
-    const roleId = query.get('role_id');
-    const rows = roleId ? db.candidates.filter((c) => c.role_id === roleId) : db.candidates;
-    // `ashby_job_status`: the status of the Ashby job mapping the candidate's
-    // application link points at. The fixture has one mapping per mapped role
-    // and links each candidate to their role's mapping; unmapped roles (and
-    // role-less candidates) have no link, so null.
-    // `ashby_job_id` is that same mapping's id (the Candidates job filter).
-    const mappingOf = (roleKey: string | null) => db.ashby.mappings.find((m) => m.roleId === roleKey) ?? null;
-    return ok(rows.map((c) => {
-      const mapping = c.role_id ? mappingOf(c.role_id) : null;
-      return {
-        ...c,
-        ashby_job_status: mapping?.status ?? null,
-        ashby_job_id: mapping?.id ?? null,
-        ...(db.reviewMarks.enabled ? phoneReviewFields(db, c) : {}),
-      };
-    }));
-  }],
+  ['GET', '/api/candidates', ({ query }, db) => ok(legacyListRows(db, query.get('role_id')))],
+  // M045 S11: the server-side list (404 unless `db.me.serverCandidateList`), from the same rows.
+  // Before `/api/candidates/:id`, as the API mounts them.
+  ...candidateListServerRoutes(legacyListRows),
   // The Candidates job filter: every non-archived mapping (archive REMOVES a
   // fixture mapping), four fields each.
   ['GET', '/api/candidates/ashby-jobs', (_r, db) => ok({
@@ -641,6 +647,8 @@ const ROUTES: Array<[string, string, Handler]> = [
     const booking = db.r1.meet.enabled ? db.r1.meet.bookings.find((row) => row.id.toLowerCase() === params.id.toLowerCase()) : undefined;
     return booking ? ok(booking) : { status: 404, json: { error: 'not_found' } };
   }],
+  // M045 S11: "Next not reviewed" over the R1 list's query (404 unless the server list is on).
+  ['GET', '/api/interview-rounds/review-next', ({ query }, db) => r1ReviewNext(query, db, (read, data) => r1QueuePage(read, '', data))],
   // A name goes in no URL, so a `q` is refused here as the API refuses it, and a search is a POST's body.
   ['GET', '/api/interview-rounds', ({ query }, db) => (query.has('q') ? { status: 400, json: { error: 'invalid_query' } } : r1QueuePage(query, '', db))],
   ['POST', '/api/interview-rounds/search', ({ query, body }, db) => r1QueuePage(query, String(body?.q ?? '').toLowerCase(), db)],
