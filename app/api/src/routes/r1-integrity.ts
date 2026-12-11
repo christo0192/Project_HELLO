@@ -1,0 +1,570 @@
+/**
+ * The integrity watcher's internal routes and the voice worker's intervention report (M044 S02),
+ * mounted at `/api/internal/r1/integrity/v1` before recruiter auth, like the other internal routes
+ * (the global per-IP limiter applies; a scoped JSON parser):
+ *
+ *   POST /bind                 watcher bearer   the booking's lease (epoch), what to watch and the
+ *                                               spoken interventions to after-check (3.1, R8)
+ *   POST /candidate-map        watcher bearer   who the candidate is (3.2)
+ *   POST /flags                watcher bearer   store an observation; Lexy's ask gate (3.3)
+ *   POST /flags/end            watcher bearer   end an open observation; Lexy's clear (3.4)
+ *   POST /flags/after-check    watcher bearer   the after-check of an asked flag (3.5)
+ *   POST /flags/still-url      watcher bearer   a presigned PUT for one evidence still (3.6)
+ *   POST /flags/still-done     watcher bearer   the still is uploaded: verified and counted (3.6)
+ *   POST /health               watcher bearer   counters per (booking, epoch) (3.7, ruling R3)
+ *   GET  /live                 watcher bearer   bookings due within 10 minutes or in a call (3.8)
+ *   POST /intervention         WORKER bearer    what Lexy did about an ask (contracts 6)
+ *
+ * RULES THAT HOLD FOR EVERY ROUTE
+ *  - `R1_MEET_INTEGRITY` off (unset, `off` or malformed): 404 `{"error":"not_found"}` BEFORE anything
+ *    else, having read nothing (a probe learns nothing). A booking whose effective mode is off is
+ *    404 too.
+ *  - Watcher bearer `R1_INTEGRITY_SERVICE_SECRET`: constant-time compare; unset or shorter than 32
+ *    characters is 503 `integrity_auth_not_configured` (fail closed, as routes/voice-worker.ts); a
+ *    missing or wrong bearer is 401 with no body. The worker's route uses the worker's EXISTING
+ *    credential exactly as `/api/internal/r1/recording/*` does (`workerAuth`, routes/r1.ts).
+ *  - Bodies are strict: an unknown or bad field is 400 `{"error":"invalid_request","field":"<name>"}`.
+ *  - Every answer is `Cache-Control: no-store`. A database failure is 503 `service_unavailable`.
+ *  - Writes are idempotent on their key (detection id; (session, flag8); (booking, epoch)).
+ *  - An attempt whose recording is erased or asked to be erased refuses every write with 409
+ *    `{"error":"erased"}` (decided in the database under a FOR SHARE lock on the recording row, 0173).
+ *  - A live write of an old socket epoch is 409 `{"error":"stale_epoch"}`.
+ *
+ * Two answers the contract does not name, both 409 (reported to the orchestrator): `no_session` (a
+ * flag for a booking whose attempt is not bound yet: there is no attempt to attach it to; the watcher
+ * re-binds every 30 s until bind carries a session) and `no_recording` (a still for an attempt with
+ * no recording row: there is no recording prefix whose retention and erase would remove it). A
+ * post-call flag (`origin: post_call`) is 409 `unknown_job` until the post-call lane (a later slice)
+ * records the jobs it starts.
+ *
+ * LOGS: closed words only. Never an id, a time, a URL, a presigned URL or a measured value.
+ */
+import { timingSafeEqual } from 'node:crypto';
+import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
+import type { z } from 'zod';
+import { workerAuth } from './r1.js';
+import { supabase } from '../lib/supabase.js';
+import { createLogger } from '../lib/logger.js';
+import { createR1MeetMediaPorts } from '../lib/r1/meet/media-ports.js';
+import { createR1MeetStore } from '../lib/r1/meet/runtime-store.js';
+import { r1MeetBotParticipantId } from '../lib/r1/meet/event-handler.js';
+import { getR1MeetProfile, R1_MEET_DEFAULT_PROFILE_ID } from '../lib/r1/meet/profiles.js';
+import { askR1Integrity, clearR1Integrity, type R1IntegrityLog, type R1IntegrityPush } from '../lib/r1/meet/integrity/ask.js';
+import {
+  R1_INTEGRITY_RULESET_VERSION,
+  R1_INTEGRITY_SETTINGS_INVALID,
+  r1IntegrityRulesForWatcher,
+  resolveR1IntegrityRules,
+  type R1IntegrityRules,
+} from '../lib/r1/meet/integrity/rules.js';
+import {
+  R1_INTEGRITY_LIVE_STATUSES,
+  createR1IntegrityStore,
+  isR1IntegrityStoreError,
+  type R1IntegrityBooking,
+  type R1IntegrityFlag,
+  type R1IntegrityStore,
+} from '../lib/r1/meet/integrity/store.js';
+import {
+  R1_MEET_INTEGRITY_POSTCALL_INVALID,
+  R1_MEET_INTEGRITY_SWITCH_INVALID,
+  r1IntegrityCaptureAllowed,
+  r1IntegrityEffectiveMode,
+  r1IntegrityPostcallSwitch,
+  r1IntegritySwitch,
+  type R1IntegrityMode,
+} from '../lib/r1/meet/integrity/switch.js';
+import {
+  R1_INTEGRITY_MAX_STILL_BYTES,
+  r1IntegrityAfterCheckSchema,
+  r1IntegrityBindSchema,
+  r1IntegrityCandidateSchema,
+  r1IntegrityEndSchema,
+  r1IntegrityFieldOf,
+  r1IntegrityFlagSchema,
+  r1IntegrityHealthSchema,
+  r1IntegrityInterventionSchema,
+  r1IntegrityStillDoneSchema,
+  r1IntegrityStillUrlSchema,
+} from '../lib/r1/meet/integrity/wire.js';
+import { getR1RecordingConfig, type R1RecordingConfig } from '../lib/r1/recording/config.js';
+import { isUnderPrefix, recordingPrefix } from '../lib/r1/recording/keys.js';
+import { getR1RecordingStore } from '../lib/r1/recording/store-factory.js';
+import type { R1ObjectStore } from '../lib/r1/recording/store.js';
+import type { R1MeetParticipantEventRow } from '../lib/r1/meet/runtime-store.js';
+
+const baseLogger = createLogger('r1-integrity');
+const logger: R1IntegrityLog = Object.freeze({
+  info: (meta: Parameters<R1IntegrityLog['info']>[0]) => baseLogger.info('unknown_event', meta),
+  warn: (meta: Parameters<R1IntegrityLog['warn']>[0]) => baseLogger.warn('unknown_event', meta),
+  error: (meta: Parameters<R1IntegrityLog['error']>[0]) => baseLogger.error('unknown_event', meta),
+});
+
+/** A still's presigned PUT lives this long. */
+export const R1_INTEGRITY_STILL_URL_TTL_SEC = 300;
+/** `GET /live`: a scheduled bot is listed from this long before it joins. */
+export const R1_INTEGRITY_DUE_WINDOW_MS = 10 * 60_000;
+export const R1_INTEGRITY_SECRET_MIN_LENGTH = 32;
+export const R1_INTEGRITY_ROUTE_ERROR = 'r1_integrity_route_error';
+
+export interface R1IntegrityRouteDeps {
+  readonly store?: R1IntegrityStore;
+  readonly push?: R1IntegrityPush;
+  /** The call's durable join and leave rows (production: the Meet store's). */
+  readonly participantEvents?: (recallBotId: string) => Promise<readonly R1MeetParticipantEventRow[]>;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: () => number;
+  readonly log?: R1IntegrityLog;
+  /** The worker's authentication; production is the shared `workerAuth` of routes/r1.ts. */
+  readonly workerAuth?: RequestHandler;
+  readonly recordingConfig?: () => R1RecordingConfig;
+  /** The object store of an ENABLED recording config (production: the shared S3 store). */
+  readonly objectStore?: (config: Extract<R1RecordingConfig, { enabled: true }>) => R1ObjectStore;
+}
+
+class Answered extends Error {}
+
+function noStore(res: Response): void {
+  res.set('Cache-Control', 'no-store');
+}
+
+function send(res: Response, status: number, body: Record<string, unknown>): void {
+  noStore(res);
+  res.status(status).json(body);
+}
+
+function invalid(res: Response, field: string): void {
+  send(res, 400, { error: 'invalid_request', field });
+}
+
+function notFound(res: Response): void {
+  send(res, 404, { error: 'not_found' });
+}
+
+/** Parse a body strictly, or answer 400 and throw `Answered`. */
+function parse<T extends z.ZodType>(schema: T, body: unknown, res: Response): z.infer<T> {
+  const parsed = schema.safeParse(body ?? {});
+  if (!parsed.success) {
+    invalid(res, r1IntegrityFieldOf(parsed.error));
+    throw new Answered();
+  }
+  return parsed.data;
+}
+
+/** The watcher's constant-time bearer (see the header). */
+export function r1IntegrityWatcherAuth(env: () => NodeJS.ProcessEnv): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const configured = env().R1_INTEGRITY_SERVICE_SECRET;
+    if (typeof configured !== 'string' || configured.length < R1_INTEGRITY_SECRET_MIN_LENGTH) {
+      send(res, 503, { error: 'integrity_auth_not_configured' });
+      return;
+    }
+    const auth = req.headers.authorization;
+    if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) {
+      noStore(res);
+      res.status(401).end();
+      return;
+    }
+    const supplied = Buffer.from(auth.slice(7), 'utf8');
+    const expected = Buffer.from(configured, 'utf8');
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      noStore(res);
+      res.status(401).end();
+      return;
+    }
+    next();
+  };
+}
+
+export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {}): Router {
+  const router = Router();
+  const store = deps.store ?? createR1IntegrityStore(supabase);
+  const push = deps.push ?? createR1MeetMediaPorts(supabase).push;
+  const participantEvents = deps.participantEvents
+    ?? ((botId: string) => createR1MeetStore(supabase).participantEvents(botId));
+  const env = (): NodeJS.ProcessEnv => deps.env ?? process.env;
+  const now = deps.now ?? ((): number => Date.now());
+  const log: R1IntegrityLog = deps.log ?? logger;
+  const recordingConfig = deps.recordingConfig ?? ((): R1RecordingConfig => getR1RecordingConfig());
+  const objectStoreFor = deps.objectStore ?? getR1RecordingStore;
+  const askDeps = { store, push, now, log };
+
+  /** The master switch's setting, with its alert. */
+  function setting() {
+    const value = r1IntegritySwitch(env());
+    if (value.invalid) log.error({ error_category: R1_MEET_INTEGRITY_SWITCH_INVALID });
+    return value.setting;
+  }
+
+  // The switch first: off answers 404 having read nothing, before any authentication.
+  router.use((_req: Request, res: Response, next: NextFunction) => {
+    if (setting() === 'off') {
+      notFound(res);
+      return;
+    }
+    next();
+  });
+
+  const watcher = r1IntegrityWatcherAuth(env);
+  const worker = deps.workerAuth ?? workerAuth;
+
+  /** The rules now, with the one alert when the stored settings fell back. */
+  async function rules(): Promise<R1IntegrityRules> {
+    const resolved = resolveR1IntegrityRules(await store.storedRules());
+    if (resolved.invalid !== 'none') log.error({ error_category: R1_INTEGRITY_SETTINGS_INVALID, error_type: resolved.invalid });
+    return resolved.rules;
+  }
+
+  /** The booking and its effective mode, or 404 (unknown, or its mode is off). */
+  async function bookingOf(bookingId: string, res: Response): Promise<{ booking: R1IntegrityBooking; mode: Exclude<R1IntegrityMode, 'off'> }> {
+    const booking = await store.booking(bookingId);
+    const mode = booking === null ? 'off' : r1IntegrityEffectiveMode(setting(), booking.staffTrial);
+    if (booking === null || mode === 'off') {
+      notFound(res);
+      throw new Answered();
+    }
+    return { booking, mode };
+  }
+
+  /** The epoch fence of a follow-up write (the database fences inserts itself). */
+  async function fence(booking: R1IntegrityBooking, epoch: number, res: Response): Promise<void> {
+    const lease = await store.binding(booking.id);
+    if (lease === null || lease.epoch !== epoch || lease.recallBotId !== booking.recallBotId) {
+      send(res, 409, { error: 'stale_epoch' });
+      throw new Answered();
+    }
+  }
+
+  /** The flag of a detection, which must belong to the booking, or 404. */
+  async function flagOf(booking: R1IntegrityBooking, detectionId: string, res: Response): Promise<R1IntegrityFlag> {
+    const flag = await store.flagByDetection(detectionId);
+    if (flag === null || flag.bookingId !== booking.id) {
+      notFound(res);
+      throw new Answered();
+    }
+    return flag;
+  }
+
+  /** One route's handler: closed answers for `Answered` and store failures. */
+  function handle(fn: (req: Request, res: Response) => Promise<void>): RequestHandler {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      fn(req, res).catch((error: unknown) => {
+        if (error instanceof Answered) return;
+        if (isR1IntegrityStoreError(error)) {
+          log.error({ error_category: R1_INTEGRITY_ROUTE_ERROR, error_type: error.code });
+          if (!res.headersSent) send(res, 503, { error: 'service_unavailable' });
+          return;
+        }
+        next(error);
+      });
+    };
+  }
+
+  // ── 3.1 bind ─────────────────────────────────────────────────────────────
+  router.post('/bind', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityBindSchema(), req.body, res);
+    const { booking, mode } = await bookingOf(body.booking_id, res);
+    if (booking.recallBotId === null || !(R1_INTEGRITY_LIVE_STATUSES as readonly string[]).includes(booking.status)) {
+      notFound(res);
+      return;
+    }
+    const bound = await store.bind({
+      bookingId: booking.id,
+      recallBotId: booking.recallBotId,
+      newSocket: body.new_socket === true,
+      epoch: body.epoch ?? null,
+      nowIso: new Date(now()).toISOString(),
+    });
+    if (bound.status === 'stale_epoch') return send(res, 409, { error: 'stale_epoch' });
+    if (bound.status !== 'ok') return invalid(res, 'new_socket');
+    const [current, map, events, spoken] = await Promise.all([
+      rules(),
+      store.candidateMap(booking.id, booking.recallBotId),
+      participantEvents(booking.recallBotId),
+      // Ruling R8: the current attempt's spoken interventions, for the watcher's after-checks.
+      booking.sessionId === null ? Promise.resolve([]) : store.spokenInterventions(booking.sessionId),
+    ]);
+    const postcall = r1IntegrityPostcallSwitch(env());
+    if (postcall.invalid) log.error({ error_category: R1_MEET_INTEGRITY_POSTCALL_INVALID });
+    send(res, 200, {
+      booking_id: booking.id,
+      epoch: bound.epoch,
+      recall_bot_id: booking.recallBotId,
+      // The bot's own participant by the Meet lane's rule, without its Recall in-call bound.
+      bot_participant_id: r1MeetBotParticipantId(events, null),
+      session_id: booking.sessionId,
+      round_id: booking.roundId,
+      mode,
+      video: booking.videoSource === 'candidate',
+      capture: r1IntegrityCaptureAllowed(mode, booking.staffTrial),
+      postcall: postcall.on,
+      ruleset_version: R1_INTEGRITY_RULESET_VERSION,
+      rules: r1IntegrityRulesForWatcher(current),
+      candidate_map: map.map((row) => ({
+        participant_id: row.participantId,
+        role: row.role,
+        decided_by: row.decidedBy,
+        at: new Date(Date.parse(row.at)).toISOString(),
+      })),
+      interventions: spoken.map((row) => ({
+        flag8: row.flag8,
+        rule_id: row.ruleId,
+        spoken_at: new Date(Date.parse(row.spokenAt)).toISOString(),
+      })),
+    });
+  }));
+
+  // ── 3.2 candidate-map ────────────────────────────────────────────────────
+  router.post('/candidate-map', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityCandidateSchema(now), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    if (booking.recallBotId === null) return notFound(res);
+    // Idempotent: the same decision again (the participant's latest row) writes nothing.
+    const latest = (await store.candidateMap(booking.id, booking.recallBotId)).find((row) => row.participantId === body.participant_id);
+    if (latest !== undefined && latest.role === body.role && latest.decidedBy === body.decided_by
+        && Date.parse(latest.at) === Date.parse(body.at)) {
+      await fence(booking, body.epoch, res);
+      return send(res, 200, { ok: true });
+    }
+    const answer = await store.insertCandidate({
+      bookingId: booking.id,
+      recallBotId: booking.recallBotId,
+      sessionId: booking.sessionId,
+      epoch: body.epoch,
+      row: { participantId: body.participant_id, role: body.role, decidedBy: body.decided_by, at: body.at },
+    });
+    if (answer !== 'ok') return send(res, 409, { error: answer });
+    send(res, 200, { ok: true });
+  }));
+
+  // ── 3.3 flags ────────────────────────────────────────────────────────────
+  router.post('/flags', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityFlagSchema(now), req.body, res);
+    const { booking, mode } = await bookingOf(body.booking_id, res);
+    // Post-call flags come only from a job the API started; no such job exists in this slice.
+    if (body.origin === 'post_call') return send(res, 409, { error: 'unknown_job' });
+    if (booking.sessionId === null || booking.roundId === null) return send(res, 409, { error: 'no_session' });
+    const current = await rules();
+    const stored = await store.insertFlag({
+      sessionId: booking.sessionId,
+      roundId: booking.roundId,
+      bookingId: booking.id,
+      origin: body.origin,
+      detectionId: body.detection_id,
+      epoch: body.epoch,
+      ruleId: body.rule_id,
+      ruleVersion: body.rule_version,
+      engine: body.engine,
+      participantRole: body.participant_role,
+      participantId: body.participant_id,
+      mode,
+      startedAt: body.started_at,
+      endedAt: body.ended_at,
+      measured: body.measured,
+      thresholds: body.thresholds,
+      vlmVerdict: body.vlm_verdict,
+    });
+    if (!('flag' in stored)) return send(res, 409, { error: stored.status });
+    // A detection id another booking already used is never answered with that booking's flag.
+    if (stored.flag.bookingId !== booking.id) return invalid(res, 'detection_id');
+    const lexy = await askR1Integrity(askDeps, {
+      flag: stored.flag,
+      created: stored.status === 'created',
+      booking,
+      rule: current[stored.flag.ruleId],
+    });
+    send(res, 200, { flag_id: stored.flag.id, flag8: stored.flag.flag8, lexy });
+  }));
+
+  // ── 3.4 flags/end ────────────────────────────────────────────────────────
+  router.post('/flags/end', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityEndSchema(now), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    await fence(booking, body.epoch, res);
+    const flag = await flagOf(booking, body.detection_id, res);
+    if (Date.parse(body.ended_at) < Date.parse(flag.startedAt)) return invalid(res, 'ended_at');
+    // Ending twice is a no-op: the answer says what the first end did.
+    if (flag.endedAt !== null) return send(res, 200, { lexy: flag.lexyClearedAt !== null ? 'cleared' : 'none' });
+    const ended = await store.endFlag(flag.id, body.ended_at, body.measured);
+    const after = (await store.flagByDetection(body.detection_id)) ?? flag;
+    if (!ended) return send(res, 200, { lexy: after.lexyClearedAt !== null ? 'cleared' : 'none' });
+    send(res, 200, { lexy: await clearR1Integrity(askDeps, { flag: after, booking }) });
+  }));
+
+  // ── 3.5 flags/after-check ────────────────────────────────────────────────
+  router.post('/flags/after-check', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityAfterCheckSchema(), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    await fence(booking, body.epoch, res);
+    const flag = await store.flagByBookingFlag8(booking.id, body.flag8);
+    if (flag === null) return notFound(res);
+    const answer = await store.recordAfterCheck({
+      flag,
+      check: { afterCheck: body.after_check, livenessResponse: body.liveness_response, at: new Date(now()).toISOString() },
+    });
+    if (answer === 'erased') return send(res, 409, { error: 'erased' });
+    send(res, 200, { ok: true });
+  }));
+
+  // ── 3.6 evidence stills ──────────────────────────────────────────────────
+  /** The still's key inside the attempt's recording prefix, and the store, or an answer. */
+  async function stillTarget(flag: R1IntegrityFlag, n: number, res: Response): Promise<{ key: string; objects: R1ObjectStore }> {
+    const recording = await store.recording(flag.sessionId);
+    if (recording === null) {
+      send(res, 409, { error: 'no_recording' });
+      throw new Answered();
+    }
+    if (recording.status === 'deleted' || recording.deleteRequested) {
+      send(res, 409, { error: 'erased' });
+      throw new Answered();
+    }
+    const config = recordingConfig();
+    const prefix = recordingPrefix(flag.roundId, flag.sessionId);
+    if (!config.enabled || recording.bucket !== config.s3.bucket || recording.prefix !== prefix) {
+      send(res, 503, { error: 'storage_unavailable' });
+      throw new Answered();
+    }
+    const key = `${prefix}integrity/${flag.id}-${n}.jpg`;
+    if (!isUnderPrefix(key, prefix)) {
+      send(res, 503, { error: 'storage_unavailable' });
+      throw new Answered();
+    }
+    return { key, objects: objectStoreFor(config) };
+  }
+
+  router.post('/flags/still-url', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityStillUrlSchema(), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    await fence(booking, body.epoch, res);
+    const flag = await flagOf(booking, body.detection_id, res);
+    const { key, objects } = await stillTarget(flag, body.n, res);
+    let url: string;
+    try {
+      url = await objects.presignPut(key, R1_INTEGRITY_STILL_URL_TTL_SEC, 'image/jpeg');
+    } catch {
+      log.error({ error_category: R1_INTEGRITY_ROUTE_ERROR, error_type: 'still_presign' });
+      return send(res, 503, { error: 'storage_unavailable' });
+    }
+    // Secret-class: the URL is in this answer only, never logged.
+    send(res, 200, { put_url: url, headers: { 'content-type': 'image/jpeg' } });
+  }));
+
+  router.post('/flags/still-done', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityStillDoneSchema(), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    await fence(booking, body.epoch, res);
+    const flag = await flagOf(booking, body.detection_id, res);
+    let target: { key: string; objects: R1ObjectStore };
+    try {
+      target = await stillTarget(flag, body.n, res);
+    } catch (error) {
+      // Erased meanwhile: the still may have landed after the prefix purge; remove it now.
+      if (error instanceof Answered && res.statusCode === 409) await removeStillQuietly(flag, body.n);
+      throw error;
+    }
+    const verdict = await verifyStill(target.objects, target.key);
+    if (verdict !== 'ok') {
+      if (verdict === 'bad') await target.objects.remove([target.key]).catch(() => undefined);
+      return invalid(res, 'n');
+    }
+    await store.markStill(flag.id, body.n);
+    send(res, 200, { ok: true });
+  }));
+
+  /** Best effort: the still of an erased attempt, if the recording store is configured. */
+  async function removeStillQuietly(flag: R1IntegrityFlag, n: number): Promise<void> {
+    try {
+      const config = recordingConfig();
+      if (!config.enabled) return;
+      const prefix = recordingPrefix(flag.roundId, flag.sessionId);
+      await objectStoreFor(config).remove([`${prefix}integrity/${flag.id}-${n}.jpg`]);
+    } catch {
+      log.warn({ error_category: R1_INTEGRITY_ROUTE_ERROR, error_type: 'still_remove' });
+    }
+  }
+
+  // ── 3.7 health ───────────────────────────────────────────────────────────
+  router.post('/health', watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityHealthSchema(), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    const { booking_id: _booking, epoch, ...fields } = body;
+    const answer = await store.upsertHealth({
+      bookingId: booking.id,
+      epoch,
+      sessionId: booking.sessionId,
+      fields: fields as Record<string, string | number>,
+      nowIso: new Date(now()).toISOString(),
+    });
+    if (answer !== 'ok') return send(res, 409, { error: answer });
+    send(res, 200, { ok: true });
+  }));
+
+  // ── 3.8 live ─────────────────────────────────────────────────────────────
+  router.get('/live', watcher, handle(async (_req, res) => {
+    const nowMs = now();
+    const current = setting();
+    const bookings = [];
+    for (const booking of await store.liveBookings()) {
+      if (r1IntegrityEffectiveMode(current, booking.staffTrial) === 'off') continue;
+      const profile = getR1MeetProfile(booking.objectiveProfile) ?? getR1MeetProfile(R1_MEET_DEFAULT_PROFILE_ID);
+      const startMs = Date.parse(booking.startAt);
+      if (!Number.isFinite(startMs) || profile === null) continue;
+      const joinMs = startMs - profile.botJoinLeadSec * 1000;
+      if (booking.status === 'bot_scheduled') {
+        // Due: the bot joins within 10 minutes, and its slot is not over.
+        if (joinMs - nowMs > R1_INTEGRITY_DUE_WINDOW_MS || Date.parse(booking.endAt) <= nowMs) continue;
+        bookings.push({ booking_id: booking.id, state: 'due', join_at: new Date(joinMs).toISOString() });
+      } else {
+        bookings.push({ booking_id: booking.id, state: 'live', join_at: new Date(joinMs).toISOString() });
+      }
+    }
+    send(res, 200, { bookings });
+  }));
+
+  // ── 6 intervention (the voice worker) ────────────────────────────────────
+  router.post('/intervention', worker, handle(async (req, res) => {
+    const body = parse(r1IntegrityInterventionSchema(now), req.body, res);
+    const flag = await store.flagBySessionFlag8(body.session_id, body.flag8);
+    if (flag === null) return notFound(res);
+    if (flag.ruleId !== body.rule_id) return invalid(res, 'rule_id');
+    const answer = await store.recordIntervention({
+      flag,
+      report: {
+        outcome: body.outcome,
+        lineTurnIndex: body.line_turn_index,
+        replyTurnIndexes: body.reply_turn_indexes,
+        askedAt: body.asked_at,
+        spokenAt: body.spoken_at,
+        neutralAnswerUsed: body.neutral_answer_used,
+        reportedAt: new Date(now()).toISOString(),
+      },
+    });
+    if (answer === 'erased') return send(res, 409, { error: 'erased' });
+    send(res, 200, { ok: true });
+  }));
+
+  // Anything else under the prefix (switch on): 404, no store.
+  router.use((_req: Request, res: Response) => notFound(res));
+  return router;
+}
+
+/**
+ * A still is accepted when it exists, is 1..300 KB, and starts with the JPEG start-of-image marker.
+ * `missing` (not uploaded yet) leaves it; `bad` is removed by the caller.
+ */
+async function verifyStill(objects: R1ObjectStore, key: string): Promise<'ok' | 'missing' | 'bad'> {
+  const head = await objects.head(key).catch(() => null);
+  if (head === null) return 'missing';
+  if (!(head.bytes >= 1 && head.bytes <= R1_INTEGRITY_MAX_STILL_BYTES)) return 'bad';
+  try {
+    const stream = await objects.read(key);
+    for await (const chunk of stream) {
+      return chunk.length >= 3 && chunk[0] === 0xff && chunk[1] === 0xd8 && chunk[2] === 0xff ? 'ok' : 'bad';
+    }
+    return 'bad';
+  } catch {
+    return 'missing';
+  }
+}
+
+export const r1IntegrityInternalRouter = createR1IntegrityInternalRouter();

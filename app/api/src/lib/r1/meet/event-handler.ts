@@ -193,6 +193,7 @@ import {
   runR1MeetMediaEvent,
 } from './media.js';
 import { R1_MEET_CONFLICT } from './schedule-handler.js';
+import { runR1IntegrityParticipantEvent } from './integrity/participant.js';
 import { R1_MEET_TICKET_TAIL_SEC } from './ticket.js';
 
 // ── Knobs ───────────────────────────────────────────────────────────────────
@@ -991,6 +992,37 @@ async function currentBotEvent(
   }
 }
 
+/**
+ * M044 S02: the integrity watcher's `participant_joined` (integrity/participant.ts). The call's rows
+ * and the bot's own participant are read only when that module asks (never while integrity is off for
+ * the booking), with the handler's own rule and no bound on a Recall failure (as `queueHumanCheck`).
+ */
+async function integrityParticipantEvent(
+  deps: R1MeetFlowDeps,
+  job: R1MeetRecallEventJob,
+  booking: R1MeetBooking,
+): Promise<void> {
+  const participant = job.participant;
+  if (participant === null) return;
+  await runR1IntegrityParticipantEvent({
+    env: deps.env ?? process.env,
+    log: deps.log,
+    now: deps.now,
+    integrity: deps.integrity,
+    booking,
+    event: {
+      type: job.eventType === 'participant_events.join' ? 'join' : 'leave',
+      participantId: participant.id,
+      isHost: participant.isHost,
+      occurredAt: job.occurredAt,
+    },
+    call: async () => {
+      const events = await deps.store.participantEvents(job.recallBotId);
+      return { events, botParticipantId: (await botParticipantOf(deps, job.recallBotId, events, 'unbounded')).id };
+    },
+  });
+}
+
 /** `recall_event` (S03): one bot status change or participant event (D-S06-22..25, 28). */
 export const r1MeetRecallEventDefinition: R1MeetJobDefinition<R1MeetRecallEventJob> = Object.freeze({
   kind: 'recall_event',
@@ -1006,6 +1038,12 @@ export const r1MeetRecallEventDefinition: R1MeetJobDefinition<R1MeetRecallEventJ
       if (match.kind === 'stray') return strayBot(deps, job, match, meta);
       const step = await currentBotEvent(deps, job, match.booking, meta);
       if (step === AGAIN) continue;
+      // M044 S02 (dark): `participant_joined` from the durable join rows. It reads the integrity
+      // switch first and returns at once, reading nothing, while the booking's effective mode is off;
+      // it never throws and never changes this job's step or result.
+      if (job.participant !== null && (job.eventType === 'participant_events.join' || job.eventType === 'participant_events.leave')) {
+        await integrityParticipantEvent(deps, job, match.booking);
+      }
       if (job.eventType === 'bot.in_waiting_room' && HOLDS_BOT.has(match.booking.status)) {
         // D-S09-4(b), PR #449 review S09-R1: the live booking's own bot is held at the door, so the
         // meeting is not OPEN (or nobody admits Dex). Written once the run's status step is done and

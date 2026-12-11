@@ -255,6 +255,26 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'app/api/src/routes/r1.ts': [
     'app/api/src/lib/r1/meet/attempt-ended.js',
+    // M044 S02: the admin R1 settings answer and accept `integrity_rules` (pure parse and resolve).
+    'app/api/src/lib/r1/meet/integrity/settings.js',
+  ],
+  // M044 S02: the ONE scoring touch point, the pure turn-exclusion helper (imports only the frozen
+  // lines; r1-integrity-scoring-isolation.test.ts).
+  'app/api/src/services/r1-assessment.ts': [
+    'app/api/src/lib/r1/meet/integrity/scoring-exclusion.js',
+  ],
+  // M044 S02: the integrity watcher's internal routes and the worker's intervention report. Every
+  // path answers 404 having read nothing while R1_MEET_INTEGRITY is off (r1-integrity-routes.test.ts).
+  'app/api/src/routes/r1-integrity.ts': [
+    'app/api/src/lib/r1/meet/event-handler.js',
+    'app/api/src/lib/r1/meet/integrity/ask.js',
+    'app/api/src/lib/r1/meet/integrity/rules.js',
+    'app/api/src/lib/r1/meet/integrity/store.js',
+    'app/api/src/lib/r1/meet/integrity/switch.js',
+    'app/api/src/lib/r1/meet/integrity/wire.js',
+    'app/api/src/lib/r1/meet/media-ports.js',
+    'app/api/src/lib/r1/meet/profiles.js',
+    'app/api/src/lib/r1/meet/runtime-store.js',
   ],
   // M035 S03: the owner-run OAuth consent helper (local, never in CI or the API process).
   'app/api/scripts/m035-google-oauth-consent.ts': [
@@ -360,9 +380,13 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/src/routes/ashby-webhook.ts',
       'app/api/src/routes/r1-book.ts',
       'app/api/src/routes/r1-candidate.ts',
+      // M044 S02: the integrity routes (404 while R1_MEET_INTEGRITY is off).
+      'app/api/src/routes/r1-integrity.ts',
       'app/api/src/routes/r1-meet-bookings.ts',
       'app/api/src/routes/r1.ts',
       'app/api/src/routes/recall-webhook.ts',
+      // M044 S02: the pure turn-exclusion helper only.
+      'app/api/src/services/r1-assessment.ts',
     ]);
     for (const key of wired) {
       const file = path.join(REPO_ROOT, ...key.split('/'));
@@ -643,5 +667,7 @@ describe('(f) loading the Meet modules is inert', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(errorSpy).not.toHaveBeenCalled();
-  });
+    // M044 S02: the cold import of every Meet module (now with the integrity folder) can pass the
+    // default 5 s on a loaded machine; this test pins inertness, not speed.
+  }, 30_000);
 });

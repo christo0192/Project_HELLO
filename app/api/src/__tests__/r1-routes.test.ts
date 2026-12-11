@@ -101,6 +101,14 @@ function appFor(role: 'admin' | 'interviewer' | 'viewer', id = OWNER, tables = b
       row.version += 1; return { data: { status: 'ok' }, error: null };
     }
     if (fn === 'r1_record_usage') { const duplicate = tables.r1_usage_ledger.some((r) => r.session_id === args.p_session_id && r.event_key === args.p_event_key); if (!duplicate) tables.r1_usage_ledger.push({ session_id: args.p_session_id, round_id: args.p_round_id, participant_kind: args.p_participant_kind, event: args.p_event, seconds: args.p_seconds, event_key: args.p_event_key }); return { data: { status: 'ok', duplicate }, error: null }; }
+    if (fn === 'r1_integrity_set_rules') {
+      // Models 0173: the rules sent are merged over the stored object in one statement.
+      if (tables.r1_settings[0].__integrityFails) return { data: null, error: { message: 'boom' } };
+      const settings = tables.r1_settings[0];
+      const stored = settings.integrity_rules && typeof settings.integrity_rules === 'object' && !Array.isArray(settings.integrity_rules) ? settings.integrity_rules : {};
+      Object.assign(settings, { integrity_rules: { ...stored, ...args.p_rules }, updated_by: args.p_updated_by });
+      return { data: settings.integrity_rules, error: null };
+    }
     if (fn === 'r1_stamp_dashboard_reading') {
       // Models the 0119 RPC: the DATABASE supplies the clock and the pool-estimate baseline.
       if (tables.r1_settings[0].__stampFails) return { data: null, error: { message: 'boom' } };
@@ -317,6 +325,69 @@ describe('R1 recruiter routes', () => {
     expect(response.status).toBe(200);
     expect(tables.r1_settings[0]).toMatchObject({ paused: true, livekit_target: 'r1', updated_by: OWNER });
     expect(audits.some((entry) => entry.event === 'resource.update' && entry.metadata?.resource === 'r1_settings')).toBe(true);
+  });
+
+  describe('integrity_rules (M044 S02, contracts 9.4)', () => {
+    const rule = () => ({
+      enabled: true, engine: 'pb', action: 'record_and_speak', speak_after_s: 0, max_per_interview: 1, cooldown_s: 300,
+      visible_to_reviewers: true, calibrating: false, thresholds: { min_conf: 0.7, min_height_ratio: 0.06, hits: 5, window: 6 },
+    });
+
+    it('GET answers the effective rules: every rule id, the stored null as the code defaults', async () => {
+      const tables = baseTables();
+      const response = await request(appFor('admin', OWNER, tables).app).get('/api/admin/r1/settings');
+      expect(response.status).toBe(200);
+      expect(Object.keys(response.body.integrity_rules)).toHaveLength(12);
+      expect(response.body.integrity_rules.face_absent).toMatchObject({ action: 'record_and_speak', calibrating: true, thresholds: { absent_s: 5 } });
+    });
+
+    it('PUT merges a partial object of complete rules, audits the rule ids and answers the effective rules', async () => {
+      const tables = baseTables();
+      tables.r1_settings[0].integrity_rules = { still_face_in_view: { ...rule(), engine: 'pb', thresholds: { still_s: 90 } } };
+      const response = await request(appFor('admin', OWNER, tables).app).put('/api/admin/r1/settings').send({ integrity_rules: { faces_multiple: rule() } });
+      expect(response.status).toBe(200);
+      expect(tables.r1_settings[0].integrity_rules).toEqual({
+        still_face_in_view: { ...rule(), thresholds: { still_s: 90 } },
+        faces_multiple: rule(),
+      });
+      expect(tables.r1_settings[0].updated_by).toBe(OWNER);
+      expect(response.body.integrity_rules.faces_multiple).toEqual(rule());
+      expect(response.body.integrity_rules.still_face_in_view.thresholds).toEqual({ still_s: 90 });
+      expect(response.body.integrity_rules.face_absent.calibrating).toBe(true);
+      const entry = audits.filter((a) => a.event === 'resource.update' && a.metadata?.resource === 'r1_settings').at(-1);
+      expect(entry?.metadata).toEqual({ resource: 'r1_settings', integrity_rules: 'faces_multiple' });
+    });
+
+    it.each([
+      [{ made_up: rule() }, 'integrity_rules'],
+      [{ faces_multiple: { ...rule(), cooldown_s: 3601 } }, 'integrity_rules.faces_multiple'],
+      [{ faces_multiple: { ...rule(), extra: true } }, 'integrity_rules.faces_multiple'],
+      [{ faces_multiple: { enabled: false } }, 'integrity_rules.faces_multiple'],
+      [[], 'integrity_rules'],
+    ])('PUT refuses %j with 400 and writes nothing', async (value, field) => {
+      const tables = baseTables();
+      const response = await request(appFor('admin', OWNER, tables).app).put('/api/admin/r1/settings').send({ integrity_rules: value, paused: true });
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: 'invalid_r1_settings', field });
+      expect(tables.r1_settings[0].integrity_rules).toBeUndefined();
+      expect(tables.r1_settings[0].paused).not.toBe(true);
+      expect(rpc).not.toHaveBeenCalledWith('r1_integrity_set_rules', expect.anything());
+    });
+
+    it('a failed merge is 503 and still audits the other fields it saved', async () => {
+      const tables = baseTables();
+      tables.r1_settings[0].__integrityFails = true;
+      const response = await request(appFor('admin', OWNER, tables).app).put('/api/admin/r1/settings').send({ integrity_rules: { faces_multiple: rule() }, paused: true });
+      expect(response.status).toBe(503);
+      expect(tables.r1_settings[0].paused).toBe(true);
+      expect(audits.some((a) => a.event === 'resource.update' && a.metadata?.resource === 'r1_settings')).toBe(true);
+    });
+
+    it('is admin-only', async () => {
+      const tables = baseTables();
+      expect((await request(appFor('interviewer', OWNER, tables).app).put('/api/admin/r1/settings').send({ integrity_rules: { faces_multiple: rule() } })).status).toBe(403);
+      expect(tables.r1_settings[0].integrity_rules).toBeUndefined();
+    });
   });
 
   describe('recording_mode (R1-REC): the instant operational switch for interview recording', () => {
