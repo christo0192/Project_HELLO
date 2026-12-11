@@ -928,6 +928,10 @@ export function integrityChecksDidNotRun(attempt: Pick<IntegrityAttempt, 'health
   return health.post_call !== 'verified' && health.post_call !== 'pending' && health.post_call !== 'failed';
 }
 
+/** The coverage line for an attempt whose live checks were not woken in time (health `prewake: failed`). */
+export const INTEGRITY_NOT_READY_TEXT =
+  'The live checks were not ready when the interview started, so its first part may not have been watched live.';
+
 /** The attempt's coverage, as plain lines. A2: reads correctly with the after-call check off. */
 export function integrityHealthLines(health: IntegrityHealth | null): string[] {
   if (!health) return ['No coverage report was received for this attempt.'];
@@ -939,6 +943,9 @@ export function integrityHealthLines(health: IntegrityHealth | null): string[] {
   else if (watched !== null && watched === 0) lines.push('Not watched live.');
   else if (watched !== null && call !== null && call > 0) lines.push(`Watched live ${partOf(watched, call)}.`);
   else if (watched !== null) lines.push(`Watched live for ${minutesText(watched)}.`);
+  // The API could not wake the live checks before the interview (`prewake: failed`), so they may have
+  // come in late. Not said where the line above already says nothing was watched live.
+  if (health.prewake === 'failed' && health.status !== NEVER_CONNECTED && watched !== 0) lines.push(INTEGRITY_NOT_READY_TEXT);
 
   switch (health.post_call) {
     case 'verified': {

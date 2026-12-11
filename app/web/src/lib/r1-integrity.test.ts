@@ -678,6 +678,55 @@ describe('coverage lines', () => {
   it('says when no report came', () => {
     expect(integrityHealthLines(null)).toEqual(['No coverage report was received for this attempt.']);
   });
+
+  describe('the API could not wake the checks before the interview (health `prewake`)', () => {
+    const NOT_READY = 'The live checks were not ready when the interview started, so its first part may not have been watched live.';
+    /** Through the strict reader, from the API's own shape (`r1IntegrityHealthOf`, staff.ts). */
+    const linesOf = (over: Record<string, unknown>) => {
+      const read = readR1Integrity(body([{ session_id: SESSION, health: wireHealth(over), flags: [] }]));
+      if (read.state !== 'ready') throw new Error(read.state);
+      return integrityHealthLines(read.attempts[0].health);
+    };
+
+    it('says so once, right after how long the call was watched live', () => {
+      expect(linesOf({ prewake: 'failed' })).toEqual([
+        'Watched live 23 of 24 min.',
+        NOT_READY,
+        'Checked again after the call: 24 of 24 min.',
+        'Stored 720p. Camera source mostly 540p. Screen share source 1080p.',
+      ]);
+      // With the after-call check off it still stands, before the line that says the check is off.
+      expect(linesOf({ prewake: 'failed', post_call: 'off' }).slice(0, 3)).toEqual([
+        'Watched live 23 of 24 min.',
+        NOT_READY,
+        'Not checked again after the call: that check is off, so everything here is from the live watch.',
+      ]);
+      // A watch that lost its connection keeps its own line too.
+      expect(linesOf({ prewake: 'failed', status: 'lost' })).toEqual(expect.arrayContaining([NOT_READY, 'The live watch lost its connection before the call ended.']));
+      expect(linesOf({ prewake: 'failed', live_watched_s: null })[0]).toBe(NOT_READY);
+    });
+
+    it.each([['ok'], ['none'], [null], [undefined], ['later'], ['FAILED'], [7], [{}]])('adds nothing for %s, exactly as before', (prewake) => {
+      expect(linesOf({ prewake })).toEqual(linesOf({ prewake: 'ok' }));
+      expect(linesOf({ prewake })).not.toContain(NOT_READY);
+    });
+
+    it('leaves the attempts whose live checks never ran or watched nothing as they were: their line already says more', () => {
+      const read = readR1Integrity(body([{ session_id: SESSION, health: { ...NEVER_CONNECTED_HEALTH, prewake: 'failed', call_s: 1440, post_call: 'verified', post_call_video_s: 1440 }, flags: [] }]));
+      if (read.state !== 'ready') throw new Error(read.state);
+      expect(integrityHealthLines(read.attempts[0].health)).toEqual([
+        'Not watched live: the live checks did not run.',
+        'Checked again after the call: 24 of 24 min.',
+      ]);
+      expect(integrityChecksDidNotRun({ health: { ...read.attempts[0].health!, post_call: null }, flags: [] })).toBe(true);
+      expect(linesOf({ prewake: 'failed', live_watched_s: 0 })).not.toContain(NOT_READY);
+    });
+
+    it('is about the checks, never about the candidate, and has no jargon', () => {
+      expect(NOT_READY).not.toMatch(ACCUSING);
+      expect(NOT_READY).not.toMatch(/candidate|watcher|wake|socket|connect|machine|error|fail|_/i);
+    });
+  });
 });
 
 describe('checks that never ran (R32 `never_connected`)', () => {

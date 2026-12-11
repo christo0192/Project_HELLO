@@ -242,6 +242,23 @@ describe('the page of observations', () => {
     ]);
   });
 
+  it('says, in the coverage, when the live checks were not ready as the interview started', () => {
+    const { container } = open(ready(readOf([wireFlag()], {}, { ...HEALTH, prewake: 'failed' })));
+    const coverage = screen.getByRole('list', { name: 'Coverage of Attempt 1 (counted)' });
+    expect(within(coverage).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Watched live 23 of 24 min.',
+      'The live checks were not ready when the interview started, so its first part may not have been watched live.',
+      'Checked again after the call: 24 of 24 min.',
+      'Stored 720p. Camera source mostly 540p. Screen share source 1080p.',
+    ]);
+    // Plain text in the list, in the same colour as every other coverage line: nothing alarming.
+    expect(coverage.innerHTML).not.toMatch(/error|negative|danger|warning|crimson|red-/);
+    // The observation is still shown in full under it.
+    expect(screen.getByRole('article')).toBeInTheDocument();
+    expect(coverage.compareDocumentPosition(screen.getByRole('article')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container.textContent).not.toMatch(/prewake|watcher|wake/i);
+  });
+
   it('lists observations oldest first, in an ordered list of named articles', () => {
     open(ready(readOf([
       wireFlag({ flag_id: F2, rule_id: 'faces_multiple', started_at: '2026-12-14T09:50:00.000Z', offset_ms: 1_198_000, measured: { faces_max: 2, duration_s: 14 } }),
