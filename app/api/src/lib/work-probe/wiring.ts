@@ -10,16 +10,26 @@
  * that migration 0193 fills (parsed by phone.ts).
  */
 
-import { BEAT_PERIOD_MS, nextBeatDelayMs } from '../scheduler.js';
 import type { WorkProbeAnswer } from './answer.js';
-import type { ProbeWork } from './gate.js';
+import { BEAT_WINDOW_MS, inBeatWindow } from './beat.js';
+import type { ProbeWork, ProbeWorkValue } from './gate.js';
 // M045 S5b: the phone sweeps' names (0193).
 import { PHONE_PROBE_SWEEPS, type PhoneProbeSweep } from './phone.js';
+
+export { inBeatWindow };
 
 /** The names of `served` that the probe reported claimable, sorted and joined; null when none. */
 export function queueSignature(names: ReadonlySet<string>, served: readonly string[]): string | null {
   const hit = [...new Set(served)].filter((n) => names.has(n)).sort();
   return hit.length > 0 ? hit.join(',') : null;
+}
+
+/** A queue runner's work: its claimable served queues, and whether any got new work (fresh). */
+export function queueWork(q: WorkProbeAnswer['queues'], served: readonly string[]): ProbeWorkValue {
+  if (!q) return null;
+  const sig = queueSignature(q.names, served);
+  if (sig === null) return null;
+  return { sig, fresh: served.some((n) => q.fresh.has(n)) };
 }
 
 // ── Ashby ──────────────────────────────────────────────────────────────────────────────────
@@ -43,13 +53,14 @@ export function ashbyProbeWork(opts: {
       ? [ops.inviteDelivery ? 'invite_delivery' : '', ops.scorecardWrite ? 'scorecard_write' : '',
         ops.recommendationTag && opts.recommendationTags() ? 'recommendation_tag' : ''].filter((x) => x !== '')
       : [];
-    return new Map<string, string | null>([
-      ['signal', q ? queueSignature(q.names, opts.signalQueues) : null],
-      ['questions', q ? queueSignature(q.names, opts.questionQueues) : null],
+    return new Map<string, ProbeWorkValue>([
+      ['signal', queueWork(q, opts.signalQueues)],
+      ['questions', queueWork(q, opts.questionQueues)],
       ['operation', lanes.length > 0 ? lanes.join(',') : null],
       ['reclaim', q?.expiredJobLeases ? 'expired_job_leases' : null],
-      ['profile_sweep', opts.phoneParsing && ashby?.profileDue ? 'ashby_profile_due' : null],
-      [opts.progressLoop, opts.progressEnabled && ashby?.progressDue ? 'ashby_progress_due' : null],
+      // null from the probe = not looked at on this probe (only the `full` one reads them): waits.
+      ['profile_sweep', !opts.phoneParsing ? null : ashby?.profileDue === null ? false : ashby?.profileDue ? 'ashby_profile_due' : null],
+      [opts.progressLoop, !opts.progressEnabled ? null : ashby?.progressDue === null ? false : ashby?.progressDue ? 'ashby_progress_due' : null],
     ]);
   };
 }
@@ -77,10 +88,10 @@ export function r1ProbeWork(opts: {
       ? [r1.pendingRejectsDue ? 'pending_rejects' : '', r1.overrideCheckDue ? 'override_check' : '', r1.orphansDue ? 'orphans' : '']
           .filter((x) => x !== '').join(',')
       : null;
-    return new Map<string, string | null>([
-      ['r1-assessment', enabled && q ? queueSignature(q.names, opts.assessmentQueues) : null],
+    return new Map<string, ProbeWorkValue>([
+      ['r1-assessment', enabled ? queueWork(q, opts.assessmentQueues) : null],
       ['r1-status', status],
-      ['r1-storage', q ? queueSignature(q.names, opts.storageQueues) : null],
+      ['r1-storage', queueWork(q, opts.storageQueues)],
     ]);
   };
 }
@@ -89,13 +100,12 @@ export function r1ProbeWork(opts: {
 export const RECORDING_PROBE_LOOPS = ['recording-finalize', 'recording-sweep', 'recording-reclaim', 'recording-reap'] as const;
 
 /** How long after each shared beat (minutes 0, 15, 30, 45) the reap may run: one 2-minute log window. */
-export const REAP_BEAT_WINDOW_MS = 120_000;
+export const REAP_BEAT_WINDOW_MS = BEAT_WINDOW_MS;
 
-/** True inside the 2 minutes that follow a beat. */
-export function inBeatWindow(nowMs: number, windowMs = REAP_BEAT_WINDOW_MS): boolean {
-  const sinceBeat = (BEAT_PERIOD_MS - nextBeatDelayMs(nowMs, 0)) % BEAT_PERIOD_MS;
-  return sinceBeat < windowMs;
-}
+/** Recording loops whose safety runs go on the beat (the reap deletes). */
+export const RECORDING_BEAT_LOOPS = ['recording-reap'] as const;
+/** R1 loops whose safety runs go on the beat (the status pass locks r1_settings FOR UPDATE). */
+export const R1_BEAT_LOOPS = ['r1-status'] as const;
 
 export function recordingProbeWork(opts: {
   finalizeQueue: string;
@@ -111,8 +121,8 @@ export function recordingProbeWork(opts: {
     const reap: string | null | false = rec?.completedJobsToReap
       ? (inBeatWindow(clock()) ? 'completed_jobs_to_reap' : false)
       : null;
-    return new Map<string, string | null | false>([
-      ['recording-finalize', q ? queueSignature(q.names, [opts.finalizeQueue]) : null],
+    return new Map<string, ProbeWorkValue>([
+      ['recording-finalize', queueWork(q, [opts.finalizeQueue])],
       ['recording-sweep', rec?.sweepDue ? 'recording_sweep_due' : null],
       ['recording-reclaim', q?.expiredJobLeases ? 'expired_job_leases' : null],
       ['recording-reap', reap],
@@ -148,6 +158,20 @@ export const PHONE_PROBE_LOOPS = [
   'phone-orphansess', 'phone-stranded', 'phone-recstrand', 'phone-partial-finalize', 'phone-reconcile',
 ] as const;
 
+/**
+ * The phone loops whose SAFETY runs (and the safety floor) go on the shared beat: the seven that
+ * claim a sweep lease (claim_phone_sweep, a write) as the first act of every run, so an idle safety
+ * run would write; on the beat those writes share one 2-minute log window. NOT on the beat: the due
+ * pass (reads only until it offers a row), the dial queue (claim_job writes only on a hit), the lease
+ * reclaim and the appointment expiry (both write only rows they change): their safety runs are free
+ * of writes, and the due pass's and the reclaim's are correctness backstops that should not wait for
+ * a beat.
+ */
+export const PHONE_BEAT_LOOPS = [
+  'phone-dayroll', 'phone-sameday', 'phone-orphansess', 'phone-stranded', 'phone-recstrand',
+  'phone-partial-finalize', 'phone-reconcile',
+] as const;
+
 /** Which sweep key (0193) wakes which phone sweep loop. */
 export const PHONE_SWEEP_LOOPS: Readonly<Record<PhoneProbeSweep, string>> = Object.freeze({
   dayroll: 'phone-dayroll',
@@ -173,7 +197,7 @@ export const PHONE_SWEEP_LOOPS: Readonly<Record<PhoneProbeSweep, string>> = Obje
  *                    probe interval, no more often than today's 7.5 to 15 s).
  *   phone-reclaim    `expired_attempt_leases`, with the same per-interval signature (the fleet-slot
  *                    bound must not wait on a cool-down).
- *   phone-dial       the runner's queues that hold a claimable job.
+ *   phone-dial       the runner's queues that hold a claimable job (new work in one: at once).
  *   phone-maintain   `appointments_overdue`.
  *   the six sweeps   their own key: a sweep claims its lease only when it is woken (probe-then-claim).
  *   phone-reconcile  `live_attempts`, and only while the reconcile is configured to run at all.
@@ -196,8 +220,8 @@ export function phoneProbeWork(opts: {
     const bucket = Math.floor(nowMs / bucketMs);
     const p = a.phone;
     const q = a.queues;
-    const work = new Map<string, string | null | false>();
-    work.set('phone-dial', q ? queueSignature(q.names, opts.queues) : null);
+    const work = new Map<string, ProbeWorkValue>();
+    work.set('phone-dial', queueWork(q, opts.queues));
     if (p === undefined) {
       for (const name of PHONE_PROBE_LOOPS) if (name !== 'phone-dial') work.set(name, null);
       return work;
@@ -208,7 +232,7 @@ export function phoneProbeWork(opts: {
     // the pass itself, fail closed: this only decides whether to look).
     const laneRuns = (p.controlPresent && !p.halted && !p.testGate)
       || (p.testGate && p.controlPresent && p.halted && p.haltReason === 'operator_pause');
-    let due: string | null | false;
+    let due: ProbeWorkValue;
     if (!opts.windowOpen(new Date(nowMs))) due = false; // waits for the window: never a wasted pass at night
     else if (!laneRuns || !p.dueExists) due = null;
     else due = `due.${bucket}`;
@@ -216,7 +240,9 @@ export function phoneProbeWork(opts: {
     work.set('phone-reclaim', p.expiredAttemptLeases ? `expired_attempt_leases.${bucket}` : null);
     work.set('phone-maintain', p.appointmentsOverdue ? 'appointments_overdue' : null);
     for (const sweep of PHONE_PROBE_SWEEPS) {
-      work.set(PHONE_SWEEP_LOOPS[sweep], p.sweeps[sweep] ? sweep : null);
+      // null = not looked at on this probe (the stranded heal scan waits for the `full` probe): waits.
+      const v = p.sweeps[sweep];
+      work.set(PHONE_SWEEP_LOOPS[sweep], v === null ? false : v ? sweep : null);
     }
     work.set('phone-reconcile', opts.reconcileActive && p.liveAttempts ? 'live_attempts' : null);
     return work;

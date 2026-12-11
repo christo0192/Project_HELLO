@@ -2626,6 +2626,9 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   // ticks return at once with no request. The reconcile is not gated (its work is in Ashby).
   const probeGate = probeGateFor('ashby', {
     loops: ASHBY_PROBE_LOOPS,
+    queueNames: [...Object.keys(ashbyHandlers), ...Object.keys(questionHandlers)],
+    // A runner with jobs in flight keeps polling at today's cadence (it claims as a slot frees).
+    busyOf: (name) => (name === 'signal' ? runner.inFlight() > 0 : name === 'questions' ? questionsRunner.inFlight() > 0 : false),
     workOf: ashbyProbeWork({
       signalQueues: Object.keys(ashbyHandlers),
       questionQueues: Object.keys(questionHandlers),

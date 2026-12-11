@@ -52,8 +52,16 @@ create function _wp.id(p_kind integer, p_n integer) returns uuid language sql im
   select ('00000000-0000-4000-8000-' || lpad(p_kind::text, 4, '0') || lpad(p_n::text, 8, '0'))::uuid
 $$;
 
+-- Every queue name a fixture uses: the API passes the names its driven runners serve.
+create function _wp.names() returns jsonb language sql immutable as $$
+  select '["wp.pending_due", "wp.pending_now", "wp.pending_future", "wp.delayed_due", "wp.delayed_future",
+           "wp.failed", "wp.completed", "wp.active", "wp.no_such_queue", "wp.ro.pending", "wp.load.0",
+           "wp.load.1", "wp.load.2", "wp.load.delayed", "wp.backlog"]'::jsonb
+$$;
+
+-- The probe at T, with the full checks and every fixture queue name unless the call says otherwise.
 create function _wp.probe(p_params jsonb default '{}'::jsonb) returns jsonb language sql as $$
-  select screening_v2.work_probe(_wp.t(), p_params)
+  select screening_v2.work_probe(_wp.t(), jsonb_build_object('full', true, 'queues', _wp.names()) || p_params)
 $$;
 
 -- A fingerprint of whole tables (row text, sorted), so "changed nothing" is checked row for row.
@@ -155,8 +163,8 @@ begin
   perform _wp.ok('shape: exactly the v1 keys',
     (select array_agg(k order by k) from jsonb_object_keys(v) k)
       = array['ashby_ops_due', 'ashby_profile_due', 'ashby_progress_due', 'at', 'completed_jobs_to_reap',
-              'expired_job_leases', 'facts_dirty', 'impact_dirty', 'next_job_at', 'phone', 'queues', 'r1',
-              'recording_sweep_due', 'v', 'worker_reapable', 'worker_terminal_leases'],
+              'expired_job_leases', 'facts_dirty', 'impact_dirty', 'phone', 'queues', 'queues_fresh', 'r1',
+              'recording_sweep_due', 'v', 'worker_terminal_leases'],
     (select string_agg(k, ',' order by k) from jsonb_object_keys(v) k));
   perform _wp.ok('shape: version 1 and the instant asked', (v ->> 'v') = '1' and (v ->> 'at')::timestamptz = _wp.t(), v::text);
   -- M045 S5b: 0193 fills the phone key (an object when the phone group is asked for; proven by
@@ -165,7 +173,7 @@ begin
     jsonb_typeof(v -> 'phone') = 'object' and jsonb_typeof(v -> 'facts_dirty') = 'null' and jsonb_typeof(v -> 'impact_dirty') = 'null', v::text);
   perform _wp.ok('shape: types', jsonb_typeof(v -> 'queues') = 'array' and jsonb_typeof(v -> 'expired_job_leases') = 'boolean'
     and jsonb_typeof(v -> 'ashby_ops_due') = 'object' and jsonb_typeof(v -> 'r1') = 'object'
-    and jsonb_typeof(v -> 'worker_terminal_leases') = 'array' and jsonb_typeof(v -> 'worker_reapable') = 'array'
+    and jsonb_typeof(v -> 'worker_terminal_leases') = 'array' and jsonb_typeof(v -> 'queues_fresh') = 'array'
     and jsonb_typeof(v -> 'ashby_profile_due') = 'boolean' and jsonb_typeof(v -> 'ashby_progress_due') = 'boolean'
     and jsonb_typeof(v -> 'recording_sweep_due') = 'boolean' and jsonb_typeof(v -> 'completed_jobs_to_reap') = 'boolean', v::text);
   perform _wp.ok('shape: ashby_ops_due has the three lanes',
@@ -177,13 +185,13 @@ begin
   v := _wp.probe('{"groups": ["queues"]}');
   perform _wp.ok('groups: queues only', jsonb_typeof(v -> 'queues') = 'array' and jsonb_typeof(v -> 'expired_job_leases') = 'boolean'
     and jsonb_typeof(v -> 'ashby_ops_due') = 'null' and jsonb_typeof(v -> 'r1') = 'null' and jsonb_typeof(v -> 'recording_sweep_due') = 'null'
-    and jsonb_typeof(v -> 'completed_jobs_to_reap') = 'null' and jsonb_typeof(v -> 'worker_reapable') = 'null', v::text);
+    and jsonb_typeof(v -> 'completed_jobs_to_reap') = 'null' and jsonb_typeof(v -> 'worker_terminal_leases') = 'null', v::text);
   v := _wp.probe('{"groups": ["r1", "worker"]}');
   perform _wp.ok('groups: r1 and worker only', jsonb_typeof(v -> 'queues') = 'null' and jsonb_typeof(v -> 'r1') = 'object'
     and jsonb_typeof(v -> 'worker_terminal_leases') = 'array' and jsonb_typeof(v -> 'ashby_profile_due') = 'null', v::text);
   v := _wp.probe('{"groups": []}');
   perform _wp.ok('groups: an empty list answers nothing', jsonb_typeof(v -> 'queues') = 'null' and jsonb_typeof(v -> 'r1') = 'null'
-    and jsonb_typeof(v -> 'recording_sweep_due') = 'null' and jsonb_typeof(v -> 'worker_reapable') = 'null', v::text);
+    and jsonb_typeof(v -> 'recording_sweep_due') = 'null' and jsonb_typeof(v -> 'worker_terminal_leases') = 'null', v::text);
   v := screening_v2.work_probe(_wp.t(), '"not an object"'::jsonb);
   perform _wp.ok('params: a non-object is the defaults', jsonb_typeof(v -> 'queues') = 'array', v::text);
 end $$;
@@ -236,10 +244,10 @@ declare
   v jsonb := _wp.probe();
 begin
   perform _wp.ok('base: queue keys answer nothing with the queue empty',
-    v -> 'queues' = '[]'::jsonb and v -> 'next_job_at' = 'null'::jsonb and (v ->> 'expired_job_leases')::boolean = false
+    v -> 'queues' = '[]'::jsonb and v -> 'queues_fresh' = '[]'::jsonb and (v ->> 'expired_job_leases')::boolean = false
     and (v ->> 'completed_jobs_to_reap')::boolean = false, v::text);
   perform _wp.ok('base: no operation is due', v -> 'ashby_ops_due' = '{"invite_delivery": false, "scorecard_write": false, "recommendation_tag": false}'::jsonb, v::text);
-  perform _wp.ok('base: no worker key', v -> 'worker_terminal_leases' = '[]'::jsonb and v -> 'worker_reapable' = '[]'::jsonb, v::text);
+  perform _wp.ok('base: no worker key', v -> 'worker_terminal_leases' = '[]'::jsonb, v::text);
 end $$;
 
 -- The base answer of the keys over tables this suite does not empty.
@@ -263,7 +271,7 @@ create function _wp.expect(p_path text[], p_value boolean) returns boolean langu
 $$;
 
 -- ═══════════════════════════════════════════════════════════════════════
--- 3. queues, next_job_at, expired_job_leases (claim_job, reclaim_expired_jobs)
+-- 3. queues, queues_fresh, expired_job_leases (claim_job, reclaim_expired_jobs)
 -- ═══════════════════════════════════════════════════════════════════════
 -- One job per queue name in each state; per name, membership in `queues` <=> claim_job claims.
 insert into screening_v2.job_queue (name, status, scheduled_at, created_at)
@@ -291,8 +299,19 @@ begin
       array['job_queue']);
   end loop;
   perform _wp.ok('queues: sorted names', v -> 'queues' = '["wp.delayed_due", "wp.pending_due", "wp.pending_now"]'::jsonb, v::text);
-  perform _wp.ok('next_job_at: the earliest future claimable job within the hour',
-    (v ->> 'next_job_at')::timestamptz = _wp.ago(-5), v::text);
+  -- queues_fresh: with no `since`, none; since T - 3 s, the jobs that became claimable after it.
+  perform _wp.ok('queues_fresh: nothing without since', v -> 'queues_fresh' = '[]'::jsonb, v::text);
+  v := _wp.probe(jsonb_build_object('since', _wp.ago(3)));
+  perform _wp.ok('queues_fresh: claimable after since (enqueued now, or a delayed job that came due)',
+    v -> 'queues_fresh' = '["wp.delayed_due", "wp.pending_now"]'::jsonb and v -> 'queues' = '["wp.delayed_due", "wp.pending_due", "wp.pending_now"]'::jsonb, v::text);
+  v := _wp.probe(jsonb_build_object('since', _wp.t()));
+  perform _wp.ok('queues_fresh: nothing scheduled after the instant itself', v -> 'queues_fresh' = '[]'::jsonb, v::text);
+  v := _wp.probe(jsonb_build_object('since', 'not a time'));
+  perform _wp.ok('queues_fresh: an unreadable since is none', v -> 'queues_fresh' = '[]'::jsonb, v::text);
+  v := screening_v2.work_probe(_wp.t(), '{"groups": ["queues"]}');
+  perform _wp.ok('queues: no names asked, none checked', v -> 'queues' = '[]'::jsonb, v::text);
+  v := screening_v2.work_probe(_wp.t(), '{"queues": ["wp.pending_due", "wp.failed", 7]}');
+  perform _wp.ok('queues: only the names asked (non-strings ignored)', v -> 'queues' = '["wp.pending_due"]'::jsonb, v::text);
   -- reclaim: the one active job's lease is live.
   perform _wp.parity('expired_job_leases: a live lease', (v ->> 'expired_job_leases')::boolean, false,
     format('select exists (select 1 from screening_v2.reclaim_expired_jobs(%L::timestamptz, 100))', _wp.t()), array['job_queue', 'job_dlq']);
@@ -316,10 +335,10 @@ $s$, $c$
   select _wp.parity('expired_job_leases: an active job with no lease time', (_wp.probe() ->> 'expired_job_leases')::boolean, false,
     format('select exists (select 1 from screening_v2.reclaim_expired_jobs(%L::timestamptz, 100))', _wp.t()), array['job_queue', 'job_dlq']);
 $c$);
-select _wp.scenario('next job beyond the hour', $s$
-  delete from screening_v2.job_queue where name = 'wp.pending_future';
+select _wp.scenario('new job in a queue already reported', $s$
+  insert into screening_v2.job_queue (name, status, scheduled_at, created_at) values ('wp.pending_due', 'pending', _wp.ago(1), _wp.ago(1));
 $s$, $c$
-  select _wp.ok('next_job_at: nothing within the hour (the delayed job is two hours out)', _wp.probe() -> 'next_job_at' = 'null'::jsonb);
+  select _wp.ok('queues_fresh: a second job in a reported queue is fresh', _wp.probe(jsonb_build_object('since', _wp.ago(3))) -> 'queues_fresh' ? 'wp.pending_due');
 $c$);
 
 -- ═══════════════════════════════════════════════════════════════════════
@@ -609,6 +628,31 @@ $s$, $c$ select _wp.progress_check('progress: an open backfill with rows not yet
 select _wp.scenario('progress finished backfill', $s$
   insert into screening_v2.ashby_progress_runs (started_at, finished_at, mode) values (_wp.ago(1200), _wp.ago(60), 'backfill');
 $s$, $c$ select _wp.progress_check('progress: a finished backfill', false); $c$);
+-- Without `full` (every probe but one a minute): links of the last hour are checked, older ones not;
+-- the open-backfill close is checked with `full` only.
+select _wp.scenario('progress seed, recent link, no full', $s$ select _wp.link(30, _wp.id(3, 1), _wp.cand(30), 'resume_parsing', null, _wp.ago(3599)); $s$,
+  $c$ select _wp.ok('progress: a link of the last hour with no row is due without full', (_wp.probe('{"full": false}') ->> 'ashby_progress_due')::boolean); $c$);
+select _wp.scenario('progress seed, old link, no full', $s$ select _wp.link(30, _wp.id(3, 1), _wp.cand(30), 'resume_parsing', null, _wp.ago(3601)); $s$,
+  $c$
+    select _wp.ok('progress: an older unseeded link waits for the full check (not looked at: null)',
+      (_wp.probe('{"full": false}') ->> 'ashby_progress_due')::boolean is not true
+      or _wp.expect(array['ashby_progress_due'], false) is null);
+    select _wp.ok('progress: and the full check finds it', (_wp.probe() ->> 'ashby_progress_due')::boolean);
+  $c$);
+select _wp.scenario('progress closable backfill, no full', $s$
+  insert into screening_v2.ashby_progress_runs (started_at, mode) values (_wp.ago(1200), 'backfill');
+$s$, $c$
+  select _wp.ok('progress: a closable backfill waits for the full check',
+    (_wp.probe('{"full": false}') ->> 'ashby_progress_due')::boolean is not true or _wp.expect(array['ashby_progress_due'], false) is null);
+$c$);
+select _wp.scenario('progress nothing, no full', $s$ select 1; $s$, $c$
+  select _wp.ok('progress and profile: without full and nothing found, null (not looked at everywhere)',
+    (_wp.probe('{"full": false}') -> 'ashby_progress_due') = 'null'::jsonb and (_wp.probe('{"full": false}') -> 'ashby_profile_due') = 'null'::jsonb
+    or _wp.expect(array['ashby_progress_due'], false) is null);
+$c$);
+select _wp.scenario('progress due row, no full', $s$
+  update screening_v2.ashby_application_progress set next_check_at = _wp.ago(1) where application_link_id = _wp.id(11, 1);
+$s$, $c$ select _wp.ok('progress: a due row is found on every probe', (_wp.probe('{"full": false}') ->> 'ashby_progress_due')::boolean); $c$);
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- 8. r1 (r1_settings, r1_apply_due_pending_rejects with its override check, the orphan lapse)
@@ -861,17 +905,15 @@ begin
 end;
 $$;
 
-create function _wp.worker_check(p_label text, p_terminal text[], p_reapable text[], p_grace integer default null) returns void language plpgsql as $$
+-- (The reaper is not under the probe: worker_reapable was removed, its third argument kept unused.)
+create function _wp.worker_check(p_label text, p_terminal text[], p_unused text[] default null) returns void language plpgsql as $$
 declare
-  v jsonb := _wp.probe(case when p_grace is null then '{}'::jsonb else jsonb_build_object('worker_reaper_grace_seconds', p_grace) end);
+  v jsonb := _wp.probe();
   app text;
 begin
   foreach app in array array['wp-app-a', 'wp-app-b'] loop
     perform _wp.parity(p_label || ' [terminal ' || app || ']', (v -> 'worker_terminal_leases') ? app, app = any (p_terminal),
       format('select exists (select 1 from screening_v2.list_terminal_session_leases(%L, 50))', app), array['voice_worker_leases']);
-    perform _wp.parity(p_label || ' [reapable ' || app || ']', (v -> 'worker_reapable') ? app, app = any (p_reapable),
-      format('select exists (select 1 from screening_v2.list_reapable_voice_workers(%L, %s, %L::timestamptz))', app, coalesce(p_grace, 180), _wp.t()),
-      array['voice_worker_leases']);
   end loop;
 end;
 $$;
@@ -889,8 +931,6 @@ select _wp.scenario('workers heartbeat at grace', $s$ select _wp.lease(1, 'wp-ap
   $c$ select _wp.worker_check('workers: heartbeat exactly at the grace', array[]::text[], array['wp-app-b']); $c$);
 select _wp.scenario('workers heartbeat fresh', $s$ select _wp.lease(1, 'wp-app-b', 'ready', 'in_progress', _wp.ago(179), _wp.ago(900)); $s$,
   $c$ select _wp.worker_check('workers: heartbeat 179 s old', array[]::text[], array[]::text[]); $c$);
-select _wp.scenario('workers grace knob', $s$ select _wp.lease(1, 'wp-app-b', 'ready', 'in_progress', _wp.ago(181), _wp.ago(900)); $s$,
-  $c$ select _wp.worker_check('workers: a 600 s grace from the knob', array[]::text[], array[]::text[], 600); $c$);
 select _wp.scenario('workers no heartbeat', $s$ select _wp.lease(1, 'wp-app-a', 'starting', 'in_progress', null, _wp.ago(400)); $s$,
   $c$ select _wp.worker_check('workers: starting with no heartbeat, started 400 s ago', array[]::text[], array['wp-app-a']); $c$);
 
@@ -925,19 +965,22 @@ $s$, $c$
       and (v ->> 'ashby_profile_due')::boolean and (v ->> 'ashby_progress_due')::boolean
       and (v -> 'r1' ->> 'pending_rejects_due')::boolean and (v -> 'r1' ->> 'orphans_due')::boolean
       and (v ->> 'recording_sweep_due')::boolean and (v ->> 'completed_jobs_to_reap')::boolean
-      and jsonb_array_length(v -> 'worker_terminal_leases') > 0 and jsonb_array_length(v -> 'worker_reapable') > 0, v::text);
+      and jsonb_array_length(v -> 'worker_terminal_leases') > 0, v::text);
     perform _wp.ok('read only: no table it reads changed', _wp.fp(tables) = before, '');
   end $d$;
 $c$);
 
 -- ═══════════════════════════════════════════════════════════════════════
--- 12. Cost: no sequential scan of the big tables on a production-shaped fixture
+-- 12. Cost: bounded by design, at today's size and at 30,000 links with a 20,000-job backlog
 -- ═══════════════════════════════════════════════════════════════════════
--- job_queue: 20,000 completed jobs (inside retention), 30 pending, 10 delayed, 5 active.
+-- job_queue: 20,000 completed jobs (inside retention), a 20,000-job claimable backlog in one queue
+-- (an import), 30 pending later, 10 delayed, 5 active.
 insert into screening_v2.job_queue (name, status, attempts, scheduled_at, started_at, completed_at, created_at)
 select (array['ashby.signal', 'ashby.import', 'ashby.ingestion', 'ashby.profile', 'recording.finalize', 'r1.sweep'])[1 + i % 6],
        'completed', 1, _wp.ago(i * 20 + 60), _wp.ago(i * 20 + 30), _wp.ago(i * 20), _wp.ago(i * 20 + 60)
   from generate_series(1, 20000) i;
+insert into screening_v2.job_queue (name, status, scheduled_at, created_at)
+select 'wp.backlog', 'pending', _wp.ago(20000 - i), _wp.ago(20000 - i) from generate_series(1, 20000) i;
 insert into screening_v2.job_queue (name, status, scheduled_at, created_at)
 select 'wp.load.' || (i % 3), 'pending', _wp.ago(-i * 60), _wp.ago(10) from generate_series(1, 30) i;
 insert into screening_v2.job_queue (name, status, scheduled_at, created_at, defer_reason, deferred_at)
@@ -976,9 +1019,18 @@ select a.id, _wp.id(25, 60), a.i, 0, 'initial', 'ended', date '2022-01-01' + a.i
   from (select i, gen_random_uuid() as id from generate_series(1, 3000) i) a
   left join screening_v2.call_sessions s on s.recording_egress_id = 'EG_wpload' || a.i and s.mode = 'live';
 alter table screening_v2.phone_call_attempts enable trigger user;
+-- Ashby links: 1,300 (today) imported over the last months, every one with a progress row due later.
+insert into screening_v2.ashby_application_links (external_application_id, external_job_id, created_at, updated_at)
+select 'wp-load-app-' || i, 'wp-job', _wp.ago(7200 + i * 600), _wp.ago(7200 + i * 600) from generate_series(1, 1300) i;
+insert into screening_v2.ashby_application_progress (application_link_id, next_check_at, created_at, updated_at)
+select l.id, _wp.ago(-21600 - (row_number() over (order by l.id))), _wp.ago(600), _wp.ago(600)
+  from screening_v2.ashby_application_links l
+ where not exists (select 1 from screening_v2.ashby_application_progress p where p.application_link_id = l.id);
 analyze screening_v2.job_queue;
 analyze screening_v2.call_sessions;
 analyze screening_v2.phone_call_attempts;
+analyze screening_v2.ashby_application_links;
+analyze screening_v2.ashby_application_progress;
 
 create function _wp.plan(p_sql text) returns text language plpgsql as $$
 declare
@@ -992,53 +1044,122 @@ begin
 end;
 $$;
 
-do $$
+-- The analysed plan of one statement, as text (executed: these statements only read).
+create function _wp.analyze(p_sql text) returns text language plpgsql as $$
 declare
-  jq bigint := pg_stat_get_xact_numscans('screening_v2.job_queue'::regclass);
-  cs bigint := pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass);
-  pa bigint := pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass);
+  r record;
+  v text := '';
+begin
+  for r in execute 'explain (analyze, costs off, timing off, summary off) ' || p_sql loop
+    v := v || r."QUERY PLAN" || E'\n';
+  end loop;
+  return v;
+end;
+$$;
+
+-- One measurement at the current size: sequential scans per big table for a probe without and with
+-- `full`, the mean of 20 probes of each, and the analysed plans of the progress statements.
+create function _wp.measure(p_label text) returns void language plpgsql as $$
+declare
+  tabs constant text[] := array['job_queue', 'call_sessions', 'phone_call_attempts', 'ashby_application_links',
+                                'ashby_application_progress', 'data_subject_requests'];
+  t text;
+  before bigint[];
+  after bigint[];
+  i integer;
   v jsonb;
   t0 timestamptz;
-  i integer;
-  p text;
+  ms_normal numeric;
+  ms_full numeric;
   q text;
-  g text;
+  p text;
 begin
-  -- Per group first, so a failure names the statement's group.
-  foreach g in array array['queues', 'ashby', 'r1', 'recording', 'worker'] loop
-    jq := pg_stat_get_xact_numscans('screening_v2.job_queue'::regclass);
-    cs := pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass);
-    pa := pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass);
-    v := _wp.probe(jsonb_build_object('groups', jsonb_build_array(g)));
-    raise notice 'work_probe EXPLAIN group % sequential scans: job_queue %, call_sessions %, phone_call_attempts %', g,
-      pg_stat_get_xact_numscans('screening_v2.job_queue'::regclass) - jq,
-      pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass) - cs,
-      pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass) - pa;
+  -- A normal probe: no sequential scan of any big table.
+  before := array(select pg_stat_get_xact_numscans(('screening_v2.' || x)::regclass) from unnest(tabs) x);
+  v := _wp.probe('{"full": false}');
+  after := array(select pg_stat_get_xact_numscans(('screening_v2.' || x)::regclass) from unnest(tabs) x);
+  for i in 1..5 loop
+    perform _wp.ok(p_label || ': a probe makes no sequential scan of ' || tabs[i], after[i] = before[i], (after[i] - before[i])::text);
   end loop;
-  jq := pg_stat_get_xact_numscans('screening_v2.job_queue'::regclass);
-  cs := pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass);
-  pa := pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass);
-  v := _wp.probe();
-  perform _wp.ok('cost: the load answers as expected (only the section 3 queues are due; no lease expired; nothing to reap)',
-    v -> 'queues' = '["wp.delayed_due", "wp.pending_due", "wp.pending_now"]'::jsonb and not (v ->> 'expired_job_leases')::boolean
-    and not (v ->> 'completed_jobs_to_reap')::boolean, v::text);
-  perform _wp.ok('cost: no sequential scan of job_queue', pg_stat_get_xact_numscans('screening_v2.job_queue'::regclass) = jq,
-    (pg_stat_get_xact_numscans('screening_v2.job_queue'::regclass) - jq)::text);
-  perform _wp.ok('cost: no sequential scan of call_sessions', pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass) = cs,
-    (pg_stat_get_xact_numscans('screening_v2.call_sessions'::regclass) - cs)::text);
-  perform _wp.ok('cost: no sequential scan of phone_call_attempts', pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass) = pa,
-    (pg_stat_get_xact_numscans('screening_v2.phone_call_attempts'::regclass) - pa)::text);
+  perform _wp.ok(p_label || ': the backlog queue answers due, the load answers no other work',
+    v -> 'queues' = '["wp.backlog", "wp.delayed_due", "wp.pending_due", "wp.pending_now"]'::jsonb
+    and not (v ->> 'expired_job_leases')::boolean and not (v ->> 'completed_jobs_to_reap')::boolean
+    and ((v ->> 'ashby_progress_due')::boolean is not true or _wp.expect(array['ashby_progress_due'], false) is null)
+    and v -> 'ashby_profile_due' = 'null'::jsonb, v::text);
+  -- The full probe (once a minute): it reads the links once, as today's claim does on every pass.
+  before := array(select pg_stat_get_xact_numscans(('screening_v2.' || x)::regclass) from unnest(tabs) x);
+  v := _wp.probe('{"full": true}');
+  after := array(select pg_stat_get_xact_numscans(('screening_v2.' || x)::regclass) from unnest(tabs) x);
+  for i in 1..3 loop
+    perform _wp.ok(p_label || ': a full probe makes no sequential scan of ' || tabs[i], after[i] = before[i], (after[i] - before[i])::text);
+  end loop;
+  raise notice 'work_probe COST % full probe sequential scans: links %, progress %, data_subject_requests %', p_label,
+    after[4] - before[4], after[5] - before[5], after[6] - before[6];
 
   t0 := clock_timestamp();
-  for i in 1..20 loop
-    v := _wp.probe();
+  for i in 1..20 loop v := _wp.probe('{"full": false}'); end loop;
+  ms_normal := round((extract(epoch from clock_timestamp() - t0) * 1000 / 20)::numeric, 2);
+  t0 := clock_timestamp();
+  for i in 1..20 loop v := _wp.probe('{"full": true}'); end loop;
+  ms_full := round((extract(epoch from clock_timestamp() - t0) * 1000 / 20)::numeric, 2);
+  raise notice 'work_probe COST % mean of 20: % ms a probe, % ms a full probe', p_label, ms_normal, ms_full;
+  -- Per group, to show which keys grow with the tables (10 calls each).
+  foreach q in array array['queues', 'ashby', 'r1', 'recording', 'worker'] loop
+    t0 := clock_timestamp();
+    for i in 1..10 loop v := _wp.probe(jsonb_build_object('full', false, 'groups', jsonb_build_array(q))); end loop;
+    raise notice 'work_probe COST % group % mean: % ms', p_label, q,
+      round((extract(epoch from clock_timestamp() - t0) * 1000 / 10)::numeric, 2);
   end loop;
-  raise notice 'work_probe EXPLAIN mean of 20 calls on the load: % ms', round((extract(epoch from clock_timestamp() - t0) * 1000 / 20)::numeric, 2);
 
-  -- The statements the function runs on the big tables, planned with the same predicates.
+  -- Rows read by the statements that could grow: each must stop at its first row, and no sort or
+  -- hash spills to disk.
   foreach q in array array[
-    format('select distinct j.name from screening_v2.job_queue j where j.status in (%L, %L) and j.scheduled_at <= %L::timestamptz', 'pending', 'delayed', _wp.t()),
-    format('select min(j.scheduled_at) from screening_v2.job_queue j where j.status in (%L, %L) and j.scheduled_at > %L::timestamptz and j.scheduled_at <= %L::timestamptz', 'pending', 'delayed', _wp.t(), _wp.t() + interval '1 hour'),
+    format($x$select (select min(j.scheduled_at) from screening_v2.job_queue j where j.name = 'wp.backlog' and j.status in ('pending', 'delayed')) <= %1$L::timestamptz$x$, _wp.t()),
+    format($x$select (select max(j.scheduled_at) from screening_v2.job_queue j where j.name = 'wp.backlog' and j.status in ('pending', 'delayed') and j.scheduled_at <= %1$L::timestamptz) > %2$L::timestamptz$x$, _wp.t(), _wp.ago(10)),
+    format($x$select exists (select 1 from screening_v2.ashby_application_progress p join screening_v2.ashby_application_links l on l.id = p.application_link_id
+              where p.next_check_at <= %1$L::timestamptz and l.provider = 'ashby' and l.terminal_reason is distinct from 'subject_erasure'
+              and (l.terminal_state is null or l.candidate_id is not null)
+              and not exists (select 1 from screening_v2.data_subject_requests d where d.candidate_id = l.candidate_id
+                and d.request_type in ('restrict', 'delete') and d.request_status in ('pending', 'in_progress', 'fulfilled')))$x$, _wp.t()),
+    format($x$select exists (select 1 from screening_v2.ashby_application_links l where l.created_at >= %1$L::timestamptz - interval '1 hour'
+              and l.provider = 'ashby' and l.terminal_reason is distinct from 'subject_erasure'
+              and (l.terminal_state is null or l.candidate_id is not null)
+              and not exists (select 1 from screening_v2.data_subject_requests d where d.candidate_id = l.candidate_id
+                and d.request_type in ('restrict', 'delete') and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+              and not exists (select 1 from screening_v2.ashby_application_progress p where p.application_link_id = l.id))$x$, _wp.t()),
+    format($x$select exists (select 1 from screening_v2.ashby_application_links l where l.provider = 'ashby'
+              and l.terminal_reason is distinct from 'subject_erasure' and (l.terminal_state is null or l.candidate_id is not null)
+              and not exists (select 1 from screening_v2.data_subject_requests d where d.candidate_id = l.candidate_id
+                and d.request_type in ('restrict', 'delete') and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+              and not exists (select 1 from screening_v2.ashby_application_progress p where p.application_link_id = l.id))$x$)
+  ] loop
+    p := _wp.analyze(q);
+    raise notice 'work_probe COST % plan: %', p_label, replace(p, E'\n', ' / ');
+    perform _wp.ok(p_label || ': no spill to disk: ' || left(q, 70), p !~* 'disk|external|batches: [2-9]', p);
+  end loop;
+end;
+$$;
+
+select _wp.measure('1,300 links');
+-- 30,000 links, every one with a progress row due later.
+insert into screening_v2.ashby_application_links (external_application_id, external_job_id, created_at, updated_at)
+select 'wp-load-app-' || i, 'wp-job', _wp.ago(7200 + i * 60), _wp.ago(7200 + i * 60) from generate_series(1301, 30000) i;
+insert into screening_v2.ashby_application_progress (application_link_id, next_check_at, created_at, updated_at)
+select l.id, _wp.ago(-21600 - (row_number() over (order by l.id))), _wp.ago(600), _wp.ago(600)
+  from screening_v2.ashby_application_links l
+ where not exists (select 1 from screening_v2.ashby_application_progress p where p.application_link_id = l.id);
+analyze screening_v2.ashby_application_links;
+analyze screening_v2.ashby_application_progress;
+select _wp.measure('30,000 links');
+
+do $$
+declare
+  v jsonb;
+  q text;
+  p text;
+begin
+  -- The statements the function runs on the other big tables, planned with the same predicates.
+  foreach q in array array[
     format('select min(j.lease_expires_at) from screening_v2.job_queue j where j.status = %L and j.lease_expires_at is not null', 'active'),
     format('select min(j.completed_at) from screening_v2.job_queue j where j.status = %L and j.completed_at is not null', 'completed'),
     format($q$select 1 from screening_v2.call_sessions s where s.status in ('completed', 'failed', 'cancelled', 'expired') and s.recording_egress_id is not null

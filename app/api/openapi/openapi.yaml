@@ -12318,6 +12318,10 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/AshbyReconcilePassState'
+        workProbe:
+          description: The M045 work probe of THIS process (registeredInThisProcess false when no probe switch is on) - its own state (running, idle, degraded, error and answer counts, the groups it asks for) and, per driven runtime, its gate (mode probe|degraded|miss, since, failing, lastAnswerAgeMs, suspects, and per loop booted, pending, follow, suspect, realTicks, skippedTicks). Modes, ages and counts only, never an id.
+          type: object
+          additionalProperties: true
         provider:
           description: Always "unknown" — this handler contacts no provider, so it makes no live-connectivity claim.
           type: string

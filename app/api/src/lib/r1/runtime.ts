@@ -128,7 +128,7 @@ import {
 } from '../../services/r1-assessment.js';
 import { env, r1AssessmentConcurrencyFrom } from '../env.js';
 // M045 S4: the work probe (R1_PROBE, default off).
-import { R1_PROBE_LOOPS, probeGateFor, r1ProbeWork, type ProbeGate } from '../work-probe/index.js';
+import { R1_BEAT_LOOPS, R1_PROBE_LOOPS, probeGateFor, r1ProbeWork, type ProbeGate } from '../work-probe/index.js';
 
 /** The ONLY queues this runtime registers. A structural test pins it. */
 export const R1_RUNTIME_QUEUES: readonly string[] = [
@@ -431,12 +431,14 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
   // their own gates do), while they drain (a hot Meet call keeps r1-storage at its base cadence, as
   // today), and on the 10-minute safety net. r1-sweep is NOT gated: one task of the `r1.sweep` job
   // lists the object store for orphaned uploads, which no database read can see.
+  const r1StorageServed = meetLane === null ? [...R1_STORAGE_QUEUES] : [...R1_STORAGE_QUEUES, ...meetLane.queues];
   const probeGate = probeGateFor('r1', {
     loops: R1_PROBE_LOOPS,
-    workOf: r1ProbeWork({
-      assessmentQueues: [R1_ASSESSMENT_QUEUE],
-      storageQueues: meetLane === null ? [...R1_STORAGE_QUEUES] : [...R1_STORAGE_QUEUES, ...meetLane.queues],
-    }),
+    queueNames: [R1_ASSESSMENT_QUEUE, ...r1StorageServed],
+    busyOf: (name) => (name === 'r1-assessment' ? runner.inFlight() > 0
+      : name === 'r1-storage' ? storageRunner.inFlight() > 0 || (meetLane?.runner.inFlight() ?? 0) > 0 : false),
+    beatLoops: R1_BEAT_LOOPS,
+    workOf: r1ProbeWork({ assessmentQueues: [R1_ASSESSMENT_QUEUE], storageQueues: r1StorageServed }),
   });
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
@@ -745,6 +747,8 @@ export function createR1StorageRuntime(options: R1StorageRuntimeOptions = {}): R
   // M045 S4 (R1_PROBE): r1-storage under the probe as in the full runtime; r1-sweep never gated.
   const probeGate = probeGateFor('r1', {
     loops: R1_PROBE_LOOPS,
+    queueNames: [...R1_STORAGE_QUEUES],
+    busyOf: (name) => name === 'r1-storage' && lane.runner.inFlight() > 0,
     workOf: r1ProbeWork({ assessmentQueues: [], storageQueues: [...R1_STORAGE_QUEUES] }),
   });
   const scheduler = createLoopScheduler({

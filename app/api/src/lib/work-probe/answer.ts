@@ -31,16 +31,22 @@ export const RUNTIME_GROUPS: Readonly<Record<ProbeRuntime, readonly ProbeGroup[]
 });
 
 export interface WorkProbeAnswer {
+  /** The database's instant of the answer (`at`): the next request's `since`. */
+  at?: string;
   /** Present when the `queues` group was asked for. */
   queues?: {
+    /** Of the names asked, those with a claimable job. */
     names: ReadonlySet<string>;
-    nextJobAt: string | null;
+    /** Of those, the ones with a job that became claimable since the previous answer. */
+    fresh: ReadonlySet<string>;
     expiredJobLeases: boolean;
   };
   ashby?: {
     opsDue: { inviteDelivery: boolean; scorecardWrite: boolean; recommendationTag: boolean };
-    profileDue: boolean;
-    progressDue: boolean;
+    /** null: not looked at on this probe (only the once-a-minute `full` probe reads it). */
+    profileDue: boolean | null;
+    /** null: nothing found by the cheap checks, and the full ones not run on this probe. */
+    progressDue: boolean | null;
   };
   r1?: {
     enabled: boolean;
@@ -54,7 +60,6 @@ export interface WorkProbeAnswer {
   };
   worker?: {
     terminalLeases: ReadonlySet<string>;
-    reapable: ReadonlySet<string>;
   };
   /** M045 S5b: present when the `phone` group was asked for (0193). */
   phone?: PhoneProbeAnswer;
@@ -65,14 +70,23 @@ export interface WorkProbeParams extends PhoneProbeParams { // M045 S5b: the pho
   reap_older_than_seconds?: number;
   recording_grace_seconds?: number;
   recording_max_age_seconds?: number;
-  worker_reaper_grace_seconds?: number;
 }
 
-export function probeRequestBody(groups: readonly ProbeGroup[], params: WorkProbeParams): { p_params: Record<string, unknown> } {
+/** The SQL checks at most this many queue names (each one index read). */
+export const MAX_PROBE_QUEUE_NAMES = 64;
+
+export function probeRequestBody(
+  groups: readonly ProbeGroup[],
+  params: WorkProbeParams,
+  extra: { queues?: readonly string[]; since?: string | null; full?: boolean } = {},
+): { p_params: Record<string, unknown> } {
   const clean: Record<string, unknown> = { groups: [...new Set(groups)].sort() };
   for (const [k, v] of Object.entries(params)) {
     if (typeof v === 'number' && Number.isFinite(v)) clean[k] = Math.trunc(v);
   }
+  clean.queues = [...new Set(extra.queues ?? [])].sort().slice(0, MAX_PROBE_QUEUE_NAMES);
+  if (typeof extra.since === 'string' && extra.since !== '') clean.since = extra.since;
+  clean.full = extra.full === true;
   return { p_params: clean };
 }
 
@@ -88,13 +102,14 @@ export function parseWorkProbeAnswer(raw: unknown, groups: readonly ProbeGroup[]
   try {
     if (!isObj(raw) || raw.v !== WORK_PROBE_VERSION) return null;
     const out: WorkProbeAnswer = {};
+    if (typeof raw.at === 'string') out.at = raw.at;
     const asked = new Set(groups);
     if (asked.has('queues')) {
       const n = names(raw.queues);
+      const fresh = names(raw.queues_fresh);
       const exp = bool(raw.expired_job_leases);
-      const next = raw.next_job_at;
-      if (n === null || exp === null || !(next === null || typeof next === 'string')) return null;
-      out.queues = { names: n, nextJobAt: next, expiredJobLeases: exp };
+      if (n === null || fresh === null || exp === null) return null;
+      out.queues = { names: n, fresh, expiredJobLeases: exp };
     }
     if (asked.has('ashby')) {
       const ops = raw.ashby_ops_due;
@@ -102,9 +117,10 @@ export function parseWorkProbeAnswer(raw: unknown, groups: readonly ProbeGroup[]
       const invite = bool(ops.invite_delivery);
       const score = bool(ops.scorecard_write);
       const tag = bool(ops.recommendation_tag);
-      const profile = bool(raw.ashby_profile_due);
-      const progress = bool(raw.ashby_progress_due);
-      if (invite === null || score === null || tag === null || profile === null || progress === null) return null;
+      const profile = raw.ashby_profile_due === null ? null : bool(raw.ashby_profile_due);
+      const progress = raw.ashby_progress_due === null ? null : bool(raw.ashby_progress_due);
+      if (invite === null || score === null || tag === null) return null;
+      if ((profile === null && raw.ashby_profile_due !== null) || (progress === null && raw.ashby_progress_due !== null)) return null;
       out.ashby = {
         opsDue: { inviteDelivery: invite, scorecardWrite: score, recommendationTag: tag },
         profileDue: profile,
@@ -129,9 +145,8 @@ export function parseWorkProbeAnswer(raw: unknown, groups: readonly ProbeGroup[]
     }
     if (asked.has('worker')) {
       const term = names(raw.worker_terminal_leases);
-      const reap = names(raw.worker_reapable);
-      if (term === null || reap === null) return null;
-      out.worker = { terminalLeases: term, reapable: reap };
+      if (term === null) return null;
+      out.worker = { terminalLeases: term };
     }
     // M045 S5b: the phone keys (0193), read as strictly as every other group.
     if (asked.has('phone')) {

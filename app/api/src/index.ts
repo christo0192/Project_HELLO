@@ -50,7 +50,7 @@ import {
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
 import { warmQuestionPartsCache } from './lib/question-parts-attach.js';
 // M045 S4: the work probe (every *_PROBE switch off by default: nothing is built).
-import { createWorkProbe, workProbeLog, type WorkProbeHandle } from './lib/work-probe/index.js';
+import { createWorkProbe, registerWorkProbe, workProbeLog, type WorkProbeHandle } from './lib/work-probe/index.js';
 
 const startupLogger = createLogger('startup');
 const app = createApp();
@@ -313,8 +313,10 @@ server.listen(env.port, () => {
     ashbyPartnerRuntime.scheduler.start();
   }
   if (workProbe) {
-    // M045 S4: only present when a probe switch is on. Started after the runtimes it wakes.
+    // M045 S4: only present when a probe switch is on. Started after the runtimes it wakes, and
+    // registered for the staff health surface (Ashby Mission Control health, `workProbe`).
     workProbe.start();
+    registerWorkProbe(workProbe);
   }
   startupLogger.info('startup_listen', {
     port: env.port,
