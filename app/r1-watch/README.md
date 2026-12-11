@@ -418,6 +418,31 @@ ran, i.e. CI). CI exports the speaker models with PyTorch in a separate venv, se
 `R1_WATCH_REQUIRE_HEAVY=1` (a missing engine or model fails) and rejects a run with any skip.
 Lint: `ruff check .` (config in `ruff.toml`).
 
+The fake API (`tests/fake_api.py`, task B4 M10) is strict to contracts.md v1.5 field by field, not
+to the watcher's own reading: required fields, types and closed words per route (detection ids are
+UUIDs, times ISO-8601 UTC with milliseconds, `measured` flat and under 4 KB, health words), unknown
+fields refused, bind answers that may be null early (`bot_participant_id`, `session_id`,
+`round_id`), 404 on every route when the switch is off, post-call stills only with their job (R21),
+`erased` and the other R14 refusals on demand. Every end-to-end test asserts that the watcher sent
+no request the fake refused as a contract breach.
+
+Identity and socket scenarios written as tests (task B4; H1, H2, M7):
+
+| Scenario | Test |
+|---|---|
+| the candidate rejoins under a new id BEFORE the old id leaves | `test_b4_identity.py::test_s1_*` |
+| the candidate rejoins AFTER the old id left | `test_b4_identity.py::test_s2_*` |
+| the bot's own id unknown at first, then known (bind null early) | `test_b4_identity.py::test_s3*`, `test_b4_server.py::test_m10_bind_with_the_bot_id_and_session_unknown_at_first` |
+| the bot alone in the call for 2 minutes | `test_b4_identity.py::test_s4_*` |
+| a host observer present all along | `test_b4_identity.py::test_s5_*` |
+| a co-guest present long before the candidate drops | `test_b4_identity.py::test_s6_*` |
+| the candidate's id stays gone, only an earlier guest remains | `test_b4_identity.py::test_s7_*` |
+| a map row from an older socket that made the bot the candidate | `test_b4_identity.py::test_s8_*` |
+| socket lost and re-established on the SAME machine (capture open) | `test_b4_server.py::test_c1_*`, `test_m7_open_episodes_end_with_the_reason_the_socket_closed` (superseded) |
+| socket lost and re-established on ANOTHER machine | `test_server_e2e.py::test_epoch_fence_across_two_machines_closes_the_stale_socket`, `test_b4_server.py::test_m5_a_takeover_row_counts_one_connection` |
+| two sockets for one booking | `test_server_e2e.py::test_a_second_socket_for_the_same_booking_on_one_machine_supersedes_the_first` |
+| socket lost / call ended / machine shut down with an episode open | `test_b4_server.py::test_m7_open_episodes_end_with_the_reason_the_socket_closed` |
+
 ## Tools
 
 - `tools/fake_recall.py`: signs the upgrade like Recall and streams a capture folder

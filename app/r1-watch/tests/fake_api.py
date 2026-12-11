@@ -4,6 +4,12 @@ It rejects unknown fields exactly like the real API will (400 ``invalid_request`
 per-booking epoch and answers 409 ``stale_epoch`` for an old one, is idempotent on
 ``detection_id``, hands out presigned-style upload URLs to its own ``/r2/`` route, and can be told
 to fail a route a number of times. Every request is recorded for the assertions.
+
+Task B4 (M10): it is strict to contracts.md v1.5 FIELD BY FIELD, not to the watcher's own reading:
+every required field must be present and of its contracted type and value set (``validate``), a
+bind may answer ``bot_participant_id`` / ``session_id`` / ``round_id`` null early (3.1), the switch
+off answers 404 on every route (3), and post-call stills need their job (R21). A request that breaks
+any of this is a 400 with the field and is counted in ``contract_errors``.
 """
 
 from __future__ import annotations
@@ -78,6 +84,114 @@ ALLOWED_FIELDS = {
 }
 
 
+ROLES = ("candidate", "other", "host", "provisional")
+DECIDED_BY = ("rule", "face", "voice", "post_call")
+LEXY_NONE = ("none", "asked", "log_only", "push_failed", "stale", "capped", "phase_blocked")
+HEALTH_WORDS = {
+    "status": ("bound", "lost", "ended"),
+    "face_enrol": ("done", "insufficient", "restarted", "off"),
+    "voice_enrol": ("done", "insufficient", "restarted", "off"),
+    "prewake": ("ok", "failed", "none"),
+}
+_HEX = set("0123456789abcdef")
+
+
+def _is_int(v: Any, lo: int = 0) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= lo
+
+
+def _is_time(v: Any) -> bool:
+    """``2026-12-14T09:30:05.123Z`` (contracts 3: ISO-8601 UTC with milliseconds)."""
+    import re
+
+    return isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", v) is not None
+
+
+def _is_uuid(v: Any) -> bool:
+    try:
+        return isinstance(v, str) and str(uuid.UUID(v)) == v
+    except ValueError:
+        return False
+
+
+def _flat(v: Any) -> bool:
+    """3.3: a flat object of numbers, booleans and short closed words, under 4 KB."""
+    if not isinstance(v, dict) or len(json.dumps(v)) >= 4096:
+        return False
+    for key, val in v.items():
+        if not isinstance(key, str):
+            return False
+        if isinstance(val, str):
+            if not (val.isidentifier() and len(val) <= 40):
+                return False
+        elif not isinstance(val, (int, float, bool)):
+            return False
+    return True
+
+
+def validate(path: str, body: dict[str, Any]) -> str | None:
+    """The first field of ``body`` that breaks contracts.md v1.5 for ``path``, or None."""
+    # a still names no origin: whether it is post-call (epoch 0 + its job, R21) is decided by the
+    # detection it belongs to, in the handler
+    post_call = body.get("origin") == "post_call" or "job_id" in body or path.startswith("/flags/still")
+    checks: list[tuple[str, Any]] = [("booking_id", _is_uuid)]
+    if path != "/bind":
+        checks.append(("epoch", lambda v: _is_int(v, 0 if post_call else 1)))
+    if path == "/candidate-map":
+        checks += [
+            ("participant_id", _is_int),
+            ("role", lambda v: v in ROLES),
+            ("decided_by", lambda v: v in DECIDED_BY),
+            ("at", _is_time),
+        ]
+    elif path == "/flags":
+        unclear = body.get("rule_id") == "candidate_unclear"
+        checks += [
+            ("origin", lambda v: v in ("live", "post_call")),
+            ("detection_id", _is_uuid),
+            ("rule_id", lambda v: v in RULE_DEFAULTS),
+            ("rule_version", lambda v: isinstance(v, str) and 0 < len(v) <= 64),
+            ("engine", lambda v: v in ("pb", "vlm", "pb_vlm_confirm")),
+            ("participant_role", lambda v: v == ("provisional" if unclear else "candidate")),
+            # R2: null only for candidate_unclear; R21: post-call flags may be null too
+            ("participant_id", lambda v: _is_int(v) or (v is None and (unclear or post_call))),
+            ("started_at", _is_time),
+            ("ended_at", lambda v: v is None or _is_time(v)),
+            ("measured", _flat),
+            ("thresholds", _flat),
+            ("vlm_verdict", lambda v: v is None or _flat(v)),
+        ]
+        if post_call:
+            checks.append(("job_id", lambda v: isinstance(v, str) and 0 < len(v) <= 128))
+    elif path == "/flags/end":
+        checks += [("detection_id", _is_uuid), ("ended_at", _is_time), ("measured", _flat)]
+    elif path == "/flags/after-check":
+        checks += [
+            ("flag8", lambda v: isinstance(v, str) and len(v) == 8 and set(v) <= _HEX),
+            ("after_check", lambda v: v in ("resolved", "persisted", "unknown")),
+            ("liveness_response", lambda v: v in ("done", "not_done", "unknown", None)),
+        ]
+    elif path in ("/flags/still-url", "/flags/still-done"):
+        checks += [("detection_id", _is_uuid), ("n", lambda v: v in (1, 2, 3))]
+        if path == "/flags/still-url":
+            checks += [
+                ("bytes", lambda v: _is_int(v, 1) and v <= 300 * 1024),
+                ("sha256", lambda v: isinstance(v, str) and len(v) == 64 and set(v) <= _HEX),
+            ]
+    elif path == "/health":
+        checks.append(("status", lambda v: v in HEALTH_WORDS["status"]))
+        for key, val in body.items():
+            if key in ("booking_id", "epoch", "status"):
+                continue
+            ok = val in HEALTH_WORDS[key] if key in HEALTH_WORDS else _is_int(val)
+            if not ok:
+                return key
+    for key, check in checks:
+        if key not in body or not check(body[key]):
+            return key
+    return None
+
+
 def default_rules_json() -> dict[str, Any]:
     out: dict[str, Any] = {}
     for rule_id, d in RULE_DEFAULTS.items():
@@ -121,6 +235,11 @@ class FakeApi:
         #: answer bind like an API that does not know the proposal yet (no field at all)
         self.bind_without_interventions = False
         self.bind_rule_counts = False
+        self.bot_participant_id: int | None = 900
+        self.session_id: str | None = str(uuid.UUID(int=1))
+        self.round_id: str | None = str(uuid.UUID(int=2))
+        #: M10: requests that broke contracts.md v1.5 (path, first bad field)
+        self.contract_errors: list[tuple[str, str]] = []
         #: bookings whose bind says ``capture: true`` (staff trials: evaluation capture allowed)
         self.staff_trial: set[str] = set()
         #: a fixed flag8 per rule id (so a test can name a spoken line before the flag exists)
@@ -188,9 +307,10 @@ class FakeApi:
             "booking_id": booking,
             "epoch": self.epochs[booking],
             "recall_bot_id": self.bot_id,
-            "bot_participant_id": 900,
-            "session_id": str(uuid.UUID(int=1)),
-            "round_id": str(uuid.UUID(int=2)),
+            # 3.1: these three may be null early in the call (set them to None in a test)
+            "bot_participant_id": self.bot_participant_id,
+            "session_id": self.session_id,
+            "round_id": self.round_id,
             "mode": "observe",
             "video": True,
             "capture": booking in self.staff_trial,
@@ -213,6 +333,10 @@ class FakeApi:
             if key not in ALLOWED_FIELDS[path]:
                 self.unknown_field_errors += 1
                 return web.json_response({"error": "invalid_request", "field": key}, status=400)
+        bad = validate(path, body) if isinstance(body, dict) else "body"
+        if bad is not None:
+            self.contract_errors.append((path, bad))
+            return web.json_response({"error": "invalid_request", "field": bad}, status=400)
         if path in self.force:
             status, answer = self.force[path]
             return web.json_response(answer, status=status)

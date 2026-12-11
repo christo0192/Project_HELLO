@@ -427,3 +427,44 @@ def test_m9_an_erased_answer_stops_and_deletes_the_capture_and_the_evaluation_ca
             assert store.undecided() == 0 and '"event":"r1_watch_erased"' in log.getvalue()
 
     guarded(body)
+
+
+# ── M10: the strict fake answers what the contract allows, including nulls early ──
+
+
+def test_m10_bind_with_the_bot_id_and_session_unknown_at_first() -> None:
+    """3.1: ``bot_participant_id``, ``session_id`` and ``round_id`` may be null early in the call.
+    Nobody is established (and the bot's own tile raises nothing) until the bot id is known."""
+
+    async def body() -> None:
+        async with world() as w:
+            w.api.bot_participant_id = None
+            w.api.session_id = None
+            w.api.round_id = None
+            _watcher, url, _log = await w.add_watcher(rebind_every_s=0.2)
+            assert w.http is not None
+            ws = await w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET))
+            t0 = int(time.time() * 1000) - 16_000  # media of the last 15 s, never in the future
+            await _send(ws, participant_event(BOT, "join", 900, t0))
+            await _send(ws, participant_event(BOT, "join", 101, t0))
+            for i in range(15 * 5):  # the bot's faceless tile and the candidate
+                t = t0 + i * 200
+                await _send(ws, video_message(BOT, 900, t, fake_video_payload(640, 360, faces=[], key=(i % 10 == 0))))
+                await _send(ws, video_message(BOT, 101, t, fake_video_payload(640, 360, faces=[face_spec()], key=(i % 10 == 0))))
+            await asyncio.sleep(1.0)
+            assert w.api.maps == [] and w.api.flags == {}  # nobody established while the bot is unknown
+            w.api.bot_participant_id = 900
+            w.api.session_id = "00000000-0000-4000-8000-000000000001"
+            await until(lambda: '"has_session":true' in _log.getvalue())
+            deadline = time.monotonic() + 20
+            while not any(m["participant_id"] == 101 and m["role"] == "candidate" for m in w.api.maps):
+                assert time.monotonic() < deadline, (w.api.maps, w.api.contract_errors)
+                t = int(time.time() * 1000)  # real-time media from here on
+                await _send(ws, video_message(BOT, 101, t, fake_video_payload(640, 360, faces=[face_spec()], key=True)))
+                await _send(ws, audio_message(BOT, 101, t, silence_pcm(200)))
+                await asyncio.sleep(0.2)
+            assert all(m["participant_id"] != 900 for m in w.api.maps)
+            assert all(f["participant_id"] != 900 for f in w.api.flags.values())
+            await ws.close()
+
+    run_plain(body())

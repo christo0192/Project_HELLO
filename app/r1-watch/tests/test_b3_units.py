@@ -38,6 +38,13 @@ from r1_watch.transfer import JobBudget, TransferError, download, plan_parts, ur
 
 T0 = 1_800_000_000_000
 BOOKING = "11111111-2222-4333-8444-555555555555"
+#: detection ids are UUIDs (contracts 3.3); the fake API refuses anything else (M10)
+D1 = "d1d1d1d1-0000-4000-8000-000000000001"
+D2 = "d2d2d2d2-0000-4000-8000-000000000002"
+D3 = "d3d3d3d3-0000-4000-8000-000000000003"
+D9 = "d9d9d9d9-0000-4000-8000-000000000009"
+P1 = "a1a1a1a1-0000-4000-8000-000000000001"
+P2 = "a2a2a2a2-0000-4000-8000-000000000002"
 
 
 def run(coro: Any) -> Any:
@@ -239,25 +246,25 @@ def test_no_session_holds_until_a_bind_knows_the_session_then_delivers() -> None
         async with aiohttp.ClientSession() as http:
             try:
                 box = await _outbox(api, url, http)
-                box.put(Op("start", _flag("d1"), detection_id="d1"))
+                box.put(Op("start", _flag(D1), detection_id=D1))
                 for _ in range(100):
                     if box.no_session_held:
                         break
                     await asyncio.sleep(0.01)
-                assert box.no_session_held == 1 and box.pending == 1 and "d1" not in api.flags
+                assert box.no_session_held == 1 and box.pending == 1 and D1 not in api.flags
                 api.no_session = set()
                 box.session_known()
                 for _ in range(200):
-                    if "d1" in api.flags and box.pending == 0:
+                    if D1 in api.flags and box.pending == 0:
                         break
                     await asyncio.sleep(0.01)
-                assert "d1" in api.flags and box.pending == 0
+                assert D1 in api.flags and box.pending == 0
                 # a call that ends while still unbound drops what it holds
                 api.no_session = {"/flags"}
-                box.put(Op("start", _flag("d2"), detection_id="d2"))
+                box.put(Op("start", _flag(D2), detection_id=D2))
                 await asyncio.sleep(0.1)
                 box.close()
-                assert await box.wait_drained(5) and box.dropped >= 1 and "d2" not in api.flags
+                assert await box.wait_drained(5) and box.dropped >= 1 and D2 not in api.flags
             finally:
                 await runner.cleanup()
 
@@ -275,12 +282,12 @@ def test_no_recording_drops_the_still_and_keeps_the_flag_and_unknown_job_stops()
         async with aiohttp.ClientSession() as http:
             try:
                 box = await _outbox(api, url, http)
-                box.put(Op("start", _flag("d1"), detection_id="d1"))
+                box.put(Op("start", _flag(D1), detection_id=D1))
                 box.put(
                     Op(
                         "still",
-                        {"booking_id": BOOKING, "epoch": 1, "detection_id": "d1"},
-                        detection_id="d1",
+                        {"booking_id": BOOKING, "epoch": 1, "detection_id": D1},
+                        detection_id=D1,
                         n=1,
                         jpeg=b"\xff\xd8x\xff\xd9",
                     )
@@ -288,25 +295,25 @@ def test_no_recording_drops_the_still_and_keeps_the_flag_and_unknown_job_stops()
                 box.put(
                     Op(
                         "end",
-                        {"booking_id": BOOKING, "epoch": 1, "detection_id": "d1", "ended_at": "2026-12-14T09:31:05.123Z", "measured": {}},
-                        detection_id="d1",
+                        {"booking_id": BOOKING, "epoch": 1, "detection_id": D1, "ended_at": "2026-12-14T09:31:05.123Z", "measured": {}},
+                        detection_id=D1,
                     )
                 )
                 box.close()
                 assert await box.wait_drained(5)
-                assert "d1" in api.flags and len(api.ends) == 1 and box.stills_failed == 1 and not api.stills
+                assert D1 in api.flags and len(api.ends) == 1 and box.stills_failed == 1 and not api.stills
                 # a post-call flag of a job the API does not know
                 box2 = await _outbox(api, url, http)
                 box2.put(
-                    Op("start", _flag("p1", origin="post_call", epoch=0, job_id="5a5a5a5a-1111-4222-8333-444444444444"), detection_id="p1")
+                    Op("start", _flag(P1, origin="post_call", epoch=0, job_id="5a5a5a5a-1111-4222-8333-444444444444"), detection_id=P1)
                 )
                 box2.put(
-                    Op("start", _flag("p2", origin="post_call", epoch=0, job_id="5a5a5a5a-1111-4222-8333-444444444444"), detection_id="p2")
+                    Op("start", _flag(P2, origin="post_call", epoch=0, job_id="5a5a5a5a-1111-4222-8333-444444444444"), detection_id=P2)
                 )
                 box2.close()
                 await box2.wait_drained(5)
-                assert box2.unknown_job and "p1" not in api.flags and "p2" not in api.flags
-                assert [p for p, b in api.requests if p == "/flags" and b["detection_id"].startswith("p")] == ["/flags"]  # stopped at once
+                assert box2.unknown_job and P1 not in api.flags and P2 not in api.flags
+                assert [p for p, b in api.requests if p == "/flags" and b["detection_id"] in (P1, P2)] == ["/flags"]  # stopped at once
             finally:
                 await runner.cleanup()
 

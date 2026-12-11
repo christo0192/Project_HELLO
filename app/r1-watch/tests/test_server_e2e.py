@@ -107,6 +107,8 @@ async def world() -> AsyncIterator[World]:
     w.http = aiohttp.ClientSession()
     try:
         yield w
+        # M10: whatever the test did, the watcher never sent a request that breaks contracts v1.5
+        assert w.api.contract_errors == [] and w.api.unknown_field_errors == 0, w.api.contract_errors
     finally:
         await w.http.close()
         for runner in reversed(w.runners):

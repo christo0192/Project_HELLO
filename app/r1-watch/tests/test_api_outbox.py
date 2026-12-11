@@ -16,6 +16,11 @@ from r1_watch.log import StructuredLogger
 from r1_watch.outbox import FlagOutbox, Op
 
 BOOKING = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+#: detection ids are UUIDs (contracts 3.3); the fake API refuses anything else (M10)
+D1 = "d1d1d1d1-0000-4000-8000-000000000001"
+D2 = "d2d2d2d2-0000-4000-8000-000000000002"
+D3 = "d3d3d3d3-0000-4000-8000-000000000003"
+D9 = "d9d9d9d9-0000-4000-8000-000000000009"
 BOT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
 
@@ -141,12 +146,12 @@ async def run_outbox(w: World, ops: list[Op], *, close: bool = True, drain_s: fl
 
 def test_ops_are_delivered_in_order_with_stills_uploaded_and_verified() -> None:
     w = World()
-    box = asyncio.run(run_outbox(w, [start_op("d1"), still_op("d1", 1), end_op("d1"), still_op("d1", 2)]))
+    box = asyncio.run(run_outbox(w, [start_op(D1), still_op(D1, 1), end_op(D1), still_op(D1, 2)]))
     paths = w.api.paths()
     # the flag operations keep their order; stills run on their own queue, after their start
     assert [p for p in paths if not p.startswith("/flags/still")] == ["/flags", "/flags/end"]
     assert paths[0] == "/flags" and paths.count("/flags/still-url") == 2 and paths.count("/flags/still-done") == 2
-    assert sorted(w.api.stills) == [("d1", 1), ("d1", 2)] and box.stills_uploaded == 2 and box.delivered == 2
+    assert sorted(w.api.stills) == [(D1, 1), (D1, 2)] and box.stills_uploaded == 2 and box.delivered == 2
 
 
 def test_a_transient_failure_holds_the_head_and_retries() -> None:
@@ -157,7 +162,7 @@ def test_a_transient_failure_holds_the_head_and_retries() -> None:
     old = ob.RETRY_FIRST_S
     ob.RETRY_FIRST_S = 0.01
     try:
-        box = asyncio.run(run_outbox(w, [start_op("d1"), end_op("d1")]))
+        box = asyncio.run(run_outbox(w, [start_op(D1), end_op(D1)]))
     finally:
         ob.RETRY_FIRST_S = old
     assert w.api.paths().count("/flags") == 5 and len(w.api.flags) == 1 and len(w.api.ends) == 1 and box.dropped == 0
@@ -166,22 +171,22 @@ def test_a_transient_failure_holds_the_head_and_retries() -> None:
 def test_stale_epoch_stops_everything_and_asks_for_the_socket_to_close() -> None:
     w = World()
     w.api.epochs[BOOKING] = 2
-    box = asyncio.run(run_outbox(w, [start_op("d1"), end_op("d1"), start_op("d2")]))
+    box = asyncio.run(run_outbox(w, [start_op(D1), end_op(D1), start_op(D2)]))
     assert w.stale_calls == 1 and box.stale and w.api.paths() == ["/flags"] and box.dropped == 2
 
 
 def test_erased_drops_everything_for_the_booking() -> None:
     w = World()
     w.api.force["/flags"] = (409, {"error": "erased"})
-    box = asyncio.run(run_outbox(w, [start_op("d1"), still_op("d1", 1), end_op("d1")]))
+    box = asyncio.run(run_outbox(w, [start_op(D1), still_op(D1, 1), end_op(D1)]))
     assert box.erased and box.dropped == 2 and "r1_watch_erased" in w.log.getvalue()
 
 
 def test_a_refused_start_drops_its_end_and_stills_but_not_other_flags() -> None:
     w = World()
-    bad = start_op("d1", unexpected_field=1)
-    box = asyncio.run(run_outbox(w, [bad, still_op("d1", 1), end_op("d1"), start_op("d2")]))
-    assert list(w.api.flags) == ["d2"] and w.api.ends == [] and box.dropped == 3
+    bad = start_op(D1, unexpected_field=1)
+    box = asyncio.run(run_outbox(w, [bad, still_op(D1, 1), end_op(D1), start_op(D2)]))
+    assert list(w.api.flags) == [D2] and w.api.ends == [] and box.dropped == 3
     assert '"outcome":"invalid"' in w.log.getvalue()
 
 
@@ -193,7 +198,7 @@ def test_undelivered_work_is_dropped_after_the_drain_window() -> None:
     old = ob.RETRY_FIRST_S
     ob.RETRY_FIRST_S = 0.01
     try:
-        box = asyncio.run(run_outbox(w, [start_op("d1"), end_op("d1")], drain_s=0.2))
+        box = asyncio.run(run_outbox(w, [start_op(D1), end_op(D1)], drain_s=0.2))
     finally:
         ob.RETRY_FIRST_S = old
     assert box.dropped == 2 and '"reason":"drain_timeout"' in w.log.getvalue()
@@ -201,12 +206,12 @@ def test_undelivered_work_is_dropped_after_the_drain_window() -> None:
 
 def test_the_queue_is_bounded_and_stills_never_take_a_flag_slot() -> None:
     box = FlagOutbox(None, frozenset(), StructuredLogger(stream=io.StringIO()), on_stale=lambda: None, max_ops=3)  # type: ignore[arg-type]
-    box.put(start_op("d1"))
-    box.put(still_op("d1", 1))
-    box.put(end_op("d1"))
-    box.put(start_op("d2"))
+    box.put(start_op(D1))
+    box.put(still_op(D1, 1))
+    box.put(end_op(D1))
+    box.put(start_op(D2))
     assert [o.kind for o in box._ops] == ["start", "end", "start"] and box.dropped == 0  # noqa: SLF001
-    box.put(end_op("d2"))
+    box.put(end_op(D2))
     assert [o.kind for o in box._ops] == ["end", "start", "end"] and box.dropped == 1  # noqa: SLF001
     assert box.pending == 4
 
@@ -227,8 +232,8 @@ def test_h4_a_still_url_that_keeps_failing_never_blocks_later_flags(monkeypatch:
     _fast_retries(monkeypatch)
     w = World()
     w.api.fail["/flags/still-url"] = 10_000
-    box = asyncio.run(run_outbox(w, [start_op("d1"), still_op("d1", 1), end_op("d1"), start_op("d2"), end_op("d2")], drain_s=30.0))
-    assert sorted(w.api.flags) == ["d1", "d2"] and len(w.api.ends) == 2
+    box = asyncio.run(run_outbox(w, [start_op(D1), still_op(D1, 1), end_op(D1), start_op(D2), end_op(D2)], drain_s=30.0))
+    assert sorted(w.api.flags) == [D1, D2] and len(w.api.ends) == 2
     # STILL_ATTEMPTS (3) outbox attempts of three client tries each, never more
     assert w.api.paths().count("/flags/still-url") == 3 * 3
     assert box.stills_failed == 1 and box.stills_uploaded == 0 and box.pending == 0
@@ -238,9 +243,9 @@ def test_h4_a_still_url_that_keeps_failing_never_blocks_later_flags(monkeypatch:
 def test_h4_a_store_that_refuses_the_upload_drops_the_still_at_once() -> None:
     w = World()
     w.api.put_status = 403
-    box = asyncio.run(run_outbox(w, [start_op("d1"), still_op("d1", 1), end_op("d1"), start_op("d2")]))
+    box = asyncio.run(run_outbox(w, [start_op(D1), still_op(D1, 1), end_op(D1), start_op(D2)]))
     assert w.api.puts == 1 and w.api.still_done == [] and box.stills_failed == 1
-    assert sorted(w.api.flags) == ["d1", "d2"] and len(w.api.ends) == 1
+    assert sorted(w.api.flags) == [D1, D2] and len(w.api.ends) == 1
     assert '"step":"put"' in w.log.getvalue() and '"outcome":"refused"' in w.log.getvalue()
 
 
@@ -248,7 +253,7 @@ def test_h4_a_store_5xx_is_retried_a_bounded_number_of_times(monkeypatch: Any) -
     _fast_retries(monkeypatch)
     w = World()
     w.api.put_status = 503
-    box = asyncio.run(run_outbox(w, [start_op("d1"), still_op("d1", 1), end_op("d1")], drain_s=30.0))
+    box = asyncio.run(run_outbox(w, [start_op(D1), still_op(D1, 1), end_op(D1)], drain_s=30.0))
     assert w.api.puts == 3 and box.stills_failed == 1 and len(w.api.ends) == 1
 
 
@@ -298,16 +303,16 @@ def test_h4_the_still_queue_is_bounded_by_bytes_and_count() -> None:
     def big(det: str, n: int, size: int) -> Op:
         return Op("still", {"booking_id": BOOKING, "epoch": 1, "detection_id": det}, detection_id=det, n=n, jpeg=b"x" * size)
 
-    box.put(big("d1", 1, 400))
-    box.put(big("d1", 2, 400))
+    box.put(big(D1, 1, 400))
+    box.put(big(D1, 2, 400))
     assert box.still_bytes == 800
-    box.put(big("d1", 3, 400))  # over the byte bound: the oldest still goes
+    box.put(big(D1, 3, 400))  # over the byte bound: the oldest still goes
     assert box.still_bytes == 800 and box.stills_failed == 1
-    box.put(big("d2", 1, 10))
-    box.put(big("d2", 2, 10))  # over the count bound
+    box.put(big(D2, 1, 10))
+    box.put(big(D2, 2, 10))  # over the count bound
     assert box.pending == 3 and box.stills_failed == 2
-    box.put(big("d3", 1, 5000))  # larger than the whole bound: refused at once
+    box.put(big(D3, 1, 5000))  # larger than the whole bound: refused at once
     assert box.pending == 3 and box.stills_failed == 3 and box.still_bytes <= 1000
     # the flag queue is untouched
-    box.put(start_op("d9"))
+    box.put(start_op(D9))
     assert [o.kind for o in box._ops] == ["start"]  # noqa: SLF001

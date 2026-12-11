@@ -272,6 +272,8 @@ async def _jobs_world(tmp: Path, store: CaptureStore | None = None) -> tuple[Wor
 async def _close(w: World, api_runner: Any) -> None:
     assert w.http is not None
     await w.http.close()
+    # M10: every request the jobs made was valid under contracts v1.5, field by field
+    assert w.api.contract_errors == [], w.api.contract_errors
     for runner in reversed(w.runners):
         await runner.cleanup()
     await api_runner.cleanup()
@@ -644,7 +646,7 @@ def test_m10_the_fake_api_refuses_a_post_call_still_without_its_job() -> None:
             "booking_id": BOOKING,
             "epoch": 0,
             "origin": "post_call",
-            "detection_id": "d1",
+            "detection_id": "d1d1d1d1-0000-4000-8000-000000000001",
             "rule_id": "face_absent",
             "rule_version": "r1-integrity-v1",
             "engine": "pb",
@@ -662,7 +664,14 @@ def test_m10_the_fake_api_refuses_a_post_call_still_without_its_job() -> None:
             async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {w.api.secret}"}) as http:
                 async with http.post(api_url + base + "/flags", json=flag) as r:
                     assert r.status == 200
-                still = {"booking_id": BOOKING, "epoch": 0, "detection_id": "d1", "n": 1, "bytes": 1, "sha256": "0" * 64}
+                still = {
+                    "booking_id": BOOKING,
+                    "epoch": 0,
+                    "detection_id": "d1d1d1d1-0000-4000-8000-000000000001",
+                    "n": 1,
+                    "bytes": 1,
+                    "sha256": "0" * 64,
+                }
                 async with http.post(api_url + base + "/flags/still-url", json=still) as r:
                     assert r.status == 400 and (await r.json())["field"] == "job_id"
                 async with http.post(api_url + base + "/flags/still-url", json={**still, "job_id": JOB}) as r:
