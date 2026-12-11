@@ -28,7 +28,7 @@ import {
   type PhoneDueResult,
 } from '../lib/phone-runtime/due-loop.js';
 import type { DuePhoneEngagement, PhoneRuntimeReader, PhoneTestGate } from '../lib/phone-runtime/read.js';
-import type { PhoneDueGateAnswer } from '../lib/phone-runtime/due-read.js';
+import { createPhoneDueRpcReader, type PhoneDueGateAnswer } from '../lib/phone-runtime/due-read.js';
 import {
   loadPhoneDueModes,
   PHONE_DUE_MODES_DEFAULT,
@@ -119,9 +119,20 @@ function dueByClockNow(r: Row, now: Date): boolean {
   return r.e.nextEligibleAt === null || Date.parse(r.e.nextEligibleAt) <= now.getTime();
 }
 
-/** The SQL contract of `list_phone_due`: blocked rows leave, starving ones stay. */
+/** The SQL contract of `phone_due_row_dialable`: blocked rows leave, starving ones stay. */
 function canDialNow(r: Row): boolean {
   return r.cause === null || r.cause === 'ingestion';
+}
+
+/**
+ * The SQL contract of `phone_due_sibling_blocked`: a row is held back while an
+ * earlier due engagement of the same person, one the legacy pass would claim
+ * (not a predicted paused mapping, not an appointment still ahead), is dropped.
+ */
+function siblingBlocked(r: Row, due: readonly Row[]): boolean {
+  const at = due.indexOf(r);
+  return due.slice(0, at).some((a) => a.e.candidateId === r.e.candidateId
+    && a.cause !== 'paused' && a.cause !== 'later' && !canDialNow(a));
 }
 
 interface Trace {
@@ -133,6 +144,7 @@ interface Trace {
   backlogReads: number;
   gateTableReads: number;
   dueGateReads: number;
+  fallbacks: string[];
 }
 
 function deps(
@@ -145,6 +157,10 @@ function deps(
     control?: { controlPresent: boolean; halted: boolean; haltReason: string | null };
     gateThrows?: boolean;
     withDueReaders?: boolean;
+    /** The dialable read fails on these call numbers (1 = the first read). */
+    readThrowsOn?: readonly number[];
+    backlogThrows?: boolean;
+    legacyReadThrows?: boolean;
   } = {},
 ): PhoneDueDeps {
   const control = opts.control ?? { controlPresent: true, halted: false, haltReason: null };
@@ -157,6 +173,7 @@ function deps(
     },
     async listDueEngagements(input) {
       trace.legacyReads += 1;
+      if (opts.legacyReadThrows === true) throw new Error('phone_runtime_due_read_error');
       const scoped = live(input.nowIso)
         .filter((r) => input.onlyEngagementId === undefined || r.e.engagementId === input.onlyEngagementId);
       return scoped.slice(0, input.limit).map((r) => r.e);
@@ -187,6 +204,7 @@ function deps(
     stores: {
       async backlog() {
         trace.backlogReads += 1;
+        if (opts.backlogThrows === true) throw new Error('phone_backlog_error');
         return { status: 'ok', admission: control } as Awaited<ReturnType<PhoneStores['backlog']>>;
       },
     },
@@ -215,6 +233,7 @@ function deps(
       return byId(engagementId)?.cause === 'later' ? iso(3_600) : iso(-60);
     },
     ...(modes === undefined ? {} : { modes }),
+    onFallback: (kind) => { trace.fallbacks.push(kind); },
     ...(withReaders
       ? {
         async dueGate(): Promise<PhoneDueGateAnswer> {
@@ -224,7 +243,11 @@ function deps(
         },
         async listDialableDue(input: Parameters<PhoneRuntimeReader['listDueEngagements']>[0]) {
           trace.dialableReads += 1;
-          const scoped = live(input.nowIso).filter(canDialNow)
+          if ((opts.readThrowsOn ?? []).includes(trace.dialableReads)) {
+            throw new Error('phone_runtime_due_read_error');
+          }
+          const due = live(input.nowIso);
+          const scoped = due.filter((r) => canDialNow(r) && !siblingBlocked(r, due))
             .filter((r) => input.onlyEngagementId === undefined || r.e.engagementId === input.onlyEngagementId);
           return scoped.slice(0, input.limit).map((r) => r.e);
         },
@@ -236,7 +259,7 @@ function deps(
 function trace(): Trace {
   return {
     dialled: [], offered: [], legacyReads: 0, dialableReads: 0, mappingAsks: 0,
-    backlogReads: 0, gateTableReads: 0, dueGateReads: 0,
+    backlogReads: 0, gateTableReads: 0, dueGateReads: 0, fallbacks: [],
   };
 }
 
@@ -486,11 +509,168 @@ describe('gate mode: the same halt decision as the backlog, fail closed', () => 
     }
   });
 
-  it('a gate read that fails is a halt, as an unreadable backlog is', async () => {
+});
+
+describe('fallback: a failing switched-on read is today\'s read for that pass', () => {
+  /** A client whose `rpc` answers what each test needs, for the real 0186 reader. */
+  function client(answer: (name: string) => { data: unknown; error: unknown }) {
+    return { rpc: async (name: string) => answer(name) } as never;
+  }
+
+  async function legacyRun(): Promise<{ result: PhoneDueResult; t: Trace }> {
+    const t = trace();
+    const result = await runPhoneDuePass(deps(mixedWorld(), LEGACY, t), { now: NOW, limit: 10 });
+    return { result, t };
+  }
+
+  it('phone_due_gate throws: the pass reads the backlog and the gate table, and dials what legacy dials', async () => {
+    const legacy = await legacyRun();
     const t = trace();
     const result = await runPhoneDuePass(deps(mixedWorld(), GATE, t, { gateThrows: true }), { now: NOW, limit: 10 });
+    expect(result).toEqual(legacy.result);
+    expect(t.dialled).toEqual(legacy.t.dialled);
+    expect(t.fallbacks).toEqual(['gate']);
+    expect(t.backlogReads).toBe(1);
+    expect(t.gateTableReads).toBe(1);
+  });
+
+  it('phone_due_gate errors or answers something unreadable (the real reader): the same fallback', async () => {
+    const legacy = await legacyRun();
+    const answers: Array<{ data: unknown; error: unknown }> = [
+      { data: null, error: { message: 'function does not exist' } },
+      { data: null, error: null },
+      { data: { status: 'ok' }, error: null },
+      { data: { status: 'ok', admission: {}, test_gate: { id: 'g' } }, error: null },
+      { data: 'garbage', error: null },
+    ];
+    for (const answer of answers) {
+      const reader = createPhoneDueRpcReader(client(() => answer));
+      const t = trace();
+      const d = { ...deps(mixedWorld(), GATE, t), dueGate: (input: { now: Date }) => reader.dueGate(input) };
+      const result = await runPhoneDuePass(d, { now: NOW, limit: 10 });
+      const label = JSON.stringify(answer);
+      expect(result, label).toEqual(legacy.result);
+      expect(t.dialled, label).toEqual(legacy.t.dialled);
+      expect(t.fallbacks, label).toEqual(['gate']);
+    }
+  });
+
+  it('after a gate fallback, a failing backlog read still halts (fail closed, as today)', async () => {
+    const t = trace();
+    const result = await runPhoneDuePass(
+      deps(mixedWorld(), GATE, t, { gateThrows: true, backlogThrows: true }), { now: NOW, limit: 10 },
+    );
     expect(result.status).toBe('halted');
     expect(t.offered).toEqual([]);
-    expect(t.legacyReads + t.dialableReads).toBe(0);
+    expect(t.fallbacks).toEqual(['gate']);
+  });
+
+  it('list_phone_due throws: the pass makes the legacy read (and the mapping prediction) and dials what legacy dials', async () => {
+    const legacy = await legacyRun();
+    const t = trace();
+    const result = await runPhoneDuePass(deps(mixedWorld(), DIALABLE, t, { readThrowsOn: [1] }), { now: NOW, limit: 10 });
+    expect(result).toEqual(legacy.result);
+    expect(t.dialled).toEqual(legacy.t.dialled);
+    expect(t.fallbacks).toEqual(['read']);
+    expect(t.legacyReads).toBe(legacy.t.legacyReads);
+    expect(t.mappingAsks).toBe(legacy.t.mappingAsks);
+  });
+
+  it('list_phone_due errors or answers something that is not a row list (the real reader): the same fallback', async () => {
+    const legacy = await legacyRun();
+    for (const answer of [
+      { data: null, error: { message: 'permission denied' } },
+      { data: null, error: null },
+      { data: { rows: [] }, error: null },
+      { data: 'garbage', error: null },
+    ]) {
+      const reader = createPhoneDueRpcReader(client(() => answer));
+      const t = trace();
+      const d = {
+        ...deps(mixedWorld(), DIALABLE, t),
+        listDialableDue: (input: Parameters<PhoneRuntimeReader['listDueEngagements']>[0]) => reader.listDialableDue(input),
+      };
+      const result = await runPhoneDuePass(d, { now: NOW, limit: 10 });
+      const label = JSON.stringify(answer);
+      expect(result, label).toEqual(legacy.result);
+      expect(t.dialled, label).toEqual(legacy.t.dialled);
+      expect(t.fallbacks, label).toEqual(['read']);
+    }
+  });
+
+  it('a failing widening read falls back too, and the pass still dials what legacy dials', async () => {
+    // Ten rows that admission refuses for a starving reason fill the first
+    // dialable read without spending the budget, so the pass widens once.
+    seq = 0;
+    const world = (): Row[] => [
+      ...Array.from({ length: 10 }, (_, i) => row(`s${i + 1}`, 'ingestion')),
+      row('w1', null), row('w2', null),
+    ];
+    const tl = trace();
+    const l = await runPhoneDuePass(deps(world(), LEGACY, tl), { now: NOW, limit: 10 });
+    const t = trace();
+    const d = await runPhoneDuePass(deps(world(), DIALABLE, t, { readThrowsOn: [2] }), { now: NOW, limit: 10 });
+    expect(t.fallbacks).toEqual(['read']);
+    expect(t.dialled).toEqual(tl.dialled);
+    expect(d.dialing).toBe(l.dialing);
+  });
+
+  it('after a read fallback, a failing legacy read escapes the pass, exactly as it does today', async () => {
+    const t = trace();
+    await expect(runPhoneDuePass(
+      deps(mixedWorld(), DIALABLE, t, { readThrowsOn: [1], legacyReadThrows: true }), { now: NOW, limit: 10 },
+    )).rejects.toThrow('phone_runtime_due_read_error');
+    expect(t.offered).toEqual([]);
+  });
+
+  it('a throwing fallback sink changes nothing', async () => {
+    const legacy = await legacyRun();
+    const t = trace();
+    const d = { ...deps(mixedWorld(), BOTH, t, { gateThrows: true, readThrowsOn: [1] }), onFallback: () => { throw new Error('x'); } };
+    const result = await runPhoneDuePass(d, { now: NOW, limit: 10 });
+    expect(result).toEqual(legacy.result);
+  });
+});
+
+describe('sibling block: a person\'s later engagement waits behind an earlier dropped one, as today', () => {
+  function pair(order: 'AB' | 'BA', cause: Cause): Row[] {
+    seq = 0;
+    const a = row('A', cause, { candidateId: 'c-person' });
+    const b = row('B', null, { candidateId: 'c-person' });
+    const other = row('X', null);
+    // `row` stamps updated_at in creation order, so the array order is the age order.
+    if (order === 'AB') return [a, b, other];
+    const b2 = row('B', null, { candidateId: 'c-person' });
+    const a2 = row('A', cause, { candidateId: 'c-person' });
+    void a; void b;
+    return [b2, a2, other];
+  }
+
+  for (const cause of ['terminal_app', 'budget', 'daily', 'stranded'] as const) {
+    it(`A (${cause}) before B: B is not dialled in either mode`, async () => {
+      for (const modes of [LEGACY, DIALABLE, BOTH]) {
+        const t = trace();
+        await runPhoneDuePass(deps(pair('AB', cause), modes, t), { now: NOW, limit: 10 });
+        expect(t.dialled, `${modes.gate}/${modes.read}`).toEqual(['X']);
+      }
+    });
+
+    it(`B before A (${cause}): B is dialled in both modes`, async () => {
+      for (const modes of [LEGACY, DIALABLE, BOTH]) {
+        const t = trace();
+        await runPhoneDuePass(deps(pair('BA', cause), modes, t), { now: NOW, limit: 10 });
+        expect(t.dialled, `${modes.gate}/${modes.read}`).toEqual(['B', 'X']);
+      }
+    });
+  }
+
+  it('an earlier sibling the legacy pass never claims (a paused mapping, a callback still ahead) does not block', async () => {
+    for (const cause of ['paused', 'later'] as const) {
+      for (const modes of [LEGACY, DIALABLE]) {
+        const t = trace();
+        await runPhoneDuePass(deps(pair('AB', cause), modes, t), { now: NOW, limit: 10 });
+        expect(t.dialled, `${cause} ${modes.read}`).toEqual(['B', 'X']);
+      }
+    }
   });
 });

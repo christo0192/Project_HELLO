@@ -329,7 +329,17 @@ export interface PhoneDueDeps {
   readonly dueGate?: (input: { now: Date }) => Promise<PhoneDueGateAnswer>;
   /** `list_phone_due`: the rows that can dial now (`modes.read = 'dialable'`). */
   readonly listDialableDue?: PhoneRuntimeReader['listDueEngagements'];
+  /**
+   * M045 S5a. Told when a switched-on read failed (an error or an answer that
+   * cannot be read) and the pass fell back to today's reads for this pass:
+   * `gate` for `phone_due_gate`, `read` for `list_phone_due`. Diagnostics
+   * only: a throwing sink changes nothing the pass decides.
+   */
+  readonly onFallback?: (kind: PhoneDueFallbackKind) => void;
 }
+
+/** Which switched-on read failed and was replaced by today's for one pass. */
+export type PhoneDueFallbackKind = 'gate' | 'read';
 
 export interface PhoneDueOptions {
   readonly now: Date;
@@ -514,10 +524,25 @@ export async function runPhoneDuePass(
   let testGate = null as Awaited<ReturnType<NonNullable<PhoneRuntimeReader['activeTestGate']>>>;
   // The three facts the halt decision reads, from whichever read is switched on.
   let admission: Awaited<ReturnType<PhoneStores['backlog']>>['admission'];
+  const fellBack = (kind: PhoneDueFallbackKind): void => {
+    try {
+      deps.onFallback?.(kind);
+    } catch {
+      // Diagnostics must never affect the pass.
+    }
+  };
+  let gateRead = false;
   if (deps.modes?.gate === 'gate' && deps.dueGate !== undefined) {
-    // M045 S5a: ONE read (`phone_due_gate`) for the switch and the gate. The
-    // same fail-closed meaning: a throw, an unreadable answer or a missing
-    // control row is a halt (the parser and the SQL both say so).
+    // M045 S5a: ONE read (`phone_due_gate`) for the switch and the gate. Its
+    // answer carries the same fail-closed meaning (a missing control row is a
+    // halt, and so is any field the parser cannot read as "running").
+    //
+    // ── ITS FAILURE IS NOT A HALT: IT IS TODAY'S READS, FOR THIS PASS ──
+    // An error or an answer that cannot be read (0186 not applied, a stale
+    // schema cache, a grant, a timeout) says nothing about the switch. Halting
+    // on it would stop the lane while `/health` (which reads the backlog) says
+    // it is running, so the pass falls back to today's two reads instead, which
+    // fail closed on their own errors exactly as they always have.
     try {
       const answer = await deps.dueGate({ now: options.now });
       testGate = answer.testGate;
@@ -526,10 +551,12 @@ export async function runPhoneDuePass(
         halted: answer.halted,
         haltReason: answer.haltReason,
       };
+      gateRead = true;
     } catch {
-      return { ...ZERO, status: 'halted' };
+      fellBack('gate');
     }
-  } else {
+  }
+  if (!gateRead) {
     try {
       testGate = deps.reader.activeTestGate
         ? await deps.reader.activeTestGate({ now: options.now })
@@ -562,7 +589,10 @@ export async function runPhoneDuePass(
   // `list_phone_due` returns only rows that can dial now: today's due read
   // minus, evaluated live, the rows admission would refuse for a benign
   // reason about the row and the rows this pass would skip for an appointment
-  // not yet started or a bound session that has ended. A blocked row leaves
+  // not yet started or a bound session that has ended, and (the SQL's
+  // "sibling block") a person's later engagement while an earlier one of theirs
+  // that this pass would claim first is dropped, which keeps today's
+  // `candidate_already_offered` outcome. A blocked row leaves
   // the read while blocked and is back on the first pass after its cause
   // clears; nothing is marked. Same input, same order, same columns, so the
   // queue, the budget, the one widening and every gate below run unchanged,
@@ -570,27 +600,42 @@ export async function runPhoneDuePass(
   //
   // NOT under a test gate: that read is the gate's one engagement, and
   // admission decides it exactly as it always has.
-  const dialableRead = deps.modes?.read === 'dialable'
+  //
+  // ── ITS FAILURE IS TODAY'S READ, FOR THIS PASS ──────────────────────
+  // An error or an answer that cannot be read from `list_phone_due` falls
+  // back to the legacy read for the rest of this pass (the widening and the
+  // paused-mapping prediction included), so the lane dials exactly what it
+  // dials today. Only a failure of the legacy read itself escapes, as today.
+  let dialableRead = deps.modes?.read === 'dialable'
     && deps.listDialableDue !== undefined
     && testGate === null;
-  const listDue = dialableRead
-    ? (deps.listDialableDue as PhoneRuntimeReader['listDueEngagements'])
-    : deps.reader.listDueEngagements.bind(deps.reader);
-  const readDue = (limit: number): Promise<readonly DuePhoneEngagement[]> =>
-    listDue({
-      nowIso: options.now.toISOString(),
-      limit,
-      // The SAME value `dueByClock` uses below. Passed rather than duplicated
-      // so the SQL filter and the JS filter cannot drift apart into a batch
-      // that reads rows it then always rejects.
-      reconnectBackoffSeconds: deps.config.reconnectBackoffSeconds,
-      onlyEngagementId: testGate?.engagementId,
-      // M017. A held `phone_parsing` engagement is dropped by the READ, not by
-      // a check in this loop: the batch is bounded in SQL, so rows filtered
-      // here would keep their slots and starve the lane. Reconnects are never
-      // held — the reader leaves that batch unfiltered.
-      excludePhoneParsing: holdPhoneParsing,
-    });
+  const readInput = (limit: number) => ({
+    nowIso: options.now.toISOString(),
+    limit,
+    // The SAME value `dueByClock` uses below. Passed rather than duplicated
+    // so the SQL filter and the JS filter cannot drift apart into a batch
+    // that reads rows it then always rejects.
+    reconnectBackoffSeconds: deps.config.reconnectBackoffSeconds,
+    onlyEngagementId: testGate?.engagementId,
+    // M017. A held `phone_parsing` engagement is dropped by the READ, not by
+    // a check in this loop: the batch is bounded in SQL, so rows filtered
+    // here would keep their slots and starve the lane. Reconnects are never
+    // held — the reader leaves that batch unfiltered.
+    excludePhoneParsing: holdPhoneParsing,
+  });
+  const readDue = async (limit: number): Promise<readonly DuePhoneEngagement[]> => {
+    if (dialableRead) {
+      try {
+        return await (deps.listDialableDue as PhoneRuntimeReader['listDueEngagements'])(
+          readInput(limit),
+        );
+      } catch {
+        dialableRead = false;
+        fellBack('read');
+      }
+    }
+    return deps.reader.listDueEngagements(readInput(limit));
+  };
 
   // The read the pass has always made, with the same input.
   const due = await readDue(options.limit);

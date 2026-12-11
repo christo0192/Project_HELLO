@@ -222,6 +222,11 @@ export interface PhoneRuntimeSnapshot {
    * runtime always carries it.
    */
   readonly dueStarvation?: PhoneDueStarvationState;
+  /**
+   * M045 S5a. Passes that fell back to today's reads because the switched-on
+   * read failed, by which read. Optional for hand-built snapshots.
+   */
+  readonly dueFallbacks?: { readonly gate: number; readonly read: number };
 }
 
 export interface PhoneRuntimeHandle {
@@ -687,6 +692,47 @@ export function createPhoneRuntime(
       error_category: `gate.${dueModes.gate}:read.${dueModes.read}`,
     });
   }
+  // M045 S5a. Fallbacks to today's reads, counted for the health view and
+  // warned about at most once a minute per read (a fixed code, no ids).
+  const dueFallbacks = { gate: 0, read: 0 };
+  const fallbackWarnedAtMs = { gate: 0, read: 0 };
+  const PHONE_DUE_FALLBACK_WARN_MS = 60_000;
+  const onDueFallback = (kind: 'gate' | 'read'): void => {
+    dueFallbacks[kind] += 1;
+    const nowMs = Date.now();
+    if (fallbackWarnedAtMs[kind] !== 0 && nowMs - fallbackWarnedAtMs[kind] < PHONE_DUE_FALLBACK_WARN_MS) return;
+    fallbackWarnedAtMs[kind] = nowMs;
+    logger.warn('unknown_event', {
+      error_type: kind === 'gate' ? 'phone_due_gate_fallback' : 'phone_due_read_fallback',
+      error_category: 'phone_due_fallback',
+    });
+  };
+  // M045 S5a. In `dialable` mode a due engagement bound to a dead session is
+  // dropped by the read instead of being refused (and logged) every pass, so
+  // its count is read and warned about here: at most once every 10 minutes,
+  // and only when above zero. Numbers only.
+  const PHONE_DUE_STUCK_WARN_MS = 600_000;
+  let stuckCheckedAtMs = 0;
+  const warnStuckSessions = async (): Promise<void> => {
+    if (dueModes.read !== 'dialable') return;
+    const nowMs = Date.now();
+    if (stuckCheckedAtMs !== 0 && nowMs - stuckCheckedAtMs < PHONE_DUE_STUCK_WARN_MS) return;
+    stuckCheckedAtMs = nowMs;
+    try {
+      const stuck = await dueReader.stuckSessions();
+      if (stuck > 0) {
+        // The count rides in the category, clamped to six digits like the
+        // diagnostic summary (the logger's numeric fields are typed for other
+        // meanings, and ten digits in a row read as a number to its filter).
+        logger.warn('unknown_event', {
+          error_type: 'phone_due_stuck_sessions',
+          error_category: `stuck.${Math.min(999_999, Math.trunc(stuck))}`,
+        });
+      }
+    } catch {
+      // Diagnostics must never affect the tick; the next window tries again.
+    }
+  };
 
   const dialJobOutcomes: Record<string, number> = {};
   let lastDue: PhoneDueResult | null = null;
@@ -940,6 +986,7 @@ export function createPhoneRuntime(
             modes: dueModes,
             dueGate: (input) => dueReader.dueGate(input),
             listDialableDue: (input) => dueReader.listDialableDue(input),
+            onFallback: onDueFallback,
             dialer: {
               dial: async (input) => {
                 if (roomClients === null) {
@@ -989,6 +1036,7 @@ export function createPhoneRuntime(
           { now, limit: runtimeConfig.dueLimit },
         );
         lastDue = result;
+        await warnStuckSessions();
         // ── 0114 (C10d): THE STARVATION ALARM ───────────────────────
         // Observed on EVERY completed pass (a throw never reaches here and
         // changes nothing). Lines carry codes from the closed vocabulary and
@@ -1666,6 +1714,7 @@ export function createPhoneRuntime(
       lastPartialFinalized,
       sweepNotOk: { ...sweepNotOk },
       dueStarvation: starvation.state(),
+      dueFallbacks: { gate: dueFallbacks.gate, read: dueFallbacks.read },
     }),
     async tickAll(): Promise<void> {
       await runner.tick();

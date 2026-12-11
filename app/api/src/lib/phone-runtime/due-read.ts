@@ -48,6 +48,11 @@ export interface PhoneDialableDueInput {
 export interface PhoneDueRpcReader {
   dueGate(input: { now: Date }): Promise<PhoneDueGateAnswer>;
   listDialableDue(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
+  /**
+   * `phone_due_stuck_sessions`: due engagements bound to a session that can
+   * never resume, which the dialable read drops. A count only.
+   */
+  stuckSessions(): Promise<number>;
 }
 
 /** The same hard ceiling the table reader applies (`PHONE_RUNTIME_MAX_ROWS`). */
@@ -134,8 +139,20 @@ export function createPhoneDueRpcReader(client: SupabaseClient): PhoneDueRpcRead
       });
       // Sanitized, as the table read is: a PostgREST error can carry values.
       if (error) throw new Error('phone_runtime_due_read_error');
+      // An answer that is not a row list cannot be read: it is an error (the
+      // pass then falls back to the legacy read), never "nothing is due".
+      if (!Array.isArray(data)) throw new Error('phone_runtime_due_read_error');
       // Bounded again in process: the function caps the rows, this caps the trust.
       return projectDueRows(data).slice(0, limit);
+    },
+
+    async stuckSessions(): Promise<number> {
+      const { data, error } = await client.rpc('phone_due_stuck_sessions');
+      if (error) throw new Error('phone_runtime_stuck_sessions_error');
+      if (typeof data !== 'number' || !Number.isInteger(data) || data < 0) {
+        throw new Error('phone_runtime_stuck_sessions_error');
+      }
+      return data;
     },
   };
 }

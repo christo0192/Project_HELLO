@@ -214,6 +214,18 @@ export interface PhoneRuntimeView {
     alarmed: boolean;
     codes: string[];
   };
+  /**
+   * M045 S5a (0186). Passes THIS process ran on today's reads because the
+   * switched-on read failed: `gate` counts `phone_due_gate` failures (the pass
+   * then read `phone_test_gates` and `phone_backlog`), `read` counts
+   * `list_phone_due` failures (the pass then made the legacy due read).
+   * Counts since the process started; present whenever a registered runtime
+   * reports it.
+   */
+  due_fallbacks?: {
+    gate: number;
+    read: number;
+  };
 }
 
 function view(
@@ -316,6 +328,10 @@ export function phoneRuntimeView(now: Date = new Date()): PhoneRuntimeView {
           codes: [...snapshot.dueStarvation.codes],
         },
       }),
+    // M045 S5a. Additive, the same way.
+    ...(snapshot.dueFallbacks === undefined
+      ? {}
+      : { due_fallbacks: { gate: snapshot.dueFallbacks.gate, read: snapshot.dueFallbacks.read } }),
   };
 }
 
