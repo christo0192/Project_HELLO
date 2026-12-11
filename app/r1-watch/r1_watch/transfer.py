@@ -80,7 +80,7 @@ RECALL_MEDIA_CLASSES = frozenset({"recall", "recall_s3", "s3_other"})
 
 def recall_media_class(url: object) -> str:
     """The closed class of a Recall media link's host, exactly as the API's ``r1MeetVideoHostClass``
-    (app/api/src/lib/r1/recording/meet-video-facts.ts). Never raises. https only, no user name or
+    (the API's ``src/lib/r1/recording/meet-video-facts.ts``). Never raises. https only, no user name or
     password, no port but the default; an IP literal is ``other``.
 
     ``recall`` recall.ai or a subdomain; ``recall_s3`` an Amazon S3 host (virtual-hosted or path
