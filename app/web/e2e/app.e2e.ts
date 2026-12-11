@@ -507,11 +507,12 @@ test.describe('key states', () => {
 /**
  * A halt raised while a recruiter is on a page that says calls go out in the
  * window. The read is answered as the failed reads below are, by a route
- * registered after the harness's.
+ * registered after the harness's. The shell reads the switch from
+ * `/api/phone/halt-state` (M045), which answers in the health route's shape.
  */
 test.describe('a calling halt is said outside Mission Control', () => {
   test('on the pages a recruiter works from, with no Halt button there', async ({ app, page }, testInfo) => {
-    await page.route(`${MOCK_API_ORIGIN}/api/phone/health`, (route) =>
+    await page.route(`${MOCK_API_ORIGIN}/api/phone/halt-state`, (route) =>
       route.request().method() === 'GET'
         ? route.fulfill({
             status: 200,

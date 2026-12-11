@@ -9,7 +9,8 @@
  *     Operations
  *   - Role gating: non-admins never see either Mission Control
  *   - API health status display (online / maintenance / offline)
- *   - A calling halt: said to admins and interviewers, never read for a viewer
+ *   - A calling halt: said to admins and interviewers, never read for a viewer;
+ *     read from /api/phone/halt-state, or /api/phone/health on an API without it (M045)
  *   - Auth state: user email + role chip + sign-out
  *   - Mobile drawer: toggle aria-expanded/controls, inert when closed,
  *     backdrop, Escape close + focus return, close on nav, scroll lock
@@ -22,9 +23,10 @@ import { useEffect, useState } from 'react';
 import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Layout, pageTitleFor } from './Layout';
+import { resetPhoneHaltReadForTests } from '../lib/phone-halt-read';
 
 const mockListR1Queue = vi.hoisted(() => vi.fn());
-const { getPhoneHealth } = vi.hoisted(() => ({ getPhoneHealth: vi.fn() }));
+const { getPhoneHealth, getPhoneHaltState } = vi.hoisted(() => ({ getPhoneHealth: vi.fn(), getPhoneHaltState: vi.fn() }));
 
 vi.mock('../api', () => ({
   api: {
@@ -32,6 +34,7 @@ vi.mock('../api', () => ({
       Promise.resolve({ status: 'ok', maintenance: null, updated_at: '2026-01-01T00:00:00.000Z' }),
     listR1Queue: (...args: unknown[]) => mockListR1Queue(...args),
     getPhoneHealth: (...args: unknown[]) => getPhoneHealth(...args),
+    getPhoneHaltState: (...args: unknown[]) => getPhoneHaltState(...args),
   },
   ApiError: class extends Error {
     status: number;
@@ -94,6 +97,11 @@ beforeEach(() => {
   mockListR1Queue.mockResolvedValue({ r1_deployed: false, total: 0, rounds: [] });
   getPhoneHealth.mockReset();
   getPhoneHealth.mockResolvedValue(phoneHealth(false));
+  // M045: an API without `/api/phone/halt-state` (404) unless a test says otherwise, so the suites
+  // below read the switch from `/api/phone/health` as before. Each test starts a fresh session.
+  resetPhoneHaltReadForTests();
+  getPhoneHaltState.mockReset();
+  getPhoneHaltState.mockRejectedValue(Object.assign(new Error('not_found'), { status: 404 }));
 });
 
 describe('a page never outlives its URL', () => {
@@ -656,6 +664,106 @@ describe('Layout: a calling halt', () => {
     const { container } = renderLayout();
     await screen.findByText(PAUSED);
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('Layout: the halt read from /api/phone/halt-state (M045)', () => {
+  const PAUSED = 'Calling halted — operator pause';
+  const haltState = (halted: boolean, haltReason: string | null = null) => ({
+    ok: true,
+    enabled: true,
+    admission: { control_present: true, halted, halt_reason: haltReason },
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Moves the clock past the shortest gap between two automatic reads. */
+  function pastTheGap() {
+    const later = Date.now() + 16_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+  }
+
+  it('reads the light route when the API has it, and never the audited health read', async () => {
+    getPhoneHaltState.mockResolvedValue(haltState(true, 'operator_pause'));
+    renderLayout();
+    expect(await screen.findByText(PAUSED)).toHaveAttribute('role', 'status');
+    expect(getPhoneHaltState).toHaveBeenCalledTimes(1);
+    expect(getPhoneHealth).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same throttle: once per route change past the gap, never in between', async () => {
+    const user = userEvent.setup();
+    getPhoneHaltState.mockResolvedValue(haltState(false));
+    renderLayout('/dashboard');
+    await waitFor(() => expect(getPhoneHaltState).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole('link', { name: /^Candidates$/ }));
+    await waitFor(() => expect(document.title).toBe('Candidates · HELLO'));
+    expect(getPhoneHaltState).toHaveBeenCalledTimes(1);
+    pastTheGap();
+    getPhoneHaltState.mockResolvedValue(haltState(true, 'emergency_stop'));
+    await user.click(screen.getByRole('link', { name: /^Agents$/ }));
+    expect(await screen.findByText('Calling halted — emergency stop')).toBeInTheDocument();
+    expect(getPhoneHaltState).toHaveBeenCalledTimes(2);
+    expect(getPhoneHealth).not.toHaveBeenCalled();
+  });
+
+  it('on a 404 reads the health route instead, and does not try the missing route again this session', async () => {
+    const user = userEvent.setup();
+    getPhoneHealth.mockResolvedValue(phoneHealth(true, 'operator_pause'));
+    renderLayout('/dashboard');
+    expect(await screen.findByText(PAUSED)).toBeInTheDocument();
+    expect(getPhoneHaltState).toHaveBeenCalledTimes(1);
+    expect(getPhoneHealth).toHaveBeenCalledTimes(1);
+    pastTheGap();
+    getPhoneHealth.mockResolvedValue(phoneHealth(false));
+    await user.click(screen.getByRole('link', { name: /^Candidates$/ }));
+    await waitFor(() => expect(screen.queryByText(PAUSED)).not.toBeInTheDocument());
+    expect(getPhoneHealth).toHaveBeenCalledTimes(2);
+    // Remembered: the missing route was asked once, not on every navigation.
+    expect(getPhoneHaltState).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failure that is not a 404 says nothing about the route: no fallback, the line stays, and it is asked again next time', async () => {
+    getPhoneHaltState.mockResolvedValue(haltState(true, 'operator_pause'));
+    renderLayout();
+    await screen.findByText(PAUSED);
+    pastTheGap();
+    getPhoneHaltState.mockRejectedValue(Object.assign(new Error('internal_error'), { status: 500 }));
+    fireEvent.focus(window);
+    await waitFor(() => expect(getPhoneHaltState).toHaveBeenCalledTimes(2));
+    expect(getPhoneHealth).not.toHaveBeenCalled();
+    expect(screen.getByText(PAUSED)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['snake_case', { halted: true, control_present: true, halt_reason: 'legal_hold' }],
+    ['camelCase', { halted: true, controlPresent: true, haltReason: 'legal_hold' }],
+  ])('reads the switch from its three fields at the top level (%s)', async (_shape, answer) => {
+    getPhoneHaltState.mockResolvedValue(answer);
+    renderLayout();
+    expect(await screen.findByText('Calling halted — legal hold')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['screening turned off', { enabled: false, admission: null }],
+    ['a missing control row', { admission: { control_present: false, halted: true, halt_reason: null } }],
+    ['an answer that does not describe the switch', { ok: true }],
+  ])('claims no halt from %s', async (_label, answer) => {
+    getPhoneHaltState.mockResolvedValue(answer);
+    renderLayout();
+    await waitFor(() => expect(getPhoneHaltState).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Online')).toBeInTheDocument();
+    expect(screen.queryByText(/calling/i)).not.toBeInTheDocument();
+  });
+
+  it('asks nothing for a viewer', async () => {
+    setAuth({ role: 'viewer' });
+    renderLayout();
+    expect(await screen.findByText('Online')).toBeInTheDocument();
+    expect(getPhoneHaltState).not.toHaveBeenCalled();
+    expect(getPhoneHealth).not.toHaveBeenCalled();
   });
 });
 

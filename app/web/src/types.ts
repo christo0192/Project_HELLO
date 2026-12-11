@@ -1967,6 +1967,37 @@ export interface AshbyCandidateWorkflowResponse {
   workflow: AshbyCandidateWorkflow | null;
 }
 
+/**
+ * M045 S1w: the part of `GET /api/integrations/ashby/mission-control/health` the Ashby sync
+ * line reads. Counts, codes and instants only. The `reconcileBlocked*`, `reconcileStalled*`
+ * and `reconcileSyncDegraded` fields come with M045 S1 (#554); an older API omits them, and
+ * the line then falls back to `reconcileLastSuccessAt`, `reconcileNoProgressRuns` and the
+ * degrade reasons.
+ */
+export interface AshbyMcHealthResponse {
+  ok: boolean;
+  /** `idle` when no Ashby runtime is enabled: nothing to sync. */
+  status?: 'healthy' | 'degraded' | 'idle';
+  /** Sanitized degrade reasons, e.g. `reconciliation_not_advancing`, `reconciliation_blocked`. */
+  reasons?: string[];
+  /** True when the backlog could not be read: `backlog` is then null. */
+  backlogError?: boolean;
+  backlog?: AshbyMcHealthBacklog | null;
+  thresholds?: { reconcileNoProgressRuns?: number };
+}
+
+export interface AshbyMcHealthBacklog {
+  reconcileNoProgressRuns?: number;
+  reconcileLastSuccessAt?: string | null;
+  reconcileBlockedCode?: string | null;
+  reconcileBlockedSince?: string | null;
+  reconcileNextRetryAt?: string | null;
+  reconcileStalledSince?: string | null;
+  /** `blocked`, `halted` or `not_advancing`, or null. */
+  reconcileStalledReason?: string | null;
+  reconcileSyncDegraded?: boolean;
+}
+
 export interface AshbyMcMappingsResponse {
   ok: boolean;
   mappings: AshbyMcMapping[];
@@ -2469,6 +2500,22 @@ export interface PhoneAdmissionState {
  * surface could not describe the switch: phone screening disabled, or the
  * backlog unreadable.
  */
+/**
+ * M045 S1w: `GET /api/phone/halt-state` (M045 S5a), the halt switch without the backlog
+ * count and without an audit row. An API without the route answers 404, and the shell
+ * reads `/api/phone/health` instead. Read as the health route's `enabled` and `admission`
+ * blocks; `lib/phone-halt-read.ts` also accepts the switch's three fields at the top level.
+ */
+export interface PhoneHaltStateResponse {
+  enabled?: boolean;
+  admission?: PhoneAdmissionState | null;
+  control_present?: boolean;
+  halted?: boolean;
+  halt_reason?: string | null;
+  controlPresent?: boolean;
+  haltReason?: string | null;
+}
+
 export interface PhoneHealthResponse {
   ok: boolean;
   enabled: boolean;
