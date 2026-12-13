@@ -42,11 +42,14 @@ import {
   useState,
 } from 'react';
 import type { AuthError, Session, User } from '@supabase/supabase-js';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { supabase } from './supabase';
 import { api } from '../api';
 import { AUTH_UNAUTHORIZED_EVENT } from './api-client';
 import { sanitizeReturnTo } from './return-to';
 import type { MeResponse } from '../types';
+import { dropQueryCache } from './query/client';
 
 /* ── Types ─────────────────────────────────────────────────────────── */
 
@@ -270,7 +273,18 @@ async function resolveAccess(): Promise<AccessAnswer> {
 
 /* ── Provider ──────────────────────────────────────────────────────── */
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
+export function AuthProvider({
+  children,
+  queryClient,
+}: {
+  children: React.ReactNode;
+  /**
+   * M045 S14: the tab's data cache (lib/query/client.ts), provided to everything below. It is cancelled
+   * and cleared BEFORE sign-out, and whenever the session's user is not the one it was filled for (design
+   * 4f), so nobody ever reads another person's cached answer. Absent (a test, an embedded host): no cache.
+   */
+  queryClient?: QueryClient;
+}) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [aal, setAal] = useState<AAL>(null);
@@ -296,6 +310,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    * recorded against it when /api/me carries no id.
    */
   const sessionUserIdRef = useRef<string | null>(null);
+  /**
+   * M045 S14: the user the data cache holds answers for (undefined until the first session is known).
+   * A different user (or none) drops the cache before anything renders for them.
+   */
+  const cacheUserIdRef = useRef<string | null | undefined>(undefined);
+  const bindCacheUser = useCallback(
+    (userId: string | null) => {
+      if (queryClient && cacheUserIdRef.current !== undefined && cacheUserIdRef.current !== userId) {
+        dropQueryCache(queryClient);
+      }
+      cacheUserIdRef.current = userId;
+    },
+    [queryClient],
+  );
 
   // ADR-0011: single factor. A valid session authenticates; the API enforces
   // the active allowlist entry and role on every request.
@@ -416,6 +444,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSession(currentSession);
     setUser(currentSession?.user ?? null);
     sessionUserIdRef.current = currentSession?.user?.id ?? null;
+    bindCacheUser(sessionUserIdRef.current);
 
     const level = await getAalLevel();
     setAal(level);
@@ -428,7 +457,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setPrincipal(null);
       setMe(null);
     }
-  }, [refreshRole, setPrincipal, setMe]);
+  }, [refreshRole, setPrincipal, setMe, bindCacheUser]);
 
   /* ── Sign in ──────────────────────────────────────────────────── */
   const signIn = useCallback(
@@ -470,6 +499,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /* ── Logout ───────────────────────────────────────────────────── */
   const signOut = useCallback(async () => {
+    // M045 S14: the data cache goes first, before anything else changes: every read in flight is
+    // cancelled and every cached answer forgotten, so nothing of this person's outlives the sign-out.
+    if (queryClient) dropQueryCache(queryClient);
+    cacheUserIdRef.current = null;
+
     // Unsubscribe Realtime subscriptions before clearing session.
     if (subscriptionRef.current) {
       subscriptionRef.current.unsubscribe();
@@ -487,7 +521,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsLoading(false);
 
     await supabase.auth.signOut();
-  }, [setPrincipal, setMe]);
+  }, [setPrincipal, setMe, queryClient]);
 
   /* ── TOTP enrollment ──────────────────────────────────────────── */
   const enrollMfa = useCallback(async () => {
@@ -581,6 +615,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(initialSession?.user ?? null);
       const sessionUserId = initialSession?.user?.id ?? null;
       sessionUserIdRef.current = sessionUserId;
+      bindCacheUser(sessionUserId);
 
       if (initialSession) {
         const level = await getAalLevel();
@@ -602,13 +637,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [applyGatedAnswer]);
+  }, [applyGatedAnswer, bindCacheUser]);
 
   /* ── Listen for auth state changes ────────────────────────────── */
   useEffect(() => {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, currentSession) => {
+      // M045 S14: another user (or none) drops the data cache here, before React renders anything for them.
+      bindCacheUser(currentSession?.user?.id ?? null);
       setSession(currentSession);
       setUser(currentSession?.user ?? null);
       sessionUserIdRef.current = currentSession?.user?.id ?? null;
@@ -670,7 +707,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       subscription.unsubscribe();
     };
-  }, [refreshRole, refreshRoleInBackground, setPrincipal, setMe]);
+  }, [refreshRole, refreshRoleInBackground, setPrincipal, setMe, bindCacheUser]);
 
   /* ── Memoised context value ───────────────────────────────────── */
   const value = useMemo<AuthState>(
@@ -717,7 +754,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {queryClient ? <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> : children}
+    </AuthContext.Provider>
+  );
 }
 
 /* ── Hook ──────────────────────────────────────────────────────────── */
