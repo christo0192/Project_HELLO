@@ -2921,4 +2921,3 @@ class TestR1InworldOnThePinnedPlugin(unittest.TestCase):
         self.assertNotIn("timestamp_type", kwargs)
         self.assertNotIn("temperature", kwargs)
         self.assertLessEqual(set(kwargs), set(inspect.signature(_inworld_tts.TTS.__init__).parameters))
-
