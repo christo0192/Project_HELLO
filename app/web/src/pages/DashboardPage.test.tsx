@@ -11,7 +11,8 @@
  */
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useSearchParams } from 'react-router-dom';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { defaultScheduler, notifyManager } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { DashboardPage } from './DashboardPage';
 import { candidatesHref } from '../components/talent';
@@ -157,6 +158,14 @@ function wrap(ui: ReactNode) {
 function renderDashboard() {
   return render(wrap(<DashboardPage />));
 }
+
+/**
+ * M045 S14: the page reads through the data cache, which tells its watchers on a timer by default; here
+ * on a microtask, when the page's own promise used to land, so every assertion below waits exactly as it
+ * did before the cache.
+ */
+beforeAll(() => notifyManager.setScheduler((callback) => queueMicrotask(callback)));
+afterAll(() => notifyManager.setScheduler(defaultScheduler));
 
 describe('DashboardPage', () => {
   beforeEach(() => {
