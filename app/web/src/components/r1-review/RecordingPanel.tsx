@@ -94,6 +94,8 @@ import { ReviewNotes } from './ReviewNotes';
 import type { NoteCue } from './ReviewNotes';
 import { ReviewTranscript } from './ReviewTranscript';
 import { useRoundNotes } from './useRoundNotes';
+import { r1NoteAdded } from '../../lib/query/r1';
+import { useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
 
 const ARROW_STEP_SEC = 5;
 const SKIP_STEP_SEC = 15;
@@ -589,12 +591,18 @@ export function RecordingPanel({
     [evidence, logged, stagedMarks, moveTo, notes, onSideTab, playRow],
   );
 
+  // M045 S14: a saved note makes this round's held notes and the candidate's notes stale.
+  const cache = useAppQueryClient();
+  const prefix = useQueryPrefix();
   const sendNote = useCallback(
     (text: string, sec: number | null) => {
       const anchor = { round_id: roundId, session_id: attempt.session_id };
-      return api.addNote(candidateId, text, sec === null ? anchor : { ...anchor, media_ms: noteMediaMs(sec) });
+      return api.addNote(candidateId, text, sec === null ? anchor : { ...anchor, media_ms: noteMediaMs(sec) }).then((note) => {
+        r1NoteAdded(cache, prefix, roundId, candidateId);
+        return note;
+      });
     },
-    [attempt.session_id, candidateId, roundId],
+    [attempt.session_id, candidateId, roundId, cache, prefix],
   );
 
   return (
