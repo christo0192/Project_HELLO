@@ -3780,6 +3780,43 @@ the plugin raises as status **500** (retryable), not 402: R1's 402 abort does no
 the socket, the SDK retries, then the 3-failure abort ends the interview. Check the Sarvam credits
 (the Sarvam dashboard) before anything else when TTS fails across sessions.
 
+### Inworld TTS-2 voices (owner decision 2026-12-13, ships dark)
+
+`R1_TTS_PROFILE=inworld` makes R1 (and only R1) speak with Inworld TTS-2 (`inworld-tts-2`,
+`r1_inworld.R1InworldTTS`, plugin livekit-plugins-inworld 1.6.4). Speech recognition stays on
+Sarvam Saaras. Unset, R1 speaks exactly as before (Bulbul v3, `v3duo`). The phone worker never
+reads any of these settings.
+
+* Voices: interviewer `Sarah`, learner `Zoe`; `Zadia` is the third allowed id (one constant
+  block in `r1_tts.py`, `INWORLD_SPEAKERS`). `R1_TTS_INTERVIEWER_VOICE` / `R1_TTS_LEARNER_VOICE`
+  pick another allowed id; anything else keeps the default and logs `<role>_voice_rejected`.
+  All three are female: Dex on this set logs `r1_interviewer_voice_mismatch` `voice_not_male`.
+* Steering: one style tag per role at the start of every Inworld context
+  (`R1_INWORLD_INTERVIEWER_STYLE`, `R1_INWORLD_LEARNER_STYLE`: the words without brackets, ASCII
+  letters, digits and single spaces, at most 160 characters, not the name of a non-verbal sound;
+  `none` sends no tag; anything else keeps the default and logs `<role>_style_rejected`).
+  `R1_INWORLD_DELIVERY_MODE` = `STABLE` | `BALANCED` | `CREATIVE` for both roles (unset:
+  interviewer `STABLE`, learner `BALANCED`; anything else logs `delivery_mode_rejected`).
+* Secret: `INWORLD_API_KEY` on `project-hello-voice` only (a Fly secret, never `fly.toml`). All of
+  these are Fly secrets; the validator refuses them in `[env]`.
+* Logs: `r1_tts_profile` `inworld` with `model` `inworld-tts-2`, two `r1_tts_voice` lines with
+  the voice ids. `r1_tts_profile_fallback` means the Inworld TTS could not be built (no key, the
+  plugin missing): THIS session runs on the v3duo Sarvam voices (`r1_tts_profile` `v3duo`).
+  `r1_tts_first_audio_timeout` means no audio came 7 s after text was sent; the attempt is
+  retried.
+* Errors: Inworld errors inside a stream carry no HTTP status, so the 401/402 abort and the 429
+  counter fire only for handshake and REST errors (a bad key at the handshake is a 401 and ends
+  the interview); a quota error inside a stream falls to the 3-failure abort. REST errors carry
+  the gRPC code (for example 8, resource exhausted) as their status.
+
+**Rollout order.** An image older than this build does not know `inworld`: it maps it to
+`profile_unknown`, the legacy single voice for both roles, and logs `legacy_voice`. So set
+`R1_TTS_PROFILE=inworld` only after the new image is live on every machine, and unset it BEFORE
+any image rollback. Steps: set `INWORLD_API_KEY`, listen to the sample clips
+(`tools/r1_inworld_smoke.py`), then in a zero-live window
+`fly secrets set R1_TTS_PROFILE=inworld -a project-hello-voice`; off again with
+`fly secrets unset R1_TTS_PROFILE -a project-hello-voice`.
+
 ### The interviewer: Lexy (owner 2026-11-27)
 
 The R1 interviewer is **Lexy** (she/her), voiced by `simran_en_conversation` on
