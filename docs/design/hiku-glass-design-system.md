@@ -1,6 +1,6 @@
 # HIKU design system: Logsheet
 
-**Status:** adopted 2026-11-05 for the whole web app (`app/web`), recruiter and candidate-facing. See the decision records: [logsheet-decision-2026-11-05.md](logsheet-decision-2026-11-05.md), and for what colour means, [logsheet-colour-decision-2026-11-06.md](logsheet-colour-decision-2026-11-06.md).
+**Status:** adopted 2026-11-05 for the whole web app (`app/web`), recruiter and candidate-facing. See the decision records: [logsheet-decision-2026-11-05.md](logsheet-decision-2026-11-05.md), and for what colour means, [logsheet-colour-decision-2026-11-06.md](logsheet-colour-decision-2026-11-06.md). The colours are theme Option B since 2026-12-13 ("terracotta leads"): [theme-option-b-decision-2026-12-13.md](theme-option-b-decision-2026-12-13.md). Only the colours changed.
 **Replaces:** the frosted-glass system of 2026-09-05. The file keeps its old name, and `GlassPanel` and the `.glass*` classes keep theirs, so that every page re-skinned without a per-page edit. There is no glass.
 **Gate:** `node scripts/validate-hr-design-system.mjs` in CI, and `app/web/src/__tests__/logsheet-tokens.test.ts`.
 
@@ -19,24 +19,25 @@ The palette is the whole palette. Every semantic name points at one of these, so
 
 | Token | Value | Use |
 |---|---|---|
-| `--desk` | `#e9e7e0` | frame and sidebar: the desk the sheet lies on |
-| `--paper` | `#fbfaf6` | the sheet: every working surface, opaque |
-| `--field` | `#f2f0ea` | a shaded printed field |
-| `--rule` | `#e2dfd7` | printed row rules (decorative) |
-| `--rule-2` | `#cfcbc1` | sheet edge, box edges |
-| `--control` | `#827d74` | control borders, 3:1 on desk, paper and field |
-| `--ink` | `#1b1915` | carbon ink: names, words, figures, the primary fill, focus |
-| `--ink-2` | `#48443d` | graphite: body text |
-| `--ink-3` | `#66615a` | labels, meta, turn numbers |
-| `--voice` | `#a8460c` | the candidate's voice as text |
-| `--voice-mark` | `#cf5a12` | the same hue as a mark: strip segments, swatches |
-| `--wash` | `#fde0c5` | highlighter swipe: words cited as evidence |
-| `--ai` | `#8c877e` | the interviewer's segments on the call strip |
-| `--danger` | `#a01c3c` | faults on our side, and Halt all calling (filled) |
+| `--desk` | `#eceae2` | frame and sidebar: the desk the sheet lies on |
+| `--paper` | `#ffffff` | the sheet: every working surface, opaque |
+| `--field` | `#f3f3ee` | a shaded printed field (the reference canvas) |
+| `--rule` | `#e6e3da` | printed row rules (decorative) |
+| `--rule-2` | `#d6d2c6` | sheet edge, box edges |
+| `--control` | `#8b8a83` | control borders: 3.46 on paper, 3.11 on field, 2.88 on desk |
+| `--ink` | `#1f1e1e` | ink: names, words, figures, pressed and selected fills, focus on the desk |
+| `--ink-2` | `#5c5b57` | body text |
+| `--ink-3` | `#5c5b57` | labels, meta, turn numbers (the reference has one body grey) |
+| `--voice` | `#9c563f` | terracotta as text: the candidate's voice, and accent words (`text-info-text`) |
+| `--voice-mark` | `#d97757` | terracotta as a mark and a fill: strip segments, swatches, the primary button, the current page |
+| `--wash` | `#fbf0dc` | highlighter swipe: words cited as evidence |
+| `--accent-tint` | `#fbefe9` | the terracotta tint: a fault's wash, the text selection |
+| `--ai` | `#8b8a83` | the interviewer's segments on the call strip |
+| `--danger` | `#b23f37` | faults on our side, and Halt all calling (filled) |
 | `--plate` | `#ffffff` | the IK logo's own plate, never inverted |
-| `--go` / `--go-strong` | `#2f7a4f` / `#2a6e47` | the "Resume calling" button and nothing else (owner request, 2026-09-29) |
+| `--go` / `--go-strong` | `#3c7a56` / `#366e4d` | the "Resume calling" button and nothing else (owner request, 2026-09-29) |
 
-**The voice pair** is the only place the orange is declared. The stakeholder's choice of hue changes these two lines. It is never a button, a link, a verdict or a warning.
+**The terracotta pair** is the only place the accent is declared. Since theme Option B (2026-12-13) it is both the candidate's voice and the action colour: `--info` points at `--voice-mark`, so the primary button, a switch that is on, a selected segment, the current page in the sidebar and the focus outline are terracotta. It is never a verdict or a warning.
 
 ### The four status families
 
@@ -44,12 +45,12 @@ Each colour means one thing on every screen (owner's request, 2026-11-06). Colou
 
 | Family | Means | Mark | Light step | Text | Soft wash |
 |---|---|---|---|---|---|
-| `moving` | Underway, the process has it | `--moving` `#2f8bc3` | `--moving-light` `#72baeb` | `--moving-text` `#015e8c`, also the deep mark (`--moving-deep`) | `--moving-soft` `#ddf0fe` |
-| `ready` | A good or ready result | `--ready` `#0a693c` | `--ready-light` `#349d62` | `--ready-text`, the mark itself | `--ready-soft` `#dff3e5` |
-| `unresolved` | Unfinished, or needs a second look | `--unresolved` `#958d0f` | `--unresolved-light` `#b7af47` | `--unresolved-text` `#6b6620` | `--unresolved-soft` `#efeed9` |
-| `closed` | Ended, no judgement implied | `--closed` `#5d408a` | `--closed-light` `#ae96da` | `--closed-text`, the mark itself | `--closed-soft` `#efe9fd` |
+| `moving` | Underway, the process has it | `--moving` `#3266c9` | `--moving-light` `#99b3e4` | `--moving-text` `#3265c7`; the deep mark is its own `--moving-deep` `#204181` | `--moving-soft` `#e6edf9` |
+| `ready` | A good or ready result | `--ready` `#3c7a56` | `--ready-light` `#94b6a2` | `--ready-text` `#3a7553` | `--ready-soft` `#e8efeb` |
+| `unresolved` | Unfinished, or needs a second look | `--unresolved` `#b4761c` | `--unresolved-light` `#d6b482` | `--unresolved-text` `#905e16` | `--unresolved-soft` `#fbf0dc` |
+| `closed` | Ended, no judgement implied | `--closed` `#8b8a83` | `--closed-light` `#d6d2c6` | `--closed-text` `#5c5b57` | `--closed-soft` `#efede6` |
 
-**No text on `--moving` or `--unresolved`:** paper on them is 3.59 and 3.30. Paper may sit on `--moving-text`, `--ready` and `--closed`.
+**No text on `--unresolved` or `--closed`:** paper on them is 3.78 and 3.46. Paper may sit on `--moving`, `--moving-text`, `--moving-deep`, `--ready` and `--ready-text`. Each text shade is the smallest deepening of its mark that reads 4.5:1 on paper, field, desk and every wash it is printed on; the decision record lists them.
 
 `components/design/tones.ts` holds the shared helpers: `figureToneClass` for a figure's text shade, `countTone` for a counted figure, which keeps a zero in ink, `markVar` for a segment's step, `toneMark` for the swatch beside a word that has a badge tone, and `verdictFamily`, `ratingFamily`, `rulerLabelClass`, `FAMILY_CLASSES` and `evidenceNumberClass` for a verdict and a rating. `components/talent/status.ts` holds the status table (`candidateStatusMark`, `candidateStatusTone`) and the Ashby workflow's tones. A state keeps its family on every screen, and `state-word-family.test.ts` fails if a printed word takes a second one.
 
@@ -62,13 +63,13 @@ The old names stay, mapped, so pages re-skin:
 | `--surface` / `--surface-secondary` / `--surface-tertiary` | `--paper` / `--field` / `--desk` |
 | `--ink-secondary` / `--ink-tertiary` / `--ink-muted` | `--ink-2` / `--ink-3` / `--control` |
 | `--line` / `--line-strong` | `--rule` / `--rule-2` |
-| `--info` / `--info-soft` | `--ink` / `--field` |
+| `--info` / `--info-text` / `--info-soft` | `--voice-mark` / `--voice` / `--field` |
 | `--success` / `--success-text` / `--success-soft` | `--ready` / `--ready-text` / `--ready-soft` |
 | `--warning` / `--warning-text` / `--warning-soft` | `--unresolved` / `--unresolved-text` / `--unresolved-soft` |
-| `--error`, `--error-text` / `--error-soft` | `--danger` / `--paper` |
+| `--error`, `--error-text` / `--error-soft` | `--danger` / `--accent-tint` |
 | `--glass-ring` / `--glass-ring-strong` | `--rule` / `--rule-2` |
 
-`--info` stays ink, because it is the primary fill, selection and focus. `info` means the `moving` family only in the tone maps of `StatusBadge`, `BarList` and `MetricStrip`. A notice's `info` is a plain note, not "underway", and stays on the field. Tailwind's colour map names the fault colour `error`, so write `text-error-text` or `bg-error`: `text-danger` compiles to nothing, and the design gate refuses it.
+`--info` is the terracotta accent: the primary fill, a switch that is on, the current page and the focus outline. Words in the accent take `text-info-text` (`--voice`), because terracotta itself is 3.12 on paper; an icon may stay `text-info`. Pressed segments, tabs and other selections stay ink. `info` means the `moving` family only in the tone maps of `StatusBadge`, `BarList` and `MetricStrip`. A notice's `info` is a plain note, not "underway", and stays on the field. Tailwind's colour map names the fault colour `error`, so write `text-error-text` or `bg-error`: `text-danger` compiles to nothing, and the design gate refuses it.
 
 The `--c-*` names in `src/styles/candidate-palette.css` hold no colour of their own. They reach the candidate-facing pages and a scorecard's chips (a skill, a gap, a signal level), which are neither a verdict nor a rating, so they stay on ink and read no family. `/appeal` and `/status`, the two public pages that use the status names, hold them on ink with `.keep-ink`. The stock `emerald` and `amber` scales stay on ink too: colour that means something is written with a family.
 
@@ -76,17 +77,18 @@ The `--c-*` names in `src/styles/candidate-palette.css` hold no colour of their 
 
 | Mark | Means | And nothing else |
 |---|---|---|
-| Orange (`--voice`, `--voice-mark`) | The candidate's voice: strip segments, the speaker label | Never buttons, links, verdicts, warnings or a pipeline stage |
+| Terracotta (`--voice`, `--voice-mark`) | The candidate's voice: strip segments, the speaker label; and, since 2026-12-13, the action colour: the primary button, the current page, focus | Never verdicts, warnings or a pipeline stage |
 | Blue (`moving`) | Underway, the process has it | |
 | Green (`ready`) | A good or ready result | Not the "Resume calling" fill, which is `--go` |
-| Olive (`unresolved`) | Unfinished, or needs a second look | Not a fault known to be ours. It also covers a cycle that can end either way: `screening_abandoned` stays olive even on the reason that says the call was cut off on our side, and its words say which |
-| Purple (`closed`) | Ended, no judgement implied | |
+| Amber (`unresolved`) | Unfinished, or needs a second look | Not a fault known to be ours. It also covers a cycle that can end either way: `screening_abandoned` stays amber even on the reason that says the call was cut off on our side, and its words say which |
+| Grey (`closed`) | Ended, no judgement implied | There is no violet in Option B, so Reject and ended are grey |
 | Highlighter wash (`--wash`) | Words cited as evidence | Never the only marker |
 | Dashed pencil outline | Not firm: Provisional, Insufficient evidence, a week still filling in | |
 | 1px diagonal hatch | The consent gate | |
 | Small ink flag | A reviewer's note on the call strip | Human words, never labelled AI |
-| Crimson (`--danger`) | Faults on our side, plus Halt all calling (filled) | |
-| Ink fill | The one primary action on a screen, plus pressed or selected states | |
+| Red (`--danger`) | Faults on our side, plus Halt all calling (filled) | |
+| Terracotta fill | The one primary action on a screen, a switch that is on, the current page | White text on it is 3.12:1, the owner's one exception (2026-12-13) |
+| Ink fill | Pressed or selected states | |
 
 **A verdict and a rating take a family.** The owner's decision of 2026-11-06, in [logsheet-colour-decision-2026-11-06.md](logsheet-colour-decision-2026-11-06.md).
 
@@ -107,35 +109,36 @@ Computed from the tokens by `logsheet-tokens.test.ts` and the CI gate.
 
 | Foreground | Background | Ratio | Needs | Used for |
 |---|---|---|---|---|
-| ink | paper / field / desk / wash | 16.80 / 15.40 / 14.18 / 13.91 | 4.5 | names, figures, sidebar text, highlighted quotes |
-| ink-2 | paper / field / desk / wash | 9.27 / 8.49 / 7.82 / 7.67 | 4.5 | body text, nav labels |
-| ink-3 | paper / field / desk | 5.87 / 5.38 / 4.96 | 4.5 | labels, meta, nav group labels |
-| voice | paper / field | 5.67 / 5.20 | 4.5 | the candidate's speaker label |
-| paper | ink | 16.80 | 4.5 | the primary button |
-| danger, paper | paper, danger | 7.38 | 4.5 | fault text, Halt all calling |
-| control | paper / field / desk | 3.92 / 3.59 / 3.31 | 3 | control borders, the active nav edge |
-| voice-mark | paper / field | 3.92 / 3.60 | 3 | candidate segments, swatches |
-| ai | paper | 3.42 | 3 | interviewer segments |
-| moving-text | paper / field / desk / moving-soft | 6.74 / 6.18 / 5.69 / 6.03 | 4.5 | a figure or a badge, underway |
-| ready | paper / field / desk / ready-soft | 6.49 / 5.95 / 5.48 / 5.84 | 4.5 | a figure or a badge, good or ready |
-| unresolved-text | paper / field / desk / unresolved-soft | 5.67 / 5.20 / 4.79 / 5.05 | 4.5 | a figure or a badge, needs a second look |
-| closed | paper / field / desk / closed-soft | 7.84 / 7.18 / 6.61 / 6.92 | 4.5 | a figure or a badge, ended |
-| paper | moving-text / ready / closed | 6.74 / 6.49 / 7.84 | 4.5 | paper text on a family's fill |
-| moving, unresolved | paper | 3.59 / 3.30 | 3 | marks, never under text |
-| unresolved | field | 3.02 | 3 | an evidence number's resting edge, on its hover field |
-| ink-2 | ready-soft / unresolved-soft / closed-soft | 8.34 / 8.25 / 8.18 | 4.5 | body text on a verdict's wash |
-| ink-3 | ready-soft / unresolved-soft / closed-soft | 5.29 / 5.23 / 5.18 | 4.5 | the /100 and the ruler's 100 on a verdict's wash |
-| ready | unresolved-soft / closed-soft | 5.78 / 5.73 | 4.5 | the ruler's Select label on another verdict's wash |
-| unresolved-text | ready-soft / closed-soft | 5.10 / 5.00 | 4.5 | the ruler's Borderline label on another verdict's wash |
-| closed | ready-soft / unresolved-soft | 7.05 / 6.98 | 4.5 | the ruler's Reject label on another verdict's wash |
-| paper | unresolved-text | 5.67 | 4.5 | a pressed evidence number |
-| ready-light | paper | 3.27 | 3 | a ruler zone, a stack segment |
+| ink | paper / field / desk / wash | 16.63 / 14.94 / 13.81 / 14.73 | 4.5 | names, figures, sidebar text, highlighted quotes |
+| ink-2 (= ink-3) | paper / field / desk / wash | 6.80 / 6.11 / 5.64 / 6.02 | 4.5 | body text, labels, meta, nav labels |
+| voice | paper / field / desk / wash / accent-tint | 5.50 / 4.94 / 4.57 / 4.87 / 4.88 | 4.5 | the candidate's speaker label, accent words |
+| paper | voice-mark | 3.12 | 4.5 | the primary button and the current page: **the owner's exception**, see below |
+| paper | ink | 16.63 | 4.5 | a pressed or selected fill |
+| danger, paper | paper, danger | 5.74 | 4.5 | fault text, Halt all calling |
+| danger | accent-tint | 5.09 | 4.5 | a fault's words on its wash |
+| paper | go / go-strong | 5.11 / 6.01 | 4.5 | Resume calling, resting and hovered |
+| control | paper / field | 3.46 / 3.11 | 3 | control borders |
+| voice-mark | paper | 3.12 | 3 | candidate segments, swatches, focus outline |
+| ai | paper | 3.46 | 3 | interviewer segments |
+| moving-text | paper / field / desk / moving-soft | 5.49 / 4.94 / 4.56 / 4.67 | 4.5 | a figure or a badge, underway |
+| ready-text | paper / field / desk / ready-soft | 5.46 / 4.90 / 4.53 / 4.67 | 4.5 | a figure or a badge, good or ready |
+| unresolved-text | paper / field / desk / unresolved-soft | 5.53 / 4.97 / 4.59 / 4.90 | 4.5 | a figure or a badge, needs a second look |
+| closed-text | paper / field / desk / closed-soft | 6.80 / 6.11 / 5.64 / 5.80 | 4.5 | a figure or a badge, ended |
+| paper | moving / moving-deep / ready / ready-text | 5.41 / 9.84 / 5.11 / 5.46 | 4.5 | paper text on a family's fill |
+| unresolved, closed | paper | 3.78 / 3.46 | 3 | marks, never under text |
+| ink-2 | ready-soft / unresolved-soft / closed-soft | 5.82 / 6.02 / 5.80 | 4.5 | body text on a verdict's wash |
+| ready-text | unresolved-soft / closed-soft | 4.83 / 4.66 | 4.5 | the ruler's Select label on another verdict's wash |
+| unresolved-text | ready-soft / closed-soft | 4.73 / 4.72 | 4.5 | the ruler's Borderline label on another verdict's wash |
+| closed-text | ready-soft / unresolved-soft | 5.82 / 6.02 | 4.5 | the ruler's Reject label on another verdict's wash |
+| paper | unresolved-text | 5.53 | 4.5 | a pressed evidence number |
 
-Below 3:1 on purpose: voice-mark against ai (told apart by height and speaker labels), wash on paper (every quote is also numbered, ticked and repeated as a button), the two rules on paper or desk (decorative; no state depends on them), the family light steps other than `--ready-light` (every segment in one has a printed, labelled chip with its count), and the olive mark as a dot on its own wash (2.94) or on the desk (2.78), where the printed word beside it carries the status. On a verdict's wash, all three light steps and `--unresolved` itself sit under 3:1: each ruler zone has its printed label under it, and the circle has its word. On a Borderline ruler, `--unresolved` beside `--ready-light` is under the validator's floor (normal-vision 11.0, colour-blind 6.7), and the 2px gap and the labels relieve it. This is the one recorded exception, in the decision record.
+**Under the floor, and accepted (2026-12-13):** paper on the terracotta fill is 3.12, the owner's decision ("White text, as pictured"); `e2e/fixtures/axe.ts` exempts exactly that pair and nothing else. `--control` on the desk is 2.88, the terracotta focus outline on the field 2.80 and on the desk 2.59 (the sidebar's rings stay ink for that reason), and `--ready-light` on paper 2.22. `logsheet-tokens.test.ts` pins each of these, so a new one fails.
 
-`logsheet-tokens.test.ts` ports the dataviz validator's Machado CVD and OKLab calculation, so these fail CI if a token moves: every pair of the four at worst delta E 14.5 colour-blind and 20.0 normal, the 15 floor against `--voice-mark` and `--danger` under full colour vision, the eleven validated keys of the Candidates status bar when every bucket holds someone, and each ramp.
+Below 3:1 on purpose: voice-mark against ai (told apart by height and speaker labels), wash on paper (every quote is also numbered, ticked and repeated as a button), the two rules on paper or desk (decorative; no state depends on them), the family light steps other than `--ready-light` (every segment in one has a printed, labelled chip with its count), and the amber mark as a dot on its own wash (3.35) or on the desk (3.14), where the printed word beside it carries the status. On a verdict's wash, all three light steps and `--unresolved` itself sit under 3:1: each ruler zone has its printed label under it, and the circle has its word. Option B's families are closer than the old ones: ready, unresolved and closed are under the validator's floors pair by pair (worst 7.9 colour-blind, 11.6 normal), and the 2px gaps, the labels and the words relieve them. [theme-option-b-decision-2026-12-13.md](theme-option-b-decision-2026-12-13.md) lists every pair and the validator's own output.
 
-That validation has limits, and the test names each exception so a new one fails. Colour-blind readers cannot tell these apart by colour: green and crimson (`#0a693c`, `#a01c3c`, delta E 2.1), so Completed and Failed look alike on Mission Control's Session status mix, and olive and the voice orange (`#958d0f`, `#cf5a12`, 1.7). The status bar draws no segment for an empty bucket, so any two statuses can touch, including pairs under a floor. [The decision record](logsheet-colour-decision-2026-11-06.md) lists them all. A word carries the status in every case, plus a crimson edge on a fault's badge and a 2px gap and a labelled chip on the bar.
+`logsheet-tokens.test.ts` ports the dataviz validator's Machado CVD and OKLab calculation, so these fail CI if a token moves: the pairs of the four families and how far under the floor each one is, the distance from `--voice-mark` and `--danger`, the neighbours of the Candidates status bar, and each ramp.
+
+That validation has limits, and the test names each exception so a new one fails. Colour-blind readers tell these apart least well by colour: green and red (`#3c7a56`, `#b23f37`, delta E 5.3), so Completed and Failed are close on Mission Control's Session status mix, and amber, grey and the terracotta voice (6.2 and 6.1). The status bar draws no segment for an empty bucket, so any two statuses can touch, including pairs under a floor. [The decision record](logsheet-colour-decision-2026-11-06.md) lists them all. A word carries the status in every case, plus a crimson edge on a fault's badge and a 2px gap and a labelled chip on the bar.
 
 Status is never carried by colour alone: every status has a word, and a fault has a word and an edge.
 
@@ -185,11 +188,11 @@ No label is uppercase, on any surface, including the exported report. The only u
 
 - A 232px sidebar on the desk, sticky on desktop: the IK logo on its own white plate (never inverted), the HIKU wordmark, a scope line, the grouped nav, and the signed-in user with sign-out at the foot.
 - The active nav item is a paper tab with a 3:1 `--control` edge, shown statically.
-- A skip link to `#main-content`. A 2px ink focus ring on every control; a ring on an ink fill takes a paper offset or goes inset, and a scroller leaves it room. A forced-colours rule in `index.css` for every state drawn with a fill or a shadow.
+- A skip link to `#main-content`. A 2px terracotta focus outline on every control (the sidebar's rings stay ink, because terracotta is 2.59 on the desk); a ring on a filled control takes a paper offset or goes inset, and a scroller leaves it room. A forced-colours rule in `index.css` for every state drawn with a fill or a shadow.
 - Under forced colours a selection, including the transcript turn being played, is `Highlight` with `HighlightText` on everything inside it. The option the arrow keys are on is a `Highlight` outline, a filled button keeps an edge through its transparent border, and a data fill (`.data-fill`: bars, meters, legend swatches) is `CanvasText`.
 - A canvas keeps its author colours in every theme, so a chart and its legend key stay on paper (`.chart-paper`, `[data-series-key]`) and the logo stays on its white plate. Without that, a dark contrast theme puts carbon ink on black.
 - The page is keyed on the path, so a read still in flight cannot land on the next record.
-- A calling halt is in the shell for admins and interviewers, the two roles `GET /api/phone/health` answers: "Calling halted — operator pause", in crimson below the nav, or under the top bar on a narrow screen. A viewer's shell asks nothing, so there is no 403 on their routes. The rest of the calling state (window, on a call, queued) still needs a read that is safe for every role.
+- A calling halt is in the shell for admins and interviewers, the two roles `GET /api/phone/health` answers: "Calling halted — operator pause", in red below the nav, or under the top bar on a narrow screen. A viewer's shell asks nothing, so there is no 403 on their routes. The rest of the calling state (window, on a call, queued) still needs a read that is safe for every role.
 
 ## 6. Primitives (`src/components/design`)
 
