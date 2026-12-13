@@ -20,7 +20,7 @@ interface R1BookShellProps {
 
 /**
  * The chrome of the two public booking pages, `/book` and `/book/manage` ("Same Lexy",
- * owner-approved 2026-12-07): dark, Figtree, the orb's own cyan-blue as the one accent.
+ * owner-approved 2026-12-07; light since theme Option B, 2026-12-13): Figtree, terracotta as the one accent.
  *
  * On a laptop, Lexy's panel (the brand, her orb and, on the form, the heading and introduction) is
  * sticky on the left and the page's content is on the right. On a phone the panel is a compact

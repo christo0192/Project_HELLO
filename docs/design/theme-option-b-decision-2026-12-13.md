@@ -197,7 +197,7 @@ The dark "Same Lexy" look became light, with the layout, Figtree, every word and
 | The page (the sheet) | paper `#ffffff`; html and body under a short page too |
 | Fields, chips, the notice box, consent rows | canvas `#f3f3ee`, borders light grey `#8b8a83` (3.46 on paper, 3.11 on the field) |
 | Words | ink; hints and labels body grey |
-| The accent | terracotta: the primary button, the chosen time, the ticked box, the chosen application's radio, the chosen day's edge and underline, focus rings; white words on its fill |
+| The accent | terracotta: the primary button, the chosen time, the ticked box, the chosen application's radio, the chosen day's edge and underline; white words on its fill. Focus rings are ink |
 | Words in the accent | `#9c563f`: the eyebrow, links, the valid-field tick |
 | Chosen day, the booked time card, the manage notice | terracotta tint `#fbefe9` |
 | Problems | red `#b23f37` for the field errors, the error summary's border and links, the "!" badge (white on it); the summary's wash is the terracotta tint; the "time taken" notice is ink on the tint with a red border |
@@ -220,9 +220,9 @@ Text, 4.5:1:
 
 The exception, owner's decision: white on terracotta 3.12, on every filled-accent control above (the axe fixture's rule from part 1 covers them: white on the page's `--info-rgb`).
 
-Non-text, 3:1: terracotta against paper 3.12 (the fills, the chosen day's edge, the phase card's edge, bullets, focus rings on the booking pages, all drawn on paper); light grey field borders 3.46 on paper and 3.11 on the canvas; ink focus rings 13.81 on the desk and 16.63 on paper; the unticked box's body-grey edge 6.11 on the canvas; the valid tick `#9c563f` 4.94 on the canvas.
+Non-text, 3:1: terracotta against paper 3.12 (the fills, the chosen day's edge, the phase card's edge, bullets, all drawn on paper); light grey field borders 3.46 on paper and 3.11 on the canvas; ink focus rings 13.81 on the desk and 16.63 on paper; the unticked box's body-grey edge 6.11 on the canvas; the valid tick `#9c563f` 4.94 on the canvas.
 
-Under 3:1 and so not used: terracotta on the canvas 2.80, on the tint 2.77, on the desk 2.59. That is why the error summary's links ring in ink (they sit on the tint), and why the join and interview pages keep ink rings.
+Under 3:1 and so never the only cue: terracotta on the canvas 2.80, on the tint 2.77, on the desk 2.59. Two marks do sit on the tint, the ticked consent box and the chosen application's radio (2.77 at their edge); the white tick or dot inside them (3.12) and the row's own border against paper (3.12) carry the state. That is why the error summary's links ring in ink (they sit on the tint), and why the join and interview pages keep ink rings.
 
 ### Known differences
 
