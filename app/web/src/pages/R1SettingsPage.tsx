@@ -45,8 +45,13 @@
  *    nothing. The page says so, per target, and shows no combined ceiling.
  *    Mission Control reads the same snapshot, so the two pages agree.
  *  - Every change is audited server-side (DB trigger plus route audit).
+ *  - M045 S14, the browser data cache (lib/query/r1.ts): a revisit paints the settings held from the last
+ *    visit at once, and reads them again only once they are older than 30 seconds. The form is seeded once,
+ *    from the first answer (or a Retry, or its own saves): an answer that lands later never overwrites what
+ *    the admin has typed. It is taken only while no save has started and no confirmation is open, and then
+ *    as a reading is: fields the admin has not touched follow it, fields they edited keep their edit.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
@@ -83,6 +88,9 @@ import {
 import type { R1SettingsDraft, R1SettingsDraftErrors, UsageTone } from '../lib/r1';
 import { integritySectionShown, readIntegrityMode } from '../lib/r1-integrity-rules';
 import type { R1SettingsResponse } from '../lib/r1-types';
+import { FRESH } from '../lib/query/keys';
+import { heldAnswer, r1Keys, r1SettingsSaved, readThroughCache } from '../lib/query/r1';
+import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 
 type Load =
   | { status: 'loading' }
@@ -172,10 +180,15 @@ function sameDraft(a: R1SettingsDraft, b: R1SettingsDraft): boolean {
 
 export function R1SettingsPage() {
   const uid = useId().replace(/:/g, '');
-  const [load, setLoad] = useState<Load>({ status: 'loading' });
-  const [saved, setSaved] = useState<R1SettingsResponse | null>(null);
+  // M045 S14: the settings held from the last visit seed the page at once.
+  const cache = useAppQueryClient();
+  const prefix = useQueryPrefix();
+  const settingsKey = useMemo(() => r1Keys.settings(prefix), [prefix]);
+  const [held] = useState(() => heldAnswer<R1SettingsResponse>(cache, settingsKey) ?? null);
+  const [load, setLoad] = useState<Load>(held ? { status: 'ready' } : { status: 'loading' });
+  const [saved, setSaved] = useState<R1SettingsResponse | null>(held);
   // The latest saved row, for the reading form's async rebase (its closure is stale by then).
-  const savedRef = useRef<R1SettingsResponse | null>(null);
+  const savedRef = useRef<R1SettingsResponse | null>(held);
   // Save order across the three forms that PUT the same row: a logical clock, and when each last landed.
   const saveClockRef = useRef(0);
   const integrityLandedRef = useRef(0);
@@ -184,7 +197,7 @@ export function R1SettingsPage() {
   // R26: the integrity section is drawn when the settings read says the integrity system switch is not
   // off, or when the address asks for it (the only way on an API older than R26).
   const integrityAsked = searchParams.get('integrity') === '1';
-  const [draft, setDraft] = useState<R1SettingsDraft | null>(null);
+  const [draft, setDraft] = useState<R1SettingsDraft | null>(held ? draftFromSettings(held) : null);
   const [errors, setErrors] = useState<R1SettingsDraftErrors>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -196,32 +209,84 @@ export function R1SettingsPage() {
   const [readingError, setReadingError] = useState<string | null>(null);
   const [readingSaving, setReadingSaving] = useState(false);
 
-  const read = useCallback(() => {
-    setLoad({ status: 'loading' });
-    api
-      .getR1Settings()
+  /** A read that seeds the form: the first one with nothing held, and every Retry. */
+  const read = useCallback(
+    (again: boolean) => {
+      setLoad({ status: 'loading' });
+      readThroughCache(cache, settingsKey, () => api.getR1Settings(), FRESH.admin, again)
+        .then((settings) => {
+          setSaved(settings);
+          setDraft(draftFromSettings(settings));
+          setErrors({});
+          setConfirming(null);
+          setLoad({ status: 'ready' });
+        })
+        .catch((e: unknown) => {
+          const forbidden = e instanceof ApiError && e.status === 403;
+          setLoad({
+            status: 'error',
+            forbidden,
+            message: e instanceof ApiError ? e.message : 'R1 settings could not be loaded.',
+          });
+        });
+    },
+    [cache, settingsKey],
+  );
+
+  // What the form shows now, for an answer that lands while the admin may be typing.
+  const draftRef = useRef<R1SettingsDraft | null>(draft);
+  const confirmingRef = useRef<string[] | null>(null);
+  useEffect(() => {
+    draftRef.current = draft;
+    confirmingRef.current = confirming;
+  }, [draft, confirming]);
+
+  // Once per visit (its inputs never change while the page is open).
+  useEffect(() => {
+    if (!held) {
+      read(false);
+      return undefined;
+    }
+    // A held answer is on screen: read behind it only once it is older than FRESH.admin. Its answer never
+    // overwrites what the admin typed (see the header): with a save started or a confirmation open it is not
+    // taken, and otherwise it is rebased like a reading.
+    let live = true;
+    readThroughCache(cache, settingsKey, () => api.getR1Settings(), FRESH.admin, false)
       .then((settings) => {
+        const previous = savedRef.current;
+        if (!live || settings === previous || previous === null) return;
+        if (saveClockRef.current > 0 || confirmingRef.current !== null) return;
+        setDraft((current) => (current ? rebaseDraft(current, previous, settings) : draftFromSettings(settings)));
         setSaved(settings);
-        setDraft(draftFromSettings(settings));
-        setErrors({});
-        setConfirming(null);
-        setLoad({ status: 'ready' });
       })
       .catch((e: unknown) => {
+        if (!live) return;
         const forbidden = e instanceof ApiError && e.status === 403;
+        const untouched = draftRef.current !== null && savedRef.current !== null && sameDraft(draftRef.current, draftFromSettings(savedRef.current));
+        // A refusal always says so; any other failure says so (with Retry) unless the admin is already editing.
+        if (!forbidden && (saveClockRef.current > 0 || !untouched)) return;
         setLoad({
           status: 'error',
           forbidden,
           message: e instanceof ApiError ? e.message : 'R1 settings could not be loaded.',
         });
       });
-  }, []);
-
-  useEffect(read, [read]);
+    return () => {
+      live = false;
+    };
+  }, [cache, settingsKey, held, read]);
 
   useEffect(() => {
     savedRef.current = saved;
   }, [saved]);
+
+  // A save landed (any of the three forms): the held settings follow what the page now shows.
+  const savedLandedRef = useRef(false);
+  useEffect(() => {
+    if (!savedLandedRef.current || !saved) return;
+    savedLandedRef.current = false;
+    r1SettingsSaved(cache, prefix, saved);
+  }, [saved, cache, prefix]);
 
   useEffect(() => {
     if (confirming) confirmRef.current?.focus();
@@ -241,7 +306,7 @@ export function R1SettingsPage() {
         </div>
       );
     }
-    return <ErrorPanel message={load.message} onRetry={read} />;
+    return <ErrorPanel message={load.message} onRetry={() => read(true)} />;
   }
   if (!saved || !draft) return <LoadingPanel label="Loading R1 settings…" />;
 
@@ -285,6 +350,7 @@ export function R1SettingsPage() {
       const next = await api.updateR1Settings(patch);
       const integrityLater = integrityLandedRef.current > started;
       otherLandedRef.current = ++saveClockRef.current;
+      savedLandedRef.current = true;
       // The PUT carries neither the runtime nor the (GET-only) machine count: keep the last known.
       // Integrity checks saved while this was out are newer than this answer's copy: they stay.
       setSaved((current) => ({
@@ -354,6 +420,7 @@ export function R1SettingsPage() {
   function integritySaved(next: R1SettingsResponse, started: number) {
     const othersLater = otherLandedRef.current > started;
     integrityLandedRef.current = ++saveClockRef.current;
+    savedLandedRef.current = true;
     if (othersLater) {
       setSaved((current) => (current ? { ...current, integrity_rules: next.integrity_rules } : current));
       return;
@@ -390,6 +457,7 @@ export function R1SettingsPage() {
       });
       const integrityLater = integrityLandedRef.current > started;
       otherLandedRef.current = ++saveClockRef.current;
+      savedLandedRef.current = true;
       // The saved copy moves to the server's row. The main form keeps the person's own
       // unsaved edits and follows the server on every field they have not touched, so a
       // change another admin made (a pause) is not undone by the next Save.
