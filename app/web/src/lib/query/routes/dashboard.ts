@@ -3,7 +3,8 @@
  * visit that write nothing when read (route-registry.ts `PREFETCHABLE_READS`), each warmed under the
  * page's own key and freshness so the page paints them at once and does not ask again.
  *
- * Never warmed: the server summary (`GET /api/dashboard/summary`, read repair) and the phone schedule
+ * Never warmed: the server summary (`GET /api/dashboard/summary`, read repair), the screening funnel
+ * (`GET /api/funnel/summary`, which may refresh the roll-up's rows first) and the phone schedule
  * (`GET /api/phone/calendar`, audited); the page reads them on the visit itself. What is warmed follows
  * who is asking, as the page does: a viewer makes no work-queue or scoreboard read, and in server-list
  * mode the page reads no whole list and no legacy summary. The mode is read off the sign-in answer
@@ -12,21 +13,13 @@
  */
 import { registerRoutePrefetch } from '../route-registry';
 import type { PrefetchableRead } from '../route-registry';
-import {
-  DEFAULT_FUNNEL_DAYS,
-  candidateListQuery,
-  dashboardIntentsQuery,
-  funnelQuery,
-  funnelWindow,
-  legacySummaryQuery,
-} from '../dashboard';
+import { candidateListQuery, dashboardIntentsQuery, legacySummaryQuery } from '../dashboard';
 import { ashbyJobsQuery, rolesQuery } from '../page-reads';
 
 const READS: readonly PrefetchableRead[] = [
   'GET /api/candidates',
   'GET /api/candidates/summary',
   'GET /api/notifications',
-  'GET /api/funnel/summary',
   'GET /api/roles',
   'GET /api/candidates/ashby-jobs',
 ];
@@ -44,8 +37,6 @@ registerRoutePrefetch('/dashboard', {
     if (me.role !== 'viewer') {
       warm.push(
         client.prefetchQuery(dashboardIntentsQuery(prefix)),
-        // The scoreboard's first read: the default window, no job or role filter.
-        client.prefetchQuery(funnelQuery(prefix, funnelWindow(DEFAULT_FUNNEL_DAYS))),
         client.prefetchQuery(rolesQuery(prefix)),
         client.prefetchQuery(ashbyJobsQuery(prefix)),
       );

@@ -15,7 +15,9 @@
  * a read outside it throws. `NEVER_PREFETCH_READS` names the reads checked and refused: the audited ones
  * (phone calendar and slots, phone health, a candidate's phone cycles, the R1 review, Business impact) and
  * the server list's reads, which may refresh the read model's rows while answering (read repair,
- * lib/candidate-list-read.ts): `/api/candidates/page`, `/facets`, `/review-next`, `/api/dashboard/summary`.
+ * lib/candidate-list-read.ts): `/api/candidates/page`, `/facets`, `/review-next`, `/api/dashboard/summary`;
+ * and the screening funnel (`/api/funnel/summary`), whose handler first brings the roll-up up to date
+ * (`ensureFresh()`, lib/funnel/refresh.ts), writing changed rows, when `FUNNEL_ROLLUP_MODE=diff`.
  * A page that reads one of those keeps today's read-on-visit and adds no refetch on focus.
  *
  * The guard (`intent.ts`) decides WHEN: after 100 ms of hover or focus, at most four at once, none on a
@@ -35,7 +37,6 @@ export const PREFETCHABLE_READS = [
   'GET /api/candidates/ashby-jobs',
   'GET /api/roles',
   'GET /api/notifications',
-  'GET /api/funnel/summary',
 ] as const;
 export type PrefetchableRead = (typeof PREFETCHABLE_READS)[number];
 
@@ -56,12 +57,17 @@ export const AUDITED_READS = [
   'GET /api/integrations/ashby/mission-control/stage-catalog',
 ] as const;
 
-/** Reads that may write rows while answering (the server list's read repair). */
+/**
+ * Reads that may write rows while answering: the server list's read repair, and the funnel's refresh on
+ * view (in `FUNNEL_ROLLUP_MODE=diff`, switched on in production, the handler runs a roll-up refresh pass
+ * that writes the changed rows before it answers).
+ */
 export const WRITE_ON_READ_READS = [
   'GET /api/candidates/page',
   'GET /api/candidates/facets',
   'GET /api/candidates/review-next',
   'GET /api/dashboard/summary',
+  'GET /api/funnel/summary',
 ] as const;
 
 /** Never prefetched, never refetched on focus by the cache: neither list above may meet PREFETCHABLE_READS. */

@@ -11,7 +11,7 @@
  *   GET /api/candidates/summary       no               FRESH.dashboard
  *   GET /api/dashboard/summary        yes (repair)     0
  *   GET /api/notifications            no               FRESH.dashboard
- *   GET /api/funnel/summary           no               FRESH.funnel
+ *   GET /api/funnel/summary           yes (roll-up)    FRESH.funnel (below)
  *   GET /api/roles                    no               FRESH.roles
  *   GET /api/candidates/ashby-jobs    no               FRESH.ashbyJobs
  *   GET /api/phone/calendar           yes (audit)      0
@@ -102,7 +102,16 @@ export function funnelQueryString(params: FunnelParams): string {
   return qs.toString();
 }
 
-/** `GET /api/funnel/summary` (interviewer and above) for one window and filter. */
+/**
+ * `GET /api/funnel/summary` (interviewer and above) for one window and filter. In `FUNNEL_ROLLUP_MODE=diff`
+ * its handler first runs `ensureFresh()` (app/api/src/lib/funnel/refresh.ts), which may write the roll-up's
+ * changed rows, so it is never prefetched (route-registry.ts `WRITE_ON_READ_READS`) and read only by the
+ * scoreboard on the page. It keeps 60 s of freshness, so a revisit inside a minute paints the held answer
+ * and asks nothing. Skipping that visit's pass is harmless: it only brings derived counts up to date (no
+ * audit row, no candidate data), the figures shown are at most 60 s old, the same freshness the server
+ * aims for (`FUNNEL_FRESH_MS`, 60 s: a process that tried a pass in the last minute skips it too), and
+ * the roll-up's own timer loop keeps refreshing it whoever looks.
+ */
 export function funnelQuery(prefix: QueryPrefix, params: FunnelParams) {
   return queryOptions({
     queryKey: queryKeys.funnel(prefix, funnelQueryString(params)),

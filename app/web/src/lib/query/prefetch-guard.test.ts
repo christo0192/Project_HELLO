@@ -17,7 +17,15 @@ import {
   runBoundedPrefetch,
   usePrefetchIntent,
 } from './intent';
-import { AUDITED_READS, NEVER_PREFETCH_READS, PREFETCHABLE_READS, prefetchRoute, registerRoutePrefetch, routePrefetchFor } from './route-registry';
+import {
+  AUDITED_READS,
+  NEVER_PREFETCH_READS,
+  PREFETCHABLE_READS,
+  WRITE_ON_READ_READS,
+  prefetchRoute,
+  registerRoutePrefetch,
+  routePrefetchFor,
+} from './route-registry';
 import { createAppQueryClient } from './client';
 import { queryPrefix } from './keys';
 
@@ -162,8 +170,13 @@ const HANDLERS: Record<(typeof PREFETCHABLE_READS)[number], { file: string; regi
   'GET /api/candidates/ashby-jobs': { file: 'candidates.ts', registration: /candidatesRouter\.get\('\/ashby-jobs',/ },
   'GET /api/roles': { file: 'roles.ts', registration: /rolesRouter\.get\('\/',/ },
   'GET /api/notifications': { file: 'notifications.ts', registration: /notificationsRouter\.get\('\/',/ },
-  'GET /api/funnel/summary': { file: 'funnel.ts', registration: /funnelRouter\.get\(/ },
 };
+
+/**
+ * A write the handler makes through a helper: an RPC (every refresh is one), or a refresh on view (the
+ * funnel's `getFunnelRefresher().ensureFresh()`, which runs a pass that writes changed roll-up rows).
+ */
+const REFRESH_ON_READ = /\.rpc\s*\(|\bensureFresh\s*\(|\brunPass\s*\(|Refresher\s*\(/;
 
 /** A route registration line (any router, any method), to find where one handler ends. */
 const REGISTRATION = /^\s*\w*[Rr]outer\.(?:get|post|put|patch|delete|use)\(/gm;
@@ -188,6 +201,7 @@ describe('every prefetchable read writes nothing when read (design 3m)', () => {
     expect(handler.length).toBeGreaterThan(40);
     expect(handler).not.toMatch(/recordAudit\s*\(|audit_events|auditAccessDenied\s*\(/);
     expect(handler).not.toMatch(/\.(insert|upsert|update|delete)\s*\(/);
+    expect(handler).not.toMatch(REFRESH_ON_READ);
   });
 
   it('the scan finds the audit in a read that has one (negative control)', () => {
@@ -209,6 +223,17 @@ describe('every prefetchable read writes nothing when read (design 3m)', () => {
     expect(AUDITED_READS as readonly string[]).toContain(read);
     expect(PREFETCHABLE_READS as readonly string[]).not.toContain(read);
     expect(handlerSource(file, registration)).toMatch(/recordAudit\s*\(/);
+  });
+
+  it('the funnel summary is refused: its handler refreshes the roll-up (writes rows) before it answers', () => {
+    const funnel = handlerSource('funnel.ts', /funnelRouter\.get\(\s*'\/summary',/);
+    // Negative control for REFRESH_ON_READ: the scan sees this handler's refresh on view.
+    expect(funnel).toMatch(/\bensureFresh\s*\(/);
+    expect(funnel).toMatch(REFRESH_ON_READ);
+    expect(WRITE_ON_READ_READS as readonly string[]).toContain('GET /api/funnel/summary');
+    expect(PREFETCHABLE_READS as readonly string[]).not.toContain('GET /api/funnel/summary');
+    const refresher = readFileSync(resolve(process.cwd(), '../api/src/lib/funnel/refresh.ts'), 'utf8');
+    expect(refresher).toMatch(/refresh_funnel_rollup_diff/);
   });
 
   it('the server list reads are refused because they may refresh rows while answering', () => {

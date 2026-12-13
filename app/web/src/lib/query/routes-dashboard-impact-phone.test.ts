@@ -67,21 +67,22 @@ describe('every route registers its own lazy chunk', () => {
 });
 
 describe('the Dashboard', () => {
-  it('warms an admin’s first reads under the page’s own keys, and never the phone schedule', async () => {
+  it('warms an admin’s first reads under the page’s own keys, and never the phone schedule or the funnel', async () => {
     const prefix = await warm('/dashboard', ADMIN);
     for (const key of [
       queryKeys.candidateList(prefix, null),
       queryKeys.dashboardSummary(prefix, 'legacy'),
       queryKeys.dashboardIntents(prefix),
-      queryKeys.funnel(prefix, funnelQueryString(funnelWindow(30))),
       queryKeys.roles(prefix),
       queryKeys.ashbyJobs(prefix),
     ]) {
       expect(client.getQueryState(key)?.status, JSON.stringify(key)).toBe('success');
     }
     expect(api.getPhoneCalendar).not.toHaveBeenCalled();
-    // The scoreboard's first read: the default 30 days, no filter.
-    expect(api.getScreeningFunnel).toHaveBeenCalledWith(funnelWindow(30));
+    // The funnel may refresh the roll-up's rows while answering (WRITE_ON_READ_READS): never warmed.
+    expect(api.getScreeningFunnel).not.toHaveBeenCalled();
+    expect(client.getQueryState(queryKeys.funnel(prefix, funnelQueryString(funnelWindow(30))))).toBeUndefined();
+    expect(routePrefetchFor('/dashboard')?.reads).not.toContain('GET /api/funnel/summary');
   });
 
   it('warms no whole list and no legacy summary in server-list mode (its summary is never warmed)', async () => {
@@ -104,7 +105,7 @@ describe('the Dashboard', () => {
     await warm('/dashboard', ADMIN);
     await warm('/dashboard', ADMIN);
     expect(api.listCandidates).toHaveBeenCalledTimes(1);
-    expect(api.getScreeningFunnel).toHaveBeenCalledTimes(1);
+    expect(api.listNotificationIntents).toHaveBeenCalledTimes(1);
   });
 
   it('warms nothing without a sign-in answer, or for a shared viewer', async () => {
