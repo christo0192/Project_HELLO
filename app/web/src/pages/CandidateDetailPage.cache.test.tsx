@@ -158,17 +158,29 @@ describe('the candidate page and the data cache', () => {
     expect(mockApi.addNote).toHaveBeenCalledWith('candidate-1', 'Called back');
   });
 
+  // What GET /api/candidates/:id answers someone who lost access: 404 for an interviewer the candidate is
+  // no longer scoped to (owner or role change), 403 or 401 from the sign-in checks (a revoked shared link,
+  // a removed allowlist entry).
   it.each([
     ['refused (403)', new ApiError('access_denied', 403)],
     ['not found (404)', new ApiError('Candidate not found', 404)],
-  ])('a record read %s behind a held record shows the error state, never the old record', async (_what, failure) => {
-    renderPage();
+    ['signed out (401)', new ApiError('unauthorized', 401)],
+  ])('a record read %s behind a held record shows the error state, and the record is forgotten', async (_what, failure) => {
+    const first = renderPage();
     await screen.findByRole('heading', { level: 1, name: NAME });
     mockApi.getCandidate.mockRejectedValue(failure);
     await act(async () => {
-      await client.invalidateQueries({ queryKey: RECORD_KEY(), exact: true });
+      await client.invalidateQueries({ queryKey: RECORD_KEY(), exact: true }).catch(() => undefined);
     });
     expect(await screen.findByText(failure.message)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1, name: NAME })).toBeNull();
+    // Still watched: held (removing it now would make the page ask again at once).
+    first.unmount();
+    expect(client.getQueryState(RECORD_KEY())).toBeUndefined();
+    // The next visit paints nothing held: it opens on the loading state and reads again.
+    mockApi.getCandidate.mockReturnValue(new Promise(() => undefined));
+    renderPage();
+    expect(screen.getByText('Loading candidate…')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1, name: NAME })).toBeNull();
   });
 
