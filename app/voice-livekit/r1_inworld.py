@@ -72,9 +72,17 @@ from r1_tts import INTERVIEWER, R1VoiceSet, current_voice
 # this (the style tag included), cutting at a space.
 MAX_TOKEN_CHARS = 900
 # No audio this long after the first text was sent: the attempt is given up and retried.  The
-# server's own buffering is bounded by maxBufferDelayMs (3000 ms in the plugin) plus a model
-# first byte of about 100-300 ms, so 7 s is well past a healthy start.
+# plugin always sends ``autoMode: true``, whose default strategy schedules each segment as it
+# arrives (the buffer-delay field is ignored in auto mode), and the model's first byte is about
+# 100-300 ms, so 7 s is well past a healthy start.  The clock starts only when the first tagged
+# token is handed to the plugin's send task, which is after its socket context was acquired.
 FIRST_AUDIO_TIMEOUT_SEC = 7.0
+# R1 leaves the session's TTS options at the SDK default (3 retries, 2 s apart).  With the
+# watchdog that is four silent 7 s attempts, about 32 s, before R1's failure count moves; one
+# quick retry bounds a silent start at about 15 s.  Used only when the caller passed the SDK
+# default: options a caller chose are kept.
+STREAM_MAX_RETRY = 1
+STREAM_RETRY_INTERVAL_SEC = 0.5
 EVENT_FIRST_AUDIO_TIMEOUT = "first_audio_timeout"
 
 _DELETED = str.maketrans("", "", "[]<>*")
@@ -304,6 +312,7 @@ def _classes() -> tuple[type, type]:
     from livekit.agents import (
         DEFAULT_API_CONNECT_OPTIONS,
         APIConnectionError,
+        APIConnectOptions,
         APIError,
         APIStatusError,
         APITimeoutError,
@@ -420,6 +429,12 @@ def _classes() -> tuple[type, type]:
 
         def stream(self, *, conn_options: Any = DEFAULT_API_CONNECT_OPTIONS) -> Any:
             settings = self._r1_settings()
+            if conn_options == DEFAULT_API_CONNECT_OPTIONS:
+                conn_options = APIConnectOptions(
+                    max_retry=STREAM_MAX_RETRY,
+                    retry_interval=STREAM_RETRY_INTERVAL_SEC,
+                    timeout=DEFAULT_API_CONNECT_OPTIONS.timeout,
+                )
             stream = R1InworldStream(tts=self, conn_options=conn_options)
             self._streams.add(stream)  # what the plugin's stream() does (aclose closes it)
             # The stream's own copy of the options: the instance's are never touched.

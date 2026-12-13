@@ -38,7 +38,7 @@ from r1_inworld import (
 try:
     import aiohttp
     from livekit.agents import APIConnectOptions, APIConnectionError, APIError, APIStatusError
-    from livekit.agents import APITimeoutError
+    from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APITimeoutError
     from livekit.agents.tokenize import basic as basic_tokenize
     from livekit.plugins import inworld
     from livekit.plugins import sarvam
@@ -48,6 +48,7 @@ try:
 except ImportError:  # bare CI
     inworld = sarvam = aiohttp = basic_tokenize = None
     APIConnectOptions = APIConnectionError = APIError = APIStatusError = APITimeoutError = None
+    DEFAULT_API_CONNECT_OPTIONS = None
 
 VOICE_ENV = (
     "R1_INTERVIEWER_DEX",
@@ -696,6 +697,28 @@ class TestStreams(_SdkCase):
         ctx = self.connection.contexts[ctx_id]
         self.assertEqual((ctx.voice, ctx.delivery_mode), ("Sarah", "STABLE"))
         self.assertTrue(self.connection.sent[ctx_id][0].startswith(INTERVIEWER_TAG + " Thank"))
+
+    async def test_the_sdk_default_retries_are_shortened_and_chosen_options_are_kept(self) -> None:
+        # R1 leaves the session's TTS options at the SDK default (3 retries, 2 s apart): with the
+        # 7 s watchdog that is about 32 s of silence before the failure count moves.
+        self.build()
+        default = self.tts.stream()
+        self.streams.append(default)
+        self.assertEqual(
+            (default._conn_options.max_retry, default._conn_options.retry_interval,
+             default._conn_options.timeout),
+            (r1_inworld.STREAM_MAX_RETRY, r1_inworld.STREAM_RETRY_INTERVAL_SEC,
+             DEFAULT_API_CONNECT_OPTIONS.timeout),
+        )
+        self.assertEqual((r1_inworld.STREAM_MAX_RETRY, r1_inworld.STREAM_RETRY_INTERVAL_SEC),
+                         (1, 0.5))
+        chosen = APIConnectOptions(max_retry=2, retry_interval=0.25, timeout=4.0)
+        kept = self.tts.stream(conn_options=chosen)
+        self.streams.append(kept)
+        self.assertIs(kept._conn_options, chosen)
+        # The SDK's shared default object is never changed.
+        self.assertEqual((DEFAULT_API_CONNECT_OPTIONS.max_retry,
+                          DEFAULT_API_CONNECT_OPTIONS.retry_interval), (3, 2.0))
 
     async def test_two_speeches_in_flight_never_cross_voices_or_tags(self) -> None:
         self.build()
