@@ -1200,4 +1200,43 @@ describe('through the data cache (M045 S14)', () => {
     expect(screen.getByRole('button', { name: 'Load more' })).toBeInTheDocument();
     client.clear();
   });
+
+  it('Reset filters inside the fresh window reads the opening filters again: one request, the list cleared while it is read', async () => {
+    const client = createAppQueryClient();
+    const user = userEvent.setup();
+    open('', client);
+    await table();
+    await pickOption(user, /^Status/, 'Not completed or failed');
+    await waitFor(() => expect(asked()).toBe(2));
+    await table();
+    const release = deferred<R1MeetBookingsBody>();
+    mockApi.listR1MeetBookings.mockReturnValueOnce(release.promise);
+    await user.click(screen.getByRole('button', { name: 'Reset filters' }));
+    await waitFor(() => expect(asked()).toBe(3));
+    expect(lastAsked()).toEqual({ status: null, from: TODAY_STARTS, to: null, cursor: null });
+    // The held opening page is not painted: the list clears while it is read, as before the cache.
+    expect(screen.queryByRole('table', { name: 'Meet bookings' })).toBeNull();
+    await act(async () => {
+      release.resolve(body());
+    });
+    await table();
+    await settle();
+    expect(asked()).toBe(3);
+    client.clear();
+  });
+
+  it('a change of filter back to filters read a moment ago still shows their held page with no request', async () => {
+    const client = createAppQueryClient();
+    const user = userEvent.setup();
+    open('', client);
+    await table();
+    await pickOption(user, /^Status/, 'Not completed or failed');
+    await waitFor(() => expect(asked()).toBe(2));
+    await table();
+    await pickOption(user, /^Status/, 'Any status');
+    expect(await table()).toBeInTheDocument();
+    await settle();
+    expect(asked()).toBe(2);
+    client.clear();
+  });
 });
