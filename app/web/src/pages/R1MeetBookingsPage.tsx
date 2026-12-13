@@ -236,12 +236,20 @@ export function R1MeetBookingsPage() {
       else params.set(name, value);
     });
 
-  const resetFilters = () =>
+  /**
+   * Reset is an explicit ask, and before the cache it always read: the opening filters' held first page is
+   * forgotten first, so the list clears and that page is read again (one request), as it was then. A change
+   * of filter back to filters read a moment ago still shows their fresh held page, with no request.
+   */
+  const resetFilters = () => {
+    const opening = meetFiltersFrom(new URLSearchParams(), istToday());
+    forgetAnswer(cache, r1Keys.meetBookings(prefix, meetBookingsQuery({ status: opening.status, from: opening.from, to: opening.to })));
     changeAddress((params) => {
       params.delete('status');
       params.delete('from');
       params.delete('to');
     });
+  };
 
   /** Out of a refused read. A reset that changes what is asked reads by itself, and one that does not reads here. */
   const resetAndRead = () => {

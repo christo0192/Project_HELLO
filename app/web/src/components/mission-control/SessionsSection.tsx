@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
 import { areaKeys } from '../../lib/query/keys';
+import { sessionKeys } from '../../lib/query/sessions';
 import {
   ADMIN_READS,
   adminReadRoots,
@@ -129,13 +130,15 @@ export function SessionsSection() {
   }, [admin, read]);
 
   /**
-   * After an override: every sessions view (every filter, the Overview's) is stale, and so is whatever
+   * After an override: every sessions view (every filter, the Overview's) is stale, and so is that
+   * session's own record (the Session detail page's read, whose status the override changed) and whatever
    * shows that session's candidate (its record, the lists, the Dashboard, R1), which this view knows
    * only by an opaque id. Then re-read, as today.
    */
-  const reloadAfterOverride = useCallback(() => {
+  const reloadAfterOverride = useCallback((sessionId: string) => {
     void invalidateKeys(admin, [
       ...adminReadRoots(admin, ADMIN_READS.sessions),
+      sessionKeys.session(admin.prefix, sessionId),
       everyCandidateRoot(admin),
       areaKeys.candidates(admin.prefix),
       areaKeys.dashboard(admin.prefix),
@@ -178,7 +181,7 @@ export function SessionsSection() {
         tone: 'ok',
       });
       setReason('');
-      reloadAfterOverride();
+      reloadAfterOverride(selected.id);
     } catch (e) {
       setMessage({
         text: stableMutationMessage(
@@ -187,7 +190,7 @@ export function SessionsSection() {
         ),
         tone: 'error',
       });
-      reloadAfterOverride();
+      reloadAfterOverride(selected.id);
     }
   }
 

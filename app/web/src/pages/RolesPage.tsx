@@ -307,7 +307,10 @@ function parseStatusFilter(raw: string | null): StatusFilter {
 export function RolesPage() {
   /**
    * M045 S14: the list comes through the data cache (lib/query/roles.ts), under the key the Dashboard and
-   * Candidates pages share. A revisit inside five minutes shows the held list at once with no request.
+   * Candidates pages share. A revisit shows the held list at once and reads it again behind it (every
+   * visit: the edit form is seeded from the row's agent, so a row's Edit pressed once that read has landed
+   * opens this visit's answer; one pressed while it is still on its way opens the held agent on screen, and
+   * the answer that lands then updates the rows, never the open form).
    * `load` and `readRoles` keep their meaning: `load` forgets the list (Loading shows) and reads it
    * again, `readRoles` reads it again and leaves what is on screen until the answer lands. A read's
    * failure is not shown while the next read of it is running, as `readRoles` cleared it before.

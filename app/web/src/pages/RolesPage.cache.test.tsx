@@ -1,7 +1,8 @@
 /**
  * M045 S14 (builder D): the Agents page on the browser data cache.
  *
- *   - the roles list: one read per fresh window (a revisit and a refocus read nothing), the raw answer
+ *   - the roles list: painted at once and read again on every visit (pull request 580 review S5; only a
+ *     list read in the hover read window just before is not), a refocus reads nothing, the raw answer
  *     under the shared key, a failed read read again on the next visit;
  *   - the editors: a refetch, a reset or an invalidation of the list never touches what was typed,
  *     moved or changed and not saved (agent form, question order, scorecard weights);
@@ -21,8 +22,9 @@ import { mockRole } from '../test/helpers';
 import { ApiError } from '../api';
 import { createAppQueryClient } from '../lib/query/client';
 import { FRESH, queryKeys, queryPrefix } from '../lib/query/keys';
-import { candidateRecordsRoot, roleQuestionPartsKey } from '../lib/query/roles';
+import { candidateRecordsRoot, roleQuestionPartsKey, ROLES_PAGE_JOIN_MS, rolesListOptions } from '../lib/query/roles';
 import { routePrefetchFor } from '../lib/query/route-registry';
+import { sessionKeys } from '../lib/query/sessions';
 import '../lib/query/routes/roles';
 
 vi.mock('../lib/auth', () => ({
@@ -131,7 +133,7 @@ describe('the roles list', () => {
     expect(client.getQueryData(ROLES_KEY)).toBe(answer);
   });
 
-  it('a revisit inside five minutes shows the held list at once and reads nothing', async () => {
+  it('a revisit straight after the last read (the hover read window) shows the held list at once and reads nothing', async () => {
     const first = renderPage();
     await screen.findByRole('heading', { name: mockRole.title });
     first.unmount();
@@ -153,6 +155,67 @@ describe('the roles list', () => {
     expect(screen.getByRole('heading', { name: mockRole.title })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Renamed agent' })).toBeInTheDocument();
     expect(mockApi.listRoles).toHaveBeenCalledTimes(2);
+  });
+
+  /** Make the held list older than the hover read window, yet well inside its five fresh minutes. */
+  function ageHeldList() {
+    const query = client.getQueryCache().find({ queryKey: ROLES_KEY, exact: true });
+    query?.setState({ ...query.state, dataUpdatedAt: Date.now() - ROLES_PAGE_JOIN_MS - 1 });
+  }
+
+  // Pull request 580 review S5: the edit form is seeded from the list, so the page reads it on every visit.
+  it('a revisit inside five minutes paints the held list at once and still reads it again', async () => {
+    mockApi.listRoles.mockResolvedValueOnce([mockRole]).mockResolvedValueOnce([{ ...mockRole, title: 'Renamed agent' }]);
+    const first = renderPage();
+    await screen.findByRole('heading', { name: mockRole.title });
+    first.unmount();
+    ageHeldList();
+    renderPage();
+    expect(screen.getByRole('heading', { name: mockRole.title })).toBeInTheDocument();
+    expect(screen.queryByText('Loading agents…')).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Renamed agent' })).toBeInTheDocument();
+    expect(mockApi.listRoles).toHaveBeenCalledTimes(2);
+  });
+
+  it('Edit pressed once this visit’s read has landed opens this visit’s answer', async () => {
+    mockApi.listRoles.mockResolvedValueOnce([mockRole]).mockResolvedValueOnce([{ ...mockRole, title: 'Renamed agent' }]);
+    const first = renderPage();
+    await screen.findByRole('heading', { name: mockRole.title });
+    first.unmount();
+    ageHeldList();
+    renderPage();
+    await screen.findByRole('heading', { name: 'Renamed agent' });
+    expect(await openEdit()).toHaveValue('Renamed agent');
+  });
+
+  it('Edit pressed while that read is on its way opens the held agent at once, and the answer never resets the form', async () => {
+    let landList: (value: unknown) => void = () => {};
+    mockApi.listRoles.mockResolvedValueOnce([mockRole]).mockReturnValueOnce(new Promise((resolve) => { landList = resolve; }));
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole('heading', { name: mockRole.title });
+    first.unmount();
+    ageHeldList();
+    renderPage();
+    const jobRole = await openEdit(user);
+    // Not blocked: the held agent on screen, at once.
+    expect(jobRole).toHaveValue(mockRole.title);
+    await user.type(jobRole, ' (typed)');
+    await act(async () => landList([{ ...mockRole, title: 'Renamed agent' }]));
+    // The rows follow the answer; the open form keeps what it opened with and what was typed.
+    expect(await screen.findByRole('heading', { name: 'Renamed agent' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Job role')).toHaveValue(`${mockRole.title} (typed)`);
+    expect(mockApi.listRoles).toHaveBeenCalledTimes(2);
+  });
+
+  it('other pages keep the five-minute freshness of the shared list', async () => {
+    const first = renderPage();
+    await screen.findByRole('heading', { name: mockRole.title });
+    first.unmount();
+    ageHeldList();
+    // What a filter or picker on another page (and the sidebar hover) reads with: the held list is fresh.
+    await client.prefetchQuery(rolesListOptions(PREFIX));
+    expect(mockApi.listRoles).toHaveBeenCalledTimes(1);
   });
 
   it('a tab refocus reads nothing', async () => {
@@ -363,6 +426,57 @@ describe('every write', () => {
     } finally {
       confirm.mockRestore();
     }
+  });
+
+  // Pull request 580 review S8: Session detail's role title is held under the roles key, per role.
+  describe('a role write marks every read under the roles key stale, with no extra read', () => {
+    const ONE_ROLE_KEY = sessionKeys.role(PREFIX, mockRole.id);
+    beforeEach(() => {
+      client.setQueryData(ONE_ROLE_KEY, mockRole);
+    });
+
+    async function expectOneListReadAndRoleStale() {
+      await waitFor(() => expect(mockApi.listRoles).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(mockApi.listRoles).toHaveBeenCalledTimes(2);
+      expect(isInvalidated(ONE_ROLE_KEY)).toBe(true);
+    }
+
+    it('a save', async () => {
+      mockApi.updateRole.mockResolvedValue(mockRole);
+      const user = userEvent.setup();
+      renderPage();
+      await openEdit(user);
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      await expectOneListReadAndRoleStale();
+    });
+
+    it.each([
+      ['delete', () => mockApi.deleteRole.mockResolvedValue({ outcome: 'deleted' }), `Delete agent ${mockRole.title}`],
+      ['archive', () => mockApi.archiveRole.mockResolvedValue({ outcome: 'archived' }), `Archive agent ${mockRole.title}`],
+    ])('%s', async (_name, arrange, button) => {
+      arrange();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      try {
+        renderPage();
+        await userEvent.click(await screen.findByRole('button', { name: button }));
+        await expectOneListReadAndRoleStale();
+      } finally {
+        confirm.mockRestore();
+      }
+    });
+
+    it('a save that may have landed (500): stale, and nothing read now', async () => {
+      mockApi.updateRole.mockRejectedValue(new ApiError('Internal server error', 500));
+      const user = userEvent.setup();
+      renderPage();
+      await openEdit(user);
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      expect(await screen.findByText('Internal server error')).toBeInTheDocument();
+      await settle();
+      expect(mockApi.listRoles).toHaveBeenCalledTimes(1);
+      expect(isInvalidated(ONE_ROLE_KEY)).toBe(true);
+    });
   });
 
   it('un-archive reads the list again and marks no other page', async () => {

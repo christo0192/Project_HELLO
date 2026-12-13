@@ -284,7 +284,7 @@ export function R1InterviewsPage() {
   }, [draft, changeAddress]);
 
   // One read per view, sort, page and search, through the data cache (no previous rows are kept on screen).
-  const rounds = useR1Rounds({ view, sort, page, search, includeDryRuns });
+  const { rounds, retry } = useR1Rounds({ view, sort, page, search, includeDryRuns });
   const read = rounds.data;
   // The API answered its last page: the address follows it, and the read that causes fills the page.
   const answeredPage = read && read.page !== page ? read.page : null;
@@ -348,7 +348,8 @@ export function R1InterviewsPage() {
   // (its address, handed over as `listSearch`), so no id lists travel in router state.
   const serverListMode = useServerCandidateListMode();
   const reviewQueue = useMemo(() => (serverListMode ? null : reviewQueueOfView(answer)), [answer, serverListMode]);
-  // A failed read says so at once with Retry, as today (the cache retries nothing by itself).
+  // A failed read says so at once with Retry, as today (the cache retries nothing by itself). Try again
+  // forgets the failed read, so the page shows its loading look while it reads, as today.
   const failed = rounds.isError ? messageOf(rounds.error) : null;
   const total = answer?.total ?? 0;
   const pageSize = answer?.page_size ?? 25;
@@ -400,7 +401,7 @@ export function R1InterviewsPage() {
 
       <div className="mt-4">
         {failed !== null ? (
-          <ErrorPanel message={failed} onRetry={() => void rounds.refetch()} />
+          <ErrorPanel message={failed} onRetry={retry} />
         ) : answer === null ? (
           <QueueSkeleton />
         ) : answer.rounds.length === 0 ? (

@@ -43,7 +43,7 @@ import { api, ApiError } from '../api';
 import type { CandidateDetail, Role, Session, SessionDetail } from '../types';
 import { FRESH } from '../lib/query/keys';
 import type { QueryPrefix } from '../lib/query/keys';
-import { heldAnswer, readAgain, readOnVisit } from '../lib/query/r1';
+import { forgetAnswer, heldAnswer, readAgain, readOnVisit } from '../lib/query/r1';
 import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 import type { AppQueryClient } from '../lib/query/scope';
 import { sessionKeys } from '../lib/query/sessions';
@@ -115,11 +115,33 @@ function readCandidate(cache: AppQueryClient, prefix: QueryPrefix, candidateId: 
 }
 
 /**
+ * A read this person may not make (401, 403) or of something that is gone (404). Read from the error's
+ * `status`, as the R1 review page does.
+ */
+function refusedOrGone(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
+/**
+ * Forget what a revisit would paint for this session (its transcript and scorecard), and any refused
+ * read's own answer, so a session that was erased, or that this person may no longer see, is never
+ * painted from memory again. Outside the provider nothing is held, so nothing is forgotten.
+ */
+function forgetSession(cache: AppQueryClient, sessionKey: QueryKey, refusedKeys: readonly QueryKey[] = []): void {
+  forgetAnswer(cache, sessionKey);
+  for (const key of refusedKeys) forgetAnswer(cache, key);
+}
+
+/**
  * Read the candidate's name and the role's title. Never rejects: each read
  * is settled on its own, and a failure only means the page names itself
  * from less. (`Promise.resolve().then` so a synchronous throw is caught too.)
+ * A refused or missing candidate or role forgets the held session and that read's held answer.
  */
-async function readContext(session: Session, cache: AppQueryClient, prefix: QueryPrefix): Promise<SessionContext> {
+async function readContext(session: Session, cache: AppQueryClient, prefix: QueryPrefix, sessionKey: QueryKey): Promise<SessionContext> {
+  const candidateKey = session.candidate_id ? sessionKeys.candidate(prefix, session.candidate_id) : null;
+  const roleKey = session.role_id ? sessionKeys.role(prefix, session.role_id) : null;
   const [candidate, role] = await Promise.allSettled([
     session.candidate_id
       ? Promise.resolve().then(() => readCandidate(cache, prefix, session.candidate_id))
@@ -130,6 +152,10 @@ async function readContext(session: Session, cache: AppQueryClient, prefix: Quer
         )
       : Promise.resolve(null),
   ]);
+  const refusedKeys: QueryKey[] = [];
+  if (candidateKey && candidate.status === 'rejected' && refusedOrGone(candidate.reason)) refusedKeys.push(candidateKey);
+  if (roleKey && role.status === 'rejected' && refusedOrGone(role.reason)) refusedKeys.push(roleKey);
+  if (refusedKeys.length > 0) forgetSession(cache, sessionKey, refusedKeys);
   return contextFrom(session, candidate, role);
 }
 
@@ -301,11 +327,14 @@ export function SessionDetailPage() {
           // Only for the attempt's place: without it the review chooses the attempt.
           const candidate = await Promise.resolve()
             .then(() => readCandidate(cache, prefix, data.session.candidate_id))
-            .catch(() => null);
+            .catch((e: unknown) => {
+              if (refusedOrGone(e)) forgetSession(cache, sessionKey, [sessionKeys.candidate(prefix, data.session.candidate_id)]);
+              return null;
+            });
           if (current === generation.current) setR1Home(r1SessionHref(data.session, candidate?.sessions ?? []));
           return;
         }
-        const ctx = await readContext(data.session, cache, prefix);
+        const ctx = await readContext(data.session, cache, prefix, sessionKey);
         if (current !== generation.current) return;
         // One commit: the heading renders once, already named, instead of
         // flashing a fallback title and then swapping it.
@@ -314,6 +343,8 @@ export function SessionDetailPage() {
         setContext(ctx);
       })
       .catch((e: ApiError) => {
+        // Refused or gone: never painted from memory again (before anything else, a superseded read too).
+        if (refusedOrGone(e)) forgetSession(cache, sessionKey);
         if (current !== generation.current) return;
         setError(`This screening couldn't load. ${plainErrorText(e?.message ?? '')}`);
       });

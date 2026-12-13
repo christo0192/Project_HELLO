@@ -545,13 +545,16 @@ export function AshbyMissionControlPage() {
   /**
    * After any write on this page (a mapping created, paused, resumed or deleted, an operation retried, a
    * backlog admitted, a screening cancelled, an invite issued): what it changes elsewhere is stale too
-   * (the Ashby jobs filter list, the candidate lists and records it touches, the Dashboard, Business
-   * impact), then both lists are read again, as today.
+   * (the Ashby jobs filter list, the roles list and every read under it, the candidate lists and records
+   * it touches, the Dashboard, Business impact), then both lists are read again, as today. The roles list
+   * carries each role's mapping state (`has_ashby_mapping`, `ashby_mapping_statuses`), which the
+   * Candidates Active / Paused filter and the Dashboard's mapped-roles dropdown read.
    */
   const reloadAfterWrite = useCallback(async () => {
     void invalidateKeys(admin, [
       ...adminReadRoots(admin, ADMIN_READS.ashbyMappings, ADMIN_READS.ashbyWorkflows),
       queryKeys.ashbyJobs(admin.prefix),
+      queryKeys.roles(admin.prefix),
       areaKeys.candidates(admin.prefix),
       everyCandidateRoot(admin),
       areaKeys.dashboard(admin.prefix),
@@ -559,6 +562,15 @@ export function AshbyMissionControlPage() {
     ]);
     await load();
   }, [admin, load]);
+
+  /**
+   * A mapping write that failed without a reload may still have landed (an answer lost after the commit):
+   * the roles list's mapping state is marked stale (nothing on this page watches it, so no request now),
+   * and the next page that names roles reads it again instead of trusting the held list.
+   */
+  const rolesMayHaveChanged = useCallback(() => {
+    void invalidateKeys(admin, [queryKeys.roles(admin.prefix)]);
+  }, [admin]);
 
   const retryRead = useCallback(() => {
     setReadFailed(false);
@@ -841,13 +853,14 @@ export function AshbyMissionControlPage() {
           await reloadAfterWrite();
           setError('This mapping was deleted elsewhere. The list has been refreshed.');
         } else {
+          rolesMayHaveChanged();
           setError(e instanceof ApiError ? e.message : 'Action failed');
         }
       } finally {
         setBusy(false);
       }
     },
-    [reloadAfterWrite],
+    [reloadAfterWrite, rolesMayHaveChanged],
   );
 
   /** Request a fresh invite link for one application (admin-only server-side). */
@@ -1043,13 +1056,15 @@ export function AshbyMissionControlPage() {
       // choice; the refreshed picker now marks that job "already mapped".
       if (code === 'conflict' || code === 'archived') {
         await Promise.all([reloadAfterWrite(), loadJobs()]);
+      } else {
+        rolesMayHaveChanged();
       }
       setCreateError(code ? mappingErrorCopy(code) : 'Could not create the mapping. Try again.');
       refocusAfterCreate.current = true;
     } finally {
       setCreating(false);
     }
-  }, [creating, chosenJob, draft.roleId, reloadAfterWrite, loadJobs]);
+  }, [creating, chosenJob, draft.roleId, reloadAfterWrite, loadJobs, rolesMayHaveChanged]);
 
   /**
    * After a FAILED save settles, focus goes back to Save if it can take it,
@@ -1116,12 +1131,13 @@ export function AshbyMissionControlPage() {
       // anything can close the dialog and pick a place to return focus.
       const stale = code === 'not_found' || code === 'mapping_enabled';
       if (stale) await reloadAfterWrite();
+      else rolesMayHaveChanged();
       setDeleteError({ message: deleteErrorCopy(code), retryable: !stale });
       refocusAfterDelete.current = true;
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, deleting, reloadAfterWrite]);
+  }, [deleteTarget, deleting, reloadAfterWrite, rolesMayHaveChanged]);
 
   /**
    * After a FAILED delete settles: back to "Delete mapping" when pressing it
