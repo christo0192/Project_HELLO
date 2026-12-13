@@ -47,7 +47,9 @@ import {
   type OpenImpactListRequest,
 } from '../components/impact';
 import { apiErrorCopy } from '../lib/api-error-copy';
-import { fetchImpactSummary, type ImpactJobOption, type ImpactSummary } from '../lib/impact';
+import type { ImpactJobOption, ImpactSummary } from '../lib/impact';
+import { shownRead, usePageReads, useQueryOn } from '../lib/query/page-reads';
+import { impactSummaryQuery } from '../lib/query/impact';
 import {
   DEFAULT_IMPACT_WEEKS,
   IMPACT_WEEK_OPTIONS,
@@ -98,31 +100,27 @@ export function BusinessImpactPage() {
   const job = searchParams.get('job') || null;
   const range = useMemo(() => weeksWindow(weeks), [weeks]);
 
-  const [summary, setSummary] = useState<SummaryState>({ status: 'loading' });
-  const [attempt, setAttempt] = useState(0);
+  /**
+   * M045 S14: the summary goes through the tab's data cache (lib/query/impact.ts). The read writes an
+   * audit row, so it is read once on every visit and for every window and job asked for, as before; a
+   * revisit paints the held answer for the same weeks and job while that read runs. A viewer never asks
+   * the impact API anything (`enabled`).
+   */
+  const { app, prefix, reset } = usePageReads();
+  const summaryOptions = impactSummaryQuery(prefix, { from: range.from, to: range.to, job });
+  const summaryRead = shownRead(useQueryOn(app, { ...summaryOptions, enabled: canRead }));
+  const summary: SummaryState = summaryRead.data
+    ? { status: 'ready', data: summaryRead.data }
+    : summaryRead.error
+      ? { status: 'failed', error: summaryRead.error }
+      : { status: 'loading' };
   /** The job picker's options, kept from the last answer so a failed reload keeps the picker. */
-  const [jobs, setJobs] = useState<ImpactJobOption[] | null>(null);
-
+  const [keptJobs, setKeptJobs] = useState<ImpactJobOption[] | null>(null);
+  const answeredJobs = summaryRead.data?.filters.jobs ?? null;
   useEffect(() => {
-    // A viewer never asks the impact API anything.
-    if (!canRead) return undefined;
-    let live = true;
-    const controller = new AbortController();
-    setSummary({ status: 'loading' });
-    fetchImpactSummary({ from: range.from, to: range.to, job }, controller.signal)
-      .then((data) => {
-        if (!live) return;
-        setSummary({ status: 'ready', data });
-        setJobs(data.filters.jobs);
-      })
-      .catch((error: unknown) => {
-        if (live) setSummary({ status: 'failed', error });
-      });
-    return () => {
-      live = false;
-      controller.abort();
-    };
-  }, [canRead, range.from, range.to, job, attempt]);
+    if (answeredJobs) setKeptJobs(answeredJobs);
+  }, [answeredJobs]);
+  const jobs = answeredJobs ?? keptJobs;
 
   const changeAddress = useCallback(
     (edit: (params: URLSearchParams) => void) => {
@@ -158,7 +156,9 @@ export function BusinessImpactPage() {
 
   /** The address names a filter, so a refused read has something to reset. */
   const filtered = searchParams.has('job') || searchParams.has('weeks');
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  // Forget the answer and read again: the loading state, then the new answer or failure, as before.
+  const summaryKey = summaryOptions.queryKey;
+  const retry = useCallback(() => reset(summaryKey), [reset, summaryKey]);
   const resetFilters = useCallback(() => {
     changeAddress((params) => {
       params.delete('job');

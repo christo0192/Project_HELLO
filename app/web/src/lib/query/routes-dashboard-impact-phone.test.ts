@@ -26,6 +26,7 @@ import { funnelQueryString, funnelWindow } from './dashboard';
 // Each area's registration (route-prefetch.ts loads every module in ./routes/; a test file there would
 // be loaded with them, so this one lives here).
 import './routes/dashboard';
+import './routes/impact';
 
 const ADMIN: MeResponse = { userId: 'u-admin', email: 'admin@example.com', role: 'admin', active: true };
 const VIEWER: MeResponse = { userId: 'u-viewer', email: 'viewer@example.com', role: 'viewer', active: true };
@@ -53,9 +54,14 @@ async function warm(path: string, me: MeResponse | null) {
 }
 
 describe('every route registers its own lazy chunk', () => {
-  it.each(['/dashboard'])('%s', (path) => {
+  it.each(['/dashboard', '/impact'])('%s', (path) => {
     expect(typeof routePrefetchFor(path)?.chunk).toBe('function');
     for (const read of routePrefetchFor(path)?.reads ?? []) expect(PREFETCHABLE_READS).toContain(read);
+  });
+
+  it('Business impact warms no data: its one read is audited', () => {
+    expect(routePrefetchFor('/impact')?.data).toBeUndefined();
+    expect(routePrefetchFor('/impact')?.reads).toBeUndefined();
   });
 });
 
