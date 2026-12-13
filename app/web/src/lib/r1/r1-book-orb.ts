@@ -98,3 +98,55 @@ export function r1BookOrbRadius(width: number, height: number): number {
   const side = Math.min(width, height);
   return side > 0 ? side / 4.3 : 0;
 }
+
+/**
+ * The orb on the light booking page (theme Option B, 2026-12-13). The Rive file draws in its own
+ * colours (cyan, blue, pink), which no runtime call can change, so R1BookOrb draws its canvas
+ * through an SVG gradient map: the light is read as grey and mapped onto a ramp of palette tokens.
+ * Each table holds one channel of the ramp's colours over 255, darkest light first
+ * (`feFuncR/G/B type="table"`); R1BookOrb.test.tsx checks every value against src/index.css.
+ *   tone: --voice, --voice-mark (held for the middle third), --accent-tint
+ *   grey (while a problem shows): --ink-2, --control, --rule
+ */
+export interface R1BookOrbRamp {
+  /** The palette tokens of the ramp, darkest light first (one per table entry). */
+  tokens: readonly string[];
+  r: string;
+  g: string;
+  b: string;
+}
+
+export const R1_BOOK_ORB_TONE: R1BookOrbRamp = {
+  tokens: ['--voice', '--voice-mark', '--voice-mark', '--accent-tint'],
+  r: '0.6118 0.8510 0.8510 0.9843',
+  g: '0.3373 0.4667 0.4667 0.9373',
+  b: '0.2471 0.3412 0.3412 0.9137',
+};
+
+export const R1_BOOK_ORB_GREY: R1BookOrbRamp = {
+  tokens: ['--ink-2', '--control', '--rule'],
+  r: '0.3608 0.5451 0.9020',
+  g: '0.3569 0.5412 0.8902',
+  b: '0.3412 0.5137 0.8549',
+};
+
+/**
+ * The tokens the engine draws the shell of points in (theme Option B): the points, their hot tips,
+ * the haze behind a bloom, and the greys while a problem shows. Canvas pixels cannot take a CSS
+ * variable, so the engine reads each token's value from the page (`r1BookOrbPointPalette`).
+ */
+export const R1_BOOK_ORB_POINT_TOKENS = {
+  pt: '--voice-mark',
+  hot: '--voice',
+  haze: '--voice-mark',
+  grey: '--control',
+  greyHot: '--ink-2',
+} as const;
+
+export type R1BookOrbPointPalette = Record<keyof typeof R1_BOOK_ORB_POINT_TOKENS, string>;
+
+/** The points' colours, each token read through `read` (the page's computed custom property). */
+export function r1BookOrbPointPalette(read: (token: string) => string): R1BookOrbPointPalette {
+  const entries = Object.entries(R1_BOOK_ORB_POINT_TOKENS).map(([key, token]) => [key, read(token).trim()]);
+  return Object.fromEntries(entries) as R1BookOrbPointPalette;
+}

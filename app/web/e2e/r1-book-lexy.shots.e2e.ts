@@ -447,8 +447,8 @@ test.describe('booking pages without :has() @shots', () => {
     await expect(heading(page, 'Your interview is booked')).toBeVisible(AFTER_SUBMIT);
     await page.waitForTimeout(1500);
     await shootNoHas(page, project, 'booked');
-    // Without :has() the page's own background stays the app's light one, so the shell's fixed
-    // backdrop must cover the viewport and beyond (overscroll) in the theme's dark.
+    // Without :has() the page's own background stays the app's desk, so the shell's fixed
+    // backdrop must cover the viewport and beyond (overscroll) in the theme's paper (Option B).
     const backdrop = await page.evaluate(() => {
       const main = document.querySelector('.r1-lexy') as HTMLElement;
       const after = getComputedStyle(main, '::after');
@@ -460,7 +460,7 @@ test.describe('booking pages without :has() @shots', () => {
       };
     });
     console.log(`[nohas] html background ${backdrop.html}; backdrop ${backdrop.position} ${backdrop.top} ${backdrop.background}`);
-    expect(backdrop).toMatchObject({ position: 'fixed', background: 'rgb(13, 15, 20)' });
+    expect(backdrop).toMatchObject({ position: 'fixed', background: 'rgb(255, 255, 255)' });
     book.expectHealthy();
   });
 

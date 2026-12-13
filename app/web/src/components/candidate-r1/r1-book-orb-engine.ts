@@ -30,6 +30,7 @@ import riveFallbackWasmUrl from '@rive-app/canvas-lite/rive_fallback.wasm?url';
 import glowRivUrl from '../r1-meet-glow/assets/ai-glow.riv?url';
 import {
   R1_BOOK_ORB_FRAME_MS,
+  r1BookOrbPointPalette,
   r1BookOrbPoints,
   r1BookOrbRadius,
   r1BookOrbShouldRun,
@@ -66,11 +67,6 @@ export interface R1BookOrbEngine {
 
 const STATE_MACHINE = 'State Machine 1';
 const GLOW_INPUT = 'Boolean 1';
-/**
- * The orb's colours (the Meet tile's palette): the points, their hot tips, the haze behind a bloom,
- * and the greys while a problem shows. Canvas pixels cannot read a CSS token.
- */
-const PALETTE = { pt: '#7fd6ff', hot: '#ffe9f7', haze: '#2a6bff', grey: '#7d8396', greyHot: '#9aa0b0' };
 /** In the Rive file's 640 px drawing the orb has radius 104 and its centre sits at (327, 334). */
 const RIV_SIZE = 640;
 const RIV_R = 104;
@@ -98,6 +94,8 @@ const ease = (current: number, target: number, dt: number, tau: number): number 
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
 
 function rgba(hex: string, alpha: number): string {
+  // A token the page did not declare draws nothing rather than an invalid colour.
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return `rgba(0,0,0,0)`;
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`;
 }
@@ -215,6 +213,12 @@ export async function loadR1BookRiveOrb(canvas: HTMLCanvasElement): Promise<Rive
 /** Start drawing. Returns at once; the Rive file loads in the background. */
 export function startR1BookOrb(deps: R1BookOrbEngineDeps): R1BookOrbEngine {
   const { host, fx, rv } = deps;
+  /**
+   * The points' colours on the light booking page (theme Option B, 2026-12-13; they were the Meet
+   * tile's cyan), read once from the page's own tokens (`R1_BOOK_ORB_POINT_TOKENS`).
+   */
+  const styles = getComputedStyle(host);
+  const PALETTE = r1BookOrbPointPalette((token) => styles.getPropertyValue(token));
   /** The loop is over for good: a fatal failure (the canvas, a throwing frame). */
   let failed = false;
   let stopped = false;
