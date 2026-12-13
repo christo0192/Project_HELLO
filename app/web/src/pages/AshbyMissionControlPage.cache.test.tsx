@@ -6,7 +6,7 @@
  * fresh window does not ask again, but opening Add mapping still does (a role made a minute ago must be
  * pickable). A write marks what it changes elsewhere stale. Every fixture is made up.
  */
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClientProvider } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AshbyMissionControlPage } from './AshbyMissionControlPage';
 import { createAppQueryClient } from '../lib/query/client';
 import { areaKeys, queryKeys, queryPrefix } from '../lib/query/keys';
+import { sessionKeys } from '../lib/query/sessions';
 import { ADMIN, signedIn } from '../test/signed-in';
 
 const fns = vi.hoisted(() => ({
@@ -23,6 +24,8 @@ const fns = vi.hoisted(() => ({
   listAshbyJobs: vi.fn(),
   listRoles: vi.fn(),
   pauseAshbyMapping: vi.fn(),
+  createAshbyMapping: vi.fn(),
+  archiveAshbyMapping: vi.fn(),
 }));
 
 vi.mock('../api', async () => {
@@ -131,5 +134,95 @@ describe('Ashby Mission Control on the data cache', () => {
       expect(client.getQueryState(key)?.isInvalidated).toBe(true);
     }
     expect(areaKeys.dashboard(P)).toEqual(queryKeys.dashboardSummary(P, 'legacy').slice(0, 4));
+  });
+});
+
+/**
+ * Pull request 580 review M1: the roles list carries each role's mapping state (`has_ashby_mapping`,
+ * `ashby_mapping_statuses`), read by the Candidates Active / Paused filter and the Dashboard's mapped-roles
+ * dropdown. Every mapping write here marks it, and every read under it, stale.
+ */
+describe('Ashby Mission Control: a mapping write marks the roles list stale', () => {
+  const ROLE_ID = ROLES[0].id;
+  const PAUSED = { ...MAPPINGS.mappings[0], id: 'map_paused', externalJobId: 'job_3', status: 'paused', label: null };
+  const JOBS_3 = {
+    ok: true,
+    truncated: false,
+    jobs: [
+      ...JOBS.jobs,
+      { id: 'job_2', title: 'Support Lead', status: 'Open', openedAt: '2026-08-01T12:00:00Z' },
+      { id: 'job_3', title: 'Paused Desk', status: 'Open', openedAt: '2026-07-15T12:00:00Z' },
+    ],
+  };
+
+  beforeEach(() => {
+    fns.listAshbyMappings.mockResolvedValue({ ok: true, mappings: [...MAPPINGS.mappings, PAUSED] });
+    fns.listAshbyJobs.mockResolvedValue(JOBS_3);
+    fns.createAshbyMapping.mockResolvedValue({ ok: true, id: 'm9', status: 'paused' });
+    fns.archiveAshbyMapping.mockResolvedValue({ ok: true, already_archived: false });
+  });
+
+  /** The roles list (read by the page) and one role read under it (Session detail's role title). */
+  function expectRolesStale(client: QueryClient) {
+    expect(client.getQueryState(queryKeys.roles(P))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(sessionKeys.role(P, ROLE_ID))?.isInvalidated).toBe(true);
+  }
+
+  async function renderWithHeldRole(client: QueryClient) {
+    client.setQueryData(sessionKeys.role(P, ROLE_ID), ROLES[0]);
+    renderPage(client);
+    await screen.findByText('Account Executive');
+    await waitFor(() => expect(client.getQueryState(queryKeys.roles(P))?.status).toBe('success'));
+    expect(client.getQueryState(queryKeys.roles(P))?.isInvalidated).toBe(false);
+  }
+
+  it('a pause', async () => {
+    const client = newClient();
+    await renderWithHeldRole(client);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Pause' })[0]);
+    await waitFor(() => expect(fns.listAshbyMappings).toHaveBeenCalledTimes(2));
+    expectRolesStale(client);
+  });
+
+  it('a pause that failed (it may have landed)', async () => {
+    const { ApiError } = await import('../lib/api-client');
+    fns.pauseAshbyMapping.mockRejectedValue(new ApiError('internal_error', 500));
+    const client = newClient();
+    await renderWithHeldRole(client);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Pause' })[0]);
+    await waitFor(() => expect(fns.pauseAshbyMapping).toHaveBeenCalledTimes(1));
+    await waitFor(() => expectRolesStale(client));
+  });
+
+  it('a mapping created from the Add mapping dialog', async () => {
+    const client = newClient();
+    await renderWithHeldRole(client);
+    await userEvent.click(screen.getByRole('button', { name: 'Add mapping' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add job mapping' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /^Ashby job\b/ })).toBeEnabled());
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Ashby job\b/ }));
+    await userEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /^Support Lead/ }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /^Role\b/ })).toBeEnabled());
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Role\b/ }));
+    await userEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /^Sales Advisor/ }));
+    // The dialog's open read the roles afresh: the list is not stale before the save.
+    expect(client.getQueryState(queryKeys.roles(P))?.isInvalidated).toBe(false);
+    await userEvent.click(within(dialog).getByRole('button', { name: /Save mapping/ }));
+    await waitFor(() => expect(fns.createAshbyMapping).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expectRolesStale(client);
+  });
+
+  it('a mapping deleted', async () => {
+    const client = newClient();
+    await renderWithHeldRole(client);
+    await screen.findByText('Paused Desk');
+    await userEvent.click(screen.getByRole('button', { name: 'More actions for Paused Desk' }));
+    await userEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete this mapping?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete mapping' }));
+    await waitFor(() => expect(fns.archiveAshbyMapping).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fns.listAshbyMappings).toHaveBeenCalledTimes(2));
+    expectRolesStale(client);
   });
 });
