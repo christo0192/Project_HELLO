@@ -203,7 +203,7 @@ const SHORTFALLS: Array<[string, string, number, number, string]> = [
   ['--paper', '--voice-mark', 4.5, 3.12, 'white words on the accent fill: the owner\'s exception'],
   ['--control', '--desk', 3, 2.88, 'a control edge on the desk'],
   ['--voice-mark', '--field', 3, 2.8, 'a candidate swatch on a shaded field'],
-  ['--voice-mark', '--desk', 3, 2.59, 'the accent focus ring beside the current-page pill, on the desk'],
+  ['--voice-mark', '--desk', 3, 2.59, 'the accent as a mark on the desk; no focus ring uses it there (the desk chrome rings are ink)'],
   ['--ready-light', '--paper', 3, 2.22, 'a ruler zone beside its printed label'],
 ];
 

@@ -157,4 +157,5 @@ Every hex colour under `app/web/src` outside the four excluded files and the Goo
 - The status bar's screening segment is `--moving-deep` `#204181`, darker than the mock, which used the same blue for queued and screening (delta E 0.4, so the two steps looked identical).
 - Text in the accent and the family text shades are the derived shades above, slightly deeper than the pictured marks.
 - The sidebar's focus rings are ink, not terracotta.
-- The primary button's hover stays the existing graphite step.
+- The primary button's hover and press deepen to `--info-text` (#9c563f, white on it 5.50:1), so the fill stays terracotta.
+- Every focus ring on the desk chrome (sidebar links, Sign out, the menu buttons) is ink: terracotta on the desk is 2.59:1.

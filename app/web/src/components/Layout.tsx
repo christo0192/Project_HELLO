@@ -376,7 +376,7 @@ export function Layout() {
             type="button"
             onClick={closeDrawer}
             aria-label="Close navigation menu"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-control text-ink-tertiary transition-colors duration-hover hover:bg-ink/[0.05] hover:text-ink lg:hidden"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-control text-ink-tertiary transition-colors duration-hover hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-ink lg:hidden"
           >
             <CloseIcon className="h-4 w-4" />
           </button>
@@ -513,7 +513,7 @@ export function Layout() {
                 onClick={handleLogout}
                 aria-label="Sign out"
                 title="Sign out"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control border border-[var(--control)] text-ink-secondary transition-colors duration-hover hover:bg-surface hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2 focus-visible:ring-offset-surface-tertiary"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control border border-[var(--control)] text-ink-secondary transition-colors duration-hover hover:bg-surface hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-surface-tertiary"
               >
                 <LogOutIcon className="h-3.5 w-3.5" />
               </button>
