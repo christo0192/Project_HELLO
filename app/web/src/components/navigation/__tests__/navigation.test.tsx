@@ -105,17 +105,20 @@ describe('NavLinkItem', () => {
     );
   });
 
-  // Sidebar B "Pill", the owner's pick (2026-12-10): a fully rounded ink pill for the current page, paper
+  // Sidebar B "Pill", the owner's pick (2026-12-10): a fully rounded pill for the current page, paper
   // text and icon on it, and a faint tint pill on hover. At every width, so the drawer and the sidebar agree.
-  it('draws the current page as an ink pill with paper text and icon, and the rest flat', () => {
+  // Theme Option B (owner, 2026-12-13) fills it with the terracotta accent, white words as pictured.
+  it('draws the current page as an accent pill with paper text and icon, and the rest flat', () => {
     renderItem();
     const active = screen.getByRole('link', { name: 'Dashboard' });
-    expect(active).toHaveClass('rounded-full', 'bg-ink', 'text-surface');
+    expect(active).toHaveClass('rounded-full', 'bg-info', 'text-surface');
+    expect(active).not.toHaveClass('bg-ink');
     expect(active).not.toHaveClass('bg-surface', 'border-[var(--control)]');
     expect(active.querySelector('span[aria-hidden="true"]')).toHaveClass('text-surface');
     const other = screen.getByRole('link', { name: 'Candidates' });
     expect(other).toHaveClass('rounded-full', 'border-transparent', 'hover:bg-ink/[0.06]');
     expect(other).not.toHaveClass('bg-ink');
+    expect(other).not.toHaveClass('bg-info');
   });
 
   it('keeps one box size for both states, so the current page moves nothing when it changes', () => {
@@ -126,12 +129,13 @@ describe('NavLinkItem', () => {
     }
   });
 
+  // The rings stay ink: they sit on the desk, where the terracotta accent is 2.59:1 and ink 13.81:1.
   it('rings the current page outside the pill, set off by a desk gap that is 2px as drawn at 0.8', () => {
     renderItem();
     const pill = screen.getByRole('link', { name: 'Dashboard' });
     expect(pill).toHaveClass(
       'focus-visible:ring-2',
-      'focus-visible:ring-info',
+      'focus-visible:ring-ink',
       'focus-visible:ring-offset-2',
       'focus-visible:ring-offset-surface-tertiary',
       // 2.5px of gap is 2 on screen where the app is drawn at 80%.
@@ -140,10 +144,10 @@ describe('NavLinkItem', () => {
     expect(pill).not.toHaveClass('focus-visible:ring-inset');
   });
 
-  it('rings a plain row inside itself, with no gap, so the ring never lands on the ink pill beside it', () => {
+  it('rings a plain row inside itself, with no gap, so the ring never lands on the pill beside it', () => {
     renderItem();
     const plain = screen.getByRole('link', { name: 'Candidates' });
-    expect(plain).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-info', 'focus-visible:ring-inset', 'focus-visible:ring-offset-0');
+    expect(plain).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ink', 'focus-visible:ring-inset', 'focus-visible:ring-offset-0');
     expect(plain).not.toHaveClass('focus-visible:ring-offset-2');
   });
 

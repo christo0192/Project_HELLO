@@ -19,24 +19,29 @@
   :root {
     color-scheme: light;
 
-    /* ── The palette ─────────────────────────────────────────────────── */
-    --desk: #e9e7e0;       /* frame and sidebar: the desk the sheet lies on */
-    --paper: #fbfaf6;      /* the sheet: every working surface, opaque */
-    --field: #f2f0ea;      /* a shaded printed field */
-    --rule: #e2dfd7;       /* printed row rules (decorative) */
-    --rule-2: #cfcbc1;     /* sheet edge, box edges */
-    --control: #827d74;    /* control borders, 3:1 on desk, paper and field */
-    --ink: #1b1915;        /* carbon ink: names, words, figures, the primary fill */
-    --ink-2: #48443d;      /* graphite: body text */
-    --ink-3: #66615a;      /* labels, meta, turn numbers */
-    /* THE VOICE PAIR. The candidate's voice and nothing else: never a button,
-       a link, a verdict or a warning. The only two declarations of this hue,
-       so the stakeholder's pick changes it here and nowhere else. */
-    --voice: #a8460c;      /* as text: safe on every ground */
-    --voice-mark: #cf5a12; /* as a mark: strip segments, swatches */
-    --wash: #fde0c5;       /* highlighter swipe: words cited as evidence */
-    --ai: #8c877e;         /* the interviewer's segments on the call strip */
-    --danger: #a01c3c;     /* faults on our side, and Halt all calling (filled) */
+    /* ── The palette ─────────────────────────────────────────────────
+       Option B, "terracotta leads" (owner, 2026-12-13): every value is a
+       pixel sampled from the owner's reference screenshots, or a tint or
+       deepening of one (docs/design/theme-option-b-decision-2026-12-13.md). */
+    --desk: #eceae2;       /* frame and sidebar: the desk the sheet lies on */
+    --paper: #ffffff;      /* the sheet: every working surface, opaque */
+    --field: #f3f3ee;      /* a shaded printed field (the reference canvas) */
+    --rule: #e6e3da;       /* printed row rules (decorative) */
+    --rule-2: #d6d2c6;     /* sheet edge, box edges */
+    --control: #8b8a83;    /* control borders: 3.46 on paper, 3.11 on field, 2.88 on desk */
+    --ink: #1f1e1e;        /* ink: names, words, figures */
+    --ink-2: #5c5b57;      /* body text */
+    --ink-3: #5c5b57;      /* labels, meta, turn numbers: the reference has one body grey */
+    /* THE TERRACOTTA PAIR. The candidate's voice, and since Option B also the
+       action colour (`--info` points at the mark). The only two declarations
+       of this hue. The mark is the reference terracotta; as small text it is
+       3.12:1, so words take the deepened shade. */
+    --voice: #9c563f;      /* as text: the reference terracotta deepened 28%, 4.57 on desk and up */
+    --voice-mark: #d97757; /* as a mark and a fill: strip segments, swatches, primary buttons */
+    --wash: #fbf0dc;       /* highlighter swipe: words cited as evidence */
+    --accent-tint: #fbefe9; /* the terracotta tint: a fault's wash, the text selection */
+    --ai: #8b8a83;         /* the interviewer's segments on the call strip */
+    --danger: #b23f37;     /* faults on our side, and Halt all calling (filled) */
     --plate: #ffffff;      /* the IK logo's own plate, never inverted */
 
     /* ── The four status families ─────────────────────────────────────
@@ -45,35 +50,40 @@
        are computed in logsheet-tokens.test.ts, so a move here fails CI.
        `*-light` and the deep step are ramp steps for a stacked bar; `*-text` is
        the shade for words and figures; `*-soft` is the wash under a badge.
-       NEVER PUT TEXT ON --moving OR --unresolved: paper on them is 3.59 and
-       3.30. Paper may sit on --moving-text, --ready and --closed. */
+       The marks are the reference colours; each `*-text` is the least
+       deepening of its mark that clears 4.5:1 on every ground it is printed on.
+       NEVER PUT TEXT ON --unresolved OR --closed: paper on them is 3.78 and
+       3.46. Paper may sit on --moving, --moving-text and every `*-text`. */
     /* Underway: the process has it. */
-    --moving: #2f8bc3;
-    --moving-light: #72baeb;
-    --moving-text: #015e8c;
-    --moving-deep: var(--moving-text);
-    --moving-soft: #ddf0fe;
+    --moving: #3266c9;
+    --moving-light: #99b3e4;
+    --moving-text: #3265c7;
+    /* The deep step of a stacked bar (the on-a-call stage). Its own hex since
+       Option B: the text shade is the mark itself, 1% deeper, so the step
+       takes the least deepening that stays 15 clear of the mark (36%). */
+    --moving-deep: #204181;
+    --moving-soft: #e6edf9;
     /* A good or ready result. */
-    --ready: #0a693c;
-    --ready-light: #349d62;
-    --ready-text: var(--ready);
-    --ready-soft: #dff3e5;
+    --ready: #3c7a56;
+    --ready-light: #94b6a2;
+    --ready-text: #3a7553;
+    --ready-soft: #e8efeb;
     /* Unfinished, or needs a second look. */
-    --unresolved: #958d0f;
-    --unresolved-light: #b7af47;
-    --unresolved-text: #6b6620;
-    --unresolved-soft: #efeed9;
-    /* Ended, no judgement implied. */
-    --closed: #5d408a;
-    --closed-light: #ae96da;
-    --closed-text: var(--closed);
-    --closed-soft: #efe9fd;
+    --unresolved: #b4761c;
+    --unresolved-light: #d6b482;
+    --unresolved-text: #905e16;
+    --unresolved-soft: #fbf0dc;
+    /* Ended, no judgement implied. The reference has no violet: ended is grey. */
+    --closed: #8b8a83;
+    --closed-light: #d6d2c6;
+    --closed-text: #5c5b57;
+    --closed-soft: #efede6;
 
     /* rgb triples for alpha-capable Tailwind tokens (same values as above). */
-    --ink-rgb: 27 25 21;
-    --ink-muted-rgb: 130 125 116;
-    --info-rgb: 27 25 21;
-    --danger-rgb: 160 28 60;
+    --ink-rgb: 31 30 30;
+    --ink-muted-rgb: 139 138 131;
+    --info-rgb: 217 119 87;
+    --danger-rgb: 178 63 55;
 
     /* ── Semantic names, mapped ──────────────────────────────────────── */
     --surface: var(--paper);
@@ -86,12 +96,16 @@
     --line: var(--rule);
     --line-strong: var(--rule-2);
 
-    /* `--info` is the accent's old name; the primary fill, selection and focus
-       are all ink, so it stays ink. `info` means underway only in the tone maps
-       of StatusBadge and BarList. `success` and `warning` are the old names of
-       two families, so every remaining use took its new meaning from the audit
-       recorded in the decision file. */
-    --info: var(--ink);
+    /* `--info` is the accent: the primary fill, the Switch, the current-page
+       pill, focus rings. Option B makes it terracotta, the voice mark. White
+       text on it is 3.12:1, the owner's recorded exception of 2026-12-13
+       ("white text, as pictured"); words in the accent take `--info-text`.
+       `info` means underway only in the tone maps of StatusBadge and BarList.
+       `success` and `warning` are the old names of two families, so every
+       remaining use took its new meaning from the audit recorded in the
+       decision file. */
+    --info: var(--voice-mark);
+    --info-text: var(--voice);
     --info-soft: var(--field);
     --success: var(--ready);
     --success-text: var(--ready-text);
@@ -101,13 +115,14 @@
     --warning-soft: var(--unresolved-soft);
     --error: var(--danger);
     --error-text: var(--danger);
-    --error-soft: var(--paper);
+    --error-soft: var(--accent-tint);
     /* "Go" green: the fill of the "Resume calling" button and nothing else.
        The owner's request of 2026-09-29 ("resume button must read as green");
-       Logsheet keeps it because no later decision reversed it. A FILL for white
-       text only: white on --go 5.23:1, on --go-strong (hover/press) 6.14:1. */
-    --go: #2f7a4f;
-    --go-strong: #2a6e47;
+       Option B paints it in the reference green, the same pixel as the ready
+       mark, because the reference has one green. A FILL for white text only:
+       white on --go 5.11:1, on --go-strong (hover/press, 10% deeper) 6.01:1. */
+    --go: #3c7a56;
+    --go-strong: #366e4d;
 
     /* The panel material's old names, kept so every page re-skins unedited. */
     --glass-ring: var(--rule);
@@ -156,12 +171,12 @@
      a focus style that reshapes the element it sits on moves its corners on
      every Tab press. */
   :focus-visible {
-    outline: 2px solid var(--ink);
+    outline: 2px solid var(--info);
     outline-offset: 2px;
   }
 
   ::selection {
-    background-color: var(--rule-2);
+    background-color: var(--accent-tint);
   }
 
   * {
@@ -238,11 +253,11 @@
     color: var(--ink-3);
   }
 
-  /* An action written as words. The accent is ink, so hue cannot say "link":
-     the underline is printed at rest, in the control tone, and darkens on hover. */
+  /* An action written as words. The underline is printed at rest, in the
+     accent, and darkens to ink on hover; the words keep their own ink. */
   .textlink {
     text-decoration-line: underline;
-    text-decoration-color: var(--control);
+    text-decoration-color: var(--info);
     text-underline-offset: 3px;
   }
   .textlink:hover {
@@ -263,7 +278,7 @@
   .control-select {
     appearance: none;
     -webkit-appearance: none;
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2366615a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>");
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235c5b57' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>");
     background-repeat: no-repeat;
     background-position: right 0.65rem center;
     background-size: 16px 16px;
@@ -564,7 +579,7 @@
     border: 1px solid CanvasText;
   }
 
-  /* Selection. `aria-current` is the nav's ink pill (`page`) and the transcript
+  /* Selection. `aria-current` is the nav's accent pill (`page`) and the transcript
      turn being played (`true`); `aria-pressed` and `aria-selected` are the ink
      fills of segments and tabs.
 

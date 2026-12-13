@@ -1989,7 +1989,7 @@ export function AshbyMissionControlPage() {
                   {NO_ACTIVE_ROLES} Create one on the{' '}
                   <Link
                     to="/roles"
-                    className="rounded-sm font-medium text-ink underline underline-offset-2 hover:text-info focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
+                    className="rounded-sm font-medium text-ink underline underline-offset-2 hover:text-info-text focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
                   >
                     Agents page
                   </Link>{' '}

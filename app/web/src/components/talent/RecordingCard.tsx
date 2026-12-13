@@ -114,7 +114,7 @@ export function RecordingCard({
             <a
               href={url}
               download
-              className="textlink text-meta font-medium text-info focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              className="textlink text-meta font-medium text-info-text focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
             >
               Download file
             </a>

@@ -113,6 +113,8 @@ export default {
         'error-text': 'var(--error-text)',
         'error-soft': 'var(--error-soft)',
         info: 'rgb(var(--info-rgb) / <alpha-value>)',
+        // Words in the accent: the terracotta deepened to clear 4.5:1 (index.css).
+        'info-text': 'var(--info-text)',
         'info-soft': 'var(--info-soft)',
         'glass-ring': 'var(--glass-ring)',
         'glass-ring-strong': 'var(--glass-ring-strong)',

@@ -181,7 +181,7 @@ export function PhoneWeekTable({
                   </span>
                   <span className="sr-only">{formatIstLongDayLabel(date)}</span>
                   {isToday && (
-                    <span className="ml-1.5 text-meta font-medium normal-case text-info">
+                    <span className="ml-1.5 text-meta font-medium normal-case text-info-text">
                       Today
                     </span>
                   )}

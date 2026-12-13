@@ -2,8 +2,9 @@
  * SegmentedControl: a row of exclusive options, printed as one control.
  *
  * Semantics: `role="group"` of toggle buttons carrying `aria-pressed`, so
- * filters read correctly to assistive technology. The selected option is an
- * ink fill, shown statically: nothing slides. Horizontal scroll on narrow
+ * filters read correctly to assistive technology. The selected option is the
+ * accent fill (terracotta, white words: the owner's exception of 2026-12-13),
+ * shown statically: nothing slides. Horizontal scroll on narrow
  * viewports.
  */
 import type { ReactNode } from 'react';
@@ -56,7 +57,7 @@ export function SegmentedControl<T extends string>({
             className={cx(
               'shrink-0 whitespace-nowrap rounded-evidence font-medium transition-colors duration-hover ease-out',
               // Inset, because the track scrolls and would clip a ring drawn
-              // outside it; paper on the ink fill, ink everywhere else.
+              // outside it; paper on the accent fill, the accent everywhere else.
               'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset',
               selected ? 'focus-visible:ring-surface' : 'focus-visible:ring-info',
               'disabled:cursor-not-allowed disabled:opacity-40',

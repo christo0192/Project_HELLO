@@ -454,7 +454,7 @@ export function Combobox({
             aria-hidden="true"
             className={cx(
               'flex h-8 w-8 shrink-0 items-center justify-center rounded-control transition-colors duration-hover',
-              selected ? 'bg-info/[0.12] text-info' : 'bg-ink/[0.05] text-ink-tertiary',
+              selected ? 'bg-info/[0.12] text-info-text' : 'bg-ink/[0.05] text-ink-tertiary',
             )}
           >
             {icon}

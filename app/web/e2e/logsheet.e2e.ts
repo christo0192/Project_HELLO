@@ -332,7 +332,7 @@ test.describe('colour that carries meaning', () => {
     await openRoute(app, routeNamed('candidates'));
     const badge = page.locator('tbody [data-status-badge="success"]').first();
     await expect(badge).toBeVisible();
-    expect(await badge.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenColour(page, '--ready'));
+    expect(await badge.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenColour(page, '--ready-text'));
     expect(await fillOf(badge)).toBe(await tokenFill(page, '--ready-soft'));
     expect(await fillOf(badge.locator('[aria-hidden="true"]').first())).toBe(await tokenFill(page, '--ready'));
     const stroke = await page
@@ -381,7 +381,7 @@ test.describe('colour that carries meaning', () => {
     const figure = (name: RegExp) => page.getByRole('link', { name }).locator('p').nth(1);
     expect(await figure(/^Candidates: /).evaluate((el) => getComputedStyle(el).color)).toBe(await tokenColour(page, '--ink'));
     expect(await figure(/^In screening: /).evaluate((el) => getComputedStyle(el).color)).toBe(await tokenColour(page, '--moving-text'));
-    expect(await figure(/^Awaiting decision: /).evaluate((el) => getComputedStyle(el).color)).toBe(await tokenColour(page, '--ready'));
+    expect(await figure(/^Awaiting decision: /).evaluate((el) => getComputedStyle(el).color)).toBe(await tokenColour(page, '--ready-text'));
     const stage = (name: RegExp) => page.getByRole('rowheader', { name }).locator('.data-fill');
     expect(await fillOf(stage(/^Screening/).first())).toBe(await tokenFill(page, '--moving-deep'));
   });

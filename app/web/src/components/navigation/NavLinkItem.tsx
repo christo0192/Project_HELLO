@@ -1,21 +1,25 @@
 /**
  * NavLinkItem: accessible sidebar navigation link.
  *
- * - Uses react-router `NavLink`. The current page is a fully rounded ink pill
- *   with its text and icon in paper (sidebar B "Pill", the owner's pick of
- *   2026-12-10), and it is reflected semantically with `aria-current="page"`.
- *   Paper on ink is 16.8:1. Hover is a faint tint pill, never the only cue.
+ * - Uses react-router `NavLink`. The current page is a fully rounded pill in
+ *   the terracotta accent with its text and icon in white (sidebar B "Pill",
+ *   the owner's pick of 2026-12-10, in the colours of theme Option B, his pick
+ *   of 2026-12-13), and it is reflected semantically with `aria-current="page"`.
+ *   White on terracotta is 3.12:1, the owner's recorded exception ("white
+ *   text, as pictured"). Hover is a faint tint pill, never the only cue.
  *   The same pill at every width, so the phone drawer and the sidebar agree;
  *   the sizes change only at 1024px and wider (30px rows, 12px insets, 15px
  *   icons), where the app is drawn at 80%.
  * - Every row keeps a 1px transparent edge, so both states are one box size.
- * - Keyboard focus, 2px on screen at any scale:
+ * - Keyboard focus, 2px on screen at any scale, in INK, not the accent: the
+ *   ring sits on the desk, where terracotta is 2.59:1 and ink 13.81:1 (the
+ *   3:1 a focus indicator needs):
  *   - on the pill, an ink ring outside it set off by a desk gap, 2px as drawn
  *     (2.5px at 1024px and wider, where the app is drawn at 0.8), so the ring
- *     reads against the ink;
+ *     reads apart from the fill;
  *   - on a plain row, an ink ring inside the row's own box with no gap. The
  *     rows stand 2px apart, so an outer ring on the row beside the pill would
- *     cover that gap and land its whole width on the ink.
+ *     cover that gap and land its whole width on the fill.
  * - Renders an inline leading icon and a label; the whole row is a single
  *   link, so icon buttons never need their own accessible name.
  * - M045 S14: `onIntent`, when given, warms the route (its chunk and first read) after 100 ms of hover
@@ -57,9 +61,9 @@ export function NavLinkItem({
       className={({ isActive }) =>
         cx(
           'group flex h-8 items-center gap-2.5 rounded-full border border-transparent px-2.5 text-sm transition-colors duration-hover ease-out lg:h-[30px] lg:px-[11px]',
-          'focus:outline-none focus-visible:ring-2 focus-visible:ring-info',
+          'focus:outline-none focus-visible:ring-2 focus-visible:ring-ink',
           isActive
-            ? 'bg-ink font-medium text-surface focus-visible:ring-offset-2 focus-visible:ring-offset-surface-tertiary lg:focus-visible:ring-offset-[2.5px]'
+            ? 'bg-info font-medium text-surface focus-visible:ring-offset-2 focus-visible:ring-offset-surface-tertiary lg:focus-visible:ring-offset-[2.5px]'
             : 'text-ink-secondary hover:bg-ink/[0.06] hover:text-ink focus-visible:ring-inset focus-visible:ring-offset-0',
         )
       }

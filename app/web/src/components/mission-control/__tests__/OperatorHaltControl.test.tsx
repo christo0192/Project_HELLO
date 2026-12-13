@@ -222,7 +222,7 @@ describe('reading the switch', () => {
     render(<OperatorHaltControl />);
     const button = await screen.findByRole('button', { name: 'Resume calling' });
 
-    // The `go` fill (#2f7a4f, hue ~146°) — NOT the teal success token, which
+    // The `go` fill (#3c7a56, hue ~145°) — NOT the teal success token, which
     // read as blue. Contrast and hue are pinned in global-palette.test.ts.
     expect(button).toHaveClass(GO_FILL, 'text-white');
     expect(button).not.toHaveClass('bg-error');

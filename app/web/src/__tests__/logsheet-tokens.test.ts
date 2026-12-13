@@ -7,10 +7,14 @@
  * every declared WCAG pair, the one pair of voice tokens, and the absence of
  * the materials and motion the direction removed.
  *
- * Source of the values: `.gsd/milestones/M026/directions/logsheet/DIRECTION.md`,
+ * Source of the structure: `.gsd/milestones/M026/directions/logsheet/DIRECTION.md`,
  * approved by the owner and the stakeholder on 2026-11-05, and for the four status
  * families, the owner's request of 2026-11-06
- * (`docs/design/logsheet-colour-decision-2026-11-06.md`).
+ * (`docs/design/logsheet-colour-decision-2026-11-06.md`). Source of the colour
+ * values since 2026-12-13: theme Option B, the owner's pick from his reference
+ * screenshots (`docs/design/theme-option-b-decision-2026-12-13.md`). Where the
+ * reference falls short of a floor the owner was told and kept it; each such
+ * figure is pinned below as a named shortfall, so a change still fails CI.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -44,36 +48,40 @@ function sourceFiles(): string[] {
 }
 
 const TOKENS: Record<string, string> = {
-  '--desk': '#e9e7e0',
-  '--paper': '#fbfaf6',
-  '--field': '#f2f0ea',
-  '--rule': '#e2dfd7',
-  '--rule-2': '#cfcbc1',
-  '--control': '#827d74',
-  '--ink': '#1b1915',
-  '--ink-2': '#48443d',
-  '--ink-3': '#66615a',
-  '--voice': '#a8460c',
-  '--voice-mark': '#cf5a12',
-  '--wash': '#fde0c5',
-  '--ai': '#8c877e',
-  '--danger': '#a01c3c',
+  '--desk': '#eceae2',
+  '--paper': '#ffffff',
+  '--field': '#f3f3ee',
+  '--rule': '#e6e3da',
+  '--rule-2': '#d6d2c6',
+  '--control': '#8b8a83',
+  '--ink': '#1f1e1e',
+  '--ink-2': '#5c5b57',
+  '--ink-3': '#5c5b57',
+  '--voice': '#9c563f',
+  '--voice-mark': '#d97757',
+  '--wash': '#fbf0dc',
+  '--accent-tint': '#fbefe9',
+  '--ai': '#8b8a83',
+  '--danger': '#b23f37',
   '--plate': '#ffffff',
   // The four status families. Each colour means one thing on every screen.
-  '--moving': '#2f8bc3',
-  '--moving-light': '#72baeb',
-  '--moving-text': '#015e8c',
-  '--moving-soft': '#ddf0fe',
-  '--ready': '#0a693c',
-  '--ready-light': '#349d62',
-  '--ready-soft': '#dff3e5',
-  '--unresolved': '#958d0f',
-  '--unresolved-light': '#b7af47',
-  '--unresolved-text': '#6b6620',
-  '--unresolved-soft': '#efeed9',
-  '--closed': '#5d408a',
-  '--closed-light': '#ae96da',
-  '--closed-soft': '#efe9fd',
+  '--moving': '#3266c9',
+  '--moving-light': '#99b3e4',
+  '--moving-text': '#3265c7',
+  '--moving-deep': '#204181',
+  '--moving-soft': '#e6edf9',
+  '--ready': '#3c7a56',
+  '--ready-light': '#94b6a2',
+  '--ready-text': '#3a7553',
+  '--ready-soft': '#e8efeb',
+  '--unresolved': '#b4761c',
+  '--unresolved-light': '#d6b482',
+  '--unresolved-text': '#905e16',
+  '--unresolved-soft': '#fbf0dc',
+  '--closed': '#8b8a83',
+  '--closed-light': '#d6d2c6',
+  '--closed-text': '#5c5b57',
+  '--closed-soft': '#efede6',
 };
 
 /** A token's literal value in index.css, or null when it is not a 6-digit hex. */
@@ -110,73 +118,93 @@ function contrast(a: string, b: string): number {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-/** [foreground, background, minimum, stated ratio from DIRECTION.md, what it is]. */
+/** [foreground, background, minimum, stated ratio, what it is]. Ratios from the Option B decision file. */
 const PAIRS: Array<[string, string, number, number, string]> = [
-  ['--ink', '--paper', 4.5, 16.8, 'names, the candidate words, figures'],
-  ['--ink', '--field', 4.5, 15.4, 'the active transcript row'],
-  ['--ink', '--desk', 4.5, 14.18, 'sidebar text'],
-  ['--ink', '--wash', 4.5, 13.91, 'highlighted quote text'],
-  ['--ink-2', '--paper', 4.5, 9.27, 'body text'],
-  ['--ink-2', '--field', 4.5, 8.49, 'the interviewer words on the active row'],
-  ['--ink-2', '--desk', 4.5, 7.82, 'nav labels'],
-  ['--ink-2', '--wash', 4.5, 7.67, 'the quote reference next to a highlight'],
-  ['--ink-3', '--paper', 4.5, 5.87, 'labels, meta, turn numbers'],
-  ['--ink-3', '--field', 4.5, 5.38, 'the turn number on the active row'],
-  ['--ink-3', '--desk', 4.5, 4.96, 'nav group labels, the scope line'],
-  ['--voice', '--paper', 4.5, 5.67, 'the candidate speaker label'],
-  ['--voice', '--field', 4.5, 5.2, 'the speaker label on the active row'],
-  ['--paper', '--ink', 4.5, 16.8, 'the primary button'],
-  ['--danger', '--paper', 4.5, 7.38, 'fault text'],
-  ['--paper', '--danger', 4.5, 7.38, 'Halt all calling, filled'],
-  ['--control', '--paper', 3, 3.92, 'control borders'],
-  ['--control', '--field', 3, 3.59, 'controls on a shaded field'],
-  ['--control', '--desk', 3, 3.31, 'the active nav edge'],
-  ['--voice-mark', '--paper', 3, 3.92, 'candidate segments'],
-  ['--voice-mark', '--field', 3, 3.6, 'swatches on a field'],
-  ['--ai', '--paper', 3, 3.42, 'interviewer segments'],
+  ['--ink', '--paper', 4.5, 16.63, 'names, the candidate words, figures'],
+  ['--ink', '--field', 4.5, 14.94, 'the active transcript row'],
+  ['--ink', '--desk', 4.5, 13.81, 'sidebar text'],
+  ['--ink', '--wash', 4.5, 14.73, 'highlighted quote text'],
+  ['--ink-2', '--paper', 4.5, 6.8, 'body text'],
+  ['--ink-2', '--field', 4.5, 6.11, 'the interviewer words on the active row'],
+  ['--ink-2', '--desk', 4.5, 5.64, 'nav labels'],
+  ['--ink-2', '--wash', 4.5, 6.02, 'the quote reference next to a highlight'],
+  ['--ink-3', '--paper', 4.5, 6.8, 'labels, meta, turn numbers'],
+  ['--ink-3', '--field', 4.5, 6.11, 'the turn number on the active row'],
+  ['--ink-3', '--desk', 4.5, 5.64, 'nav group labels, the scope line'],
+  // Terracotta as words: the deepened shade, never the mark.
+  ['--voice', '--paper', 4.5, 5.5, 'the candidate speaker label, an accent word'],
+  ['--voice', '--field', 4.5, 4.94, 'the speaker label on the active row'],
+  ['--voice', '--desk', 4.5, 4.57, 'an accent word on the desk, the lowest ground'],
+  ['--voice', '--wash', 4.5, 4.87, 'the speaker label beside a highlight'],
+  ['--voice', '--accent-tint', 4.5, 4.88, 'an accent word on the terracotta tint'],
+  ['--paper', '--ink', 4.5, 16.63, 'an ink fill'],
+  ['--danger', '--paper', 4.5, 5.74, 'fault text'],
+  ['--danger', '--accent-tint', 4.5, 5.09, 'fault text on its badge wash'],
+  ['--paper', '--danger', 4.5, 5.74, 'Halt all calling, filled'],
+  ['--control', '--paper', 3, 3.46, 'control borders'],
+  ['--control', '--field', 3, 3.11, 'controls on a shaded field'],
+  ['--voice-mark', '--paper', 3, 3.12, 'candidate segments, the accent fill against the sheet'],
+  ['--ai', '--paper', 3, 3.46, 'interviewer segments'],
   // A family's text shade on every ground it is printed on, and on its own wash.
-  ['--moving-text', '--paper', 4.5, 6.74, 'a figure, underway'],
-  ['--moving-text', '--field', 4.5, 6.18, 'a figure on a shaded field'],
-  ['--moving-text', '--desk', 4.5, 5.69, 'a figure on the desk'],
-  ['--moving-text', '--moving-soft', 4.5, 6.03, 'a badge, underway'],
-  ['--ready', '--paper', 4.5, 6.49, 'a figure, good or ready'],
-  ['--ready', '--field', 4.5, 5.95, 'a figure on a shaded field'],
-  ['--ready', '--desk', 4.5, 5.48, 'a figure on the desk'],
-  ['--ready', '--ready-soft', 4.5, 5.84, 'a badge, good or ready'],
-  ['--unresolved-text', '--paper', 4.5, 5.67, 'a figure, needs a second look'],
-  ['--unresolved-text', '--field', 4.5, 5.2, 'a figure on a shaded field'],
-  ['--unresolved-text', '--desk', 4.5, 4.79, 'a figure on the desk, the lowest of the four'],
-  ['--unresolved-text', '--unresolved-soft', 4.5, 5.05, 'a badge, needs a second look'],
-  ['--closed', '--paper', 4.5, 7.84, 'a figure, ended'],
-  ['--closed', '--field', 4.5, 7.18, 'a figure on a shaded field'],
-  ['--closed', '--desk', 4.5, 6.61, 'a figure on the desk'],
-  ['--closed', '--closed-soft', 4.5, 6.92, 'a badge, ended'],
-  // The only three marks that may carry paper text.
-  ['--paper', '--moving-text', 4.5, 6.74, 'paper text on the deep underway mark'],
-  ['--paper', '--ready', 4.5, 6.49, 'paper text on the ready mark'],
-  ['--paper', '--closed', 4.5, 7.84, 'paper text on the closed mark'],
+  ['--moving-text', '--paper', 4.5, 5.49, 'a figure, underway'],
+  ['--moving-text', '--field', 4.5, 4.94, 'a figure on a shaded field'],
+  ['--moving-text', '--desk', 4.5, 4.56, 'a figure on the desk'],
+  ['--moving-text', '--moving-soft', 4.5, 4.67, 'a badge, underway'],
+  ['--ready-text', '--paper', 4.5, 5.46, 'a figure, good or ready'],
+  ['--ready-text', '--field', 4.5, 4.9, 'a figure on a shaded field'],
+  ['--ready-text', '--desk', 4.5, 4.53, 'a figure on the desk, the lowest of the four'],
+  ['--ready-text', '--ready-soft', 4.5, 4.67, 'a badge, good or ready'],
+  ['--unresolved-text', '--paper', 4.5, 5.53, 'a figure, needs a second look'],
+  ['--unresolved-text', '--field', 4.5, 4.97, 'a figure on a shaded field'],
+  ['--unresolved-text', '--desk', 4.5, 4.59, 'a figure on the desk'],
+  ['--unresolved-text', '--unresolved-soft', 4.5, 4.9, 'a badge, needs a second look'],
+  ['--closed-text', '--paper', 4.5, 6.8, 'a figure, ended'],
+  ['--closed-text', '--field', 4.5, 6.11, 'a figure on a shaded field'],
+  ['--closed-text', '--desk', 4.5, 5.64, 'a figure on the desk'],
+  ['--closed-text', '--closed-soft', 4.5, 5.8, 'a badge, ended'],
+  // The marks that may carry paper text.
+  ['--paper', '--moving', 4.5, 5.41, 'paper text on the underway mark'],
+  ['--paper', '--moving-text', 4.5, 5.49, 'paper text on the underway text shade'],
+  ['--paper', '--ready', 4.5, 5.11, 'paper text on the ready mark'],
+  ['--paper', '--ready-text', 4.5, 5.46, 'a pressed evidence number on a strong metric'],
+  ['--paper', '--closed-text', 4.5, 6.8, 'a pressed evidence number on a weak metric'],
   // A family's mark on paper: bars, lines and dots.
-  ['--moving', '--paper', 3, 3.59, 'the underway mark'],
-  ['--unresolved', '--paper', 3, 3.3, 'the needs-a-second-look mark'],
-  ['--unresolved', '--field', 3, 3.02, 'an evidence tag\'s resting edge, on its own hover field'],
+  ['--moving', '--paper', 3, 5.41, 'the underway mark'],
+  ['--ready', '--paper', 3, 5.11, 'the ready mark'],
+  ['--unresolved', '--paper', 3, 3.78, 'the needs-a-second-look mark'],
+  ['--unresolved', '--field', 3, 3.4, 'an evidence tag\'s resting edge, on its own hover field'],
+  ['--closed', '--paper', 3, 3.46, 'the ended mark'],
   // The verdict block: labels and quiet text on its soft wash.
-  ['--ink-2', '--ready-soft', 4.5, 8.34, 'body text on a Select wash'],
-  ['--ink-2', '--unresolved-soft', 4.5, 8.25, 'body text on a Borderline wash'],
-  ['--ink-2', '--closed-soft', 4.5, 8.18, 'body text on a Reject wash'],
-  ['--ink-3', '--ready-soft', 4.5, 5.29, 'the /100 and the ruler\'s 100 on a Select wash'],
-  ['--ink-3', '--unresolved-soft', 4.5, 5.23, 'the /100 and the ruler\'s 100 on a Borderline wash'],
-  ['--ink-3', '--closed-soft', 4.5, 5.18, 'the /100 and the ruler\'s 100 on a Reject wash'],
+  ['--ink-2', '--ready-soft', 4.5, 5.82, 'body text on a Select wash'],
+  ['--ink-2', '--unresolved-soft', 4.5, 6.02, 'body text on a Borderline wash'],
+  ['--ink-2', '--closed-soft', 4.5, 5.8, 'body text on a Reject wash'],
+  ['--ink-3', '--ready-soft', 4.5, 5.82, 'the /100 and the ruler\'s 100 on a Select wash'],
+  ['--ink-3', '--unresolved-soft', 4.5, 6.02, 'the /100 and the ruler\'s 100 on a Borderline wash'],
+  ['--ink-3', '--closed-soft', 4.5, 5.8, 'the /100 and the ruler\'s 100 on a Reject wash'],
   // The ruler prints all three verdicts' words on whichever wash the verdict took.
-  ['--unresolved-text', '--ready-soft', 4.5, 5.1, 'the Borderline label on a Select wash'],
-  ['--closed', '--ready-soft', 4.5, 7.05, 'the Reject label on a Select wash'],
-  ['--ready', '--unresolved-soft', 4.5, 5.78, 'the Select label on a Borderline wash'],
-  ['--closed', '--unresolved-soft', 4.5, 6.98, 'the Reject label on a Borderline wash'],
-  ['--ready', '--closed-soft', 4.5, 5.73, 'the Select label on a Reject wash'],
-  ['--unresolved-text', '--closed-soft', 4.5, 5.0, 'the Borderline label on a Reject wash'],
+  ['--unresolved-text', '--ready-soft', 4.5, 4.73, 'the Borderline label on a Select wash'],
+  ['--closed-text', '--ready-soft', 4.5, 5.82, 'the Reject label on a Select wash'],
+  ['--ready-text', '--unresolved-soft', 4.5, 4.83, 'the Select label on a Borderline wash'],
+  ['--closed-text', '--unresolved-soft', 4.5, 6.02, 'the Reject label on a Borderline wash'],
+  ['--ready-text', '--closed-soft', 4.5, 4.66, 'the Select label on a Reject wash'],
+  ['--unresolved-text', '--closed-soft', 4.5, 4.72, 'the Borderline label on a Reject wash'],
   // A pressed evidence number: paper on the family's text shade.
-  ['--paper', '--unresolved-text', 4.5, 5.67, 'a pressed evidence number on a middling metric'],
-  // The lightest step that still clears 3:1 on paper.
-  ['--ready-light', '--paper', 3, 3.27, 'a ruler zone beside its printed label'],
+  ['--paper', '--unresolved-text', 4.5, 5.53, 'a pressed evidence number on a middling metric'],
+];
+
+/*
+ * Below the floor, and kept: [foreground, background, floor it misses, stated ratio, why].
+ * The first is the owner's one recorded exception for TEXT (2026-12-13: white text
+ * on terracotta, 3.12:1, as pictured), the filled-accent pattern only, and the
+ * browser audit lets exactly that pattern through (e2e/fixtures/axe.ts). The rest are
+ * marks, edges and rings, never words. Each is in the Option B decision file.
+ */
+const SHORTFALLS: Array<[string, string, number, number, string]> = [
+  ['--paper', '--voice-mark', 4.5, 3.12, 'white words on the accent fill: the owner\'s exception'],
+  ['--control', '--desk', 3, 2.88, 'a control edge on the desk'],
+  ['--voice-mark', '--field', 3, 2.8, 'a candidate swatch on a shaded field'],
+  ['--voice-mark', '--desk', 3, 2.59, 'the accent focus ring beside the current-page pill, on the desk'],
+  ['--ready-light', '--paper', 3, 2.22, 'a ruler zone beside its printed label'],
 ];
 
 /** Below 3:1 on purpose; DIRECTION.md says why. Pinned so a change is noticed. */
@@ -194,11 +222,7 @@ const DECORATIVE_PAIRS: Array<[string, string, string]> = [
     ['--ready-light', wash, 'a ruler zone the score is not in: its printed label says which'],
     ['--unresolved-light', wash, 'a ruler zone the score is not in: its printed label says which'],
     ['--closed-light', wash, 'a ruler zone the score is not in: its printed label says which'],
-    ['--unresolved', wash, 'the Borderline circle and zone: the word and the printed label carry them'],
   ]),
-  // A dot, aria-hidden, and the printed word beside it carries the status.
-  ['--unresolved', '--unresolved-soft', 'the olive dot on its own badge or notice wash: the word carries the status'],
-  ['--unresolved', '--desk', 'the sidebar\'s Maintenance dot: the word carries the state'],
 ];
 
 describe('Logsheet tokens', () => {
@@ -209,7 +233,7 @@ describe('Logsheet tokens', () => {
   it('keeps the alpha-capable triples in step with their hex tokens', () => {
     for (const [triple, token] of [
       ['--ink-rgb', '--ink'],
-      ['--info-rgb', '--ink'],
+      ['--info-rgb', '--voice-mark'],
       ['--ink-muted-rgb', '--control'],
       ['--danger-rgb', '--danger'],
     ]) {
@@ -229,7 +253,8 @@ describe('Logsheet tokens', () => {
     ['--ink-muted', 'control'],
     ['--line', 'rule'],
     ['--line-strong', 'rule-2'],
-    ['--info', 'ink'],
+    ['--info', 'voice-mark'],
+    ['--info-text', 'voice'],
     ['--info-soft', 'field'],
     ['--success', 'ready'],
     ['--success-text', 'ready-text'],
@@ -237,12 +262,9 @@ describe('Logsheet tokens', () => {
     ['--warning', 'unresolved'],
     ['--warning-text', 'unresolved-text'],
     ['--warning-soft', 'unresolved-soft'],
-    ['--moving-deep', 'moving-text'],
-    ['--ready-text', 'ready'],
-    ['--closed-text', 'closed'],
     ['--error', 'danger'],
     ['--error-text', 'danger'],
-    ['--error-soft', 'paper'],
+    ['--error-soft', 'accent-tint'],
     ['--glass-ring', 'rule'],
     ['--glass-ring-strong', 'rule-2'],
   ])('maps the semantic name %s onto --%s', (semantic, token) => {
@@ -266,13 +288,30 @@ describe('Logsheet contrast (WCAG 2.x, computed)', () => {
     expect(ratio).toBeCloseTo(stated, 1);
   });
 
+  it.each(SHORTFALLS)('%s on %s misses %s:1, kept by the owner at %s (%s)', (fg, bg, floor, stated) => {
+    const ratio = contrast(value(fg), value(bg));
+    expect(ratio).toBeLessThan(floor);
+    expect(ratio).toBeCloseTo(stated, 2);
+  });
+
+  it('keeps the text exception to white on the accent fill, and nothing lower', () => {
+    // The only text pair under 4.5 anywhere: the filled-accent pattern, at 3:1 or better.
+    const text = SHORTFALLS.filter(([, , floor]) => floor === 4.5);
+    expect(text.map(([fg, bg]) => `${fg} on ${bg}`)).toEqual(['--paper on --voice-mark']);
+    expect(contrast(value('--paper'), value('--voice-mark'))).toBeGreaterThanOrEqual(3);
+    // The browser audit lets that pattern through by name, and records the decision.
+    const axe = read('e2e/fixtures/axe.ts');
+    expect(axe).toContain('owner decision 2026-12-13: white text on');
+    expect(axe).toContain("'--info-rgb'");
+  });
+
   it.each(DECORATIVE_PAIRS)('%s on %s stays below 3:1 by design (%s)', (fg, bg) => {
     expect(contrast(value(fg), value(bg))).toBeLessThan(3);
   });
 
   it('NEGATIVE CONTROL: the maths matches the published reference values', () => {
     expect(contrast('#000000', '#ffffff')).toBeCloseTo(21, 5);
-    expect(contrast('#827d74', '#827d74')).toBeCloseTo(1, 5);
+    expect(contrast('#8b8a83', '#8b8a83')).toBeCloseTo(1, 5);
     expect(contrast('#777777', '#888888')).toBeLessThan(3);
   });
 });
@@ -347,22 +386,41 @@ describe('colour that carries meaning (validated on --paper)', () => {
   const FAMILIES = ['--moving', '--ready', '--unresolved', '--closed'];
   const FLOOR = { cvd: 8, normal: 15 };
 
-  it('keeps the chart cycle apart for every reader, in every pair', () => {
-    const pairs = allPairs(FAMILIES.map(value));
-    expect(worstCvd(pairs)).toBeGreaterThanOrEqual(FLOOR.cvd);
-    expect(worstNormal(pairs)).toBeGreaterThanOrEqual(FLOOR.normal);
-    // The figures the decision record quotes, so the record cannot drift.
-    expect(Number(worstCvd(pairs).toFixed(1))).toBe(14.5);
-    expect(Number(worstNormal(pairs).toFixed(1))).toBe(20);
+  /** Every pair of `names` under a floor, as `a | b`. */
+  const underFloors = (names: string[]) =>
+    allPairs(names).flatMap(([a, b]) => {
+      const normal = deltaE(value(a), value(b));
+      const cvd = Math.min(deltaE(value(a), value(b), 'protan'), deltaE(value(a), value(b), 'deutan'));
+      return normal < FLOOR.normal || cvd < FLOOR.cvd ? [`${a} | ${b}`] : [];
+    });
+
+  it('keeps the chart cycle on paper, and names the pairs the reference palette cannot keep apart', () => {
     for (const name of FAMILIES) {
       expect(contrast(value(name), value('--paper')), name).toBeGreaterThanOrEqual(3);
     }
+    // Underway stays clear of every other family for every reader.
+    const moving = allPairs(FAMILIES.map(value)).filter(([a]) => a === value('--moving'));
+    expect(worstCvd(moving)).toBeGreaterThanOrEqual(FLOOR.cvd);
+    expect(worstNormal(moving)).toBeGreaterThanOrEqual(FLOOR.normal);
+    // Option B's green, amber and grey: the owner was told and kept them
+    // (docs/design/theme-option-b-decision-2026-12-13.md). The printed word, the
+    // labelled chip and the series' dash and marker carry them; colour is never alone.
+    expect(underFloors(FAMILIES)).toEqual([
+      '--ready | --unresolved',
+      '--ready | --closed',
+      '--unresolved | --closed',
+    ]);
+    const pairs = allPairs(FAMILIES.map(value));
+    expect(Number(worstCvd(pairs).toFixed(1))).toBe(7.9);
+    expect(Number(worstNormal(pairs).toFixed(1))).toBe(11.6);
   });
 
-  it('keeps Select, Borderline and Reject apart in every pair', () => {
+  it('names where Select, Borderline and Reject fall under a floor', () => {
     const pairs = allPairs(['--ready', '--unresolved', '--closed'].map(value));
-    expect(worstCvd(pairs)).toBeGreaterThanOrEqual(FLOOR.cvd);
-    expect(worstNormal(pairs)).toBeGreaterThanOrEqual(FLOOR.normal);
+    expect(Number(worstCvd(pairs).toFixed(1))).toBe(7.9);
+    expect(Number(worstNormal(pairs).toFixed(1))).toBe(11.6);
+    // A verdict always prints its word, and its circle is full, half or empty.
+    expect(underFloors(['--ready', '--unresolved', '--closed'])).toHaveLength(3);
   });
 
   describe('the Candidates status bar, from its real order and marks', () => {
@@ -394,39 +452,61 @@ describe('colour that carries meaning (validated on --paper)', () => {
       ['opted_out', 'phone_cancelled'],
       ['abandoned_no_answer', 'wrong_number'],
     ];
-    const SAME_FAMILY = [
-      // Two steps of one meaning: 11.0 under full colour vision.
-      ['abandoned_no_answer', 'screening_abandoned'],
-      ['screening_abandoned', 'wrong_number'],
-    ];
+    // Two steps of one meaning that fall under a floor: none since Option B.
+    const SAME_FAMILY: string[][] = [];
     const TWO_FAMILIES = [
+      // Option B's green beside its grey, and its amber beside the fault red: neighbours
+      // even with every bucket full. The owner kept the palette; the gap and the chip carry them.
+      ['advanced', 'rejected'],
+      ['abandoned_no_answer', 'phone_failed'],
       // Only when every bucket between them is empty.
+      ['advanced', 'abandoned_no_answer'],
+      ['advanced', 'phone_failed'],
+      ['advanced', 'wrong_number'],
+      ['consent_declined', 'screening_abandoned'],
       ['new', 'consent_declined'],
       ['new', 'opted_out'],
       ['new', 'phone_cancelled'],
-      ['queued', 'consent_declined'],
-      ['queued', 'opted_out'],
-      ['queued', 'phone_cancelled'],
-      ['screening', 'advanced'],
-      ['screening', 'rejected'],
-      ['screened', 'abandoned_no_answer'],
-      ['screened', 'wrong_number'],
-      ['advanced', 'phone_failed'],
+      ['new', 'screened'],
+      ['phone_failed', 'wrong_number'],
+      ['rejected', 'abandoned_no_answer'],
+      ['rejected', 'wrong_number'],
+      ['screened', 'consent_declined'],
+      ['screened', 'opted_out'],
+      ['screened', 'phone_cancelled'],
+      ['screened', 'rejected'],
+      ['screened', 'screening_abandoned'],
+      ['screening_abandoned', 'opted_out'],
+      ['screening_abandoned', 'phone_cancelled'],
     ];
 
-    it('keeps the eleven validated keys apart when every bucket has someone in it', () => {
+    it('keeps the eleven keys apart where it can, and names the three neighbours it cannot', () => {
       const eleven = CANDIDATE_STATUS_ORDER.filter((s) => s !== 'wrong_number' && s !== 'phone_cancelled');
-      const pairs = adjacentPairs(eleven.map(statusHex));
-      expect(worstNormal(pairs)).toBeGreaterThanOrEqual(FLOOR.normal);
-      expect(worstCvd(pairs)).toBeGreaterThanOrEqual(FLOOR.cvd);
+      const neighbours = eleven.slice(1).map((status, i) => [eleven[i], status] as const);
+      const under = neighbours.filter(([a, b]) => underFloor(a, b)).map(([a, b]) => key(a, b));
+      expect(under).toEqual([
+        key('advanced', 'rejected'),
+        key('abandoned_no_answer', 'phone_failed'),
+        // Only when `wrong_number` is empty: the amber tint beside the grey tint.
+        key('screening_abandoned', 'opted_out'),
+      ]);
+      const kept = neighbours
+        .filter(([a, b]) => !underFloor(a, b))
+        .map(([a, b]): [string, string] => [statusHex(a), statusHex(b)]);
+      expect(worstNormal(kept)).toBeGreaterThanOrEqual(FLOOR.normal);
+      expect(worstCvd(kept)).toBeGreaterThanOrEqual(FLOOR.cvd);
     });
 
-    it('names the two neighbours under a floor on a bar with every bucket full', () => {
+    it('names the neighbours under a floor on a bar with every bucket full', () => {
       const under = CANDIDATE_STATUS_ORDER.slice(1)
         .map((status, i) => [CANDIDATE_STATUS_ORDER[i], status] as const)
         .filter(([a, b]) => underFloor(a, b))
         .map(([a, b]) => key(a, b));
-      expect(under).toEqual([key('screening_abandoned', 'wrong_number'), key('opted_out', 'phone_cancelled')]);
+      expect(under).toEqual([
+        key('advanced', 'rejected'),
+        key('abandoned_no_answer', 'phone_failed'),
+        key('opted_out', 'phone_cancelled'),
+      ]);
     });
 
     it('names every pair that can touch under a floor once the buckets between them are empty', () => {
@@ -454,14 +534,14 @@ describe('colour that carries meaning (validated on --paper)', () => {
 
   describe('a verdict ruler, neighbour against neighbour, in each of its states', () => {
     it.each([
-      ['Reject', ['--closed', '--unresolved-light', '--ready-light'], 16.1, 9.9],
-      ['Select', ['--closed-light', '--unresolved-light', '--ready'], 22.4, 20.6],
-    ])('the %s state clears both floors', (_state, zones, normal, cvd) => {
+      ['Reject', ['--closed', '--unresolved-light', '--ready-light'], 9.4, 5.2],
+      ['Select', ['--closed-light', '--unresolved-light', '--ready'], 9.7, 9.3],
+    ])('the %s state falls under a floor, and its figures are pinned', (_state, zones, normal, cvd) => {
+      // Option B's tints sit close together; each zone has its word printed under it.
       const pairs = adjacentPairs((zones as string[]).map(value));
-      expect(worstNormal(pairs)).toBeGreaterThanOrEqual(FLOOR.normal);
-      expect(worstCvd(pairs)).toBeGreaterThanOrEqual(FLOOR.cvd);
       expect(Number(worstNormal(pairs).toFixed(1))).toBe(normal);
       expect(Number(worstCvd(pairs).toFixed(1))).toBe(cvd);
+      expect(worstNormal(pairs)).toBeLessThan(FLOOR.normal);
     });
 
     it('the Borderline state clears them between Reject and Borderline', () => {
@@ -470,12 +550,14 @@ describe('colour that carries meaning (validated on --paper)', () => {
       expect(worstCvd(pair)).toBeGreaterThanOrEqual(FLOOR.cvd);
     });
 
-    it('the Borderline state falls short between Borderline and Select, relieved by a gap and the labels', () => {
-      // The one recorded exception (docs/design/logsheet-colour-decision-2026-11-06.md). The validator
-      // calls CVD in the 6 to 8 band legal only with secondary encoding, so that encoding is pinned too.
+    it('the Borderline state clears them between Borderline and Select, and keeps its gap and labels', () => {
+      // Under Logsheet this was the one short pair (11.0 / 6.7); Option B's tints clear it.
       const pair: Array<[string, string]> = [[value('--unresolved'), value('--ready-light')]];
-      expect(Number(worstNormal(pair).toFixed(1))).toBe(11);
-      expect(Number(worstCvd(pair).toFixed(1))).toBe(6.7);
+      expect(Number(worstNormal(pair).toFixed(1))).toBe(18.4);
+      expect(Number(worstCvd(pair).toFixed(1))).toBe(16);
+      expect(worstNormal(pair)).toBeGreaterThanOrEqual(FLOOR.normal);
+      expect(worstCvd(pair)).toBeGreaterThanOrEqual(FLOOR.cvd);
+      // The secondary encoding every ruler relies on, now that two states fall short.
       const zones = read('src/components/session/RulerZones.tsx');
       expect(zones).toContain('border-l-2 border-transparent bg-clip-padding');
       // The gap is the wash showing through, and each zone has its word printed under it.
@@ -489,20 +571,24 @@ describe('colour that carries meaning (validated on --paper)', () => {
   describe('an evidence tag, a bare number with no word to carry its family', () => {
     const FLOORED = allPairs(['--ready', '--unresolved', '--closed'].map(value));
 
-    it('sets its resting edges apart in the marks, for every reader', () => {
-      expect(worstCvd(FLOORED)).toBeGreaterThanOrEqual(FLOOR.cvd);
-      expect(worstNormal(FLOORED)).toBeGreaterThanOrEqual(FLOOR.normal);
+    it('sets its resting edges apart in the marks under full colour vision, and pins the colour-blind gap', () => {
       // Borderline beside Select, in the validator's figures: the pair a tag must not lose.
       const pair: Array<[string, string]> = [[value('--unresolved'), value('--ready')]];
-      expect(Number(worstNormal(pair).toFixed(1))).toBe(20);
-      expect(Number(worstCvd(pair).toFixed(1))).toBe(15.5);
+      expect(Number(worstNormal(pair).toFixed(1))).toBe(17.2);
+      expect(Number(worstCvd(pair).toFixed(1))).toBe(7.9);
+      expect(worstNormal(pair)).toBeGreaterThanOrEqual(FLOOR.normal);
+      // Under protanopia the pair is 7.9, inside the validator's 6 to 8 band: legal
+      // only with a second signal, and the tag's metric row prints its name beside it.
+      expect(worstCvd(pair)).toBeGreaterThanOrEqual(6);
+      expect(Number(worstCvd(FLOORED).toFixed(1))).toBe(7.9);
+      expect(Number(worstNormal(FLOORED).toFixed(1))).toBe(11.6);
     });
 
     it('cannot lean on the text shades alone, which the validator fails', () => {
       // These are relieved by a printed word wherever one exists, and a tag has none.
-      const pair: Array<[string, string]> = [[value('--unresolved-text'), value('--ready')]];
-      expect(Number(worstNormal(pair).toFixed(1))).toBe(9.5);
-      expect(Number(worstCvd(pair).toFixed(1))).toBe(3.7);
+      const pair: Array<[string, string]> = [[value('--unresolved-text'), value('--ready-text')]];
+      expect(Number(worstNormal(pair).toFixed(1))).toBe(13);
+      expect(Number(worstCvd(pair).toFixed(1))).toBe(7.1);
       expect(worstNormal(pair)).toBeLessThan(FLOOR.normal);
       expect(worstCvd(pair)).toBeLessThan(FLOOR.cvd);
     });
@@ -516,9 +602,20 @@ describe('colour that carries meaning (validated on --paper)', () => {
     });
   });
 
-  it.each(FAMILIES)('%s stays 15 clear of the voice mark and of the fault colour under full colour vision', (name) => {
-    expect(deltaE(value(name), value('--voice-mark'))).toBeGreaterThanOrEqual(FLOOR.normal);
-    expect(deltaE(value(name), value('--danger'))).toBeGreaterThanOrEqual(FLOOR.normal);
+  it('keeps the families 15 clear of the voice mark and of the fault colour under full colour vision, but three pairs', () => {
+    const near = FAMILIES.flatMap((name) =>
+      ['--voice-mark', '--danger'].flatMap((reserved) => {
+        const normal = deltaE(value(name), value(reserved));
+        return normal < FLOOR.normal ? [[name, reserved, Number(normal.toFixed(1))]] : [];
+      }),
+    );
+    // Amber and grey beside the terracotta and the red: the voice mark marks a speaker
+    // on a call strip and the accent fills a control, never a status category beside them.
+    expect(near).toEqual([
+      ['--unresolved', '--voice-mark', 8.9],
+      ['--unresolved', '--danger', 13.6],
+      ['--closed', '--voice-mark', 13.2],
+    ]);
   });
 
   it('names the reserved-colour pairs a colour-blind reader cannot tell apart by colour', () => {
@@ -529,10 +626,11 @@ describe('colour that carries meaning (validated on --paper)', () => {
      */
     const KNOWN: Array<[string, string, number]> = [
       // Completed beside Failed on the Mission Control session mix, each on its own labelled row.
-      ['--ready', '--danger', 2.1],
-      // Orange marks a voice on a call strip, never a neighbouring status category.
-      ['--ready', '--voice-mark', 7.0],
-      ['--unresolved', '--voice-mark', 1.7],
+      ['--ready', '--danger', 5.3],
+      // Terracotta marks a voice on a call strip or fills a control, never a neighbouring status category.
+      ['--ready', '--voice-mark', 6.9],
+      ['--unresolved', '--voice-mark', 6.2],
+      ['--closed', '--voice-mark', 6.1],
     ];
     const found = FAMILIES.flatMap((name) =>
       ['--danger', '--voice-mark'].map((reserved): [string, string, number] => [
@@ -554,25 +652,29 @@ describe('colour that carries meaning (validated on --paper)', () => {
   });
 
   it.each([
-    ['moving', ['--moving-light', '--moving', '--moving-text']],
-    ['ready', ['--ready-light', '--ready']],
-    ['unresolved', ['--unresolved-light', '--unresolved']],
-    ['closed', ['--closed-light', '--closed']],
-  ])('the %s ramp is one hue, stepping visibly darker, its light end at 2:1', (_family, steps) => {
-    const ramp = steps.map((name) => lightHue(value(name)));
+    ['moving', ['--moving-light', '--moving', '--moving-deep'], 2.12],
+    ['ready', ['--ready-light', '--ready'], 2.22],
+    ['unresolved', ['--unresolved-light', '--unresolved'], 1.96],
+    ['closed', ['--closed-light', '--closed'], 1.51],
+  ])('the %s ramp is one hue, stepping visibly darker, its light end pinned at %s:1', (_family, steps, lightEnd) => {
+    const ramp = (steps as string[]).map((name) => lightHue(value(name)));
     ramp.slice(1).forEach((step, i) => {
-      expect(ramp[i].lightness - step.lightness, steps[i]).toBeGreaterThanOrEqual(0.06);
+      expect(ramp[i].lightness - step.lightness, (steps as string[])[i]).toBeGreaterThanOrEqual(0.06);
     });
     const hues = ramp.map((step) => step.hue);
     expect(Math.max(...hues) - Math.min(...hues)).toBeLessThanOrEqual(40);
-    expect(contrast(value(steps[0]), value('--paper'))).toBeGreaterThanOrEqual(2);
+    // 2:1 under Logsheet. Option B's amber and grey tints sit lighter (the owner's
+    // palette), relieved like every light step by a printed chip and its count.
+    const ratio = contrast(value((steps as string[])[0]), value('--paper'));
+    expect(ratio).toBeCloseTo(lightEnd as number, 2);
+    expect(ratio).toBeGreaterThanOrEqual(1.5);
   });
 
   it('never prints text on the two marks too light to carry it', () => {
-    // Paper on these is 3.59 and 3.30. `bg-warning` is the same mark as `bg-unresolved`.
-    expect(contrast(value('--paper'), value('--moving'))).toBeLessThan(4.5);
+    // Paper on these is 3.78 and 3.46. `bg-warning` is the same mark as `bg-unresolved`.
     expect(contrast(value('--paper'), value('--unresolved'))).toBeLessThan(4.5);
-    const fill = /['"`][^'"`\n]*(?<![\w-])bg-(?:moving|unresolved|warning)(?![\w-])[^'"`\n]*['"`]/g;
+    expect(contrast(value('--paper'), value('--closed'))).toBeLessThan(4.5);
+    const fill = /['"`][^'"`\n]*(?<![\w-])bg-(?:closed|unresolved|warning)(?![\w-])[^'"`\n]*['"`]/g;
     const offenders = sourceFiles().filter((rel) =>
       [...stripJsComments(read(rel)).matchAll(fill)].some(([classes]) => /(?<![\w-])text-/.test(classes)),
     );
@@ -582,15 +684,25 @@ describe('colour that carries meaning (validated on --paper)', () => {
     expect([...`className="bg-warning-soft text-ink"`.matchAll(fill)]).toHaveLength(0);
   });
 
-  it('points the ink names at ink, and leaves the reserved colours alone', () => {
+  it('points the accent at the terracotta mark, and its words at the deepened shade', () => {
     // `bg-info` is the primary fill in about 24 places, so `info` moves in the
     // tone maps of StatusBadge and BarList, never here.
-    expect(indexCss).toMatch(/^\s*--info:\s*var\(--ink\)\s*;/m);
-    expect(indexCss).toMatch(/^\s*--info-rgb:\s*27 25 21;/m);
-    expect(value('--voice')).toBe('#a8460c');
-    expect(value('--voice-mark')).toBe('#cf5a12');
-    expect(value('--danger')).toBe('#a01c3c');
-    expect(value('--go')).toBe('#2f7a4f');
+    expect(indexCss).toMatch(/^\s*--info:\s*var\(--voice-mark\)\s*;/m);
+    expect(indexCss).toMatch(/^\s*--info-text:\s*var\(--voice\)\s*;/m);
+    expect(indexCss).toMatch(/^\s*--info-rgb:\s*217 119 87;/m);
+    expect(value('--voice')).toBe('#9c563f');
+    expect(value('--voice-mark')).toBe('#d97757');
+    expect(value('--danger')).toBe('#b23f37');
+    expect(value('--go')).toBe('#3c7a56');
+    // The accent as words never takes the mark: 3.12:1 is for white on the fill only.
+    const plain = /(?<![\w:/[-])text-info(?![\w-])/;
+    const offenders = sourceFiles().filter((rel) => plain.test(stripJsComments(read(rel))));
+    // The Combobox's chevron and tick are icons, which are marks.
+    expect(offenders).toEqual(['src/components/design/Combobox.tsx']);
+    const combobox = stripJsComments(read('src/components/design/Combobox.tsx'));
+    expect([...combobox.matchAll(new RegExp(plain.source, 'g'))]).toHaveLength(2);
+    expect(combobox).toMatch(/'h-4 w-4 shrink-0 text-info'/);
+    expect(combobox).toMatch(/'rotate-180 text-info'/);
   });
 
   it('NEGATIVE CONTROL: the port rejects what the validator rejected', () => {
@@ -598,8 +710,8 @@ describe('colour that carries meaning (validated on --paper)', () => {
     const teal = '#12857a';
     const plum = '#9c4a8f';
     expect(Number(Math.min(deltaE(teal, plum, 'protan'), deltaE(teal, plum, 'deutan')).toFixed(1))).toBe(4.2);
-    // Amber sits too near the voice orange, under full colour vision.
-    expect(Number(deltaE('#b98500', value('--voice-mark')).toFixed(1))).toBe(10.6);
+    // A brighter amber sits too near the terracotta, under full colour vision.
+    expect(Number(deltaE('#b98500', value('--voice-mark')).toFixed(1))).toBe(9.8);
     // A colour against itself is nothing, in any vision.
     expect(deltaE('#2f8bc3', '#2f8bc3', 'protan')).toBe(0);
   });
@@ -611,12 +723,12 @@ describe('the voice hue', () => {
     expect(css.match(/--voice:\s/g)).toHaveLength(1);
     expect(css.match(/--voice-mark:\s/g)).toHaveLength(1);
     const elsewhere = [...sourceFiles(), ...STYLESHEETS.slice(1)].filter((rel) =>
-      /#a8460c|#cf5a12/i.test(read(rel)),
+      /#9c563f|#d97757/i.test(read(rel)),
     );
     expect(elsewhere).toEqual([]);
   });
 
-  it('never fills a button, a link or a verdict', () => {
+  it('is never named by a button or a verdict: the accent reaches a fill only through --info', () => {
     const offenders = sourceFiles().filter((rel) => {
       const code = stripJsComments(read(rel));
       return (
@@ -639,12 +751,12 @@ describe('the voice hue', () => {
   });
 });
 
-describe('text links: the accent is ink, so hue cannot say "link"', () => {
-  it('prints the underline at rest, in the control tone', () => {
+describe('text links: the words stay ink, so the underline says "link"', () => {
+  it('prints the underline at rest, in the accent', () => {
     const rule = /\.textlink \{([^}]*)\}/.exec(stripCssComments(indexCss));
     expect(rule).not.toBeNull();
     expect(rule![1]).toMatch(/text-decoration-line: underline/);
-    expect(rule![1]).toMatch(/text-decoration-color: var\(--control\)/);
+    expect(rule![1]).toMatch(/text-decoration-color: var\(--info\)/);
     expect(rule![1]).toMatch(/text-underline-offset: 3px/);
   });
 
@@ -675,7 +787,7 @@ describe('crimson means a fault on our side', () => {
   });
 });
 
-describe('an ink fill is a primary action, so a transcript turn never takes one', () => {
+describe('an accent fill is a primary action, so a transcript turn never takes one', () => {
   it.each(['src/pages/ScreeningPage.tsx', 'src/components/LiveCallPanel.tsx'])('%s', (rel) => {
     const code = stripJsComments(read(rel));
     expect(code).not.toMatch(/bg-info px-4 py-2\.5|rounded-tr-sm bg-accent-600/);
@@ -787,11 +899,11 @@ describe('motion: nothing enters, reveals or counts up', () => {
 });
 
 describe('shell and accessibility', () => {
-  it('sets a 2px ink focus ring with no radius side effect', () => {
+  it('sets a 2px accent focus ring with no radius side effect', () => {
     const css = stripCssComments(indexCss);
     const rule = /:focus-visible \{([^}]*)\}/.exec(css);
     expect(rule).not.toBeNull();
-    expect(rule![1]).toMatch(/outline: 2px solid var\(--ink\)/);
+    expect(rule![1]).toMatch(/outline: 2px solid var\(--info\)/);
     expect(rule![1]).not.toMatch(/border-radius/);
   });
 

@@ -21,7 +21,7 @@
  *   radii                sheet 8, box and control 4, chip 3, evidence 2, everywhere
  *   motion               no entrance, reveal, count-up or motion library, in any
  *                        stylesheet or in source; overlays kept
- *   shell                skip link, forced-colours rule, 2px ink focus ring
+ *   shell                skip link, forced-colours rule, 2px accent focus outline
  *   type                 width axis, scale, weights, mono allow-list, no tracking,
  *                        no uppercase, in the stylesheets and in source
  */
@@ -29,46 +29,59 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Theme Option B, "terracotta leads" (owner, 2026-12-13): the reference palette of the approved
+// pictures, with each text shade the smallest deepening of its hue that reads 4.5:1 on every
+// ground it is printed on. docs/design/theme-option-b-decision-2026-12-13.md.
 export const TOKENS = {
-  '--desk': '#e9e7e0',
-  '--paper': '#fbfaf6',
-  '--field': '#f2f0ea',
-  '--rule': '#e2dfd7',
-  '--rule-2': '#cfcbc1',
-  '--control': '#827d74',
-  '--ink': '#1b1915',
-  '--ink-2': '#48443d',
-  '--ink-3': '#66615a',
-  '--voice': '#a8460c',
-  '--voice-mark': '#cf5a12',
-  '--wash': '#fde0c5',
-  '--ai': '#8c877e',
-  '--danger': '#a01c3c',
+  '--desk': '#eceae2',
+  '--paper': '#ffffff',
+  '--field': '#f3f3ee',
+  '--rule': '#e6e3da',
+  '--rule-2': '#d6d2c6',
+  '--control': '#8b8a83',
+  '--ink': '#1f1e1e',
+  '--ink-2': '#5c5b57',
+  '--ink-3': '#5c5b57',
+  '--voice': '#9c563f',
+  '--voice-mark': '#d97757',
+  '--wash': '#fbf0dc',
+  '--accent-tint': '#fbefe9',
+  '--ai': '#8b8a83',
+  '--danger': '#b23f37',
   '--plate': '#ffffff',
   // `--go` / `--go-strong`: the "Resume calling" green, added at the owner's
   // request of 2026-09-29 ("resume button must read as green"). A fill for white
-  // text only (5.23:1 / 6.14:1).
-  '--go': '#2f7a4f',
-  '--go-strong': '#2a6e47',
-  // The four status families: the owner's request of 2026-11-06. Validated by the
-  // dataviz validator on --paper; docs/design/logsheet-colour-decision-2026-11-06.md.
-  '--moving': '#2f8bc3',
-  '--moving-light': '#72baeb',
-  '--moving-text': '#015e8c',
-  '--moving-soft': '#ddf0fe',
-  '--ready': '#0a693c',
-  '--ready-light': '#349d62',
-  '--ready-soft': '#dff3e5',
-  '--unresolved': '#958d0f',
-  '--unresolved-light': '#b7af47',
-  '--unresolved-text': '#6b6620',
-  '--unresolved-soft': '#efeed9',
-  '--closed': '#5d408a',
-  '--closed-light': '#ae96da',
-  '--closed-soft': '#efe9fd',
+  // text only (5.11:1 / 6.01:1).
+  '--go': '#3c7a56',
+  '--go-strong': '#366e4d',
+  // The four status families: the owner's request of 2026-11-06, in the Option B hues.
+  '--moving': '#3266c9',
+  '--moving-light': '#99b3e4',
+  '--moving-text': '#3265c7',
+  '--moving-deep': '#204181',
+  '--moving-soft': '#e6edf9',
+  '--ready': '#3c7a56',
+  '--ready-light': '#94b6a2',
+  '--ready-text': '#3a7553',
+  '--ready-soft': '#e8efeb',
+  '--unresolved': '#b4761c',
+  '--unresolved-light': '#d6b482',
+  '--unresolved-text': '#905e16',
+  '--unresolved-soft': '#fbf0dc',
+  '--closed': '#8b8a83',
+  '--closed-light': '#d6d2c6',
+  '--closed-text': '#5c5b57',
+  '--closed-soft': '#efede6',
 };
 
-/** [foreground, background, minimum]: text 4.5:1, marks and control edges 3:1. */
+/**
+ * [foreground, background, minimum]: text 4.5:1, marks and control edges 3:1.
+ *
+ * Under these on purpose, recorded in the Option B decision and pinned in logsheet-tokens.test.ts:
+ * white on the terracotta fill (3.12, the owner's text exception, held at 3 below), --control on
+ * the desk (2.88), the terracotta outline on the field (2.80) and on the desk (2.59; the sidebar's
+ * rings are ink), and --ready-light on paper (2.22).
+ */
 export const CONTRAST_PAIRS = [
   ['--ink', '--paper', 4.5],
   ['--ink', '--field', 4.5],
@@ -83,36 +96,44 @@ export const CONTRAST_PAIRS = [
   ['--ink-3', '--desk', 4.5],
   ['--voice', '--paper', 4.5],
   ['--voice', '--field', 4.5],
+  ['--voice', '--desk', 4.5],
+  ['--voice', '--wash', 4.5],
+  ['--voice', '--accent-tint', 4.5],
   ['--paper', '--ink', 4.5],
   ['--danger', '--paper', 4.5],
+  ['--danger', '--accent-tint', 4.5],
   ['--paper', '--danger', 4.5],
+  ['--paper', '--go', 4.5],
+  ['--paper', '--go-strong', 4.5],
+  // The owner's one text exception (2026-12-13): white on the terracotta fill, as pictured.
+  ['--paper', '--voice-mark', 3],
   ['--control', '--paper', 3],
   ['--control', '--field', 3],
-  ['--control', '--desk', 3],
   ['--voice-mark', '--paper', 3],
-  ['--voice-mark', '--field', 3],
   ['--ai', '--paper', 3],
   // A family's text shade on every ground it is printed on, and on its own wash.
   ['--moving-text', '--paper', 4.5],
   ['--moving-text', '--field', 4.5],
   ['--moving-text', '--desk', 4.5],
   ['--moving-text', '--moving-soft', 4.5],
-  ['--ready', '--paper', 4.5],
-  ['--ready', '--field', 4.5],
-  ['--ready', '--desk', 4.5],
-  ['--ready', '--ready-soft', 4.5],
+  ['--ready-text', '--paper', 4.5],
+  ['--ready-text', '--field', 4.5],
+  ['--ready-text', '--desk', 4.5],
+  ['--ready-text', '--ready-soft', 4.5],
   ['--unresolved-text', '--paper', 4.5],
   ['--unresolved-text', '--field', 4.5],
   ['--unresolved-text', '--desk', 4.5],
   ['--unresolved-text', '--unresolved-soft', 4.5],
-  ['--closed', '--paper', 4.5],
-  ['--closed', '--field', 4.5],
-  ['--closed', '--desk', 4.5],
-  ['--closed', '--closed-soft', 4.5],
-  // Paper may sit on these three marks and no other family mark.
+  ['--closed-text', '--paper', 4.5],
+  ['--closed-text', '--field', 4.5],
+  ['--closed-text', '--desk', 4.5],
+  ['--closed-text', '--closed-soft', 4.5],
+  // Paper may sit on these marks and on no other family mark.
+  ['--paper', '--moving', 4.5],
   ['--paper', '--moving-text', 4.5],
+  ['--paper', '--moving-deep', 4.5],
   ['--paper', '--ready', 4.5],
-  ['--paper', '--closed', 4.5],
+  ['--paper', '--ready-text', 4.5],
   // A family's mark on paper: bars, lines and dots.
   ['--moving', '--paper', 3],
   ['--ready', '--paper', 3],
@@ -129,15 +150,13 @@ export const CONTRAST_PAIRS = [
   ['--ink-3', '--closed-soft', 4.5],
   // The ruler prints all three verdicts' words on whichever wash the verdict took.
   ['--unresolved-text', '--ready-soft', 4.5],
-  ['--closed', '--ready-soft', 4.5],
-  ['--ready', '--unresolved-soft', 4.5],
-  ['--closed', '--unresolved-soft', 4.5],
-  ['--ready', '--closed-soft', 4.5],
+  ['--closed-text', '--ready-soft', 4.5],
+  ['--ready-text', '--unresolved-soft', 4.5],
+  ['--closed-text', '--unresolved-soft', 4.5],
+  ['--ready-text', '--closed-soft', 4.5],
   ['--unresolved-text', '--closed-soft', 4.5],
   // A pressed evidence number: paper on the family's text shade.
   ['--paper', '--unresolved-text', 4.5],
-  // The lightest step that clears 3:1 on paper. The other two rely on a printed label.
-  ['--ready-light', '--paper', 3],
 ];
 
 export const RADII = {
@@ -315,7 +334,7 @@ export function checkDesignSystem({ css, stylesheets, app, tailwind, main, packa
     const count = (plainCss.match(new RegExp(`${name}:\\s`, 'g')) ?? []).length;
     if (count !== 1) errors.push(`${name} must be declared exactly once, found ${count}`);
   }
-  const hue = /#a8460c|#cf5a12/i;
+  const hue = /#9c563f|#d97757/i;
   const restated = [
     ...Object.entries(stylesheets).filter(([rel, text]) => rel !== 'src/index.css' && hue.test(text)).map(([rel]) => rel),
     ...Object.entries(sources).filter(([, text]) => hue.test(text)).map(([rel]) => rel),
@@ -455,7 +474,7 @@ export function checkDesignSystem({ css, stylesheets, app, tailwind, main, packa
 
   // ── Shell ─────────────────────────────────────────────────────────────
   const focus = /:focus-visible \{([^}]*)\}/.exec(plainCss);
-  if (!focus || !/outline: 2px solid var\(--ink\)/.test(focus[1])) errors.push('the focus ring should be 2px ink');
+  if (!focus || !/outline: 2px solid var\(--info\)/.test(focus[1])) errors.push('the focus ring should be 2px accent');
   if (!plainCss.includes('@media (forced-colors: active)')) errors.push('index.css lost the forced-colours rule');
   if (!(sources['src/components/navigation/SkipLink.tsx'] ?? '').includes('#main-content')) {
     errors.push('the skip link lost its target');
