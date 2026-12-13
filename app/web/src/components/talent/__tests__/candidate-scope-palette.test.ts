@@ -449,7 +449,6 @@ const CONTRAST_PAIRS: Array<[string, string, number, string]> = [
   ['--c-ink-muted', '--c-border-light', 3, 'low meter fill vs its track'],
   ['--c-control-border', '--c-border-light', 3, 'pipeline fill vs its track'],
   ['--c-control-border', '--c-surface', 3, 'input/select/button boundary'],
-  ['--c-control-border', '--c-bg', 3, 'control boundary on the desk'],
   ['--c-accent', '--c-surface', 3, 'focus ring vs the card'],
 ];
 
@@ -463,7 +462,26 @@ const REJECTED_TEXT_PAIRS: Array<[string, string, string]> = [
   ['--c-control-border', '--c-surface', 'the control edge as small text'],
 ];
 
+/**
+ * Below 3:1, and kept: theme Option B's control grey (#8b8a83, the owner's
+ * reference pixel) on its desk (#eceae2). A candidate page draws its controls on
+ * the paper sheet, where the edge is 3.46:1; this pins the desk figure so a
+ * change is noticed (docs/design/theme-option-b-decision-2026-12-13.md).
+ */
+const SHORTFALL_PAIRS: Array<[string, string, number, number, string]> = [
+  ['--c-control-border', '--c-bg', 3, 2.88, 'control boundary on the desk'],
+];
+
 describe('candidate palette contrast (WCAG 2.1)', () => {
+  it.each(SHORTFALL_PAIRS)(
+    'SHORTFALL: %s on %s misses %s:1 at %s (%s)',
+    (fg, bg, floor, stated) => {
+      const ratio = contrastRatio(token(fg), token(bg));
+      expect(ratio).toBeLessThan(floor);
+      expect(ratio).toBeCloseTo(stated, 2);
+    },
+  );
+
   it.each(CONTRAST_PAIRS)(
     '%s on %s clears %s:1 (%s)',
     (fg, bg, minimum) => {

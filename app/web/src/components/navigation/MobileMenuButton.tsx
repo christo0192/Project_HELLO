@@ -33,7 +33,7 @@ export function MobileMenuButton({
       aria-controls="app-sidebar"
       aria-label={open ? 'Close navigation menu' : 'Open navigation menu'}
       className={cx(
-        'inline-flex h-9 w-9 items-center justify-center rounded-control bg-surface text-ink-secondary border border-[var(--control)] transition-colors duration-hover hover:bg-surface-secondary hover:text-ink lg:hidden',
+        'inline-flex h-9 w-9 items-center justify-center rounded-control bg-surface text-ink-secondary border border-[var(--control)] transition-colors duration-hover hover:bg-surface-secondary hover:text-ink focus-visible:outline-ink lg:hidden',
         className,
       )}
     >

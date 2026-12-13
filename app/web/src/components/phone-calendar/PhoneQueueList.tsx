@@ -66,7 +66,7 @@ export function PhoneQueueList({
                 <h3 className="sticky top-0 z-10 mb-1 flex flex-wrap items-baseline gap-x-2 rounded-control bg-surface px-3 py-1.5 text-label font-semibold text-ink">
                   {heading}
                   {group.date === today && (
-                    <span className="text-meta font-medium text-info">Today</span>
+                    <span className="text-meta font-medium text-info-text">Today</span>
                   )}
                   <span className="text-meta font-normal tabular-nums text-ink-tertiary">
                     {group.items.length === 1

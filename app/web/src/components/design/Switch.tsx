@@ -2,7 +2,7 @@
  * Switch: a toggle (`role="switch"`).
  *
  * The knob slides with a CSS transition (no motion import, so the control
- * is safe inside candidate-scoped files) and the track is an ink fill when on.
+ * is safe inside candidate-scoped files) and the track is the accent fill when on.
  * The track has a real border, so its edge survives forced colours. Always
  * paired with a visible label via `aria-labelledby` or `label`.
  */

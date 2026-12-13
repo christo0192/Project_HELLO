@@ -53,6 +53,18 @@ export interface AxeFinding {
   nodes: Array<{ target: string[]; html: string; failureSummary: string }>;
 }
 
+/**
+ * A `color-contrast` node let through by the one recorded exception below.
+ * Kept in the record, so the exception is audited every run, never silent.
+ */
+export interface AxeExemptNode {
+  target: string[];
+  html: string;
+  fgColor: string;
+  bgColor: string;
+  contrastRatio: number;
+}
+
 export interface AxeRecord {
   /** `E2E_RUN_ID` from global-setup; the summary only reads this run's records. */
   runId: string;
@@ -62,10 +74,28 @@ export interface AxeRecord {
   /** Whether a serious/critical violation failed the test (vs. reported only). */
   strict: boolean;
   violations: AxeFinding[];
+  /** `color-contrast` nodes passed by the white-on-terracotta exception. */
+  exempt?: AxeExemptNode[];
 }
 
 /** `E2E_AXE_STRICT=1`: every audit is strict, not just the ones that ask. */
 export const AXE_STRICT = process.env.E2E_AXE_STRICT === '1';
+
+/*
+ * THE ONE CONTRAST EXCEPTION, owner decision 2026-12-13: white text on
+ * terracotta, 3.12:1, as pictured (theme Option B; docs/design/
+ * theme-option-b-decision-2026-12-13.md). It covers white words on the solid
+ * accent fill only: the primary button, the current-page pill, a selected
+ * segment, the Switch, a filter chip that is on. `color-contrast` stays on for
+ * every other node on every page.
+ *
+ * A node passes only when ALL of these hold, checked in the page:
+ *   - axe measured white (#ffffff) on the accent, and at least 3:1;
+ *   - the first element at or above the node that paints a background paints
+ *     exactly the accent, fully opaque (`--info-rgb`, read from the page, so a
+ *     tint such as `bg-info/[0.12]` or any other colour never qualifies).
+ */
+const ACCENT_EXCEPTION_MIN_RATIO = 3;
 
 /** The findings a strict audit fails on. */
 export function blockingViolations(record: AxeRecord): AxeFinding[] {
@@ -86,21 +116,56 @@ function loadAxeSource(): string {
  */
 export async function auditA11y(page: Page, testInfo: TestInfo, name: string, { strict = false } = {}): Promise<AxeRecord> {
   await page.addScriptTag({ content: loadAxeSource() });
-  const violations = await page.evaluate(async (tags) => {
+  const { violations, exempt } = await page.evaluate(async ({ tags, minRatio }) => {
     const axe = (window as unknown as { axe: { run: (ctx: Document, opts: unknown) => Promise<{ violations: Array<Record<string, unknown>> }> } }).axe;
     const result = await axe.run(document, { runOnly: { type: 'tag', values: tags }, resultTypes: ['violations'] });
-    return result.violations.map((v) => ({
-      id: v.id as string,
-      impact: (v.impact ?? null) as string | null,
-      help: v.help as string,
-      helpUrl: v.helpUrl as string,
-      nodes: (v.nodes as Array<Record<string, unknown>>).map((n) => ({
-        target: (n.target as unknown[]).map(String),
-        html: String(n.html).slice(0, 300),
-        failureSummary: String(n.failureSummary ?? ''),
-      })),
-    }));
-  }, AXE_TAGS);
+
+    // The accent, as the page declares it: `--info-rgb: 217 119 87`.
+    const accentRgb = getComputedStyle(document.documentElement).getPropertyValue('--info-rgb').trim().split(/\s+/).join(', ');
+    const accentFill = `rgb(${accentRgb})`;
+    const accentHex = `#${accentRgb.split(', ').map((v) => Number(v).toString(16).padStart(2, '0')).join('')}`;
+    /** The first background painted at or above `el`, as computed. */
+    const ownFill = (el: Element | null): string | null => {
+      for (let node = el; node; node = node.parentElement) {
+        const bg = getComputedStyle(node).backgroundColor;
+        if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') return bg;
+      }
+      return null;
+    };
+    const exemptNodes: Array<{ target: string[]; html: string; fgColor: string; bgColor: string; contrastRatio: number }> = [];
+    const isAccentException = (id: string, n: Record<string, unknown>): boolean => {
+      if (id !== 'color-contrast') return false;
+      const target = (n.target as unknown[]).map(String);
+      if (target.length !== 1) return false;
+      const checks = [...((n.any as Array<{ data?: Record<string, unknown> }>) ?? [])];
+      const data = checks.find((c) => c.data && typeof c.data.bgColor === 'string')?.data;
+      if (!data) return false;
+      const fg = String(data.fgColor).toLowerCase();
+      const bg = String(data.bgColor).toLowerCase();
+      const ratio = Number(data.contrastRatio);
+      if (fg !== '#ffffff' || bg !== accentHex || !(ratio >= minRatio)) return false;
+      if (ownFill(document.querySelector(target[0])) !== accentFill) return false;
+      exemptNodes.push({ target, html: String(n.html).slice(0, 300), fgColor: fg, bgColor: bg, contrastRatio: ratio });
+      return true;
+    };
+
+    const found = result.violations
+      .map((v) => ({
+        id: v.id as string,
+        impact: (v.impact ?? null) as string | null,
+        help: v.help as string,
+        helpUrl: v.helpUrl as string,
+        nodes: (v.nodes as Array<Record<string, unknown>>)
+          .filter((n) => !isAccentException(v.id as string, n))
+          .map((n) => ({
+            target: (n.target as unknown[]).map(String),
+            html: String(n.html).slice(0, 300),
+            failureSummary: String(n.failureSummary ?? ''),
+          })),
+      }))
+      .filter((v) => v.nodes.length > 0);
+    return { violations: found, exempt: exemptNodes };
+  }, { tags: AXE_TAGS, minRatio: ACCENT_EXCEPTION_MIN_RATIO });
 
   const record: AxeRecord = {
     runId: process.env.E2E_RUN_ID ?? 'unknown',
@@ -109,6 +174,7 @@ export async function auditA11y(page: Page, testInfo: TestInfo, name: string, { 
     url: page.url(),
     strict: strict || AXE_STRICT,
     violations: violations as AxeFinding[],
+    exempt,
   };
   const dir = path.join(AXE_DIR, testInfo.project.name);
   mkdirSync(dir, { recursive: true });

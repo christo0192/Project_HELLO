@@ -93,8 +93,9 @@ Consequences:
   `@gmail.com`).
 - An admin demotes/removes a user in the allowlist → that user's **next
   request** is denied, regardless of their existing JWT or membership row.
-- Email/password sign-in and OAuth both obey the same rule — the resolver is
-  in the shared auth middleware.
+- The sign-in page offers Google Workspace only (since 2026-12-13). Any
+  session, however it was made, obeys the same rule — the resolver is in the
+  shared auth middleware.
 - The livekit **recruiter recording-upload** path uses the SAME shared
   `resolveFullAuth` seam (token → verified email → allowlist resolver →
   server-held role → AAL gate) — a revoked/disabled/non-allowlisted

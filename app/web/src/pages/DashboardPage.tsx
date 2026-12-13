@@ -158,7 +158,7 @@ const STAGE_ROWS_WHILE_LOADING = 8;
 
 /** A name that opens its record: ink, the accent on hover, never a brand utility. */
 const nameLinkClass =
-  'rounded-sm font-medium text-ink underline-offset-4 transition-colors duration-hover ease-out hover:text-info hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-info';
+  'rounded-sm font-medium text-ink underline-offset-4 transition-colors duration-hover ease-out hover:text-info-text hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-info';
 
 /**
  * `GET /api/dashboard/summary` (server mode). It may refresh read-model rows while it answers (read

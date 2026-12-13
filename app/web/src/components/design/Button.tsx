@@ -20,12 +20,15 @@ const base =
   'disabled:cursor-not-allowed disabled:opacity-50';
 
 const variants: Record<ButtonVariant, string> = {
-  /* The ink fill: the one primary action on a screen. Paper on ink is 16.80:1,
-     and hover steps to graphite, 9.27:1. Every filled variant carries a
+  /* The accent fill: the one primary action on a screen. Terracotta since
+     theme Option B; white on it is 3.12:1, the owner's recorded exception of
+     2026-12-13 ("white text, as pictured"). Hover and press deepen the same hue to
+     `--info-text`, where white is 5.50:1, so the fill never leaves terracotta.
+     Every filled variant carries a
      transparent border: forced colours drop the fill and draw the border, so
      the button keeps an edge instead of reading as plain text. */
   primary:
-    'border border-transparent bg-info text-surface hover:bg-ink-secondary active:bg-ink-secondary',
+    'border border-transparent bg-info text-surface hover:bg-info-text active:bg-info-text',
   /* A real border, not an inset shadow: forced colours keep borders and drop
      shadows, and `--control` clears the 3:1 a control boundary needs. */
   secondary:
@@ -33,12 +36,12 @@ const variants: Record<ButtonVariant, string> = {
   ghost:
     'text-ink-secondary hover:bg-ink/[0.05] hover:text-ink',
   /* Filled crimson: Halt all calling and a confirmation step, nothing else.
-     Paper on `--danger` is 7.38:1. */
+     Paper on `--danger` is 5.74:1. */
   danger:
     'border border-transparent bg-error text-surface hover:bg-error/90 active:bg-error/90',
   /* GREEN, for "Resume calling" only. The owner asked on 2026-09-29 for the
      resume button to read as green, so `--go` / `--go-strong` exist for this
-     one action. White on `--go` is 5.23:1 and on `--go-strong` 6.14:1, both
+     one action. White on `--go` is 5.11:1 and on `--go-strong` 6.01:1, both
      over the 4.5:1 a 14px label needs. Hover and press change the FILL only:
      never a `brightness()` filter, which dims the white label along with the
      fill and so LOWERS contrast. Contrast is pinned in global-palette.test.ts. */

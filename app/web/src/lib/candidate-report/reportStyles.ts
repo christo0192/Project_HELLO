@@ -5,7 +5,7 @@
  *
  * - Fonts: IBM Plex is named first but never embedded or fetched (the file must
  *   work offline and stay small), so most readers get their system sans.
- * - Colour: the Logsheet paper, ink and rules, restated here because the file
+ * - Colour: the app's paper, ink and rules (theme Option B), restated here because the file
  *   stands alone (reportStyles.test.ts pins them to the app's tokens). A reader
  *   opens it in their own browser, so unlike the app it CAN land in a dark
  *   system theme: `prefers-color-scheme` maps every token to a dark counterpart,
@@ -17,31 +17,31 @@
 export const REPORT_CSS = `
 :root {
   color-scheme: light dark;
-  --bg: #e9e7e0;
-  --panel: #fbfaf6;
-  --sunken: #f2f0ea;
-  --ink: #1b1915;
-  --ink-2: #48443d;
-  --line: #cfcbc1;
-  --accent: #1b1915;
-  --accent-bg: #f2f0ea;
-  --pos: #48443d;
-  --pos-bg: #f2f0ea;
-  --warn: #48443d;
-  --warn-bg: #f2f0ea;
-  --neg: #48443d;
-  --neg-bg: #f2f0ea;
-  --active: #e2dfd7;
+  --bg: #eceae2;
+  --panel: #ffffff;
+  --sunken: #f3f3ee;
+  --ink: #1f1e1e;
+  --ink-2: #5c5b57;
+  --line: #d6d2c6;
+  --accent: #1f1e1e;
+  --accent-bg: #f3f3ee;
+  --pos: #5c5b57;
+  --pos-bg: #f3f3ee;
+  --warn: #5c5b57;
+  --warn-bg: #f3f3ee;
+  --neg: #5c5b57;
+  --neg-bg: #f3f3ee;
+  --active: #e6e3da;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #171613;
-    --panel: #1f1d19;
+    --panel: #1f1e1e;
     --sunken: #2a2823;
-    --ink: #f2f0ea;
-    --ink-2: #c9c5bb;
-    --line: #48443d;
-    --accent: #f2f0ea;
+    --ink: #f3f3ee;
+    --ink-2: #d6d2c6;
+    --line: #5c5b57;
+    --accent: #f3f3ee;
     --accent-bg: #2a2823;
     --pos: #c9c5bb;
     --pos-bg: #2a2823;
@@ -131,10 +131,10 @@ footer.report-foot { margin-top: 28px; font-size: 0.85rem; color: var(--ink-2); 
   ol.transcript li { grid-template-columns: 1fr; }
 }
 @media print {
-  :root { color-scheme: light; --bg: #fefefe; --panel: #fefefe; --sunken: #f1f1f5; --active: #f1f1f5; }
-  body { font-size: 11pt; background: #fefefe; }
+  :root { color-scheme: light; --bg: #ffffff; --panel: #ffffff; --sunken: #f3f3ee; --active: #f3f3ee; }
+  body { font-size: 11pt; background: #ffffff; }
   main { max-width: none; padding: 0; }
-  section.panel { border-color: #bbbbc8; break-inside: auto; }
+  section.panel { border-color: #8b8a83; break-inside: auto; }
   audio, nav.toc, .ts { display: none; }
   .ts-plain-print { display: inline; }
   ol.transcript li { grid-template-columns: 3.4rem 1fr; }

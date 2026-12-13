@@ -515,7 +515,7 @@ describe('Layout: the desk and the sheet', () => {
     expect(within(aside).getByRole('group', { name: 'Workspace' })).toHaveClass('mt-6', 'lg:mt-5');
     const current = within(aside).getByRole('link', { name: 'Dashboard' });
     expect(current).toHaveAttribute('aria-current', 'page');
-    expect(current).toHaveClass('rounded-full', 'bg-ink', 'text-surface');
+    expect(current).toHaveClass('rounded-full', 'bg-info', 'text-surface');
   });
 
   it('draws the whole shell, sidebar and page, at 80% on a wide screen (owner, 2026-12-10)', () => {

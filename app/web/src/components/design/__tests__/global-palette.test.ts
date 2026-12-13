@@ -19,8 +19,10 @@ describe('global palette', () => {
     expect(css).toMatch(/^\s*--warning-soft:\s*var\(--unresolved-soft\);/m);
   });
 
-  it('keeps `info` on ink: it is the primary fill, whatever a tone map does with the word', () => {
-    expect(css).toMatch(/^\s*--info:\s*var\(--ink\);/m);
+  it('points `info` at the terracotta mark: it is the primary fill, whatever a tone map does with the word', () => {
+    // Theme Option B (owner, 2026-12-13): the accent is the reference terracotta.
+    expect(css).toMatch(/^\s*--info:\s*var\(--voice-mark\);/m);
+    expect(css).toMatch(/^\s*--info-text:\s*var\(--voice\);/m);
     expect(css).toMatch(/^\s*--info-soft:\s*var\(--field\);/m);
   });
 
@@ -96,8 +98,13 @@ function sourceFiles(): string[] {
 }
 
 describe('the "Resume calling" green (--go)', () => {
-  it('stays its own colour: the ready family does not borrow it, and it does not mean ready', () => {
-    expect(tokenValue('--ready')).not.toBe(tokenValue('--go'));
+  it('is its own token, painted in the one green the reference palette has', () => {
+    // Theme Option B (owner, 2026-12-13): the reference has a single green, so the
+    // go fill and the ready mark are the same pixel. They stay two tokens, so either
+    // can move alone; the ready TEXT shade and the hover step stay apart from it.
+    expect(tokenValue('--go')).toBe('#3c7a56');
+    expect(tokenValue('--ready')).toBe(tokenValue('--go'));
+    expect(tokenValue('--ready-text')).not.toBe(tokenValue('--go'));
     expect(tokenValue('--ready')).not.toBe(tokenValue('--go-strong'));
   });
 
@@ -121,8 +128,8 @@ describe('the "Resume calling" green (--go)', () => {
     // Hover/press only ever darkens the fill, so contrast only rises.
     expect(pressed).toBeGreaterThan(rest);
     // The numbers the Button and index.css comments quote.
-    expect(rest.toFixed(2)).toBe('5.23');
-    expect(pressed.toFixed(2)).toBe('6.14');
+    expect(rest.toFixed(2)).toBe('5.11');
+    expect(pressed.toFixed(2)).toBe('6.01');
   });
 
   it('is painted by the Button `go` variant only, and that variant by the halt control only', () => {

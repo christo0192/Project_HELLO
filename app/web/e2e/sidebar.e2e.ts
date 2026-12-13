@@ -1,8 +1,10 @@
 /**
- * Sidebar B "Pill" (the owner's pick, 2026-12-10): the current page is a fully rounded ink pill with
- * paper text and icon, hover is a faint tint pill, at every width. What only a browser shows is pinned
- * here: the pill's shape and colours, the contrast, the focus ring on the pill and beside it, and that
- * under 1024px the drawer keeps its sizes.
+ * Sidebar B "Pill" (the owner's pick, 2026-12-10): the current page is a fully rounded pill with
+ * paper text and icon, hover is a faint tint pill, at every width. Since theme Option B (the owner's
+ * pick, 2026-12-13) the pill is the terracotta accent with white words, 3.12:1, his recorded exception
+ * ("white text, as pictured"). What only a browser shows is pinned here: the pill's shape and colours,
+ * the contrast, the ink focus ring on the pill and beside it, and that under 1024px the drawer keeps
+ * its sizes.
  */
 import type { Locator, Page } from '@playwright/test';
 import { openRoute } from './fixtures/flows';
@@ -41,9 +43,12 @@ const token = (page: Page, name: string) =>
     return colour;
   }, name);
 
-test.describe('the current page is an ink pill', () => {
+/** White on the accent fill: the owner's exception of 2026-12-13, 3.12:1, and nothing lower. */
+const ACCENT_TEXT_FLOOR = 3;
+
+test.describe('the current page is an accent pill', () => {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-    test(`at ${viewport.width} wide: fully rounded, ink with paper words and icon, every other row flat`, async ({ app, page }, testInfo) => {
+    test(`at ${viewport.width} wide: fully rounded, the accent with paper words and icon, every other row flat`, async ({ app, page }, testInfo) => {
       test.skip(viewport.width >= 1024 && testInfo.project.name !== 'desktop', 'the wide sidebar is a desktop check');
       await page.setViewportSize(viewport);
       await openRoute(app, routeNamed('candidates'));
@@ -64,13 +69,13 @@ test.describe('the current page is an ink pill', () => {
           drawnHeight: box.height,
         };
       });
-      const [ink, paper] = [await token(page, '--ink'), await token(page, '--paper')];
-      expect(look.fill).toBe(ink);
+      const [accent, paper] = [await token(page, '--info'), await token(page, '--paper')];
+      expect(look.fill).toBe(accent);
       expect(look.words).toBe(paper);
       expect(look.icon).toBe(paper);
       // Fully rounded: the corner is at least half the row's height.
       expect(look.radius).toBeGreaterThanOrEqual(look.height / 2);
-      expect(contrast(look.words, look.fill)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(look.words, look.fill)).toBeGreaterThanOrEqual(ACCENT_TEXT_FLOOR);
       // Sidebar B rows are 30px at 1024px and wider; the drawer keeps today's 32px.
       expect(look.height).toBe(viewport.width >= 1024 ? 30 : 32);
 
@@ -138,13 +143,13 @@ test.describe('hover', () => {
     expect(contrast(hovered.words, drawnFill)).toBeGreaterThanOrEqual(4.5);
   });
 
-  test('the current pill hovered stays ink with paper words', async ({ app, page }, testInfo) => {
+  test('the current pill hovered stays the accent with paper words', async ({ app, page }, testInfo) => {
     const phone = testInfo.project.name !== 'desktop';
     await openNav(app, page, 'dashboard', phone);
     const current = nav(page).locator('[aria-current="page"]');
     await current.hover();
     const look = await current.evaluate((el) => ({ fill: getComputedStyle(el).backgroundColor, words: getComputedStyle(el).color }));
-    expect(look.fill).toBe(await token(page, '--ink'));
+    expect(look.fill).toBe(await token(page, '--info'));
     expect(look.words).toBe(await token(page, '--paper'));
   });
 });
@@ -165,7 +170,7 @@ test.describe('keyboard focus on the pill and beside it', () => {
     expect(contrast(ink, desk)).toBeGreaterThanOrEqual(3);
   });
 
-  test('on a plain row: an ink ring inside the row, so it never lands on the ink pill', async ({ app, page }, testInfo) => {
+  test('on a plain row: an ink ring inside the row, so it never lands on the pill', async ({ app, page }, testInfo) => {
     const phone = testInfo.project.name !== 'desktop';
     await openNav(app, page, 'dashboard', phone);
     const link = nav(page).getByRole('link', { name: 'Candidates' });
@@ -186,7 +191,7 @@ test.describe('keyboard focus on the pill and beside it', () => {
   });
 
   // The rows either side of the pill are 2px from it: an outer ring with its offset would cover that gap and
-  // put its whole width on the ink. Inset, it stays in the neighbour's own box.
+  // put its whole width on the pill. Inset, it stays in the neighbour's own box.
   for (const side of ['above', 'below'] as const) {
     test(`the row ${side} the current page draws its ring inside itself, clear of the pill`, async ({ app, page }, testInfo) => {
       const phone = testInfo.project.name !== 'desktop';

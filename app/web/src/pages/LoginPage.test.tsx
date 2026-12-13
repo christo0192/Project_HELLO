@@ -2,16 +2,15 @@
  * LoginPage tests.
  *
  * Verifies:
- *   - Renders email/password form with labels and HIKU branding
+ *   - Google Workspace is the only way in: no email field, no password field,
+ *     no "Sign in" submit and no "or continue with" divider (owner, 2026-12-13)
+ *   - HIKU branding and company-only access messaging
  *   - Redirects to /candidates if already authenticated
- *   - Shows generic error on invalid credentials (never leaks allowlist state)
- *   - Company-only access messaging (exact @interviewkickstart.com or @dexity.com domain)
- *   - Soft inline hint for non-company emails (UX only — server enforces)
- *   - Google Workspace button hidden when VITE_SSO_PROVIDERS is unset
+ *   - Google Workspace button hidden when VITE_SSO_PROVIDERS is unset, with a
+ *     plain notice in its place so the page is never blank
  *   - Google Workspace button visible when configured
  *   - Generic SSO error (never leaks OAuth configuration)
- *   - Form validation (empty fields)
- *   - Accessibility: axe violations
+ *   - Accessibility: axe violations, in both states
  */
 
 import { render, screen, waitFor } from '@testing-library/react';
@@ -69,20 +68,27 @@ describe('LoginPage', () => {
     delete import.meta.env.VITE_SSO_PROVIDERS;
   });
 
-  it('renders the sign-in form with HIKU branding and company-only messaging', () => {
+  it('renders HIKU branding and company-only messaging, with no password form', () => {
+    import.meta.env.VITE_SSO_PROVIDERS = 'google';
     renderLoginPage();
     expect(screen.getByText('HIKU')).toBeInTheDocument();
     expect(screen.getByText('Recruiting workspace')).toBeInTheDocument();
     expect(screen.getByText('Recruiter sign-in')).toBeInTheDocument();
-    expect(screen.getByLabelText('Email')).toBeInTheDocument();
-    expect(screen.getByLabelText('Password')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
     expect(
       screen.getByText(COMPANY_EMAIL_DOMAINS_LABEL, { exact: false }),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Access is limited to authorised team members/),
     ).toBeInTheDocument();
+    // Google is the only way in: the password route is gone from the page.
+    expect(screen.queryByLabelText('Email')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+    expect(document.querySelector('input')).toBeNull();
+    expect(document.querySelector('form')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument();
+    expect(screen.queryByText('or continue with')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(mockSignIn).not.toHaveBeenCalled();
   });
 
   it('renders the brand logo from the authorised asset path', () => {
@@ -106,80 +112,15 @@ describe('LoginPage', () => {
     });
   });
 
-  it('calls signIn on form submit', async () => {
-    mockSignIn.mockResolvedValue({ error: null });
-    renderLoginPage();
-
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Email'), 'gopu.nair@interviewkickstart.com');
-    await user.type(screen.getByLabelText('Password'), 'password123');
-    await user.click(screen.getByRole('button', { name: 'Sign in' }));
-
-    await waitFor(() => {
-      expect(mockSignIn).toHaveBeenCalledWith('gopu.nair@interviewkickstart.com', 'password123');
-    });
-  });
-
-  it('shows a generic error on failed sign-in (never leaks allowlist state)', async () => {
-    mockSignIn.mockResolvedValue({ error: new Error('Invalid login credentials') });
-    renderLoginPage();
-
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Email'), 'gopu.nair@interviewkickstart.com');
-    await user.type(screen.getByLabelText('Password'), 'wrongpassword');
-    await user.click(screen.getByRole('button', { name: 'Sign in' }));
-
-    expect(
-      await screen.findByText('Unable to sign in. Please check your details and try again.'),
-    ).toBeInTheDocument();
-  });
-
-  it('shows validation error for empty fields', async () => {
-    renderLoginPage();
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Sign in' }));
-
-    expect(
-      await screen.findByText('Email and password are required.'),
-    ).toBeInTheDocument();
-  });
-
-  it('shows a soft company-email hint for a non-company address (UX only)', async () => {
-    renderLoginPage();
-
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Email'), 'gopu@gmail.com');
-
-    expect(
-      await screen.findByText(`Company accounts only — use your ${COMPANY_EMAIL_DOMAINS_LABEL} email.`),
-    ).toBeInTheDocument();
-  });
-
-  it('shows no company-email hint for a new-domain @dexity.com address (0133)', async () => {
-    renderLoginPage();
-
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Email'), 'christo.b@dexity.com');
-
-    expect(screen.queryByText(/Company accounts only/)).not.toBeInTheDocument();
-  });
-
-  it('does not show the company-email hint for a valid company address', async () => {
-    renderLoginPage();
-
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Email'), 'gopu.nair@interviewkickstart.com');
-
-    expect(
-      screen.queryByText(/Company accounts only/),
-    ).not.toBeInTheDocument();
-  });
-
-  it('does not show Google Workspace button when VITE_SSO_PROVIDERS is not set', () => {
+  it('does not show Google Workspace button when VITE_SSO_PROVIDERS is not set, and says why', () => {
     renderLoginPage();
     expect(screen.queryByText(/Continue with Google Workspace/)).not.toBeInTheDocument();
     expect(screen.queryByText('or continue with')).not.toBeInTheDocument();
+    // Never a blank page: one plain notice in the button's place.
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Google sign-in is not configured for this environment.',
+    );
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('shows the Google Workspace button when VITE_SSO_PROVIDERS includes google', () => {
@@ -189,7 +130,8 @@ describe('LoginPage', () => {
     expect(
       screen.getByRole('button', { name: /Continue with Google Workspace/ }),
     ).toBeInTheDocument();
-    expect(screen.getByText('or continue with')).toBeInTheDocument();
+    expect(screen.queryByText('or continue with')).not.toBeInTheDocument();
+    expect(screen.queryByText(/not configured for this environment/)).not.toBeInTheDocument();
   });
 
   it('calls signInWithSSO when the Google Workspace button is clicked', async () => {
@@ -221,7 +163,13 @@ describe('LoginPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('has no axe violations', async () => {
+  it('has no axe violations with Google configured', async () => {
+    import.meta.env.VITE_SSO_PROVIDERS = 'google';
+    const { container } = renderLoginPage();
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('has no axe violations without Google configured', async () => {
     const { container } = renderLoginPage();
     await expect(container).toHaveNoViolations();
   });
