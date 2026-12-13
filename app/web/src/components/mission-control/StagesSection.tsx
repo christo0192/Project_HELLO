@@ -33,6 +33,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import { apiErrorCopy } from '../../lib/api-error-copy';
+import { areaKeys } from '../../lib/query/keys';
+import {
+  ADMIN_READS,
+  adminKey,
+  heldAdminAnswer,
+  invalidateKeys,
+  readAdmin,
+  storeAdminAnswer,
+  useAdminCache,
+} from '../../lib/query/admin';
 import {
   MILESTONE_OPTIONS,
   labelSavedText,
@@ -110,8 +120,19 @@ function unreadText(n: number): string {
     : `${n} live jobs' interview plans haven't been read yet. Refresh from Ashby to read them.`;
 }
 
+/**
+ * The catalogue read (`GET .../stage-catalog`). The API writes an audit row for it, so it is read on every
+ * visit (FRESH.audited): a held catalogue is only painted first, never prefetched or read on focus.
+ */
+const readCatalog = () => api.listAshbyStageCatalog();
+
 export function StagesSection() {
-  const [load, setLoad] = useState<Load>({ state: 'loading' });
+  // M045 S14: a revisit paints the held catalogue at once while the visit's one read runs (lib/query/admin.ts).
+  const admin = useAdminCache();
+  const [load, setLoad] = useState<Load>(() => {
+    const held = heldAdminAnswer<AshbyStageCatalogResponse>(admin, ADMIN_READS.stageCatalog);
+    return held ? { state: 'ready', data: held.data } : { state: 'loading' };
+  });
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   // One notice at a time: a confirmation goes to the status region, a fault to an alert.
@@ -125,10 +146,14 @@ export function StagesSection() {
     return () => { mounted.current = false; };
   }, []);
 
-  const read = useCallback(async (initial: boolean) => {
-    if (initial) setLoad({ state: 'loading' });
+  /**
+   * `initial`: the visit's first read (or its Retry), whose failure fails the section. `behindHeld`: a
+   * held catalogue is on screen, so it stays there (no loading state) while this read runs.
+   */
+  const read = useCallback(async (initial: boolean, behindHeld = false) => {
+    if (initial && !behindHeld) setLoad({ state: 'loading' });
     try {
-      const data = await api.listAshbyStageCatalog();
+      const data = await readAdmin(admin, ADMIN_READS.stageCatalog, '', readCatalog, { fresh: true });
       if (mounted.current) setLoad({ state: 'ready', data });
     } catch (e) {
       if (!mounted.current) return;
@@ -136,9 +161,12 @@ export function StagesSection() {
       setLoad((prev) => (initial || prev.state !== 'ready' ? { state: 'failed', message: `The stages couldn't load. ${apiErrorCopy(e)}` } : prev));
       if (!initial) setAlert(`The stages couldn't reload. ${apiErrorCopy(e)}`);
     }
-  }, []);
+  }, [admin]);
 
-  useEffect(() => { void read(true); }, [read]);
+  useEffect(() => {
+    const held = heldAdminAnswer<AshbyStageCatalogResponse>(admin, ADMIN_READS.stageCatalog);
+    void read(true, held !== undefined);
+  }, [admin, read]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -146,6 +174,9 @@ export function StagesSection() {
     setAlert(null);
     try {
       const { refresh: result } = await api.refreshAshbyStageCatalog();
+      // The catalogue was re-read from Ashby: Business impact counts by these labels, and the held
+      // catalogue is stale.
+      void invalidateKeys(admin, [areaKeys.impact(admin.prefix), adminKey(admin, ADMIN_READS.stageCatalog)]);
       if (!mounted.current) return;
       const notice = refreshNotice(result);
       if (notice.tone === 'danger') setAlert(notice.text);
@@ -156,7 +187,7 @@ export function StagesSection() {
     } finally {
       if (mounted.current) setRefreshing(false);
     }
-  }, [read]);
+  }, [admin, read]);
 
   // One save per stage at a time; the picker is busy meanwhile.
   const savingRef = useRef<Set<string>>(new Set());
@@ -169,6 +200,16 @@ export function StagesSection() {
     setAlert(null);
     try {
       const { stage: updated } = await api.labelAshbyStage(stage.id, milestone);
+      // The held catalogue gets the same new label, so the next visit paints it; Business impact
+      // counts by these labels, so its held figures are stale. Done even if the section has gone.
+      const held = heldAdminAnswer<AshbyStageCatalogResponse>(admin, ADMIN_READS.stageCatalog);
+      if (held) {
+        storeAdminAnswer<AshbyStageCatalogResponse>(admin, ADMIN_READS.stageCatalog, '', {
+          ...held.data,
+          stages: held.data.stages.map((s) => (s.id === updated.id ? updated : s)),
+        });
+      }
+      void invalidateKeys(admin, [areaKeys.impact(admin.prefix)]);
       if (!mounted.current) return;
       setLoad((prev) => (prev.state === 'ready'
         ? { state: 'ready', data: { ...prev.data, stages: prev.data.stages.map((s) => (s.id === updated.id ? updated : s)) } }
@@ -180,7 +221,7 @@ export function StagesSection() {
       savingRef.current.delete(stage.id);
       if (mounted.current) setSaving((prev) => { const next = { ...prev }; delete next[stage.id]; return next; });
     }
-  }, []);
+  }, [admin]);
 
   const data = load.state === 'ready' ? load.data : null;
   // The header counts the live plan; a removed stage is listed but not counted.

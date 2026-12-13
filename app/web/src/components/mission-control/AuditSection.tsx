@@ -14,7 +14,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
-import type { AdminAuditRow } from '../../types';
+import { ADMIN_READS, adminAuditQuery, heldAdminAnswer, readAdmin, useAdminCache } from '../../lib/query/admin';
+import type { AdminAuditListResponse, AdminAuditRow } from '../../types';
 import {
   Button,
   EmptyPanel,
@@ -35,31 +36,53 @@ import { auditActionLabel, auditResultTone, formatDateTime, shortId } from './st
 
 const PAGE_SIZE = 50 as const;
 
+/** The cache key's query for one page of the audit log (the Overview reads the first, 50 at offset 0). */
+function auditQuery(offset: number): string {
+  return adminAuditQuery(PAGE_SIZE, offset);
+}
+
 export function AuditSection() {
-  const [audit, setAudit] = useState<AdminAuditRow[] | null>(null);
+  // M045 S14: a revisit shows the held first page at once (data cache, lib/query/admin.ts).
+  const admin = useAdminCache();
+  const [audit, setAudit] = useState<AdminAuditRow[] | null>(
+    () => heldAdminAnswer<AdminAuditListResponse>(admin, ADMIN_READS.audit, auditQuery(0))?.data.audit ?? null,
+  );
   const [offset, setOffset] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadGen = useRef(0);
-  const load = useCallback((nextOffset = 0) => {
-    const gen = ++loadGen.current;
-    setLoadError(null);
-    setAudit(null);
-    api
-      .listAdminAudit(PAGE_SIZE, nextOffset)
-      .then((r) => {
-        if (gen !== loadGen.current) return;
-        setAudit(r.audit);
-        setOffset(nextOffset);
-      })
-      .catch((e: ApiError) => {
-        if (gen === loadGen.current) setLoadError(`The audit log couldn't load. ${plainErrorText(e.message)}`);
-      });
-  }, []);
+  /**
+   * `fresh` (Refresh, Retry, a page change): always ask, as today; else (the mount) a fresh held page is
+   * enough. `keepShown`: the held page stays on screen while it is re-read.
+   */
+  const read = useCallback(
+    (nextOffset: number, { fresh, keepShown }: { fresh: boolean; keepShown: boolean }) => {
+      const gen = ++loadGen.current;
+      setLoadError(null);
+      if (!keepShown) setAudit(null);
+      readAdmin(admin, ADMIN_READS.audit, auditQuery(nextOffset), () => api.listAdminAudit(PAGE_SIZE, nextOffset), { fresh })
+        .then((r) => {
+          if (gen !== loadGen.current) return;
+          setAudit(r.audit);
+          setOffset(nextOffset);
+        })
+        .catch((e: ApiError) => {
+          if (gen !== loadGen.current) return;
+          setAudit(null);
+          setLoadError(`The audit log couldn't load. ${plainErrorText(e.message)}`);
+        });
+    },
+    [admin],
+  );
 
+  const load = useCallback((nextOffset = 0) => read(nextOffset, { fresh: true, keepShown: false }), [read]);
+
+  // On mount: nothing to ask while the held first page is fresh; a stale one stays shown while re-read.
   useEffect(() => {
-    load();
-  }, [load]);
+    const held = heldAdminAnswer<AdminAuditListResponse>(admin, ADMIN_READS.audit, auditQuery(0));
+    if (held?.fresh) return;
+    read(0, { fresh: false, keepShown: held !== undefined });
+  }, [admin, read]);
 
   if (loadError && !audit) {
     return <ErrorPanel message={loadError} onRetry={() => load(offset)} />;
