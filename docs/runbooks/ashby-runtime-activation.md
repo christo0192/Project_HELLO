@@ -1244,7 +1244,7 @@ trigger refuses it.
 
 Naming since 2026-12-13 (owner): Christy is the TA screening bot and Lexy is the AI screening bot. The toggle used to read **AI Screening | AI Interview**; the first now means Christy and is labelled TA Screening, the second is Lexy and is labelled AI Screening. The database value `mapping_kind = r1_interview` and the API field names are unchanged.
 
-Ashby Live Jobs has a toggle at the top right: **TA Screening (Christy) | AI Screening (Lexy)**.
+Ashby Live Jobs has a toggle at the top right: **TA Screening · Christy | AI Screening · Lexy**.
 
 - **TA Screening (Christy)** is the page as it always was: a mapping names a role (agent) and the
   screening stages, starts paused, and once resumed drives the screening flow (import, resume
@@ -1256,7 +1256,7 @@ Ashby Live Jobs has a toggle at the top right: **TA Screening (Christy) | AI Scr
 
 What an AI Screening (Lexy) mapping is in the database: `ashby_job_mappings.mapping_kind =
 'r1_interview'`, no role, no stages, no feedback form. One live mapping per job across both
-lists: a job live in one list shows as "Already in TA Screening (Christy)" / "Already in AI Screening (Lexy)" in
+lists: a job live in one list shows as "Already in TA Screening" / "Already in AI Screening" in
 the other's picker. To move a job from one list to the other, pause and delete it, then add it
 in the other list (the kind never changes; a trigger refuses it).
 

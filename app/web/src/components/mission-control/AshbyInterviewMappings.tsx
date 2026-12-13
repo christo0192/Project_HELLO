@@ -27,7 +27,7 @@ export function interviewMappingErrorCopy(err: unknown): string {
   const code = err instanceof ApiError ? err.message : '';
   switch (code) {
     case 'already_mapped': return 'This job is already live in one of the two lists. Refresh to see it.';
-    case 'job_not_open': return 'This job is not open in Ashby any more, so it cannot take AI screening.';
+    case 'job_not_open': return 'This job is not open in Ashby any more, so it cannot be used for AI screening.';
     case 'job_unknown': return 'Ashby did not list this job (it may be confidential or deleted).';
     case 'probe_unavailable': return 'Ashby could not be reached. Try again in a moment.';
     case 'integration_disabled': return 'The Ashby integration is switched off.';
