@@ -26,7 +26,7 @@ export function ScrollArea({ maxHeight, label, className, children, ref, ...rest
       aria-label={label}
       tabIndex={0}
       className={cx(
-        'overflow-y-auto overscroll-contain py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info',
+        'overflow-y-auto overscroll-contain py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink',
         className,
       )}
       style={{ maxHeight }}

@@ -603,7 +603,7 @@ export function PhoneCalendarPage() {
           message
             ? cx(
                 'mt-5 rounded-control px-3.5 py-2.5 text-sm leading-6 text-ink',
-                'focus:outline-none focus-visible:ring-2 focus-visible:ring-info',
+                'focus:outline-none focus-visible:ring-2 focus-visible:ring-ink',
                 message.tone === 'ok' ? 'bg-success-soft' : 'bg-error-soft',
               )
             : 'sr-only'

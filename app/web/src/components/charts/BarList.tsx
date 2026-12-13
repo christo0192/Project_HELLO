@@ -194,7 +194,7 @@ export function BarList({
                       <Link
                         to={row.href}
                         aria-label={name}
-                        className="flex min-h-11 items-center rounded-md text-ink-secondary underline-offset-4 transition-colors duration-hover ease-out hover:text-ink hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-info sm:min-h-8"
+                        className="flex min-h-11 items-center rounded-md text-ink-secondary underline-offset-4 transition-colors duration-hover ease-out hover:text-ink hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ink sm:min-h-8"
                       >
                         <span className="truncate">{row.label}</span>
                       </Link>

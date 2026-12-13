@@ -437,7 +437,7 @@ export function Combobox({
           'border bg-surface transition-[background-color,border-color] duration-hover ease-out',
           // Keyboard focus is the design system's 2px ring with offset — the
           // same as every button — so it is never mistaken for "open".
-          'focus:outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+          'focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
           'disabled:cursor-not-allowed disabled:bg-surface-secondary disabled:text-ink-tertiary',
           busy && 'cursor-progress',
           // A real border, so it survives forced colours. Open, it turns ink to
@@ -648,7 +648,7 @@ function ComboboxRow({
         // The ACTIVE option is the only focus indicator inside the list
         // (focus stays in the search field), so it needs a 3:1 cue — a 2px
         // accent ring — not just a faint tint (WCAG 1.4.11 / 2.4.7).
-        active && !option.disabled && 'bg-info/[0.08] shadow-[inset_0_0_0_2px_var(--info)]',
+        active && !option.disabled && 'bg-info/[0.08] shadow-[inset_0_0_0_2px_var(--ink)]',
       )}
     >
       <span className="flex min-w-0 flex-1 flex-col">

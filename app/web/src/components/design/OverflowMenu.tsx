@@ -456,7 +456,7 @@ export function OverflowMenu({
                 // The highlight is a tint; the keyboard adds the design
                 // system's 2px ring, the 3:1 cue a tint alone would not give.
                 danger && !item.disabled ? 'focus:bg-error-soft' : 'focus:bg-info/[0.08]',
-                'focus-visible:shadow-[inset_0_0_0_2px_var(--info)]',
+                'focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]',
               )}
             >
               <span id={itemLabelId(i)} className="font-medium">

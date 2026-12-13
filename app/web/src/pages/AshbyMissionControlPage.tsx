@@ -212,7 +212,7 @@ const WORKFLOW_SCROLL_AFTER = 6;
  * the length of the read instead of falling to `<body>`.
  */
 const PICKER_NOTE =
-  'flex flex-col gap-2 rounded-control focus:outline-none focus-visible:ring-2 focus-visible:ring-info';
+  'flex flex-col gap-2 rounded-control focus:outline-none focus-visible:ring-2 focus-visible:ring-ink';
 /** The page-level confirmations after a save, a delete or a cancel. */
 const MAPPING_ADDED = "Mapping added. It's paused — use Resume to turn it on.";
 const MAPPING_DELETED = 'Mapping deleted.';
@@ -1347,7 +1347,7 @@ export function AshbyMissionControlPage() {
                     else workflowAnchors.current.delete(w.applicationLinkId);
                   }}
                   tabIndex={-1}
-                  className="rounded-sm text-label font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
+                  className="rounded-sm text-label font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
                 >
                   {w.externalApplicationId}
                 </span>
@@ -1989,7 +1989,7 @@ export function AshbyMissionControlPage() {
                   {NO_ACTIVE_ROLES} Create one on the{' '}
                   <Link
                     to="/roles"
-                    className="rounded-sm font-medium text-ink underline underline-offset-2 hover:text-info-text focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
+                    className="rounded-sm font-medium text-ink underline underline-offset-2 hover:text-info-text focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
                   >
                     Agents page
                   </Link>{' '}

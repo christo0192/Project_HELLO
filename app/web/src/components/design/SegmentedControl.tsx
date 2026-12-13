@@ -59,7 +59,7 @@ export function SegmentedControl<T extends string>({
               // Inset, because the track scrolls and would clip a ring drawn
               // outside it; paper on the accent fill, the accent everywhere else.
               'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset',
-              selected ? 'focus-visible:ring-surface' : 'focus-visible:ring-info',
+              selected ? 'focus-visible:ring-surface' : 'focus-visible:ring-ink',
               'disabled:cursor-not-allowed disabled:opacity-40',
               // Type scale: meta (12/16) for the compact control, label
               // (13/20) otherwise; medium weight either way. The md track, with

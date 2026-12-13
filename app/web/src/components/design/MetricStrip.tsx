@@ -237,7 +237,7 @@ export function MetricStrip({
                       className={cx(
                         'group/metric transition-colors duration-hover ease-out',
                         SUBGRID,
-                        'hover:bg-ink/[0.025] focus:outline-none focus-visible:bg-info/[0.06] focus-visible:shadow-[inset_0_0_0_2px_var(--info)]',
+                        'hover:bg-ink/[0.025] focus:outline-none focus-visible:bg-info/[0.06] focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]',
                         pad,
                       )}
                     >
@@ -252,7 +252,7 @@ export function MetricStrip({
                       className={cx(
                         'group/metric w-full text-left transition-colors duration-hover ease-out',
                         SUBGRID,
-                        'hover:bg-ink/[0.025] focus:outline-none focus-visible:bg-info/[0.06] focus-visible:shadow-[inset_0_0_0_2px_var(--info)]',
+                        'hover:bg-ink/[0.025] focus:outline-none focus-visible:bg-info/[0.06] focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]',
                         pad,
                       )}
                     >

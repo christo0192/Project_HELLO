@@ -420,7 +420,7 @@ export function IntegrityRulesSection({ saved, mode = null, onSaveStart, onSaved
             role="group"
             tabIndex={-1}
             aria-labelledby={`r1-integrity-confirm-${uid}`}
-            className="glass-sunken rounded-control p-4 outline-none focus-visible:ring-2 focus-visible:ring-info"
+            className="glass-sunken rounded-control p-4 outline-none focus-visible:ring-2 focus-visible:ring-ink"
           >
             <h3 id={`r1-integrity-confirm-${uid}`} className="text-label font-medium text-ink">
               Let Lexy speak?

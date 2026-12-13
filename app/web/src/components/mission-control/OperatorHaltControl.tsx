@@ -357,7 +357,7 @@ function OperatorHaltPanel() {
             onClick={() => {
               if (!refreshing) void refresh('manual');
             }}
-            className="inline-flex min-h-6 items-center rounded px-1 font-medium text-ink-secondary underline underline-offset-2 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-info aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+            className="inline-flex min-h-6 items-center rounded px-1 font-medium text-ink-secondary underline underline-offset-2 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
           >
             Refresh
           </button>

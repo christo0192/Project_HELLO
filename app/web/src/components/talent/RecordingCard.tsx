@@ -114,14 +114,14 @@ export function RecordingCard({
             <a
               href={url}
               download
-              className="textlink text-meta font-medium text-info-text focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              className="textlink text-meta font-medium text-info-text focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
             >
               Download file
             </a>
             <button
               type="button"
               onClick={fetchUrl}
-              className="textlink text-meta font-medium text-ink-secondary hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              className="textlink text-meta font-medium text-ink-secondary hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
             >
               Refresh link
             </button>

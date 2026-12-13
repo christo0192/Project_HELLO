@@ -330,7 +330,7 @@ export function PhoneAppointmentDetail({
             {appointment.candidate?.id ? (
               <Link
                 to={`/candidates/${appointment.candidate.id}`}
-                className="textlink rounded-evidence focus:outline-none focus-visible:ring-2 focus-visible:ring-info"
+                className="textlink rounded-evidence focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
               >
                 {who.primary}
               </Link>

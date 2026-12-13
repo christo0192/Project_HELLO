@@ -106,7 +106,7 @@ export function PhoneAppointmentButton({
     'focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
   );
   /** Tint + a 1px ring on the edge: the "this one is open" look. */
-  const selectedLook = 'bg-info-soft ring-1 ring-info';
+  const selectedLook = 'bg-info-soft ring-1 ring-ink';
 
   if (layout === 'row') {
     return (

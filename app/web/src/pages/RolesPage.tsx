@@ -1962,7 +1962,7 @@ function RoleForm({
                         // Save, which is the one filled action on this form. NO
                         // `opacity-*`: the state a reader waits on is the one a
                         // fade would make hardest to read.
-                        className={`inline-flex min-h-9 items-center rounded-control border px-3 text-label font-medium transition-colors duration-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
+                        className={`inline-flex min-h-9 items-center rounded-control border px-3 text-label font-medium transition-colors duration-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink ${
                           rephraseInert
                             ? 'cursor-not-allowed border-line-strong bg-surface-secondary text-ink-tertiary'
                             : 'border-[var(--control)] bg-surface text-ink hover:bg-surface-secondary'

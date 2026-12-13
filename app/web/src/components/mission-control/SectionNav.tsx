@@ -146,7 +146,7 @@ export function MissionControlSections({
                 // a tab past the box would reserve a scrollbar (see talent/Tabs).
                 'h-9 shrink-0 whitespace-nowrap border-b-2 text-sm font-medium transition-colors duration-hover ease-out',
                 // Inset: the tab row scrolls and would clip a ring drawn outside.
-                'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info',
+                'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink',
                 selected ? 'border-[var(--ink)] text-ink' : 'border-transparent text-ink-secondary hover:text-ink',
               )}
             >

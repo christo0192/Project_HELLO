@@ -124,7 +124,7 @@ export function Dialog({
             // An icon, so the NAME is spelled out: "Close" is what a screen
             // reader says and what every test and caller looks it up by.
             aria-label="Close"
-            className="-mr-1.5 -mt-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-ink-tertiary transition-colors duration-hover hover:bg-ink/[0.06] hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+            className="-mr-1.5 -mt-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-ink-tertiary transition-colors duration-hover hover:bg-ink/[0.06] hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:cursor-not-allowed disabled:opacity-50"
           >
             <svg
               viewBox="0 0 24 24"

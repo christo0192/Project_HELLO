@@ -899,11 +899,11 @@ describe('motion: nothing enters, reveals or counts up', () => {
 });
 
 describe('shell and accessibility', () => {
-  it('sets a 2px accent focus ring with no radius side effect', () => {
+  it('sets a 2px ink focus ring with no radius side effect', () => {
     const css = stripCssComments(indexCss);
     const rule = /:focus-visible \{([^}]*)\}/.exec(css);
     expect(rule).not.toBeNull();
-    expect(rule![1]).toMatch(/outline: 2px solid var\(--info\)/);
+    expect(rule![1]).toMatch(/outline: 2px solid var\(--ink\)/);
     expect(rule![1]).not.toMatch(/border-radius/);
   });
 

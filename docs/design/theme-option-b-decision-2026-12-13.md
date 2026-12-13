@@ -159,3 +159,12 @@ Every hex colour under `app/web/src` outside the four excluded files and the Goo
 - The sidebar's focus rings are ink, not terracotta.
 - The primary button's hover and press deepen to `--info-text` (#9c563f, white on it 5.50:1), so the fill stays terracotta.
 - Every focus ring on the desk chrome (sidebar links, Sign out, the menu buttons) is ink: terracotta on the desk is 2.59:1.
+
+## Follow-up 2026-12-13: lines are ink, fills are terracotta
+
+The one adversarial review of part 1 measured the accent used as a LINE: a focus ring or selection outline in terracotta is 2.80 to 2.94:1 on the field and on the accent tints (under the 3:1 a non-text cue needs), and terracotta against the fault red is only 14.8 apart (OKLab x100), so a focused Scorebar cell and an invalid one read alike. A deepened terracotta is worse on the second count (5.8 from the red). The owner left the choice open ("you decide which one is aesthetically appealing"), so:
+
+- Every focus ring and selection outline is ink: the global `:focus-visible` outline, every `ring-info` (now `ring-ink`) and every inset `var(--info)` ring (now `var(--ink)`). Ink is 14.94:1 on the field, 15.33:1 on the 8% accent tint, and 32.8 from the fault red.
+- Terracotta stays a FILL: primary buttons, the current-page pill, the Switch, selected segments, the slider track and thumb, and the underline of a text link.
+- The dot of a plain (info) notice is ink again, so only a fault notice carries a warm dot.
+- Left as pictured: the danger wash (`--error-soft`) stays the terracotta tint. It is nearly the same as the Borderline wash (1.8 apart), but a danger badge or notice always carries a red edge and red words.

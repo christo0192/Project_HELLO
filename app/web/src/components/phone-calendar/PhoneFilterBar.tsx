@@ -100,7 +100,7 @@ function pillClass(active: boolean): string {
   return cx(
     'inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control px-3 text-label font-medium [@media(pointer:coarse)]:min-h-11',
     'transition-[color,background-color,box-shadow] duration-hover ease-soft',
-    'focus:outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+    'focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
     active
       ? 'bg-info text-surface'
       : 'bg-surface text-ink-secondary border border-[var(--control)] hover:bg-surface-secondary hover:text-ink',
@@ -121,7 +121,7 @@ function segmentClass(active: boolean): string {
     'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset',
     active
       ? 'bg-info text-surface focus-visible:ring-surface'
-      : 'text-ink-secondary hover:bg-surface-secondary hover:text-ink focus-visible:ring-info',
+      : 'text-ink-secondary hover:bg-surface-secondary hover:text-ink focus-visible:ring-ink',
   );
 }
 
