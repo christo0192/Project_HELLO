@@ -27,6 +27,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
+import { ADMIN_READS, heldAdminAnswer, readAdmin, useAdminCache } from '../../lib/query/admin';
+import type { AdminCache } from '../../lib/query/admin';
 import type { R1SettingsResponse, R1UsageResponse } from '../../lib/r1-types';
 import {
   Button,
@@ -75,29 +77,62 @@ function monthLabel(monthStart: string): string {
   return date.toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
+/** The two R1 reads (`GET /api/admin/r1/usage` and `/settings`, both write nothing). */
+const readUsage = () => api.getR1Usage();
+const readSettings = () => api.getR1Settings();
+
+/** Both answers held for the section, and whether both are fresh; undefined unless both are held. */
+function heldR1(admin: AdminCache) {
+  const usage = heldAdminAnswer<R1UsageResponse>(admin, ADMIN_READS.r1Usage);
+  const settings = heldAdminAnswer<R1SettingsResponse>(admin, ADMIN_READS.r1Settings);
+  if (!usage || !settings) return undefined;
+  return { usage: usage.data, settings: settings.data, fresh: usage.fresh && settings.fresh };
+}
+
 export function R1Section() {
-  const [usage, setUsage] = useState<Source<R1UsageResponse>>(empty);
-  const [settings, setSettings] = useState<Source<R1SettingsResponse>>(empty);
-  const [loading, setLoading] = useState(true);
+  // M045 S14: a revisit shows the held figures at once (data cache, lib/query/admin.ts).
+  const admin = useAdminCache();
+  const [held] = useState(() => heldR1(admin));
+  const [usage, setUsage] = useState<Source<R1UsageResponse>>(() =>
+    held ? { data: held.usage, error: null } : empty(),
+  );
+  const [settings, setSettings] = useState<Source<R1SettingsResponse>>(() =>
+    held ? { data: held.settings, error: null } : empty(),
+  );
+  const [loading, setLoading] = useState(held === undefined);
 
-  const load = useCallback(() => {
-    setLoading(true);
-    setUsage(empty());
-    setSettings(empty());
-    const message = (e: unknown) =>
-      e instanceof ApiError || e instanceof Error ? plainErrorText(e.message) : "Couldn't load";
-    const usageDone = api
-      .getR1Usage()
-      .then((data) => setUsage({ data, error: null }))
-      .catch((e: unknown) => setUsage({ data: null, error: message(e) }));
-    const settingsDone = api
-      .getR1Settings()
-      .then((data) => setSettings({ data, error: null }))
-      .catch((e: unknown) => setSettings({ data: null, error: message(e) }));
-    void Promise.all([usageDone, settingsDone]).finally(() => setLoading(false));
-  }, []);
+  /**
+   * `fresh` (Refresh R1, Retry): always ask both, as today; else (the mount) fresh held answers are
+   * enough. `keepShown`: the held figures stay on screen while they are re-read.
+   */
+  const read = useCallback(
+    (fresh: boolean, keepShown: boolean) => {
+      setLoading(true);
+      if (!keepShown) {
+        setUsage(empty());
+        setSettings(empty());
+      }
+      const message = (e: unknown) =>
+        e instanceof ApiError || e instanceof Error ? plainErrorText(e.message) : "Couldn't load";
+      const usageDone = readAdmin(admin, ADMIN_READS.r1Usage, '', readUsage, { fresh })
+        .then((data) => setUsage({ data, error: null }))
+        .catch((e: unknown) => setUsage({ data: null, error: message(e) }));
+      const settingsDone = readAdmin(admin, ADMIN_READS.r1Settings, '', readSettings, { fresh })
+        .then((data) => setSettings({ data, error: null }))
+        .catch((e: unknown) => setSettings({ data: null, error: message(e) }));
+      void Promise.all([usageDone, settingsDone]).finally(() => setLoading(false));
+    },
+    [admin],
+  );
 
-  useEffect(load, [load]);
+  const load = useCallback(() => read(true, false), [read]);
+
+  // On mount: nothing to ask while both held answers are fresh; stale ones stay shown while re-read.
+  useEffect(() => {
+    const now = heldR1(admin);
+    if (now?.fresh) return;
+    read(false, now !== undefined);
+  }, [admin, read]);
 
   const u = usage.data;
   const s = settings.data;

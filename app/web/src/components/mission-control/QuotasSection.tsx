@@ -12,7 +12,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
-import type { QuotaPolicy } from '../../types';
+import { ADMIN_READS, adminReadRoots, heldAdminAnswer, invalidateKeys, readAdmin, useAdminCache } from '../../lib/query/admin';
+import type { QuotaPolicy, QuotaPolicyListResponse } from '../../types';
 import {
   Button,
   Combobox,
@@ -80,8 +81,15 @@ function policyLimits(policy: QuotaPolicy): string[] {
   ];
 }
 
+/** The policies read (`GET /api/admin/quotas`, writes nothing), held in the cache under 'quotas'. */
+const readQuotas = () => api.listAdminQuotas();
+
 export function QuotasSection() {
-  const [policies, setPolicies] = useState<QuotaPolicy[] | null>(null);
+  // M045 S14: a revisit shows the held list at once (data cache, lib/query/admin.ts).
+  const admin = useAdminCache();
+  const [policies, setPolicies] = useState<QuotaPolicy[] | null>(
+    () => heldAdminAnswer<QuotaPolicyListResponse>(admin, ADMIN_READS.quotas)?.data.policies ?? null,
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [draft, setDraft] = useState<CreateDraft>(EMPTY_DRAFT);
@@ -90,16 +98,38 @@ export function QuotasSection() {
 
   const [message, setMessage] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
 
-  const load = useCallback(() => {
-    setLoadError(null);
-    setPolicies(null);
-    api
-      .listAdminQuotas()
-      .then((r) => setPolicies(r.policies))
-      .catch((e: ApiError) => setLoadError(`Quota policies couldn't load. ${plainErrorText(e.message)}`));
-  }, []);
+  /**
+   * `fresh`: always ask (Refresh, Retry, after a write), else take a fresh held answer. `keepShown`: a
+   * held answer stays on screen while the read runs. A failed read shows the error state either way.
+   */
+  const read = useCallback(
+    (fresh: boolean, keepShown: boolean) => {
+      setLoadError(null);
+      if (!keepShown) setPolicies(null);
+      readAdmin(admin, ADMIN_READS.quotas, '', readQuotas, { fresh })
+        .then((r) => setPolicies(r.policies))
+        .catch((e: ApiError) => {
+          setPolicies(null);
+          setLoadError(`Quota policies couldn't load. ${plainErrorText(e.message)}`);
+        });
+    },
+    [admin],
+  );
 
-  useEffect(load, [load]);
+  const load = useCallback(() => read(true, false), [read]);
+
+  // On mount: nothing to ask while the held list is fresh; a stale one stays shown while it is re-read.
+  useEffect(() => {
+    const held = heldAdminAnswer<QuotaPolicyListResponse>(admin, ADMIN_READS.quotas);
+    if (held?.fresh) return;
+    read(false, held !== undefined);
+  }, [admin, read]);
+
+  /** After a policy write: every view of the policies is stale (the Overview's too), then re-read. */
+  const reloadAfterWrite = useCallback(() => {
+    void invalidateKeys(admin, adminReadRoots(admin, ADMIN_READS.quotas));
+    load();
+  }, [admin, load]);
 
   const page = usePagination(policies ?? [], 10);
 
@@ -137,7 +167,7 @@ export function QuotasSection() {
         text: 'Quota policy created (disabled by default unless enabled).',
         tone: 'ok',
       });
-      await load();
+      reloadAfterWrite();
     } catch (e) {
       setMessage({
         text: stableMutationMessage(
@@ -167,7 +197,7 @@ export function QuotasSection() {
         text: `Policy ${policy.enabled ? 'disabled' : 'enabled'}.`,
         tone: 'ok',
       });
-      await load();
+      reloadAfterWrite();
     } catch (e) {
       setMessage({
         text: stableMutationMessage(
@@ -200,7 +230,7 @@ export function QuotasSection() {
       });
       setEditId(null);
       setMessage({ text: 'Quota policy updated.', tone: 'ok' });
-      await load();
+      reloadAfterWrite();
     } catch (e) {
       setMessage({
         text: stableMutationMessage(
