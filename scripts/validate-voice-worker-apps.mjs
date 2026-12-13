@@ -352,7 +352,9 @@ for (const key of ["R1_RECORDING", "R1_VIDEO_RECORDING", "R1_VIDEO_X264_PRESET",
 // never [env]: the code default (Bulbul v4 Flash) ships with the deploy, and an [env] value would
 // shadow `fly secrets set R1_TTS_PROFILE=v3`, the no-redeploy rollback. R1_STT_MODEL stays unset on
 // project-hello-voice until the Saaras v4 trial passes and the owner decides.
-for (const key of ["R1_TTS_PROFILE", "R1_TTS_INTERVIEWER_VOICE", "R1_TTS_LEARNER_VOICE", "R1_STT_MODEL"]) {
+// The Inworld TTS-2 voice settings (owner decision 2026-12-13, R1_TTS_PROFILE=inworld) follow the same rule.
+for (const key of ["R1_TTS_PROFILE", "R1_TTS_INTERVIEWER_VOICE", "R1_TTS_LEARNER_VOICE", "R1_STT_MODEL",
+  "R1_INWORLD_INTERVIEWER_STYLE", "R1_INWORLD_LEARNER_STYLE", "R1_INWORLD_DELIVERY_MODE", "INWORLD_API_KEY"]) {
   ok(!hasEnvKey(browser, key), `fly.toml must leave ${key} absent: R1's voices and STT trial are switched only by a Fly secret (an [env] value would shadow the R1_TTS_PROFILE=v3 rollback secret)`);
 }
 // M037: the staged role-play's mode switch is a Fly SECRET (R1_STAGED_ROLEPLAY=1 on project-hello-voice),
@@ -393,6 +395,8 @@ for (const [label, text] of [["fly.toml", browser], ["fly.phone.toml", phoneCfg]
 // ── 5. No secret values or trunk baked into either config ─────────────────
 const FORBIDDEN_SECRET_KEYS = [
   "GEMINI_API_KEY", "SARVAM_API_KEY",
+  // R1's Inworld TTS-2 key: a Fly secret on project-hello-voice only, never set on the phone app.
+  "INWORLD_API_KEY",
   "DEEPSEEK_API_KEY",
   "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET",
   "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "WORKER_CONTEXT_SECRET",
