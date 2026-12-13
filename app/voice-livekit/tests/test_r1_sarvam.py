@@ -128,6 +128,26 @@ class TestModuleSurface(unittest.TestCase):
         copy = next(line for line in dockerfile.splitlines() if line.startswith("COPY agent.py"))
         self.assertIn("r1_sarvam.py", copy.split())
 
+    def test_the_inworld_profile_is_dispatched_before_any_sarvam_build(self) -> None:
+        # Owner decision 2026-12-13: R1_TTS_PROFILE=inworld builds r1_inworld's TTS, imported only
+        # inside the function, and an Inworld set never reaches the legacy sarvam.TTS(**kwargs).
+        source = Path(r1_sarvam.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        build = ast.get_source_segment(source, functions["build_r1_tts"])
+        dispatch = build.index("voice_set.profile == PROFILE_INWORLD")
+        self.assertLess(dispatch, build.index("return sarvam.TTS(**r1_tts_kwargs())"))
+        self.assertLess(dispatch, build.index("return _voiced_tts_class()(voice_set)"))
+        fallback = functions["_build_inworld"]
+        imports = [alias.name for node in ast.walk(fallback) if isinstance(node, ast.Import)
+                   for alias in node.names]
+        self.assertEqual(imports, ["r1_inworld"])
+        body = ast.get_source_segment(source, fallback)
+        # The fallback reads no environment: the code-default duo, then the plain legacy voice.
+        self.assertIn("_voiced_tts_class()(v3duo_default_voice_set())", body)
+        self.assertNotIn("r1_voice_set()", body)
+        self.assertNotIn("os.getenv", body)
+
 
 @unittest.skipUnless(sarvam is not None, "livekit-plugins-sarvam is not installed (bare CI)")
 class TestBuildR1Tts(EnvCase):

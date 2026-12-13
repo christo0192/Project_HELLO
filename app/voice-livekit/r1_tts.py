@@ -51,6 +51,14 @@ R1's two voices (owner decision 2026-10-30) are resolved here too, in pure code:
   (``bind_voice``): ``r1_sarvam.R1SarvamTTS.stream`` reads it, so concurrent speeches never
   cross voices and the session's TTS instance is never mutated.
 
+``inworld`` (owner decision 2026-12-13) is the third two-voice set: Inworld TTS-2 for both roles
+(``r1_inworld``), each role with its own voice, steering style and delivery mode; speech
+recognition stays on Sarvam.  Its per-role settings are a separate kwargs shape (``provider``
+``inworld``) that never reaches a Sarvam constructor; the Sarvam kwargs dicts are unchanged.
+Rollout order (an old image does not know ``inworld``: it maps it to ``profile_unknown``, the
+legacy single voice for both roles, and logs ``legacy_voice``): set ``R1_TTS_PROFILE=inworld``
+only after the new image is live on every machine, and unset it BEFORE any image rollback.
+
 The interviewer's name and voice always switch together: under Lexy or Dex the single-voice
 ``v3`` set must be paired with ``R1_INTERVIEWER_DEX=0`` (it is Christy's Simran), and a mismatch
 (that legacy voice, a male voice for Lexy, a non-male voice for Dex) is logged by r1_session as
@@ -247,6 +255,82 @@ NOTE_DEX_LEGACY_VOICE = "legacy_voice"
 NOTE_DEX_VOICE_NOT_MALE = "voice_not_male"
 NOTE_LEXY_VOICE_NOT_FEMALE = "voice_not_female"
 
+# ---------------------------------------------------------------------- Inworld TTS-2 set
+# Owner decision 2026-12-13: R1 may speak with Inworld TTS-2 (``R1_TTS_PROFILE=inworld``);
+# speech recognition stays on Sarvam.  The set is read here in pure code; ``r1_inworld`` builds
+# the TTS from it.
+
+PROFILE_INWORLD = "inworld"
+# The kwargs of an Inworld voice carry this marker; a Sarvam kwargs dict never has the key
+# (it is splatted into ``sarvam.TTS``), so ``provider`` alone tells the two shapes apart.
+PROVIDER_INWORLD = "inworld"
+# The steering model.  The plugin's own default (inworld-tts-1.5-max) is deprecated, so the model
+# is always passed.  ``inworld-tts-2-flash`` ignores steering and is not used.
+INWORLD_MODEL = "inworld-tts-2"
+
+# >>> Inworld voice ids: the ONE place they live.  The owner named these three voices
+# (2026-12-13); the ids are as the account's English voice list returned them that day
+# (``tools/r1_inworld_smoke.py --list-voices``; all three are tagged american).  A new id is a
+# code change on purpose: a wrong id is dead air on every line, so list the voices again first.
+INWORLD_INTERVIEWER_VOICE = "Sarah"
+INWORLD_LEARNER_VOICE = "Zoe"
+INWORLD_SPEAKERS = frozenset({"Sarah", "Zoe", "Zadie"})
+# <<< end of the Inworld voice ids.
+
+INWORLD_DEFAULT_SPEAKERS: Mapping[str, str] = {
+    INTERVIEWER: INWORLD_INTERVIEWER_VOICE,
+    LEARNER: INWORLD_LEARNER_VOICE,
+}
+# All three are female voices (Lexy's female check passes; Dex on this set is a mismatch).
+INWORLD_FEMALE_SPEAKERS = INWORLD_SPEAKERS
+INWORLD_MALE_SPEAKERS: frozenset[str] = frozenset()
+
+# One steering instruction per role, sent as ONE tag at the start of every Inworld context (a
+# tag lasts only until the context ends, and a reply is up to two contexts).  Tuned by ear, so
+# overridable (``R1_INWORLD_INTERVIEWER_STYLE`` / ``R1_INWORLD_LEARNER_STYLE``).  Inworld's own
+# advice: English, lowercase, no punctuation, one clear instruction.
+INWORLD_DEFAULT_STYLES: Mapping[str, str] = {
+    INTERVIEWER: "speak in a warm friendly professional tone at a natural conversational pace",
+    LEARNER: (
+        "speak casually like a busy working professional on a phone call in a natural "
+        "conversational tone"
+    ),
+}
+INWORLD_STYLE_MAX_CHARS = 160
+# ``R1_INWORLD_<ROLE>_STYLE=none`` sends no tag for that role.
+INWORLD_STYLE_NONE = "none"
+# A bracketed tag that names one of these sounds is played as that sound, not followed as an
+# instruction, and the server's matching ignores case and spacing and accepts inflections
+# (docs.inworld.ai steering, "Recognized sounds").  A style naming one would play it at the start
+# of every context, so such a style is refused.
+INWORLD_RECOGNIZED_SOUNDS = (
+    "breathe", "sigh", "gasp", "pant", "huff", "grunt", "groan", "moan",
+    "laugh", "chuckle", "giggle", "cackle", "snort", "scoff",
+    "cry", "sob", "wail", "whimper", "whine", "sniffle", "sniff", "shriek", "squeal", "howl",
+    "clear throat", "cough", "sneeze", "hiccup", "yawn", "burp", "snore", "choke", "gag",
+    "swallow", "gulp", "spit",
+    "tongue click", "mouth click", "mouth sound", "lip smack", "kiss", "shush", "raspberry",
+    "whistle", "bleh",
+    "chew", "slurp",
+    "babble", "beatbox", "growl",
+)
+
+# deliveryMode (tts-2 only).  STABLE = "best when the output must match the input exactly", so
+# the interviewer, whose wording is approved, speaks STABLE; the learner BALANCED (the server's
+# default).  ``R1_INWORLD_DELIVERY_MODE`` sets one mode for both roles.
+INWORLD_DELIVERY_MODES = frozenset({"STABLE", "BALANCED", "CREATIVE"})
+INWORLD_DEFAULT_DELIVERY_MODES: Mapping[str, str] = {INTERVIEWER: "STABLE", LEARNER: "BALANCED"}
+INWORLD_SPEAKING_RATE = 1.0
+INWORLD_SAMPLE_RATE = 24000
+INWORLD_LANGUAGE = "en-US"
+# Numbers, prices, dates and times are expanded server-side ("$9,000"); the docs advise ON.
+INWORLD_TEXT_NORMALIZATION = "ON"
+# Bumped whenever the text R1 sends Inworld changes shape (the tag form, the sanitiser), so a
+# clip cached on disk under an older form is never played (it is part of the line-cache key).
+INWORLD_MARKUP_VERSION = 1
+
+NOTE_DELIVERY_MODE_REJECTED = "delivery_mode_rejected"
+
 
 def voice_role(voice: Any) -> str:
     """``voice`` as one of ``VOICES``; anything else is the interviewer (never raises)."""
@@ -255,12 +339,20 @@ def voice_role(voice: Any) -> str:
 
 @dataclass(frozen=True)
 class R1VoiceSet:
-    """Who R1's two voices are: one Sarvam kwargs dict per role, both on ONE model.
+    """Who R1's two voices are: one kwargs dict per role, both on ONE model.
 
-    ``profile`` is ``v4`` or ``v3``; ``notes`` are labels for settings that were refused
-    (``profile_unknown``, ``interviewer_voice_rejected``, ``learner_voice_rejected``).  Two
-    models can never be mixed: the plugin's socket pool is keyed on the model, and a set that
-    tried would be a half-applied flip, so ``__post_init__`` refuses it.
+    ``profile`` is ``v3duo``, ``v4``, ``v3`` or ``inworld``; ``notes`` are labels for settings
+    that were refused (``profile_unknown``, ``interviewer_voice_rejected``,
+    ``learner_voice_rejected``, and under ``inworld`` also ``<role>_style_rejected`` and
+    ``delivery_mode_rejected``).  Two models can never be mixed: the plugin's socket pool is
+    keyed on the model, and a set that tried would be a half-applied flip, so ``__post_init__``
+    refuses it.
+
+    A Sarvam set's kwargs are exactly the plugin's constructor kwargs.  An Inworld set's kwargs
+    carry ``provider`` (``inworld``), ``model``, ``voice``, ``style``, ``delivery_mode``,
+    ``speaking_rate``, ``language``, ``text_normalization``, ``sample_rate`` and ``markup`` (see
+    ``inworld_voice_set``); the line cache keys on the whole dict, so every one of them separates
+    a cached clip.
     """
 
     profile: str
@@ -280,7 +372,16 @@ class R1VoiceSet:
         return dict(self.learner if voice_role(voice) == LEARNER else self.interviewer)
 
     def speaker(self, voice: Any = INTERVIEWER) -> str:
-        return str(self.kwargs(voice).get("speaker"))
+        """The voice id of ``voice``: Sarvam's ``speaker``, or Inworld's ``voice``."""
+        kwargs = self.kwargs(voice)
+        if self.is_inworld:
+            return str(kwargs.get("voice"))
+        return str(kwargs.get("speaker"))
+
+    @property
+    def is_inworld(self) -> bool:
+        """True for the Inworld TTS-2 set (``R1_TTS_PROFILE=inworld``)."""
+        return self.interviewer.get("provider") == PROVIDER_INWORLD
 
     @property
     def model(self) -> str:
@@ -297,6 +398,136 @@ def legacy_voice_set(notes: tuple[str, ...] = ()) -> R1VoiceSet:
     """The v3 set: BOTH roles are exactly ``r1_tts_kwargs()`` (today's voice, the rollback)."""
     kwargs = r1_tts_kwargs()
     return R1VoiceSet(PROFILE_V3, kwargs, dict(kwargs), notes)
+
+
+def v3duo_default_voice_set(notes: tuple[str, ...] = ()) -> R1VoiceSet:
+    """The default two-voice set from CODE defaults only (simran and ritu), no environment read.
+
+    The Inworld build's fallback (``r1_sarvam.build_r1_tts``): ``r1_voice_set()`` would read
+    ``R1_TTS_PROFILE`` (still ``inworld``) and the voice overrides, and an Inworld voice id there
+    would be refused under v3duo.  Equal to ``r1_voice_set()`` with nothing set.
+    """
+    base = {"model": V3_MODEL, "pace": V3_PACE, "temperature": V3_TEMPERATURE}
+    return R1VoiceSet(
+        PROFILE_V3_DUO,
+        {**base, "speaker": V3_LEXY_SPEAKERS[INTERVIEWER]},
+        {**base, "speaker": V3_LEXY_SPEAKERS[LEARNER]},
+        notes,
+    )
+
+
+def _words_of_sound(sound: str) -> tuple[frozenset[str], ...]:
+    """Each word of a recognised sound with its common inflections (laugh: laughs, laughing,
+    laughed, laughter; cry: cries, cried, crying; sob: sobbing; breathe: breathing, breathy)."""
+    out = []
+    for word in sound.split():
+        # No "-er" form: "sober" and "clearer" are ordinary style words.
+        forms = {word, word + "s", word + "es", word + "ed", word + "d", word + "ing",
+                 word + "ter", word + "y"}
+        if word.endswith("e"):
+            stem = word[:-1]
+            forms |= {stem + "ing", stem + "y", stem + "ed"}
+        if word.endswith("y"):
+            forms |= {word[:-1] + "ies", word[:-1] + "ied"}
+        forms |= {word + word[-1] + "ing", word + word[-1] + "ed"}
+        out.append(frozenset(forms))
+    return tuple(out)
+
+
+_SOUND_WORDS = tuple(_words_of_sound(sound) for sound in INWORLD_RECOGNIZED_SOUNDS)
+_STYLE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789 ")
+
+
+def names_a_sound(style: str) -> bool:
+    """True when ``style`` (lowercase words) names a recognised non-verbal sound: every word of
+    some sound, in any inflection and any order, is among its words.  Deliberately loose, as the
+    server's own matching is; a refused style only keeps the default."""
+    words = set(style.split())
+    return any(all(forms & words for forms in sound) for sound in _SOUND_WORDS)
+
+
+def _inworld_style(role: str, raw: str | None, notes: list[str]) -> str:
+    """``role``'s steering instruction (the words of the tag, no brackets), or "" for no tag.
+
+    Unset or empty is the default.  ``none`` (any case) sends no tag.  Otherwise the stripped
+    value must be 1 to ``INWORLD_STYLE_MAX_CHARS`` ASCII letters, digits and single spaces, and
+    must not name a recognised sound; it is lowercased.  Anything else keeps the default and
+    notes ``<role>_style_rejected`` (the value itself is never logged).
+    """
+    if raw is None or raw == "":
+        return INWORLD_DEFAULT_STYLES[role]
+    value = raw.strip().lower()
+    if value == INWORLD_STYLE_NONE:
+        return ""
+    if (
+        0 < len(value) <= INWORLD_STYLE_MAX_CHARS
+        and all(ch in _STYLE_CHARS for ch in value)
+        and "  " not in value
+        and not names_a_sound(value)
+    ):
+        return value
+    notes.append(f"{role}_style_rejected")
+    return INWORLD_DEFAULT_STYLES[role]
+
+
+def _inworld_delivery_modes(raw: str | None, notes: list[str]) -> Mapping[str, str]:
+    """One delivery mode for both roles, or the per-role defaults (unset, empty or refused)."""
+    if raw is None or raw == "":
+        return INWORLD_DEFAULT_DELIVERY_MODES
+    value = raw.strip().upper()
+    if value in INWORLD_DELIVERY_MODES:
+        return {INTERVIEWER: value, LEARNER: value}
+    notes.append(NOTE_DELIVERY_MODE_REJECTED)
+    return INWORLD_DEFAULT_DELIVERY_MODES
+
+
+def inworld_voice_set() -> R1VoiceSet:
+    """The Inworld TTS-2 set (``R1_TTS_PROFILE=inworld``), read from the environment.
+
+    Voices: interviewer ``INWORLD_INTERVIEWER_VOICE``, learner ``INWORLD_LEARNER_VOICE``;
+    ``R1_TTS_INTERVIEWER_VOICE`` / ``R1_TTS_LEARNER_VOICE`` may pick another id from
+    ``INWORLD_SPEAKERS`` (anything else keeps the default and notes ``<role>_voice_rejected``).
+    Styles from ``R1_INWORLD_INTERVIEWER_STYLE`` / ``R1_INWORLD_LEARNER_STYLE`` and one delivery
+    mode from ``R1_INWORLD_DELIVERY_MODE``, validated as their helpers say.  The rest is fixed:
+    ``inworld-tts-2``, speaking rate 1.0, 24000 Hz, ``en-US``, text normalisation ON.
+    """
+    notes: list[str] = []
+    interviewer = _speaker(
+        INTERVIEWER, os.getenv("R1_TTS_INTERVIEWER_VOICE"), notes, INWORLD_SPEAKERS,
+        INWORLD_DEFAULT_SPEAKERS,
+    )
+    learner = _speaker(
+        LEARNER, os.getenv("R1_TTS_LEARNER_VOICE"), notes, INWORLD_SPEAKERS,
+        INWORLD_DEFAULT_SPEAKERS,
+    )
+    styles = {
+        INTERVIEWER: _inworld_style(
+            INTERVIEWER, os.getenv("R1_INWORLD_INTERVIEWER_STYLE"), notes
+        ),
+        LEARNER: _inworld_style(LEARNER, os.getenv("R1_INWORLD_LEARNER_STYLE"), notes),
+    }
+    modes = _inworld_delivery_modes(os.getenv("R1_INWORLD_DELIVERY_MODE"), notes)
+
+    def settings(role: str, voice: str) -> dict[str, Any]:
+        return {
+            "provider": PROVIDER_INWORLD,
+            "model": INWORLD_MODEL,
+            "voice": voice,
+            "style": styles[role],
+            "delivery_mode": modes[role],
+            "speaking_rate": INWORLD_SPEAKING_RATE,
+            "language": INWORLD_LANGUAGE,
+            "text_normalization": INWORLD_TEXT_NORMALIZATION,
+            "sample_rate": INWORLD_SAMPLE_RATE,
+            "markup": INWORLD_MARKUP_VERSION,
+        }
+
+    return R1VoiceSet(
+        PROFILE_INWORLD,
+        settings(INTERVIEWER, interviewer),
+        settings(LEARNER, learner),
+        tuple(notes),
+    )
 
 
 def v4_default_speakers() -> Mapping[str, str]:
@@ -347,10 +578,14 @@ def r1_voice_set() -> R1VoiceSet:
     The overrides ``R1_TTS_INTERVIEWER_VOICE`` and ``R1_TTS_LEARNER_VOICE`` apply to the two-voice
     sets only, each against its own model's speakers (``V3_SPEAKERS``, ``V4_SPEAKERS``).  Both
     sets keep the plugin's en-IN and 22050 Hz, and neither reads ``SARVAM_TTS_*``.
+
+    ``inworld`` (owner decision 2026-12-13) is the Inworld TTS-2 set (``inworld_voice_set``).
     """
     profile = (os.getenv("R1_TTS_PROFILE") or "").strip().lower() or PROFILE_DEFAULT
     if profile == PROFILE_V3:
         return legacy_voice_set()
+    if profile == PROFILE_INWORLD:
+        return inworld_voice_set()
     if profile not in (PROFILE_V4, PROFILE_V3_DUO):
         return legacy_voice_set((NOTE_PROFILE_UNKNOWN,))
     notes: list[str] = []
@@ -392,6 +627,9 @@ def interviewer_voice_mismatch(voice_set: R1VoiceSet) -> str | None:
         female, male = V3_FEMALE_SPEAKERS, V3_MALE_SPEAKERS
     elif voice_set.profile == PROFILE_V4:
         female, male = V4_FEMALE_SPEAKERS, V4_MALE_SPEAKERS
+    elif voice_set.profile == PROFILE_INWORLD:
+        # All three allowed Inworld voices are female: Dex on this set is ``voice_not_male``.
+        female, male = INWORLD_FEMALE_SPEAKERS, INWORLD_MALE_SPEAKERS
     else:
         return NOTE_DEX_LEGACY_VOICE
     speaker = voice_set.speaker(INTERVIEWER)

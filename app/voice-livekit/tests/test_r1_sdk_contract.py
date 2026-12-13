@@ -65,6 +65,11 @@ try:  # Import once at module load so the first async test is not flagged as slo
 except ImportError:
     _sarvam_plugin = None
 
+try:  # R1's Inworld TTS-2 voice (owner decision 2026-12-13) reads the plugin's private seams.
+    from livekit.plugins.inworld import tts as _inworld_tts
+except ImportError:
+    _inworld_tts = None
+
 import r1_tts  # noqa: E402
 
 
@@ -2818,3 +2823,101 @@ class TestR1AckHoldOnTheRealSdk(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(act._session.transcribed, [])
         self.assertEqual(act._session.output.audio.calls, [])
         self.assertFalse(handle.interrupted)
+
+
+# ------------------------------------------------------------------------------------------------
+# Owner decision 2026-12-13: R1 on Inworld TTS-2 (``R1_TTS_PROFILE=inworld``, ``r1_inworld``).
+# The R1 subclass reads the plugin's private seams; each is pinned here so a plugin or SDK bump
+# that moves one fails CI instead of mixing voices or speaking a tag aloud.
+# ------------------------------------------------------------------------------------------------
+@unittest.skipUnless(
+    AgentSession is not None and _inworld_tts is not None,
+    "livekit-agents with the inworld plugin is not installed (bare CI)",
+)
+class TestR1InworldOnThePinnedPlugin(unittest.TestCase):
+    def test_every_stream_and_request_copies_the_instance_options(self) -> None:
+        # R1InworldTTS.stream()/synthesize() set the voice and delivery mode on the COPY.
+        for cls in (_inworld_tts.SynthesizeStream, _inworld_tts.ChunkedStream):
+            with self.subTest(cls=cls.__name__):
+                self.assertIn("self._opts = replace(tts._opts)", inspect.getsource(cls.__init__))
+
+    def test_the_context_is_created_from_the_streams_own_voice_and_delivery_mode(self) -> None:
+        send = inspect.getsource(_inworld_tts._InworldConnection._send_loop)
+        self.assertIn('"voiceId": opts.voice', send)
+        self.assertIn('pkt["create"]["deliveryMode"] = opts.delivery_mode', send)
+        self.assertIn('pkt["create"]["applyTextNormalization"] = opts.text_normalization', send)
+        self.assertIn('if is_given(opts.timestamp_type):', send)
+        run = inspect.getsource(_inworld_tts.SynthesizeStream._run)
+        self.assertIn("opts=self._opts", run)
+        chunked = inspect.getsource(_inworld_tts.ChunkedStream._run)
+        self.assertIn('"text": self._input_text', chunked)
+        self.assertIn('"voiceId": self._opts.voice', chunked)
+        self.assertIn('body_params["deliveryMode"] = self._opts.delivery_mode', chunked)
+
+    def test_the_tag_rides_the_tokenizer_output(self) -> None:
+        run = inspect.getsource(_inworld_tts.SynthesizeStream._run)
+        # The tokenizer stream is opened inside _run (the context the R1 attempt sets), every
+        # token is sent as is, in 1000-character slices (R1 keeps each token within 900).
+        self.assertIn("sent_tokenizer_stream = self._tts._sentence_tokenizer.stream()", run)
+        self.assertIn("text = ev.token", run)
+        self.assertIn("connection.send_text(context_id, text[i : i + 1000])", run)
+        self.assertIn("sent_tokenizer_stream.push_text(data)", run)
+        # Acquiring the context is outside the try: a handshake error escapes _run unmapped,
+        # which is why R1InworldStream maps it (M2); a cancel inside closes the context.
+        self.assertLess(run.index("pool.acquire_context("), run.index("try:"))
+        self.assertIn("except asyncio.CancelledError:\n            connection.close_context", run)
+        self.assertIn("asyncio.wait_for(waiter, timeout=self._conn_options.timeout + 60)", run)
+
+    def test_audio_arrives_through_the_emitters_push(self) -> None:
+        source = inspect.getsource(_inworld_tts._InworldConnection)
+        self.assertIn("ctx.emitter.push(base64.b64decode(audio_content))", source)
+        # An error with no context is only logged: the stream it belongs to hears nothing,
+        # which the first-audio watchdog turns into a retryable timeout (M3).
+        self.assertIn("# Check for errors that are not associated with a context", source)
+        tail = source[source.index("# Check for errors that are not associated with a context"):]
+        self.assertLess(tail.index("continue"), tail.index('result = data.get("result", {})'))
+
+    def test_the_constructor_and_entry_points(self) -> None:
+        params = inspect.signature(_inworld_tts.TTS.__init__).parameters
+        for name in ("api_key", "voice", "model", "speaking_rate", "sample_rate", "language",
+                     "text_normalization", "delivery_mode", "timestamp_type", "tokenizer",
+                     "http_session"):
+            self.assertIn(name, params)
+        init = inspect.getsource(_inworld_tts.TTS.__init__)
+        self.assertIn("aligned_transcript=is_given(timestamp_type)", init)
+        # A tokenizer passed in replaces the default (R1 passes its tagging wrapper around the
+        # same blingfire tokenizer, retain_format=True).
+        self.assertIn("tokenizer\n            if is_given(tokenizer)\n            else "
+                      "tokenize.blingfire.SentenceTokenizer(", init)
+        self.assertIn("retain_format=retain_format if is_given(retain_format) else True", init)
+        self.assertEqual(list(inspect.signature(_inworld_tts.TTS.stream).parameters),
+                         ["self", "conn_options"])
+        self.assertEqual(list(inspect.signature(_inworld_tts.TTS.synthesize).parameters),
+                         ["self", "text", "conn_options"])
+        self.assertIn("self._streams.add(stream)", inspect.getsource(_inworld_tts.TTS.stream))
+        self.assertTrue(callable(_inworld_tts.TTS._get_pool))
+        self.assertTrue(callable(_inworld_tts.TTS._ensure_session))
+
+    def test_the_sdk_retries_only_api_errors_and_only_before_audio(self) -> None:
+        from livekit.agents.tts import tts as sdk_tts
+
+        main = inspect.getsource(sdk_tts.SynthesizeStream._main_task)
+        self.assertIn("for i in range(self._conn_options.max_retry + 1):", main)
+        self.assertIn("output_emitter = AudioEmitter(", main)  # a fresh emitter per attempt
+        self.assertIn("except APIError as e:", main)
+        self.assertIn("e.retryable\n                    and pushed_duration == 0.0", main)
+        self.assertTrue(hasattr(sdk_tts.AudioEmitter, "push"))
+
+    def test_r1_never_asks_for_timestamps_or_an_aligned_transcript(self) -> None:
+        import r1_inworld
+
+        source = inspect.getsource(r1_inworld)
+        self.assertNotIn("timestamp_type=", source)
+        self.assertNotIn("use_tts_aligned_transcript", source)
+        kwargs = r1_inworld.plugin_kwargs({"model": "inworld-tts-2", "voice": "Sarah",
+                                            "delivery_mode": "STABLE", "speaking_rate": 1.0,
+                                            "sample_rate": 24000, "language": "en-US",
+                                            "text_normalization": "ON"})
+        self.assertNotIn("timestamp_type", kwargs)
+        self.assertNotIn("temperature", kwargs)
+        self.assertLessEqual(set(kwargs), set(inspect.signature(_inworld_tts.TTS.__init__).parameters))
