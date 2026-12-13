@@ -1,0 +1,114 @@
+/**
+ * M045 S14: the sidebar prefetch of the Dashboard, Business impact and Phone calendar. Each registers
+ * its route's lazy chunk; the Dashboard and the Phone calendar warm only reads that write nothing
+ * (route-registry.ts `PREFETCHABLE_READS`), under the pages' own keys, and only those the person would
+ * make on the page; no audited or write-on-read read is ever warmed.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MeResponse } from '../../types';
+
+const api = vi.hoisted(() => ({
+  listCandidates: vi.fn(),
+  getCandidatesSummary: vi.fn(),
+  listNotificationIntents: vi.fn(),
+  getScreeningFunnel: vi.fn(),
+  listRoles: vi.fn(),
+  listCandidateAshbyJobs: vi.fn(),
+  getPhoneCalendar: vi.fn(),
+  getPhoneSlots: vi.fn(),
+}));
+vi.mock('../../api', () => ({ api, ApiError: class extends Error {} }));
+
+import { createAppQueryClient } from './client';
+import { queryKeys, queryPrefix } from './keys';
+import { PREFETCHABLE_READS, routePrefetchFor } from './route-registry';
+import { funnelQueryString, funnelWindow } from './dashboard';
+// Each area's registration (route-prefetch.ts loads every module in ./routes/; a test file there would
+// be loaded with them, so this one lives here).
+import './routes/dashboard';
+import './routes/impact';
+
+const ADMIN: MeResponse = { userId: 'u-admin', email: 'admin@example.com', role: 'admin', active: true };
+const VIEWER: MeResponse = { userId: 'u-viewer', email: 'viewer@example.com', role: 'viewer', active: true };
+
+let client = createAppQueryClient();
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  client = createAppQueryClient();
+  api.listCandidates.mockResolvedValue([]);
+  api.getCandidatesSummary.mockResolvedValue({ assessed_count: 0, average_score: null, recommendation_distribution: { advance: 0, hold: 0, reject: 0 } });
+  api.listNotificationIntents.mockResolvedValue({ intents: [] });
+  api.getScreeningFunnel.mockResolvedValue({ totals: {} });
+  api.listRoles.mockResolvedValue([]);
+  api.listCandidateAshbyJobs.mockResolvedValue({ jobs: [] });
+});
+afterEach(() => client.clear());
+
+async function warm(path: string, me: MeResponse | null) {
+  const entry = routePrefetchFor(path);
+  expect(entry, `${path} is registered`).toBeDefined();
+  const prefix = queryPrefix(me?.userId ?? null, me?.role ?? null);
+  await entry?.data?.({ client, prefix, me });
+  return prefix;
+}
+
+describe('every route registers its own lazy chunk', () => {
+  it.each(['/dashboard', '/impact'])('%s', (path) => {
+    expect(typeof routePrefetchFor(path)?.chunk).toBe('function');
+    for (const read of routePrefetchFor(path)?.reads ?? []) expect(PREFETCHABLE_READS).toContain(read);
+  });
+
+  it('Business impact warms no data: its one read is audited', () => {
+    expect(routePrefetchFor('/impact')?.data).toBeUndefined();
+    expect(routePrefetchFor('/impact')?.reads).toBeUndefined();
+  });
+});
+
+describe('the Dashboard', () => {
+  it('warms an admin’s first reads under the page’s own keys, and never the phone schedule', async () => {
+    const prefix = await warm('/dashboard', ADMIN);
+    for (const key of [
+      queryKeys.candidateList(prefix, null),
+      queryKeys.dashboardSummary(prefix, 'legacy'),
+      queryKeys.dashboardIntents(prefix),
+      queryKeys.funnel(prefix, funnelQueryString(funnelWindow(30))),
+      queryKeys.roles(prefix),
+      queryKeys.ashbyJobs(prefix),
+    ]) {
+      expect(client.getQueryState(key)?.status, JSON.stringify(key)).toBe('success');
+    }
+    expect(api.getPhoneCalendar).not.toHaveBeenCalled();
+    // The scoreboard's first read: the default 30 days, no filter.
+    expect(api.getScreeningFunnel).toHaveBeenCalledWith(funnelWindow(30));
+  });
+
+  it('warms no whole list and no legacy summary in server-list mode (its summary is never warmed)', async () => {
+    await warm('/dashboard', { ...ADMIN, serverCandidateList: true });
+    expect(api.listCandidates).not.toHaveBeenCalled();
+    expect(api.getCandidatesSummary).not.toHaveBeenCalled();
+    expect(api.listNotificationIntents).toHaveBeenCalledTimes(1);
+  });
+
+  it('warms no work queue and no scoreboard for a viewer', async () => {
+    await warm('/dashboard', VIEWER);
+    expect(api.listCandidates).toHaveBeenCalledTimes(1);
+    expect(api.getCandidatesSummary).toHaveBeenCalledTimes(1);
+    for (const read of [api.listNotificationIntents, api.getScreeningFunnel, api.listRoles, api.listCandidateAshbyJobs]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+  });
+
+  it('asks nothing again for an answer still fresh', async () => {
+    await warm('/dashboard', ADMIN);
+    await warm('/dashboard', ADMIN);
+    expect(api.listCandidates).toHaveBeenCalledTimes(1);
+    expect(api.getScreeningFunnel).toHaveBeenCalledTimes(1);
+  });
+
+  it('warms nothing without a sign-in answer, or for a shared viewer', async () => {
+    await warm('/dashboard', null);
+    await warm('/dashboard', { ...VIEWER, principal: 'shared_viewer' });
+    expect(api.listCandidates).not.toHaveBeenCalled();
+  });
+});

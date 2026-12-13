@@ -47,10 +47,10 @@
  * park focus there as it unmounts (see `RetryButton`).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../api';
+import { queryOptions } from '@tanstack/react-query';
 import type { Candidate, CandidatesSummary, NotificationIntent } from '../types';
 import { useAuthRole } from '../lib/auth';
 import {
@@ -59,6 +59,15 @@ import {
   useServerCandidateListMode,
   type DashboardSummaryAnswer,
 } from '../lib/candidate-list-server';
+import {
+  candidateListQuery,
+  dashboardIntentsQuery,
+  legacySummaryQuery,
+  phoneCalendarQuery,
+} from '../lib/query/dashboard';
+import { shownRead, usePageReads, useQueryOn } from '../lib/query/page-reads';
+import { FRESH, queryKeys } from '../lib/query/keys';
+import type { QueryPrefix } from '../lib/query/keys';
 import {
   Button,
   buttonClass,
@@ -152,25 +161,26 @@ const nameLinkClass =
   'rounded-sm font-medium text-ink underline-offset-4 transition-colors duration-hover ease-out hover:text-info hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-info';
 
 /**
- * Runs one read and keeps only the newest call's outcome, so a slow earlier
- * answer can never overwrite a retry's. A failure arrives as plain copy.
+ * `GET /api/dashboard/summary` (server mode). It may refresh read-model rows while it answers (read
+ * repair, route-registry.ts `WRITE_ON_READ_READS`), so it is read on every visit (a revisit paints the
+ * held answer while that read runs) and never on focus or by a prefetch. Kept here, not in
+ * lib/query/dashboard.ts, which the sidebar's prefetch registry loads with the main bundle.
  */
-function useLatestRead() {
-  const generation = useRef(0);
-  return useCallback(
-    <T,>(read: Promise<T>, onData: (data: T) => void, onError: (copy: string) => void) => {
-      const current = ++generation.current;
-      read
-        .then((data) => {
-          if (current === generation.current) onData(data);
-        })
-        .catch((e: unknown) => {
-          if (current === generation.current) onError(apiErrorCopy(e));
-        });
-    },
-    [],
-  );
+function serverSummaryQuery(prefix: QueryPrefix) {
+  return queryOptions({
+    queryKey: queryKeys.dashboardSummary(prefix, 'server'),
+    queryFn: ({ signal }) => fetchDashboardSummary(signal),
+    staleTime: FRESH.audited,
+  });
 }
+
+/** The phone schedule's window: today and the next six IST days, as IST day starts in UTC. */
+function phoneScheduleWindow(): { from: string; to: string } {
+  return { from: istDayStartUtcIso(istToday()), to: istDayStartUtcIso(addIstDays(istToday(), 7)) };
+}
+
+/** A failure as plain copy, or null. */
+const failureCopy = (error: Error | null): string | null => (error ? apiErrorCopy(error) : null);
 
 export function DashboardPage() {
   // Known before any page renders: `ProtectedRoute` waits for it. Null only outside that guard.
@@ -187,80 +197,75 @@ export function DashboardPage() {
    * mode reads NO candidate list (`GET /api/candidates`). Legacy mode is unchanged.
    */
   const serverMode = useServerCandidateListMode();
-  const [dash, setDash] = useState<DashboardSummaryAnswer | null>(null);
-  const [candidates, setCandidates] = useState<Candidate[] | null>(null);
-  const [listError, setListError] = useState<string | null>(null);
-  const [intents, setIntents] = useState<NotificationIntent[] | null>(null);
-  const [intentsError, setIntentsError] = useState<string | null>(null);
-  const [summary, setSummary] = useState<CandidatesSummary | null>(null);
-  const [summaryError, setSummaryError] = useState<string | null>(null);
-  const [phoneSchedule, setPhoneSchedule] = useState<PhoneCalendarResponse | null>(null);
-  const [phoneScheduleError, setPhoneScheduleError] = useState<string | null>(null);
 
-  const readList = useLatestRead();
-  const readIntents = useLatestRead();
-  const readSummary = useLatestRead();
-  const readPhoneSchedule = useLatestRead();
+  /**
+   * M045 S14: every read goes through the tab's data cache (lib/query/dashboard.ts). A revisit inside
+   * a read's fresh window paints its held answer and asks nothing; after it, the held answer stays on
+   * screen while the read runs again behind it. The two reads that write when read (the server summary,
+   * the audited phone calendar) are read once on every visit, as before, and never on focus. Retry and
+   * Refresh still forget the answer and read again (`reset`), so each panel goes back to its loading
+   * state exactly as it did. Every read still starts at mount, together, none waiting for another.
+   */
+  const { app, prefix, reset } = usePageReads();
+  const listOptions = candidateListQuery(prefix);
+  const legacySummaryOptions = legacySummaryQuery(prefix);
+  const serverSummaryOptions = serverSummaryQuery(prefix);
+  const intentsOptions = dashboardIntentsQuery(prefix);
+  // The window is fixed when the schedule is read: at mount, and again on its Retry or Refresh.
+  const [phoneWindow, setPhoneWindow] = useState(phoneScheduleWindow);
+  const phoneOptions = phoneCalendarQuery(prefix, phoneWindow);
 
-  const loadList = useCallback(() => {
-    setListError(null);
-    setCandidates(null);
-    readList(api.listCandidates(), setCandidates, setListError);
-  }, [readList]);
+  const listRead = shownRead(useQueryOn(app, { ...listOptions, enabled: !serverMode }));
+  const legacySummaryRead = shownRead(useQueryOn(app, { ...legacySummaryOptions, enabled: !serverMode }));
+  const serverSummaryRead = shownRead(useQueryOn(app, { ...serverSummaryOptions, enabled: serverMode }));
+  const intentsRead = shownRead(useQueryOn(app, { ...intentsOptions, enabled: readsWork }));
+  const phoneRead = shownRead(useQueryOn(app, { ...phoneOptions, enabled: readsWork }));
+
+  const candidates: Candidate[] | null = serverMode ? null : listRead.data;
+  const listError = serverMode ? null : failureCopy(listRead.error);
+  const summary: CandidatesSummary | null = serverMode ? null : legacySummaryRead.data;
+  const dash: DashboardSummaryAnswer | null = serverMode ? serverSummaryRead.data : null;
+  // The switch back (a 404) is not a failure: the mode flips and the legacy reads run instead, so
+  // that read stays "loading" here until it does.
+  const summaryError = serverMode
+    ? serverSummaryRead.error && isShownError(serverSummaryRead.error)
+      ? apiErrorCopy(serverSummaryRead.error)
+      : null
+    : failureCopy(legacySummaryRead.error);
+  const intents: NotificationIntent[] | null = readsWork && intentsRead.data ? intentsRead.data.intents : null;
+  const intentsError = readsWork ? failureCopy(intentsRead.error) : null;
+  const phoneSchedule: PhoneCalendarResponse | null = readsWork ? phoneRead.data : null;
+  const phoneScheduleError = readsWork ? failureCopy(phoneRead.error) : null;
+
+  const listKey = listOptions.queryKey;
+  const summaryKey = serverMode ? serverSummaryOptions.queryKey : legacySummaryOptions.queryKey;
+  const intentsKey = intentsOptions.queryKey;
+  const phoneKey = phoneOptions.queryKey;
+
+  const loadList = useCallback(() => reset(listKey), [reset, listKey]);
 
   // Aggregate assessment metrics (viewer+, owner-scoped server-side).
-  const loadSummary = useCallback(() => {
-    setSummaryError(null);
-    setSummary(null);
-    setDash(null);
-    if (serverMode) {
-      // The switch back (a 404) is not a failure: the mode flips and the legacy read runs instead,
-      // so that answer never settles here.
-      const read = fetchDashboardSummary().catch((error: unknown) =>
-        isShownError(error) ? Promise.reject(error) : new Promise<never>(() => undefined),
-      );
-      readSummary(read, setDash, setSummaryError);
-      return;
-    }
-    readSummary(api.getCandidatesSummary(), setSummary, setSummaryError);
-  }, [readSummary, serverMode]);
+  const loadSummary = useCallback(() => reset(summaryKey), [reset, summaryKey]);
 
-  const loadIntents = useCallback(() => {
-    setIntentsError(null);
-    setIntents(null);
-    readIntents(api.listNotificationIntents(), (r) => setIntents(r.intents), setIntentsError);
-  }, [readIntents]);
+  const loadIntents = useCallback(() => reset(intentsKey), [reset, intentsKey]);
 
   const loadPhoneSchedule = useCallback(() => {
-    setPhoneScheduleError(null);
-    setPhoneSchedule(null);
-    const from = istDayStartUtcIso(istToday());
-    const to = istDayStartUtcIso(addIstDays(istToday(), 7));
-    readPhoneSchedule(api.getPhoneCalendar(from, to), setPhoneSchedule, setPhoneScheduleError);
-  }, [readPhoneSchedule]);
+    const next = phoneScheduleWindow();
+    if (next.from === phoneWindow.from && next.to === phoneWindow.to) reset(phoneKey);
+    // A new IST day: the new window is a new read, which starts by itself.
+    else setPhoneWindow(next);
+  }, [reset, phoneKey, phoneWindow]);
 
-  // Every read at once, at mount and on Refresh: none waits for another, and each
-  // panel draws as its own answer arrives.
+  // Refresh: every read again at once, none waiting for another, and each panel
+  // draws as its own answer arrives.
   const load = useCallback(() => {
     loadSummary();
-    if (serverMode) {
-      setCandidates(null);
-      setListError(null);
-    } else {
-      loadList();
-    }
+    if (!serverMode) loadList();
     if (readsWork) {
       loadIntents();
       loadPhoneSchedule();
-    } else {
-      setIntents(null);
-      setIntentsError(null);
-      setPhoneSchedule(null);
-      setPhoneScheduleError(null);
     }
   }, [readsWork, loadIntents, loadList, loadPhoneSchedule, loadSummary, serverMode]);
-
-  useEffect(load, [load]);
 
   const stages = useMemo<BarListDatum[]>(
     () => {
