@@ -23,7 +23,11 @@ vi.mock('../api', () => ({
     status = 0;
   },
 }));
-vi.mock('../lib/auth', () => ({ useAuthRole: () => mockRole.value }));
+// The page also asks whose cache it reads (lib/query/scope.ts): the rest of the module is the real one.
+vi.mock('../lib/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/auth')>()),
+  useAuthRole: () => mockRole.value,
+}));
 
 /** 10:30 on Tuesday 24 November 2026 in India. */
 const NOW = new Date('2026-11-24T05:00:00.000Z');

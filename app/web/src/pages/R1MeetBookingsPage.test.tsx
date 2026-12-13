@@ -5,6 +5,8 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
@@ -19,6 +21,8 @@ import {
 } from '../lib/r1-meet-bookings';
 import type { R1MeetBooking, R1MeetBookingsBody } from '../lib/r1-meet-bookings';
 import { R1MeetBookingsPage } from './R1MeetBookingsPage';
+import { createAppQueryClient } from '../lib/query/client';
+import { FRESH } from '../lib/query/keys';
 
 const mockApi = vi.hoisted(() => ({ listR1MeetBookings: vi.fn() }));
 
@@ -87,8 +91,8 @@ function Address() {
   );
 }
 
-function open(search = '') {
-  return render(
+function open(search = '', client?: QueryClient) {
+  const tree = (
     <MemoryRouter initialEntries={[`/interviews/meet-bookings${search}`]}>
       <Routes>
         <Route path="/interviews" element={<p>The queue</p>} />
@@ -97,8 +101,9 @@ function open(search = '') {
         <Route path="/candidates/:id" element={<p>The candidate</p>} />
       </Routes>
       <Address />
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+  return render(client ? <QueryClientProvider client={client}>{tree}</QueryClientProvider> : tree);
 }
 
 const address = () => screen.getByTestId('address').textContent ?? '';
@@ -1151,5 +1156,48 @@ describe('the stamps are India time wherever the browser is', () => {
     const { created_at, updated_at } = booking();
     expect(screen.getAllByText(`Created ${meetBookingStamp(created_at)}`)).toHaveLength(2);
     expect(screen.getAllByText(`Updated ${meetBookingStamp(updated_at)}`)).toHaveLength(2);
+  });
+});
+
+describe('through the data cache (M045 S14)', () => {
+  it('a revisit inside the fresh window shows the first page at once and asks nothing', async () => {
+    const client = createAppQueryClient();
+    const first = open('', client);
+    await table();
+    first.unmount();
+    open('', client);
+    expect(screen.getByRole('table', { name: 'Meet bookings' })).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading Meet bookings' })).toBeNull();
+    await settle();
+    expect(asked()).toBe(1);
+    client.clear();
+  });
+
+  it('a revisit after it shows the held page and reads it again behind it', async () => {
+    const client = createAppQueryClient();
+    const first = open('', client);
+    await table();
+    first.unmount();
+    vi.setSystemTime(NOW.getTime() + FRESH.r1List + 1);
+    open('', client);
+    expect(screen.getByRole('table', { name: 'Meet bookings' })).toBeInTheDocument();
+    await waitFor(() => expect(asked()).toBe(2));
+    expect(lastAsked()).toEqual({ status: null, from: TODAY_STARTS, to: null, cursor: null });
+    client.clear();
+  });
+
+  it('holds no page that Load more added: a revisit opens on the first page, as today', async () => {
+    const client = createAppQueryClient();
+    mockApi.listR1MeetBookings.mockResolvedValueOnce(body({ next_cursor: 'next-page' }));
+    mockApi.listR1MeetBookings.mockResolvedValueOnce(body({ bookings: [booking({ id: uuid(2), start_at: '2026-11-26T09:00:00.000Z', end_at: '2026-11-26T09:30:00.000Z' })] }));
+    const first = open('', client);
+    await table();
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(bodyRows()).toHaveLength(2));
+    first.unmount();
+    open('', client);
+    expect(bodyRows()).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Load more' })).toBeInTheDocument();
+    client.clear();
   });
 });

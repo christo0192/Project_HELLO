@@ -2,10 +2,14 @@
  * The R1 queue: what it opens on, what a row says, and how the address, the search and the pages move.
  * What each view holds is the API's rule (r1-queue-route.test.ts), so here the rows are as answered.
  */
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAppQueryClient } from '../lib/query/client';
+import { FRESH } from '../lib/query/keys';
 import type { R1ListedAttempt, R1QueueResponse, R1QueueRound } from '../lib/r1-types';
 import { R1InterviewsPage } from './R1InterviewsPage';
 
@@ -43,16 +47,17 @@ function Address() {
   );
 }
 
-function open(search = '') {
-  return render(
+function open(search = '', client?: QueryClient) {
+  const tree = (
     <MemoryRouter initialEntries={[`/interviews${search}`]}>
       <Routes>
         <Route path="/interviews" element={<R1InterviewsPage />} />
         <Route path="/interviews/:roundId" element={<p>The review</p>} />
       </Routes>
       <Address />
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+  return render(client ? <QueryClientProvider client={client}>{tree}</QueryClientProvider> : tree);
 }
 
 const address = () => screen.getByTestId('address').textContent ?? '';
@@ -654,5 +659,64 @@ describe('the queue a row hands the review (Next not reviewed)', () => {
     await userEvent.click(await screen.findByRole('link', { name: 'Ava Example' }));
     await waitFor(() => expect(address()).toBe(`/interviews/${A}`));
     expect(handedOver()).toEqual({ listSearch: '' });
+  });
+});
+
+describe('through the data cache (M045 S14)', () => {
+  const settle = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  it('a revisit inside the fresh window shows the rows at once and asks nothing', async () => {
+    const client = createAppQueryClient();
+    const first = open('', client);
+    await screen.findByRole('link', { name: 'Ava Example' });
+    first.unmount();
+    open('', client);
+    expect(screen.getByRole('link', { name: 'Ava Example' })).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading R1 interviews' })).toBeNull();
+    await settle();
+    expect(mockApi.listR1Queue).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+
+  it('a revisit after it shows the held rows and reads again behind them', async () => {
+    const client = createAppQueryClient();
+    const first = open('', client);
+    await screen.findByRole('link', { name: 'Ava Example' });
+    first.unmount();
+    for (const query of client.getQueryCache().getAll()) query.setState({ ...query.state, dataUpdatedAt: Date.now() - FRESH.r1List - 1 });
+    mockApi.listR1Queue.mockResolvedValue(answer({ rounds: [round({ candidate_name: 'Bo Later' })] }));
+    open('', client);
+    expect(screen.getByRole('link', { name: 'Ava Example' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Bo Later' })).toBeInTheDocument();
+    expect(mockApi.listR1Queue).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('a view not held still clears the rows while it loads, as today', async () => {
+    const client = createAppQueryClient();
+    open('', client);
+    await screen.findByRole('link', { name: 'Ava Example' });
+    mockApi.listR1Queue.mockReturnValue(new Promise(() => undefined));
+    await userEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(await screen.findByRole('status', { name: 'Loading R1 interviews' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Ava Example' })).toBeNull();
+    client.clear();
+  });
+
+  it('keeps no searched answer once the search is gone', async () => {
+    const client = createAppQueryClient();
+    open('', client);
+    await screen.findByRole('link', { name: 'Ava Example' });
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find a candidate by name' }), 'ava');
+    await waitFor(() => expect(lastAsked()).toMatchObject({ search: 'ava' }));
+    const held = () => client.getQueryCache().getAll().map((query) => JSON.stringify(query.queryKey));
+    await waitFor(() => expect(held().some((key) => key.includes('q=ava'))).toBe(true));
+    await userEvent.clear(screen.getByRole('searchbox', { name: 'Find a candidate by name' }));
+    // The list without a search is held and fresh: it shows again with no request, and the search goes.
+    await waitFor(() => expect(held().some((key) => key.includes('q=ava'))).toBe(false));
+    expect(mockApi.listR1Queue).toHaveBeenCalledTimes(2);
+    client.clear();
   });
 });
