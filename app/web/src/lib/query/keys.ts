@@ -64,6 +64,19 @@ export const FRESH = {
 /** How long an unused answer stays in memory (design 4b). */
 export const GC_TIME_MS = 10 * MINUTE;
 
+/**
+ * True for a server Candidates list key (`candidatePage` or `candidateFacets`, any prefix) whose filter
+ * query holds a typed search term (`q`: a name, an email, phone digits). Such an answer is not held once
+ * the visit that asked it ends (useServerCandidateList.ts), as the R1 list holds a searched answer only
+ * while it is watched; an unsearched answer stays for `GC_TIME_MS` and paints on a revisit.
+ */
+export function isSearchedCandidateListKey(key: QueryKey): boolean {
+  if (key.length < 6 || key[0] !== 'u' || key[3] !== 'candidates') return false;
+  if (key[4] !== 'page' && key[4] !== 'facets') return false;
+  const filterQuery = key[5];
+  return typeof filterQuery === 'string' && (new URLSearchParams(filterQuery).get('q') ?? '').trim() !== '';
+}
+
 const k = (prefix: QueryPrefix, ...parts: ReadonlyArray<string | number | boolean | null>): QueryKey => [...prefix, ...parts];
 
 /**
@@ -104,7 +117,10 @@ export const queryKeys = {
   ) => k(p, 'candidates', 'page', filterQuery, view.size, view.sort, view.dir, view.page),
   /** Server list counts for the filters' canonical query. */
   candidateFacets: (p: QueryPrefix, filterQuery: string) => k(p, 'candidates', 'facets', filterQuery),
-  /** "Next not reviewed" over a list query, after one candidate. */
+  /**
+   * "Next not reviewed" over a list query, after one candidate. Not read through the cache today: the
+   * review-next walk keeps its own small memory (components/review/ServerNextNotReviewed.tsx).
+   */
   candidateReviewNext: (p: QueryPrefix, listQuery: string, currentId: string) =>
     k(p, 'candidates', 'review-next', listQuery, currentId),
 

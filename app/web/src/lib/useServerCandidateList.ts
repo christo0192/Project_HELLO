@@ -24,6 +24,9 @@
  *     shows at once while it is read again. Retry, Refresh and the pending re-ask always read again.
  *     These reads may refresh the read model's rows while answering, so they are never prefetched and
  *     never refetched on focus. Outside the cache's provider nothing is held: every read is made, as before.
+ *     An answer whose filters hold a typed search term (a candidate's name, email or phone) is held only
+ *     for this visit: when the page goes, every searched page and count is forgotten (keys.ts
+ *     `isSearchedCandidateListKey`), so a search term and its answer never sit in memory after it.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiErrorCopy } from './api-error-copy';
@@ -44,7 +47,7 @@ import {
   type ServerRubricGroup,
 } from './candidate-list-server';
 import type { CandidateListView } from '../components/talent/candidateFilters';
-import { FRESH, queryKeys } from './query/keys';
+import { FRESH, isSearchedCandidateListKey, queryKeys } from './query/keys';
 import { cachedAnswer, cancelRead, fetchThroughCache, useAppQueryClient, useQueryPrefix } from './query/scope';
 
 /** What the cache holds for one page address: the answer and the page it settled on. */
@@ -350,6 +353,17 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, facetsKey, facetsNonce, rubricGroupKey]);
+
+  // ── Searched answers are held for this visit only ─────────────────
+  // When the page goes, every page and count asked with a typed search term is forgotten (a read still
+  // in flight is cancelled with it); unsearched answers stay and paint on a revisit.
+  useEffect(() => {
+    if (!cache.caching) return undefined;
+    const { client } = cache;
+    return () => {
+      client.removeQueries({ predicate: (query) => isSearchedCandidateListKey(query.queryKey) });
+    };
+  }, [cache]);
 
   // ── Counts a few seconds behind: ask once more after 2 s ───────────
   const pageCurrent = page.answerKey === pageKey ? page.answer : null;
