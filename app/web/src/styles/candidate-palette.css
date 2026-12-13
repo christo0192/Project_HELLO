@@ -33,6 +33,12 @@
      grounds those tones sit on. */
   --c-accent: var(--ink);
   --c-accent-light: var(--field);
+  /* Words printed in the accent, a filled accent control under the pointer, and the ring of
+     a focused palette control. On the staff surfaces they equal what they replaced (ink,
+     ink-2, the accent); the candidate-facing pages re-point them below. */
+  --c-accent-text: var(--ink);
+  --c-accent-hover: var(--ink-2);
+  --c-ring: var(--c-accent);
   --c-positive: var(--ink-2);
   --c-positive-light: var(--field);
   --c-negative: var(--danger);
@@ -47,6 +53,36 @@
      be faint, but a border that is the only thing identifying an input,
      select or secondary button must clear WCAG 1.4.11's 3:1. */
   --c-control-border: var(--control);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   The candidate-facing pages: theme Option B's action colour.
+
+   `.candidate-experience` is the chrome of the pages a candidate sees (the
+   join page, the R1 notice, device check and interview room, the screening
+   ended page; R1Shell and CandidateJoinPage). Owner, 2026-12-13: "Every page,
+   candidates too", and white text on the terracotta "as pictured". The staff
+   surfaces inside `.candidate-scope` keep the names above.
+
+   - `--c-accent`: the terracotta, for fills and marks (the primary button,
+     a pressed control, the role-play phase's edge, a bullet). White on it is
+     3.12:1, the owner's recorded exception (docs/design/
+     theme-option-b-decision-2026-12-13.md); against the paper card 3.12:1,
+     over the 3:1 a mark needs.
+   - `--c-accent-text`: the terracotta deepened for words, 5.50:1 on paper,
+     4.57:1 on the desk.
+   - `--c-accent-hover`: the same deep shade as a fill; white on it 5.50:1.
+   - `--c-accent-light`: the terracotta tint, the role-play phase's ground.
+   - `--c-ring`: focus rings stay ink, as every outline these pages draw
+     themselves (terracotta on the desk would be 2.59:1).
+   ═══════════════════════════════════════════════════════════════════════ */
+
+.candidate-scope.candidate-experience {
+  --c-accent: var(--info);
+  --c-accent-text: var(--info-text);
+  --c-accent-hover: var(--info-text);
+  --c-accent-light: var(--accent-tint);
+  --c-ring: var(--ink);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -88,10 +124,10 @@
 .candidate-scope .text-white { color: var(--c-data-label-inside); }
 
 .candidate-scope .bg-accent-600 { background-color: var(--c-accent); }
-.candidate-scope .hover\:bg-accent-700:hover { background-color: var(--c-ink-secondary); }
-.candidate-scope .text-accent-600 { color: var(--c-accent); }
+.candidate-scope .hover\:bg-accent-700:hover { background-color: var(--c-accent-hover); }
+.candidate-scope .text-accent-600 { color: var(--c-accent-text); }
 .candidate-scope .hover\:text-accent-700:hover { color: var(--c-ink-secondary); }
-.candidate-scope .focus-visible\:ring-accent-500:focus-visible { --tw-ring-color: var(--c-accent); }
+.candidate-scope .focus-visible\:ring-accent-500:focus-visible { --tw-ring-color: var(--c-ring); }
 
 .candidate-scope .bg-red-50 { background-color: var(--c-negative-light); }
 .candidate-scope .bg-red-400,
@@ -113,11 +149,11 @@
 .candidate-scope .bg-emerald-50 { background-color: var(--c-positive-light); }
 .candidate-scope .bg-amber-50 { background-color: var(--c-caution-light); }
 .candidate-scope .text-accent-500,
-.candidate-scope .text-accent-700 { color: var(--c-accent); }
+.candidate-scope .text-accent-700 { color: var(--c-accent-text); }
 .candidate-scope .text-emerald-700 { color: var(--c-ink-secondary); }
 .candidate-scope .text-amber-700 { color: var(--c-ink-secondary); }
 .candidate-scope .ring-accent-200 { --tw-ring-color: var(--c-accent); }
 .candidate-scope .ring-emerald-200 { --tw-ring-color: var(--c-positive); }
 .candidate-scope .ring-amber-200 { --tw-ring-color: var(--c-caution); }
 .candidate-scope .focus\:border-accent-500:focus { border-color: var(--c-accent); }
-.candidate-scope .focus\:ring-accent-500:focus { --tw-ring-color: var(--c-accent); }
+.candidate-scope .focus\:ring-accent-500:focus { --tw-ring-color: var(--c-ring); }

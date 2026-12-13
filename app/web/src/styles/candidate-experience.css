@@ -26,8 +26,9 @@
 .candidate-brand span { display: block; color: var(--c-ink-muted); font-size: 12px; line-height: 16px; margin-top: 2px; }
 /* The step / state label above each heading ("Step 2 of 4 · Consent",
    "Live interview"). Sentence case at the label step of the type scale: no
-   uppercase, no open tracking. The accent carries it, not the letter-spacing. */
-.candidate-eyebrow { color: var(--c-accent); font-size: 13px; line-height: 20px; font-weight: 600; }
+   uppercase, no open tracking. The accent carries it, not the letter-spacing: words in the
+   accent take its text shade. */
+.candidate-eyebrow { color: var(--c-accent-text); font-size: 13px; line-height: 20px; font-weight: 600; }
 .candidate-muted { color: var(--c-ink-secondary); line-height: 1.6; }
 .candidate-field-label { display: block; margin: 25px 0 8px; color: var(--c-ink-muted); font-size: 12px; line-height: 16px; font-weight: 500; font-stretch: 87.5%; }
 .candidate-select { width: 100%; min-height: 52px; padding: 0 16px; border: 1px solid var(--c-control-border); border-radius: var(--radius-control); background: var(--c-surface); color: var(--c-ink); font: inherit; }
@@ -51,14 +52,14 @@
 .candidate-check-list [data-state="passed"] em { color: var(--c-positive); font-weight: 600; }
 .candidate-check-list [data-state="failed"] em, .candidate-error { color: var(--c-negative); }
 .candidate-primary-cta { width: 100%; min-height: 52px; margin-top: 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: var(--c-accent); color: var(--c-data-label-inside); font-weight: 600; transition: background-color 120ms ease-out, transform 120ms ease-out; }
-.candidate-primary-cta:hover:not(:disabled) { background: var(--c-ink-secondary); }
+.candidate-primary-cta:hover:not(:disabled) { background: var(--c-accent-hover); }
 .candidate-primary-cta:active:not(:disabled) { transform: scale(.97); }
 .candidate-primary-cta:disabled { cursor: not-allowed; background: var(--c-border); color: var(--c-ink-secondary); opacity: 1; }
 .candidate-primary-cta:focus-visible,
 .candidate-interview__controls button:focus-visible,
 .candidate-back:focus-visible { outline: 2px solid var(--c-ink); outline-offset: 2px; }
 .candidate-fallback-cta { max-width: 700px; margin: 100px auto 0; display: flex; }
-.candidate-back { border: 0; background: transparent; color: var(--c-accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.candidate-back { border: 0; background: transparent; color: var(--c-accent-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .candidate-privacy-note { margin: 16px 0 0; color: var(--c-ink-muted); font-size: 12px; line-height: 16px; text-align: center; }
 .candidate-error { margin: 14px 0; font-size: 13px; line-height: 1.5; }
 .candidate-consent { padding: 34px; }
@@ -69,7 +70,7 @@
 .candidate-consent__items { display: grid; gap: 9px; margin: 12px 0 18px; }
 .candidate-consent__item { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--c-border); color: var(--c-ink-secondary); font-size: 13px; line-height: 1.45; }
 .candidate-consent__details { margin: 12px 0 20px; color: var(--c-ink-secondary); font-size: 12px; line-height: 1.6; }
-.candidate-consent__details summary { cursor: pointer; color: var(--c-accent); font-weight: 600; }
+.candidate-consent__details summary { cursor: pointer; color: var(--c-accent-text); font-weight: 600; }
 .candidate-landing { padding: 42px; }
 .candidate-role { margin: 18px 0 24px; font-size: 30px; font-weight: 600; letter-spacing: -.01em; line-height: 36px; }
 .candidate-landing__meta { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 32px; }
@@ -86,7 +87,7 @@
 .candidate-caption { margin: 0 0 18px; color: var(--c-ink-secondary); font-size: 16px; line-height: 1.55; }
 /* Who is speaking ("Interviewer" / "Speaking"): a sentence-case label at the
    meta step, not a 10px uppercase tracked tag. */
-.candidate-caption small { display: block; margin-bottom: 2px; color: var(--c-accent); font-size: 12px; line-height: 16px; font-weight: 600; }
+.candidate-caption small { display: block; margin-bottom: 2px; color: var(--c-accent-text); font-size: 12px; line-height: 16px; font-weight: 600; }
 .candidate-aura { --speech-level: 0; position: relative; display: grid; width: min(70vw, 440px); aspect-ratio: 1; place-items: center; }
 .candidate-aura__halo { position: absolute; border-radius: 50%; pointer-events: none; transform: scale(calc(1 + var(--speech-level) * .05)); transition: transform 260ms ease-out; }
 .candidate-aura__halo--outer { width: 100%; height: 100%; border: 1px solid var(--c-border); }

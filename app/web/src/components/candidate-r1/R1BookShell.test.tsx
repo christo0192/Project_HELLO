@@ -112,7 +112,7 @@ const HAS_GUARD = '@supports selector(:has(*))';
 describe('the booking theme holds without :has()', () => {
   // Every :has() rule only adds polish: a browser without it (older WebViews, in-app browsers)
   // still shows focus on every control, marks every chosen and every wrong control, lays out the
-  // result cards and paints the page dark.
+  // result cards and paints the page's ground.
   const rules = rulesOf(read(STYLESHEET));
   const guarded = (rule: CssRule): boolean => rule.at.includes(HAS_GUARD);
   const removesOutline = (rule: CssRule): boolean => /(?:^|;)\s*outline:\s*(?:none|0)\s*(?:;|$)/.test(rule.body);
@@ -171,11 +171,14 @@ describe('the booking theme holds without :has()', () => {
     expect(rules.some((r) => r.selectors.includes('.r1-lexy[data-layout="card"] .r1-book'))).toBe(true);
   });
 
-  it('paints the page dark around and below the shell without :has()', () => {
+  it('paints the paper around and below the shell without :has()', () => {
     const backdrop = rules.find((r) => r.selectors.includes('.r1-lexy::after'));
     expect(backdrop?.body).toMatch(/position: fixed/);
     expect(backdrop?.body).toMatch(/inset: -50vh 0/);
     expect(backdrop?.body).toMatch(/background: var\(--lx-bg\)/);
+    // And with :has(), html and body take the same token (Option B: --lx-bg is the paper).
+    const page = rules.find((r) => r.selectors.includes('html:has(.r1-lexy)'));
+    expect(page?.body).toMatch(/background: var\(--paper\)/);
   });
 });
 
@@ -207,13 +210,54 @@ describe('the booking theme is scoped to the booking pages', () => {
     const plain = read(STYLESHEET).replace(/\/\*[\s\S]*?\*\//g, '');
     const block = /\.r1-lexy \{([^}]*)\}/.exec(plain)?.[1] ?? '';
     const outside = plain.replace(block, '');
-    // Outside the token block: only the page background under a short page (html and body sit
-    // outside .r1-lexy) and the tick's data URI, which spells its colour as %23.
+    // Outside the token block: no colour at all (the tick's data URI spells its white as %23ffffff).
     const raw = [...outside.matchAll(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g)].map((match) => match[0]);
     // (#000 is the orb's mask: alpha, not a colour on screen.)
-    expect(raw.filter((value) => !['#0d0f14', '#000'].includes(value))).toEqual([]);
-    expect(block).toContain('--lx-accent: #8fd0ff;');
-    expect(block).toContain('--lx-bg: #0d0f14;');
+    expect(raw.filter((value) => value !== '#000')).toEqual([]);
+    expect(outside).toContain("stroke='%23ffffff'");
+  });
+
+  it('takes every colour from the Option B palette: a token of index.css, or a tint of one', () => {
+    // Theme Option B (owner 2026-12-13, "Every page, candidates too"): the booking pages left the
+    // dark tile look; no hex of their own remains.
+    const plain = read(STYLESHEET).replace(/\/\*[\s\S]*?\*\//g, '');
+    const block = /\.r1-lexy \{([^}]*)\}/.exec(plain)?.[1] ?? '';
+    const tokens = [...block.matchAll(/(--lx-[\w-]+):\s*([^;]+);/g)].filter(([, name]) => !/^--lx-(?:r-|ease)/.test(name));
+    expect(tokens.length).toBeGreaterThanOrEqual(35);
+    const index = read('src/index.css');
+    const declared = (name: string) => new RegExp(`\\s${name}:`).test(index);
+    for (const [, name, value] of tokens) {
+      const alias = /^var\((--[\w-]+)\)$/.exec(value) ?? /^rgb\(var\((--[\w-]+-rgb)\) \/ (?:0|0?\.\d+)\)$/.exec(value);
+      expect(alias, `${name}: ${value} is not a palette token or a tint of one`).not.toBeNull();
+      expect(declared(alias![1]), `${alias![1]} (for ${name}) is not declared in index.css`).toBe(true);
+    }
+    const of = (name: string) => tokens.find(([, n]) => n === name)?.[2];
+    // The page, the panel and the controls' grounds.
+    expect(of('--lx-bg')).toBe('var(--paper)');
+    expect(of('--lx-panel')).toBe('var(--desk)');
+    expect(of('--lx-surface')).toBe('var(--field)');
+    // The one accent: the terracotta fill with white words (the recorded 3.12:1 exception), its
+    // deep shade for words and under the pointer, never the cyan.
+    expect(of('--lx-accent')).toBe('var(--info)');
+    expect(of('--lx-accent-ink')).toBe('var(--paper)');
+    expect(of('--lx-accent-text')).toBe('var(--info-text)');
+    expect(of('--lx-accent-hover')).toBe('var(--info-text)');
+    expect(of('--lx-ring')).toBe('var(--ink)');
+    expect(of('--lx-error')).toBe('var(--danger)');
+    expect(block).toContain('color-scheme: light;');
+  });
+
+  it('prints words in the accent in its text shade, never the 3.12:1 fill', () => {
+    const rules = rulesOf(read(STYLESHEET));
+    const wordsIn = (selector: string) => rules.find((r) => r.selectors.includes(selector))?.body ?? '';
+    for (const selector of ['.r1-lexy a', '.r1-lexy .candidate-eyebrow']) {
+      expect(wordsIn(selector), selector).toMatch(/(?:^|;)\s*color: var\(--lx-accent-text\)/);
+    }
+    // No rule sets a text colour to the fill, except on the fill itself (the accent ink).
+    const fillAsText = rules.filter((r) => /(?:^|[;\s])color: var\(--lx-accent\)/.test(r.body));
+    expect(fillAsText.map((r) => r.selectors.join(', '))).toEqual([]);
+    // Inside the error summary's wash the ring is ink: the terracotta on the tint is 2.77:1.
+    expect(wordsIn('.r1-lexy .r1-book__summary button:focus-visible')).toMatch(/outline: 2px solid var\(--lx-text\)/);
   });
 
   it('is loaded by the booking shell alone', () => {

@@ -179,6 +179,10 @@ const TOKEN_MAP: Record<string, string> = {
   '--c-ink-muted': 'var(--ink-3)',
   '--c-accent': 'var(--ink)',
   '--c-accent-light': 'var(--field)',
+  // Added with theme Option B part 2: on the staff surfaces each equals what it replaced.
+  '--c-accent-text': 'var(--ink)',
+  '--c-accent-hover': 'var(--ink-2)',
+  '--c-ring': 'var(--c-accent)',
   '--c-positive': 'var(--ink-2)',
   '--c-positive-light': 'var(--field)',
   '--c-negative': 'var(--danger)',
@@ -191,6 +195,10 @@ const TOKEN_MAP: Record<string, string> = {
 
 const paletteCss = readFileSync(PALETTE, 'utf8');
 const lightRule = ruleDeclarations(paletteCss, '.candidate-scope');
+/** The candidate-facing pages' block (theme Option B part 2, owner 2026-12-13). */
+const EXPERIENCE_SELECTOR = '.candidate-scope.candidate-experience';
+const EXPERIENCE_BLOCK_RE = /\n\.candidate-scope\.candidate-experience \{\n[\s\S]*?\n\}/;
+const experienceRule = ruleDeclarations(paletteCss, EXPERIENCE_SELECTOR);
 const rootRule = (() => {
   const css = readFileSync(resolve(ROOT, 'src/index.css'), 'utf8').replace(/\r\n/g, '\n');
   const body = /:root \{\n([\s\S]*?)\n {2}\}/.exec(css);
@@ -224,8 +232,11 @@ describe('candidate palette tokens', () => {
   it('stays on ink: the status families are not for this scope', () => {
     // These names reach the candidate-facing pages and the chips of an AI
     // judgement about one person. The internal pages' colour is written with the
-    // families directly, and a candidate never sees it.
-    expect(paletteCss).not.toMatch(/var\(--(?:moving|ready|unresolved|closed|success|warning|info)/);
+    // families directly, and a candidate never sees it. `--info` is the accent
+    // (theme Option B), not a family, and only the candidate-facing block below
+    // may name it.
+    expect(paletteCss).not.toMatch(/var\(--(?:moving|ready|unresolved|closed|success|warning)/);
+    expect(paletteCss.replace(EXPERIENCE_BLOCK_RE, '')).not.toMatch(/var\(--info/);
     for (const name of ['--c-positive', '--c-positive-light', '--c-caution', '--c-caution-light', '--c-accent']) {
       expect(TOKEN_MAP[name], name).toMatch(/^var\(--(?:ink|ink-2|field)\)$/);
     }
@@ -509,6 +520,97 @@ describe('candidate palette contrast (WCAG 2.1)', () => {
     // colour against itself is exactly 1:1.
     expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 5);
     expect(contrastRatio('#4E6BA6', '#4E6BA6')).toBeCloseTo(1, 5);
+  });
+});
+
+/* ── 4b. The candidate-facing pages: theme Option B's action colour ── */
+
+/** A token of index.css followed through its aliases (`--info` -> `--voice-mark` -> hex). */
+function indexHex(name: string): string {
+  const css = readFileSync(resolve(ROOT, 'src/index.css'), 'utf8');
+  let current = name;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const value = new RegExp(`\\s${current}:\\s*([^;]+);`).exec(css)?.[1]?.trim();
+    expect(value, `${current} is declared in index.css`).toBeTruthy();
+    if (/^#[0-9a-fA-F]{6}$/.test(value!)) return value!;
+    const alias = /^var\((--[\w-]+)\)$/.exec(value!);
+    expect(alias, `${current}: ${value} is a hex or an alias`).not.toBeNull();
+    current = alias![1];
+  }
+  throw new Error(`${name}: too many aliases`);
+}
+
+/** A `--c-*` name on the candidate-facing pages: their own value, else the scope's. */
+function experienceHex(name: string): string {
+  const raw = experienceRule[name] ?? lightRule[name];
+  const alias = /^var\((--[\w-]+)\)$/.exec(raw ?? '');
+  expect(alias, `${name} should be a token`).not.toBeNull();
+  return alias![1].startsWith('--c-') ? experienceHex(alias![1]) : indexHex(alias![1]);
+}
+
+describe('the candidate-facing pages (theme Option B, "Every page, candidates too")', () => {
+  it('re-points exactly the accent names, and only there', () => {
+    expect(experienceRule).toEqual({
+      '--c-accent': 'var(--info)',
+      '--c-accent-text': 'var(--info-text)',
+      '--c-accent-hover': 'var(--info-text)',
+      '--c-accent-light': 'var(--accent-tint)',
+      '--c-ring': 'var(--ink)',
+    });
+    // The block's colours are the palette's: the terracotta pair and its tint.
+    expect(experienceHex('--c-accent').toLowerCase()).toBe('#d97757');
+    expect(experienceHex('--c-accent-text').toLowerCase()).toBe('#9c563f');
+    expect(experienceHex('--c-accent-light').toLowerCase()).toBe('#fbefe9');
+  });
+
+  it('is what the candidate chrome renders: R1Shell and the join page carry both classes', () => {
+    expect(read('src/components/candidate-r1/R1Screens.tsx')).toMatch(/className=\{`candidate-experience candidate-shell candidate-scope r1-shell/);
+    expect(read('src/pages/CandidateJoinPage.tsx')).toContain('className="candidate-experience candidate-shell candidate-scope"');
+    expect(read('src/pages/CandidateScreeningEndedPage.tsx')).toContain('className="candidate-experience candidate-shell candidate-scope"');
+    // No staff source asks for the candidate-facing block.
+    for (const rel of CANDIDATE_SCOPE_SOURCES) expect(read(rel), rel).not.toMatch(/candidate-experience/);
+  });
+
+  it('prints words in the accent in its text shade and fills with the mark', () => {
+    const css = read('src/styles/candidate-experience.css') + read('src/styles/candidate-r1.css');
+    // Every `color:` that names the accent names the text shade.
+    expect([...css.matchAll(/(?:^|[\s;{])color:\s*var\(--c-accent\)/g)]).toEqual([]);
+    for (const selector of ['.candidate-eyebrow', '.candidate-back', '.candidate-caption small', '.r1-link-button', '.r1-ended__note a']) {
+      const rule = new RegExp(`${selector.replace(/[.]/g, '\\.')} \\{[^}]*color: var\\(--c-accent-text\\)`);
+      expect(css, selector).toMatch(rule);
+    }
+    expect(css).toMatch(/\.candidate-primary-cta \{[^}]*background: var\(--c-accent\);[^}]*color: var\(--c-data-label-inside\)/);
+    expect(css).toMatch(/\.candidate-primary-cta:hover:not\(:disabled\) \{ background: var\(--c-accent-hover\); \}/);
+    expect(css).toMatch(/\.r1-ready__button:hover:not\(\[aria-disabled="true"\]\) \{ background: var\(--c-accent-hover\); \}/);
+  });
+
+  /** [foreground, background, minimum, what it is], on the candidate-facing pages. */
+  const EXPERIENCE_PAIRS: Array<[string, string, number, string]> = [
+    ['--c-accent-text', '--c-surface', 4.5, 'an eyebrow, a link or a speaker label on a card'],
+    ['--c-accent-text', '--c-bg', 4.5, 'words in the accent on the desk'],
+    ['--c-data-label-inside', '--c-accent-hover', 4.5, 'white on a hovered primary button'],
+    ['--c-ink', '--c-accent-light', 4.5, 'the role-play clock and phase label on the tint'],
+    ['--c-ink-secondary', '--c-accent-light', 4.5, 'the role-play phase detail on the tint'],
+    ['--c-accent', '--c-surface', 3, 'a filled control, the phase edge or a bullet on the card'],
+    ['--c-ring', '--c-bg', 3, 'a focus ring on the desk'],
+    ['--c-ring', '--c-surface', 3, 'a focus ring on the card'],
+  ];
+
+  it.each(EXPERIENCE_PAIRS)('%s on %s clears %s:1 (%s)', (fg, bg, minimum) => {
+    const ratio = contrastRatio(experienceHex(fg), experienceHex(bg));
+    expect(Number(ratio.toFixed(2))).toBeGreaterThanOrEqual(minimum);
+  });
+
+  it('EXCEPTION: white on the terracotta fill is 3.12:1, the owner\'s recorded decision ("white text, as pictured")', () => {
+    const ratio = contrastRatio(experienceHex('--c-data-label-inside'), experienceHex('--c-accent'));
+    expect(ratio).toBeLessThan(4.5);
+    expect(ratio).toBeGreaterThanOrEqual(3);
+    expect(ratio).toBeCloseTo(3.12, 2);
+  });
+
+  it('REJECTED: the terracotta mark as words, and as a ring on the desk', () => {
+    expect(contrastRatio(experienceHex('--c-accent'), experienceHex('--c-surface'))).toBeLessThan(4.5);
+    expect(contrastRatio(experienceHex('--c-accent'), experienceHex('--c-bg'))).toBeLessThan(3);
   });
 });
 

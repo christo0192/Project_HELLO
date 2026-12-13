@@ -1,62 +1,72 @@
 /*
-  The public booking pages, /book and /book/manage: "Same Lexy" (owner-approved 2026-12-07).
-  The booking page continues the Meet camera tile: dark, Figtree, and ONE accent, the orb's own
-  cyan-blue. Every rule is scoped to .r1-lexy (R1BookShell), so the join page and the browser
-  interview (R1Shell, candidate-experience.css, candidate-r1.css) look exactly as before. The
-  booking components keep their class names; these rules restyle them only inside .r1-lexy.
+  The public booking pages, /book and /book/manage: "Same Lexy" (owner-approved 2026-12-07), in
+  theme Option B since 2026-12-13 (owner: "Every page, candidates too"; docs/design/
+  theme-option-b-decision-2026-12-13.md). The layout, Figtree, the orb's shape and motion and every
+  word are as approved; only the colours moved, from the dark tile look to the light palette:
+  Lexy's panel on the desk, the page on the paper sheet, fields and chips on the field, ink words,
+  and ONE accent, the terracotta, with white words on its fill. Every rule is scoped to .r1-lexy
+  (R1BookShell), so the join page and the browser interview (R1Shell, candidate-experience.css,
+  candidate-r1.css) are not touched by it. The booking components keep their class names; these
+  rules restyle them only inside .r1-lexy.
 
-  Every colour of the theme is a custom property below; nothing else in this file names a colour
-  except the data URI of the checkbox tick and the orb's gradients, which read the same values.
+  Every colour of the theme is a custom property below, and each is a token of src/index.css or a
+  tint of one (`rgb(var(--*-rgb) / alpha)`): nothing else in this file names a colour except the
+  data URI of the checkbox tick (white, spelt `%23ffffff`) and the orb's mask. The ratios are in the
+  decision record, section "Part 2: candidate pages".
 */
 
 .r1-lexy {
-  /* Surfaces */
-  --lx-bg: #0d0f14;
-  --lx-panel: #0a0c10;
-  --lx-panel-edge: #1b202b;
-  --lx-surface: #141822;
-  --lx-surface-2: #1a1f2b;
-  --lx-surface-checked: #151c28;
-  /* Lines: field borders are 3:1 on the surfaces; dashed lines mark what cannot be picked */
-  --lx-line: #2a3140;
-  --lx-line-2: #6b7590;
-  --lx-line-hover: #8a93a8;
-  --lx-line-off: #3a4252;
+  /* Surfaces: Lexy's panel is the desk (the staff sidebar's ground), the page the paper sheet */
+  --lx-bg: var(--paper);
+  --lx-panel: var(--desk);
+  --lx-panel-edge: var(--rule-2);
+  --lx-surface: var(--field);
+  --lx-surface-2: var(--paper);
+  --lx-surface-checked: var(--accent-tint);
+  /* Lines: field borders are 3:1 on the paper and the field; dashed lines mark what cannot be picked */
+  --lx-line: var(--rule-2);
+  --lx-line-2: var(--control);
+  --lx-line-hover: var(--ink-2);
+  --lx-line-off: var(--rule-2);
   /* Text */
-  --lx-text: #eef0f4;
-  --lx-text-2: #d3d8e2;
-  --lx-muted: #aab2c3;
-  /* The one accent, and the ink that sits on it */
-  --lx-accent: #8fd0ff;
-  --lx-accent-hover: #a9dcff;
-  --lx-accent-ink: #06121f;
-  --lx-accent-soft: rgba(143, 208, 255, 0.12);
-  --lx-accent-line: rgba(143, 208, 255, 0.4);
-  --lx-accent-ring: rgba(143, 208, 255, 0.28);
-  --lx-accent-line-strong: rgba(143, 208, 255, 0.55);
-  --lx-scrollbar: #3a4254;
-  /* Problems */
-  --lx-error: #ff9b94;
-  --lx-error-ink: #1a0b0a;
-  --lx-error-soft: rgba(255, 120, 110, 0.1);
-  --lx-error-line: rgba(255, 155, 148, 0.5);
-  --lx-error-text: #ffd2ce;
-  --lx-error-link: #ffcdc8;
+  --lx-text: var(--ink);
+  --lx-text-2: var(--ink-2);
+  --lx-muted: var(--ink-3);
+  /* The one accent: the terracotta as a fill and a mark, its deep shade for words and under the
+     pointer, and white on the fill (3.12:1, the owner's recorded exception) */
+  --lx-accent: var(--info);
+  --lx-accent-text: var(--info-text);
+  --lx-accent-hover: var(--info-text);
+  --lx-accent-ink: var(--paper);
+  --lx-accent-soft: var(--accent-tint);
+  --lx-accent-line: rgb(var(--info-rgb) / 0.4);
+  --lx-accent-ring: rgb(var(--info-rgb) / 0.28);
+  --lx-accent-line-strong: var(--info);
+  /* Focus rings: ink, as on the staff pages; 16.63:1 on the paper every control sits on */
+  --lx-ring: var(--ink);
+  --lx-scrollbar: var(--control);
+  /* Problems: the fault red; the words stay ink, the tone is in the border and the wash */
+  --lx-error: var(--danger);
+  --lx-error-ink: var(--paper);
+  --lx-error-soft: var(--accent-tint);
+  --lx-error-line: var(--danger);
+  --lx-error-text: var(--ink);
+  --lx-error-link: var(--danger);
   /* The plain glowing core (shown until the Rive orb draws, and in its place if it cannot) */
-  --lx-core-hot: #ffffff;
-  --lx-core: #bfe8ff;
-  --lx-core-haze: rgba(42, 107, 255, 0.55);
-  --lx-core-edge: rgba(42, 107, 255, 0);
-  --lx-core-grey-hot: #c7cad3;
-  --lx-core-grey: #6d7388;
-  --lx-core-grey-haze: rgba(58, 63, 76, 0.55);
-  --lx-plate: #ffffff;
+  --lx-core-hot: var(--accent-tint);
+  --lx-core: var(--info);
+  --lx-core-haze: rgb(var(--info-rgb) / 0.55);
+  --lx-core-edge: rgb(var(--info-rgb) / 0);
+  --lx-core-grey-hot: var(--rule);
+  --lx-core-grey: var(--control);
+  --lx-core-grey-haze: rgb(var(--ink-muted-rgb) / 0.55);
+  --lx-plate: var(--plate);
 
   --lx-r-s: 10px;
   --lx-r-m: 14px;
   --lx-ease: cubic-bezier(0.23, 1, 0.32, 1);
 
-  color-scheme: dark;
+  color-scheme: light;
   display: grid;
   grid-template-columns: minmax(380px, 44%) minmax(0, 1fr);
   min-height: 100vh;
@@ -68,8 +78,8 @@
   -webkit-text-size-adjust: 100%;
 }
 /* Overscroll and the area under a short page match the theme (only while a booking page is open).
-   The one colour outside the token block: html and body sit outside .r1-lexy, so it is --lx-bg's value. */
-html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
+   html and body sit outside .r1-lexy, so this names --lx-bg's token itself. */
+html:has(.r1-lexy), body:has(.r1-lexy) { background: var(--paper); }
 /* The same without :has(): the shell paints the whole viewport (and past it, for overscroll)
    behind itself, so no light band shows around or below a short page. */
 .r1-lexy::after {
@@ -91,8 +101,8 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 
 .r1-lexy *, .r1-lexy *::before, .r1-lexy *::after { box-sizing: border-box; }
 .r1-lexy h1, .r1-lexy h2, .r1-lexy h3, .r1-lexy h4, .r1-lexy p, .r1-lexy ul { margin: 0; }
-.r1-lexy a { color: var(--lx-accent); text-underline-offset: 3px; }
-.r1-lexy :focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+.r1-lexy a { color: var(--lx-accent-text); text-underline-offset: 3px; }
+.r1-lexy :focus-visible { outline: 2px solid var(--lx-ring); outline-offset: 3px; }
 .r1-lexy h1:focus, .r1-lexy h2:focus { outline: none; }
 
 /* ── Lexy's panel ─────────────────────────────────────────────────────────────────────────── */
@@ -159,7 +169,11 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 .r1-lexy__orb-fx { left: 0; top: 0; width: 100%; height: 100%; }
 .r1-lexy__orb-rv { left: 0; top: 0; opacity: 0; transition: opacity 600ms ease; }
 .r1-lexy__orb[data-look="rive"] .r1-lexy__orb-rv { opacity: 1; }
-.r1-lexy__orb[data-mode="dim"] .r1-lexy__orb-rv { filter: grayscale(1) brightness(0.6); }
+/* The Rive file's own colours (cyan, blue, pink) cannot be set from code: R1BookOrb's SVG filters map
+   its light onto the palette, the terracotta ramp, or the grey one while a problem shows. */
+.r1-lexy__orb-rv { filter: url(#r1-lexy-orb-tone); }
+.r1-lexy__orb[data-mode="dim"] .r1-lexy__orb-rv { filter: url(#r1-lexy-orb-grey); }
+.r1-lexy__orb-filters { position: absolute; width: 0; height: 0; overflow: hidden; }
 
 /* The plain core: a soft glowing disc in the orb's place, drawn by code (CSS), never empty. */
 .r1-lexy__orb-core {
@@ -205,7 +219,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-.r1-lexy .candidate-eyebrow { color: var(--lx-accent); font-size: 14px; font-weight: 600; line-height: 1.4; }
+.r1-lexy .candidate-eyebrow { color: var(--lx-accent-text); font-size: 14px; font-weight: 600; line-height: 1.4; }
 .r1-lexy .candidate-muted { color: var(--lx-muted); line-height: 1.55; }
 
 @keyframes r1-lexy-rise { from { opacity: 0; transform: translateY(10px); } }
@@ -277,7 +291,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 .r1-lexy .r1-book__input:hover { border-color: var(--lx-line-hover); }
 .r1-lexy .r1-book__input:focus,
 .r1-lexy .r1-book__input:focus-visible {
-  outline: 2px solid var(--lx-accent);
+  outline: 2px solid var(--lx-ring);
   outline-offset: 0;
   border-color: var(--lx-accent);
   box-shadow: 0 0 0 5px var(--lx-accent-ring);
@@ -292,7 +306,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   width: 8px;
   height: 14px;
   margin-top: -9px;
-  border: solid var(--lx-accent);
+  border: solid var(--lx-accent-text);
   border-width: 0 2px 2px 0;
   opacity: 0;
   transform: rotate(45deg) scale(0.6);
@@ -389,7 +403,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   font-weight: 500;
   cursor: not-allowed;
 }
-/* The chosen day: tinted, outlined and underlined with the accent; its words turn full white */
+/* The chosen day: tinted, outlined and underlined with the accent; its words turn full ink */
 .r1-lexy .r1-book__chips--days .r1-book__chip[data-checked="true"] {
   border-color: var(--lx-accent);
   background: var(--lx-accent-soft);
@@ -428,10 +442,10 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   animation: r1-lexy-tick 260ms var(--lx-ease);
 }
 @keyframes r1-lexy-tick { from { opacity: 0; transform: rotate(45deg) scale(0.4); } }
-.r1-lexy .r1-book__chip:focus-within { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+.r1-lexy .r1-book__chip:focus-within { outline: 2px solid var(--lx-ring); outline-offset: 3px; }
 @supports selector(:has(*)) {
   .r1-lexy .r1-book__chip:focus-within { outline: none; }
-  .r1-lexy .r1-book__chip:has(input:focus-visible) { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+  .r1-lexy .r1-book__chip:has(input:focus-visible) { outline: 2px solid var(--lx-ring); outline-offset: 3px; }
 }
 .r1-lexy .r1-book__chips--times + .r1-book__field-error,
 .r1-lexy .r1-book__field > .r1-book__hint + .r1-book__chips { margin-top: 10px; }
@@ -466,7 +480,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   line-height: 1.6;
   scrollbar-color: var(--lx-scrollbar) transparent;
 }
-.r1-lexy .r1-notice__body:focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 2px; }
+.r1-lexy .r1-notice__body:focus-visible { outline: 2px solid var(--lx-ring); outline-offset: 2px; }
 .r1-lexy .r1-book__section .r1-notice__body h3,
 .r1-lexy .r1-book__section .r1-notice__body h4 {
   margin: 16px 0 6px;
@@ -529,14 +543,14 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 .r1-lexy .candidate-consent__item input[type="checkbox"]:checked {
   border-color: var(--lx-accent);
   background-color: var(--lx-accent);
-  /* The tick, in the accent's ink (#06121f). */
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.4l3 3 6-6.6' fill='none' stroke='%2306121f' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  /* The tick, in the accent's ink (white, --paper). */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.4l3 3 6-6.6' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
-.r1-lexy .candidate-consent__item input[type="checkbox"]:focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+.r1-lexy .candidate-consent__item input[type="checkbox"]:focus-visible { outline: 2px solid var(--lx-ring); outline-offset: 3px; }
 /* Where :has() exists, the ring moves out to the whole row (polish only). */
 @supports selector(:has(*)) {
   .r1-lexy .candidate-consent__item input[type="checkbox"]:focus-visible { outline: none; }
-  .r1-lexy .candidate-consent__item:has(input:focus-visible) { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+  .r1-lexy .candidate-consent__item:has(input:focus-visible) { outline: 2px solid var(--lx-ring); outline-offset: 3px; }
 }
 .r1-lexy .r1-book__section > .r1-book__field + .r1-book__field { margin-top: 12px; }
 
@@ -570,7 +584,8 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   text-underline-offset: 3px;
   cursor: pointer;
 }
-.r1-lexy .r1-book__summary button:focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 2px; }
+/* Inside the summary's wash the ring is ink (the terracotta on its tint would be 2.77:1). */
+.r1-lexy .r1-book__summary button:focus-visible { outline: 2px solid var(--lx-text); outline-offset: 2px; }
 
 /* Actions */
 .r1-lexy .r1-book__actions { display: grid; gap: 10px; margin: 0; }
@@ -595,7 +610,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 .r1-lexy .candidate-primary-cta:disabled { opacity: 1; background: var(--lx-accent); color: var(--lx-accent-ink); cursor: progress; }
 .r1-lexy .candidate-primary-cta:focus,
 .r1-lexy .candidate-primary-cta:focus-visible { box-shadow: none; }
-.r1-lexy .candidate-primary-cta:focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 4px; }
+.r1-lexy .candidate-primary-cta:focus-visible { outline: 2px solid var(--lx-ring); outline-offset: 4px; }
 .r1-lexy .r1-secondary-cta {
   width: 100%;
   min-height: 52px;
@@ -611,7 +626,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 }
 .r1-lexy .r1-secondary-cta:hover:not(:disabled) { border-color: var(--lx-line-hover); background: var(--lx-surface); }
 .r1-lexy .r1-secondary-cta:disabled { color: var(--lx-muted); cursor: not-allowed; }
-.r1-lexy .r1-secondary-cta:focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 4px; }
+.r1-lexy .r1-secondary-cta:focus-visible { outline: 2px solid var(--lx-ring); outline-offset: 4px; }
 .r1-lexy .candidate-privacy-note { margin: 16px 0 0; color: var(--lx-muted); font-size: 15px; line-height: 1.5; text-align: left; }
 .r1-lexy .r1-book form > .candidate-privacy-note { margin-top: -28px; }
 
@@ -684,7 +699,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 }
 .r1-lexy .r1-book__choice:has(input:checked) { padding: 12px 16px; border: 1px solid var(--lx-accent); background: var(--lx-accent-soft); font-weight: 650; }
 .r1-lexy .r1-book__choice:has(input:disabled) { color: var(--lx-muted); cursor: not-allowed; }
-.r1-lexy .r1-book__choice:focus-within { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+.r1-lexy .r1-book__choice:focus-within { outline: 2px solid var(--lx-ring); outline-offset: 3px; }
 /* A checked application is marked by its own radio (an inner dot), whatever the browser. */
 .r1-lexy .r1-book__choice input {
   -webkit-appearance: none;

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
+  R1_BOOK_ORB_GREY,
   R1_BOOK_ORB_LOAD_TIMEOUT_MS,
+  R1_BOOK_ORB_TONE,
   type R1BookOrbFailure,
   type R1BookOrbMode,
+  type R1BookOrbRamp,
 } from '../../lib/r1/r1-book-orb';
 import type { R1BookOrbEngine } from './r1-book-orb-engine';
 import { r1BookOrbRuntime } from './r1-book-orb-runtime';
@@ -162,6 +165,33 @@ export function R1BookOrb({ mode, scope }: R1BookOrbProps) {
       <canvas ref={fxRef} className="r1-lexy__orb-fx" />
       <span className="r1-lexy__orb-core" />
       <canvas ref={rvRef} className="r1-lexy__orb-rv" width={1} height={1} />
+      <R1BookOrbFilters />
     </div>
+  );
+}
+
+/**
+ * The two gradient maps the Rive canvas is drawn through on the light booking page (theme Option B,
+ * 2026-12-13; the booking stylesheet picks one by the orb's mode): the Rive file's own colours cannot be
+ * changed from code, so its light is read as grey and mapped onto the terracotta ramp, or onto the
+ * grey ramp while a problem shows (`R1_BOOK_ORB_TONE`, `R1_BOOK_ORB_GREY`). The shape and the
+ * motion are the file's own. Part of the orb, so aria-hidden with it.
+ */
+function R1BookOrbFilters() {
+  const map = (id: string, tables: R1BookOrbRamp) => (
+    <filter id={id} colorInterpolationFilters="sRGB">
+      <feColorMatrix type="saturate" values="0" />
+      <feComponentTransfer>
+        <feFuncR type="table" tableValues={tables.r} />
+        <feFuncG type="table" tableValues={tables.g} />
+        <feFuncB type="table" tableValues={tables.b} />
+      </feComponentTransfer>
+    </filter>
+  );
+  return (
+    <svg className="r1-lexy__orb-filters" width="0" height="0" focusable="false">
+      {map('r1-lexy-orb-tone', R1_BOOK_ORB_TONE)}
+      {map('r1-lexy-orb-grey', R1_BOOK_ORB_GREY)}
+    </svg>
   );
 }

@@ -11,7 +11,7 @@
 - On the text on terracotta buttons: "White text, as pictured".
 - On scope: "Every page, candidates too".
 
-Not in this change, and left for a separate task: the booking page orb (`src/styles/r1-book-lexy.css`, `r1-book-orb-engine.ts`) and the Meet tile glow (`src/styles/r1-meet-glow.css`, `glow-engine.ts`).
+Not in part 1, and left for a separate task: the booking pages and their orb (`src/styles/r1-book-lexy.css`, `r1-book-orb-engine.ts`), done in part 2 below, and the Meet tile glow (`src/styles/r1-meet-glow.css`, `glow-engine.ts`), which stays as approved (owner, 2026-12-04).
 
 ## What the owner was told
 
@@ -168,3 +168,63 @@ The one adversarial review of part 1 measured the accent used as a LINE: a focus
 - Terracotta stays a FILL: primary buttons, the current-page pill, the Switch, selected segments, the slider track and thumb, and the underline of a text link.
 - The dot of a plain (info) notice is ink again, so only a fault notice carries a warm dot.
 - Left as pictured: the danger wash (`--error-soft`) stays the terracotta tint. It is nearly the same as the Borderline wash (1.8 apart), but a danger badge or notice always carries a red edge and red words.
+
+## Part 2: candidate pages
+
+**Scope:** the pages a candidate sees: the audio screening join page, the R1 notice, device check and interview room, the screening-ended page (all inside `.candidate-experience`), and the two booking pages `/book` and `/book/manage` (`.r1-lexy`). Colours only: no wording, layout, spacing, type or behaviour changed. `/status`, `/appeal` and `/privacy-notice` are built from the staff design components and moved with part 1. Out of scope and untouched: the Meet tile glow (`r1-meet-glow.css`, `components/r1-meet-glow/*`).
+
+### The join page and the R1 interview room
+
+`src/styles/candidate-palette.css` gains three names on `.candidate-scope`, each equal to what it replaced on the staff surfaces (so the staff Candidates and Candidate Detail pages do not change): `--c-accent-text` (ink), `--c-accent-hover` (ink-2) and `--c-ring` (`--c-accent`). A new block, `.candidate-scope.candidate-experience`, re-points the accent for the candidate-facing chrome only:
+
+| Name | Staff surfaces | Candidate-facing pages |
+|---|---|---|
+| `--c-accent` | `var(--ink)` | `var(--info)`, terracotta `#d97757` |
+| `--c-accent-text` | `var(--ink)` | `var(--info-text)`, `#9c563f` |
+| `--c-accent-hover` | `var(--ink-2)` | `var(--info-text)`, `#9c563f` |
+| `--c-accent-light` | `var(--field)` | `var(--accent-tint)`, `#fbefe9` |
+| `--c-ring` | `var(--c-accent)` | `var(--ink)` |
+
+What moved: the primary button (`.candidate-primary-cta`, and the frozen `ui.tsx` primary button through the compatibility block), "I'm ready", the captions' jump button and a pressed control are terracotta with white words; the primary button and "I'm ready" deepen to the deep shade on hover. The eyebrow, the speaker label in the captions, the back link, the consent details summary, the withdraw link and the ended card's link print in the text shade. The role-play phase card has a terracotta edge on the tint, the role-play clock sits on the tint, the notice's bullets and the active device-check row are terracotta marks, and the consent checkboxes use the terracotta as their accent colour. Focus rings stay ink, as every outline these pages draw themselves (terracotta on the desk would be 2.59:1).
+
+### The booking pages
+
+The dark "Same Lexy" look became light, with the layout, Figtree, every word and the orb's shape, size, position and motion as approved. Every colour in `r1-book-lexy.css` is now a token of `index.css` or a tint of one (`rgb(var(--info-rgb) / a)`); the file holds no hex of its own (the checkbox tick's data URI is white, `%23ffffff`).
+
+| Part | Now |
+|---|---|
+| Lexy's panel | desk `#eceae2`, its edge control edge `#d6d2c6` |
+| The page (the sheet) | paper `#ffffff`; html and body under a short page too |
+| Fields, chips, the notice box, consent rows | canvas `#f3f3ee`, borders light grey `#8b8a83` (3.46 on paper, 3.11 on the field) |
+| Words | ink; hints and labels body grey |
+| The accent | terracotta: the primary button, the chosen time, the ticked box, the chosen application's radio, the chosen day's edge and underline; white words on its fill. Focus rings are ink |
+| Words in the accent | `#9c563f`: the eyebrow, links, the valid-field tick |
+| Chosen day, the booked time card, the manage notice | terracotta tint `#fbefe9` |
+| Problems | red `#b23f37` for the field errors, the error summary's border and links, the "!" badge (white on it); the summary's wash is the terracotta tint; the "time taken" notice is ink on the tint with a red border |
+
+**The orb.** It is the Rive file "AI Glow" (shared with the Meet tile), and the file's own colours (cyan, blue, pink) cannot be changed from code: the low-level runtime only draws what the file carries. So the Rive canvas is drawn through an SVG gradient map rendered by `R1BookOrb` (`#r1-lexy-orb-tone`): the canvas's light is read as grey and mapped onto a ramp of palette tokens, `--voice` `#9c563f` (darkest), `--voice-mark` `#d97757` (held for the middle third), `--accent-tint` `#fbefe9` (lightest). While a problem shows, the grey ramp (`#r1-lexy-orb-grey`: `--ink-2`, `--control`, `--rule`) replaces the old `grayscale(1) brightness(0.6)`. The shell of points the engine draws reads its colours from the page's tokens at start (`--voice-mark` points and haze, `--voice` hot tips, `--control` and `--ink-2` greys); the plain CSS core is `--accent-tint` to terracotta to a terracotta haze, grey `--rule` to `--control` on a problem. No ink panel was needed behind it: on the desk it reads as a terracotta orb with its light rim. Other filters were tried on the real orb and rejected: a hue rotation left green and pink in it, and a sepia chain went yellow.
+
+### Ratios (computed, WCAG 2.1)
+
+Text, 4.5:1:
+
+| Pair | Ratio |
+|---|---|
+| ink on paper / desk / canvas / tint | 16.63 / 13.81 / 14.94 / 14.75 |
+| body grey on paper / desk / canvas / tint | 6.80 / 5.64 / 6.11 / 6.03 |
+| `#9c563f` on paper / desk / canvas / tint | 5.50 / 4.57 / 4.94 / 4.88 |
+| red on paper / canvas / tint | 5.74 / 5.16 / 5.09 |
+| white on `#9c563f` (hovered primary) | 5.50 |
+| white on red (the "!" badge) | 5.74 |
+| body grey on control edge (a disabled candidate button, unchanged) | 4.50 |
+
+The exception, owner's decision: white on terracotta 3.12, on every filled-accent control above (the axe fixture's rule from part 1 covers them: white on the page's `--info-rgb`).
+
+Non-text, 3:1: terracotta against paper 3.12 (the fills, the chosen day's edge, the phase card's edge, bullets, all drawn on paper); light grey field borders 3.46 on paper and 3.11 on the canvas; ink focus rings 13.81 on the desk and 16.63 on paper; the unticked box's body-grey edge 6.11 on the canvas; the valid tick `#9c563f` 4.94 on the canvas.
+
+Under 3:1 and so never the only cue: terracotta on the canvas 2.80, on the tint 2.77, on the desk 2.59. Two marks do sit on the tint, the ticked consent box and the chosen application's radio (2.77 at their edge); the white tick or dot inside them (3.12) and the row's own border against paper (3.12) carry the state. That is why the error summary's links ring in ink (they sit on the tint), and why the join and interview pages keep ink rings.
+
+### Known differences
+
+- The classic Meet tile (`R1MeetTile`, the `R1_MEET_TILE=classic` fallback) shares the R1 classes, so its eyebrow and role-play phase follow the candidate pages. The glow tile, which is the default, is unchanged.
+- No new hex value was introduced. The gradient-map tables in `src/lib/r1/r1-book-orb.ts` restate the six ramp tokens as channel fractions (an SVG filter cannot read a CSS variable); `R1BookOrb.test.tsx` checks each against `index.css`.
