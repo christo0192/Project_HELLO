@@ -21,7 +21,7 @@
  *   radii                sheet 8, box and control 4, chip 3, evidence 2, everywhere
  *   motion               no entrance, reveal, count-up or motion library, in any
  *                        stylesheet or in source; overlays kept
- *   shell                skip link, forced-colours rule, 2px accent focus outline
+ *   shell                skip link, forced-colours rule, 2px ink focus outline
  *   type                 width axis, scale, weights, mono allow-list, no tracking,
  *                        no uppercase, in the stylesheets and in source
  */

@@ -472,12 +472,12 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
 
   it('the ring COLOUR clears 3:1 against the offset — a name is not a ratio', () => {
     // Defect 2 was a CONTRAST failure and its guard was a spelling check.
-    // `ring-ink` resolves through `--info-rgb`, and repointing that token at
+    // `ring-ink` resolves through `--ink-rgb`, and repointing that token at
     // a paler existing palette value drops the ring to 2.56:1 against the
     // white offset — SC 1.4.11 wants 3:1 — with every name-based assertion
     // still green. So compute it.
     // EVERY DECLARATION, not the first. `CSS.match` is first-match-only, so
-    // appending `:root { --info-rgb: 147 197 253 }` won the cascade and
+    // appending `:root { --ink-rgb: 147 197 253 }` won the cascade and
     // painted a 1.80:1 ring — worse than the 1.84:1 defect 2 actually
     // shipped — while this test went on reading the original value. That is
     // the identical bug already fixed in `ruleBody` ("a guard that reads only
@@ -485,27 +485,27 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
     //
     // Checking all of them rather than only the last is deliberate: a token
     // that fails the bar has no business in the file under any selector.
-    const declared = [...CSS.matchAll(/--info-rgb:\s*(\d+)\s+(\d+)\s+(\d+)/g)];
+    const declared = [...CSS.matchAll(/--ink-rgb:\s*(\d+)\s+(\d+)\s+(\d+)/g)];
     expect(
       declared.length,
-      '--info-rgb must be declared for `ring-ink` to resolve',
+      '--ink-rgb must be declared for `ring-ink` to resolve',
     ).toBeGreaterThan(0);
     for (const m of declared) {
       const hex =
         '#' +
         [1, 2, 3].map((i) => Number(m[i]).toString(16).padStart(2, '0')).join('');
       // The ring offset is Tailwind's preflight default, white.
-      expect(contrast(hex, WHITE), `--info-rgb: ${m[1]} ${m[2]} ${m[3]}`).toBeGreaterThanOrEqual(3);
+      expect(contrast(hex, WHITE), `--ink-rgb: ${m[1]} ${m[2]} ${m[3]}`).toBeGreaterThanOrEqual(3);
     }
   });
 
-  it('declares `--info-rgb` at :root, not only inside a scope', () => {
+  it('declares `--ink-rgb` at :root, not only inside a scope', () => {
     // The whole of defect 2: `--c-accent` exists only under
     // `.candidate-scope`, which the Roles page does not apply, so the custom
     // property was invalid at computed-value time and Tailwind's preflight
     // default took over at 1.84:1.
-    const rootBlock = CSS.slice(CSS.indexOf(':root'), CSS.indexOf('--info-rgb') + 40);
-    expect(rootBlock).toContain('--info-rgb');
+    const rootBlock = CSS.slice(CSS.indexOf(':root'), CSS.indexOf('--ink-rgb') + 40);
+    expect(rootBlock).toContain('--ink-rgb');
     expect(rootBlock).not.toContain('.candidate-scope');
   });
 });

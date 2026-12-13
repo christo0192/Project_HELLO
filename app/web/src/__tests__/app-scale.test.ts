@@ -56,8 +56,8 @@ describe('the scale class', () => {
 
   it('marks the list option the arrows are on, and the Scorebar row being edited, as drawn', () => {
     const block = scaleMedia();
-    expect(block).toContain('.app-scale-80 .shadow-\\[inset_0_0_0_2px_var\\(--info\\)\\] {\n    --tw-shadow: inset 0 0 0 2.5px var(--info);');
-    expect(block).toContain('.focus-within\\:shadow-\\[inset_0_0_0_1\\.5px_var\\(--info\\)\\]:focus-within {\n    --tw-shadow: inset 0 0 0 1.875px var(--info);');
+    expect(block).toContain('.app-scale-80 .shadow-\\[inset_0_0_0_2px_var\\(--ink\\)\\] {\n    --tw-shadow: inset 0 0 0 2.5px var(--ink);');
+    expect(block).toContain('.focus-within\\:shadow-\\[inset_0_0_0_1\\.5px_var\\(--ink\\)\\]:focus-within {\n    --tw-shadow: inset 0 0 0 1.875px var(--ink);');
   });
 
   it('gives every staff page the candidate page type steps, and lets type-dense and type-denser win', () => {
@@ -75,7 +75,7 @@ describe('the scale class', () => {
     const block = scaleMedia();
     expect(block).toMatch(/\.app-scale-80\.app-scale-80 :focus-visible \{\s*outline-width: 2\.5px !important;/);
     expect(block).toMatch(/\.focus-visible\\:ring-2:focus-visible[\s\S]*?calc\(2\.5px \+ var\(--tw-ring-offset-width\)\)/);
-    expect(block).toMatch(/inset 0 0 0 2\.5px var\(--info\)/);
+    expect(block).toMatch(/inset 0 0 0 2\.5px var\(--ink\)/);
   });
 
   it('is gone from the candidate page, which now takes it from its shell', () => {
