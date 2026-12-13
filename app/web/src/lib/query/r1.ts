@@ -26,7 +26,7 @@
  * A search is a candidate's name: its answer is never held once the page lets go of it (`gcTime` 0), so it
  * leaves memory with the search box, as it leaves the address bar today. Memory only: nothing persisted.
  */
-import type { QueryKey } from '@tanstack/react-query';
+import type { QueryKey, UseQueryResult } from '@tanstack/react-query';
 import { api } from '../../api';
 import type { IntegrityRead, IntegrityReview } from '../r1-integrity';
 import type { R1MeetBooking, R1MeetBookingsBody, R1MeetBookingsQuery } from '../r1-meet-bookings';
@@ -34,7 +34,7 @@ import { r1MeetBookingsPath } from '../r1-meet-bookings';
 import type { R1QueueQuery, R1QueueResponse, R1ReviewMark, R1ReviewResponse, R1SettingsResponse } from '../r1-types';
 import { areaKeys, FRESH, queryKeys } from './keys';
 import type { QueryPrefix } from './keys';
-import { cachedAnswer, cancelRead, fetchThroughCache, useAppQuery, useQueryPrefix } from './scope';
+import { cachedAnswer, cancelRead, fetchThroughCache, useAppQuery, useAppQueryClient, useQueryPrefix } from './scope';
 import type { AppQueryClient } from './scope';
 
 /* ── Reading through the cache, imperatively ───────────────────────────── */
@@ -104,20 +104,32 @@ export const r1Keys = {
 /* ── The R1 list ────────────────────────────────────────────────────────── */
 
 /**
- * One page of the list. Kept for FRESH.r1List; read again on focus when older than that (design 4b: the
- * read writes nothing). A changed view, sort, page or search is a new key, so the page clears its rows
- * while the new answer comes, exactly as today (no previous rows are kept on screen).
+ * One page of the list. Kept for FRESH.r1List and read again on a visit once older than that; never read on
+ * focus or on reconnect (before the cache a tab switch made no request). A changed view, sort, page or
+ * search is a new key, so the page clears its rows while the new answer comes, exactly as today (no
+ * previous rows are kept on screen).
+ *
+ * `retry` is the error panel's Try again: the read's state is put back to "nothing read yet" and it is
+ * read again (one request), so the page shows its loading look while it reads, as it did before the cache.
  */
-export function useR1Rounds(query: R1QueueQuery) {
+export function useR1Rounds(query: R1QueueQuery): { rounds: UseQueryResult<R1QueueResponse, Error>; retry: () => void } {
   const prefix = useQueryPrefix();
-  return useAppQuery<R1QueueResponse>({
-    queryKey: r1Keys.list(prefix, query),
-    queryFn: () => api.listR1Queue(query),
-    staleTime: FRESH.r1List,
-    refetchOnWindowFocus: true,
-    // A search is a candidate's name: not held once nothing shows it.
-    ...(query.search ? { gcTime: 0 } : {}),
-  });
+  const cache = useAppQueryClient();
+  const queryKey = r1Keys.list(prefix, query);
+  const rounds = useAppQuery<R1QueueResponse>(
+    {
+      queryKey,
+      queryFn: () => api.listR1Queue(query),
+      staleTime: FRESH.r1List,
+      // A search is a candidate's name: not held once nothing shows it.
+      ...(query.search ? { gcTime: 0 } : {}),
+    },
+    cache,
+  );
+  const retry = () => {
+    void cache.client.resetQueries({ queryKey, exact: true });
+  };
+  return { rounds, retry };
 }
 
 /* ── One R1 review (audited) ────────────────────────────────────────────── */
