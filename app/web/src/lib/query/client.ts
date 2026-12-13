@@ -54,24 +54,24 @@ export const NO_CACHE = {
 /** The tab's client. */
 export function createAppQueryClient(): QueryClient {
   // Refused reads a page still watches: removed once nothing watches them.
-  const refusedWhileWatched = new WeakSet<Query>();
-  const removeIfStillRefused = (query: Query) => {
-    if (query.getObserversCount() === 0 && isForbidden(query.state.error)) cache.remove(query);
-  };
-  const cache: QueryCache = new QueryCache({
+  const refusedWhileWatched = new WeakSet<object>();
+  const removeKey = (query: Pick<Query, 'queryKey'>) => client.removeQueries({ queryKey: query.queryKey, exact: true });
+  const cache = new QueryCache({
     onError: (error, query) => {
       if (!isForbidden(error)) return;
-      if (query.getObserversCount() === 0) cache.remove(query);
+      if (query.getObserversCount() === 0) removeKey(query);
       else refusedWhileWatched.add(query);
     },
   });
   cache.subscribe((event) => {
-    if (event.type === 'observerRemoved' && refusedWhileWatched.has(event.query)) removeIfStillRefused(event.query);
+    if (event.type !== 'observerRemoved' || !refusedWhileWatched.has(event.query)) return;
+    if (event.query.getObserversCount() === 0 && isForbidden(event.query.state.error)) removeKey(event.query);
   });
-  return new QueryClient({
+  const client = new QueryClient({
     queryCache: cache,
     defaultOptions: { queries: { ...QUERY_DEFAULTS } },
   });
+  return client;
 }
 
 /** A client that caches nothing (a page rendered outside the provider: an embedded host, a unit test). */

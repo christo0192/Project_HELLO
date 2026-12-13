@@ -91,15 +91,19 @@ describe('the guard', () => {
 
   it('does nothing on a device without hover, even on focus', () => {
     vi.useFakeTimers();
-    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation(
-      (query: string) => ({ matches: query === '(hover: none)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList,
-    );
+    // jsdom has no matchMedia: a touch-first device answers `(hover: none)`.
+    const had = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({ matches: query === '(hover: none)', media: query }) as unknown as MediaQueryList,
+    });
     const prefetch = vi.fn();
     const { result } = renderHook(() => usePrefetchIntent(prefetch));
     act(() => result.current.onFocus());
     act(() => vi.advanceTimersByTime(PREFETCH_DELAY_MS * 2));
     expect(prefetch).not.toHaveBeenCalled();
-    matchMedia.mockRestore();
+    if (had) Object.defineProperty(window, 'matchMedia', had);
+    else delete (window as { matchMedia?: unknown }).matchMedia;
   });
 });
 

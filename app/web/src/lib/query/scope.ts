@@ -42,9 +42,20 @@ export function useAppQueryClient(): AppQueryClient {
   );
 }
 
-/** `useQuery` on the app's client; outside the provider, with every freshness option off. */
-export function useAppQuery<TData>(options: UseQueryOptions<TData, Error, TData, QueryKey>): UseQueryResult<TData, Error> {
-  const { client, caching } = useAppQueryClient();
+/**
+ * `useQuery` on the app's client; outside the provider, with every freshness option off.
+ *
+ * `cache`: the component's own `useAppQueryClient()` result, when the component also writes to the same
+ * keys (setQueryData, invalidate, reset). Outside the provider each `useAppQueryClient()` call makes its
+ * own non-caching client, so a component that reads and writes a key must use ONE: pass it here.
+ * (Optional; added after the base commit. Inside the provider every call returns the same client.)
+ */
+export function useAppQuery<TData>(
+  options: UseQueryOptions<TData, Error, TData, QueryKey>,
+  cache?: AppQueryClient,
+): UseQueryResult<TData, Error> {
+  const own = useAppQueryClient();
+  const { client, caching } = cache ?? own;
   return useQuery<TData, Error, TData, QueryKey>(caching ? options : { ...options, ...NO_CACHE }, client);
 }
 

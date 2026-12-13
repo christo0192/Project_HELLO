@@ -102,6 +102,16 @@ export function registeredPrefetchPaths(): string[] {
   return [...registry.keys()];
 }
 
+/**
+ * A path's prefetch as a task for the intent guard (`usePrefetchIntent` bounds and runs it), or undefined
+ * when the path has no entry. Added after the base commit; `prefetchRoute` is unchanged.
+ */
+export function routePrefetchTask(path: string, context: PrefetchContext): (() => Promise<unknown>) | undefined {
+  const entry = registry.get(path);
+  if (!entry) return undefined;
+  return () => Promise.all([entry.chunk?.(), context.me ? entry.data?.(context) : undefined]).catch(() => undefined);
+}
+
 /** Run a path's prefetch now (the intent guard has already waited); false when nothing ran. */
 export function prefetchRoute(path: string, context: PrefetchContext, env?: PrefetchEnvironment): boolean {
   const entry = registry.get(path);

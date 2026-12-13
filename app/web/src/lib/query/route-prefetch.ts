@@ -15,6 +15,7 @@ export {
   registeredPrefetchPaths,
   registerRoutePrefetch,
   routePrefetchFor,
+  routePrefetchTask,
 } from './route-registry';
 export type { PrefetchContext, PrefetchableRead, RoutePrefetch } from './route-registry';
 
