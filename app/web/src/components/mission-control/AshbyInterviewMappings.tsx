@@ -1,7 +1,7 @@
 /**
- * The "AI Interview" side of Ashby Live Jobs (0152).
+ * The "AI Screening" side of Ashby Live Jobs (0152).
  *
- * An AI Interview mapping lets candidates with an application on an Ashby job book the R1
+ * An AI Screening mapping lets candidates with an application on an Ashby job book the R1
  * interview with Lexy on the public booking page. It has NO agent (role) and NO stages, is live
  * as soon as it is added, and never starts phone screening: the API and the database keep it out
  * of the whole screening flow. Rows: the job, a Live/Paused pill, Pause/Resume, and More -> Delete
@@ -9,7 +9,7 @@
  * or backlog actions.
  *
  * The add dialog offers only OPEN Ashby jobs. A job already live in either list is listed but
- * disabled, with the reason ("Already in AI Screening" / "Already in AI Interview"): one live
+ * disabled, with the reason ("Already in TA Screening" / "Already in AI Screening"): one live
  * mapping per job is a database rule.
  */
 import { useMemo, useRef, useState } from 'react';
@@ -27,7 +27,7 @@ export function interviewMappingErrorCopy(err: unknown): string {
   const code = err instanceof ApiError ? err.message : '';
   switch (code) {
     case 'already_mapped': return 'This job is already live in one of the two lists. Refresh to see it.';
-    case 'job_not_open': return 'This job is not open in Ashby any more, so it cannot take AI interviews.';
+    case 'job_not_open': return 'This job is not open in Ashby any more, so it cannot take AI screening.';
     case 'job_unknown': return 'Ashby did not list this job (it may be confidential or deleted).';
     case 'probe_unavailable': return 'Ashby could not be reached. Try again in a moment.';
     case 'integration_disabled': return 'The Ashby integration is switched off.';
@@ -81,7 +81,7 @@ export function AshbyInterviewMappings({
     label: o.job.title?.trim() || 'Untitled job',
     disabled: o.mappedAs !== null,
     tag: o.mappedAs ? 'Mapped' : undefined,
-    group: o.mappedAs === 'screening' ? 'Already in AI Screening' : o.mappedAs === 'r1_interview' ? 'Already in AI Interview' : undefined,
+    group: o.mappedAs === 'screening' ? 'Already in TA Screening' : o.mappedAs === 'r1_interview' ? 'Already in AI Screening' : undefined,
   })), [options]);
   const chosen = jobKey === '' ? null : (options[Number(jobKey)] ?? null);
 
@@ -104,7 +104,7 @@ export function AshbyInterviewMappings({
         ...(title ? { label: title.slice(0, 120) } : {}),
       });
       setDialogOpen(false);
-      setDone(`${title || 'The job'} is live for AI interviews.`);
+      setDone(`${title || 'The job'} is live for AI screening.`);
       await onChanged();
     } catch (e) {
       setDialogError(interviewMappingErrorCopy(e));
@@ -138,7 +138,7 @@ export function AshbyInterviewMappings({
     <GlassPanel level="ruled">
       <SectionHeader
         level={2}
-        title="AI interview jobs"
+        title="AI screening jobs"
         meta={loaded ? <span className="text-label tabular-nums text-ink-tertiary">{rows.length}</span> : undefined}
         description={summary}
         actions={
@@ -155,11 +155,11 @@ export function AshbyInterviewMappings({
         <EmptyPanel
           compact
           className="mt-4"
-          title="No jobs are open for AI interviews yet."
+          title="No jobs are open for AI screening yet."
           hint="Add a live Ashby job so its candidates can book the R1 interview with Lexy."
         />
       ) : (
-        <ul className="mt-2 divide-y divide-[var(--rule)]" aria-label="AI interview jobs">
+        <ul className="mt-2 divide-y divide-[var(--rule)]" aria-label="AI screening jobs">
           {rows.map((m) => {
             const name = nameOf(m);
             const isLive = m.status === 'enabled';
@@ -204,7 +204,7 @@ export function AshbyInterviewMappings({
         open={dialogOpen}
         onClose={() => { if (!saving) setDialogOpen(false); }}
         idPrefix="ashby-interview-mapping"
-        title="Add AI interview job"
+        title="Add AI screening job"
         description="Candidates with an application on this job can book the R1 interview with Lexy. It goes live at once. No agent is attached and no phone screening runs."
         returnFocusRef={addTrigger}
         busy={saving}
@@ -253,7 +253,7 @@ export function AshbyInterviewMappings({
         open={deleting !== null}
         onClose={() => setDeleting(null)}
         idPrefix="ashby-interview-delete"
-        title="Delete this AI interview job?"
+        title="Delete this AI screening job?"
         description="Candidates of this job can no longer book the R1 interview. Bookings already made stay as they are."
         returnFocusRef={addTrigger}
         busy={busyId !== null}
