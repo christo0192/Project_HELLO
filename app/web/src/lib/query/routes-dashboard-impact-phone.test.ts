@@ -27,6 +27,7 @@ import { funnelQueryString, funnelWindow } from './dashboard';
 // be loaded with them, so this one lives here).
 import './routes/dashboard';
 import './routes/impact';
+import './routes/phone-calendar';
 
 const ADMIN: MeResponse = { userId: 'u-admin', email: 'admin@example.com', role: 'admin', active: true };
 const VIEWER: MeResponse = { userId: 'u-viewer', email: 'viewer@example.com', role: 'viewer', active: true };
@@ -54,7 +55,7 @@ async function warm(path: string, me: MeResponse | null) {
 }
 
 describe('every route registers its own lazy chunk', () => {
-  it.each(['/dashboard', '/impact'])('%s', (path) => {
+  it.each(['/dashboard', '/impact', '/phone-calendar'])('%s', (path) => {
     expect(typeof routePrefetchFor(path)?.chunk).toBe('function');
     for (const read of routePrefetchFor(path)?.reads ?? []) expect(PREFETCHABLE_READS).toContain(read);
   });
@@ -110,5 +111,19 @@ describe('the Dashboard', () => {
     await warm('/dashboard', null);
     await warm('/dashboard', { ...VIEWER, principal: 'shared_viewer' });
     expect(api.listCandidates).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Phone calendar', () => {
+  it('warms the Agent picker’s names for the roles that read the calendar, never the calendar or its slots', async () => {
+    const prefix = await warm('/phone-calendar', ADMIN);
+    expect(client.getQueryState(queryKeys.roles(prefix))?.status).toBe('success');
+    expect(api.getPhoneCalendar).not.toHaveBeenCalled();
+    expect(api.getPhoneSlots).not.toHaveBeenCalled();
+  });
+
+  it('warms nothing for a viewer, whose browser asks the phone page nothing', async () => {
+    await warm('/phone-calendar', VIEWER);
+    expect(api.listRoles).not.toHaveBeenCalled();
   });
 });

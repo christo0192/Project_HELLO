@@ -17,9 +17,11 @@
  * slot grid sit side by side instead of in a 24rem column.
  */
 
-import { useEffect, useId, useState } from 'react';
-import { api, ApiError } from '../../api';
+import { useId, useState } from 'react';
+import { api } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
+import { answered, usePageReads, useQueryOn } from '../../lib/query/page-reads';
+import { FRESH, queryKeys } from '../../lib/query/keys';
 import type { Candidate, PhoneCandidateAppointmentCreateInput, PhoneSlot } from '../../types';
 import { Combobox, ErrorPanel, GlassPanel, SectionHeader } from '../design';
 import { ConfirmButton } from '../mission-control/ConfirmButton';
@@ -46,10 +48,6 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
   const candidateFieldId = `${idPrefix}-candidate`;
   const candidateHintId = `${idPrefix}-candidate-hint`;
 
-  const [candidates, setCandidates] = useState<Candidate[] | null>(null);
-  const [candidateError, setCandidateError] = useState<string | null>(null);
-  /** Bumped by Try again, which runs the read below once more. */
-  const [candidateRead, setCandidateRead] = useState(0);
   const [candidateId, setCandidateId] = useState('');
   const [slotDate, setSlotDate] = useState<IstDate>(today);
   const [slot, setSlot] = useState<PhoneSlot | null>(null);
@@ -58,6 +56,28 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
    * candidate to fill this one list. Legacy mode is unchanged.
    */
   const serverMode = useServerCandidateListMode();
+  /**
+   * The legacy candidate list (`GET /api/candidates`, writes nothing), legacy mode only. M045 S14: under
+   * the Candidates area's shared key (`queryKeys.candidateList(prefix, null)`, stored as the API sends
+   * it), fresh for 30 seconds: an opening inside that window paints the held list and asks nothing,
+   * after it the held list stays while it is read again. Try again forgets it and reads it once more.
+   * The candidate picked is the form's own state: a list read again behind it never changes it.
+   */
+  const { app, prefix, reset } = usePageReads();
+  const candidatesKey = queryKeys.candidateList(prefix, null);
+  const candidatesRead = useQueryOn(app, {
+    queryKey: candidatesKey,
+    queryFn: async () => answered(await api.listCandidates()),
+    staleTime: FRESH.candidateList,
+    enabled: !serverMode,
+  });
+  // Kept through a switch of mode (the candidate chosen is carried from one picker to the other).
+  const candidates: Candidate[] | null = candidatesRead.status === 'success' ? candidatesRead.data : null;
+  const candidateError =
+    !serverMode && candidatesRead.status === 'error' && candidatesRead.fetchStatus !== 'fetching'
+      ? `The candidate list couldn't load. ${plainErrorText(candidatesRead.error.message)}`
+      : null;
+
   const [picked, setPicked] = useState<CandidatePickRow | null>(null);
   // The mode can change while the panel is open (the API switched back, a 404): the candidate chosen
   // stays chosen, carried from one picker to the other.
@@ -70,21 +90,6 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
       if (held) setPicked({ id: held.id, name: held.name, role_id: held.role_id, status_key: null });
     }
   }
-
-  // One candidate read per opening (the panel mounts when it opens), and one
-  // more for each Try again. Legacy mode only.
-  useEffect(() => {
-    if (serverMode) return undefined;
-    let live = true;
-    setCandidateError(null);
-    api
-      .listCandidates()
-      .then((rows) => { if (live) setCandidates(rows); })
-      .catch((error: ApiError) => {
-        if (live) setCandidateError(`The candidate list couldn't load. ${plainErrorText(error.message)}`);
-      });
-    return () => { live = false; };
-  }, [candidateRead, serverMode]);
 
   const selected: { id: string; name: string | null } | undefined = serverMode
     ? picked ?? undefined
@@ -125,7 +130,7 @@ export function PhoneBookingPanel({ onCreate, today, id, onClose }: PhoneBooking
               compact
               className="mt-1.5"
               message={candidateError}
-              onRetry={() => setCandidateRead((read) => read + 1)}
+              onRetry={() => reset(candidatesKey)}
             />
           ) : candidates === null ? (
             <p id={candidateHintId} role="status" className="mt-1.5 text-sm text-ink-tertiary">
