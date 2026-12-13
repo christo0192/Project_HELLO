@@ -2,8 +2,9 @@
  * lib/query/candidates.ts — the Candidates page through the data cache (M045 S14, design 4b-4d).
  *
  * Reads (every one checked in app/api/src):
- *   - `GET /api/candidates[?role_id]`   legacy whole list; unaudited, writes nothing: fresh 30 s, refetched
- *                                        on focus when stale, prefetched from the sidebar. Keyed by role.
+ *   - `GET /api/candidates[?role_id]`   legacy whole list; unaudited, writes nothing: fresh 30 s. Never
+ *                                        refetched on focus, never prefetched (it pages through the whole
+ *                                        table). Keyed by role.
  *   - `GET /api/candidates/ashby-jobs`  unaudited: fresh 5 minutes, no refetch on focus.
  *   - `GET /api/roles`                  candidate-roles.ts (the shared `roles` key).
  *   - `/api/candidates/page` and `/facets` (server mode): they may refresh the read model's rows while
@@ -41,7 +42,7 @@ export function candidateListQueryOptions(prefix: QueryPrefix, roleId: string | 
 /** The legacy list; `enabled` false makes no read (server mode), a held answer is still returned. */
 export function useCandidateListQuery(roleId: string | null, enabled: boolean, cache?: AppQueryClient) {
   const prefix = useQueryPrefix();
-  return useAppQuery<Candidate[] | null>({ ...candidateListQueryOptions(prefix, roleId), enabled, refetchOnWindowFocus: true }, cache);
+  return useAppQuery<Candidate[] | null>({ ...candidateListQueryOptions(prefix, roleId), enabled }, cache);
 }
 
 /** The Ashby jobs the Candidates filters list: exactly the API's answer (the page checks its shape). */

@@ -6,15 +6,17 @@
  * page shapes it. What each read may do, from app/api/src (route-registry.ts lists the audited and
  * write-on-read ones):
  *
- *   read                              writes on read   fresh for            refetch on focus
- *   GET /api/candidates               no               FRESH.candidateList  yes (design 4b)
- *   GET /api/candidates/summary       no               FRESH.dashboard      yes
- *   GET /api/dashboard/summary        yes (repair)     0                    no
- *   GET /api/notifications            no               FRESH.dashboard      yes
- *   GET /api/funnel/summary           no               FRESH.funnel         yes
- *   GET /api/roles                    no               FRESH.roles          no
- *   GET /api/candidates/ashby-jobs    no               FRESH.ashbyJobs      no
- *   GET /api/phone/calendar           yes (audit)      0                    no
+ *   read                              writes on read   fresh for
+ *   GET /api/candidates               no               FRESH.candidateList
+ *   GET /api/candidates/summary       no               FRESH.dashboard
+ *   GET /api/dashboard/summary        yes (repair)     0
+ *   GET /api/notifications            no               FRESH.dashboard
+ *   GET /api/funnel/summary           no               FRESH.funnel
+ *   GET /api/roles                    no               FRESH.roles
+ *   GET /api/candidates/ashby-jobs    no               FRESH.ashbyJobs
+ *   GET /api/phone/calendar           yes (audit)      0
+ *
+ * No read is made again on window focus or on reconnect: before the cache a tab switch asked nothing.
  *
  * A read that writes is read once per visit (a revisit paints the held answer while that one read
  * runs) and never prefetched. Nothing here polls. The server summary's options live in the page
@@ -38,7 +40,6 @@ export function candidateListQuery(prefix: QueryPrefix) {
     queryKey: queryKeys.candidateList(prefix, null),
     queryFn: async () => answered(await api.listCandidates()),
     staleTime: FRESH.candidateList,
-    refetchOnWindowFocus: true,
   });
 }
 
@@ -48,7 +49,6 @@ export function legacySummaryQuery(prefix: QueryPrefix) {
     queryKey: queryKeys.dashboardSummary(prefix, 'legacy'),
     queryFn: async () => answered(await api.getCandidatesSummary()),
     staleTime: FRESH.dashboard,
-    refetchOnWindowFocus: true,
   });
 }
 
@@ -58,11 +58,10 @@ export function dashboardIntentsQuery(prefix: QueryPrefix) {
     queryKey: queryKeys.dashboardIntents(prefix),
     queryFn: async () => answered(await api.listNotificationIntents()),
     staleTime: FRESH.dashboard,
-    refetchOnWindowFocus: true,
   });
 }
 
-/** `GET /api/phone/calendar`: AUDITED, so read on every visit, never prefetched or refetched on focus. */
+/** `GET /api/phone/calendar`: AUDITED, so read on every visit, never prefetched. */
 export function phoneCalendarQuery(prefix: QueryPrefix, window: { from: string; to: string }) {
   return queryOptions({
     queryKey: queryKeys.phoneCalendar(prefix, window.from, window.to),
@@ -109,6 +108,5 @@ export function funnelQuery(prefix: QueryPrefix, params: FunnelParams) {
     queryKey: queryKeys.funnel(prefix, funnelQueryString(params)),
     queryFn: async () => answered(await api.getScreeningFunnel(params)),
     staleTime: FRESH.funnel,
-    refetchOnWindowFocus: true,
   });
 }

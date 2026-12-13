@@ -5,7 +5,8 @@
  *     reads that write nothing (the list, the assessments summary, the work queue, the scoreboard and
  *     its roles and jobs), and reads the audited phone schedule exactly once.
  *   - In server mode the summary (read repair) is read once on every visit too, never on focus.
- *   - Neither read that writes is read on focus; the 60-second reads are, once they are older.
+ *   - No read is made again on focus, not even one older than its fresh window (pull request 580 review:
+ *     before the cache a tab switch asked nothing).
  *   - Refresh still forgets every answer and reads each again.
  *
  * Every name, email and id here is made up.
@@ -212,7 +213,7 @@ describe('on focus', () => {
     expect(getPhoneCalendar).toHaveBeenCalledTimes(1);
   });
 
-  it('reads the 60-second reads again once they are older, and not before', async () => {
+  it('reads nothing again, inside the fresh window or after it', async () => {
     renderDashboard();
     await screen.findByRole('link', { name: 'Candidates: 2' });
     await settle();
@@ -223,6 +224,8 @@ describe('on focus', () => {
     await settle();
     for (const read of READS_THAT_WRITE_NOTHING) expect(read).toHaveBeenCalledTimes(1);
 
+    // Changed with the review of pull request 580: this asserted a second read of the 60-second reads
+    // once older; no read refetches on focus any more.
     ageEverything(61_000);
     act(() => {
       focusManager.setFocused(false);
@@ -230,9 +233,8 @@ describe('on focus', () => {
     });
     await settle();
     for (const read of [listCandidates, getCandidatesSummary, listNotificationIntents, getScreeningFunnel]) {
-      expect(read).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(1);
     }
-    // The roles and jobs are fresh for five minutes and never read on focus.
     expect(listRoles).toHaveBeenCalledTimes(1);
     expect(listCandidateAshbyJobs).toHaveBeenCalledTimes(1);
     expect(getPhoneCalendar).toHaveBeenCalledTimes(1);

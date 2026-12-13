@@ -78,7 +78,7 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
   /**
    * M045 S14: the three reads go through the tab's data cache (lib/query/dashboard.ts): the roles and
    * the Ashby jobs list (5 minutes, shared with the other pages that read them, stored as the API sends
-   * them) and the summary for each window and filter (60 seconds, again on focus once older). None of
+   * them) and the summary for each window and filter (60 seconds; never read again on focus). None of
    * them writes when read. A revisit inside those windows asks nothing.
    */
   const { app, prefix, reset } = usePageReads();

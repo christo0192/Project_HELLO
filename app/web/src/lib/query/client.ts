@@ -11,7 +11,8 @@
  *     own error state and Retry.
  *   - `networkMode: 'always'`: a read runs even when the browser says it is offline, so it fails as
  *     today ("Could not reach the server") instead of waiting silently.
- *   - No refetch on focus or reconnect unless a hook opts in (design 4b's table).
+ *   - No refetch on focus or on reconnect, for any read: before the cache a tab switch asked nothing
+ *     (guarded by no-focus-refetch.test.ts).
  *   - A 401 is handled by the existing sign-out path (api-client.ts dispatches `auth:unauthorized`; the
  *     provider's sign-out cancels and clears the cache first). A 403 on a read removes that key (design
  *     4d), so a refused read never leaves stale data for the next visit. A key a mounted page still

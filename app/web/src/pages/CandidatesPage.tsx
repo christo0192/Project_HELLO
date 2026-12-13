@@ -622,7 +622,7 @@ export function CandidatesPage() {
   // refused): once it is held for this role it is reused between them, as the legacy page reuses it
   // between filter changes, and reloaded on what reloads it there (a role change, Retry, an upload, a
   // failed read). Outside a server session this is exactly the legacy effect.
-  // M045 S14: one cached read per role (fresh 30 s, refetched on focus when stale): a role held from
+  // M045 S14: one cached read per role (fresh 30 s, never read again on focus): a role held from
   // before shows at once; another role opens on the loading state as before. Off in server mode, where
   // a list held for this role is still returned (as the held list was).
   // In a server session the legacy list serves only some views (a rubric view, a query the server

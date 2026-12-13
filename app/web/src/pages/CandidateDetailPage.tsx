@@ -1604,7 +1604,7 @@ function PhoneCycleCard({
 
 function NotesSection({ candidateId }: { candidateId: string }) {
   const headingId = useId();
-  // M045 S14: through the cache (fresh 15 s, refetched on focus when stale). The typed note is the input's
+  // M045 S14: through the cache (fresh 15 s, never read again on focus). The typed note is the input's
   // own state: no refresh of the list ever touches it.
   const queryPrefix = useQueryPrefix();
   const appQueryClient = useAppQueryClient();
@@ -1694,7 +1694,7 @@ function AppealsSection({
   sessions: CandidateDetail["sessions"];
 }) {
   const headingId = useId();
-  // M045 S14: through the cache (fresh 15 s, refetched on focus when stale). A failed read is shown when no
+  // M045 S14: through the cache (fresh 15 s, never read again on focus). A failed read is shown when no
   // list is held; a failed refresh behind a held list keeps it.
   const appealsQuery = useCandidateAppealsQuery(candidateId);
   const appeals = appealsQuery.data ? (appealsQuery.data.appeals ?? null) : null;

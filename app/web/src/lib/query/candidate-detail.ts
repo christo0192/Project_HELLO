@@ -2,11 +2,13 @@
  * lib/query/candidate-detail.ts — a candidate's page through the data cache (M045 S14, design 4b-4e).
  *
  * Reads (every one checked in app/api/src):
- *   - `GET /api/candidates/:id`                 unaudited: fresh 15 s, refetched on focus when stale,
- *                                                prefetched from a Candidates row (design 4c).
- *   - `GET /api/candidates/:id/ashby-workflow`  unaudited: fresh 15 s, refetched on focus when stale.
- *   - `GET /api/notes?candidate_id`             unaudited: fresh 15 s, refetched on focus when stale.
- *   - `GET /api/appeals?candidate_id`           unaudited: fresh 15 s, refetched on focus when stale.
+ *   - `GET /api/candidates/:id`                 unaudited: fresh 15 s, prefetched from a Candidates row
+ *                                                (design 4c).
+ *   - `GET /api/candidates/:id/ashby-workflow`  unaudited: fresh 15 s.
+ *   - `GET /api/notes?candidate_id`             unaudited: fresh 15 s.
+ *   - `GET /api/appeals?candidate_id`           unaudited: fresh 15 s.
+ *   None is read again on window focus or on reconnect (as before the cache, a tab switch asks nothing);
+ *   a revisit paints the held answer and reads again when it is stale.
  *   - `GET /api/candidates/:id/phone-cycles`    AUDITED (a `resource.read` row per read): fresh 0, so it
  *                                                is read on every visit as today (one audit row per real
  *                                                view), shown from the cache while it reads; never on
@@ -44,7 +46,6 @@ export function useCandidateDetailQuery(candidateId: string | undefined, cache?:
     {
       ...candidateQueryOptions(prefix, candidateId ?? ''),
       enabled: Boolean(candidateId),
-      refetchOnWindowFocus: true,
     },
     cache,
   );
@@ -62,7 +63,6 @@ export function useCandidateAshbyWorkflowQuery(candidateId: string | undefined) 
       typeof api.getCandidateAshbyWorkflow === 'function' ? ((await api.getCandidateAshbyWorkflow(candidateId ?? '')) ?? null) : null,
     staleTime: FRESH.candidate,
     enabled: Boolean(candidateId),
-    refetchOnWindowFocus: true,
   });
 }
 
@@ -74,7 +74,6 @@ export function useCandidateNotesQuery(candidateId: string, cache?: AppQueryClie
       queryKey: queryKeys.candidateSub(prefix, candidateId, 'notes'),
       queryFn: async () => (await api.listNotes(candidateId)) ?? null,
       staleTime: FRESH.candidate,
-      refetchOnWindowFocus: true,
     },
     cache,
   );
@@ -87,7 +86,6 @@ export function useCandidateAppealsQuery(candidateId: string) {
     queryKey: queryKeys.candidateSub(prefix, candidateId, 'appeals'),
     queryFn: async () => (await api.listAppeals(candidateId)) ?? null,
     staleTime: FRESH.candidate,
-    refetchOnWindowFocus: true,
   });
 }
 
