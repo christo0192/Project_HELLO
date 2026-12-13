@@ -361,6 +361,9 @@ export function AuthProvider({
           roleUserIdRef.current = answer.me.userId || sessionUserId;
           return;
         case 'denied':
+          // M045 S14: no answer held under this person's prefix may reappear if they are let in
+          // again within the cache's memory window.
+          if (queryClient) dropQueryCache(queryClient);
           setRole(null);
           setPrincipal(null);
           setMe(null);
@@ -375,7 +378,7 @@ export function AuthProvider({
           return;
       }
     },
-    [setPrincipal, setMe],
+    [setPrincipal, setMe, queryClient],
   );
 
   const refreshRole = useCallback(async (): Promise<void> => {
@@ -423,7 +426,9 @@ export function AuthProvider({
         return;
       case 'denied':
         // An explicit denial (allowlist entry revoked or deactivated, or shared
-        // access switched off → 403) fails closed exactly as the gated path does.
+        // access switched off → 403) fails closed exactly as the gated path does,
+        // and drops the data cache (M045 S14) as it does.
+        if (queryClient) dropQueryCache(queryClient);
         setRole(null);
         setPrincipal(null);
         setMe(null);
@@ -434,7 +439,7 @@ export function AuthProvider({
         // enforces every call.
         return;
     }
-  }, [setPrincipal, setMe]);
+  }, [setPrincipal, setMe, queryClient]);
 
   /* ── Refresh session, AAL, and authoritative role ──────────────── */
   const refreshSession = useCallback(async () => {

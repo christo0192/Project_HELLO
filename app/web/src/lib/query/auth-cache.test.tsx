@@ -1,7 +1,9 @@
 /**
  * M045 S14 (design 4f, 4d): the sign-in provider owns the data cache's life. It is cancelled and cleared
  * BEFORE the Supabase sign-out, cleared when the session's user is not the one it was filled for, and a
- * 401 from the API (the existing `auth:unauthorized` path) clears it through the same sign-out.
+ * 401 from the API (the existing `auth:unauthorized` path) clears it through the same sign-out. A sign-in
+ * check that ends in "denied" (401 or 403 from GET /api/me) drops it too, so nothing held under the old
+ * prefix can reappear if the person is let in again within the 10-minute memory window.
  */
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -138,6 +140,52 @@ describe('the data cache and the sign-in', () => {
     });
     expect(client.getQueryData(KEY)).toBeUndefined();
     await waitFor(() => expect(mockAuth.signOut).toHaveBeenCalled());
+  });
+
+  it('is dropped when a quiet re-check says the person is no longer allowed (403)', async () => {
+    setup('user-1');
+    await renderSignedIn('user-1');
+    const base = getMe.mock.calls.length;
+    client.setQueryData(KEY, { name: 'Someone' });
+    // A transport failure keeps what was resolved, and the cache with it.
+    getMe.mockRejectedValueOnce(Object.assign(new Error('offline'), { status: 503 }));
+    await act(async () => {
+      mockAuth.authCallback?.('TOKEN_REFRESHED', sessionFor('user-1'));
+    });
+    await waitFor(() => expect(getMe.mock.calls.length).toBe(base + 1));
+    expect(client.getQueryData(KEY)).toEqual({ name: 'Someone' });
+    // The allowlist entry was revoked: denied, and the cache is dropped.
+    getMe.mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));
+    await act(async () => {
+      mockAuth.authCallback?.('TOKEN_REFRESHED', sessionFor('user-1'));
+    });
+    await waitFor(() => expect(client.getQueryData(KEY)).toBeUndefined());
+  });
+
+  it('is dropped when a gated check ends denied, so a later allowed check finds nothing held', async () => {
+    setup('user-1');
+    await renderSignedIn('user-1');
+    const base = getMe.mock.calls.length;
+    // Denied by a quiet re-check first, so the next SIGNED_IN for this user takes the gated path.
+    getMe.mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));
+    await act(async () => {
+      mockAuth.authCallback?.('TOKEN_REFRESHED', sessionFor('user-1'));
+    });
+    await waitFor(() => expect(getMe.mock.calls.length).toBe(base + 1));
+    // An answer held under the old prefix (as a page still mounted could have put back).
+    client.setQueryData(KEY, { name: 'Someone' });
+    getMe.mockRejectedValueOnce(Object.assign(new Error('unauthorized'), { status: 401 }));
+    await act(async () => {
+      mockAuth.authCallback?.('SIGNED_IN', sessionFor('user-1'));
+    });
+    await waitFor(() => expect(getMe.mock.calls.length).toBe(base + 2));
+    await waitFor(() => expect(client.getQueryData(KEY)).toBeUndefined());
+    // Let in again inside the memory window: nothing of before is there to paint.
+    await act(async () => {
+      mockAuth.authCallback?.('SIGNED_IN', sessionFor('user-1'));
+    });
+    await waitFor(() => expect(getMe.mock.calls.length).toBe(base + 3));
+    expect(client.getQueryData(KEY)).toBeUndefined();
   });
 
   it('provides the client to the pages below it', async () => {
