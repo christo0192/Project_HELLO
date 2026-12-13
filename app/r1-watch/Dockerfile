@@ -82,5 +82,8 @@ COPY --from=voice-export /opt/voice/ /app/models/
 COPY r1_watch /app/r1_watch
 
 USER 1000:1000
+# Fails the build when the runtime user cannot read a model file (they are copied from stages that
+# run as root; an owner-only file would only show up as every engine failing at start).
+RUN python -c "import os, sys; d = '/app/models'; bad = sorted(f for f in os.listdir(d) if not os.access(os.path.join(d, f), os.R_OK)); sys.exit('model files the runtime user cannot read: ' + ', '.join(bad)) if bad or not os.listdir(d) else None"
 EXPOSE 8080
 CMD ["python", "-m", "r1_watch"]

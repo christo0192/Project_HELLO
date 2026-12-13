@@ -24,6 +24,11 @@ from typing import Any
 
 LOCK = Path(__file__).resolve().parents[1] / "models.json"
 SLACK_BYTES = 1024 * 1024
+# ``tempfile.mkstemp`` creates the download as owner-only (0600) and ``replace`` keeps that mode.
+# The image build runs this as root and the watcher runs as uid 1000, so an owner-only model file
+# is "permission denied" for every engine at start (first deploy, 2026-12-13). Model files are
+# public downloads: world-readable, owner-writable.
+MODEL_FILE_MODE = 0o644
 
 
 class _HttpsOnly(urllib.request.HTTPRedirectHandler):
@@ -54,6 +59,7 @@ def fetch_entry(entry: dict[str, Any], dest: Path, opener: urllib.request.Opener
     target = dest / entry["file"]
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and sha256_of(target) == entry["sha256"]:
+        os.chmod(target, MODEL_FILE_MODE)
         print(f"ok (cached) {entry['file']}")
         return True
     if not entry["url"].startswith("https://"):
@@ -77,6 +83,7 @@ def fetch_entry(entry: dict[str, Any], dest: Path, opener: urllib.request.Opener
         if digest != entry["sha256"] or tmp.stat().st_size != entry["bytes"]:
             print(f"checksum mismatch for {entry['file']}", file=sys.stderr)
             return False
+        os.chmod(tmp, MODEL_FILE_MODE)
         tmp.replace(target)
         print(f"ok {entry['file']}")
         return True

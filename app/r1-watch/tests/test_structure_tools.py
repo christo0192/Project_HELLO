@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
+import importlib.util
 import json
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -97,6 +101,64 @@ def test_runtime_image_has_no_pytorch() -> None:
     docker = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     runtime_stage = docker.split("AS runtime", 1)[1]
     assert "requirements-export" not in runtime_stage and "COPY --from=voice-export /opt/voice/ /app/models/" in runtime_stage
+
+
+def _fetch_models_tool():  # type: ignore[no-untyped-def]
+    spec = importlib.util.spec_from_file_location("r1_watch_fetch_models", ROOT / "tools" / "fetch_models.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _OneFileOpener:
+    """Stands in for the https opener: serves ``body`` once, in two reads."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def open(self, url: str, timeout: float = 0) -> _OneFileOpener:  # noqa: ARG002
+        self._left = [self._body[:3], self._body[3:], b""]
+        return self
+
+    def read(self, size: int) -> bytes:  # noqa: ARG002
+        return self._left.pop(0)
+
+    def __enter__(self) -> _OneFileOpener:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+def test_fetched_model_files_are_readable_by_the_runtime_user(tmp_path: Path) -> None:
+    # The image build fetches as root and the watcher runs as uid 1000. ``mkstemp`` creates the
+    # download owner-only, and an owner-only model file is "permission denied" for every engine at
+    # start (first deploy, 2026-12-13: /v1/ready never true). Fresh and cached files both end 0644.
+    tool = _fetch_models_tool()
+    body = b"model bytes for the mode test"
+    entry = {"file": "m.onnx", "url": "https://example.invalid/m.onnx", "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)}
+    assert tool.fetch_entry(entry, tmp_path, opener=_OneFileOpener(body)) is True
+    target = tmp_path / "m.onnx"
+    assert target.read_bytes() == body
+    assert [p.name for p in tmp_path.iterdir()] == ["m.onnx"]  # no partial file left behind
+    if os.name == "posix":
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
+        os.chmod(target, 0o600)  # a file fetched by an older build, found in a cache
+    assert tool.fetch_entry(entry, tmp_path, opener=_OneFileOpener(b"never read")) is True
+    assert target.read_bytes() == body
+    if os.name == "posix":
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def test_the_image_build_fails_when_the_runtime_user_cannot_read_a_model() -> None:
+    docker = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runtime_stage = docker.split("AS runtime", 1)[1]
+    after_user = runtime_stage.split("USER 1000:1000", 1)[1]
+    check = next(line for line in after_user.splitlines() if line.startswith("RUN python -c"))
+    assert "/app/models" in check and "os.R_OK" in check and "sys.exit(" in check
+    # After the last COPY into the image, so nothing copied later escapes the check.
+    assert "COPY " not in after_user
 
 
 REQUIREMENT_FILES = ("requirements.txt", "requirements-test.txt", "requirements-export.txt", "requirements-export-torch.txt")
