@@ -19,4 +19,5 @@ export {
 } from './route-registry';
 export type { PrefetchContext, PrefetchableRead, RoutePrefetch } from './route-registry';
 
-import.meta.glob('./routes/*.ts', { eager: true });
+// Test files beside them are never loaded into the app.
+import.meta.glob(['./routes/*.ts', '!./routes/*.test.ts'], { eager: true });

@@ -17,7 +17,7 @@ import {
   runBoundedPrefetch,
   usePrefetchIntent,
 } from './intent';
-import { NEVER_PREFETCH_READS, PREFETCHABLE_READS, prefetchRoute, registerRoutePrefetch, routePrefetchFor } from './route-registry';
+import { AUDITED_READS, NEVER_PREFETCH_READS, PREFETCHABLE_READS, prefetchRoute, registerRoutePrefetch, routePrefetchFor } from './route-registry';
 import { createAppQueryClient } from './client';
 import { queryPrefix } from './keys';
 
@@ -122,6 +122,17 @@ describe('the registry', () => {
     for (const audited of NEVER_PREFETCH_READS) expect(PREFETCHABLE_READS as readonly string[]).not.toContain(audited);
   });
 
+  it('runs a chunk-only entry (no data, no reads), signed in or not', async () => {
+    const chunk = vi.fn().mockResolvedValue({});
+    registerRoutePrefetch('/test-chunk-only', { chunk });
+    const client = createAppQueryClient();
+    const prefix = queryPrefix('u1', 'viewer');
+    expect(prefetchRoute('/test-chunk-only', { client, prefix, me: null }, DESKTOP)).toBe(true);
+    await Promise.resolve();
+    expect(chunk).toHaveBeenCalledTimes(1);
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+  });
+
   it('runs a route’s chunk and data once, inside the guard, only for a signed-in answer', async () => {
     const chunk = vi.fn().mockResolvedValue({});
     const data = vi.fn().mockResolvedValue(undefined);
@@ -184,6 +195,20 @@ describe('every prefetchable read writes nothing when read (design 3m)', () => {
     expect(cycles).toMatch(/recordAudit\s*\(/);
     const calendar = handlerSource('phone.ts', /'\/calendar',/);
     expect(calendar).toMatch(/recordAudit\s*\(/);
+  });
+
+  it.each([
+    ['GET /api/candidates/:id/phone-cycles', 'candidates.ts', /'\/:id\/phone-cycles',/],
+    ['GET /api/phone/calendar', 'phone.ts', /'\/calendar',/],
+    ['GET /api/interview-rounds/:id/integrity', 'r1-integrity-staff.ts', /router\.get\('\/interview-rounds\/:id\/integrity',/],
+    ['GET /api/integrations/ashby/mission-control/mappings', 'ashby-mission-control.ts', /router\.get\('\/mappings',/],
+    ['GET /api/integrations/ashby/mission-control/workflows', 'ashby-mission-control.ts', /router\.get\('\/workflows',/],
+    ['GET /api/integrations/ashby/mission-control/jobs', 'ashby-mission-control.ts', /router\.get\('\/jobs',/],
+    ['GET /api/integrations/ashby/mission-control/stage-catalog', 'ashby-mission-control.ts', /router\.get\('\/stage-catalog',/],
+  ] as const)('%s is listed as audited, and its handler does audit the read', (read, file, registration) => {
+    expect(AUDITED_READS as readonly string[]).toContain(read);
+    expect(PREFETCHABLE_READS as readonly string[]).not.toContain(read);
+    expect(handlerSource(file, registration)).toMatch(/recordAudit\s*\(/);
   });
 
   it('the server list reads are refused because they may refresh rows while answering', () => {
