@@ -54,8 +54,11 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, ApiError } from '../api';
+import { api } from '../api';
 import { useAuthRole } from '../lib/auth';
+import { answered, usePageReads, useQueryOn } from '../lib/query/page-reads';
+import { FRESH, queryKeys } from '../lib/query/keys';
+import { invalidateAfterPhoneWrite } from '../lib/query/phone-calendar';
 import type {
   PhoneAppointmentCancelInput,
   PhoneCandidateAppointmentCreateInput,
@@ -186,32 +189,12 @@ function otherAgentsHint(
 export function PhoneCalendarPage() {
   // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8).
   const role = useAuthRole();
+  const canRead = role === 'admin' || role === 'interviewer';
+  const canWrite = role === 'admin';
 
-  const [data, setData] = useState<PhoneCalendarResponse | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
-
-  const [refreshing, setRefreshing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
-  const [rolesState, setRolesState] = useState<RolesState>({ status: 'loading' });
-  /** Bumped by the Agent picker's Try again. */
-  const [rolesAttempt, setRolesAttempt] = useState(0);
   const [bookingOpen, setBookingOpen] = useState(false);
-  /**
-   * Whether phone screening was ON at the last calendar read that answered.
-   * `null` until one has.
-   *
-   * Booking is offered only when this is `true`. The flag is deployment-wide,
-   * not per week, so it is kept across a week change (where `data` is blanked
-   * while the next week loads) rather than making "Book a screening" blink
-   * out and back, and closing a half-filled form, on every "Next week". A read
-   * that FAILS leaves it as it was: the failure says nothing about the flag,
-   * and the booking POST stays authoritative either way. A read that says
-   * `enabled: false` withdraws booking at once, because every POST would come
-   * back 503 `phone_screening_disabled` while the banner says so.
-   */
-  const [screeningOn, setScreeningOn] = useState<boolean | null>(null);
 
   /** The header's "Book a screening" button: focus returns here on close. */
   const bookButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -229,9 +212,6 @@ export function PhoneCalendarPage() {
    */
   const liveRegionRef = useRef<HTMLDivElement | null>(null);
 
-  /** The week the currently-held `data` belongs to. */
-  const loadedWeekRef = useRef<string | null>(null);
-
   const [searchParams, setSearchParams] = useSearchParams();
   const narrow = useNarrowViewport();
 
@@ -242,6 +222,87 @@ export function PhoneCalendarPage() {
 
   const parsedFilters = parsePhoneCalendarFilters(searchParams, today);
   const { weekStart } = parsedFilters;
+
+  /**
+   * M045 S14: both reads go through the tab's data cache. Neither is made for a viewer (`enabled`).
+   *
+   * The Agent picker's names (`GET /api/roles`, writes nothing): the shared Roles key, stored as the
+   * API sends it, fresh for 5 minutes, so a revisit asks nothing. Issued alongside the calendar read
+   * (both start on the commit that first makes `canRead` true), and never allowed to break the page: a
+   * failure only swaps the picker for a line and a Retry.
+   */
+  const { app, prefix, reset, refetch } = usePageReads();
+  const rolesKey = queryKeys.roles(prefix);
+  const rolesRead = useQueryOn(app, {
+    queryKey: rolesKey,
+    queryFn: async () => answered(await api.listRoles()),
+    staleTime: FRESH.roles,
+    enabled: canRead,
+  });
+  const rolesFailed = rolesRead.status === 'error' && rolesRead.fetchStatus !== 'fetching';
+  const rolesState = useMemo<RolesState>(
+    () =>
+      rolesRead.status === 'success'
+        ? { status: 'ready', roles: Array.isArray(rolesRead.data) ? rolesRead.data : [] }
+        : rolesFailed
+          ? { status: 'failed' }
+          : { status: 'loading' },
+    [rolesRead.status, rolesRead.data, rolesFailed],
+  );
+
+  /**
+   * ONE READ PER WEEK (`GET /api/phone/calendar`). It writes an audit row when read, so it is read on
+   * every visit and for every week shown (`FRESH.audited`), never on focus and never by a prefetch. A
+   * week already read in this tab paints its held rows at once while that read runs; a week not read
+   * yet shows the loading state, as before. See `api.getPhoneCalendar` on the abort signal: the cache
+   * passes it, and drops any answer that no longer belongs to the week on screen.
+   */
+  const calendarWindow = useMemo(
+    () => ({ from: istDayStartUtcIso(weekStart), to: istDayStartUtcIso(addIstDays(weekStart, 7)) }),
+    [weekStart],
+  );
+  const calendarKey = queryKeys.phoneCalendar(prefix, calendarWindow.from, calendarWindow.to);
+  const calendarRead = useQueryOn(app, {
+    queryKey: calendarKey,
+    queryFn: ({ signal }) => api.getPhoneCalendar(calendarWindow.from, calendarWindow.to, signal),
+    staleTime: FRESH.audited,
+    enabled: canRead,
+  });
+  // A read running again clears the failure at once, as before.
+  const calendarFailure =
+    calendarRead.status === 'error' && calendarRead.fetchStatus !== 'fetching' ? calendarRead.error : null;
+  const loadError = calendarFailure ? phoneErrorMessage(calendarFailure) : null;
+  const data: PhoneCalendarResponse | null = calendarRead.data ?? null;
+
+  /**
+   * "Refreshing…": a re-read of the SAME week (after a mutation, or its Refresh) keeps the current rows
+   * on screen while it runs, for two reasons: it does not destroy the control the operator just
+   * activated and drop keyboard focus to the document body, and it does not mount a second
+   * `role="status"` (the shared loading state is itself a live region, and two of them talk over each
+   * other). Only those re-reads say so; a revisit's read behind held rows is quiet.
+   */
+  const [refreshingWeek, setRefreshingWeek] = useState<string | null>(null);
+  const refreshing = refreshingWeek === weekStart && calendarRead.isFetching;
+
+  /**
+   * Whether phone screening was ON at the last calendar read that answered.
+   * `null` until one has.
+   *
+   * Booking is offered only when this is `true`. The flag is deployment-wide,
+   * not per week, so it is kept across a week change (where no rows are held
+   * while the next week loads) rather than making "Book a screening" blink
+   * out and back, and closing a half-filled form, on every "Next week". A read
+   * that FAILS leaves it as it was: the failure says nothing about the flag,
+   * and the booking POST stays authoritative either way. A read that says
+   * `enabled: false` withdraws booking at once, because every POST would come
+   * back 503 `phone_screening_disabled` while the banner says so.
+   */
+  const answeredScreeningOn = calendarRead.data?.enabled;
+  const [lastScreeningOn, setLastScreeningOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (answeredScreeningOn !== undefined) setLastScreeningOn(answeredScreeningOn);
+  }, [answeredScreeningOn]);
+  const screeningOn = answeredScreeningOn ?? lastScreeningOn;
 
   const agentOptions = useMemo(
     () => (rolesState.status === 'ready' ? phoneAgentOptions(rolesState.roles) : []),
@@ -273,84 +334,14 @@ export function PhoneCalendarPage() {
    */
   const view = searchParams.has('view') ? filters.view : narrow ? 'queue' : 'week';
 
-  const canRead = role === 'admin' || role === 'interviewer';
-  const canWrite = role === 'admin';
+  const retryRoles = useCallback(() => reset(rolesKey), [reset, rolesKey]);
 
-  const retryRoles = useCallback(() => {
-    setRolesState({ status: 'loading' });
-    setRolesAttempt((n) => n + 1);
-  }, []);
-
-  // The Agent picker's names. Issued alongside the calendar read (both effects
-  // run on the commit that first makes `canRead` true), never by a viewer, and
-  // never allowed to break the page: a failure only swaps the picker for a line
-  // and a Retry.
-  useEffect(() => {
-    if (!canRead) return;
-    let live = true;
-    api
-      .listRoles()
-      .then((roles) => {
-        if (live) setRolesState({ status: 'ready', roles: Array.isArray(roles) ? roles : [] });
-      })
-      .catch(() => {
-        if (live) setRolesState({ status: 'failed' });
-      });
-    return () => {
-      live = false;
-    };
-  }, [canRead, rolesAttempt]);
-
-  useEffect(() => {
-    // A viewer never asks the phone API anything.
-    if (!canRead) return;
-
-    // See `api.getPhoneCalendar`: an abort is indistinguishable from a
-    // network failure by its error, so this latch — not the signal — decides
-    // whether a settled promise still belongs to the current week.
-    let live = true;
-    const controller = new AbortController();
-
-    // Blank the view ONLY when moving to a different week, where the held
-    // rows genuinely no longer describe what is being shown. A re-read of the
-    // SAME week (after a mutation) keeps the current rows on screen while it
-    // runs, for two reasons: it does not destroy the control the operator
-    // just activated and drop keyboard focus to the document body, and it
-    // does not mount a second `role="status"` — the shared loading state is
-    // itself a live region, and two of them talk over each other.
-    const weekChanged = loadedWeekRef.current !== weekStart;
-    if (weekChanged) {
-      setData(null);
-      loadedWeekRef.current = weekStart;
-    } else {
-      setRefreshing(true);
-    }
-    setLoadError(null);
-
-    const from = istDayStartUtcIso(weekStart);
-    const to = istDayStartUtcIso(addIstDays(weekStart, 7));
-    api
-      .getPhoneCalendar(from, to, controller.signal)
-      .then((res) => {
-        if (!live) return;
-        setData(res);
-        setScreeningOn(res.enabled);
-        setRefreshing(false);
-      })
-      .catch((e: ApiError) => {
-        if (!live) return;
-        setLoadError(phoneErrorMessage(e));
-        setRefreshing(false);
-      });
-    return () => {
-      live = false;
-      controller.abort();
-    };
-  }, [canRead, weekStart, reloadToken]);
-
+  /** Read the week on screen again, its rows kept on screen meanwhile ("Refreshing…"). */
   const reload = useCallback(() => {
-    setReloadToken((n) => n + 1);
-  }, []);
+    const week = weekStart;
+    setRefreshingWeek(week);
+    void refetch(calendarKey).finally(() => setRefreshingWeek((current) => (current === week ? null : current)));
+  }, [refetch, calendarKey, weekStart]);
 
   const applyFilters = useCallback(
     (next: Parameters<typeof buildPhoneCalendarSearch>[0]) => {
@@ -429,16 +420,24 @@ export function PhoneCalendarPage() {
    * than from the row that just lost a race.
    */
   const runMutation = useCallback(
-    async (action: () => Promise<string>): Promise<boolean> => {
+    async (action: () => Promise<string>, candidateId: string | null): Promise<boolean> => {
       setMessage(null);
       let ok = false;
       try {
         const text = await action();
+        // M045 S14: what the write changed is marked stale in the cache (every calendar week, the
+        // candidate, the Candidates lists and the Dashboard), read again by whichever page shows it
+        // next; the week on screen is read again now, as before.
+        invalidateAfterPhoneWrite(app.client, prefix, candidateId);
         reload();
         setMessage({ text, tone: 'ok' });
         ok = true;
       } catch (e) {
-        if (phoneErrorRequiresRefresh(e)) reload();
+        if (phoneErrorRequiresRefresh(e)) {
+          // The view can no longer be trusted, and the write may have gone through.
+          invalidateAfterPhoneWrite(app.client, prefix, candidateId);
+          reload();
+        }
         setMessage({ text: phoneErrorMessage(e), tone: 'error' });
       }
       // Move focus to the outcome. The control that was activated may have
@@ -450,7 +449,13 @@ export function PhoneCalendarPage() {
       liveRegionRef.current?.focus();
       return ok;
     },
-    [reload],
+    [reload, app, prefix],
+  );
+
+  /** The candidate an appointment on screen belongs to, so their cached record is marked stale too. */
+  const candidateOf = useCallback(
+    (appointmentId: string) => appointments.find((appt) => appt.id === appointmentId)?.candidate?.id ?? null,
+    [appointments],
   );
 
   const handleCreate = useCallback(
@@ -460,7 +465,7 @@ export function PhoneCalendarPage() {
         return res.prereqs_pending
           ? 'Appointment booked, but this cycle’s prerequisites are not met, so nothing will dial at that time until they are.'
           : 'Appointment booked.';
-      }),
+      }, candidateId),
     [runMutation],
   );
 
@@ -471,8 +476,8 @@ export function PhoneCalendarPage() {
         return res.prereqs_pending
           ? 'Appointment moved, but this engagement’s prerequisites are not met, so nothing will dial at the new time until they are.'
           : 'Appointment moved. The previous slot has been superseded.';
-      }),
-    [runMutation],
+      }, candidateOf(id)),
+    [runMutation, candidateOf],
   );
 
   const handleCancel = useCallback(
@@ -482,8 +487,8 @@ export function PhoneCalendarPage() {
         return res.already_cancelled
           ? 'This appointment was already cancelled; nothing changed.'
           : 'Appointment cancelled.';
-      }),
-    [runMutation],
+      }, candidateOf(id)),
+    [runMutation, candidateOf],
   );
 
   // ── Gates before any phone data is requested or rendered ────────────
