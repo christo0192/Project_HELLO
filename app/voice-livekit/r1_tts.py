@@ -268,13 +268,13 @@ PROVIDER_INWORLD = "inworld"
 # is always passed.  ``inworld-tts-2-flash`` ignores steering and is not used.
 INWORLD_MODEL = "inworld-tts-2"
 
-# >>> Inworld voice ids: the ONE place they live.  The owner named Sarah, Zoe and Zadia
-# (2026-12-13).  They are NOT yet checked against the account: before the switch goes on, run
-# ``tools/r1_inworld_smoke.py --list-voices`` and correct them here if the live ids differ.  A new
-# id is a code change on purpose: a wrong id is dead air on every line.
+# >>> Inworld voice ids: the ONE place they live.  The owner named these three voices
+# (2026-12-13); the ids are as the account's English voice list returned them that day
+# (``tools/r1_inworld_smoke.py --list-voices``; all three are tagged american).  A new id is a
+# code change on purpose: a wrong id is dead air on every line, so list the voices again first.
 INWORLD_INTERVIEWER_VOICE = "Sarah"
 INWORLD_LEARNER_VOICE = "Zoe"
-INWORLD_SPEAKERS = frozenset({"Sarah", "Zoe", "Zadia"})
+INWORLD_SPEAKERS = frozenset({"Sarah", "Zoe", "Zadie"})
 # <<< end of the Inworld voice ids.
 
 INWORLD_DEFAULT_SPEAKERS: Mapping[str, str] = {

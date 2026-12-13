@@ -1180,7 +1180,7 @@ class TestInworldLineCache(unittest.IsolatedAsyncioTestCase):
             styled_cache = self.cache(self.inworld())
         with mock.patch.dict(os.environ, {"R1_INWORLD_DELIVERY_MODE": "CREATIVE"}):
             moded_cache = self.cache(self.inworld())
-        with mock.patch.dict(os.environ, {"R1_TTS_INTERVIEWER_VOICE": "Zadia"}):
+        with mock.patch.dict(os.environ, {"R1_TTS_INTERVIEWER_VOICE": "Zadie"}):
             voiced_cache = self.cache(self.inworld())
         line = "Thank you. Let us begin."
         keys = [cache.key(line, "interviewer") for cache in

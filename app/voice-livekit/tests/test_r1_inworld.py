@@ -357,8 +357,8 @@ class TestPhoneLaneIsUntouched(EnvCase):
         baseline = builds()
         os.environ.update({
             "R1_TTS_PROFILE": "inworld",
-            "R1_TTS_INTERVIEWER_VOICE": "Zadia",
-            "R1_TTS_LEARNER_VOICE": "Zadia",
+            "R1_TTS_INTERVIEWER_VOICE": "Zadie",
+            "R1_TTS_LEARNER_VOICE": "Zadie",
             "R1_INWORLD_INTERVIEWER_STYLE": "speak slowly",
             "R1_INWORLD_DELIVERY_MODE": "CREATIVE",
             "INWORLD_API_KEY": "test-key-not-real",
@@ -588,8 +588,8 @@ class TestBuildDispatchAndFallback(_SdkCase):
 
         os.environ.pop("INWORLD_API_KEY")
         # Inworld overrides would be refused under v3duo; the fallback must not re-read them.
-        os.environ["R1_TTS_INTERVIEWER_VOICE"] = "Zadia"
-        os.environ["R1_TTS_LEARNER_VOICE"] = "Zadia"
+        os.environ["R1_TTS_INTERVIEWER_VOICE"] = "Zadie"
+        os.environ["R1_TTS_LEARNER_VOICE"] = "Zadie"
         seen: list = []
         self.tts = r1_sarvam.build_r1_tts(r1_tts.r1_voice_set(), on_fallback=seen.append)
         self.assertEqual([type(exc) for exc in seen], [ValueError])
@@ -907,9 +907,9 @@ class TestSmokeToolPure(unittest.TestCase):
             self.assertEqual(self.smoke.main(["--out", "unused"]), 2)
 
     def test_arguments(self) -> None:
-        args = self.smoke.parse_args(["--out", "x", "--voices", "Sarah, Zadia,", "--tokenizer",
+        args = self.smoke.parse_args(["--out", "x", "--voices", "Sarah, Zadie,", "--tokenizer",
                                       "basic"])
-        self.assertEqual(args.voice_ids, ["Sarah", "Zadia"])
+        self.assertEqual(args.voice_ids, ["Sarah", "Zadie"])
         self.assertEqual(args.tokenizer, "basic")
         self.assertTrue(self.smoke.parse_args(["--list-voices"]).list_voices)
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
@@ -986,12 +986,12 @@ class TestSmokeToolOffline(_SdkCase):
                 mock.patch.object(r1_inworld, "build_line_tts",
                                   lambda settings, http_session=None: FakeLineTts()), \
                 mock.patch("builtins.print"):
-            args = smoke.parse_args(["--out", folder, "--voices", "Zadia", "--tokenizer", "basic"])
+            args = smoke.parse_args(["--out", folder, "--voices", "Zadie", "--tokenizer", "basic"])
             code = await smoke.run(args)
             written = sorted(path.name for path in Path(folder).iterdir())
         self.assertEqual(code, 0)
         self.assertIn("session_learner_bracket_stream.wav", written)
-        self.assertIn("audition_Zadia_interviewer.wav", written)
+        self.assertIn("audition_Zadie_interviewer.wav", written)
         self.assertIn("cache_learner.wav", written)
         self.assertEqual(len(written), 2 * len(smoke.SAMPLE_LINES) + 2 + 2)
         main = connections[0]
@@ -1004,7 +1004,7 @@ class TestSmokeToolOffline(_SdkCase):
             joined = "".join(sent)
             self.assertEqual(joined.count("["), 1, joined)  # the model's "[tag] " became words
         audition = connections[1]
-        self.assertEqual({ctx.voice for ctx in audition.contexts.values()}, {"Zadia"})
+        self.assertEqual({ctx.voice for ctx in audition.contexts.values()}, {"Zadie"})
         self.assertEqual(line_texts, [INTERVIEWER_TAG + " " + smoke.CACHE_LINE,
                                       LEARNER_TAG + " " + smoke.CACHE_LINE])
 

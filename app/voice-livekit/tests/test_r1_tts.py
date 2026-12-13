@@ -809,7 +809,7 @@ class TestInworldVoices(unittest.TestCase):
         self.assertEqual(voices.speaker("nobody"), "Sarah")
 
     def test_the_voice_ids_live_in_one_block(self) -> None:
-        self.assertEqual(r1_tts.INWORLD_SPEAKERS, frozenset({"Sarah", "Zoe", "Zadia"}))
+        self.assertEqual(r1_tts.INWORLD_SPEAKERS, frozenset({"Sarah", "Zoe", "Zadie"}))
         self.assertIn(r1_tts.INWORLD_INTERVIEWER_VOICE, r1_tts.INWORLD_SPEAKERS)
         self.assertIn(r1_tts.INWORLD_LEARNER_VOICE, r1_tts.INWORLD_SPEAKERS)
         self.assertLessEqual(r1_tts.INWORLD_FEMALE_SPEAKERS, r1_tts.INWORLD_SPEAKERS)
@@ -817,15 +817,15 @@ class TestInworldVoices(unittest.TestCase):
         source = Path(r1_tts.__file__).read_text(encoding="utf-8")
         start = source.index("# >>> Inworld voice ids")
         end = source.index("# <<< end", start)
-        for name in ("Sarah", "Zoe", "Zadia"):
+        for name in ("Sarah", "Zoe", "Zadie"):
             self.assertEqual(source.count(f'"{name}"'), source[start:end].count(f'"{name}"'))
 
     def test_voice_overrides_come_only_from_the_inworld_allowlist(self) -> None:
-        os.environ["R1_TTS_INTERVIEWER_VOICE"] = " Zadia "
+        os.environ["R1_TTS_INTERVIEWER_VOICE"] = " Zadie "
         os.environ["R1_TTS_LEARNER_VOICE"] = "Sarah"
         voices = r1_tts.r1_voice_set()
         self.assertEqual((voices.speaker("interviewer"), voices.speaker("learner")),
-                         ("Zadia", "Sarah"))
+                         ("Zadie", "Sarah"))
         self.assertEqual(voices.notes, ())
         for bad in ("simran", "simran_en_conversation", "zoe", "Nobody", "  "):
             with self.subTest(bad=bad):
@@ -972,7 +972,7 @@ class TestInworldVoiceMismatch(unittest.TestCase):
         dex = {**on, "R1_INTERVIEWER_LEXY": "0"}
         cases = [
             (on, None),  # Lexy on Sarah: female
-            ({**on, "R1_TTS_INTERVIEWER_VOICE": "Zadia"}, None),
+            ({**on, "R1_TTS_INTERVIEWER_VOICE": "Zadie"}, None),
             ({**on, "R1_TTS_INTERVIEWER_VOICE": "rohan"}, None),  # refused, keeps Sarah
             (dex, "voice_not_male"),  # no male Inworld voice is allowed yet
             ({**dex, "R1_TTS_INTERVIEWER_VOICE": "Zoe"}, "voice_not_male"),

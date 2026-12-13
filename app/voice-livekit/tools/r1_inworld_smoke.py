@@ -9,7 +9,7 @@ helpers import without the SDK; the transports import the SDK (livekit-agents 1.
 livekit-plugins-inworld 1.6.4, aiohttp) lazily.
 
 Usage:
-    python tools/r1_inworld_smoke.py --out FOLDER [--list-voices] [--voices Sarah,Zoe,Zadia]
+    python tools/r1_inworld_smoke.py --out FOLDER [--list-voices] [--voices Sarah,Zoe,Zadie]
         [--style-interviewer WORDS] [--style-learner WORDS] [--delivery-mode STABLE|BALANCED|CREATIVE]
         [--tokenizer blingfire|basic] [--no-lines] [--no-cache-path]
 

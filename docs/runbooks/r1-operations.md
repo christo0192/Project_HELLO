@@ -3787,7 +3787,7 @@ the socket, the SDK retries, then the 3-failure abort ends the interview. Check 
 Sarvam Saaras. Unset, R1 speaks exactly as before (Bulbul v3, `v3duo`). The phone worker never
 reads any of these settings.
 
-* Voices: interviewer `Sarah`, learner `Zoe`; `Zadia` is the third allowed id (one constant
+* Voices: interviewer `Sarah`, learner `Zoe`; `Zadie` is the third allowed id (one constant
   block in `r1_tts.py`, `INWORLD_SPEAKERS`). `R1_TTS_INTERVIEWER_VOICE` / `R1_TTS_LEARNER_VOICE`
   pick another allowed id; anything else keeps the default and logs `<role>_voice_rejected`.
   All three are female: Dex on this set logs `r1_interviewer_voice_mismatch` `voice_not_male`.
