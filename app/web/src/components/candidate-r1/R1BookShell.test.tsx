@@ -242,7 +242,7 @@ describe('the booking theme is scoped to the booking pages', () => {
     expect(of('--lx-accent-ink')).toBe('var(--paper)');
     expect(of('--lx-accent-text')).toBe('var(--info-text)');
     expect(of('--lx-accent-hover')).toBe('var(--info-text)');
-    expect(of('--lx-ring')).toBe('var(--info)');
+    expect(of('--lx-ring')).toBe('var(--ink)');
     expect(of('--lx-error')).toBe('var(--danger)');
     expect(block).toContain('color-scheme: light;');
   });

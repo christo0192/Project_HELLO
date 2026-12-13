@@ -43,7 +43,7 @@
   --lx-accent-ring: rgb(var(--info-rgb) / 0.28);
   --lx-accent-line-strong: var(--info);
   /* Focus rings: the terracotta, 3.12:1 on the paper every control sits on */
-  --lx-ring: var(--info);
+  --lx-ring: var(--ink);
   --lx-scrollbar: var(--control);
   /* Problems: the fault red; the words stay ink, the tone is in the border and the wash */
   --lx-error: var(--danger);
