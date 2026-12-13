@@ -269,8 +269,8 @@ PROVIDER_INWORLD = "inworld"
 INWORLD_MODEL = "inworld-tts-2"
 
 # >>> Inworld voice ids: the ONE place they live.  The owner named Sarah, Zoe and Zadia
-# (2026-12-13).  These ids are confirmed against the account's live voice list
-# (``tools/r1_inworld_smoke.py --list-voices``) and corrected here if the live ids differ.  A new
+# (2026-12-13).  They are NOT yet checked against the account: before the switch goes on, run
+# ``tools/r1_inworld_smoke.py --list-voices`` and correct them here if the live ids differ.  A new
 # id is a code change on purpose: a wrong id is dead air on every line.
 INWORLD_INTERVIEWER_VOICE = "Sarah"
 INWORLD_LEARNER_VOICE = "Zoe"
