@@ -29,6 +29,11 @@ import { resolve } from 'node:path';
 
 vi.mock('../lib/auth', () => ({
   useAuth: () => mockAuth,
+  // M045 S14: the data cache's key prefix reads these (lib/query/scope.ts). These tests render the page
+  // outside the cache's provider, so it reads on every mount exactly as before the cache.
+  useAuthUserId: () => 'user-1',
+  useAuthMe: () => null,
+  useIsSharedViewer: () => false,
   ALLOWED_EMAIL_DOMAINS: ['interviewkickstart.com', 'dexity.com'],
   COMPANY_EMAIL_DOMAINS_LABEL: '@interviewkickstart.com or @dexity.com',
   isCompanyEmail: () => true,

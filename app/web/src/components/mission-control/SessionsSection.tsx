@@ -16,7 +16,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
-import type { AdminSessionRow } from '../../types';
+import { areaKeys } from '../../lib/query/keys';
+import { sessionKeys } from '../../lib/query/sessions';
+import {
+  ADMIN_READS,
+  adminReadRoots,
+  everyCandidateRoot,
+  heldAdminAnswer,
+  invalidateKeys,
+  readAdmin,
+  useAdminCache,
+} from '../../lib/query/admin';
+import type { AdminSessionListResponse, AdminSessionRow } from '../../types';
 import {
   Button,
   Combobox,
@@ -52,14 +63,22 @@ import {
 /** Stable empty reference so `usePagination` doesn't re-slice every render. */
 const NO_SESSIONS: AdminSessionRow[] = [];
 
+/** The cache key's query for a status filter ('' is every status, as the Overview reads it). */
+function sessionsQuery(status: string): string {
+  return status === 'all' ? '' : `status=${status}`;
+}
+
 export function SessionsSection() {
-  const [sessions, setSessions] = useState<AdminSessionRow[] | null>(null);
+  // M045 S14: a revisit shows the held list (every status, the filter's start) at once (lib/query/admin.ts).
+  const admin = useAdminCache();
+  const [held] = useState(() => heldAdminAnswer<AdminSessionListResponse>(admin, ADMIN_READS.sessions, sessionsQuery('all')));
+  const [sessions, setSessions] = useState<AdminSessionRow[] | null>(held?.data.sessions ?? null);
   /** The API left sessions out of this page, so its length is not a total. */
-  const [truncated, setTruncated] = useState(false);
+  const [truncated, setTruncated] = useState(held?.data.truncated === true);
   const [filter, setFilter] = useState<string>('all');
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [selectedId, setSelectedId] = useState('');
+  const [selectedId, setSelectedId] = useState(held?.data.sessions[0]?.id ?? '');
   const [targetStatus, setTargetStatus] =
     useState<(typeof OVERRIDE_TARGET_STATUSES)[number]>('waiting');
   const [reason, setReason] = useState('');
@@ -71,13 +90,16 @@ export function SessionsSection() {
   filterRef.current = filter;
 
   const loadGen = useRef(0);
-  const load = useCallback((nextFilter?: string) => {
-    const status = nextFilter ?? filterRef.current;
+  /**
+   * `fresh` (Refresh, Retry, a filter change, after an override): always ask, as today; else (the mount)
+   * a fresh held answer is enough. `keepShown`: the held list stays on screen while it is re-read.
+   */
+  const read = useCallback((status: string, { fresh, keepShown }: { fresh: boolean; keepShown: boolean }) => {
     const gen = ++loadGen.current;
     setLoadError(null);
-    setSessions(null);
-    api
-      .listAdminSessions(status === 'all' ? undefined : status)
+    if (!keepShown) setSessions(null);
+    readAdmin(admin, ADMIN_READS.sessions, sessionsQuery(status), () =>
+      api.listAdminSessions(status === 'all' ? undefined : status), { fresh })
       .then((r) => {
         if (gen !== loadGen.current) return;
         setSessions(r.sessions);
@@ -89,13 +111,41 @@ export function SessionsSection() {
         );
       })
       .catch((e: ApiError) => {
-        if (gen === loadGen.current) setLoadError(`Sessions couldn't load. ${plainErrorText(e.message)}`);
+        if (gen !== loadGen.current) return;
+        setSessions(null);
+        setLoadError(`Sessions couldn't load. ${plainErrorText(e.message)}`);
       });
-  }, []);
+  }, [admin]);
 
+  const load = useCallback(
+    (nextFilter?: string) => read(nextFilter ?? filterRef.current, { fresh: true, keepShown: false }),
+    [read],
+  );
+
+  // On mount: nothing to ask while the held list is fresh; a stale one stays shown while it is re-read.
   useEffect(() => {
+    const now = heldAdminAnswer<AdminSessionListResponse>(admin, ADMIN_READS.sessions, sessionsQuery('all'));
+    if (now?.fresh) return;
+    read('all', { fresh: false, keepShown: now !== undefined });
+  }, [admin, read]);
+
+  /**
+   * After an override: every sessions view (every filter, the Overview's) is stale, and so is that
+   * session's own record (the Session detail page's read, whose status the override changed) and whatever
+   * shows that session's candidate (its record, the lists, the Dashboard, R1), which this view knows
+   * only by an opaque id. Then re-read, as today.
+   */
+  const reloadAfterOverride = useCallback((sessionId: string) => {
+    void invalidateKeys(admin, [
+      ...adminReadRoots(admin, ADMIN_READS.sessions),
+      sessionKeys.session(admin.prefix, sessionId),
+      everyCandidateRoot(admin),
+      areaKeys.candidates(admin.prefix),
+      areaKeys.dashboard(admin.prefix),
+      areaKeys.r1(admin.prefix),
+    ]);
     load();
-  }, [load]);
+  }, [admin, load]);
 
   // The admin list is bounded at 50 rows on this surface; pagination pages
   // through that bound rather than widening it.
@@ -131,7 +181,7 @@ export function SessionsSection() {
         tone: 'ok',
       });
       setReason('');
-      await load();
+      reloadAfterOverride(selected.id);
     } catch (e) {
       setMessage({
         text: stableMutationMessage(
@@ -140,7 +190,7 @@ export function SessionsSection() {
         ),
         tone: 'error',
       });
-      await load();
+      reloadAfterOverride(selected.id);
     }
   }
 

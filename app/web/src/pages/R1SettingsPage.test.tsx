@@ -14,11 +14,15 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
 import { R1SettingsPage } from './R1SettingsPage';
 import { DEFAULT_RULES } from '../test/integrity-fixtures';
+import { createAppQueryClient } from '../lib/query/client';
+import { FRESH } from '../lib/query/keys';
 
 const api = vi.hoisted(() => ({
   getR1Settings: vi.fn(),
@@ -1402,5 +1406,71 @@ describe('integrity checks (M044)', () => {
     await within(group).findByRole('alert');
     // The page's own axe tests cover the rest of it; this one is about the section.
     await expect(section()).toHaveNoViolations();
+  });
+});
+
+describe('through the data cache (M045 S14)', () => {
+  const renderCached = (client: QueryClient) =>
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/r1-settings']}>
+          <R1SettingsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  const settle = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  const age = (client: QueryClient) => {
+    for (const query of client.getQueryCache().getAll()) query.setState({ ...query.state, dataUpdatedAt: Date.now() - FRESH.admin - 1 });
+  };
+
+  it('a revisit inside the fresh window shows the form at once and asks nothing', async () => {
+    const client = createAppQueryClient();
+    const first = renderCached(client);
+    await loaded();
+    first.unmount();
+    renderCached(client);
+    expect(screen.getByRole('heading', { level: 1, name: 'R1 settings' })).toBeInTheDocument();
+    expect(field('Monthly cap (minutes)')).toHaveValue('4000');
+    await settle();
+    expect(api.getR1Settings).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+
+  it('an answer that lands while the admin types keeps what they typed, and moves only what they did not touch', async () => {
+    const client = createAppQueryClient();
+    const first = renderCached(client);
+    await loaded();
+    first.unmount();
+    age(client);
+    let answer: (value: typeof SAVED) => void = () => undefined;
+    api.getR1Settings.mockReturnValue(new Promise<typeof SAVED>((resolve) => { answer = resolve; }));
+    renderCached(client);
+    const cap = field('Monthly cap (minutes)');
+    fireEvent.change(cap, { target: { value: '5000' } });
+    // Another admin paused R1 and moved the pause line meanwhile.
+    await act(async () => answer({ ...SAVED, paused: true, pause_line_minutes: 3000 }));
+    await settle();
+    expect(field('Monthly cap (minutes)')).toHaveValue('5000');
+    expect(field('Pause line (minutes)')).toHaveValue('3000');
+    expect(toggle('Paused')).toBeChecked();
+    expect(api.getR1Settings).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('a save is held, so a revisit shows what was saved with no request', async () => {
+    const client = createAppQueryClient();
+    const first = renderCached(client);
+    await loaded();
+    fireEvent.change(field('Monthly cap (minutes)'), { target: { value: '4500' } });
+    await userEvent.click(save());
+    expect(await screen.findByText('Settings saved.')).toBeInTheDocument();
+    first.unmount();
+    renderCached(client);
+    expect(field('Monthly cap (minutes)')).toHaveValue('4500');
+    await settle();
+    expect(api.getR1Settings).toHaveBeenCalledTimes(1);
+    client.clear();
   });
 });

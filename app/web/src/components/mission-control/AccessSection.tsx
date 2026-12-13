@@ -17,8 +17,19 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
 import { COMPANY_EMAIL_DOMAINS_LABEL, isCompanyEmail, useAuthMe } from '../../lib/auth';
+import { areaKeys, queryKeys } from '../../lib/query/keys';
+import {
+  ADMIN_READS,
+  adminReadRoots,
+  everyCandidateRoot,
+  heldAdminAnswer,
+  invalidateKeys,
+  readAdmin,
+  useAdminCache,
+} from '../../lib/query/admin';
 import type {
   AdminAllowlistEntry,
+  AdminAllowlistListResponse,
   MembershipRole,
 } from '../../types';
 import {
@@ -77,14 +88,27 @@ function roleLabel(role: MembershipRole): string {
   return ROLE_OPTIONS.find((option) => option.value === role)?.label ?? role;
 }
 
+/** The access list read (`GET /api/admin/allowlist`, writes nothing), held in the cache under 'allowlist'. */
+const readAllowlist = () => api.listAdminAllowlist();
+
 export function AccessSection() {
   // Who is asking (their email marks their own entry), from the sign-in check that let this admin
   // route render (M045 S8): never a second /api/me read.
   const me = useAuthMe();
-  const [entries, setEntries] = useState<AdminAllowlistEntry[] | null>(null);
+  // M045 S14: a revisit shows the held list at once (data cache, lib/query/admin.ts).
+  const admin = useAdminCache();
+  const [entries, setEntries] = useState<AdminAllowlistEntry[] | null>(
+    () => heldAdminAnswer<AdminAllowlistListResponse>(admin, ADMIN_READS.allowlist)?.data.entries ?? null,
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [filter, setFilter] = useState<FilterValue>('all');
+  /**
+   * The rows the person has changed and not saved, by entry id. A row with no draft shows the server's
+   * values. M045 S14: only the person's own changes live here (a read never writes a draft), so a read
+   * that lands behind the shown list never overwrites a change nobody has saved. A reload the person
+   * asks for (Refresh) or one after their own save clears them, as the reseed did before.
+   */
   const [drafts, setDrafts] = useState<
     Record<string, { role: MembershipRole; active: boolean }>
   >({});
@@ -92,25 +116,34 @@ export function AccessSection() {
   // Feedback
   const [message, setMessage] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
 
-  const load = useCallback(() => {
-    setLoadError(null);
-    api
-      .listAdminAllowlist()
-      .then((list) => {
-        setEntries(list.entries);
-        setDrafts(
-          Object.fromEntries(
-            list.entries.map((entry) => [
-              entry.id,
-              { role: entry.role, active: entry.active },
-            ]),
-          ),
-        );
-      })
-      .catch((e: ApiError) => setLoadError(`The access list couldn't load. ${plainErrorText(e.message)}`));
-  }, []);
+  /**
+   * `fresh`: always ask (Refresh, Retry), else take a fresh held answer. A read behind a held list (the
+   * mount's) leaves the drafts alone, and when it fails the visit shows the error state, as a first one does.
+   */
+  const read = useCallback(
+    (fresh: boolean, background: boolean) => {
+      setLoadError(null);
+      readAdmin(admin, ADMIN_READS.allowlist, '', readAllowlist, { fresh })
+        .then((list) => {
+          setEntries(list.entries);
+          if (!background) setDrafts({});
+        })
+        .catch((e: ApiError) => {
+          if (background) setEntries(null);
+          setLoadError(`The access list couldn't load. ${plainErrorText(e.message)}`);
+        });
+    },
+    [admin],
+  );
 
-  useEffect(load, [load]);
+  const load = useCallback(() => read(true, false), [read]);
+
+  // On mount: nothing to ask while the held list is fresh; a stale one stays shown while it is re-read.
+  useEffect(() => {
+    const held = heldAdminAnswer<AdminAllowlistListResponse>(admin, ADMIN_READS.allowlist);
+    if (held?.fresh) return;
+    read(false, held !== undefined);
+  }, [admin, read]);
 
   const linkedAdmins = useMemo(
     () => countLinkedActiveAdmins(entries ?? []),
@@ -150,19 +183,25 @@ export function AccessSection() {
   }
 
   function setDraft(
-    id: string,
+    entry: AdminAllowlistEntry,
     patch: Partial<{ role: MembershipRole; active: boolean }>,
   ) {
     setDrafts((prev) => ({
       ...prev,
-      [id]: { ...(prev[id] ?? { role: 'viewer', active: true }), ...patch },
+      [entry.id]: { ...(prev[entry.id] ?? { role: entry.role, active: entry.active }), ...patch },
     }));
+  }
+
+  /** Every held copy of the access list is stale after a change to it (the Overview's too). */
+  function allowlistChanged() {
+    void invalidateKeys(admin, adminReadRoots(admin, ADMIN_READS.allowlist));
   }
 
   async function addEntry(email: string, role: MembershipRole): Promise<boolean> {
     setMessage(null);
     try {
       await api.addAdminAllowlistEntry({ email: email.trim(), role });
+      allowlistChanged();
       setMessage({ text: 'Access entry added.', tone: 'ok' });
       await refreshEntries();
       return true;
@@ -188,11 +227,13 @@ export function AccessSection() {
     if (Object.keys(body).length === 0) return;
     try {
       await api.updateAdminAllowlistEntry(entry.id, body);
+      allowlistChanged();
       setMessage({ text: 'Access entry updated.', tone: 'ok' });
       await refreshEntries();
     } catch (e) {
       // 409 self/last-admin + 404/400 all map to stable copy; resync so the
       // list reflects server truth after a rejected change.
+      allowlistChanged();
       setMessage({
         text: stableMutationMessage(
           e instanceof ApiError ? e.message : null,
@@ -211,6 +252,17 @@ export function AccessSection() {
     setMessage(null);
     try {
       const result = await api.handoverAdminAllowlistRecords(from.id, { to_entry_id: to.id });
+      // The records changed owner: every held view of them is stale (lists, records, Dashboard, R1,
+      // roles and the Ashby jobs list), as is the access list.
+      allowlistChanged();
+      void invalidateKeys(admin, [
+        areaKeys.candidates(admin.prefix),
+        everyCandidateRoot(admin),
+        areaKeys.dashboard(admin.prefix),
+        areaKeys.r1(admin.prefix),
+        queryKeys.roles(admin.prefix),
+        queryKeys.ashbyJobs(admin.prefix),
+      ]);
       setMessage({ text: handoverSummary(result.moved, to.email), tone: 'ok' });
       return true;
     } catch (e) {
@@ -223,6 +275,7 @@ export function AccessSection() {
       });
       // A refusal like to_inactive / from_not_linked means the list changed
       // under us — resync so the pickers reflect server truth.
+      allowlistChanged();
       await refreshEntries();
       return false;
     }
@@ -230,16 +283,9 @@ export function AccessSection() {
 
   async function refreshEntries() {
     try {
-      const list = await api.listAdminAllowlist();
+      const list = await readAdmin(admin, ADMIN_READS.allowlist, '', readAllowlist, { fresh: true });
       setEntries(list.entries);
-      setDrafts(
-        Object.fromEntries(
-          list.entries.map((entry) => [
-            entry.id,
-            { role: entry.role, active: entry.active },
-          ]),
-        ),
-      );
+      setDrafts({});
     } catch {
       // Keep the last known list; the message above already explains the
       // failure. Never surface a secondary error.
@@ -345,7 +391,7 @@ export function AccessSection() {
                         searchable={false}
                         value={draft?.role ?? entry.role}
                         disabled={locked}
-                        onChange={(value) => setDraft(entry.id, { role: value as MembershipRole })}
+                        onChange={(value) => setDraft(entry, { role: value as MembershipRole })}
                         options={ROLE_OPTIONS}
                         placeholder="Role"
                         searchLabel={`Role for ${entry.email}`}
@@ -360,7 +406,7 @@ export function AccessSection() {
                         checked={draft?.active ?? entry.active}
                         disabled={locked}
                         onCheckedChange={(next) =>
-                          setDraft(entry.id, { active: next })
+                          setDraft(entry, { active: next })
                         }
                       />
                     </Td>

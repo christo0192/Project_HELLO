@@ -7,9 +7,10 @@
  * responds, and the state is re-read from the response and refreshed.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
+import { ADMIN_READS, adminReadRoots, heldAdminAnswer, invalidateKeys, readAdmin, useAdminCache } from '../../lib/query/admin';
 import type { PublicStatus } from '../../types';
 import {
   Button,
@@ -26,27 +27,58 @@ import {
 import { ConfirmButton } from './ConfirmButton';
 import { maintenanceMeta, stableMutationMessage } from './statusMeta';
 
+/** The service state read (`GET /api/status`, writes nothing), held in the cache under 'status'. */
+const readStatus = () => api.status();
+
 export function MaintenanceSection() {
-  const [status, setStatus] = useState<PublicStatus | null>(null);
+  // M045 S14: a revisit shows the held state at once (data cache, lib/query/admin.ts), the form seeded from it.
+  const admin = useAdminCache();
+  const [held] = useState(() => heldAdminAnswer<PublicStatus>(admin, ADMIN_READS.status)?.data ?? null);
+  const [status, setStatus] = useState<PublicStatus | null>(held);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [enabled, setEnabled] = useState(false);
-  const [reason, setReason] = useState('');
+  const [enabled, setEnabled] = useState(held?.maintenance?.enabled === true);
+  const [reason, setReason] = useState(held?.maintenance?.reason ?? '');
   const [message, setMessage] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
+  /**
+   * True once the person has changed the switch or the reason since the form was last seeded. A read
+   * that runs behind a held answer (the mount's) then refreshes the state shown but never the form: input
+   * nobody has applied is never overwritten by a background read.
+   */
+  const formTouched = useRef(false);
 
-  const load = useCallback(() => {
-    setLoadError(null);
-    api
-      .status()
-      .then((next) => {
-        setStatus(next);
-        setEnabled(next.maintenance?.enabled === true);
-        setReason(next.maintenance?.reason ?? '');
-      })
-      .catch((e: ApiError) => setLoadError(`Maintenance status couldn't load. ${plainErrorText(e.message)}`));
+  const seedForm = useCallback((next: PublicStatus) => {
+    formTouched.current = false;
+    setEnabled(next.maintenance?.enabled === true);
+    setReason(next.maintenance?.reason ?? '');
   }, []);
 
-  useEffect(load, [load]);
+  /** `fresh`: always ask (Refresh, Retry), else take a fresh held answer. `background`: see `formTouched`. */
+  const read = useCallback(
+    (fresh: boolean, background: boolean) => {
+      setLoadError(null);
+      readAdmin(admin, ADMIN_READS.status, '', readStatus, { fresh })
+        .then((next) => {
+          setStatus(next);
+          if (!background || !formTouched.current) seedForm(next);
+        })
+        .catch((e: ApiError) => {
+          // A visit whose read fails shows the error state, as a first visit does.
+          if (background) setStatus(null);
+          setLoadError(`Maintenance status couldn't load. ${plainErrorText(e.message)}`);
+        });
+    },
+    [admin, seedForm],
+  );
+
+  const load = useCallback(() => read(true, false), [read]);
+
+  // On mount: nothing to ask while the held state is fresh; a stale one stays shown while it is re-read.
+  useEffect(() => {
+    const now = heldAdminAnswer<PublicStatus>(admin, ADMIN_READS.status);
+    if (now?.fresh) return;
+    read(false, now !== undefined);
+  }, [admin, read]);
 
   if (loadError && !status) {
     return <ErrorPanel message={loadError} onRetry={load} />;
@@ -68,11 +100,11 @@ export function MaintenanceSection() {
         text: `Maintenance is now ${res.enabled ? 'enabled' : 'disabled'}.`,
         tone: 'ok',
       });
-      // Response-confirmed: re-read current state after the mutation.
-      const next = await api.status();
+      // Response-confirmed: re-read current state after the mutation (every held copy is stale first).
+      void invalidateKeys(admin, adminReadRoots(admin, ADMIN_READS.status));
+      const next = await readAdmin(admin, ADMIN_READS.status, '', readStatus, { fresh: true });
       setStatus(next);
-      setEnabled(next.maintenance?.enabled === true);
-      setReason(next.maintenance?.reason ?? '');
+      seedForm(next);
     } catch (e) {
       setMessage({
         text: stableMutationMessage(
@@ -126,7 +158,10 @@ export function MaintenanceSection() {
         <div className="glass-sunken mt-4 rounded-control p-4">
           <Switch
             checked={enabled}
-            onCheckedChange={setEnabled}
+            onCheckedChange={(next) => {
+              formTouched.current = true;
+              setEnabled(next);
+            }}
             label="Enable maintenance (block new sessions)"
           />
         </div>
@@ -136,7 +171,10 @@ export function MaintenanceSection() {
             <TextField
               id={id}
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                formTouched.current = true;
+                setReason(e.target.value);
+              }}
               maxLength={200}
               placeholder="e.g. planned deployment window"
             />

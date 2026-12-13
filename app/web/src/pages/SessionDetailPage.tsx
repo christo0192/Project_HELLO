@@ -28,13 +28,25 @@
  * redirects to the recording of that attempt, and nothing of this page is drawn
  * on the way. The read behind this page is admin-only, so anyone else stops at
  * its error, as they always have; the candidate page links them straight there.
+ *
+ * CACHE (M045 S14, lib/query/sessions.ts). The three reads go through the browser data cache. A revisit
+ * whose session, candidate and role are all held paints the page at once, already named, and reads again
+ * behind it (each read only once it is older than its fresh window); otherwise the page loads as before.
+ * A failed read shows the error and Retry, as before.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import type { QueryKey } from '@tanstack/react-query';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
-import type { Session, SessionDetail } from '../types';
+import type { CandidateDetail, Role, Session, SessionDetail } from '../types';
+import { FRESH } from '../lib/query/keys';
+import type { QueryPrefix } from '../lib/query/keys';
+import { forgetAnswer, heldAnswer, readAgain, readOnVisit } from '../lib/query/r1';
+import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
+import type { AppQueryClient } from '../lib/query/scope';
+import { sessionKeys } from '../lib/query/sessions';
 import {
   buttonClass,
   EmptyPanel,
@@ -97,20 +109,62 @@ function nonBlank(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+/** The candidate read, through the cache (the Candidate page's own key and answer). */
+function readCandidate(cache: AppQueryClient, prefix: QueryPrefix, candidateId: string): Promise<CandidateDetail> {
+  return readOnVisit(cache, sessionKeys.candidate(prefix, candidateId), () => api.getCandidate(candidateId), FRESH.candidate);
+}
+
+/**
+ * A read this person may not make (401, 403) or of something that is gone (404). Read from the error's
+ * `status`, as the R1 review page does.
+ */
+function refusedOrGone(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
+/**
+ * Forget what a revisit would paint for this session (its transcript and scorecard), and any refused
+ * read's own answer, so a session that was erased, or that this person may no longer see, is never
+ * painted from memory again. Outside the provider nothing is held, so nothing is forgotten.
+ */
+function forgetSession(cache: AppQueryClient, sessionKey: QueryKey, refusedKeys: readonly QueryKey[] = []): void {
+  forgetAnswer(cache, sessionKey);
+  for (const key of refusedKeys) forgetAnswer(cache, key);
+}
+
 /**
  * Read the candidate's name and the role's title. Never rejects: each read
  * is settled on its own, and a failure only means the page names itself
  * from less. (`Promise.resolve().then` so a synchronous throw is caught too.)
+ * A refused or missing candidate or role forgets the held session and that read's held answer.
  */
-async function readContext(session: Session): Promise<SessionContext> {
+async function readContext(session: Session, cache: AppQueryClient, prefix: QueryPrefix, sessionKey: QueryKey): Promise<SessionContext> {
+  const candidateKey = session.candidate_id ? sessionKeys.candidate(prefix, session.candidate_id) : null;
+  const roleKey = session.role_id ? sessionKeys.role(prefix, session.role_id) : null;
   const [candidate, role] = await Promise.allSettled([
     session.candidate_id
-      ? Promise.resolve().then(() => api.getCandidate(session.candidate_id))
+      ? Promise.resolve().then(() => readCandidate(cache, prefix, session.candidate_id))
       : Promise.resolve(null),
     session.role_id
-      ? Promise.resolve().then(() => api.getRole(session.role_id as string))
+      ? Promise.resolve().then(() =>
+          readOnVisit(cache, sessionKeys.role(prefix, session.role_id as string), () => api.getRole(session.role_id as string), FRESH.roles),
+        )
       : Promise.resolve(null),
   ]);
+  const refusedKeys: QueryKey[] = [];
+  if (candidateKey && candidate.status === 'rejected' && refusedOrGone(candidate.reason)) refusedKeys.push(candidateKey);
+  if (roleKey && role.status === 'rejected' && refusedOrGone(role.reason)) refusedKeys.push(roleKey);
+  if (refusedKeys.length > 0) forgetSession(cache, sessionKey, refusedKeys);
+  return contextFrom(session, candidate, role);
+}
+
+/** The page's context from the two reads' outcomes. */
+function contextFrom(
+  session: Session,
+  candidate: PromiseSettledResult<CandidateDetail | null>,
+  role: PromiseSettledResult<Role | null>,
+): SessionContext {
   const rolled = candidate.status === 'fulfilled'
     ? candidate.value?.sessions?.find((s) => s?.id === session.id) ?? null
     : null;
@@ -128,6 +182,35 @@ async function readContext(session: Session): Promise<SessionContext> {
     connectedDetectedCalls: countOrZero(rolled?.connected_detected_legs),
     connectedOpenCalls: countOrZero(rolled?.connected_open_legs),
   };
+}
+
+/** A held answer as a settled read, or null when it is needed and not held. */
+function heldRead<T>(cache: AppQueryClient, key: QueryKey | null): PromiseSettledResult<T | null> | null {
+  if (key === null) return { status: 'fulfilled', value: null };
+  const value = heldAnswer<T>(cache, key);
+  return value === undefined ? null : { status: 'fulfilled', value };
+}
+
+/**
+ * What a revisit can paint at once: the session with its candidate and role all held from an earlier
+ * visit (or the R1 review it redirects to). Null when any of them is not held: the page loads as before.
+ */
+function heldView(
+  cache: AppQueryClient,
+  prefix: QueryPrefix,
+  sessionId: string,
+): { detail: SessionDetail; context: SessionContext } | { r1Home: string } | null {
+  const detail = heldAnswer<SessionDetail>(cache, sessionKeys.session(prefix, sessionId));
+  if (!detail) return null;
+  const { session } = detail;
+  if (session.interview_round_id != null) {
+    const candidate = heldAnswer<CandidateDetail>(cache, sessionKeys.candidate(prefix, session.candidate_id));
+    return candidate ? { r1Home: r1SessionHref(session, candidate.sessions ?? []) } : null;
+  }
+  const candidate = heldRead<CandidateDetail>(cache, session.candidate_id ? sessionKeys.candidate(prefix, session.candidate_id) : null);
+  const role = heldRead<Role>(cache, session.role_id ? sessionKeys.role(prefix, session.role_id) : null);
+  if (candidate === null || role === null) return null;
+  return { detail, context: contextFrom(session, candidate, role) };
 }
 
 function positiveOrNull(value: unknown): number | null {
@@ -214,47 +297,63 @@ function pageMeta(session: Session, context: SessionContext): string {
 
 export function SessionDetailPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
-  const [detail, setDetail] = useState<SessionDetail | null>(null);
-  const [context, setContext] = useState<SessionContext | null>(null);
+  const cache = useAppQueryClient();
+  const prefix = useQueryPrefix();
+  // M045 S14: a revisit with everything held paints at once (and still reads behind it).
+  const [held] = useState(() => (sessionId ? heldView(cache, prefix, sessionId) : null));
+  const [detail, setDetail] = useState<SessionDetail | null>(held && 'detail' in held ? held.detail : null);
+  const [context, setContext] = useState<SessionContext | null>(held && 'context' in held ? held.context : null);
   const [error, setError] = useState<string | null>(null);
-  const [r1Home, setR1Home] = useState<string | null>(null);
+  const [r1Home, setR1Home] = useState<string | null>(held && 'r1Home' in held ? held.r1Home : null);
   // A retry (or a new id) supersedes any read still in flight.
   const generation = useRef(0);
+  /** Whose page is on screen: a read for it keeps it there; a Retry or another id loads as before. */
+  const shownFor = useRef<string | null>(held !== null ? (sessionId ?? null) : null);
 
-  const load = useCallback(() => {
+  const load = useCallback((again: boolean) => {
     if (!sessionId) return;
     const current = ++generation.current;
     setError(null);
-    setDetail(null);
-    setContext(null);
-    api
-      .getSession(sessionId)
+    if (again || shownFor.current !== sessionId) {
+      shownFor.current = null;
+      setDetail(null);
+      setContext(null);
+    }
+    const sessionKey = sessionKeys.session(prefix, sessionId);
+    const readSession = () => api.getSession(sessionId);
+    (again ? readAgain(cache, sessionKey, readSession, FRESH.candidate) : readOnVisit(cache, sessionKey, readSession, FRESH.candidate))
       .then(async (data) => {
         if (data.session.interview_round_id != null) {
           // Only for the attempt's place: without it the review chooses the attempt.
           const candidate = await Promise.resolve()
-            .then(() => api.getCandidate(data.session.candidate_id))
-            .catch(() => null);
+            .then(() => readCandidate(cache, prefix, data.session.candidate_id))
+            .catch((e: unknown) => {
+              if (refusedOrGone(e)) forgetSession(cache, sessionKey, [sessionKeys.candidate(prefix, data.session.candidate_id)]);
+              return null;
+            });
           if (current === generation.current) setR1Home(r1SessionHref(data.session, candidate?.sessions ?? []));
           return;
         }
-        const ctx = await readContext(data.session);
+        const ctx = await readContext(data.session, cache, prefix, sessionKey);
         if (current !== generation.current) return;
         // One commit: the heading renders once, already named, instead of
         // flashing a fallback title and then swapping it.
+        shownFor.current = sessionId;
         setDetail(data);
         setContext(ctx);
       })
       .catch((e: ApiError) => {
+        // Refused or gone: never painted from memory again (before anything else, a superseded read too).
+        if (refusedOrGone(e)) forgetSession(cache, sessionKey);
         if (current !== generation.current) return;
         setError(`This screening couldn't load. ${plainErrorText(e?.message ?? '')}`);
       });
-  }, [sessionId]);
+  }, [sessionId, cache, prefix]);
 
-  useEffect(load, [load]);
+  useEffect(() => load(false), [load]);
 
   if (r1Home) return <Navigate to={r1Home} replace />;
-  if (error) return <ErrorPanel message={error} onRetry={load} />;
+  if (error) return <ErrorPanel message={error} onRetry={() => load(true)} />;
   if (!detail || !context) return <LoadingPanel label="Loading session…" />;
 
   const { session, transcript, assessment } = detail;

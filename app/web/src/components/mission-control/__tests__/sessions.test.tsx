@@ -7,7 +7,11 @@ import { optionsOf, pickOption } from '../../design/__tests__/helpers';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { missionApi, apiFns } from './apiMock';
+import { createAppQueryClient } from '../../../lib/query/client';
+import { queryPrefix } from '../../../lib/query/keys';
+import { sessionKeys } from '../../../lib/query/sessions';
 import { SessionsSection } from '../SessionsSection';
 
 vi.mock('../../../api', () => ({
@@ -210,5 +214,40 @@ describe('SessionsSection', () => {
     const { container } = renderSessions();
     await screen.findByText('Override session status');
     await expect(container).toHaveNoViolations();
+  });
+});
+
+// Pull request 580 review S8: an override changes that session's status, which Session detail holds.
+describe('SessionsSection through the data cache', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiFns.listAdminSessions.mockResolvedValue({ sessions: SESSIONS });
+    apiFns.overrideSession.mockResolvedValue({ ok: true, prior_status: 'waiting' });
+  });
+
+  it("an override marks that session's own record stale, and no other session's", async () => {
+    const client = createAppQueryClient();
+    const P = queryPrefix(null, null);
+    const overridden = sessionKeys.session(P, SESSIONS[0].id);
+    const other = sessionKeys.session(P, SESSIONS[2].id);
+    client.setQueryData(overridden, { session: SESSIONS[0], transcript: [], assessment: null });
+    client.setQueryData(other, { session: SESSIONS[2], transcript: [], assessment: null });
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <SessionsSection />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('Override session status');
+      await userEvent.type(screen.getByLabelText('Reason (required)'), 'Call completed off-hook');
+      fireEvent.click(screen.getByRole('button', { name: 'Apply override' }));
+      await pickOption(userEvent.setup(), /^Target status/, 'completed');
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm override' }));
+      await screen.findByText('Session updated to completed (was waiting).');
+      expect(client.getQueryState(overridden)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+    } finally {
+      client.clear();
+    }
   });
 });

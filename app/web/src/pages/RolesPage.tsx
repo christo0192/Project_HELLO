@@ -56,6 +56,7 @@ import { ScorebarSection } from "../components/mission-control/ScorebarSection";
 import { plainErrorText } from "../lib/api-error-copy";
 import { useAuth } from "../lib/auth";
 import { agentLabel, agentWithRoleLabel, roleAgentName } from "../lib/role-label";
+import { useRoleQuestionParts, useRolesCacheWrites, useRolesList } from "../lib/query/roles";
 
 interface QuestionRow {
   id: string;
@@ -304,8 +305,22 @@ function parseStatusFilter(raw: string | null): StatusFilter {
 }
 
 export function RolesPage() {
-  const [roles, setRoles] = useState<Role[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  /**
+   * M045 S14: the list comes through the data cache (lib/query/roles.ts), under the key the Dashboard and
+   * Candidates pages share. A revisit shows the held list at once and reads it again behind it (every
+   * visit: the edit form is seeded from the row's agent, so a row's Edit pressed once that read has landed
+   * opens this visit's answer; one pressed while it is still on its way opens the held agent on screen, and
+   * the answer that lands then updates the rows, never the open form).
+   * `load` and `readRoles` keep their meaning: `load` forgets the list (Loading shows) and reads it
+   * again, `readRoles` reads it again and leaves what is on screen until the answer lands. A read's
+   * failure is not shown while the next read of it is running, as `readRoles` cleared it before.
+   */
+  const { query: rolesQuery, reload: load, reread: readRoles } = useRolesList();
+  const roles = rolesQuery.data ?? null;
+  const error =
+    rolesQuery.error && !rolesQuery.isFetching
+      ? `Agents couldn't load. ${plainErrorText(rolesQuery.error.message)}`
+      : null;
   /**
    * A failed delete or reactivate, kept apart from a failed read, and no read
    * clears it: the operator checks this message against the list a read brings
@@ -336,24 +351,10 @@ export function RolesPage() {
   const { role: viewerRole } = useAuth();
   const canEditMetrics = viewerRole === "admin";
 
-  /**
-   * Reads the list and leaves what is on screen until the answer lands, so after
-   * a failed write the operator keeps their place, their page and their focus.
-   */
-  const readRoles = useCallback(() => {
-    setError(null);
-    return api
-      .listRoles()
-      .then(setRoles)
-      .catch((e: ApiError) => setError(`Agents couldn't load. ${plainErrorText(e.message)}`));
-  }, []);
-
-  const load = useCallback(() => {
-    setRoles(null);
-    void readRoles();
-  }, [readRoles]);
-
-  useEffect(load, [load]);
+  // `readRoles` reads the list and leaves what is on screen until the answer
+  // lands, so after a failed write the operator keeps their place, their page
+  // and their focus. The first read is the cache's (on mount, unless a fresh
+  // answer is held).
 
   const scorecardChanged = useCallback((dirty: boolean) => {
     setScorecardDirty(dirty);
@@ -428,7 +429,7 @@ export function RolesPage() {
             ? `"${name}" was archived rather than deleted — ${result.candidates ?? 0} candidate${result.candidates === 1 ? "" : "s"} and ${result.sessions ?? 0} session${result.sessions === 1 ? "" : "s"} still reference it.`
             : `"${name}" was deleted.`,
         );
-        load();
+        void load();
       } catch (e) {
         // A 409 (mapped to an Ashby job) arrives here with the server's own
         // sentence, which names what to do about it.
@@ -461,7 +462,7 @@ export function RolesPage() {
       try {
         await api.updateRole(role.id, { is_active: true });
         setRemovalNote(`"${name}" is active again.`);
-        load();
+        void load();
       } catch (e) {
         setWriteError(writeFailure("Could not un-archive the agent.", e));
         if (listMayBeStale(e)) await readRoles();
@@ -523,7 +524,7 @@ export function RolesPage() {
       try {
         await api.archiveRole(role.id);
         setRemovalNote(`"${name}" was archived.`);
-        load();
+        void load();
       } catch (e) {
         setWriteError(writeFailure("Could not archive the agent.", e));
         if (listMayBeStale(e)) await readRoles();
@@ -624,7 +625,7 @@ export function RolesPage() {
           onSaved={() => {
             closeForm();
             setWriteError(null);
-            load();
+            void load();
           }}
           onScorecardDirtyChange={scorecardChanged}
           scorecardDirty={scorecardDirty}
@@ -640,7 +641,7 @@ export function RolesPage() {
         />
       )}
 
-      {error && <ErrorPanel message={error} onRetry={load} />}
+      {error && <ErrorPanel message={error} onRetry={() => void load()} />}
 
       {writeError && (
         <InlineNotice tone="danger" role="alert" className="mt-1">
@@ -1078,18 +1079,19 @@ function RoleForm({
   /**
    * The parts the phone bot listens for under each saved question (auto
    * question parts), read-only. Null until read; a failed read shows nothing.
+   *
+   * M045 S14: read through the data cache, again on every opening of the form
+   * (the parts are worked out in the background after a save); a held answer
+   * only paints while that read runs, and a save forgets it. Display only: no
+   * answer here ever touches what the operator has typed.
    */
-  const [questionParts, setQuestionParts] = useState<Map<string, RoleQuestionPartsEntry> | null>(null);
-  useEffect(() => {
-    if (!role) return;
-    let live = true;
-    api.getRoleQuestionParts(role.id)
-      .then((r) => {
-        if (live) setQuestionParts(new Map(r.questions.map((entry) => [entry.id, entry])));
-      })
-      .catch(() => {});
-    return () => { live = false; };
-  }, [role]);
+  const questionPartsQuery = useRoleQuestionParts(role?.id ?? null);
+  const questionPartsAnswer = questionPartsQuery.status === "success" ? questionPartsQuery.data : undefined;
+  const questionParts = useMemo<Map<string, RoleQuestionPartsEntry> | null>(
+    () => (questionPartsAnswer ? new Map(questionPartsAnswer.questions.map((entry) => [entry.id, entry])) : null),
+    [questionPartsAnswer],
+  );
+  const cacheWrites = useRolesCacheWrites();
   /** The saved text of each question: parts describe THAT text, not an edit. */
   const savedText = useMemo(
     () => new Map((role?.screening_template ?? []).map((q) => [q.id, q.question.trim()])),
@@ -1521,8 +1523,12 @@ function RoleForm({
     try {
       if (role) await api.updateRole(role.id, body);
       else await api.createRole(body);
+      cacheWrites.afterRoleSaved(role ? role.id : null);
       onSaved();
     } catch (err) {
+      // A 5xx may have committed, and a 404 means the agent is gone: the held
+      // list is marked stale (no request now) so the next visit reads it.
+      if (listMayBeStale(err)) cacheWrites.rolesMayHaveChanged();
       setFormError(err instanceof ApiError ? err.message : "Failed to save.");
     } finally {
       setSaving(false);

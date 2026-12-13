@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -6,14 +6,11 @@ import { supabase } from "../lib/supabase";
 import { cx } from "../components/design/cx";
 import { buttonClass } from "../components/design/Button";
 import type {
-  AppealRow,
   AshbyCandidateWorkflow,
   CandidateDetail,
   MeResponse,
-  Note,
   PhoneRescreenReason,
   PhoneScreeningCycle,
-  PhoneScreeningsResponse,
   ReviewMark,
 } from "../types";
 import { LiveCallPanel } from "../components/LiveCallPanel";
@@ -89,6 +86,19 @@ import {
 import { istToday } from "../lib/ist-datetime";
 import type { IstDate } from "../lib/ist-datetime";
 import type { PhoneSlot } from "../types";
+import { isAccessRefusal } from "../lib/query/client";
+import { queryKeys } from "../lib/query/keys";
+import { useAppQueryClient, useQueryPrefix } from "../lib/query/scope";
+import { useRolesQuery } from "../lib/query/candidate-roles";
+import {
+  markCandidateWritten,
+  markReviewMarkWritten,
+  useCandidateAppealsQuery,
+  useCandidateAshbyWorkflowQuery,
+  useCandidateDetailQuery,
+  useCandidateNotesQuery,
+  useCandidatePhoneCyclesQuery,
+} from "../lib/query/candidate-detail";
 
 /**
  * HIKU Lane 3 — CandidateDetail as one recruiter review workspace.
@@ -162,14 +172,39 @@ export function CandidateDetailRoute() {
   return <CandidateDetailPage key={id} />;
 }
 
+/** The record's read failed in a way that must not leave its last answer on screen: refused or gone. */
+function dropsTheRecord(error: unknown): boolean {
+  return isAccessRefusal(error) || (error as { status?: unknown } | null)?.status === 404;
+}
+
 export function CandidateDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const [detail, setDetail] = useState<CandidateDetail | null>(null);
+  // M045 S14: the record through the tab's data cache (lib/query/candidate-detail.ts). A visit inside its
+  // fresh window (15 s) shows the held record at once and asks nothing; after it, the held record shows
+  // while it is read again behind it. Outside the cache's provider the page reads on every mount, as before.
+  const queryPrefix = useQueryPrefix();
+  const appQueryClient = useAppQueryClient();
+  const candidateQuery = useCandidateDetailQuery(id, appQueryClient);
+  const detail: CandidateDetail | null = candidateQuery.data ?? null;
+  // A record whose last read was refused or answered "not found" (401, 403, or the 404 the API gives
+  // someone who lost access: an owner change, a role change, a revoked shared link) is shown as the error
+  // state while the page is open (see `error`) and FORGOTTEN when the page goes, so no later visit can
+  // paint it. Not removed while the page still watches it: that would make it ask again at once.
+  const recordCacheClient = appQueryClient.client;
+  useEffect(() => {
+    if (!id) return undefined;
+    const key = queryKeys.candidate(queryPrefix, id);
+    return () => {
+      const state = recordCacheClient.getQueryState(key);
+      if (state?.status === "error" && dropsTheRecord(state.error)) {
+        recordCacheClient.removeQueries({ queryKey: key, exact: true });
+      }
+    };
+  }, [id, queryPrefix, recordCacheClient]);
   // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8):
   // no /api/me read of its own, so a move to the next candidate costs none. A host without the provider
   // (an embedded surface, a test) gets the viewer-safe answer the page always fell back to.
   const me = useAuthMe() ?? VIEWER_SAFE_ME;
-  const [error, setError] = useState<string | null>(null);
   // M039: a candidate link is a sign-in return-to now; arriving here is its consume point.
   useEffect(clearReturnTo, []);
   // The R1 tab's own read of the rounds, for the line under the phone score: its
@@ -187,23 +222,48 @@ export function CandidateDetailPage() {
   // mark follows, and the mark the API answered after a press.
   const [reviewSessionId, setReviewSessionId] = useState<string | null>(null);
   const takeReviewMark = useCallback((sessionId: string, mark: ReviewMark | null) => {
-    setDetail((current) => current && {
+    if (!id) return;
+    appQueryClient.client.setQueryData<CandidateDetail | null>(queryKeys.candidate(queryPrefix, id), (current) => current && {
       ...current,
       sessions: current.sessions.map((session) => (session.id === sessionId ? { ...session, review_mark: mark } : session)),
     });
-  }, []);
+    // Design 4d: every list read, its counts, "next not reviewed" and the Dashboard are read afresh next time.
+    markReviewMarkWritten(appQueryClient.client, queryPrefix);
+  }, [id, appQueryClient, queryPrefix]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   // M039: a shared viewer (organisation account, no app role) reads this page: the Phone screening and R1
   // interview tabs only, no write control, no link out of the candidate page and the R1 review.
   const shared = useIsSharedViewer();
+  // A failed read shows the error state when nothing is held (as before), and also over a held record
+  // when the answer is a refusal or "not found": never another person's or a removed candidate's data.
+  // A failed refresh behind a held record (focus, a revisit) keeps the record, as the silent refresh did.
+  const readError = candidateQuery.error;
+  const error: string | null =
+    readError !== null && (detail === null || dropsTheRecord(readError))
+      ? // A shared viewer gets words, never a machine code (a 403 or 429 from the shared access rules).
+        shared ? apiErrorCopy(readError) : readError.message
+      : null;
   // M045 S11: "Next not reviewed" asks the server when the list handed over its query (server mode).
   const serverListMode = useServerCandidateListMode();
   // The tab a bare link lands on, decided ONCE per load. Re-deciding on a
   // silent refresh would yank the reader from Profile to Phone screening the
   // moment a live call finishes under them.
-  const [defaultTab, setDefaultTab] = useState<CandidateTab>("phone");
+  // Decided from the first record this page holds (from the cache or the read), in the same render.
+  const [decidedTab, setDecidedTab] = useState<CandidateTab | null>(null);
+  // A host that renders the page unkeyed (no CandidateDetailRoute) moves it to another candidate in place:
+  // the last candidate's rounds and tab choice go at once, as the old load cleared them, and the new
+  // record (its own key) opens on the loading state.
+  const [boundId, setBoundId] = useState(id);
+  if (id !== boundId) {
+    setBoundId(id);
+    setR1Rounds([]);
+    setR1RoundsRead(false);
+    setDecidedTab(null);
+  }
+  if (detail && decidedTab === null) setDecidedTab(defaultCandidateTab(detail));
+  const defaultTab: CandidateTab = decidedTab ?? "phone";
   const requestedTab: CandidateTab = candidateTabFrom(searchParams.get("tab")) ?? defaultTab;
   // A shared viewer has no Profile tab: `?tab=profile` (or a default of Profile) opens the page's other default.
   const tab: CandidateTab =
@@ -265,29 +325,17 @@ export function CandidateDetailPage() {
     setPendingTabAction(null);
   }, [pendingTabAction, tab]);
 
+  // Retry: the held record goes (the loading state shows) and it is read again, the tab decided afresh.
+  // A move to another candidate mounts a new page (CandidateDetailRoute). The R1 tab only reports a read
+  // that worked: another person's verdict must not wait here for it. Dropping the record unmounts the
+  // tab, so it always reads again.
   const load = useCallback(() => {
     if (!id) return;
-    setError(null);
-    setDetail(null);
-    // A move to another candidate mounts a new page (CandidateDetailRoute); this
-    // clear is for a Retry, and for a host that renders the page unkeyed. The tab
-    // only reports a read that worked: another person's verdict must not wait here
-    // for it. Nulling the detail unmounts the tab, so it always reads again.
     setR1Rounds([]);
     setR1RoundsRead(false);
-    api
-      .getCandidate(id)
-      .then((d) => {
-        setDefaultTab(defaultCandidateTab(d));
-        setDetail(d);
-      })
-      .catch((e: ApiError) => {
-        // A shared viewer gets words, never a machine code (a 403 or 429 from the shared access rules).
-        setError(shared ? apiErrorCopy(e) : e.message);
-      });
-  }, [id, shared]);
-
-  useEffect(load, [load]);
+    setDecidedTab(null);
+    void appQueryClient.client.resetQueries({ queryKey: queryKeys.candidate(queryPrefix, id), exact: true });
+  }, [id, appQueryClient, queryPrefix]);
 
   /**
    * The role this candidate applied for, resolved to its title.
@@ -303,44 +351,17 @@ export function CandidateDetailPage() {
   // M045 S13: a newer API answers the title with the candidate (`role_title`, by the roles list's own
   // rule, null when this person may not see it); an older API leaves it out, and the list is read.
   const answeredRoleTitle = (detail as { role_title?: unknown } | null)?.role_title;
-  const [roleTitle, setRoleTitle] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    // M039: the roles list is not a read a shared viewer may make, so the title is left out for them.
-    if (!roleId || shared) {
-      setRoleTitle(null);
-      return;
-    }
-    if (answeredRoleTitle !== undefined) {
-      setRoleTitle(typeof answeredRoleTitle === "string" ? answeredRoleTitle : null);
-      return;
-    }
-    // GUARDED: embedded candidate surfaces supply a host adapter with only the
-    // endpoints they need, and `listRoles` is not one of them.
-    //
-    // WHAT ACTUALLY FIXED THE UNMOUNT WAS THE `Promise.resolve()` WRAPPER, not
-    // this check. Called bare, a missing method threw synchronously in the
-    // effect body, which React escalates into unmounting the whole page —
-    // transcript, scorecard and appeal controls with it. Inside the wrapper
-    // the same TypeError is an ordinary rejection the `.catch` below already
-    // absorbs, so removing this line changes no observable behaviour and no
-    // test pins it. It stays to keep "this
-    // adapter has no roles endpoint" from arriving down the same path as "the
-    // roles request failed" — and is stated as defence in depth rather than
-    // as a protection, because a comment claiming the latter would be false.
-    Promise.resolve()
-      .then(() => (typeof api.listRoles === "function" ? api.listRoles() : []))
-      .then((roles) => {
-        if (!live) return;
-        setRoleTitle(roles.find((r) => r.id === roleId)?.title ?? null);
-      })
-      .catch(() => {
-        if (live) setRoleTitle(null);
-      });
-    return () => {
-      live = false;
-    };
-  }, [roleId, shared, answeredRoleTitle]);
+  // M039: the roles list is not a read a shared viewer may make, so the title is left out for them. The
+  // list is the cache's shared roles read (lib/query/candidate-roles.ts, fresh 5 minutes), GUARDED there for an
+  // embedded host's adapter without `listRoles`: an empty list, never a throw. A failed read: no title.
+  const rolesWanted = Boolean(roleId) && !shared && answeredRoleTitle === undefined;
+  const rolesQuery = useRolesQuery(rolesWanted);
+  const roleTitle: string | null =
+    !roleId || shared
+      ? null
+      : answeredRoleTitle !== undefined
+        ? typeof answeredRoleTitle === "string" ? answeredRoleTitle : null
+        : rolesQuery.data?.find((r) => r.id === roleId)?.title ?? null;
 
   // The candidate's Ashby workflow, for the Phone screening tab's log header and
   // its one action. `null` only when the read says there is no Ashby link.
@@ -348,24 +369,16 @@ export function CandidateDetailPage() {
   // Ashby action, and the log header must not say "Not linked". Guarded as
   // `listRoles` is above. M045 S13: the Profile tab's card shows this same read (`ashbyRead`), so the
   // page asks once, not twice.
-  const [ashbyRead, setAshbyRead] = useState<AshbyWorkflowRead>({ phase: "loading" });
+  // M045 S14: through the cache (fresh 15 s); a held answer stays over a failed refresh.
+  const ashbyQuery = useCandidateAshbyWorkflowQuery(id);
+  const ashbyRead: AshbyWorkflowRead = useMemo(
+    () =>
+      ashbyQuery.data !== undefined
+        ? ashbyQuery.data ? { phase: "answered", response: ashbyQuery.data } : { phase: "unsupported" }
+        : ashbyQuery.error ? { phase: "failed", error: ashbyQuery.error } : { phase: "loading" },
+    [ashbyQuery.data, ashbyQuery.error],
+  );
   const ashbyWorkflow: AshbyCandidateWorkflow | null | undefined = ashbyWorkflowOf(ashbyRead);
-  useEffect(() => {
-    let live = true;
-    if (!id) return;
-    setAshbyRead({ phase: "loading" });
-    Promise.resolve()
-      .then(() => (typeof api.getCandidateAshbyWorkflow === "function" ? api.getCandidateAshbyWorkflow(id) : null))
-      .then((result) => {
-        if (live) setAshbyRead(result ? { phase: "answered", response: result } : { phase: "unsupported" });
-      })
-      .catch((e: unknown) => {
-        if (live) setAshbyRead({ phase: "failed", error: e });
-      });
-    return () => {
-      live = false;
-    };
-  }, [id]);
 
   // ONE attempt list for the page, shared by the Profile rail and the Phone
   // screening tab's call recordings. Each copy is mounted only while its tab is
@@ -376,15 +389,11 @@ export function CandidateDetailPage() {
 
   // Silent refresh: re-read the candidate (its session list feeds the Phone
   // screening tab) without unmounting the page. Used when a live call completes.
+  // The record is read again in place; a failure keeps the view (see `error` above).
   const refresh = useCallback(() => {
     if (!id) return;
-    api
-      .getCandidate(id)
-      .then((d) => setDetail(d))
-      .catch(() => {
-        /* keep the current view; the next explicit load surfaces errors */
-      });
-  }, [id]);
+    void appQueryClient.client.invalidateQueries({ queryKey: queryKeys.candidate(queryPrefix, id), exact: true });
+  }, [id, appQueryClient, queryPrefix]);
 
   if (error)
     return (
@@ -1022,8 +1031,14 @@ function PhoneCycleCard({
   rescreenRecommendation?: string | null;
 }) {
   const headingId = useId();
-  const [data, setData] = useState<PhoneScreeningsResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // M045 S14: the cycle history through the cache. The read is AUDITED (a row per read), so it is read on
+  // every visit as before, one audit row per real view, and never on focus; the last history shows while
+  // it reads. The error state is the last read's, as before: shown once a read has failed and none is out.
+  const queryPrefix = useQueryPrefix();
+  const appQueryClient = useAppQueryClient();
+  const cyclesQuery = useCandidatePhoneCyclesQuery(candidateId);
+  const data = cyclesQuery.data ?? null;
+  const error: string | null = cyclesQuery.isError && !cyclesQuery.isFetching ? cyclesQuery.error.message : null;
   // Starts empty on purpose: a preselected reason recorded every hasty re-screen
   // as "Candidate requested another screen".
   const [reason, setReason] = useState<PhoneRescreenReason | "">("");
@@ -1075,19 +1090,18 @@ function PhoneCycleCard({
   const [releasing, setReleasing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
+  // A disabled phone deployment is a truthful empty state, while a transient projection failure remains
+  // visibly retryable (Retry reads again).
+  const refetchCycles = cyclesQuery.refetch;
   const load = useCallback(() => {
-    setError(null);
-    api
-      .getCandidatePhoneScreenings(candidateId)
-      .then(setData)
-      .catch((e: ApiError) => {
-        // A disabled phone deployment is a truthful empty state, while a
-        // transient projection failure remains visibly retryable.
-        setError(e.message);
-      });
-  }, [candidateId]);
-
-  useEffect(load, [load]);
+    void refetchCycles();
+  }, [refetchCycles]);
+  // After a write here: the card reads again as before, and (design 4d) the record and every list read
+  // are marked stale for the next visit.
+  const reloadAfterWrite = useCallback(() => {
+    load();
+    markCandidateWritten(appQueryClient.client, queryPrefix, candidateId);
+  }, [load, appQueryClient, queryPrefix, candidateId]);
 
   const current = data?.cycles.find((cycle) => cycle.cycle_number === data.current_cycle)
     ?? data?.cycles[0]
@@ -1151,7 +1165,7 @@ function PhoneCycleCard({
       setMessage(result.status === "already_requested"
         ? "A phone screening is already queued or in progress."
         : "Phone screening requested. It will be called in an open calling window when capacity allows. No time is promised.");
-      load();
+      reloadAfterWrite();
     } catch (e) {
       if (e instanceof ApiError && duplicateHoldErrorMessage(e.message)) {
         // The request created (or adopted) the engagement and ensure HELD it,
@@ -1159,7 +1173,7 @@ function PhoneCycleCard({
         // and its Release action.
         setConfirming(false);
         setMessage(duplicateHoldErrorMessage(e.message));
-        load();
+        reloadAfterWrite();
       } else if (e instanceof ApiError && e.message === "not_phone_screened") {
         // A public R1 booking import is never phone-screened, so the refusal
         // is permanent: close the confirmation and say why. No re-read, as
@@ -1182,7 +1196,7 @@ function PhoneCycleCard({
       setMessage(result.prerequisite_status === "eligible" || result.prerequisite_status === "scheduled_next_window"
         ? "Hold released. The screening will be called in an open calling window when capacity allows. No time is promised."
         : "Hold released. The screening is still waiting on another prerequisite before it can be called.");
-      load();
+      reloadAfterWrite();
     } catch (e) {
       setMessage(e instanceof ApiError
         ? duplicateHoldErrorMessage(e.message) ?? e.message
@@ -1203,7 +1217,7 @@ function PhoneCycleCard({
       setMessage(result.status === "already_requested"
         ? "That re-screen request was already accepted."
         : `Re-screen cycle ${result.cycle_number ?? ""} requested. It will be called in an open calling window when capacity allows. No time is promised.`);
-      load();
+      reloadAfterWrite();
     } catch (e) {
       setMessage(e instanceof ApiError ? e.message : "The re-screen request could not be created.");
     } finally {
@@ -1237,7 +1251,7 @@ function PhoneCycleCard({
       // the grid in place, or the operator loses their context and has to
       // rediscover the slot they were trying to book.
       setSlotDialogOpen(false);
-      load();
+      reloadAfterWrite();
     } catch (e) {
       if (e instanceof ApiError && e.message === "not_phone_screened") {
         // The same permanent refusal as the phone request: no slot can ever
@@ -1268,7 +1282,7 @@ function PhoneCycleCard({
       });
       setMessage("Appointment cancelled.");
       setSelectedSlot(null);
-      load();
+      reloadAfterWrite();
     } catch (e) {
       setMessage(e instanceof ApiError ? e.message : "The appointment could not be cancelled.");
     } finally {
@@ -1283,7 +1297,7 @@ function PhoneCycleCard({
       await api.verifyCandidatePhone(candidateId, { phone_e164: phone.trim() });
       setPhone("");
       setMessage("Replacement number verified. Request a re-screen when ready.");
-      load();
+      reloadAfterWrite();
     } catch (e) {
       setMessage(e instanceof ApiError ? e.message : "The number could not be verified.");
     } finally {
@@ -1590,21 +1604,32 @@ function PhoneCycleCard({
 
 function NotesSection({ candidateId }: { candidateId: string }) {
   const headingId = useId();
-  const [notes, setNotes] = useState<Note[] | null>(null);
+  // M045 S14: through the cache (fresh 15 s, never read again on focus). The typed note is the input's
+  // own state: no refresh of the list ever touches it.
+  const queryPrefix = useQueryPrefix();
+  const appQueryClient = useAppQueryClient();
+  const notesQuery = useCandidateNotesQuery(candidateId, appQueryClient);
+  const notes = notesQuery.data ? (notesQuery.data.notes ?? null) : null;
   const [noteText, setNoteText] = useState("");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  /** When the list was last read again on purpose (after an add): its failure is shown, as before. */
+  const [reloadedAt, setReloadedAt] = useState(0);
+  // A failed read is shown when no list is held, or when the read asked for after an add failed; a failed
+  // refresh behind a held list (focus, a revisit) keeps the list.
+  const err: string | null =
+    notesQuery.isError && !notesQuery.isFetching
+      && (notesQuery.data === undefined || (reloadedAt > 0 && notesQuery.errorUpdatedAt >= reloadedAt))
+      ? notesQuery.error.message
+      : null;
 
   const load = useCallback(() => {
-    setErr(null);
-    api
-      .listNotes(candidateId)
-      .then((r) => setNotes(r.notes))
-      .catch((e: ApiError) => setErr(e.message));
-  }, [candidateId]);
-
-  useEffect(load, [load]);
+    setReloadedAt(Date.now());
+    void appQueryClient.client.invalidateQueries({
+      queryKey: queryKeys.candidateSub(queryPrefix, candidateId, "notes"),
+      exact: true,
+    });
+  }, [appQueryClient, queryPrefix, candidateId]);
 
   async function add() {
     if (!noteText.trim()) return;
@@ -1613,7 +1638,8 @@ function NotesSection({ candidateId }: { candidateId: string }) {
     try {
       await api.addNote(candidateId, noteText.trim());
       setNoteText("");
-      await load();
+      // Design 4d: the notes are read again, nothing else.
+      load();
     } catch (e) {
       setMsg(e instanceof ApiError ? e.message : "Failed to add note.");
     } finally {
@@ -1668,23 +1694,16 @@ function AppealsSection({
   sessions: CandidateDetail["sessions"];
 }) {
   const headingId = useId();
-  const [appeals, setAppeals] = useState<AppealRow[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  // M045 S14: through the cache (fresh 15 s, never read again on focus). A failed read is shown when no
+  // list is held; a failed refresh behind a held list keeps it.
+  const appealsQuery = useCandidateAppealsQuery(candidateId);
+  const appeals = appealsQuery.data ? (appealsQuery.data.appeals ?? null) : null;
+  const err: string | null = appealsQuery.isError && appealsQuery.data === undefined ? appealsQuery.error.message : null;
   const [expiryHours, setExpiryHours] = useState(24);
   const [selectedSession, setSelectedSession] = useState(sessions[0]?.id ?? "");
   const [issuing, setIssuing] = useState(false);
   const [grantLink, setGrantLink] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-
-  const load = useCallback(() => {
-    setErr(null);
-    api
-      .listAppeals(candidateId)
-      .then((r) => setAppeals(r.appeals))
-      .catch((e: ApiError) => setErr(e.message));
-  }, [candidateId]);
-
-  useEffect(load, [load]);
 
   async function issueGrant() {
     if (!selectedSession) return;

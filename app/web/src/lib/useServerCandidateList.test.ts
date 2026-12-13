@@ -6,7 +6,11 @@
  *
  * Every id here is made up.
  */
+import { createElement } from 'react';
+import type { ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CandidateListView } from '../components/talent/candidateFilters';
 
@@ -23,6 +27,8 @@ vi.mock('./candidate-list-server', async () => {
 
 import { useServerCandidateList } from './useServerCandidateList';
 import { isUnsupportedListQuery, resetServerListForTests, ServerListUnsupported } from './candidate-list-server';
+import { createAppQueryClient } from './query/client';
+import { isSearchedCandidateListKey, queryKeys, queryPrefix } from './query/keys';
 
 const cid = (i: number) => `0d000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
 const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: cid(from + i), skills: [] }));
@@ -346,5 +352,79 @@ describe('the Rubric group held per key (S11b review M1, M2, N3)', () => {
     // The old failure stays on screen, but it is not this address's.
     expect(result.current.facets.error).not.toBeNull();
     expect(result.current.facets.errorKey).not.toBe(result.current.facetsKey);
+  });
+});
+
+describe('a searched answer is held for the visit only (pull request 580 review, privacy)', () => {
+  const wrapperFor = (client: QueryClient) =>
+    function Wrapper({ children }: { children: ReactNode }) {
+      return createElement(QueryClientProvider, { client }, children);
+    };
+  const prefix = queryPrefix('', 'none');
+
+  it('recognises a server list key with a typed search term, and nothing else', () => {
+    const v = { size: 10, sort: null, dir: 'desc', page: 1 };
+    expect(isSearchedCandidateListKey(queryKeys.candidatePage(prefix, 'q=sam', v))).toBe(true);
+    expect(isSearchedCandidateListKey(queryKeys.candidateFacets(prefix, 'status=new&q=sam'))).toBe(true);
+    expect(isSearchedCandidateListKey(queryKeys.candidatePage(prefix, 'status=new', v))).toBe(false);
+    expect(isSearchedCandidateListKey(queryKeys.candidateFacets(prefix, ''))).toBe(false);
+    expect(isSearchedCandidateListKey(queryKeys.candidateList(prefix, null))).toBe(false);
+    expect(isSearchedCandidateListKey(queryKeys.candidate(prefix, 'q=sam'))).toBe(false);
+  });
+
+  it('keeps a searched answer while the page is open, forgets it when the page goes, and keeps an unsearched one', async () => {
+    const client = createAppQueryClient();
+    page.mockResolvedValue(answer());
+    facets.mockResolvedValue(counts());
+    const searched = renderHook(
+      () => useServerCandidateList({ enabled: true, filterQuery: 'q=sam', view: view(), userKey: 'u', unsupportedKey: 'q=sam' }),
+      { wrapper: wrapperFor(client) },
+    );
+    await waitFor(() => expect(searched.result.current.page.answer?.total).toBe(25));
+    await waitFor(() => expect(searched.result.current.facets.answer?.total).toBe(25));
+    const pageKey = queryKeys.candidatePage(prefix, 'q=sam', { size: 10, sort: null, dir: 'desc', page: 1 });
+    const facetsKey = queryKeys.candidateFacets(prefix, 'q=sam');
+    expect(client.getQueryData(pageKey)).toBeDefined();
+    expect(client.getQueryData(facetsKey)).toBeDefined();
+    searched.unmount();
+    expect(client.getQueryData(pageKey)).toBeUndefined();
+    expect(client.getQueryData(facetsKey)).toBeUndefined();
+
+    const plain = renderHook(
+      () => useServerCandidateList({ enabled: true, filterQuery: 'status=new', view: view(), userKey: 'u', unsupportedKey: 'status=new' }),
+      { wrapper: wrapperFor(client) },
+    );
+    await waitFor(() => expect(plain.result.current.page.answer?.total).toBe(25));
+    await waitFor(() => expect(plain.result.current.facets.answer?.total).toBe(25));
+    plain.unmount();
+    expect(client.getQueryData(queryKeys.candidatePage(prefix, 'status=new', { size: 10, sort: null, dir: 'desc', page: 1 }))).toBeDefined();
+    expect(client.getQueryData(queryKeys.candidateFacets(prefix, 'status=new'))).toBeDefined();
+    // An unsearched revisit still paints the held answer at once and asks nothing.
+    const calls = page.mock.calls.length;
+    const again = renderHook(
+      () => useServerCandidateList({ enabled: true, filterQuery: 'status=new', view: view(), userKey: 'u', unsupportedKey: 'status=new' }),
+      { wrapper: wrapperFor(client) },
+    );
+    expect(again.result.current.page.answer?.total).toBe(25);
+    expect(page.mock.calls.length).toBe(calls);
+    again.unmount();
+    client.clear();
+  });
+
+  it('a searched read still in flight when the page goes is cancelled and nothing is kept', async () => {
+    const client = createAppQueryClient();
+    const pending = deferred<ReturnType<typeof answer>>();
+    page.mockReturnValue(pending.promise);
+    facets.mockResolvedValue(counts());
+    const searched = renderHook(
+      () => useServerCandidateList({ enabled: true, filterQuery: 'q=sam', view: view(), userKey: 'u', unsupportedKey: 'q=sam' }),
+      { wrapper: wrapperFor(client) },
+    );
+    const signal = page.mock.calls[0]![2] as AbortSignal;
+    searched.unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve(answer()));
+    expect(client.getQueryCache().findAll({ predicate: (query) => isSearchedCandidateListKey(query.queryKey) })).toEqual([]);
+    client.clear();
   });
 });

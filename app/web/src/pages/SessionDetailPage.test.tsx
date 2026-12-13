@@ -7,10 +7,15 @@
  * lifecycle, and axe compliance.
  */
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SessionDetailPage } from './SessionDetailPage';
 import { mockAssessment, mockTranscript } from '../test/helpers';
+import { createAppQueryClient } from '../lib/query/client';
+import { FRESH, queryKeys, queryPrefix } from '../lib/query/keys';
+import { sessionKeys } from '../lib/query/sessions';
 
 const getSession = vi.fn();
 const getRecordingDownloadUrl = vi.fn();
@@ -580,5 +585,150 @@ describe('SessionDetailPage', () => {
     const { container } = renderPage();
     await screen.findByText('Technical depth');
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('SessionDetailPage through the data cache (M045 S14)', () => {
+  const SESSION = '550e8400-e29b-41d4-a716-446655440000';
+  const renderCached = (client: QueryClient) =>
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[`/screening/${SESSION}`]}>
+          <Routes>
+            <Route path="/screening/:sessionId" element={<SessionDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  const settle = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getSession.mockResolvedValue(completedSessionDetail);
+    getCandidate.mockResolvedValue({ candidate: { id: 'candidate-1', name: 'Jane Doe' }, sessions: [], assessments: [] });
+    getRole.mockResolvedValue({ id: 'role-1', title: 'Frontend Engineer' });
+  });
+
+  it('a revisit inside the fresh window paints the named page at once and asks nothing', async () => {
+    const client = createAppQueryClient();
+    const first = renderCached(client);
+    await screen.findByRole('heading', { level: 1, name: 'Jane Doe’s screening' });
+    first.unmount();
+    renderCached(client);
+    expect(screen.getByRole('heading', { level: 1, name: 'Jane Doe’s screening' })).toBeInTheDocument();
+    expect(screen.queryByText('Loading session…')).toBeNull();
+    await settle();
+    expect(getSession).toHaveBeenCalledTimes(1);
+    expect(getCandidate).toHaveBeenCalledTimes(1);
+    expect(getRole).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+
+  it('holds the candidate exactly as the API answered it, under the Candidate page’s own key', async () => {
+    const client = createAppQueryClient();
+    renderCached(client);
+    await screen.findByRole('heading', { level: 1, name: 'Jane Doe’s screening' });
+    expect(client.getQueryData(queryKeys.candidate(queryPrefix(null, null), 'candidate-1'))).toEqual({
+      candidate: { id: 'candidate-1', name: 'Jane Doe' },
+      sessions: [],
+      assessments: [],
+    });
+    client.clear();
+  });
+
+  it('after the fresh window it paints the held page and reads the session again behind it', async () => {
+    const client = createAppQueryClient();
+    const first = renderCached(client);
+    await screen.findByRole('heading', { level: 1, name: 'Jane Doe’s screening' });
+    first.unmount();
+    for (const query of client.getQueryCache().getAll()) query.setState({ ...query.state, dataUpdatedAt: Date.now() - FRESH.candidate - 1 });
+    renderCached(client);
+    expect(screen.getByRole('heading', { level: 1, name: 'Jane Doe’s screening' })).toBeInTheDocument();
+    await settle();
+    expect(getSession).toHaveBeenCalledTimes(2);
+    expect(getCandidate).toHaveBeenCalledTimes(2);
+    // The role is fresh for five minutes: not asked again.
+    expect(getRole).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+
+  /**
+   * Pull request 580 review M3: a session that was erased, or that this person may no longer see, is
+   * forgotten before the error shows, so a later visit never paints its held transcript or scorecard.
+   */
+  describe('a refused or missing session is forgotten', () => {
+    const P = queryPrefix(null, null);
+    const refusal = (status: number) => Object.assign(new Error(status === 404 ? 'not_found' : 'forbidden'), { status });
+    const makeStale = (client: QueryClient) => {
+      for (const query of client.getQueryCache().getAll()) query.setState({ ...query.state, dataUpdatedAt: Date.now() - FRESH.roles - 1 });
+    };
+    /** Nothing of the held session on screen: no named heading, no transcript, no scorecard. */
+    const expectNothingHeld = () => {
+      expect(screen.queryByRole('heading', { level: 1, name: 'Jane Doe’s screening' })).toBeNull();
+      expect(screen.queryByText(mockTranscript[0].text)).toBeNull();
+      expect(screen.queryByText('Scorecard')).toBeNull();
+    };
+
+    for (const status of [403, 404]) {
+      it(`the session read answers ${status}: a revisit shows no held data, only the error`, async () => {
+        const client = createAppQueryClient();
+        const first = renderCached(client);
+        await screen.findByRole('heading', { level: 1, name: 'Jane Doe’s screening' });
+        first.unmount();
+
+        makeStale(client);
+        getSession.mockRejectedValue(refusal(status));
+        const second = renderCached(client);
+        await screen.findByText(/This screening couldn't load\./);
+        expect(client.getQueryState(sessionKeys.session(P, SESSION))).toBeUndefined();
+        second.unmount();
+
+        renderCached(client);
+        expectNothingHeld();
+        await screen.findByText(/This screening couldn't load\./);
+        expectNothingHeld();
+        client.clear();
+      });
+
+      it(`the candidate read answers ${status}: the held session and candidate are forgotten`, async () => {
+        const client = createAppQueryClient();
+        const first = renderCached(client);
+        await screen.findByRole('heading', { level: 1, name: 'Jane Doe’s screening' });
+        first.unmount();
+
+        makeStale(client);
+        getCandidate.mockRejectedValue(refusal(status));
+        const second = renderCached(client);
+        // The page still renders, named from the role, as before the cache.
+        await screen.findByRole('heading', { level: 1, name: 'Frontend Engineer screening' });
+        expect(client.getQueryState(sessionKeys.session(P, SESSION))).toBeUndefined();
+        expect(client.getQueryState(sessionKeys.candidate(P, 'candidate-1'))).toBeUndefined();
+        second.unmount();
+
+        renderCached(client);
+        // Nothing painted from memory: the page loads as a first visit does.
+        expect(screen.getByText('Loading session…')).toBeInTheDocument();
+        expectNothingHeld();
+        await screen.findByRole('heading', { level: 1, name: 'Frontend Engineer screening' });
+        client.clear();
+      });
+    }
+
+    it('a failure that is not a refusal (500) keeps the held session for the next visit', async () => {
+      const client = createAppQueryClient();
+      const first = renderCached(client);
+      await screen.findByRole('heading', { level: 1, name: 'Jane Doe’s screening' });
+      first.unmount();
+
+      makeStale(client);
+      getSession.mockRejectedValue(refusal(500));
+      const second = renderCached(client);
+      await screen.findByText(/This screening couldn't load\./);
+      expect(client.getQueryState(sessionKeys.session(P, SESSION))?.data).toEqual(completedSessionDetail);
+      second.unmount();
+      client.clear();
+    });
   });
 });

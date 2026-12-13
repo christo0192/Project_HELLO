@@ -14,6 +14,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
+import { areaKeys } from '../../lib/query/keys';
+import { ADMIN_READS, adminReadRoots, heldAdminAnswer, invalidateKeys, readAdmin, useAdminCache } from '../../lib/query/admin';
+import type { AdminCache } from '../../lib/query/admin';
 import type { FunnelSummaryResponse, FunnelFailuresResponse } from '../../types';
 import {
   Button,
@@ -44,43 +47,87 @@ function convTone(r: number | null): 'success' | 'neutral' | 'warning' {
   return 'warning';
 }
 
+/** The two funnel reads (`GET /api/admin/funnel/summary` and `/failures`, both write nothing). */
+const readSummary = () => api.getFunnelSummary();
+const readFailures = () => api.listFunnelFailures();
+
+/** Both answers held for the section, and whether both are fresh; undefined unless both are held. */
+function heldFunnel(admin: AdminCache) {
+  const summary = heldAdminAnswer<FunnelSummaryResponse>(admin, ADMIN_READS.funnelSummary);
+  const failures = heldAdminAnswer<FunnelFailuresResponse>(admin, ADMIN_READS.funnelFailures);
+  if (!summary || !failures) return undefined;
+  return { summary: summary.data, failures: failures.data, fresh: summary.fresh && failures.fresh };
+}
+
 export function FunnelSection() {
-  const [summary, setSummary] = useState<FunnelSummaryResponse | null>(null);
-  const [failures, setFailures] = useState<FunnelFailuresResponse | null>(null);
+  // M045 S14: a revisit shows the held funnel at once (data cache, lib/query/admin.ts).
+  const admin = useAdminCache();
+  const [held] = useState(() => heldFunnel(admin));
+  const [summary, setSummary] = useState<FunnelSummaryResponse | null>(held?.summary ?? null);
+  const [failures, setFailures] = useState<FunnelFailuresResponse | null>(held?.failures ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [recomputing, setRecomputing] = useState(false);
   const [recomputeError, setRecomputeError] = useState<string | null>(null);
 
   const loadGen = useRef(0);
-  const load = useCallback(() => {
-    const gen = ++loadGen.current;
-    setLoadError(null);
-    setSummary(null);
-    setFailures(null);
-    Promise.all([api.getFunnelSummary(), api.listFunnelFailures()])
-      .then(([s, f]) => {
-        if (gen !== loadGen.current) return;
-        setSummary(s);
-        setFailures(f);
-      })
-      .catch((e: ApiError) => {
-        if (gen === loadGen.current) setLoadError(`The funnel couldn't load. ${plainErrorText(e.message)}`);
-      });
-  }, []);
+  /**
+   * `fresh` (Refresh, Retry, after Recompute): always ask both, as today; else (the mount) fresh held
+   * answers are enough. `keepShown`: the held funnel stays on screen while it is re-read.
+   */
+  const read = useCallback(
+    (fresh: boolean, keepShown: boolean) => {
+      const gen = ++loadGen.current;
+      setLoadError(null);
+      if (!keepShown) {
+        setSummary(null);
+        setFailures(null);
+      }
+      Promise.all([
+        readAdmin(admin, ADMIN_READS.funnelSummary, '', readSummary, { fresh }),
+        readAdmin(admin, ADMIN_READS.funnelFailures, '', readFailures, { fresh }),
+      ])
+        .then(([s, f]) => {
+          if (gen !== loadGen.current) return;
+          setSummary(s);
+          setFailures(f);
+        })
+        .catch((e: ApiError) => {
+          if (gen !== loadGen.current) return;
+          setSummary(null);
+          setFailures(null);
+          setLoadError(`The funnel couldn't load. ${plainErrorText(e.message)}`);
+        });
+    },
+    [admin],
+  );
 
+  const load = useCallback(() => read(true, false), [read]);
+
+  // On mount: nothing to ask while both held answers are fresh; stale ones stay shown while re-read.
   useEffect(() => {
-    load();
-  }, [load]);
+    const now = heldFunnel(admin);
+    if (now?.fresh) return;
+    read(false, now !== undefined);
+  }, [admin, read]);
 
   const recompute = useCallback(() => {
     setRecomputing(true);
     setRecomputeError(null);
     api
       .refreshFunnel(30)
-      .then(() => load())
+      .then(() => {
+        // The rollup was recomputed: every funnel figure held anywhere is stale (the Dashboard's
+        // funnel and KPIs read the same rollup), then this section re-reads, as today.
+        void invalidateKeys(admin, [
+          ...adminReadRoots(admin, ADMIN_READS.funnelSummary, ADMIN_READS.funnelFailures),
+          areaKeys.funnel(admin.prefix),
+          areaKeys.dashboard(admin.prefix),
+        ]);
+        load();
+      })
       .catch((e: ApiError) => setRecomputeError(e.message))
       .finally(() => setRecomputing(false));
-  }, [load]);
+  }, [admin, load]);
 
   if (loadError && !summary) {
     return <ErrorPanel message={loadError} onRetry={load} />;

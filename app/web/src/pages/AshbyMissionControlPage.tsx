@@ -4,8 +4,11 @@ import { api, ApiError } from '../api';
 import type {
   Role,
   AshbyJob,
+  AshbyJobsResponse,
   AshbyMcMapping,
+  AshbyMcMappingsResponse,
   AshbyMcWorkflow,
+  AshbyMcWorkflowsResponse,
   AshbyFeedbackForm,
   AshbyScorecardBindingPreview,
   AshbyScorecardBindingPreviewResponse,
@@ -39,6 +42,18 @@ import { AshbyInterviewMappings } from '../components/mission-control/AshbyInter
 import type { OverflowMenuItem } from '../components/design/OverflowMenu';
 import { apiErrorCopy } from '../lib/api-error-copy';
 import { useAuthMe } from '../lib/auth';
+import { areaKeys, FRESH, queryKeys } from '../lib/query/keys';
+import { cachedAnswer, fetchThroughCache } from '../lib/query/scope';
+import {
+  ADMIN_READS,
+  adminReadRoots,
+  everyCandidateRoot,
+  heldAdminAnswer,
+  invalidateKeys,
+  readAdmin,
+  useAdminCache,
+} from '../lib/query/admin';
+import type { AdminCache } from '../lib/query/admin';
 import { humanizeEnum } from '../lib/humanize';
 // A failed operation's sanitized code, in words (a `:suffix` falls back to its prefix).
 import { ashbyErrorCodeLabel } from '../lib/ashby-labels';
@@ -250,8 +265,33 @@ const CANCEL_CONSEQUENCES =
  */
 const missingStageId = (row: number): string => `ashby-mapping-missing-${row}`;
 
+/**
+ * The page's reads (M045 S14, lib/query/admin.ts). The mapping, workflow and live job lists are AUDITED
+ * reads (the API writes an audit row each time): read once per visit as today, the held answer only
+ * painted first, never prefetched or read on focus. The roles list writes nothing and is shared with
+ * every page that names roles (`queryKeys.roles`, five minutes).
+ */
+const readMappings = () => api.listAshbyMappings();
+const readWorkflows = () => api.listAshbyWorkflows();
+const readLiveJobs = () => api.listAshbyJobs();
+const readRoles = () => api.listRoles();
+
+/** Both lists held from an earlier visit, or undefined unless both are. */
+function heldAshbyLists(admin: AdminCache) {
+  const m = heldAdminAnswer<AshbyMcMappingsResponse>(admin, ADMIN_READS.ashbyMappings);
+  const w = heldAdminAnswer<AshbyMcWorkflowsResponse>(admin, ADMIN_READS.ashbyWorkflows);
+  return m && w ? { m: m.data, w: w.data } : undefined;
+}
+
 export function AshbyMissionControlPage() {
-  const [mappings, setMappings] = useState<AshbyMcMapping[]>([]);
+  // M045 S14: a revisit paints the lists held from the last visit at once, while this visit's reads run.
+  const admin = useAdminCache();
+  const [held] = useState(() => ({
+    lists: heldAshbyLists(admin),
+    roles: cachedAnswer<Role[]>(admin.cache, queryKeys.roles(admin.prefix), FRESH.roles),
+    jobs: heldAdminAnswer<AshbyJobsResponse>(admin, ADMIN_READS.ashbyLiveJobs),
+  }));
+  const [mappings, setMappings] = useState<AshbyMcMapping[]>(held.lists?.m.mappings ?? []);
   /**
    * 0152: which list the page shows. AI Screening (the default) is the page exactly as before;
    * AI Interview is the list of jobs whose candidates may book the R1 interview, with no agent.
@@ -273,8 +313,10 @@ export function AshbyMissionControlPage() {
    * than "unavailable". A later failed read keeps the last good list for the
    * rows; only the dialog, which needs a CURRENT list, reports the failure.
    */
-  const [allRoles, setAllRoles] = useState<Role[] | null>(null);
-  const [rolesStatus, setRolesStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [allRoles, setAllRoles] = useState<Role[] | null>(() =>
+    held.roles ? (Array.isArray(held.roles.data) ? held.roles.data : []) : null,
+  );
+  const [rolesStatus, setRolesStatus] = useState<'loading' | 'ready' | 'error'>(held.roles ? 'ready' : 'loading');
   /** Latest roles read only — the same race rule as `jobsRequest`. */
   const rolesRequest = useRef(0);
   /**
@@ -283,16 +325,19 @@ export function AshbyMissionControlPage() {
    * which is what lets a row say it is still loading rather than claim the
    * name is unavailable while Ashby is merely slow to answer.
    */
-  const [jobs, setJobs] = useState<AshbyJob[] | null>(null);
-  const [jobsStatus, setJobsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [jobs, setJobs] = useState<AshbyJob[] | null>(() => (held.jobs ? (held.jobs.data.jobs ?? []) : null));
+  const [jobsStatus, setJobsStatus] = useState<'loading' | 'ready' | 'error'>(held.jobs ? 'ready' : 'loading');
   /**
    * `retryable: false` when reading again cannot help — the integration is
    * off, or this account may not list jobs — so no "Try again" is offered.
    */
   const [jobsError, setJobsError] = useState<{ message: string; retryable: boolean } | null>(null);
-  const [jobsTruncated, setJobsTruncated] = useState(false);
+  const [jobsTruncated, setJobsTruncated] = useState(held.jobs?.data.truncated === true);
   /** Confidential jobs the route left out — a count, never which ones. */
-  const [jobsWithheld, setJobsWithheld] = useState(0);
+  const [jobsWithheld, setJobsWithheld] = useState(() => {
+    const withheld = held.jobs?.data.withheld;
+    return typeof withheld === 'number' && withheld > 0 ? withheld : 0;
+  });
   /**
    * Only the LATEST jobs read may land. The page-load read and the one the
    * dialog fires on open can overlap, and an older failure must not
@@ -367,23 +412,23 @@ export function AshbyMissionControlPage() {
    * longer take focus.
    */
   const deleteReturnFocus = useRef<HTMLElement | null>(null);
-  const [workflows, setWorkflows] = useState<AshbyMcWorkflow[]>([]);
+  const [workflows, setWorkflows] = useState<AshbyMcWorkflow[]>(held.lists?.w.workflows ?? []);
   /** The API left older rows out of the list. See `newestOnly`. */
-  const [mappingsTruncated, setMappingsTruncated] = useState(false);
+  const [mappingsTruncated, setMappingsTruncated] = useState(held.lists?.m.truncated === true);
   /**
    * On a cut list, the job of EVERY live mapping, including those past the cut.
    * Held for the picker, like the other job ids on this page, and never rendered.
    */
-  const [mappedJobIds, setMappedJobIds] = useState<readonly string[]>([]);
-  const [workflowsTruncated, setWorkflowsTruncated] = useState(false);
+  const [mappedJobIds, setMappedJobIds] = useState<readonly string[]>(held.lists?.m.mappedJobIds ?? []);
+  const [workflowsTruncated, setWorkflowsTruncated] = useState(held.lists?.w.truncated === true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(held.lists !== undefined);
   /** The lists could not be read. Empty arrays then mean nothing at all. */
   const [readFailed, setReadFailed] = useState(false);
   const [readError, setReadError] = useState('');
   /** True once a read has succeeded: a later failure keeps those rows on screen. */
-  const [everRead, setEverRead] = useState(false);
+  const [everRead, setEverRead] = useState(held.lists !== undefined);
   /**
    * The one-time invite link for a single application, held in COMPONENT STATE
    * ONLY. It is never written to localStorage/sessionStorage, never put in the
@@ -457,9 +502,18 @@ export function AshbyMissionControlPage() {
   /** The Pause / Resume button whose request is running (see `rowAction`). */
   const rowActionFocus = useRef<HTMLButtonElement | null>(null);
 
-  const load = useCallback(async () => {
+  /**
+   * Read both lists (always: both reads are audited, one request each per call, as today). `behindHeld`:
+   * the visit's first read, under lists painted from the last visit; if it fails, the page shows what a
+   * first visit's failure shows (the error panel), never the old lists as if they had only failed to
+   * refresh.
+   */
+  const readLists = useCallback(async (behindHeld: boolean) => {
     try {
-      const [m, w] = await Promise.all([api.listAshbyMappings(), api.listAshbyWorkflows()]);
+      const [m, w] = await Promise.all([
+        readAdmin(admin, ADMIN_READS.ashbyMappings, '', readMappings, { fresh: true }),
+        readAdmin(admin, ADMIN_READS.ashbyWorkflows, '', readWorkflows, { fresh: true }),
+      ]);
       setMappings(m.mappings);
       setMappingsTruncated(m.truncated === true);
       setMappedJobIds(m.mappedJobIds ?? []);
@@ -469,6 +523,14 @@ export function AshbyMissionControlPage() {
       setReadFailed(false);
       setEverRead(true);
     } catch (e) {
+      if (behindHeld) {
+        setEverRead(false);
+        setMappings([]);
+        setMappingsTruncated(false);
+        setMappedJobIds([]);
+        setWorkflows([]);
+        setWorkflowsTruncated(false);
+      }
       // A failed read is not a failed write: it says what is missing and has a
       // Retry, and it never reads as "no jobs are mapped".
       setReadFailed(true);
@@ -476,7 +538,39 @@ export function AshbyMissionControlPage() {
     } finally {
       setLoaded(true);
     }
-  }, []);
+  }, [admin]);
+
+  const load = useCallback(() => readLists(false), [readLists]);
+
+  /**
+   * After any write on this page (a mapping created, paused, resumed or deleted, an operation retried, a
+   * backlog admitted, a screening cancelled, an invite issued): what it changes elsewhere is stale too
+   * (the Ashby jobs filter list, the roles list and every read under it, the candidate lists and records
+   * it touches, the Dashboard, Business impact), then both lists are read again, as today. The roles list
+   * carries each role's mapping state (`has_ashby_mapping`, `ashby_mapping_statuses`), which the
+   * Candidates Active / Paused filter and the Dashboard's mapped-roles dropdown read.
+   */
+  const reloadAfterWrite = useCallback(async () => {
+    void invalidateKeys(admin, [
+      ...adminReadRoots(admin, ADMIN_READS.ashbyMappings, ADMIN_READS.ashbyWorkflows),
+      queryKeys.ashbyJobs(admin.prefix),
+      queryKeys.roles(admin.prefix),
+      areaKeys.candidates(admin.prefix),
+      everyCandidateRoot(admin),
+      areaKeys.dashboard(admin.prefix),
+      areaKeys.impact(admin.prefix),
+    ]);
+    await load();
+  }, [admin, load]);
+
+  /**
+   * A mapping write that failed without a reload may still have landed (an answer lost after the commit):
+   * the roles list's mapping state is marked stale (nothing on this page watches it, so no request now),
+   * and the next page that names roles reads it again instead of trusting the held list.
+   */
+  const rolesMayHaveChanged = useCallback(() => {
+    void invalidateKeys(admin, [queryKeys.roles(admin.prefix)]);
+  }, [admin]);
 
   const retryRead = useCallback(() => {
     setReadFailed(false);
@@ -485,8 +579,8 @@ export function AshbyMissionControlPage() {
   }, [everRead, load]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void readLists(heldAshbyLists(admin) !== undefined);
+  }, [admin, readLists]);
 
   /**
    * Read every role. Best effort: a failure costs the rows their role names
@@ -497,11 +591,23 @@ export function AshbyMissionControlPage() {
    * pickable without a reload. Not part of `load()`, which runs after every
    * row action.
    */
-  const loadRoles = useCallback(async () => {
+  const loadRoles = useCallback(async (fresh = true) => {
     const ticket = ++rolesRequest.current;
+    // M045 S14: on page load a fresh shared roles answer is enough (no request); the dialog's reads
+    // (`fresh`) always ask, as before.
+    const rolesKey = queryKeys.roles(admin.prefix);
+    const heldRoles = cachedAnswer<Role[]>(admin.cache, rolesKey, FRESH.roles);
+    if (!fresh && heldRoles?.fresh) {
+      setAllRoles(Array.isArray(heldRoles.data) ? heldRoles.data : []);
+      setRolesStatus('ready');
+      return;
+    }
     setRolesStatus('loading');
     try {
-      const res = await api.listRoles();
+      const res = await fetchThroughCache<Role[]>(admin.cache, rolesKey, () => readRoles(), {
+        staleTime: FRESH.roles,
+        fresh,
+      });
       if (ticket !== rolesRequest.current) return;
       setAllRoles(Array.isArray(res) ? res : []);
       setRolesStatus('ready');
@@ -509,10 +615,10 @@ export function AshbyMissionControlPage() {
       if (ticket !== rolesRequest.current) return;
       setRolesStatus('error');
     }
-  }, []);
+  }, [admin]);
 
   useEffect(() => {
-    void loadRoles();
+    void loadRoles(false);
   }, [loadRoles]);
 
   /**
@@ -548,7 +654,7 @@ export function AshbyMissionControlPage() {
     setJobsError(null);
     setDraft((d) => ({ ...d, jobKey: '' }));
     try {
-      const res = await api.listAshbyJobs();
+      const res = await readAdmin(admin, ADMIN_READS.ashbyLiveJobs, '', readLiveJobs, { fresh: true });
       if (ticket !== jobsRequest.current) return;
       setJobs(res.jobs ?? []);
       setJobsTruncated(res.truncated === true);
@@ -559,7 +665,7 @@ export function AshbyMissionControlPage() {
       setJobsError(jobsErrorCopy(e));
       setJobsStatus('error');
     }
-  }, []);
+  }, [admin]);
 
   useEffect(() => {
     void loadJobs();
@@ -736,7 +842,7 @@ export function AshbyMissionControlPage() {
         const res = await action();
         if (!res.ok) setError(res.error ?? 'Action rejected');
         else setError(null);
-        await load();
+        await reloadAfterWrite();
       } catch (e) {
         // `archived`: the mapping was deleted in another tab or by another
         // admin, so this row is stale. Say so in words and refresh — leaving
@@ -744,16 +850,17 @@ export function AshbyMissionControlPage() {
         if (e instanceof ApiError && e.message === 'archived') {
           // Refresh FIRST: a successful `load()` clears the page error, so
           // setting the message before it would erase it.
-          await load();
+          await reloadAfterWrite();
           setError('This mapping was deleted elsewhere. The list has been refreshed.');
         } else {
+          rolesMayHaveChanged();
           setError(e instanceof ApiError ? e.message : 'Action failed');
         }
       } finally {
         setBusy(false);
       }
     },
-    [load],
+    [reloadAfterWrite, rolesMayHaveChanged],
   );
 
   /** Request a fresh invite link for one application (admin-only server-side). */
@@ -782,10 +889,10 @@ export function AshbyMissionControlPage() {
       } finally {
         setBusy(false);
         // Reload so the delivery operation's new state is reflected truthfully.
-        await load();
+        await reloadAfterWrite();
       }
     },
-    [load],
+    [reloadAfterWrite],
   );
 
   const copyInvite = useCallback(async () => {
@@ -887,13 +994,13 @@ export function AshbyMissionControlPage() {
     try {
       const res = await api.confirmAshbyBacklog(mappingId, preview.runId, preview.expectedCount);
       if (!res.ok) setBacklogError({ mappingId, message: backlogErrorCopy(res.error ?? res.status) });
-      else { setBacklogPreview(null); setBacklogConfirmArmed(false); await load(); }
+      else { setBacklogPreview(null); setBacklogConfirmArmed(false); await reloadAfterWrite(); }
     } catch (e) {
       setBacklogError({ mappingId, message: e instanceof ApiError ? backlogErrorCopy(e.message) : 'Could not confirm the backlog import' });
     } finally {
       setBusy(false);
     }
-  }, [backlogConfirmArmed, load]);
+  }, [backlogConfirmArmed, reloadAfterWrite]);
 
   /**
    * Create the mapping. It always lands PAUSED — enabling is the separate
@@ -934,7 +1041,7 @@ export function AshbyMissionControlPage() {
       // `{ok:false}`, a shape the API layer cannot produce, so it was vacuous.
       setDialogOpen(false);
       setDraft({ jobKey: '', roleId: '' });
-      await load();
+      await reloadAfterWrite();
       // After the reload, so the row it confirms is already on the page.
       setSuccess(MAPPING_ADDED);
     } catch (err) {
@@ -948,14 +1055,16 @@ export function AshbyMissionControlPage() {
       // of them, before the reason shows. The jobs re-read clears the job
       // choice; the refreshed picker now marks that job "already mapped".
       if (code === 'conflict' || code === 'archived') {
-        await Promise.all([load(), loadJobs()]);
+        await Promise.all([reloadAfterWrite(), loadJobs()]);
+      } else {
+        rolesMayHaveChanged();
       }
       setCreateError(code ? mappingErrorCopy(code) : 'Could not create the mapping. Try again.');
       refocusAfterCreate.current = true;
     } finally {
       setCreating(false);
     }
-  }, [creating, chosenJob, draft.roleId, load, loadJobs]);
+  }, [creating, chosenJob, draft.roleId, reloadAfterWrite, loadJobs, rolesMayHaveChanged]);
 
   /**
    * After a FAILED save settles, focus goes back to Save if it can take it,
@@ -1009,7 +1118,7 @@ export function AshbyMissionControlPage() {
       // back; say where focus goes rather than let it fall to `<body>`.
       deleteReturnFocus.current = addMappingTrigger.current;
       setDeleteTarget(null);
-      await load();
+      await reloadAfterWrite();
       setSuccess(MAPPING_DELETED);
     } catch (err) {
       const code = err instanceof ApiError ? err.message : undefined;
@@ -1021,13 +1130,14 @@ export function AshbyMissionControlPage() {
       // while the dialog is still busy, so the list is settled by the time
       // anything can close the dialog and pick a place to return focus.
       const stale = code === 'not_found' || code === 'mapping_enabled';
-      if (stale) await load();
+      if (stale) await reloadAfterWrite();
+      else rolesMayHaveChanged();
       setDeleteError({ message: deleteErrorCopy(code), retryable: !stale });
       refocusAfterDelete.current = true;
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, deleting, load]);
+  }, [deleteTarget, deleting, reloadAfterWrite, rolesMayHaveChanged]);
 
   /**
    * After a FAILED delete settles: back to "Delete mapping" when pressing it
@@ -1109,20 +1219,20 @@ export function AshbyMissionControlPage() {
         code = err instanceof ApiError ? err.message : 'unknown';
       }
       if (code === null) {
-        await load();
+        await reloadAfterWrite();
         cancelReturnFocus.current = workflowAnchors.current.get(linkId) ?? null;
         setCancelTarget(null);
         setSuccess(SCREENING_CANCELLED);
         return;
       }
       const stale = code === 'already_terminal' || code === 'not_found';
-      if (stale) await load();
+      if (stale) await reloadAfterWrite();
       setCancelError({ message: cancelErrorCopy(code), retryable: !stale });
       refocusAfterCancel.current = true;
     } finally {
       setCancelling(false);
     }
-  }, [cancelTarget, cancelling, load]);
+  }, [cancelTarget, cancelling, reloadAfterWrite]);
 
   /** After a FAILED cancel settles: the same focus rule as a failed delete. */
   useEffect(() => {
@@ -1486,7 +1596,7 @@ export function AshbyMissionControlPage() {
               jobsStatus={jobsStatus}
               jobNames={jobNames}
               onReloadJobs={() => void loadJobs()}
-              onChanged={load}
+              onChanged={reloadAfterWrite}
             />
           ) : (<>
           <GlassPanel level="ruled">

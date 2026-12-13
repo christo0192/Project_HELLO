@@ -7,6 +7,8 @@
  */
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type {
@@ -24,6 +26,8 @@ import { installPointerEvent, pointerDown, pointerMove } from '../test/pointer';
 import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
 import { readR1Integrity } from '../lib/r1-integrity';
 import { NEVER_CONNECTED_HEALTH } from '../test/integrity-fixtures';
+import { createAppQueryClient } from '../lib/query/client';
+import { areaKeys, queryKeys, queryPrefix } from '../lib/query/keys';
 
 const mockApi = vi.hoisted(() => ({
   getR1Review: vi.fn(),
@@ -3195,5 +3199,105 @@ describe('Integrity (M044)', () => {
     await opened(integrityReview(), '?tab=integrity');
     expect(await screen.findByRole('group', { name: 'Your decision' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Play from 2:00' })).toBeEnabled();
+  });
+});
+
+describe('through the data cache (M045 S14)', () => {
+  const MARK = { reviewed_at: '2026-12-10T09:00:00.000Z', reviewed_by: 'admin-1', attempt_session_id: 's1', stale: false };
+  // No session user outside the sign-in provider; the role is the signed-in answer's (`signedIn.me`, an admin).
+  const prefix = queryPrefix(null, ME_ADMIN.role);
+  const reviewKey = queryKeys.r1Review(prefix, ROUND);
+
+  function openCached(client: QueryClient, search = '') {
+    return render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[{ pathname: `/interviews/${ROUND}`, search }]}>
+          <Routes>
+            <Route path="/interviews/:roundId" element={<R1ReviewPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  const settle = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  it('reads the audited review once on every visit, and a revisit paints the held one at once', async () => {
+    const client = createAppQueryClient();
+    mockApi.getR1Review.mockResolvedValue(review());
+    const first = openCached(client);
+    await screen.findByRole('tablist', { name: 'R1 review sections' });
+    first.unmount();
+    expect(mockApi.getR1Review).toHaveBeenCalledTimes(1);
+    expect(mockApi.getR1Integrity).toHaveBeenCalledTimes(1);
+
+    let answer: (value: R1ReviewResponse) => void = () => undefined;
+    mockApi.getR1Review.mockReturnValue(new Promise<R1ReviewResponse>((resolve) => { answer = resolve; }));
+    openCached(client);
+    // At once, with no skeleton, while this visit's one read is out.
+    expect(screen.getByRole('tablist', { name: 'R1 review sections' })).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading the R1 review' })).toBeNull();
+    expect(mockApi.getR1Review).toHaveBeenCalledTimes(2);
+    await act(async () => answer(review({ candidate: { ...review().candidate, name: 'Ava Renamed' } })));
+    expect(await screen.findByRole('heading', { level: 1, name: /Ava Renamed/ })).toBeInTheDocument();
+    expect(mockApi.getR1Review).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('never reads it again on focus, and the cache never refetches it by itself', async () => {
+    const client = createAppQueryClient();
+    mockApi.getR1Review.mockResolvedValue(review());
+    openCached(client);
+    await screen.findByRole('tablist', { name: 'R1 review sections' });
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: areaKeys.r1(prefix) });
+    });
+    await settle();
+    expect(mockApi.getR1Review).toHaveBeenCalledTimes(1);
+    expect(mockApi.getR1Integrity).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+
+  it('a held round that is now refused or gone shows the plain state and is forgotten', async () => {
+    const client = createAppQueryClient();
+    client.setQueryData(reviewKey, review());
+    mockApi.getR1Review.mockRejectedValue(new TestApiError('not_found', 404));
+    openCached(client);
+    expect(await screen.findByText('This interview is not available.')).toBeInTheDocument();
+    expect(client.getQueryState(reviewKey)).toBeUndefined();
+    client.clear();
+  });
+
+  it('a held round whose read fails stays on screen and says it may be out of date', async () => {
+    const client = createAppQueryClient();
+    client.setQueryData(reviewKey, review());
+    mockApi.getR1Review.mockRejectedValue(new TestApiError('service_unavailable', 503));
+    openCached(client);
+    expect(screen.getByRole('tablist', { name: 'R1 review sections' })).toBeInTheDocument();
+    expect(await screen.findByText('This page could not be refreshed, so it may be out of date.')).toBeInTheDocument();
+    client.clear();
+  });
+
+  it('a mark is held with the review, and the R1 list, the candidate and the Dashboard read again next time', async () => {
+    const client = createAppQueryClient();
+    const listKey = queryKeys.r1Rounds(prefix, 'view=to-review');
+    const candidateKey = queryKeys.candidate(prefix, CANDIDATE);
+    const dashboardKey = queryKeys.dashboardSummary(prefix, 'legacy');
+    for (const key of [listKey, candidateKey, dashboardKey]) client.setQueryData(key, { held: true });
+    mockApi.markR1Reviewed.mockResolvedValue({ review_mark: MARK });
+    mockApi.getR1Review.mockResolvedValue(review({ round: { ...review().round, review_mark: null } }));
+    openCached(client);
+    const about = await screen.findByRole('list', { name: 'About this interview' });
+    await userEvent.click(await within(about).findByRole('button', { name: 'Mark reviewed' }));
+    expect(await within(about).findByText(/^Reviewed by you · /)).toBeInTheDocument();
+    expect(client.getQueryData<R1ReviewResponse>(reviewKey)?.round.review_mark).toEqual(MARK);
+    for (const key of [listKey, candidateKey, dashboardKey]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    // The review itself is not read again for the mark: the page shows what the write answered.
+    expect(mockApi.getR1Review).toHaveBeenCalledTimes(1);
+    client.clear();
   });
 });

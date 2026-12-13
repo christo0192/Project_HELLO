@@ -19,10 +19,17 @@ import '@fontsource/ibm-plex-mono/500.css';
 import './index.css';
 import App from './App.tsx';
 import { AuthProvider } from './lib/auth.tsx';
+import { createAppQueryClient } from './lib/query/client.ts';
+
+/**
+ * M045 S14: the tab's one data cache (memory only, lib/query/client.ts). The sign-in provider provides it
+ * and drops it before sign-out and on a change of user.
+ */
+const queryClient = createAppQueryClient();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AuthProvider>
+    <AuthProvider queryClient={queryClient}>
       <App />
     </AuthProvider>
   </StrictMode>,

@@ -14,6 +14,14 @@
  * else is an error with Retry. A re-read keeps the page on screen until its answer is in, and one
  * that fails says so with a way to try again: an unchanged page must not read as "nothing new".
  *
+ * Cache (M045 S14, lib/query/r1.ts). The review and the integrity read are audited, so each is read once
+ * on every visit, as today, and never prefetched or read again on focus; a revisit paints the answer held
+ * from the last visit at once while that one read runs (a failed read then says the page may be out of
+ * date, as a failed re-read does). Nothing reads them behind the page's back: no read here has a cache
+ * observer, so no other page's invalidation can cost an audit row. A refused or missing round is
+ * forgotten. A mark, a cancelled rejection and a saved decision update the held answer and mark what the
+ * R1 list, the candidate and the Dashboard show as stale.
+ *
  * Type. `type-dense` sets every text on this page one step down the scale (index.css), as on the
  * candidate page (owner, 2026-12-08).
  *
@@ -62,6 +70,19 @@ import { isReviewId, nextNotReviewed, othersNotReviewed, reviewQueueFrom, withRe
 import { r1ListQueryFrom, sanitizeR1ListQuery, useServerCandidateListMode } from '../lib/candidate-list-server';
 import { R1ServerNextNotReviewed } from '../components/review/ServerNextNotReviewed';
 import type { R1ReviewResponse } from '../lib/r1-types';
+import { FRESH } from '../lib/query/keys';
+import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
+import {
+  forgetAnswer,
+  heldAnswer,
+  r1IntegrityDecisionSaved,
+  r1Keys,
+  r1ReviewMarked,
+  r1RoundChanged,
+  readOnVisit,
+  readThroughCache,
+  storeR1Integrity,
+} from '../lib/query/r1';
 
 type Load =
   | { status: 'loading' }
@@ -103,6 +124,11 @@ interface IntegritySaves {
 }
 
 const integrityStart = (roundId: string): IntegrityState => ({ roundId, load: { status: 'loading' }, stale: false, hadContent: false });
+
+/** A revisit's integrity state: the read held from the last visit, as if it had just landed. */
+function integrityHeld(roundId: string, held: IntegrityRead | undefined): IntegrityState {
+  return held === undefined ? integrityStart(roundId) : integrityLanded(integrityStart(roundId), held);
+}
 
 /** The state of this round: another round's never shows (S5, a new `roundId` starts loading). */
 function integrityFor(state: IntegrityState, roundId: string): IntegrityState {
@@ -180,7 +206,15 @@ export function R1ReviewPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   // A replace drops router state unless it is handed on, and the breadcrumb's way back travels in it.
   const { state: routerState } = useLocation();
-  const [load, setLoad] = useState<Load>({ status: 'loading' });
+  // M045 S14: the browser data cache. A revisit paints the review held from the last visit at once.
+  const cache = useAppQueryClient();
+  const prefix = useQueryPrefix();
+  const reviewKey = useMemo(() => r1Keys.review(prefix, roundId), [prefix, roundId]);
+  const integrityCacheKey = useMemo(() => r1Keys.integrity(prefix, roundId), [prefix, roundId]);
+  const [load, setLoad] = useState<Load>(() => {
+    const held = heldAnswer<R1ReviewResponse>(cache, reviewKey);
+    return held ? { status: 'ready', review: held, stale: false } : { status: 'loading' };
+  });
   const [readKey, setReadKey] = useState(0);
   // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8):
   // no /api/me read of its own, so a move to the next round costs none. Null only without the provider,
@@ -194,8 +228,8 @@ export function R1ReviewPage() {
 
   useEffect(() => {
     let live = true;
-    Promise.resolve()
-      .then(() => api.getR1Review(roundId))
+    // Audited: one read a visit (FRESH.audited), and again only when the page asks (`readKey`).
+    readThroughCache(cache, reviewKey, () => api.getR1Review(roundId), FRESH.audited, readKey > 0)
       .then((review) => {
         if (live) setLoad({ status: 'ready', review, stale: false });
       })
@@ -203,7 +237,11 @@ export function R1ReviewPage() {
         if (!live) return;
         const status = statusOf(error);
         // 400 is an address that can never work, so a Try again would only fail the same way.
-        if (status === 400 || status === 403 || status === 404) setLoad({ status: 'unavailable' });
+        if (status === 400 || status === 403 || status === 404) {
+          // Never painted again on a later visit.
+          forgetAnswer(cache, reviewKey);
+          setLoad({ status: 'unavailable' });
+        }
         // A re-read that fails leaves the page as it was, and says so.
         // A shared viewer gets words, never a machine code.
         else setLoad((current) => (current.status === 'ready' ? { ...current, stale: true } : { status: 'error', message: shared ? apiErrorCopy(error) : messageOf(error) }));
@@ -211,12 +249,14 @@ export function R1ReviewPage() {
     return () => {
       live = false;
     };
-  }, [roundId, readKey, shared]);
+  }, [roundId, readKey, shared, cache, reviewKey]);
 
   // M044: the integrity read, for staff only. A shared viewer's page never asks (the route is not on
   // their allow-list), so nothing about it can reach them. The state belongs to one round: another round
   // starts from nothing (`integrityFor`).
-  const [integrityState, setIntegrityState] = useState<IntegrityState>(() => integrityStart(roundId));
+  const [integrityState, setIntegrityState] = useState<IntegrityState>(() =>
+    shared ? integrityStart(roundId) : integrityHeld(roundId, heldAnswer<IntegrityRead>(cache, integrityCacheKey)),
+  );
   const [integrityKey, setIntegrityKey] = useState(0);
   // A logical clock shared by reads and decision saves: a read that started before a save must not put
   // the decision back as it was before it (S5). Saves are kept per round.
@@ -226,12 +266,15 @@ export function R1ReviewPage() {
     if (shared) return undefined;
     let live = true;
     const startedAt = (integrityClockRef.current += 1);
-    Promise.resolve()
-      .then(() => api.getR1Integrity(roundId))
+    // Audited too: one read a visit, and again only when the page asks (a re-read or Try again).
+    readThroughCache(cache, integrityCacheKey, () => api.getR1Integrity(roundId), FRESH.audited, readKey > 0 || integrityKey > 0)
       .then((read) => {
         if (!live) return;
         const saves = integritySavesRef.current.roundId === roundId ? integritySavesRef.current.byFlag : new Map<string, IntegritySave>();
-        setIntegrityState((current) => integrityLanded(integrityFor(current, roundId), withLaterSaves(read, saves, startedAt)));
+        const shown = withLaterSaves(read, saves, startedAt);
+        // Held as the page shows it: a decision saved while this read was out stays on the next visit.
+        if (shown !== read) storeR1Integrity(cache, integrityCacheKey, shown);
+        setIntegrityState((current) => integrityLanded(integrityFor(current, roundId), shown));
       })
       .catch((error: unknown) => {
         if (!live) return;
@@ -242,7 +285,7 @@ export function R1ReviewPage() {
     return () => {
       live = false;
     };
-  }, [roundId, shared, readKey, integrityKey]);
+  }, [roundId, shared, readKey, integrityKey, cache, integrityCacheKey]);
 
   const integrity = integrityFor(integrityState, roundId);
 
@@ -259,13 +302,14 @@ export function R1ReviewPage() {
     (flagId: string, saved: IntegrityReview) => {
       if (integritySavesRef.current.roundId !== roundId) integritySavesRef.current = { roundId, byFlag: new Map() };
       integritySavesRef.current.byFlag.set(flagId, { review: saved, at: (integrityClockRef.current += 1) });
+      r1IntegrityDecisionSaved(cache, integrityCacheKey, flagId, saved);
       setIntegrityState((current) => {
         const own = integrityFor(current, roundId);
         if (own.load.status !== 'ready' || own.load.read.state !== 'ready') return own;
         return { ...own, load: { status: 'ready', read: withReview(own.load.read, flagId, saved) } };
       });
     },
-    [roundId],
+    [roundId, cache, integrityCacheKey],
   );
 
   // One polite region for the page: what "Play from" did, and a saved decision. It sits outside the tabs,
@@ -338,8 +382,9 @@ export function R1ReviewPage() {
   useEffect(() => {
     if (!needsRead) return undefined;
     let live = true;
-    Promise.resolve()
-      .then(() => api.listR1Queue({ view: 'to-review', ...queueRead, pageSize: R1_QUEUE_MAX_PAGE_SIZE }))
+    // The list's own key and freshness (writes nothing when read): a view read in the last 30 s is not asked again.
+    const query = { view: 'to-review' as const, ...queueRead, pageSize: R1_QUEUE_MAX_PAGE_SIZE };
+    readOnVisit(cache, r1Keys.list(prefix, query), () => api.listR1Queue(query), FRESH.r1List)
       .then((answer) => {
         if (!live) return;
         // No `counts`: this view is not "Not reviewed" on this API, so there is no list to walk.
@@ -359,7 +404,7 @@ export function R1ReviewPage() {
     return () => {
       live = false;
     };
-  }, [needsRead, roundId, queueRead]);
+  }, [needsRead, roundId, queueRead, cache, prefix]);
   const baseQueue = handedHasNext ? handedQueue : readQueue?.roundId === roundId ? readQueue.queue : null;
   const roundReviewed = Boolean(review?.round.review_mark && !review.round.review_mark.stale);
   const r1Queue = baseQueue && review ? withReviewMark(baseQueue, roundId, roundReviewed) : null;
@@ -527,7 +572,11 @@ export function R1ReviewPage() {
         attempt={attempt}
         mayCancelRejection={mayCancelRejection}
         onSelectAttempt={selectAttempt}
-        onChanged={reread}
+        onChanged={() => {
+          // A cancelled rejection (or a failed one: the round may have moved): what other pages show is stale.
+          r1RoundChanged(cache, prefix, body.round.candidate_id);
+          reread();
+        }}
         mayMarkReviewed={mayAddNotes}
         reviewerId={me?.userId ?? null}
         nextNotReviewed={
@@ -549,10 +598,12 @@ export function R1ReviewPage() {
             />
           ) : null
         }
-        onReviewMark={(mark) =>
+        onReviewMark={(mark) => {
+          r1ReviewMarked(cache, prefix, roundId, body.round.candidate_id, mark);
           setLoad((current) =>
             current.status === 'ready' ? { ...current, review: { ...current.review, round: { ...current.review.round, review_mark: mark } } } : current,
-          )}
+          );
+        }}
       />
 
       {load.stale && (

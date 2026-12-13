@@ -33,9 +33,12 @@
  *    misread.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError } from '../../api';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { keepPreviousData } from '@tanstack/react-query';
+import { ApiError } from '../../api';
 import { apiErrorCopy } from '../../lib/api-error-copy';
+import { DEFAULT_FUNNEL_DAYS, funnelQuery, funnelWindow, type FunnelParams } from '../../lib/query/dashboard';
+import { ashbyJobsQuery, rolesQuery, usePageReads, useQueryOn } from '../../lib/query/page-reads';
 import type { CandidateAshbyJob, FunnelDailyRow, FunnelSummaryResponse, Role } from '../../types';
 import { Combobox, ErrorPanel, GlassPanel, InlineNotice, SectionHeader, countTone, cx } from '../design';
 import { MetricStrip } from '../design/MetricStrip';
@@ -54,10 +57,10 @@ const RANGE_OPTIONS = [
 
 type RangeDays = (typeof RANGE_OPTIONS)[number]['days'];
 
-/** YYYY-MM-DD `days` before today (UTC), matching the server's own helper. */
-function dayOffset(days: number): string {
-  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
-}
+/** No jobs read (yet): one stable empty list, so the options below are not rebuilt every render. */
+const NO_JOBS: CandidateAshbyJob[] = [];
+/** No roles read: the same, for the roles. */
+const NO_ROLES: Role[] = [];
 
 export interface ScreeningKpisProps {
   className?: string;
@@ -71,13 +74,22 @@ export interface ScreeningKpisProps {
 }
 
 export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProps) {
-  const [rangeDays, setRangeDays] = useState<RangeDays>(30);
+  const [rangeDays, setRangeDays] = useState<RangeDays>(DEFAULT_FUNNEL_DAYS);
+  /**
+   * M045 S14: the three reads go through the tab's data cache (lib/query/dashboard.ts): the roles and
+   * the Ashby jobs list (5 minutes, shared with the other pages that read them, stored as the API sends
+   * them) and the summary for each window and filter (60 seconds; never read again on focus). None of
+   * them writes when read. A revisit inside those windows asks nothing.
+   */
+  const { app, prefix, reset } = usePageReads();
   // Self-loaded so the block can be dropped onto any page without that page
   // having to know it needs roles. A caller that already has them passes them
   // in and this never fires.
-  const [loadedRoles, setLoadedRoles] = useState<Role[]>([]);
+  const rolesRead = useQueryOn(app, { ...rolesQuery(prefix), enabled: rolesProp === undefined });
+  // A missing role filter is a degraded control, never a broken panel: a failed read is no roles.
+  const rolesLoadedFromApi = rolesRead.status === 'success';
+  const loadedRoles = rolesLoadedFromApi ? rolesRead.data : NO_ROLES;
   const roles = rolesProp ?? loadedRoles;
-  const [rolesLoadedFromApi, setRolesLoadedFromApi] = useState(false);
   const rolesLoaded = rolesProp !== undefined || rolesLoadedFromApi;
   const [roleId, setRoleId] = useState<string>('');
   // The ROLE filter (owner decision, M008) is now the FALLBACK control: it
@@ -111,29 +123,15 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
    *    an old API: the usual error with Try again, the job still selected.
    * Neither control shows until the jobs read settles, so it never flips.
    */
-  const [jobs, setJobs] = useState<CandidateAshbyJob[]>([]);
-  const [jobsLoaded, setJobsLoaded] = useState(false);
-  const [jobsFailed, setJobsFailed] = useState(false);
+  const jobsRead = useQueryOn(app, ashbyJobsQuery(prefix));
+  // The answer as the API sent it (the key is shared): a malformed one is a failed read here. A
+  // synchronous throw inside the read lands in the fallback too (the cache turns it into a failure).
+  const jobsBody = jobsRead.status === 'success' ? jobsRead.data : undefined;
+  const jobsLoaded = jobsBody !== undefined && jobsBody !== null && Array.isArray(jobsBody.jobs);
+  const jobsFailed = jobsRead.status === 'error' || (jobsRead.status === 'success' && !jobsLoaded);
+  const jobs = jobsLoaded ? jobsBody.jobs : NO_JOBS;
   const [jobFilterRefused, setJobFilterRefused] = useState(false);
   const [jobId, setJobId] = useState<string>('');
-  useEffect(() => {
-    let live = true;
-    // Inside the chain, so even a synchronous throw lands in the fallback.
-    Promise.resolve()
-      .then(() => api.listCandidateAshbyJobs())
-      .then((body) => {
-        if (!live) return;
-        if (!body || !Array.isArray(body.jobs)) throw new Error('malformed jobs payload');
-        setJobs(body.jobs);
-        setJobsLoaded(true);
-      })
-      .catch(() => {
-        if (live) setJobsFailed(true);
-      });
-    return () => {
-      live = false;
-    };
-  }, []);
   const jobsSettled = jobsLoaded || jobsFailed;
   const jobOptions = useMemo(() => jobFilterOptions(jobs, roles), [jobs, roles]);
   /** The job dropdown can answer: jobs read, at least one job, and no refusal yet. */
@@ -155,91 +153,71 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
   useEffect(() => {
     if (resetRole) setRoleId('');
   }, [resetRole]);
-  const [data, setData] = useState<FunnelSummaryResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  // Monotonic request id. Click 90 then 7: if the 90-day response lands second
-  // it would repaint the panel while the control and the notes both still say
-  // "7 days": 90 days of numbers under a 7-day label, with no error.
-  const requestSeq = useRef(0);
-  const [forbidden, setForbidden] = useState(false);
-
-  const load = useCallback(async () => {
-    const seq = ++requestSeq.current;
-    setLoading(true);
-    setError(null);
-    // Cleared per attempt. A 403 from an earlier, overtaken request must not
-    // survive into a load that then succeeds: the flag hides the whole panel,
-    // so a sticky one would take a working dashboard away on the strength of a
-    // response the guard below has already decided to discard.
-    setForbidden(false);
-    // The job asked for, if any. Its answer must SAY it applied that job.
-    const askedJob = activeJobId;
-    const refuseJobFilter = () => {
-      // Never show these figures under the job's name: drop the selection and
-      // fall back to the role dropdown, which reloads unfiltered.
-      setJobFilterRefused(true);
-      setJobId('');
-      // Another job's figures may be on screen: not one frame of them under
-      // "All roles" while the unfiltered read is on its way.
-      setData(null);
-    };
-    try {
-      const res = await api.getScreeningFunnel({
-        from: dayOffset(rangeDays - 1),
-        to: dayOffset(0),
-        ...(askedJob ? { job_id: askedJob } : activeRoleId ? { role_id: activeRoleId } : {}),
-      });
-      if (seq !== requestSeq.current) return;
-      if (askedJob && res?.filters?.job_id !== askedJob) {
-        refuseJobFilter();
-        return;
-      }
-      setData(res);
-    } catch (err) {
-      if (seq !== requestSeq.current) return;
-      // A viewer has no access to screening metrics. Showing them a red panel
-      // with a "Try again" button that can never succeed makes the whole
-      // dashboard look broken; the honest response is to show nothing.
-      if (err instanceof ApiError && err.status === 403) {
-        setForbidden(true);
-        setData(null);
-        return;
-      }
-      // A job the server REFUSED (an API older than 0162 answers `job_id` with
-      // a 400): the role dropdown, not an error panel. Only a 400: a 5xx or a
-      // dropped connection says nothing about the API's age, and taking the
-      // job filter away on one would lose it until the page is reloaded.
-      if (askedJob && err instanceof ApiError && err.status === 400) {
-        refuseJobFilter();
-        return;
-      }
-      setError(apiErrorCopy(err));
-      setData(null);
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [rangeDays, activeRoleId, activeJobId]);
-
+  /**
+   * The summary for the window and filter on screen: its own cache key, so a slow answer for an
+   * earlier choice (click 90 then 7) can never paint under the later one ("7 days" over 90 days of
+   * numbers). While a new choice loads, the figures on screen stay, marked loading, as before; never
+   * after a refused job (below) or a Try again, which go back to no figures at all.
+   */
+  const funnelRange = useMemo(() => funnelWindow(rangeDays), [rangeDays]);
+  // The job asked for, if any. Its answer must SAY it applied that job.
+  const askedJob = activeJobId;
+  const funnelParams: FunnelParams = {
+    ...funnelRange,
+    ...(askedJob ? { job_id: askedJob } : activeRoleId ? { role_id: activeRoleId } : {}),
+  };
+  const funnelOptions = funnelQuery(prefix, funnelParams);
+  const [keepShownFigures, setKeepShownFigures] = useState(true);
+  const funnelRead = useQueryOn(app, {
+    ...funnelOptions,
+    placeholderData: keepShownFigures ? keepPreviousData : undefined,
+  });
+  const funnelAnswered = funnelRead.status === 'success' && !funnelRead.isPlaceholderData;
+  const funnelFailure = funnelRead.status === 'error' && funnelRead.fetchStatus !== 'fetching' ? funnelRead.error : null;
+  /**
+   * A job's figures that do not say they are that job's, or a job the server REFUSED (an API older
+   * than 0162 answers `job_id` with a 400): never shown under the job's name; the selection is dropped
+   * and the control falls back to the role dropdown, which reloads unfiltered. Only a 400: a 5xx or a
+   * dropped connection says nothing about the API's age, and taking the job filter away on one would
+   * lose it until the page is reloaded.
+   */
+  const jobAnswerRefused =
+    askedJob !== '' &&
+    ((funnelAnswered && funnelRead.data?.filters?.job_id !== askedJob) ||
+      (funnelFailure instanceof ApiError && funnelFailure.status === 400));
   useEffect(() => {
-    void load();
-  }, [load]);
-
+    if (!jobAnswerRefused) return;
+    setJobFilterRefused(true);
+    setJobId('');
+    // Another job's figures may be on screen: not one frame of them under
+    // "All roles" while the unfiltered read is on its way.
+    setKeepShownFigures(false);
+  }, [jobAnswerRefused]);
+  // Once the read on screen has its own answer (or failure), a later choice keeps the figures again.
+  const funnelSettled = funnelAnswered || funnelFailure !== null;
   useEffect(() => {
-    if (rolesProp) return;
-    let cancelled = false;
-    void api
-      .listRoles()
-      .then((rs) => {
-        if (cancelled) return;
-        setLoadedRoles(rs);
-        setRolesLoadedFromApi(true);
-      })
-      // A missing role filter is a degraded control, never a broken panel.
-      .catch(() => { if (!cancelled) setLoadedRoles([]); });
-    return () => { cancelled = true; };
-  }, [rolesProp]);
+    if (!keepShownFigures && funnelSettled && !jobAnswerRefused) setKeepShownFigures(true);
+  }, [keepShownFigures, funnelSettled, jobAnswerRefused]);
+
+  /**
+   * A viewer has no access to screening metrics. Showing them a red panel with a "Try again" button
+   * that can never succeed makes the whole dashboard look broken; the honest response is to show
+   * nothing. Read off the answer to the choice on screen only, so a 403 from an earlier, overtaken
+   * read never takes a working panel away.
+   */
+  const forbidden = funnelFailure instanceof ApiError && funnelFailure.status === 403;
+  const error = funnelFailure && !forbidden && !jobAnswerRefused ? apiErrorCopy(funnelFailure) : null;
+  const data: FunnelSummaryResponse | null =
+    jobAnswerRefused || funnelFailure ? null : (funnelRead.data ?? null);
+  const loading =
+    jobAnswerRefused || funnelRead.isPending || funnelRead.isPlaceholderData || (funnelRead.isError && funnelRead.isFetching);
+
+  const funnelKey = funnelOptions.queryKey;
+  const load = useCallback(() => {
+    // Try again goes back to no figures, as before, while the read runs.
+    setKeepShownFigures(false);
+    reset(funnelKey);
+  }, [reset, funnelKey]);
 
   /**
    * Totals with every field guaranteed present. The web app and API deploy
@@ -395,10 +373,10 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
    * the panel is absent rather than broken. Terminal for this mount by
    * design: the range and role controls live INSIDE the suppressed subtree,
    * so there is no affordance to retry with, and 403 here is a property of
-   * the viewer's role rather than a transient fault. `setForbidden(false)` on
-   * each load still matters: it keeps a single 403 from poisoning a later
-   * successful fetch on the same mount, e.g. one triggered by a role or range
-   * change that raced it.
+   * the viewer's role rather than a transient fault. `forbidden` is read off
+   * the answer to the choice on screen only, which keeps a single 403 from
+   * poisoning a later successful fetch on the same mount, e.g. one triggered
+   * by a role or range change that raced it.
    */
   if (forbidden) return null;
 

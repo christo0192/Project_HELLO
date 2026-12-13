@@ -28,13 +28,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
+import { ADMIN_READS, adminAuditQuery, heldAdminAnswer, readAdmin, useAdminCache } from '../../lib/query/admin';
+import type { AdminCache } from '../../lib/query/admin';
 import type {
   AdminAllowlistEntry,
+  AdminAllowlistListResponse,
   AshbyMcHealthResponse,
+  AdminAuditListResponse,
   AdminAuditRow,
   AdminSessionListResponse,
   PublicStatus,
   QuotaPolicy,
+  QuotaPolicyListResponse,
 } from '../../types';
 import {
   Button,
@@ -71,23 +76,105 @@ function pending(source: SourceState<unknown>): boolean {
   return source.data === null && source.error === null;
 }
 
+/** A source shown from a held answer (or not answered yet). */
+function heldState<T>(data: T | undefined): SourceState<T> {
+  return { data: data ?? null, error: null };
+}
+
+/** The Overview's six reads, each by the cache key the section that owns it uses (shared answers). */
+type OverviewSource = 'status' | 'sessions' | 'allowlist' | 'quotas' | 'audit' | 'health';
+
+/** The audit page the Overview counts: the 50 newest, the Audit tab's first page. */
+const AUDIT_QUERY = adminAuditQuery(50, 0);
+
+/** What is held for each read now (the answer, and whether it is still fresh). */
+function heldOverview(admin: AdminCache) {
+  return {
+    status: heldAdminAnswer<PublicStatus>(admin, ADMIN_READS.status),
+    sessions: heldAdminAnswer<AdminSessionListResponse>(admin, ADMIN_READS.sessions),
+    allowlist: heldAdminAnswer<AdminAllowlistListResponse>(admin, ADMIN_READS.allowlist),
+    quotas: heldAdminAnswer<QuotaPolicyListResponse>(admin, ADMIN_READS.quotas),
+    audit: heldAdminAnswer<AdminAuditListResponse>(admin, ADMIN_READS.audit, AUDIT_QUERY),
+    health: heldAdminAnswer<AshbyMcHealthResponse>(admin, ADMIN_READS.ashbyHealth),
+  } satisfies Record<OverviewSource, unknown>;
+}
+
 export function OverviewSection() {
-  const [status, setStatus] = useState<SourceState<PublicStatus>>(initialState);
+  // M045 S14: a revisit shows every held figure at once (data cache, lib/query/admin.ts); a figure whose
+  // answer is fresh makes no request, a stale one is re-read behind it.
+  const admin = useAdminCache();
+  const [held] = useState(() => heldOverview(admin));
+  const [status, setStatus] = useState<SourceState<PublicStatus>>(() => heldState(held.status?.data));
   const [sessions, setSessions] = useState<SourceState<AdminSessionListResponse>>(
-    initialState,
+    () => heldState(held.sessions?.data),
   );
   const [allowlist, setAllowlist] = useState<SourceState<AdminAllowlistEntry[]>>(
-    initialState,
+    () => heldState(held.allowlist?.data.entries),
   );
   const [quotas, setQuotas] = useState<SourceState<QuotaPolicy[]>>(
-    initialState,
+    () => heldState(held.quotas?.data.policies),
   );
   const [audit, setAudit] = useState<SourceState<AdminAuditRow[]>>(
-    initialState,
+    () => heldState(held.audit?.data.audit),
   );
   /** The Ashby sync line's state; null until the health read has answered, either way. */
-  const [ashbySync, setAshbySync] = useState<AshbySyncState | null>(null);
+  const [ashbySync, setAshbySync] = useState<AshbySyncState | null>(() =>
+    held.health ? ashbySyncState(held.health.data) : null,
+  );
 
+  /**
+   * Read the given sources (all of them by default). `fresh`: always ask (Refresh overview, a Retry),
+   * else (the mount) a fresh held answer is enough. Each source settles on its own, as before.
+   */
+  const read = useCallback(
+    (fresh: boolean, only?: ReadonlySet<OverviewSource>) => {
+      const want = (source: OverviewSource) => !only || only.has(source);
+      const settle = <T,>(setter: (s: SourceState<T>) => void) => ({
+        ok: (data: T) => setter({ data, error: null }),
+        fail: (e: ApiError) => setter({ data: null, error: plainErrorText(e.message) }),
+      });
+
+      if (want('status')) {
+        readAdmin(admin, ADMIN_READS.status, '', () => api.status(), { fresh })
+          .then(settle(setStatus).ok, settle(setStatus).fail);
+      }
+      if (want('sessions')) {
+        readAdmin(admin, ADMIN_READS.sessions, '', () => api.listAdminSessions(), { fresh })
+          .then(settle(setSessions).ok, settle(setSessions).fail);
+      }
+      if (want('allowlist')) {
+        readAdmin(admin, ADMIN_READS.allowlist, '', () => api.listAdminAllowlist(), { fresh })
+          .then(
+            (r) => settle(setAllowlist).ok(r.entries),
+            settle(setAllowlist).fail,
+          );
+      }
+      if (want('quotas')) {
+        readAdmin(admin, ADMIN_READS.quotas, '', () => api.listAdminQuotas(), { fresh })
+          .then(
+            (r) => settle(setQuotas).ok(r.policies),
+            settle(setQuotas).fail,
+          );
+      }
+      if (want('audit')) {
+        readAdmin(admin, ADMIN_READS.audit, AUDIT_QUERY, () => api.listAdminAudit(50, 0), { fresh })
+          .then((r) => settle(setAudit).ok(r.audit), settle(setAudit).fail);
+      }
+      if (want('health')) {
+        // `Promise.resolve().then`: an API adapter without the call must not take the section down.
+        // A failed read is "could not be read", never OK.
+        Promise.resolve()
+          .then(() => readAdmin(admin, ADMIN_READS.ashbyHealth, '', () => api.getAshbyHealth(), { fresh }))
+          .then(
+            (health: AshbyMcHealthResponse) => setAshbySync(ashbySyncState(health)),
+            () => setAshbySync({ kind: 'unknown' }),
+          );
+      }
+    },
+    [admin],
+  );
+
+  /** Refresh overview, and every Retry: every figure back to loading, every read asked again. */
   const load = useCallback(() => {
     setStatus(initialState());
     setSessions(initialState());
@@ -95,44 +182,17 @@ export function OverviewSection() {
     setQuotas(initialState());
     setAudit(initialState());
     setAshbySync(null);
+    read(true);
+  }, [read]);
 
-    const settle = <T,>(setter: (s: SourceState<T>) => void) => ({
-      ok: (data: T) => setter({ data, error: null }),
-      fail: (e: ApiError) => setter({ data: null, error: plainErrorText(e.message) }),
-    });
-
-    api
-      .status()
-      .then(settle(setStatus).ok, settle(setStatus).fail);
-    api
-      .listAdminSessions()
-      .then(settle(setSessions).ok, settle(setSessions).fail);
-    api
-      .listAdminAllowlist()
-      .then(
-        (r) => settle(setAllowlist).ok(r.entries),
-        settle(setAllowlist).fail,
-      );
-    api
-      .listAdminQuotas()
-      .then(
-        (r) => settle(setQuotas).ok(r.policies),
-        settle(setQuotas).fail,
-      );
-    api
-      .listAdminAudit(50, 0)
-      .then((r) => settle(setAudit).ok(r.audit), settle(setAudit).fail);
-    // `Promise.resolve().then`: an API adapter without the call must not take the section down.
-    // A failed read is "could not be read", never OK.
-    Promise.resolve()
-      .then(() => api.getAshbyHealth())
-      .then(
-        (health: AshbyMcHealthResponse) => setAshbySync(ashbySyncState(health)),
-        () => setAshbySync({ kind: 'unknown' }),
-      );
-  }, []);
-
-  useEffect(load, [load]);
+  // On mount: only the sources whose held answer is missing or stale are read (held ones stay shown).
+  useEffect(() => {
+    const now = heldOverview(admin);
+    const toRead = new Set<OverviewSource>(
+      (Object.keys(now) as OverviewSource[]).filter((source) => !now[source]?.fresh),
+    );
+    if (toRead.size > 0) read(false, toRead);
+  }, [admin, read]);
 
   const statusData = status.data;
   const sessionsData = sessions.data?.sessions ?? [];

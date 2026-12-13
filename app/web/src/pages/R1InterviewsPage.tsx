@@ -12,6 +12,11 @@
  * A read that changes what is shown clears the rows first: a list under the wrong tab reads as true.
  * Each block keeps its size while it loads, and nothing rises in.
  *
+ * M045 S14: the list is read through the browser data cache (lib/query/r1.ts `useR1Rounds`). A view, sort,
+ * page or search seen in the last 30 seconds shows at once with no request; an older one shows at once and
+ * is read again behind it. Moving to a view or page not held still clears the rows (no previous rows are
+ * kept on screen: the skeleton between pages is today's, on purpose). A searched answer is not kept.
+ *
  * A fact reads here as it does on the candidate's R1 tab and the review: a status, a recording and a
  * verdict each take their family (design/tones), from the same maps. "Not scored" and a withheld result
  * claim nothing, so they have no hue. A row's result is the AI's, and the column says so.
@@ -21,7 +26,6 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { api } from '../api';
 import {
   EmptyPanel,
   ErrorPanel,
@@ -65,6 +69,7 @@ import { roundStatusWord, shownRoundStatus } from '../lib/r1-review';
 import { r1OwnStatus, r1OwnStatusLine } from '../lib/r1-own-status';
 import type { ReviewQueue } from '../lib/review-queue';
 import { useServerCandidateListMode } from '../lib/candidate-list-server';
+import { useR1Rounds } from '../lib/query/r1';
 import type { R1QueueResponse, R1QueueRound, R1QueueSort, R1QueueView } from '../lib/r1-types';
 
 /** How long the typing must stop before a search goes to the API. */
@@ -86,11 +91,6 @@ const EMPTY_WORDS: Readonly<Record<R1QueueView, { title: string; hint?: string }
   reviewed: { title: 'No R1 interview has a settled outcome yet.', hint: 'An outcome is settled when the candidate’s status is written, or a rejection is cancelled.' },
   all: { title: 'No R1 interview has been sent yet.' },
 };
-
-type Load =
-  | { status: 'loading' }
-  | { status: 'ready'; key: string; answer: R1QueueResponse }
-  | { status: 'error'; key: string; message: string };
 
 /** ErrorPanel puts it in plain words, so it needs only what was thrown. */
 function messageOf(error: unknown): string {
@@ -254,8 +254,6 @@ export function R1InterviewsPage() {
 
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
-  const [load, setLoad] = useState<Load>({ status: 'loading' });
-  const [readKey, setReadKey] = useState(0);
 
   const changeAddress = useCallback(
     (change: (params: URLSearchParams) => void) => {
@@ -285,34 +283,18 @@ export function R1InterviewsPage() {
     return () => clearTimeout(timer);
   }, [draft, changeAddress]);
 
-  const requestKey = useMemo(
-    () => JSON.stringify({ view, sort, page, search, includeDryRuns, readKey }),
-    [view, sort, page, search, includeDryRuns, readKey],
-  );
-
+  // One read per view, sort, page and search, through the data cache (no previous rows are kept on screen).
+  const { rounds, retry } = useR1Rounds({ view, sort, page, search, includeDryRuns });
+  const read = rounds.data;
+  // The API answered its last page: the address follows it, and the read that causes fills the page.
+  const answeredPage = read && read.page !== page ? read.page : null;
   useEffect(() => {
-    let live = true;
-    Promise.resolve()
-      .then(() => api.listR1Queue({ view, sort, page, search, includeDryRuns }))
-      .then((answer) => {
-        if (!live) return;
-        // The API answered its last page: the address follows it, and the read that causes fills the page.
-        if (answer.page !== page) {
-          changeAddress((params) => {
-            if (answer.page === 1) params.delete('page');
-            else params.set('page', String(answer.page));
-          });
-          return;
-        }
-        setLoad({ status: 'ready', key: requestKey, answer });
-      })
-      .catch((error: unknown) => {
-        if (live) setLoad({ status: 'error', key: requestKey, message: messageOf(error) });
-      });
-    return () => {
-      live = false;
-    };
-  }, [view, sort, page, search, includeDryRuns, requestKey, changeAddress]);
+    if (answeredPage === null) return;
+    changeAddress((params) => {
+      if (answeredPage === 1) params.delete('page');
+      else params.set('page', String(answeredPage));
+    });
+  }, [answeredPage, changeAddress]);
 
   const selectView = useCallback(
     (next: R1QueueView) => {
@@ -348,16 +330,16 @@ export function R1InterviewsPage() {
     [changeAddress],
   );
 
-  const answer = load.status === 'ready' && load.key === requestKey ? load.answer : null;
+  const answer = read && answeredPage === null ? read : null;
   // 0171: the views follow review marks when the API answers a `counts` field (null on a search). The last
   // answer's word, and the last counts, are kept while the next page loads and while searching, so the
   // labels never flip back and forth.
   const lastMarks = useRef(false);
   const lastCounts = useRef<R1QueueResponse['counts']>(null);
-  if (load.status === 'ready') {
-    lastMarks.current = load.answer.counts !== undefined;
-    if (load.answer.counts) lastCounts.current = load.answer.counts;
-    else if (load.answer.counts === undefined) lastCounts.current = null;
+  if (answer) {
+    lastMarks.current = answer.counts !== undefined;
+    if (answer.counts) lastCounts.current = answer.counts;
+    else if (answer.counts === undefined) lastCounts.current = null;
   }
   const marks = answer ? answer.counts !== undefined : lastMarks.current;
   const counts = answer?.counts ?? lastCounts.current;
@@ -366,7 +348,9 @@ export function R1InterviewsPage() {
   // (its address, handed over as `listSearch`), so no id lists travel in router state.
   const serverListMode = useServerCandidateListMode();
   const reviewQueue = useMemo(() => (serverListMode ? null : reviewQueueOfView(answer)), [answer, serverListMode]);
-  const failed = load.status === 'error' && load.key === requestKey ? load.message : null;
+  // A failed read says so at once with Retry, as today (the cache retries nothing by itself). Try again
+  // forgets the failed read, so the page shows its loading look while it reads, as today.
+  const failed = rounds.isError ? messageOf(rounds.error) : null;
   const total = answer?.total ?? 0;
   const pageSize = answer?.page_size ?? 25;
   const from = total === 0 ? 0 : ((answer?.page ?? 1) - 1) * pageSize + 1;
@@ -417,7 +401,7 @@ export function R1InterviewsPage() {
 
       <div className="mt-4">
         {failed !== null ? (
-          <ErrorPanel message={failed} onRetry={() => setReadKey((key) => key + 1)} />
+          <ErrorPanel message={failed} onRetry={retry} />
         ) : answer === null ? (
           <QueueSkeleton />
         ) : answer.rounds.length === 0 ? (

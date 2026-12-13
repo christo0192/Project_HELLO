@@ -22,6 +22,11 @@
  * that changes what is shown clears the rows first: a list under the wrong filter reads as true. The next
  * page of the same list is added to it instead, and a failure there leaves the rows as they are. Dates that
  * cannot be asked for are said on their field, and nothing is asked.
+ *
+ * M045 S14: the first page of each set of filters is read through the browser data cache (lib/query/r1.ts).
+ * Filters read in the last 30 seconds show their first page at once with no request; older ones show it at
+ * once and read it again behind it. "Load more" pages are not held, so a revisit opens on the first page,
+ * as today. A staff-trial change puts the answered row into the held page and asks nothing now.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -33,6 +38,9 @@ import { MeetBookingsTable, type MeetStaffTrialChange } from '../components/r1/M
 import { CandidateShell } from '../components/talent/CandidateShell';
 import { apiErrorCopy } from '../lib/api-error-copy';
 import { useAuthRole } from '../lib/auth';
+import { FRESH } from '../lib/query/keys';
+import { forgetAnswer, heldAnswer, r1Keys, r1MeetStaffTrialChanged, readOnVisit } from '../lib/query/r1';
+import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 import { istToday } from '../lib/ist-datetime';
 import {
   meetBookingsQuery,
@@ -90,9 +98,17 @@ export function R1MeetBookingsPage() {
   const isDefault = meetFiltersAreDefault(searchParams);
   const dateError = meetDateError(filters);
 
-  const [load, setLoad] = useState<Load>({ status: 'loading' });
-  const [more, setMore] = useState<More | null>(null);
   const [readKey, setReadKey] = useState(0);
+  // M045 S14: the first page of these filters, held from an earlier visit, is painted at once.
+  const cache = useAppQueryClient();
+  const prefix = useQueryPrefix();
+  const firstPage = useMemo(() => meetBookingsQuery({ status, from, to }), [status, from, to]);
+  const cacheKey = useMemo(() => r1Keys.meetBookings(prefix, firstPage), [prefix, firstPage]);
+  const [load, setLoad] = useState<Load>(() => {
+    const held = dateError === null ? heldAnswer<R1MeetBookingsBody>(cache, cacheKey) : undefined;
+    return held ? { status: 'ready', key: JSON.stringify({ status, from, to, readKey: 0 }), body: held } : { status: 'loading' };
+  });
+  const [more, setMore] = useState<More | null>(null);
   /** A later page that is not for the list now on screen is dropped. */
   const generation = useRef(0);
 
@@ -123,22 +139,24 @@ export function R1MeetBookingsPage() {
       setMore(null);
       setLoad(next);
     };
-    Promise.resolve()
-      .then(() => api.listR1MeetBookings(meetBookingsQuery({ status, from, to })))
+    readOnVisit(cache, cacheKey, () => api.listR1MeetBookings(firstPage), FRESH.r1List)
       .then((body) => land({ status: 'ready', key: requestKey, body }))
       .catch((error: unknown) => land({ status: 'error', key: requestKey, error }));
     return () => {
       live = false;
       generation.current += 1;
     };
-  }, [status, from, to, dateError, requestKey]);
+  }, [dateError, requestKey, cache, cacheKey, firstPage]);
 
-  const current = load.status !== 'loading' && load.key === requestKey && dateError === null ? load : null;
+  const landed = load.status !== 'loading' && load.key === requestKey && dateError === null ? load : null;
+  // Filters seen in an earlier visit or a moment ago: their held first page, at once, while it is read.
+  const held = landed === null && dateError === null ? heldAnswer<R1MeetBookingsBody>(cache, cacheKey) : undefined;
+  const current: Load | null = landed ?? (held ? { status: 'ready', key: requestKey, body: held } : null);
   const body = current?.status === 'ready' ? current.body : null;
   const rows = body !== null && body.bookings.length > 0 ? body.bookings : null;
   const cursor = rows === null ? null : (body?.next_cursor ?? null);
   // The last answer's, through a change of filter: it is about the server and not about this list.
-  const meetOn = load.status === 'ready' ? load.body.meet_enabled : null;
+  const meetOn = current?.status === 'ready' ? current.body.meet_enabled : load.status === 'ready' ? load.body.meet_enabled : null;
   const failed = current?.status === 'error' ? statusOf(current.error) : null;
 
   const moreHere = more?.key === requestKey ? more : null;
@@ -188,19 +206,29 @@ export function R1MeetBookingsPage() {
       });
   };
 
-  const readAgain = useCallback(() => setReadKey((key) => key + 1), []);
+  // Asked again from the first page: the held one goes first, so the list clears while it is read, as today.
+  const readAgain = useCallback(() => {
+    forgetAnswer(cache, cacheKey);
+    setReadKey((key) => key + 1);
+  }, [cache, cacheKey]);
 
   // M044 S01: admins only (the API refuses anyone else). The answer replaces the row where it is.
   const isAdmin = useAuthRole() === 'admin';
   const changeStaffTrial = useCallback<MeetStaffTrialChange>(async (booking, next) => {
     const { booking: updated, bot_replaced: replaced } = await api.setR1MeetStaffTrial(booking.id, next);
+    r1MeetStaffTrialChanged(cache, prefix, cacheKey, updated);
     setLoad((shown) => {
+      // The list on screen may still be the held first page, its read not yet in: that page, with the row.
+      if (shown.status !== 'ready' || shown.key !== requestKey) {
+        const heldNow = heldAnswer<R1MeetBookingsBody>(cache, cacheKey);
+        if (heldNow) return { status: 'ready', key: requestKey, body: heldNow };
+      }
       if (shown.status !== 'ready') return shown;
       const bookings = shown.body.bookings.map((row) => (row.id === updated.id ? updated : row));
       return { ...shown, body: { ...shown.body, bookings } };
     });
     return replaced;
-  }, []);
+  }, [cache, prefix, cacheKey, requestKey]);
 
   const setParam = (name: 'status' | 'from' | 'to', value: string | null) =>
     changeAddress((params) => {
@@ -208,12 +236,20 @@ export function R1MeetBookingsPage() {
       else params.set(name, value);
     });
 
-  const resetFilters = () =>
+  /**
+   * Reset is an explicit ask, and before the cache it always read: the opening filters' held first page is
+   * forgotten first, so the list clears and that page is read again (one request), as it was then. A change
+   * of filter back to filters read a moment ago still shows their fresh held page, with no request.
+   */
+  const resetFilters = () => {
+    const opening = meetFiltersFrom(new URLSearchParams(), istToday());
+    forgetAnswer(cache, r1Keys.meetBookings(prefix, meetBookingsQuery({ status: opening.status, from: opening.from, to: opening.to })));
     changeAddress((params) => {
       params.delete('status');
       params.delete('from');
       params.delete('to');
     });
+  };
 
   /** Out of a refused read. A reset that changes what is asked reads by itself, and one that does not reads here. */
   const resetAndRead = () => {

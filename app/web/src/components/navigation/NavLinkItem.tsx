@@ -18,11 +18,15 @@
  *     cover that gap and land its whole width on the ink.
  * - Renders an inline leading icon and a label; the whole row is a single
  *   link, so icon buttons never need their own accessible name.
+ * - M045 S14: `onIntent`, when given, warms the route (its chunk and first read) after 100 ms of hover
+ *   or keyboard focus, through the prefetch guard (lib/query/intent.ts: at most four at once, none on a
+ *   touch device or under saveData). Nothing visible changes.
  */
 
 import { NavLink } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { cx } from '../design/cx';
+import { usePrefetchIntent } from '../../lib/query/intent';
 
 export interface NavLinkItemProps {
   to: string;
@@ -31,6 +35,8 @@ export interface NavLinkItemProps {
   /** True when this item must be reachable but currently out of scope. */
   end?: boolean;
   onNavigate?: () => void;
+  /** Warm the route before it is opened (see above). */
+  onIntent?: () => Promise<unknown> | void;
 }
 
 export function NavLinkItem({
@@ -39,12 +45,15 @@ export function NavLinkItem({
   icon,
   end,
   onNavigate,
+  onIntent,
 }: NavLinkItemProps) {
+  const intent = usePrefetchIntent(onIntent);
   return (
     <NavLink
       to={to}
       end={end}
       onClick={onNavigate}
+      {...(onIntent ? intent : {})}
       className={({ isActive }) =>
         cx(
           'group flex h-8 items-center gap-2.5 rounded-full border border-transparent px-2.5 text-sm transition-colors duration-hover ease-out lg:h-[30px] lg:px-[11px]',
