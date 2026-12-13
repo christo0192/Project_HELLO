@@ -17,7 +17,8 @@
  * malformed adapter) is held as null, since the cache cannot hold undefined.
  *
  * Candidate rows prefetch the record (`GET /api/candidates/:id`, unaudited) and its page's chunk after
- * 100 ms of hover or focus (intent.ts); its sub-reads (phone cycles: audited) load on the page.
+ * 300 ms of hover or focus (intent.ts `ROW_PREFETCH_DELAY_MS`); its sub-reads (phone cycles: audited)
+ * load on the page.
  */
 import { queryOptions } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PREFETCH_DELAY_MS,
   PREFETCH_MAX_IN_FLIGHT,
+  ROW_PREFETCH_DELAY_MS,
   prefetchAllowed,
   prefetchesInFlight,
   resetPrefetchGuardForTests,
@@ -19,12 +20,14 @@ import {
 } from './intent';
 import {
   AUDITED_READS,
+  HEAVY_READS,
   NEVER_PREFETCH_READS,
   PREFETCHABLE_READS,
   WRITE_ON_READ_READS,
   prefetchRoute,
   registerRoutePrefetch,
   routePrefetchFor,
+  routePrefetchTask,
 } from './route-registry';
 import { createAppQueryClient } from './client';
 import { queryPrefix } from './keys';
@@ -51,6 +54,47 @@ describe('the guard', () => {
     await Promise.resolve();
     expect(prefetchesInFlight()).toBe(3);
     expect(runBoundedPrefetch(task, DESKTOP)).toBe(true);
+  });
+
+  it('counts READS in flight: a prefetch holds one place per read it may make', async () => {
+    const releases: Array<() => void> = [];
+    const pending = () => new Promise<void>((resolve) => releases.push(resolve));
+    // A route that makes three reads, then one that makes two: 3 + 2 > 4, so the second is dropped.
+    const three = Object.assign(vi.fn(pending), { requests: 3 });
+    const two = Object.assign(vi.fn(pending), { requests: 2 });
+    expect(runBoundedPrefetch(three, DESKTOP)).toBe(true);
+    expect(prefetchesInFlight()).toBe(3);
+    expect(runBoundedPrefetch(two, DESKTOP)).toBe(false);
+    expect(two).not.toHaveBeenCalled();
+    // A one-read prefetch (a candidate row) still fits.
+    expect(runBoundedPrefetch(vi.fn(pending), DESKTOP)).toBe(true);
+    expect(prefetchesInFlight()).toBe(4);
+    releases[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(prefetchesInFlight()).toBe(1);
+    expect(runBoundedPrefetch(two, DESKTOP)).toBe(true);
+    expect(prefetchesInFlight()).toBe(3);
+  });
+
+  it('four route prefetches of four reads each never put more than four reads in flight', () => {
+    const tasks = Array.from({ length: 4 }, () => Object.assign(vi.fn(() => new Promise<void>(() => {})), { requests: 4 }));
+    expect(tasks.map((task) => runBoundedPrefetch(task, DESKTOP))).toEqual([true, false, false, false]);
+    expect(prefetchesInFlight()).toBe(4);
+  });
+
+  it('a task naming more reads than the bound takes the whole bound; none or a bad count is one', async () => {
+    const releases: Array<() => void> = [];
+    const pending = () => new Promise<void>((resolve) => releases.push(resolve));
+    expect(runBoundedPrefetch(Object.assign(pending, { requests: 9 }), DESKTOP)).toBe(true);
+    expect(prefetchesInFlight()).toBe(PREFETCH_MAX_IN_FLIGHT);
+    releases[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(prefetchesInFlight()).toBe(0);
+    expect(runBoundedPrefetch(Object.assign(() => new Promise<void>(() => {}), { requests: 0 }), DESKTOP)).toBe(true);
+    expect(runBoundedPrefetch(Object.assign(() => new Promise<void>(() => {}), { requests: Number.NaN }), DESKTOP)).toBe(true);
+    expect(prefetchesInFlight()).toBe(2);
   });
 
   it('frees its place when a prefetch fails or throws', async () => {
@@ -86,6 +130,19 @@ describe('the guard', () => {
     act(() => result.current.onFocus());
     act(() => vi.advanceTimersByTime(PREFETCH_DELAY_MS));
     expect(prefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a candidate row waits 300 ms (its own delay), a sidebar link 100 ms', () => {
+    vi.useFakeTimers();
+    expect(PREFETCH_DELAY_MS).toBe(100);
+    expect(ROW_PREFETCH_DELAY_MS).toBe(300);
+    const row = vi.fn();
+    const { result } = renderHook(() => usePrefetchIntent(row, ROW_PREFETCH_DELAY_MS));
+    act(() => result.current.onPointerEnter({ pointerType: 'mouse' }));
+    act(() => vi.advanceTimersByTime(ROW_PREFETCH_DELAY_MS - 1));
+    expect(row).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(row).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a touch pointer', () => {
@@ -130,6 +187,30 @@ describe('the registry', () => {
     for (const audited of NEVER_PREFETCH_READS) expect(PREFETCHABLE_READS as readonly string[]).not.toContain(audited);
   });
 
+  it('refuses the legacy whole list: it pages through the whole candidates table', () => {
+    expect(HEAVY_READS).toEqual(['GET /api/candidates']);
+    for (const heavy of HEAVY_READS) {
+      expect(PREFETCHABLE_READS as readonly string[]).not.toContain(heavy);
+      expect(() => registerRoutePrefetch('/test-heavy', { reads: [heavy as never], data: () => undefined })).toThrow(
+        /may not be prefetched/,
+      );
+    }
+    expect(routePrefetchFor('/test-heavy')).toBeUndefined();
+  });
+
+  it('a route task holds as many places as the reads its entry names', () => {
+    registerRoutePrefetch('/test-two-reads', {
+      reads: ['GET /api/roles', 'GET /api/candidates/ashby-jobs'],
+      data: () => undefined,
+    });
+    registerRoutePrefetch('/test-chunk-places', { chunk: () => Promise.resolve({}) });
+    const client = createAppQueryClient();
+    const context = { client, prefix: queryPrefix('u1', 'admin'), me: null };
+    expect(routePrefetchTask('/test-two-reads', context)?.requests).toBe(2);
+    expect(routePrefetchTask('/test-chunk-places', context)?.requests).toBe(0);
+    expect(routePrefetchTask('/nowhere', context)).toBeUndefined();
+  });
+
   it('runs a chunk-only entry (no data, no reads), signed in or not', async () => {
     const chunk = vi.fn().mockResolvedValue({});
     registerRoutePrefetch('/test-chunk-only', { chunk });
@@ -165,7 +246,6 @@ const API_ROUTES = resolve(process.cwd(), '../api/src/routes');
 /** Where each prefetchable read is registered: file, router variable, method and the path as written. */
 const HANDLERS: Record<(typeof PREFETCHABLE_READS)[number], { file: string; registration: RegExp }> = {
   'GET /api/candidates/:id': { file: 'candidates.ts', registration: /candidatesRouter\.get\('\/:id',/ },
-  'GET /api/candidates': { file: 'candidates.ts', registration: /candidatesRouter\.get\('\/',/ },
   'GET /api/candidates/summary': { file: 'candidates.ts', registration: /candidatesRouter\.get\('\/summary',/ },
   'GET /api/candidates/ashby-jobs': { file: 'candidates.ts', registration: /candidatesRouter\.get\('\/ashby-jobs',/ },
   'GET /api/roles': { file: 'roles.ts', registration: /rolesRouter\.get\('\/',/ },

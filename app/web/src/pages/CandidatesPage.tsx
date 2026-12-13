@@ -181,7 +181,7 @@ import { useServerCandidateList } from "../lib/useServerCandidateList";
 import { areaKeys, queryKeys } from "../lib/query/keys";
 import { useAppQueryClient, useQueryPrefix } from "../lib/query/scope";
 import { isAccessRefusal } from "../lib/query/client";
-import { usePrefetchIntent } from "../lib/query/intent";
+import { ROW_PREFETCH_DELAY_MS, usePrefetchIntent } from "../lib/query/intent";
 import { useRolesQuery } from "../lib/query/candidate-roles";
 import {
   markCandidateAdded,
@@ -383,15 +383,16 @@ const NO_ROLES: Role[] = [];
 const NO_JOBS: CandidateAshbyJob[] = [];
 
 /**
- * A link to a candidate's page that warms it (M045 S14, design 4c): after 100 ms of hover or keyboard
- * focus, the record (`GET /api/candidates/:id`, unaudited) and the page's chunk, through the prefetch
- * guard (at most four at once, none on touch or under saveData). Otherwise exactly the `Link` it was.
+ * A link to a candidate's page that warms it (M045 S14, design 4c): after 300 ms of hover or keyboard
+ * focus (`ROW_PREFETCH_DELAY_MS`: a pointer crossing the list reads nothing), the record
+ * (`GET /api/candidates/:id`, unaudited) and the page's chunk, through the prefetch guard (at most four
+ * reads in flight, none on touch or under saveData). Otherwise exactly the `Link` it was.
  */
 function CandidateLink({
   warm,
   ...props
 }: Omit<ComponentProps<typeof Link>, "prefetch"> & { warm?: () => Promise<unknown> }) {
-  const intent = usePrefetchIntent(warm);
+  const intent = usePrefetchIntent(warm, ROW_PREFETCH_DELAY_MS);
   return <Link {...props} {...(warm ? intent : {})} />;
 }
 

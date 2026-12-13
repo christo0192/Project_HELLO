@@ -266,8 +266,8 @@ export function Layout() {
   const isDesktop = useIsDesktop();
   const showR1 = useR1Item();
   const haltLine = useCallingHaltLine(role, location.pathname, cachePrefix);
-  // M045 S14 (design 4c): a sidebar link warms its route (chunk and first read) after 100 ms of hover or
-  // focus. Each page area registers its own entry (lib/query/routes/); a link without one does nothing.
+  // M045 S14 (design 4c): a sidebar link warms its route (chunk and first reads) after 100 ms of hover or
+  // focus, holding one place in the guard's bound of four per read it names. Each page area registers its own entry (lib/query/routes/); a link without one does nothing.
   // None outside the cache's provider, where nothing would be kept.
   const prefetchCache = useAppQueryClient();
   const intentFor = (path: string) =>

@@ -1,7 +1,7 @@
 /**
  * M045 S14 (design 4c): the sidebar's prefetch wiring — a link warms its route after 100 ms of hover,
- * and the Candidates entry warms the roles, the Ashby jobs and (legacy list only) the whole list, never
- * the server list's write-on-read reads.
+ * and the Candidates entry warms the roles and the Ashby jobs only: never the legacy whole list (it pages
+ * through the whole table) and never the server list's write-on-read reads.
  */
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -52,17 +52,20 @@ describe('the Candidates entry', () => {
   const me = { userId: 'u1', email: null, role: 'admin' as const, active: true };
   const prefix = queryPrefix('u1', 'admin');
 
-  it('warms the roles, the jobs and the whole legacy list', async () => {
+  it('on the legacy list warms the roles and the jobs, and never the whole list', async () => {
     const { routePrefetchTask } = await import('./route-prefetch');
     const client = createAppQueryClient();
-    await routePrefetchTask('/candidates', { client, prefix, me })?.();
+    const task = routePrefetchTask('/candidates', { client, prefix, me });
+    // It holds two places in the guard's bound: the two reads it names.
+    expect(task?.requests).toBe(2);
+    await task?.();
     expect(mockApi.listRoles).toHaveBeenCalledTimes(1);
     expect(mockApi.listCandidateAshbyJobs).toHaveBeenCalledTimes(1);
-    expect(mockApi.listCandidates).toHaveBeenCalledWith(undefined);
-    expect(client.getQueryData(queryKeys.candidateList(prefix, null))).toEqual([]);
+    expect(mockApi.listCandidates).not.toHaveBeenCalled();
+    expect(client.getQueryState(queryKeys.candidateList(prefix, null))).toBeUndefined();
     // Fresh now: a second warm reads nothing.
     await routePrefetchTask('/candidates', { client, prefix, me })?.();
-    expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
+    expect(mockApi.listRoles).toHaveBeenCalledTimes(1);
     client.clear();
   });
 

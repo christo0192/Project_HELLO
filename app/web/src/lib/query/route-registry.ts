@@ -20,25 +20,30 @@
  * (`ensureFresh()`, lib/funnel/refresh.ts), writing changed rows, when `FUNNEL_ROLLUP_MODE=diff`.
  * A page that reads one of those keeps today's read-on-visit and adds no refetch on focus.
  *
- * The guard (`intent.ts`) decides WHEN: after 100 ms of hover or focus, at most four at once, none on a
- * touch device or under saveData.
+ * NOT PREFETCHED EITHER, though it writes nothing: the legacy whole list (`GET /api/candidates`,
+ * `HEAVY_READS`), which pages through the whole candidates table; a hover must not cost that.
+ *
+ * The guard (`intent.ts`) decides WHEN: after 100 ms of hover or focus, at most four API reads in flight
+ * (an entry holds as many places as the reads it names), none on a touch device or under saveData.
  */
 import type { QueryClient } from '@tanstack/react-query';
 import type { MeResponse } from '../../types';
 import { runBoundedPrefetch } from './intent';
-import type { PrefetchEnvironment } from './intent';
+import type { PrefetchEnvironment, PrefetchTask } from './intent';
 import type { QueryPrefix } from './keys';
 
 /** The only reads a prefetch may make (method, path as the API routes it). */
 export const PREFETCHABLE_READS = [
   'GET /api/candidates/:id',
-  'GET /api/candidates',
   'GET /api/candidates/summary',
   'GET /api/candidates/ashby-jobs',
   'GET /api/roles',
   'GET /api/notifications',
 ] as const;
 export type PrefetchableRead = (typeof PREFETCHABLE_READS)[number];
+
+/** Reads that write nothing but are too heavy to warm on a hover (the whole candidates table). */
+export const HEAVY_READS = ['GET /api/candidates'] as const;
 
 /** Reads the API audits when read (a row per read). */
 export const AUDITED_READS = [
@@ -114,23 +119,24 @@ export function registeredPrefetchPaths(): string[] {
   return [...registry.keys()];
 }
 
+/** An entry's prefetch as a guard task: it holds one place in the bound per read it names. */
+function taskFor(entry: RoutePrefetch, context: PrefetchContext): PrefetchTask {
+  const run = () => Promise.all([entry.chunk?.(), context.me ? entry.data?.(context) : undefined]).catch(() => undefined);
+  return Object.assign(run, { requests: entry.reads?.length ?? 0 });
+}
+
 /**
  * A path's prefetch as a task for the intent guard (`usePrefetchIntent` bounds and runs it), or undefined
- * when the path has no entry. Added after the base commit; `prefetchRoute` is unchanged.
+ * when the path has no entry. Its `requests` is the number of reads the entry names.
  */
-export function routePrefetchTask(path: string, context: PrefetchContext): (() => Promise<unknown>) | undefined {
+export function routePrefetchTask(path: string, context: PrefetchContext): PrefetchTask | undefined {
   const entry = registry.get(path);
-  if (!entry) return undefined;
-  return () => Promise.all([entry.chunk?.(), context.me ? entry.data?.(context) : undefined]).catch(() => undefined);
+  return entry ? taskFor(entry, context) : undefined;
 }
 
 /** Run a path's prefetch now (the intent guard has already waited); false when nothing ran. */
 export function prefetchRoute(path: string, context: PrefetchContext, env?: PrefetchEnvironment): boolean {
   const entry = registry.get(path);
   if (!entry) return false;
-  return runBoundedPrefetch(
-    () =>
-      Promise.all([entry.chunk?.(), context.me ? entry.data?.(context) : undefined]).catch(() => undefined),
-    env,
-  );
+  return runBoundedPrefetch(taskFor(entry, context), env);
 }

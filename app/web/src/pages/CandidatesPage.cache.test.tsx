@@ -18,7 +18,7 @@ import { mockCandidate, mockCandidateDetail, mockRole } from '../test/helpers';
 import { ApiError } from '../lib/api-client';
 import { EMPTY_FUNNEL_TOTALS } from '../test/funnel';
 import { createAppQueryClient } from '../lib/query/client';
-import { PREFETCH_DELAY_MS, resetPrefetchGuardForTests } from '../lib/query/intent';
+import { PREFETCH_DELAY_MS, ROW_PREFETCH_DELAY_MS, resetPrefetchGuardForTests } from '../lib/query/intent';
 
 const mockApi = {
   listRoles: vi.fn(),
@@ -117,15 +117,20 @@ describe('the Candidates page and the data cache', () => {
     expect(mockApi.listCandidates).toHaveBeenCalledTimes(2);
   });
 
-  it('a row warms its candidate’s record after 100 ms of hover, once', async () => {
+  it('a row warms its candidate’s record after 300 ms of hover (not after a sidebar link’s 100 ms), once', async () => {
     render(cached(<CandidatesPage />));
     const link = await screen.findByRole('link', { name: 'Screened Sam' });
     vi.useFakeTimers({ shouldAdvanceTime: true });
     // A touch pointer and a touch-first device are refused by the guard itself (prefetch-guard.test.ts);
     // jsdom does not carry `pointerType` through React's synthetic pointer events.
     fireEvent.pointerEnter(link, { pointerType: 'mouse' });
+    expect(ROW_PREFETCH_DELAY_MS).toBe(300);
     await act(async () => {
-      vi.advanceTimersByTime(PREFETCH_DELAY_MS - 10);
+      vi.advanceTimersByTime(PREFETCH_DELAY_MS);
+    });
+    expect(mockApi.getCandidate).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(ROW_PREFETCH_DELAY_MS - PREFETCH_DELAY_MS - 10);
     });
     expect(mockApi.getCandidate).not.toHaveBeenCalled();
     await act(async () => {
@@ -136,7 +141,7 @@ describe('the Candidates page and the data cache', () => {
     fireEvent.pointerLeave(link);
     fireEvent.pointerEnter(link, { pointerType: 'mouse' });
     await act(async () => {
-      vi.advanceTimersByTime(PREFETCH_DELAY_MS * 2);
+      vi.advanceTimersByTime(ROW_PREFETCH_DELAY_MS * 2);
     });
     await settle();
     expect(mockApi.getCandidate).toHaveBeenCalledTimes(1);

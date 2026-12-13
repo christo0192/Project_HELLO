@@ -7,17 +7,18 @@
  * (`GET /api/funnel/summary`, which may refresh the roll-up's rows first) and the phone schedule
  * (`GET /api/phone/calendar`, audited); the page reads them on the visit itself. What is warmed follows
  * who is asking, as the page does: a viewer makes no work-queue or scoreboard read, and in server-list
- * mode the page reads no whole list and no legacy summary. The mode is read off the sign-in answer
+ * mode the page reads no legacy summary. The legacy whole list (`GET /api/candidates`) is never warmed:
+ * it pages through the whole candidates table (route-registry.ts `HEAVY_READS`); the page reads it on
+ * the visit, as before. The mode is read off the sign-in answer
  * (`serverCandidateList`) without the tab's fall-back flag, so a tab that has fallen back to the legacy
  * reads warms nothing for them: a missed warm, never a wrong one.
  */
 import { registerRoutePrefetch } from '../route-registry';
 import type { PrefetchableRead } from '../route-registry';
-import { candidateListQuery, dashboardIntentsQuery, legacySummaryQuery } from '../dashboard';
+import { dashboardIntentsQuery, legacySummaryQuery } from '../dashboard';
 import { ashbyJobsQuery, rolesQuery } from '../page-reads';
 
 const READS: readonly PrefetchableRead[] = [
-  'GET /api/candidates',
   'GET /api/candidates/summary',
   'GET /api/notifications',
   'GET /api/roles',
@@ -32,7 +33,7 @@ registerRoutePrefetch('/dashboard', {
     if (!me || me.principal === 'shared_viewer') return undefined;
     const warm: Array<Promise<void>> = [];
     if (me.serverCandidateList !== true) {
-      warm.push(client.prefetchQuery(candidateListQuery(prefix)), client.prefetchQuery(legacySummaryQuery(prefix)));
+      warm.push(client.prefetchQuery(legacySummaryQuery(prefix)));
     }
     if (me.role !== 'viewer') {
       warm.push(
