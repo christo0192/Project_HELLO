@@ -763,5 +763,227 @@ class TestInterviewerVoiceMismatch(unittest.TestCase):
                 self.assertEqual(r1_tts.interviewer_voice_mismatch(voices), expected)
 
 
+INWORLD_ENV = VOICE_ENV + (
+    "R1_INWORLD_INTERVIEWER_STYLE",
+    "R1_INWORLD_LEARNER_STYLE",
+    "R1_INWORLD_DELIVERY_MODE",
+)
+
+
+class TestInworldVoices(unittest.TestCase):
+    """R1 on Inworld TTS-2 (owner decision 2026-12-13): one switch, an allowlist, safe styles."""
+
+    def setUp(self) -> None:
+        patcher = mock.patch.dict(os.environ, {}, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for key in INWORLD_ENV:
+            os.environ.pop(key, None)
+        os.environ["R1_TTS_PROFILE"] = "inworld"
+
+    def test_the_inworld_set(self) -> None:
+        for raw in ("inworld", " INWORLD ", "Inworld\n"):
+            with self.subTest(raw=raw):
+                os.environ["R1_TTS_PROFILE"] = raw
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.profile, "inworld")
+                self.assertTrue(voices.is_inworld)
+                self.assertEqual(voices.notes, ())
+                self.assertTrue(voices.distinct)
+                self.assertEqual(voices.model, "inworld-tts-2")
+        voices = r1_tts.r1_voice_set()
+        self.assertEqual(
+            voices.kwargs("interviewer"),
+            {
+                "provider": "inworld", "model": "inworld-tts-2", "voice": "Sarah",
+                "style": r1_tts.INWORLD_DEFAULT_STYLES["interviewer"],
+                "delivery_mode": "STABLE", "speaking_rate": 1.0, "language": "en-US",
+                "text_normalization": "ON", "sample_rate": 24000, "markup": 1,
+            },
+        )
+        learner = voices.kwargs("learner")
+        self.assertEqual((learner["voice"], learner["delivery_mode"]), ("Zoe", "BALANCED"))
+        self.assertEqual(learner["style"], r1_tts.INWORLD_DEFAULT_STYLES["learner"])
+        self.assertEqual((voices.speaker("interviewer"), voices.speaker("learner")),
+                         ("Sarah", "Zoe"))
+        self.assertEqual(voices.speaker("nobody"), "Sarah")
+
+    def test_the_voice_ids_live_in_one_block(self) -> None:
+        self.assertEqual(r1_tts.INWORLD_SPEAKERS, frozenset({"Sarah", "Zoe", "Zadia"}))
+        self.assertIn(r1_tts.INWORLD_INTERVIEWER_VOICE, r1_tts.INWORLD_SPEAKERS)
+        self.assertIn(r1_tts.INWORLD_LEARNER_VOICE, r1_tts.INWORLD_SPEAKERS)
+        self.assertLessEqual(r1_tts.INWORLD_FEMALE_SPEAKERS, r1_tts.INWORLD_SPEAKERS)
+        self.assertEqual(r1_tts.INWORLD_MALE_SPEAKERS, frozenset())
+        source = Path(r1_tts.__file__).read_text(encoding="utf-8")
+        start = source.index("# >>> Inworld voice ids")
+        end = source.index("# <<< end", start)
+        for name in ("Sarah", "Zoe", "Zadia"):
+            self.assertEqual(source.count(f'"{name}"'), source[start:end].count(f'"{name}"'))
+
+    def test_voice_overrides_come_only_from_the_inworld_allowlist(self) -> None:
+        os.environ["R1_TTS_INTERVIEWER_VOICE"] = " Zadia "
+        os.environ["R1_TTS_LEARNER_VOICE"] = "Sarah"
+        voices = r1_tts.r1_voice_set()
+        self.assertEqual((voices.speaker("interviewer"), voices.speaker("learner")),
+                         ("Zadia", "Sarah"))
+        self.assertEqual(voices.notes, ())
+        for bad in ("simran", "simran_en_conversation", "zoe", "Nobody", "  "):
+            with self.subTest(bad=bad):
+                os.environ["R1_TTS_INTERVIEWER_VOICE"] = bad
+                os.environ["R1_TTS_LEARNER_VOICE"] = bad
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual((voices.speaker("interviewer"), voices.speaker("learner")),
+                                 ("Sarah", "Zoe"))
+                self.assertEqual(
+                    voices.notes, ("interviewer_voice_rejected", "learner_voice_rejected")
+                )
+
+    def test_an_inworld_id_is_refused_by_every_sarvam_profile(self) -> None:
+        os.environ["R1_TTS_INTERVIEWER_VOICE"] = "Sarah"
+        for profile in ("", "v3duo", "v4"):
+            with self.subTest(profile=profile):
+                os.environ["R1_TTS_PROFILE"] = profile
+                voices = r1_tts.r1_voice_set()
+                self.assertFalse(voices.is_inworld)
+                self.assertNotEqual(voices.speaker("interviewer"), "Sarah")
+                self.assertIn("interviewer_voice_rejected", voices.notes)
+
+    def test_styles(self) -> None:
+        accepted = {
+            "speak slowly and kindly": "speak slowly and kindly",
+            "  Speak SLOWLY  ": "speak slowly",
+            "sound sober and calm": "sound sober and calm",  # "-er" is not an inflection
+            "talk like a tired person at 9 pm": "talk like a tired person at 9 pm",
+            "a" * 160: "a" * 160,
+            "none": "",
+            " NONE ": "",
+        }
+        for raw, expected in accepted.items():
+            with self.subTest(raw=raw):
+                os.environ["R1_INWORLD_LEARNER_STYLE"] = raw
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.kwargs("learner")["style"], expected)
+                self.assertEqual(voices.notes, ())
+                # The other role keeps its own default.
+                self.assertEqual(voices.kwargs("interviewer")["style"],
+                                 r1_tts.INWORLD_DEFAULT_STYLES["interviewer"])
+        refused = (
+            "a" * 161, "speak [warmly]", "speak warmly.", "speak, warmly", "speak  warmly",
+            "speak\twarmly", "speak \"warmly\"", "speak <b>", "speak/warmly", "parlez doucement é",
+            " ", "laugh", "laughing softly", "with laughter", "Sigh", "sighs heavily", "crying",
+            "a little cough", "clear your throat", "throat clear", "breathy and soft",
+            "lip smack", "gulps", "sobbing quietly",
+        )
+        for raw in refused:
+            with self.subTest(raw=raw):
+                os.environ["R1_INWORLD_LEARNER_STYLE"] = raw
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.kwargs("learner")["style"],
+                                 r1_tts.INWORLD_DEFAULT_STYLES["learner"])
+                self.assertEqual(voices.notes, ("learner_style_rejected",))
+        os.environ["R1_INWORLD_LEARNER_STYLE"] = ""
+        os.environ["R1_INWORLD_INTERVIEWER_STYLE"] = "giggle"
+        self.assertEqual(r1_tts.r1_voice_set().notes, ("interviewer_style_rejected",))
+
+    def test_the_default_styles_are_safe_styles(self) -> None:
+        for role, style in r1_tts.INWORLD_DEFAULT_STYLES.items():
+            with self.subTest(role=role):
+                self.assertFalse(r1_tts.names_a_sound(style))
+                self.assertLessEqual(len(style), r1_tts.INWORLD_STYLE_MAX_CHARS)
+                self.assertTrue(set(style) <= set("abcdefghijklmnopqrstuvwxyz "))
+                self.assertNotIn("  ", style)
+        self.assertEqual(set(r1_tts.INWORLD_DEFAULT_STYLES), set(r1_tts.VOICES))
+
+    def test_delivery_mode(self) -> None:
+        for raw, expected in ((" creative ", "CREATIVE"), ("STABLE", "STABLE"),
+                              ("Balanced", "BALANCED")):
+            with self.subTest(raw=raw):
+                os.environ["R1_INWORLD_DELIVERY_MODE"] = raw
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.kwargs("interviewer")["delivery_mode"], expected)
+                self.assertEqual(voices.kwargs("learner")["delivery_mode"], expected)
+                self.assertEqual(voices.notes, ())
+        for raw in ("fast", "STABLE,BALANCED", " ", "1"):
+            with self.subTest(raw=raw):
+                os.environ["R1_INWORLD_DELIVERY_MODE"] = raw
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.kwargs("interviewer")["delivery_mode"], "STABLE")
+                self.assertEqual(voices.kwargs("learner")["delivery_mode"], "BALANCED")
+                self.assertEqual(voices.notes, ("delivery_mode_rejected",))
+
+    def test_notes_come_in_a_fixed_order(self) -> None:
+        os.environ.update({
+            "R1_TTS_INTERVIEWER_VOICE": "x", "R1_TTS_LEARNER_VOICE": "y",
+            "R1_INWORLD_INTERVIEWER_STYLE": "laugh", "R1_INWORLD_LEARNER_STYLE": "[x]",
+            "R1_INWORLD_DELIVERY_MODE": "fast",
+        })
+        self.assertEqual(
+            r1_tts.r1_voice_set().notes,
+            ("interviewer_voice_rejected", "learner_voice_rejected",
+             "interviewer_style_rejected", "learner_style_rejected", "delivery_mode_rejected"),
+        )
+
+    def test_inworld_settings_are_ignored_by_every_other_profile(self) -> None:
+        os.environ.update({
+            "R1_INWORLD_INTERVIEWER_STYLE": "laugh", "R1_INWORLD_LEARNER_STYLE": "[x]",
+            "R1_INWORLD_DELIVERY_MODE": "fast",
+        })
+        for profile in ("", "v3duo", "v4", "v3", "bogus"):
+            with self.subTest(profile=profile):
+                os.environ["R1_TTS_PROFILE"] = profile
+                voices = r1_tts.r1_voice_set()
+                for role in r1_tts.VOICES:
+                    self.assertNotIn("provider", voices.kwargs(role))
+                    self.assertNotIn("style", voices.kwargs(role))
+                self.assertFalse(any("style" in note or "delivery" in note
+                                     for note in voices.notes))
+        self.assertEqual(r1_tts_kwargs(), TODAY)
+
+    def test_the_code_default_duo_equals_the_unset_default(self) -> None:
+        for key in INWORLD_ENV:
+            os.environ.pop(key, None)
+        self.assertEqual(r1_tts.v3duo_default_voice_set(), r1_tts.r1_voice_set())
+        # ...and it reads no environment at all.
+        os.environ.update({"R1_TTS_PROFILE": "inworld", "R1_TTS_LEARNER_VOICE": "Zoe",
+                           "SARVAM_TTS_VOICE": "anushka"})
+        duo = r1_tts.v3duo_default_voice_set(("x",))
+        self.assertEqual(duo.profile, "v3duo")
+        self.assertEqual((duo.speaker("interviewer"), duo.speaker("learner")), ("simran", "ritu"))
+        self.assertEqual(duo.notes, ("x",))
+
+    def test_the_line_cache_keys_separate_providers_styles_and_modes(self) -> None:
+        voices = r1_tts.r1_voice_set()
+        os.environ["R1_INWORLD_LEARNER_STYLE"] = "speak slowly"
+        styled = r1_tts.r1_voice_set()
+        os.environ["R1_INWORLD_DELIVERY_MODE"] = "CREATIVE"
+        moded = r1_tts.r1_voice_set()
+        learners = [voices.kwargs("learner"), styled.kwargs("learner"), moded.kwargs("learner")]
+        self.assertEqual(len({tuple(sorted(k.items())) for k in learners}), 3)
+
+    def test_the_rollout_note_is_in_the_module_docstring(self) -> None:
+        doc = r1_tts.__doc__ or ""
+        self.assertIn("inworld", doc)
+        self.assertIn("rollback", doc.lower())
+
+
+class TestInworldVoiceMismatch(unittest.TestCase):
+    def test_mismatches_on_the_inworld_set(self) -> None:
+        on = {"R1_TTS_PROFILE": "inworld"}
+        dex = {**on, "R1_INTERVIEWER_LEXY": "0"}
+        cases = [
+            (on, None),  # Lexy on Sarah: female
+            ({**on, "R1_TTS_INTERVIEWER_VOICE": "Zadia"}, None),
+            ({**on, "R1_TTS_INTERVIEWER_VOICE": "rohan"}, None),  # refused, keeps Sarah
+            (dex, "voice_not_male"),  # no male Inworld voice is allowed yet
+            ({**dex, "R1_TTS_INTERVIEWER_VOICE": "Zoe"}, "voice_not_male"),
+            ({**on, "R1_INTERVIEWER_DEX": "0"}, None),  # Christy: never
+        ]
+        for env, expected in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.profile, "inworld")
+                self.assertEqual(r1_tts.interviewer_voice_mismatch(voices), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

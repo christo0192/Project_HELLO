@@ -1135,6 +1135,112 @@ class TestBuildLineCacheVoices(unittest.TestCase):
         self.assertEqual(cache._synthesizers["learner"]._kwargs, V3)
 
 
+class TestInworldLineCache(unittest.IsolatedAsyncioTestCase):
+    """The Inworld TTS-2 set (owner decision 2026-12-13) in the line cache: its own synthesizer,
+    its own keys, the same tag and sanitising as a live line."""
+
+    def setUp(self) -> None:
+        patcher = mock.patch.dict(os.environ, {}, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for key in ("R1_LINE_CACHE", "R1_TTS_PROFILE", "SARVAM_TTS_VOICE", "SARVAM_TTS_MODEL",
+                    "R1_INTERVIEWER_DEX", "R1_INTERVIEWER_LEXY", "R1_TTS_INTERVIEWER_VOICE",
+                    "R1_TTS_LEARNER_VOICE", "R1_INWORLD_INTERVIEWER_STYLE",
+                    "R1_INWORLD_LEARNER_STYLE", "R1_INWORLD_DELIVERY_MODE"):
+            os.environ.pop(key, None)
+
+    def inworld(self):
+        with mock.patch.dict(os.environ, {"R1_TTS_PROFILE": "inworld"}):
+            return r1_tts.r1_voice_set()
+
+    def cache(self, voices):
+        tts = SimpleNamespace(sample_rate=24000, num_channels=1, r1_voice_set=voices)
+        return build_line_cache(SimpleNamespace(tts=tts))
+
+    def test_an_inworld_set_gets_two_inworld_synthesizers(self) -> None:
+        voices = self.inworld()
+        cache = self.cache(voices)
+        synths = {role: cache._synthesizers[role] for role in r1_tts.VOICES}
+        for role, synth in synths.items():
+            with self.subTest(role=role):
+                self.assertIsInstance(synth, r1_linecache.InworldSynthesizer)
+                self.assertEqual(synth._kwargs, voices.kwargs(role))
+        self.assertIsNot(synths["learner"], synths["interviewer"])
+        self.assertTrue(r1_linecache.is_inworld_voice(voices.kwargs("learner")))
+        self.assertFalse(r1_linecache.is_inworld_voice(r1_tts.r1_voice_set().kwargs("learner")))
+        # A Sarvam set is unchanged: Sarvam synthesizers, never the Inworld one.
+        duo = self.cache(r1_tts.r1_voice_set())
+        for role in r1_tts.VOICES:
+            self.assertIs(type(duo._synthesizers[role]), SarvamSynthesizer)
+
+    def test_keys_never_mix_providers_voices_styles_or_modes(self) -> None:
+        sarvam_cache = self.cache(r1_tts.r1_voice_set())
+        inworld_cache = self.cache(self.inworld())
+        with mock.patch.dict(os.environ, {"R1_INWORLD_INTERVIEWER_STYLE": "speak slowly"}):
+            styled_cache = self.cache(self.inworld())
+        with mock.patch.dict(os.environ, {"R1_INWORLD_DELIVERY_MODE": "CREATIVE"}):
+            moded_cache = self.cache(self.inworld())
+        with mock.patch.dict(os.environ, {"R1_TTS_INTERVIEWER_VOICE": "Zadia"}):
+            voiced_cache = self.cache(self.inworld())
+        line = "Thank you. Let us begin."
+        keys = [cache.key(line, "interviewer") for cache in
+                (sarvam_cache, inworld_cache, styled_cache, moded_cache, voiced_cache)]
+        self.assertEqual(len(set(keys)), 5)
+        self.assertNotEqual(inworld_cache.key(line, "interviewer"),
+                            inworld_cache.key(line, "learner"))
+        # Same settings, same key (a restart re-uses the disk clip).
+        self.assertEqual(inworld_cache.key(line, "learner"),
+                         self.cache(self.inworld()).key(line, "learner"))
+
+    def test_the_sarvam_keys_are_byte_for_byte_unchanged(self) -> None:
+        voices = r1_tts.r1_voice_set()
+        cache = self.cache(voices)
+        import json
+        from hashlib import sha256
+
+        from r1_script import line_sha256
+
+        for role in r1_tts.VOICES:
+            document = {"v": 1, "text": line_sha256("Hello there."),
+                        "voice": voices.kwargs(role), "rate": 24000, "channels": 1}
+            expected = sha256(json.dumps(document, sort_keys=True).encode("utf-8")).hexdigest()[:40]
+            self.assertEqual(cache.key("Hello there.", role), expected)
+        self.assertEqual(r1_linecache.CACHE_VERSION, 1)
+
+    async def test_a_cached_line_is_tagged_and_sanitised_like_a_live_one(self) -> None:
+        voices = self.inworld()
+        frame = SimpleNamespace(data=memoryview(bytearray(b"\x01\x00" * 100)).cast("h"),
+                                sample_rate=24000, num_channels=1)
+        sent: list = []
+        built: list = []
+
+        class FakeStream:
+            async def collect(self):
+                return frame
+
+            async def aclose(self):
+                pass
+
+        class FakeTts:
+            def synthesize(self, text, **kwargs):
+                sent.append(text)
+                return FakeStream()
+
+        synth = r1_linecache.InworldSynthesizer(
+            voices.kwargs("learner"), factory=lambda kwargs: built.append(dict(kwargs)) or FakeTts()
+        )
+        clip_out = await synth("Hmm, *fine* [laugh] and/or 24/7.")
+        self.assertEqual(clip_out, PcmClip(b"\x01\x00" * 100, 24000, 1))
+        tag = "[" + r1_tts.INWORLD_DEFAULT_STYLES["learner"] + "]"
+        self.assertEqual(sent, [tag + " Hmm, fine laugh and or 24/7."])
+        self.assertEqual(built, [voices.kwargs("learner")])
+
+    async def test_the_sarvam_synthesizer_refuses_an_inworld_voice(self) -> None:
+        synth = SarvamSynthesizer(self.inworld().kwargs("interviewer"))
+        with self.assertRaises(ValueError):
+            await synth("Hello.")
+
+
 class TestModuleSurface(unittest.TestCase):
     def test_the_module_imports_no_phone_session_or_sdk_code_at_import_time(self) -> None:
         tree = ast.parse(Path(r1_linecache.__file__).read_text(encoding="utf-8"))
