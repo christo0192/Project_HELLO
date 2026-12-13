@@ -1,12 +1,12 @@
 /**
- * 0152: the "AI Screening | AI Interview" toggle on Ashby Live Jobs.
+ * 0152: the "TA Screening | AI Screening" toggle on Ashby Live Jobs.
  *
- * AI Screening is the default and the page as before (the 156 tests of
+ * TA Screening is the default and the page as before (the 156 tests of
  * AshbyMissionControlPage.test.tsx run unchanged and prove it). These tests cover the toggle and
- * the AI Interview side: its own list and empty state, the add dialog with ONLY the job picker
+ * the AI Screening side: its own list and empty state, the add dialog with ONLY the job picker
  * (open jobs; a job live in either list disabled with the reason), live at once, Pause/Resume,
- * and Delete only when paused. An AI Interview row never shows a role, stage warnings, or the
- * form, binding or backlog actions, and never appears in the AI Screening list.
+ * and Delete only when paused. An AI Screening row never shows a role, stage warnings, or the
+ * form, binding or backlog actions, and never appears in the TA Screening list.
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -45,7 +45,7 @@ function renderPage() {
   return render(<MemoryRouter><AshbyMissionControlPage /></MemoryRouter>);
 }
 async function toInterview() {
-  await userEvent.click(await screen.findByRole('button', { name: 'AI Interview' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'AI Screening · Lexy' }));
 }
 
 beforeEach(() => {
@@ -67,49 +67,49 @@ afterEach(() => {
 });
 
 describe('the pipeline toggle', () => {
-  it('defaults to AI Screening: the screening list only, without the AI Interview rows', async () => {
+  it('defaults to TA Screening: the screening list only, without the AI Screening rows', async () => {
     renderPage();
     const toggle = await screen.findByRole('group', { name: 'Pipeline' });
-    expect(within(toggle).getByRole('button', { name: 'AI Screening' })).toHaveAttribute('aria-pressed', 'true');
-    expect(within(toggle).getByRole('button', { name: 'AI Interview' })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(toggle).getByRole('button', { name: 'TA Screening · Christy' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(toggle).getByRole('button', { name: 'AI Screening · Lexy' })).toHaveAttribute('aria-pressed', 'false');
     await screen.findByRole('heading', { name: 'Job mappings' });
     expect(screen.queryByText('Inside Sales')).toBeNull();
-    expect(screen.queryByRole('heading', { name: 'AI interview jobs' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'AI screening jobs' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Application workflows' })).toBeInTheDocument();
   });
 
-  it('AI Interview shows its own list and helper line, and hides the screening lists', async () => {
+  it('AI Screening shows its own list and helper line, and hides the screening lists', async () => {
     renderPage();
     await toInterview();
-    expect(await screen.findByRole('heading', { name: 'AI interview jobs' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'AI screening jobs' })).toBeInTheDocument();
     expect(screen.getByText(/No phone screening runs for them\./)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Job mappings' })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Application workflows' })).toBeNull();
-    const list = screen.getByRole('list', { name: 'AI interview jobs' });
+    const list = screen.getByRole('list', { name: 'AI screening jobs' });
     const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByText('Inside Sales')).toBeInTheDocument();
     expect(within(rows[0]).getByText('Live')).toBeInTheDocument();
     expect(within(rows[1]).getByText('Paused')).toBeInTheDocument();
-    // No role line, no stage warning on an AI Interview row.
+    // No role line, no stage warning on an AI Screening row.
     expect(within(list).queryByText(/Role:/)).toBeNull();
     expect(within(list).queryByText(/stage/i)).toBeNull();
   });
 
-  it('the AI Interview empty state', async () => {
+  it('the AI Screening empty state', async () => {
     h.listAshbyMappings.mockResolvedValue({ ok: true, mappings: [SCREEN_ROW] });
     renderPage();
     await toInterview();
-    expect(await screen.findByText('No jobs are open for AI interviews yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No jobs are open for AI screening yet.')).toBeInTheDocument();
   });
 });
 
-describe('adding an AI interview job', () => {
+describe('adding an AI screening job', () => {
   it('offers only open jobs, no role picker; a job live in either list is disabled with the reason; saving makes it live', async () => {
     renderPage();
     await toInterview();
     await userEvent.click(await screen.findByRole('button', { name: 'Add mapping' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Add AI interview job' });
+    const dialog = await screen.findByRole('dialog', { name: 'Add AI screening job' });
     expect(within(dialog).queryByRole('button', { name: /^Role\b/ })).toBeNull();
     const trigger = await within(dialog).findByRole('button', { name: /^Ashby job\b/ });
     await waitFor(() => expect(trigger).toBeEnabled());
@@ -120,13 +120,13 @@ describe('adding an AI interview job', () => {
     const option = (title: string) => within(list).getAllByRole('option').find((o) => (o.textContent ?? '').startsWith(title))!;
     expect(option('Sales Advisor')).toHaveAttribute('aria-disabled', 'true');
     expect(option('Inside Sales')).toHaveAttribute('aria-disabled', 'true');
+    expect(within(list).getByText('Already in TA Screening')).toBeInTheDocument();
     expect(within(list).getByText('Already in AI Screening')).toBeInTheDocument();
-    expect(within(list).getByText('Already in AI Interview')).toBeInTheDocument();
     await userEvent.click(option('Account Executive'));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Make it live' }));
     await waitFor(() => expect(h.createAshbyInterviewMapping).toHaveBeenCalledWith({ external_job_id: 'job_2', label: 'Account Executive' }));
     expect(h.createAshbyMapping).not.toHaveBeenCalled();
-    expect(await screen.findByText('Account Executive is live for AI interviews.')).toBeInTheDocument();
+    expect(await screen.findByText('Account Executive is live for AI screening.')).toBeInTheDocument();
   });
 
   it('a refusal stays in the dialog in plain English', async () => {
@@ -135,7 +135,7 @@ describe('adding an AI interview job', () => {
     renderPage();
     await toInterview();
     await userEvent.click(await screen.findByRole('button', { name: 'Add mapping' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Add AI interview job' });
+    const dialog = await screen.findByRole('dialog', { name: 'Add AI screening job' });
     const trigger = await within(dialog).findByRole('button', { name: /^Ashby job\b/ });
     await waitFor(() => expect(trigger).toBeEnabled());
     await userEvent.click(trigger);
@@ -146,11 +146,11 @@ describe('adding an AI interview job', () => {
   });
 });
 
-describe('the actions on an AI interview row', () => {
+describe('the actions on an AI screening row', () => {
   it('Pause a live row and Resume a paused one; Delete only when paused', async () => {
     renderPage();
     await toInterview();
-    const list = await screen.findByRole('list', { name: 'AI interview jobs' });
+    const list = await screen.findByRole('list', { name: 'AI screening jobs' });
     const [live, paused] = within(list).getAllByRole('listitem');
     await userEvent.click(within(live).getByRole('button', { name: 'Pause' }));
     await waitFor(() => expect(h.pauseAshbyMapping).toHaveBeenCalledWith('i1'));
@@ -162,15 +162,15 @@ describe('the actions on an AI interview row', () => {
     await userEvent.keyboard('{Escape}');
     await userEvent.click(within(paused).getByRole('button', { name: 'More actions for Field Sales' }));
     await userEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: /Delete/ }));
-    const confirm = await screen.findByRole('dialog', { name: 'Delete this AI interview job?' });
+    const confirm = await screen.findByRole('dialog', { name: 'Delete this AI screening job?' });
     await userEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(h.archiveAshbyMapping).toHaveBeenCalledWith('i2'));
   });
 
-  it('offers no form, binding or backlog actions on an AI interview row', async () => {
+  it('offers no form, binding or backlog actions on an AI screening row', async () => {
     renderPage();
     await toInterview();
-    const list = await screen.findByRole('list', { name: 'AI interview jobs' });
+    const list = await screen.findByRole('list', { name: 'AI screening jobs' });
     const [live] = within(list).getAllByRole('listitem');
     await userEvent.click(within(live).getByRole('button', { name: 'More actions for Inside Sales' }));
     const items = within(screen.getByRole('menu')).getAllByRole('menuitem').map((i) => i.textContent ?? '');

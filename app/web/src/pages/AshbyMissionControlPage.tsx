@@ -293,11 +293,11 @@ export function AshbyMissionControlPage() {
   }));
   const [mappings, setMappings] = useState<AshbyMcMapping[]>(held.lists?.m.mappings ?? []);
   /**
-   * 0152: which list the page shows. AI Screening (the default) is the page exactly as before;
-   * AI Interview is the list of jobs whose candidates may book the R1 interview, with no agent.
+   * 0152: which list the page shows. TA Screening (the default) is the page exactly as before;
+   * AI Screening is the list of jobs whose candidates may book the R1 interview, with no agent.
    */
   const [pipeline, setPipeline] = useState<'screening' | 'interview'>('screening');
-  /** The AI Screening rows: every mapping that is not an AI Interview one (an older API sends no kind). */
+  /** The TA Screening rows: every mapping that is not an AI Screening one (an older API sends no kind). */
   const screeningMappings = useMemo(() => mappings.filter((m) => m.kind !== 'r1_interview'), [mappings]);
   /**
    * EVERY dashboard role, active or not — what a row's `roleId` is resolved
@@ -1538,8 +1538,8 @@ export function AshbyMissionControlPage() {
             value={pipeline}
             onChange={setPipeline}
             options={[
-              { value: 'screening', label: 'AI Screening' },
-              { value: 'interview', label: 'AI Interview' },
+              { value: 'screening', label: 'TA Screening · Christy' },
+              { value: 'interview', label: 'AI Screening · Lexy' },
             ]}
           />
         }
@@ -2424,7 +2424,7 @@ function roleLine(
 function missingStages(mapping: AshbyMcMapping): string | null {
   if (mapping.hasAiStage && mapping.hasTaStage) return null;
   if (!mapping.hasAiStage && !mapping.hasTaStage) return 'Both Ashby stages are missing';
-  return mapping.hasAiStage ? 'The TA stage is missing in Ashby' : 'The AI screening stage is missing in Ashby';
+  return mapping.hasAiStage ? 'The TA stage is missing in Ashby' : 'The Christy stage is missing in Ashby';
 }
 
 /**

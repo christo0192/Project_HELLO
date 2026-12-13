@@ -192,7 +192,7 @@ export const PROFILE_OUTCOME_LABELS: Readonly<Record<AshbyProfileOutcome, string
   name_missing: 'No usable name in Ashby',
   resume_found: 'Resume found — resume parsing',
   resume_shape_unknown: 'Could not read resume status from Ashby',
-  stage_moved: 'Left the AI screening stage',
+  stage_moved: 'Left the Christy stage',
   application_inactive: 'Application not active in Ashby',
   mapping_inactive: 'Job not enabled for phone screening',
   subject_request_hold: 'On hold: data request',

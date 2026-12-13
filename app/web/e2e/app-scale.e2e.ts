@@ -133,8 +133,8 @@ test.describe('pop-ups at the page scale', () => {
     app.db.ashby.mappings.push({ id: 'e2e-scale-1', externalJobId: job.id, status: 'enabled', statusReason: null, deliveryMode: 'manual',
       hasAiStage: false, hasTaStage: false, label: job.title, roleId: null, kind: 'r1_interview', updatedAt: '2026-12-01T00:00:00.000Z' } as never);
     await app.goto('/ashby-mission-control');
-    await page.getByRole('button', { name: 'AI Interview' }).click();
-    const row = page.getByRole('list', { name: 'AI interview jobs' }).getByRole('listitem').first();
+    await page.getByRole('button', { name: 'AI Screening · Lexy' }).click();
+    const row = page.getByRole('list', { name: 'AI screening jobs' }).getByRole('listitem').first();
     const trigger = row.getByRole('button', { name: /^More actions for / });
     await trigger.scrollIntoViewIfNeeded();
     await trigger.click();
@@ -163,8 +163,8 @@ test.describe('a pop-up opened by a human press', () => {
     app.db.ashby.mappings.push({ id: 'e2e-scale-2', externalJobId: job.id, status: 'enabled', statusReason: null, deliveryMode: 'manual',
       hasAiStage: false, hasTaStage: false, label: job.title, roleId: null, kind: 'r1_interview', updatedAt: '2026-12-01T00:00:00.000Z' } as never);
     await app.goto('/ashby-mission-control');
-    await page.getByRole('button', { name: 'AI Interview' }).click();
-    const row = page.getByRole('list', { name: 'AI interview jobs' }).getByRole('listitem').first();
+    await page.getByRole('button', { name: 'AI Screening · Lexy' }).click();
+    const row = page.getByRole('list', { name: 'AI screening jobs' }).getByRole('listitem').first();
     const trigger = row.getByRole('button', { name: /^More actions for / });
     await trigger.scrollIntoViewIfNeeded();
     const at = (await trigger.boundingBox())!;

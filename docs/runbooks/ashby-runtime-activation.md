@@ -1240,21 +1240,23 @@ import was a mistake (for example someone typed another applicant's email), scre
 that person by hand and tell engineering. Do not edit `intake_type` in SQL: the
 trigger refuses it.
 
-## 13. AI Interview job mappings (migration 0152)
+## 13. AI Screening (Lexy) job mappings (migration 0152)
 
-Ashby Live Jobs has a toggle at the top right: **AI Screening | AI Interview**.
+Naming since 2026-12-13 (owner): Christy is the TA screening bot and Lexy is the AI screening bot. The toggle used to read **AI Screening | AI Interview**; the first now means Christy and is labelled TA Screening, the second is Lexy and is labelled AI Screening. The database value `mapping_kind = r1_interview` and the API field names are unchanged.
 
-- **AI Screening** is the page as it always was: a mapping names a role (agent) and the
+Ashby Live Jobs has a toggle at the top right: **TA Screening · Christy | AI Screening · Lexy**.
+
+- **TA Screening (Christy)** is the page as it always was: a mapping names a role (agent) and the
   screening stages, starts paused, and once resumed drives the screening flow (import, resume
   parsing, Christy calls, write-back).
-- **AI Interview** lists jobs whose candidates may book the R1 interview with Lexy on the public
+- **AI Screening (Lexy)** lists jobs whose candidates may book the R1 interview with Lexy on the public
   page, with no agent. "Add mapping" there offers only jobs Ashby lists as **Open** (the server
   checks again) and makes the job live at once. Rows have Pause, Resume and More > Delete (only
   when paused, as on the screening list).
 
-What an AI Interview mapping is in the database: `ashby_job_mappings.mapping_kind =
+What an AI Screening (Lexy) mapping is in the database: `ashby_job_mappings.mapping_kind =
 'r1_interview'`, no role, no stages, no feedback form. One live mapping per job across both
-lists: a job live in one list shows as "Already in AI Screening" / "Already in AI Interview" in
+lists: a job live in one list shows as "Already in TA Screening" / "Already in AI Screening" in
 the other's picker. To move a job from one list to the other, pause and delete it, then add it
 in the other list (the kind never changes; a trigger refuses it).
 
@@ -1265,10 +1267,10 @@ It never starts screening, and this is enforced, not assumed:
 - the database lifts the screening decisions with an explicit `mapping_kind = 'screening'`
   (profile claim, backlog snapshot functions, Ashby operation claim, Christy tag, invite reopen);
 - BEFORE INSERT guards on `phone_engagements`, `ashby_resume_ingestions` and `ashby_operations`
-  refuse any row of a link on an AI Interview mapping (`r1_interview: an AI interview mapping
+  refuse any row of a link on an AI Screening (Lexy) mapping (`r1_interview: an AI interview mapping
   never gets screening work`). Seeing that message in a log means something tried to screen an
-  AI Interview job and was stopped; tell engineering.
+  AI Screening (Lexy) job and was stopped; tell engineering.
 
 Candidates book R1 on a job that is live in **either** list (the public booking page accepts any
-live enabled mapping of the application's job). Pausing or deleting an AI Interview job stops new
+live enabled mapping of the application's job). Pausing or deleting an AI Screening (Lexy) job stops new
 bookings for it; bookings already made stay.

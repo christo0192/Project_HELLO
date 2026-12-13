@@ -2655,8 +2655,8 @@ describe('A mapping row shows ONE action — the one its state calls for', () =>
     await screen.findByText('Draft Role');
     const resume = within(rowOf('Draft Role')).getByRole('button', { name: 'Resume' });
     expect(resume).toBeDisabled();
-    expect(resume).toHaveAccessibleDescription('The AI screening stage is missing in Ashby');
-    const note = within(rowOf('Draft Role')).getByText('The AI screening stage is missing in Ashby');
+    expect(resume).toHaveAccessibleDescription('The Christy stage is missing in Ashby');
+    const note = within(rowOf('Draft Role')).getByText('The Christy stage is missing in Ashby');
     expect(resume).toHaveAttribute('aria-describedby', note.id);
     // The out-of-sync row says which stage it lacks too; its Pause stays on.
     expect(within(rowOf('Night Shift Advisor')).getByText('The TA stage is missing in Ashby')).toBeInTheDocument();
