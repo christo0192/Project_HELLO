@@ -45,7 +45,7 @@
  *   flight would otherwise land on the next person's page.
  */
 
-import { Fragment, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth, type MembershipRole } from '../lib/auth';
@@ -53,6 +53,11 @@ import { LoadingPanel } from './design';
 import { ErrorBoundary } from './ErrorBoundary';
 import { RECHECK_MIN_INTERVAL_MS, haltShellLine } from './mission-control/operatorHalt';
 import { readPhoneHaltView } from '../lib/phone-halt-read';
+import type { HaltView } from './mission-control/operatorHalt';
+import { FRESH, queryKeys, queryPrefix } from '../lib/query/keys';
+import type { QueryPrefix } from '../lib/query/keys';
+import { fetchThroughCache, useAppQueryClient } from '../lib/query/scope';
+import { routePrefetchTask } from '../lib/query/route-prefetch';
 import {
   Brand,
   BriefcaseIcon,
@@ -101,22 +106,29 @@ function useIsDesktop(): boolean {
  * `RECHECK_MIN_INTERVAL_MS`: no polling. Only an answer that describes the switch
  * moves the line. A failed read says nothing about it, so the line stays as it
  * was, and nothing is claimed that was not read.
+ *
+ * M045 S14: the answer is held in the tab's data cache (`phoneHalt` key, fresh 15 s, design 4b), so a
+ * Layout mounted again (the admin pages have their own) takes a fresh answer instead of asking again.
+ * Never prefetched: on an older API the read falls back to the audited health read.
  */
-function useCallingHaltLine(role: MembershipRole | null, pathname: string): string | null {
+function useCallingHaltLine(role: MembershipRole | null, pathname: string, prefix: QueryPrefix): string | null {
   const canRead = role === 'admin' || role === 'interviewer';
   const [line, setLine] = useState<string | null>(null);
   const lastReadAt = useRef(Number.NEGATIVE_INFINITY);
+  const cache = useAppQueryClient();
 
   const read = useCallback(async () => {
     if (Date.now() - lastReadAt.current < RECHECK_MIN_INTERVAL_MS) return;
     lastReadAt.current = Date.now();
     try {
-      const view = await readPhoneHaltView();
+      const view = await fetchThroughCache<HaltView>(cache, queryKeys.phoneHalt(prefix), () => readPhoneHaltView(), {
+        staleTime: FRESH.phoneHalt,
+      });
       if (view.kind !== 'unavailable') setLine(haltShellLine(view));
     } catch {
       // See above. The shell has no error state of its own to show.
     }
-  }, []);
+  }, [cache, prefix]);
 
   useEffect(() => {
     if (canRead) void read();
@@ -235,7 +247,12 @@ function useR1Item(): boolean {
 }
 
 export function Layout() {
-  const { user, signOut, isAuthenticated, role } = useAuth();
+  const { user, signOut, isAuthenticated, role, principal, me } = useAuth();
+  // The cache's key prefix for whoever is signed in (lib/query/keys.ts), from the same sign-in answer.
+  const cachePrefix = useMemo(
+    () => queryPrefix(user?.id ?? null, role, principal === 'shared_viewer'),
+    [user?.id, role, principal],
+  );
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -248,7 +265,15 @@ export function Layout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const isDesktop = useIsDesktop();
   const showR1 = useR1Item();
-  const haltLine = useCallingHaltLine(role, location.pathname);
+  const haltLine = useCallingHaltLine(role, location.pathname, cachePrefix);
+  // M045 S14 (design 4c): a sidebar link warms its route (chunk and first read) after 100 ms of hover or
+  // focus. Each page area registers its own entry (lib/query/routes/); a link without one does nothing.
+  // None outside the cache's provider, where nothing would be kept.
+  const prefetchCache = useAppQueryClient();
+  const intentFor = (path: string) =>
+    prefetchCache.caching
+      ? routePrefetchTask(path, { client: prefetchCache.client, prefix: cachePrefix, me: me ?? null })
+      : undefined;
 
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -368,6 +393,8 @@ export function Layout() {
           <NavGroup label="Workspace">
             <NavLinkItem
               to="/dashboard"
+
+              onIntent={intentFor("/dashboard")}
               label="Dashboard"
               end
               icon={<DashboardIcon className="h-4 w-4" />}
@@ -378,6 +405,8 @@ export function Layout() {
             {(role === 'admin' || role === 'interviewer') && (
               <NavLinkItem
                 to="/impact"
+
+                onIntent={intentFor("/impact")}
                 label="Business impact"
                 icon={<ImpactIcon className="h-4 w-4" />}
                 onNavigate={closeDrawer}
@@ -385,6 +414,8 @@ export function Layout() {
             )}
             <NavLinkItem
               to="/candidates"
+
+              onIntent={intentFor("/candidates")}
               label="Candidates"
               icon={<UsersIcon className="h-4 w-4" />}
               onNavigate={closeDrawer}
@@ -392,6 +423,8 @@ export function Layout() {
             {showR1 && (
               <NavLinkItem
                 to="/interviews"
+
+                onIntent={intentFor("/interviews")}
                 label="R1 interviews"
                 icon={<InterviewIcon className="h-4 w-4" />}
                 onNavigate={closeDrawer}
@@ -399,6 +432,8 @@ export function Layout() {
             )}
             <NavLinkItem
               to="/roles"
+
+              onIntent={intentFor("/roles")}
               label="Agents"
               icon={<BriefcaseIcon className="h-4 w-4" />}
               onNavigate={closeDrawer}
@@ -422,12 +457,16 @@ export function Layout() {
                 <>
                   <NavLinkItem
                     to="/ashby-mission-control"
+
+                    onIntent={intentFor("/ashby-mission-control")}
                     label="Ashby Live Jobs"
                     icon={<IntegrationIcon className="h-4 w-4" />}
                     onNavigate={closeDrawer}
                   />
                   <NavLinkItem
                     to="/mission-control"
+
+                    onIntent={intentFor("/mission-control")}
                     label="Mission Control"
                     icon={<ShieldIcon className="h-4 w-4" />}
                     onNavigate={closeDrawer}
@@ -436,6 +475,8 @@ export function Layout() {
               )}
               <NavLinkItem
                 to="/phone-calendar"
+
+                onIntent={intentFor("/phone-calendar")}
                 label="Phone calendar"
                 icon={<CalendarIcon className="h-4 w-4" />}
                 onNavigate={closeDrawer}

@@ -18,6 +18,12 @@
  *     once more after 2 s.
  *   - A 404 (the API was switched back) is not an error: the tab has switched to the legacy list and
  *     the caller's mode flips with it.
+ *   - M045 S14, the data cache: every answer is kept in the tab's cache (lib/query, keys
+ *     `candidatePage` / `candidateFacets` under the signed-in person's prefix). A visit or a URL whose
+ *     answer is held and fresh (30 s) shows it at once and asks nothing; a held answer that is not fresh
+ *     shows at once while it is read again. Retry, Refresh and the pending re-ask always read again.
+ *     These reads may refresh the read model's rows while answering, so they are never prefetched and
+ *     never refetched on focus. Outside the cache's provider nothing is held: every read is made, as before.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiErrorCopy } from './api-error-copy';
@@ -38,6 +44,14 @@ import {
   type ServerRubricGroup,
 } from './candidate-list-server';
 import type { CandidateListView } from '../components/talent/candidateFilters';
+import { FRESH, queryKeys } from './query/keys';
+import { cachedAnswer, cancelRead, fetchThroughCache, useAppQueryClient, useQueryPrefix } from './query/scope';
+
+/** What the cache holds for one page address: the answer and the page it settled on. */
+interface HeldPage {
+  answer: CandidatePageAnswer;
+  target: number;
+}
 
 /** How long a read with `pending_refresh` waits before it is asked once more. */
 export const PENDING_REFRESH_RETRY_MS = 2000;
@@ -124,8 +138,28 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
   const enabled = on && !isUnsupportedListQuery(unsupportedKey);
   const [pageNonce, setPageNonce] = useState(0);
   const [facetsNonce, setFacetsNonce] = useState(0);
-  const [page, setPage] = useState<ServerPageRead>({ ...EMPTY_READ, effectivePage: view.page });
-  const [facets, setFacets] = useState<ServerRead<CandidateFacetsAnswer>>(EMPTY_READ);
+  // M045 S14: the tab's cache, and the keys this address's answers are held under.
+  const cache = useAppQueryClient();
+  const prefix = useQueryPrefix();
+  const pageCacheKey = queryKeys.candidatePage(prefix, filterQuery, { size: view.size, sort: view.sort ?? null, dir: view.dir, page: view.page });
+  const facetsCacheKey = queryKeys.candidateFacets(prefix, filterQuery);
+  const [page, setPage] = useState<ServerPageRead>(() => {
+    const held = on ? cachedAnswer<HeldPage>(cache, pageCacheKey, FRESH.candidateList) : undefined;
+    return held
+      ? { answer: held.data.answer, answerKey: pageKeyOf(userKey, filterQuery, view), loading: false, error: null, effectivePage: held.data.target }
+      : { ...EMPTY_READ, effectivePage: view.page };
+  });
+  const [facets, setFacets] = useState<ServerRead<CandidateFacetsAnswer>>(() => {
+    const held = on ? cachedAnswer<CandidateFacetsAnswer>(cache, facetsCacheKey, FRESH.candidateList) : undefined;
+    if (!held) return EMPTY_READ;
+    if (rubricGroupKey !== null && isFullRubricGroup(held.data.rubric)) {
+      groups.current.set(rubricGroupKey, { group: held.data.rubric, at: Date.now(), settled: held.data.pending_refresh === 0 });
+    }
+    return { answer: held.data, answerKey: filterQuery, loading: false, error: null, errorKey: null };
+  });
+  /** The nonces the last reads were made for: a new nonce (Retry, Refresh, the re-ask) always reads again. */
+  const pageNonceRead = useRef(pageNonce);
+  const facetsNonceRead = useRef(facetsNonce);
 
   // Not asking (off, waiting for the jobs, or a query shown from the legacy list): no answer is kept,
   // so the next query the server answers never opens on this one's rows or counts.
@@ -136,8 +170,8 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
 
-  const listKey = `${userKey ?? ''}|${filterQuery}|${view.size}|${view.sort ?? ''}|${view.dir}`;
-  const pageKey = `${listKey}|${view.page}`;
+  const listKey = listKeyOf(userKey, filterQuery, view);
+  const pageKey = pageKeyOf(userKey, filterQuery, view);
   const facetsKey = filterQuery;
 
   /**
@@ -157,9 +191,32 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
       setPage({ answer: settled.answer, answerKey: key, loading: false, error: null, effectivePage: view.page });
       return undefined;
     }
-    const controller = new AbortController();
-    const { signal } = controller;
-    setPage((current) => ({ ...current, loading: true, error: null }));
+    const forced = pageNonce !== pageNonceRead.current;
+    pageNonceRead.current = pageNonce;
+    const cacheKey = pageCacheKey;
+    let cancelled = false;
+    const apply = ({ answer, target }: HeldPage) => {
+      if (target !== view.page) settledRef.current = { listKey, page: target, answer };
+      // A page past row 2,000 is answered without counting (`total: null`): the last known total stays.
+      setPage((current) => ({
+        answer: answer.total === null ? { ...answer, total: current.answer?.total ?? null } : answer,
+        answerKey: key,
+        loading: false,
+        error: null,
+        effectivePage: target,
+      }));
+    };
+    const held = forced ? undefined : cachedAnswer<HeldPage>(cache, cacheKey, FRESH.candidateList);
+    if (held?.fresh) {
+      apply(held.data);
+      return undefined;
+    }
+    // A held answer for this address shows at once while it is read again; otherwise the last one stays.
+    setPage((current) =>
+      held
+        ? { answer: held.data.answer, answerKey: key, loading: true, error: null, effectivePage: held.data.target }
+        : { ...current, loading: true, error: null },
+    );
     const filterParams = new URLSearchParams(filterQuery);
     const paramsFor = (target: number | null) => {
       const params = new URLSearchParams(filterParams);
@@ -172,11 +229,11 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
       return params;
     };
     const limit = pageLimitOf(view.size);
-    const byNumber = (target: number) => fetchCandidatePage(paramsFor(target), {}, signal);
     /** The last page that holds rows, by number (never past the page-number limit). */
     const lastPageOf = (total: number | null) => Math.min(Math.max(1, Math.ceil((total ?? 0) / view.size)), limit);
 
-    (async () => {
+    const readPage = async (signal: AbortSignal): Promise<HeldPage> => {
+      const byNumber = (target: number) => fetchCandidatePage(paramsFor(target), {}, signal);
       let target = view.page;
       let answer: CandidatePageAnswer;
       if (target > limit) {
@@ -208,23 +265,26 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
       }
       const lastRow = answer.rows[answer.rows.length - 1];
       if (lastRow) rememberAnchor(listKey, target, lastRow.id);
-      if (signal.aborted) return;
-      if (target !== view.page) settledRef.current = { listKey, page: target, answer };
-      // A page past row 2,000 is answered without counting (`total: null`): the last known total stays.
-      setPage((current) => ({
-        answer: answer.total === null ? { ...answer, total: current.answer?.total ?? null } : answer,
-        answerKey: key,
-        loading: false,
-        error: null,
-        effectivePage: target,
-      }));
-    })().catch((error: unknown) => {
-      if (signal.aborted) return;
-      if (error instanceof ServerListUnsupported) markUnsupportedListQuery(unsupportedKey);
-      if (!isShownError(error)) return;
-      setPage((current) => ({ ...current, loading: false, error: apiErrorCopy(error) }));
-    });
-    return () => controller.abort();
+      return { answer, target };
+    };
+    fetchThroughCache(cache, cacheKey, readPage, { staleTime: FRESH.candidateList, fresh: forced })
+      .then((value) => {
+        if (cancelled) return;
+        // Facts still catching up: held, but read again on the next visit.
+        if (value.answer.pending_refresh > 0) void cache.client.invalidateQueries({ queryKey: cacheKey, exact: true, refetchType: 'none' });
+        apply(value);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof ServerListUnsupported) markUnsupportedListQuery(unsupportedKey);
+        if (!isShownError(error)) return;
+        setPage((current) => ({ ...current, loading: false, error: apiErrorCopy(error) }));
+      });
+    // A newer read cancels this one: its request is aborted (the cache keeps any answer held before it).
+    return () => {
+      cancelled = true;
+      cancelRead(cache, cacheKey);
+    };
     // `view.*` and `filterQuery` are inside `pageKey` / `listKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, pageKey, pageNonce]);
@@ -232,18 +292,35 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
   // ── Counts ─────────────────────────────────────────────────────────
   useEffect(() => {
     if (!enabled) return undefined;
-    const controller = new AbortController();
-    const { signal } = controller;
     const key = facetsKey;
-    // A failure stays on screen until a read succeeds: the notice is not taken down and put back (and
-    // so announced again) on every keystroke while the counts keep failing.
-    setFacets((current) => ({ ...current, loading: true }));
     const groupKey = rubricGroupKey;
+    const forced = facetsNonce !== facetsNonceRead.current;
+    facetsNonceRead.current = facetsNonce;
+    const cacheKey = facetsCacheKey;
+    let cancelled = false;
+    const apply = (answer: CandidateFacetsAnswer) => {
+      // A newly counted group is held (a skipped answer carries the held one, which keeps its age).
+      const current = groupKey !== null ? groups.current.get(groupKey) : undefined;
+      if (groupKey !== null && isFullRubricGroup(answer.rubric) && answer.rubric !== current?.group) {
+        groups.current.set(groupKey, { group: answer.rubric, at: Date.now(), settled: answer.pending_refresh === 0 });
+      }
+      setGroupsVersion((n) => n + 1);
+      setFacets({ answer, answerKey: key, loading: false, error: null, errorKey: null });
+    };
+    const cached = forced ? undefined : cachedAnswer<CandidateFacetsAnswer>(cache, cacheKey, FRESH.candidateList);
+    if (cached?.fresh) {
+      apply(cached.data);
+      return undefined;
+    }
+    // A failure stays on screen until a read succeeds: the notice is not taken down and put back (and
+    // so announced again) on every keystroke while the counts keep failing. A held answer for this
+    // address shows at once while it is read again.
+    setFacets((current) => (cached ? { ...current, answer: cached.data, answerKey: key, loading: true } : { ...current, loading: true }));
     const held = groupKey !== null ? groups.current.get(groupKey) : undefined;
     // The group may be skipped only when it is held, settled (its facts were not catching up) and
     // younger than a minute; otherwise it is counted again with this read.
     const reusable = held !== undefined && held.settled && Date.now() - held.at < RUBRIC_GROUP_MAX_AGE_MS;
-    (async () => {
+    const readFacets = async (signal: AbortSignal): Promise<CandidateFacetsAnswer> => {
       let answer = await fetchCandidateFacets(new URLSearchParams(filterQuery), signal, { skipGroup: reusable });
       if (answer.rubric && !isFullRubricGroup(answer.rubric)) {
         // Not counted this time: the group held for this job, never a blank one; none usable, so asked
@@ -252,24 +329,25 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
           ? { ...answer, rubric: held.group }
           : await fetchCandidateFacets(new URLSearchParams(filterQuery), signal);
       }
-      // A newly counted group is held (a skipped answer carries the held one, which keeps its age).
-      if (groupKey !== null && isFullRubricGroup(answer.rubric) && answer.rubric !== held?.group && !signal.aborted) {
-        groups.current.set(groupKey, { group: answer.rubric, at: Date.now(), settled: answer.pending_refresh === 0 });
-      }
       return answer;
-    })()
+    };
+    fetchThroughCache(cache, cacheKey, readFacets, { staleTime: FRESH.candidateList, fresh: forced })
       .then((answer) => {
-        if (signal.aborted) return;
-        setGroupsVersion((n) => n + 1);
-        setFacets({ answer, answerKey: key, loading: false, error: null, errorKey: null });
+        if (cancelled) return;
+        // Facts still catching up: held, but read again on the next visit.
+        if (answer.pending_refresh > 0) void cache.client.invalidateQueries({ queryKey: cacheKey, exact: true, refetchType: 'none' });
+        apply(answer);
       })
       .catch((error: unknown) => {
-        if (signal.aborted) return;
+        if (cancelled) return;
         if (error instanceof ServerListUnsupported) markUnsupportedListQuery(unsupportedKey);
         if (!isShownError(error)) return;
         setFacets((current) => ({ ...current, loading: false, error: apiErrorCopy(error), errorKey: key }));
       });
-    return () => controller.abort();
+    return () => {
+      cancelled = true;
+      cancelRead(cache, cacheKey);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, facetsKey, facetsNonce, rubricGroupKey]);
 
@@ -313,4 +391,14 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
   const rubricGroup = rubricGroupKey !== null ? groups.current.get(rubricGroupKey)?.group ?? null : null;
 
   return { page, facets, pageKey, facetsKey, pending, pendingState, rubricGroup, reload, reloadPage, reloadFacets };
+}
+
+/** The list's own key (user, filters, size, sort): keyset anchors are kept per list. */
+function listKeyOf(userKey: string | null, filterQuery: string, view: CandidateListView): string {
+  return `${userKey ?? ''}|${filterQuery}|${view.size}|${view.sort ?? ''}|${view.dir}`;
+}
+
+/** One page's key within its list. */
+function pageKeyOf(userKey: string | null, filterQuery: string, view: CandidateListView): string {
+  return `${listKeyOf(userKey, filterQuery, view)}|${view.page}`;
 }

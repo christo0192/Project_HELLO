@@ -186,6 +186,21 @@ export function CandidateDetailPage() {
   const appQueryClient = useAppQueryClient();
   const candidateQuery = useCandidateDetailQuery(id, appQueryClient);
   const detail: CandidateDetail | null = candidateQuery.data ?? null;
+  // A record whose last read was refused or answered "not found" (401, 403, or the 404 the API gives
+  // someone who lost access: an owner change, a role change, a revoked shared link) is shown as the error
+  // state while the page is open (see `error`) and FORGOTTEN when the page goes, so no later visit can
+  // paint it. Not removed while the page still watches it: that would make it ask again at once.
+  const recordCacheClient = appQueryClient.client;
+  useEffect(() => {
+    if (!id) return undefined;
+    const key = queryKeys.candidate(queryPrefix, id);
+    return () => {
+      const state = recordCacheClient.getQueryState(key);
+      if (state?.status === "error" && dropsTheRecord(state.error)) {
+        recordCacheClient.removeQueries({ queryKey: key, exact: true });
+      }
+    };
+  }, [id, queryPrefix, recordCacheClient]);
   // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8):
   // no /api/me read of its own, so a move to the next candidate costs none. A host without the provider
   // (an embedded surface, a test) gets the viewer-safe answer the page always fell back to.

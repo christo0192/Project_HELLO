@@ -48,6 +48,12 @@ export const AUDITED_READS = [
   'GET /api/candidates/:id/phone-cycles',
   'GET /api/interview-rounds/:id/review',
   'GET /api/impact',
+  // Found by the page builders (M045 S15): each handler writes an audit row when read.
+  'GET /api/interview-rounds/:id/integrity',
+  'GET /api/integrations/ashby/mission-control/mappings',
+  'GET /api/integrations/ashby/mission-control/workflows',
+  'GET /api/integrations/ashby/mission-control/jobs',
+  'GET /api/integrations/ashby/mission-control/stage-catalog',
 ] as const;
 
 /** Reads that may write rows while answering (the server list's read repair). */

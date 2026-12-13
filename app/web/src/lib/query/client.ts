@@ -18,10 +18,18 @@
  *     watches is removed as soon as nothing watches it: removing it at once would make that page ask
  *     again at once, and again on each refusal.
  */
-import { QueryCache, QueryClient } from '@tanstack/react-query';
+import { QueryCache, QueryClient, notifyManager } from '@tanstack/react-query';
 import type { Query } from '@tanstack/react-query';
 import { ApiError } from '../api-client';
 import { GC_TIME_MS } from './keys';
+
+/**
+ * An answer reaches the page in the same turn as the read's own promise (a microtask), as the pages'
+ * hand-written reads did, not one timer later (TanStack's default `setTimeout(0)`): a page shows its
+ * reads in the same frames it did before the cache, and readers that answered together draw together.
+ * React batches the updates either way.
+ */
+notifyManager.setScheduler((callback) => queueMicrotask(callback));
 
 /** True for the API's "you may not read this" (403). */
 export function isForbidden(error: unknown): boolean {

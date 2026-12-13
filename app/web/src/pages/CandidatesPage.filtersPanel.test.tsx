@@ -104,7 +104,11 @@ describe('the Filters button', () => {
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByRole('group', { name: 'Filter by status' })).toBeNull();
     expect(screen.queryByText(/with a recommendation\./)).toBeNull();
-    expect(document.querySelectorAll('[data-pipeline-track]')).toHaveLength(1);
+    // One track: the status strip. The Pipeline-by-role chart (its own read, `[data-role-pipeline]`) may or
+    // may not have answered by now; its bars are not the page's status strip or a recommendation bar.
+    const tracks = Array.from(document.querySelectorAll('[data-pipeline-track]')).filter((el) => !el.closest('[data-role-pipeline]'));
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0].closest('[data-status-strip]')).not.toBeNull();
     // No Active filters line until something is active.
     expect(document.querySelector('[data-active-filters]')).toBeNull();
   });

@@ -49,7 +49,7 @@
  */
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { ComponentProps, RefObject } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import type { NavigateOptions } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -178,6 +178,17 @@ import {
 } from "../lib/candidate-list-server";
 import { offeredServerRubricMetrics, serverRubricCounts } from "../components/talent/rubricServer";
 import { useServerCandidateList } from "../lib/useServerCandidateList";
+import { areaKeys, queryKeys } from "../lib/query/keys";
+import { useAppQueryClient, useQueryPrefix } from "../lib/query/scope";
+import { isAccessRefusal } from "../lib/query/client";
+import { usePrefetchIntent } from "../lib/query/intent";
+import { useRolesQuery } from "../lib/query/candidate-roles";
+import {
+  markCandidateAdded,
+  useAshbyJobsQuery,
+  useCandidateListQuery,
+  useCandidateRowPrefetch,
+} from "../lib/query/candidates";
 
 /**
  * This bar takes verdict colour: Reject is closed, never crimson. A row's own verdict
@@ -326,7 +337,10 @@ function NextActionCell({
   status,
   next,
   linkState,
+  prefetch,
 }: {
+  /** Warms the candidate's page on hover or focus (see `CandidateLink`). */
+  prefetch?: () => Promise<unknown>;
   candidateId: string;
   candidateName: string;
   status: string | null | undefined;
@@ -342,7 +356,8 @@ function NextActionCell({
     // badge and `next` were derived from.
     const isReview = normalizeStatus(status) === "screened";
     return (
-      <Link
+      <CandidateLink
+        warm={prefetch}
         to={`/candidates/${candidateId}${isReview ? "?tab=phone" : ""}`}
         state={linkState}
         // The compact size with a 36px floor (`min-h-9`, the design
@@ -352,7 +367,7 @@ function NextActionCell({
       >
         <span>{next.label}</span>
         <span className="sr-only">, {candidateName}</span>
-      </Link>
+      </CandidateLink>
     );
   }
   return (
@@ -361,6 +376,23 @@ function NextActionCell({
       <span className="sr-only">{next.label}</span>
     </span>
   );
+}
+
+/** Stable empties, so the memos keyed on them do not run on every render before an answer. */
+const NO_ROLES: Role[] = [];
+const NO_JOBS: CandidateAshbyJob[] = [];
+
+/**
+ * A link to a candidate's page that warms it (M045 S14, design 4c): after 100 ms of hover or keyboard
+ * focus, the record (`GET /api/candidates/:id`, unaudited) and the page's chunk, through the prefetch
+ * guard (at most four at once, none on touch or under saveData). Otherwise exactly the `Link` it was.
+ */
+function CandidateLink({
+  warm,
+  ...props
+}: Omit<ComponentProps<typeof Link>, "prefetch"> & { warm?: () => Promise<unknown> }) {
+  const intent = usePrefetchIntent(warm);
+  return <Link {...props} {...(warm ? intent : {})} />;
 }
 
 export function CandidatesPage() {
@@ -468,11 +500,12 @@ export function CandidatesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, filterKey, writeSearch, serverSession]);
 
-  const [roles, setRoles] = useState<Role[]>([]);
-  const [rawCandidates, setCandidates] = useState<Candidate[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  /** True once a candidate load has succeeded; keeps the list panel header mounted across reloads. */
-  const [everLoaded, setEverLoaded] = useState(false);
+  // M045 S14: the page's reads go through the tab's data cache (lib/query/candidates.ts, roles.ts). A visit
+  // inside a read's fresh window shows the held answer at once and asks nothing.
+  const queryPrefix = useQueryPrefix();
+  const appQueryClient = useAppQueryClient();
+  /** A row's prefetch of its candidate's page (none outside the cache's provider). */
+  const rowPrefetch = useCandidateRowPrefetch();
 
   const uploadPanelId = useId();
   /**
@@ -516,25 +549,6 @@ export function CandidatesPage() {
     if (uploadOpen && focusPanelOnOpen) uploadPanelRef.current?.focus();
   }, [uploadOpen, focusPanelOnOpen]);
 
-  // Generation counter: a slower earlier request must never overwrite the
-  // rows of the filter the user is now looking at.
-  const loadGen = useRef(0);
-  const loadCandidates = useCallback((role: string | null) => {
-    const gen = ++loadGen.current;
-    setError(null);
-    setCandidates(null);
-    api
-      .listCandidates(role || undefined)
-      .then((rows) => {
-        if (gen !== loadGen.current) return;
-        setCandidates(rows);
-        setEverLoaded(true);
-      })
-      .catch((e: unknown) => {
-        if (gen === loadGen.current) setError(`The candidate list couldn't load. ${apiErrorCopy(e)}`);
-      });
-  }, []);
-
   /**
    * `null` until the roles request settles, so the Role column can tell
    * "not loaded yet" from "role not in the list".
@@ -545,32 +559,21 @@ export function CandidatesPage() {
    * candidate's role had been deleted. Harmless while roles only fed a
    * dropdown; load-bearing now that a column asserts from it.
    */
-  const [rolesLoaded, setRolesLoaded] = useState(false);
+  // The cache's shared roles read (fresh 5 minutes). `rolesLoaded` ONLY on success: a failed read must
+  // never read as "loaded with no roles", which put every row back to "Unknown role" — the precise claim
+  // ("every candidate's role was deleted") this state was added to prevent. A failure means we do not
+  // know, and "—" is what not knowing looks like.
+  const rolesQuery = useRolesQuery();
+  const roles: Role[] = rolesQuery.data ?? NO_ROLES;
+  const rolesLoaded = rolesQuery.data !== undefined;
   /** True once the roles request has settled either way (success or failure). */
-  const [rolesSettled, setRolesSettled] = useState(false);
-  /** The Role column shows a dash for "we do not know"; this says why. */
-  const [rolesFailed, setRolesFailed] = useState(false);
+  const rolesSettled = rolesLoaded || rolesQuery.isError;
+  /** The Role column shows a dash for "we do not know"; this says why (hidden while a Retry is out). */
+  const rolesFailed = rolesQuery.isError && !rolesQuery.isFetching && !rolesLoaded;
+  const refetchRoles = rolesQuery.refetch;
   const loadRoles = useCallback(() => {
-    setRolesFailed(false);
-    api
-      .listRoles()
-      .then((rows) => {
-        setRoles(rows);
-        // ONLY on success. `.finally` here marked a FAILED fetch as loaded,
-        // which left `roles` empty with `rolesLoaded` true and put every row
-        // back to "Unknown role" — the precise claim ("every candidate's role
-        // was deleted") this state was added to prevent. A failure means we do
-        // not know, and "—" is what not knowing looks like.
-        setRolesLoaded(true);
-        setRolesSettled(true);
-      })
-      .catch(() => {
-        setRoles([]);
-        setRolesSettled(true);
-        setRolesFailed(true);
-      });
-  }, []);
-  useEffect(loadRoles, [loadRoles]);
+    void refetchRoles();
+  }, [refetchRoles]);
 
   /**
    * The Ashby jobs the dropdown lists (owner request 2026-12-07): every
@@ -582,26 +585,13 @@ export function CandidatesPage() {
    * before. The call sits inside the promise chain so even a synchronous throw
    * lands in the fallback rather than breaking the page.
    */
-  const [jobs, setJobs] = useState<CandidateAshbyJob[]>([]);
-  const [jobsLoaded, setJobsLoaded] = useState(false);
-  const [jobsFailed, setJobsFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    Promise.resolve()
-      .then(() => api.listCandidateAshbyJobs())
-      .then((body) => {
-        if (!live) return;
-        if (!body || !Array.isArray(body.jobs)) throw new Error("malformed jobs payload");
-        setJobs(body.jobs);
-        setJobsLoaded(true);
-      })
-      .catch(() => {
-        if (live) setJobsFailed(true);
-      });
-    return () => {
-      live = false;
-    };
-  }, []);
+  // Through the cache (fresh 5 minutes): exactly the API's answer, its shape checked here.
+  const jobsQuery = useAshbyJobsQuery();
+  const jobsBody = jobsQuery.data;
+  const jobsWellFormed = jobsBody != null && Array.isArray(jobsBody.jobs);
+  const jobs: CandidateAshbyJob[] = jobsWellFormed ? jobsBody.jobs : NO_JOBS;
+  const jobsLoaded = jobsWellFormed;
+  const jobsFailed = !jobsWellFormed && (jobsQuery.isError || jobsBody !== undefined);
 
   /**
    * THE RUBRIC FILTER IN SERVER MODE (S11b). The server applies the rubric ticks and counts the Rubric
@@ -632,15 +622,39 @@ export function CandidatesPage() {
   // refused): once it is held for this role it is reused between them, as the legacy page reuses it
   // between filter changes, and reloaded on what reloads it there (a role change, Retry, an upload, a
   // failed read). Outside a server session this is exactly the legacy effect.
-  const heldListRole = useRef<string | null | undefined>(undefined);
-  const listErrorRef = useRef(error);
-  listErrorRef.current = error;
-  useEffect(() => {
-    if (serverMode) return;
-    if (serverSession && heldListRole.current === (roleId ?? null) && listErrorRef.current === null) return;
-    heldListRole.current = roleId ?? null;
-    loadCandidates(roleId);
-  }, [roleId, loadCandidates, serverMode, serverSession]);
+  // M045 S14: one cached read per role (fresh 30 s, refetched on focus when stale): a role held from
+  // before shows at once; another role opens on the loading state as before. Off in server mode, where
+  // a list held for this role is still returned (as the held list was).
+  // In a server session the legacy list serves only some views (a rubric view, a query the server
+  // refused): once read for this role during this visit it is reused between them, as the held list
+  // was, and read again only on what reloads it (a role change, Retry, an upload, a failed read).
+  const listVisitStart = useRef(Date.now());
+  const listHeldThisVisit = useRef<{ key: string; at: number } | null>(null);
+  const listKeyNow = roleId ?? "";
+  const listHeld = serverSession && listHeldThisVisit.current?.key === listKeyNow;
+  const listQuery = useCandidateListQuery(roleId ?? null, !serverMode && !listHeld, appQueryClient);
+  if (
+    serverSession && listQuery.data !== undefined && !listQuery.isError
+    && listQuery.dataUpdatedAt >= listVisitStart.current && listHeldThisVisit.current?.key !== listKeyNow
+  ) {
+    listHeldThisVisit.current = { key: listKeyNow, at: listQuery.dataUpdatedAt };
+  }
+  const rawCandidates: Candidate[] | null = listQuery.data ?? null;
+  // A failed read is shown when no list is held for this role, or over a held one when it is a refusal; a
+  // failed refresh behind a held list (focus, a revisit) keeps the list.
+  const listReadError = listQuery.error;
+  const error: string | null =
+    listReadError !== null && (listQuery.data === undefined || isAccessRefusal(listReadError))
+      ? `The candidate list couldn't load. ${apiErrorCopy(listReadError)}`
+      : null;
+  /** True once a candidate load has succeeded; keeps the list panel header mounted across reloads. */
+  const [everLoaded, setEverLoaded] = useState(false);
+  if (rawCandidates !== null && !serverMode && !everLoaded) setEverLoaded(true);
+  /** Read this role's list again from nothing (the loading state shows), as a Retry always did. */
+  const reloadLegacyList = useCallback(() => {
+    listHeldThisVisit.current = null;
+    void appQueryClient.client.resetQueries({ queryKey: queryKeys.candidateList(queryPrefix, roleId ?? null), exact: true });
+  }, [appQueryClient, queryPrefix, roleId]);
 
   // Every mutation rebuilds the full filter set from the current URL so no
   // dimension (status / recommendation / resume review / intake / assessed /
@@ -1151,7 +1165,9 @@ export function CandidatesPage() {
     // Server mode keeps the row drawn while a newer read is out: there is no reload to wait for.
     const drawn = serverMode ? sf !== null : candidates !== null;
     if (!drawn) want.sawReload = true;
-    const settled = drawn && askedRef.current === null && (!want.reloads || want.sawReload || serverMode);
+    // The list is keyed by the URL's role (M045 S14), so once the URL asked for has landed, `candidates`
+    // is that role's list: a role held in the cache draws at once with no reload to wait for.
+    const settled = drawn && askedRef.current === null;
     const active = document.activeElement;
     const lost = !active || active === document.body || active === document.documentElement;
     if (lost) {
@@ -1430,10 +1446,17 @@ export function CandidatesPage() {
   // reads afresh (as the legacy page would have reloaded).
   const retryList = serverMode
     ? () => {
-        heldListRole.current = undefined;
+        listHeldThisVisit.current = null;
+        void appQueryClient.client.resetQueries({ queryKey: [...areaKeys.candidates(queryPrefix), "list"] });
         server.reload();
       }
-    : () => loadCandidates(roleId);
+    : reloadLegacyList;
+  // After an upload: the list is read again as before, and (design 4d) every other list read and the
+  // Dashboard are marked stale for their next visit.
+  const afterUpload = () => {
+    retryList();
+    markCandidateAdded(appQueryClient.client, queryPrefix);
+  };
   /** Server mode: the counts or the rows have answered, so there is a list to draw. */
   const serverKnown = sf !== null || sp !== null;
   const showListPanel = serverMode
@@ -1465,7 +1488,7 @@ export function CandidatesPage() {
         panelRef={uploadPanelRef}
         open={uploadOpen}
         roles={roles}
-        onUploaded={retryList}
+        onUploaded={afterUpload}
       />
 
       {/* Pipeline by role. Placed ABOVE the filter bar because it answers the
@@ -2036,13 +2059,14 @@ export function CandidatesPage() {
                       return (
                         <Tr key={c.id}>
                           <Td className="py-2">
-                            <Link
+                            <CandidateLink
+                              warm={rowPrefetch?.(c.id)}
                               to={`/candidates/${c.id}`}
                               state={linkState}
                               className="font-medium text-[var(--c-accent)] underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
                             >
                               {displayName}
-                            </Link>
+                            </CandidateLink>
                             {c.email && (
                               <p
                                 className="w-[9.5rem] truncate text-label text-[var(--c-ink-secondary)]"
@@ -2142,6 +2166,7 @@ export function CandidatesPage() {
                               status={ds.key}
                               next={next}
                               linkState={linkState}
+                              prefetch={rowPrefetch?.(c.id)}
                             />
                           </Td>
                         </Tr>
