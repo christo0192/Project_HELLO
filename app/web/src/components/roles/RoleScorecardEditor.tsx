@@ -33,6 +33,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
+import { useRolesCacheWrites } from '../../lib/query/roles';
 import {
   SCORECARD_MAX_INSTRUCTION_LENGTH,
   SCORECARD_MAX_METRICS,
@@ -149,6 +150,11 @@ export function RoleScorecardEditor({
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const newRowCounter = useRef(0);
+  /**
+   * M045 S14: this panel's reads stay as they are (it seeds its form from them and saves the whole
+   * scorecard as a new version). A save marks what it changes elsewhere stale (lib/query/roles.ts).
+   */
+  const cacheWrites = useRolesCacheWrites();
 
   /**
    * Re-read the active scorecard.
@@ -389,9 +395,12 @@ export function RoleScorecardEditor({
     setSaving(true);
     try {
       await api.putRoleScorecard(roleId, body);
+      cacheWrites.afterScorecardSaved();
       setMessage({ text: 'Scorecard saved as a new version.', tone: 'ok' });
       load(true);
     } catch (e) {
+      // A 5xx may have committed the new version: marked stale all the same (no request now).
+      if (e instanceof ApiError && e.status >= 500) cacheWrites.afterScorecardSaved();
       setMessage({
         text: e instanceof ApiError ? e.message : 'Failed to save the scorecard.',
         tone: 'error',
