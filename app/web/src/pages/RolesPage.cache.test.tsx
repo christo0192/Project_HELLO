@@ -24,6 +24,7 @@ import { createAppQueryClient } from '../lib/query/client';
 import { FRESH, queryKeys, queryPrefix } from '../lib/query/keys';
 import { candidateRecordsRoot, roleQuestionPartsKey, ROLES_PAGE_JOIN_MS, rolesListOptions } from '../lib/query/roles';
 import { routePrefetchFor } from '../lib/query/route-registry';
+import { sessionKeys } from '../lib/query/sessions';
 import '../lib/query/routes/roles';
 
 vi.mock('../lib/auth', () => ({
@@ -425,6 +426,57 @@ describe('every write', () => {
     } finally {
       confirm.mockRestore();
     }
+  });
+
+  // Pull request 580 review S8: Session detail's role title is held under the roles key, per role.
+  describe('a role write marks every read under the roles key stale, with no extra read', () => {
+    const ONE_ROLE_KEY = sessionKeys.role(PREFIX, mockRole.id);
+    beforeEach(() => {
+      client.setQueryData(ONE_ROLE_KEY, mockRole);
+    });
+
+    async function expectOneListReadAndRoleStale() {
+      await waitFor(() => expect(mockApi.listRoles).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(mockApi.listRoles).toHaveBeenCalledTimes(2);
+      expect(isInvalidated(ONE_ROLE_KEY)).toBe(true);
+    }
+
+    it('a save', async () => {
+      mockApi.updateRole.mockResolvedValue(mockRole);
+      const user = userEvent.setup();
+      renderPage();
+      await openEdit(user);
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      await expectOneListReadAndRoleStale();
+    });
+
+    it.each([
+      ['delete', () => mockApi.deleteRole.mockResolvedValue({ outcome: 'deleted' }), `Delete agent ${mockRole.title}`],
+      ['archive', () => mockApi.archiveRole.mockResolvedValue({ outcome: 'archived' }), `Archive agent ${mockRole.title}`],
+    ])('%s', async (_name, arrange, button) => {
+      arrange();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      try {
+        renderPage();
+        await userEvent.click(await screen.findByRole('button', { name: button }));
+        await expectOneListReadAndRoleStale();
+      } finally {
+        confirm.mockRestore();
+      }
+    });
+
+    it('a save that may have landed (500): stale, and nothing read now', async () => {
+      mockApi.updateRole.mockRejectedValue(new ApiError('Internal server error', 500));
+      const user = userEvent.setup();
+      renderPage();
+      await openEdit(user);
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      expect(await screen.findByText('Internal server error')).toBeInTheDocument();
+      await settle();
+      expect(mockApi.listRoles).toHaveBeenCalledTimes(1);
+      expect(isInvalidated(ONE_ROLE_KEY)).toBe(true);
+    });
   });
 
   it('un-archive reads the list again and marks no other page', async () => {

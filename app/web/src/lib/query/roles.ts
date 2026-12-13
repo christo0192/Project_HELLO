@@ -100,14 +100,16 @@ export function useRolesList(): RolesList {
   const prefix = useQueryPrefix();
   const options = { ...rolesListOptions(prefix), refetchOnMount: refetchOnEveryVisit };
   const query = useQuery<Role[], Error, Role[], QueryKey>(caching ? options : { ...options, ...NO_CACHE }, client);
-  const reload = useCallback(
-    () => client.resetQueries({ queryKey: queryKeys.roles(prefix), exact: true }),
-    [client, prefix],
-  );
-  const reread = useCallback(
-    () => client.refetchQueries({ queryKey: queryKeys.roles(prefix), exact: true }),
-    [client, prefix],
-  );
+  // Both follow a write (or a Retry): every read under the roles key (one role's read, as Session detail
+  // makes for the role title) is marked stale first with no request, then the list alone is read again.
+  const reload = useCallback(() => {
+    markStale(client, queryKeys.roles(prefix), false);
+    return client.resetQueries({ queryKey: queryKeys.roles(prefix), exact: true });
+  }, [client, prefix]);
+  const reread = useCallback(() => {
+    markStale(client, queryKeys.roles(prefix), false);
+    return client.refetchQueries({ queryKey: queryKeys.roles(prefix), exact: true });
+  }, [client, prefix]);
   return { query, reload, reread };
 }
 
@@ -164,7 +166,8 @@ export function useRolesCacheWrites(): RolesCacheWrites {
         client.removeQueries({ queryKey: roleQuestionPartsKey(prefix, roleId), exact: true });
         markStale(client, candidateRecordsRoot(prefix), false);
       },
-      rolesMayHaveChanged: () => markStale(client, queryKeys.roles(prefix)),
+      // The list and every read under it (one role's read): any of them may now be out of date.
+      rolesMayHaveChanged: () => markStale(client, queryKeys.roles(prefix), false),
       afterScorecardSaved: () => {
         markStale(client, queryKeys.roles(prefix));
         markStale(client, queryKeys.ashbyJobs(prefix));
