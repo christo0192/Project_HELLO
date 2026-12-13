@@ -622,7 +622,7 @@ function MetricRow({
           onClick={onToggle}
           className={cx(
             'flex w-full min-w-0 items-start gap-3 px-4 py-3.5 text-left transition-colors duration-hover',
-            'hover:bg-ink/[0.025] focus:outline-none focus-visible:bg-info/[0.06] focus-visible:shadow-[inset_0_0_0_2px_var(--info)]',
+            'hover:bg-ink/[0.025] focus:outline-none focus-visible:bg-info/[0.06] focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]',
             open && 'bg-ink/[0.02]',
           )}
         >
@@ -813,7 +813,7 @@ function MetricFields({
                   // when the admin is looking at what is wrong with it.
                   error
                     ? 'shadow-[inset_0_0_0_1.5px_var(--error)]'
-                    : 'focus-within:shadow-[inset_0_0_0_1.5px_var(--info)]',
+                    : 'focus-within:shadow-[inset_0_0_0_1.5px_var(--ink)]',
                 )}
               >
                 <LevelHeading level={level} htmlFor={id} />

@@ -200,11 +200,11 @@ export function PhoneSlotPicker({
                       className={cx(
                         'flex min-h-[44px] items-start gap-2 rounded-control px-3 py-2 text-sm',
                         'transition-[box-shadow,background-color] duration-hover ease-soft',
-                        'focus-within:ring-2 focus-within:ring-info focus-within:ring-offset-2 focus-within:ring-offset-surface',
+                        'focus-within:ring-2 focus-within:ring-ink focus-within:ring-offset-2 focus-within:ring-offset-surface',
                         blocked
                           ? 'cursor-not-allowed bg-ink/[0.04] text-ink-tertiary'
                           : chosen
-                            ? 'cursor-pointer bg-surface text-ink ring-2 ring-info'
+                            ? 'cursor-pointer bg-surface text-ink ring-2 ring-ink'
                             : 'cursor-pointer bg-surface text-ink border border-[var(--control)] hover:bg-surface-secondary',
                       )}
                     >

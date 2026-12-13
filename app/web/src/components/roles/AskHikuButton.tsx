@@ -419,7 +419,7 @@ export function AskHikuButton({
           // leaves the white label alone. There is no shortage of signal
           // either way: the label itself changes to "Asking Hiku…", the glyph
           // changes, Cancel appears, and the live region narrates the phase.
-          className={`ask-hiku relative inline-flex min-h-11 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
+          className={`ask-hiku relative inline-flex min-h-11 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink ${
             idle ? 'ask-hiku--idle cursor-not-allowed' : ''
           }${running ? ' cursor-progress' : ''}`}
         >
@@ -433,7 +433,7 @@ export function AskHikuButton({
           <button
             type="button"
             onClick={cancel}
-            className="inline-flex min-h-11 items-center rounded-control px-3 text-label font-medium text-ink-secondary underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info"
+            className="inline-flex min-h-11 items-center rounded-control px-3 text-label font-medium text-ink-secondary underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink"
           >
             Cancel
           </button>

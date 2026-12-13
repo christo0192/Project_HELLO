@@ -83,7 +83,7 @@ export function Table({
         // not escape to the page and scroll it sideways.
         bare ? 'relative' : 'glass rounded-card',
         maxHeight && 'overflow-y-auto',
-        region && 'focus:outline-none focus-visible:ring-2 focus-visible:ring-info',
+        region && 'focus:outline-none focus-visible:ring-2 focus-visible:ring-ink',
       )}
       style={maxHeight ? { maxHeight } : undefined}
     >

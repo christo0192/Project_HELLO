@@ -87,7 +87,7 @@ function buttonClassName(): string {
   if (open < 0) throw new Error('could not find the button className');
   // THROWS rather than returning -1. `slice(open, -1)` is not an error: it
   // returns everything from the className to the end of the file, so the
-  // CANCEL button's class list — which also carries `ring-info`,
+  // CANCEL button's class list — which also carries `ring-ink`,
   // `ring-offset-2` and `ring-2` — satisfied every `toContain` below. Deleting
   // the main button's focus ring entirely then passed. The delimiter is
   // Prettier's output at this JSX depth, so a single nesting change would have
@@ -179,7 +179,7 @@ function fillOf(selector: string): string {
  * The button's class list as WHOLE TOKENS.
  *
  * `expect(cls).toContain('text-white')` is a SUBSTRING test, and
- * `text-white/60` contains it. So does `focus-visible:ring-info/40`. Those
+ * `text-white/60` contains it. So does `focus-visible:ring-ink/40`. Those
  * two one-character edits are the most natural way anyone "softens" this
  * button, and they reproduce defect 1 (label at 2.90:1 under the sheen) and
  * defect 2 (ring at 1.76:1 — worse than the 1.84:1 that defect 2 shipped)
@@ -435,7 +435,7 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
     // arbitrary value in a comment is still a Tailwind candidate, and an
     // asterisk inside one is what broke the production CSS build.)
     const cls = buttonClassName();
-    expect(buttonTokens()).toContain('focus-visible:ring-info');
+    expect(buttonTokens()).toContain('focus-visible:ring-ink');
     // ASSEMBLED, not written as one literal. Tailwind's content globs include
     // `src/**/*.{ts,tsx}`, tests included, and its extractor pulled the
     // INCOMPLETE arbitrary value `ring-[var(--c-` straight out of this file's
@@ -454,14 +454,14 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
   });
 
   it('carries NO ALPHA MODIFIER on the two utilities every figure here assumes', () => {
-    // `text-white/60` and `focus-visible:ring-info/40` are one character
+    // `text-white/60` and `focus-visible:ring-ink/40` are one character
     // each. They paint 2.90:1 and 1.76:1 — both worse than the defects this
     // file was written to stop — and a substring assertion cannot tell them
     // from the utilities they modify. The token checks above already reject
     // them; this says WHY out loud and covers the whole component, not just
     // the button element, so the same edit on the label span is caught too.
     const source = BUTTON.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-    expect(source).not.toMatch(/(?:text-white|ring-info|ring-offset-white)\/\d/);
+    expect(source).not.toMatch(/(?:text-white|ring-ink|ring-offset-white)\/\d/);
   });
 
   it('carries a visible focus ring at all', () => {
@@ -472,12 +472,12 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
 
   it('the ring COLOUR clears 3:1 against the offset — a name is not a ratio', () => {
     // Defect 2 was a CONTRAST failure and its guard was a spelling check.
-    // `ring-info` resolves through `--info-rgb`, and repointing that token at
+    // `ring-ink` resolves through `--ink-rgb`, and repointing that token at
     // a paler existing palette value drops the ring to 2.56:1 against the
     // white offset — SC 1.4.11 wants 3:1 — with every name-based assertion
     // still green. So compute it.
     // EVERY DECLARATION, not the first. `CSS.match` is first-match-only, so
-    // appending `:root { --info-rgb: 147 197 253 }` won the cascade and
+    // appending `:root { --ink-rgb: 147 197 253 }` won the cascade and
     // painted a 1.80:1 ring — worse than the 1.84:1 defect 2 actually
     // shipped — while this test went on reading the original value. That is
     // the identical bug already fixed in `ruleBody` ("a guard that reads only
@@ -485,27 +485,27 @@ describe('Ask Hiku — the class list, where two of the three defects lived', ()
     //
     // Checking all of them rather than only the last is deliberate: a token
     // that fails the bar has no business in the file under any selector.
-    const declared = [...CSS.matchAll(/--info-rgb:\s*(\d+)\s+(\d+)\s+(\d+)/g)];
+    const declared = [...CSS.matchAll(/--ink-rgb:\s*(\d+)\s+(\d+)\s+(\d+)/g)];
     expect(
       declared.length,
-      '--info-rgb must be declared for `ring-info` to resolve',
+      '--ink-rgb must be declared for `ring-ink` to resolve',
     ).toBeGreaterThan(0);
     for (const m of declared) {
       const hex =
         '#' +
         [1, 2, 3].map((i) => Number(m[i]).toString(16).padStart(2, '0')).join('');
       // The ring offset is Tailwind's preflight default, white.
-      expect(contrast(hex, WHITE), `--info-rgb: ${m[1]} ${m[2]} ${m[3]}`).toBeGreaterThanOrEqual(3);
+      expect(contrast(hex, WHITE), `--ink-rgb: ${m[1]} ${m[2]} ${m[3]}`).toBeGreaterThanOrEqual(3);
     }
   });
 
-  it('declares `--info-rgb` at :root, not only inside a scope', () => {
+  it('declares `--ink-rgb` at :root, not only inside a scope', () => {
     // The whole of defect 2: `--c-accent` exists only under
     // `.candidate-scope`, which the Roles page does not apply, so the custom
     // property was invalid at computed-value time and Tailwind's preflight
     // default took over at 1.84:1.
-    const rootBlock = CSS.slice(CSS.indexOf(':root'), CSS.indexOf('--info-rgb') + 40);
-    expect(rootBlock).toContain('--info-rgb');
+    const rootBlock = CSS.slice(CSS.indexOf(':root'), CSS.indexOf('--ink-rgb') + 40);
+    expect(rootBlock).toContain('--ink-rgb');
     expect(rootBlock).not.toContain('.candidate-scope');
   });
 });
@@ -565,18 +565,18 @@ describe('Ask Hiku — the Scorebar metric button (MetricAskHiku)', () => {
   });
 
   it('keeps the white label, the app-scope ring and a visible focus ring', () => {
-    // `split` on `:` would cut `focus-visible:ring-info` in two, so the ring
+    // `split` on `:` would cut `focus-visible:ring-ink` in two, so the ring
     // utilities are checked on the raw expression with a word boundary.
     const cls = metricClassName();
     expect(metricTokens()).toContain('text-white');
-    expect(cls).toMatch(/(?:^|\s)focus-visible:ring-info(?=\s|$|`|')/);
+    expect(cls).toMatch(/(?:^|\s)focus-visible:ring-ink(?=\s|$|`|')/);
     expect(cls).toMatch(/(?:^|\s)focus-visible:ring-2(?=\s|$|`|')/);
     expect(cls).toMatch(/(?:^|\s)focus-visible:ring-offset-2(?=\s|$|`|')/);
     expect(cls).not.toMatch(new RegExp('ring-' + '\\[var\\(--c-'));
   });
 
   it('carries NO ALPHA MODIFIER on the utilities the contrast figures assume', () => {
-    expect(CODE).not.toMatch(/(?:text-white|ring-info|ring-offset-white)\/\d/);
+    expect(CODE).not.toMatch(/(?:text-white|ring-ink|ring-offset-white)\/\d/);
   });
 
   it('shows "unavailable" with the MEASURED idle fill, not a fade', () => {

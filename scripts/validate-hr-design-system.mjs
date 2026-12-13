@@ -21,7 +21,7 @@
  *   radii                sheet 8, box and control 4, chip 3, evidence 2, everywhere
  *   motion               no entrance, reveal, count-up or motion library, in any
  *                        stylesheet or in source; overlays kept
- *   shell                skip link, forced-colours rule, 2px accent focus outline
+ *   shell                skip link, forced-colours rule, 2px ink focus outline
  *   type                 width axis, scale, weights, mono allow-list, no tracking,
  *                        no uppercase, in the stylesheets and in source
  */
@@ -474,7 +474,7 @@ export function checkDesignSystem({ css, stylesheets, app, tailwind, main, packa
 
   // ── Shell ─────────────────────────────────────────────────────────────
   const focus = /:focus-visible \{([^}]*)\}/.exec(plainCss);
-  if (!focus || !/outline: 2px solid var\(--info\)/.test(focus[1])) errors.push('the focus ring should be 2px accent');
+  if (!focus || !/outline: 2px solid var\(--ink\)/.test(focus[1])) errors.push('the focus ring should be 2px ink');
   if (!plainCss.includes('@media (forced-colors: active)')) errors.push('index.css lost the forced-colours rule');
   if (!(sources['src/components/navigation/SkipLink.tsx'] ?? '').includes('#main-content')) {
     errors.push('the skip link lost its target');

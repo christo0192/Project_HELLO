@@ -477,7 +477,7 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
                   'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset',
                   rangeDays === opt.days
                     ? 'bg-info text-surface focus-visible:ring-surface'
-                    : 'text-ink-secondary hover:bg-surface-secondary hover:text-ink focus-visible:ring-info',
+                    : 'text-ink-secondary hover:bg-surface-secondary hover:text-ink focus-visible:ring-ink',
                 )}
               >
                 {opt.label}
@@ -865,7 +865,7 @@ function MetricNotes({
       <summary
         className={cx(
           'flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 text-label font-medium text-ink sm:px-5',
-          'transition-colors duration-hover ease-out hover:bg-ink/[0.025] focus:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--info)]',
+          'transition-colors duration-hover ease-out hover:bg-ink/[0.025] focus:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]',
           '[&::-webkit-details-marker]:hidden',
         )}
       >

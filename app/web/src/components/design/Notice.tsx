@@ -30,7 +30,7 @@ const toneTint: Record<NoticeTone, string> = {
 };
 
 const toneDot: Record<NoticeTone, string> = {
-  info: 'bg-info',
+  info: 'bg-ink',
   success: 'bg-success',
   warning: 'bg-warning',
   danger: 'bg-error',

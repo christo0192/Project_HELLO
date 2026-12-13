@@ -158,7 +158,7 @@ const STAGE_ROWS_WHILE_LOADING = 8;
 
 /** A name that opens its record: ink, the accent on hover, never a brand utility. */
 const nameLinkClass =
-  'rounded-sm font-medium text-ink underline-offset-4 transition-colors duration-hover ease-out hover:text-info-text hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-info';
+  'rounded-sm font-medium text-ink underline-offset-4 transition-colors duration-hover ease-out hover:text-info-text hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ink';
 
 /**
  * `GET /api/dashboard/summary` (server mode). It may refresh read-model rows while it answers (read
@@ -689,7 +689,7 @@ function AssessmentsPanel({
                 ? `Average assessment score ${summary.average_score} across ${summary.assessed_count} assessed candidates. View them.`
                 : 'View assessed candidates.'
             }
-            className="group -mx-2 block rounded-control px-2 py-1.5 transition-colors duration-hover ease-out hover:bg-ink/[0.025] focus:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--info)]"
+            className="group -mx-2 block rounded-control px-2 py-1.5 transition-colors duration-hover ease-out hover:bg-ink/[0.025] focus:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]"
           >
             <p className="text-label font-medium text-ink-secondary">Average score</p>
             {hasAvg ? (

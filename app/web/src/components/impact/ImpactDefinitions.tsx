@@ -14,7 +14,7 @@ export function ImpactDefinitions({ minTimingN }: { minTimingN: number }) {
       <summary
         className={cx(
           'flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-label font-medium text-ink',
-          'transition-colors duration-hover ease-out hover:bg-ink/[0.025] focus:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--info)]',
+          'transition-colors duration-hover ease-out hover:bg-ink/[0.025] focus:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]',
           '[&::-webkit-details-marker]:hidden',
         )}
       >

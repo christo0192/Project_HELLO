@@ -249,7 +249,7 @@ export function MetricAskHiku({ idPrefix, draft, onApply, resetKey = 0 }: Metric
           data-ask-hiku=""
           // The Ask Hiku pill, verbatim — NO `opacity-*` anywhere in this
           // component (ask-hiku-contrast.test.ts reads this class list).
-          className={`ask-hiku relative inline-flex min-h-11 shrink-0 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
+          className={`ask-hiku relative inline-flex min-h-11 shrink-0 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink ${
             drafting ? 'cursor-progress' : !nameReady ? 'ask-hiku--idle cursor-not-allowed' : ''
           }`}
         >

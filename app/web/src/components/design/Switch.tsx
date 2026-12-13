@@ -52,7 +52,7 @@ export function Switch({
       onClick={() => onCheckedChange(!checked)}
       className={cx(
         'relative inline-flex shrink-0 items-center rounded-full border p-px transition-colors duration-hover ease-out',
-        'focus:outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+        'focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
         'disabled:cursor-not-allowed disabled:opacity-50',
         track,
         checked ? 'border-transparent bg-info' : 'border-[var(--control)] bg-surface',
