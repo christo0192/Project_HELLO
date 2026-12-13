@@ -4,8 +4,9 @@
  * TWO READS MOVE ONTO THE CACHE, both checked in app/api/src/routes/roles.ts to write no row when read:
  *   - `GET /api/roles` (`useRolesList`): the shared key `queryKeys.roles`, holding EXACTLY what
  *     `api.listRoles()` answers (the Dashboard, Candidates and other pages read the same key), fresh for
- *     `FRESH.roles` (5 minutes), no refetch on focus (design 4b). A revisit inside the window shows the
- *     held list at once and makes no request.
+ *     `FRESH.roles` (5 minutes) for the pages that read it for a filter or a picker, no refetch on focus
+ *     (design 4b). The Agents page itself paints the held list at once and reads it again on every visit
+ *     (`useRolesList`), because its edit form is seeded from it.
  *   - `GET /api/roles/:id/question-parts` (`useRoleQuestionParts`): the read-only "the bot listens for"
  *     line under each saved question. Its read only fills the API's in-process parts cache (no row).
  *     Fresh for 0 ms: the parts are worked out in the background about a minute after a save, so every
@@ -56,9 +57,24 @@ export function rolesListOptions(prefix: QueryPrefix): { queryKey: QueryKey; que
   };
 }
 
-/** A list whose last read failed is read again on the next visit, as it was before the cache. */
-function refetchOnMountAfterError(query: Query<Role[], Error, Role[], QueryKey>): boolean | 'always' {
-  return query.state.status === 'error' ? 'always' : true;
+/**
+ * How recent a held list must be to count as this visit's own read: the sidebar's hover read of `/roles`
+ * (route-prefetch.ts) lands a moment before the click, and is the read this visit would make.
+ */
+export const ROLES_PAGE_JOIN_MS = 10_000;
+
+/**
+ * The Agents page reads the list again on EVERY visit (pull request 580 review S5): its edit form is
+ * seeded from the list, and a list up to five minutes old could seed a form that then saves over a newer
+ * change made by someone else. The held list is painted at once meanwhile. The only list not read again
+ * is one read in the last `ROLES_PAGE_JOIN_MS` (the hover read for this very visit) that is neither
+ * failed nor marked stale. This is this page's observer only: the shared key keeps `FRESH.roles`, so the
+ * pages that read it for a filter or a picker keep their five minutes.
+ */
+function refetchOnEveryVisit(query: Query<Role[], Error, Role[], QueryKey>): boolean | 'always' {
+  const { status, isInvalidated, dataUpdatedAt } = query.state;
+  if (status === 'success' && !isInvalidated && Date.now() - dataUpdatedAt < ROLES_PAGE_JOIN_MS) return false;
+  return 'always';
 }
 
 export interface RolesList {
@@ -75,11 +91,14 @@ export interface RolesList {
   reread: () => Promise<void>;
 }
 
-/** `GET /api/roles` through the cache (outside the provider: read on every mount, as before). */
+/**
+ * `GET /api/roles` for the Agents page through the cache: the held list painted at once and read again on
+ * every visit (`refetchOnEveryVisit`). Outside the provider: read on every mount, as before.
+ */
 export function useRolesList(): RolesList {
   const { client, caching } = useAppQueryClient();
   const prefix = useQueryPrefix();
-  const options = { ...rolesListOptions(prefix), refetchOnMount: refetchOnMountAfterError };
+  const options = { ...rolesListOptions(prefix), refetchOnMount: refetchOnEveryVisit };
   const query = useQuery<Role[], Error, Role[], QueryKey>(caching ? options : { ...options, ...NO_CACHE }, client);
   const reload = useCallback(
     () => client.resetQueries({ queryKey: queryKeys.roles(prefix), exact: true }),
