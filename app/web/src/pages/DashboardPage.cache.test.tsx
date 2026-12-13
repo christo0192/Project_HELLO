@@ -11,7 +11,7 @@
  *
  * Every name, email and id here is made up.
  */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClientProvider, focusManager } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
@@ -238,6 +238,30 @@ describe('on focus', () => {
     expect(listRoles).toHaveBeenCalledTimes(1);
     expect(listCandidateAshbyJobs).toHaveBeenCalledTimes(1);
     expect(getPhoneCalendar).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a revisit whose read again fails', () => {
+  it('shows the error panel, as a failed read on a visit did before the cache, and Retry opens on loading', async () => {
+    const first = renderDashboard();
+    await screen.findByRole('link', { name: /average assessment score 64/i });
+    await settle();
+    first.unmount();
+
+    ageEverything(61_000);
+    getCandidatesSummary.mockRejectedValueOnce(new Error('boom'));
+    renderDashboard();
+    // The held answer paints at once while it is read again.
+    expect(screen.getByRole('link', { name: /average assessment score 64/i })).toBeInTheDocument();
+    await settle();
+    // That read failed: the panel says so (before the cache every visit's failed read showed this).
+    const panel = screen.getByRole('region', { name: 'Assessments' });
+    const alert = within(panel).getByRole('alert');
+    expect(screen.queryByRole('link', { name: /average assessment score 64/i })).not.toBeInTheDocument();
+    getCandidatesSummary.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(panel).toHaveTextContent('Loading assessments…');
+    expect(getCandidatesSummary).toHaveBeenCalledTimes(3);
   });
 });
 
