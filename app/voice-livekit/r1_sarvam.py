@@ -49,11 +49,13 @@ from typing import Any, Callable
 
 from r1_tts import (
     INTERVIEWER,
+    PROFILE_INWORLD,
     PROFILE_V3_DUO,
     PROFILE_V4,
     R1VoiceSet,
     current_voice,
     r1_tts_kwargs,
+    v3duo_default_voice_set,
 )
 
 R1_STT_MODELS = frozenset({"saaras:v3", "saaras:v4"})
@@ -100,9 +102,19 @@ def build_r1_tts(
     since 2026-12-01, or ``v4``) is one ``R1SarvamTTS``; if building it raises,
     ``on_fallback(exc)`` is told and this session gets the plain single-voice TTS instead, so the
     session (and the line cache, which reads the voice set off the TTS) is wholly in one voice.
+
+    The Inworld set (``inworld``, owner decision 2026-12-13) is checked FIRST, so it never reaches
+    the legacy branch below: it is one ``r1_inworld.R1InworldTTS``.  If building that raises (the
+    plugin missing, no ``INWORLD_API_KEY``, a refused option), ``on_fallback(exc)`` is told and
+    the session gets today's production voice, ``R1SarvamTTS`` on the v3duo set from code
+    defaults (``v3duo_default_voice_set``: no environment re-read, so an Inworld voice override
+    cannot be refused into notes); if that too raises, ``on_fallback`` is told again and the
+    session gets the plain single-voice TTS.
     """
     from livekit.plugins import sarvam
 
+    if voice_set is not None and voice_set.profile == PROFILE_INWORLD:
+        return _build_inworld(voice_set, on_fallback)
     if voice_set is None or voice_set.profile not in (PROFILE_V4, PROFILE_V3_DUO):
         return sarvam.TTS(**r1_tts_kwargs())
     try:
@@ -112,6 +124,31 @@ def build_r1_tts(
             with contextlib.suppress(Exception):
                 on_fallback(exc)
         return sarvam.TTS(**r1_tts_kwargs())
+
+
+def _notify(on_fallback: Callable[[BaseException], None] | None, exc: BaseException) -> None:
+    if on_fallback is not None:
+        with contextlib.suppress(Exception):
+            on_fallback(exc)
+
+
+def _build_inworld(
+    voice_set: R1VoiceSet, on_fallback: Callable[[BaseException], None] | None
+) -> Any:
+    """``R1InworldTTS``, else the v3duo ``R1SarvamTTS``, else the plain legacy TTS."""
+    from livekit.plugins import sarvam
+
+    try:
+        import r1_inworld  # here, not at the top: this module's import surface is pinned
+
+        return r1_inworld.build_inworld_tts(voice_set)
+    except Exception as exc:  # noqa: BLE001 - any build failure is today's production voice
+        _notify(on_fallback, exc)
+    try:
+        return _voiced_tts_class()(v3duo_default_voice_set())
+    except Exception as exc:  # noqa: BLE001 - and failing that, the known-good single voice
+        _notify(on_fallback, exc)
+    return sarvam.TTS(**r1_tts_kwargs())
 
 
 @functools.lru_cache(maxsize=1)

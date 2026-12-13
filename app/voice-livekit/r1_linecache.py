@@ -38,6 +38,12 @@ text and their speaker both differ, so a persona switch re-warms its lines by it
 synthesizer is built per DISTINCT voice (one under v3, two REST ``sarvam.TTS`` under v4) and one
 request bucket paces them all.
 
+Under the Inworld set (``R1_TTS_PROFILE=inworld``, owner decision 2026-12-13) each distinct voice
+gets an ``InworldSynthesizer`` (its own plain Inworld TTS over REST, never a ``sarvam.TTS``), and
+its keys hold the whole Inworld settings dict (provider, model, voice, style, delivery mode,
+speaking rate, language, normalisation, sample rate and markup version) plus the 24000 Hz rate, so
+a Sarvam clip never plays in an Inworld session or the reverse.  The Sarvam keys are unchanged.
+
 This module logs nothing: ``on_event`` is the single reporting seam and ``r1_session`` turns
 each event into one ``r1`` log line.
 """
@@ -57,7 +63,14 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
 from r1_script import line_sha256
-from r1_tts import INTERVIEWER, VOICES, R1VoiceSet, legacy_voice_set, voice_role
+from r1_tts import (
+    INTERVIEWER,
+    PROVIDER_INWORLD,
+    VOICES,
+    R1VoiceSet,
+    legacy_voice_set,
+    voice_role,
+)
 
 LANE_R1 = "r1"
 DEFAULT_SYNTHS_PER_MINUTE = 5
@@ -355,6 +368,9 @@ class SarvamSynthesizer:
             if self._factory is not None:
                 self._tts = self._factory(self._kwargs)
             else:
+                if is_inworld_voice(self._kwargs):
+                    # Never splat an Inworld voice into sarvam.TTS (build_line_cache dispatches).
+                    raise ValueError("an Inworld voice reached the Sarvam synthesizer")
                 from livekit.plugins import sarvam
 
                 self._tts = sarvam.TTS(**self._kwargs)
@@ -384,6 +400,37 @@ class SarvamSynthesizer:
         if callable(aclose):
             with contextlib.suppress(Exception):
                 await aclose()
+
+
+def is_inworld_voice(kwargs: Mapping[str, Any]) -> bool:
+    """True for an Inworld voice's settings (``r1_tts.inworld_voice_set``), never a Sarvam dict."""
+    return kwargs.get("provider") == PROVIDER_INWORLD
+
+
+class InworldSynthesizer(SarvamSynthesizer):
+    """Synthesise one line with its own plain Inworld TTS (never the session's), over REST.
+
+    The plugin TTS gets the voice's model, voice, delivery mode, language, normalisation,
+    speaking rate and 24000 Hz explicitly (``r1_inworld.build_line_tts``), and the text goes
+    through ``r1_inworld.prepare``: the same tag and sanitising as a live stream, so a cached line
+    and a live line are voiced alike.  ``factory(settings)`` replaces the plugin TTS in tests and
+    in the smoke tool.
+    """
+
+    def _ensure(self) -> Any:
+        if self._tts is None:
+            if self._factory is not None:
+                self._tts = self._factory(self._kwargs)
+            else:
+                from r1_inworld import build_line_tts
+
+                self._tts = build_line_tts(self._kwargs)
+        return self._tts
+
+    async def __call__(self, text: str) -> PcmClip:
+        from r1_inworld import prepare
+
+        return await super().__call__(prepare(text, self._kwargs))
 
 
 @dataclass(frozen=True)
@@ -633,6 +680,8 @@ def build_line_cache(
     voices are the session TTS's own too (``r1_voice_set`` on an ``R1SarvamTTS``); any other
     TTS is the legacy v3 set.  ``synthesizer_factory(kwargs)`` is called once per DISTINCT
     voice: once under v3 (today's single synthesizer, shared by both roles), twice under v4.
+    Without a factory, an Inworld voice gets an ``InworldSynthesizer`` and any other a
+    ``SarvamSynthesizer``.
     """
     if not line_cache_enabled():
         return None
@@ -655,11 +704,12 @@ def build_line_cache(
         kwargs = voice_set.kwargs(role)
         synthesizer = next((synth for seen, synth in built if seen == kwargs), None)
         if synthesizer is None:
-            synthesizer = (
-                synthesizer_factory(kwargs)
-                if synthesizer_factory is not None
-                else SarvamSynthesizer(kwargs)
-            )
+            if synthesizer_factory is not None:
+                synthesizer = synthesizer_factory(kwargs)
+            elif is_inworld_voice(kwargs):
+                synthesizer = InworldSynthesizer(kwargs)
+            else:
+                synthesizer = SarvamSynthesizer(kwargs)
             built.append((kwargs, synthesizer))
         synthesizers[role] = synthesizer
     return LineCache(

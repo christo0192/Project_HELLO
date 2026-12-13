@@ -3973,6 +3973,12 @@ async def _default_session_factory(_ctx: Any, _context: dict[str, Any]) -> Any:
     )
 
 
+def _on_tts_event(kind: str) -> None:
+    """One log line per event the session TTS reports itself (``r1_inworld``): label only."""
+    if kind == "first_audio_timeout":
+        _log.warn("unknown_event", error_type="r1_tts_first_audio_timeout")
+
+
 def _build_session_tts(build: Callable[..., Any]) -> Any:
     """Build the session's TTS for this session's voice set, and log what it speaks with.
 
@@ -3992,6 +3998,9 @@ def _build_session_tts(build: Callable[..., Any]) -> Any:
         )
 
     tts = build(requested, on_fallback=on_fallback)
+    listen = getattr(tts, "r1_listen", None)  # the Inworld TTS's own events (r1_inworld)
+    if callable(listen):
+        listen(_on_tts_event)
     voice_set = getattr(tts, "r1_voice_set", None)
     if not isinstance(voice_set, R1VoiceSet):
         voice_set = legacy_voice_set()  # what a plain TTS speaks, and what the cache keys on
