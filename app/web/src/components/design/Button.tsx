@@ -22,12 +22,13 @@ const base =
 const variants: Record<ButtonVariant, string> = {
   /* The accent fill: the one primary action on a screen. Terracotta since
      theme Option B; white on it is 3.12:1, the owner's recorded exception of
-     2026-12-13 ("white text, as pictured"). Hover steps to graphite, 6.80:1.
+     2026-12-13 ("white text, as pictured"). Hover and press deepen the same hue to
+     `--info-text`, where white is 5.50:1, so the fill never leaves terracotta.
      Every filled variant carries a
      transparent border: forced colours drop the fill and draw the border, so
      the button keeps an edge instead of reading as plain text. */
   primary:
-    'border border-transparent bg-info text-surface hover:bg-ink-secondary active:bg-ink-secondary',
+    'border border-transparent bg-info text-surface hover:bg-info-text active:bg-info-text',
   /* A real border, not an inset shadow: forced colours keep borders and drop
      shadows, and `--control` clears the 3:1 a control boundary needs. */
   secondary:
