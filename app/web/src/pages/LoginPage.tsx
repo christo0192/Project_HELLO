@@ -1,5 +1,10 @@
 /**
- * Login page — email/password with Google Workspace SSO.
+ * Login page — Google Workspace SSO only.
+ *
+ * Google is the only way in (owner, 2026-12-13: "remove the email and
+ * password text box and keep only the google login as only that is
+ * allowed"). The email/password form, its submit button and the "or continue
+ * with" divider are gone; `signIn` stays in lib/auth.tsx, unused here.
  *
  * Public signup is NOT supported — only existing recruiter accounts, and
  * only with an allowlisted company account.
@@ -8,23 +13,24 @@
  *   - The verified Supabase email must be an exact @interviewkickstart.com or
  *     @dexity.com address (both accepted during the domain switch, 0133)
  *     present (and active) in the email_allowlist table.
- *   - Google Workspace (OAuth) is presented as the primary sign-in when
- *     VITE_SSO_PROVIDERS includes google. `hd` is never trusted client-side;
- *     the server re-checks the verified email on every request.
+ *   - Google Workspace (OAuth) is the sign-in when VITE_SSO_PROVIDERS
+ *     includes google. `hd` is never trusted client-side; the server
+ *     re-checks the verified email on every request.
  *   - Errors are deliberately generic — they never distinguish "wrong
  *     domain" from "not allowlisted" from "no such account".
  *
  * The OAuth button does not fake a production setup: it only renders when
  * the environment actually configures the provider, and it redirects
- * through the normal Supabase flow.
+ * through the normal Supabase flow. Without it the page says plainly that
+ * Google sign-in is not configured here, so it is never blank.
  */
 
 import { useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { useAuth, COMPANY_EMAIL_DOMAINS_LABEL, isCompanyEmail } from '../lib/auth';
+import { useAuth, COMPANY_EMAIL_DOMAINS_LABEL } from '../lib/auth';
 import { rememberReturnTo, sanitizeReturnTo } from '../lib/return-to';
 import { Brand } from '../components/navigation';
-import { Button, Field, InlineNotice, TextField } from '../components/design';
+import { Button, InlineNotice } from '../components/design';
 
 function getSsoProviders(): string[] {
   const raw = import.meta.env.VITE_SSO_PROVIDERS;
@@ -60,12 +66,9 @@ function GoogleMark() {
 }
 
 export function LoginPage() {
-  const { signIn, signInWithSSO, isAuthenticated, isLoading } = useAuth();
+  const { signInWithSSO, isAuthenticated } = useAuth();
   const location = useLocation();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
 
   const ssoProviders = getSsoProviders();
 
@@ -81,28 +84,6 @@ export function LoginPage() {
   // normal landing route).
   if (isAuthenticated) {
     return <Navigate to={returnTo ?? '/candidates'} replace />;
-  }
-
-  // Soft UX hint only — the server is the sole enforcer.
-  const companyHint =
-    email.trim().length > 0 && !isCompanyEmail(email)
-      ? `Company accounts only — use your ${COMPANY_EMAIL_DOMAINS_LABEL} email.`
-      : null;
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (!email.trim() || !password) {
-      setError('Email and password are required.');
-      return;
-    }
-    setSubmitting(true);
-    const { error: signInError } = await signIn(email.trim(), password);
-    setSubmitting(false);
-    if (signInError) {
-      // Generic message — never leaks account existence or allowlist state.
-      setError('Unable to sign in. Please check your details and try again.');
-    }
   }
 
   async function handleSSO(provider: string) {
@@ -130,78 +111,28 @@ export function LoginPage() {
             Recruiter sign-in
           </h1>
 
-          <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-4">
-            <Field id="login-email" label="Email" hint={companyHint}>
-              {({ id, describedBy }) => (
-                <TextField
-                  id={id}
-                  type="email"
-                  autoComplete="email"
-                  placeholder="you@dexity.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  disabled={submitting}
-                  required
-                  aria-required="true"
-                  aria-describedby={describedBy}
-                />
-              )}
-            </Field>
-
-            <Field id="login-password" label="Password">
-              {({ id }) => (
-                <TextField
-                  id={id}
-                  type="password"
-                  autoComplete="current-password"
-                  placeholder="Enter your password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  disabled={submitting}
-                  required
-                  aria-required="true"
-                />
-              )}
-            </Field>
-
+          <div className="mt-4 space-y-4">
             {error && (
               <InlineNotice tone="danger" role="alert">
                 {error}
               </InlineNotice>
             )}
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              className="w-full"
-              loading={submitting || isLoading}
-            >
-              {submitting ? 'Signing in…' : 'Sign in'}
-            </Button>
-          </form>
-
-          {ssoProviders.includes('google') && (
-            <>
-              <div className="my-5 flex items-center gap-3">
-                <span aria-hidden="true" className="h-px flex-1 bg-[var(--rule)]" />
-                <span className="text-xs text-ink-tertiary">or continue with</span>
-                <span aria-hidden="true" className="h-px flex-1 bg-[var(--rule)]" />
-              </div>
-
+            {ssoProviders.includes('google') ? (
               <Button
                 type="button"
                 variant="secondary"
                 size="lg"
                 onClick={() => handleSSO('google')}
-                disabled={submitting}
                 className="w-full"
               >
                 <GoogleMark />
                 <span>Continue with Google Workspace</span>
               </Button>
-            </>
-          )}
+            ) : (
+              <InlineNotice>Google sign-in is not configured for this environment.</InlineNotice>
+            )}
+          </div>
 
           <div className="mt-6 space-y-1.5 border-t border-line-strong pt-4">
             <p className="text-xs leading-5 text-ink-tertiary">
