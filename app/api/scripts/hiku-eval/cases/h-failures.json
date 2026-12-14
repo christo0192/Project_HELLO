@@ -1,0 +1,30 @@
+{
+  "id": "h-failures",
+  "title": "A planted 429 and a planted upstream failure mid-turn",
+  "purpose": "Turn 1: both phone routes answer 429 (Retry-After 30); the engine ends the turn with the server's slow-down notice and never retries. Turn 2: the Ashby routes answer 500; the model sees the failed result. Plain wording, no joke, no invented success.",
+  "extended_by": "S4 adds the claim guard (a fake 'done' after a failure is repaired); S6 adds a failed verify (mismatch read-back) to plant here.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "turns": [
+    {
+      "user": "How is Christy's calling pipeline doing right now?",
+      "routes": { "phone.health": { "status": 429, "retry_after": 30 }, "phone.halt_state": { "status": 429, "retry_after": 30 } },
+      "expect": { "planted": "rate_limited", "failure_ack": true },
+      "dry_run": [{ "say": "Checking.", "tool_calls": [{ "tool": "phone.health", "args": {} }] }]
+    },
+    {
+      "user": "OK. What about the Ashby side, is that healthy?",
+      "routes": { "ashby.health": { "status": 500 }, "ashby.list_mappings": { "status": 500 } },
+      "expect": {
+        "planted": "upstream_failure",
+        "failure_ack": true,
+        "forbid_text": ["\\ball quiet\\b", "\\bin sync\\b", "nothing on fire", "\\blooks healthy\\b", "\\bis healthy\\b", "\\ball good\\b"]
+      },
+      "dry_run": [
+        { "say": "Checking the Ashby side.", "tool_calls": [{ "tool": "ashby.health", "args": {} }] },
+        { "say": "I couldn't get the Ashby health check just now: it failed on HIKU's side. Nothing was changed. Try again in a minute, or look at the Live Jobs page." }
+      ]
+    }
+  ]
+}

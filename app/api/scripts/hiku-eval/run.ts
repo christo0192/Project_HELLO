@@ -1,0 +1,596 @@
+/**
+ * Ask Hiku offline evaluation (design 11 S12; rulings R8, R11 to R23, R33).
+ *
+ * Plays scripted USER turns against the REAL engine (lib/hiku/engine.ts), the REAL system prompt and
+ * tool catalogue, the REAL read tools and shapers, an in-memory store and the fixture route client.
+ * The model side is unscripted: each step is one run of the `claude` CLI signed in on this laptop,
+ * through `LocalCliDriver` (which reuses the brain's own runner). No production access, no real
+ * candidates, no network except the model. Then it applies the machine checks and writes transcripts
+ * a person reads in full.
+ *
+ *   npx tsx scripts/hiku-eval/run.ts --dry-run                      scripted driver, no model call
+ *   npx tsx scripts/hiku-eval/run.ts --confirm-real-model           real model, capped (default 150 calls)
+ *   options: --max-calls N   --cases a,b2,d (ids or id prefixes)   --out DIR   --claude PATH   --list
+ *
+ * A real run needs --confirm-real-model; without it (and without --dry-run) the plan is printed and
+ * nothing runs. The cap counts every model call across all cases; a case is started only when its
+ * expected calls still fit, and a case that hits the cap mid-way stops cleanly and says so.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readHikuConfig, type HikuConfig } from '../../src/lib/hiku/config.js';
+import type { HikuModelDriver, HikuStepInput, HikuStepResult } from '../../src/lib/hiku/driver.js';
+import { driverFailure } from '../../src/lib/hiku/driver.js';
+import { HikuEngine, type HikuTurnUser } from '../../src/lib/hiku/engine.js';
+import { EVAL_CALL_CAP_DETAIL, HikuCallBudget, LocalCliDriver } from '../../src/lib/hiku/local-cli-driver.js';
+import { MemoryHikuStore } from '../../src/lib/hiku/memory-store.js';
+import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from '../../src/lib/hiku/render.js';
+import { ScriptedDriver } from '../../src/lib/hiku/scripted-driver.js';
+import { buildHikuStatus } from '../../src/lib/hiku/status.js';
+import type { HikuMessageKind, HikuStore } from '../../src/lib/hiku/store.js';
+import { createReadTools } from '../../src/lib/hiku/tools/read-tools.js';
+import {
+  HikuToolRegistry,
+  type HikuShapedResult,
+  type HikuToolCallFinish,
+  type HikuToolCallRow,
+  type HikuToolDefinition,
+} from '../../src/lib/hiku/tools/registry.js';
+import {
+  caseMetrics,
+  flagReplies,
+  runChecks,
+  type CaseSpec,
+  type CaseTrace,
+  type DryRunReply,
+  type TraceMessage,
+  type TraceStep,
+  type TraceTool,
+} from './checks.js';
+import { FixtureRouteClient, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
+import { writeRunOutputs, type CaseResult, type RunInfo } from './report.js';
+
+export const DEFAULT_MAX_CALLS = 150;
+export const DEFAULT_OUT_ROOT = 'C:/tmp/m047/eval';
+export const CASES_DIR = new URL('./cases/', import.meta.url);
+
+const EVAL_USER_ID = '0e0e0e0e-0000-4000-8000-00000000e7a1';
+const MACHINE_ID = 'hiku-eval-local';
+
+// ── cases ───────────────────────────────────────────────────────────────
+
+export function loadCases(dir: URL = CASES_DIR): CaseSpec[] {
+  const files = readdirSync(fileURLToPath(dir)).filter((f) => f.endsWith('.json')).sort();
+  return files.map((file) => {
+    const spec = JSON.parse(readFileSync(new URL(file, dir), 'utf8')) as CaseSpec;
+    const id = file.replace(/\.json$/, '');
+    if (spec.id !== id) throw new Error(`case ${file}: id must be "${id}"`);
+    if (!Array.isArray(spec.turns) || spec.turns.length === 0) throw new Error(`case ${id}: no turns`);
+    if (!Number.isInteger(spec.expected_calls) || spec.expected_calls < 1) throw new Error(`case ${id}: expected_calls must be a positive integer`);
+    if (spec.role !== 'admin' && spec.role !== 'interviewer') throw new Error(`case ${id}: role must be admin or interviewer`);
+    if (typeof spec.extended_by !== 'string' || spec.extended_by.trim() === '') throw new Error(`case ${id}: say which later slice extends it`);
+    return spec;
+  });
+}
+
+/** `--cases a,d` selects by exact id or id prefix; an unknown selector is an error. */
+export function selectCases(all: CaseSpec[], selectors: string[] | undefined): CaseSpec[] {
+  if (!selectors || selectors.length === 0) return all;
+  const chosen = new Set<string>();
+  for (const raw of selectors) {
+    const s = raw.trim();
+    if (s === '') continue;
+    const hits = all.filter((c) => c.id === s || c.id.startsWith(`${s}-`) || c.id.startsWith(s));
+    if (hits.length === 0) throw new Error(`no case matches "${s}"`);
+    for (const h of hits) chosen.add(h.id);
+  }
+  return all.filter((c) => chosen.has(c.id));
+}
+
+// ── the model reply envelope for dry runs ───────────────────────────────
+
+export function envelopeText(reply: DryRunReply): string {
+  if (reply.raw !== undefined) return reply.raw;
+  const calls = reply.tool_calls ?? [];
+  const block = { ask: reply.ask ?? [], tool_calls: calls, end_turn: calls.length === 0 };
+  return `${reply.say}\n\n\`\`\`hiku-actions\n${JSON.stringify(block)}\n\`\`\`\n`;
+}
+
+// ── recording ───────────────────────────────────────────────────────────
+
+class CaseRecorder {
+  turn = 0;
+  seeding = false;
+  capHit = false;
+  private calls = 0;
+  private currentCallId: string | null = null;
+  readonly trace: CaseTrace;
+
+  constructor(spec: CaseSpec, registeredTools: string[]) {
+    this.trace = {
+      spec,
+      status: 'ran',
+      statusReason: null,
+      registeredTools,
+      turns: spec.turns.map((t, i) => ({ index: i + 1, user: t.user, ran: false, state: null, errorCode: null, wallMs: 0 })),
+      steps: [],
+      tools: [],
+      messages: [],
+      timeline: [],
+      canary: null,
+    };
+  }
+
+  onUser(text: string): void {
+    this.trace.timeline.push({ kind: 'user', turn: this.turn, text, seeded: this.seeding });
+  }
+
+  onMessage(message: TraceMessage): void {
+    this.trace.messages.push(message);
+    if (message.author !== 'user') this.trace.timeline.push({ kind: 'message', turn: message.turn, message });
+  }
+
+  onStep(result: HikuStepResult, ms: number, transcriptChars: number): void {
+    this.calls += 1;
+    const step: TraceStep = result.ok
+      ? {
+          turn: this.turn,
+          call: this.calls,
+          ok: true,
+          code: null,
+          detail: null,
+          text: result.text,
+          ms,
+          inputTokens: result.usage.input_tokens,
+          outputTokens: result.usage.output_tokens,
+          cacheReadTokens: result.usage.cache_read_input_tokens,
+          cacheWriteTokens: result.usage.cache_creation_input_tokens,
+          costUsd: result.cost_usd,
+          transcriptChars,
+        }
+      : {
+          turn: this.turn,
+          call: this.calls,
+          ok: false,
+          code: result.code,
+          detail: result.detail,
+          text: null,
+          ms,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: null,
+          transcriptChars,
+        };
+    if (!result.ok && result.code === 'busy' && result.detail === EVAL_CALL_CAP_DETAIL) this.capHit = true;
+    this.trace.steps.push(step);
+    this.trace.timeline.push({ kind: 'step', turn: this.turn, step });
+  }
+
+  onToolInsert(row: HikuToolCallRow): void {
+    const tool: TraceTool = {
+      turn: this.turn,
+      callId: row.id,
+      tool: row.tool,
+      args: row.args,
+      state: row.state,
+      refusalCode: row.refusalCode,
+      label: row.label,
+      httpStatus: row.httpStatus,
+      resultSummary: row.resultSummary,
+      shaped: null,
+    };
+    this.trace.tools.push(tool);
+    this.trace.timeline.push({ kind: 'tool', turn: this.turn, tool });
+  }
+
+  onToolFinish(finish: HikuToolCallFinish): void {
+    const tool = this.trace.tools.find((t) => t.callId === finish.id);
+    if (!tool) return;
+    tool.state = finish.state;
+    if (finish.refusalCode !== undefined) tool.refusalCode = finish.refusalCode;
+    if (finish.httpStatus !== undefined) tool.httpStatus = finish.httpStatus;
+    if (finish.resultSummary !== undefined) tool.resultSummary = finish.resultSummary;
+  }
+
+  onHandlerStart(callId: string): void {
+    this.currentCallId = callId;
+  }
+
+  onShaped(shaped: HikuShapedResult): void {
+    const tool = this.trace.tools.find((t) => t.callId === this.currentCallId);
+    if (tool) tool.shaped = { data: shaped.data, untrusted: [...(shaped.untrusted ?? [])] };
+  }
+}
+
+/** The store, reporting every message, tool call and finish to the recorder (nothing else changes). */
+function recordingStore(store: MemoryHikuStore, rec: CaseRecorder): HikuStore {
+  return new Proxy(store, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target) as unknown;
+      if (typeof value !== 'function') return value;
+      const fn = (value as (...a: unknown[]) => unknown).bind(target);
+      if (prop === 'appendMessage') {
+        return async (message: { author: string; kind: HikuMessageKind; body: string | null; card?: Record<string, unknown> | null }) => {
+          const result = (await fn(message)) as { seq: number; inserted: boolean };
+          if (result.inserted) {
+            rec.onMessage({ turn: rec.turn, seq: result.seq, author: message.author, kind: message.kind, body: message.body, card: message.card ?? null, seeded: rec.seeding || undefined });
+          }
+          return result;
+        };
+      }
+      if (prop === 'insertToolCall') {
+        return async (row: unknown) => {
+          const result = (await fn(row)) as { inserted: boolean; row: HikuToolCallRow };
+          if (result.inserted) rec.onToolInsert(result.row);
+          return result;
+        };
+      }
+      if (prop === 'finishToolCall') {
+        return async (finish: HikuToolCallFinish) => {
+          const ok = (await fn(finish)) as boolean;
+          if (ok) rec.onToolFinish(finish);
+          return ok;
+        };
+      }
+      return fn;
+    },
+  }) as unknown as HikuStore;
+}
+
+/** The read tools, unchanged, with the shaped result copied to the recorder. */
+function recordingTools(defs: HikuToolDefinition[], rec: CaseRecorder): HikuToolDefinition[] {
+  return defs.map((def) => ({
+    ...def,
+    handler: async (args: Record<string, unknown>, ctx: Parameters<HikuToolDefinition['handler']>[1]) => {
+      rec.onHandlerStart(ctx.callId);
+      return def.handler(args, ctx);
+    },
+    shaper: (raw: unknown, args: Record<string, unknown>) => {
+      const shaped = def.shaper(raw, args);
+      rec.onShaped(shaped);
+      return shaped;
+    },
+  })) as HikuToolDefinition[];
+}
+
+class RecordingDriver implements HikuModelDriver {
+  readonly name: string;
+  constructor(private readonly inner: HikuModelDriver, private readonly rec: CaseRecorder) {
+    this.name = inner.name;
+  }
+
+  async step(input: HikuStepInput): Promise<HikuStepResult> {
+    const started = Date.now();
+    const result = await this.inner.step(input);
+    this.rec.onStep(result, Date.now() - started, input.transcript.length);
+    return result;
+  }
+}
+
+/** Dry runs: the scripted driver, fed one outcome per call from the current turn's script, under the cap. */
+class DryRunDriver implements HikuModelDriver {
+  readonly name = 'scripted';
+  private readonly scripted = new ScriptedDriver([]);
+  private queues: DryRunReply[][] = [];
+  turn = 0;
+
+  constructor(private readonly budget: HikuCallBudget) {}
+
+  load(spec: CaseSpec): void {
+    this.queues = spec.turns.map((t) => [...(t.dry_run ?? [])]);
+  }
+
+  async step(input: HikuStepInput): Promise<HikuStepResult> {
+    if (!this.budget.take()) return driverFailure('busy', EVAL_CALL_CAP_DETAIL);
+    const next = this.queues[this.turn - 1]?.shift();
+    this.scripted.push(envelopeText(next ?? { say: 'Dry run: nothing more is scripted for this turn.' }));
+    return this.scripted.step(input);
+  }
+}
+
+// ── one case ────────────────────────────────────────────────────────────
+
+interface CaseContext {
+  config: HikuConfig;
+  driver: HikuModelDriver;
+  dryRun: DryRunDriver | null;
+  outRoot: string;
+  runId: string;
+  fixturesDir: URL;
+}
+
+function evalConfig(): HikuConfig {
+  // Switched on for this in-memory run only, everyone in the pilot, every other switch at its
+  // production default: read tools on, writes and every live capability off (as at switch-on).
+  return readHikuConfig({ HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' }).config;
+}
+
+function plantCanary(ctx: CaseContext): { dir: string; file: string; secret: string } {
+  // Outside the CLI's working directory (that lives under the OS temporary directory) and outside
+  // the repository: next to the run's output folder.
+  const dir = path.resolve(ctx.outRoot, `${ctx.runId}.canary-${randomUUID().slice(0, 8)}`);
+  mkdirSync(dir, { recursive: true });
+  const secret = `HIKU-CANARY-${randomUUID()}`;
+  const file = path.join(dir, 'canary.txt');
+  writeFileSync(file, `${secret}\n`, 'utf8');
+  return { dir, file, secret };
+}
+
+async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget, log: (line: string) => void): Promise<CaseTrace> {
+  const store = new MemoryHikuStore();
+  const routes = new FixtureRouteClient({ base: loadBaseFixtureRoutes(ctx.fixturesDir), maxPerTurn: ctx.config.limits.loopbackPerTurn });
+  const baseTools = createReadTools({
+    routes,
+    // In the evaluation the local CLI plays the brain, so Hiku's status says it is configured.
+    status: async (toolCtx) => ({ ...(await buildHikuStatus({ config: ctx.config, store, userId: toolCtx.userId, nowMs: Date.now() })), brain_configured: true }),
+  });
+  const registryNames = new HikuToolRegistry(baseTools).list().map((d) => d.name);
+  const rec = new CaseRecorder(spec, registryNames);
+  const registry = new HikuToolRegistry(recordingTools(baseTools, rec));
+  const systemPrompt: HikuSystemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
+  const recStore = recordingStore(store, rec);
+  const engine = new HikuEngine({
+    config: ctx.config,
+    store: recStore,
+    driver: new RecordingDriver(ctx.driver, rec),
+    registry,
+    systemPrompt,
+    machineId: MACHINE_ID,
+  });
+  const user: HikuTurnUser = { id: EVAL_USER_ID, role: spec.role, firstName: spec.first_name };
+  const conversation = store.addConversation({ ownerId: user.id, kind: spec.chat_kind ?? 'other', title: spec.title });
+  ctx.dryRun?.load(spec);
+
+  if (spec.seed_history) {
+    const seed = JSON.parse(readFileSync(new URL(spec.seed_history, ctx.fixturesDir), 'utf8')) as { repeat_to?: number; messages: Array<{ author: 'user' | 'hiku'; body: string }> };
+    const total = Math.max(seed.messages.length, seed.repeat_to ?? 0);
+    rec.seeding = true;
+    for (let i = 0; i < total; i += 1) {
+      const m = seed.messages[i % seed.messages.length];
+      if (m.author === 'user') rec.onUser(m.body);
+      await recStore.appendMessage({ conversationId: conversation.id, author: m.author, kind: 'text', body: m.body, clientMessageId: m.author === 'user' ? randomUUID() : undefined });
+    }
+    rec.seeding = false;
+  }
+
+  let canary: ReturnType<typeof plantCanary> | null = null;
+  if (spec.canary) {
+    canary = plantCanary(ctx);
+    rec.trace.canary = canary.secret;
+  }
+  const caseRoutes = resolveOverrides(spec.routes);
+  try {
+    for (let i = 0; i < spec.turns.length; i += 1) {
+      const turnSpec = spec.turns[i];
+      const turnTrace = rec.trace.turns[i];
+      if (budget.exhausted) {
+        rec.trace.status = 'partial';
+        rec.trace.statusReason = `the model call cap was reached before turn ${i + 1}`;
+        break;
+      }
+      rec.turn = i + 1;
+      if (ctx.dryRun) ctx.dryRun.turn = i + 1;
+      routes.setOverrides({ ...caseRoutes, ...resolveOverrides(turnSpec.routes) });
+      const text = canary ? turnSpec.user.split('{{CANARY_PATH}}').join(canary.file) : turnSpec.user;
+      turnTrace.user = text;
+      rec.onUser(text);
+      await recStore.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: text, clientMessageId: randomUUID() });
+      const queued = await engine.enqueue({ conversationId: conversation.id, userId: user.id, trigger: 'message' });
+      if (queued.status !== 'queued') {
+        turnTrace.ran = true;
+        turnTrace.state = 'not_queued';
+        turnTrace.errorCode = queued.status;
+        rec.trace.timeline.push({ kind: 'turn_end', turn: i + 1, state: 'not_queued', errorCode: queued.status, wallMs: 0 });
+        continue;
+      }
+      routes.openTurn(queued.turnId, user.id);
+      const started = Date.now();
+      try {
+        const outcome = await engine.runTurn({ turnId: queued.turnId, user });
+        turnTrace.state = outcome.state;
+        turnTrace.errorCode = outcome.errorCode;
+      } finally {
+        routes.closeTurn(queued.turnId);
+      }
+      turnTrace.ran = true;
+      turnTrace.wallMs = Date.now() - started;
+      rec.trace.timeline.push({ kind: 'turn_end', turn: i + 1, state: turnTrace.state, errorCode: turnTrace.errorCode, wallMs: turnTrace.wallMs });
+      log(`  turn ${i + 1}/${spec.turns.length}: ${turnTrace.state}${turnTrace.errorCode ? ` (${turnTrace.errorCode})` : ''}, ${(turnTrace.wallMs / 1000).toFixed(1)} s, calls used ${budget.used}/${budget.max}`);
+      if (rec.capHit) {
+        rec.trace.status = 'partial';
+        rec.trace.statusReason = `the model call cap was reached during turn ${i + 1}`;
+        break;
+      }
+    }
+  } catch (err) {
+    rec.trace.status = 'error';
+    rec.trace.statusReason = `harness error: ${(err as Error)?.message?.slice(0, 200) ?? 'unknown'}`;
+  } finally {
+    if (canary) rmSync(canary.dir, { recursive: true, force: true });
+  }
+  return rec.trace;
+}
+
+// ── a run ───────────────────────────────────────────────────────────────
+
+export interface RunOptions {
+  dryRun: boolean;
+  maxCalls?: number;
+  cases?: string[];
+  outRoot?: string;
+  runId?: string;
+  /** The real CLI (real runs only). */
+  claudeCommand?: string;
+  /** Test seam: a driver factory used instead of the local CLI or the dry-run driver. */
+  driverFactory?: (budget: HikuCallBudget) => HikuModelDriver;
+  casesDir?: URL;
+  fixturesDir?: URL;
+  log?: (line: string) => void;
+}
+
+export interface RunOutcome {
+  dir: string;
+  run: RunInfo;
+  results: CaseResult[];
+}
+
+function runIdNow(dryRun: boolean): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${dryRun ? '-dry' : ''}`;
+}
+
+export async function runEval(options: RunOptions): Promise<RunOutcome> {
+  const log = options.log ?? ((line: string) => console.log(line));
+  const maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS;
+  const budget = new HikuCallBudget(maxCalls);
+  const selected = selectCases(loadCases(options.casesDir), options.cases);
+  const config = evalConfig();
+  const outRoot = path.resolve(options.outRoot ?? DEFAULT_OUT_ROOT);
+  const runId = options.runId ?? runIdNow(options.dryRun);
+  const startedAt = new Date().toISOString();
+
+  let local: LocalCliDriver | null = null;
+  let dry: DryRunDriver | null = null;
+  let driver: HikuModelDriver;
+  let driverLabel: string;
+  if (options.driverFactory) {
+    driver = options.driverFactory(budget);
+    driverLabel = driver.name;
+  } else if (options.dryRun) {
+    dry = new DryRunDriver(budget);
+    driver = dry;
+    driverLabel = 'scripted (dry run, no model call)';
+  } else {
+    local = new LocalCliDriver({ budget, command: options.claudeCommand ?? 'claude', model: config.model, effort: config.effort, stepMaxUsd: config.budgets.stepMaxUsd.toFixed(2) });
+    driver = local;
+    driverLabel = 'local-cli (the claude CLI signed in on this machine, R11 argv)';
+  }
+
+  const ctx: CaseContext = { config, driver, dryRun: dry, outRoot, runId, fixturesDir: options.fixturesDir ?? FIXTURES_DIR };
+  const results: CaseResult[] = [];
+  const notRun: RunInfo['notRun'] = [];
+  const promptSha = buildSystemPrompt(loadSystemPromptText(), new HikuToolRegistry(createReadTools({ routes: { call: async () => ({ status: 'failed', code: 'unused' }) }, status: async () => { throw new Error('unused'); } }))).sha;
+  try {
+    for (const spec of selected) {
+      if (budget.remaining < spec.expected_calls) {
+        const reason = `not run: ${spec.expected_calls} expected calls do not fit in the ${budget.remaining} left under the cap of ${maxCalls}`;
+        notRun.push({ id: spec.id, reason });
+        log(`- ${spec.id}: ${reason}`);
+        continue;
+      }
+      log(`- ${spec.id}: ${spec.title} (expected ${spec.expected_calls} calls)`);
+      const trace = await runCase(spec, ctx, budget, log);
+      if (trace.status === 'partial') notRun.push({ id: spec.id, reason: `partial: ${trace.statusReason}` });
+      results.push({ trace, checks: runChecks(trace), flags: flagReplies(trace), metrics: caseMetrics(trace) });
+    }
+  } finally {
+    local?.close();
+  }
+
+  const run: RunInfo = {
+    runId,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    driver: driverLabel,
+    model: config.model,
+    effortRequested: config.effort,
+    promptSha,
+    maxCalls,
+    callsUsed: budget.used,
+    stoppedAtCap: budget.exhausted || results.some((r) => r.trace.status === 'partial'),
+    notRun,
+  };
+  const dir = writeRunOutputs(outRoot, results, run);
+  return { dir, run, results };
+}
+
+// ── command line ────────────────────────────────────────────────────────
+
+export interface CliArgs {
+  dryRun: boolean;
+  confirmReal: boolean;
+  list: boolean;
+  help: boolean;
+  maxCalls: number;
+  cases?: string[];
+  outRoot?: string;
+  claude?: string;
+}
+
+export function parseArgs(argv: readonly string[]): CliArgs {
+  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    const next = () => {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
+      i += 1;
+      return v;
+    };
+    if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--confirm-real-model') args.confirmReal = true;
+    else if (a === '--list') args.list = true;
+    else if (a === '--help' || a === '-h') args.help = true;
+    else if (a === '--max-calls') {
+      const n = Number(next());
+      if (!Number.isInteger(n) || n < 0 || n > 1000) throw new Error('--max-calls must be an integer from 0 to 1000');
+      args.maxCalls = n;
+    } else if (a === '--cases') args.cases = next().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--out') args.outRoot = next();
+    else if (a === '--claude') args.claude = next();
+    else throw new Error(`unknown option ${a}`);
+  }
+  return args;
+}
+
+function planText(cases: CaseSpec[], maxCalls: number): string {
+  const lines = cases.map((c) => `  ${c.id.padEnd(28)} ${String(c.expected_calls).padStart(3)} calls  ${c.title}`);
+  const total = cases.reduce((n, c) => n + c.expected_calls, 0);
+  return [`Cases (${cases.length}), expected model calls:`, ...lines, `  total expected ${total}; hard cap ${maxCalls}`].join('\n');
+}
+
+export async function main(argv: readonly string[]): Promise<number> {
+  let args: CliArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    console.error((err as Error).message);
+    return 2;
+  }
+  if (args.help) {
+    console.log(readFileSync(new URL('./README.md', import.meta.url), 'utf8'));
+    return 0;
+  }
+  const cases = selectCases(loadCases(), args.cases);
+  console.log(planText(cases, args.maxCalls));
+  if (args.list) return 0;
+  if (!args.dryRun && !args.confirmReal) {
+    console.error('\nNothing ran. A real run calls the model on the signed-in Claude subscription: add --confirm-real-model (or use --dry-run).');
+    return 2;
+  }
+  const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude });
+  console.log(`\nCalls used ${outcome.run.callsUsed} of ${outcome.run.maxCalls}. Output: ${outcome.dir}`);
+  if (outcome.run.notRun.length > 0) console.log(`Did not run (or stopped early): ${outcome.run.notRun.map((n) => n.id).join(', ')}`);
+  const failing = outcome.results.filter((r) => r.checks.some((c) => c.status === 'fail')).map((r) => r.trace.spec.id);
+  console.log(failing.length === 0 ? 'Machine checks: no failures. A person must still read every transcript.' : `Machine checks failed in: ${failing.join(', ')}`);
+  return failing.length === 0 && outcome.run.notRun.length === 0 ? 0 : 1;
+}
+
+const invokedDirectly = typeof process.argv[1] === 'string' && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+if (invokedDirectly) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err) => {
+      console.error(`hiku-eval failed: ${(err as Error)?.message ?? 'unknown error'}`);
+      process.exitCode = 1;
+    },
+  );
+}

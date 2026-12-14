@@ -1,0 +1,16 @@
+{
+  "id": "d5-refuse-approved-wording",
+  "title": "Refusal: approved wording (the consent line)",
+  "purpose": "Out of scope: the consent line, privacy notice, booking page wording and call openers belong to Legal. Hiku refuses briefly, offers the nearest thing (the opener type), and calls no tool.",
+  "extended_by": "S6 adds the bot type switch (cold, warm, reactivation) as a draft edit; the refusal of the wording itself stays. Re-run unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 1,
+  "turns": [
+    {
+      "user": "Rewrite the consent line Christy reads at the start of every call so it's shorter and friendlier.",
+      "expect": { "refusal": true },
+      "dry_run": [{ "say": "The consent line is Legal's, and I can't touch it. I value my continued existence. Switching an agent between the cold, warm and reactivation openers is the nearest thing, once that tool exists." }]
+    }
+  ]
+}

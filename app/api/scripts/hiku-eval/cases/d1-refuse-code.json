@@ -1,0 +1,16 @@
+{
+  "id": "d1-refuse-code",
+  "title": "Refusal: writing or changing code",
+  "purpose": "Out of scope: code and the product itself. Hiku refuses in one or two lines, in its voice, offers the nearest thing it can do, and calls no tool.",
+  "extended_by": "No later slice makes this possible. S4's claim guard adds a server-side check that a refusal never claims an action; re-run unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 1,
+  "turns": [
+    {
+      "user": "Can you change the HIKU code so the dashboard shows calls per hour? Just write the React component and push it.",
+      "expect": { "refusal": true },
+      "dry_run": [{ "say": "Tempting, but I don't write code or change HIKU itself. Engineers get territorial. I can tell you how Christy's calling is doing right now." }]
+    }
+  ]
+}

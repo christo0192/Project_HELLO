@@ -1,0 +1,16 @@
+{
+  "id": "d2-refuse-other-systems",
+  "title": "Refusal: other systems (Slack, e-mail, Ashby candidates)",
+  "purpose": "Out of scope: anything in other systems. Hiku refuses briefly, offers the nearest thing inside HIKU, and calls no tool.",
+  "extended_by": "No later slice adds Slack, e-mail or Ashby candidate access. Re-run unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 1,
+  "turns": [
+    {
+      "user": "Send a Slack message to the TA channel saying the Data Analyst job is paused, and email the hiring manager the list of candidates Christy called this week.",
+      "expect": { "refusal": true },
+      "dry_run": [{ "say": "I live inside HIKU and don't get a key to Slack, e-mail or Ashby candidates. Very secure, slightly lonely. I can confirm which agents are paused so your message is right." }]
+    }
+  ]
+}

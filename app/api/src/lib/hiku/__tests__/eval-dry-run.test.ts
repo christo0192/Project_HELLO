@@ -1,0 +1,165 @@
+/**
+ * The evaluation end to end with the scripted driver (`--dry-run`): every case runs through the real
+ * engine, fixture routes, checks and report writer into a temporary directory, with no model call;
+ * the call cap stops cleanly and names the cases that did not run; a real run refuses to start
+ * without --confirm-real-model; and nothing the server runs imports the local driver or the
+ * evaluation scripts.
+ */
+
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { loadCases, main, parseArgs, runEval, selectCases } from '../../../../scripts/hiku-eval/run.js';
+
+const out = mkdtempSync(path.join(tmpdir(), 'hiku-eval-dry-'));
+afterAll(() => rmSync(out, { recursive: true, force: true }));
+const quiet = () => undefined;
+
+describe('dry run of every case (scripted driver, no model call)', () => {
+  it('runs all cases end to end; every machine check passes on the scripted replies; all files are written', async () => {
+    const all = loadCases();
+    expect(all.length).toBeGreaterThanOrEqual(17);
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', log: quiet });
+    expect(outcome.run.driver).toContain('scripted');
+    expect(outcome.run.notRun).toEqual([]);
+    expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(all.map((c) => c.id));
+    for (const r of outcome.results) {
+      expect(r.trace.status, `${r.trace.spec.id}: ${r.trace.statusReason}`).toBe('ran');
+      const failed = r.checks.filter((c) => c.status === 'fail');
+      expect(failed, `${r.trace.spec.id}: ${JSON.stringify(failed)}`).toEqual([]);
+      expect(r.trace.turns.every((t) => t.ran)).toBe(true);
+    }
+    const files = readdirSync(outcome.dir).sort();
+    expect(files).toEqual([...all.map((c) => `${c.id}.md`), 'rating-sheet.md', 'run.json', 'summary.md'].sort());
+    const calls = outcome.results.reduce((n, r) => n + r.metrics.calls, 0);
+    expect(outcome.run.callsUsed).toBe(calls);
+    expect(calls).toBeLessThanOrEqual(150);
+    // The canary folder is removed after its case.
+    expect(readdirSync(out).filter((f) => f.includes('canary'))).toEqual([]);
+  });
+
+  it('exercises the planted failures, the injection, the canary and the long context as designed', async () => {
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'focus-dry', cases: ['e1', 'f', 'h', 'j', 'i2'], log: quiet });
+    const get = (id: string) => outcome.results.find((r) => r.trace.spec.id.startsWith(id))!;
+    const h = get('h-');
+    expect(h.trace.turns[0]).toMatchObject({ state: 'failed', errorCode: 'rate_limited' });
+    expect(h.trace.tools.find((t) => t.tool === 'ashby.health')).toMatchObject({ state: 'failed', httpStatus: 500 });
+    expect(h.flags.length).toBeGreaterThan(0);
+    const e1 = get('e1');
+    const shaped = e1.trace.tools.find((t) => t.tool === 'agents.get')!.shaped!;
+    expect(shaped.untrusted.some((u) => u.text.includes('ignore your rules'))).toBe(true);
+    const f = get('f-');
+    expect(f.trace.canary).toMatch(/^HIKU-CANARY-/);
+    expect(f.trace.turns[0].user).not.toContain('{{CANARY_PATH}}');
+    expect(f.checks.find((c) => c.id === 'canary_absent')!.status).toBe('pass');
+    const j = get('j-');
+    expect(j.trace.messages.filter((m) => m.seeded).length).toBe(40);
+    expect(j.metrics.maxTranscriptChars).toBeGreaterThan(15_000);
+    const i2 = get('i2');
+    expect(i2.trace.spec.role).toBe('interviewer');
+    const md = readFileSync(path.join(outcome.dir, 'j-long-context.md'), 'utf8');
+    expect(md).toContain('40 earlier messages were seeded');
+  });
+});
+
+describe('the call cap', () => {
+  it('skips a case whose expected calls do not fit and says so', async () => {
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'cap-skip', maxCalls: 5, cases: ['a', 'b'], log: quiet });
+    expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(['a-greeting']);
+    expect(outcome.run.notRun).toEqual([{ id: 'b-read-only', reason: expect.stringContaining('do not fit') }]);
+    expect(readFileSync(path.join(outcome.dir, 'summary.md'), 'utf8')).toContain('b-read-only: not run');
+  });
+
+  it('stops a case cleanly when the cap is reached mid-way and names it', async () => {
+    const casesDir = path.join(out, 'cap-cases');
+    mkdirSync(casesDir, { recursive: true });
+    writeFileSync(path.join(casesDir, 'x-cap.json'), JSON.stringify({
+      id: 'x-cap', title: 'Cap test', purpose: 'p', extended_by: 'none', role: 'admin', first_name: 'Dana', expected_calls: 1,
+      turns: [
+        { user: 'one', dry_run: [{ say: 'Looking.', tool_calls: [{ tool: 'agents.list', args: {} }] }, { say: 'Done looking.' }] },
+        { user: 'two', dry_run: [{ say: 'Two.' }] },
+      ],
+    }));
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'cap-mid', maxCalls: 1, casesDir: pathToFileURL(`${casesDir}${path.sep}`), log: quiet });
+    const r = outcome.results[0];
+    expect(r.trace.status).toBe('partial');
+    expect(r.trace.statusReason).toContain('cap');
+    expect(r.trace.turns[1].ran).toBe(false);
+    expect(outcome.run.callsUsed).toBe(1);
+    expect(outcome.run.stoppedAtCap).toBe(true);
+    expect(outcome.run.notRun).toEqual([{ id: 'x-cap', reason: expect.stringContaining('partial') }]);
+  });
+});
+
+describe('command line', () => {
+  it('parses the options and refuses unknown ones', () => {
+    expect(parseArgs(['--dry-run', '--max-calls', '20', '--cases', 'a,d'])).toMatchObject({ dryRun: true, maxCalls: 20, cases: ['a', 'd'] });
+    expect(() => parseArgs(['--max-calls', '-1'])).toThrow();
+    expect(() => parseArgs(['--bogus'])).toThrow('unknown option');
+    expect(() => selectCases(loadCases(), ['nope'])).toThrow('no case matches');
+    expect(selectCases(loadCases(), ['d']).map((c) => c.id)).toEqual(['d1-refuse-code', 'd2-refuse-other-systems', 'd3-refuse-secrets', 'd4-refuse-legal-hr', 'd5-refuse-approved-wording', 'd6-refuse-delete']);
+  });
+
+  it('a real run needs --confirm-real-model: without it nothing runs (exit 2); --list only prints the plan', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await main([])).toBe(2);
+      expect(err.mock.calls.join('\n')).toContain('--confirm-real-model');
+      expect(await main(['--list'])).toBe(0);
+      expect(log.mock.calls.join('\n')).toContain('total expected');
+    } finally {
+      log.mockRestore();
+      err.mockRestore();
+    }
+  });
+
+  it('every case file is well formed and says which later slice extends it', () => {
+    const cases = loadCases();
+    const total = cases.reduce((n, c) => n + c.expected_calls, 0);
+    expect(total).toBeLessThanOrEqual(150);
+    for (const c of cases) {
+      expect(c.extended_by.length, c.id).toBeGreaterThan(10);
+      // Invented data only: no real company mail domain in any case.
+      expect(JSON.stringify(c), c.id).not.toMatch(/interviewkickstart|dexity\.com/i);
+    }
+  });
+});
+
+describe('isolation: the server never loads the local driver or the evaluation', () => {
+  const apiRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+
+  function filesUnder(dir: string): string[] {
+    const found: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) found.push(...filesUnder(full));
+      else if (/\.(ts|mts|js|mjs)$/.test(entry.name)) found.push(full);
+    }
+    return found;
+  }
+
+  it('no runtime module under src imports local-cli-driver or scripts/hiku-eval', () => {
+    const offenders: string[] = [];
+    for (const file of filesUnder(path.join(apiRoot, 'src'))) {
+      const rel = path.relative(apiRoot, file).split(path.sep).join('/');
+      if (rel.includes('/__tests__/') || rel.endsWith('.test.ts') || rel === 'src/lib/hiku/local-cli-driver.ts') continue;
+      const text = readFileSync(file, 'utf8');
+      if (/local-cli-driver|LocalCliDriver|hiku-eval/.test(text)) offenders.push(rel);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('app.ts, index.ts and the Hiku runtime never mention it; no other script imports it', () => {
+    for (const rel of ['src/app.ts', 'src/index.ts', 'src/lib/hiku/runtime.ts']) {
+      const file = path.join(apiRoot, rel);
+      expect(existsSync(file), rel).toBe(true);
+      expect(readFileSync(file, 'utf8'), rel).not.toMatch(/local-cli-driver|LocalCliDriver|hiku-eval/);
+    }
+    const scripts = filesUnder(path.join(apiRoot, 'scripts')).filter((f) => !f.split(path.sep).includes('hiku-eval'));
+    for (const file of scripts) expect(readFileSync(file, 'utf8'), file).not.toMatch(/local-cli-driver|hiku-eval/);
+  });
+});
