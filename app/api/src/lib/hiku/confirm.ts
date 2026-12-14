@@ -18,8 +18,10 @@
  *       args (never anything from the model or the request body) and the tool's `materialFields`
  *       are compared against the STORED preview (R36): if any differs the action is `superseded`,
  *       nothing executes, and a fresh card is created (stale card expired first, R27).
- *   (c) the handler runs once with the stored args, the confirming request's own token in the tool
- *       context; (d) the tool's `verify` reads back (design 2.8); (e) the tool call gets its final
+ *   (c) the handler runs once with the stored args; the confirming request's own bearer token is held
+ *       by the route client for this execution only (`openTurn` under a fresh session key that is
+ *       the tool context's `turnId`, `closeTurn` in `finally`, on success, failure and throw), so
+ *       the preview, the handler and the read-back reach their routes as the user; (d) the tool's `verify` reads back (design 2.8); (e) the tool call gets its final
  *       state, then the action becomes `executed` / `failed` with its result; (f) a `confirmation`
  *       turn starts whose first input is the synthetic tool result
  *       `{status: executed|declined|expired|superseded|failed, verification}`.
@@ -46,6 +48,7 @@ import type { HikuEventBus } from './events.js';
 import { fillTemplate, HIKU_GUARD_TEXT } from './messages.js';
 import { hasBadText, PG_CAPS, pgJsonbOctets } from './pg-limits.js';
 import type { HikuRenderedToolResult } from './render.js';
+import type { HikuRouteClient, HikuTurnSession } from './route-client.js';
 import type { HikuPendingActionRow, HikuStore } from './store.js';
 import {
   storedArgs,
@@ -73,8 +76,16 @@ export interface HikuActionDeps {
   config: HikuConfig | (() => HikuConfig);
   store: HikuStore;
   registry: HikuToolRegistry;
-  /** Starts the `confirmation` turn (design 3.8). Without it the outcome is recorded and no turn starts. */
+  /** Queues (and, without `startTurn`, runs) the `confirmation` turn (design 3.8). Without it no turn starts. */
   engine?: Pick<HikuEngine, 'enqueue' | 'runTurn'>;
+  /**
+   * Runs a queued confirmation turn on this machine with the request's session (the runtime's
+   * `startTurn`, which opens and closes the route client's session for the turn). Without it the
+   * engine's `runTurn` is called directly (tests).
+   */
+  startTurn?: (input: { turnId: string; conversationId: string; user: HikuActionUser; session: HikuTurnSession | undefined; initialResults: HikuRenderedToolResult[] }) => Promise<unknown>;
+  /** The route client's session holder: the confirming request's token for one execution only. */
+  sessions?: Pick<HikuRouteClient, 'openTurn' | 'closeTurn'>;
   events?: HikuEventBus;
   clock?: () => number;
   newId?: () => string;
@@ -193,17 +204,17 @@ function liveDef(deps: HikuActionDeps, tool: string): HikuLiveTool | null {
   return def && def.class === 'live' ? (def as HikuLiveTool) : null;
 }
 
-function toolContext(action: HikuPendingActionRow, toolCall: HikuToolCallRow | null, user: HikuActionUser, token: string | undefined): HikuToolContext {
+/** The tool context of a confirm-time call: `turnId` is the session key the route client holds the token under. */
+function toolContext(action: HikuPendingActionRow, toolCall: HikuToolCallRow | null, user: HikuActionUser, sessionKey: string): HikuToolContext {
   return {
     userId: user.id,
     role: user.role,
     conversationId: action.conversationId,
-    turnId: toolCall?.turnId ?? action.id,
+    turnId: sessionKey,
     step: toolCall?.step ?? 1,
     idx: toolCall?.idx ?? 0,
     callId: toolCall?.id ?? action.toolCallId,
     signal: new AbortController().signal,
-    token,
   };
 }
 
@@ -240,7 +251,7 @@ async function startConfirmationTurn(
   deps: HikuActionDeps,
   conversationId: string,
   user: HikuActionUser,
-  token: string | undefined,
+  session: HikuTurnSession | undefined,
   make: () => Synthetic,
   tool: string,
   beforeRun?: (turnId: string | null) => Promise<void>,
@@ -258,7 +269,10 @@ async function startConfirmationTurn(
   if (!deps.engine || !turnId) return { confirmationTurnId: null, turn: null };
   const conversation = await deps.store.getConversation(conversationId);
   const synthetic = syntheticResult(tool, make(), conversation?.lastSeq ?? 0);
-  const turn = deps.engine.runTurn({ turnId, user, token, initialResults: [synthetic] }).catch(() => null);
+  const queuedId = turnId;
+  const turn: Promise<HikuTurnOutcome | null> = deps.startTurn
+    ? deps.startTurn({ turnId: queuedId, conversationId, user, session, initialResults: [synthetic] }).then(() => null, () => null)
+    : deps.engine.runTurn({ turnId: queuedId, user, initialResults: [synthetic] }).catch(() => null);
   (deps.runInBackground ?? defaultBackground)(turn);
   return { confirmationTurnId: turnId, turn };
 }
@@ -314,7 +328,7 @@ export function materialChanges(materialFields: readonly string[], stored: Recor
 
 export async function confirmAction(
   deps: HikuActionDeps,
-  input: { actionId: string; user: HikuActionUser; previewHash: string; token?: string },
+  input: { actionId: string; user: HikuActionUser; previewHash: string; session?: HikuTurnSession },
 ): Promise<HikuConfirmResult> {
   if (typeof input.actionId !== 'string' || !UUID_RE.test(input.actionId)) return { ok: false, http: 404, code: 'not_found' };
   const previewHash = typeof input.previewHash === 'string' ? input.previewHash : '';
@@ -341,7 +355,7 @@ export async function confirmAction(
     } catch {
       // The expiry is the safe direction and is already recorded on the row.
     }
-    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.token, () => ({ status: 'expired' }), action.tool);
+    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'expired' }), action.tool);
     return { ok: false, http: 410, code: 'expired', actionId: action.id, ...started };
   }
 
@@ -350,11 +364,11 @@ export async function confirmAction(
     await deps.onDecision?.({ actionId: action.id, conversationId: action.conversationId, tool: action.tool, decision: 'confirmed', decidedBy: 'button' });
   } catch {
     await finishWithoutExecuting(deps, action, toolCall, 'failed', 'audit_unavailable');
-    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.token, () => ({ status: 'failed', code: 'audit_unavailable' }), action.tool);
+    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'failed', code: 'audit_unavailable' }), action.tool);
     return { ok: false, http: 503, code: 'audit_unavailable', actionId: action.id, ...started };
   }
 
-  return executeConfirmed(deps, action, toolCall, input.user, input.token);
+  return executeConfirmed(deps, action, toolCall, input.user, input.session);
 }
 
 /** A confirmed action that will not run: the tool call refused / failed, the action failed. */
@@ -381,12 +395,30 @@ async function executeConfirmed(
   action: HikuPendingActionRow,
   toolCall: HikuToolCallRow | null,
   user: HikuActionUser,
-  token: string | undefined,
+  session: HikuTurnSession | undefined,
+): Promise<HikuConfirmResult> {
+  // The confirming request's token, for this execution only: never stored, closed in finally.
+  const sessionKey = (deps.newId ?? randomUUID)();
+  if (deps.sessions && session) deps.sessions.openTurn(sessionKey, session);
+  try {
+    return await executeInSession(deps, action, toolCall, user, session, sessionKey);
+  } finally {
+    deps.sessions?.closeTurn(sessionKey);
+  }
+}
+
+async function executeInSession(
+  deps: HikuActionDeps,
+  action: HikuPendingActionRow,
+  toolCall: HikuToolCallRow | null,
+  user: HikuActionUser,
+  session: HikuTurnSession | undefined,
+  sessionKey: string,
 ): Promise<HikuConfirmResult> {
   const timeoutMs = timeoutOf(deps);
   const failed = async (callState: 'refused' | 'failed', code: string): Promise<HikuConfirmResult> => {
     await finishWithoutExecuting(deps, action, toolCall, callState, code);
-    const started = await startConfirmationTurn(deps, action.conversationId, user, token, () => ({ status: 'failed', code }), action.tool);
+    const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool);
     return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
   };
 
@@ -399,11 +431,11 @@ async function executeConfirmed(
     const refusal = await confirmTimeRefusal(deps, user, def, action.args);
     if (refusal) return await failed('refused', refusal);
 
-    const ctx = toolContext(action, toolCall, user, token);
+    const ctx = toolContext(action, toolCall, user, sessionKey);
     const fresh = await freshPreview(def, action.args, ctx, timeoutMs);
     if ('code' in fresh) return await failed('failed', fresh.code);
     const changed = materialChanges(def.materialFields, action.preview, fresh.preview);
-    if (changed.length > 0) return await supersede(deps, action, toolCall, def, fresh, changed, user, token);
+    if (changed.length > 0) return await supersede(deps, action, toolCall, def, fresh, changed, user, session);
 
     // (c) the handler, once. From here the action may have run: never re-execute, never fail blindly.
     mayHaveRun = true;
@@ -413,11 +445,11 @@ async function executeConfirmed(
     } catch {
       result = 'threw';
     }
-    if (result === TIMED_OUT || result === 'threw') return await settleUnknown(deps, action, toolCall, def, user, token);
+    if (result === TIMED_OUT || result === 'threw') return await settleUnknown(deps, action, toolCall, def, user, session, sessionKey);
     if (result.status === 'rate_limited') {
       await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'failed', httpStatus: 429, resultSummary: { status: 'failed', code: 'rate_limited' } });
       await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code: 'rate_limited' } });
-      const started = await startConfirmationTurn(deps, action.conversationId, user, token, () => ({ status: 'failed', code: 'rate_limited' }), action.tool);
+      const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code: 'rate_limited' }), action.tool);
       return { ok: true, http: 200, actionId: action.id, status: 'failed', code: 'rate_limited', verification: null, newActionId: null, ...started };
     }
     const httpStatus = Number.isInteger(result.httpStatus) && (result.httpStatus as number) >= 100 && (result.httpStatus as number) <= 599 ? (result.httpStatus as number) : null;
@@ -425,7 +457,7 @@ async function executeConfirmed(
       const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
       await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
       await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
-      const started = await startConfirmationTurn(deps, action.conversationId, user, token, () => ({ status: 'failed', code }), action.tool);
+      const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool);
       return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
     }
 
@@ -460,7 +492,7 @@ async function executeConfirmed(
       deps,
       action.conversationId,
       user,
-      token,
+      session,
       () => ({ status: 'executed', code, verification, result: code ? null : data }),
       action.tool,
     );
@@ -486,7 +518,7 @@ async function supersede(
   fresh: { preview: Record<string, unknown>; previewHash: string },
   changed: string[],
   user: HikuActionUser,
-  token: string | undefined,
+  session: HikuTurnSession | undefined,
 ): Promise<HikuConfirmResult> {
   await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'refused', refusalCode: 'superseded', resultSummary: { status: 'superseded', changed } });
   await deps.store.finishPendingAction({ id: action.id, state: 'superseded', result: { status: 'superseded', changed } });
@@ -495,7 +527,7 @@ async function supersede(
     deps,
     action.conversationId,
     user,
-    token,
+    session,
     () => ({ status: 'superseded', changed, newCard: newActionId !== null }),
     action.tool,
     async (turnId) => {
@@ -580,16 +612,17 @@ async function settleUnknown(
   toolCall: HikuToolCallRow,
   def: HikuLiveTool,
   user: HikuActionUser,
-  token: string | undefined,
+  session: HikuTurnSession | undefined,
+  sessionKey: string,
 ): Promise<HikuConfirmResult> {
-  const settled = await reconcileOne(deps, action, toolCall, def, user, token);
+  const settled = await reconcileOne(deps, action, toolCall, def, user, sessionKey);
   const status: HikuConfirmStatus = settled.status === 'executed' ? 'executed' : 'failed';
   const code = settled.status === 'executed' ? 'reconciled' : settled.status === 'failed' ? 'not_applied' : 'outcome_unknown';
   const started = await startConfirmationTurn(
     deps,
     action.conversationId,
     user,
-    token,
+    session,
     () => ({ status, code, verification: settled.verification }),
     action.tool,
   );
@@ -603,10 +636,10 @@ async function reconcileOne(
   toolCall: HikuToolCallRow | null,
   def: HikuLiveTool | null,
   user: HikuActionUser,
-  token: string | undefined,
+  sessionKey: string,
 ): Promise<HikuReconciled> {
   if (!def || !def.verify) return { actionId: action.id, tool: action.tool, status: 'unresolved', verification: null };
-  const ctx = toolContext(action, toolCall, user, token);
+  const ctx = toolContext(action, toolCall, user, sessionKey);
   const verification = await runVerify(def.verify, { args: action.args, raw: null, ctx, mode: 'reconcile' }, timeoutOf(deps));
   const stored = storedVerification(verification);
   if (verification.status === 'verified' || verification.status === 'pending') {
@@ -628,7 +661,8 @@ async function reconcileOne(
  */
 export async function reconcileConfirmedActions(
   deps: HikuActionDeps,
-  input: { conversationId: string; user: HikuActionUser; token?: string },
+  /** `turnId`: the running turn whose route-client session the read-backs use (the engine's own). */
+  input: { conversationId: string; user: HikuActionUser; turnId: string },
 ): Promise<HikuReconciled[]> {
   const grace = deps.reconcileGraceMs ?? timeoutOf(deps) * 2 + 30_000;
   const now = nowMs(deps);
@@ -638,7 +672,7 @@ export async function reconcileConfirmedActions(
     const decided = action.decidedAt ? Date.parse(action.decidedAt) : Number.NaN;
     if (!Number.isFinite(decided) || now - decided < grace) continue;
     const loaded = await deps.store.getPendingAction(action.id);
-    out.push(await reconcileOne(deps, action, loaded?.toolCall ?? null, liveDef(deps, action.tool), input.user, input.token));
+    out.push(await reconcileOne(deps, action, loaded?.toolCall ?? null, liveDef(deps, action.tool), input.user, input.turnId));
   }
   return out;
 }
@@ -648,7 +682,7 @@ export async function reconcileConfirmedActions(
 /** "Not yet" (design 4 step 4). */
 export async function declineAction(
   deps: HikuActionDeps,
-  input: { actionId: string; user: HikuActionUser; reason?: 'button'; token?: string },
+  input: { actionId: string; user: HikuActionUser; reason?: 'button'; session?: HikuTurnSession },
 ): Promise<HikuDeclineResult> {
   if (typeof input.actionId !== 'string' || !UUID_RE.test(input.actionId)) return { ok: false, http: 404, code: 'not_found' };
   const decision = await deps.store.decidePendingAction({ actionId: input.actionId, userId: input.user.id, decision: 'decline', decidedBy: 'button', previewHash: null });
@@ -662,7 +696,7 @@ export async function declineAction(
     return { ok: false, http: 410, code: 'expired', actionId: action.id };
   }
   if (toolCall) await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'refused', refusalCode: 'declined', resultSummary: { status: 'declined' } });
-  const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.token, () => ({ status: 'declined' }), action.tool);
+  const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'declined' }), action.tool);
   return { ok: true, http: 200, actionId: action.id, status: 'declined', ...started };
 }
 

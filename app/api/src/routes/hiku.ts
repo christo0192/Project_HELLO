@@ -23,6 +23,9 @@
  *   GET  /conversations/:id/progress          setup steps and the action log
  *   POST /turns/:id/cancel                    stop a turn
  *   GET  /health                              Hiku's own state
+ *
+ * The confirmation routes (POST /actions/:id/confirm, /actions/:id/decline, /admin/clear-halt) are
+ * routes/hiku-actions.ts, mounted next to this router with the same visibility gate (S4).
  */
 
 import { Router, type Request, type Response } from 'express';
@@ -30,10 +33,11 @@ import { z } from 'zod';
 import { extractBearerToken } from '../lib/auth.js';
 import { firstNameFromEmail } from '../lib/hiku/access.js';
 import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hiku/chat-store.js';
+import { declinePendingForNewMessage } from '../lib/hiku/confirm.js';
 import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
 import { hasBadText } from '../lib/hiku/pg-limits.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
-import type { HikuMessage, HikuTurn } from '../lib/hiku/store.js';
+import type { HikuMessage, HikuPendingActionRow, HikuTurn } from '../lib/hiku/store.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // eslint-disable-next-line no-control-regex
@@ -91,8 +95,44 @@ export function conversationView(c: HikuConversationRecord): Record<string, unkn
   return { id: c.id, title: c.title, kind: c.kind, status: c.status, created_at: c.createdAt, last_message_at: c.lastMessageAt };
 }
 
-export function messageView(m: HikuMessage): Record<string, unknown> {
-  return { id: m.id, seq: m.seq, author: m.author, kind: m.kind, body: m.body, card: m.card, turn_id: m.turnId, created_at: m.createdAt };
+/**
+ * A confirmation card as the web shows it (S4, R33): server-built fields only, read from the pending
+ * action row (never from model text): the tool's constant action label, the server-computed preview
+ * and its hash, the expiry and the action's CURRENT state.
+ */
+export function pendingActionView(rt: Pick<HikuRuntimeHandle, 'registry'>, a: HikuPendingActionRow, storedLabel?: unknown): Record<string, unknown> {
+  const def = rt.registry.get(a.tool);
+  const label = def && def.class === 'live' ? def.confirmLabel : typeof storedLabel === 'string' ? storedLabel : 'Confirm';
+  return { id: a.id, tool: a.tool, label, preview: a.preview, preview_hash: a.previewHash, expires_at: a.expiresAt, state: a.state };
+}
+
+export function messageView(m: HikuMessage, actions?: ReadonlyMap<string, HikuPendingActionRow>, rt?: Pick<HikuRuntimeHandle, 'registry'>): Record<string, unknown> {
+  let card = m.card;
+  const actionId = card && card.type === 'confirm' && typeof card.pending_action_id === 'string' ? card.pending_action_id : null;
+  const action = actionId ? actions?.get(actionId) : undefined;
+  if (card && actionId && action && rt) card = { type: 'confirm', pending_action_id: actionId, ...pendingActionView(rt, action, card.label) };
+  return { id: m.id, seq: m.seq, author: m.author, kind: m.kind, body: m.body, card, turn_id: m.turnId, created_at: m.createdAt };
+}
+
+/** The pending actions behind the confirmation cards of a page of messages (one batched read). */
+async function cardActions(rt: HikuRuntimeHandle, messages: readonly HikuMessage[]): Promise<Map<string, HikuPendingActionRow>> {
+  const ids = messages
+    .map((m) => (m.card && m.card.type === 'confirm' && typeof m.card.pending_action_id === 'string' ? m.card.pending_action_id : null))
+    .filter((id): id is string => id !== null && UUID_RE.test(id));
+  if (ids.length === 0) return new Map();
+  const rows = await rt.store.pendingActionsByIds(ids);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** The chat's setup progress (S3 reads only the agent link; later slices compute the rest). */
+export function progressOf(c: HikuConversationRecord): Record<string, string> {
+  return {
+    role_and_jd: c.roleId ? 'done' : 'not_started',
+    questions: 'unknown',
+    scorecard: 'unknown',
+    test_call: 'unknown',
+    go_live: 'unknown',
+  };
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -157,17 +197,6 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     return { id: turn.id, state: turn.state, created_at: turn.createdAt, started_at: turn.startedAt };
   }
 
-  function progressOf(c: HikuConversationRecord): Record<string, string> {
-    // S3 has read tools only: the agent link is all a chat can have yet. Later slices compute the rest.
-    return {
-      role_and_jd: c.roleId ? 'done' : 'not_started',
-      questions: 'unknown',
-      scorecard: 'unknown',
-      test_call: 'unknown',
-      go_live: 'unknown',
-    };
-  }
-
   // ── chats ───────────────────────────────────────────────────────────
 
   router.post('/conversations', async (req, res) => {
@@ -206,15 +235,16 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       const [messages, turn, card] = await Promise.all([
         rt.store.listRecentMessages(c.id, HIKU_MESSAGES_PAGE),
         rt.chats.activeTurn(c.id),
-        rt.chats.pendingCard(c.id),
+        rt.store.getOpenPendingAction(c.id),
       ]);
+      const actions = await cardActions(rt, messages);
       res.json({
         conversation: conversationView(c),
-        messages: messages.map(messageView),
+        messages: messages.map((m) => messageView(m, actions, rt)),
         has_more: messages.length > 0 && messages[0].seq > 1,
         last_seq: c.lastSeq,
         turn: turn ? { ...turnView(turn), status: await statusOf(turn) } : null,
-        pending_action: card ? { id: card.id, tool: card.tool, expires_at: card.expiresAt } : null,
+        pending_action: card && card.userId === req.authUser!.id ? pendingActionView(rt, card) : null,
       });
     } catch {
       serverError(res);
@@ -284,28 +314,14 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
           return res.status(202).json({ status: now ? 'queued' : 'duplicate', duplicate: true, turn_id: now?.id ?? null, message });
         }
         rt.events.emit(c.id, { type: 'message', seq: stored.seq });
-        // Then a pending card is put aside by the new message (design 3.8 step 1). If the decline fails,
-        // the message stays and the turn goes ahead: a live proposal against the still-pending card
-        // ends the turn with a plain message (pending_card_exists).
-        let declinedLabel: string | null = null;
+        // Then a pending card is put aside by the new message (design 3.8 step 1): THE one decline path
+        // (lib/hiku/confirm.ts, decided_by 'new_message', one notice with the card's constant label).
+        // If the decline fails, the message stays and the turn goes ahead: a live proposal against the
+        // still-pending card ends the turn with a plain message (pending_card_exists).
         try {
-          const card = await rt.chats.pendingCard(c.id);
-          if (card && (await rt.chats.declineForNewMessage(card.id, user.id)) === 'declined') {
-            const def = rt.registry.get(card.tool);
-            declinedLabel = def && def.class === 'live' ? def.confirmLabel : 'confirmation';
-          }
+          await declinePendingForNewMessage({ store: rt.store, registry: rt.registry, events: rt.events }, { conversationId: c.id, user: turnUser });
         } catch {
-          declinedLabel = null;
-        }
-        if (declinedLabel !== null) {
-          const notice = await rt.store.appendMessage({
-            conversationId: c.id,
-            author: 'hiku',
-            kind: 'notice',
-            // design 3.8 step 1 (exact wording; the card's fixed action label, never model text)
-            body: `I've put the ${declinedLabel} card aside. Ask me again when you're ready.`,
-          });
-          rt.events.emit(c.id, { type: 'message', seq: notice.seq });
+          // keep the message; the turn goes ahead
         }
       }
 
@@ -364,7 +380,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
   }
 
   async function answer(after: number, batch: Batch, watchedTurnId: string | null): Promise<Record<string, unknown>> {
-    const events: Array<Record<string, unknown>> = batch.messages.map((m) => ({ type: 'message', message: messageView(m) }));
+    const actions = await cardActions(rt, batch.messages);
+    const events: Array<Record<string, unknown>> = batch.messages.map((m) => ({ type: 'message', message: messageView(m, actions, rt) }));
     if (batch.turn) {
       const status = await statusOf(batch.turn);
       if (status) events.push({ type: 'status', status });

@@ -73,11 +73,6 @@ export interface HikuToolContext {
   callId: string;
   /** The turn's cancel signal. A request already sent to a route is NOT cancelled by it (design 3.8). */
   signal: AbortSignal;
-  /**
-   * The signed-in user's own bearer token for the wrapped route (design 3.5): the turn's, or at
-   * confirm time the CONFIRMING request's own token (design 4 step 3). Never stored or logged.
-   */
-  token?: string;
   /** The numbers this step may state (design 6.3); calc.compute refuses any operand it does not allow. */
   grounding?: HikuGroundingView;
 }

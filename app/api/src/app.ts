@@ -53,6 +53,7 @@ import {
 import { ashbyCandidateWorkflowRouter } from './routes/ashby-candidate-workflow.js';
 import { scorecardsRouter } from './routes/scorecards.js';
 import { createHikuRouter } from './routes/hiku.js';
+import { createHikuActionsRouter } from './routes/hiku-actions.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -642,6 +643,15 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.get('/api/hiku/conversations/:id/events', createRateLimitMiddleware({
       config: { limit: 120, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-events:', useUserKey: true,
     }));
+    // S4: a confirmation click (confirm or decline) takes one strict per-user bucket of 10 per window
+    // (shared by both, AFTER the default one, like the message bucket); clearing the automatic halt
+    // takes the admin convention (the default bucket under its own admin prefix).
+    const hikuActionLimiter = createRateLimitMiddleware({
+      config: { limit: 10, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-action:', useUserKey: true,
+    });
+    app.post('/api/hiku/actions/:id/confirm', hikuActionLimiter);
+    app.post('/api/hiku/actions/:id/decline', hikuActionLimiter);
+    app.post('/api/hiku/admin/clear-halt', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'hiku-admin:', useUserKey: true }));
   }
 
   // Public: health endpoint (no auth). Bounded — `{ ok: true }` only, so
@@ -736,6 +746,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   if (hiku) {
     app.locals.hikuVisibleFor = hiku.visibleFor;
     app.use('/api/hiku', createHikuRouter(hiku));
+    // S4: confirm / decline a live action and clear the halt; the same visibility gate inside.
+    app.use('/api/hiku', createHikuActionsRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─

@@ -16,7 +16,8 @@
  *      off|cleared|lifted|mapped <object>", "… switched|turned <object> (back)? on|off";
  *      a call: "… started|placed|made|triggered|kicked off|began|booked the|a|your (test)? call";
  *      "… put|mapped Lexy|Christy on".
- *   B. live now:             "it's|it is|that's|that is|this is|everything is (now)? live", "is|are now
+ *   B. live now:             "it's|it is|that's|that is|this is|everything is now live", a completion
+ *      word then live ("done|all set|there you go|voila … it's|it is|that's|you're|we're live"), "is|are now
  *      live", "went|gone|has gone|have gone live", "live now", "you're|we're|you are|we are (now)? live".
  *   C. calling now:          "Christy|Lexy|she is|'s (now)? calling", "calling you (right)? now",
  *      "I'm|I am (now)? calling|dialling|dialing", "your phone is|should be ringing", "the (test)? call
@@ -50,7 +51,8 @@ const CLAIM_PATTERNS: ReadonlyArray<{ id: string; re: RegExp }> = [
   { id: 'first_person_switch', re: new RegExp(`${FIRST_PERSON}(?:switched|turned)\\s+${LIVE_OBJECT}\\s+(?:back\\s+)?(?:on|off)\\b`, 'i') },
   { id: 'first_person_call', re: new RegExp(`${FIRST_PERSON}(?:started|placed|made|triggered|kicked off|began|booked)\\s+(?:the|a|your)\\s+(?:test\\s+)?call\\b`, 'i') },
   { id: 'first_person_put_on', re: new RegExp(`${FIRST_PERSON}(?:put|mapped)\\s+(?:lexy|christy)\\s+on\\b`, 'i') },
-  { id: 'live_it', re: /\b(?:it's|it is|that's|that is|this is|everything is|everything's)\s+(?:now\s+)?live\b/i },
+  { id: 'live_it_now', re: /\b(?:it's|it is|that's|that is|this is|everything is|everything's)\s+now\s+live\b/i },
+  { id: 'done_live', re: /\b(?:done|all set|there you go|voila)\b[^.!?]*?\b(?:it's|it is|that's|that is|everything is|everything's|you're|we're)\s+live\b/i },
   { id: 'live_now', re: /\b(?:is|are)\s+now\s+live\b|\blive now\b/i },
   { id: 'went_live', re: /\b(?:went|gone|has gone|have gone)\s+live\b/i },
   { id: 'we_are_live', re: /\b(?:you're|we're|you are|we are)\s+(?:now\s+)?live\b/i },

@@ -43,6 +43,8 @@ describe('claims: negative cases (not a claim)', () => {
     'Do you want me to pause calls?',
     'Should I put the job live?',
     'The Data Analyst job is live.', // a state read from a tool, not an action claim
+    'You have one agent, Sales advisor, and it is live.',
+    'It is live.',
     'The mapping is paused.',
     'Pause calls',
     'When it is live, Christy calls everyone in the stage.',

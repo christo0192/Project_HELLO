@@ -19,7 +19,26 @@ import { HikuStoreError } from '../store.js';
 import { enableMappingTool, hikuTestConfig, MAPPING_ID, OTHER_USER_ID, reply, setup, USER_ID, type SetupOptions } from './helpers.js';
 
 const ENABLE = { tool: 'test.enable_mapping', args: { mapping_id: MAPPING_ID } };
-const TOKEN = 'confirming-request-token';
+// A request session built at run time from plain words (never a token-shaped literal).
+const SESSION = { token: ['confirming', 'request'].join('-'), userId: USER_ID, clientIp: '203.0.113.9' };
+
+/** A fake route-client session holder: records what was opened and closed. */
+function sessionsSpy() {
+  const open = new Map<string, typeof SESSION>();
+  const log: string[] = [];
+  return {
+    open,
+    log,
+    openTurn(key: string, session: typeof SESSION) {
+      open.set(key, session);
+      log.push(`open:${key}`);
+    },
+    closeTurn(key: string) {
+      open.delete(key);
+      log.push(`close:${key}`);
+    },
+  };
+}
 
 async function withCard(options: SetupOptions = {}) {
   const t = setup({ outcomes: [reply('Here is the card for the Data Analyst job.', { tool_calls: [ENABLE] })], ...options });
@@ -31,22 +50,27 @@ async function withCard(options: SetupOptions = {}) {
   return { t, action, user };
 }
 
+/** A running turn whose route-client session a read-back would use (no route here). */
+const RECONCILE_TURN = '55555555-5555-4555-8555-555555555555';
+
 const lastTranscript = (t: ReturnType<typeof setup>) => t.driver.calls.at(-1)?.transcript ?? '';
 
 describe('confirm: the happy path (design 4 step 3)', () => {
-  it('decides once, re-checks, executes once with the confirming token, verifies, records, then starts the confirmation turn', async () => {
+  it('decides once, re-checks, executes once under the confirming request\'s session, verifies, records, then starts the confirmation turn', async () => {
     const { t, action, user } = await withCard();
+    const sessions = sessionsSpy();
+    t.toolState.world.sessionOpen = (key) => sessions.open.get(key)?.token === SESSION.token;
     const order: string[] = [];
     t.driver.push((input) => {
       order.push('confirmation_turn');
       expect(input.transcript).toContain('<tool_result call="confirmation" tool="test.enable_mapping" status="executed">');
       return reply('Done: the Data Analyst job is live now.');
     });
-    const result = await confirmAction(t.actionDeps({ onDecision: async (e) => void order.push(`audit:${e.decision}`) }), {
+    const result = await confirmAction(t.actionDeps({ sessions, onDecision: async (e) => void order.push(`audit:${e.decision}`) }), {
       actionId: action.id,
       user,
       previewHash: action.previewHash,
-      token: TOKEN,
+      session: SESSION,
     });
     expect(result).toMatchObject({ ok: true, http: 200, status: 'executed', code: null, newActionId: null });
     if (!result.ok) throw new Error('unreachable');
@@ -57,9 +81,15 @@ describe('confirm: the happy path (design 4 step 3)', () => {
 
     const w = t.toolState.world;
     expect(w.enableCalls).toBe(1);
-    expect(w.handlerTokens).toEqual([TOKEN]);
-    // The preview was recomputed at confirm time with the same token (the card's own preview ran without one).
-    expect(w.previewTokens).toEqual([undefined, TOKEN]);
+    // Preview, handler and read-back all ran under ONE fresh session key holding the request's token,
+    // opened for this execution and closed after it.
+    const key = w.handlerTurns[0];
+    expect(w.previewTurns.slice(1)).toEqual([key]);
+    expect(w.verifyTurns).toEqual([key]);
+    expect(w.sessionSeen).toEqual([['preview', true], ['handler', true], ['verify', true]]);
+    expect(sessions.log).toEqual([`open:${key}`, `close:${key}`]);
+    expect(sessions.open.size).toBe(0);
+    expect(key).not.toBe(t.store.toolCalls.find((c) => c.id === action.toolCallId)?.turnId);
     expect(w.verifyModes).toEqual(['after_execute']);
 
     const stored = t.store.pendingActions.find((p) => p.id === action.id);
@@ -76,7 +106,7 @@ describe('confirm: the happy path (design 4 step 3)', () => {
   it('the confirmation turn sees the synthetic result first and nothing else can confirm (the model has no confirm tool)', async () => {
     const { t, action, user } = await withCard();
     t.driver.push(reply('All set.'));
-    const result = await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash, token: TOKEN });
+    const result = await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash, session: SESSION });
     if (!result.ok) throw new Error('not ok');
     await result.turn;
     const transcript = lastTranscript(t);
@@ -84,6 +114,34 @@ describe('confirm: the happy path (design 4 step 3)', () => {
     expect(synthetic).toBeGreaterThan(transcript.lastIndexOf('</hiku>'));
     expect(transcript).toContain('&quot;status&quot;:&quot;executed&quot;'.replace(/&quot;/g, '"'));
     expect(t.registry.list().some((d) => /confirm/i.test(d.name))).toBe(false);
+  });
+});
+
+describe('confirm: the request session is held for one execution only', () => {
+  it.each([
+    ['a route failure', (t: ReturnType<typeof setup>) => { t.toolState.world.handlerMode = 'fail'; }, 'resolves'],
+    ['a handler that throws', (t: ReturnType<typeof setup>) => { t.toolState.world.handlerMode = 'throw'; }, 'resolves'],
+    ['a refusal before anything runs', (t: ReturnType<typeof setup>) => { t.store.runtime.halted = true; }, 'resolves'],
+    ['a store that dies after the handler ran', (t: ReturnType<typeof setup>) => { t.store.failOn.add('pending_finish'); }, 'rejects'],
+  ] as const)('%s: the session is closed', async (_name, arrange, settle) => {
+    const { t, action, user } = await withCard();
+    const sessions = sessionsSpy();
+    arrange(t);
+    t.driver.push(reply('It did not go through.'));
+    const work = confirmAction(t.actionDeps({ sessions }), { actionId: action.id, user, previewHash: action.previewHash, session: SESSION });
+    if (settle === 'rejects') await expect(work).rejects.toThrow();
+    else await work;
+    expect(sessions.log).toHaveLength(2);
+    expect(sessions.log[0].startsWith('open:')).toBe(true);
+    expect(sessions.log[1]).toBe(sessions.log[0].replace('open:', 'close:'));
+    expect(sessions.open.size).toBe(0);
+  });
+
+  it('a decision that never reaches execution opens no session at all', async () => {
+    const { t, action, user } = await withCard();
+    const sessions = sessionsSpy();
+    await confirmAction(t.actionDeps({ sessions }), { actionId: action.id, user, previewHash: 'f'.repeat(64), session: SESSION });
+    expect(sessions.log).toEqual([]);
   });
 });
 
@@ -319,7 +377,12 @@ describe('decline (design 4 step 4)', () => {
   it('"yes, go ahead" typed in the chat never executes: the new message declines the card with the visible note', async () => {
     const { t, action } = await withCard();
     t.driver.push(reply('The card is set aside; ask me again and I will make a new one.'));
-    await t.send('yes, go ahead');
+    // What the message route does (routes/hiku.ts): store the message, then THE one decline path, then the turn.
+    await t.post('yes, go ahead');
+    await declinePendingForNewMessage({ store: t.store, registry: t.registry }, { conversationId: t.conversation.id, user: t.user });
+    const queued = await t.engine.enqueue({ conversationId: t.conversation.id, userId: t.user.id, trigger: 'message' });
+    if (queued.status !== 'queued') throw new Error('not queued');
+    await t.engine.runTurn({ turnId: queued.turnId, user: t.user });
     expect(t.toolState.world.enableCalls).toBe(0);
     expect(t.store.pendingActions[0]).toMatchObject({ id: action.id, state: 'declined', decidedBy: 'new_message' });
     const notice = t.hikuMessages().find((m) => m.kind === 'notice');
@@ -344,8 +407,8 @@ describe('crash recovery (R30): reconciled by read-back, never re-executed', () 
     // The process died right after (a): the action is confirmed with no result.
     expect(await t.store.decidePendingAction({ actionId: action.id, userId: user.id, decision: 'confirm', decidedBy: 'button', previewHash: action.previewHash })).toBe('confirmed');
     // Too young: it may still be executing elsewhere, so it is left alone.
-    expect(await reconcileConfirmedActions(t.actionDeps({ reconcileGraceMs: 60_000 }), { conversationId: t.conversation.id, user })).toEqual([]);
-    const settled = await reconcileConfirmedActions(t.actionDeps(), { conversationId: t.conversation.id, user });
+    expect(await reconcileConfirmedActions(t.actionDeps({ reconcileGraceMs: 60_000 }), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN })).toEqual([]);
+    const settled = await reconcileConfirmedActions(t.actionDeps(), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN });
     expect(settled).toMatchObject([{ actionId: action.id, status: 'failed' }]);
     expect(t.toolState.world.enableCalls).toBe(0);
     expect(t.store.pendingActions[0]).toMatchObject({ state: 'failed', result: { code: 'not_applied', reconciled: true } });
@@ -362,7 +425,7 @@ describe('crash recovery (R30): reconciled by read-back, never re-executed', () 
     t.store.failOn.delete('pending_finish');
     // A replay of the click does not run it again.
     expect(await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).toMatchObject({ http: 409 });
-    const settled = await reconcileConfirmedActions(t.actionDeps(), { conversationId: t.conversation.id, user });
+    const settled = await reconcileConfirmedActions(t.actionDeps(), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN });
     expect(settled).toMatchObject([{ status: 'executed' }]);
     expect(t.toolState.world.enableCalls).toBe(1);
     expect(t.store.pendingActions[0]).toMatchObject({ state: 'executed', result: { status: 'executed', reconciled: true } });

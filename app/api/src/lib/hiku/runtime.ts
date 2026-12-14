@@ -11,7 +11,7 @@
  * screening_v2), the `BrainDriver` only when the brain URL and secret are both valid (otherwise a
  * driver that refuses every step as `spawn_failed`, which costs nothing, R32, and tells the user
  * "Something went wrong on my side. Nothing was changed."), the loopback route client and the
- * per-user loopback limiter, the registry of read tools, the system prompt ONCE (R20: the same
+ * per-user loopback limiter, the registry of read tools plus calc.compute (S4), the system prompt ONCE (R20: the same
  * bytes for every user and step), one `HikuEventBus`, the engine with this machine's id, and one
  * scheduler loop that runs `sweepHiku` (every 30 s while there is work, backing off to 270 s when idle).
  *
@@ -40,8 +40,10 @@ import { HikuRouteClient, type HikuTurnSession } from './route-client.js';
 import { buildHikuStatus, type HikuStatusView } from './status.js';
 import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
+import { calcComputeTool } from './tools/calc.js';
 import { createReadTools } from './tools/read-tools.js';
-import { HikuToolRegistry } from './tools/registry.js';
+import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
+import type { HikuRenderedToolResult } from './render.js';
 
 // The env-contract checker (scripts/check-env-contract.mjs) scans for `process.env.<VAR>` literals;
 // config.ts reads every Hiku variable from the environment object it is given, so the names are
@@ -115,7 +117,16 @@ export interface HikuRuntimeHandle {
    * the turn only. Every rejection is caught and logged; a turn that could not run is closed with
    * the "something went wrong" message (or, if even that fails, by the sweeper).
    */
-  startTurn(input: { turnId: string; conversationId: string; user: HikuTurnUser; session: HikuTurnSession; progress: Record<string, unknown> | null; chatKind?: string }): Promise<void>;
+  startTurn(input: {
+    turnId: string;
+    conversationId: string;
+    user: HikuTurnUser;
+    session: HikuTurnSession;
+    progress: Record<string, unknown> | null;
+    chatKind?: string;
+    /** A confirmation turn's first input (S4): the synthetic result of the decision. */
+    initialResults?: readonly HikuRenderedToolResult[];
+  }): Promise<void>;
   /** Run one sweep now (the scheduler's tick; also used by tests). */
   sweepOnce(): Promise<boolean>;
   stop(): Promise<void>;
@@ -133,6 +144,11 @@ export interface CreateHikuRuntimeOptions {
   machineId?: string;
   clock?: () => number;
   engineTiming?: ConstructorParameters<typeof HikuEngine>[0]['timing'];
+  /**
+   * TEST SEAM ONLY (production passes nothing): extra tool definitions appended to the registry, for
+   * the route-level tests of the confirmation protocol with the test-only live tool.
+   */
+  extraTools?: (deps: { routes: HikuRouteClient }) => HikuToolDefinition[];
   scheduler?: Pick<LoopSchedulerOptions, 'setTimer' | 'clearTimer' | 'random' | 'now'>;
   log?: HikuRuntimeLog;
 }
@@ -198,10 +214,15 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     maxPerTurn: config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
   });
-  const registry = new HikuToolRegistry(createReadTools({
-    routes,
-    status: (ctx) => buildHikuStatus({ config, store, userId: ctx.userId, nowMs: clock() }),
-  }));
+  const registry = new HikuToolRegistry([
+    ...createReadTools({
+      routes,
+      status: (ctx) => buildHikuStatus({ config, store, userId: ctx.userId, nowMs: clock() }),
+    }),
+    // S4: the only arithmetic (design 6.3); pure, no route.
+    calcComputeTool,
+    ...(options.extraTools ? options.extraTools({ routes }) : []),
+  ]);
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
   const events = new HikuEventBus();
   const engine = new HikuEngine({
@@ -273,7 +294,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     async startTurn(input) {
       routes.openTurn(input.turnId, input.session);
       try {
-        await engine.runTurn({ turnId: input.turnId, user: input.user, progress: input.progress, chatKind: input.chatKind });
+        await engine.runTurn({ turnId: input.turnId, user: input.user, progress: input.progress, chatKind: input.chatKind, initialResults: input.initialResults });
       } catch {
         log('hiku_turn_runner_rejected');
         await closeAfterRejection(input.turnId, input.conversationId);

@@ -54,9 +54,13 @@ export interface FakeWorld {
   jobTitle: string;
   handlerMode: 'ok' | 'throw' | 'fail' | 'rate_limited' | 'apply_then_throw';
   verifyMode: 'read' | 'unavailable' | 'pending';
-  /** Tokens the handler / preview / read-back were given (the confirming request's own, design 4). */
-  handlerTokens: Array<string | undefined>;
-  previewTokens: Array<string | undefined>;
+  /** The route-client session keys (ctx.turnId) the handler / preview / read-back ran under. */
+  handlerTurns: string[];
+  previewTurns: string[];
+  verifyTurns: string[];
+  /** When set, each phase records whether a route-client session was open for its turnId. */
+  sessionOpen: ((turnId: string) => boolean) | null;
+  sessionSeen: Array<[phase: string, open: boolean]>;
   verifyModes: string[];
   enableCalls: number;
   verifyCalls: number;
@@ -68,7 +72,7 @@ export function newToolState(): FakeToolState {
     draftVerify: [{ name: 'title', outcome: 'ok' }],
     world: {
       mappingStatus: 'paused', waiting: 0, jobTitle: 'Data Analyst', handlerMode: 'ok', verifyMode: 'read',
-      handlerTokens: [], previewTokens: [], verifyModes: [], enableCalls: 0, verifyCalls: 0,
+      handlerTurns: [], previewTurns: [], verifyTurns: [], sessionOpen: null, sessionSeen: [], verifyModes: [], enableCalls: 0, verifyCalls: 0,
     },
   };
 }
@@ -240,7 +244,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
 /**
  * The TEST-ONLY live tool of S4 (never registered in production): puts the world's one mapping live.
  * Preview reads the waiting count (its material fact), the handler flips the mapping (counting every
- * call, recording the token it was given), the read-back reads the mapping again.
+ * call, recording the session key it ran under), the read-back reads the mapping again.
  */
 export function enableMappingTool(state: FakeToolState): HikuToolDefinition {
   const w = state.world;
@@ -256,13 +260,15 @@ export function enableMappingTool(state: FakeToolState): HikuToolDefinition {
     confirmLabel: 'Go live',
     preview: async (args: { mapping_id: string }, ctx) => {
       state.livePreviewCalls += 1;
-      w.previewTokens.push(ctx.token);
+      w.previewTurns.push(ctx.turnId);
+      if (w.sessionOpen) w.sessionSeen.push(['preview', w.sessionOpen(ctx.turnId)]);
       return { preview: { mapping_id: args.mapping_id, job: w.jobTitle, would_admit: w.waiting, status_now: w.mappingStatus }, material: { would_admit: w.waiting } };
     },
     handler: async (_args, ctx) => {
       state.liveHandlerCalls += 1;
       w.enableCalls += 1;
-      w.handlerTokens.push(ctx.token);
+      w.handlerTurns.push(ctx.turnId);
+      if (w.sessionOpen) w.sessionSeen.push(['handler', w.sessionOpen(ctx.turnId)]);
       switch (w.handlerMode) {
         case 'throw':
           throw new Error('route down');
@@ -282,8 +288,10 @@ export function enableMappingTool(state: FakeToolState): HikuToolDefinition {
     verify: {
       name: 'the mapping read-back',
       reads: 1,
-      run: async ({ mode }) => {
+      run: async ({ mode, ctx }) => {
         w.verifyCalls += 1;
+        w.verifyTurns.push(ctx.turnId);
+        if (w.sessionOpen) w.sessionSeen.push(['verify', w.sessionOpen(ctx.turnId)]);
         w.verifyModes.push(mode);
         if (w.verifyMode === 'unavailable') return [{ name: 'the mapping read-back', outcome: 'unavailable' }];
         if (w.mappingStatus !== 'enabled') return [{ name: 'status', outcome: 'different', field: 'the mapping status' }];

@@ -169,6 +169,7 @@ async function exerciseEveryMethod(store: HikuStore): Promise<void> {
   await store.decidePendingAction({ actionId: 'pa', userId: 'u', decision: 'confirm', decidedBy: 'button', previewHash: 'b'.repeat(64) });
   await store.getPendingAction('pa');
   await store.getOpenPendingAction('c');
+  await store.pendingActionsByIds(['pa', 'pa']);
   await store.finishPendingAction({ id: 'pa', state: 'executed', result: { status: 'executed' } });
   await store.listConfirmedWithoutResult('c');
   await store.finishPendingToolCall({ id: 'tc', state: 'ok', httpStatus: 200, resultSummary: { status: 'executed' }, verification: { status: 'verified', checks: [] } });

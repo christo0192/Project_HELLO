@@ -288,6 +288,8 @@ export interface HikuStore extends HikuToolRecorder {
   decidePendingAction(input: HikuDecideInput): Promise<HikuDecideStatus>;
   /** One pending action (any state) with the tool call that proposed it. */
   getPendingAction(id: string): Promise<{ action: HikuPendingActionRow; toolCall: HikuToolCallRow | null } | null>;
+  /** Pending actions by id (any state; unknown ids are skipped): the card states of a page of messages. */
+  pendingActionsByIds(ids: readonly string[]): Promise<HikuPendingActionRow[]>;
   /** The chat's card still `pending` (at most one), if any. */
   getOpenPendingAction(conversationId: string): Promise<HikuPendingActionRow | null>;
   /** confirmed -> executed | failed | superseded with its result; false when it was not `confirmed`. */
@@ -816,6 +818,17 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
       const call = await client.from('hiku_tool_calls').select(TOOL_CALL_COLUMNS).eq('id', action.toolCallId).maybeSingle();
       if (call.error) throw new HikuStoreError('hiku_store_pending_read');
       return { action, toolCall: call.data ? toToolCall(call.data as Row) : null };
+    },
+
+    async pendingActionsByIds(ids) {
+      const out: HikuPendingActionRow[] = [];
+      // Batched (lib/id-batches.ts, scale guard).
+      for (const chunk of chunkIds([...new Set(ids)])) {
+        const { data, error } = await client.from('hiku_pending_actions').select(PENDING_COLUMNS).in('id', chunk);
+        if (error) throw new HikuStoreError('hiku_store_pending_read');
+        out.push(...((data ?? []) as Row[]).map(toPendingAction));
+      }
+      return out;
     },
 
     async getOpenPendingAction(conversationId) {

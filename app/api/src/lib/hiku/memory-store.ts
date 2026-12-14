@@ -491,6 +491,12 @@ export class MemoryHikuStore implements HikuStore {
     return { action: JSON.parse(JSON.stringify(p)), toolCall: call ? { ...call } : null };
   }
 
+  async pendingActionsByIds(ids: readonly string[]): Promise<HikuPendingActionRow[]> {
+    this.maybeFail('pending_read');
+    const wanted = new Set(ids);
+    return this.pendingActions.filter((a) => wanted.has(a.id)).map((a) => JSON.parse(JSON.stringify(a)));
+  }
+
   async getOpenPendingAction(conversationId: string): Promise<HikuPendingActionRow | null> {
     this.maybeFail('pending_read');
     const p = this.pendingActions.find((a) => a.conversationId === conversationId && a.state === 'pending');

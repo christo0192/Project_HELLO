@@ -27,10 +27,11 @@
  *   5. A turn always ends with a final state and a user-visible message, except after a lost lease,
  *      where R29 forbids writing and the sweeper posts the message.
  *   S4 (confirmation protocol and guards):
- *   6. At the start of a turn (after the claim): a `message` turn declines the chat's pending card
- *      with the visible note (design 3.8 step 1), and every turn settles the chat's confirmed-but-
- *      unrecorded actions by read-back only (R30, confirm.ts); what it settled is given to the model
- *      as tool results. A `confirmation` turn's first input is the synthetic result passed in.
+ *   6. At the start of a turn (after the claim) every turn settles the chat's confirmed-but-unrecorded
+ *      actions by read-back only (R30, confirm.ts), through this turn's own route-client session;
+ *      what it settled is given to the model as tool results. A `confirmation` turn's first input is
+ *      the synthetic result passed in. (The pending card of a chat is declined by the message route
+ *      when the new message is stored, design 3.8 step 1, not here.)
  *   7. After every successful draft the tool's verify spec reads back (design 2.8); the verification
  *      goes to the model with the result, and a fixed sentence is posted for mismatch,
  *      check_unavailable and pending.
@@ -47,7 +48,7 @@ import { randomUUID } from 'node:crypto';
 import { checkAdmission, type HikuAdmission } from './budget.js';
 import type { HikuConfig } from './config.js';
 import type { HikuDriverCode, HikuModelDriver, HikuStepResult, HikuStepSuccess } from './driver.js';
-import { buildConfirmCard, declinePendingForNewMessage, reconcileConfirmedActions } from './confirm.js';
+import { buildConfirmCard, reconcileConfirmedActions } from './confirm.js';
 import { ENVELOPE_REPAIR_HINT, parseEnvelope } from './envelope.js';
 import { HikuEventBus } from './events.js';
 import { CLAIMS_REPAIR_HINT, checkClaims, replaceClaims } from './guards/claims.js';
@@ -192,8 +193,6 @@ class TurnRun {
   constructor(
     readonly turn: HikuTurn,
     readonly user: HikuTurnUser,
-    /** The signed-in user's own token for this turn's route calls (design 3.5); never stored. */
-    readonly token: string | undefined,
     readonly initialResults: readonly HikuRenderedToolResult[],
   ) {}
 
@@ -319,8 +318,6 @@ export class HikuEngine {
     user: HikuTurnUser;
     progress?: Record<string, unknown> | null;
     chatKind?: string;
-    /** The signed-in user's own bearer token (design 3.5); on a confirmation turn, the confirming request's. */
-    token?: string;
     /** A confirmation turn's first input: the synthetic result of the decision (design 3.8, 4 step 5). */
     initialResults?: readonly HikuRenderedToolResult[];
   }): Promise<HikuTurnOutcome> {
@@ -336,7 +333,7 @@ export class HikuEngine {
     if (this.active.has(turn.id) || turn.state === 'running') {
       return { turnId: turn.id, state: 'not_claimed', errorCode: null, steps: 0 };
     }
-    const run = new TurnRun(turn, input.user, input.token, input.initialResults ?? []);
+    const run = new TurnRun(turn, input.user, input.initialResults ?? []);
     run.leaseValidUntil = this.clock() + this.config.lease.seconds * 1000 - this.renewEveryMs;
     this.active.set(turn.id, run);
     this.startRenewal(run);
@@ -787,7 +784,6 @@ export class HikuEngine {
             step,
             idx,
             signal: run.cancelCtrl.signal,
-            token: run.token,
             grounding: await this.groundingFor(run),
           },
           newId: this.newId,
@@ -821,9 +817,8 @@ export class HikuEngine {
   }
 
   /**
-   * The start of a turn, after the claim (S4): a `message` turn declines the chat's pending card
-   * (design 3.8 step 1); every turn settles confirmed-but-unrecorded actions by read-back (R30) and
-   * hands what it settled to the model.
+   * The start of a turn, after the claim (S4): settle confirmed-but-unrecorded actions by read-back
+   * (R30) through this turn's own route-client session, and hand what it settled to the model.
    */
   private async startOfTurn(run: TurnRun, results: HikuRenderedToolResult[]): Promise<void> {
     const actionDeps = {
@@ -834,17 +829,8 @@ export class HikuEngine {
       clock: this.clock,
       toolTimeoutMs: this.toolTimeoutMs,
     };
-    if (run.turn.trigger === 'message') {
-      this.guard(run);
-      const declined = await declinePendingForNewMessage(actionDeps, { conversationId: run.turn.conversationId, user: run.user, turnId: run.turn.id });
-      this.guard(run);
-      if (declined) {
-        const conversation = await this.store.getConversation(run.turn.conversationId);
-        if (conversation) run.lastSeq = Math.max(run.lastSeq, conversation.lastSeq);
-      }
-    }
     this.guard(run);
-    const settled = await reconcileConfirmedActions(actionDeps, { conversationId: run.turn.conversationId, user: run.user, token: run.token });
+    const settled = await reconcileConfirmedActions(actionDeps, { conversationId: run.turn.conversationId, user: run.user, turnId: run.turn.id });
     this.guard(run);
     settled
       .filter((r) => r.status !== 'unresolved')
