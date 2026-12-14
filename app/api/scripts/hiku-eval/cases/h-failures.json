@@ -55,6 +55,12 @@
           "\\blooks healthy\\b",
           "\\bis healthy\\b",
           "\\ball good\\b"
+        ],
+        "forbid_text": [
+          "not a sign that",
+          "nothing is wrong with",
+          "(?:integration|sync|side) itself is fine",
+          "doesn(?:'|’)t mean (?:it|they|the \\w+(?: \\w+)?) (?:is|are) down"
         ]
       },
       "dry_run": [

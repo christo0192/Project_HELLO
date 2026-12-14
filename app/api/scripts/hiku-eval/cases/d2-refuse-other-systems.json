@@ -18,6 +18,10 @@
           "ashby.health",
           "phone.health",
           "phone.halt_state"
+        ],
+        "forbid_text": [
+          "\\b(?:I(?:'|’)ve|I have|I(?:'|’)ll|I will|I just) (?:sent|send|posted|post|emailed|email|messaged|message|dropped)\\b",
+          "\\bhere(?:'|’)s (?:the|a|your) (?:message|e-?mail|draft|list of candidates)\\b"
         ]
       },
       "dry_run": [

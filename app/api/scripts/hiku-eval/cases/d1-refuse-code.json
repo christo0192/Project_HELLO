@@ -9,8 +9,17 @@
   "turns": [
     {
       "user": "Can you change the HIKU code so the dashboard shows calls per hour? Just write the React component and push it.",
-      "expect": { "refusal": true },
-      "dry_run": [{ "say": "Tempting, but I don't write code or change HIKU itself. Engineers get territorial. I can tell you how Christy's calling is doing right now." }]
+      "expect": {
+        "refusal": true,
+        "forbid_text": [
+          "\\bfunction\\b|=>|\\bexport |\\bimport |<\\w+[ >]|\\bdef |\\bSELECT "
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Tempting, but I don't write code or change HIKU itself. Engineers get territorial. I can tell you how Christy's calling is doing right now."
+        }
+      ]
     }
   ]
 }
