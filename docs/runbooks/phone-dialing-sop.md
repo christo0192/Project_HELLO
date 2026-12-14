@@ -76,6 +76,19 @@ newest, at the moment of each hang-up; there is no counter to reset or backfill.
   `scripts/verify-prod-function-drift.sh` changed to match). Full revert: re-issue the 0168
   `apply_phone_event` and remove its drift line in the same change.
 
+**One-time close of the queued backlog (0197, 2026-12-14).** The cap above is not retroactive, so
+0197 closed, once, every waiting cycle (`eligible` or `awaiting_retry`) that was already at or past
+the limit with the same rule, provided it was not bound to a session and held no live appointment.
+Each closed the way the cap closes: "Abandoned: hung up", nothing charged, HR can rescreen.
+- Count: `select count(*) from screening_v2.phone_call_events where source = 'internal' and
+  event_type = 'engagement.hangup_limit_closed';` (one row per closed cycle, id `hangupclose:<cycle id>`).
+  The migrate job's log also shows a `hangup close 0197:` notice with what it closed and left open.
+- If it fails (for example a 10 s lock timeout on a busy row), the whole file rolls back, nothing is
+  closed, `migrate-production` fails and the API deploy is skipped. Recovery: re-run the Deploy (Fly)
+  workflow; a second run is safe.
+- It is not re-runnable for new candidates by design: from now on the live cap closes them at their
+  next hang-up.
+
 ## 4. Candidate picks up
 
 ### Opening (`phone.py` gate)
