@@ -259,6 +259,63 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     expect(screen.queryByText(HIKU_COPY.pendingCardNote)).toBeNull();
   });
 
+  it('200 unknown: the server sentence on the card, no buttons, and the poll settles it to executed', async () => {
+    const sentence = "I couldn't tell yet whether that went through. I'll check before doing anything else.";
+    api.hikuGetConversation.mockResolvedValue(withCard());
+    api.hikuConfirmAction.mockResolvedValue({
+      data: { action_id: 'a1', status: 'unknown', code: 'outcome_unknown', verification: null, new_action_id: null, confirmation_turn_id: 't-confirm', message: sentence },
+    });
+    let settle: (r: unknown) => void = () => {};
+    api.hikuEvents.mockImplementationOnce(() => new Promise((resolve) => (settle = resolve)));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    const card = screen.getByRole('region', { name: 'Ready to go live' });
+    expect(await within(card).findByText(sentence)).toBeInTheDocument();
+    expect(within(card).queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      settle({
+        events: [
+          { type: 'message', message: message(2, { kind: 'card', body: null, card: pendingCard({ state: 'executed' }), turn_id: 't-confirm' }) },
+          { type: 'turn_end', turn_id: 't-confirm', state: 'done' },
+        ],
+      });
+    });
+    expect(await within(card).findByText(HIKU_COPY.cardExecuted)).toBeInTheDocument();
+  });
+
+  it('500 hiku_error: the plain error line, and one read puts the card back in its server state', async () => {
+    api.hikuGetConversation.mockResolvedValue(withCard());
+    api.hikuConfirmAction.mockRejectedValue(new ApiError('500 Internal Server Error', 500, 'hiku_error'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.cardHikuError);
+    await waitFor(() => expect(api.hikuGetConversation).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: 'Go live' })).toBeInTheDocument();
+  });
+
+  it('an unresolved notice is shown as the server wrote it, with a link that takes focus to its card', async () => {
+    const words = 'I still can\'t confirm whether Go live went through. Check Ashby Live Jobs before asking me again.';
+    api.hikuGetConversation.mockResolvedValue(
+      detail({
+        messages: [
+          message(1, { kind: 'card', body: null, card: pendingCard({ state: 'unknown' }) }),
+          message(2, { kind: 'notice', body: words, card: { type: 'unresolved', pending_action_id: 'a1' } }),
+          message(3, { kind: 'notice', body: words, card: { type: 'unresolved', pending_action_id: 'gone' } }),
+        ],
+        last_seq: 3,
+      }),
+    );
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findAllByText(words)).toHaveLength(2);
+    const links = screen.getAllByRole('link', { name: HIKU_COPY.goToCard });
+    expect(links).toHaveLength(1);
+    await userEvent.click(links[0]);
+    expect(screen.getByRole('heading', { name: 'Ready to go live' })).toHaveFocus();
+    expect(screen.getByRole('region', { name: 'Ready to go live' })).toHaveTextContent(HIKU_COPY.cardUnknown);
+  });
+
   it('superseded with no confirmation turn: the chat is read once and the fresh card appears', async () => {
     api.hikuGetConversation.mockResolvedValueOnce(withCard()).mockResolvedValueOnce(
       detail({

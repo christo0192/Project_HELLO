@@ -98,6 +98,37 @@ signedOut('signed out: /ask-hiku is the 404 page, as any unknown path, not the s
 test.describe('Ask Hiku states (axe strict)', () => {
   test.beforeEach(({ app }) => enableHiku(app.db));
 
+  test('confirm: the outcome is unknown at first, then the next poll settles it to executed', async ({ app, page }, testInfo) => {
+    const sentence = "I couldn't tell yet whether that went through. I'll check before doing anything else.";
+    app.db.hiku.confirmStatus = 'unknown';
+    // The confirmation turn reports nothing for a few polls, then the card comes back settled.
+    const settled: HikuPendingCard = { ...(app.db.hiku.details[HIKU_CONVERSATION_ID].pending_action as HikuPendingCard), state: 'executed' };
+    app.db.hiku.afterDecision.push(
+      ...Array.from({ length: 3 }, () => ({ events: [{ type: 'status' as const, status: { kind: 'thinking' as const } }] })),
+      {
+        events: [
+          { type: 'message', message: { id: 'u1', seq: 15, author: 'hiku', kind: 'card', body: null, card: settled, turn_id: 'turn-confirmation', created_at: at } },
+          { type: 'turn_end', turn_id: 'turn-confirmation', state: 'done' },
+        ],
+      },
+    );
+    await openChat(app);
+    // The settle brings the card again as a new message: follow the first one.
+    const card = page.getByRole('region', { name: 'Ready to go live' }).first();
+    await card.getByRole('button', { name: 'Go live' }).click();
+    await expect(card.getByRole('status')).toHaveText(sentence);
+    await expect(card.getByRole('button')).toHaveCount(0);
+    await expect(card).toHaveAttribute('data-hiku-card-state', 'unknown');
+    await strictAxe(app, testInfo, 'ask-hiku-confirm-unknown');
+    await card.scrollIntoViewIfNeeded();
+    await shot(page, testInfo, 'ask-hiku-confirm-unknown');
+    await expect(card.getByRole('status')).toHaveText('Done.', { timeout: 15_000 });
+    await expect(card).toHaveAttribute('data-hiku-card-state', 'executed');
+    await expect(page.locator(`#${'hiku-card-'}${app.db.hiku.decided[0]?.actionId ?? ''}`)).toHaveCount(1);
+    expect(app.db.hiku.decided).toEqual([{ actionId: expect.any(String), decision: 'confirm', body: { preview_hash: 'sha256:preview-go-live' } }]);
+    app.expectHealthy();
+  });
+
   for (const name of ['ask-hiku-home', 'ask-hiku-chat']) {
     test(`route ${name}`, async ({ app }, testInfo) => {
       await openRoute(app, route(name));

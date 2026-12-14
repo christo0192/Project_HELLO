@@ -147,6 +147,8 @@ export function useHikuEvents(
         if (detail !== held) client.setQueryData(key, detail);
         if (pendingCard) cardRef.current?.();
         if (ended) {
+          // An action whose outcome is still unknown settles later: read the chat once after the turn.
+          if (detail.actions.some((a) => a.state === 'unknown')) void client.invalidateQueries({ queryKey: key, exact: true });
           void client.invalidateQueries({ queryKey: queryKeys.hikuProgress(prefix, conversationId), exact: true });
           void client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
         }
@@ -293,9 +295,10 @@ export type ActionOutcome =
       /**
        * expired: 410. stale: 409 already decided or hash mismatch (the chat is read again).
        * audit_unavailable: 503, nothing done, the card stays. unreachable: no answer (the chat is read
-       * again to show the truth). failed: anything else.
+       * again to show the truth). hiku_error: 500, nothing was executed (the chat is read again).
+       * failed: anything else.
        */
-      error: 'expired' | 'stale' | 'audit_unavailable' | 'unreachable' | 'failed';
+      error: 'expired' | 'stale' | 'audit_unavailable' | 'unreachable' | 'hiku_error' | 'failed';
       message: string | null;
     };
 
@@ -326,11 +329,14 @@ export function useHikuAction(conversationId: string | null, cache: AppQueryClie
   const settle = useCallback(
     async (
       target: ActionTarget,
-      call: () => Promise<{ data: { status: HikuActionState; confirmation_turn_id: string | null } }>,
+      call: () => Promise<{ data: { status: HikuActionState; confirmation_turn_id: string | null; message?: string | null } }>,
     ): Promise<ActionOutcome> => {
       try {
         const { data } = await call();
-        writeAction({ id: target.id, state: data.status, expires_at: target.expires_at, decided_by: 'button' });
+        // `unknown` (confirm slice): neither a success nor a failure; the card shows the server's sentence
+        // and the poll (or one read) brings the settled state later.
+        const message = data.status === 'unknown' && typeof data.message === 'string' && data.message.trim() ? data.message.trim() : null;
+        writeAction({ id: target.id, state: data.status, expires_at: target.expires_at, decided_by: 'button', message });
         if (data.status === 'executed') invalidateAfterAction(cache.client, prefix, target.tool);
         if (conversationId) {
           void cache.client.invalidateQueries({ queryKey: queryKeys.hikuProgress(prefix, conversationId), exact: true });
@@ -350,6 +356,11 @@ export function useHikuAction(conversationId: string | null, cache: AppQueryClie
         if (apiError?.status === 409) {
           reread();
           return { ok: false, error: 'stale', message: words };
+        }
+        if (apiError?.status === 500 && apiError.code === 'hiku_error') {
+          // Nothing was executed; one read puts the card back in its server state.
+          reread();
+          return { ok: false, error: 'hiku_error', message: null };
         }
         if (apiError?.status === 503 && apiError.code === 'audit_unavailable') {
           return { ok: false, error: 'audit_unavailable', message: words };

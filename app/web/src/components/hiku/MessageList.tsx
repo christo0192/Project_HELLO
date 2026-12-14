@@ -20,7 +20,7 @@ import { cx } from '../design/cx';
 import { HIKU_COPY } from '../../lib/hiku/copy';
 import { actionFor, messageKey } from '../../lib/hiku/cache';
 import type { HikuCachedDetail, HikuCachedMessage } from '../../lib/hiku/cache';
-import { parseCard, type ConfirmCardData } from '../../lib/hiku/cards';
+import { confirmCardAnchor, parseCard, type ConfirmCardData } from '../../lib/hiku/cards';
 import type { ActionOutcome } from '../../lib/hiku/queries';
 import { HikuAvatar } from './Avatars';
 import { HikuText } from './HikuText';
@@ -59,6 +59,49 @@ function Neutral({ body }: { body: string | null }) {
   );
 }
 
+/** The id of the first message that carries the confirmation card of this action (the link target). */
+function firstCardMessageId(detail: HikuCachedDetail, actionId: string): string | null {
+  for (const m of detail.messages) {
+    if (m.kind !== 'card') continue;
+    const parsed = parseCard(m.card);
+    if (parsed?.kind === 'confirm' && parsed.card.id === actionId) return m.id;
+  }
+  return null;
+}
+
+/**
+ * The server's notice that a confirmed action is still unresolved, as it wrote it, with a link to the card
+ * it is about when that card is in the loaded conversation (no new request).
+ */
+function UnresolvedNotice({ body, actionId, detail }: { body: string | null; actionId: string; detail: HikuCachedDetail }) {
+  const present = firstCardMessageId(detail, actionId) !== null;
+  const anchor = confirmCardAnchor(actionId);
+  return (
+    <InlineNotice
+      tone="warning"
+      role="none"
+      action={
+        present ? (
+          <a
+            href={`#${anchor}`}
+            onClick={(event) => {
+              event.preventDefault();
+              const target = document.getElementById(anchor);
+              target?.scrollIntoView?.({ block: 'center' });
+              target?.querySelector<HTMLElement>('h3')?.focus();
+            }}
+            className="text-label font-medium text-ink underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+          >
+            {HIKU_COPY.goToCard}
+          </a>
+        ) : undefined
+      }
+    >
+      {body?.trim() || HIKU_COPY.unknownCard}
+    </InlineNotice>
+  );
+}
+
 function CardView({ message, props }: { message: HikuCachedMessage; props: MessageListProps }) {
   const parsed = useMemo(() => parseCard(message.card), [message.card]);
   if (!parsed) return <Neutral body={message.body} />;
@@ -72,6 +115,7 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
           onDecline={() => props.onDecline(parsed.card)}
           onExpired={props.onCardExpired}
           focusOnMount={props.focusActionId === parsed.card.id}
+          anchor={firstCardMessageId(props.detail, parsed.card.id) === message.id}
         />
       );
     case 'agent_draft':
@@ -82,6 +126,8 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
       return <ReportCard card={parsed.card} />;
     case 'digest':
       return <DigestCard card={parsed.card} />;
+    case 'unresolved':
+      return <UnresolvedNotice body={message.body} actionId={parsed.card.pending_action_id} detail={props.detail} />;
     case 'verify':
       return (
         <InlineNotice tone={VERIFY_TONE[parsed.card.status] ?? 'neutral'} role="none">

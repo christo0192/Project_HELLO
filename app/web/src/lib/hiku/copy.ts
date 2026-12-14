@@ -99,6 +99,12 @@ export const HIKU_COPY = Object.freeze({
   cardUnreachable: "I couldn't reach the server, so I don't know if that went through. Checking…",
   /** NEW: a confirm or decline that failed for another reason (pressing again is safe: single use). */
   cardRequestFailed: 'That did not go through. Try again.',
+  /** NEW: a confirmed action whose outcome nobody can tell yet, when the server sent no sentence. */
+  cardUnknown: "Hiku couldn't confirm whether this went through yet.",
+  /** NEW: 500 hiku_error on confirm or decline (nothing was executed). */
+  cardHikuError: "Something failed on Hiku's side, so nothing was done. Try again.",
+  /** NEW: the link on an "unresolved" notice to the card it is about. */
+  goToCard: 'Show the card',
   /** NEW: a card whose preview has nothing to show. */
   cardNoDetails: 'Check the details in the progress panel',
   /** NEW: the CSV download failed. */

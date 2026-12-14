@@ -62,7 +62,7 @@ export interface HikuFixtureState {
   /** After a confirm or decline, the confirmation turn's events (its id is then returned). */
   afterDecision: HikuEventsResponse[];
   /** Answer the next confirm with this status (default executed). */
-  confirmStatus?: 'executed' | 'failed' | 'superseded';
+  confirmStatus?: 'executed' | 'failed' | 'superseded' | 'unknown';
   /** Chats archived by the page, in order. */
   archived: string[];
 }
@@ -303,7 +303,19 @@ function decide(db: Dataset, actionId: string, decision: 'confirm' | 'decline', 
     db.hiku.events.push(...db.hiku.afterDecision.splice(0));
   }
   if (decision === 'decline') return ok({ data: { action_id: actionId, status: 'declined', confirmation_turn_id: confirmationTurnId } });
-  return ok({ data: { action_id: actionId, status, code: null, verification: null, new_action_id: null, confirmation_turn_id: confirmationTurnId } });
+  // The confirm slice's `unknown`: the outcome cannot be told yet; the server's fixed sentence comes with it.
+  const unknown = status === 'unknown';
+  return ok({
+    data: {
+      action_id: actionId,
+      status,
+      code: unknown ? 'outcome_unknown' : null,
+      verification: null,
+      new_action_id: null,
+      confirmation_turn_id: confirmationTurnId,
+      message: unknown ? "I couldn't tell yet whether that went through. I'll check before doing anything else." : null,
+    },
+  });
 }
 
 /** Rows for the router (api-router.ts), one per endpoint of design 8.4. */
@@ -345,8 +357,10 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
             detail.last_seq = Math.max(detail.last_seq, event.message.seq);
             const c = event.message.card as HikuPendingCard | null;
             if (c && 'preview_hash' in c) {
-              db.hiku.actionStates[c.id] = { id: c.id, state: 'pending', expires_at: c.expires_at };
-              detail.pending_action = { ...c };
+              const state = c.state ?? 'pending';
+              db.hiku.actionStates[c.id] = { id: c.id, state, expires_at: c.expires_at };
+              if (state === 'pending') detail.pending_action = { ...c };
+              else if (detail.pending_action?.id === c.id) detail.pending_action = null;
             }
           }
           if (event.type === 'turn_end' && detail.turn) detail.turn = { ...detail.turn, id: event.turn_id, state: event.state, status: null };

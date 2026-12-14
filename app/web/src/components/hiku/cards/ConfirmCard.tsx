@@ -10,6 +10,10 @@
  *     read of the chat shows the truth.
  *   - The server's state decides. A pending card keeps its buttons even when the local countdown reaches
  *     zero (the page then reads the chat once); a click after the real expiry gets the server's 410.
+ *   - `unknown` (the confirm slice: confirmed, no result yet, older than the tool's timeout) is neither a
+ *     success nor a failure: a warning look with an icon and words (never colour alone), the server's
+ *     sentence when it sent one, and no button (the server refuses a second attempt until the first
+ *     settles). A later settle replaces it. `confirmed` (still running) keeps its in-progress line.
  *   - A region named by its heading. The heading takes focus when the card arrives (`focusOnMount`) and
  *     again when its state leaves pending; the state line is a status.
  */
@@ -18,7 +22,7 @@ import { Button, InlineNotice } from '../../design';
 import { cx } from '../../design/cx';
 import { HIKU_COPY } from '../../../lib/hiku/copy';
 import { mmss } from '../../../lib/hiku/format';
-import type { ConfirmCardData } from '../../../lib/hiku/cards';
+import { confirmCardAnchor, type ConfirmCardData } from '../../../lib/hiku/cards';
 import type { ActionOutcome } from '../../../lib/hiku/queries';
 import type { HikuActionInfo, HikuActionState, HikuFact } from '../../../lib/hiku/types';
 
@@ -33,6 +37,8 @@ export interface ConfirmCardProps {
   /** The countdown reached zero while pending: the page reads the chat once. */
   onExpired: () => void;
   focusOnMount?: boolean;
+  /** Carry the card's anchor id (only the first card of an action does, so ids stay unique). */
+  anchor?: boolean;
   /** Injected clock for tests. */
   now?: () => number;
 }
@@ -51,11 +57,24 @@ function stateLine(state: ShownState, action: HikuActionInfo | null): string | n
       return HIKU_COPY.cardExpired;
     case 'superseded':
       return HIKU_COPY.cardSuperseded;
+    case 'unknown':
+      return action?.message?.trim() || HIKU_COPY.cardUnknown;
     case 'failed':
       return HIKU_COPY.cardFailed;
     default:
       return null;
   }
+}
+
+/** A clock with a question: "not known yet" (decorative; the words say it). */
+function UnknownIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
 }
 
 function Facts({ facts }: { facts: HikuFact[] }) {
@@ -72,7 +91,7 @@ function Facts({ facts }: { facts: HikuFact[] }) {
   );
 }
 
-export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, focusOnMount = false, now = Date.now }: ConfirmCardProps) {
+export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, focusOnMount = false, anchor = true, now = Date.now }: ConfirmCardProps) {
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const [busy, setBusy] = useState<'confirm' | 'decline' | null>(null);
@@ -121,20 +140,29 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
     if (outcome.ok) return;
     if (outcome.error === 'unreachable') setProblem({ text: HIKU_COPY.cardUnreachable, tone: 'warning' });
     else if (outcome.error === 'audit_unavailable') setProblem({ text: outcome.message ?? HIKU_COPY.cardRequestFailed, tone: 'warning' });
+    else if (outcome.error === 'hiku_error') setProblem({ text: HIKU_COPY.cardHikuError, tone: 'danger' });
     else if (outcome.error === 'failed') setProblem({ text: HIKU_COPY.cardRequestFailed, tone: 'danger' });
   };
 
   const { title, facts, lines } = card.preview;
   const line = stateLine(state, action);
+  const unknown = state === 'unknown';
 
   return (
     <section
       role="region"
+      id={anchor ? confirmCardAnchor(card.id) : undefined}
       aria-labelledby={headingId}
       data-hiku-card="confirm"
-      className={cx('overflow-hidden rounded-card border', pending ? 'border-info/60' : 'border-line-strong')}
+      data-hiku-card-state={state}
+      className={cx('overflow-hidden rounded-card border', pending ? 'border-info/60' : unknown ? 'border-warning' : 'border-line-strong')}
     >
-      <header className={cx('border-b px-4 py-3', pending ? 'border-info/30 bg-info/[0.08]' : 'border-line bg-surface-secondary')}>
+      <header
+        className={cx(
+          'border-b px-4 py-3',
+          pending ? 'border-info/30 bg-info/[0.08]' : unknown ? 'border-warning bg-warning-soft' : 'border-line bg-surface-secondary',
+        )}
+      >
         <h3 id={headingId} ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink">
           {title ?? card.label}
         </h3>
@@ -162,7 +190,12 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
           </div>
         )}
         {/* Mounted while pending too (empty), so the new state is announced when it arrives. */}
-        <p role="status" className={pending ? 'sr-only' : 'text-label text-ink-secondary'} data-hiku-card-state={state}>
+        <p
+          role="status"
+          className={pending ? 'sr-only' : cx('text-label', unknown ? 'flex items-start gap-2 font-medium text-ink' : 'text-ink-secondary')}
+          data-hiku-card-line={state}
+        >
+          {unknown && <UnknownIcon />}
           {pending ? '' : line}
         </p>
         {problem && (
