@@ -8998,6 +8998,11 @@ begin
                                                    -- directly above, declared
                                                    -- and granted identically.
                                                    'phone_max_daily_dials',
+                                                   -- 0195. The pre-consent hang-up
+                                                   -- cap: the same kind of pure
+                                                   -- constant, declared and
+                                                   -- granted identically.
+                                                   'phone_max_pre_consent_hangups',
                                                    'phone_event_metadata_sanitized',
                                                    'phone_next_window_open',
                                                    -- 0045. A pure constant of the
