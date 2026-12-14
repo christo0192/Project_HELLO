@@ -130,6 +130,12 @@ describe('the Supabase setup store', () => {
     expect(await store.mappingStatuses(ROLE_A)).toEqual(['paused', 'enabled']);
     const count = ops.find((o) => o.table === 'candidate_screening_questions')!;
     expect(count).toMatchObject({ kind: 'count', filters: [['eq', 'role_id', ROLE_A]] });
+    // The table's key is engagement_id (migration 0103): a count on a column it does not have would fail
+    // on the real database and refuse every question change.
+    expect(count.columns).toEqual(['engagement_id']);
+    const questionsTable = readFileSync(new URL('./0103_candidate_screening_questions.sql', HIKU_MIGRATION_URL), 'utf8');
+    expect(questionsTable).toMatch(/engagement_id\s+uuid primary key/);
+    expect(questionsTable).toMatch(/role_id\s+uuid references screening_v2\.roles/);
     const live = ops.find((o) => o.table === 'ashby_job_mappings')!;
     expect(live.columns).toEqual(['status']);
     expect(live.filters).toEqual(expect.arrayContaining([['eq', 'role_id', ROLE_A], ['is', 'archived_at', null]]));

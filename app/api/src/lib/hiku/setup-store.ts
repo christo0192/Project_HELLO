@@ -179,7 +179,8 @@ export function createSupabaseHikuSetupStore(client: SupabaseClient): HikuSetupS
       if (!UUID_RE.test(roleId)) throw new HikuStoreError('hiku_store_candidate_questions');
       const { count, error } = await client
         .from('candidate_screening_questions')
-        .select('id', { count: 'exact', head: true })
+        // The table's key is engagement_id (0103): it has no id column.
+        .select('engagement_id', { count: 'exact', head: true })
         .eq('role_id', roleId.toLowerCase());
       if (error || typeof count !== 'number') throw new HikuStoreError('hiku_store_candidate_questions');
       return count;
