@@ -1,0 +1,283 @@
+/**
+ * Ask Hiku: the loopback route client (design 2.1 and 3.5, rulings R23 and R37).
+ *
+ * Every tool reaches HIKU through the SAME route a person would use, over loopback, with the
+ * signed-in user's own bearer token, so the route's own sign-in check, role, ownership,
+ * validation, rate limit and audit apply unchanged. What this file adds:
+ *
+ *  - A closed list of routes. A call names a method and a FIXED path template from the list
+ *    (`/api/roles/:id`); each `:param` must be given and must be a UUID or an opaque Ashby id
+ *    (`OPAQUE_ID_RE` of routes/ashby-mission-control.ts) before it is substituted. No path is
+ *    ever built from model text, and no other route can be called.
+ *  - The token is held in memory for the turn only (`openTurn` when the turn starts on this
+ *    machine, `closeTurn` when it ends). It is never stored, logged, put in an error, or sent to
+ *    the brain; a call for a turn with no open session is refused without a request.
+ *  - `X-Correlation-Id: hiku-<tool_call_id>` and `X-Forwarded-For: <the originating request's
+ *    req.ip>`. Production trusts the loopback hop (`TRUSTED_PROXY="loopback"`), so the global
+ *    per-IP limiter and every IP-keyed bucket count the user's own address, not 127.0.0.1.
+ *  - Limits: at most `HIKU_MAX_LOOPBACK_PER_TURN` requests per turn (R37; the request past it is
+ *    refused as `loopback_limit` and never sent), and the per-user loopback limiter of design 3.5
+ *    (30 per rolling 60 s; refused as `rate_limited`). A 429 from any route answers
+ *    `rate_limited` with its Retry-After, is never retried, and blocks every further loopback call
+ *    of the turn.
+ *  - Transport: `redirect: 'error'`, a per-request timeout, a response size cap; anything that is
+ *    not a JSON answer is `bad_response`. Failure codes are stable snake_case words, never the
+ *    route's error text.
+ *
+ * A request already sent is not cancelled by the turn's cancel (design 3.8): its answer is read and
+ * recorded.
+ */
+
+import { isIP } from 'node:net';
+import type { HikuHandlerResult, HikuToolContext } from './tools/registry.js';
+import { HikuLoopbackLimiter } from './loopback-limiter.js';
+
+export type HikuRouteMethod = 'GET' | 'POST' | 'PUT';
+export type HikuRouteParamKind = 'uuid' | 'opaque';
+
+export interface HikuRouteSpec {
+  readonly method: HikuRouteMethod;
+  readonly template: string;
+  readonly params: Readonly<Record<string, HikuRouteParamKind>>;
+}
+
+export const UUID_PARAM_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The opaque Ashby id pattern of routes/ashby-mission-control.ts (`OPAQUE_ID_RE`). */
+export const OPAQUE_PARAM_RE = /^[A-Za-z0-9_.:-]{1,256}$/;
+
+/** The routes the read tools of this slice may call. Writes arrive with their slices. */
+export const HIKU_READ_ROUTES = Object.freeze({
+  rolesList: { method: 'GET', template: '/api/roles', params: {} },
+  roleGet: { method: 'GET', template: '/api/roles/:id', params: { id: 'uuid' } },
+  roleQuestionParts: { method: 'GET', template: '/api/roles/:id/question-parts', params: { id: 'uuid' } },
+  scorecardMetrics: { method: 'GET', template: '/api/scorecards/metrics', params: {} },
+  roleScorecard: { method: 'GET', template: '/api/scorecards/roles/:roleId/scorecard', params: { roleId: 'uuid' } },
+  phoneHealth: { method: 'GET', template: '/api/phone/health', params: {} },
+  phoneHaltState: { method: 'GET', template: '/api/phone/halt-state', params: {} },
+  ashbyHealth: { method: 'GET', template: '/api/integrations/ashby/mission-control/health', params: {} },
+  ashbyMappings: { method: 'GET', template: '/api/integrations/ashby/mission-control/mappings', params: {} },
+} as const satisfies Record<string, HikuRouteSpec>);
+
+/** Largest route answer read (an admin's full agent list carries every JD; 100,000 chars each at most). */
+export const HIKU_LOOPBACK_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+/** Largest request body sent (the biggest route body, an agent with a 100,000-char JD, fits). */
+export const HIKU_LOOPBACK_MAX_BODY_BYTES = 512 * 1024;
+export const HIKU_LOOPBACK_TIMEOUT_MS = 15_000;
+
+export interface HikuTurnSession {
+  /** The signed-in user's bearer token (never stored, logged or sent to the brain). */
+  token: string;
+  userId: string;
+  /** The originating request's `req.ip`; forwarded only when it is a plain IP address. */
+  clientIp: string | null;
+}
+
+export interface HikuRouteClientOptions {
+  /** The API's own port (`PORT`); a function so a test server's port can be read after listen. */
+  port: number | (() => number);
+  maxPerTurn: number;
+  limiter?: HikuLoopbackLimiter;
+  routes?: readonly HikuRouteSpec[];
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  fetchImpl?: typeof fetch;
+}
+
+interface Session extends HikuTurnSession {
+  count: number;
+  blocked: boolean;
+}
+
+function failed(code: string, httpStatus?: number): HikuHandlerResult {
+  return httpStatus === undefined ? { status: 'failed', code } : { status: 'failed', code, httpStatus };
+}
+
+function statusCode(status: number): string {
+  if (status === 400 || status === 422) return 'bad_request';
+  if (status === 401) return 'unauthorized';
+  if (status === 403) return 'forbidden';
+  if (status === 404) return 'not_found';
+  if (status === 409) return 'conflict';
+  if (status === 503) return 'unavailable';
+  return 'route_error';
+}
+
+function retryAfterSeconds(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const n = Number(header.trim());
+  if (Number.isFinite(n) && n >= 0) return Math.min(3_600, Math.ceil(n));
+  const at = Date.parse(header);
+  return Number.isFinite(at) ? Math.max(0, Math.min(3_600, Math.ceil((at - Date.now()) / 1000))) : undefined;
+}
+
+async function readCapped(response: Response, maxBytes: number): Promise<string | null> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
+const TEMPLATE_PARAM_RE = /:([A-Za-z][A-Za-z0-9]*)/g;
+
+export class HikuRouteClient {
+  readonly #sessions = new Map<string, Session>();
+  readonly #routes: ReadonlyMap<string, HikuRouteSpec>;
+  readonly #port: () => number;
+  readonly #maxPerTurn: number;
+  readonly #limiter: HikuLoopbackLimiter;
+  readonly #timeoutMs: number;
+  readonly #maxResponseBytes: number;
+  readonly #fetch: typeof fetch;
+
+  constructor(options: HikuRouteClientOptions) {
+    const routes = new Map<string, HikuRouteSpec>();
+    for (const spec of options.routes ?? Object.values(HIKU_READ_ROUTES)) {
+      const declared = [...spec.template.matchAll(TEMPLATE_PARAM_RE)].map((m) => m[1]).sort();
+      if (!spec.template.startsWith('/api/') || /[?#@\s]|\/\.\.?(\/|$)/.test(spec.template)
+        || declared.join(',') !== Object.keys(spec.params).sort().join(',')) {
+        throw new Error(`hiku_route_spec_invalid:${spec.method} ${spec.template}`);
+      }
+      routes.set(`${spec.method} ${spec.template}`, Object.freeze({ ...spec, params: Object.freeze({ ...spec.params }) }));
+    }
+    this.#routes = routes;
+    const port = options.port;
+    this.#port = typeof port === 'function' ? port : () => port;
+    this.#maxPerTurn = options.maxPerTurn;
+    this.#limiter = options.limiter ?? new HikuLoopbackLimiter();
+    this.#timeoutMs = options.timeoutMs ?? HIKU_LOOPBACK_TIMEOUT_MS;
+    this.#maxResponseBytes = options.maxResponseBytes ?? HIKU_LOOPBACK_MAX_RESPONSE_BYTES;
+    this.#fetch = options.fetchImpl ?? fetch;
+  }
+
+  /** Hold the user's token for one turn on this machine. */
+  openTurn(turnId: string, session: HikuTurnSession): void {
+    const clientIp = typeof session.clientIp === 'string' && isIP(session.clientIp.replace(/^::ffff:/, '')) !== 0
+      ? session.clientIp.replace(/^::ffff:/, '')
+      : null;
+    this.#sessions.set(turnId, { token: session.token, userId: session.userId, clientIp, count: 0, blocked: false });
+  }
+
+  /** Forget the token (the turn ended on this machine). */
+  closeTurn(turnId: string): void {
+    this.#sessions.delete(turnId);
+  }
+
+  hasSession(turnId: string): boolean {
+    return this.#sessions.has(turnId);
+  }
+
+  /** Loopback requests sent (or refused at the per-turn cap) for a turn so far. */
+  loopbackCount(turnId: string): number {
+    return this.#sessions.get(turnId)?.count ?? 0;
+  }
+
+  /** Never serialise a held token. */
+  toJSON(): Record<string, unknown> {
+    return { routes: this.#routes.size, open_turns: this.#sessions.size };
+  }
+
+  /**
+   * Call one listed route as the turn's user. `params` fill the template's `:name` parts and must
+   * be exactly the template's parameters, each a UUID or an opaque id as the route list says.
+   */
+  async call(
+    method: HikuRouteMethod,
+    pathTemplate: string,
+    params: Readonly<Record<string, string>>,
+    body: unknown,
+    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId'>,
+  ): Promise<HikuHandlerResult> {
+    const spec = this.#routes.get(`${method} ${pathTemplate}`);
+    if (!spec) return failed('route_not_allowed');
+    const given = Object.keys(params ?? {});
+    const wanted = Object.keys(spec.params);
+    if (given.length !== wanted.length || !wanted.every((name) => Object.prototype.hasOwnProperty.call(params, name))) {
+      return failed('invalid_route_param');
+    }
+    for (const name of wanted) {
+      const value = params[name];
+      const re = spec.params[name] === 'uuid' ? UUID_PARAM_RE : OPAQUE_PARAM_RE;
+      if (typeof value !== 'string' || !re.test(value)) return failed('invalid_route_param');
+    }
+    const path = spec.template.replace(TEMPLATE_PARAM_RE, (_m, name: string) => encodeURIComponent(params[name]));
+
+    let payload: string | undefined;
+    if (body !== undefined && body !== null) {
+      if (method === 'GET') return failed('invalid_route_body');
+      try {
+        payload = JSON.stringify(body);
+      } catch {
+        return failed('invalid_route_body');
+      }
+      if (Buffer.byteLength(payload, 'utf8') > HIKU_LOOPBACK_MAX_BODY_BYTES) return failed('request_body_too_large');
+    }
+
+    const session = this.#sessions.get(ctx.turnId);
+    if (!session || session.userId !== ctx.userId) return failed('no_session');
+    if (session.blocked) return { status: 'rate_limited' };
+    session.count += 1;
+    if (session.count > this.#maxPerTurn) return failed('loopback_limit');
+    const take = this.#limiter.take(session.userId);
+    if (!take.ok) return { status: 'rate_limited', retryAfterS: take.retryAfterS };
+
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      authorization: `Bearer ${session.token}`,
+      'x-correlation-id': `hiku-${String(ctx.callId).replace(/[^A-Za-z0-9-]/g, '').slice(0, 64)}`,
+    };
+    if (session.clientIp) headers['x-forwarded-for'] = session.clientIp;
+    if (payload !== undefined) headers['content-type'] = 'application/json';
+
+    let response: Response;
+    const timeout = AbortSignal.timeout(this.#timeoutMs);
+    try {
+      response = await this.#fetch(`http://127.0.0.1:${this.#port()}${path}`, {
+        method,
+        headers,
+        body: payload,
+        redirect: 'error',
+        signal: timeout,
+      });
+    } catch {
+      return failed(timeout.aborted ? 'timeout' : 'transport_error');
+    }
+
+    if (response.status === 429) {
+      session.blocked = true;
+      await response.body?.cancel().catch(() => undefined);
+      const retryAfterS = retryAfterSeconds(response.headers.get('retry-after'));
+      return retryAfterS === undefined ? { status: 'rate_limited' } : { status: 'rate_limited', retryAfterS };
+    }
+    let text: string | null;
+    try {
+      text = await readCapped(response, this.#maxResponseBytes);
+    } catch {
+      return failed(timeout.aborted ? 'timeout' : 'transport_error', response.status);
+    }
+    if (text === null) return failed('response_too_large', response.status);
+    if (response.status < 200 || response.status > 299) return failed(statusCode(response.status), response.status);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return failed('bad_response', response.status);
+    }
+    return { status: 'ok', raw, httpStatus: response.status };
+  }
+}
