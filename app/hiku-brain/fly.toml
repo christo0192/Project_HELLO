@@ -1,0 +1,46 @@
+# Ask Hiku brain (M047 S1): runs one tool-less `claude -p` step per request for the API.
+# Deployed ONLY by the separate, manual workflow .github/workflows/deploy-hiku-brain.yml (never by
+# deploy-fly.yml), and only once the owner has created the app, given it a private Flycast address
+# and set its secrets (README "One-time setup").
+#
+# Private: reachable only over Flycast (`fly ips allocate-v6 --private`) from the API. The app
+# must never get a public IP: the deploy workflow deploys with --no-public-ips and fails if the
+# app has any public address. force_https is off because Flycast traffic is plain HTTP inside the
+# private network; every request also needs the bearer HIKU_BRAIN_SECRET.
+#
+# Scale to zero: Fly's proxy starts the machine when a Flycast request arrives and stops it when
+# idle (design 3.10; keep-warm is an API-side option, off by default).
+app = "project-hello-hiku-brain"
+primary_region = "sin" # the only approved region (scripts/fly-region-policy.mjs)
+kill_signal = "SIGTERM" # the brain stops its running steps (SIGINT, SIGTERM, SIGKILL ladder) and exits
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Non-secret settings only. HIKU_BRAIN_ENABLED (the kill switch, default off),
+  # HIKU_BRAIN_SECRET, CLAUDE_CODE_OAUTH_TOKEN and HIKU_CLAUDE_TOKEN_MINTED_ON are Fly secrets.
+  HIKU_BRAIN_PORT = "8080"
+  HIKU_CHAT_MODEL = "claude-opus-5-5"
+  HIKU_CHAT_EFFORT = "medium"
+  HIKU_BRAIN_CONCURRENCY = "2"
+  HIKU_STEP_MAX_USD = "0.50"
+
+[http_service]
+  internal_port = 8080
+  force_https = false
+  auto_stop_machines = true
+  auto_start_machines = true
+  min_machines_running = 0
+  # Two steps run at once (HIKU_BRAIN_CONCURRENCY); others wait up to 30 s inside the brain, then
+  # get `busy`. The proxy limits only keep a flood off the machine.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 8
+    hard_limit = 16
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 2
+  memory_mb = 4096
