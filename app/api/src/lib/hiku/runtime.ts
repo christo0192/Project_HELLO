@@ -1,0 +1,257 @@
+/**
+ * Ask Hiku: the composition root (M047 S3.2). Built ONCE per process by index.ts, in its own
+ * try/catch like every other runtime, and handed to createApp.
+ *
+ * `createHikuRuntime` reads `readHikuConfig(process.env)` and returns null unless `HIKU_ENABLED` is
+ * exactly `true`. With the default nothing is constructed: no store, no driver, no engine, no
+ * route client, no scheduler, no timer, and no complaint about missing brain settings. createApp
+ * then mounts nothing under /api/hiku, so every existing route answers exactly as before (R3).
+ *
+ * When on, it builds: the Supabase store and chat store (service-role client, schema
+ * screening_v2), the `BrainDriver` only when the brain URL and secret are both valid (otherwise a
+ * driver that refuses every step as `spawn_failed`, which costs nothing, R32, and tells the user
+ * "Something went wrong on my side. Nothing was changed."), the loopback route client and the
+ * per-user loopback limiter, the registry of read tools, the system prompt ONCE (R20: the same
+ * bytes for every user and step), one `HikuEventBus`, the engine with this machine's id, and one
+ * scheduler loop that runs `sweepHiku` every 30 s.
+ *
+ * The sweep runs on every machine that has the runtime. That is safe without a lock: every write
+ * it makes is a conditional UPDATE (a turn is interrupted, a call made unknown, a card expired only
+ * while still in the state it sweeps), so two machines sweeping at once never close a row twice and
+ * never post a second notice (the notice is posted only for the turns THIS machine's UPDATE
+ * returned).
+ */
+
+import { randomUUID } from 'node:crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { env } from '../env.js';
+import { createLogger } from '../logger.js';
+import { createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../scheduler.js';
+import { BrainDriver } from './brain-driver.js';
+import { createSupabaseHikuChatStore, type HikuChatStore } from './chat-store.js';
+import { hikuVisibleFor, type HikuStaffUser } from './access.js';
+import { readHikuConfig, type HikuConfig, type HikuEnv } from './config.js';
+import { driverFailure, type HikuModelDriver } from './driver.js';
+import { HikuEngine, type HikuTurnUser } from './engine.js';
+import { HikuEventBus } from './events.js';
+import { HIKU_TEXT } from './messages.js';
+import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from './render.js';
+import { HikuRouteClient, type HikuTurnSession } from './route-client.js';
+import { buildHikuStatus, type HikuStatusView } from './status.js';
+import { createSupabaseHikuStore, type HikuStore } from './store.js';
+import { sweepHiku } from './sweeper.js';
+import { createReadTools } from './tools/read-tools.js';
+import { HikuToolRegistry } from './tools/registry.js';
+
+// The env-contract checker (scripts/check-env-contract.mjs) scans for `process.env.<VAR>` literals;
+// config.ts reads every Hiku variable from the environment object it is given, so the names are
+// listed here once (a test holds this list equal to the names config.ts reads).
+const _contractVisibleEnvReads = [
+  process.env.HIKU_ENABLED, process.env.HIKU_PILOT_USER_IDS, process.env.HIKU_CHAT_MODEL,
+  process.env.HIKU_BRAIN_URL, process.env.HIKU_BRAIN_SECRET,
+  process.env.HIKU_BRAIN_STEP_TIMEOUT_MS, process.env.HIKU_BRAIN_HEALTH_TIMEOUT_MS,
+  process.env.HIKU_BRAIN_BREAKER_FAILURES, process.env.HIKU_BRAIN_BREAKER_COOLDOWN_MS,
+  process.env.HIKU_READS_ENABLED, process.env.HIKU_WRITES_ENABLED, process.env.HIKU_LIVE_EDITS_ENABLED,
+  process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
+  process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
+  process.env.HIKU_MAX_STEPS_PER_TURN, process.env.HIKU_MAX_TOOL_CALLS_PER_STEP, process.env.HIKU_MAX_TOOL_CALLS_PER_TURN,
+  process.env.HIKU_MAX_LIVE_PROPOSALS_PER_TURN, process.env.HIKU_MAX_LOOPBACK_PER_TURN, process.env.HIKU_TURN_WALL_CLOCK_MS,
+  process.env.HIKU_USER_DAILY_STEPS, process.env.HIKU_USER_DAILY_USD, process.env.HIKU_GLOBAL_DAILY_STEPS,
+  process.env.HIKU_GLOBAL_DAILY_USD, process.env.HIKU_STEP_MAX_USD,
+  process.env.HIKU_GLOBAL_RUNNING_TURNS, process.env.HIKU_USER_RUNNING_TURNS, process.env.HIKU_USER_QUEUED_TURNS,
+  process.env.HIKU_QUEUE_MAX, process.env.HIKU_QUEUE_MAX_WAIT_MS,
+  process.env.HIKU_TURN_LEASE_SECONDS, process.env.HIKU_TURN_LEASE_RENEW_MS, process.env.HIKU_CLAIM_RETRY_MS,
+  process.env.HIKU_ALLOWANCE_STOP_AT, process.env.HIKU_CONTEXT_MAX_MESSAGES, process.env.HIKU_CONTEXT_MAX_CHARS,
+  process.env.HIKU_PENDING_ACTION_TTL_SECONDS, process.env.HIKU_TOOL_TIMEOUT_MS, process.env.HIKU_POLL_MAX_HELD,
+  process.env.FLY_MACHINE_ID,
+];
+void _contractVisibleEnvReads;
+
+/** The sweep cadence (design 3.8: any machine, every 30 s). */
+export const HIKU_SWEEP_INTERVAL_MS = 30_000;
+
+const MACHINE_ID_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
+
+/** This process's machine id: the Fly machine id when present, else a random id per process. */
+export function hikuMachineId(env: HikuEnv): string {
+  const fly = env.FLY_MACHINE_ID?.trim();
+  if (fly && MACHINE_ID_RE.test(fly)) return fly;
+  return `local-${randomUUID()}`;
+}
+
+/** A driver for when the brain is not configured: every step fails before reaching any model. */
+export const UNCONFIGURED_DRIVER: HikuModelDriver = Object.freeze({
+  name: 'unconfigured',
+  async step() {
+    return driverFailure('spawn_failed', 'brain_not_configured');
+  },
+});
+
+export type HikuRuntimeLog = (event: string, fields?: { code?: string }) => void;
+
+export interface HikuRuntimeHandle {
+  readonly config: HikuConfig;
+  readonly store: HikuStore;
+  readonly chats: HikuChatStore;
+  readonly engine: HikuEngine;
+  readonly events: HikuEventBus;
+  readonly registry: HikuToolRegistry;
+  readonly routes: HikuRouteClient;
+  readonly systemPrompt: HikuSystemPrompt;
+  readonly machineId: string;
+  readonly scheduler: LoopSchedulerHandle;
+  readonly clock: () => number;
+  /** Held long-polls on this machine (design 3.6: capped at HIKU_POLL_MAX_HELD). */
+  readonly polls: { held: number };
+  visibleFor(user: HikuStaffUser | null | undefined): boolean;
+  status(userId: string): Promise<HikuStatusView>;
+  /**
+   * Run a queued turn on this machine, fire and forget. The token is held by the route client for
+   * the turn only. Every rejection is caught and logged; a turn that could not run is closed with
+   * the "something went wrong" message (or, if even that fails, by the sweeper).
+   */
+  startTurn(input: { turnId: string; conversationId: string; user: HikuTurnUser; session: HikuTurnSession; progress: Record<string, unknown> | null; chatKind?: string }): Promise<void>;
+  /** Run one sweep now (the scheduler's tick; also used by tests). */
+  sweepOnce(): Promise<boolean>;
+  stop(): Promise<void>;
+}
+
+export interface CreateHikuRuntimeOptions {
+  env?: HikuEnv;
+  supabase?: SupabaseClient;
+  /** Factories (test seams); production builds the Supabase stores and the brain driver. */
+  makeStore?: (config: HikuConfig) => HikuStore;
+  makeChatStore?: (config: HikuConfig) => HikuChatStore;
+  makeDriver?: (config: HikuConfig) => HikuModelDriver;
+  port?: number | (() => number);
+  fetchImpl?: typeof fetch;
+  machineId?: string;
+  clock?: () => number;
+  engineTiming?: ConstructorParameters<typeof HikuEngine>[0]['timing'];
+  scheduler?: Pick<LoopSchedulerOptions, 'setTimer' | 'clearTimer' | 'random' | 'now'>;
+  log?: HikuRuntimeLog;
+}
+
+function defaultLog(): HikuRuntimeLog {
+  const logger = createLogger('hiku');
+  return (event, fields) => {
+    logger.warn('unknown_event', { error_category: event, ...(fields?.code ? { error_type: fields.code } : {}) });
+  };
+}
+
+export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuRuntimeHandle | null {
+  const { config, problems } = readHikuConfig(options.env ?? process.env);
+  if (!config.enabled) return null;
+
+  const log = options.log ?? defaultLog();
+  // Names and bounds only, never a value (config.ts).
+  for (const problem of problems) log('hiku_config_problem', { code: problem.slice(0, 200) });
+
+  const clock = options.clock ?? (() => Date.now());
+  const needClient = (): SupabaseClient => {
+    if (!options.supabase) throw new Error('hiku_supabase_client_missing');
+    return options.supabase;
+  };
+  const store = options.makeStore ? options.makeStore(config) : createSupabaseHikuStore(needClient());
+  const chats = options.makeChatStore ? options.makeChatStore(config) : createSupabaseHikuChatStore(needClient());
+  const driver = options.makeDriver
+    ? options.makeDriver(config)
+    : config.brain.ready && config.brain.url && config.brain.secret
+      ? new BrainDriver({
+          url: config.brain.url,
+          secret: config.brain.secret,
+          stepTimeoutMs: config.brain.stepTimeoutMs,
+          healthTimeoutMs: config.brain.healthTimeoutMs,
+          breakerFailures: config.brain.breakerFailures,
+          breakerCooldownMs: config.brain.breakerCooldownMs,
+        })
+      : UNCONFIGURED_DRIVER;
+  if (!config.brain.ready) log('hiku_brain_not_configured');
+
+  const machineId = options.machineId ?? hikuMachineId(options.env ?? process.env);
+  const routes = new HikuRouteClient({
+    port: options.port ?? env.port,
+    maxPerTurn: config.limits.loopbackPerTurn,
+    fetchImpl: options.fetchImpl,
+  });
+  const registry = new HikuToolRegistry(createReadTools({
+    routes,
+    status: (ctx) => buildHikuStatus({ config, store, userId: ctx.userId, nowMs: clock() }),
+  }));
+  const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
+  const events = new HikuEventBus();
+  const engine = new HikuEngine({
+    config,
+    store,
+    driver,
+    registry,
+    systemPrompt,
+    machineId,
+    events,
+    clock: options.clock,
+    timing: options.engineTiming,
+    log: (event, fields) => {
+      if (event === 'engine_error' || event === 'lease_lost' || event === 'halted') log(`hiku_${event}`, { code: fields.code });
+    },
+  });
+
+  const sweepOnce = async (): Promise<boolean> => {
+    const result = await sweepHiku({ store, events, clock });
+    if (result.errors > 0) log('hiku_sweep_errors', { code: String(result.errors) });
+    // The sweep's cadence is a correctness bound (a lapsed queue head blocks its chat, R26), so it
+    // always reports work: the loop keeps its 30 s base instead of backing off to the idle ceiling.
+    return true;
+  };
+  const scheduler = createLoopScheduler({
+    ...(options.scheduler ?? {}),
+    metricPrefix: 'hiku',
+    loops: [{ name: 'hiku-sweeper', intervalMs: HIKU_SWEEP_INTERVAL_MS, idleCeilingMs: 60_000, tick: sweepOnce }],
+  });
+
+  async function closeAfterRejection(turnId: string, conversationId: string): Promise<void> {
+    try {
+      if (!(await store.finishTurn({ turnId, machineId, state: 'failed', errorCode: 'engine_error' }))) return;
+      try {
+        const { seq } = await store.appendMessage({ conversationId, author: 'hiku', kind: 'error', body: HIKU_TEXT.wentWrong, turnId });
+        events.emit(conversationId, { type: 'message', seq });
+      } finally {
+        events.emit(conversationId, { type: 'turn_end', turnId, state: 'failed' });
+      }
+    } catch {
+      // The store is down: the turn's lease lapses and the sweeper posts the notice.
+      log('hiku_turn_close_failed');
+    }
+  }
+
+  return {
+    config,
+    store,
+    chats,
+    engine,
+    events,
+    registry,
+    routes,
+    systemPrompt,
+    machineId,
+    scheduler,
+    clock,
+    polls: { held: 0 },
+    visibleFor: (user) => hikuVisibleFor(config, user),
+    status: (userId) => buildHikuStatus({ config, store, userId, nowMs: clock() }),
+    async startTurn(input) {
+      routes.openTurn(input.turnId, input.session);
+      try {
+        await engine.runTurn({ turnId: input.turnId, user: input.user, progress: input.progress, chatKind: input.chatKind });
+      } catch {
+        log('hiku_turn_runner_rejected');
+        await closeAfterRejection(input.turnId, input.conversationId);
+      } finally {
+        routes.closeTurn(input.turnId);
+      }
+    },
+    sweepOnce,
+    async stop() {
+      await scheduler.stop();
+    },
+  };
+}

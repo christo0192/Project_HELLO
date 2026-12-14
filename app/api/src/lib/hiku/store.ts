@@ -304,8 +304,9 @@ export const HIKU_RPC_ARGS = Object.freeze({
   hiku_budget_usage: ['p_user_id', 'p_at'],
 } as const);
 
-const TURN_COLUMNS = 'id, conversation_id, user_id, trigger, state, steps, machine_id, lease_until, cancel_requested_at, error_code, created_at, started_at, finished_at';
-const MESSAGE_COLUMNS = 'id, conversation_id, seq, author, kind, body, card, turn_id, created_at';
+/** Exported for the chat store (lib/hiku/chat-store.ts), which reads the same rows. */
+export const TURN_COLUMNS = 'id, conversation_id, user_id, trigger, state, steps, machine_id, lease_until, cancel_requested_at, error_code, created_at, started_at, finished_at';
+export const MESSAGE_COLUMNS = 'id, conversation_id, seq, author, kind, body, card, turn_id, created_at';
 const TOOL_CALL_COLUMNS = 'id, turn_id, conversation_id, user_id, step, idx, tool, class, args, args_hash, state, refusal_code, http_status, result_summary, label, started_at, finished_at';
 const RUNTIME_COLUMNS = 'halted, halted_reason, halted_at, login_state, credential_expires_at, allowance_utilization, allowance_type, allowance_resets_at, allowance_using_overage, allowance_overage_status, allowance_observed_at';
 
@@ -334,7 +335,7 @@ function obj(row: Row, key: string): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
-function toTurn(row: Row): HikuTurn {
+export function toTurn(row: Row): HikuTurn {
   return {
     id: s(row, 'id'),
     conversationId: s(row, 'conversation_id'),
@@ -352,7 +353,7 @@ function toTurn(row: Row): HikuTurn {
   };
 }
 
-function toMessage(row: Row): HikuMessage {
+export function toMessage(row: Row): HikuMessage {
   return {
     id: s(row, 'id'),
     conversationId: s(row, 'conversation_id'),

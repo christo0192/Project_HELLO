@@ -10,8 +10,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createSupabaseHikuStore, HIKU_RPC_ARGS, HikuStoreError, type HikuStore } from '../store.js';
+import { HIKU_MIGRATION_URL } from './helpers.js';
 
-const MIGRATION = readFileSync(new URL('../../../../../supabase/migrations/0196_hiku_chat_tables.sql', import.meta.url), 'utf8');
+const MIGRATION = readFileSync(HIKU_MIGRATION_URL, 'utf8');
 
 function parseTables(sql: string): Map<string, Set<string>> {
   const tables = new Map<string, Set<string>>();
