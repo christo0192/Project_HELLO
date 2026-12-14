@@ -83,8 +83,8 @@ export interface HikuTurnUser {
 }
 
 export type HikuEngineLog = (
-  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved',
-  fields: { turn_id?: string; step?: number; code?: string; state?: string; duration_ms?: number; age_ms?: number },
+  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved' | 'model_refused',
+  fields: { turn_id?: string; conversation_id?: string; step?: number; code?: string; state?: string; duration_ms?: number; age_ms?: number },
 ) => void;
 
 export interface HikuEngineDeps {
@@ -134,7 +134,7 @@ const MISMATCH_HALT_COUNT = 3;
 const FINAL_STATES = new Set(['awaiting_confirmation', 'done', 'failed', 'interrupted', 'cancelled']);
 
 /** R32: failed steps where the model may have run count at the step cap; the others cost nothing. */
-const MAY_HAVE_RUN: ReadonlySet<HikuDriverCode> = new Set(['step_budget', 'timeout', 'isolation_breach', 'model_mismatch', 'bad_output', 'overloaded', 'cancelled']);
+const MAY_HAVE_RUN: ReadonlySet<HikuDriverCode> = new Set(['step_budget', 'timeout', 'isolation_breach', 'model_mismatch', 'bad_output', 'overloaded', 'cancelled', 'model_refused']);
 
 export function failedStepCost(code: HikuDriverCode, detail: string, stepMaxUsd: number): number {
   if (code === 'cancelled' && detail === 'aborted_before_send') return 0;
@@ -1061,11 +1061,17 @@ export class HikuEngine {
     // What ran: the success, or the API-detected mismatch (a success on the wrong model).
     const ran = result.ok ? result : mismatch;
     const rl = ran ? ran.rate_limit : null;
+    // R49: the usage a refused step reports (it did reach the model).
+    const refusedUsage = !result.ok && result.code === 'model_refused' ? result.usage ?? null : null;
     let cost: number;
     let modelReported: string | null;
     if (ran) {
       cost = typeof ran.cost_usd === 'number' ? ran.cost_usd : this.config.budgets.stepMaxUsd;
       modelReported = ran.model_reported;
+    } else if (!result.ok && result.code === 'model_refused') {
+      // R49: a refused step is charged what the brain reported, else the step cap (R32).
+      cost = typeof result.cost_usd === 'number' && Number.isFinite(result.cost_usd) && result.cost_usd >= 0 ? result.cost_usd : this.config.budgets.stepMaxUsd;
+      modelReported = null;
     } else if (!result.ok) {
       cost = failedStepCost(result.code, result.detail, this.config.budgets.stepMaxUsd); // R32
       modelReported = result.code === 'model_mismatch' ? mismatchModel(result.detail) : null;
@@ -1082,10 +1088,10 @@ export class HikuEngine {
       errorCode: result.ok ? null : result.code,
       modelReported,
       costEstimateUsd: cost,
-      inputTokens: ran ? ran.usage.input_tokens : null,
-      outputTokens: ran ? ran.usage.output_tokens : null,
-      cacheReadTokens: ran ? ran.usage.cache_read_input_tokens : null,
-      cacheWriteTokens: ran ? ran.usage.cache_creation_input_tokens : null,
+      inputTokens: (ran?.usage ?? refusedUsage)?.input_tokens ?? null,
+      outputTokens: (ran?.usage ?? refusedUsage)?.output_tokens ?? null,
+      cacheReadTokens: (ran?.usage ?? refusedUsage)?.cache_read_input_tokens ?? null,
+      cacheWriteTokens: (ran?.usage ?? refusedUsage)?.cache_creation_input_tokens ?? null,
       durationMs: ran ? ran.duration_ms : Math.max(0, Math.floor(elapsedMs)),
       safetyStops: ran && typeof ran.safety_stops === 'number' ? ran.safety_stops : 0,
       allowanceUtilization: rl?.utilization ?? null,
@@ -1097,6 +1103,12 @@ export class HikuEngine {
     const t = run.totals;
     t.steps = step;
     t.costEstimateUsd += cost;
+    if (refusedUsage) {
+      t.inputTokens += refusedUsage.input_tokens;
+      t.outputTokens += refusedUsage.output_tokens;
+      t.cacheReadTokens += refusedUsage.cache_read_input_tokens;
+      t.cacheWriteTokens += refusedUsage.cache_creation_input_tokens;
+    }
     if (ran) {
       t.inputTokens += ran.usage.input_tokens;
       t.outputTokens += ran.usage.output_tokens;
@@ -1130,6 +1142,11 @@ export class HikuEngine {
 
   private async handleFailure(run: TurnRun, code: HikuDriverCode): Promise<HikuTurnOutcome> {
     switch (code) {
+      case 'model_refused':
+        // R49: the model platform refused. No repair step and no retry of any kind (either would be an
+        // attempt to get round a safeguard): the turn ends `done` with one fixed notice, no model text.
+        this.log('model_refused', { conversation_id: run.turn.conversationId, turn_id: run.turn.id, step: run.steps });
+        return this.end(run, 'done', 'model_refused', { kind: 'notice', body: HIKU_TEXT.modelRefused });
       case 'login_expired':
         this.guard(run);
         await this.store.setLoginState('expired');

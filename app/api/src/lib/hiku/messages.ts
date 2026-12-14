@@ -50,6 +50,8 @@ export const HIKU_TEXT = Object.freeze({
   pendingCardExists: 'A confirmation card is already waiting in this chat. Decide on that one first.',
   // NEW (S3.2 review): a user at HIKU_MAX_ACTIVE_CONVERSATIONS open chats tries to start another.
   tooManyConversations: 'You have a lot of open chats. Archive or reuse one before starting another.',
+  // NEW (R49, coordinator's wording, for owner approval): the model platform refused the step.
+  modelRefused: "I can't help with that one. Ask me about your agents, screenings or interviews.",
   // NEW: a turn stopped by the cancel button.
   cancelled: 'Stopped. Nothing else was done.',
   // NEW: the sweeper closed a turn whose machine stopped renewing its lease (R26, R29).

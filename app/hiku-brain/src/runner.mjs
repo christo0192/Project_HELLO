@@ -9,7 +9,7 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { CODES, codeForErrorName, codeForStatus, failure } from './errors.mjs';
+import { CODES, codeForErrorName, codeForStatus, failure, refusal } from './errors.mjs';
 
 /** Exactly the R11 argv (after the executable). `--json-schema` is deliberately absent (R11). */
 export function buildArgv(config, systemPromptPath) {
@@ -177,6 +177,9 @@ export class StreamState {
     this.rateLimit = null;
     // Evidence that a tool path existed in the run (each is an isolation breach): the first one seen.
     this.toolPath = null;
+    // R49: an assistant message with stop_reason "refusal" was seen. Only this flag is kept:
+    // stop_details (category, explanation) is never read.
+    this.refusalSeen = false;
   }
 
   noteToolPath(detail) {
@@ -206,6 +209,7 @@ export class StreamState {
       if (typeof event.error === 'string' || Number.isInteger(event.api_error_status)) {
         this.assistantErrors.push({ error: event.error, status: event.api_error_status });
       }
+      if (event.message?.stop_reason === 'refusal') this.refusalSeen = true;
       const content = event.message?.content;
       const use = Array.isArray(content) ? content.find((c) => c?.type === 'tool_use' || c?.type === 'server_tool_use') : null;
       if (use) this.noteToolPath(`${use.type}:${NAME_LIST([use.name ?? '?'])}`);
@@ -277,6 +281,12 @@ export function classify(state, run, config) {
   if (state.inits.length > 1) return failure(CODES.BAD_OUTPUT, 'more_than_one_init');
   if (state.results.length > 1) return failure(CODES.BAD_OUTPUT, 'more_than_one_result');
   const result = state.results[0];
+
+  // R49: the model platform refused the step (the final result, or the last assistant message,
+  // says stop_reason "refusal"). Its own outcome, with the reported usage and cost; never retried.
+  if (result?.stop_reason === 'refusal' || state.refusalSeen) {
+    return refusal(pickUsage(result?.usage), result?.total_cost_usd);
+  }
 
   if (!result || result.is_error !== false) {
     const found = errorCode(state, result);

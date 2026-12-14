@@ -7,6 +7,7 @@
 
 import {
   driverFailure,
+  driverRefusal,
   type HikuDriverCode,
   type HikuModelDriver,
   type HikuStepInput,
@@ -58,6 +59,11 @@ export function scriptedSuccess(text: string, overrides: Partial<HikuStepSuccess
 
 export function scriptedFailure(code: HikuDriverCode, detail = 'scripted'): HikuStepResult {
   return driverFailure(code, detail);
+}
+
+/** R49: a step the model platform refused, as the brain reports it (cost null: none reported). */
+export function scriptedRefusal(costUsd: number | null = 0.036): HikuStepResult {
+  return driverRefusal({ input_tokens: 3000, output_tokens: 120, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0, thinking_tokens: 0 }, costUsd);
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<boolean> {
