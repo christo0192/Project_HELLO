@@ -506,6 +506,10 @@ describe('POST /api/hiku/conversations/:id/attachments', () => {
     expect(notice.card).toMatchObject({ type: 'attachment', attachment_id: pdf.body.attachment.id, filename: 'Senior JD (final) v2 _ x_y.pdf' });
     expect(notice.body).not.toContain('Senior JD');
     expect(b.setup.attachments[0]).toMatchObject({ ownerId: INT_ID, conversationId: id, mime: 'application/pdf', text: JD_TEXT });
+    // C0 / C1 control characters (but tab and newline) are stripped at upload; CRLF becomes LF.
+    const controls = await upload(b.app, id, { name: 'controls.txt', type: 'text/plain', body: 'Sales\u0001\u0002 role\r\nnext\tline\u0085.' });
+    expect(controls.status).toBe(201);
+    expect(b.setup.attachments.at(-1)!.text).toBe('Sales role\nnext\tline.');
   });
 
   it('at most 3 per chat; 5 per user per hour; 100,000 characters kept', async () => {
