@@ -29,7 +29,7 @@ import { MemoryHikuStore } from '../lib/hiku/memory-store.js';
 import { createHikuRuntime, type HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { ScriptedDriver, type ScriptedOutcome } from '../lib/hiku/scripted-driver.js';
 import { HIKU_GO_LIVE_TEXT, HIKU_PAUSE_REASONS } from '../lib/hiku/go-live-messages.js';
-import { HIKU_GUARD_TEXT } from '../lib/hiku/messages.js';
+import { HIKU_GUARD_TEXT, HIKU_TEXT } from '../lib/hiku/messages.js';
 import { resetReconcileBackoff } from '../lib/hiku/confirm.js';
 
 vi.mock('../lib/supabase.js', () => {
@@ -651,6 +651,18 @@ describe('ashby.enable_mapping: unknown outcomes (R45)', () => {
     expect(fake.seen.map((s) => `${s.method} ${s.path}`)).toEqual([
       `GET ${MC}/mappings`, `GET /api/roles/${ROLE_ID}`, `GET ${MC}/health`, `GET ${MC}/jobs/job-sales-2/stages`, `GET ${MC}/jobs`, 'GET /api/phone/health',
     ]);
+  });
+
+  it('the turn\'s loopback cap reached inside the preview: no card, the engine\'s limit wording (not "a read didn\'t answer")', async () => {
+    const b = build({ env: { HIKU_MAX_LOOPBACK_PER_TURN: '3' }, outcomes: [reply('Card.', [ENABLE]), reply('never runs')] });
+    const id = await newChat(b);
+    const turnId = await send(b, id, 'go live');
+    expect((await b.mem.getTurn(turnId))?.state).toBe('done');
+    expect(b.mem.toolCalls[0]).toMatchObject({ state: 'failed', resultSummary: { status: 'failed', code: 'loopback_limit' } });
+    expect(notices(b, id)).toEqual([HIKU_TEXT.turnLimit]);
+    expect(b.mem.pendingActions).toEqual([]);
+    expect(fake.seen).toHaveLength(3);
+    expect(b.driver.calls).toHaveLength(1);
   });
 
   it('halted: the card says no calls start until the halt is cleared', async () => {

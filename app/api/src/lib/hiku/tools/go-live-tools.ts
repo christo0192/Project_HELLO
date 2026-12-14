@@ -130,6 +130,49 @@ function get(deps: HikuGoLiveToolDeps, spec: HikuRouteSpec, params: Record<strin
   return deps.routes.call('GET', spec.template, params, undefined, ctx);
 }
 
+/**
+ * A per-turn limit hit by a read behind a preview, a read-back or a guard: the loopback cap
+ * (`loopback_limit`, R37) or a 429. Passed up as that code (never as "a read didn't answer"), so the
+ * engine ends the turn with its own limit wording.
+ */
+export class HikuReadLimit extends Error {
+  constructor(readonly code: 'loopback_limit' | 'rate_limited') {
+    super(code);
+  }
+}
+
+/** A read for a preview, a read-back or a guard: a per-turn limit throws HikuReadLimit. */
+async function readGet(deps: HikuGoLiveToolDeps, spec: HikuRouteSpec, params: Record<string, string>, ctx: HikuToolContext): Promise<HikuHandlerResult> {
+  const read = await get(deps, spec, params, ctx);
+  if (read.status === 'rate_limited') throw new HikuReadLimit('rate_limited');
+  if (read.status === 'failed' && read.code === 'loopback_limit') throw new HikuReadLimit('loopback_limit');
+  return read;
+}
+
+/** A preview with a per-turn limit passed up as its code (no card, no notice: the engine words it). */
+function previewLimits<A>(fn: (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | Failed>): (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | Failed> {
+  return async (args, ctx) => {
+    try {
+      return await fn(args, ctx);
+    } catch (err) {
+      if (err instanceof HikuReadLimit) return failed(err.code);
+      throw err;
+    }
+  };
+}
+
+/** A read handler with a per-turn limit answered as the route client would have. */
+function handlerLimits<A>(fn: (args: A, ctx: HikuToolContext) => Promise<HikuHandlerResult>): (args: A, ctx: HikuToolContext) => Promise<HikuHandlerResult> {
+  return async (args, ctx) => {
+    try {
+      return await fn(args, ctx);
+    } catch (err) {
+      if (err instanceof HikuReadLimit) return err.code === 'rate_limited' ? { status: 'rate_limited' } : failed(err.code);
+      throw err;
+    }
+  };
+}
+
 /** A fixed sentence as a notice through the turn's own guarded append (R29); nothing outside a turn. */
 async function tell(ctx: HikuToolContext, text: string): Promise<void> {
   try {
@@ -196,7 +239,7 @@ export function mappingsFrom(raw: unknown): MappingsRead | null {
 }
 
 async function readMappings(deps: HikuGoLiveToolDeps, ctx: HikuToolContext): Promise<MappingsRead | 'unavailable'> {
-  const read = await get(deps, R.ashbyMappings, {}, ctx);
+  const read = await readGet(deps, R.ashbyMappings, {}, ctx);
   const parsed = read.status === 'ok' ? mappingsFrom(read.raw) : null;
   return parsed ?? 'unavailable';
 }
@@ -236,7 +279,7 @@ export function roleFrom(raw: unknown, wanted: string): RoleView | null {
 }
 
 async function readRole(deps: HikuGoLiveToolDeps, roleId: string, ctx: HikuToolContext): Promise<RoleView | Unread> {
-  const read = await get(deps, R.roleGet, { id: roleId }, ctx);
+  const read = await readGet(deps, R.roleGet, { id: roleId }, ctx);
   if (read.status === 'failed' && read.httpStatus === 404) return 'not_found';
   if (read.status !== 'ok') return 'unavailable';
   return roleFrom(read.raw, roleId) ?? 'unavailable';
@@ -275,7 +318,7 @@ export function jobsFrom(raw: unknown): { jobs: JobView[]; truncated: boolean; w
 }
 
 async function readJob(deps: HikuGoLiveToolDeps, jobId: string, ctx: HikuToolContext): Promise<JobView | Unread> {
-  const read = await get(deps, G.jobs, {}, ctx);
+  const read = await readGet(deps, G.jobs, {}, ctx);
   const parsed = read.status === 'ok' ? jobsFrom(read.raw) : null;
   if (!parsed) return 'unavailable';
   return parsed.jobs.find((j) => j.id === jobId) ?? 'not_found';
@@ -309,14 +352,14 @@ export function stagesFrom(raw: unknown): StageView[] | null {
 }
 
 async function readStages(deps: HikuGoLiveToolDeps, jobId: string, ctx: HikuToolContext): Promise<StageView[] | 'unavailable'> {
-  const read = await get(deps, G.jobStages, { externalJobId: jobId }, ctx);
+  const read = await readGet(deps, G.jobStages, { externalJobId: jobId }, ctx);
   const parsed = read.status === 'ok' ? stagesFrom(read.raw) : null;
   return parsed ?? 'unavailable';
 }
 
 /** Ashby Live Jobs health: `ok`, `degraded`, `idle`, or null when unreadable. */
 async function readAshbyStatus(deps: HikuGoLiveToolDeps, ctx: HikuToolContext): Promise<string | 'unavailable'> {
-  const read = await get(deps, R.ashbyHealth, {}, ctx);
+  const read = await readGet(deps, R.ashbyHealth, {}, ctx);
   const status = read.status === 'ok' ? obj(read.raw)?.status : null;
   return typeof status === 'string' && /^[a-z_]{1,32}$/.test(status) ? status : 'unavailable';
 }
@@ -347,7 +390,7 @@ export function phoneFrom(raw: unknown): PhoneView {
 }
 
 async function readPhone(deps: HikuGoLiveToolDeps, ctx: HikuToolContext): Promise<PhoneView> {
-  const read = await get(deps, R.phoneHealth, {}, ctx);
+  const read = await readGet(deps, R.phoneHealth, {}, ctx);
   if (read.status !== 'ok') return { enabled: null, halted: null, windowOpen: null, openIst: null, closeIst: null };
   return phoneFrom(read.raw);
 }
@@ -772,7 +815,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
         "Counts the applications already sitting in a LIVE Christy mapping's stage (waiting_in_stage): going live does not call them; an admin imports them on Live Jobs. Refused with mapping_not_enabled for a paused mapping. Changes nothing. Admins only.",
       input: mappingIdInput,
       label: 'Counting who is waiting',
-      handler: async (args: MappingIdArgs, ctx) => {
+      handler: handlerLimits(async (args: MappingIdArgs, ctx: HikuToolContext): Promise<HikuHandlerResult> => {
         // The route answers a paused mapping with a bare 409; this read says which case it is first.
         const maps = await readMappings(deps, ctx);
         if (maps === 'unavailable') return failed('mappings_unavailable');
@@ -781,7 +824,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
         if (m.kind === 'r1_interview') return failed('not_a_christy_mapping');
         if (m.status !== 'enabled') return failed('mapping_not_enabled');
         return postChecked(deps, G.backlogPreview, { id: m.id }, {}, ctx);
-      },
+      }),
       shaper: (raw, args) => shapeBacklog(raw, args as MappingIdArgs),
     },
     {
@@ -793,7 +836,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
         "What an agent still needs before Christy calls for it: question count, scorecard, its Ashby mappings and next_step (add_questions, add_scorecard, map_job, go_live, live, not_a_christy_agent). Mapping a job and going live are admin steps: an interviewer has been told so when one is next.",
       input: readinessInput,
       label: 'Checking what going live needs',
-      handler: async (args: ReadinessArgs, ctx) => {
+      handler: handlerLimits(async (args: ReadinessArgs, ctx: HikuToolContext): Promise<HikuHandlerResult> => {
         const roleRead = await get(deps, R.roleGet, { id: args.role_id }, ctx);
         if (roleRead.status !== 'ok') return roleRead;
         const role = roleFrom(roleRead.raw, args.role_id);
@@ -804,7 +847,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
         if (ctx.role !== 'admin' && (step === 'map_job' || step === 'go_live')) await tell(ctx, T.adminStep);
         const own = maps.mappings.filter((m) => m.roleId === role.id);
         return { status: 'ok', raw: { role, mappings: own, step, truncated: maps.truncated } };
-      },
+      }),
       shaper: (raw) => {
         const r = obj(raw) ?? {};
         const role = obj(r.role) ?? {};
@@ -835,7 +878,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       confirmLabel: HIKU_GO_LIVE_LABELS.create,
       claimKinds: ['live'],
       checkWhere: 'Live Jobs',
-      preview: previewCreate,
+      preview: previewLimits(previewCreate),
       handler: (args: CreateArgs, ctx) => postChecked(deps, G.mappingCreate, {}, { external_job_id: args.external_job_id, role_id: args.role_id }, ctx),
       shaper: (raw) => shapeWritten(raw, null, 'paused'),
       verify: createVerify,
@@ -853,7 +896,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       confirmLabel: HIKU_GO_LIVE_LABELS.enable,
       claimKinds: ['live'],
       checkWhere: 'Live Jobs',
-      preview: previewEnable,
+      preview: previewLimits(previewEnable),
       handler: (args: MappingIdArgs, ctx) => postChecked(deps, G.mappingResume, { id: args.mapping_id.toLowerCase() }, {}, ctx),
       shaper: (raw, args) => shapeWritten(raw, (args as MappingIdArgs).mapping_id.toLowerCase(), 'enabled'),
       verify: enableVerify,
@@ -871,7 +914,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       confirmLabel: HIKU_GO_LIVE_LABELS.pause,
       claimKinds: ['pause'],
       checkWhere: 'Live Jobs',
-      preview: previewPause,
+      preview: previewLimits(previewPause),
       handler: (args: PauseArgs, ctx) => postChecked(deps, G.mappingPause, { id: args.mapping_id.toLowerCase() }, { reason: pauseReasonForRoute(args.reason) }, ctx),
       shaper: (raw, args) => shapeWritten(raw, (args as PauseArgs).mapping_id.toLowerCase(), 'paused'),
       verify: pauseVerify,
@@ -889,7 +932,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       confirmLabel: HIKU_GO_LIVE_LABELS.lexy,
       claimKinds: ['live'],
       checkWhere: 'Live Jobs',
-      preview: previewLexy,
+      preview: previewLimits(previewLexy),
       handler: (args: LexyArgs, ctx) => postChecked(deps, G.mappingInterview, {}, { external_job_id: args.external_job_id }, ctx),
       shaper: (raw) => shapeWritten(raw, null, 'enabled', 'r1_interview'),
       verify: lexyVerify,
