@@ -86,9 +86,22 @@ export function buildSystemPrompt(promptText: string, registry: HikuToolRegistry
 
 // ── step input ──────────────────────────────────────────────────────────
 
-/** `&`, `<`, `>` escaped: no text we did not write can form a tag. */
+// Look-alike angle brackets (fullwidth, single guillemets, CJK, small form) are escaped like the
+// real ones, so no text can even look like one of our tags (review F8).
+const LOOKALIKE_LT = /[＜‹〈﹤]/g;
+const LOOKALIKE_GT = /[＞›〉﹥]/g;
+// NUL and C0 controls except tab and newline; DEL.
+const RENDER_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
+
+/** `&`, `<`, `>` (and their look-alikes) escaped, controls removed: no text we did not write can form a tag. */
 export function escapeText(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return text
+    .replace(RENDER_CONTROL, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(LOOKALIKE_LT, '&lt;')
+    .replace(LOOKALIKE_GT, '&gt;');
 }
 
 function attr(value: string): string {
@@ -204,35 +217,56 @@ function cardSummary(card: Record<string, unknown> | null): string {
   return `${type} card${label ? `: ${label}` : ''}`;
 }
 
-function renderMessage(m: HikuMessage): string {
+/** The fixed text that replaces a part's content when that part alone is over the cap. */
+export const CUT_MARKER = '[cut for length]';
+
+/**
+ * One whole piece of the transcript (a message, a tool log, a tool result head, one untrusted block)
+ * and the same piece with its content replaced by CUT_MARKER inside its intact wrapper. Length cuts
+ * drop or replace whole parts, never slice inside one (review MUST 4).
+ */
+interface Part {
+  text: string;
+  cut: string;
+}
+
+function messagePart(m: HikuMessage): Part {
   const body = m.body ?? '';
-  if (m.author === 'user') return `<user seq=${m.seq}>${escapeText(body)}</user>`;
+  const wrap = (open: string, close: string, content: string): Part => ({ text: `${open}${content}${close}`, cut: `${open}${CUT_MARKER}${close}` });
+  if (m.author === 'user') return wrap(`<user seq=${m.seq}>`, '</user>', escapeText(body));
   if (m.kind === 'card') {
     const type = typeof m.card?.type === 'string' ? m.card.type : 'card';
-    return `<hiku seq=${m.seq} card="${attr(type)}">${escapeText(cardSummary(m.card))}${body ? ` ${escapeText(body)}` : ''}</hiku>`;
+    return wrap(`<hiku seq=${m.seq} card="${attr(type)}">`, '</hiku>', `${escapeText(cardSummary(m.card))}${body ? ` ${escapeText(body)}` : ''}`);
   }
   if (m.kind === 'notice' || m.kind === 'error' || m.author === 'system') {
-    return `<notice seq=${m.seq}${m.kind === 'error' ? ' kind="error"' : ''}>${escapeText(body)}</notice>`;
+    return wrap(`<notice seq=${m.seq}${m.kind === 'error' ? ' kind="error"' : ''}>`, '</notice>', escapeText(body));
   }
-  return `<hiku seq=${m.seq}>${escapeText(body)}</hiku>`;
+  return wrap(`<hiku seq=${m.seq}>`, '</hiku>', escapeText(body));
 }
 
-function renderToolLog(turnId: string, calls: readonly HikuToolCallRow[]): string {
+function toolLogPart(turnId: string, calls: readonly HikuToolCallRow[]): Part {
   const items = calls.map((c) => `${c.tool} ${c.state}${c.label ? `: ${c.label}` : ''}`);
-  return `<tool_log turn="${attr(turnId.slice(0, 8))}">${escapeText(items.join('; '))}</tool_log>`;
+  const open = `<tool_log turn="${attr(turnId.slice(0, 8))}">`;
+  return { text: `${open}${escapeText(items.join('; '))}</tool_log>`, cut: `${open}${CUT_MARKER}</tool_log>` };
 }
 
-function renderResult(r: HikuRenderedToolResult, boundary: string, untrustedMax: number, cut: boolean): string {
+function resultParts(r: HikuRenderedToolResult, boundary: string, untrustedMax: number, compact: boolean): Part[] {
   let json: string;
   try {
     json = JSON.stringify(r.data);
   } catch {
     json = '{"unserialisable":true}';
   }
-  if (cut && json.length > 2_000) json = JSON.stringify({ truncated: true, note: 'result too long for this step' });
-  const head = `<tool_result call="${attr(r.callRef)}" tool="${attr(r.tool)}" status="${attr(r.status)}">${escapeText(json)}</tool_result>`;
-  const blocks = (r.untrusted ?? []).map((u) => wrapUntrusted(u.source, u.text, boundary, cut ? Math.min(untrustedMax, 2_000) : untrustedMax));
-  return [head, ...blocks].join('\n');
+  if (compact && json.length > 2_000) json = JSON.stringify({ truncated: true, note: 'result too long for this step' });
+  const open = `<tool_result call="${attr(r.callRef)}" tool="${attr(r.tool)}" status="${attr(r.status)}">`;
+  const parts: Part[] = [{ text: `${open}${escapeText(json)}</tool_result>`, cut: `${open}${CUT_MARKER}</tool_result>` }];
+  for (const u of r.untrusted ?? []) {
+    parts.push({
+      text: wrapUntrusted(u.source, u.text, boundary, compact ? Math.min(untrustedMax, 2_000) : untrustedMax),
+      cut: wrapUntrusted(u.source, CUT_MARKER, boundary, untrustedMax),
+    });
+  }
+  return parts;
 }
 
 /** Build one step's stdin. Deterministic for a given input (the boundary is an input). */
@@ -248,29 +282,32 @@ export function renderStepInput(input: HikuRenderInput): HikuRendered {
     olderByTurn.set(call.turnId, list);
   }
 
-  const build = (messages: readonly HikuMessage[], cut: boolean): string => {
-    const parts: string[] = [];
+  const repair = input.repairHint
+    ? `\n<repair>Your previous reply could not be used: ${escapeText(input.repairHint)}. Write the reply again: the reply text first, then exactly one hiku-actions block at the very end.</repair>`
+    : '';
+  const assemble = (parts: readonly string[]): string => `${context}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}\n`;
+
+  const partsFor = (messages: readonly HikuMessage[], compact: boolean): Part[] => {
+    const parts: Part[] = [];
     const logged = new Set<string>();
     const results = [...input.currentResults];
     const flushResults = (upToSeq: number) => {
       while (results.length > 0 && results[0].afterSeq <= upToSeq) {
-        parts.push(renderResult(results.shift() as HikuRenderedToolResult, input.boundary, input.untrustedMaxChars, cut));
+        parts.push(...resultParts(results.shift() as HikuRenderedToolResult, input.boundary, input.untrustedMaxChars, compact));
       }
     };
     for (const m of messages) {
       flushResults(m.seq - 1);
       if (m.turnId && m.author !== 'user' && !logged.has(m.turnId) && olderByTurn.has(m.turnId)) {
         logged.add(m.turnId);
-        parts.push(renderToolLog(m.turnId, olderByTurn.get(m.turnId) as HikuToolCallRow[]));
+        parts.push(toolLogPart(m.turnId, olderByTurn.get(m.turnId) as HikuToolCallRow[]));
       }
-      parts.push(renderMessage(m));
+      parts.push(messagePart(m));
     }
     flushResults(Number.MAX_SAFE_INTEGER);
-    const repair = input.repairHint
-      ? `\n<repair>Your previous reply could not be used: ${escapeText(input.repairHint)}. Write the reply again: the reply text first, then exactly one hiku-actions block at the very end.</repair>`
-      : '';
-    return `${context}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}\n`;
+    return parts;
   };
+  const build = (messages: readonly HikuMessage[], compact: boolean): string => assemble(partsFor(messages, compact).map((p) => p.text));
 
   let messages = history;
   let text = build(messages, false);
@@ -292,13 +329,18 @@ export function renderStepInput(input: HikuRenderInput): HikuRendered {
     text = build(messages, true);
   }
   if (text.length > input.maxChars) {
-    // Last resort: keep the context and the newest part of the transcript, cut the middle. Every
-    // piece is already escaped, so a cut can never create or close a tag.
-    const open = `${context}\n<transcript>\n[earlier text cut for length]\n`;
-    const bodyStart = text.indexOf('<transcript>\n') + '<transcript>\n'.length;
-    const body = text.slice(bodyStart);
-    const room = Math.max(0, input.maxChars - open.length);
-    text = `${open}${body.slice(Math.max(0, body.length - room))}`;
+    // Last resort, whole parts only (review MUST 4): a part that alone is over the room left is
+    // replaced by its wrapper around CUT_MARKER; then the oldest parts are dropped until it fits.
+    // Nothing is ever sliced inside a part, so no untrusted text can lose its wrapper.
+    const room = Math.max(0, input.maxChars - assemble([]).length - 40);
+    let parts = partsFor(messages, true).map((p) => (p.text.length > room ? p.cut : p.text));
+    const earlier = '[earlier text cut for length]';
+    let droppedAny = false;
+    while (parts.length > 1 && assemble(droppedAny ? [earlier, ...parts] : parts).length > input.maxChars) {
+      parts = parts.slice(1);
+      droppedAny = true;
+    }
+    text = assemble(droppedAny ? [earlier, ...parts] : parts);
   }
   return { text, droppedMessages: dropped, truncated };
 }

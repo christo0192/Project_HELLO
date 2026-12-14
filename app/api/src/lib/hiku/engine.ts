@@ -1,32 +1,37 @@
 /**
  * Ask Hiku: the conversation engine (design 3.1, 3.3, 3.6, 3.8, 3.9 and section 4 step 1, with
- * rulings R13 to R18, R20, R22 to R24 and R26 to R31). A library: no route, worker or scheduler
+ * rulings R13 to R18, R20, R22 to R24 and R26 to R32). A library: no route, worker or scheduler
  * imports it in this slice.
  *
  * One turn:
  *   1. Claim the request slot (`hiku_claim_turn_slot`), retrying every `claimRetryMs` (at most 1 s,
  *      R28) while the turn is queued, posting the queue position as a status, until claimed,
- *      cancelled, the queue wait runs out, or the lease lapses. The lease is renewed every
- *      `renewEveryMs` from the start (queued too); the moment a renewal answers false the engine
- *      stops: no further model step, tool call, message append or step write (R29). The sweeper then
- *      closes the turn (R26).
- *   2. Up to `stepsPerTurn` steps, each: the pre-step checks (budget.ts), render the input
+ *      cancelled, the queue wait runs out, or the lease lapses. A turn already `running` that this
+ *      process did not start (a restarted machine keeps its id) is left to the sweeper.
+ *   2. The lease (R29). It is renewed every `renewEveryMs` from the start, each renewal bounded by a
+ *      timeout; the engine also keeps `leaseValidUntil` (last successful renewal + lease - one
+ *      renewal period) on its own clock. The lease is lost when a renewal answers false, two renewals
+ *      in a row fail or time out, the clock passes `leaseValidUntil` (a renewal that hangs), a turn
+ *      finish answers false, or a tool call finish answers false (the sweeper got there first). From
+ *      then on nothing more is written: no model step, tool call, message, step row or final state.
+ *   3. Up to `stepsPerTurn` steps, each: the pre-step checks (budget.ts), render the input
  *      (render.ts), one driver step (aborted at once on cancel, lease loss or the turn's wall clock),
- *      record the step (R13: `is_error` from the result, R16, R18 allowance, R31), parse the envelope
- *      (one repair step, then `bad_output`), store the prose, then the tool calls in order. A `live`
- *      proposal writes the pending action (after expiring the chat's stale card, R27) and a card
- *      message, and ends the turn `awaiting_confirmation`; nothing live ever executes here. Calls
- *      after it in the same step are recorded as refused.
- *   3. Every failure code of the driver has its user wording and side effect (design 3.3): sign-in
+ *      record the step (R13 is_error, R16, R18 allowance, R31, R32 cost), parse the envelope (one
+ *      repair step, then `bad_output`), store the prose, then the tool calls in order. Right before
+ *      each handler or preview the lease, cancel and wall clock are checked again. A `live` proposal
+ *      writes the pending action (after expiring the chat's stale card, R27) and a card, and ends the
+ *      turn `awaiting_confirmation`; nothing live ever executes here. Calls after it are refused; a
+ *      cancel or wall clock that arrives while the preview runs refuses it (`turn_stopped`).
+ *   4. Every failure code of the driver has its user wording and side effect (design 3.3): sign-in
  *      state, automatic halt on `isolation_breach` or three `model_mismatch` in an hour (3.9).
- *   4. A turn always ends with a final state and a user-visible message, except after a lost lease,
+ *   5. A turn always ends with a final state and a user-visible message, except after a lost lease,
  *      where R29 forbids writing and the sweeper posts the message.
  */
 
 import { randomUUID } from 'node:crypto';
 import { checkAdmission, type HikuAdmission } from './budget.js';
 import type { HikuConfig } from './config.js';
-import type { HikuModelDriver, HikuStepResult } from './driver.js';
+import type { HikuDriverCode, HikuModelDriver, HikuStepResult, HikuStepSuccess } from './driver.js';
 import { ENVELOPE_REPAIR_HINT, parseEnvelope, type EnvelopeFailure } from './envelope.js';
 import { HikuEventBus } from './events.js';
 import { HIKU_TEXT, queuePositionText } from './messages.js';
@@ -45,6 +50,7 @@ import {
   HikuTurnToolLimits,
   type HikuStaffRole,
   type HikuToolOutcome,
+  type HikuToolRecorder,
   type HikuToolRegistry,
   type HikuToolRefusal,
 } from './tools/registry.js';
@@ -75,7 +81,7 @@ export interface HikuEngineDeps {
   newBoundary?: () => string;
   log?: HikuEngineLog;
   /** Test seams for the timers (the config bounds them to production-safe values). */
-  timing?: { renewEveryMs?: number; claimRetryMs?: number; cancelPollMs?: number };
+  timing?: { renewEveryMs?: number; renewTimeoutMs?: number; claimRetryMs?: number; cancelPollMs?: number; toolTimeoutMs?: number };
 }
 
 export type HikuEnqueueResult =
@@ -100,6 +106,20 @@ const MISMATCH_WINDOW_MS = 60 * 60 * 1000;
 const MISMATCH_HALT_COUNT = 3;
 const FINAL_STATES = new Set(['awaiting_confirmation', 'done', 'failed', 'interrupted', 'cancelled']);
 
+/** R32: failed steps where the model may have run count at the step cap; the others cost nothing. */
+const MAY_HAVE_RUN: ReadonlySet<HikuDriverCode> = new Set(['step_budget', 'timeout', 'isolation_breach', 'model_mismatch', 'bad_output', 'overloaded', 'cancelled']);
+
+export function failedStepCost(code: HikuDriverCode, detail: string, stepMaxUsd: number): number {
+  if (code === 'cancelled' && detail === 'aborted_before_send') return 0;
+  return MAY_HAVE_RUN.has(code) ? stepMaxUsd : 0;
+}
+
+/** The other model's name from a brain `model_mismatch` detail (`init_model:x`, `usage_models:x,y`). */
+function mismatchModel(detail: string): string | null {
+  const match = /(?:init_model|usage_models):([A-Za-z0-9._-]{1,100})/.exec(detail);
+  return match ? match[1] : null;
+}
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -109,14 +129,20 @@ interface EndMessage {
   body: string;
 }
 
+type Changed = 'none' | 'saved' | 'maybe';
+
 /** Per-turn mutable state. */
 class TurnRun {
   leaseLost = false;
   cancelled = false;
   wallExpired = false;
-  changed = false;
+  changed: Changed = 'none';
   steps = 0;
   lastSeq = 0;
+  /** R29: past this instant (engine clock) the lease may already be gone; nothing more is written. */
+  leaseValidUntil = 0;
+  /** The turn's wall-clock end (engine clock); 0 before the slot is claimed. */
+  wallDeadline = 0;
   readonly cancelCtrl = new AbortController();
   readonly leaseCtrl = new AbortController();
   readonly wallCtrl = new AbortController();
@@ -138,6 +164,10 @@ class TurnRun {
   get stepSignal(): AbortSignal {
     return AbortSignal.any([this.cancelCtrl.signal, this.leaseCtrl.signal, this.wallCtrl.signal]);
   }
+
+  markChanged(level: Exclude<Changed, 'none'>): void {
+    if (level === 'maybe' || this.changed === 'none') this.changed = level;
+  }
 }
 
 export class HikuEngine {
@@ -148,8 +178,10 @@ export class HikuEngine {
   private readonly boundary: () => string;
   private readonly log: HikuEngineLog;
   private readonly renewEveryMs: number;
+  private readonly renewTimeoutMs: number;
   private readonly claimRetryMs: number;
   private readonly cancelPollMs: number;
+  private readonly toolTimeoutMs: number;
   private readonly active = new Map<string, TurnRun>();
 
   constructor(private readonly deps: HikuEngineDeps) {
@@ -162,8 +194,10 @@ export class HikuEngine {
     this.boundary = deps.newBoundary ?? newBoundary;
     this.log = deps.log ?? (() => undefined);
     this.renewEveryMs = deps.timing?.renewEveryMs ?? deps.config.lease.renewEveryMs;
+    this.renewTimeoutMs = deps.timing?.renewTimeoutMs ?? Math.max(20, Math.min(this.renewEveryMs, 10_000));
     this.claimRetryMs = Math.min(1_000, deps.timing?.claimRetryMs ?? deps.config.lease.claimRetryMs);
     this.cancelPollMs = deps.timing?.cancelPollMs ?? 3_000;
+    this.toolTimeoutMs = deps.timing?.toolTimeoutMs ?? deps.config.toolTimeoutMs;
   }
 
   private get config(): HikuConfig {
@@ -245,8 +279,13 @@ export class HikuEngine {
     if (FINAL_STATES.has(turn.state)) {
       return { turnId: turn.id, state: turn.state as HikuFinalTurnState, errorCode: turn.errorCode, steps: turn.steps };
     }
-    if (this.active.has(turn.id)) return { turnId: turn.id, state: 'not_claimed', errorCode: null, steps: 0 };
+    // Review F2: a turn already running that this process did not start (a restarted machine keeps
+    // its id, so the claim would answer `claimed` again) is left to the sweeper.
+    if (this.active.has(turn.id) || turn.state === 'running') {
+      return { turnId: turn.id, state: 'not_claimed', errorCode: null, steps: 0 };
+    }
     const run = new TurnRun(turn, input.user);
+    run.leaseValidUntil = this.clock() + this.config.lease.seconds * 1000 - this.renewEveryMs;
     this.active.set(turn.id, run);
     this.startRenewal(run);
     try {
@@ -285,16 +324,29 @@ export class HikuEngine {
     let errors = 0;
     let lastCancelPoll = this.clock();
     run.renewTimer = setInterval(() => {
-      if (inFlight || run.leaseLost) return;
+      if (run.leaseLost) return;
+      // A renewal that hangs must not keep the turn alive (review MUST 1): the clock decides.
+      if (this.clock() > run.leaseValidUntil) {
+        this.loseLease(run);
+        return;
+      }
+      this.checkWall(run);
+      if (inFlight) return;
       inFlight = true;
+      const startedAt = this.clock();
       void (async () => {
         try {
-          const renewed = await this.store.renewTurnLease({ turnId: run.turn.id, machineId: this.deps.machineId, leaseSeconds: this.config.lease.seconds });
+          const renewed = await this.withTimeout(
+            this.store.renewTurnLease({ turnId: run.turn.id, machineId: this.deps.machineId, leaseSeconds: this.config.lease.seconds }),
+            this.renewTimeoutMs,
+          );
+          if (renewed === 'timeout') throw new Error('renew_timeout');
           errors = 0;
           if (!renewed) {
             this.loseLease(run);
             return;
           }
+          run.leaseValidUntil = Math.max(run.leaseValidUntil, startedAt + this.config.lease.seconds * 1000 - this.renewEveryMs);
           // A cancel from another machine's route reaches the turn within one renewal.
           if (this.clock() - lastCancelPoll >= this.cancelPollMs) {
             lastCancelPoll = this.clock();
@@ -315,6 +367,23 @@ export class HikuEngine {
     (run.renewTimer as { unref?: () => void }).unref?.();
   }
 
+  private withTimeout<T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve('timeout'), ms);
+      (timer as { unref?: () => void }).unref?.();
+      work.then(
+        (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      );
+    });
+  }
+
   private loseLease(run: TurnRun): void {
     if (run.leaseLost) return;
     run.leaseLost = true;
@@ -330,9 +399,19 @@ export class HikuEngine {
     run.wallTimer = null;
   }
 
-  /** Throws LeaseLost when the lease is gone (R29: nothing more may be written). */
+  /** Throws LeaseLost when the lease is gone or may be (R29: nothing more may be written). */
   private guard(run: TurnRun): void {
+    if (!run.leaseLost && this.clock() > run.leaseValidUntil) this.loseLease(run);
     if (run.leaseLost) throw new LeaseLost();
+  }
+
+  /** Whether the turn's wall clock has run out (engine clock); aborts the step in flight when so. */
+  private checkWall(run: TurnRun): boolean {
+    if (!run.wallExpired && run.wallDeadline > 0 && this.clock() >= run.wallDeadline) {
+      run.wallExpired = true;
+      run.wallCtrl.abort();
+    }
+    return run.wallExpired;
   }
 
   private async refreshCancel(run: TurnRun): Promise<void> {
@@ -363,14 +442,21 @@ export class HikuEngine {
       if (before > 0 && before <= longAt && run.lastSeq > longAt) await this.append(run, 'notice', HIKU_TEXT.longChat);
     }
     this.guard(run);
-    await this.store.finishTurn({ turnId: run.turn.id, machineId: this.deps.machineId, state, errorCode });
+    const finished = await this.store.finishTurn({ turnId: run.turn.id, machineId: this.deps.machineId, state, errorCode });
+    if (!finished) {
+      // Someone else (the sweeper) already closed it: the lease is gone (review MUST 1).
+      this.loseLease(run);
+      throw new LeaseLost();
+    }
     this.events.emit(run.turn.conversationId, { type: 'turn_end', turnId: run.turn.id, state });
     this.log('turn_end', { turn_id: run.turn.id, state, code: errorCode ?? undefined, step: run.steps });
     return { turnId: run.turn.id, state, errorCode, steps: run.steps };
   }
 
   private wentWrongText(run: TurnRun): string {
-    return run.changed ? HIKU_TEXT.wentWrongAfterChanges : HIKU_TEXT.wentWrong;
+    if (run.changed === 'maybe') return HIKU_TEXT.wentWrongMaybeChanged;
+    if (run.changed === 'saved') return HIKU_TEXT.wentWrongAfterChanges;
+    return HIKU_TEXT.wentWrong;
   }
 
   // ── the turn ──
@@ -382,6 +468,7 @@ export class HikuEngine {
     for (;;) {
       this.guard(run);
       if (run.cancelled) return this.end(run, 'cancelled', 'cancelled', { kind: 'notice', body: HIKU_TEXT.cancelled });
+      const startedAt = this.clock();
       const status = await this.store.claimTurnSlot({
         turnId: run.turn.id,
         machineId: this.deps.machineId,
@@ -389,12 +476,15 @@ export class HikuEngine {
         globalMax: this.config.concurrency.globalRunning,
         userMax: this.config.concurrency.userRunning,
       });
-      this.guard(run);
-      if (status === 'claimed') return 'claimed';
       if (status === 'not_found' || status === 'not_owner' || status === 'not_queued') {
         // The lease lapsed or the sweeper closed the turn: it is no longer ours to write.
         this.loseLease(run);
         throw new LeaseLost();
+      }
+      this.guard(run);
+      if (status === 'claimed') {
+        run.leaseValidUntil = Math.max(run.leaseValidUntil, startedAt + this.config.lease.seconds * 1000 - this.renewEveryMs);
+        return 'claimed';
       }
       const position = await this.store.queuePosition(run.turn.id);
       if (position !== null && position !== lastPosition) {
@@ -420,6 +510,7 @@ export class HikuEngine {
     const claimed = await this.claim(run);
     if (claimed !== 'claimed') return claimed;
     this.log('turn_claimed', { turn_id: run.turn.id });
+    run.wallDeadline = this.clock() + this.config.limits.turnWallClockMs;
     run.wallTimer = setTimeout(() => {
       run.wallExpired = true;
       run.wallCtrl.abort();
@@ -489,11 +580,14 @@ export class HikuEngine {
       }
       this.guard(run);
       run.steps = step;
-      // Defence in depth: the brain already refuses another model; check again here.
+      // Defence in depth: the brain already refuses another model; check again here, keeping the
+      // real cost and the other model's name for the record (R32, design 3.3).
+      let mismatch: HikuStepSuccess | null = null;
       if (result.ok && result.model_reported !== this.config.model) {
+        mismatch = result;
         result = { ok: false, code: 'model_mismatch', detail: 'api_model_check' };
       }
-      await this.recordStep(run, step, kind, result, this.clock() - started);
+      await this.recordStep(run, step, kind, result, mismatch, this.clock() - started);
       this.log('step_end', { turn_id: run.turn.id, step, code: result.ok ? 'ok' : result.code, duration_ms: this.clock() - started });
 
       if (!result.ok) return this.handleFailure(run, result.code);
@@ -521,7 +615,6 @@ export class HikuEngine {
           return this.end(run, 'failed', 'bad_output', { kind: 'error', body: this.wentWrongText(run) });
         }
         repairHint = null;
-        this.guard(run);
         const body = [say, ...asks].filter((p) => p !== '').join('\n\n');
         await this.append(run, 'text', body, asks.length > 0 ? { type: 'asks', items: asks } : null);
         return this.end(run, 'done', null, null);
@@ -540,16 +633,6 @@ export class HikuEngine {
         const stopBetween = await this.stopReason(run);
         if (stopBetween) return stopBetween;
         const call = calls[idx];
-        const def = this.deps.registry.get(call.tool);
-        if (def && !liveProposed) {
-          let label = def.name;
-          try {
-            label = String(def.label(call.args as never)).slice(0, 200) || def.name;
-          } catch {
-            label = def.name;
-          }
-          this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'tool', label } });
-        }
         let forceRefusal: HikuToolRefusal | undefined = liveProposed ? 'after_live_proposal' : undefined;
         if (!forceRefusal && limitHit) forceRefusal = 'turn_tool_limit';
         const outcome = await executeToolCall({
@@ -569,6 +652,13 @@ export class HikuEngine {
           },
           newId: this.newId,
           forceRefusal,
+          // Right before the handler or preview (review MUST 2 / 3).
+          beforeRun: () => {
+            this.guard(run);
+            return run.cancelled || this.checkWall(run) ? 'stop' : null;
+          },
+          timeoutMs: Math.max(0, Math.min(this.toolTimeoutMs, run.wallDeadline - this.clock())),
+          onStart: (label) => this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'tool', label } }),
         });
         this.guard(run);
         const afterSeq = run.lastSeq;
@@ -576,6 +666,11 @@ export class HikuEngine {
         const handled = await this.handleOutcome(run, outcome, ref, afterSeq, results);
         if (handled === 'rate_limited') {
           return this.end(run, 'failed', 'rate_limited', { kind: 'notice', body: HIKU_TEXT.slowDown });
+        }
+        if (typeof handled === 'object') return handled;
+        if (handled === 'stopped') {
+          const stopped = await this.stopReason(run);
+          if (stopped) return stopped;
         }
         if (handled === 'live') liveProposed = true;
         if (handled === 'limit') limitHit = true;
@@ -591,22 +686,37 @@ export class HikuEngine {
     await this.refreshCancel(run);
     this.guard(run);
     if (run.cancelled) return this.end(run, 'cancelled', 'cancelled', { kind: 'notice', body: HIKU_TEXT.cancelled });
-    if (run.wallExpired) return this.end(run, 'done', 'turn_wall_clock', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+    if (this.checkWall(run)) return this.end(run, 'done', 'turn_wall_clock', { kind: 'notice', body: HIKU_TEXT.turnLimit });
     return null;
   }
 
-  /** The recorder, refusing every write once the lease is lost (R29). */
-  private guardedRecorder(run: TurnRun) {
+  /**
+   * The recorder, refusing every write once the lease is lost (R29). The guard runs before AND after
+   * an insert (review MUST 2), and a finish that answers false (the call is no longer executing: the
+   * sweeper got there) loses the lease (review MUST 1).
+   */
+  private guardedRecorder(run: TurnRun): HikuToolRecorder {
     return {
-      insertToolCall: async (row: Parameters<HikuStore['insertToolCall']>[0]) => {
+      insertToolCall: async (row) => {
         this.guard(run);
-        return this.store.insertToolCall(row);
+        const inserted = await this.store.insertToolCall(row);
+        this.guard(run);
+        return inserted;
       },
-      finishToolCall: async (finish: Parameters<HikuStore['finishToolCall']>[0]) => {
+      finishToolCall: async (finish) => {
         this.guard(run);
-        return this.store.finishToolCall(finish);
+        const finished = await this.store.finishToolCall(finish);
+        if (!finished) {
+          this.loseLease(run);
+          throw new LeaseLost();
+        }
+        return true;
       },
     };
+  }
+
+  private async finishCall(run: TurnRun, finish: Parameters<HikuStore['finishToolCall']>[0]): Promise<void> {
+    await this.guardedRecorder(run).finishToolCall(finish);
   }
 
   private async handleOutcome(
@@ -615,53 +725,73 @@ export class HikuEngine {
     ref: string,
     afterSeq: number,
     results: HikuRenderedToolResult[],
-  ): Promise<'ok' | 'live' | 'limit' | 'rate_limited'> {
+  ): Promise<'ok' | 'live' | 'limit' | 'stopped' | 'rate_limited' | HikuTurnOutcome> {
     switch (outcome.kind) {
       case 'refused':
         results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: outcome.code }, afterSeq });
+        if (outcome.code === 'turn_stopped') return 'stopped';
         return outcome.code === 'turn_tool_limit' || outcome.code === 'live_limit' ? 'limit' : 'ok';
       case 'ok':
-        if (outcome.cls !== 'read') run.changed = true;
+        if (outcome.cls !== 'read') run.markChanged('saved');
         results.push({ callRef: ref, tool: outcome.tool, status: 'ok', data: outcome.result.data, untrusted: outcome.result.untrusted, afterSeq });
         return 'ok';
       case 'failed':
+        // A draft or live handler that threw or ran out of time may have done its work (review F9).
+        if (outcome.cls !== 'read' && (outcome.code === 'handler_error' || outcome.code === 'handler_timeout')) run.markChanged('maybe');
         results.push({ callRef: ref, tool: outcome.tool, status: 'failed', data: { status: 'failed', code: outcome.code, http_status: outcome.httpStatus }, afterSeq });
         return 'ok';
       case 'unknown_outcome':
-        results.push({ callRef: ref, tool: outcome.tool, status: 'unknown_outcome', data: { status: 'unknown_outcome' }, afterSeq });
+        if (outcome.cls !== 'read') run.markChanged('maybe');
+        results.push({ callRef: ref, tool: outcome.tool, status: 'unknown_outcome', data: { status: 'unknown_outcome', code: outcome.code }, afterSeq });
         return 'ok';
       case 'rate_limited':
         results.push({ callRef: ref, tool: outcome.tool, status: 'rate_limited', data: { status: 'rate_limited', retry_after_s: outcome.retryAfterS }, afterSeq });
         return 'rate_limited';
       case 'live_proposal': {
-        this.guard(run);
-        await this.store.expireStalePendingActions(run.turn.conversationId); // R27
-        this.guard(run);
+        // A stop that arrived while the preview ran means no card (review MUST 3).
+        if (run.cancelled || this.checkWall(run)) {
+          await this.finishCall(run, { id: outcome.callId, state: 'refused', refusalCode: 'turn_stopped' });
+          results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'turn_stopped' }, afterSeq });
+          if (run.cancelled) return this.end(run, 'cancelled', 'cancelled', { kind: 'notice', body: HIKU_TEXT.cancelled });
+          return this.end(run, 'done', 'turn_wall_clock', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+        }
         const expiresAt = new Date(this.clock() + this.config.pendingActionTtlSeconds * 1000).toISOString();
-        const inserted = await this.store.insertPendingAction({
-          conversationId: run.turn.conversationId,
-          toolCallId: outcome.callId,
-          userId: run.user.id,
-          tool: outcome.tool,
-          args: outcome.args,
-          argsHash: outcome.argsHash,
-          preview: outcome.preview,
-          previewHash: outcome.previewHash,
-          expiresAt,
-        });
+        let inserted: Awaited<ReturnType<HikuStore['insertPendingAction']>>;
+        try {
+          this.guard(run);
+          await this.store.expireStalePendingActions(run.turn.conversationId); // R27
+          this.guard(run);
+          inserted = await this.store.insertPendingAction({
+            conversationId: run.turn.conversationId,
+            toolCallId: outcome.callId,
+            userId: run.user.id,
+            tool: outcome.tool,
+            args: outcome.args,
+            argsHash: outcome.argsHash,
+            preview: outcome.preview,
+            previewHash: outcome.previewHash,
+            expiresAt,
+          });
+        } catch (err) {
+          if (err instanceof LeaseLost) throw err;
+          // Review F4: the card could not be created; the call fails at once and the user is told.
+          await this.finishCall(run, { id: outcome.callId, state: 'failed', resultSummary: { status: 'failed', code: 'card_not_created' } });
+          return this.end(run, 'failed', 'card_not_created', { kind: 'error', body: HIKU_TEXT.cardNotCreated });
+        }
         this.guard(run);
         if (!inserted.ok) {
-          await this.store.finishToolCall({ id: outcome.callId, state: 'refused', refusalCode: 'pending_card_exists' });
+          await this.finishCall(run, { id: outcome.callId, state: 'refused', refusalCode: 'pending_card_exists' });
           results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'pending_card_exists' }, afterSeq });
           return 'ok';
         }
-        await this.store.finishToolCall({ id: outcome.callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
+        await this.finishCall(run, { id: outcome.callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
         await this.append(run, 'card', null, {
           type: 'confirm',
           pending_action_id: inserted.id,
           tool_call_id: outcome.callId,
           tool: outcome.tool,
-          label: outcome.label,
+          // The live tool's fixed action label, never a function of args (review F6).
+          label: outcome.confirmLabel,
           preview: outcome.preview,
           preview_hash: outcome.previewHash,
           expires_at: expiresAt,
@@ -674,9 +804,30 @@ export class HikuEngine {
     }
   }
 
-  private async recordStep(run: TurnRun, step: number, kind: 'model' | 'repair', result: HikuStepResult, elapsedMs: number): Promise<void> {
+  private async recordStep(
+    run: TurnRun,
+    step: number,
+    kind: 'model' | 'repair',
+    result: HikuStepResult,
+    mismatch: HikuStepSuccess | null,
+    elapsedMs: number,
+  ): Promise<void> {
     this.guard(run);
-    const rl = result.ok ? result.rate_limit : null;
+    // What ran: the success, or the API-detected mismatch (a success on the wrong model).
+    const ran = result.ok ? result : mismatch;
+    const rl = ran ? ran.rate_limit : null;
+    let cost: number;
+    let modelReported: string | null;
+    if (ran) {
+      cost = typeof ran.cost_usd === 'number' ? ran.cost_usd : this.config.budgets.stepMaxUsd;
+      modelReported = ran.model_reported;
+    } else if (!result.ok) {
+      cost = failedStepCost(result.code, result.detail, this.config.budgets.stepMaxUsd); // R32
+      modelReported = result.code === 'model_mismatch' ? mismatchModel(result.detail) : null;
+    } else {
+      cost = 0;
+      modelReported = null;
+    }
     await this.store.insertStep({
       turnId: run.turn.id,
       step,
@@ -684,55 +835,55 @@ export class HikuEngine {
       kind,
       isError: !result.ok, // R13
       errorCode: result.ok ? null : result.code,
-      modelReported: result.ok ? result.model_reported : null,
-      costEstimateUsd: result.ok && typeof result.cost_usd === 'number' ? result.cost_usd : 0,
-      inputTokens: result.ok ? result.usage.input_tokens : null,
-      outputTokens: result.ok ? result.usage.output_tokens : null,
-      cacheReadTokens: result.ok ? result.usage.cache_read_input_tokens : null,
-      cacheWriteTokens: result.ok ? result.usage.cache_creation_input_tokens : null,
-      durationMs: result.ok ? result.duration_ms : Math.max(0, Math.floor(elapsedMs)),
-      safetyStops: result.ok && typeof result.safety_stops === 'number' ? result.safety_stops : 0,
+      modelReported,
+      costEstimateUsd: cost,
+      inputTokens: ran ? ran.usage.input_tokens : null,
+      outputTokens: ran ? ran.usage.output_tokens : null,
+      cacheReadTokens: ran ? ran.usage.cache_read_input_tokens : null,
+      cacheWriteTokens: ran ? ran.usage.cache_creation_input_tokens : null,
+      durationMs: ran ? ran.duration_ms : Math.max(0, Math.floor(elapsedMs)),
+      safetyStops: ran && typeof ran.safety_stops === 'number' ? ran.safety_stops : 0,
       allowanceUtilization: rl?.utilization ?? null,
       allowanceType: rl?.type ?? null,
       allowanceResetsAt: rl?.resets_at ?? null,
       usingOverage: rl?.is_using_overage ?? null,
       overageStatus: rl?.overage_status ?? null,
     });
-    if (result.ok) {
-      const t = run.totals;
-      t.steps = step;
-      t.costEstimateUsd += typeof result.cost_usd === 'number' ? result.cost_usd : 0;
-      t.inputTokens += result.usage.input_tokens;
-      t.outputTokens += result.usage.output_tokens;
-      t.cacheReadTokens += result.usage.cache_read_input_tokens;
-      t.cacheWriteTokens += result.usage.cache_creation_input_tokens;
-      t.safetyStops += typeof result.safety_stops === 'number' ? result.safety_stops : 0;
-      t.modelReported = result.model_reported;
-    } else {
-      run.totals.steps = step;
+    const t = run.totals;
+    t.steps = step;
+    t.costEstimateUsd += cost;
+    if (ran) {
+      t.inputTokens += ran.usage.input_tokens;
+      t.outputTokens += ran.usage.output_tokens;
+      t.cacheReadTokens += ran.usage.cache_read_input_tokens;
+      t.cacheWriteTokens += ran.usage.cache_creation_input_tokens;
+      t.safetyStops += typeof ran.safety_stops === 'number' ? ran.safety_stops : 0;
     }
+    if (modelReported) t.modelReported = modelReported;
     this.guard(run);
     await this.store.updateTurnTotals(run.turn.id, this.deps.machineId, run.totals);
-    if (result.ok) {
+    if (ran) {
       this.guard(run);
-      if (rl || result.credential_expires_at) {
+      if (rl || ran.credential_expires_at) {
         await this.store.recordObservation({
           utilization: rl?.utilization ?? null,
           type: rl?.type ?? null,
           resetsAt: rl?.resets_at ?? null,
           usingOverage: rl?.is_using_overage ?? null,
           overageStatus: rl?.overage_status ?? null,
-          credentialExpiresAt: result.credential_expires_at,
+          credentialExpiresAt: ran.credential_expires_at,
           observedAt: this.nowIso(),
         });
       }
+    }
+    if (result.ok) {
       const runtime = await this.store.getRuntimeState();
       this.guard(run);
       if (runtime.loginState !== 'ok') await this.store.setLoginState('ok');
     }
   }
 
-  private async handleFailure(run: TurnRun, code: Exclude<HikuStepResult, { ok: true }>['code']): Promise<HikuTurnOutcome> {
+  private async handleFailure(run: TurnRun, code: HikuDriverCode): Promise<HikuTurnOutcome> {
     switch (code) {
       case 'login_expired':
         this.guard(run);
@@ -769,7 +920,7 @@ export class HikuEngine {
         return this.end(run, 'failed', code, { kind: 'error', body: HIKU_TEXT.isolationBreach });
       case 'cancelled':
         if (run.cancelled) return this.end(run, 'cancelled', 'cancelled', { kind: 'notice', body: HIKU_TEXT.cancelled });
-        if (run.wallExpired) return this.end(run, 'done', 'turn_wall_clock', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+        if (this.checkWall(run)) return this.end(run, 'done', 'turn_wall_clock', { kind: 'notice', body: HIKU_TEXT.turnLimit });
         return this.end(run, 'failed', 'spawn_failed', { kind: 'error', body: this.wentWrongText(run) });
       default:
         // timeout, spawn_failed, bad_output, unsafe_input

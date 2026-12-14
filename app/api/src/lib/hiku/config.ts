@@ -89,6 +89,8 @@ export interface HikuConfig {
     readonly userDailyUsd: number;
     readonly globalDailySteps: number;
     readonly globalDailyUsd: number;
+    /** R32: the per-step cap (the brain's --max-budget-usd); a failed step that may have reached the model counts at it. */
+    readonly stepMaxUsd: number;
   };
   readonly concurrency: {
     readonly globalRunning: number;
@@ -113,6 +115,8 @@ export interface HikuConfig {
     readonly untrustedMaxChars: number;
   };
   readonly pendingActionTtlSeconds: number;
+  /** One tool handler or live preview; also bounded by what is left of the turn's wall clock (review F5). */
+  readonly toolTimeoutMs: number;
   readonly pollMaxHeld: number;
   readonly capabilities: Readonly<Record<HikuCapability, boolean>>;
 }
@@ -267,6 +271,7 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
       userDailyUsd: reader.decimal('HIKU_USER_DAILY_USD', 5, 0.01, 1_000),
       globalDailySteps: reader.int('HIKU_GLOBAL_DAILY_STEPS', 300, 1, 100_000),
       globalDailyUsd: reader.decimal('HIKU_GLOBAL_DAILY_USD', 15, 0.01, 10_000),
+      stepMaxUsd: reader.decimal('HIKU_STEP_MAX_USD', 0.5, 0.01, 5),
     },
     concurrency: {
       globalRunning: reader.int('HIKU_GLOBAL_RUNNING_TURNS', 2, 1, 50),
@@ -289,6 +294,7 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
       untrustedMaxChars: 30_000,
     },
     pendingActionTtlSeconds: reader.int('HIKU_PENDING_ACTION_TTL_SECONDS', 600, 60, 3_600),
+    toolTimeoutMs: reader.int('HIKU_TOOL_TIMEOUT_MS', 20_000, 1_000, 60_000),
     pollMaxHeld: reader.int('HIKU_POLL_MAX_HELD', 12, 1, 20),
     capabilities: Object.freeze(capabilities),
   };
@@ -313,13 +319,4 @@ export function isPilotUser(config: HikuConfig, userId: string): boolean {
   if (config.pilot.mode === 'all') return true;
   if (config.pilot.mode === 'none') return false;
   return config.pilot.ids.has(userId.toLowerCase());
-}
-
-/** A config for tests and fixtures: the defaults, switched on, with overrides. */
-export function hikuTestConfig(overrides: HikuEnv = {}): HikuConfig {
-  return readHikuConfig({
-    HIKU_ENABLED: 'true',
-    HIKU_PILOT_USER_IDS: '*',
-    ...overrides,
-  }).config;
 }

@@ -10,8 +10,8 @@
  *      allowance window has reset, else when a later probe or step sets it back)
  *   6. allowance at or above HIKU_ALLOWANCE_STOP_AT (R18; R31: any odd reading at or above it stops)
  *   7. the allowance is being drawn from metered overage (R24)
- *   8. per user per IST day: 100 steps or 5 estimated USD (R17)
- *   9. everyone per IST day: 300 steps or 15 estimated USD (R17)
+ *   8. per user per IST day: 100 steps or 5 estimated USD (R17), one step cap kept in reserve (R32)
+ *   9. everyone per IST day: 300 steps or 15 estimated USD (R17), same reserve
  * An allowance reading whose window has already reset (`resets_at` in the past) is stale and ignored.
  */
 
@@ -91,10 +91,13 @@ export function checkAdmission(input: HikuAdmissionInput): HikuAdmission {
   }
 
   if (usage) {
-    if (usage.userSteps >= config.budgets.userDailySteps || usage.userCostUsd >= config.budgets.userDailyUsd) {
+    // R32: the next step may cost up to the per-step cap, so a step starts only when even that worst
+    // case stays within the day's USD budget (it can never be overshot, failed steps included).
+    const reserve = config.budgets.stepMaxUsd;
+    if (usage.userSteps >= config.budgets.userDailySteps || usage.userCostUsd + reserve > config.budgets.userDailyUsd + 1e-9) {
       return refuse('user_daily_limit', HIKU_TEXT.userDailyLimit);
     }
-    if (usage.globalSteps >= config.budgets.globalDailySteps || usage.globalCostUsd >= config.budgets.globalDailyUsd) {
+    if (usage.globalSteps >= config.budgets.globalDailySteps || usage.globalCostUsd + reserve > config.budgets.globalDailyUsd + 1e-9) {
       return refuse('global_daily_limit', HIKU_TEXT.globalDailyLimit);
     }
   }

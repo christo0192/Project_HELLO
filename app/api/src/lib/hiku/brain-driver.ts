@@ -203,6 +203,8 @@ export class BrainDriver implements HikuModelDriver {
           },
           body: JSON.stringify({ system_prompt: input.system, transcript: input.transcript, request_id: input.requestId }),
           signal: controller.signal,
+          // Never follow a redirect: the body (prompt and transcript) must not be re-sent elsewhere (F7).
+          redirect: 'error',
         });
       } catch (err) {
         if (input.signal.aborted) return driverFailure('cancelled', 'aborted');
@@ -253,6 +255,7 @@ export class BrainDriver implements HikuModelDriver {
       const response = await this.fetchImpl(`${this.url}/v1/health`, {
         headers: { authorization: `Bearer ${this.secret}`, accept: 'application/json' },
         signal: controller.signal,
+        redirect: 'error',
       });
       if (response.status !== 200) return null;
       const text = await readCapped(response, 64 * 1024);

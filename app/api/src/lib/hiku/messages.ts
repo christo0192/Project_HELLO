@@ -29,6 +29,11 @@ export const HIKU_TEXT = Object.freeze({
   // NEW: the same failure after a draft or live tool already succeeded earlier in this turn, where
   // "Nothing was changed" would be untrue.
   wentWrongAfterChanges: 'Something went wrong on my side. What I saved earlier in this reply is still saved.',
+  // Review F9 (coordinator's wording): a draft or live call in this turn has an unknown outcome
+  // (timed out, threw, or was left mid-way).
+  wentWrongMaybeChanged: "Something went wrong on my side. Something may have been saved; I'll check when you ask again.",
+  // NEW (review F4): the pending action could not be stored, so no card exists and nothing ran.
+  cardNotCreated: "I couldn't create the confirmation card, so nothing was done. Ask me again in a moment.",
   // design 2.1 (any per-turn limit)
   turnLimit: 'That was a lot at once; ask me for the next part.',
   // design 3.5 (a loopback 429)

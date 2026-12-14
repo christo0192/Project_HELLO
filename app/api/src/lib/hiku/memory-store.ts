@@ -15,6 +15,11 @@
 
 import { randomUUID } from 'node:crypto';
 import type { HikuNewToolCall, HikuToolCallFinish, HikuToolCallRow } from './tools/registry.js';
+import { hasBadText, isBadString, pgJsonbOctets } from './pg-limits.js';
+
+/** The 0195 CHECK limits (the engine caps well below them; this store refuses what Postgres would). */
+const PG_CHECK_OCTETS = 65_536;
+const ARGS_CHECK_OCTETS = 262_144;
 import {
   DEFAULT_RUNTIME_STATE,
   HikuStoreError,
@@ -125,11 +130,13 @@ export class MemoryHikuStore implements HikuStore {
       if (existing) return { messageId: existing.id, seq: existing.seq, inserted: false };
     }
     const body = message.body;
-    if (body !== null && (body.length > 20_000 || !/\S/.test(body))) throw new HikuStoreError('hiku_store_append_message');
+    if (body !== null && (body.length > 20_000 || !/\S/.test(body) || isBadString(body))) throw new HikuStoreError('hiku_store_append_message');
     if (message.kind === 'card' && !message.card) throw new HikuStoreError('hiku_store_append_message');
     if (body === null && !message.card) throw new HikuStoreError('hiku_store_append_message');
     if (message.clientMessageId && message.author !== 'user') throw new HikuStoreError('hiku_store_append_message');
-    if (message.card && JSON.stringify(message.card).length > 65_536) throw new HikuStoreError('hiku_store_append_message');
+    if (message.card && (hasBadText(message.card) || pgJsonbOctets(message.card) > PG_CHECK_OCTETS)) {
+      throw new HikuStoreError('hiku_store_append_message');
+    }
     c.lastSeq += 1;
     c.lastMessageAt = this.nowIso();
     const row = {
@@ -301,7 +308,8 @@ export class MemoryHikuStore implements HikuStore {
   async insertStep(row: HikuStepRow): Promise<void> {
     this.maybeFail('step_insert');
     if (row.step < 1 || row.step > 50) throw new HikuStoreError('hiku_store_step_insert');
-    if (this.steps.some((s) => s.turnId === row.turnId && s.step === row.step)) return;
+    // Like the plain insert of the Supabase store: a duplicate is an explicit error (review F2).
+    if (this.steps.some((s) => s.turnId === row.turnId && s.step === row.step)) throw new HikuStoreError('hiku_store_step_duplicate');
     this.steps.push({
       ...row,
       errorCode: storableErrorCode(row.errorCode),
@@ -319,7 +327,9 @@ export class MemoryHikuStore implements HikuStore {
     if (!/^[0-9a-f]{64}$/.test(row.argsHash)) throw new HikuStoreError('hiku_store_tool_call_insert');
     if ((row.state === 'refused') !== (row.refusalCode !== null)) throw new HikuStoreError('hiku_store_tool_call_insert');
     if (row.class === null && row.state !== 'refused') throw new HikuStoreError('hiku_store_tool_call_insert');
-    if (row.label !== null && (row.label.length < 1 || row.label.length > 200)) throw new HikuStoreError('hiku_store_tool_call_insert');
+    if (row.label !== null && (row.label.length < 1 || row.label.length > 200 || isBadString(row.label))) throw new HikuStoreError('hiku_store_tool_call_insert');
+    if (row.tool.length < 1 || row.tool.length > 100 || isBadString(row.tool)) throw new HikuStoreError('hiku_store_tool_call_insert');
+    if (hasBadText(row.args) || pgJsonbOctets(row.args) > ARGS_CHECK_OCTETS) throw new HikuStoreError('hiku_store_tool_call_insert');
     const stored: HikuToolCallRow = {
       ...row,
       args: JSON.parse(JSON.stringify(row.args)),
@@ -332,15 +342,21 @@ export class MemoryHikuStore implements HikuStore {
     return { inserted: true, row: { ...stored } };
   }
 
-  async finishToolCall(finish: HikuToolCallFinish): Promise<void> {
+  async finishToolCall(finish: HikuToolCallFinish): Promise<boolean> {
     this.maybeFail('tool_call_finish');
     const row = this.toolCalls.find((t) => t.id === finish.id);
     if (!row) throw new HikuStoreError('hiku_store_tool_call_finish');
+    if (finish.resultSummary && (hasBadText(finish.resultSummary) || pgJsonbOctets(finish.resultSummary) > PG_CHECK_OCTETS)) {
+      throw new HikuStoreError('hiku_store_tool_call_finish');
+    }
+    // Only a call still executing is finished (review MUST 1).
+    if (row.state !== 'executing') return false;
     row.state = finish.state;
     row.refusalCode = finish.state === 'refused' ? storableErrorCode(finish.refusalCode ?? 'refused') : null;
     row.httpStatus = finish.httpStatus ?? null;
     row.resultSummary = finish.resultSummary ? JSON.parse(JSON.stringify(finish.resultSummary)) : null;
     row.finishedAt = this.nowIso();
+    return true;
   }
 
   // ── pending actions ──
@@ -374,6 +390,10 @@ export class MemoryHikuStore implements HikuStore {
       throw new HikuStoreError('hiku_store_pending_insert');
     }
     if (!this.toolCalls.some((t) => t.id === action.toolCallId)) throw new HikuStoreError('hiku_store_pending_insert');
+    if (hasBadText(action.args) || pgJsonbOctets(action.args) > ARGS_CHECK_OCTETS
+      || hasBadText(action.preview) || pgJsonbOctets(action.preview) > PG_CHECK_OCTETS) {
+      throw new HikuStoreError('hiku_store_pending_insert');
+    }
     if (this.pendingActions.some((p) => p.toolCallId === action.toolCallId)) throw new HikuStoreError('hiku_store_pending_insert');
     if (this.pendingActions.some((p) => p.conversationId === action.conversationId && p.state === 'pending')) {
       return { ok: false, reason: 'pending_exists' };

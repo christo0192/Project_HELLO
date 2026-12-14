@@ -5,7 +5,8 @@
  * and lists as literal text and never makes anything clickable. This is the server's half: what is
  * stored is already plain text with bold and lists only.
  *
- *  - control characters (except newline) and invisible / direction-override characters removed;
+ *  - control characters (except newline), invisible / direction-override characters (U+061C too)
+ *    and Unicode tag characters removed; lone surrogates replaced (Postgres refuses them);
  *    CRLF to LF; tabs to spaces;
  *  - <script>/<style> blocks dropped with their content, every other HTML tag dropped (its text
  *    kept), HTML comments dropped;
@@ -18,9 +19,13 @@
  * Linear-time regexes only (no nested quantifiers over the same characters).
  */
 
+import { cleanText } from './pg-limits.js';
+
 export const SAY_MAX_CHARS = 4_000;
 
-const INVISIBLE_RE = /[​-‏‪-‮⁠-⁤⁦-⁩﻿­]/g;
+const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD\u061C]/g;
+// Unicode tag characters (invisible ASCII look-alikes that can hide instructions).
+const TAG_CHARS_RE = /[\u{E0000}-\u{E007F}]/gu;
 // C0 controls except \n (and \t, handled first), DEL, C1 controls.
 const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
@@ -28,7 +33,7 @@ export function normalizeModelText(input: string, maxChars: number = SAY_MAX_CHA
   if (typeof input !== 'string' || input === '') return '';
   let text = input.length > maxChars * 4 ? input.slice(0, maxChars * 4) : input;
   text = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ');
-  text = text.replace(CONTROL_RE, '').replace(INVISIBLE_RE, '');
+  text = cleanText(text).replace(CONTROL_RE, '').replace(INVISIBLE_RE, '').replace(TAG_CHARS_RE, '');
 
   // HTML.
   text = text.replace(/<!--[\s\S]*?-->/g, '');
@@ -52,7 +57,7 @@ export function normalizeModelText(input: string, maxChars: number = SAY_MAX_CHA
   text = text.replace(/`([^`\n]{1,500})`/g, '$1');
 
   // Whitespace.
-  text = text.replace(/[  ]+$/gm, '');
+  text = text.replace(/[ \u00A0]+$/gm, '');
   text = text.replace(/\n{3,}/g, '\n\n');
   text = text.trim();
 

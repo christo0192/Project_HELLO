@@ -15,6 +15,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { chunkIds } from '../id-batches.js';
 import type { HikuNewToolCall, HikuToolCallFinish, HikuToolCallRow, HikuToolClass, HikuToolRecorder } from './tools/registry.js';
 
 export type HikuTurnState = 'queued' | 'running' | 'awaiting_confirmation' | 'done' | 'failed' | 'interrupted' | 'cancelled';
@@ -221,7 +222,8 @@ export interface HikuStore extends HikuToolRecorder {
 
   insertStep(row: HikuStepRow): Promise<void>;
   insertToolCall(row: HikuNewToolCall): Promise<{ inserted: boolean; row: HikuToolCallRow }>;
-  finishToolCall(finish: HikuToolCallFinish): Promise<void>;
+  /** Finishes a call still `executing`; false when it was not (review MUST 1). */
+  finishToolCall(finish: HikuToolCallFinish): Promise<boolean>;
 
   /** R27: expire this chat's pending cards past their expiry; answers how many. */
   expireStalePendingActions(conversationId: string): Promise<number>;
@@ -573,7 +575,9 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
     },
 
     async insertStep(row) {
-      const { error } = await client.from('hiku_turn_steps').upsert(
+      // A plain insert: a duplicate (turn, step) is an explicit error, never a silently dropped
+      // cost (review F2).
+      const { error } = await client.from('hiku_turn_steps').insert(
         {
           turn_id: row.turnId,
           step: row.step,
@@ -595,9 +599,10 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
           using_overage: row.usingOverage,
           overage_status: shortText(row.overageStatus, 64),
         },
-        { onConflict: 'turn_id,step', ignoreDuplicates: true },
       );
-      if (error) throw new HikuStoreError('hiku_store_step_insert');
+      if (error) {
+        throw new HikuStoreError((error as { code?: unknown }).code === '23505' ? 'hiku_store_step_duplicate' : 'hiku_store_step_insert');
+      }
     },
 
     async insertToolCall(row) {
@@ -634,7 +639,9 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
     },
 
     async finishToolCall(finish) {
-      const { error } = await client
+      // Only a call still `executing` is finished: a call the sweeper already made unknown_outcome is
+      // never overwritten (review MUST 1).
+      const { data, error } = await client
         .from('hiku_tool_calls')
         .update({
           state: finish.state,
@@ -643,8 +650,11 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
           result_summary: finish.resultSummary ?? null,
           finished_at: iso(),
         })
-        .eq('id', finish.id);
+        .eq('id', finish.id)
+        .eq('state', 'executing')
+        .select('id');
       if (error) throw new HikuStoreError('hiku_store_tool_call_finish');
+      return Array.isArray(data) && data.length > 0;
     },
 
     async expireStalePendingActions(conversationId) {
@@ -775,12 +785,13 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
 
     async markExecutingToolCallsUnknown(turnIds, startedBeforeIso) {
       let total = 0;
-      if (turnIds.length > 0) {
+      // One sweep can close many turns: the list goes in batches (lib/id-batches.ts, scale guard).
+      for (const chunk of chunkIds(turnIds)) {
         const { data, error } = await client
           .from('hiku_tool_calls')
           .update({ state: 'unknown_outcome', finished_at: iso() })
           .eq('state', 'executing')
-          .in('turn_id', [...turnIds])
+          .in('turn_id', chunk)
           .select('id');
         if (error) throw new HikuStoreError('hiku_store_sweep_tool_calls');
         total += Array.isArray(data) ? data.length : 0;
