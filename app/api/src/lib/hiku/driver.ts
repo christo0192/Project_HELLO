@@ -24,6 +24,8 @@ export const HIKU_DRIVER_CODES = [
   'unsafe_input',
   'busy',
   'cancelled',
+  // R49: the model platform refused the step. Not retryable and never repaired.
+  'model_refused',
 ] as const;
 export type HikuDriverCode = (typeof HIKU_DRIVER_CODES)[number];
 
@@ -69,6 +71,9 @@ export interface HikuStepFailure {
   code: HikuDriverCode;
   /** A short machine string for logs (never prompt, transcript, model text or a secret). */
   detail: string;
+  /** R49, `model_refused` only: what the refused step used and cost (null cost: charge the step cap). */
+  usage?: HikuStepUsage | null;
+  cost_usd?: number | null;
 }
 
 export type HikuStepResult = HikuStepSuccess | HikuStepFailure;
@@ -87,6 +92,14 @@ export interface HikuStepInput {
 export interface HikuModelDriver {
   readonly name: string;
   step(input: HikuStepInput): Promise<HikuStepResult>;
+}
+
+/**
+ * R49: the outcome of a step the model platform refused, with the usage and cost the brain
+ * reported. Distinct from `bad_output` and from every transport failure.
+ */
+export function driverRefusal(usage: HikuStepUsage | null, costUsd: number | null): HikuStepFailure {
+  return { ok: false, code: 'model_refused', detail: 'stop_reason:refusal', usage, cost_usd: costUsd !== null && Number.isFinite(costUsd) && costUsd >= 0 ? costUsd : null };
 }
 
 /** A failure result with the detail reduced to the brain's safe character set. */

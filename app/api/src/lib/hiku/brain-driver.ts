@@ -17,6 +17,7 @@
 import { CircuitBreaker, ProviderError } from '../provider-resilience.js';
 import {
   driverFailure,
+  driverRefusal,
   isHikuDriverCode,
   isValidRequestId,
   type HikuModelDriver,
@@ -86,6 +87,11 @@ export function parseBrainStepBody(body: unknown): HikuStepResult {
   const b = body as Record<string, unknown>;
   if (b.ok === false) {
     if (!isHikuDriverCode(b.code)) return driverFailure('bad_output', 'brain_unknown_code');
+    // R49: a refused step keeps its own code, with the usage and cost the brain reported.
+    if (b.code === 'model_refused') {
+      const refusedCost = b.cost_usd === null || b.cost_usd === undefined ? null : num(b.cost_usd);
+      return driverRefusal(readUsage(b.usage) ?? null, refusedCost !== null && refusedCost >= 0 ? refusedCost : null);
+    }
     return driverFailure(b.code, typeof b.detail === 'string' ? b.detail : '');
   }
   if (b.ok !== true) return driverFailure('bad_output', 'brain_body');
