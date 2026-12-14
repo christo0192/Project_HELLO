@@ -1058,6 +1058,22 @@ fi
 log '0193: PASS — phone work probe assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0196 (M047 S2): the Ask Hiku tables — posture, every CHECK, every
+# uniqueness invariant, the message sequence, the queue and slot claim,
+# single-use confirmation and expiry, per-IST-day budgets, in one
+# rolled-back transaction; then real parallel sessions racing the slot
+# claim (global and per-user limits) and the one-open-window index, with
+# committed fixtures the script deletes again.
+# =====================================================================
+log '0196: Ask Hiku tables assertions and parallel slot / window races...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-hiku-tables.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0196 Ask Hiku tables assertions FAILED.'
+  exit 1
+fi
+log '0196: PASS — Ask Hiku tables assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

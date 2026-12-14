@@ -211,6 +211,10 @@ describe('0138 shape', () => {
       // 0195_phone_pre_consent_hangup_cap.sql (the pre-consent hang-up cap) adds one constant function and
       // re-lifts apply_phone_event; it touches nothing this test pins.
       '0195_phone_pre_consent_hangup_cap.sql',
+      // 0196_hiku_chat_tables.sql (M047 S2, Ask Hiku) adds ten NEW hiku_* tables, their functions and a guard
+      // trigger on one of them, with no key to and no lock on any existing table; it touches nothing this
+      // test pins.
+      '0196_hiku_chat_tables.sql',
     ]);
   });
 
