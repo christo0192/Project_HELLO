@@ -46,7 +46,8 @@ describe('HikuRouteClient: closed routes and parameters', () => {
     expect(f.seen[0].url).toBe(`http://127.0.0.1:4321/api/roles/${ROLE}`);
     const h = f.seen[0].init.headers as Record<string, string>;
     expect(h.authorization).toBe(`Bearer ${TOKEN}`);
-    expect(h['x-correlation-id']).toBe('hiku-55555555-5555-4555-8555-555555555555');
+    // The bare tool-call UUIDv4 (the only form lib/correlation.ts accepts), joinable to hiku_tool_calls.
+    expect(h['x-correlation-id']).toBe('55555555-5555-4555-8555-555555555555');
     expect(h['x-forwarded-for']).toBe('203.0.113.9');
     expect(f.seen[0].init.redirect).toBe('error');
     expect(f.seen[0].init.method).toBe('GET');
@@ -72,6 +73,34 @@ describe('HikuRouteClient: closed routes and parameters', () => {
     expect(await c.call('GET', HIKU_READ_ROUTES.rolesList.template, { id: ROLE }, undefined, ctx())).toEqual({ status: 'failed', code: 'invalid_route_param' });
     expect(await c.call('GET', HIKU_READ_ROUTES.rolesList.template, {}, { a: 1 }, ctx())).toEqual({ status: 'failed', code: 'invalid_route_body' });
     expect(f.seen).toHaveLength(0);
+  });
+
+  it('opaque parameters: dot segments in any form are refused before fetch could resolve them; a legal id passes', async () => {
+    const stages = { method: 'GET' as const, template: '/api/integrations/ashby/mission-control/jobs/:jobId/stages', params: { jobId: 'opaque' as const } };
+    const f = fakeFetch();
+    const c = new HikuRouteClient({ port: 4321, maxPerTurn: 12, fetchImpl: f.impl, routes: [stages] });
+    c.openTurn('turn-1', { token: TOKEN, userId: USER, clientIp: null });
+    for (const bad of ['.', '..', '...', '%2e%2e', '.%2e', '%2E.', '..%2f', '_x', '-x', ':x', '.hidden', 'a/b', 'a\\b', 'a b']) {
+      expect(await c.call('GET', stages.template, { jobId: bad }, undefined, ctx()), bad).toEqual({ status: 'failed', code: 'invalid_route_param' });
+    }
+    expect(f.seen).toHaveLength(0);
+    expect((await c.call('GET', stages.template, { jobId: 'job_123.v2:x-1' }, undefined, ctx())).status).toBe('ok');
+    expect(f.seen[0].url).toBe('http://127.0.0.1:4321/api/integrations/ashby/mission-control/jobs/job_123.v2%3Ax-1/stages');
+  });
+
+  it('refuses a call whose final URL path would differ from the path built (defence in depth)', async () => {
+    const f = fakeFetch();
+    const c = new HikuRouteClient({ port: () => ('1/../x' as unknown as number), maxPerTurn: 12, fetchImpl: f.impl });
+    c.openTurn('turn-1', { token: TOKEN, userId: USER, clientIp: null });
+    expect(await c.call('GET', '/api/roles', {}, undefined, ctx())).toEqual({ status: 'failed', code: 'invalid_args' });
+    expect(f.seen).toHaveLength(0);
+  });
+
+  it('sends no correlation id when the tool-call id is not a UUIDv4', async () => {
+    const f = fakeFetch();
+    const c = client({ fetchImpl: f.impl });
+    await c.call('GET', '/api/roles', {}, undefined, ctx('turn-1', 'not-a-uuid'));
+    expect((f.seen[0].init.headers as Record<string, string>)['x-correlation-id']).toBeUndefined();
   });
 
   it('rejects a route list entry that is not a fixed /api template', () => {

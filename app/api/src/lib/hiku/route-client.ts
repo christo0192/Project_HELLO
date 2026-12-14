@@ -12,7 +12,7 @@
  *  - The token is held in memory for the turn only (`openTurn` when the turn starts on this
  *    machine, `closeTurn` when it ends). It is never stored, logged, put in an error, or sent to
  *    the brain; a call for a turn with no open session is refused without a request.
- *  - `X-Correlation-Id: hiku-<tool_call_id>` and `X-Forwarded-For: <the originating request's
+ *  - `X-Correlation-Id: <tool_call_id>` (a UUIDv4, joinable to hiku_tool_calls) and `X-Forwarded-For: <the originating request's
  *    req.ip>`. Production trusts the loopback hop (`TRUSTED_PROXY="loopback"`), so the global
  *    per-IP limiter and every IP-keyed bucket count the user's own address, not 127.0.0.1.
  *  - Limits: at most `HIKU_MAX_LOOPBACK_PER_TURN` requests per turn (R37; the request past it is
@@ -42,8 +42,14 @@ export interface HikuRouteSpec {
 }
 
 export const UUID_PARAM_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The opaque Ashby id pattern of routes/ashby-mission-control.ts (`OPAQUE_ID_RE`). */
-export const OPAQUE_PARAM_RE = /^[A-Za-z0-9_.:-]{1,256}$/;
+/**
+ * An opaque Ashby id: the character set of routes/ashby-mission-control.ts (`OPAQUE_ID_RE`), but it must
+ * START with a letter or digit, so `.`, `..` and `...` (which fetch would resolve as dot segments and
+ * collapse the template onto another route) can never be a parameter.
+ */
+export const OPAQUE_PARAM_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
+const DOTS_ONLY_RE = /^\.+$/;
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /** The routes the read tools of this slice may call. Writes arrive with their slices. */
 export const HIKU_READ_ROUTES = Object.freeze({
@@ -213,9 +219,17 @@ export class HikuRouteClient {
     for (const name of wanted) {
       const value = params[name];
       const re = spec.params[name] === 'uuid' ? UUID_PARAM_RE : OPAQUE_PARAM_RE;
-      if (typeof value !== 'string' || !re.test(value)) return failed('invalid_route_param');
+      if (typeof value !== 'string' || DOTS_ONLY_RE.test(value) || !re.test(value)) return failed('invalid_route_param');
     }
     const path = spec.template.replace(TEMPLATE_PARAM_RE, (_m, name: string) => encodeURIComponent(params[name]));
+    const url = `http://127.0.0.1:${this.#port()}${path}`;
+    // Defence in depth: the URL fetch will request must have exactly the path built here (no dot
+    // segment resolved, nothing re-encoded), or the call never leaves.
+    try {
+      if (new URL(url).pathname !== path) return failed('invalid_args');
+    } catch {
+      return failed('invalid_args');
+    }
 
     let payload: string | undefined;
     if (body !== undefined && body !== null) {
@@ -239,15 +253,17 @@ export class HikuRouteClient {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer ${session.token}`,
-      'x-correlation-id': `hiku-${String(ctx.callId).replace(/[^A-Za-z0-9-]/g, '').slice(0, 64)}`,
     };
+    // The bare tool-call id (a UUIDv4, the only form lib/correlation.ts accepts), so the wrapped
+    // route's audit row carries the hiku_tool_calls id as its correlation id.
+    if (typeof ctx.callId === 'string' && UUID_V4_RE.test(ctx.callId)) headers['x-correlation-id'] = ctx.callId.toLowerCase();
     if (session.clientIp) headers['x-forwarded-for'] = session.clientIp;
     if (payload !== undefined) headers['content-type'] = 'application/json';
 
     let response: Response;
     const timeout = AbortSignal.timeout(this.#timeoutMs);
     try {
-      response = await this.#fetch(`http://127.0.0.1:${this.#port()}${path}`, {
+      response = await this.#fetch(url, {
         method,
         headers,
         body: payload,
