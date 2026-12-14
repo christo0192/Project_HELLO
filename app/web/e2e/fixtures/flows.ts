@@ -32,6 +32,7 @@ export function routeHeading(page: Page, route: RouteCase): Locator {
  * app defect as-is instead of waiting for content that will never come.
  */
 export async function openRoute(app: AppHarness, route: RouteCase, { tolerateKnownIssue = false } = {}): Promise<void> {
+  route.prepare?.(app.db);
   await app.goto(route.path);
   if (tolerateKnownIssue && route.knownIssue) return;
   if (route.finalPath) await expect(app.page).toHaveURL(route.finalPath);

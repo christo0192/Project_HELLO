@@ -1,0 +1,385 @@
+/**
+ * Ask Hiku (M047 S5, design 8.4): the fake chat API and its data, in the API builder's shapes
+ * (src/lib/hiku/types.ts; errors `{error: {code, message?}}`). Confirm / decline, the report CSV and the
+ * card bodies other than the confirmation card follow the design until the API has them.
+ *
+ * `HIKU_CONVERSATION_ID` is one chat whose messages hold every card the page draws (agent draft, verify
+ * notice, test call, a pending go-live confirmation, report, digest) plus prose with a list, bold and a
+ * candidate chip; a second and third chat fill the list's three groups. `db.hiku` reaches every state
+ * of design 8.3: change it before `goto` (health for limit / switched off / sign-in expired, `events`
+ * for a running turn, `details` for an error reply).
+ *
+ * The harness user does NOT get the chat by default (`/api/me` has no `hiku`, i.e. false), so every other
+ * spec sees the app exactly as before. A spec or route turns it on with `enableHiku(db)`.
+ *
+ * The events endpoint answers `{events: [], idle: true}` at once unless a spec queued batches, so no test
+ * holds a poll.
+ */
+import type {
+  HikuActionInfo,
+  HikuCard,
+  HikuConversationDetailResponse,
+  HikuConversationSummary,
+  HikuEventsResponse,
+  HikuHealthResponse,
+  HikuMessage,
+  HikuProgressResponse,
+} from '../../src/lib/hiku/types';
+import type { Dataset } from './data';
+import { FROZEN_NOW_MS } from './env';
+
+export const HIKU_CONVERSATION_ID = '6d1c2b6e-0b8a-4c43-9d2f-2a1f0e3b7c01';
+export const HIKU_SECOND_ID = '6d1c2b6e-0b8a-4c43-9d2f-2a1f0e3b7c02';
+export const HIKU_THIRD_ID = '6d1c2b6e-0b8a-4c43-9d2f-2a1f0e3b7c03';
+export const HIKU_ACTION_ID = '8a6f4f0e-3c55-4a8e-8f61-1d2e3f4a5b01';
+export const HIKU_REPORT_ID = '9b7e5d1f-4d66-4b9f-9a72-2e3f4a5b6c01';
+export const HIKU_ROLE_ID = '7c5e3a2d-1b44-4c7d-8e50-0f1a2b3c4d01';
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+
+export interface HikuFixtureState {
+  conversations: HikuConversationSummary[];
+  details: Record<string, HikuConversationDetailResponse>;
+  progress: Record<string, HikuProgressResponse>;
+  health: HikuHealthResponse;
+  /** Batches the events endpoint answers in order; when empty it answers idle at once. */
+  events: HikuEventsResponse[];
+  /** Answer every send with this refusal (status, code) instead of 202. */
+  sendRefusal: { status: number; code: string } | null;
+  /** What the page sent, in order (assertions). */
+  sent: Array<{ conversationId: string; client_message_id: string; text: string }>;
+  /** Client ids the API stored, with the stored message (a repeat is answered as a duplicate). */
+  stored: Record<string, { id: string; seq: number }>;
+  /** Confirm and decline calls, in order. */
+  decided: Array<{ actionId: string; decision: 'confirm' | 'decline'; body: Record<string, unknown> | null }>;
+  /** The state of every confirmation card's action, by id (the API keeps these in hiku_pending_actions). */
+  actionStates: Record<string, HikuActionInfo>;
+  /** After a send, the events the turn produces (the flow spec). */
+  afterSend: HikuEventsResponse[];
+}
+
+const msg = (seq: number, minutesAgo: number, over: Partial<HikuMessage>): HikuMessage => ({
+  id: `hm-${seq}`,
+  seq,
+  author: 'hiku',
+  kind: 'text',
+  body: null,
+  card: null,
+  turn_id: 'turn-1',
+  created_at: iso(FROZEN_NOW_MS - minutesAgo * MIN),
+  ...over,
+});
+
+const card = (seq: number, minutesAgo: number, c: HikuCard, body: string | null = null): HikuMessage =>
+  msg(seq, minutesAgo, { kind: 'card', card: c, body });
+
+export const HIKU_CONFIRM_CARD: HikuCard = {
+  type: 'confirm',
+  pending_action_id: HIKU_ACTION_ID,
+  tool_call_id: 'tc-9',
+  tool: 'ashby.enable_mapping',
+  label: 'Go live',
+  preview: {
+    kind: 'go_live',
+    facts: [
+      { label: 'Agent', value: 'Asha · backend screens (Christy · TA screening)' },
+      { label: 'Ashby job', value: 'Senior Backend Engineer' },
+      { label: 'Stage that triggers a call', value: 'Christy stage' },
+      { label: 'What happens next', value: 'Candidates moved into that stage are called' },
+      { label: 'Waiting in that stage now', value: '14 candidates' },
+    ],
+  },
+  preview_hash: 'sha256:preview-go-live',
+  expires_at: iso(FROZEN_NOW_MS + 9 * MIN + 12_000),
+};
+
+function mainChat(starId: string): HikuConversationDetailResponse {
+  const messages: HikuMessage[] = [
+    msg(1, 30, {
+      author: 'user',
+      body: 'Create a screening agent for Senior Backend Engineer. It should cover Go, PostgreSQL, notice period and expected salary.',
+    }),
+    msg(2, 29, { body: 'Two things before I draft:\n\n1. Do these candidates expect the call, or is it a cold call?\n2. Which Ashby job should this agent work on?' }),
+    msg(3, 28, { author: 'user', body: 'Cold call. Ashby job is Senior Backend Engineer.' }),
+    msg(4, 27, {
+      body: 'Here is the draft. I wrote seven questions from the JD and your four topics, and worked out what **Christy** listens for in each.',
+    }),
+    card(5, 27, {
+      type: 'agent_draft',
+      role_id: HIKU_ROLE_ID,
+      agent_name: 'Asha · backend screens',
+      subtitle: 'Christy · TA screening · Cold call · Senior Backend Engineer',
+      status: 'draft',
+      question_count: 7,
+      questions: [
+        { text: 'Walk me through your current role.' },
+        { text: 'Which Go services have you owned in production?' },
+        { text: 'How do you keep p99 latency honest?' },
+        { text: 'Tell me about a PostgreSQL scaling problem you solved.' },
+      ],
+      more_topics: ['notice period', 'location', 'expected salary'],
+    }),
+    msg(6, 27, { kind: 'notice', body: 'Saved. The parts to listen for are still being worked out; they will show in the progress panel.', card: { type: 'verify', status: 'pending' } }),
+    msg(7, 12, { body: `The test call is done. All seven questions were asked and the call ended politely. Christy also spoke with cand:${starId} earlier today.` }),
+    card(8, 12, {
+      type: 'test_call',
+      candidate_id: starId,
+      state: 'done',
+      duration_s: 372,
+      verdict: 'borderline',
+      overall_score: 71,
+      subtitle: 'To your phone · scored on the 8-metric Scorebar',
+      metrics: [
+        { name: 'Technical depth', level: 3, max: 4 },
+        { name: 'Communication clarity', level: 3, max: 4 },
+        { name: 'Availability and notice', level: 2, max: 4 },
+      ],
+    }),
+    msg(9, 10, {
+      kind: 'card',
+      card: {
+        type: 'report',
+        report_id: HIKU_REPORT_ID,
+        title: 'Weekly summary',
+        range_label: '9 to 15 Sep',
+        data_as_of: iso(FROZEN_NOW_MS - 2 * 60 * MIN),
+        metrics: [
+          { key: 'calls', label: 'Calls', value: '142' },
+          { key: 'connected', label: 'Connected', value: '87', context: '61% of calls' },
+          { key: 'select', label: 'Select', value: '19' },
+        ],
+        proportions: [
+          { key: 'select', label: 'Select', value: 19, total: 87 },
+          { key: 'borderline', label: 'Borderline', value: 31, total: 87 },
+          { key: 'reject', label: 'Reject', value: 37, total: 87 },
+        ],
+      },
+    }),
+    card(10, 9, {
+      type: 'digest',
+      date_label: 'Yesterday, 15 Sep',
+      metrics: [
+        { key: 'calls', label: 'Calls', value: '31' },
+        { key: 'connect', label: 'Connect rate', value: '58%', context: '18 of 31' },
+      ],
+    }),
+    msg(11, 3, { author: 'user', body: 'Sounds right. Go live.' }),
+    msg(12, 2, { body: 'This is the one step I will not take on my own. Check it and confirm.' }),
+    card(13, 2, HIKU_CONFIRM_CARD),
+    msg(14, 2, { body: 'After go-live I will post a summary here each morning: calls, connect rate and the verdict split.' }),
+  ];
+  return {
+    conversation: {
+      id: HIKU_CONVERSATION_ID,
+      title: 'Senior Backend Engineer screening',
+      kind: 'setup_christy',
+      status: 'active',
+      created_at: iso(FROZEN_NOW_MS - 30 * MIN),
+      last_message_at: iso(FROZEN_NOW_MS - 2 * MIN),
+    },
+    messages,
+    has_more: false,
+    last_seq: messages.length,
+    turn: { id: 'turn-4', state: 'awaiting_confirmation', created_at: iso(FROZEN_NOW_MS - 3 * MIN), started_at: iso(FROZEN_NOW_MS - 3 * MIN), status: null },
+    pending_action: { id: HIKU_ACTION_ID, tool: 'ashby.enable_mapping', expires_at: (HIKU_CONFIRM_CARD as { expires_at: string }).expires_at },
+  };
+}
+
+function shortChat(id: string, title: string, kind: HikuConversationSummary['kind'], daysAgo: number): HikuConversationDetailResponse {
+  const at = FROZEN_NOW_MS - daysAgo * DAY;
+  return {
+    conversation: { id, title, kind, status: 'active', created_at: iso(at), last_message_at: iso(at) },
+    messages: [
+      msg(1, daysAgo * 24 * 60, { author: 'user', body: title }),
+      msg(2, daysAgo * 24 * 60, { body: 'Connect rate dropped because 40% of numbers were called outside the window.' }),
+    ],
+    has_more: false,
+    last_seq: 2,
+    turn: { id: `turn-${id.slice(-2)}`, state: 'done', created_at: iso(at), started_at: iso(at), status: null },
+    pending_action: null,
+  };
+}
+
+const logRow = (id: string, minutesAgo: number, tool: string, label: string) => ({
+  id,
+  tool,
+  label,
+  state: 'ok' as const,
+  http_status: 200,
+  started_at: iso(FROZEN_NOW_MS - minutesAgo * MIN),
+  finished_at: iso(FROZEN_NOW_MS - minutesAgo * MIN + 2_000),
+});
+
+const PROGRESS: HikuProgressResponse = {
+  progress: { role_and_jd: 'done', questions: 'done', scorecard: 'done', test_call: 'unknown', go_live: 'not_started' },
+  actions: [
+    logRow('l1', 25, 'agents.create_draft', 'Drafted 7 questions'),
+    logRow('l2', 19, 'agents.update', 'Saved the agent as a draft'),
+    logRow('l3', 18, 'scorecard.set', 'Attached the Scorebar'),
+    logRow('l4', 16, 'testcall.start', 'Placed a test call'),
+    logRow('l5', 9, 'testcall.status', 'Scored the test call'),
+  ],
+};
+
+const EMPTY_PROGRESS: HikuProgressResponse = {
+  progress: { role_and_jd: 'not_started', questions: 'not_started', scorecard: 'not_started', test_call: 'not_started', go_live: 'not_started' },
+  actions: [],
+};
+
+/** The chat world, with the STAR candidate's id for the name chip and the test-call link. */
+export function defaultHikuState(starCandidateId: string): HikuFixtureState {
+  const main = mainChat(starCandidateId);
+  const second = shortChat(HIKU_SECOND_ID, 'Why did connect rate drop?', 'question', 2);
+  const third = shortChat(HIKU_THIRD_ID, 'Weekly summary, 1 to 7 Sep', 'report', 9);
+  return {
+    conversations: [main, second, third].map(({ conversation }) => ({ ...conversation })),
+    details: { [HIKU_CONVERSATION_ID]: main, [HIKU_SECOND_ID]: second, [HIKU_THIRD_ID]: third },
+    progress: { [HIKU_CONVERSATION_ID]: PROGRESS, [HIKU_SECOND_ID]: EMPTY_PROGRESS, [HIKU_THIRD_ID]: EMPTY_PROGRESS },
+    health: {
+      enabled: true,
+      brain_configured: true,
+      login_state: 'ok',
+      halted: false,
+      model: 'claude-opus-5-5',
+      effort: 'requested: medium',
+      allowance: { utilization: 0.31, resets_at: iso(FROZEN_NOW_MS + 4 * 60 * MIN), using_overage: false, stop_at: 0.95 },
+      today: { steps_used: 12, steps_limit: 100, usd_used: 0.4, usd_limit: 5 },
+      capabilities_on: [],
+    },
+    events: [],
+    sendRefusal: null,
+    sent: [],
+    stored: {},
+    decided: [],
+    actionStates: { [HIKU_ACTION_ID]: { id: HIKU_ACTION_ID, state: 'pending', expires_at: (HIKU_CONFIRM_CARD as { expires_at: string }).expires_at } },
+    afterSend: [],
+  };
+}
+
+/** Give the harness user the chat (GET /api/me `hiku: true`). */
+export function enableHiku(db: Dataset): void {
+  db.me = { ...db.me, hiku: true };
+}
+
+type Res = { status: number; json?: unknown; text?: string; contentType?: string };
+type Req = { params: Record<string, string>; query: URLSearchParams; body: Record<string, unknown> | null };
+type Handler = (req: Req, db: Dataset) => Res;
+
+const ok = (json: unknown): Res => ({ status: 200, json });
+const missing: Res = { status: 404, json: { error: { code: 'not_found' } } };
+
+function nextSeq(detail: HikuConversationDetailResponse): number {
+  return detail.messages.reduce((max, m) => Math.max(max, m.seq), 0) + 1;
+}
+
+function decide(db: Dataset, actionId: string, decision: 'confirm' | 'decline', body: Record<string, unknown> | null): Res {
+  db.hiku.decided.push({ actionId, decision, body });
+  const action = db.hiku.actionStates[actionId];
+  if (!action) return missing;
+  if (action.state !== 'pending') return { status: 409, json: { error: { code: 'already_decided' } } };
+  if (Date.parse(action.expires_at) <= FROZEN_NOW_MS) return { status: 410, json: { error: { code: 'expired' } } };
+  action.state = decision === 'confirm' ? 'executed' : 'declined';
+  action.decided_by = 'button';
+  action.decided_at = new Date(FROZEN_NOW_MS).toISOString();
+  for (const detail of Object.values(db.hiku.details)) if (detail.pending_action?.id === actionId) detail.pending_action = null;
+  return ok({ action: { ...action }, turn: null });
+}
+
+/** Rows for the router (api-router.ts), one per endpoint of design 8.4. */
+export function hikuRoutes(): Array<[string, string, Handler]> {
+  return [
+    ['GET', '/api/hiku/health', (_r, db) => ok(db.hiku.health)],
+    ['GET', '/api/hiku/conversations', (_r, db) => ok({ conversations: db.hiku.conversations })],
+    [
+      'POST',
+      '/api/hiku/conversations',
+      ({ body }, db) => {
+        const id = `6d1c2b6e-0b8a-4c43-9d2f-${String(100000000000 + Object.keys(db.hiku.details).length)}`;
+        const kind = (body?.kind as HikuConversationSummary['kind']) ?? 'other';
+        const at = new Date(FROZEN_NOW_MS).toISOString();
+        const conversation: HikuConversationSummary = { id, title: String(body?.title ?? 'New chat'), kind, status: 'active', created_at: at, last_message_at: at };
+        db.hiku.conversations.unshift(conversation);
+        db.hiku.details[id] = { conversation: { ...conversation }, messages: [], has_more: false, last_seq: 0, turn: null, pending_action: null };
+        db.hiku.progress[id] = structuredClone(EMPTY_PROGRESS);
+        return { status: 201, json: { conversation } };
+      },
+    ],
+    ['GET', '/api/hiku/conversations/:id', ({ params }, db) => (db.hiku.details[params.id] ? ok(db.hiku.details[params.id]) : missing)],
+    ['GET', '/api/hiku/conversations/:id/progress', ({ params }, db) => (db.hiku.progress[params.id] ? ok(db.hiku.progress[params.id]) : missing)],
+    [
+      'GET',
+      '/api/hiku/conversations/:id/events',
+      ({ params }, db) => {
+        const detail = db.hiku.details[params.id];
+        if (!detail) return missing;
+        const batch = db.hiku.events.shift();
+        if (!batch) {
+          if (detail.turn && (detail.turn.state === 'queued' || detail.turn.state === 'running')) detail.turn = { ...detail.turn, state: 'done', status: null };
+          return ok({ events: [], last_seq: detail.last_seq, has_more: false, turn: null, idle: true });
+        }
+        // Keep the stored chat in step, so a later read agrees with what was delivered.
+        for (const event of batch.events) {
+          if (event.type === 'message') {
+            detail.messages.push(event.message);
+            detail.last_seq = Math.max(detail.last_seq, event.message.seq);
+            const c = event.message.card;
+            if (c?.type === 'confirm') {
+              db.hiku.actionStates[c.pending_action_id] = { id: c.pending_action_id, state: 'pending', expires_at: c.expires_at };
+              detail.pending_action = { id: c.pending_action_id, tool: c.tool, expires_at: c.expires_at };
+            }
+          }
+          if (event.type === 'turn_end' && detail.turn) detail.turn = { ...detail.turn, id: event.turn_id, state: event.state, status: null };
+        }
+        return ok({ last_seq: detail.last_seq, has_more: false, turn: detail.turn ? { id: detail.turn.id, state: detail.turn.state } : null, ...batch });
+      },
+    ],
+    [
+      'POST',
+      '/api/hiku/conversations/:id/messages',
+      ({ params, body }, db) => {
+        const detail = db.hiku.details[params.id];
+        if (!detail) return missing;
+        const text = String(body?.text ?? '');
+        const clientId = String(body?.client_message_id ?? '');
+        db.hiku.sent.push({ conversationId: params.id, client_message_id: clientId, text });
+        if (db.hiku.sendRefusal) return { status: db.hiku.sendRefusal.status, json: { error: { code: db.hiku.sendRefusal.code } } };
+        const earlier = db.hiku.stored[clientId];
+        if (earlier) return { status: 200, json: { status: 'duplicate', duplicate: true, turn_id: null, message: earlier } };
+        const seq = nextSeq(detail);
+        const stored: HikuMessage = {
+          id: `hm-sent-${seq}`,
+          seq,
+          author: 'user',
+          kind: 'text',
+          body: text,
+          card: null,
+          turn_id: 'turn-sent',
+          created_at: new Date(FROZEN_NOW_MS).toISOString(),
+        };
+        detail.messages.push(stored);
+        detail.last_seq = seq;
+        db.hiku.stored[clientId] = { id: stored.id, seq };
+        // A new message puts a pending card aside (design 3.8 step 1).
+        if (detail.pending_action) {
+          const a = db.hiku.actionStates[detail.pending_action.id];
+          if (a) Object.assign(a, { state: 'declined', decided_by: 'new_message' });
+          detail.pending_action = null;
+        }
+        db.hiku.events.push(...db.hiku.afterSend.splice(0));
+        detail.turn = { id: 'turn-sent', state: 'queued', created_at: stored.created_at, started_at: null, status: null };
+        return { status: 202, json: { status: 'queued', duplicate: false, turn_id: 'turn-sent', message: { id: stored.id, seq } } };
+      },
+    ],
+    ['POST', '/api/hiku/turns/:id/cancel', ({ params }) => ({ status: 202, json: { cancel_requested: true, turn_id: params.id } })],
+    ['POST', '/api/hiku/actions/:id/confirm', ({ params, body }, db) => decide(db, params.id, 'confirm', body)],
+    ['POST', '/api/hiku/actions/:id/decline', ({ params, body }, db) => decide(db, params.id, 'decline', body)],
+    [
+      'GET',
+      '/api/hiku/reports/:id/csv',
+      ({ params }) =>
+        params.id === HIKU_REPORT_ID ? { status: 200, text: 'metric,value\ncalls,142\nconnected,87\n', contentType: 'text/csv' } : missing,
+    ],
+  ];
+}

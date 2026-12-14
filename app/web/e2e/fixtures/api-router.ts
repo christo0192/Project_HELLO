@@ -47,6 +47,7 @@ import { FROZEN_NOW_MS } from './env';
 import { impactCandidates, impactSummary } from './impact';
 import { candidateListServerRoutes, notificationIntents, r1ReviewNext } from './candidate-list-server';
 import { fixtureDef } from './rubric';
+import { hikuRoutes } from './hiku';
 
 export interface MockRequest {
   method: string;
@@ -905,6 +906,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   // list behind it agree. `db.impact` reaches every state the page has.
   ['GET', '/api/impact/summary', ({ query }, db) => impactSummary(query, db.impact)],
   ['GET', '/api/impact/candidates', ({ query }, db) => impactCandidates(query, db.impact)],
+
+  // ── Ask Hiku chat (M047, design 8.4; hiku.ts) ──────────────────────
+  ...hikuRoutes(),
 
   // ── Scorecards: metric library ("Scorebar") + role scorecards ──────
   ['GET', '/api/scorecards/metrics', (_r, db) => ok(db.metrics)],
