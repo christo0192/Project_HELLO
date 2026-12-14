@@ -1,6 +1,6 @@
 /**
  * Ask Hiku: sizes and encodings measured the way Postgres measures them (review F3), so a value the
- * engine accepts is never refused by a 0195 CHECK and the in-memory store refuses what production
+ * engine accepts is never refused by a 0196 CHECK and the in-memory store refuses what production
  * would refuse.
  *
  *  - `pgJsonbOctets(v)`: octet_length(v::jsonb::text). jsonb prints a space after every `,` and `:`
@@ -10,7 +10,7 @@
  *  - `cleanText(s)`: drops NUL and replaces lone surrogates with U+FFFD.
  */
 
-/** Our own caps, well below the 0195 CHECKs (65,536 for summaries / previews / cards). */
+/** Our own caps, well below the 0196 CHECKs (65,536 for summaries / previews / cards). */
 export const PG_CAPS = Object.freeze({
   argsOctets: 200_000, // CHECK 262,144
   summaryOctets: 48_000, // CHECK 65,536

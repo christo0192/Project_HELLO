@@ -1,12 +1,12 @@
 /**
- * Ask Hiku: the store (design 3.4, migration 0195) — the interface the engine uses and its Supabase
+ * Ask Hiku: the store (design 3.4, migration 0196) — the interface the engine uses and its Supabase
  * implementation. The in-memory implementation with the same semantics is in `memory-store.ts`.
  *
- * Writes that carry an invariant go through 0195's functions: messages through
+ * Writes that carry an invariant go through 0196's functions: messages through
  * `hiku_append_message` (seq in commit order, idempotent client id), turns through
  * `hiku_enqueue_turn` / `hiku_claim_turn_slot` / `hiku_renew_turn_lease` (all limits inside one
  * advisory lock), budgets through `hiku_budget_usage`. A pending action is only ever INSERTED
- * pending (the 0195 guard refuses anything else); deciding it belongs to
+ * pending (the 0196 guard refuses anything else); deciding it belongs to
  * `hiku_decide_pending_action`, which this slice never calls. Before inserting a card the stale
  * pending card of the chat is expired (R27).
  *
@@ -292,7 +292,7 @@ export function storableErrorCode(code: string | null | undefined): string | nul
 
 // ── Supabase implementation ─────────────────────────────────────────────
 
-/** RPC names and argument names this store sends (pinned against 0195 by a test). */
+/** RPC names and argument names this store sends (pinned against 0196 by a test). */
 export const HIKU_RPC_ARGS = Object.freeze({
   hiku_append_message: ['p_conversation_id', 'p_author', 'p_kind', 'p_body', 'p_card', 'p_turn_id', 'p_client_message_id'],
   hiku_enqueue_turn: [

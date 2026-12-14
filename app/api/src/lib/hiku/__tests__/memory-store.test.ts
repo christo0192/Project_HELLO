@@ -20,7 +20,7 @@ const enqueueInput = (turnId: string, conversationId: string, userId = USER_ID, 
 });
 const claim = (turnId: string, machineId = 'm1') => ({ turnId, machineId, leaseSeconds: 90, globalMax: 2, userMax: 1 });
 
-describe('MemoryHikuStore mirrors 0195', () => {
+describe('MemoryHikuStore mirrors 0196', () => {
   it('messages: seq in order, idempotent client ids, archived chats refused, blank bodies refused', async () => {
     const { store } = storeAt();
     const c = store.addConversation({ ownerId: USER_ID });

@@ -1,8 +1,8 @@
 /**
- * Ask Hiku: an in-memory `HikuStore` with the same semantics as migration 0195 and the Supabase store,
+ * Ask Hiku: an in-memory `HikuStore` with the same semantics as migration 0196 and the Supabase store,
  * for the engine tests, fixtures and the offline evaluation harness. Never used in production.
  *
- * Mirrored from 0195: seq allocation and idempotent client ids (`hiku_append_message`, archived chats
+ * Mirrored from 0196: seq allocation and idempotent client ids (`hiku_append_message`, archived chats
  * refused); the enqueue limits (`hiku_enqueue_turn`); the claim rules, FIFO and live-lease counting
  * (`hiku_claim_turn_slot`); lease renewal only while live (`hiku_renew_turn_lease`); one step row per
  * (turn, step); one tool call per (turn, step, idx); a pending action inserted pending only, at most
@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import type { HikuNewToolCall, HikuToolCallFinish, HikuToolCallRow } from './tools/registry.js';
 import { hasBadText, isBadString, pgJsonbOctets } from './pg-limits.js';
 
-/** The 0195 CHECK limits (the engine caps well below them; this store refuses what Postgres would). */
+/** The 0196 CHECK limits (the engine caps well below them; this store refuses what Postgres would). */
 const PG_CHECK_OCTETS = 65_536;
 const ARGS_CHECK_OCTETS = 262_144;
 import {
@@ -384,7 +384,7 @@ export class MemoryHikuStore implements HikuStore {
     this.maybeFail('pending_insert');
     const nowMs = this.clock();
     const expires = Date.parse(action.expiresAt);
-    // The 0195 guard and CHECKs: born pending, expiring after creation and within a day.
+    // The 0196 guard and CHECKs: born pending, expiring after creation and within a day.
     if (!(expires > nowMs) || expires > nowMs + DAY_MS) throw new HikuStoreError('hiku_store_pending_insert');
     if (!/^[0-9a-f]{64}$/.test(action.argsHash) || !/^[0-9a-f]{64}$/.test(action.previewHash)) {
       throw new HikuStoreError('hiku_store_pending_insert');

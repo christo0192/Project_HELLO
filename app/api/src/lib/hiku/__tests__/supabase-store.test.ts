@@ -1,5 +1,5 @@
 /**
- * The Supabase store against migration 0195, with no database: a recording fake client runs every
+ * The Supabase store against migration 0196, with no database: a recording fake client runs every
  * store method, and every RPC name, RPC argument name, table name and column name the store sends is
  * checked against the migration text (so a rename on either side cannot drift silently). Also: the
  * store never deletes, never decides a pending action, inserts pending actions undecided only, and
@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createSupabaseHikuStore, HIKU_RPC_ARGS, HikuStoreError, type HikuStore } from '../store.js';
 
-const MIGRATION = readFileSync(new URL('../../../../../supabase/migrations/0195_hiku_chat_tables.sql', import.meta.url), 'utf8');
+const MIGRATION = readFileSync(new URL('../../../../../supabase/migrations/0196_hiku_chat_tables.sql', import.meta.url), 'utf8');
 
 function parseTables(sql: string): Map<string, Set<string>> {
   const tables = new Map<string, Set<string>>();
@@ -175,7 +175,7 @@ describe('the migration parse is sane', () => {
   });
 });
 
-describe('createSupabaseHikuStore against 0195', () => {
+describe('createSupabaseHikuStore against 0196', () => {
   it('every RPC and every argument name exists in the migration, with every required argument sent', async () => {
     const { client, rpcs } = fakeClient();
     await exerciseEveryMethod(createSupabaseHikuStore(client, () => new Date(NOW)));
@@ -183,7 +183,7 @@ describe('createSupabaseHikuStore against 0195', () => {
     expect([...used].sort()).toEqual(Object.keys(HIKU_RPC_ARGS).sort());
     for (const { name, args } of rpcs) {
       const fn = FUNCTIONS.get(name);
-      expect(fn, `function ${name} in 0195`).toBeDefined();
+      expect(fn, `function ${name} in 0196`).toBeDefined();
       for (const key of Object.keys(args)) expect(fn?.params, `${name}(${key})`).toContain(key);
       for (const key of fn?.required ?? []) expect(Object.keys(args), `${name} sends ${key}`).toContain(key);
       expect(Object.keys(args)).toEqual([...(HIKU_RPC_ARGS as Record<string, readonly string[]>)[name]]);
