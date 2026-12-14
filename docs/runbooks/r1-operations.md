@@ -5534,7 +5534,10 @@ with the pre-wake), `jobs-store.ts`,
 - **Alerts and logs** (closed words only, never a URL, key, id or name): `r1_meet_video_multi_person`,
   `r1_meet_video_parts_unavailable`, `r1_meet_video_compose_started`, `r1_meet_video_composed`,
   `r1_meet_video_mixed_fallback`, `r1_integrity_capture_delete_failed`, `r1_integrity_postcall_started`,
-  `_done`, `_failed`, `_skipped`, `r1_meet_multi_person_video_invalid`, `r1_meet_pin_candidate_invalid`.
+  `_done`, `_failed`, `_skipped`, `r1_integrity_job_found_by_asking` (a compose or after-call job that was
+  started through Fly's proxy was found by asking each machine of `R1_WATCH_MACHINE_IDS`; the list must
+  name every machine of the watcher app, or a job on an unlisted machine reads as `watcher_lost`),
+  `r1_meet_multi_person_video_invalid`, `r1_meet_pin_candidate_invalid`.
 - **Read-only SQL:**
 
   ```sql

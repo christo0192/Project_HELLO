@@ -5,7 +5,8 @@
  * 0173's flag rules (the post-call link once, the status forward), a scripted read-only Recall port for
  * the per-participant list, a download that serves the parts JSON at its own link, and a fake watcher
  * that PLAYS the watcher: it PUTs the composite through the presigned part URLs into the real in-memory
- * R2 store. No network, no database, no real ids.
+ * R2 store; with `jobHeldBy` set it keeps every job on one machine, as the real app keeps a job in one
+ * machine's memory. No network, no database, no real ids.
  */
 import { createHash } from 'node:crypto';
 import type { RecallBotRecording, RecallVideoSeparate } from '../../integrations/recall/types.js';
@@ -184,9 +185,28 @@ export function createCandidateLaneWorld(opts: { videoSource?: 'candidate' | 'sp
     /** R23: which machine (null = the base URL) holds the capture; undefined = none. */
     captureHeldBy: null as string | null | undefined,
     captureAsks: [] as Array<string | null>,
+    /** Every job status call, in the order it was made. */
+    statusAsks: [] as Array<{ kind: 'compose' | 'post_call'; jobId: string; machine: string | null }>,
+    /**
+     * Which machine (null = the base URL) holds the jobs. Undefined (the default): every status call plays
+     * the script. Set: a call to any other machine answers `not_found` and leaves the script alone.
+     */
+    jobHeldBy: undefined as string | null | undefined,
+    /** A machine listed here answers this error to a status call and leaves the script alone. */
+    machineError: new Map<string, R1WatchJobError>(),
   };
   const ok = <T>(value: T): R1WatchAnswer<T> => ({ ok: true, value });
   const fail = (error: R1WatchJobError): R1WatchAnswer<never> => ({ ok: false, error });
+  /** What one status call answers before the script is read, or null when the script plays. */
+  const statusGate = (kind: 'compose' | 'post_call', jobId: string, machine: string | null): R1WatchAnswer<never> | null => {
+    watcher.statusAsks.push({ kind, jobId, machine });
+    // As the real client: nothing is sent while unconfigured.
+    if (!watcher.configured) return fail('unconfigured');
+    const error = machine === null ? undefined : watcher.machineError.get(machine);
+    if (error !== undefined) return fail(error);
+    if (watcher.jobHeldBy !== undefined && watcher.jobHeldBy !== machine) return fail('not_found');
+    return null;
+  };
   const watchClient: R1WatchJobsClient = {
     configured: () => watcher.configured,
     // As the real client: the parsed R1_WATCH_MACHINE_IDS, or [null] (the base URL once); [] while unconfigured.
@@ -201,7 +221,9 @@ export function createCandidateLaneWorld(opts: { videoSource?: 'candidate' | 'sp
       const error = watcher.startError.shift();
       return error === undefined ? ok(null) : fail(error);
     },
-    async composeStatus(): Promise<R1WatchAnswer<R1ComposeStatus>> {
+    async composeStatus(jobId, machine): Promise<R1WatchAnswer<R1ComposeStatus>> {
+      const gate = statusGate('compose', jobId, machine);
+      if (gate !== null) return gate;
       const next = watcher.composeScript.shift() ?? 'running';
       if (next === 'running') return ok({ status: 'running', error: null, result: null });
       if (next === 'failed') return ok({ status: 'failed', error: 'capture_short', result: null });
@@ -223,7 +245,9 @@ export function createCandidateLaneWorld(opts: { videoSource?: 'candidate' | 'sp
       const error = watcher.startError.shift();
       return error === undefined ? ok(null) : fail(error);
     },
-    async postcallStatus(): Promise<R1WatchAnswer<R1PostcallStatus>> {
+    async postcallStatus(jobId, machine): Promise<R1WatchAnswer<R1PostcallStatus>> {
+      const gate = statusGate('post_call', jobId, machine);
+      if (gate !== null) return gate;
       const next = watcher.postcallScript.shift() ?? 'running';
       if (next === 'running') return ok({ status: 'running', error: null, result: null });
       if (next === 'failed') return ok({ status: 'failed', error: 'decode_failed', result: null });
