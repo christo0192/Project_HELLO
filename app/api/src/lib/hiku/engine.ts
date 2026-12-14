@@ -51,7 +51,7 @@ import type { HikuDriverCode, HikuModelDriver, HikuStepResult, HikuStepSuccess }
 import { buildConfirmCard, reconcileConfirmedActions } from './confirm.js';
 import { ENVELOPE_REPAIR_HINT, parseEnvelope } from './envelope.js';
 import { HikuEventBus } from './events.js';
-import { CLAIMS_REPAIR_HINT, checkClaims, replaceClaims, type HikuClaimKind } from './guards/claims.js';
+import { CLAIMS_REPAIR_HINT, checkClaims, claimKindsInData, replaceClaims, type HikuClaimKind } from './guards/claims.js';
 import { HikuAllowedNumbers, checkGrounding, groundingRepairHint, replaceUnsupported } from './guards/grounding.js';
 import { HIKU_GUARD_TEXT, HIKU_TEXT, queuePositionText } from './messages.js';
 import { modelVerification, verificationSentence } from './verify.js';
@@ -83,7 +83,7 @@ export interface HikuTurnUser {
 }
 
 export type HikuEngineLog = (
-  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved' | 'model_refused',
+  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved' | 'model_refused' | 'claims_replaced',
   fields: { turn_id?: string; conversation_id?: string; step?: number; code?: string; state?: string; duration_ms?: number; age_ms?: number },
 ) => void;
 
@@ -559,13 +559,20 @@ export class HikuEngine {
   }
 
   /**
-   * The claims guard's state (S4 review S1 / S2). UNLOCKED: the claim kinds of each tool with an
-   * `executed` result in this turn whose verification is verified or pending (a mismatch or an
-   * unanswered read-back unlocks nothing). STATEFUL: the claim kinds of each live tool whose latest
-   * card in this chat is anything but a verified execution (pending, declined, expired, failed,
-   * superseded, or confirmed with no result yet).
+   * The claims guard's state (S4 review S1 / S2, ruling R56). UNLOCKED: the claim kinds of each tool
+   * with an `executed` result in this turn whose verification is verified or pending (a mismatch or
+   * an unanswered read-back unlocks nothing). STATEFUL: the claim kinds of each live tool whose
+   * latest card in this chat is anything but a verified execution (pending, declined, expired,
+   * failed, superseded, or confirmed with no result yet), plus a live tool this very step proposes
+   * (its card is created in this turn); none at all when no live tool is enabled for the user (R56
+   * rule 5) or the chat has no card. DATA: the claim kinds that read tools' results in this chat
+   * state (R56 rule 3).
    */
-  private async claimState(run: TurnRun, results: readonly HikuRenderedToolResult[]): Promise<{ unlocked: Set<HikuClaimKind>; stateful: Set<HikuClaimKind> }> {
+  private async claimState(
+    run: TurnRun,
+    results: readonly HikuRenderedToolResult[],
+    proposedTools: readonly string[],
+  ): Promise<{ unlocked: Set<HikuClaimKind>; stateful: Set<HikuClaimKind>; dataKinds: Set<HikuClaimKind> }> {
     const kindsOf = (tool: string): readonly HikuClaimKind[] => {
       const def = this.deps.registry.get(tool);
       return def && def.class === 'live' ? def.claimKinds : [];
@@ -579,15 +586,29 @@ export class HikuEngine {
       if (r.status === 'executed' && verifiedStatus(r.data.verification)) for (const k of kindsOf(r.tool)) unlocked.add(k);
     }
     const stateful = new Set<HikuClaimKind>();
-    const latest = new Map<string, Awaited<ReturnType<HikuStore['listConversationActions']>>[number]>();
-    for (const a of await this.store.listConversationActions(run.turn.conversationId, run.user.id, 20)) {
-      if (!latest.has(a.tool)) latest.set(a.tool, a);
+    const access = { role: run.user.role, capabilities: this.config.capabilities };
+    const liveEnabled = this.deps.registry.enabledFor(access).some((name) => this.deps.registry.get(name)?.class === 'live');
+    if (liveEnabled) {
+      const latest = new Map<string, Awaited<ReturnType<HikuStore['listConversationActions']>>[number]>();
+      for (const a of await this.store.listConversationActions(run.turn.conversationId, run.user.id, 20)) {
+        if (!latest.has(a.tool)) latest.set(a.tool, a);
+      }
+      for (const [tool, a] of latest) {
+        const verified = a.state === 'executed' && verifiedStatus(a.result?.verification);
+        if (!verified) for (const k of kindsOf(tool)) if (!unlocked.has(k)) stateful.add(k);
+      }
+      for (const tool of proposedTools) for (const k of kindsOf(tool)) if (!unlocked.has(k)) stateful.add(k);
     }
-    for (const [tool, a] of latest) {
-      const verified = a.state === 'executed' && verifiedStatus(a.result?.verification);
-      if (!verified) for (const k of kindsOf(tool)) if (!unlocked.has(k)) stateful.add(k);
+    // R56 rule 3: what read tools returned (this turn, and earlier turns of this chat).
+    const dataKinds = new Set<HikuClaimKind>();
+    if (stateful.size > 0) {
+      const isRead = (tool: string) => this.deps.registry.get(tool)?.class === 'read';
+      for (const r of results) if (r.status === 'ok' && isRead(r.tool)) claimKindsInData(r.data, dataKinds);
+      for (const c of await this.store.listRecentToolCalls(run.turn.conversationId, 60)) {
+        if (c.state === 'ok' && c.class === 'read' && c.resultSummary) claimKindsInData(c.resultSummary, dataKinds);
+      }
     }
-    return { unlocked, stateful };
+    return { unlocked, stateful, dataKinds };
   }
 
   /**
@@ -600,12 +621,13 @@ export class HikuEngine {
     asks: string[],
     results: readonly HikuRenderedToolResult[],
     repairUsed: boolean,
+    proposedTools: readonly string[] = [],
   ): Promise<{ repair: string } | { say: string; asks: string[]; notice: string | null }> {
     const allowed = await this.groundingFor(run);
     const parts = [say, ...asks];
-    const { unlocked, stateful } = await this.claimState(run, results);
+    const { unlocked, stateful, dataKinds } = await this.claimState(run, results, proposedTools);
     const grounding = parts.map((part) => checkGrounding(part, allowed));
-    const claims = parts.map((part) => checkClaims(part, { unlocked, stateful }));
+    const claims = parts.map((part) => checkClaims(part, { unlocked, stateful, dataKinds }));
     const groundingBad = grounding.some((g) => !g.ok);
     const claimsBad = claims.some((c) => !c.ok);
     if (!groundingBad && !claimsBad) return { say, asks, notice: null };
@@ -623,7 +645,12 @@ export class HikuEngine {
       removed = true;
       return replaceUnsupported(withoutClaims, again.unsupported);
     });
-    if (claimsBad) run.claimsReplaced = true;
+    if (claimsBad) {
+      run.claimsReplaced = true;
+      // R56: which pattern fired, as short stable ids (never the sentence), for diagnosing a false positive.
+      const ids = [...new Set(claims.flatMap((c) => c.claims.map((x) => `claims:${x.pattern}`)))].join(',');
+      this.log('claims_replaced', { turn_id: run.turn.id, step: run.steps, code: ids.slice(0, 200) });
+    }
     if (removed) run.groundingReplaced = true;
     return { say: fixed[0], asks: fixed.slice(1).filter((a) => a.trim() !== ''), notice: removed ? HIKU_GUARD_TEXT.figuresRemoved : null };
   }
@@ -797,7 +824,7 @@ export class HikuEngine {
       // The guards, before anything of this reply is stored (design 6.3, T9).
       let guardNotice: string | null = null;
       if (say !== '' || asks.length > 0) {
-        const guarded = await this.guardReply(run, say, asks, results, repairUsed);
+        const guarded = await this.guardReply(run, say, asks, results, repairUsed, calls.map((c) => c.tool));
         if ('repair' in guarded) {
           repairUsed = true;
           repairHint = guarded.repair;

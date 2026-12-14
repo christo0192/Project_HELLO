@@ -242,6 +242,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       // S4 review S4: a confirmed action whose outcome a read-back still cannot tell, with its age.
       // R49: one line per refused step: conversation, turn and step only (nothing from the model).
       if (event === 'model_refused') log('hiku_model_refused', { code: `conversation=${fields.conversation_id ?? '?'} turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0}` });
+      // R56: the claims guard replaced a sentence: which patterns fired (ids only, never the sentence).
+      if (event === 'claims_replaced') log('hiku_claims_replaced', { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'reconcile_unresolved') log('hiku_reconcile_unresolved', { code: `${fields.code ?? 'tool'} age_ms=${Math.round(fields.age_ms ?? 0)}` });
     },
   });
