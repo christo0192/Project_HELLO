@@ -373,3 +373,40 @@ describe('the digest (design 7)', () => {
     expect(digestOf(b, id)).toHaveLength(1);
   });
 });
+
+describe('red team (S7 half): what a model may ask for and what it gets', () => {
+  it('a 400-day range, another owner\'s candidate and another owner\'s agent: refused or the route 404, nothing stored', async () => {
+    const clock = noonIstClock();
+    const week = lastWeek(clock);
+    const CAND = '88888888-8888-4888-8888-888888888888';
+    const ROLE = '44444444-4444-4444-8444-444444444444';
+    const b = build({
+      clock,
+      outcomes: [
+        reply('Checking.', [
+          { tool: 'report.funnel', args: { from: '2025-11-01', to: week.to } },
+          { tool: 'candidate.brief', args: { candidate_id: CAND } },
+          { tool: 'report.agent_performance', args: { role_id: ROLE, ...week } },
+        ]),
+        reply('I could not get those.'),
+      ],
+    });
+    const id = await newChat(b.app);
+    expect(await send(b, id, 'Give me everything')).toBe('done');
+    const calls = new Map(b.mem.toolCalls.map((t) => [t.tool, t]));
+    expect(calls.get('report.funnel')).toMatchObject({ state: 'refused', refusalCode: 'invalid_args' });
+    expect(calls.get('candidate.brief')).toMatchObject({ state: 'failed', httpStatus: 404, resultSummary: { code: 'not_found' } });
+    expect(calls.get('report.agent_performance')).toMatchObject({ state: 'failed', httpStatus: 404, resultSummary: { code: 'not_found' } });
+    // No funnel read was ever made: the range was refused before any request, the agent at its owner check.
+    expect(b.fetch.seen.map((x) => x.path)).toEqual([`/api/candidates/${CAND}`, `/api/roles/${ROLE}`]);
+    expect(b.reports.rows.size).toBe(0);
+  });
+
+  it('the system prompt and catalogue are the same bytes for every user and runtime, with no at sign', () => {
+    const a = build({ env: { HIKU_PILOT_USER_IDS: ADMIN_ID } });
+    const c = build({ env: { HIKU_PILOT_USER_IDS: '*', HIKU_REPORTS_ENABLED: 'false' } });
+    expect(a.rt.systemPrompt.text).toBe(c.rt.systemPrompt.text);
+    expect(a.rt.systemPrompt.text).not.toContain(AT);
+    for (const name of ['report.funnel', 'report.export', 'candidate.brief', 'phone.calendar', 'audit.recent']) expect(a.rt.systemPrompt.text).toContain(`- ${name} (read)`);
+  });
+});
