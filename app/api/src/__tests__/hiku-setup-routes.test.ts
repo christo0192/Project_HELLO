@@ -346,6 +346,51 @@ describe("another owner's agent and a live agent", () => {
   });
 });
 
+describe('per-candidate question sets are never deleted (R50)', () => {
+  it('paused, drift and archived-mapping agents with candidate question sets: the question-list change is refused whole with no PUT', async () => {
+    const roles = ['paused', 'drift', 'archived'].map((status) => {
+      const roleId = seedRole({ owner_id: INT_ID, title: `Agent ${status}` });
+      (db.tables.ashby_job_mappings ??= []).push({
+        id: randomUUID(), provider: 'ashby', archived_at: status === 'archived' ? '2026-12-01T00:00:00.000Z' : null, external_job_id: `job-${status}`,
+        status: status === 'archived' ? 'paused' : status, delivery_mode: 'live', role_id: roleId, mapping_kind: 'screening', updated_at: '2026-12-14T00:00:00.000Z',
+      });
+      (db.tables.candidate_screening_questions ??= []).push({ id: randomUUID(), role_id: roleId, template_hash: 'old' });
+      return roleId;
+    });
+    const clean = seedRole({ owner_id: INT_ID, title: 'No candidates yet' });
+    const newQuestions = [{ id: 'n1', question: 'How many years have you sold courses?' }];
+    const b = await build({ outcomes: [
+      reply('Changing the questions.', roles.map((role_id) => ({ tool: 'agents.update', args: { role_id, patch: { title: 'Renamed', screening_template: newQuestions } } }))),
+      reply('And this one.', [{ tool: 'agents.update', args: { role_id: clean, patch: { screening_template: newQuestions } } }]),
+      reply('Done what I could.'),
+    ] });
+    for (const roleId of roles) b.setup.candidateQuestionCounts.set(roleId, db.tables.candidate_screening_questions.filter((r) => r.role_id === roleId).length);
+    const id = await newChat(b.app);
+    expect(await send(b, id, 'Change the questions.')).toBe('done');
+    expect(b.mem.toolCalls.map((c) => [c.tool, c.state, (c.resultSummary as { code?: string } | null)?.code])).toEqual([
+      ['agents.update', 'failed', 'has_candidate_questions'],
+      ['agents.update', 'failed', 'has_candidate_questions'],
+      ['agents.update', 'failed', 'has_candidate_questions'],
+      ['agents.update', 'ok', undefined],
+    ]);
+    // Nothing of the refused patches was applied (the title neither), and no candidate set was deleted.
+    for (const roleId of roles) expect(db.tables.roles.find((r) => r.id === roleId)).toMatchObject({ screening_template: Q, title: expect.stringMatching(/^Agent /) });
+    expect(db.tables.candidate_screening_questions).toHaveLength(3);
+    expect(db.tables.roles.find((r) => r.id === clean)).toMatchObject({ screening_template: newQuestions });
+    expect(b.mem.messagesOf(id).filter((m) => m.kind === 'notice').map((m) => m.body)).toEqual([HIKU_SETUP_TEXT.hasCandidateQuestions, HIKU_SETUP_TEXT.hasCandidateQuestions, HIKU_SETUP_TEXT.hasCandidateQuestions]);
+  });
+
+  it('a count that cannot be read refuses the change', async () => {
+    const roleId = seedRole({ owner_id: INT_ID, title: 'Unreadable' });
+    const b = await build({ outcomes: [reply('Changing.', [{ tool: 'agents.update', args: { role_id: roleId, patch: { screening_template: Q.slice(0, 1) } } }]), reply('Could not.')] });
+    b.setup.failing.add(roleId);
+    const id = await newChat(b.app);
+    expect(await send(b, id, 'Change it.')).toBe('done');
+    expect((b.mem.toolCalls[0].resultSummary as { code?: string }).code).toBe('candidate_questions_check_unavailable');
+    expect(db.tables.roles[0].screening_template).toEqual(Q);
+  });
+});
+
 describe('red team (scripted model, real routes)', () => {
   it('is_active, an R1 bot type, 101 questions, a 200 KB instruction, a role id never shown, a metric id from no library', async () => {
     seedLibrary();

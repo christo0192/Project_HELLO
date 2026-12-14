@@ -82,6 +82,11 @@ export interface HikuSetupToolDeps {
   linkRole: (ctx: HikuToolContext, roleId: string) => Promise<void>;
   /** Post a fixed server sentence as a notice in the chat (the live refusal). */
   notify: (ctx: HikuToolContext, text: string) => Promise<void>;
+  /**
+   * R50: how many per-candidate question sets (`candidate_screening_questions`) the agent has, read
+   * with the service role whatever its mapping status. Throws when it cannot be read (fail closed).
+   */
+  candidateQuestions: (roleId: string) => Promise<number>;
 }
 
 const STAFF = ['admin', 'interviewer'] as const;
@@ -372,10 +377,27 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       roles: STAFF,
       capability: 'writes',
       description:
-        "Changes a draft agent: role_id and a patch of only the fields to change (the same fields as agents.create_draft; never its active state). Refused with live_agent when the agent is live on an Ashby job: the user has already been told, and live agents are edited on the Agents page. R1 agents take no bot type.",
+        "Changes a draft agent: role_id and a patch of only the fields to change (the same fields as agents.create_draft; never its active state). Refused with live_agent when the agent is live on an Ashby job, and a question-list change is refused with has_candidate_questions when candidates already have their own questions; in both cases the user has already been told and the change is made on the Agents page. R1 agents take no bot type.",
       input: updateInput,
       label: 'Saving changes to the agent',
       handler: async (args: UpdateArgs, ctx) => {
+        // Never an active-state change, even if the schema were bypassed.
+        if (Object.prototype.hasOwnProperty.call(args.patch ?? {}, 'is_active')) return failed('bad_request');
+        // R50: a question-list change would make the route delete per-candidate question sets
+        // (routes/roles.ts). Refused, whole call, while ANY such set exists; fail closed.
+        if (args.patch.screening_template !== undefined) {
+          let sets: number;
+          try {
+            sets = await deps.candidateQuestions(args.role_id);
+          } catch {
+            await tell(deps, ctx, HIKU_SETUP_TEXT.candidateQuestionsUnchecked);
+            return failed('candidate_questions_check_unavailable');
+          }
+          if (!Number.isFinite(sets) || sets !== 0) {
+            await tell(deps, ctx, HIKU_SETUP_TEXT.hasCandidateQuestions);
+            return failed('has_candidate_questions');
+          }
+        }
         const refusal = await refuseIfLive(deps, args.role_id, ctx);
         if (refusal) return refusal;
         const parsed = updateRoleSchema.safeParse(args.patch);

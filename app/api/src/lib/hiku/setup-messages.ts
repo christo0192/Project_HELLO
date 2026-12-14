@@ -14,6 +14,12 @@ export const HIKU_SETUP_TEXT = Object.freeze({
     "That agent is live, so changing it needs a confirmation step I don't have switched on yet. You can edit it on the Agents page.",
   // NEW: the live check could not be made (the mappings read failed or was cut), so nothing changed.
   liveCheckUnavailable: "I couldn't check whether that agent is live, so I didn't change it. Try again in a minute.",
+  // NEW (coordinator's wording, R50): a question-list change on an agent whose candidates already have
+  // their own question sets (the route would delete them).
+  hasCandidateQuestions:
+    "That agent already has candidates with their own questions, so I can't change its question list here. You can change it on the Agents page.",
+  // NEW: that check could not be read, so nothing changed (fail closed).
+  candidateQuestionsUnchecked: "I couldn't check whether that agent's candidates have their own questions, so I didn't change it. Try again in a minute.",
 });
 
 /** The upload route's refusals (design 3.7). Each is a person-read `message` next to a stable code. */

@@ -67,6 +67,8 @@ export interface HikuSetupStore {
   linkConversationRole(conversationId: string, ownerId: string, roleId: string): Promise<boolean>;
   /** Facts per role id; a role that cannot be read is absent from the map. */
   agentFacts(roleIds: readonly string[]): Promise<Map<string, HikuAgentFacts>>;
+  /** R50: per-candidate question sets of the role (a head count; throws when it cannot be read). */
+  countCandidateQuestions(roleId: string): Promise<number>;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -156,6 +158,16 @@ export function createSupabaseHikuSetupStore(client: SupabaseClient): HikuSetupS
         .select('id');
       if (error) throw new HikuStoreError('hiku_store_conversation_link');
       return Array.isArray(data) && data.length > 0;
+    },
+
+    async countCandidateQuestions(roleId) {
+      if (!UUID_RE.test(roleId)) throw new HikuStoreError('hiku_store_candidate_questions');
+      const { count, error } = await client
+        .from('candidate_screening_questions')
+        .select('id', { count: 'exact', head: true })
+        .eq('role_id', roleId.toLowerCase());
+      if (error || typeof count !== 'number') throw new HikuStoreError('hiku_store_candidate_questions');
+      return count;
     },
 
     async agentFacts(roleIds) {
@@ -248,5 +260,14 @@ export class MemoryHikuSetupStore implements HikuSetupStore {
 
   async agentFacts(roleIds: readonly string[]): Promise<Map<string, HikuAgentFacts>> {
     return this.facts(uniqueUuids(roleIds));
+  }
+
+  /** Test seam: per-candidate question set counts by role id (absent: 0); a role in `failing` throws. */
+  readonly candidateQuestionCounts = new Map<string, number>();
+  readonly failing = new Set<string>();
+
+  async countCandidateQuestions(roleId: string): Promise<number> {
+    if (this.failing.has(roleId.toLowerCase())) throw new HikuStoreError('hiku_store_candidate_questions');
+    return this.candidateQuestionCounts.get(roleId.toLowerCase()) ?? 0;
   }
 }

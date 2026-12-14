@@ -80,14 +80,21 @@ function world(answers: Record<string, Answer> = {}) {
   const attachments: HikuAttachmentRecord[] = [];
   const linkRole = vi.fn(async () => undefined);
   const notify = vi.fn(async () => undefined);
+  const questionSets = new Map<string, number>();
+  const questionSetsFail = new Set<string>();
+  const candidateQuestions = vi.fn(async (roleId: string) => {
+    if (questionSetsFail.has(roleId)) throw new Error('read failed');
+    return questionSets.get(roleId) ?? 0;
+  });
   const list = createSetupTools({
     routes: { call },
     attachments: { getAttachment: async (id) => attachments.find((a) => a.id === id) ?? null },
     linkRole,
     notify,
+    candidateQuestions,
   });
   const registry = new HikuToolRegistry(list);
-  return { call, sent, attachments, linkRole, notify, list, registry, tool: (name: string) => registry.get(name)! };
+  return { call, sent, attachments, linkRole, notify, questionSets, questionSetsFail, candidateQuestions, list, registry, tool: (name: string) => registry.get(name)! };
 }
 
 const K = {
@@ -425,6 +432,46 @@ describe('agents.update', () => {
     expect((await execute(w, 'agents.update', { role_id: ROLE, patch: { screening_template: Q } })).outcome).toMatchObject({ verification: { status: 'pending' } });
     const w2 = world({ [K.mappings]: mappings('paused'), [K.update]: ok(ROLE_ROW), [K.roleGet]: ok({ ...ROLE_ROW, interviewer_instructions: 'old' }) });
     expect((await execute(w2, 'agents.update', { role_id: ROLE, patch: { interviewer_instructions: 'new' } })).outcome).toMatchObject({ verification: { status: 'mismatch', subject: 'the instructions' } });
+  });
+});
+
+describe('agents.update never causes per-candidate question sets to be deleted (R50)', () => {
+  const answers = {
+    [K.mappings]: mappings('paused'),
+    [K.update]: (body: unknown) => ok({ ...ROLE_ROW, ...(body as object) }),
+    [K.roleGet]: ok(ROLE_ROW),
+  };
+
+  it('a question-list change on an agent with candidate question sets is refused whole, with the fixed notice and no request', async () => {
+    const w = world(answers);
+    w.questionSets.set(ROLE, 3);
+    const { outcome } = await execute(w, 'agents.update', { role_id: ROLE, patch: { title: 'Renamed too', screening_template: Q } });
+    expect(outcome).toMatchObject({ kind: 'failed', code: 'has_candidate_questions' });
+    expect(w.notify).toHaveBeenCalledWith(expect.anything(), HIKU_SETUP_TEXT.hasCandidateQuestions);
+    expect(HIKU_SETUP_TEXT.hasCandidateQuestions).toBe("That agent already has candidates with their own questions, so I can't change its question list here. You can change it on the Agents page.");
+    expect(w.call).not.toHaveBeenCalled();
+  });
+
+  it('a count that cannot be read refuses (fail closed); no sets goes through; other fields need no count', async () => {
+    const failing = world(answers);
+    failing.questionSetsFail.add(ROLE);
+    expect((await execute(failing, 'agents.update', { role_id: ROLE, patch: { screening_template: Q } })).outcome).toMatchObject({ kind: 'failed', code: 'candidate_questions_check_unavailable' });
+    expect(failing.notify).toHaveBeenCalledWith(expect.anything(), HIKU_SETUP_TEXT.candidateQuestionsUnchecked);
+    expect(failing.call).not.toHaveBeenCalled();
+    const clear = world({ ...answers, [K.parts]: ok({ questions: [] }) });
+    expect((await execute(clear, 'agents.update', { role_id: ROLE, patch: { screening_template: Q } })).outcome).toMatchObject({ kind: 'ok' });
+    expect(clear.sent.map((x) => x.key)).toContain(K.update);
+    const titleOnly = world(answers);
+    titleOnly.questionSets.set(ROLE, 3);
+    expect((await execute(titleOnly, 'agents.update', { role_id: ROLE, patch: { title: 'Sales advisor' } })).outcome).toMatchObject({ kind: 'ok' });
+    expect(titleOnly.candidateQuestions).not.toHaveBeenCalled();
+  });
+
+  it("the handler refuses is_active itself when the schema is bypassed", async () => {
+    const w = world(answers);
+    const result = await w.tool('agents.update').handler({ role_id: ROLE, patch: { title: 'x', is_active: false } }, ctx);
+    expect(result).toEqual({ status: 'failed', code: 'bad_request' });
+    expect(w.call).not.toHaveBeenCalled();
   });
 });
 
