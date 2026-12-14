@@ -28,7 +28,7 @@
 
 import { z } from 'zod';
 import type { HikuCapability } from '../config.js';
-import { canonicalCopy, canonicalHash, canonicalJson } from '../canonical.js';
+import { canonicalCopy, canonicalHash, canonicalJson, sha256Hex } from '../canonical.js';
 import { TOOL_NAME_RE } from '../envelope.js';
 import { cleanDeep, hasBadText, PG_CAPS, pgJsonbOctets } from '../pg-limits.js';
 import { redactForHiku } from '../redact.js';
@@ -82,12 +82,31 @@ export interface HikuToolContext {
   deadline?: AbortSignal;
   /** The numbers this step may state (design 6.3); calc.compute refuses any operand it does not allow. */
   grounding?: HikuGroundingView;
+  /**
+   * Post a fixed server sentence as a notice through the turn's own guarded append (R29): throws
+   * when the lease is lost, so nothing lands after it. Absent outside an engine turn.
+   */
+  notice?: (text: string) => Promise<void>;
+  /** The turn's lease check (R29): throws when the lease is lost. Absent outside an engine turn. */
+  guard?: () => void;
 }
 
 /** What a handler answers. `raw` is shaped before anything reaches the model. */
 export type HikuHandlerResult =
   | { status: 'ok'; raw: unknown; httpStatus?: number }
-  | { status: 'failed'; code: string; httpStatus?: number; raw?: unknown }
+  | {
+      status: 'failed';
+      code: string;
+      httpStatus?: number;
+      raw?: unknown;
+      /** A few flat, server-built facts for the model (an id, a code); sanitised by `sanitizeDetail`. */
+      detail?: Record<string, string | number | boolean | null>;
+    }
+  /**
+   * R53: a write whose outcome is unclear (the request may have done its work): recorded as
+   * `unknown_outcome`; never `failed`. Only draft and live handlers may answer it.
+   */
+  | { status: 'unknown'; code: string; httpStatus?: number }
   | { status: 'rate_limited'; retryAfterS?: number; /** 429 when the route itself answered (the request was sent). */ httpStatus?: number };
 
 /** The model-visible result of a tool: allow-listed fields only (design 2.1). */
@@ -345,7 +364,7 @@ export interface HikuToolRecorder {
 export type HikuToolOutcome =
   | { kind: 'refused'; callId: string; code: HikuToolRefusal; tool: string; label: string | null }
   | { kind: 'ok'; callId: string; tool: string; cls: HikuToolClass; label: string; result: HikuShapedResult; httpStatus: number | null; verification?: HikuVerification | null }
-  | { kind: 'failed'; callId: string; tool: string; cls: HikuToolClass; label: string; code: string; httpStatus: number | null }
+  | { kind: 'failed'; callId: string; tool: string; cls: HikuToolClass; label: string; code: string; httpStatus: number | null; detail?: Record<string, string | number | boolean | null> }
   | { kind: 'rate_limited'; callId: string; tool: string; label: string; retryAfterS: number | null }
   | {
       kind: 'live_proposal';
@@ -361,9 +380,53 @@ export type HikuToolOutcome =
     }
   | { kind: 'unknown_outcome'; callId: string; tool: string; cls: HikuToolClass | null; label: string | null; code: string };
 
-/** Args as stored: redacted (MUST 5), cleaned, canonical, size-capped the Postgres way (F3). */
+const DETAIL_KEY_RE = /^[a-z][a-z0-9_]{0,40}$/;
+const DETAIL_VALUE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9][a-z0-9_]{0,63})$/i;
+
+/** A failed result's facts for the model: at most 8 flat entries, ids and codes only, else dropped. */
+export function sanitizeDetail(detail: unknown): Record<string, string | number | boolean | null> | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries(detail as Record<string, unknown>).slice(0, 8)) {
+    if (!DETAIL_KEY_RE.test(k) || k === 'status' || k === 'code' || k === 'http_status') continue;
+    if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) out[k] = v as never;
+    else if (typeof v === 'string' && DETAIL_VALUE_RE.test(v)) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Argument keys whose values are free text: stored as `{chars, sha256}`, never as text (R51). */
+export const FREE_TEXT_ARG_KEYS: ReadonlySet<string> = new Set([
+  'jd', 'interviewer_instructions', 'question', 'follow_up_hint', 'instruction', 'default_instruction', 'description', 'text',
+]);
+/** Any other string longer than this is stored as `{chars, sha256}` too. */
+export const STORED_ARG_TEXT_MAX = 200;
+
+/**
+ * R51: long free text never reaches a pattern or the table. Every value under a free-text key (or
+ * a rubric), and any string over STORED_ARG_TEXT_MAX characters, becomes `{chars, sha256}`; keys
+ * over the same length are cut. Linear in the size of the args.
+ */
+export function digestFreeText(value: unknown, key = '', inRubric = false, depth = 0): unknown {
+  if (depth > 64) return null;
+  if (typeof value === 'string') {
+    return FREE_TEXT_ARG_KEYS.has(key) || inRubric || value.length > STORED_ARG_TEXT_MAX ? { chars: value.length, sha256: sha256Hex(value) } : value;
+  }
+  if (Array.isArray(value)) return value.map((v) => digestFreeText(v, key, inRubric, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === '__proto__') continue;
+      out[k.length > STORED_ARG_TEXT_MAX ? k.slice(0, STORED_ARG_TEXT_MAX) : k] = digestFreeText(v, k, inRubric || k === 'rubric', depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Args as stored: free text digested (R51), redacted (MUST 5), cleaned, canonical, size-capped the Postgres way (F3). */
 export function storedArgs(args: unknown): Record<string, unknown> {
-  const source = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const source = args && typeof args === 'object' && !Array.isArray(args) ? digestFreeText(args) as Record<string, unknown> : {};
   let copy: Record<string, unknown>;
   try {
     copy = canonicalCopy(cleanDeep(redactForHiku(source)) as Record<string, unknown>);
@@ -564,10 +627,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     return { kind: 'rate_limited', callId, tool: okDef.name, label: okLabel, retryAfterS };
   }
   const httpStatus = Number.isInteger(result.httpStatus) && (result.httpStatus as number) >= 100 && (result.httpStatus as number) <= 599 ? (result.httpStatus as number) : null;
-  if (result.status === 'failed') {
+  if (result.status === 'unknown' && okDef.class !== 'read') {
+    // R53: the request may have done its work: unknown, never failed (the engine marks "maybe changed").
+    const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'unknown_outcome';
+    await recorder.finishToolCall({ id: callId, state: 'unknown_outcome', httpStatus, resultSummary: { status: 'unknown_outcome', code } });
+    return { kind: 'unknown_outcome', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code };
+  }
+  if (result.status === 'failed' || result.status === 'unknown') {
     const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
-    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
-    return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code, httpStatus };
+    const detail = result.status === 'failed' ? sanitizeDetail(result.detail) : undefined;
+    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code, ...(detail ?? {}) } });
+    return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code, httpStatus, ...(detail ? { detail } : {}) };
   }
   let shaped: HikuShapedResult;
   try {

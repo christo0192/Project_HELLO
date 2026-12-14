@@ -20,7 +20,7 @@
  *   POST /conversations/:id/archive           archive my chat (never deletes)
  *   POST /conversations/:id/messages          store a message and queue a turn (202)
  *   GET  /conversations/:id/events?after=N    long-poll (design 3.8)
- *   GET  /conversations/:id/progress          setup steps and the action log
+ *   GET  /conversations/:id/progress          setup steps (from the database, S6) and the action log
  *   POST /turns/:id/cancel                    stop a turn
  *   GET  /health                              Hiku's own state
  *
@@ -37,6 +37,8 @@ import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hik
 import { declinePendingForNewMessage } from '../lib/hiku/confirm.js';
 import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
 import { hasBadText } from '../lib/hiku/pg-limits.js';
+import { computeProgress, progressForModel, statusLineFor, type HikuProgress } from '../lib/hiku/progress.js';
+import type { HikuAgentFacts } from '../lib/hiku/setup-store.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import type { HikuMessage, HikuPendingActionRow, HikuTurn } from '../lib/hiku/store.js';
 
@@ -92,8 +94,45 @@ export function cleanTitle(raw: string | undefined): string {
   return title === '' ? 'New chat' : title;
 }
 
-export function conversationView(c: HikuConversationRecord): Record<string, unknown> {
-  return { id: c.id, title: c.title, kind: c.kind, status: c.status, created_at: c.createdAt, last_message_at: c.lastMessageAt };
+/**
+ * A chat as the web shows it. S6: `role_id` (the agent the server linked, for "Open in Agents") and
+ * `status_line` (server-built from counts and states only, lib/hiku/progress.ts; null with no agent).
+ */
+export function conversationView(c: HikuConversationRecord, statusLine: string | null = null): Record<string, unknown> {
+  return {
+    id: c.id, title: c.title, kind: c.kind, status: c.status, created_at: c.createdAt, last_message_at: c.lastMessageAt,
+    role_id: c.roleId, status_line: statusLine,
+  };
+}
+
+/** The linked agents' facts (S6), or undefined when they could not be read: never fails a request. */
+async function agentFactsFor(rt: HikuRuntimeHandle, roleIds: readonly (string | null)[], questions = false): Promise<Map<string, HikuAgentFacts> | undefined> {
+  const ids = roleIds.filter((id): id is string => typeof id === 'string');
+  if (ids.length === 0) return new Map();
+  try {
+    return await rt.setup.agentFacts(ids, { questions });
+  } catch {
+    return undefined;
+  }
+}
+
+function factsOf(map: Map<string, HikuAgentFacts> | undefined, roleId: string | null): HikuAgentFacts | null | undefined {
+  if (!roleId) return null;
+  if (!map) return undefined;
+  return map.get(roleId.toLowerCase()) ?? map.get(roleId) ?? null;
+}
+
+/** The chat's setup progress computed from the database for its linked agent (S6, design 3.8). */
+export async function progressFor(rt: HikuRuntimeHandle, c: HikuConversationRecord): Promise<HikuProgress> {
+  // One chat: its agent's question list is read too (S-8: the chat list never reads them).
+  const facts = await agentFactsFor(rt, [c.roleId], true);
+  return computeProgress(c.roleId, factsOf(facts, c.roleId));
+}
+
+/** Views of chats with their sub-lines, the facts read once for all of them. */
+async function conversationViews(rt: HikuRuntimeHandle, list: readonly HikuConversationRecord[]): Promise<Array<Record<string, unknown>>> {
+  const facts = await agentFactsFor(rt, list.map((c) => c.roleId));
+  return list.map((c) => conversationView(c, statusLineFor(c.roleId, factsOf(facts, c.roleId))));
 }
 
 /**
@@ -127,17 +166,6 @@ async function cardActions(rt: HikuRuntimeHandle, messages: readonly HikuMessage
   if (ids.length === 0) return new Map();
   const rows = await rt.store.pendingActionsByIds(ids, scope);
   return new Map(rows.map((r) => [r.id, r]));
-}
-
-/** The chat's setup progress (S3 reads only the agent link; later slices compute the rest). */
-export function progressOf(c: HikuConversationRecord): Record<string, string> {
-  return {
-    role_and_jd: c.roleId ? 'done' : 'not_started',
-    questions: 'unknown',
-    scorecard: 'unknown',
-    test_call: 'unknown',
-    go_live: 'unknown',
-  };
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -227,7 +255,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       const raw = typeof req.query.limit === 'string' ? req.query.limit : '';
       const limit = /^\d{1,3}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 100 ? Number(raw) : 50;
       const list = await rt.chats.listConversations(req.authUser!.id, limit);
-      res.json({ conversations: list.map(conversationView) });
+      res.json({ conversations: await conversationViews(rt, list) });
     } catch {
       serverError(res);
     }
@@ -244,7 +272,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       ]);
       const actions = await cardActions(rt, messages, { conversationId: c.id, userId: req.authUser!.id });
       res.json({
-        conversation: conversationView(c),
+        conversation: (await conversationViews(rt, [c]))[0],
         messages: messages.map((m) => messageView(m, actions, rt)),
         has_more: messages.length > 0 && messages[0].seq > 1,
         last_seq: c.lastSeq,
@@ -269,7 +297,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         if (!now || now.ownerId !== req.authUser!.id) return notFound(res);
         return res.json({ conversation: conversationView(now) });
       }
-      res.json({ conversation: conversationView(archived) });
+      res.json({ conversation: (await conversationViews(rt, [archived]))[0] });
     } catch {
       serverError(res);
     }
@@ -347,6 +375,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         return fail(res, queued.status === 'queue_full' ? 503 : 409, queued.status, queued.message);
       }
       res.status(202).json({ status: 'queued', duplicate: Boolean(repost), turn_id: queued.turnId, message });
+      // S6: what the model sees as progress, from the database (counts and states only).
+      const modelProgress = progressForModel(await progressFor(rt, c).catch(() => computeProgress(c.roleId, undefined)));
 
       // Fire and forget on this machine; every rejection is caught inside startTurn.
       const token = extractBearerToken(req.headers.authorization) ?? '';
@@ -356,7 +386,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
           conversationId: c.id,
           user: turnUser,
           session: { token, userId: user.id, clientIp: req.ip ?? null },
-          progress: progressOf(c),
+          progress: modelProgress,
           chatKind: c.kind,
         })
         .catch(() => undefined);
@@ -529,9 +559,12 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     try {
       const c = await ownConversation(req, res);
       if (!c) return;
-      const calls = await rt.store.listRecentToolCalls(c.id, 60);
+      const [calls, computed] = await Promise.all([rt.store.listRecentToolCalls(c.id, 60), progressFor(rt, c)]);
       res.json({
-        progress: progressOf(c),
+        progress: computed.progress,
+        // S6: short details from counts only ("7 saved"), and the linked agent for "Open in Agents".
+        progress_detail: computed.detail,
+        role_id: c.roleId,
         // "What Hiku has done": server labels only (R33), oldest first.
         actions: calls.map((t) => ({
           id: t.id,

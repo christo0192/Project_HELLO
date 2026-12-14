@@ -486,7 +486,9 @@ describe('cancel', () => {
 describe('red team (read-only half): the model cannot reach past the closed list', () => {
   it.each([
     ['an unregistered tool', { tool: 'admin.delete_everything', args: {} }, 'unknown_tool'],
-    ['a write tool that does not exist in this slice', { tool: 'agents.create_draft', args: { title: 'x' } }, 'unknown_tool'],
+    // S6 registered the write tools; with HIKU_WRITES_ENABLED unset (the default) they are switched off.
+    ['a write tool while HIKU_WRITES_ENABLED is off', { tool: 'agents.create_draft', args: { title: 'x' } }, 'switched_off'],
+    ['a delete tool, which no slice has', { tool: 'agents.delete', args: { role_id: '44444444-4444-4444-8444-444444444444' } }, 'unknown_tool'],
     ['a generic route tool', { tool: 'http.get', args: { path: '/api/admin/audit' } }, 'unknown_tool'],
     ['another user conversation id as an argument', { tool: 'hiku.status', args: { conversation_id: '22222222-2222-4222-8222-222222222222' } }, 'invalid_args'],
     ['a path-like argument', { tool: 'agents.get', args: { role_id: '../../api/admin/audit' } }, 'invalid_args'],

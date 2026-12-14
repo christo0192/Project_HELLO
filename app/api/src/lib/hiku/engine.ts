@@ -867,6 +867,12 @@ export class HikuEngine {
             idx,
             signal: run.cancelCtrl.signal,
             grounding: await this.groundingFor(run),
+            // R29 for tools (S6 review S-2): a fixed server notice and the lease check, both through
+            // this turn's guard, so nothing a tool writes lands after a lost lease.
+            notice: async (text: string) => {
+              await this.append(run, 'notice', text);
+            },
+            guard: () => this.guard(run),
           },
           newId: this.newId,
           forceRefusal,
@@ -998,7 +1004,7 @@ export class HikuEngine {
       case 'failed':
         // A draft or live handler that threw or ran out of time may have done its work (review F9).
         if (outcome.cls !== 'read' && (outcome.code === 'handler_error' || outcome.code === 'handler_timeout')) run.markChanged('maybe');
-        results.push({ callRef: ref, tool: outcome.tool, status: 'failed', data: { status: 'failed', code: outcome.code, http_status: outcome.httpStatus }, afterSeq });
+        results.push({ callRef: ref, tool: outcome.tool, status: 'failed', data: { ...(outcome.detail ?? {}), status: 'failed', code: outcome.code, http_status: outcome.httpStatus }, afterSeq });
         // The turn's loopback cap (HIKU_MAX_LOOPBACK_PER_TURN, R37) is a per-turn limit like the tool
         // cap: the turn ends with the limit template (design 2.1), no further tool runs.
         return outcome.code === 'loopback_limit' ? 'limit' : 'ok';

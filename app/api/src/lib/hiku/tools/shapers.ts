@@ -17,7 +17,7 @@
  * that does carry them to prove they are dropped.
  */
 
-import { redactForHiku } from '../redact.js';
+import { REDACT_MAX_CHARS, redactForHiku } from '../redact.js';
 import type { HikuShapedResult } from './registry.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,10 +70,35 @@ function isoOrNull(value: unknown): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
+/**
+ * Redact text longer than the redaction cap piece by piece (R51): each piece ends at the last
+ * whitespace before the cap when there is one, so an address or number is not split.
+ */
+export function redactInPieces(text: string): string {
+  if (text.length <= REDACT_MAX_CHARS) return String(redactForHiku(text));
+  const out: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    let end = Math.min(text.length, at + REDACT_MAX_CHARS);
+    if (end < text.length) {
+      const space = text.lastIndexOf(' ', end);
+      const newline = text.lastIndexOf('\n', end);
+      const cut = Math.max(space, newline);
+      if (cut > at + REDACT_MAX_CHARS / 2) end = cut;
+    }
+    out.push(String(redactForHiku(text.slice(at, end))));
+    at = end;
+  }
+  return out.join('');
+}
+
 /** A staff-written short label or text: one line unless `multiline`, cleaned, redacted, capped. */
 export function cleanText(value: unknown, max: number, multiline = false): string | null {
   if (typeof value !== 'string') return null;
-  let text = String(redactForHiku(value.normalize('NFKC')));
+  // R51: cut before any pattern runs (a little over `max`, so the visible text is still redacted),
+  // then redacted in pieces no longer than the redaction cap.
+  const head = value.length > max + 256 ? value.slice(0, max + 256) : value;
+  let text = redactInPieces(head.normalize('NFKC'));
   text = text.replace(CONTROL_RE, '');
   text = multiline ? text.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n') : text.replace(/\s+/g, ' ');
   text = text.trim();

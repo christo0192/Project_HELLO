@@ -193,6 +193,8 @@ describe('the whole flow through createApp', () => {
     await waitFor(async () => (await b.mem.getTurn(res.body.data.confirmation_turn_id))?.state === 'done');
     // The confirmation turn saw the synthetic result first.
     expect(b.driver.calls.at(-1)?.transcript).toContain('<tool_result call="confirmation" tool="test.enable_mapping" status="executed">');
+    // S6: the confirmation turn gets the database-computed progress (no agent linked: not started), not the S3 stub.
+    expect(b.driver.calls.at(-1)?.transcript).toContain('progress: {"role_and_jd":"not_started","questions":"not_started","scorecard":"not_started","test_call":"unknown","go_live":"unknown"}');
 
     const after = await as(request(b.app).get(`/api/hiku/conversations/${id}`), T.admin);
     expect(after.body.pending_action).toBeNull();

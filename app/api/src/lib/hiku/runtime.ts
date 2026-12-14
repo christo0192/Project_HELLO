@@ -11,7 +11,7 @@
  * screening_v2), the `BrainDriver` only when the brain URL and secret are both valid (otherwise a
  * driver that refuses every step as `spawn_failed`, which costs nothing, R32, and tells the user
  * "Something went wrong on my side. Nothing was changed."), the loopback route client and the
- * per-user loopback limiter, the registry of read tools plus calc.compute (S4), the system prompt ONCE (R20: the same
+ * per-user loopback limiter, the registry of read tools plus calc.compute (S4) and the setup tools (S6), the system prompt ONCE (R20: the same
  * bytes for every user and step), one `HikuEventBus`, the engine with this machine's id, and one
  * scheduler loop that runs `sweepHiku` (every 30 s while there is work, backing off to 270 s when idle).
  *
@@ -37,6 +37,11 @@ import { HikuEventBus } from './events.js';
 import { HIKU_TEXT } from './messages.js';
 import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from './render.js';
 import { HikuRouteClient, type HikuTurnSession } from './route-client.js';
+import { resolveScanner, type Scanner } from '../malware-scanner.js';
+import { parseResume } from '../resume-parser.js';
+import type { HikuUploadDeps } from './attachments.js';
+import { createSupabaseHikuSetupStore, type HikuSetupStore } from './setup-store.js';
+import { createSetupTools, HIKU_TOOL_ROUTES } from './tools/setup-tools.js';
 import { buildHikuStatus, type HikuStatusView } from './status.js';
 import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
@@ -101,6 +106,10 @@ export interface HikuRuntimeHandle {
   readonly registry: HikuToolRegistry;
   readonly routes: HikuRouteClient;
   readonly systemPrompt: HikuSystemPrompt;
+  /** S6: attachments, the chat's linked agent and the agent facts behind progress. */
+  readonly setup: HikuSetupStore;
+  /** S6: the JD upload's scanner and parser (design 3.7). */
+  readonly uploads: HikuUploadDeps;
   readonly machineId: string;
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
@@ -141,6 +150,10 @@ export interface CreateHikuRuntimeOptions {
   makeStore?: (config: HikuConfig) => HikuStore;
   makeChatStore?: (config: HikuConfig) => HikuChatStore;
   makeDriver?: (config: HikuConfig) => HikuModelDriver;
+  /** S6 test seams: the setup store, the upload scanner and the text extraction. */
+  makeSetupStore?: (config: HikuConfig) => HikuSetupStore;
+  scanner?: Scanner;
+  parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
   fetchImpl?: typeof fetch;
   machineId?: string;
@@ -211,11 +224,38 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   if (!config.brain.ready) log('hiku_brain_not_configured');
 
   const machineId = options.machineId ?? hikuMachineId(options.env ?? process.env);
+  const events = new HikuEventBus();
   const routes = new HikuRouteClient({
     port: options.port ?? env.port,
     maxPerTurn: config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
+    // S6: the read routes plus the setup write routes (no DELETE, no archive).
+    routes: HIKU_TOOL_ROUTES,
   });
+  // Built on first use, so a runtime without a Supabase client (tests) only fails if it uploads or
+  // reads progress for a linked agent.
+  let setupStore: HikuSetupStore | null = null;
+  const realSetup = (): HikuSetupStore => {
+    if (!setupStore) setupStore = options.makeSetupStore ? options.makeSetupStore(config) : createSupabaseHikuSetupStore(needClient());
+    return setupStore;
+  };
+  const setup: HikuSetupStore = {
+    countAttachments: (id) => realSetup().countAttachments(id),
+    insertAttachment: (row) => realSetup().insertAttachment(row),
+    getAttachment: (id, ownerId, conversationId) => realSetup().getAttachment(id, ownerId, conversationId),
+    linkConversationRole: (c, o, r) => realSetup().linkConversationRole(c, o, r),
+    agentFacts: (ids, opts) => realSetup().agentFacts(ids, opts),
+    countCandidateQuestions: (roleId) => realSetup().countCandidateQuestions(roleId),
+    mappingStatuses: (roleId) => realSetup().mappingStatuses(roleId),
+  };
+  const uploads: HikuUploadDeps = {
+    scanner: options.scanner ?? resolveScanner(),
+    parse: options.parseAttachment
+      ?? (async (buffer, mime) => {
+        const r = await parseResume(buffer, mime, { maxTextLength: 100_000, maxOutputBytes: 1_000_000 });
+        return { text: r.text, totalLength: r.totalLength };
+      }),
+  };
   const registry = new HikuToolRegistry([
     ...createReadTools({
       routes,
@@ -223,10 +263,27 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     }),
     // S4: the only arithmetic (design 6.3); pure, no route.
     calcComputeTool,
+    // S6: the setup tools (drafts on HIKU_WRITES_ENABLED, off by default) and the JD read.
+    ...createSetupTools({
+      routes,
+      attachments: setup,
+      candidateQuestions: (roleId) => setup.countCandidateQuestions(roleId),
+      turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId),
+      mappingStatuses: (roleId) => setup.mappingStatuses(roleId),
+      linkRole: async (ctx, roleId) => {
+        await setup.linkConversationRole(ctx.conversationId, ctx.userId, roleId);
+      },
+      // A fixed server sentence as a notice, only while this machine still runs the turn (R29).
+      notify: async (ctx, text) => {
+        const turn = await store.getTurn(ctx.turnId);
+        if (!turn || turn.state !== 'running' || turn.machineId !== machineId) return;
+        const { seq } = await store.appendMessage({ conversationId: ctx.conversationId, author: 'hiku', kind: 'notice', body: text, turnId: ctx.turnId });
+        events.emit(ctx.conversationId, { type: 'message', seq });
+      },
+    }),
     ...(options.extraTools ? options.extraTools({ routes }) : []),
   ]);
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
-  const events = new HikuEventBus();
   const engine = new HikuEngine({
     config,
     store,
@@ -291,6 +348,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     registry,
     routes,
     systemPrompt,
+    setup,
+    uploads,
     machineId,
     scheduler,
     clock,
