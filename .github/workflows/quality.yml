@@ -633,9 +633,77 @@ jobs:
           cat /tmp/r1-watch-test.log
           if grep -Eq '[0-9]+ skipped' /tmp/r1-watch-test.log; then echo "::error::watcher tests skipped"; exit 1; fi
 
+  # Ask Hiku brain (app/hiku-brain, M047 S1). Its dependency-free tests run against a fake `claude`
+  # (no model call) and a skipped test fails the job. Then the image the brain deploys from is
+  # built and checked: its `claude` is the version pinned in CLAUDE_CODE_VERSION; the real CLI
+  # parses every flag of the brain's argv with no network and no login (R11: --system-prompt-file
+  # and --max-turns are not in `claude --help`), with a made-up flag as the control; and the image
+  # starts and answers /v1/health and one step with a fake `claude` first on PATH.
+  hiku-brain:
+    name: quality-hiku-brain
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out brain sources
+        uses: actions/checkout@v4
+      - name: Set up brain Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the brain (fake claude, no skips)
+        working-directory: app/hiku-brain
+        run: |
+          node --test --test-reporter=tap test > /tmp/hiku-brain-test.log 2>&1 || { cat /tmp/hiku-brain-test.log; exit 1; }
+          cat /tmp/hiku-brain-test.log
+          if ! grep -Eq '^# skipped 0$' /tmp/hiku-brain-test.log; then echo "::error::brain tests skipped"; exit 1; fi
+      - name: Build the brain image
+        run: docker build --build-arg HIKU_BRAIN_BUILD=ci --tag hiku-brain:ci app/hiku-brain
+      - name: The image's claude is the pinned version
+        run: |
+          pinned="$(tr -d '[:space:]' < app/hiku-brain/CLAUDE_CODE_VERSION)"
+          reported="$(docker run --rm --network none -e CLAUDE_CONFIG_DIR=/run/hiku/claude --entrypoint claude hiku-brain:ci --version)"
+          echo "pinned $pinned, the image reports: $reported"
+          case "$reported" in "$pinned"|"$pinned "*) ;; *) echo "::error::the image's claude is not the pinned $pinned"; exit 1 ;; esac
+      - name: The real claude parses the brain's argv (no network, no login, no model call)
+        run: docker run --rm --network none hiku-brain:ci node src/selfcheck.mjs argv
+      - name: Smoke-run the image with a fake claude (health and one step)
+        env:
+          SMOKE_SECRET: hiku-brain-ci-smoke-secret-not-a-real-one
+          SMOKE_TOKEN: fake-oauth-token-for-the-ci-smoke-run
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hiku-fakebin
+          printf '#!/bin/sh\nexec node /smoke/test/fake-claude.mjs /smoke/test/fixtures/success.jsonl - "$@"\n' > /tmp/hiku-fakebin/claude
+          chmod 755 /tmp/hiku-fakebin/claude
+          docker run --detach --name hiku-brain-smoke --publish 127.0.0.1:18080:8080 \
+            --volume "$PWD/app/hiku-brain:/smoke:ro" --volume /tmp/hiku-fakebin:/fakebin:ro \
+            --env PATH=/fakebin:/usr/local/bin:/usr/bin:/bin \
+            --env HIKU_BRAIN_ENABLED=true --env HIKU_BRAIN_SECRET="$SMOKE_SECRET" --env CLAUDE_CODE_OAUTH_TOKEN="$SMOKE_TOKEN" \
+            hiku-brain:ci
+          healthy=""
+          for i in $(seq 1 30); do
+            if curl -fsS -H "Authorization: Bearer $SMOKE_SECRET" http://127.0.0.1:18080/v1/health > /tmp/hiku-health.json; then healthy=1; break; fi
+            sleep 1
+          done
+          if [ -z "$healthy" ]; then docker logs hiku-brain-smoke; echo "::error::the brain image did not answer /v1/health"; exit 1; fi
+          cat /tmp/hiku-health.json
+          jq -e '.ok == true and .cli.match == true and .enabled == true and .build == "ci" and .token_present == true' /tmp/hiku-health.json
+          curl -fsS -H "Authorization: Bearer $SMOKE_SECRET" -H 'content-type: application/json' \
+            --data '{"system_prompt":"You are Hiku in the CI smoke run.","transcript":"<user seq=1>smoke</user>","request_id":"ci-smoke"}' \
+            http://127.0.0.1:18080/v1/step > /tmp/hiku-step.json
+          jq -e '.ok == true and .model_reported == "claude-opus-5-5" and .effort_requested == "medium"' /tmp/hiku-step.json
+          status="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/v1/health)"
+          if [ "$status" != "401" ]; then echo "::error::health without the bearer answered $status, not 401"; exit 1; fi
+          docker logs hiku-brain-smoke > /tmp/hiku-brain.log 2>&1
+          cat /tmp/hiku-brain.log
+          for secret in "$SMOKE_SECRET" "$SMOKE_TOKEN" "You are Hiku in the CI smoke run." "<user seq=1>smoke</user>"; do
+            if grep -qF -- "$secret" /tmp/hiku-brain.log; then echo "::error::the brain logged a secret, the prompt or the transcript"; exit 1; fi
+          done
+          docker rm --force hiku-brain-smoke
+
   quality:
     name: quality
-    needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch]
+    needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -649,6 +717,7 @@ jobs:
           COLLECT_RESULT: ${{ needs.voice-collect.result }}
           UNION_RESULT: ${{ needs.voice-union.result }}
           WATCH_RESULT: ${{ needs.r1-watch.result }}
+          HIKU_BRAIN_RESULT: ${{ needs.hiku-brain.result }}
         run: |
           test "$SCOPE_RESULT" = success
           test "$NODE_RESULT" = success
@@ -658,3 +727,4 @@ jobs:
           test "$COLLECT_RESULT" = success
           test "$UNION_RESULT" = success
           test "$WATCH_RESULT" = success
+          test "$HIKU_BRAIN_RESULT" = success

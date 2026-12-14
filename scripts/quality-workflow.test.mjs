@@ -21,7 +21,7 @@ function jobs(text) {
     .map(([, name, body]) => [name, body]));
 }
 const graph = jobs(workflow);
-const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch'];
+const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch', 'hiku-brain'];
 
 function assertGraph(text) {
   const graph = jobs(text);
@@ -38,8 +38,8 @@ function assertGraph(text) {
   const verdict = graph.quality;
   assert.match(verdict, /^    name: quality$/m);
   assert.match(verdict, /^    if: always\(\)$/m);
-  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch\]$/m);
-  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT', 'WATCH_RESULT'];
+  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain\]$/m);
+  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT', 'WATCH_RESULT', 'HIKU_BRAIN_RESULT'];
   for (const [index, name] of required.entries()) {
     assert.ok(verdict.includes(`${vars[index]}: \${{ needs.${name}.result }}`));
   }
@@ -52,8 +52,10 @@ function assertGraph(text) {
 check('parallel jobs feed the unchanged, always-running quality check', () => assertGraph(workflow));
 check('a missing dependency, bypassed verdict or conditional job is rejected', () => {
   for (const bad of [
-    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch]', 'needs: [scope, node, voice-worker]'),
+    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain]', 'needs: [scope, node, voice-worker]'),
     workflow.replace('test "$WATCH_RESULT" = success', 'true'),
+    workflow.replace('test "$HIKU_BRAIN_RESULT" = success', 'true'),
+    workflow.replace('  hiku-brain:\n', '  hiku-brain:\n    if: false\n'),
     workflow.replaceAll('if: always()', 'if: success()'),
     workflow.replace('test "$NODE_RESULT" = success', 'true'),
     workflow.replace('needs.node.result', 'needs.scope.result'),
@@ -205,6 +207,18 @@ check('the watcher job runs its engine tests and refuses skips', () => {
   assert.ok(job.includes('app/r1-watch/requirements-test.txt'));
   assert.ok(job.includes('app/r1-watch/tools/fetch_models.py'));
   assert.match(job, /grep -Eq '\[0-9\]\+ skipped' \/tmp\/r1-watch-test\.log/);
+});
+check('the brain job tests without skips, builds the image and smoke-runs it', () => {
+  const job = graph['hiku-brain'];
+  assert.match(job, /^    name: quality-hiku-brain$/m);
+  assert.ok(job.includes('node --test --test-reporter=tap test > /tmp/hiku-brain-test.log'));
+  assert.ok(job.includes("grep -Eq '^# skipped 0$' /tmp/hiku-brain-test.log"));
+  assert.ok(job.includes('docker build --build-arg HIKU_BRAIN_BUILD=ci --tag hiku-brain:ci app/hiku-brain'));
+  assert.ok(job.includes('app/hiku-brain/CLAUDE_CODE_VERSION'));
+  assert.ok(job.includes('docker run --rm --network none hiku-brain:ci node src/selfcheck.mjs argv'));
+  assert.ok(job.includes('/v1/health') && job.includes('/v1/step'));
+  // The brain deploys only by its own manual workflow, never as a side effect of Quality.
+  assert.doesNotMatch(job, /flyctl|fly deploy/);
 });
 check('deploy and branch governance still consume the same public check names', () => {
   assert.ok(read('.github/workflows/deploy-fly.yml').includes('workflows: ["Quality"]'));
