@@ -9,6 +9,7 @@ import {
   orderCandidates,
   parseCandidateFilters,
   parseCandidateListView,
+  taDecisionCounts,
   type CandidateFilters,
 } from '../components/talent/candidateFilters';
 import { matchesCandidateSearch } from '../components/talent/candidateSearch';
@@ -36,7 +37,8 @@ import { nextNotReviewed, othersNotReviewed, reviewQueueOf } from './review-queu
  * intakeTypeCounts, assessedTotal over the scoped set; jobStateCounts over the role and job; review
  * counts over every other filter and the search; arrivals over the visible rows; the Rubric group,
  * rubricGroup: rubricLevelCounts, rubricScoredCount and earlierDefinitionCount over
- * offeredRubricMetrics, and the ticks pruned to the offered metrics), over the legacy
+ * offeredRubricMetrics, and the ticks pruned to the offered metrics; the TA group, taDecisionCounts over
+ * the scoped set the recommendation filter keeps), over the legacy
  * list's own answer for the made-up 27-candidate fixture as each role receives it
  * (app/api/src/__tests__/fixtures/candidates-list-legacy/*.json, pinned byte for byte by the API).
  *
@@ -299,6 +301,24 @@ const ADDRESSES: readonly string[] = [
   'size=25&page=4',
   'status=rejected&review=not_reviewed',
   'job=0c000000-0000-4000-8000-000000000005',
+  // 0198 the TA decision: each value, two at once, an unknown value, with the recommendation filter (the
+  // TA group then counts only the ticked one), with status, a job, a search, a sort and the review filter.
+  'ta=accepted',
+  'ta=rejected',
+  'ta=pending',
+  'ta=accepted,pending',
+  'ta=bogus',
+  'ta=pending,bogus',
+  'ta=pending&recommendation=advance',
+  'ta=pending&recommendation=hold',
+  'ta=rejected&recommendation=advance',
+  'recommendation=hold&ta=accepted,rejected,pending',
+  'ta=rejected&status=screening',
+  `ta=accepted&job=${MAP_PAUSED}`,
+  `ta=pending&job=${MAP_ENABLED}`,
+  'ta=pending&q=made',
+  'ta=accepted,pending&sort=score&dir=asc',
+  'ta=accepted,pending,rejected&review=not_reviewed',
 ];
 
 type Group = 'base' | 'extra' | 'rubric';
@@ -341,7 +361,8 @@ interface OracleCase {
   /** 'base': the fixture; 'extra': plus EXTRA_CANDIDATES; 'rubric': plus RUBRIC_CANDIDATES. */
   group: Group;
   search: string;
-  // `rubric` is always present (empty when nothing is ticked): the server reads it (0194).
+  // `rubric` and `taDecisions` are always present (empty when nothing is ticked): the server reads them
+  // (0194, 0198).
   parsed: { filters: Required<CandidateFilters>; view: ReturnType<typeof parseCandidateListView> };
   page: { ids: string[]; total: number };
   facets: Record<string, unknown>;
@@ -387,7 +408,8 @@ function oracle(role: Role, search: string, group: Group = 'base'): OracleCase {
   const offered = rubricScope && job ? offeredRubricMetrics(job.metrics, candidates, job.roleId) : [];
   const rubric = rubricScope ? pruneRubricSelection(filters.rubric ?? [], offered) : [];
   const applied = { ...filters, rubric };
-  const context = { rubricScope };
+  // The rows carry `ta_decision` (the legacy answers are recorded with the switch on), so a TA tick applies.
+  const context = { rubricScope, taAvailable: true };
   const visible = candidates.filter((c) => matchesCandidateFilters(c, { ...applied, review }, context) && matchesCandidateSearch(c, filters.query));
   const ordered = orderCandidates(visible, view, {
     keepArrivals: filters.arriving || filters.resumeReview.length > 0 || filters.query !== '',
@@ -415,7 +437,7 @@ function oracle(role: Role, search: string, group: Group = 'base'): OracleCase {
     search,
     // The address as the page reads it (the job as written; the rubric ticks as written); what the page
     // applies is in the answers.
-    parsed: { filters: { ...parsedFilters, review, rubric: parsedFilters.rubric ?? [] }, view },
+    parsed: { filters: { ...parsedFilters, review, rubric: parsedFilters.rubric ?? [], taDecisions: parsedFilters.taDecisions ?? [] }, view },
     page: { ids: ordered.slice((view.page - 1) * view.size, view.page * view.size).map((c) => c.id), total: visible.length },
     facets: {
       total: candidates.length,
@@ -439,6 +461,7 @@ function oracle(role: Role, search: string, group: Group = 'base'): OracleCase {
       phone_progress_unknown: anyPhoneProgressUnknown(candidates),
       phone_searchable: candidates.some((c) => Boolean(c.phone_e164)),
       rubric: rubricGroupOf(filters.jobId, candidates),
+      ta_decision: taDecisionCounts(candidates, filters.recommendations),
     },
     review_next: currents.map((current) => ({
       current,
@@ -530,6 +553,38 @@ describe('the server-side Candidates list oracle (computed by the page\'s own fu
     const earlier = (c: OracleCase) => (c.facets.rubric as { earlier_version: number }).earlier_version;
     expect(earlier(all)).toBe(2); // 3 (communication, earlier) and 10 (stability, earlier)
     expect(earlier(byName.get(`rubric interviewer ?job=${MAP_ENABLED}`)!)).toBe(1); // 3 only
+  });
+
+  it('the TA cases are about something: each value narrows, the filter ANDs with the recommendation, the four add up', () => {
+    const base = allCases().filter((c) => c.group === 'base');
+    const byName = new Map(base.map((c) => [c.name, c]));
+    type Ta = Record<'advance' | 'hold' | 'reject', Record<'accepted' | 'rejected' | 'pending' | 'untracked', number>>;
+    for (const role of ROLES) {
+      const all = byName.get(`${role} ?`)!;
+      for (const value of ['accepted', 'rejected', 'pending']) {
+        const one = byName.get(`${role} ?ta=${value}`)!;
+        expect(one.page.total, `${role} ${value}`).toBeGreaterThan(0);
+        expect(one.page.total, `${role} ${value}`).toBeLessThan(all.page.total);
+      }
+      // An unknown value is dropped, as the page drops it: the list is the whole list.
+      expect(byName.get(`${role} ?ta=bogus`)!.page.total).toBe(all.page.total);
+      // The sum property: per recommendation the three decisions and the untracked add up to its count.
+      const ta = all.facets.ta_decision as Ta;
+      const rec = all.facets.recommendation as Record<string, number>;
+      for (const r of ['advance', 'hold', 'reject'] as const) {
+        const g = ta[r];
+        expect(g.accepted + g.rejected + g.pending + g.untracked, `${role} ${r}`).toBe(rec[r] ?? 0);
+      }
+      expect(Object.values(ta).some((g) => g.untracked > 0), role).toBe(true);
+      // AND with the recommendation: TA pending under Select is fewer than TA pending under all.
+      const pendingAdvance = byName.get(`${role} ?ta=pending&recommendation=advance`)!;
+      expect(pendingAdvance.page.total).toBeGreaterThan(0);
+      expect(pendingAdvance.page.total).toBeLessThan(byName.get(`${role} ?ta=pending`)!.page.total);
+      // The group counts only the ticked recommendation.
+      const g = pendingAdvance.facets.ta_decision as Ta;
+      expect(g.hold).toEqual({ accepted: 0, rejected: 0, pending: 0, untracked: 0 });
+      expect(g.advance).toEqual(ta.advance);
+    }
   });
 
   it('matches the recorded oracle file (UPDATE_CANDIDATE_LIST_ORACLE=1 rewrites it)', () => {

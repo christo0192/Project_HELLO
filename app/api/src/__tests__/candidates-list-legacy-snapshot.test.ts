@@ -21,6 +21,10 @@
  * replacement was applied to the snapshots (only the admin answers carry
  * numbers; every other byte is as recorded).
  *
+ * Re-recorded for the TA decision (0198), which adds `ta_decision` as the last field of every row (the
+ * fixture's `candidate_ta_decisions` stub, FIXTURE_TA). admin-ta-off.json is the admin answer recorded
+ * BEFORE that change, byte for byte: with CANDIDATE_TA_DECISION=off the list must still answer exactly it.
+ *
  * Three callers, because the answer depends on the role: an admin (every
  * field), a viewer (no phone number, no phone reason) and an interviewer (own
  * candidates only). And one with CANDIDATE_LIST_MODE unset, which is the
@@ -95,6 +99,16 @@ describe('GET /api/candidates is byte-identical to the answer before the move', 
     expect(engine.queries.some((q) => q.table === 'phone_engagements')).toBe(false);
   });
 
+  it('as an admin with the TA decision switched off: exactly the answer before 0198, and no TA read', async () => {
+    vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
+    const rpc = vi.fn();
+    engine.rpc = (name, args) => { rpc(name); return fixtureRpc(name, args); };
+    const res = await listAs(user('admin', '0a000000-0000-4000-8000-0000000000aa'));
+    expect(res.status).toBe(200);
+    await expect(res.text).toMatchFileSnapshot('./fixtures/candidates-list-legacy/admin-ta-off.json');
+    expect(rpc.mock.calls.map(([name]) => name)).not.toContain('candidate_ta_decisions');
+  });
+
   it('with the switch at its default, the request reads no read model table and calls no read model rpc', async () => {
     const rpc = vi.fn();
     engine.rpc = (name, args) => { rpc(name); return fixtureRpc(name, args); };
@@ -103,7 +117,7 @@ describe('GET /api/candidates is byte-identical to the answer before the move', 
     // Give a sampled shadow comparison, were one wrongly scheduled, time to run.
     await new Promise((r) => setTimeout(r, 20));
     expect(engine.queries.map((q) => q.table).filter((t) => t.startsWith('candidate_list'))).toEqual([]);
-    // The list's own rubric read (0183) is the only rpc it makes.
-    expect(rpc.mock.calls.map(([name]) => name)).toEqual(['assessment_rubrics']);
+    // The list's own rubric read (0183) and TA decision read (0198, on by default) are the only rpcs it makes.
+    expect(rpc.mock.calls.map(([name]) => name).sort()).toEqual(['assessment_rubrics', 'candidate_ta_decisions']);
   });
 });
