@@ -300,6 +300,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       // R49: one line per refused step: conversation, turn and step only (nothing from the model).
       if (event === 'model_refused') log('hiku_model_refused', { code: `conversation=${fields.conversation_id ?? '?'} turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0}` });
       // R56: the claims guard replaced a sentence: which patterns fired (ids only, never the sentence).
+      // R57: a guard sent the reply back for repair, or removed numbers: the reason ids only.
+      if (event === 'guard_repair' || event === 'grounding_removed') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'claims_replaced') log('hiku_claims_replaced', { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'reconcile_unresolved') log('hiku_reconcile_unresolved', { code: `${fields.code ?? 'tool'} age_ms=${Math.round(fields.age_ms ?? 0)}` });
     },

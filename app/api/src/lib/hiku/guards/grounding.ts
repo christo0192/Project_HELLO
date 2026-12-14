@@ -37,6 +37,15 @@
  * harvested (review S3: a `created_at` would otherwise allow every number from 0 to 59), and JSON keys
  * that name an id, a timestamp, a hash or a sequence are skipped.
  *
+ * Percentages the data declares (ruling R57): a JSON number (or a numeral inside a string) under a key
+ * ending in `percent`, `percentage` or `_pct` (case-insensitive: `weight_percent`, `rate_percent`,
+ * `weightPercent`, `percent`) is a DECLARED percentage: it allows "60%", "60 percent" and the bare
+ * "60" (Hiku writes "Weight: 60."), but the bare number never directly before a count noun ("60
+ * calls", "60 candidates", "60 questions", "60 metrics", "60 days" …: those need a count of 60). A
+ * number under a key ending in `_bps` / `basis_points` (or camelCase `weightBps`) allows its value
+ * divided by 100 as a percentage (6000 -> "60%") and stays the plain 6000 it was; nothing else. A string that itself reads
+ * "18.3%" is a percentage as before. Nothing else loosens.
+ *
  * Matching (design 6.3): separators removed; a stated number may be a rounding of a source number
  * (rounding the source to the stated decimals gives the stated value: 0.6127 -> "61%", "61.3%").
  * The percent flag is kept (review S3): a plain count of 61 does NOT allow "61%"; the only bridge is
@@ -44,6 +53,11 @@
  * its own unit ("1.4k" matches 1,412). Sign is presentation ("down 12%" and "-12%" state the magnitude
  * of -0.12), so magnitudes are compared. Calculator operands must match a source EXACTLY (no
  * rounding tolerance).
+ *
+ * Every refused numeral carries a stable REASON id for the logs (never the number or the sentence):
+ * `grounding:count_as_percent` (a count of that value exists, but a count is not a percentage),
+ * `grounding:percent_as_count` (only a percentage of that value exists: a bare number from a
+ * percentage the data did not declare, or one before a count noun), `grounding:no_source` (nothing).
  *
  * OPEN BY DESIGN (said plainly, review S3): the direction of a change ("up" / "down") is not
  * checked; numbers written in words and bare integers 0-10 are not checked; a number the USER typed
@@ -411,7 +425,26 @@ export function sourceNumerals(text: string): HikuNumeral[] {
 interface SourceValue {
   value: number;
   percent: boolean;
+  /** R57: a percentage the data declares by its key (it may also be quoted as a bare number). */
+  declared: boolean;
 }
+
+/** R57: keys whose number is a percentage (`weight_percent`, `rate_percent`, `percent`, `x_pct`). */
+const PERCENT_KEY_RE = /(?:percent|percentage|(?:^|_)pct)$/i;
+/** R57: keys whose number is in basis points (`weight_bps`, `basis_points`, camelCase `weightBps`). */
+const BPS_KEY_RE = /(?:(?:^|_)bps|basis_?points)$/i;
+const BPS_CAMEL_RE = /[a-z]Bps$/;
+
+/** R57: a bare number directly before one of these counts things, so a percentage never grounds it. */
+const COUNT_NOUN_RE =
+  /^\s*(?:calls?|candidates?|questions?|metrics?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|weeks?|months?|years?|people|persons?|applicants?|interviews?|screenings?|jobs?|roles?|agents?|engagements?|attempts?|dials?|bookings?|sessions?|messages?|users?|parts?|answers?|hires?|offers?|times|rows?|items?|steps?|scorecards?|versions?)(?![\p{L}\p{N}])/iu;
+
+/** Whether the text right after a numeral (markup ignored) is a count noun. */
+export function countNounAfter(text: string, end: number): boolean {
+  return COUNT_NOUN_RE.test(text.slice(end, end + 60).replace(/[*_`~]/g, ''));
+}
+
+export type HikuGroundingReason = 'grounding:no_source' | 'grounding:count_as_percent' | 'grounding:percent_as_count';
 
 /** At most this many distinct source values are kept (more only makes the check stricter). */
 const MAX_SOURCES = 50_000;
@@ -442,23 +475,46 @@ export class HikuAllowedNumbers implements HikuGroundingView {
     return this.values.length;
   }
 
-  addNumber(value: number, percent = false): void {
+  addNumber(value: number, percent = false, declared = false): void {
     if (typeof value !== 'number' || !Number.isFinite(value) || this.values.length >= MAX_SOURCES) return;
     const v = Math.abs(value);
-    const key = `${v}|${percent ? 1 : 0}`;
+    const isDeclared = percent && declared;
+    const key = `${v}|${percent ? 1 : 0}|${isDeclared ? 1 : 0}`;
     if (this.seen.has(key)) return;
     this.seen.add(key);
-    this.values.push({ value: v, percent });
+    this.values.push({ value: v, percent, declared: isDeclared });
   }
 
   addText(text: string): void {
     for (const n of sourceNumerals(text)) this.addNumber(n.value * n.multiplier, n.percent);
   }
 
+  /** R57: a value under a percent key (declared percentage) or a basis-points key (value / 100, a percentage). */
+  private addKeyed(value: unknown, kind: 'percent' | 'bps'): void {
+    // A basis-points value also stays the plain number it always was (6000); a percent key's value does not.
+    const add = (v: number) => {
+      if (kind === 'percent') return this.addNumber(v, true, true);
+      this.addNumber(v);
+      this.addNumber(v / 100, true, false);
+    };
+    if (typeof value === 'number') add(value);
+    else if (typeof value === 'string' && !ISO_OR_ID_RE.test(value.trim())) {
+      for (const n of sourceNumerals(value)) {
+        if (n.multiplier !== 1) this.addNumber(n.value * n.multiplier, n.percent);
+        else if (kind === 'percent' || !n.percent) add(n.value);
+        else this.addNumber(n.value, true);
+      }
+    }
+  }
+
   /** Numbers anywhere in a JSON value: numbers themselves, numerals inside strings; id / time keys skipped. */
   addJson(value: unknown, depth = 0, key: string | null = null): void {
     if (depth > MAX_DEPTH || this.values.length >= MAX_SOURCES) return;
     if (key !== null && SKIP_KEY_RE.test(key)) return;
+    if (key !== null && (typeof value === 'number' || typeof value === 'string')) {
+      if (PERCENT_KEY_RE.test(key)) return this.addKeyed(value, 'percent');
+      if (BPS_KEY_RE.test(key) || BPS_CAMEL_RE.test(key)) return this.addKeyed(value, 'bps');
+    }
     if (typeof value === 'number') this.addNumber(value);
     else if (typeof value === 'string') {
       if (!ISO_OR_ID_RE.test(value.trim())) this.addText(value);
@@ -467,7 +523,7 @@ export class HikuAllowedNumbers implements HikuGroundingView {
   }
 
   /** Whether a stated numeral matches a source (design 6.3 matching rule, percent flag kept). */
-  matches(n: Pick<HikuNumeral, 'value' | 'decimals' | 'percent'> & { multiplier?: number }): boolean {
+  matches(n: Pick<HikuNumeral, 'value' | 'decimals' | 'percent'> & { multiplier?: number }, opts: { countNoun?: boolean } = {}): boolean {
     const stated = Math.abs(n.value);
     if (!Number.isFinite(stated)) return false;
     const d = Math.max(0, Math.min(10, n.decimals));
@@ -476,11 +532,26 @@ export class HikuAllowedNumbers implements HikuGroundingView {
     for (const s of this.values) {
       const sv = s.value / unit;
       if (s.percent === n.percent && Math.abs(roundTo(sv, d) - stated) <= tolerance) return true;
+      // R57: a declared percentage may be quoted as a bare number ("Weight: 60"), never before a count noun.
+      if (!n.percent && s.declared && unit === 1 && opts.countNoun !== true && Math.abs(roundTo(s.value, d) - stated) <= tolerance) return true;
       // The ratio x 100 bridge only from a ratio (a source of at most 1), never from a count.
       if (n.percent && !s.percent && unit === 1 && s.value <= 1 && Math.abs(roundTo(s.value * 100, d) - stated) <= tolerance) return true;
       if (!n.percent && s.percent && unit === 1 && Math.abs(roundTo(s.value / 100, d) - stated) <= tolerance) return true;
     }
     return false;
+  }
+
+  /** Why a numeral that `matches` refused was refused (R57): ids only, for the logs. */
+  reasonFor(n: Pick<HikuNumeral, 'value' | 'decimals' | 'percent'> & { multiplier?: number }): HikuGroundingReason {
+    const stated = Math.abs(n.value);
+    const d = Math.max(0, Math.min(10, n.decimals));
+    const unit = n.multiplier && n.multiplier > 0 ? n.multiplier : 1;
+    const tolerance = 1e-9 * Math.max(1, stated);
+    for (const s of this.values) {
+      if (s.percent === n.percent || unit !== 1) continue;
+      if (Math.abs(roundTo(s.value, d) - stated) <= tolerance) return n.percent ? 'grounding:count_as_percent' : 'grounding:percent_as_count';
+    }
+    return 'grounding:no_source';
   }
 
   /**
@@ -496,14 +567,28 @@ export class HikuAllowedNumbers implements HikuGroundingView {
 
 // ── the check ────────────────────────────────────────────────────────────
 
+export interface HikuUnsupportedNumeral extends HikuNumeral {
+  /** A stable reason id (R57), for the logs: never log the number or the sentence. */
+  reason: HikuGroundingReason;
+}
+
 export interface HikuGroundingResult {
   ok: boolean;
-  unsupported: HikuNumeral[];
+  unsupported: HikuUnsupportedNumeral[];
 }
 
 export function checkGrounding(text: string, allowed: HikuAllowedNumbers, exemptPhrases: readonly string[] = []): HikuGroundingResult {
-  const unsupported = checkedNumerals(text, exemptPhrases).filter((n) => !allowed.matches(n));
+  const unsupported: HikuUnsupportedNumeral[] = [];
+  for (const n of checkedNumerals(text, exemptPhrases)) {
+    if (allowed.matches(n, { countNoun: !n.percent && countNounAfter(text, n.end) })) continue;
+    unsupported.push({ ...n, reason: allowed.reasonFor(n) });
+  }
   return { ok: unsupported.length === 0, unsupported };
+}
+
+/** The distinct reason ids of a set of results, in a stable order (for a log line). */
+export function groundingReasons(results: readonly HikuGroundingResult[]): HikuGroundingReason[] {
+  return [...new Set(results.flatMap((r) => r.unsupported.map((u) => u.reason)))].sort();
 }
 
 /** Replace each unsupported numeral's original span with "(not in the data)". */
