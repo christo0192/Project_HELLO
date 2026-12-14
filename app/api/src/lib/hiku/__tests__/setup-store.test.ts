@@ -108,11 +108,16 @@ describe('the Supabase setup store', () => {
       role_scorecard_versions: [{ id: V_CHOSEN, created_by: USER_ID }, { id: V_DEFAULT, created_by: null }],
       role_scorecard_version_metrics: [{ scorecard_version_id: V_CHOSEN }, { scorecard_version_id: V_CHOSEN }],
     });
-    const facts = await createSupabaseHikuSetupStore(client).agentFacts([ROLE_A, ROLE_B, ROLE_A, 'junk']);
+    const facts = await createSupabaseHikuSetupStore(client).agentFacts([ROLE_A, ROLE_B, ROLE_A, 'junk'], { questions: true });
     expect(facts.get(ROLE_A)).toEqual({ exists: true, hasJd: true, questionCount: 3, scorecardMetricCount: 2 });
     expect(facts.get(ROLE_B)).toEqual({ exists: true, hasJd: false, questionCount: 0, scorecardMetricCount: null });
     const roleReads = ops.filter((o) => o.table === 'roles');
     for (const o of roleReads) expect(o.columns).not.toContain('jd');
+    // S-8: without questions (the chat list) no question list is read at all.
+    const list = fakeClient({ roles: [{ id: ROLE_A, jd: 'x', screening_template: [{}], active_scorecard_version_id: null }] });
+    const listFacts = await createSupabaseHikuSetupStore(list.client).agentFacts([ROLE_A]);
+    expect(listFacts.get(ROLE_A)).toMatchObject({ exists: true, questionCount: null });
+    for (const o of list.ops) expect(o.columns).not.toContain('screening_template');
     expect(roleReads.some((o) => o.filters.some((f) => f[0] === 'not' && f[1] === 'jd'))).toBe(true);
     for (const o of ops) for (const f of o.filters) if (f[0] === 'in') expect((f[2] as unknown[]).length).toBeLessThanOrEqual(100);
     expect(await createSupabaseHikuSetupStore(fakeClient().client).agentFacts([])).toEqual(new Map());
@@ -166,14 +171,15 @@ describe('progress and the sub-line', () => {
     expect(p.progress).toMatchObject({ role_and_jd: 'done', questions: 'done', scorecard: 'done' });
     expect(p.detail).toMatchObject({ role_and_jd: null, questions: '7 saved', scorecard: '4 metrics' });
     expect(progressForModel(p)).toEqual({ role_and_jd: 'done', questions: '7 saved', scorecard: '4 metrics', test_call: 'unknown', go_live: 'unknown' });
-    expect(statusLineFor(ROLE_A, facts)).toBe('Agent saved · 7 questions · scorecard set');
+    expect(statusLineFor(ROLE_A, facts)).toBe('Agent saved · scorecard set');
   });
 
   it('only the default scorecard, no JD, no questions; a missing agent; unreadable facts', () => {
     const p = computeProgress(ROLE_A, { exists: true, hasJd: false, questionCount: 0, scorecardMetricCount: null });
     expect(p.progress).toMatchObject({ role_and_jd: 'not_started', questions: 'not_started', scorecard: 'not_started' });
     expect(p.detail).toMatchObject({ role_and_jd: 'Saved without a job description', scorecard: 'Default scorecard' });
-    expect(statusLineFor(ROLE_A, { exists: true, hasJd: false, questionCount: 1, scorecardMetricCount: null })).toBe('Agent saved · 1 question · default scorecard');
+    expect(statusLineFor(ROLE_A, { exists: true, hasJd: false, questionCount: null, scorecardMetricCount: null })).toBe('Agent saved · default scorecard');
+    expect(computeProgress(ROLE_A, { exists: true, hasJd: true, questionCount: null, scorecardMetricCount: null }).progress.questions).toBe('unknown');
     expect(computeProgress(ROLE_A, null).detail.role_and_jd).toBe('Agent not found');
     expect(statusLineFor(ROLE_A, null)).toBe('Agent not found');
     expect(computeProgress(ROLE_A, undefined).progress).toMatchObject({ role_and_jd: 'unknown', questions: 'unknown', scorecard: 'unknown' });

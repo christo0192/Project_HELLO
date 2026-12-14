@@ -51,18 +51,18 @@ export function computeProgress(roleId: string | null, facts: HikuAgentFacts | n
       detail: { role_and_jd: HIKU_PROGRESS_TEXT.agentMissing, questions: null, scorecard: null, ...noDetail },
     };
   }
-  const questions = Math.max(0, Math.floor(facts.questionCount));
+  const questions = facts.questionCount === null ? null : Math.max(0, Math.floor(facts.questionCount));
   const metrics = facts.scorecardMetricCount;
   return {
     progress: {
       role_and_jd: facts.hasJd ? 'done' : 'not_started',
-      questions: questions > 0 ? 'done' : 'not_started',
+      questions: questions === null ? 'unknown' : questions > 0 ? 'done' : 'not_started',
       scorecard: metrics !== null && metrics > 0 ? 'done' : 'not_started',
       ...blank,
     },
     detail: {
       role_and_jd: facts.hasJd ? null : HIKU_PROGRESS_TEXT.noJd,
-      questions: questions > 0 ? questionsSaved(questions) : null,
+      questions: questions !== null && questions > 0 ? questionsSaved(questions) : null,
       scorecard: metrics !== null && metrics > 0 ? metricCount(metrics) : HIKU_PROGRESS_TEXT.defaultScorecard,
       ...noDetail,
     },
@@ -85,5 +85,6 @@ export function statusLineFor(roleId: string | null, facts: HikuAgentFacts | nul
   if (!roleId || facts === undefined) return null;
   if (!facts || !facts.exists) return HIKU_PROGRESS_TEXT.agentMissing;
   const metrics = facts.scorecardMetricCount;
-  return agentStatusLine({ questions: Math.max(0, Math.floor(facts.questionCount)), scorecardSet: metrics !== null && metrics > 0 });
+  // S-8: the sub-line names no question count (the chat list reads no question lists).
+  return agentStatusLine({ scorecardSet: metrics !== null && metrics > 0 });
 }

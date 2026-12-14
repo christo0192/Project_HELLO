@@ -106,11 +106,11 @@ export function conversationView(c: HikuConversationRecord, statusLine: string |
 }
 
 /** The linked agents' facts (S6), or undefined when they could not be read: never fails a request. */
-async function agentFactsFor(rt: HikuRuntimeHandle, roleIds: readonly (string | null)[]): Promise<Map<string, HikuAgentFacts> | undefined> {
+async function agentFactsFor(rt: HikuRuntimeHandle, roleIds: readonly (string | null)[], questions = false): Promise<Map<string, HikuAgentFacts> | undefined> {
   const ids = roleIds.filter((id): id is string => typeof id === 'string');
   if (ids.length === 0) return new Map();
   try {
-    return await rt.setup.agentFacts(ids);
+    return await rt.setup.agentFacts(ids, { questions });
   } catch {
     return undefined;
   }
@@ -124,7 +124,8 @@ function factsOf(map: Map<string, HikuAgentFacts> | undefined, roleId: string | 
 
 /** The chat's setup progress computed from the database for its linked agent (S6, design 3.8). */
 export async function progressFor(rt: HikuRuntimeHandle, c: HikuConversationRecord): Promise<HikuProgress> {
-  const facts = await agentFactsFor(rt, [c.roleId]);
+  // One chat: its agent's question list is read too (S-8: the chat list never reads them).
+  const facts = await agentFactsFor(rt, [c.roleId], true);
   return computeProgress(c.roleId, factsOf(facts, c.roleId));
 }
 

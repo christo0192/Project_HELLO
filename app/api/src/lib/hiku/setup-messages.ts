@@ -74,8 +74,7 @@ export function metricCount(n: number): string {
   return n === 1 ? '1 metric' : `${n} metrics`;
 }
 
-/** "Agent saved · 7 questions · scorecard set" (NEW). */
-export function agentStatusLine(input: { questions: number; scorecardSet: boolean }): string {
-  const q = input.questions === 1 ? '1 question' : `${input.questions} questions`;
-  return `Agent saved · ${q} · ${input.scorecardSet ? 'scorecard set' : 'default scorecard'}`;
+/** "Agent saved · scorecard set" (NEW; no question count: the chat list reads no question lists, S-8). */
+export function agentStatusLine(input: { scorecardSet: boolean }): string {
+  return `Agent saved · ${input.scorecardSet ? 'scorecard set' : 'default scorecard'}`;
 }

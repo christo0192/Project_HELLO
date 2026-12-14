@@ -155,7 +155,7 @@ async function build(opts: { outcomes?: ScriptedOutcome[]; writes?: boolean; fak
   const mem = new MemoryHikuStore();
   const setup = new MemoryHikuSetupStore(mem);
   const facts = createSupabaseHikuSetupStore({ from: (t: string) => db.from(t) } as never);
-  setup.facts = (ids) => facts.agentFacts(ids);
+  setup.facts = (ids, opts) => facts.agentFacts(ids, opts);
   setup.statuses = (roleId) => facts.mappingStatuses(roleId);
   const driver = new ScriptedDriver(opts.outcomes ?? []);
   let port = 0;
@@ -284,9 +284,9 @@ describe('a scripted chat creates an agent from an uploaded JD and sets its scor
       role_id: db.tables.roles[0].id,
     });
     const list = await as(request(b.app).get('/api/hiku/conversations'), T.int);
-    expect(list.body.conversations[0]).toMatchObject({ id, role_id: db.tables.roles[0].id, status_line: 'Agent saved · 2 questions · scorecard set' });
+    expect(list.body.conversations[0]).toMatchObject({ id, role_id: db.tables.roles[0].id, status_line: 'Agent saved · scorecard set' });
     const one = await as(request(b.app).get(`/api/hiku/conversations/${id}`), T.int);
-    expect(one.body.conversation).toMatchObject({ role_id: db.tables.roles[0].id, status_line: 'Agent saved · 2 questions · scorecard set' });
+    expect(one.body.conversation).toMatchObject({ role_id: db.tables.roles[0].id, status_line: 'Agent saved · scorecard set' });
   });
 });
 

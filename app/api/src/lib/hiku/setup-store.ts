@@ -54,7 +54,8 @@ export interface HikuNewAttachment {
 export interface HikuAgentFacts {
   exists: boolean;
   hasJd: boolean;
-  questionCount: number;
+  /** null when not read (the conversation list reads no question lists, S-8). */
+  questionCount: number | null;
   /** null: no scorecard chosen yet (none, or only the default one 0089 attaches at creation). */
   scorecardMetricCount: number | null;
 }
@@ -67,7 +68,7 @@ export interface HikuSetupStore {
   /** Point the owner's chat at an agent; false when it is not theirs. */
   linkConversationRole(conversationId: string, ownerId: string, roleId: string): Promise<boolean>;
   /** Facts per role id; a role that cannot be read is absent from the map. */
-  agentFacts(roleIds: readonly string[]): Promise<Map<string, HikuAgentFacts>>;
+  agentFacts(roleIds: readonly string[], opts?: { questions?: boolean }): Promise<Map<string, HikuAgentFacts>>;
   /** R50: per-candidate question sets of the role (a head count; throws when it cannot be read). */
   countCandidateQuestions(roleId: string): Promise<number>;
   /**
@@ -79,6 +80,8 @@ export interface HikuSetupStore {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ATTACHMENT_COLUMNS = 'id, conversation_id, owner_id, filename, mime, bytes, text_chars, text, created_at';
+/** Question lists are read for at most this many roles per call (the progress of one chat), S-8. */
+export const HIKU_FACTS_QUESTION_ROLES = 5;
 /** Metric rows per read stay under PostgREST's 1,000-row cap: <= 20 metrics x 40 versions. */
 const VERSION_BATCH = 40;
 
@@ -194,20 +197,21 @@ export function createSupabaseHikuSetupStore(client: SupabaseClient): HikuSetupS
       return (data as Row[]).map((r) => (typeof r.status === 'string' ? r.status : 'unknown'));
     },
 
-    async agentFacts(roleIds) {
+    async agentFacts(roleIds, opts = {}) {
       const ids = uniqueUuids(roleIds);
       const out = new Map<string, HikuAgentFacts>();
       if (ids.length === 0) return out;
       const versionOf = new Map<string, string>();
       for (const chunk of chunkIds(ids)) {
+        // S-8: ids and the scorecard pointer only; question lists are read below, for a few roles.
         const { data, error } = await client
           .from('roles')
-          .select('id, screening_template, active_scorecard_version_id')
+          .select('id, active_scorecard_version_id')
           .in('id', chunk);
         if (error) throw new HikuStoreError('hiku_store_agent_facts');
         for (const r of (data ?? []) as Row[]) {
           if (typeof r.id !== 'string') continue;
-          out.set(r.id, { exists: true, hasJd: false, questionCount: questionCountOf(r.screening_template), scorecardMetricCount: null });
+          out.set(r.id, { exists: true, hasJd: false, questionCount: null, scorecardMetricCount: null });
           if (typeof r.active_scorecard_version_id === 'string') versionOf.set(r.id, r.active_scorecard_version_id);
         }
         // JD presence as a filter: the JD text itself is never read here.
@@ -216,6 +220,19 @@ export function createSupabaseHikuSetupStore(client: SupabaseClient): HikuSetupS
         for (const r of (withJd ?? []) as Row[]) {
           const f = typeof r.id === 'string' ? out.get(r.id) : undefined;
           if (f) f.hasJd = true;
+        }
+      }
+      if (opts.questions === true) {
+        const known = ids.filter((id) => out.has(id));
+        const at = 0;
+        if (known.length > 0) {
+          // A bounded batch: the first HIKU_FACTS_QUESTION_ROLES roles only.
+          const { data, error } = await client.from('roles').select('id, screening_template').in('id', known.slice(at, at + HIKU_FACTS_QUESTION_ROLES));
+          if (error) throw new HikuStoreError('hiku_store_agent_facts');
+          for (const r of (data ?? []) as Row[]) {
+            const f = typeof r.id === 'string' ? out.get(r.id) : undefined;
+            if (f) f.questionCount = questionCountOf(r.screening_template);
+          }
         }
       }
       // A scorecard counts as chosen when its active version was written by a person (a PUT or a
@@ -251,7 +268,7 @@ export function createSupabaseHikuSetupStore(client: SupabaseClient): HikuSetupS
 export class MemoryHikuSetupStore implements HikuSetupStore {
   readonly attachments: Array<HikuAttachmentRecord & { sha256: string }> = [];
   /** Test seam: the facts the progress reads answer (default: nothing known). */
-  facts: (roleIds: readonly string[]) => Promise<Map<string, HikuAgentFacts>> = async () => new Map();
+  facts: (roleIds: readonly string[], opts?: { questions?: boolean }) => Promise<Map<string, HikuAgentFacts>> = async () => new Map();
 
   constructor(private readonly mem: MemoryHikuStore) {}
 
@@ -282,8 +299,8 @@ export class MemoryHikuSetupStore implements HikuSetupStore {
     return true;
   }
 
-  async agentFacts(roleIds: readonly string[]): Promise<Map<string, HikuAgentFacts>> {
-    return this.facts(uniqueUuids(roleIds));
+  async agentFacts(roleIds: readonly string[], opts?: { questions?: boolean }): Promise<Map<string, HikuAgentFacts>> {
+    return this.facts(uniqueUuids(roleIds), opts);
   }
 
   /** Test seam: per-candidate question set counts by role id (absent: 0); a role in `failing` throws. */

@@ -244,7 +244,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     insertAttachment: (row) => realSetup().insertAttachment(row),
     getAttachment: (id, ownerId, conversationId) => realSetup().getAttachment(id, ownerId, conversationId),
     linkConversationRole: (c, o, r) => realSetup().linkConversationRole(c, o, r),
-    agentFacts: (ids) => realSetup().agentFacts(ids),
+    agentFacts: (ids, opts) => realSetup().agentFacts(ids, opts),
     countCandidateQuestions: (roleId) => realSetup().countCandidateQuestions(roleId),
     mappingStatuses: (roleId) => realSetup().mappingStatuses(roleId),
   };
