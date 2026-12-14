@@ -47,6 +47,7 @@ import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
 import { calcComputeTool } from './tools/calc.js';
 import { createReadTools } from './tools/read-tools.js';
+import { createMonitorTools, HIKU_MONITOR_ROUTES } from './tools/monitor-tools.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
 import type { HikuRenderedToolResult } from './render.js';
 
@@ -230,8 +231,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     port: options.port ?? env.port,
     maxPerTurn: config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
-    // S6: the read routes plus the setup write routes (no DELETE, no archive).
-    routes: HIKU_TOOL_ROUTES,
+    // S6: the read routes plus the setup write routes (no DELETE, no archive); S7: the monitoring reads.
+    routes: [...HIKU_TOOL_ROUTES, ...Object.values(HIKU_MONITOR_ROUTES)],
   });
   // Built on first use, so a runtime without a Supabase client (tests) only fails if it uploads or
   // reads progress for a linked agent.
@@ -282,6 +283,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         events.emit(ctx.conversationId, { type: 'message', seq });
       },
     }),
+    // S7: the monitoring reads (design 2.5; on `reads`).
+    ...createMonitorTools({ routes }),
     ...(options.extraTools ? options.extraTools({ routes }) : []),
   ]);
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
