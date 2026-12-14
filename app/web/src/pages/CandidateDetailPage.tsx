@@ -80,7 +80,7 @@ import { apiErrorCopy } from "../lib/api-error-copy";
 import {
   PhoneSlotDialog,
   appointmentStatusTerm,
-  engagementStateTerm,
+  engagementStateTermFor,
   phoneErrorMessage,
 } from "../components/phone-calendar";
 import { istToday } from "../lib/ist-datetime";
@@ -1419,8 +1419,8 @@ function PhoneCycleCard({
               <li key={`${cycle.cycle_number}-${cycle.created_at}`} className="py-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-ink">{cycleLabel(cycle)}</span>
-                  <StatusBadge tone={engagementStateTerm(cycle.state).tone}>
-                    <span title={cycle.state}>{cycle.state === "unknown" ? "Unknown" : engagementStateTerm(cycle.state).label}</span>
+                  <StatusBadge tone={engagementStateTermFor(cycle.state, cycle.state_reason).tone}>
+                    <span title={cycle.state}>{cycle.state === "unknown" ? "Unknown" : engagementStateTermFor(cycle.state, cycle.state_reason).label}</span>
                   </StatusBadge>
                 </div>
                 <p className="mt-1 text-xs text-ink-tertiary">

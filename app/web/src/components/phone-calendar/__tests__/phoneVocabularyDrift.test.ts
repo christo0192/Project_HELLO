@@ -48,6 +48,7 @@ import {
   appointmentStatusTerm,
   cancelReasonLabel,
   engagementStateTerm,
+  engagementStateTermFor,
   slotRefusalLabel,
 } from '../phoneVocabulary';
 
@@ -208,6 +209,23 @@ describe('each status means one thing, on the calendar as everywhere', () => {
     ['cancelled', 'closed'],
   ])('engagement %s is the %s tone', (state, tone) => {
     expect(engagementStateTerm(state).tone).toBe(tone);
+  });
+});
+
+describe('a cycle state read with its reason (0195)', () => {
+  it('abandoned_no_answer / pre_consent_hangup_limit reads "Abandoned: hung up", in the same tone', () => {
+    expect(engagementStateTermFor('abandoned_no_answer', 'pre_consent_hangup_limit')).toEqual({
+      label: 'Abandoned: hung up',
+      tone: engagementStateTerm('abandoned_no_answer').tone,
+    });
+  });
+
+  it('every other state or reason reads exactly as the state alone', () => {
+    expect(engagementStateTermFor('abandoned_no_answer', 'no_answer_budget_exhausted'))
+      .toEqual(engagementStateTerm('abandoned_no_answer'));
+    expect(engagementStateTermFor('abandoned_no_answer', null)).toEqual(engagementStateTerm('abandoned_no_answer'));
+    expect(engagementStateTermFor('failed', 'pre_consent_hangup_limit')).toEqual(engagementStateTerm('failed'));
+    expect(engagementStateTermFor(null, 'pre_consent_hangup_limit')).toEqual(engagementStateTerm(null));
   });
 });
 

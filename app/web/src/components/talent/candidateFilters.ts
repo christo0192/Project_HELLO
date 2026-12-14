@@ -9,9 +9,9 @@
  * - `status` is a comma-separated subset of the candidate DISPLAY status
  *   vocabulary: the stored statuses (DB CHECK 0001/0006/notes) new | queued |
  *   screening | screened | advanced | rejected | consent_declined, then the
- *   six keys `candidateDisplayStatus` derives from a finished phone cycle:
- *   abandoned_no_answer | phone_failed | screening_abandoned | wrong_number |
- *   opted_out | phone_cancelled. Applied client-side (the list API only filters by role)
+ *   seven keys `candidateDisplayStatus` derives from a finished phone cycle:
+ *   abandoned_no_answer | abandoned_hung_up | phone_failed | screening_abandoned |
+ *   wrong_number | opted_out | phone_cancelled. Applied client-side (the list API only filters by role)
  *   against `candidateStatusKey`, so a filter, its count and the row badge
  *   always agree.
  * - `resume` is a comma-separated subset of the sanitized resume-review enum
@@ -71,6 +71,8 @@ export const CANDIDATE_STATUS_ORDER = [
   'rejected',
   'consent_declined',
   'abandoned_no_answer',
+  // 0195: `abandoned_no_answer/pre_consent_hangup_limit`, its own key.
+  'abandoned_hung_up',
   'phone_failed',
   // 0125 (M013 D1): `failed/screening_abandoned`, its own key.
   'screening_abandoned',
@@ -85,6 +87,7 @@ export const CANDIDATE_STATUS_ORDER = [
  */
 export const PHONE_OUTCOME_STATUS_KEYS: ReadonlySet<string> = new Set([
   'abandoned_no_answer',
+  'abandoned_hung_up',
   'phone_failed',
   'screening_abandoned',
   'wrong_number',
@@ -496,6 +499,8 @@ export function candidateNextAction(status: string | null | undefined): {
       return { label: 'Consent declined', emphasis: false };
     case 'abandoned_no_answer':
       return { label: 'No answer after every attempt', emphasis: false };
+    case 'abandoned_hung_up':
+      return { label: 'Hung up before consent, 3 times in a row', emphasis: false };
     case 'phone_failed':
       return { label: 'Phone screen failed', emphasis: false };
     case 'screening_abandoned':
@@ -554,7 +559,7 @@ export interface StatusStageGroup {
 export const STATUS_STAGE_GROUPS: readonly StatusStageGroup[] = [
   { id: 'in_progress', label: 'In progress', statuses: ['new', 'queued', 'screening'] },
   { id: 'ready', label: 'Ready', statuses: ['screened', 'advanced'] },
-  { id: 'needs_a_look', label: 'Needs a look', statuses: ['abandoned_no_answer', 'phone_failed', 'screening_abandoned', 'wrong_number'] },
+  { id: 'needs_a_look', label: 'Needs a look', statuses: ['abandoned_no_answer', 'abandoned_hung_up', 'phone_failed', 'screening_abandoned', 'wrong_number'] },
   { id: 'ended', label: 'Ended', statuses: ['rejected', 'consent_declined', 'opted_out', 'phone_cancelled'] },
 ];
 

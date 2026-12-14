@@ -57,6 +57,7 @@ export {
   candidateReferenceText,
   cancelReasonLabel,
   engagementStateTerm,
+  engagementStateTermFor,
   isAttemptInFlight,
   isLiveAppointment,
   isTerminalEngagementState,

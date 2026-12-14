@@ -446,11 +446,14 @@ describe('colour that carries meaning (validated on --paper)', () => {
      * the same reasons, is in docs/design/logsheet-colour-decision-2026-11-06.md.
      */
     const SAME_STEP = [
-      // Thirteen keys cannot all differ.
+      // Fourteen keys cannot all differ.
       ['consent_declined', 'opted_out'],
       ['consent_declined', 'phone_cancelled'],
       ['opted_out', 'phone_cancelled'],
       ['abandoned_no_answer', 'wrong_number'],
+      // 0195: "Abandoned: hung up" takes the no-answer step (nobody on our side failed).
+      ['abandoned_no_answer', 'abandoned_hung_up'],
+      ['abandoned_hung_up', 'wrong_number'],
     ];
     // Two steps of one meaning that fall under a floor: none since Option B.
     const SAME_FAMILY: string[][] = [];
@@ -459,8 +462,10 @@ describe('colour that carries meaning (validated on --paper)', () => {
       // even with every bucket full. The owner kept the palette; the gap and the chip carry them.
       ['advanced', 'rejected'],
       ['abandoned_no_answer', 'phone_failed'],
+      ['abandoned_hung_up', 'phone_failed'],
       // Only when every bucket between them is empty.
       ['advanced', 'abandoned_no_answer'],
+      ['advanced', 'abandoned_hung_up'],
       ['advanced', 'phone_failed'],
       ['advanced', 'wrong_number'],
       ['consent_declined', 'screening_abandoned'],
@@ -470,6 +475,7 @@ describe('colour that carries meaning (validated on --paper)', () => {
       ['new', 'screened'],
       ['phone_failed', 'wrong_number'],
       ['rejected', 'abandoned_no_answer'],
+      ['rejected', 'abandoned_hung_up'],
       ['rejected', 'wrong_number'],
       ['screened', 'consent_declined'],
       ['screened', 'opted_out'],
@@ -481,7 +487,10 @@ describe('colour that carries meaning (validated on --paper)', () => {
     ];
 
     it('keeps the eleven keys apart where it can, and names the three neighbours it cannot', () => {
-      const eleven = CANDIDATE_STATUS_ORDER.filter((s) => s !== 'wrong_number' && s !== 'phone_cancelled');
+      // `abandoned_hung_up` (0195) shares the no-answer step like `wrong_number`, so it is left out with it.
+      const eleven = CANDIDATE_STATUS_ORDER.filter(
+        (s) => s !== 'wrong_number' && s !== 'phone_cancelled' && s !== 'abandoned_hung_up',
+      );
       const neighbours = eleven.slice(1).map((status, i) => [eleven[i], status] as const);
       const under = neighbours.filter(([a, b]) => underFloor(a, b)).map(([a, b]) => key(a, b));
       expect(under).toEqual([
@@ -504,7 +513,9 @@ describe('colour that carries meaning (validated on --paper)', () => {
         .map(([a, b]) => key(a, b));
       expect(under).toEqual([
         key('advanced', 'rejected'),
-        key('abandoned_no_answer', 'phone_failed'),
+        // 0195: the hung-up key sits between no answer and the fault red, on the no-answer step.
+        key('abandoned_no_answer', 'abandoned_hung_up'),
+        key('abandoned_hung_up', 'phone_failed'),
         key('opted_out', 'phone_cancelled'),
       ]);
     });

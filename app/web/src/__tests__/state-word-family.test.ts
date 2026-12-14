@@ -79,6 +79,7 @@ const VOCABULARIES: readonly Vocabulary[] = [
       opted_out: 'closed',
       phone_cancelled: 'closed',
       abandoned_no_answer: 'unresolved',
+      abandoned_hung_up: 'unresolved',
       wrong_number: 'unresolved',
       screening_abandoned: 'unresolved',
       phone_failed: 'danger',

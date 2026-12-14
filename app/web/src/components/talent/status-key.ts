@@ -16,13 +16,16 @@
  * 2. Otherwise a terminal phone state other than `completed` becomes its own key
  *    (abandoned_no_answer, phone_failed, wrong_number, opted_out,
  *    phone_cancelled); `failed` with the 0125 reason `screening_abandoned` is
- *    `screening_abandoned`.
+ *    `screening_abandoned`, and `abandoned_no_answer` with the 0195 reason
+ *    `pre_consent_hangup_limit` is `abandoned_hung_up`.
  * 3. Otherwise the stored status (trimmed; missing or blank is `new`).
  *
  * The key depends on the phone REASON, and the list sends the reason only to
  * interviewers and admins: a viewer's row has none, so a viewer's key for a
- * `failed/screening_abandoned` cycle is `phone_failed`. The read model stores
- * both keys for that reason (`status_key`, `status_key_viewer`).
+ * `failed/screening_abandoned` cycle is `phone_failed`, and for an
+ * `abandoned_no_answer/pre_consent_hangup_limit` cycle `abandoned_no_answer`.
+ * The read model stores both keys for that reason (`status_key`,
+ * `status_key_viewer`).
  */
 
 /** Statuses a person or a score has decided. Phone data never overrides these. */
@@ -55,12 +58,26 @@ export const PHONE_FAILED_REASON_DISPLAY_KEY: Readonly<Record<string, string>> =
   screening_abandoned: 'screening_abandoned',
 };
 
+/**
+ * `abandoned_no_answer` is split by its reason too. 0195 closes a cycle whose
+ * candidate hung up before consent on the last three calls in a row as
+ * `abandoned_no_answer/pre_consent_hangup_limit` ("Abandoned: hung up"); the
+ * no-answer ladder's own reason stays `abandoned_no_answer`.
+ */
+export const PHONE_ABANDONED_REASON_DISPLAY_KEY: Readonly<Record<string, string>> = {
+  pre_consent_hangup_limit: 'abandoned_hung_up',
+};
+
 /** The display key of a terminal phone state, or undefined when the state has none. */
 export function phoneTerminalDisplayKey(state: string, reason: unknown): string | undefined {
   if (!Object.prototype.hasOwnProperty.call(PHONE_TERMINAL_DISPLAY_KEY, state)) return undefined;
   if (state === 'failed' && typeof reason === 'string'
     && Object.prototype.hasOwnProperty.call(PHONE_FAILED_REASON_DISPLAY_KEY, reason)) {
     return PHONE_FAILED_REASON_DISPLAY_KEY[reason];
+  }
+  if (state === 'abandoned_no_answer' && typeof reason === 'string'
+    && Object.prototype.hasOwnProperty.call(PHONE_ABANDONED_REASON_DISPLAY_KEY, reason)) {
+    return PHONE_ABANDONED_REASON_DISPLAY_KEY[reason];
   }
   return PHONE_TERMINAL_DISPLAY_KEY[state];
 }

@@ -569,6 +569,36 @@ describe('screening_abandoned display key (M013 S02, 0125)', () => {
   });
 });
 
+describe('abandoned_hung_up display key (0195)', () => {
+  const hungUp = cand({ status: 'queued', dial_count: 3, phone_state: 'abandoned_no_answer', phone_state_reason: 'pre_consent_hangup_limit' });
+  const noAnswer = cand({ status: 'queued', dial_count: 3, phone_state: 'abandoned_no_answer', phone_state_reason: 'no_answer_budget_exhausted' });
+
+  it('is a filter key with its own deep link, apart from Abandoned: no answer', () => {
+    const parsed = parseCandidateFilters(new URLSearchParams('status=abandoned_hung_up'));
+    expect(parsed.statuses).toEqual(['abandoned_hung_up']);
+    expect(candidatesHref({ statuses: ['abandoned_hung_up'] })).toBe('/candidates?status=abandoned_hung_up');
+    expect(matchesCandidateStatus(hungUp, f({ statuses: ['abandoned_hung_up'] }))).toBe(true);
+    expect(matchesCandidateStatus(hungUp, f({ statuses: ['abandoned_no_answer'] }))).toBe(false);
+    expect(matchesCandidateStatus(noAnswer, f({ statuses: ['abandoned_hung_up'] }))).toBe(false);
+  });
+
+  it('sits in the funnel right after abandoned_no_answer, with the agreed next-action words', () => {
+    expect(CANDIDATE_STATUS_ORDER.indexOf('abandoned_hung_up')).toBe(CANDIDATE_STATUS_ORDER.indexOf('abandoned_no_answer') + 1);
+    expect(candidateFunnel([hungUp, noAnswer])).toEqual([
+      { status: 'abandoned_no_answer', label: 'Abandoned: no answer', value: 1 },
+      { status: 'abandoned_hung_up', label: 'Abandoned: hung up', value: 1 },
+    ]);
+    expect(candidateNextAction('abandoned_hung_up')).toEqual({ label: 'Hung up before consent, 3 times in a row', emphasis: false });
+  });
+
+  it('is offered in the panel only when a candidate has it or a link selected it', () => {
+    expect(offeredStatuses(new Map(), [])).not.toContain('abandoned_hung_up');
+    expect(offeredStatuses(new Map([['abandoned_hung_up', 1]]), [])).toContain('abandoned_hung_up');
+    expect(offeredStatuses(new Map(), ['abandoned_hung_up'])).toContain('abandoned_hung_up');
+    expect(statusStageGroup('abandoned_hung_up')).toBe('needs_a_look');
+  });
+});
+
 describe('the list view in the URL', () => {
   const view = (qs: string) => parseCandidateListView(new URLSearchParams(qs));
 
@@ -697,7 +727,7 @@ describe("the Filters panel's Stage groups (owner-approved picture \"Filter A\")
     expect(STATUS_STAGE_GROUPS.map((group) => [group.id, [...group.statuses]])).toEqual([
       ['in_progress', ['new', 'queued', 'screening']],
       ['ready', ['screened', 'advanced']],
-      ['needs_a_look', ['abandoned_no_answer', 'phone_failed', 'screening_abandoned', 'wrong_number']],
+      ['needs_a_look', ['abandoned_no_answer', 'abandoned_hung_up', 'phone_failed', 'screening_abandoned', 'wrong_number']],
       ['ended', ['rejected', 'consent_declined', 'opted_out', 'phone_cancelled']],
     ]);
   });

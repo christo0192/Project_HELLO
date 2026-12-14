@@ -22,10 +22,10 @@ import { candidateStatusKeyParts } from './status-key';
 /**
  * Human label for a candidate status KEY (fallback: the raw value).
  *
- * Besides the stored `candidates.status` vocabulary this names the six
+ * Besides the stored `candidates.status` vocabulary this names the seven
  * DISPLAY keys `candidateDisplayStatus` derives from a finished phone cycle
- * (`abandoned_no_answer`, `phone_failed`, `screening_abandoned`,
- * `wrong_number`, `opted_out`, `phone_cancelled`). Those are never stored on
+ * (`abandoned_no_answer`, `abandoned_hung_up`, `phone_failed`,
+ * `screening_abandoned`, `wrong_number`, `opted_out`, `phone_cancelled`). Those are never stored on
  * the candidate; they exist so the list, its filters and its counts can name
  * what actually happened.
  */
@@ -48,6 +48,9 @@ export function candidateStatusLabel(status: string | null | undefined): string 
       return 'Consent declined';
     case 'abandoned_no_answer':
       return 'Abandoned: no answer';
+    case 'abandoned_hung_up':
+      // 0195: the candidate hung up before consent on the last three calls in a row.
+      return 'Abandoned: hung up';
     case 'phone_failed':
       return 'Phone screen failed';
     case 'screening_abandoned':
@@ -70,14 +73,14 @@ export function candidateStatusLabel(status: string | null | undefined): string 
  * The one place a status gets a colour: a badge takes the family, a bar the step.
  *
  * `screening` is the deep underway step: the voice hue means the candidate's voice
- * and nothing else. `abandoned_no_answer` and `wrong_number` are unresolved because
- * nobody on our side failed. `screening_abandoned` is unresolved because it can go
+ * and nothing else. `abandoned_no_answer`, `abandoned_hung_up` and `wrong_number` are
+ * unresolved because nobody on our side failed. `screening_abandoned` is unresolved because it can go
  * either way: the candidate may have dropped, or `infra_interrupted` may say the call
  * was cut off on our side, and its detail line says which. So one reason code of an
  * olive status IS our fault, a question docs/design/logsheet-colour-decision-2026-11-06.md
  * puts to the owner. Only `phone_failed` is crimson.
  * An outcome the candidate or the team chose is closed: ended, with no judgement
- * implied. Thirteen keys cannot all differ, so `opted_out` and `phone_cancelled` share
+ * implied. Fourteen keys cannot all differ, so `opted_out` and `phone_cancelled` share
  * a step: on a bar a 2px gap and a labelled chip with its count keep them apart.
  */
 const CANDIDATE_STATUS_MARK = new Map<string, MarkTone>([
@@ -91,6 +94,7 @@ const CANDIDATE_STATUS_MARK = new Map<string, MarkTone>([
   ['opted_out', 'closed-light'],
   ['phone_cancelled', 'closed-light'],
   ['abandoned_no_answer', 'unresolved'],
+  ['abandoned_hung_up', 'unresolved'],
   ['wrong_number', 'unresolved'],
   ['screening_abandoned', 'unresolved-light'],
   ['phone_failed', 'danger'],
@@ -437,6 +441,9 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   identity_unconfirmed: 'Wrong person answered the Ashby number',
   // 0168: cancelled — the candidate said no to the opening interest question.
   candidate_not_interested: 'Not interested',
+  // 0195: abandoned_no_answer — the candidate hung up before consent on the
+  // last three calls in a row, so the cycle stopped redialling.
+  pre_consent_hangup_limit: 'Hung up before consent 3 times in a row',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */
