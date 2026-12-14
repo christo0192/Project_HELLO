@@ -140,9 +140,11 @@ describe('engine: live proposals (design 4 step 1)', () => {
     // Make the first card stale; the next proposal expires it and is carded.
     t.store.pendingActions[0].expiresAt = new Date(Date.now() - 1_000).toISOString();
     t.driver.push(reply('Card three.', { tool_calls: [goLive] }));
-    const third = await t.send('third');
-    expect(third.state).toBe('awaiting_confirmation');
-    expect(t.store.pendingActions.map((p) => p.state)).toEqual(['expired', 'pending']);
+    const again = await t.engine.enqueue({ conversationId: t.conversation.id, userId: t.user.id, trigger: 'digest' });
+    if (again.status !== 'queued') throw new Error('not queued');
+    const fourth = await t.engine.runTurn({ turnId: again.turnId, user: t.user });
+    expect(fourth.state).toBe('awaiting_confirmation');
+    expect(t.store.pendingActions.map((p) => p.state)).toEqual(['declined', 'expired', 'pending']);
   });
 });
 
