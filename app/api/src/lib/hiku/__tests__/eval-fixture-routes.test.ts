@@ -27,7 +27,7 @@ function setup(overrides: Parameters<typeof resolveOverrides>[0] = {}) {
   const status = async () => ({
     brain_configured: true, login_state: 'ok', halted: false, model: 'claude-opus-5-5', effort: 'requested: medium',
     allowance: { utilization: 0.3, resets_at: '2026-12-20T00:00:00.000Z', using_overage: false, stop_at: 0.95 },
-    today: { steps_used: 2, steps_limit: 100, usd_used: 0.04, usd_limit: 5 }, capabilities_on: ['reads'],
+    today: { steps_used: 2, steps_limit: 100, usd_used: 0.04, usd_limit: 5 }, capabilities_on: ['reads'], unresolved_actions: 0,
   });
   const registry = new HikuToolRegistry(createReadTools({ routes, status }));
   turnSeq += 1;
