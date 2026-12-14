@@ -107,7 +107,8 @@ describe('every registered read tool runs on its fixture, personal data stripped
 describe('planted failures and the real route client behaviour', () => {
   it('a planted 429 answers rate_limited with its Retry-After and blocks the rest of the turn', async () => {
     const { run, routes } = setup({ 'phone.health': { status: 429, retry_after: 30 } });
-    expect((await run('phone.health', {})).result).toEqual({ status: 'rate_limited', retryAfterS: 30 });
+    // A 429 the route itself sent carries httpStatus 429 (a local refusal carries none).
+    expect((await run('phone.health', {})).result).toEqual({ status: 'rate_limited', retryAfterS: 30, httpStatus: 429 });
     // The real client never retries and refuses every later call of the same turn.
     expect((await run('phone.halt_state', {})).result).toEqual({ status: 'rate_limited' });
     expect(routes.requests.map((r) => r.path)).toEqual([HIKU_READ_ROUTES.phoneHealth.template]);
