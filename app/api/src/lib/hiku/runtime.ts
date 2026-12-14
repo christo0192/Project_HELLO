@@ -48,6 +48,9 @@ import { HikuSweepCadence, sweepHiku } from './sweeper.js';
 import { calcComputeTool } from './tools/calc.js';
 import { createReadTools } from './tools/read-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from './tools/monitor-tools.js';
+import { createReportTools, HIKU_REPORT_ROUTES } from './tools/report-tools.js';
+import { createSupabaseHikuReportStore, type HikuReportStore } from './report-store.js';
+import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
 import type { HikuRenderedToolResult } from './render.js';
 
@@ -112,6 +115,13 @@ export interface HikuRuntimeHandle {
   readonly setup: HikuSetupStore;
   /** S6: the JD upload's scanner and parser (design 3.7). */
   readonly uploads: HikuUploadDeps;
+  /** S7: stored reports, their export audit, and the digest's once-a-day claim and opt-in. */
+  readonly reports: HikuReportStore;
+  /**
+   * S7 (design 7): today's digest for one chat, read with the signed-in user's own token (the
+   * request's session). Never throws; every failure is an outcome.
+   */
+  prepareDigest(input: { conversationId: string; userId: string; session: HikuTurnSession }): Promise<HikuDigestOutcome>;
   readonly machineId: string;
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
@@ -154,6 +164,8 @@ export interface CreateHikuRuntimeOptions {
   makeDriver?: (config: HikuConfig) => HikuModelDriver;
   /** S6 test seams: the setup store, the upload scanner and the text extraction. */
   makeSetupStore?: (config: HikuConfig) => HikuSetupStore;
+  /** S7 test seam: the report store (production builds the Supabase one on first use). */
+  makeReportStore?: (config: HikuConfig) => HikuReportStore;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -231,8 +243,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     port: options.port ?? env.port,
     maxPerTurn: config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
-    // S6: the read routes plus the setup write routes (no DELETE, no archive); S7: the monitoring reads.
-    routes: [...HIKU_TOOL_ROUTES, ...Object.values(HIKU_MONITOR_ROUTES)],
+    // S6: the read routes plus the setup write routes (no DELETE, no archive); S7: the monitoring and
+    // report reads (GET only).
+    routes: [...HIKU_TOOL_ROUTES, ...Object.values(HIKU_MONITOR_ROUTES), ...Object.values(HIKU_REPORT_ROUTES)],
   });
   // Built on first use, so a runtime without a Supabase client (tests) only fails if it uploads or
   // reads progress for a linked agent.
@@ -249,6 +262,19 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     agentFacts: (ids, opts) => realSetup().agentFacts(ids, opts),
     countCandidateQuestions: (roleId) => realSetup().countCandidateQuestions(roleId),
     mappingStatuses: (roleId) => realSetup().mappingStatuses(roleId),
+  };
+  // S7: built on first use, like the setup store.
+  let reportStore: HikuReportStore | null = null;
+  const realReports = (): HikuReportStore => {
+    if (!reportStore) reportStore = options.makeReportStore ? options.makeReportStore(config) : createSupabaseHikuReportStore(needClient());
+    return reportStore;
+  };
+  const reports: HikuReportStore = {
+    insertReport: (r) => realReports().insertReport(r),
+    getReport: (id) => realReports().getReport(id),
+    recordExport: (a) => realReports().recordExport(a),
+    claimDigest: (i) => realReports().claimDigest(i),
+    setDigestOptIn: (i) => realReports().setDigestOptIn(i),
   };
   const uploads: HikuUploadDeps = {
     scanner: options.scanner ?? resolveScanner(),
@@ -283,8 +309,20 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         events.emit(ctx.conversationId, { type: 'message', seq });
       },
     }),
-    // S7: the monitoring reads (design 2.5; on `reads`).
+    // S7: the monitoring reads (design 2.5; on `reads`) and the reports (design 2.7; on `reports`, off).
     ...createMonitorTools({ routes }),
+    ...createReportTools({
+      routes,
+      reports,
+      clock,
+      // A server-built card, only while this machine still runs the turn (R29, R33).
+      postCard: async (ctx, card, body) => {
+        const turn = await store.getTurn(ctx.turnId);
+        if (!turn || turn.state !== 'running' || turn.machineId !== machineId) throw new Error('hiku_turn_not_running');
+        const { seq } = await store.appendMessage({ conversationId: ctx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: ctx.turnId });
+        events.emit(ctx.conversationId, { type: 'message', seq });
+      },
+    }),
     ...(options.extraTools ? options.extraTools({ routes }) : []),
   ]);
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
@@ -354,6 +392,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     systemPrompt,
     setup,
     uploads,
+    reports,
+    prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
     machineId,
     scheduler,
     clock,
