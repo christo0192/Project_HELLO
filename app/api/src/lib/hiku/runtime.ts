@@ -246,6 +246,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     linkConversationRole: (c, o, r) => realSetup().linkConversationRole(c, o, r),
     agentFacts: (ids) => realSetup().agentFacts(ids),
     countCandidateQuestions: (roleId) => realSetup().countCandidateQuestions(roleId),
+    mappingStatuses: (roleId) => realSetup().mappingStatuses(roleId),
   };
   const uploads: HikuUploadDeps = {
     scanner: options.scanner ?? resolveScanner(),
@@ -267,6 +268,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       routes,
       attachments: setup,
       candidateQuestions: (roleId) => setup.countCandidateQuestions(roleId),
+      turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId),
+      mappingStatuses: (roleId) => setup.mappingStatuses(roleId),
       linkRole: async (ctx, roleId) => {
         await setup.linkConversationRole(ctx.conversationId, ctx.userId, roleId);
       },

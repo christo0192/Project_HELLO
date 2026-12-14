@@ -38,6 +38,7 @@
 import { z } from 'zod';
 import { createMetricSchema, putRoleScorecardSchema, redistributeSchema } from '../../../schemas/scorecards.js';
 import { createRoleSchema, updateRoleSchema } from '../../../schemas/roles.js';
+import { classifyHandlerResult } from '../confirm.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import { HIKU_SETUP_TEXT } from '../setup-messages.js';
@@ -87,6 +88,16 @@ export interface HikuSetupToolDeps {
    * with the service role whatever its mapping status. Throws when it cannot be read (fail closed).
    */
   candidateQuestions: (roleId: string) => Promise<number>;
+  /**
+   * R52 / R53: the turn's memo (the route client's per-turn session: every step of the turn, the
+   * repair step included). Null when the turn has no session on this machine.
+   */
+  turnMemo: (ctx: HikuToolContext) => Map<string, unknown> | null;
+  /**
+   * The live check (S6 review S-4): the statuses of the role's non-archived Ashby mappings, one
+   * role-scoped service-role read (states only), so no list page can cut it. Throws when unreadable.
+   */
+  mappingStatuses: (roleId: string) => Promise<string[]>;
 }
 
 const STAFF = ['admin', 'interviewer'] as const;
@@ -106,8 +117,9 @@ function routeIssues(schema: z.ZodType, value: unknown, ctx: IssueCtx, prefix: P
   for (const issue of result.error.issues) ctx.addIssue({ code: 'custom', path: [...prefix, ...issue.path], message: issue.message });
 }
 
-const { agent_name: _createAgentName, ...createShape } = createRoleSchema.shape;
-const { agent_name: _updateAgentName, is_active: _isActive, ...updateShape } = updateRoleSchema.shape;
+// R52: `interest_check` is a mirror the database derives from `bot_type` (0169), never a tool input.
+const { agent_name: _createAgentName, interest_check: _createInterest, ...createShape } = createRoleSchema.shape;
+const { agent_name: _updateAgentName, is_active: _isActive, interest_check: _updateInterest, ...updateShape } = updateRoleSchema.shape;
 
 export const createDraftInput = z
   .object({ ...createShape, agent_name: agentNameInput, jd_attachment_id: roleIdSchema.optional() })
@@ -148,6 +160,38 @@ function failed(code: string): HikuHandlerResult {
   return { status: 'failed', code };
 }
 
+/** The turn's memo, or a throwaway one (a call with no session is refused by the route client anyway). */
+function memoOf(deps: HikuSetupToolDeps, ctx: HikuToolContext): Map<string, unknown> {
+  return deps.turnMemo(ctx) ?? new Map();
+}
+
+/** R53: refused for the rest of the turn once an earlier write of this tool had an unknown outcome. */
+function refusedAfterUnknown(deps: HikuSetupToolDeps, ctx: HikuToolContext, tool: string): HikuHandlerResult | null {
+  return memoOf(deps, ctx).has(`unknown:${tool}`) ? failed('unknown_outcome_pending') : null;
+}
+
+/**
+ * R53: the result of a write request. A definite failure (a refusal before sending, or a 4xx other
+ * than 408 / 429) stays failed; anything else that is not a success (timeout, transport error, bad or
+ * oversized answer, any 5xx, a 429 the route answered) is UNKNOWN: the fixed notice is posted and
+ * the tool is refused for the rest of the turn. The classifier is the confirmation protocol's.
+ */
+async function settleWrite(deps: HikuSetupToolDeps, ctx: HikuToolContext, tool: string, result: HikuHandlerResult): Promise<HikuHandlerResult | null> {
+  const cls = classifyHandlerResult(result);
+  if (cls === 'ok') return null;
+  if (cls === 'definite') return result;
+  memoOf(deps, ctx).set(`unknown:${tool}`, true);
+  await tell(deps, ctx, HIKU_SETUP_TEXT.unknownSaved);
+  const httpStatus = 'httpStatus' in result ? result.httpStatus : undefined;
+  return httpStatus === undefined ? { status: 'unknown', code: 'unknown_outcome' } : { status: 'unknown', code: 'unknown_outcome', httpStatus };
+}
+
+/** R52: at most one create and one duplicate per turn; the second is refused with the first one's id. */
+function alreadyCreated(deps: HikuSetupToolDeps, ctx: HikuToolContext, tool: string): HikuHandlerResult | null {
+  const roleId = memoOf(deps, ctx).get(`created:${tool}`);
+  return typeof roleId === 'string' ? { status: 'failed', code: 'already_created', detail: { role_id: roleId } } : null;
+}
+
 /** The chat's own attachment, or null (another user, another chat, gone, or the store failed). */
 async function ownAttachment(deps: HikuSetupToolDeps, id: string, ctx: HikuToolContext): Promise<HikuAttachmentRecord | null | 'error'> {
   try {
@@ -169,28 +213,31 @@ async function tell(deps: HikuSetupToolDeps, ctx: HikuToolContext, text: string)
 
 /**
  * Is the agent live (an ENABLED Ashby mapping names it)? Null when it is not; otherwise the result to
- * return without writing anything. Fails closed: a failed or cut mappings read is a refusal.
+ * return without writing anything. One role-scoped read of its non-archived mappings (S-4: a list
+ * page could cut it). Fails closed: an unreadable answer is a refusal.
  */
 async function refuseIfLive(deps: HikuSetupToolDeps, roleId: string, ctx: HikuToolContext): Promise<HikuHandlerResult | null> {
-  const read = await deps.routes.call('GET', HIKU_READ_ROUTES.ashbyMappings.template, {}, undefined, ctx);
-  if (read.status === 'rate_limited') return read;
-  if (read.status === 'failed') {
-    if (read.code === 'loopback_limit') return read;
+  let statuses: string[];
+  try {
+    statuses = await deps.mappingStatuses(roleId);
+  } catch {
     await tell(deps, ctx, HIKU_SETUP_TEXT.liveCheckUnavailable);
     return failed('live_check_unavailable');
   }
-  const body = obj(read.raw);
-  const wanted = roleId.toLowerCase();
-  const mine = arr(body?.mappings).map(obj).filter((m): m is Record<string, unknown> => m !== null && uuidOrNull(m.roleId) === wanted);
-  if (mine.some((m) => m.status === 'enabled')) {
+  if (statuses.includes('enabled')) {
     await tell(deps, ctx, HIKU_SETUP_TEXT.liveAgent);
     return failed('live_agent');
   }
-  if (!body || !Array.isArray(body.mappings) || body.truncated === true) {
-    await tell(deps, ctx, HIKU_SETUP_TEXT.liveCheckUnavailable);
-    return failed('live_check_unavailable');
-  }
   return null;
+}
+
+/** S-4: after a write, the agent went live in between: say so (best effort, never fails the write). */
+async function noticeIfWentLive(deps: HikuSetupToolDeps, roleId: string, ctx: HikuToolContext): Promise<void> {
+  try {
+    if ((await deps.mappingStatuses(roleId)).includes('enabled')) await tell(deps, ctx, HIKU_SETUP_TEXT.wentLive);
+  } catch {
+    // the write stands; the check is a courtesy
+  }
 }
 
 /** GET the role as the user; the row, or a check result saying the read-back did not answer. */
@@ -224,6 +271,8 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
   const createVerify: HikuVerifySpec<CreateArgs> = {
     name: 'the agent read-back',
     reads: 2,
+    // R52: the draft exists; never invite a second create.
+    mismatchTemplate: HIKU_SETUP_TEXT.draftMismatch,
     async run({ raw, ctx }) {
       const r = obj(raw);
       const roleId = uuidOrNull(obj(r?.role)?.id);
@@ -260,6 +309,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
   const duplicateVerify: HikuVerifySpec<DuplicateArgs> = {
     name: 'the copy read-back',
     reads: 1,
+    mismatchTemplate: HIKU_SETUP_TEXT.draftMismatch,
     async run({ raw, ctx }) {
       const copy = obj(raw);
       const copyId = uuidOrNull(copy?.id);
@@ -340,10 +390,12 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       roles: STAFF,
       capability: 'writes',
       description:
-        'Saves a new agent as a draft that nobody can reach yet: title, agent name, JD, skills, questions (at most 100), instructions, interest check, bot type (cold, warm or reactivation). To use a job description uploaded to this chat, pass jd_attachment_id from the upload notice instead of jd; the server fills in its text. Returns the new agent id; this chat is then linked to it.',
+        'Saves a new agent as a draft that nobody can reach yet: title, agent name, JD, skills, questions (at most 100), instructions, interest check, bot type (cold, warm or reactivation). To use a job description uploaded to this chat, pass jd_attachment_id from the upload notice instead of jd; the server fills in its text. Returns the new agent id; this chat is then linked to it. At most one per reply: a second is refused with already_created and the first id (change that draft with agents.update). unknown_outcome means it may or may not have been saved: say neither, the user has been told.',
       input: createDraftInput,
       label: 'Saving the agent draft',
       handler: async (args: CreateArgs, ctx) => {
+        const blocked = refusedAfterUnknown(deps, ctx, 'agents.create_draft') ?? alreadyCreated(deps, ctx, 'agents.create_draft');
+        if (blocked) return blocked;
         const { jd_attachment_id: attachmentId, ...fields } = args;
         const body: Record<string, unknown> = { ...fields };
         let fromAttachment = false;
@@ -357,8 +409,10 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
         const parsed = createRoleSchema.safeParse(body);
         if (!parsed.success) return failed('bad_request');
         const result = await call('POST', R.roleCreate.template, {}, parsed.data, ctx);
-        if (result.status !== 'ok') return result;
+        const settled = await settleWrite(deps, ctx, 'agents.create_draft', result);
+        if (settled || result.status !== 'ok') return settled ?? result;
         const roleId = uuidOrNull(obj(result.raw)?.id);
+        if (roleId) memoOf(deps, ctx).set('created:agents.create_draft', roleId);
         if (roleId) {
           try {
             await deps.linkRole(ctx, roleId);
@@ -381,8 +435,11 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       input: updateInput,
       label: 'Saving changes to the agent',
       handler: async (args: UpdateArgs, ctx) => {
-        // Never an active-state change, even if the schema were bypassed.
+        const blocked = refusedAfterUnknown(deps, ctx, 'agents.update');
+        if (blocked) return blocked;
+        // Never an active-state change or a mirror field, even if the schema were bypassed.
         if (Object.prototype.hasOwnProperty.call(args.patch ?? {}, 'is_active')) return failed('bad_request');
+        if (Object.prototype.hasOwnProperty.call(args.patch ?? {}, 'interest_check')) return failed('bad_request');
         // R50: a question-list change would make the route delete per-candidate question sets
         // (routes/roles.ts). Refused, whole call, while ANY such set exists; fail closed.
         if (args.patch.screening_template !== undefined) {
@@ -398,12 +455,19 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
             return failed('has_candidate_questions');
           }
         }
+        // The agent must be one this user may change: the owner-scoped read answers 404 otherwise.
+        // (PUT /api/roles/:id answers a role it cannot find with a 500, which R53 would have to treat as
+        // an unknown outcome; this read makes "not yours / not there" a definite failure first.)
+        const owned = await call('GET', HIKU_READ_ROUTES.roleGet.template, { id: args.role_id }, undefined, ctx);
+        if (owned.status !== 'ok') return owned;
         const refusal = await refuseIfLive(deps, args.role_id, ctx);
         if (refusal) return refusal;
         const parsed = updateRoleSchema.safeParse(args.patch);
         if (!parsed.success || 'is_active' in parsed.data) return failed('bad_request');
         const result = await call('PUT', R.roleUpdate.template, { id: args.role_id }, parsed.data, ctx);
-        if (result.status !== 'ok') return result;
+        const settled = await settleWrite(deps, ctx, 'agents.update', result);
+        if (settled || result.status !== 'ok') return settled ?? result;
+        await noticeIfWentLive(deps, args.role_id, ctx);
         return { status: 'ok', httpStatus: result.httpStatus, raw: { role: result.raw, sent: parsed.data } };
       },
       shaper: (raw, args) => shapeUpdatedAgent(raw, args as UpdateArgs),
@@ -415,13 +479,17 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       roles: STAFF,
       capability: 'writes',
       description:
-        'Copies an agent as a new draft owned by you, with its questions, JD, skills, instructions, bot type and scorecard; Ashby jobs and candidates are not copied. R1 agents cannot be copied. Returns the copy id; this chat is then linked to it.',
+        'Copies an agent as a new draft owned by you, with its questions, JD, skills, instructions, bot type and scorecard; Ashby jobs and candidates are not copied. R1 agents cannot be copied. Returns the copy id; this chat is then linked to it. At most one per reply (already_created gives the first copy id); unknown_outcome means it may or may not have been saved: say neither.',
       input: duplicateInput,
       label: 'Copying the agent',
       handler: async (args: DuplicateArgs, ctx) => {
+        const blocked = refusedAfterUnknown(deps, ctx, 'agents.duplicate') ?? alreadyCreated(deps, ctx, 'agents.duplicate');
+        if (blocked) return blocked;
         const result = await call('POST', R.roleDuplicate.template, { id: args.role_id }, {}, ctx);
-        if (result.status !== 'ok') return result;
+        const settled = await settleWrite(deps, ctx, 'agents.duplicate', result);
+        if (settled || result.status !== 'ok') return settled ?? result;
         const copyId = uuidOrNull(obj(result.raw)?.id);
+        if (copyId) memoOf(deps, ctx).set('created:agents.duplicate', copyId);
         if (copyId) {
           try {
             await deps.linkRole(ctx, copyId);
@@ -444,8 +512,11 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       input: createMetricInput,
       label: 'Adding a library metric',
       handler: async (args: MetricArgs, ctx) => {
+        const blocked = refusedAfterUnknown(deps, ctx, 'scorebar.create_metric');
+        if (blocked) return blocked;
         const result = await call('POST', R.metricCreate.template, {}, args, ctx);
-        if (result.status !== 'ok') return result;
+        const settled = await settleWrite(deps, ctx, 'scorebar.create_metric', result);
+        if (settled || result.status !== 'ok') return settled ?? result;
         return { status: 'ok', httpStatus: result.httpStatus, raw: { metric: result.raw, sent: args } };
       },
       shaper: (raw) => shapeCreatedMetric(raw),
@@ -476,11 +547,15 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       input: scorecardSetInput,
       label: 'Saving the scorecard',
       handler: async (args: ScorecardArgs, ctx) => {
+        const blocked = refusedAfterUnknown(deps, ctx, 'scorecard.set');
+        if (blocked) return blocked;
         const refusal = await refuseIfLive(deps, args.role_id, ctx);
         if (refusal) return refusal;
         const body = { metrics: args.metrics };
         const result = await call('PUT', R.roleScorecardPut.template, { roleId: args.role_id }, body, ctx);
-        if (result.status !== 'ok') return result;
+        const settled = await settleWrite(deps, ctx, 'scorecard.set', result);
+        if (settled || result.status !== 'ok') return settled ?? result;
+        await noticeIfWentLive(deps, args.role_id, ctx);
         return { status: 'ok', httpStatus: result.httpStatus, raw: { scorecard: result.raw, sent: body } };
       },
       shaper: (raw, args) => shapeScorecardSet(raw, args as ScorecardArgs),

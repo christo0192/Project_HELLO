@@ -71,6 +71,11 @@ export interface HikuVerifySpec<A = Record<string, unknown>> {
   /** Read-backs this spec makes (design 2.8: one for drafts, at most three for go-live). */
   reads: 1 | 2 | 3;
   run: (input: HikuVerifyInput<A>) => Promise<HikuVerifyCheckResult[]>;
+  /**
+   * Optional fixed sentence for `mismatch` instead of the design's default, with a `{field}`
+   * placeholder (R52: a create whose read-back differs says the draft exists). Never model text.
+   */
+  mismatchTemplate?: string;
 }
 
 export interface HikuVerificationCheck {
@@ -86,6 +91,8 @@ export interface HikuVerification {
   checks: HikuVerificationCheck[];
   /** The name put into the user sentence ({field}, {check} or {thing}); null when verified. */
   subject: string | null;
+  /** The spec's own mismatch sentence, if it has one (not stored). */
+  mismatchTemplate?: string;
 }
 
 const NAME_MAX = 60;
@@ -116,7 +123,9 @@ export function isVerifySpec(value: unknown): value is HikuVerifySpec {
     && spec.name.length <= NAME_MAX
     && !spec.name.includes('@')
     && (spec.reads === 1 || spec.reads === 2 || spec.reads === 3)
-    && typeof spec.run === 'function';
+    && typeof spec.run === 'function'
+    && (spec.mismatchTemplate === undefined
+      || (typeof spec.mismatchTemplate === 'string' && spec.mismatchTemplate.includes('{field}') && !spec.mismatchTemplate.includes('@') && spec.mismatchTemplate.length <= 300));
 }
 
 /** The status from the check results (precedence in the header). */
@@ -150,6 +159,11 @@ const TIMED_OUT = Symbol('verify_timed_out');
  * `check_unavailable` named after the spec.
  */
 export async function runVerify<A>(spec: HikuVerifySpec<A>, input: HikuVerifyInput<A>, timeoutMs: number): Promise<HikuVerification> {
+  const v = await runVerifyInner(spec, input, timeoutMs);
+  return typeof spec.mismatchTemplate === 'string' ? { ...v, mismatchTemplate: spec.mismatchTemplate } : v;
+}
+
+async function runVerifyInner<A>(spec: HikuVerifySpec<A>, input: HikuVerifyInput<A>, timeoutMs: number): Promise<HikuVerification> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const answer = await Promise.race([
@@ -184,7 +198,7 @@ export function modelVerification(v: HikuVerification): Record<string, unknown> 
 export function verificationSentence(v: HikuVerification): string | null {
   switch (v.status) {
     case 'mismatch':
-      return fillTemplate(HIKU_VERIFY_TEXT.mismatch, { field: v.subject ?? 'one field' });
+      return fillTemplate(v.mismatchTemplate ?? HIKU_VERIFY_TEXT.mismatch, { field: v.subject ?? 'one field' });
     case 'check_unavailable':
       return fillTemplate(HIKU_VERIFY_TEXT.checkUnavailable, { check: v.subject ?? 'the read-back' });
     case 'pending':

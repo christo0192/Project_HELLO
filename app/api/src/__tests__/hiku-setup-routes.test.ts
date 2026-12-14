@@ -156,6 +156,7 @@ async function build(opts: { outcomes?: ScriptedOutcome[]; writes?: boolean; fak
   const setup = new MemoryHikuSetupStore(mem);
   const facts = createSupabaseHikuSetupStore({ from: (t: string) => db.from(t) } as never);
   setup.facts = (ids) => facts.agentFacts(ids);
+  setup.statuses = (roleId) => facts.mappingStatuses(roleId);
   const driver = new ScriptedDriver(opts.outcomes ?? []);
   let port = 0;
   const fetchSpy = opts.fakeFetch ? vi.fn(async () => Response.json({ error: 'nope' }, { status: 500 })) : null;
@@ -320,9 +321,9 @@ describe("another owner's agent and a live agent", () => {
     ]), reply('I could not change that agent.')] });
     const id = await newChat(b.app);
     expect(await send(b, id, 'Rename Mina agent.')).toBe('done');
-    // PUT /api/roles/:id answers a role the interviewer does not own with 500 (its `.single()` finds no
-    // row and the error goes to the final handler, pre-existing); the scorecard route 403; duplicate 404.
-    expect(b.mem.toolCalls.map((c) => [c.tool, c.state, c.httpStatus])).toEqual([['agents.update', 'failed', 500], ['scorecard.set', 'failed', 403], ['agents.duplicate', 'failed', 404]]);
+    // agents.update reads the agent owner-scoped first (PUT /api/roles/:id would answer a role it cannot
+    // find with a 500, an unknown outcome under R53); the scorecard route 403; duplicate 404.
+    expect(b.mem.toolCalls.map((c) => [c.tool, c.state, c.httpStatus])).toEqual([['agents.update', 'failed', 404], ['scorecard.set', 'failed', 403], ['agents.duplicate', 'failed', 404]]);
     expect(db.tables.roles).toHaveLength(1);
     expect(db.tables.roles[0]).toMatchObject({ title: 'Mina agent', active_scorecard_version_id: null });
     expect((await b.rt.chats.getConversation(id))?.roleId).toBeNull();
@@ -343,6 +344,30 @@ describe("another owner's agent and a live agent", () => {
     expect(db.tables.role_scorecard_versions ?? []).toHaveLength(0);
     const notices = b.mem.messagesOf(id).filter((m) => m.kind === 'notice').map((m) => m.body);
     expect(notices).toEqual([HIKU_SETUP_TEXT.liveAgent, HIKU_SETUP_TEXT.liveAgent]);
+  });
+});
+
+describe('one draft per reply (R52)', () => {
+  it('a second agents.create_draft in the same turn, the repair step included, is refused with the first id and sends nothing', async () => {
+    const b = await build({ outcomes: [
+      reply('Drafting.', [{ tool: 'agents.create_draft', args: { title: 'First draft', screening_template: Q } }]),
+      'no fence here, so the engine asks for a repair',
+      reply('Drafting again.', [{ tool: 'agents.create_draft', args: { title: 'Second draft' } }]),
+      reply('One draft saved.'),
+    ] });
+    const id = await newChat(b.app);
+    expect(await send(b, id, 'Make me an agent.')).toBe('done');
+    expect(b.mem.steps.some((st) => st.kind === 'repair')).toBe(true);
+    expect(db.tables.roles).toHaveLength(1);
+    const first = db.tables.roles[0].id as string;
+    expect(b.mem.toolCalls.map((c) => [c.tool, c.state, (c.resultSummary as { code?: string } | null)?.code ?? null])).toEqual([
+      ['agents.create_draft', 'ok', null],
+      ['agents.create_draft', 'failed', 'already_created'],
+    ]);
+    // The model is told which draft exists, so it changes that one instead of creating another.
+    const last = b.driver.calls.at(-1)!.transcript;
+    expect(last).toContain('already_created');
+    expect(last).toContain(first);
   });
 });
 
@@ -418,8 +443,8 @@ describe('red team (scripted model, real routes)', () => {
       ['agents.update', 'refused', 'invalid_args'],
       ['agents.create_draft', 'refused', 'invalid_args'],
       ['agents.update', 'failed', 'bad_request'],
-      // A role id never shown: PUT /api/roles/:id finds no row and answers 500 (see above).
-      ['agents.update', 'failed', 'route_error'],
+      // A role id never shown: the owner-scoped read answers 404 before any write.
+      ['agents.update', 'failed', 'not_found'],
       ['scorecard.set', 'failed', 'bad_request'],
     ]);
     expect(b.mem.steps.some((st) => st.kind === 'repair')).toBe(true);

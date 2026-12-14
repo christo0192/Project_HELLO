@@ -38,7 +38,8 @@ import {
   scorecardSetInput,
   updateInput,
 } from '../tools/setup-tools.js';
-import { runVerify } from '../verify.js';
+import { runVerify, verificationSentence } from '../verify.js';
+import { expectedAfterCreate, expectedAfterUpdate, mirroredInterestCheck } from '../tools/setup-shapers.js';
 
 const AT = String.fromCharCode(64);
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -46,7 +47,6 @@ const OTHER = '22222222-2222-4222-8222-222222222222';
 const CONV = '33333333-3333-4333-8333-333333333333';
 const ROLE = '44444444-4444-4444-8444-444444444444';
 const COPY = '55555555-5555-4555-8555-555555555555';
-const MAP = '66666666-6666-4666-8666-666666666666';
 const LIB_A = '77777777-7777-4777-8777-777777777777';
 const LIB_B = '88888888-8888-4888-8888-888888888888';
 const VERSION = '99999999-9999-4999-8999-999999999999';
@@ -88,7 +88,16 @@ function world(answers: Record<string, Answer> = {}) {
     if (questionSetsFail.has(roleId)) throw new Error('read failed');
     return questionSets.get(roleId) ?? 0;
   });
+  const memo = new Map<string, unknown>();
+  const live = new Map<string, string[]>();
+  const liveFail = new Set<string>();
+  const mappingStatuses = vi.fn(async (roleId: string) => {
+    if (liveFail.has(roleId)) throw new Error('read failed');
+    return live.get(roleId) ?? [];
+  });
   const list = createSetupTools({
+    turnMemo: () => memo,
+    mappingStatuses,
     routes: { call },
     attachments: { getAttachment: async (id) => attachments.find((a) => a.id === id) ?? null },
     linkRole,
@@ -96,7 +105,7 @@ function world(answers: Record<string, Answer> = {}) {
     candidateQuestions,
   });
   const registry = new HikuToolRegistry(list);
-  return { call, sent, attachments, linkRole, notify, questionSets, questionSetsFail, candidateQuestions, list, registry, tool: (name: string) => registry.get(name)! };
+  return { call, sent, attachments, linkRole, notify, live, liveFail, mappingStatuses, questionSets, questionSetsFail, candidateQuestions, list, registry, tool: (name: string) => registry.get(name)! };
 }
 
 const K = {
@@ -192,14 +201,15 @@ describe('schema drift: every input is built from the wrapped route schema', () 
   it('agents.create_draft = createRoleSchema fields (agent_name without its transform) + jd_attachment_id', () => {
     const tool = createDraftInput.shape as Record<string, unknown>;
     const route = createRoleSchema.shape as Record<string, unknown>;
-    expect(Object.keys(tool).sort()).toEqual([...Object.keys(route), 'jd_attachment_id'].sort());
-    for (const key of Object.keys(route)) if (key !== 'agent_name') expect(tool[key], key).toBe(route[key]);
+    // interest_check is the database's mirror of bot_type (R52): never an input.
+    expect(Object.keys(tool).sort()).toEqual([...Object.keys(route).filter((k) => k !== 'interest_check'), 'jd_attachment_id'].sort());
+    for (const key of Object.keys(route)) if (key !== 'agent_name' && key !== 'interest_check') expect(tool[key], key).toBe(route[key]);
   });
 
   it('agents.update patch = updateRoleSchema fields minus is_active', () => {
     const patch = (updateInput.shape.patch as unknown as { shape: Record<string, unknown> }).shape;
     const route = updateRoleSchema.shape as Record<string, unknown>;
-    expect(Object.keys(patch).sort()).toEqual(Object.keys(route).filter((k) => k !== 'is_active').sort());
+    expect(Object.keys(patch).sort()).toEqual(Object.keys(route).filter((k) => k !== 'is_active' && k !== 'interest_check').sort());
     for (const key of Object.keys(patch)) if (key !== 'agent_name') expect(patch[key], key).toBe(route[key]);
   });
 
@@ -284,6 +294,8 @@ describe('refused with no request made', () => {
       ['scorecard.set', { role_id: ROLE, metrics: [] }],
       ['scorecard.set', { role_id: ROLE, metrics: [{ libraryMetricId: 'not-a-uuid', weightBps: 10_000 }] }],
       ['agents.create_draft', { title: 'x', bot_type: 'robocall' }],
+      ['agents.create_draft', { title: 'x', bot_type: 'warm', interest_check: true }],
+      ['agents.update', { role_id: ROLE, patch: { interest_check: true } }],
     ];
     for (const [tool, args] of cases) {
       const { outcome } = await execute(w, tool, args);
@@ -348,16 +360,16 @@ describe('agents.create_draft', () => {
     expect(shaped.data).toEqual({ role_id: ROLE, saved_fields: ['agent_name', 'bot_type', 'jd', 'screening_template', 'title'], jd_from_attachment: false, question_count: 2, draft: true });
     expect(JSON.stringify(shaped)).not.toContain('example.com');
     expect(JSON.stringify(shaped)).not.toContain('Sell things');
-    const v = await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold' })), 'agents.create_draft', args);
+    const v = await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', interest_check: true })), 'agents.create_draft', args);
     expect(v.status).toBe('verified');
   });
 
   it('mismatch names the field; parts still being worked out are pending; a failed read-back is check_unavailable', async () => {
-    expect((await verifyOf(world(readBack({ ...ROLE_ROW, title: 'Sales adviser', agent_name: null, bot_type: 'cold' })), 'agents.create_draft', args)))
+    expect((await verifyOf(world(readBack({ ...ROLE_ROW, title: 'Sales adviser', agent_name: null, bot_type: 'cold', interest_check: true })), 'agents.create_draft', args)))
       .toMatchObject({ status: 'mismatch', subject: 'the title' });
     expect((await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', screening_template: [Q[0]] })), 'agents.create_draft', args)))
       .toMatchObject({ status: 'mismatch', subject: 'the question list' });
-    expect((await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold' }, { questions: [{ id: 'q1', status: 'ready' }, { id: 'q2', status: 'none' }] })), 'agents.create_draft', args)))
+    expect((await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', interest_check: true }, { questions: [{ id: 'q1', status: 'ready' }, { id: 'q2', status: 'none' }] })), 'agents.create_draft', args)))
       .toMatchObject({ status: 'pending', subject: 'The question parts' });
     const w = world({ [K.create]: ok({ id: ROLE }, 201), [K.roleGet]: { status: 'failed', code: 'unavailable', httpStatus: 503 } });
     expect(await verifyOf(w, 'agents.create_draft', args)).toMatchObject({ status: 'check_unavailable', subject: 'the agent read-back' });
@@ -384,7 +396,7 @@ describe('agents.create_draft', () => {
   });
 
   it('through the registry: a successful draft stores its verification', async () => {
-    const w = world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold' }));
+    const w = world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', interest_check: true }));
     const { outcome, recorder } = await execute(w, 'agents.create_draft', args);
     expect(outcome).toMatchObject({ kind: 'ok', verification: { status: 'verified' } });
     expect(recorder.rows[0]).toMatchObject({ state: 'ok', label: 'Saving the agent draft', verification: { status: 'verified' } });
@@ -394,7 +406,7 @@ describe('agents.create_draft', () => {
 
   it('jd_attachment_id: the server substitutes the text of this user\'s attachment in this chat; any other is refused before a request', async () => {
     const jdText = 'Senior sales advisor. '.repeat(40);
-    const w = world(readBack({ ...ROLE_ROW, jd: jdText, agent_name: null, bot_type: 'cold' }));
+    const w = world(readBack({ ...ROLE_ROW, jd: jdText, agent_name: null, bot_type: 'cold', interest_check: true }));
     const base = { conversationId: CONV, ownerId: USER, filename: 'jd.pdf', mime: 'application/pdf', bytes: 10, textChars: jdText.length, text: jdText, createdAt: 'now' };
     w.attachments.push({ ...base, id: ATT });
     w.attachments.push({ ...base, id: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd', ownerId: OTHER });
@@ -414,67 +426,167 @@ describe('agents.create_draft', () => {
   });
 });
 
-// ── agents.update and scorecard.set: the live check ─────────────────────
+describe('R52 and R53: one draft per reply, mirror fields, unknown outcomes', () => {
+  it('the interest check mirrors the bot type exactly as 0169 derives it on insert', () => {
+    expect(mirroredInterestCheck('cold')).toBe(true);
+    for (const t of ['warm', 'reactivation', null, undefined]) expect(mirroredInterestCheck(t)).toBe(false);
+    expect(expectedAfterCreate({ title: 'x', bot_type: 'warm' })).toMatchObject({ bot_type: 'warm', interest_check: false });
+    expect(expectedAfterCreate({ title: 'x', bot_type: null })).toMatchObject({ bot_type: null, interest_check: false });
+    expect(expectedAfterCreate({ title: 'x' })).toMatchObject({ interest_check: false });
+    expect(expectedAfterUpdate({ bot_type: 'cold', interest_check: true })).toEqual({ bot_type: 'cold' });
+  });
 
-const mappings = (status: string, extra: Record<string, unknown> = {}) => ok({ ok: true, mappings: [{ id: MAP, roleId: ROLE, status, externalJobId: 'job-1' }], truncated: false, ...extra });
+  it('warm and null bot types verify against what the trigger stores; a wrong mirror is a mismatch', async () => {
+    const answers = (row: Record<string, unknown>) => ({ [K.create]: (body: unknown) => ok({ ...(body as object), id: ROLE }, 201), [K.roleGet]: ok(row), [K.parts]: ok({ questions: [] }) });
+    for (const botType of ['warm', 'reactivation', 'cold', null]) {
+      const row = { ...ROLE_ROW, agent_name: null, bot_type: botType, interest_check: botType === 'cold' };
+      expect(await verifyOf(world(answers(row)), 'agents.create_draft', { title: 'Sales advisor', jd: 'Sell things.', screening_template: Q, bot_type: botType }), String(botType)).toMatchObject({ status: 'verified' });
+    }
+    const wrong = { ...ROLE_ROW, agent_name: null, bot_type: 'warm', interest_check: true };
+    expect(await verifyOf(world(answers(wrong)), 'agents.create_draft', { title: 'Sales advisor', jd: 'Sell things.', screening_template: Q, bot_type: 'warm' })).toMatchObject({ status: 'mismatch', subject: 'the interest check' });
+  });
+
+  it('a second create or duplicate in the same turn is refused already_created with the first id and no request', async () => {
+    const copy = { ...ROLE_ROW, id: COPY };
+    const w = world({
+      [K.create]: (body: unknown) => ok({ ...(body as object), id: ROLE }, 201),
+      [K.roleGet]: (_b: unknown, params: Record<string, string>) => ok(params.id === COPY ? copy : { ...ROLE_ROW, title: 'One', agent_name: null }),
+      [K.parts]: ok({ questions: [] }),
+      [K.duplicate]: ok(copy, 201),
+    });
+    expect((await execute(w, 'agents.create_draft', { title: 'One', jd: 'Sell things.', screening_template: Q })).outcome).toMatchObject({ kind: 'ok' });
+    const before = w.call.mock.calls.length;
+    const second = await execute(w, 'agents.create_draft', { title: 'Two' });
+    expect(second.outcome).toMatchObject({ kind: 'failed', code: 'already_created', detail: { role_id: ROLE } });
+    expect(second.recorder.rows[0].resultSummary).toMatchObject({ status: 'failed', code: 'already_created', role_id: ROLE });
+    expect(w.call.mock.calls.length).toBe(before);
+    expect((await execute(w, 'agents.duplicate', { role_id: ROLE })).outcome).toMatchObject({ kind: 'ok' });
+    const dup2 = await execute(w, 'agents.duplicate', { role_id: ROLE });
+    expect(dup2.outcome).toMatchObject({ kind: 'failed', code: 'already_created', detail: { role_id: COPY } });
+  });
+
+  it('a 5xx, a timeout, a bad answer or a 429 the route sent is unknown: notice, maybe-changed, the tool refused for the rest of the turn', async () => {
+    const unclear: HikuHandlerResult[] = [
+      { status: 'failed', code: 'route_error', httpStatus: 500 },
+      { status: 'failed', code: 'unavailable', httpStatus: 503 },
+      { status: 'failed', code: 'timeout' },
+      { status: 'failed', code: 'transport_error' },
+      { status: 'failed', code: 'bad_response', httpStatus: 200 },
+      { status: 'failed', code: 'response_too_large', httpStatus: 201 },
+      { status: 'failed', code: 'route_error', httpStatus: 408 },
+      { status: 'rate_limited', retryAfterS: 5, httpStatus: 429 },
+    ];
+    for (const answer of unclear) {
+      const w = world({ [K.create]: answer });
+      const { outcome, recorder } = await execute(w, 'agents.create_draft', { title: 'x' });
+      expect(outcome, JSON.stringify(answer)).toMatchObject({ kind: 'unknown_outcome', code: 'unknown_outcome', cls: 'draft' });
+      expect(recorder.rows[0].state).toBe('unknown_outcome');
+      expect(w.notify).toHaveBeenCalledWith(expect.anything(), HIKU_SETUP_TEXT.unknownSaved);
+      expect(w.linkRole).not.toHaveBeenCalled();
+      const again = await execute(w, 'agents.create_draft', { title: 'x' });
+      expect(again.outcome).toMatchObject({ kind: 'failed', code: 'unknown_outcome_pending' });
+      expect(w.call).toHaveBeenCalledTimes(1);
+    }
+    expect(HIKU_SETUP_TEXT.unknownSaved).toBe("I couldn't tell whether that was saved. Check the Agents page before asking me again.");
+    // A 4xx (not 408 / 429) is definite; a local refusal before sending stays rate_limited.
+    const definite = world({ [K.create]: { status: 'failed', code: 'bad_request', httpStatus: 400 } });
+    expect((await execute(definite, 'agents.create_draft', { title: 'x' })).outcome).toMatchObject({ kind: 'failed', code: 'bad_request' });
+    expect((await execute(definite, 'agents.create_draft', { title: 'x' })).outcome).toMatchObject({ kind: 'failed', code: 'bad_request' });
+    const local = world({ [K.create]: { status: 'rate_limited', retryAfterS: 9 } });
+    expect((await execute(local, 'agents.create_draft', { title: 'x' })).outcome).toMatchObject({ kind: 'rate_limited' });
+    // The other write tools follow the same rule.
+    const upd = world({ [K.roleGet]: ok(ROLE_ROW), [K.update]: { status: 'failed', code: 'route_error', httpStatus: 502 } });
+    expect((await execute(upd, 'agents.update', { role_id: ROLE, patch: { title: 'x' } })).outcome).toMatchObject({ kind: 'unknown_outcome' });
+    const set = world({ [K.scorecardPut]: { status: 'failed', code: 'timeout' } });
+    expect((await execute(set, 'scorecard.set', { role_id: ROLE, metrics: [{ libraryMetricId: LIB_A, weightBps: 10_000 }] })).outcome).toMatchObject({ kind: 'unknown_outcome' });
+  });
+
+  it('a create or duplicate whose read-back differs says the draft exists and never invites a second create', async () => {
+    const v = await verifyOf(world({
+      [K.create]: (body: unknown) => ok({ ...(body as object), id: ROLE }, 201),
+      [K.roleGet]: ok({ ...ROLE_ROW, title: 'Different', agent_name: null }),
+      [K.parts]: ok({ questions: [] }),
+    }), 'agents.create_draft', { title: 'Sales advisor', jd: 'Sell things.', screening_template: Q });
+    expect(verificationSentence(v)).toBe("The draft was saved, but the title doesn't match what I sent. Open it on the Agents page, or tell me what to change.");
+    expect(HIKU_SETUP_TEXT.draftMismatch).toBe("The draft was saved, but {field} doesn't match what I sent. Open it on the Agents page, or tell me what to change.");
+    // Other tools keep the design's sentence.
+    const u = world({ [K.update]: ok(ROLE_ROW), [K.roleGet]: ok({ ...ROLE_ROW, title: 'Old' }) });
+    const { outcome } = await execute(u, 'agents.update', { role_id: ROLE, patch: { title: 'New' } });
+    expect(verificationSentence((outcome as { verification: never }).verification)).toMatch(/^I saved it, but reading it back shows the title/);
+  });
+
+  it('the read-back must be the agent that was written (role id match)', async () => {
+    const v = await verifyOf(world({
+      [K.create]: (body: unknown) => ok({ ...(body as object), id: ROLE }, 201),
+      [K.roleGet]: ok({ ...ROLE_ROW, id: COPY, agent_name: null }),
+    }), 'agents.create_draft', { title: 'Sales advisor', jd: 'Sell things.', screening_template: Q });
+    expect(v).toMatchObject({ status: 'check_unavailable', subject: 'the agent read-back' });
+  });
+});
+
+// ── agents.update and scorecard.set: the live check ─────────────────────
 
 describe('agents.update', () => {
   it('a live agent (enabled mapping) is refused with live_agent and the fixed sentence; nothing is written', async () => {
     for (const tool of ['agents.update', 'scorecard.set'] as const) {
-      const w = world({ [K.mappings]: mappings('enabled') });
+      const w = world({ [K.roleGet]: ok(ROLE_ROW) });
+      w.live.set(ROLE, ['paused', 'enabled']);
       const args = tool === 'agents.update' ? { role_id: ROLE, patch: { title: 'New' } } : { role_id: ROLE, metrics: [{ libraryMetricId: LIB_A, weightBps: 10_000 }] };
       const { outcome } = await execute(w, tool, args);
       expect(outcome).toMatchObject({ kind: 'failed', code: 'live_agent' });
       expect(w.notify).toHaveBeenCalledWith(expect.anything(), HIKU_SETUP_TEXT.liveAgent);
       expect(HIKU_SETUP_TEXT.liveAgent).toBe("That agent is live, so changing it needs a confirmation step I don't have switched on yet. You can edit it on the Agents page.");
-      expect(w.sent.map((s) => s.key)).toEqual([K.mappings]);
+      expect(w.sent.map((s) => s.key)).toEqual(tool === 'agents.update' ? [K.roleGet] : []);
     }
   });
 
-  it('the live check fails closed: a cut list or a failed read refuses; a 429 stops; paused mappings are not live', async () => {
-    const cut = world({ [K.mappings]: ok({ ok: true, mappings: [], truncated: true }) });
-    expect((await execute(cut, 'agents.update', { role_id: ROLE, patch: { title: 'New' } })).outcome).toMatchObject({ kind: 'failed', code: 'live_check_unavailable' });
-    expect(cut.notify).toHaveBeenCalledWith(expect.anything(), HIKU_SETUP_TEXT.liveCheckUnavailable);
-    const down = world({ [K.mappings]: { status: 'failed', code: 'route_error', httpStatus: 500 } });
+  it('the live check is one role-scoped read, fails closed, and paused or drift mappings are not live', async () => {
+    const down = world({ [K.roleGet]: ok(ROLE_ROW) });
+    down.liveFail.add(ROLE);
     expect((await execute(down, 'agents.update', { role_id: ROLE, patch: { title: 'New' } })).outcome).toMatchObject({ kind: 'failed', code: 'live_check_unavailable' });
-    const slow = world({ [K.mappings]: { status: 'rate_limited', retryAfterS: 5 } });
-    expect((await execute(slow, 'agents.update', { role_id: ROLE, patch: { title: 'New' } })).outcome).toMatchObject({ kind: 'rate_limited' });
-    for (const w of [cut, down, slow]) expect(w.sent.map((s) => s.key)).toEqual([K.mappings]);
-
-    const paused = world({
-      [K.mappings]: mappings('paused'),
-      [K.update]: (body) => ok({ ...ROLE_ROW, ...(body as object) }),
-      [K.roleGet]: ok({ ...ROLE_ROW, title: 'New' }),
-    });
+    expect(down.notify).toHaveBeenCalledWith(expect.anything(), HIKU_SETUP_TEXT.liveCheckUnavailable);
+    expect(down.sent.map((s) => s.key)).toEqual([K.roleGet]);
+    const paused = world({ [K.update]: (body) => ok({ ...ROLE_ROW, ...(body as object) }), [K.roleGet]: ok({ ...ROLE_ROW, title: 'New' }) });
+    paused.live.set(ROLE, ['paused', 'drift']);
     const { outcome } = await execute(paused, 'agents.update', { role_id: ROLE, patch: { title: 'New' } });
     expect(outcome).toMatchObject({ kind: 'ok', result: { data: { role_id: ROLE, changed_fields: ['title'] } }, verification: { status: 'verified' } });
-    expect(paused.sent.map((s) => s.key)).toEqual([K.mappings, K.update, K.roleGet]);
+    expect(paused.sent.map((s) => s.key)).toEqual([K.roleGet, K.update, K.roleGet]);
     expect(paused.sent[1].body).toEqual({ title: 'New' });
+    expect(paused.mappingStatuses).toHaveBeenCalledWith(ROLE);
   });
 
-  it("another owner's agent: the route's 404 is a failure; an R1 agent's bot type is the route's 400", async () => {
-    const w = world({ [K.mappings]: mappings('paused'), [K.update]: { status: 'failed', code: 'not_found', httpStatus: 404 } });
+  it('an agent that went live while saving: the change stands and the fixed heads-up is posted', async () => {
+    const w = world({ [K.update]: (body) => ok({ ...ROLE_ROW, ...(body as object) }), [K.roleGet]: ok({ ...ROLE_ROW, title: 'New' }) });
+    let reads = 0;
+    w.mappingStatuses.mockImplementation(async () => (reads++ === 0 ? ['paused'] : ['enabled']));
+    expect((await execute(w, 'agents.update', { role_id: ROLE, patch: { title: 'New' } })).outcome).toMatchObject({ kind: 'ok' });
+    expect(w.notify).toHaveBeenCalledWith(expect.anything(), HIKU_SETUP_TEXT.wentLive);
+    expect(HIKU_SETUP_TEXT.wentLive).toBe('Heads up: that agent went live while I was saving, so this change is already in use.');
+  });
+
+  it("another owner's agent: the owner-scoped read's 404 is a definite failure before any write; an R1 bot type is the route's 400", async () => {
+    const w = world({ [K.update]: ok(ROLE_ROW) });
     expect((await execute(w, 'agents.update', { role_id: ROLE, patch: { title: 'x' } })).outcome).toMatchObject({ kind: 'failed', code: 'not_found', httpStatus: 404 });
-    const r1 = world({ [K.mappings]: ok({ ok: true, mappings: [], truncated: false }), [K.update]: { status: 'failed', code: 'bad_request', httpStatus: 400 } });
+    expect(w.sent.map((s) => s.key)).toEqual([K.roleGet]);
+    expect(w.notify).not.toHaveBeenCalled();
+    const r1 = world({ [K.roleGet]: ok(ROLE_ROW), [K.update]: { status: 'failed', code: 'bad_request', httpStatus: 400 } });
     expect((await execute(r1, 'agents.update', { role_id: ROLE, patch: { bot_type: 'warm' } })).outcome).toMatchObject({ kind: 'failed', code: 'bad_request' });
   });
 
   it('new questions: parts pending; a read-back that differs is a mismatch on that field', async () => {
     const w = world({
-      [K.mappings]: mappings('paused'),
       [K.update]: (body) => ok({ ...ROLE_ROW, ...(body as object) }),
       [K.roleGet]: ok(ROLE_ROW),
       [K.parts]: ok({ questions: [{ id: 'q1', status: 'none' }, { id: 'q2', status: 'none' }] }),
     });
     expect((await execute(w, 'agents.update', { role_id: ROLE, patch: { screening_template: Q } })).outcome).toMatchObject({ verification: { status: 'pending' } });
-    const w2 = world({ [K.mappings]: mappings('paused'), [K.update]: ok(ROLE_ROW), [K.roleGet]: ok({ ...ROLE_ROW, interviewer_instructions: 'old' }) });
+    const w2 = world({ [K.update]: ok(ROLE_ROW), [K.roleGet]: ok({ ...ROLE_ROW, interviewer_instructions: 'old' }) });
     expect((await execute(w2, 'agents.update', { role_id: ROLE, patch: { interviewer_instructions: 'new' } })).outcome).toMatchObject({ verification: { status: 'mismatch', subject: 'the instructions' } });
   });
 });
 
 describe('agents.update never causes per-candidate question sets to be deleted (R50)', () => {
   const answers = {
-    [K.mappings]: mappings('paused'),
     [K.update]: (body: unknown) => ok({ ...ROLE_ROW, ...(body as object) }),
     [K.roleGet]: ok(ROLE_ROW),
   };
@@ -577,11 +689,11 @@ describe('scorecard.preview_weights and scorecard.set', () => {
   it('set: writes a version and verifies the active version, metrics and weights', async () => {
     const metrics = [{ libraryMetricId: LIB_A, weightBps: 6_000 }, { libraryMetricId: LIB_B, weightBps: 4_000, instruction: 'Listen for numbers.' }];
     const version = { id: VERSION, roleId: ROLE, version: 2, metrics: [full('m1', LIB_A, 'grit', 6_000, 0), { ...full('m2', LIB_B, 'talk', 4_000, 1), instruction: 'Listen for numbers.' }] };
-    const answers = { [K.mappings]: mappings('paused'), [K.scorecardPut]: ok({ scorecard: version }, 201), [K.scorecardGet]: ok({ scorecard: version }) };
+    const answers = { [K.scorecardPut]: ok({ scorecard: version }, 201), [K.scorecardGet]: ok({ scorecard: version }) };
     const w = world(answers);
     const { outcome } = await execute(w, 'scorecard.set', { role_id: ROLE, metrics });
     expect(outcome).toMatchObject({ kind: 'ok', result: { data: { role_id: ROLE, version_id: VERSION, version: 2, metric_count: 2 } }, verification: { status: 'verified' } });
-    expect(w.sent[1]).toMatchObject({ key: K.scorecardPut, params: { roleId: ROLE }, body: { metrics } });
+    expect(w.sent[0]).toMatchObject({ key: K.scorecardPut, params: { roleId: ROLE }, body: { metrics } });
     const swapped = { ...version, metrics: [full('m1', LIB_A, 'grit', 4_000, 0), { ...full('m2', LIB_B, 'talk', 6_000, 1), instruction: 'Listen for numbers.' }] };
     const w2 = world({ ...answers, [K.scorecardGet]: ok({ scorecard: swapped }) });
     expect((await execute(w2, 'scorecard.set', { role_id: ROLE, metrics })).outcome).toMatchObject({ verification: { status: 'mismatch', subject: 'the weights' } });
@@ -591,9 +703,9 @@ describe('scorecard.preview_weights and scorecard.set', () => {
 
   it('a metric id from another library or one never shown is the route 400 / 403, not a retry', async () => {
     for (const [answer, code] of [[{ status: 'failed', code: 'bad_request', httpStatus: 400 }, 'bad_request'], [{ status: 'failed', code: 'forbidden', httpStatus: 403 }, 'forbidden']] as const) {
-      const w = world({ [K.mappings]: mappings('paused'), [K.scorecardPut]: answer as HikuHandlerResult });
+      const w = world({ [K.scorecardPut]: answer as HikuHandlerResult });
       expect((await execute(w, 'scorecard.set', { role_id: ROLE, metrics: [{ libraryMetricId: LIB_B, weightBps: 10_000 }] })).outcome).toMatchObject({ kind: 'failed', code });
-      expect(w.sent.map((s) => s.key)).toEqual([K.mappings, K.scorecardPut]);
+      expect(w.sent.map((s) => s.key)).toEqual([K.scorecardPut]);
     }
   });
 });

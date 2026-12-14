@@ -88,9 +88,18 @@ export const AGENT_FIELDS = Object.freeze([
 export type AgentFieldKey = (typeof AGENT_FIELDS)[number]['key'];
 
 /**
+ * The interest check the database derives (0169 `roles_bot_type_sync`, on INSERT): `bot_type = 'cold'`
+ * when a bot type is given; with none given and the 0168 box not ticked (Hiku never sends it), the
+ * column default, false. So: true exactly for 'cold'.
+ */
+export function mirroredInterestCheck(botType: unknown): boolean {
+  return botType === 'cold';
+}
+
+/**
  * What a create stores for each field the request carried (routes/roles.ts POST): the defaults the
- * route writes for an absent list or text; agent name, interest check and bot type only when sent
- * (absent: not compared, the database chooses).
+ * route writes for an absent list or text; agent name and bot type only when sent (absent: not
+ * compared); the interest check as the 0169 trigger derives it (R52: never a tool input).
  */
 export function expectedAfterCreate(sent: Obj): Partial<Record<AgentFieldKey, unknown>> {
   const out: Partial<Record<AgentFieldKey, unknown>> = {
@@ -101,15 +110,19 @@ export function expectedAfterCreate(sent: Obj): Partial<Record<AgentFieldKey, un
     interviewer_instructions: sent.interviewer_instructions ?? '',
   };
   if (sent.agent_name !== undefined) out.agent_name = sent.agent_name;
-  if (sent.interest_check !== undefined) out.interest_check = sent.interest_check;
+  out.interest_check = mirroredInterestCheck(sent.bot_type);
   if (sent.bot_type !== undefined) out.bot_type = sent.bot_type;
   return out;
 }
 
-/** What an update stores: exactly the fields the patch carried (routes/roles.ts PUT). */
+/**
+ * What an update stores: exactly the fields the patch carried (routes/roles.ts PUT). The interest
+ * check is not compared: on UPDATE the trigger only re-derives it when the bot type CHANGES, and the
+ * old value is not known here (R52: compare only what the database is expected to hold).
+ */
 export function expectedAfterUpdate(sent: Obj): Partial<Record<AgentFieldKey, unknown>> {
   const out: Partial<Record<AgentFieldKey, unknown>> = {};
-  for (const f of AGENT_FIELDS) if (sent[f.key] !== undefined) out[f.key] = sent[f.key];
+  for (const f of AGENT_FIELDS) if (f.key !== 'interest_check' && sent[f.key] !== undefined) out[f.key] = sent[f.key];
   return out;
 }
 

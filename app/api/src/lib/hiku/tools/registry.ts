@@ -87,7 +87,19 @@ export interface HikuToolContext {
 /** What a handler answers. `raw` is shaped before anything reaches the model. */
 export type HikuHandlerResult =
   | { status: 'ok'; raw: unknown; httpStatus?: number }
-  | { status: 'failed'; code: string; httpStatus?: number; raw?: unknown }
+  | {
+      status: 'failed';
+      code: string;
+      httpStatus?: number;
+      raw?: unknown;
+      /** A few flat, server-built facts for the model (an id, a code); sanitised by `sanitizeDetail`. */
+      detail?: Record<string, string | number | boolean | null>;
+    }
+  /**
+   * R53: a write whose outcome is unclear (the request may have done its work): recorded as
+   * `unknown_outcome`; never `failed`. Only draft and live handlers may answer it.
+   */
+  | { status: 'unknown'; code: string; httpStatus?: number }
   | { status: 'rate_limited'; retryAfterS?: number; /** 429 when the route itself answered (the request was sent). */ httpStatus?: number };
 
 /** The model-visible result of a tool: allow-listed fields only (design 2.1). */
@@ -345,7 +357,7 @@ export interface HikuToolRecorder {
 export type HikuToolOutcome =
   | { kind: 'refused'; callId: string; code: HikuToolRefusal; tool: string; label: string | null }
   | { kind: 'ok'; callId: string; tool: string; cls: HikuToolClass; label: string; result: HikuShapedResult; httpStatus: number | null; verification?: HikuVerification | null }
-  | { kind: 'failed'; callId: string; tool: string; cls: HikuToolClass; label: string; code: string; httpStatus: number | null }
+  | { kind: 'failed'; callId: string; tool: string; cls: HikuToolClass; label: string; code: string; httpStatus: number | null; detail?: Record<string, string | number | boolean | null> }
   | { kind: 'rate_limited'; callId: string; tool: string; label: string; retryAfterS: number | null }
   | {
       kind: 'live_proposal';
@@ -360,6 +372,21 @@ export type HikuToolOutcome =
       material: Record<string, unknown>;
     }
   | { kind: 'unknown_outcome'; callId: string; tool: string; cls: HikuToolClass | null; label: string | null; code: string };
+
+const DETAIL_KEY_RE = /^[a-z][a-z0-9_]{0,40}$/;
+const DETAIL_VALUE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9][a-z0-9_]{0,63})$/i;
+
+/** A failed result's facts for the model: at most 8 flat entries, ids and codes only, else dropped. */
+export function sanitizeDetail(detail: unknown): Record<string, string | number | boolean | null> | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries(detail as Record<string, unknown>).slice(0, 8)) {
+    if (!DETAIL_KEY_RE.test(k) || k === 'status' || k === 'code' || k === 'http_status') continue;
+    if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) out[k] = v as never;
+    else if (typeof v === 'string' && DETAIL_VALUE_RE.test(v)) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 /** Argument keys whose values are free text: stored as `{chars, sha256}`, never as text (R51). */
 export const FREE_TEXT_ARG_KEYS: ReadonlySet<string> = new Set([
@@ -593,10 +620,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     return { kind: 'rate_limited', callId, tool: okDef.name, label: okLabel, retryAfterS };
   }
   const httpStatus = Number.isInteger(result.httpStatus) && (result.httpStatus as number) >= 100 && (result.httpStatus as number) <= 599 ? (result.httpStatus as number) : null;
-  if (result.status === 'failed') {
+  if (result.status === 'unknown' && okDef.class !== 'read') {
+    // R53: the request may have done its work: unknown, never failed (the engine marks "maybe changed").
+    const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'unknown_outcome';
+    await recorder.finishToolCall({ id: callId, state: 'unknown_outcome', httpStatus, resultSummary: { status: 'unknown_outcome', code } });
+    return { kind: 'unknown_outcome', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code };
+  }
+  if (result.status === 'failed' || result.status === 'unknown') {
     const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
-    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
-    return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code, httpStatus };
+    const detail = result.status === 'failed' ? sanitizeDetail(result.detail) : undefined;
+    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code, ...(detail ?? {}) } });
+    return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code, httpStatus, ...(detail ? { detail } : {}) };
   }
   let shaped: HikuShapedResult;
   try {

@@ -92,6 +92,8 @@ export interface HikuRouteClientOptions {
 interface Session extends HikuTurnSession {
   count: number;
   blocked: boolean;
+  /** Per-turn facts the write tools keep (R52 / R53: one create per turn, a tool refused after an unknown outcome). */
+  memo: Map<string, unknown>;
 }
 
 function failed(code: string, httpStatus?: number): HikuHandlerResult {
@@ -176,7 +178,7 @@ export class HikuRouteClient {
     const clientIp = typeof session.clientIp === 'string' && isIP(session.clientIp.replace(/^::ffff:/, '')) !== 0
       ? session.clientIp.replace(/^::ffff:/, '')
       : null;
-    this.#sessions.set(turnId, { token: session.token, userId: session.userId, clientIp, count: 0, blocked: false });
+    this.#sessions.set(turnId, { token: session.token, userId: session.userId, clientIp, count: 0, blocked: false, memo: new Map() });
   }
 
   /** Forget the token (the turn ended on this machine). */
@@ -186,6 +188,15 @@ export class HikuRouteClient {
 
   hasSession(turnId: string): boolean {
     return this.#sessions.has(turnId);
+  }
+
+  /**
+   * The turn's own memo (R52 / R53), shared by every step of the turn on this machine, the repair
+   * step included, and forgotten with the token. Null when the turn has no session here.
+   */
+  turnMemo(turnId: string, userId: string): Map<string, unknown> | null {
+    const session = this.#sessions.get(turnId);
+    return session && session.userId === userId ? session.memo : null;
   }
 
   /** Loopback requests sent (or refused at the per-turn cap) for a turn so far. */

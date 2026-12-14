@@ -188,6 +188,7 @@ export const HIKU_PRE_SEND_CODES: ReadonlySet<string> = new Set([
  */
 export function classifyHandlerResult(result: HikuHandlerResult): 'ok' | 'definite' | 'indeterminate' {
   if (result.status === 'ok') return 'ok';
+  if (result.status === 'unknown') return 'indeterminate';
   if (result.status === 'rate_limited') return result.httpStatus === 429 ? 'indeterminate' : 'definite';
   if (HIKU_PRE_SEND_CODES.has(result.code)) return 'definite';
   const http = result.httpStatus;

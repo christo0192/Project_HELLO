@@ -12,12 +12,19 @@ export const HIKU_SETUP_TEXT = Object.freeze({
   // Ashby mapping. Live edits are a later slice behind HIKU_LIVE_EDITS_ENABLED.
   liveAgent:
     "That agent is live, so changing it needs a confirmation step I don't have switched on yet. You can edit it on the Agents page.",
-  // NEW: the live check could not be made (the mappings read failed or was cut), so nothing changed.
+  // NEW: the live check could not be made (the mappings read failed), so nothing changed.
   liveCheckUnavailable: "I couldn't check whether that agent is live, so I didn't change it. Try again in a minute.",
   // NEW (coordinator's wording, R50): a question-list change on an agent whose candidates already have
   // their own question sets (the route would delete them).
   hasCandidateQuestions:
     "That agent already has candidates with their own questions, so I can't change its question list here. You can change it on the Agents page.",
+  // NEW (coordinator's wording, R53): a draft write whose outcome is unclear (timeout, 5xx, ...).
+  unknownSaved: "I couldn't tell whether that was saved. Check the Agents page before asking me again.",
+  // NEW (coordinator's wording, R52): a create or duplicate whose read-back differs. {field} is a fixed
+  // field phrase from tool code.
+  draftMismatch: "The draft was saved, but {field} doesn't match what I sent. Open it on the Agents page, or tell me what to change.",
+  // NEW (coordinator's wording, S-4): the agent went live between the check and the write.
+  wentLive: 'Heads up: that agent went live while I was saving, so this change is already in use.',
   // NEW: that check could not be read, so nothing changed (fail closed).
   candidateQuestionsUnchecked: "I couldn't check whether that agent's candidates have their own questions, so I didn't change it. Try again in a minute.",
 });

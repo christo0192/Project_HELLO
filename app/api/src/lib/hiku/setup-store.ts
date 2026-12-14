@@ -69,6 +69,11 @@ export interface HikuSetupStore {
   agentFacts(roleIds: readonly string[]): Promise<Map<string, HikuAgentFacts>>;
   /** R50: per-candidate question sets of the role (a head count; throws when it cannot be read). */
   countCandidateQuestions(roleId: string): Promise<number>;
+  /**
+   * The statuses of the role's non-archived Ashby mappings (the live check; states only). One
+   * role-scoped read, so it is never cut by a list page. Throws when it cannot be read.
+   */
+  mappingStatuses(roleId: string): Promise<string[]>;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,6 +175,18 @@ export function createSupabaseHikuSetupStore(client: SupabaseClient): HikuSetupS
       return count;
     },
 
+    async mappingStatuses(roleId) {
+      if (!UUID_RE.test(roleId)) throw new HikuStoreError('hiku_store_mapping_statuses');
+      const { data, error } = await client
+        .from('ashby_job_mappings')
+        .select('status')
+        .eq('role_id', roleId.toLowerCase())
+        .is('archived_at', null)
+        .limit(1000);
+      if (error || !Array.isArray(data)) throw new HikuStoreError('hiku_store_mapping_statuses');
+      return (data as Row[]).map((r) => (typeof r.status === 'string' ? r.status : 'unknown'));
+    },
+
     async agentFacts(roleIds) {
       const ids = uniqueUuids(roleIds);
       const out = new Map<string, HikuAgentFacts>();
@@ -265,6 +282,14 @@ export class MemoryHikuSetupStore implements HikuSetupStore {
   /** Test seam: per-candidate question set counts by role id (absent: 0); a role in `failing` throws. */
   readonly candidateQuestionCounts = new Map<string, number>();
   readonly failing = new Set<string>();
+
+  /** Test seam: the live check's statuses (default: no mapping). */
+  statuses: (roleId: string) => Promise<string[]> = async () => [];
+
+  async mappingStatuses(roleId: string): Promise<string[]> {
+    if (this.failing.has(roleId.toLowerCase())) throw new HikuStoreError('hiku_store_mapping_statuses');
+    return this.statuses(roleId.toLowerCase());
+  }
 
   async countCandidateQuestions(roleId: string): Promise<number> {
     if (this.failing.has(roleId.toLowerCase())) throw new HikuStoreError('hiku_store_candidate_questions');
