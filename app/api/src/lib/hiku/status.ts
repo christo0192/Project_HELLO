@@ -21,6 +21,8 @@ export interface HikuStatusView {
   allowance: { utilization: number | null; resets_at: string | null; using_overage: boolean | null; stop_at: number };
   today: { steps_used: number; steps_limit: number; usd_used: number; usd_limit: number } | null;
   capabilities_on: string[];
+  /** This user's live actions confirmed but with an outcome nobody could tell yet (S4 review S4). */
+  unresolved_actions: number;
 }
 
 function round4(n: number): number {
@@ -42,6 +44,12 @@ export async function buildHikuStatus(input: { config: HikuConfig; store: HikuSt
   } catch {
     today = null;
   }
+  let unresolved = 0;
+  try {
+    unresolved = await store.countUnresolvedActions(userId);
+  } catch {
+    unresolved = 0;
+  }
   const utilization = displayUtilization(runtime, nowMs);
   return {
     brain_configured: config.brain.ready,
@@ -57,5 +65,6 @@ export async function buildHikuStatus(input: { config: HikuConfig; store: HikuSt
     },
     today,
     capabilities_on: HIKU_CAPABILITIES.filter((c) => config.capabilities[c] === true),
+    unresolved_actions: unresolved,
   };
 }

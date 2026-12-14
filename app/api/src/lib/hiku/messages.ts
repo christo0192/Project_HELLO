@@ -83,6 +83,14 @@ export const HIKU_GUARD_TEXT = Object.freeze({
   figuresRemoved: "Some figures were removed because I couldn't show where they came from.",
   // S4 brief (coordinator's wording): a sentence claiming a live action happened with no `executed` result.
   notDoneYet: "I haven't done that yet: it needs your confirmation.",
+  // NEW (S4 review M1, coordinator's wording): a live action whose outcome is not known yet.
+  outcomeUnknown: "I couldn't tell yet whether that went through. I'll check before doing anything else.",
+  // NEW (S4 review M1, coordinator's wording): a new proposal while an earlier attempt is unresolved.
+  stillChecking: "I'm still checking the last attempt, so I won't start another one yet.",
+  // NEW (S4 review S4, coordinator's wording): once, after the grace, for an outcome still unknown.
+  stillUnknown: "I still can't confirm whether {label} went through. Check {where} before asking me again.",
+  // NEW: {where} when a live tool names no page of its own.
+  checkWhereDefault: 'the page it changes',
 });
 
 /** Fill `{name}` placeholders; a value is one line with no braces (it can never open another placeholder). */

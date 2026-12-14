@@ -31,6 +31,7 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { extractBearerToken } from '../lib/auth.js';
+import { recordAudit } from '../lib/audit.js';
 import { firstNameFromEmail } from '../lib/hiku/access.js';
 import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hiku/chat-store.js';
 import { declinePendingForNewMessage } from '../lib/hiku/confirm.js';
@@ -98,15 +99,19 @@ export function conversationView(c: HikuConversationRecord): Record<string, unkn
 /**
  * A confirmation card as the web shows it (S4, R33): server-built fields only, read from the pending
  * action row (never from model text): the tool's constant action label, the server-computed preview
- * and its hash, the expiry and the action's CURRENT state.
+ * and its hash, the expiry and the action's CURRENT state. `state` is the row's state, except
+ * `unknown` for an action that was confirmed, has no result and was decided longer ago than a
+ * handler may run (S4 review S4: an outcome nobody could tell yet).
  */
-export function pendingActionView(rt: Pick<HikuRuntimeHandle, 'registry'>, a: HikuPendingActionRow, storedLabel?: unknown): Record<string, unknown> {
+export function pendingActionView(rt: Pick<HikuRuntimeHandle, 'registry' | 'config' | 'clock'>, a: HikuPendingActionRow, storedLabel?: unknown): Record<string, unknown> {
   const def = rt.registry.get(a.tool);
   const label = def && def.class === 'live' ? def.confirmLabel : typeof storedLabel === 'string' ? storedLabel : 'Confirm';
-  return { id: a.id, tool: a.tool, label, preview: a.preview, preview_hash: a.previewHash, expires_at: a.expiresAt, state: a.state };
+  const decided = a.decidedAt ? Date.parse(a.decidedAt) : Number.NaN;
+  const unknown = a.state === 'confirmed' && a.result === null && Number.isFinite(decided) && rt.clock() - decided > rt.config.toolTimeoutMs;
+  return { id: a.id, tool: a.tool, label, preview: a.preview, preview_hash: a.previewHash, expires_at: a.expiresAt, state: unknown ? 'unknown' : a.state };
 }
 
-export function messageView(m: HikuMessage, actions?: ReadonlyMap<string, HikuPendingActionRow>, rt?: Pick<HikuRuntimeHandle, 'registry'>): Record<string, unknown> {
+export function messageView(m: HikuMessage, actions?: ReadonlyMap<string, HikuPendingActionRow>, rt?: Pick<HikuRuntimeHandle, 'registry' | 'config' | 'clock'>): Record<string, unknown> {
   let card = m.card;
   const actionId = card && card.type === 'confirm' && typeof card.pending_action_id === 'string' ? card.pending_action_id : null;
   const action = actionId ? actions?.get(actionId) : undefined;
@@ -114,13 +119,13 @@ export function messageView(m: HikuMessage, actions?: ReadonlyMap<string, HikuPe
   return { id: m.id, seq: m.seq, author: m.author, kind: m.kind, body: m.body, card, turn_id: m.turnId, created_at: m.createdAt };
 }
 
-/** The pending actions behind the confirmation cards of a page of messages (one batched read). */
-async function cardActions(rt: HikuRuntimeHandle, messages: readonly HikuMessage[]): Promise<Map<string, HikuPendingActionRow>> {
+/** The pending actions behind the confirmation cards of a page of messages (one batched read, scoped to the chat and its owner). */
+async function cardActions(rt: HikuRuntimeHandle, messages: readonly HikuMessage[], scope: { conversationId: string; userId: string }): Promise<Map<string, HikuPendingActionRow>> {
   const ids = messages
     .map((m) => (m.card && m.card.type === 'confirm' && typeof m.card.pending_action_id === 'string' ? m.card.pending_action_id : null))
     .filter((id): id is string => id !== null && UUID_RE.test(id));
   if (ids.length === 0) return new Map();
-  const rows = await rt.store.pendingActionsByIds(ids);
+  const rows = await rt.store.pendingActionsByIds(ids, scope);
   return new Map(rows.map((r) => [r.id, r]));
 }
 
@@ -237,7 +242,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         rt.chats.activeTurn(c.id),
         rt.store.getOpenPendingAction(c.id),
       ]);
-      const actions = await cardActions(rt, messages);
+      const actions = await cardActions(rt, messages, { conversationId: c.id, userId: req.authUser!.id });
       res.json({
         conversation: conversationView(c),
         messages: messages.map((m) => messageView(m, actions, rt)),
@@ -319,7 +324,18 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         // If the decline fails, the message stays and the turn goes ahead: a live proposal against the
         // still-pending card ends the turn with a plain message (pending_card_exists).
         try {
-          await declinePendingForNewMessage({ store: rt.store, registry: rt.registry, events: rt.events }, { conversationId: c.id, user: turnUser });
+          await declinePendingForNewMessage(
+            {
+              store: rt.store,
+              registry: rt.registry,
+              events: rt.events,
+              // Design 4 step 6 (S4 review F5): the implicit decline is audited, fail-open.
+              onDeclined: (event) => recordAudit(req, 'resource.update', 202, {
+                metadata: { resource: 'hiku_action', action_id: event.actionId, tool: event.tool, decision: 'declined', decided_by: 'new_message' },
+              }),
+            },
+            { conversationId: c.id, user: turnUser },
+          );
         } catch {
           // keep the message; the turn goes ahead
         }
@@ -379,8 +395,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     return { messages, turn };
   }
 
-  async function answer(after: number, batch: Batch, watchedTurnId: string | null): Promise<Record<string, unknown>> {
-    const actions = await cardActions(rt, batch.messages);
+  async function answer(after: number, batch: Batch, watchedTurnId: string | null, scope: { conversationId: string; userId: string }): Promise<Record<string, unknown>> {
+    const actions = await cardActions(rt, batch.messages, scope);
     const events: Array<Record<string, unknown>> = batch.messages.map((m) => ({ type: 'message', message: messageView(m, actions, rt) }));
     if (batch.turn) {
       const status = await statusOf(batch.turn);
@@ -429,7 +445,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
 
       const first = await readBatch(c.id, after);
       if (abort.signal.aborted) return;
-      if (first.messages.length > 0) return res.json(await answer(after, first, null));
+      if (first.messages.length > 0) return res.json(await answer(after, first, null, { conversationId: c.id, userId }));
       if (!first.turn) return res.json({ events: [], last_seq: after, has_more: false, turn: null, idle: true });
       // Two caps on held polls: per machine (HIKU_POLL_MAX_HELD) and per user (HIKU_POLL_MAX_HELD_PER_USER).
       const mine = rt.polls.byUser.get(userId) ?? 0;
@@ -493,7 +509,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       if (abort.signal.aborted) return;
       const final = batch ?? (await readBatch(c.id, after));
       if (abort.signal.aborted) return;
-      res.json(await answer(after, final, watched));
+      res.json(await answer(after, final, watched, { conversationId: c.id, userId }));
     } catch {
       serverError(res);
     } finally {

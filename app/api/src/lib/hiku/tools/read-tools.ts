@@ -76,6 +76,8 @@ function shapeStatus(raw: unknown): HikuShapedResult {
         ? { steps_used: t.steps_used, steps_limit: t.steps_limit, usd_used: t.usd_used, usd_limit: t.usd_limit }
         : null,
       capabilities_on: Array.isArray(v.capabilities_on) ? v.capabilities_on.filter((c) => typeof c === 'string' && /^[a-z_]{1,32}$/.test(c)) : [],
+      // S4 review S4: live actions whose outcome nobody could tell yet.
+      unresolved_actions: typeof v.unresolved_actions === 'number' && Number.isInteger(v.unresolved_actions) && v.unresolved_actions >= 0 ? v.unresolved_actions : 0,
     },
   };
 }

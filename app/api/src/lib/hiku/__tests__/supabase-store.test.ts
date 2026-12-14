@@ -169,9 +169,12 @@ async function exerciseEveryMethod(store: HikuStore): Promise<void> {
   await store.decidePendingAction({ actionId: 'pa', userId: 'u', decision: 'confirm', decidedBy: 'button', previewHash: 'b'.repeat(64) });
   await store.getPendingAction('pa');
   await store.getOpenPendingAction('c');
-  await store.pendingActionsByIds(['pa', 'pa']);
+  await store.pendingActionsByIds(['pa', 'pa'], { conversationId: 'c', userId: 'u' });
+  await store.listConversationActions('c', 'u', 20);
+  await store.countUnresolvedActions('u');
+  await store.claimPendingToolCall('tc');
   await store.finishPendingAction({ id: 'pa', state: 'executed', result: { status: 'executed' } });
-  await store.listConfirmedWithoutResult('c');
+  await store.listConfirmedWithoutResult('c', 'u');
   await store.finishPendingToolCall({ id: 'tc', state: 'ok', httpStatus: 200, resultSummary: { status: 'executed' }, verification: { status: 'verified', checks: [] } });
   await store.setToolCallVerification('tc', { status: 'verified', checks: [] });
   await store.listGroundingSources('c', NOW, 400);
@@ -266,6 +269,21 @@ describe('createSupabaseHikuStore against 0196', () => {
     expect(finish?.filters).toContainEqual({ op: 'eq', column: 'state', value: 'pending_confirmation' });
     const verify = calls.find((o) => o.values && Object.keys(o.values).join() === 'verification');
     expect(verify?.filters).toContainEqual({ op: 'eq', column: 'state', value: 'ok' });
+  });
+
+  it('review M2 / F1 / F2: the claim is conditional; owner and chat scoping happen in SQL', async () => {
+    const { client, ops } = fakeClient();
+    const store = createSupabaseHikuStore(client, () => new Date(NOW));
+    await store.claimPendingToolCall('tc');
+    const claim = ops.find((o) => o.table === 'hiku_tool_calls' && o.kind === 'update');
+    expect(claim?.values).toEqual({ state: 'executing', started_at: NOW, finished_at: null });
+    expect(claim?.filters).toContainEqual({ op: 'eq', column: 'state', value: 'pending_confirmation' });
+    await store.listConfirmedWithoutResult('c', 'u');
+    const list = ops.filter((o) => o.table === 'hiku_pending_actions' && o.kind === 'select').at(-1);
+    expect(list?.filters).toEqual(expect.arrayContaining([{ op: 'eq', column: 'user_id', value: 'u' }, { op: 'eq', column: 'conversation_id', value: 'c' }]));
+    await store.pendingActionsByIds(['pa'], { conversationId: 'c', userId: 'u' });
+    const byIds = ops.filter((o) => o.table === 'hiku_pending_actions' && o.kind === 'select').at(-1);
+    expect(byIds?.filters).toEqual(expect.arrayContaining([{ op: 'eq', column: 'user_id', value: 'u' }, { op: 'eq', column: 'conversation_id', value: 'c' }]));
   });
 
   it('clearing the halt only matches a halted row and never touches anything else', async () => {

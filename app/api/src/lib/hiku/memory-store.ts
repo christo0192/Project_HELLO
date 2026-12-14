@@ -383,6 +383,10 @@ export class MemoryHikuStore implements HikuStore {
     row.refusalCode = finish.state === 'refused' ? storableErrorCode(finish.refusalCode ?? 'refused') : null;
     row.httpStatus = finish.httpStatus ?? null;
     row.resultSummary = finish.resultSummary ? JSON.parse(JSON.stringify(finish.resultSummary)) : null;
+    if (finish.verification !== undefined) {
+      this.checkVerification(finish.verification);
+      row.verification = finish.verification ? JSON.parse(JSON.stringify(finish.verification)) : null;
+    }
     row.finishedAt = this.nowIso();
     return true;
   }
@@ -491,10 +495,35 @@ export class MemoryHikuStore implements HikuStore {
     return { action: JSON.parse(JSON.stringify(p)), toolCall: call ? { ...call } : null };
   }
 
-  async pendingActionsByIds(ids: readonly string[]): Promise<HikuPendingActionRow[]> {
+  async pendingActionsByIds(ids: readonly string[], scope: { conversationId: string; userId: string }): Promise<HikuPendingActionRow[]> {
     this.maybeFail('pending_read');
     const wanted = new Set(ids);
-    return this.pendingActions.filter((a) => wanted.has(a.id)).map((a) => JSON.parse(JSON.stringify(a)));
+    return this.pendingActions
+      .filter((a) => wanted.has(a.id) && a.conversationId === scope.conversationId && a.userId === scope.userId)
+      .map((a) => JSON.parse(JSON.stringify(a)));
+  }
+
+  async listConversationActions(conversationId: string, userId: string, limit: number): Promise<HikuPendingActionRow[]> {
+    this.maybeFail('pending_read');
+    return this.pendingActions
+      .filter((a) => a.conversationId === conversationId && a.userId === userId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, Math.max(1, Math.min(100, Math.floor(limit))))
+      .map((a) => JSON.parse(JSON.stringify(a)));
+  }
+
+  async countUnresolvedActions(userId: string): Promise<number> {
+    return this.pendingActions.filter((a) => a.userId === userId && a.state === 'confirmed' && a.result === null).length;
+  }
+
+  async claimPendingToolCall(id: string): Promise<boolean> {
+    this.maybeFail('tool_call_claim');
+    const row = this.toolCalls.find((t) => t.id === id);
+    if (!row || row.state !== 'pending_confirmation') return false;
+    row.state = 'executing';
+    row.startedAt = this.nowIso();
+    row.finishedAt = null;
+    return true;
   }
 
   async getOpenPendingAction(conversationId: string): Promise<HikuPendingActionRow | null> {
@@ -515,10 +544,10 @@ export class MemoryHikuStore implements HikuStore {
     return true;
   }
 
-  async listConfirmedWithoutResult(conversationId: string): Promise<HikuPendingActionRow[]> {
+  async listConfirmedWithoutResult(conversationId: string, userId: string): Promise<HikuPendingActionRow[]> {
     this.maybeFail('pending_read');
     return this.pendingActions
-      .filter((a) => a.conversationId === conversationId && a.state === 'confirmed' && a.result === null)
+      .filter((a) => a.conversationId === conversationId && a.userId === userId && a.state === 'confirmed' && a.result === null)
       .sort((a, b) => Date.parse(a.decidedAt ?? '') - Date.parse(b.decidedAt ?? ''))
       .slice(0, 20)
       .map((a) => JSON.parse(JSON.stringify(a)));

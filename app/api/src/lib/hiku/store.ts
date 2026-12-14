@@ -289,13 +289,22 @@ export interface HikuStore extends HikuToolRecorder {
   /** One pending action (any state) with the tool call that proposed it. */
   getPendingAction(id: string): Promise<{ action: HikuPendingActionRow; toolCall: HikuToolCallRow | null } | null>;
   /** Pending actions by id (any state; unknown ids are skipped): the card states of a page of messages. */
-  pendingActionsByIds(ids: readonly string[]): Promise<HikuPendingActionRow[]>;
+  pendingActionsByIds(ids: readonly string[], scope: { conversationId: string; userId: string }): Promise<HikuPendingActionRow[]>;
+  /** This user's actions in a chat, newest first (the claims guard's live-card state, S4 review S2). */
+  listConversationActions(conversationId: string, userId: string, limit: number): Promise<HikuPendingActionRow[]>;
+  /** This user's `confirmed` actions with no result, in every chat (hiku.status, S4 review S4). */
+  countUnresolvedActions(userId: string): Promise<number>;
+  /**
+   * The ATOMIC claim right before a confirm-time handler runs (S4 review M2): pending_confirmation
+   * -> executing, started_at = now. False when the call is no longer waiting: do not execute.
+   */
+  claimPendingToolCall(id: string): Promise<boolean>;
   /** The chat's card still `pending` (at most one), if any. */
   getOpenPendingAction(conversationId: string): Promise<HikuPendingActionRow | null>;
   /** confirmed -> executed | failed | superseded with its result; false when it was not `confirmed`. */
   finishPendingAction(input: HikuFinishPendingInput): Promise<boolean>;
   /** The chat's `confirmed` actions with no result yet (a crash between decision and result, R30). */
-  listConfirmedWithoutResult(conversationId: string): Promise<HikuPendingActionRow[]>;
+  listConfirmedWithoutResult(conversationId: string, userId: string): Promise<HikuPendingActionRow[]>;
   /** Finishes a tool call still `pending_confirmation`; false when it was not. */
   finishPendingToolCall(input: HikuFinishPendingToolCallInput): Promise<boolean>;
   /** Stores the verification of a call that finished `ok` (design 2.8); false when it is not `ok`. */
@@ -751,6 +760,7 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
           refusal_code: finish.state === 'refused' ? storableErrorCode(finish.refusalCode ?? 'refused') : null,
           http_status: finish.httpStatus ?? null,
           result_summary: finish.resultSummary ?? null,
+          ...(finish.verification !== undefined ? { verification: finish.verification } : {}),
           finished_at: iso(),
         })
         .eq('id', finish.id)
@@ -820,15 +830,54 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
       return { action, toolCall: call.data ? toToolCall(call.data as Row) : null };
     },
 
-    async pendingActionsByIds(ids) {
+    async pendingActionsByIds(ids, scope) {
       const out: HikuPendingActionRow[] = [];
-      // Batched (lib/id-batches.ts, scale guard).
+      // Batched (lib/id-batches.ts, scale guard); scoped to the chat and its owner in SQL.
       for (const chunk of chunkIds([...new Set(ids)])) {
-        const { data, error } = await client.from('hiku_pending_actions').select(PENDING_COLUMNS).in('id', chunk);
+        const { data, error } = await client
+          .from('hiku_pending_actions')
+          .select(PENDING_COLUMNS)
+          .eq('conversation_id', scope.conversationId)
+          .eq('user_id', scope.userId)
+          .in('id', chunk);
         if (error) throw new HikuStoreError('hiku_store_pending_read');
         out.push(...((data ?? []) as Row[]).map(toPendingAction));
       }
       return out;
+    },
+
+    async listConversationActions(conversationId, userId, limit) {
+      const { data, error } = await client
+        .from('hiku_pending_actions')
+        .select(PENDING_COLUMNS)
+        .eq('conversation_id', conversationId)
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(Math.max(1, Math.min(100, Math.floor(limit))));
+      if (error) throw new HikuStoreError('hiku_store_pending_read');
+      return ((data ?? []) as Row[]).map(toPendingAction);
+    },
+
+    async countUnresolvedActions(userId) {
+      const { count, error } = await client
+        .from('hiku_pending_actions')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('state', 'confirmed')
+        .is('result', null);
+      if (error) throw new HikuStoreError('hiku_store_pending_read');
+      return count ?? 0;
+    },
+
+    async claimPendingToolCall(id) {
+      const { data, error } = await client
+        .from('hiku_tool_calls')
+        .update({ state: 'executing', started_at: iso(), finished_at: null })
+        .eq('id', id)
+        .eq('state', 'pending_confirmation')
+        .select('id');
+      if (error) throw new HikuStoreError('hiku_store_tool_call_claim');
+      return Array.isArray(data) && data.length > 0;
     },
 
     async getOpenPendingAction(conversationId) {
@@ -855,11 +904,12 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
       return Array.isArray(data) && data.length > 0;
     },
 
-    async listConfirmedWithoutResult(conversationId) {
+    async listConfirmedWithoutResult(conversationId, userId) {
       const { data, error } = await client
         .from('hiku_pending_actions')
         .select(PENDING_COLUMNS)
         .eq('conversation_id', conversationId)
+        .eq('user_id', userId)
         .eq('state', 'confirmed')
         .is('result', null)
         .order('decided_at', { ascending: true })

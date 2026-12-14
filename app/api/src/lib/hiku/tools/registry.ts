@@ -34,6 +34,7 @@ import { cleanDeep, hasBadText, PG_CAPS, pgJsonbOctets } from '../pg-limits.js';
 import { redactForHiku } from '../redact.js';
 import { normalizeModelText } from '../text.js';
 import type { HikuGroundingView } from '../guards/grounding.js';
+import { HIKU_CLAIM_KINDS, type HikuClaimKind } from '../guards/claims.js';
 import { isVerifySpec, runVerify, storedVerification, type HikuVerification, type HikuVerifySpec } from '../verify.js';
 
 export type HikuToolClass = 'read' | 'draft' | 'live';
@@ -73,6 +74,12 @@ export interface HikuToolContext {
   callId: string;
   /** The turn's cancel signal. A request already sent to a route is NOT cancelled by it (design 3.8). */
   signal: AbortSignal;
+  /**
+   * Aborted when this call's own timeout passes (confirm-time execution, S4 review M1b); the route
+   * client aborts its request on it. Not the turn's cancel: a request already sent is never cancelled
+   * by the cancel button (design 3.8).
+   */
+  deadline?: AbortSignal;
   /** The numbers this step may state (design 6.3); calc.compute refuses any operand it does not allow. */
   grounding?: HikuGroundingView;
 }
@@ -81,7 +88,7 @@ export interface HikuToolContext {
 export type HikuHandlerResult =
   | { status: 'ok'; raw: unknown; httpStatus?: number }
   | { status: 'failed'; code: string; httpStatus?: number; raw?: unknown }
-  | { status: 'rate_limited'; retryAfterS?: number };
+  | { status: 'rate_limited'; retryAfterS?: number; /** 429 when the route itself answered (the request was sent). */ httpStatus?: number };
 
 /** The model-visible result of a tool: allow-listed fields only (design 2.1). */
 export interface HikuShapedResult {
@@ -133,6 +140,14 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
   materialFields: readonly string[];
   /** The card's fixed action label ("Go live"); never a function of args (F6). */
   confirmLabel: string;
+  /**
+   * What the claims guard ties to this tool (S4 review S1 / S2): a reply may claim these only after a
+   * VERIFIED execution of this tool, and while a card of this tool is unresolved the guard also
+   * catches pronoun-subject and subjectless forms of them.
+   */
+  claimKinds: readonly HikuClaimKind[];
+  /** Where a person checks the outcome ("Live Jobs"), for the unresolved notice (S4 review S4). */
+  checkWhere?: string;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -185,6 +200,10 @@ export class HikuToolRegistry {
           throw new Error(`hiku_tool_live_without_material:${def.name}`);
         }
         if (!fixedLabel(def.confirmLabel)) throw new Error(`hiku_tool_live_without_confirm_label:${def.name}`);
+        if (!Array.isArray(def.claimKinds) || def.claimKinds.length === 0 || !def.claimKinds.every((k) => (HIKU_CLAIM_KINDS as readonly string[]).includes(k))) {
+          throw new Error(`hiku_tool_live_without_claim_kinds:${def.name}`);
+        }
+        if (def.checkWhere !== undefined && !fixedLabel(def.checkWhere)) throw new Error(`hiku_tool_check_where_invalid:${def.name}`);
       }
       if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
@@ -309,6 +328,8 @@ export interface HikuToolCallFinish {
   refusalCode?: string | null;
   httpStatus?: number | null;
   resultSummary?: Record<string, unknown> | null;
+  /** The read-back (design 2.8), written with the final state when given (confirm-time execution). */
+  verification?: Record<string, unknown> | null;
 }
 
 /** The part of the store the registry records through. */

@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { HIKU_VERIFY_TEXT } from '../messages.js';
 import { calcComputeTool } from '../tools/calc.js';
 import { HikuToolRegistry, type HikuToolDefinition } from '../tools/registry.js';
-import { fakeTools, hikuTestConfig, newToolState, reply, setup } from './helpers.js';
+import { fakeTools, hikuTestConfig, MAPPING_ID, newToolState, reply, setup } from './helpers.js';
+import { confirmAction, declineAction } from '../confirm.js';
 import { runVerify, verificationFrom, verificationSentence, storedVerification } from '../verify.js';
 
 const withCalc = (state: Parameters<typeof fakeTools>[0]): HikuToolDefinition[] => [...fakeTools(state), calcComputeTool];
@@ -189,5 +190,58 @@ describe('verify: the pattern itself', () => {
     expect(() => new HikuToolRegistry([{ ...read, verify: { name: '', reads: 1, run: async () => [] } }])).toThrow('hiku_tool_verify_invalid');
     expect(() => new HikuToolRegistry([read, calcComputeTool])).not.toThrow();
     expect(hikuTestConfig().capabilities.reads).toBe(true);
+  });
+});
+
+describe('review S1 / S2: claims after a doubtful execution, per tool, and while a card is unresolved', () => {
+  const ENABLE = { tool: 'test.enable_mapping', args: { mapping_id: MAPPING_ID } };
+  const NOT_DONE = "I haven't done that yet: it needs your confirmation.";
+
+  async function cardIn(t: ReturnType<typeof setup>) {
+    await t.send('put it live');
+    const action = t.store.pendingActions.at(-1);
+    if (!action) throw new Error('no card');
+    return action;
+  }
+
+  it('an executed result whose read-back MISMATCHES unlocks nothing: the claim is replaced and the fixed sentence comes last', async () => {
+    const t = setup({ outcomes: [reply('Card.', { tool_calls: [ENABLE] })] });
+    const action = await cardIn(t);
+    t.toolState.world.handlerMode = 'ok_not_applied';
+    t.driver.push(reply('Done! The job is live now.'), reply('Done! The job is live now.'));
+    const result = await confirmAction(t.actionDeps(), { actionId: action.id, user: t.user, previewHash: action.previewHash });
+    expect(result).toMatchObject({ status: 'executed', verification: { status: 'mismatch' } });
+    if (result.ok) await result.turn;
+    const replies = t.hikuMessages().slice(-2);
+    expect(replies[0].body).toBe(`Done! ${NOT_DONE}`);
+    expect(replies[1]).toMatchObject({ kind: 'notice', body: 'I saved it, but reading it back shows the mapping status is different from what I sent. Nothing else was changed. Open it in Agents to check, or tell me to try again.' });
+  });
+
+  it('a verified execution unlocks only that tool\'s own claim kinds', async () => {
+    const t = setup({ outcomes: [reply('Card.', { tool_calls: [ENABLE] })] });
+    const action = await cardIn(t);
+    t.driver.push(reply('It is now live. I also paused all calls.'), reply('It is now live. I also paused all calls.'));
+    const result = await confirmAction(t.actionDeps(), { actionId: action.id, user: t.user, previewHash: action.previewHash });
+    expect(result).toMatchObject({ status: 'executed', verification: { status: 'verified' } });
+    if (result.ok) await result.turn;
+    expect(t.hikuMessages().at(-1)?.body).toBe(`It is now live. ${NOT_DONE}`);
+  });
+
+  it('while a card is unresolved (declined), pronoun-subject claims are caught across sentences', async () => {
+    const t = setup({ outcomes: [reply('Card.', { tool_calls: [ENABLE] })] });
+    const action = await cardIn(t);
+    t.driver.push(reply('Fine.'));
+    const declined = await declineAction(t.actionDeps(), { actionId: action.id, user: t.user });
+    if (declined.ok) await declined.turn;
+    t.driver.push(reply('Sure thing. It\'s live!'), reply('Sure thing. It\'s live!'));
+    const outcome = await t.send('so is it on?');
+    expect(outcome.errorCode).toBe('claims_replaced');
+    expect(t.hikuMessages().at(-1)?.body).toBe(`Sure thing. ${NOT_DONE}`);
+  });
+
+  it('with no card in the chat, a state read from a tool ("the job is live") is not flagged', async () => {
+    const t = setup({ outcomes: [reply('Reading.', { tool_calls: [{ tool: 'test.read_agents', args: {} }] }), reply("Yes, it's live! The job is live.")] });
+    const outcome = await t.send('is the job live?');
+    expect(outcome.errorCode).toBeNull();
   });
 });

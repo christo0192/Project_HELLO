@@ -53,7 +53,7 @@ function tools() {
   const status = vi.fn(async () => ({
     brain_configured: false, login_state: 'unknown', halted: false, model: 'claude-opus-5-5', effort: 'requested: medium',
     allowance: { utilization: 0.42, resets_at: '2026-12-14T10:00:00.000Z', using_overage: false, stop_at: 0.95 },
-    today: { steps_used: 3, steps_limit: 100, usd_used: 0.05, usd_limit: 5 }, capabilities_on: ['reads'],
+    today: { steps_used: 3, steps_limit: 100, usd_used: 0.05, usd_limit: 5 }, capabilities_on: ['reads'], unresolved_actions: 0,
   }));
   const list = createReadTools({ routes: { call }, status });
   return { list, call, status, registry: new HikuToolRegistry(list) };

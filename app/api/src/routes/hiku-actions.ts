@@ -8,6 +8,10 @@
  *   POST /actions/:id/decline   {}                 the card's owner
  *   POST /admin/clear-halt      { reason }         admin
  *
+ * Confirm answers 200 with status executed | failed | superseded | unknown. `unknown` (code
+ * outcome_unknown, review M1) means the action may or may not have happened: it stays confirmed and
+ * is settled later by read-back only; the answer carries the fixed sentence in `message`.
+ *
  * Access is exactly routes/hiku.ts's: nothing is read for a user Hiku is not visible to (not
  * interviewer or admin, not in HIKU_PILOT_USER_IDS, a shared viewer): the same 404
  * `{ error: { code: 'not_found' } }` as a missing path. Another user's card, an unknown card and a
@@ -36,6 +40,7 @@ import { firstNameFromEmail } from '../lib/hiku/access.js';
 import { confirmAction, declineAction, type HikuActionDeps, type HikuActionUser, type HikuDecisionEvent } from '../lib/hiku/confirm.js';
 import type { HikuTurnSession } from '../lib/hiku/route-client.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
+import { HIKU_GUARD_TEXT } from '../lib/hiku/messages.js';
 import { progressOf } from './hiku.js';
 
 const log = createLogger('hiku');
@@ -111,6 +116,7 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
         progress: conversation ? progressOf(conversation) : null,
         chatKind: conversation?.kind,
         initialResults: input.initialResults,
+        closingNotice: input.closingNotice,
       });
     },
   });
@@ -155,6 +161,8 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
               verification: result.verification ? { status: result.verification.status } : null,
               new_action_id: result.newActionId,
               confirmation_turn_id: result.confirmationTurnId,
+              // S4 review M1: the fixed sentence for an outcome nobody can tell yet (status 'unknown').
+              message: result.status === 'unknown' ? HIKU_GUARD_TEXT.outcomeUnknown : null,
             },
           });
         case 404:
@@ -165,6 +173,8 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
           return fail(res, 410, 'expired', HIKU_ACTION_TEXT.expired);
         case 503:
           return fail(res, 503, 'audit_unavailable', HIKU_ACTION_TEXT.auditUnavailable);
+        case 500:
+          return serverError(res);
       }
     } catch {
       serverError(res);

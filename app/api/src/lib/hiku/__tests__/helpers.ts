@@ -52,7 +52,11 @@ export interface FakeWorld {
   mappingStatus: 'paused' | 'enabled';
   waiting: number;
   jobTitle: string;
-  handlerMode: 'ok' | 'throw' | 'fail' | 'rate_limited' | 'apply_then_throw';
+  handlerMode: 'ok' | 'throw' | 'fail' | 'rate_limited' | 'apply_then_throw' | 'apply_late' | 'apply_then_timeout_code' | 'transport_error' | 'apply_then_5xx' | 'apply_then_429' | 'ok_not_applied';
+  /** For 'apply_late': the handler applies after this many ms (past the tool timeout). */
+  applyDelayMs: number;
+  /** Whether the handler saw its deadline signal aborted (review M1b), per call. */
+  deadlineSeen: boolean[];
   verifyMode: 'read' | 'unavailable' | 'pending';
   /** The route-client session keys (ctx.turnId) the handler / preview / read-back ran under. */
   handlerTurns: string[];
@@ -71,7 +75,7 @@ export function newToolState(): FakeToolState {
     readCalls: 0, draftCalls: 0, liveHandlerCalls: 0, livePreviewCalls: 0, docText: 'A plain job description.', slowGate: null, slowStarted: null, previewGate: null, previewStarted: null,
     draftVerify: [{ name: 'title', outcome: 'ok' }],
     world: {
-      mappingStatus: 'paused', waiting: 0, jobTitle: 'Data Analyst', handlerMode: 'ok', verifyMode: 'read',
+      mappingStatus: 'paused', waiting: 0, jobTitle: 'Data Analyst', handlerMode: 'ok', verifyMode: 'read', applyDelayMs: 0, deadlineSeen: [],
       handlerTurns: [], previewTurns: [], verifyTurns: [], sessionOpen: null, sessionSeen: [], verifyModes: [], enableCalls: 0, verifyCalls: 0,
     },
   };
@@ -203,6 +207,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       label: 'Go live',
       materialFields: ['would_admit'],
       confirmLabel: 'Go live',
+      claimKinds: ['live'],
       preview: async (args: { mapping_id: string }) => {
         state.livePreviewCalls += 1;
         state.previewStarted?.();
@@ -226,6 +231,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       label: 'Pause calls',
       materialFields: ['running'],
       confirmLabel: 'Pause calls',
+      claimKinds: ['pause'],
       preview: async () => {
         state.livePreviewCalls += 1;
         return { preview: { running: true }, material: { running: true } };
@@ -258,6 +264,8 @@ export function enableMappingTool(state: FakeToolState): HikuToolDefinition {
     label: 'Putting the job live',
     materialFields: ['would_admit'],
     confirmLabel: 'Go live',
+    claimKinds: ['live'],
+    checkWhere: 'Live Jobs',
     preview: async (args: { mapping_id: string }, ctx) => {
       state.livePreviewCalls += 1;
       w.previewTurns.push(ctx.turnId);
@@ -275,6 +283,28 @@ export function enableMappingTool(state: FakeToolState): HikuToolDefinition {
         case 'apply_then_throw':
           w.mappingStatus = 'enabled';
           throw new Error('answer lost');
+        case 'apply_late':
+          // The route applies after the caller stopped waiting (review M1: slow handler, short timeout).
+          setTimeout(() => {
+            w.mappingStatus = 'enabled';
+          }, w.applyDelayMs).unref?.();
+          await new Promise((resolve) => setTimeout(resolve, w.applyDelayMs + 50));
+          w.deadlineSeen.push(ctx.deadline?.aborted === true);
+          return { status: 'ok', raw: { id: MAPPING_ID, status: 'enabled' } };
+        case 'apply_then_timeout_code':
+          w.mappingStatus = 'enabled';
+          return { status: 'failed', code: 'timeout' };
+        case 'ok_not_applied':
+          // The route answered ok but nothing changed (a read-back mismatch, review S1).
+          return { status: 'ok', httpStatus: 200, raw: { id: MAPPING_ID, status: 'enabled' } };
+        case 'transport_error':
+          return { status: 'failed', code: 'transport_error' };
+        case 'apply_then_5xx':
+          w.mappingStatus = 'enabled';
+          return { status: 'failed', code: 'unavailable', httpStatus: 503 };
+        case 'apply_then_429':
+          w.mappingStatus = 'enabled';
+          return { status: 'rate_limited', httpStatus: 429 };
         case 'fail':
           return { status: 'failed', code: 'mapping_not_found', httpStatus: 404 };
         case 'rate_limited':
@@ -294,6 +324,7 @@ export function enableMappingTool(state: FakeToolState): HikuToolDefinition {
         if (w.sessionOpen) w.sessionSeen.push(['verify', w.sessionOpen(ctx.turnId)]);
         w.verifyModes.push(mode);
         if (w.verifyMode === 'unavailable') return [{ name: 'the mapping read-back', outcome: 'unavailable' }];
+        // F4: 'pending' only once the change IS applied (checked first: not applied is always 'different').
         if (w.mappingStatus !== 'enabled') return [{ name: 'status', outcome: 'different', field: 'the mapping status' }];
         if (w.verifyMode === 'pending') return [{ name: 'status', outcome: 'ok' }, { name: 'question parts', outcome: 'pending', thing: 'The question parts' }];
         return [{ name: 'status', outcome: 'ok' }];

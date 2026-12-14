@@ -185,7 +185,7 @@ describe('the whole flow through createApp', () => {
     const res = await as(request(b.app).post(`/api/hiku/actions/${card.id}/confirm`), T.admin).send({ preview_hash: card.preview_hash });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
-      data: { action_id: card.id, status: 'executed', code: null, verification: { status: 'verified' }, new_action_id: null, confirmation_turn_id: expect.any(String) },
+      data: { action_id: card.id, status: 'executed', code: null, verification: { status: 'verified' }, new_action_id: null, confirmation_turn_id: expect.any(String), message: null },
     });
     expect(b.state.world.enableCalls).toBe(1);
     const events = await pollToEnd(b.app, id, T.admin, read.last_seq);
@@ -267,7 +267,7 @@ describe('the confirming request\'s token: held for the execution only', () => {
   it.each([
     ['success', 'ok', 'executed'],
     ['a route failure', 'fail', 'failed'],
-    ['a handler that throws', 'throw', 'failed'],
+    ['a handler that throws', 'throw', 'unknown'],
   ] as const)('%s: the route client held the request\'s token under one key, and closed it', async (_name, mode, status) => {
     const b = build({ outcomes: [reply('Card.', [ENABLE]), reply('Here is what happened.')] });
     const { card } = await withCard(b);
@@ -286,6 +286,43 @@ describe('the confirming request\'s token: held for the execution only', () => {
     // Never the turn that proposed the card, and never stored anywhere.
     expect(JSON.stringify(b.mem.pendingActions)).not.toContain(T.admin);
     expect(JSON.stringify(b.mem.toolCalls)).not.toContain(T.admin);
+  });
+});
+
+describe('review M1 / S4 at the route: an outcome nobody can tell', () => {
+  it('confirm answers status unknown with the fixed sentence; the card reads unknown; health counts it', async () => {
+    const b = build({ outcomes: [reply('Card.', [ENABLE]), reply('Not sure yet.')] });
+    const { id, read, card } = await withCard(b);
+    b.state.world.handlerMode = 'transport_error';
+    const res = await as(request(b.app).post(`/api/hiku/actions/${card.id}/confirm`), T.admin).send({ preview_hash: card.preview_hash });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ status: 'unknown', code: 'outcome_unknown', message: "I couldn't tell yet whether that went through. I'll check before doing anything else." });
+    await pollToEnd(b.app, id, T.admin, read.last_seq);
+    // Older than a handler may run: the card shows 'unknown' to the web.
+    b.mem.pendingActions[0].decidedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const after = await as(request(b.app).get(`/api/hiku/conversations/${id}`), T.admin);
+    expect(after.body.messages.find((m: { kind: string }) => m.kind === 'card').card.state).toBe('unknown');
+    const health = await as(request(b.app).get('/api/hiku/health'), T.admin);
+    expect(health.body.unresolved_actions).toBe(1);
+  });
+
+  it('the implicit decline of a new message is audited (its failure never blocks the message: lib test F5)', async () => {
+    const b = build({ outcomes: [reply('Card.', [ENABLE]), reply('Set aside.')] });
+    const { id } = await withCard(b);
+    const post = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'never mind' });
+    expect(post.status).toBe(202);
+    expect(b.mem.pendingActions[0]).toMatchObject({ state: 'declined', decidedBy: 'new_message' });
+    expect(hikuAudits().map((x) => x.metadata)).toContainEqual({ resource: 'hiku_action', action_id: b.mem.pendingActions[0].id, tool: 'test.enable_mapping', decision: 'declined', decided_by: 'new_message' });
+  });
+
+  it('another user\'s card never shows in a chat read (scoped by chat and owner)', async () => {
+    const b = build({ outcomes: [reply('Card.', [ENABLE])] });
+    const { id, card } = await withCard(b);
+    b.mem.pendingActions[0].userId = INT_ID;
+    const read = await as(request(b.app).get(`/api/hiku/conversations/${id}`), T.admin);
+    expect(read.body.pending_action).toBeNull();
+    expect(read.body.messages.find((m: { kind: string }) => m.kind === 'card').card).not.toHaveProperty('state');
+    expect(card.id).toBe(b.mem.pendingActions[0].id);
   });
 });
 

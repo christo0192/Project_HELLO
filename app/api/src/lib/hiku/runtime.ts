@@ -126,6 +126,8 @@ export interface HikuRuntimeHandle {
     chatKind?: string;
     /** A confirmation turn's first input (S4): the synthetic result of the decision. */
     initialResults?: readonly HikuRenderedToolResult[];
+    /** A server sentence posted as the turn's last message (S4 review S1). */
+    closingNotice?: string | null;
   }): Promise<void>;
   /** Run one sweep now (the scheduler's tick; also used by tests). */
   sweepOnce(): Promise<boolean>;
@@ -237,6 +239,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     timing: options.engineTiming,
     log: (event, fields) => {
       if (event === 'engine_error' || event === 'lease_lost' || event === 'halted') log(`hiku_${event}`, { code: fields.code });
+      // S4 review S4: a confirmed action whose outcome a read-back still cannot tell, with its age.
+      if (event === 'reconcile_unresolved') log('hiku_reconcile_unresolved', { code: `${fields.code ?? 'tool'} age_ms=${Math.round(fields.age_ms ?? 0)}` });
     },
   });
 
@@ -294,7 +298,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     async startTurn(input) {
       routes.openTurn(input.turnId, input.session);
       try {
-        await engine.runTurn({ turnId: input.turnId, user: input.user, progress: input.progress, chatKind: input.chatKind, initialResults: input.initialResults });
+        await engine.runTurn({ turnId: input.turnId, user: input.user, progress: input.progress, chatKind: input.chatKind, initialResults: input.initialResults, closingNotice: input.closingNotice });
       } catch {
         log('hiku_turn_runner_rejected');
         await closeAfterRejection(input.turnId, input.conversationId);

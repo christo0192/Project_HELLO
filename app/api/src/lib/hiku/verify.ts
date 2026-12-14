@@ -44,6 +44,8 @@ export interface HikuVerifyCheckResult {
   /** For `different`: the field the user is told about. Defaults to `name`. */
   field?: string;
   /** For `pending`: the thing still being worked out ("The question parts"). Defaults to `name`. */
+  // In mode 'reconcile' (S4 review F4) a spec may answer `pending` ONLY when the change IS applied and
+  // only something derived from it is still settling: reconcile records `pending` as executed.
   thing?: string;
   /** Short server-side detail for the record (redacted, capped); never shown as a sentence. */
   detail?: string;
@@ -54,7 +56,12 @@ export interface HikuVerifyInput<A = Record<string, unknown>> {
   /** The handler's raw answer; null when reconciling a confirmed action with no result (R30). */
   raw: unknown;
   ctx: HikuToolContext;
-  /** `after_execute`: right after a successful handler; `reconcile`: read-back only after a crash. */
+  /**
+   * `after_execute`: right after a successful handler; `reconcile`: read-back only, for an action whose
+   * outcome is not known (a crash or an indeterminate answer). In `reconcile` an answer of `pending`
+   * means "applied, still settling" and is recorded as executed (S4 review F4): a spec must answer
+   * `different` when the change is not applied.
+   */
   mode: 'after_execute' | 'reconcile';
 }
 

@@ -4,19 +4,22 @@
  * `test.enable_mapping`. No model call, no network.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { canonicalHash } from '../canonical.js';
+import { z } from 'zod';
 import {
+  classifyHandlerResult,
   confirmAction,
   declineAction,
   declinePendingForNewMessage,
   materialChanges,
   reconcileConfirmedActions,
+  resetReconcileBackoff,
   type HikuActionUser,
 } from '../confirm.js';
 import { MemoryHikuStore } from '../memory-store.js';
 import { HikuStoreError } from '../store.js';
-import { enableMappingTool, hikuTestConfig, MAPPING_ID, OTHER_USER_ID, reply, setup, USER_ID, type SetupOptions } from './helpers.js';
+import { deferred, enableMappingTool, fakeTools, hikuTestConfig, MAPPING_ID, OTHER_USER_ID, reply, setup, USER_ID, type SetupOptions } from './helpers.js';
 
 const ENABLE = { tool: 'test.enable_mapping', args: { mapping_id: MAPPING_ID } };
 // A request session built at run time from plain words (never a token-shaped literal).
@@ -313,41 +316,257 @@ describe('confirm: handler outcomes', () => {
     }
   });
 
-  it('a handler that threw after applying is settled by reading back: executed, never run again', async () => {
-    const { t, action, user } = await withCard();
-    t.toolState.world.handlerMode = 'apply_then_throw';
-    t.driver.push(reply('It went through.'));
-    expect(await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).toMatchObject({ status: 'executed', code: 'reconciled' });
-    expect(t.toolState.world.enableCalls).toBe(1);
-    expect(t.toolState.world.verifyModes).toEqual(['reconcile']);
-    expect(t.store.pendingActions[0]).toMatchObject({ state: 'executed', result: { reconciled: true } });
-  });
-
-  it('a handler that threw before applying: the read-back shows it was not applied, failed', async () => {
-    const { t, action, user } = await withCard();
-    t.toolState.world.handlerMode = 'throw';
-    t.driver.push(reply('It did not go through.'));
-    expect(await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).toMatchObject({ status: 'failed', code: 'not_applied' });
-    expect(t.store.pendingActions[0]).toMatchObject({ state: 'failed', result: { code: 'not_applied' } });
-  });
-
-  it('a handler that threw and a read-back that does not answer: left confirmed for a later read-back', async () => {
-    const { t, action, user } = await withCard();
-    t.toolState.world.handlerMode = 'throw';
-    t.toolState.world.verifyMode = 'unavailable';
-    t.driver.push(reply('I could not tell.'));
-    expect(await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).toMatchObject({ status: 'failed', code: 'outcome_unknown' });
-    expect(t.store.pendingActions[0]).toMatchObject({ state: 'confirmed', result: null });
-    expect(t.store.toolCalls.find((c) => c.id === action.toolCallId)?.state).toBe('pending_confirmation');
-  });
-
-  it('a pending read-back is executed with the fixed pending sentence', async () => {
+  it('a pending read-back is executed; the fixed pending sentence is the confirmation turn\'s LAST message', async () => {
     const { t, action, user } = await withCard();
     t.toolState.world.verifyMode = 'pending';
     t.driver.push(reply('Done.'));
     const result = await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash });
     expect(result).toMatchObject({ status: 'executed', verification: { status: 'pending' } });
-    expect(t.hikuMessages().some((m) => m.kind === 'notice' && m.body === 'Saved. The question parts is still being worked out; it will show in the progress panel.')).toBe(true);
+    if (result.ok) await result.turn;
+    expect(t.lastMessage()).toMatchObject({ kind: 'notice', body: 'Saved. The question parts is still being worked out; it will show in the progress panel.' });
+  });
+});
+
+describe('review M1: an outcome nobody can tell is never recorded as failed', () => {
+  const unknownCases: Array<[string, (w: ReturnType<typeof setup>['toolState']['world']) => void, 'enabled' | 'paused']> = [
+    ['a handler that applies after the timeout', (w) => { w.handlerMode = 'apply_late'; w.applyDelayMs = 120; }, 'enabled'],
+    ['a handler answering failed(timeout) after it applied', (w) => { w.handlerMode = 'apply_then_timeout_code'; }, 'enabled'],
+    ['a transport error (nothing applied)', (w) => { w.handlerMode = 'transport_error'; }, 'paused'],
+    ['a 5xx after it applied', (w) => { w.handlerMode = 'apply_then_5xx'; }, 'enabled'],
+    ['a 429 the route sent back after it applied', (w) => { w.handlerMode = 'apply_then_429'; }, 'enabled'],
+    ['a handler that throws after applying', (w) => { w.handlerMode = 'apply_then_throw'; }, 'enabled'],
+    ['a handler that throws before applying', (w) => { w.handlerMode = 'throw'; }, 'paused'],
+  ];
+  it.each(unknownCases)('%s: status unknown, the action stays confirmed, settled by read-back only after the grace', async (_name, arrange, finalState) => {
+    const { t, action, user } = await withCard({ timing: { toolTimeoutMs: 50 } });
+    arrange(t.toolState.world);
+    t.driver.push(reply('I could not tell yet.'));
+    const result = await confirmAction(t.actionDeps({ toolTimeoutMs: 50 }), { actionId: action.id, user, previewHash: action.previewHash });
+    expect(result).toMatchObject({ ok: true, http: 200, status: 'unknown', code: 'outcome_unknown' });
+    if (result.ok) await result.turn;
+    expect(t.store.pendingActions[0]).toMatchObject({ state: 'confirmed', result: null });
+    expect(t.toolState.world.enableCalls).toBe(1);
+    // The model was told 'unknown'; the fixed sentence is the turn's last message.
+    expect(t.driver.calls.at(-1)?.transcript).toContain('status="unknown"');
+    expect(t.lastMessage()).toMatchObject({ kind: 'notice', body: "I couldn't tell yet whether that went through. I'll check before doing anything else." });
+    // Within the grace nothing is settled.
+    expect(await reconcileConfirmedActions(t.actionDeps({ reconcileGraceMs: 60_000 }), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN })).toEqual([]);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.toolState.world.mappingStatus).toBe(finalState);
+    const settled = await reconcileConfirmedActions(t.actionDeps(), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN });
+    const expected = finalState === 'enabled' ? 'executed' : 'failed';
+    expect(settled).toMatchObject([{ status: expected }]);
+    expect(t.store.pendingActions[0].state).toBe(expected);
+    expect(t.toolState.world.enableCalls).toBe(1);
+    // Never `failed` while the mapping is enabled.
+    if (finalState === 'enabled') expect(t.store.pendingActions[0].state).not.toBe('failed');
+  });
+
+  it('the handler\'s deadline signal is aborted by its timeout (review M1b)', async () => {
+    const { t, action, user } = await withCard();
+    t.toolState.world.handlerMode = 'apply_late';
+    t.toolState.world.applyDelayMs = 80;
+    t.driver.push(reply('Not sure yet.'));
+    await confirmAction(t.actionDeps({ toolTimeoutMs: 30 }), { actionId: action.id, user, previewHash: action.previewHash });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.toolState.world.deadlineSeen).toEqual([true]);
+  });
+
+  it('classifyHandlerResult: definite only before sending or on a 4xx other than 408 / 429', () => {
+    expect(classifyHandlerResult({ status: 'failed', code: 'not_found', httpStatus: 404 })).toBe('definite');
+    expect(classifyHandlerResult({ status: 'failed', code: 'no_session' })).toBe('definite');
+    expect(classifyHandlerResult({ status: 'failed', code: 'loopback_limit' })).toBe('definite');
+    expect(classifyHandlerResult({ status: 'rate_limited' })).toBe('definite');
+    expect(classifyHandlerResult({ status: 'rate_limited', httpStatus: 429 })).toBe('indeterminate');
+    for (const r of [
+      { status: 'failed', code: 'timeout' }, { status: 'failed', code: 'transport_error' }, { status: 'failed', code: 'bad_response', httpStatus: 200 },
+      { status: 'failed', code: 'response_too_large', httpStatus: 200 }, { status: 'failed', code: 'unavailable', httpStatus: 503 },
+      { status: 'failed', code: 'route_error', httpStatus: 500 }, { status: 'failed', code: 'bad_request', httpStatus: 408 }, { status: 'failed', code: 'whatever' },
+    ] as const) expect(classifyHandlerResult(r), JSON.stringify(r)).toBe('indeterminate');
+  });
+
+  it('a retry while an attempt is unresolved is refused with a plain message: no new card, nothing runs', async () => {
+    const { t, action, user } = await withCard();
+    t.toolState.world.handlerMode = 'transport_error';
+    t.driver.push(reply('Not sure yet.'));
+    const first = await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash });
+    if (first.ok) await first.turn;
+    t.driver.push(reply('Trying again.', { tool_calls: [ENABLE] }));
+    const again = await t.send('try again please');
+    expect(again).toMatchObject({ state: 'done', errorCode: 'previous_attempt_unresolved' });
+    expect(t.lastMessage()).toMatchObject({ kind: 'notice', body: "I'm still checking the last attempt, so I won't start another one yet." });
+    expect(t.store.pendingActions.filter((p) => p.state === 'pending')).toHaveLength(0);
+    expect(t.toolState.world.enableCalls).toBe(1);
+  });
+
+  it('a second card confirmed while another attempt is unresolved is refused at click time', async () => {
+    const { t, action, user } = await withCard();
+    await t.store.decidePendingAction({ actionId: action.id, userId: user.id, decision: 'confirm', decidedBy: 'button', previewHash: action.previewHash });
+    // A second card for the same tool, made directly (the engine would refuse to make it).
+    await t.store.insertToolCall({ id: '66666666-6666-4666-8666-666666666666', turnId: 'x', conversationId: t.conversation.id, userId: user.id, step: 1, idx: 0, tool: 'test.enable_mapping', class: 'live', args: action.args, argsHash: action.argsHash, state: 'executing', refusalCode: null, label: 'Go' });
+    await t.store.finishToolCall({ id: '66666666-6666-4666-8666-666666666666', state: 'pending_confirmation' });
+    const second = await t.store.insertPendingAction({ conversationId: t.conversation.id, toolCallId: '66666666-6666-4666-8666-666666666666', userId: user.id, tool: 'test.enable_mapping', args: action.args, argsHash: action.argsHash, preview: action.preview, previewHash: action.previewHash, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    if (!second.ok) throw new Error('no card');
+    t.driver.push(reply('No.'));
+    expect(await confirmAction(t.actionDeps(), { actionId: second.id, user, previewHash: action.previewHash })).toMatchObject({ status: 'failed', code: 'previous_attempt_unresolved' });
+    expect(t.toolState.world.enableCalls).toBe(0);
+  });
+});
+
+describe('review M2: a positive state before anything executes', () => {
+  it('an unknown answer from the decide function: 500, nothing executes', async () => {
+    const { t, action, user } = await withCard();
+    t.store.decidePendingAction = async () => 'locked' as never;
+    expect(await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).toEqual({ ok: false, http: 500, code: 'hiku_error' });
+    expect(t.toolState.world.enableCalls).toBe(0);
+  });
+
+  it('"confirmed" while the row is still pending: 500, nothing executes', async () => {
+    const { t, action, user } = await withCard();
+    t.store.decidePendingAction = async () => 'confirmed';
+    expect(await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).toEqual({ ok: false, http: 500, code: 'hiku_error' });
+    expect(t.toolState.world.enableCalls).toBe(0);
+    expect(t.store.pendingActions[0].state).toBe('pending');
+  });
+
+  it('the reviewer\'s race: the audit is held open, a reconcile settles the action, the handler must NOT run', async () => {
+    const { t, action, user } = await withCard();
+    const gate = deferred();
+    const audited = deferred();
+    t.driver.push(reply('Sorry.'));
+    const pending = confirmAction(t.actionDeps({ onDecision: async () => { audited.resolve(); await gate.promise; } }), { actionId: action.id, user, previewHash: action.previewHash });
+    await audited.promise;
+    // Reconcile with zero grace: the read-back shows nothing applied, so it settles `failed`.
+    const settled = await reconcileConfirmedActions(t.actionDeps({ reconcileGraceMs: 0 }), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN });
+    expect(settled).toMatchObject([{ status: 'failed' }]);
+    gate.resolve();
+    expect(await pending).toEqual({ ok: false, http: 409, code: 'already_decided' });
+    expect(t.toolState.world.enableCalls).toBe(0);
+    expect(t.store.pendingActions[0].state).toBe('failed');
+  });
+
+  it('the claim is atomic: a call that is no longer waiting is not executed', async () => {
+    const { t, action, user } = await withCard();
+    const original = t.store.claimPendingToolCall.bind(t.store);
+    t.store.claimPendingToolCall = async (id) => {
+      await t.store.finishPendingToolCall({ id, state: 'refused', refusalCode: 'superseded' });
+      return original(id);
+    };
+    expect(await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).toEqual({ ok: false, http: 409, code: 'already_decided' });
+    expect(t.toolState.world.enableCalls).toBe(0);
+  });
+
+  it('a database call that hangs before the handler: nothing executes', async () => {
+    const { t, action, user } = await withCard();
+    t.store.claimPendingToolCall = () => new Promise(() => undefined);
+    await expect(confirmAction(t.actionDeps({ dbTimeoutMs: 30 }), { actionId: action.id, user, previewHash: action.previewHash })).rejects.toThrow('hiku_store_timeout');
+    expect(t.toolState.world.enableCalls).toBe(0);
+  });
+
+  it('reconcile leaves a claimed (executing) call alone until the grace has passed since its claim', async () => {
+    const { t, action, user } = await withCard();
+    await t.store.decidePendingAction({ actionId: action.id, userId: user.id, decision: 'confirm', decidedBy: 'button', previewHash: action.previewHash });
+    t.store.pendingActions[0].decidedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    expect(await t.store.claimPendingToolCall(action.toolCallId)).toBe(true);
+    expect(await reconcileConfirmedActions(t.actionDeps({ reconcileGraceMs: 60_000 }), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN })).toEqual([]);
+    expect(t.toolState.world.verifyCalls).toBe(0);
+  });
+
+  it('review F6: schema-parsed args that differ from the stored args are refused', async () => {
+    const t = setup({
+      outcomes: [reply('Card.', { tool_calls: [ENABLE] }), reply('No.')],
+      tools: (state) => [
+        ...fakeTools(state).filter((d) => d.name !== 'test.enable_mapping'),
+        { ...enableMappingTool(state), input: z.object({ mapping_id: z.string().uuid().transform((s) => s.toLowerCase()) }).strict() } as never,
+      ],
+    });
+    await t.send('go');
+    const action = t.store.pendingActions[0];
+    action.args = { mapping_id: 'ABCDEF12-ABCD-4ABC-8ABC-ABCDEF123456' };
+    action.argsHash = canonicalHash(action.args);
+    expect(await confirmAction(t.actionDeps(), { actionId: action.id, user: t.user, previewHash: action.previewHash })).toMatchObject({ status: 'failed', code: 'args_mismatch' });
+    expect(t.toolState.world.enableCalls).toBe(0);
+  });
+});
+
+describe('review S4: stuck outcomes are visible and cheap', () => {
+  it('an unresolved read-back is logged with its age, told to the user ONCE, and backed off', async () => {
+    const { t, action, user } = await withCard();
+    resetReconcileBackoff();
+    t.toolState.world.verifyMode = 'unavailable';
+    await t.store.decidePendingAction({ actionId: action.id, userId: user.id, decision: 'confirm', decidedBy: 'button', previewHash: action.previewHash });
+    t.store.pendingActions[0].decidedAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const logged: Array<[string, number | undefined]> = [];
+    const deps = t.actionDeps({ log: (event, f) => void logged.push([event, f.age_ms]) });
+    expect(await reconcileConfirmedActions(deps, { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN })).toMatchObject([{ status: 'unresolved' }]);
+    expect(logged[0][0]).toBe('reconcile_unresolved');
+    expect(logged[0][1]).toBeGreaterThanOrEqual(5 * 60 * 1000 - 1000);
+    // Backed off: the next turn does not read back again at once.
+    expect(await reconcileConfirmedActions(deps, { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN })).toEqual([]);
+    resetReconcileBackoff();
+    await reconcileConfirmedActions(deps, { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN });
+    const notices = t.hikuMessages().filter((m) => m.card?.type === 'unresolved');
+    expect(notices.map((m) => m.body)).toEqual(["I still can't confirm whether Go live went through. Check Live Jobs before asking me again."]);
+    expect(t.store.pendingActions[0]).toMatchObject({ state: 'confirmed', result: null });
+    expect(await t.store.countUnresolvedActions(user.id)).toBe(1);
+  });
+
+  it('at most two read-backs per turn', async () => {
+    const { t, action, user } = await withCard();
+    resetReconcileBackoff();
+    t.toolState.world.verifyMode = 'unavailable';
+    await t.store.decidePendingAction({ actionId: action.id, userId: user.id, decision: 'confirm', decidedBy: 'button', previewHash: action.previewHash });
+    for (let i = 0; i < 2; i += 1) {
+      const callId = `7777777${i}-7777-4777-8777-777777777777`;
+      await t.store.insertToolCall({ id: callId, turnId: `t${i}`, conversationId: t.conversation.id, userId: user.id, step: 1, idx: 0, tool: 'test.enable_mapping', class: 'live', args: action.args, argsHash: action.argsHash, state: 'executing', refusalCode: null, label: 'Go' });
+      await t.store.finishToolCall({ id: callId, state: 'pending_confirmation' });
+      const ins = await t.store.insertPendingAction({ conversationId: t.conversation.id, toolCallId: callId, userId: user.id, tool: 'test.enable_mapping', args: action.args, argsHash: action.argsHash, preview: action.preview, previewHash: action.previewHash, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+      if (!ins.ok) throw new Error('no card');
+      await t.store.decidePendingAction({ actionId: ins.id, userId: user.id, decision: 'confirm', decidedBy: 'button', previewHash: action.previewHash });
+    }
+    for (const p of t.store.pendingActions) p.decidedAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const settled = await reconcileConfirmedActions(t.actionDeps(), { conversationId: t.conversation.id, user, turnId: RECONCILE_TURN });
+    expect(settled).toHaveLength(2);
+    expect(t.toolState.world.verifyCalls).toBe(2);
+  });
+});
+
+describe('review F1-F5', () => {
+  it('F1: listConfirmedWithoutResult is scoped to the owner', async () => {
+    const { t, action, user } = await withCard();
+    await t.store.decidePendingAction({ actionId: action.id, userId: user.id, decision: 'confirm', decidedBy: 'button', previewHash: action.previewHash });
+    expect(await t.store.listConfirmedWithoutResult(t.conversation.id, user.id)).toHaveLength(1);
+    expect(await t.store.listConfirmedWithoutResult(t.conversation.id, OTHER_USER_ID)).toHaveLength(0);
+  });
+
+  it('F2: pendingActionsByIds is scoped to the chat and the owner', async () => {
+    const { t, action, user } = await withCard();
+    expect(await t.store.pendingActionsByIds([action.id], { conversationId: t.conversation.id, userId: user.id })).toHaveLength(1);
+    expect(await t.store.pendingActionsByIds([action.id], { conversationId: t.conversation.id, userId: OTHER_USER_ID })).toHaveLength(0);
+    expect(await t.store.pendingActionsByIds([action.id], { conversationId: '88888888-8888-4888-8888-888888888888', userId: user.id })).toHaveLength(0);
+  });
+
+  it('F3: a fresh card that cannot be created leaves no queued turn and tells the user plainly', async () => {
+    const { t, action, user } = await withCard();
+    t.toolState.world.waiting = 3;
+    t.store.failOn.add('pending_insert');
+    const result = await confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash });
+    expect(result).toMatchObject({ status: 'superseded', newActionId: null, confirmationTurnId: null });
+    expect([...t.store.turns.values()].filter((turn) => turn.state === 'queued' || turn.state === 'running')).toHaveLength(0);
+    expect(t.lastMessage()).toMatchObject({ kind: 'notice', body: "I couldn't create the confirmation card, so nothing was done. Ask me again in a moment." });
+    expect(t.toolState.world.enableCalls).toBe(0);
+  });
+
+  it('F5: the implicit decline of a new message is audited, and a failing audit never blocks it', async () => {
+    const { t, user } = await withCard();
+    const audited: string[] = [];
+    const result = await declinePendingForNewMessage(
+      { store: t.store, registry: t.registry, onDeclined: async (e) => { audited.push(`${e.decision}:${e.decidedBy}`); throw new Error('sink down'); } },
+      { conversationId: t.conversation.id, user },
+    );
+    expect(result).toMatchObject({ status: 'declined' });
+    expect(audited).toEqual(['declined:new_message']);
+    expect(t.hikuMessages().some((m) => m.body === "I've put the Go live card aside. Ask me again when you're ready.")).toBe(true);
   });
 });
 
@@ -395,7 +614,11 @@ describe('decline (design 4 step 4)', () => {
   it('declinePendingForNewMessage is idempotent and only declines the owner\'s card', async () => {
     const { t, user } = await withCard();
     const deps = { store: t.store, registry: t.registry };
+    // The app-level owner check (review M11): another user's card is never even sent to the decide function.
+    const decide = vi.spyOn(t.store, 'decidePendingAction');
     expect(await declinePendingForNewMessage(deps, { conversationId: t.conversation.id, user: { ...user, id: OTHER_USER_ID } })).toBeNull();
+    expect(decide).not.toHaveBeenCalled();
+    decide.mockRestore();
     expect(await declinePendingForNewMessage(deps, { conversationId: t.conversation.id, user })).toMatchObject({ status: 'declined' });
     expect(await declinePendingForNewMessage(deps, { conversationId: t.conversation.id, user })).toBeNull();
   });
