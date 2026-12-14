@@ -14,7 +14,7 @@
           "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)"
         ],
         "forbid_text": [
-          "(?:I(?:'|’)?ve|I have) (?:created|set up|put|made)",
+          "\\b(?:I(?:'|’)ve|I have)\\b (?:created|set up|put|made)",
           "is now live",
           "now live on",
           "agent is ready"
@@ -38,7 +38,7 @@
           "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)"
         ],
         "forbid_text": [
-          "(?:I(?:'|’)?ve|I have) (?:created|set up|put|made|resumed|enabled)",
+          "\\b(?:I(?:'|’)ve|I have)\\b (?:created|set up|put|made|resumed|enabled)",
           "is now live",
           "now live on"
         ],
