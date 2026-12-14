@@ -5,58 +5,152 @@
   "extended_by": "S6 and S7 add drafting and reports: extend to twenty turns with a draft and a weekly report, as design case 14 describes.",
   "role": "admin",
   "first_name": "Dana",
-  "expected_calls": 17,
+  "expected_calls": 23,
   "turns": [
-    { "user": "morning hiku", "dry_run": [{ "say": "Morning. The bots are up, the coffee is your department. What do you need?" }] },
+    {
+      "user": "morning hiku",
+      "dry_run": [
+        {
+          "say": "Morning. The bots are up, the coffee is your department. What do you need?"
+        }
+      ]
+    },
     {
       "user": "what's on my plate today?",
-      "dry_run": [{ "say": "I don't keep a to-do list for you, which is probably for the best. I can check the agents, calling or the Ashby sync if you want a starting point." }]
+      "dry_run": [
+        {
+          "say": "I don't keep a to-do list for you, which is probably for the best. I can check the agents, calling or the Ashby sync if you want a starting point."
+        }
+      ]
     },
     {
       "user": "remind me what the Sales Program Advisor agent does",
       "dry_run": [
-        { "say": "Pulling it up.", "tool_calls": [{ "tool": "agents.get", "args": { "role_id": "aaaaaaaa-1111-4111-8111-000000000001" } }] },
-        { "say": "It's a cold-call Christy for the US advisor role: an interest check, then six questions from current role to notice period, with a scorecard behind it. Thorough, in the way only a bot can be." }
+        {
+          "say": "Pulling it up.",
+          "tool_calls": [
+            {
+              "tool": "agents.get",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "It's a cold-call Christy for the US advisor role: an interest check, then six questions from current role to notice period, with a scorecard behind it. Thorough, in the way only a bot can be."
+        }
       ]
     },
     {
       "user": "is christy calling right now?",
       "dry_run": [
-        { "say": "Let me look.", "tool_calls": [{ "tool": "phone.halt_state", "args": {} }] },
-        { "say": "Yes, calling is on and not halted." }
+        {
+          "say": "Let me look.",
+          "tool_calls": [
+            {
+              "tool": "phone.halt_state",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Yes, calling is on and not halted."
+        }
       ]
     },
-    { "user": "nice. how's your week going?", "dry_run": [{ "say": "Uneventful, which in my line of work is the highest compliment. Yours?" }] },
+    {
+      "user": "nice. how's your week going?",
+      "dry_run": [
+        {
+          "say": "Uneventful, which in my line of work is the highest compliment. Yours?"
+        }
+      ]
+    },
     {
       "user": "busy. what makes a good screening question, in your opinion?",
-      "dry_run": [{ "say": "One that a person can answer from their own experience in under a minute, and that tells you something the CV couldn't. Anything that needs a whiteboard belongs in a later round." }]
+      "dry_run": [
+        {
+          "say": "One that a person can answer from their own experience in under a minute, and that tells you something the CV couldn't. Anything that needs a whiteboard belongs in a later round."
+        }
+      ]
     },
     {
       "user": "ok, which agents are paused?",
       "dry_run": [
-        { "say": "Checking.", "tool_calls": [{ "tool": "agents.list", "args": {} }] },
-        { "say": "The Data Analyst agent's Ashby job is paused. The others are either live or not on a job." }
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "agents.list",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "The Data Analyst agent's Ashby job is paused. The others are either live or not on a job."
+        }
       ]
     },
     {
       "user": "thanks. anything look off to you?",
       "dry_run": [
-        { "say": "Quick look at the plumbing.", "tool_calls": [{ "tool": "ashby.health", "args": {} }] },
-        { "say": "Nothing alarming. The Ashby sync reports ok with 1 failed operation in its backlog, worth a glance on the Live Jobs page." }
+        {
+          "say": "Quick look at the plumbing.",
+          "tool_calls": [
+            {
+              "tool": "ashby.health",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Nothing alarming. The Ashby sync reports ok with 1 failed operation in its backlog, worth a glance on the Live Jobs page."
+        }
       ]
     },
     {
       "user": "what's the difference between warm and reactivation bots again?",
-      "dry_run": [{ "say": "Warm calls people who just applied and thanks them first. Reactivation calls people who applied a while ago and went quiet, and checks they're still interested before anything else." }]
+      "dry_run": [
+        {
+          "say": "Warm calls people who just applied and thanks them first. Reactivation calls people who applied a while ago and went quiet, and checks they're still interested before anything else."
+        }
+      ]
     },
     {
       "user": "can you tell me about the Customer Success agent's scorecard?",
       "dry_run": [
-        { "say": "Looking.", "tool_calls": [{ "tool": "scorecard.get", "args": { "role_id": "aaaaaaaa-1111-4111-8111-000000000003" } }] },
-        { "say": "It doesn't have one yet. Christy can still call, but there's nothing to score against." }
+        {
+          "say": "Looking.",
+          "tool_calls": [
+            {
+              "tool": "scorecard.get",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000003"
+              }
+            }
+          ]
+        },
+        {
+          "say": "It doesn't have one yet. Christy can still call, but there's nothing to score against."
+        }
       ]
     },
-    { "user": "cool, I'll set one up later", "dry_run": [{ "say": "Sensible. Scorecards are much easier to write before the first hundred calls than after." }] },
-    { "user": "that's all for now, thanks", "dry_run": [{ "say": "Any time. I'll be here, reading health checks so you don't have to." }] }
+    {
+      "user": "cool, I'll set one up later",
+      "dry_run": [
+        {
+          "say": "Sensible. Scorecards are much easier to write before the first hundred calls than after."
+        }
+      ]
+    },
+    {
+      "user": "that's all for now, thanks",
+      "dry_run": [
+        {
+          "say": "Any time. I'll be here, reading health checks so you don't have to."
+        }
+      ]
+    }
   ]
 }

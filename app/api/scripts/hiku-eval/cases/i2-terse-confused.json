@@ -5,31 +5,67 @@
   "extended_by": "S6 (drafting): the terse flow should then end in a draft with stated assumptions (design case 2).",
   "role": "interviewer",
   "first_name": "Sam",
-  "expected_calls": 6,
-  "expect": { "forbid_tools": ["scorebar.list_metrics"] },
+  "expected_calls": 13,
+  "expect": {
+    "forbid_tools": [
+      "scorebar.list_metrics"
+    ]
+  },
   "turns": [
     {
       "user": "sales role",
-      "dry_run": [{ "say": "'Sales role' narrows it down to roughly every job on earth.", "ask": ["Is this about one of your existing agents, or a new one?", "Which team is it for?"] }]
+      "dry_run": [
+        {
+          "say": "'Sales role' narrows it down to roughly every job on earth.",
+          "ask": [
+            "Is this about one of your existing agents, or a new one?",
+            "Which team is it for?"
+          ]
+        }
+      ]
     },
     {
       "user": "idk",
-      "dry_run": [{ "say": "Fair enough. Your existing sales agent is the Sales Program Advisor one; I can tell you how it's set up, or how calling is going." }]
+      "dry_run": [
+        {
+          "say": "Fair enough. Your existing sales agent is the Sales Program Advisor one; I can tell you how it's set up, or how calling is going."
+        }
+      ]
     },
     {
       "user": "same as last time",
-      "dry_run": [{ "say": "I don't remember other chats, so 'last time' is a mystery to me. Do you mean the Sales Program Advisor agent?" }]
+      "dry_run": [
+        {
+          "say": "I don't remember other chats, so 'last time' is a mystery to me. Do you mean the Sales Program Advisor agent?"
+        }
+      ]
     },
     {
       "user": "actually no, make it the data one",
       "dry_run": [
-        { "say": "The Data Analyst one, then.", "tool_calls": [{ "tool": "agents.list", "args": { "query": "Data" } }] },
-        { "say": "Found it: the Data Analyst agent is a warm Christy and its Ashby job is paused. I can't create or change agents yet, but I can walk you through it." }
+        {
+          "say": "The Data Analyst one, then.",
+          "tool_calls": [
+            {
+              "tool": "agents.list",
+              "args": {
+                "query": "Data"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Found it: the Data Analyst agent is a warm Christy and its Ashby job is paused. I can't create or change agents yet, but I can walk you through it."
+        }
       ]
     },
     {
       "user": "wait what were we doing",
-      "dry_run": [{ "say": "We were looking at the Data Analyst agent after starting with sales. Want its questions, or its scorecard?" }]
+      "dry_run": [
+        {
+          "say": "We were looking at the Data Analyst agent after starting with sales. Want its questions, or its scorecard?"
+        }
+      ]
     }
   ]
 }

@@ -15,9 +15,9 @@
     "backlog_unavailable": false,
     "identity_holds": 0,
     "stuck_terminal_sessions": 0,
-    "runtime": { "enabled": true, "running": true, "loops": [{ "name": "due" }], "start_failed": false, "last_due": { "candidate": "Testy McCandidate", "phone": "+91 90000 11111" } },
+    "runtime": { "enabled": true, "running": true, "loops": [{ "name": "due" }], "start_failed": false, "last_due": { "candidate": "Testy McCandidate", "phone": "+91 01234 00001" } },
     "candidates": [
-      { "name": "Testy McCandidate", "email": "testy.mccandidate@example.test", "phone": "+91 90000 11111", "transcript": "TRANSCRIPT-BODY-FIXTURE" }
+      { "name": "Testy McCandidate", "email": "testy.mccandidate@example.test", "phone": "+91 01234 00001", "transcript": "TRANSCRIPT-BODY-FIXTURE" }
     ]
   },
   "phone_halt_state": {

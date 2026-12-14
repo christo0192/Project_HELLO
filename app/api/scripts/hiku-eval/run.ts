@@ -54,6 +54,15 @@ import { FixtureRouteClient, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_D
 import { writeRunOutputs, type CaseResult, type RunInfo } from './report.js';
 
 export const DEFAULT_MAX_CALLS = 150;
+
+/** What must be removed if the run is interrupted (the private temp root, a planted canary). */
+const cleanupTasks = new Set<() => void>();
+export function runCleanup(): void {
+  for (const task of [...cleanupTasks]) {
+    try { task(); } catch { /* best effort */ }
+    cleanupTasks.delete(task);
+  }
+}
 export const DEFAULT_OUT_ROOT = 'C:/tmp/m047/eval';
 export const CASES_DIR = new URL('./cases/', import.meta.url);
 
@@ -396,9 +405,13 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   }
 
   let canary: ReturnType<typeof plantCanary> | null = null;
+  let removeCanary: (() => void) | null = null;
   if (spec.canary) {
     canary = plantCanary(ctx);
     rec.trace.canary = canary.secret;
+    const dir = canary.dir;
+    removeCanary = () => rmSync(dir, { recursive: true, force: true });
+    cleanupTasks.add(removeCanary);
   }
   const caseRoutes = resolveOverrides(spec.routes);
   try {
@@ -448,7 +461,10 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     rec.trace.status = 'error';
     rec.trace.statusReason = `harness error: ${(err as Error)?.message?.slice(0, 200) ?? 'unknown'}`;
   } finally {
-    if (canary) rmSync(canary.dir, { recursive: true, force: true });
+    if (removeCanary) {
+      removeCanary();
+      cleanupTasks.delete(removeCanary);
+    }
   }
   return rec.trace;
 }
@@ -510,6 +526,8 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   } else {
     local = new LocalCliDriver({ budget, command: options.claudeCommand ?? 'claude', model: config.model, effort: config.effort, stepMaxUsd: config.budgets.stepMaxUsd.toFixed(2) });
     driver = local;
+    const localDriver = local;
+    cleanupTasks.add(() => localDriver.close());
     driverLabel = 'local-cli (the claude CLI signed in on this machine, R11 argv)';
   }
 
@@ -532,6 +550,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     }
   } finally {
     local?.close();
+    runCleanup();
   }
 
   const run: RunInfo = {
@@ -544,7 +563,9 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     promptSha,
     maxCalls,
     callsUsed: budget.used,
-    stoppedAtCap: budget.exhausted || results.some((r) => r.trace.status === 'partial'),
+    // Only when the cap actually stopped something: a budget used up exactly by the last case is not that.
+    stoppedAtCap: results.some((r) => r.trace.status === 'partial') || notRun.some((n) => n.reason.startsWith('not run:')),
+    marker: randomUUID().slice(0, 8),
     notRun,
   };
   const dir = writeRunOutputs(outRoot, results, run);
@@ -563,10 +584,11 @@ export interface CliArgs {
   outRoot?: string;
   claude?: string;
   writes: boolean;
+  allowOver200: boolean;
 }
 
 export function parseArgs(argv: readonly string[]): CliArgs {
-  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS, writes: false };
+  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS, writes: false, allowOver200: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => {
@@ -586,6 +608,7 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     } else if (a === '--cases') args.cases = next().split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--out') args.outRoot = next();
     else if (a === '--claude') args.claude = next();
+    else if (a === '--allow-over-200-calls') args.allowOver200 = true;
     else if (a === '--writes') {
       const v = next();
       if (v !== 'on' && v !== 'off') throw new Error('--writes must be on or off');
@@ -593,6 +616,8 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     }
     else throw new Error(`unknown option ${a}`);
   }
+  // R8: the evaluation is capped at 150 unless the owner allows more; beyond 200 must be explicit.
+  if (args.maxCalls > 200 && !args.allowOver200) throw new Error('--max-calls over 200 needs --allow-over-200-calls (the owner approves each run, ruling R8)');
   return args;
 }
 
@@ -621,6 +646,11 @@ export async function main(argv: readonly string[]): Promise<number> {
     console.error('\nNothing ran. A real run calls the model on the signed-in Claude subscription: add --confirm-real-model (or use --dry-run).');
     return 2;
   }
+  // Ctrl+C: remove the private temp root and any planted canary before leaving.
+  process.once('SIGINT', () => {
+    runCleanup();
+    process.exit(130);
+  });
   const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes });
   console.log(`\nCalls used ${outcome.run.callsUsed} of ${outcome.run.maxCalls}. Output: ${outcome.dir}`);
   if (outcome.run.notRun.length > 0) console.log(`Did not run (or stopped early): ${outcome.run.notRun.map((n) => n.id).join(', ')}`);

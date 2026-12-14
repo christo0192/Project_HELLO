@@ -171,7 +171,7 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 ```
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
 npx tsx scripts/hiku-eval/run.ts --dry-run                           # whole pipeline, no model call
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # the real run (about 69 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # the real run (about 94 calls)
 ```
 
 Run the real one from a plain terminal on the laptop that is signed in to the chosen Claude account. It

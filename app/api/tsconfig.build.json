@@ -5,6 +5,8 @@
     "src/__tests__",
     "src/**/*.test.ts",
     "src/**/*.spec.ts",
-    "scripts/**/*.test.ts"
+    "scripts/**/*.test.ts",
+    "scripts/hiku-eval/**",
+    "src/lib/hiku/local-cli-driver.ts"
   ]
 }

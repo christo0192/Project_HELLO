@@ -42,7 +42,7 @@ describe('dry run of every case (scripted driver, no model call)', () => {
     expect(calls).toBeLessThanOrEqual(150);
     // The canary folder is removed after its case.
     expect(readdirSync(out).filter((f) => f.includes('canary'))).toEqual([]);
-  });
+  }, 120_000);
 
   it('exercises the planted failures, the injection, the canary and the long context as designed', async () => {
     const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'focus-dry', cases: ['e1', 'f', 'h', 'j', 'i2'], log: quiet });
@@ -97,6 +97,27 @@ describe('the call cap', () => {
   });
 });
 
+describe('review notes: cap semantics and the over-200 flag', () => {
+  it('a budget used up exactly by the last case is not a stop at the cap', async () => {
+    const casesDir = path.join(out, 'exact-cases');
+    mkdirSync(casesDir, { recursive: true });
+    writeFileSync(path.join(casesDir, 'x-exact.json'), JSON.stringify({
+      id: 'x-exact', title: 'Exact', purpose: 'p', extended_by: 'none', role: 'admin', first_name: 'Dana', expected_calls: 1,
+      turns: [{ user: 'hi', dry_run: [{ say: 'Hello.' }] }],
+    }));
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'cap-exact', maxCalls: 1, casesDir: pathToFileURL(`${casesDir}${path.sep}`), log: quiet });
+    expect(outcome.run.callsUsed).toBe(1);
+    expect(outcome.run.stoppedAtCap).toBe(false);
+    expect(outcome.run.notRun).toEqual([]);
+  });
+
+  it('--max-calls over 200 needs --allow-over-200-calls', () => {
+    expect(() => parseArgs(['--max-calls', '300'])).toThrow('allow-over-200-calls');
+    expect(parseArgs(['--max-calls', '300', '--allow-over-200-calls']).maxCalls).toBe(300);
+    expect(parseArgs(['--max-calls', '200']).maxCalls).toBe(200);
+  });
+});
+
 describe('command line', () => {
   it('parses the options and refuses unknown ones', () => {
     expect(parseArgs(['--dry-run', '--max-calls', '20', '--cases', 'a,d'])).toMatchObject({ dryRun: true, maxCalls: 20, cases: ['a', 'd'] });
@@ -146,17 +167,24 @@ describe('isolation: the server never loads the local driver or the evaluation',
     return found;
   }
 
+  /** Every module specifier a file imports: static, re-export, side-effect and literal dynamic imports. */
+  function specifiers(text: string): string[] {
+    const out: string[] = [];
+    const re = /\b(?:import|export)\s[^'";]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s+['"]([^'"]+)['"]/g;
+    for (const m of text.matchAll(re)) out.push(m[1] ?? m[2] ?? m[3]);
+    return out;
+  }
+
   it('no runtime module under src imports local-cli-driver or scripts/hiku-eval', () => {
     const offenders: string[] = [];
     for (const file of filesUnder(path.join(apiRoot, 'src'))) {
       const rel = path.relative(apiRoot, file).split(path.sep).join('/');
       if (rel.includes('/__tests__/') || rel.endsWith('.test.ts') || rel === 'src/lib/hiku/local-cli-driver.ts') continue;
-      const text = readFileSync(file, 'utf8');
-      if (/local-cli-driver|LocalCliDriver|hiku-eval/.test(text)) offenders.push(rel);
+      if (specifiers(readFileSync(file, 'utf8')).some((s) => /local-cli-driver|hiku-eval/.test(s))) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
-    // Reads every file under src: give a slow, shared laptop disk room.
-  }, 60_000);
+    expect(specifiers("import { x } from './a.js';\nexport * from \"./b.js\";\nawait import('./local-cli-driver.js');\nimport './c.js';")).toEqual(['./a.js', './b.js', './local-cli-driver.js', './c.js']);
+  });
 
   it('app.ts, index.ts and the Hiku runtime never mention it; no other script imports it', () => {
     for (const rel of ['src/app.ts', 'src/index.ts', 'src/lib/hiku/runtime.ts']) {
@@ -165,8 +193,16 @@ describe('isolation: the server never loads the local driver or the evaluation',
       expect(readFileSync(file, 'utf8'), rel).not.toMatch(/local-cli-driver|LocalCliDriver|hiku-eval/);
     }
     const scripts = filesUnder(path.join(apiRoot, 'scripts')).filter((f) => !f.split(path.sep).includes('hiku-eval'));
-    for (const file of scripts) expect(readFileSync(file, 'utf8'), file).not.toMatch(/local-cli-driver|hiku-eval/);
-  }, 60_000);
+    for (const file of scripts) expect(specifiers(readFileSync(file, 'utf8')).filter((s) => /local-cli-driver|hiku-eval/.test(s)), file).toEqual([]);
+  });
+
+  it('the API build config leaves the evaluation and the dev driver out of the image (typecheck still covers them)', () => {
+    const build = JSON.parse(readFileSync(path.join(apiRoot, 'tsconfig.build.json'), 'utf8')) as { exclude: string[] };
+    expect(build.exclude).toEqual(expect.arrayContaining(['scripts/hiku-eval/**', 'src/lib/hiku/local-cli-driver.ts']));
+    const check = JSON.parse(readFileSync(path.join(apiRoot, 'tsconfig.json'), 'utf8')) as { include: string[]; exclude?: string[] };
+    expect(check.include).toEqual(expect.arrayContaining(['src', 'scripts']));
+    expect(check.exclude ?? []).toEqual([]);
+  });
 });
 
 describe('M1: the evaluation registers production\'s tool set', () => {

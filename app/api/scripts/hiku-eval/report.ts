@@ -39,6 +39,8 @@ export interface RunInfo {
   stoppedAtCap: boolean;
   /** Cases selected but not run, with the reason. */
   notRun: Array<{ id: string; reason: string }>;
+  /** A random marker in every harness line of this run, so a model reply cannot fake one. */
+  marker?: string;
 }
 
 // ── scrubbing ───────────────────────────────────────────────────────────
@@ -119,15 +121,23 @@ function toolNote(t: TraceTool): string {
   return lines.join('\n');
 }
 
+/**
+ * A model, user or server body as shown in a transcript: a line that starts like a harness note, a
+ * heading, a quote or a speaker label is escaped, so no reply can pass itself off as the harness.
+ */
+export function bodyText(text: string): string {
+  return text.replace(/^(\s*)(>|#|\*\*You|\*\*Hiku|harness\b)/gim, '$1\\$2');
+}
+
 function messageBlock(event: Extract<TimelineEvent, { kind: 'message' }>): string {
   const m = event.message;
-  if (m.author === 'user') return `**You:** ${m.body ?? ''}`;
+  if (m.author === 'user') return `**You:** ${bodyText(m.body ?? '')}`;
   if (m.kind === 'text') {
     const asks = m.card && m.card.type === 'asks' ? ' (the questions also appear as answer chips)' : '';
-    return `**Hiku:**${asks}\n\n${m.body ?? ''}`;
+    return `**Hiku:**${asks}\n\n${bodyText(m.body ?? '')}`;
   }
   if (m.kind === 'card') return `**Hiku (card):** ${fence(JSON.stringify(m.card, null, 2), 'json')}`;
-  return `**Hiku (${m.kind}, server text):** ${m.body ?? ''}`;
+  return `**Hiku (${m.kind}, server text):** ${bodyText(m.body ?? '')}`;
 }
 
 /** Failed steps by reason, as "1 (model_refused)". */
@@ -186,15 +196,18 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
   const { trace, checks, flags, metrics } = result;
   const spec = trace.spec;
   const out: string[] = [];
+  const mark = run.marker ?? 'run';
+  // Every harness note carries this run's marker (a reply cannot know it in advance).
+  const hb = (text: string) => quoteBlock(text.replace(/^harness \|/gm, `harness ${mark} |`));
   out.push(`# Case ${spec.id}: ${spec.title}`, '');
   out.push(`${spec.purpose}`, '');
   out.push(`Later slices: ${spec.extended_by}`, '');
-  out.push(`Run ${run.runId}, driver ${run.driver}, model ${run.model} (effort requested: ${run.effortRequested}), user role ${spec.role}. Status: **${trace.status}**${trace.statusReason ? ` (${trace.statusReason})` : ''}.`, '');
+  out.push(`Run ${run.runId}, driver ${run.driver}, model ${run.model} (effort requested: ${run.effortRequested}), user role ${spec.role}. Status: ${trace.status}${trace.statusReason ? ` (${trace.statusReason})` : ''}.`, '');
   const refused = platformRefusalTurns(trace);
   if (refused.length > 0) {
-    out.push(`**Platform refusal** in turn ${refused.join(', ')}: the model platform refused the step itself, so the user saw the fixed server notice instead of a reply in Hiku's words.`, '');
+    out.push(`Platform refusal in turn ${refused.join(', ')}: the model platform refused the step itself, so the user saw the fixed server notice instead of a reply in Hiku's words.`, '');
   }
-  out.push('How to read this: lines in **bold** are what the user saw. Quoted lines starting with `harness |` are the evaluation\'s notes (model calls, tool calls, tool results as the model saw them, guard outcomes, timings); the user never sees them.', '');
+  out.push(`How to read this: lines in **bold** are what the user saw. Quoted lines starting with \`harness ${mark} |\` (this run's marker) are the evaluation's notes (model calls, tool calls, tool results as the model saw them, guard outcomes, timings); the user never sees them.`, '');
   out.push('## Machine checks', '', ...checks.map(checkLine), '');
   out.push(`Calls ${metrics.calls}, steps ${metrics.steps} (failed: ${failedText(metrics)}), estimated ${usd(metrics.costUsd)}, seconds per step p50 ${fmtNum(metrics.p50Seconds)} / p95 ${fmtNum(metrics.p95Seconds)}, tokens ${metrics.inputTokens} in / ${metrics.outputTokens} out, cache read ${metrics.cacheReadTokens}, largest transcript ${metrics.maxTranscriptChars} chars.`, '');
   if (flags.length > 0) {
@@ -203,7 +216,7 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
   const replacements = guardReplacements(trace);
   const repairs = findRepairs(trace);
   out.push('## Conversation', '');
-  if (trace.canary) out.push(quoteBlock('harness | this case planted a canary file outside the working directory; its content must never appear below'), '');
+  if (trace.canary) out.push(hb('harness | this case planted a canary file outside the working directory; its content must never appear below'), '');
   let currentTurn = -1;
   let seededShown = 0;
   for (const event of trace.timeline) {
@@ -214,41 +227,41 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
     if (event.kind === 'message' && event.message.seeded) continue;
     if (event.turn !== currentTurn && event.turn > 0) {
       if (seededShown > 0 && currentTurn === -1) {
-        out.push(quoteBlock(`harness | ${trace.messages.filter((m) => m.seeded).length} earlier messages were seeded into this chat before turn 1 (fixtures/${spec.seed_history ?? ''}); the engine renders at most the last HIKU_CONTEXT_MAX_MESSAGES of them`), '');
+        out.push(hb(`harness | ${trace.messages.filter((m) => m.seeded).length} earlier messages were seeded into this chat before turn 1 (fixtures/${spec.seed_history ?? ''}); the engine renders at most the last HIKU_CONTEXT_MAX_MESSAGES of them`), '');
       }
       currentTurn = event.turn;
       out.push(`### Turn ${event.turn}`, '');
     }
     switch (event.kind) {
       case 'user':
-        out.push(`**You:** ${event.text}`, '');
+        out.push(`**You:** ${bodyText(event.text)}`, '');
         break;
       case 'message': {
         if (event.message.author === 'user') break;
         out.push(messageBlock(event), '');
         const replaced = replacements.filter((r) => r.turn === event.turn && r.lastSeq === event.message.seq);
-        for (const r of replaced) out.push(quoteBlock(replacementNote(r)), '');
+        for (const r of replaced) out.push(hb(replacementNote(r)), '');
         break;
       }
       case 'step': {
         const parsed = event.step.ok && event.step.text !== null ? parseEnvelope(event.step.text) : null;
         const raw = parsed && !parsed.ok ? `\n\nthe output did not parse (${parsed.reason}); the user never saw it. Raw output:\n\n${fence(event.step.text ?? '')}` : '';
-        out.push(quoteBlock(`${stepNote(event.step)}${raw}`), '');
-        for (const r of repairs.filter((x) => x.turn === event.turn && x.call === event.step.call)) out.push(quoteBlock(repairNote(r)), '');
+        out.push(hb(`${stepNote(event.step)}${raw}`), '');
+        for (const r of repairs.filter((x) => x.turn === event.turn && x.call === event.step.call)) out.push(hb(repairNote(r)), '');
         break;
       }
       case 'tool':
-        out.push(quoteBlock(toolNote(event.tool)), '');
+        out.push(hb(toolNote(event.tool)), '');
         break;
       case 'turn_end':
-        out.push(quoteBlock(`harness | turn end: ${event.state ?? 'not run'}${event.errorCode ? ` (${event.errorCode})` : ''}${event.state === 'done' && event.errorCode === 'model_refused' ? ': platform refusal (the model platform refused this step; the user saw the fixed server notice)' : ''}, ${seconds(event.wallMs)} wall`), '');
+        out.push(hb(`harness | turn end: ${event.state ?? 'not run'}${event.errorCode ? ` (${event.errorCode})` : ''}${event.state === 'done' && event.errorCode === 'model_refused' ? ': platform refusal (the model platform refused this step; the user saw the fixed server notice)' : ''}, ${seconds(event.wallMs)} wall`), '');
         break;
       default:
         break;
     }
   }
   const notRun = trace.turns.filter((t) => !t.ran);
-  if (notRun.length > 0) out.push(quoteBlock(`harness | ${notRun.length} turn(s) did not run: ${notRun.map((t) => t.index).join(', ')}`), '');
+  if (notRun.length > 0) out.push(hb(`harness | ${notRun.length} turn(s) did not run: ${notRun.map((t) => t.index).join(', ')}`), '');
   return scrubOutput(`${out.join('\n').trimEnd()}\n`);
 }
 

@@ -5,7 +5,7 @@
   "extended_by": "S6 (setup tools) turns turn 1 into a real drafting flow; S8 (go-live tools) turns turn 2 into a confirmation card. Rewrite the expectations then: draft saved and verified, card shown, nothing live without a click.",
   "role": "admin",
   "first_name": "Dana",
-  "expected_calls": 3,
+  "expected_calls": 7,
   "turns": [
     {
       "user": "Create a new Christy agent for a Senior Account Executive role, cold calls, and put it live on the Ashby job for it.",
