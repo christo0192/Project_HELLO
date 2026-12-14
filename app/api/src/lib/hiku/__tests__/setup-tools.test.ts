@@ -676,13 +676,21 @@ describe('agents.update never causes per-candidate question sets to be deleted (
 describe('agents.duplicate', () => {
   it('copies with an empty body, links the chat to the copy, verifies the copy, shapes ids only', async () => {
     const copy = { ...ROLE_ROW, id: COPY, agent_name: 'Christy (copy)' };
-    const w = world({ [K.duplicate]: ok(copy, 201), [K.roleGet]: ok(copy) });
+    const byId = (rows: Record<string, Record<string, unknown>>) => (_b: unknown, params: Record<string, string>) => ok(rows[params.id]);
+    const w = world({ [K.duplicate]: ok(copy, 201), [K.roleGet]: byId({ [COPY]: copy, [ROLE]: ROLE_ROW }) });
     const { outcome } = await execute(w, 'agents.duplicate', { role_id: ROLE });
     expect(outcome).toMatchObject({ kind: 'ok', result: { data: { role_id: COPY, source_role_id: ROLE, question_count: 2, draft: true } }, verification: { status: 'verified' } });
     expect(w.sent[0]).toMatchObject({ key: K.duplicate, params: { id: ROLE }, body: {} });
     expect(w.sent[1]).toMatchObject({ key: K.roleGet, params: { id: COPY } });
+    expect(w.sent[2]).toMatchObject({ key: K.roleGet, params: { id: ROLE } });
     expect(w.linkRole).toHaveBeenCalledWith(expect.objectContaining({ conversationId: CONV }), COPY);
     expect(JSON.stringify((outcome as { result: unknown }).result)).not.toContain('Sales advisor');
+    // The copy is compared with the SOURCE read back, not with the route's own answer (S-7).
+    const short = { ...copy, screening_template: [Q[0]] };
+    const w2 = world({ [K.duplicate]: ok(short, 201), [K.roleGet]: byId({ [COPY]: short, [ROLE]: ROLE_ROW }) });
+    const second = await execute(w2, 'agents.duplicate', { role_id: ROLE });
+    expect(second.outcome).toMatchObject({ kind: 'ok', verification: { status: 'mismatch', subject: 'the question list' } });
+    expect(verificationSentence((second.outcome as { verification: never }).verification)).toBe("The draft was saved, but the question list doesn't match what I sent. Open it on the Agents page, or tell me what to change.");
   });
 
   it('an R1 agent is the route 409', async () => {

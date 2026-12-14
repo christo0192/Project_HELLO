@@ -310,17 +310,20 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
 
   const duplicateVerify: HikuVerifySpec<DuplicateArgs> = {
     name: 'the copy read-back',
-    reads: 1,
+    reads: 2,
     mismatchTemplate: HIKU_SETUP_TEXT.draftMismatch,
-    async run({ raw, ctx }) {
-      const copy = obj(raw);
-      const copyId = uuidOrNull(copy?.id);
-      if (!copy || !copyId) return [{ name: 'the copy read-back', outcome: 'unavailable', detail: 'no_role_id' }];
-      const role = await readRole(deps, copyId, ctx);
-      if (isCheck(role)) return [{ ...role, name: 'the copy read-back' }];
+    // S-7: the copy read back is compared with the SOURCE read back (what was to be copied), not with
+    // the route's own answer. The agent name is not compared: the copy is named "<name> (copy)".
+    async run({ args, raw, ctx }) {
+      const copyId = uuidOrNull(obj(raw)?.id);
+      if (!copyId) return [{ name: 'the copy read-back', outcome: 'unavailable', detail: 'no_role_id' }];
+      const copy = await readRole(deps, copyId, ctx);
+      if (isCheck(copy)) return [{ ...copy, name: 'the copy read-back' }];
+      const source = await readRole(deps, args.role_id, ctx);
+      if (isCheck(source)) return [{ ...source, name: 'the source read-back' }];
       const expected: Record<string, unknown> = {};
-      for (const key of ['title', 'agent_name', 'jd', 'required_skills', 'screening_template', 'interviewer_instructions', 'bot_type']) expected[key] = copy[key];
-      return agentFieldChecks(expected, role);
+      for (const key of ['title', 'jd', 'required_skills', 'screening_template', 'interviewer_instructions', 'bot_type']) expected[key] = source[key];
+      return agentFieldChecks(expected, copy);
     },
   };
 
