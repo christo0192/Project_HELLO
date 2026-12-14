@@ -84,6 +84,8 @@ CHECKS=(
   "screening_v2.release_ashby_number_after_identity_mismatch(uuid,timestamptz)|identity_unconfirmed"
   "screening_v2.verify_candidate_phone(uuid,text,uuid,timestamptz)|for update of e"
   "screening_v2.phone_max_daily_dials()|select 1000"
+  "screening_v2.phone_max_pre_consent_hangups()|select 3"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|pre_consent_hangup_limit"
   "screening_v2.enqueue_ashby_operation(uuid,text,text,uuid,text,uuid)|recommendation_tag"
   "screening_v2.claim_ashby_operation(text,text,integer,timestamptz)|recommendation_tag"
   "screening_v2.enqueue_ashby_recommendation_tag(uuid,uuid,uuid,timestamptz)|enqueue_ashby_operation"

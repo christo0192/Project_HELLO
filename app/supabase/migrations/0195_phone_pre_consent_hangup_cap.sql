@@ -34,8 +34,8 @@
 -- labels the new reason deploys. Rows closed in that gap would keep an old list key, so the
 -- API bumps FACTS_DERIVATION_VERSION in the same change and the candidate list read model is
 -- rebuilt. Function-only: each CREATE OR REPLACE takes a short catalog lock, bounded by the
--- lock_timeout below. This repository has not yet redefined apply_phone_event with calls live,
--- so merge it outside the 09:00-21:00 IST calling window.
+-- lock_timeout below. A redefinition of apply_phone_event while calls are live has not been
+-- tested here, so merge it outside the 09:00-21:00 IST calling window.
 --
 -- ROLLBACK. Off: a migration returning null from phone_max_pre_consent_hangups(), with its drift
 -- line changed to match. Full revert: re-issue the 0168 body AND remove the apply_phone_event
