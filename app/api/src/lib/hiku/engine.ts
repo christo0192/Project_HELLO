@@ -840,6 +840,12 @@ export class HikuEngine {
             idx,
             signal: run.cancelCtrl.signal,
             grounding: await this.groundingFor(run),
+            // R29 for tools (S6 review S-2): a fixed server notice and the lease check, both through
+            // this turn's guard, so nothing a tool writes lands after a lost lease.
+            notice: async (text: string) => {
+              await this.append(run, 'notice', text);
+            },
+            guard: () => this.guard(run),
           },
           newId: this.newId,
           forceRefusal,

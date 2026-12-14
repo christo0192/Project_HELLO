@@ -39,6 +39,7 @@ import {
   updateInput,
 } from '../tools/setup-tools.js';
 import { runVerify, verificationSentence } from '../verify.js';
+import { reply as helperReply, setup as engineSetup } from './helpers.js';
 import { expectedAfterCreate, expectedAfterUpdate, mirroredInterestCheck } from '../tools/setup-shapers.js';
 
 const AT = String.fromCharCode(64);
@@ -523,6 +524,50 @@ describe('R52 and R53: one draft per reply, mirror fields, unknown outcomes', ()
       [K.roleGet]: ok({ ...ROLE_ROW, id: COPY, agent_name: null }),
     }), 'agents.create_draft', { title: 'Sales advisor', jd: 'Sell things.', screening_template: Q });
     expect(v).toMatchObject({ status: 'check_unavailable', subject: 'the agent read-back' });
+  });
+});
+
+describe('R29 for tools: notices and links go through the turn guard (S-2)', () => {
+  const engineWorld = (onWrite: () => void) => {
+    const notify = vi.fn(async () => undefined);
+    const linkRole = vi.fn(async () => undefined);
+    const tools = () => createSetupTools({
+      routes: { call: async () => { onWrite(); return { status: 'failed', code: 'route_error', httpStatus: 500 } as HikuHandlerResult; } },
+      attachments: { getAttachment: async () => null },
+      linkRole,
+      notify,
+      candidateQuestions: async () => 0,
+      turnMemo: () => null,
+      mappingStatuses: async () => [],
+    });
+    return { notify, linkRole, tools };
+  };
+
+  it('inside a turn the unknown-outcome notice is the engine\'s guarded append, not the runtime fallback', async () => {
+    const w = engineWorld(() => undefined);
+    const t = engineSetup({ tools: w.tools, outcomes: [helperReply('Saving.', { tool_calls: [{ tool: 'agents.create_draft', args: { title: 'x' } }] }), helperReply('I could not tell.')] });
+    await t.send('save');
+    expect(t.hikuMessages().filter((m) => m.kind === 'notice').map((m) => m.body)).toContain(HIKU_SETUP_TEXT.unknownSaved);
+    expect(w.notify).not.toHaveBeenCalled();
+  });
+
+  it('after a lost lease nothing is written: no notice, no link', async () => {
+    let now = Date.parse('2026-12-14T08:00:00.000Z');
+    const w = engineWorld(() => { now += 10 * 60_000; });
+    const t = engineSetup({ clock: () => now, tools: w.tools, outcomes: [helperReply('Saving.', { tool_calls: [{ tool: 'agents.create_draft', args: { title: 'x' } }] }), helperReply('never')] });
+    await t.send('save').catch(() => undefined);
+    expect(t.hikuMessages().map((m) => m.body)).not.toContain(HIKU_SETUP_TEXT.unknownSaved);
+    expect(w.notify).not.toHaveBeenCalled();
+    expect(w.linkRole).not.toHaveBeenCalled();
+  });
+
+  it('a link is not written when the guard says the lease is gone', async () => {
+    const w = world({ [K.create]: (body: unknown) => ok({ ...(body as object), id: ROLE }, 201) });
+    const guard = vi.fn(() => { throw new Error('lease lost'); });
+    const result = await w.tool('agents.create_draft').handler({ title: 'x' }, { ...ctx, guard });
+    expect(result.status).toBe('ok');
+    expect(guard).toHaveBeenCalled();
+    expect(w.linkRole).not.toHaveBeenCalled();
   });
 });
 

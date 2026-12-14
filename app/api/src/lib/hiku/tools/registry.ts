@@ -82,6 +82,13 @@ export interface HikuToolContext {
   deadline?: AbortSignal;
   /** The numbers this step may state (design 6.3); calc.compute refuses any operand it does not allow. */
   grounding?: HikuGroundingView;
+  /**
+   * Post a fixed server sentence as a notice through the turn's own guarded append (R29): throws
+   * when the lease is lost, so nothing lands after it. Absent outside an engine turn.
+   */
+  notice?: (text: string) => Promise<void>;
+  /** The turn's lease check (R29): throws when the lease is lost. Absent outside an engine turn. */
+  guard?: () => void;
 }
 
 /** What a handler answers. `raw` is shaped before anything reaches the model. */

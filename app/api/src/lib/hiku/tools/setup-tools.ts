@@ -205,7 +205,9 @@ async function ownAttachment(deps: HikuSetupToolDeps, id: string, ctx: HikuToolC
 
 async function tell(deps: HikuSetupToolDeps, ctx: HikuToolContext, text: string): Promise<void> {
   try {
-    await deps.notify(ctx, text);
+    // Inside an engine turn: the turn's own guarded append (R29); elsewhere the runtime's checked notify.
+    if (ctx.notice) await ctx.notice(text);
+    else await deps.notify(ctx, text);
   } catch {
     // the refusal still reaches the model as its code
   }
@@ -415,6 +417,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
         if (roleId) memoOf(deps, ctx).set('created:agents.create_draft', roleId);
         if (roleId) {
           try {
+            ctx.guard?.();
             await deps.linkRole(ctx, roleId);
           } catch {
             // the agent is saved; only the chat's link is missing
@@ -492,6 +495,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
         if (copyId) memoOf(deps, ctx).set('created:agents.duplicate', copyId);
         if (copyId) {
           try {
+            ctx.guard?.();
             await deps.linkRole(ctx, copyId);
           } catch {
             // the copy is saved; only the chat's link is missing
