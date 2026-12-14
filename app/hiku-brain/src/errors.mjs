@@ -24,6 +24,10 @@ export const CODES = Object.freeze({
   // step whose caller went away (the API cancelled the turn) before it finished.
   BUSY: 'busy',
   CANCELLED: 'cancelled',
+  // R49: the model platform itself refused the step (stop_reason "refusal"). Not retryable: a repair
+  // or retry would be an attempt to get round a safeguard. Carries the usage and cost the result
+  // event reports, never anything from stop_details (category, explanation, links).
+  MODEL_REFUSED: 'model_refused',
 });
 
 const SAFE_DETAIL = /[^A-Za-z0-9_.:,@=+\-/ ]/g;
@@ -53,6 +57,20 @@ const HTTP_STATUS = Object.freeze({
   529: CODES.OVERLOADED,
 });
 
+/**
+ * R49: the refusal outcome. Only the code, a fixed detail, the usage and the cost: nothing from
+ * stop_details (its category, explanation or any link) is ever read into it.
+ */
+export function refusal(usage, costUsd) {
+  return {
+    ok: false,
+    code: CODES.MODEL_REFUSED,
+    detail: 'stop_reason:refusal',
+    usage,
+    cost_usd: Number.isFinite(costUsd) && costUsd >= 0 ? costUsd : null,
+  };
+}
+
 /** Code for a CLI error name, or null when the name is not one the brain classifies. */
 export function codeForErrorName(name) {
   return typeof name === 'string' && Object.hasOwn(ERROR_NAMES, name) ? ERROR_NAMES[name] : null;
@@ -67,6 +85,8 @@ export function codeForStatus(status) {
 export function loginStateFor(result) {
   if (result.ok) return 'ok';
   switch (result.code) {
+    // The model answered (it refused): the sign-in works.
+    case CODES.MODEL_REFUSED: return 'ok';
     case CODES.LOGIN_EXPIRED: return 'expired';
     case CODES.MODEL_UNAVAILABLE: return 'model_unavailable';
     case CODES.USAGE_LIMIT: return 'limited';

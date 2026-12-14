@@ -211,7 +211,8 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
       code: result.ok ? undefined : result.code,
       detail: result.ok ? undefined : result.detail,
       duration_ms: result.ok ? result.duration_ms : undefined,
-      cost_usd: result.ok ? result.cost_usd : undefined,
+      // R49: a refused step still cost something; its cost is logged (never anything else of it).
+      cost_usd: result.ok || result.code === 'model_refused' ? result.cost_usd ?? undefined : undefined,
       model: result.ok ? result.model_reported : undefined,
     });
     if (res.writableEnded || res.destroyed) return;
