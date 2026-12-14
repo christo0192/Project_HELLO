@@ -23,7 +23,7 @@ from .capture import CallCapture
 from .continuity import IdentityHub, RejoinDecision, threshold_map
 from .contracts import STILL_RULE_IDS, BindInfo, RuleSettings, SpokenIntervention, parse_iso_ms
 from .engines import AnalysisPool
-from .identity import BotCorrection, CandidateTracker, MapWrite, Reclassified, UnclearChange
+from .identity import BotCorrection, CandidateTracker, MapWrite, Reclassified, UnclearChange, is_proof_face
 from .media import (
     STALE_MS,
     DecodedFrame,
@@ -34,7 +34,7 @@ from .media import (
     VideoDecoder,
     lag_ms,
 )
-from .observations import FaceSample, is_present
+from .observations import PRESENCE_CONF, FaceSample, is_present
 from .rules import (
     CAMERA_GAP_MS,
     FULL_SAMPLE_INTERVAL_MS,
@@ -211,6 +211,15 @@ class CallPipeline:
         self.invalid_messages = 0
         self.stale_frames = 0
         self._last_tick_media: int | None = None
+        #: the face probe while the bot's id is unknown (identity summary only, not health keys)
+        self.probe_samples = 0
+        self.probe_faces = 0
+        #: the tallest probed frame and the tallest detected face in it (source pixels): they say
+        #: why a real person was not proved (a small source, a small face)
+        self.probe_src_px = 0
+        self.probe_face_px = 0
+        self._webcam_seen: set[int] = set()
+        self._audio_seen: set[int] = set()
 
     # ── bind updates ────────────────────────────────────────────────────
 
@@ -348,7 +357,13 @@ class CallPipeline:
         targets = self.tracker.analysis_targets()
         if kind == "screenshare":
             person.share_frame_t = t_ms
-        if person.pid not in targets:
+        elif len(self._webcam_seen) < MAX_PARTICIPANTS:
+            self._webcam_seen.add(person.pid)
+        # The bot's id is unknown and nobody is established: the pending pick's webcam is decoded
+        # and sampled for a face only (no capture, no stills, no rules) until a face proves it is
+        # not the bot's tile.
+        probing = kind == "webcam" and person.pid not in targets and person.pid == self.tracker.probe_target()
+        if person.pid not in targets and not probing:
             # M8: only analysis targets are decoded (and captured); anyone else's camera costs no
             # base64 decode, no H.264 decode and no memory. Decoding restarts at the next IDR when
             # the person becomes a target.
@@ -363,7 +378,7 @@ class CallPipeline:
         if data is None:
             self.invalid_messages += 1
             return
-        if self.capture is not None and self.tracker.candidate_id is not None:
+        if self.capture is not None and self.tracker.candidate_id is not None and not probing:
             # task B4 (LOW): nothing is captured before a candidate is established; while it is
             # unclear every guest is a target, and other people's cameras must not reach the disk.
             # After that the targets are the candidate and a provisional rejoin of the candidate.
@@ -377,6 +392,11 @@ class CallPipeline:
         for frame in frames:
             self.frames_decoded += 1
             stream.frames += 1
+            if probing:
+                # MUST 3 and 4: a probe frame counts as decoded only (no gap, resolution, first
+                # live frame or stills ring: those describe the analysis)
+                stream.slot.put(frame)
+                continue
             if stream.last_t is not None and kind == "webcam":
                 self.max_gap_ms = max(self.max_gap_ms, frame.t_ms - stream.last_t)
             stream.last_t = frame.t_ms
@@ -389,7 +409,7 @@ class CallPipeline:
                 if self.deps.still_encoder is not None and person.ring.due(frame.t_ms):
                     person.ring.add(frame.t_ms, self.deps.still_encoder.encode(frame))
         if kind == "webcam":
-            self._sample(person, stream, wall_ms)
+            self._sample(person, stream, wall_ms, probing)
 
     def drop_video_backlog(self, pid: int, kind: str, dropped: int) -> None:
         """The session dropped queued packets of this stream: decoding restarts at the next IDR."""
@@ -401,7 +421,7 @@ class CallPipeline:
         if stream is not None:
             stream.decoder.resync()
 
-    def _sample(self, person: _Participant, stream: _Stream, wall_ms: int) -> None:
+    def _sample(self, person: _Participant, stream: _Stream, wall_ms: int, probing: bool = False) -> None:
         frame = stream.slot.peek()
         if frame is None or self.deps.face_pool is None:
             return
@@ -416,7 +436,8 @@ class CallPipeline:
         speaking = person.feeder is not None and person.feeder.segmenter.in_answer
         full_due = person.last_full_t is None or frame.t_ms - person.last_full_t >= FULL_SAMPLE_INTERVAL_MS
         crop_due = (
-            not full_due
+            not probing
+            and not full_due
             and speaking
             and person.last_box is not None
             and (person.last_any_t is None or frame.t_ms - person.last_any_t >= CROP_INTERVAL_MS)
@@ -428,6 +449,21 @@ class CallPipeline:
         sample, busy = self.deps.face_pool.analyse(frame, crop, self.deps.analysis_timeout_s)
         if sample is None:
             self.frames_skipped += 1
+            return
+        if probing:
+            # only whether a proof face is there reaches the tracker; nothing else of the sample
+            # is kept (no baseline, rules, identity, evaluation capture or frame tap)
+            self.busy_ms += busy
+            person.last_any_t = frame.t_ms
+            person.last_full_t = frame.t_ms
+            has_face = any(is_proof_face(f) for f in sample.faces)
+            self.probe_src_px = max(self.probe_src_px, int(frame.height))
+            seen = [f.height_px for f in sample.faces if f.conf is not None and f.conf >= PRESENCE_CONF]
+            if seen:
+                self.probe_face_px = max(self.probe_face_px, int(max(seen)))
+            self.probe_samples += 1
+            self.probe_faces += int(has_face)
+            self._emit_tracker(self.tracker.on_probe_sample(person.pid, frame.t_ms, has_face))
             return
         self.frames_analysed += 1
         self.busy_ms += busy
@@ -537,6 +573,8 @@ class CallPipeline:
                     self._interviewer_last_run_end = ev.run.end_ms
                     self._interviewer_runs.append(ev.run)
             return
+        if pid is not None and not self.tracker.is_bot(pid) and len(self._audio_seen) < MAX_PARTICIPANTS:
+            self._audio_seen.add(pid)
         self._emit_tracker(self.tracker.on_media(pid, is_host if isinstance(is_host, bool) else None, "audio", t_ms))
         person = self._person(pid, is_host)
         if person is None:
@@ -825,6 +863,25 @@ class CallPipeline:
         """(face_enrol, voice_enrol) for health 3.7; ``off`` without video for the face."""
         face, voice = self.identity.enrol_words()
         return (face if self.bind.video else "off"), voice
+
+    def identity_summary(self) -> dict[str, int | bool]:
+        """Closed numbers for the one ``r1_watch_identity_summary`` log line at socket finish: what
+        the identity rule saw, so a real call shows why someone was (or was not) established."""
+        tracker = self.tracker
+        return {
+            "people_seen": tracker.people_seen,
+            "webcam_streams": len(self._webcam_seen),
+            # ids that sent audio without ever being present (for example the bot's own stream
+            # while its id is unknown); never counted as people
+            "unlisted_audio": sum(1 for p in self._audio_seen if not tracker.was_present(p) and not tracker.is_bot(p)),
+            "probe_samples": self.probe_samples,
+            "probe_faces": self.probe_faces,
+            "probe_src_px": self.probe_src_px,
+            "probe_face_px": self.probe_face_px,
+            "established": tracker.candidate_id is not None,
+            "bot_known": tracker.bot_known,
+            "interviewer_ref": self._interviewer is not None,
+        }
 
     def health_fields(self) -> dict[str, int]:
         decode_errors = sum(s.decoder.errors for p in self._people.values() for s in p.streams.values())

@@ -14,11 +14,20 @@ non-host guest is analysed as ``provisional``.
 
 Task B4 (independent review H1, H2), the scenarios are tests in ``tests/test_b4_identity.py``:
 
-- Nobody is established while the bot's own participant id is unknown (bind may carry
-  ``bot_participant_id: null`` early, and Recall does not mark its own bot in participant events):
-  the bot joins about two minutes before the slot and would otherwise be the only "human" for more
-  than 10 s. ``candidate_unclear`` does not open while the bot's id is unknown either (the bot would
-  count as a second guest). A candidate also needs media of its own (video or audio) first.
+- While the bot's own participant id is unknown (bind may carry ``bot_participant_id: null``, and
+  Recall does not mark its own bot in participant events), the one present "human" may be the bot's
+  faceless tile, so the bot-id rule alone never establishes anyone. ``candidate_unclear`` does not
+  open while the bot's id is unknown either (the bot would count as a second guest). A candidate
+  also needs media of its own (video or audio) first.
+- A face on the pick's own camera proves the pick is not the bot (2026-12-14: on real calls Recall
+  never listed the bot at all, so the bind answered null for the whole call and nobody was ever
+  watched). While no candidate is established and the bot's id is unknown, the pipeline probes the
+  pending pick's webcam (``probe_target``) and reports every probe sample (``on_probe_sample``). The
+  pick is established after the usual 10 s when it is face-proved: within the last
+  ``FACE_PROOF_WINDOW_MS``, at least ``FACE_PROOF_SAMPLES`` samples with a proof face
+  (``is_proof_face``) spanning ``FACE_PROOF_SPAN_MS``, and at least ``FACE_PROOF_RATIO`` of the
+  probe samples with one. A probe runs no rule, collects no baseline and writes nothing. A meeting
+  host is never probed (the candidate joins as a guest).
 - When the bot's id becomes known (a re-bind), its join is removed from the history; if a map row had
   made it the candidate, the tracker takes that back (a corrected ``other`` row for the bot, every
   role it assigned dropped) and establishes again (``BotCorrection``).
@@ -34,11 +43,13 @@ match it calls ``decide_rejoin`` and the id becomes the candidate with ``decided
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from .contracts import CandidateMapRow
+from .observations import PRESENCE_CONF, Face
 
 ESTABLISH_MS = 10_000
 UNCLEAR_MS = 10_000
@@ -48,6 +59,28 @@ REJOIN_LOOKBACK_MS = 120_000
 #: after the candidate's id has been gone this long with no provisional id, every non-host other
 #: still present is compared with the baseline
 REJOIN_FALLBACK_MS = 60_000
+#: the face proof (bot id unknown): this many probe samples with a proof face, spanning this long,
+#: and this share of the probe samples, all within the window
+FACE_PROOF_SAMPLES = 6
+FACE_PROOF_SPAN_MS = 3_000
+FACE_PROOF_RATIO = 0.6
+FACE_PROOF_WINDOW_MS = 15_000
+#: a proof face is at least this tall (forehead to chin) in source pixels. Half of
+#: ``continuity.ID_MIN_FACE_PX`` on purpose: Meet may send a camera source only about 200 px tall
+#: (Recall: "200px-1000px typical"), where a normally framed face is 50 to 70 px. Telling a person
+#: from the bot's tile needs far less detail than recognising who it is, and the count, span and
+#: ratio rules carry the proof.
+FACE_PROOF_MIN_PX = 40.0
+#: probe samples kept for the pending pick (2 a second; the window needs about 30)
+MAX_PROBE_SAMPLES = 256
+#: ids remembered as ever present (only counted in the identity summary)
+MAX_SEEN = 256
+
+
+def is_proof_face(face: Face) -> bool:
+    """A face that proves its camera is not the bot's tile: the detector saw it (a landmark-only
+    face has no confidence), it has alignment points, and it is big enough to be a person."""
+    return face.conf is not None and face.conf >= PRESENCE_CONF and face.kps is not None and face.height_px >= FACE_PROOF_MIN_PX
 
 
 @dataclass(frozen=True)
@@ -142,6 +175,13 @@ class CandidateTracker:
         self._joined_at: dict[int, int] = {}
         #: ids that sent media of their own (video or audio): only they can be established
         self._media_seen: set[int] = set()
+        #: ids that sent video of their own: only they can be probed for a face
+        self._video_seen: set[int] = set()
+        #: the pending pick's probe samples, (t_ms, has a proof face), while the bot's id is unknown
+        self._probe_pid: int | None = None
+        self._probe: deque[tuple[int, bool]] = deque(maxlen=MAX_PROBE_SAMPLES)
+        self._last_tick_ms: int | None = None
+        self._seen: set[int] = set()
         self._rejoin = rejoin or UndecidedRejoin()
 
     # ── inputs ──────────────────────────────────────────────────────────
@@ -173,6 +213,9 @@ class CandidateTracker:
         self._bot_ids.add(pid)
         self._present.pop(pid, None)
         self._media_seen.discard(pid)
+        self._video_seen.discard(pid)
+        self._clear_probe(pid)
+        self._seen.discard(pid)
         self._joined_at.pop(pid, None)
         self._events = [e for e in self._events if e.participant_id != pid]
         if self._pending is not None and self._pending[0] == pid:
@@ -211,9 +254,14 @@ class CandidateTracker:
         if pid in self._bot_ids:
             return self.tick(t_ms)
         self._remember(ParticipantEvent("join", pid, is_host))
+        self._mark_present(pid, is_host, t_ms)
+        return self._after_arrival(pid, t_ms)
+
+    def _mark_present(self, pid: int, is_host: bool | None, t_ms: int) -> None:
         self._present[pid] = is_host is True
         self._joined_at[pid] = t_ms
-        return self._after_arrival(pid, t_ms)
+        if len(self._seen) < MAX_SEEN:
+            self._seen.add(pid)
 
     def on_leave(self, pid: int | None, t_ms: int) -> list[object]:
         if pid is None or pid in self._bot_ids:
@@ -221,6 +269,7 @@ class CandidateTracker:
         self._remember(ParticipantEvent("leave", pid))
         self._present.pop(pid, None)
         self._joined_at.pop(pid, None)
+        self._clear_probe(pid)
         out: list[object] = []
         if pid == self.candidate_id:
             self._candidate_left = True
@@ -256,14 +305,50 @@ class CandidateTracker:
         if pid is None or pid in self._bot_ids:
             return []
         self._media_seen.add(pid)
+        if kind == "video":
+            self._video_seen.add(pid)
         if pid in self._present:
             return []
         if kind == "audio" and pid not in self._roles:
             return []
         self._remember(ParticipantEvent("join", pid, is_host))
-        self._present[pid] = is_host is True
-        self._joined_at[pid] = t_ms
+        self._mark_present(pid, is_host, t_ms)
         return self._after_arrival(pid, t_ms)
+
+    def on_probe_sample(self, pid: int, t_ms: int, has_face: bool) -> list[object]:
+        """One probe sample of the pending pick's webcam (``has_face``: at least one proof face).
+
+        Accepted only while no candidate is established, the bot's id is unknown and ``pid`` is the
+        pending pick and not a meeting host; anything else is ignored. The tick it makes never goes
+        back in time (a frame's time can be slightly behind the media clock)."""
+        if self.candidate_id is not None or self.bot_known or self._pending is None or pid != self._pending[0]:
+            return []
+        if pid in self._bot_ids or self._present.get(pid) is not False:
+            return []
+        if self._probe_pid != pid:
+            self._probe.clear()
+            self._probe_pid = pid
+        self._probe.append((t_ms, has_face))
+        t = t_ms if self._last_tick_ms is None else max(t_ms, self._last_tick_ms)
+        while self._probe and self._probe[0][0] <= t - FACE_PROOF_WINDOW_MS:
+            self._probe.popleft()
+        return self.tick(t)
+
+    def _clear_probe(self, pid: int | None = None) -> None:
+        if pid is None or pid == self._probe_pid:
+            self._probe.clear()
+            self._probe_pid = None
+
+    def _face_proved(self, pid: int, t_ms: int) -> bool:
+        if pid != self._probe_pid:
+            return False
+        recent = [(t, face) for t, face in self._probe if t_ms - FACE_PROOF_WINDOW_MS < t <= t_ms]
+        faces = [t for t, face in recent if face]
+        return (
+            len(faces) >= FACE_PROOF_SAMPLES
+            and max(faces) - min(faces) >= FACE_PROOF_SPAN_MS
+            and len(faces) >= FACE_PROOF_RATIO * len(recent)
+        )
 
     def _after_arrival(self, pid: int, t_ms: int) -> list[object]:
         out: list[object] = []
@@ -315,15 +400,21 @@ class CandidateTracker:
 
     def tick(self, t_ms: int) -> list[object]:
         out: list[object] = []
+        self._last_tick_ms = t_ms if self._last_tick_ms is None else max(t_ms, self._last_tick_ms)
         humans = len(self._present)
         if self.candidate_id is None:
             pick = pre_enrolment_candidate(list(reversed(self._events)), self.bot_participant_id)
             if pick is not None and pick in self._present:
                 if self._pending is None or self._pending[0] != pick:
                     self._pending = (pick, t_ms)
-                elif t_ms - self._pending[1] >= ESTABLISH_MS and self.bot_known and pick in self._media_seen:
-                    # H2: never while the bot's own id is unknown (the bot may be the one "human"),
-                    # and never an id without media of its own
+                elif (
+                    t_ms - self._pending[1] >= ESTABLISH_MS
+                    and pick in self._media_seen
+                    and (self.bot_known or self._face_proved(pick, t_ms))
+                ):
+                    # H2: never while the bot's own id is unknown (the bot may be the one "human")
+                    # unless a face on the pick's own camera proves it is not the bot's tile, and
+                    # never an id without media of its own
                     out.extend(self._establish(pick, t_ms, "rule"))
                     self._pending = None
             else:
@@ -338,6 +429,11 @@ class CandidateTracker:
             if not any(self._roles.get(p) == "provisional" for p in self._present):
                 rest = [p for p, is_host in self._present.items() if not is_host and self._roles.get(p) == "other"]
                 out.extend(self._make_provisional(sorted(rest), t_ms))
+        if self._probe_pid is not None and (
+            self.candidate_id is not None or self.bot_known or self._pending is None or self._pending[0] != self._probe_pid
+        ):
+            # the probe samples belong to the pending pick only: gone when it changes or is decided
+            self._clear_probe()
         # Ambiguity: humans are present and no candidate can be told (or the bot's id is unknown,
         # so nobody may be established yet).
         ambiguous = self.candidate_id is None and humans > 0 and (self._pending is None or not self.bot_known)
@@ -393,6 +489,22 @@ class CandidateTracker:
         targets |= {p for p, r in self._roles.items() if r == "provisional" and p in self._present}
         return targets
 
+    def probe_target(self) -> int | None:
+        """The participant whose webcam is probed for a face (and only that): the pending pick
+        while no candidate is established and the bot's own id is unknown, when it is present, not
+        a meeting host and has sent video of its own. Never an analysis target (``analysis_targets``
+        is empty then).
+
+        A host is never proved by a face: the candidate joins as a guest, and a host alone in the
+        room (HR opening the meeting) would otherwise be established and the real candidate
+        flagged as another voice when they arrive."""
+        if self.candidate_id is not None or self.bot_known or self._pending is None:
+            return None
+        pid = self._pending[0]
+        if self._present.get(pid) is not False or pid not in self._video_seen or pid in self._bot_ids:
+            return None
+        return pid
+
     def others_present(self) -> set[int]:
         return {p for p in self._present if self._roles.get(p) in ("other", "host")}
 
@@ -401,6 +513,14 @@ class CandidateTracker:
 
     def present(self) -> set[int]:
         return set(self._present)
+
+    def was_present(self, pid: int) -> bool:
+        """Whether ``pid`` was ever present in this call (bounded; the identity summary only)."""
+        return pid in self._seen
+
+    @property
+    def people_seen(self) -> int:
+        return len(self._seen)
 
     @property
     def ambiguous_ms(self) -> int:

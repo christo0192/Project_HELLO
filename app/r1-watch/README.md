@@ -469,10 +469,49 @@ Identity and socket scenarios written as tests (task B4; H1, H2, M7):
 | a co-guest present long before the candidate drops | `test_b4_identity.py::test_s6_*` |
 | the candidate's id stays gone, only an earlier guest remains | `test_b4_identity.py::test_s7_*` |
 | a map row from an older socket that made the bot the candidate | `test_b4_identity.py::test_s8_*` |
+| the bot's own id never known for the whole call, one human with a face (the real call of 2026-12-14) | `test_b4_identity.py::test_s9_*`, `test_b4_server.py::test_s9_*` |
 | socket lost and re-established on the SAME machine (capture open) | `test_b4_server.py::test_c1_*`, `test_m7_open_episodes_end_with_the_reason_the_socket_closed` (superseded) |
 | socket lost and re-established on ANOTHER machine | `test_server_e2e.py::test_epoch_fence_across_two_machines_closes_the_stale_socket`, `test_b4_server.py::test_m5_a_takeover_row_counts_one_connection` |
 | two sockets for one booking | `test_server_e2e.py::test_a_second_socket_for_the_same_booking_on_one_machine_supersedes_the_first` |
 | socket lost / call ended / machine shut down with an episode open | `test_b4_server.py::test_m7_open_episodes_end_with_the_reason_the_socket_closed` |
+
+Who is the candidate when the bot's own id never arrives (`r1_watch/identity.py`). On the first
+real calls (2026-12-14) Recall never sent a participant event for the bot, so the bind answered
+`bot_participant_id: null` for the whole call; the rule then never established anyone and the
+watcher analysed nothing (13,108 messages, 0 frames decoded). Now, while no candidate is
+established and the bot's id is unknown, the pending pick (the one present participant, else the
+single non-host; never a meeting host) is probed: its webcam alone is decoded and sampled for a face at the usual 2 a
+second, and nothing else happens (no rule, baseline, enrolment, capture, stills, flag or map row).
+The pick is established (`decided_by: rule`) after the usual 10 s when, within the last 15 s, at
+least 6 samples had a proof face (detector confidence 0.5 or more, alignment points, at least 40 px
+tall) spanning at least 3 s, and at least 60% of the samples had one. From then on everything is
+the normal established-candidate behaviour, including the `BotCorrection` if a later bind names
+the candidate's id as the bot. With the bot's id known nothing changes. Probe frames count in
+`frames_decoded` and `busy_ms` (and in the lag and skipped-frame figures), never in
+`frames_analysed`, so "decoded above 0, analysed 0" means probed but never proved. One `r1_watch_identity_summary` log line per socket (closed numbers
+only: `people_seen`, `webcam_streams`, `unlisted_audio`, `probe_samples`, `probe_faces`, `probe_src_px`,
+`probe_face_px`, `established`, `bot_known`, `interviewer_ref`) shows what happened on a real call. Audio from an id
+that never joined (on the real call, id 2147483647 ran for the whole call; very likely the bot's
+own audio, unverified) never makes that id present and never raises anything.
+
+Known gaps (not made worse by the probe):
+
+- two guests present from the first second while the bot's id is unknown: no pick, no probe,
+  nobody watched live (`candidate_unclear` still needs the bot's id);
+- the bot listed but unmarked together with a human: unwatched; when the human is the meeting host
+  the bot's tile is the pick and is probed (and never proved) for the whole call;
+- after a face-proved establishment there is no interviewer exclusion and no echo reference: the
+  bot's audio is not known to be the bot's;
+- if Recall ever sends video for the bot under an unlisted id, that video makes the id present,
+  two are present, there is no pick, and the probe does not apply;
+- a candidate who is the meeting's host is never proved (a host is never probed), and a guest
+  observer who is alone in the room with their camera on for 10 s before the candidate joins is
+  taken for the candidate (as with the bot's id known);
+- with the bind's `video: false`, or with no face engine, there is no probe: while the bot's id
+  is unknown nobody is established, so the audio rules do not run either.
+
+`tools/replay.py` binds with bot id -1 (the bot counts as known), so a replay never exercises the
+probe.
 
 ## Tools
 

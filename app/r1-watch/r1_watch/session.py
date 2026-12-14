@@ -167,6 +167,7 @@ class LiveSession:
         self._health_lock = threading.Lock()
         self._health: dict[str, int] = {}
         self._enrol: tuple[str, str] = ("off", "off")
+        self._identity_summary: dict[str, int | bool] | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._work, name="r1-watch-call", daemon=True)
         self.outbox = FlagOutbox(
@@ -208,6 +209,11 @@ class LiveSession:
             self._inbound._cond.notify()
         await asyncio.to_thread(self._thread.join, FINISH_BACKLOG_S + 5)
         self._flush_pending()
+        # what the identity rule saw on this socket, once (closed numbers and booleans only); made
+        # on the worker thread after the pipeline finished
+        with self._health_lock:
+            summary = self._identity_summary
+        self._log.info("r1_watch_identity_summary", **(summary or {"summary": "missing"}))
         if self._pipeline.vlm_live_fallbacks:
             # rules set to a vision-AI engine ran purpose-built live (the vision AI is evaluation-only)
             self._log.info("r1_watch_vlm_fallback", rules=self._pipeline.vlm_live_fallbacks, live=True)
@@ -347,6 +353,12 @@ class LiveSession:
         except Exception:
             self._pipeline.invalid_messages += 1
         self._snapshot()
+        try:
+            summary = self._pipeline.identity_summary()
+        except Exception:
+            summary = None
+        with self._health_lock:
+            self._identity_summary = summary
         self._flush_from_thread()
 
     def _snapshot(self) -> None:
