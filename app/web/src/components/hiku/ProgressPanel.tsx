@@ -4,12 +4,11 @@
  * IST times and the server's labels. The step names are the approved pictures' (F2). The step in hand is
  * the first not-started one (steps not known yet are skipped). `<nav aria-label="Setup progress">` with an
  * ordered list and `aria-current="step"` on the step in hand (design 8.3). Setup slice: the server's short
- * line under each step (`progress_detail`) and "Open in Agents" when the chat has an agent (`role_id`), both
- * only when the API sends them.
+ * line under each step (`progress_detail`), only when the API sends it. ("Open in Agents" is the chat
+ * header's, one link for the page.)
  */
 import { useId } from 'react';
-import { Link } from 'react-router-dom';
-import { Skeleton, buttonClass } from '../design';
+import { Skeleton } from '../design';
 import { cx } from '../design/cx';
 import { HIKU_COPY } from '../../lib/hiku/copy';
 import { clampLabel, istTime } from '../../lib/hiku/format';
@@ -63,17 +62,11 @@ export function ProgressPanel({ progress, loading }: { progress: HikuProgressRes
       return [key, typeof raw === 'string' && raw.trim() ? clampLabel(raw) : null];
     }),
   ) as Record<HikuProgressKey, string | null>;
-  const roleId = typeof progress?.role_id === 'string' && progress.role_id ? progress.role_id : null;
   return (
     <div className="space-y-6">
       <nav aria-label={HIKU_COPY.progressHeading}>
         <h2 className="text-section text-ink">{HIKU_COPY.progressHeading}</h2>
         <p className="mt-0.5 text-label text-ink-secondary">{HIKU_COPY.progressIntro}</p>
-        {roleId && (
-          <Link to="/roles" className={cx(buttonClass('secondary', 'sm'), 'mt-3')}>
-            {HIKU_COPY.openInAgents}
-          </Link>
-        )}
         {loading && !progress ? (
           <div aria-busy="true" className="mt-4 space-y-4">
             {[0, 1, 2, 3, 4].map((i) => (

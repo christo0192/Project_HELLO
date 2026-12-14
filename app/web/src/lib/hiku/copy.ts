@@ -158,8 +158,12 @@ export const HIKU_UPLOAD_TEXT = Object.freeze({
   tooMany: 'This chat already has 3 files. Start a new chat for another job description.',
   // server: HIKU_UPLOAD_TEXT.archived
   archived: 'This chat is archived. Start a new chat to upload a file.',
-  /** NEW: 429 (5 uploads per person per hour). */
-  rateLimited: "That's a lot of uploads for one hour. Try again later.",
+  /** NEW: 429 from the upload or the general bucket (they cannot be told apart). */
+  tooManyRequests: 'Too many requests just now. Try again in a bit.',
+  /** design 8.3 wording: 404 on an upload (Hiku off for this person, or the chat is gone). */
+  unavailable: 'Hiku is switched off right now.',
+  /** NEW: the status region after a 201. */
+  uploaded: (name: string) => `Uploaded ${name}.`,
   /** NEW: any other failure (not found, server error, no answer). */
   failed: 'The file was not uploaded. Try again.',
   /** NEW: the attach button while a reply is running. */
@@ -175,6 +179,9 @@ export const HIKU_UPLOAD_TEXT = Object.freeze({
   /** NEW: stop an upload. */
   cancel: 'Cancel upload',
 });
+
+/** The server's progress line for a linked agent that no longer exists (setup-messages.ts HIKU_PROGRESS_TEXT.agentMissing). */
+export const HIKU_AGENT_MISSING = 'Agent not found';
 
 /** Starter cards on the home view (F1 titles and lines); `prefill` is NEW wording. */
 export const HIKU_STARTERS = Object.freeze([
