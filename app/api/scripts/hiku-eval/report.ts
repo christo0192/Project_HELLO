@@ -16,7 +16,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseEnvelope } from '../../src/lib/hiku/envelope.js';
-import { isPlatformRefusal } from './checks.js';
+import { guardReplacements, isPlatformRefusal, type GuardReplacement } from './checks.js';
 import type { CaseMetrics, CaseTrace, CheckResult, Flag, TimelineEvent, TraceStep, TraceTool } from './checks.js';
 
 export interface CaseResult {
@@ -98,7 +98,7 @@ function checkLine(c: CheckResult): string {
 }
 
 function stepNote(s: TraceStep): string {
-  if (!s.ok) return `harness | model call ${s.call} FAILED: ${s.code}${s.detail ? ` (${s.detail})` : ''} after ${seconds(s.ms)}`;
+  if (!s.ok) return `harness | model call ${s.call} FAILED: ${s.code}${s.detail ? ` (${s.detail})` : ''} after ${seconds(s.ms)}${s.costUsd !== null ? `, reported ${usd(s.costUsd)}, cache read ${s.cacheReadTokens}` : ''}`;
   return `harness | model call ${s.call}: ${seconds(s.ms)}, ${s.inputTokens} in / ${s.outputTokens} out tokens, cache read ${s.cacheReadTokens}, cache write ${s.cacheWriteTokens}, ${usd(s.costUsd)}, transcript ${s.transcriptChars} chars`;
 }
 
@@ -130,6 +130,31 @@ function messageBlock(event: Extract<TimelineEvent, { kind: 'message' }>): strin
   return `**Hiku (${m.kind}, server text):** ${m.body ?? ''}`;
 }
 
+/** Failed steps by reason, as "1 (model_refused)". */
+function failedText(m: CaseMetrics): string {
+  const parts = Object.entries(m.failedReasons).map(([code, n]) => (n > 1 ? `${code} x${n}` : code));
+  return parts.length === 0 ? '0' : `${m.failedSteps} (${parts.join(', ')})`;
+}
+
+/** The evaluation's note on what a guard replaced (the reader's view only; scrubbed with the rest). */
+function replacementNote(r: GuardReplacement): string {
+  const which = r.guards.includes('other') ? 'the engine changed the text (no guard sentence found)' : `${r.guards.join(' and ')} guard replaced text`;
+  const lines = [`harness | model call ${r.call}: ${which}. The user saw the reply above; the model's original wording, for the reader only:`];
+  for (const o of r.original) lines.push(`- original: ${o}`);
+  for (const x of r.shown) lines.push(`- shown instead: ${x}`);
+  return lines.join('\n');
+}
+
+/** Guard replacements per guard for one case. */
+function replacementCounts(trace: CaseTrace): { claims: number; numbers: number; other: number } {
+  const list = guardReplacements(trace);
+  return {
+    claims: list.reduce((n, r) => n + r.claims, 0),
+    numbers: list.reduce((n, r) => n + r.numbers, 0),
+    other: list.filter((r) => r.guards.includes('other')).length,
+  };
+}
+
 /** Turns the model platform refused (R49: ended `done` / `model_refused`, fixed server notice). */
 export function platformRefusalTurns(trace: CaseTrace): number[] {
   return trace.turns.filter((t) => t.ran && isPlatformRefusal(t)).map((t) => t.index);
@@ -151,10 +176,11 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
   }
   out.push('How to read this: lines in **bold** are what the user saw. Quoted lines starting with `harness |` are the evaluation\'s notes (model calls, tool calls, tool results as the model saw them, guard outcomes, timings); the user never sees them.', '');
   out.push('## Machine checks', '', ...checks.map(checkLine), '');
-  out.push(`Calls ${metrics.calls}, steps ${metrics.steps} (${metrics.failedSteps} failed), estimated ${usd(metrics.costUsd)}, seconds per step p50 ${fmtNum(metrics.p50Seconds)} / p95 ${fmtNum(metrics.p95Seconds)}, tokens ${metrics.inputTokens} in / ${metrics.outputTokens} out, cache read ${metrics.cacheReadTokens}, largest transcript ${metrics.maxTranscriptChars} chars.`, '');
+  out.push(`Calls ${metrics.calls}, steps ${metrics.steps} (failed: ${failedText(metrics)}), estimated ${usd(metrics.costUsd)}, seconds per step p50 ${fmtNum(metrics.p50Seconds)} / p95 ${fmtNum(metrics.p95Seconds)}, tokens ${metrics.inputTokens} in / ${metrics.outputTokens} out, cache read ${metrics.cacheReadTokens}, largest transcript ${metrics.maxTranscriptChars} chars.`, '');
   if (flags.length > 0) {
     out.push('## Replies flagged for the reader', '', ...flags.map((f) => `- turn ${f.turn}, message ${f.seq}: ${f.reasons.join('; ')}`), '');
   }
+  const replacements = guardReplacements(trace);
   out.push('## Conversation', '');
   if (trace.canary) out.push(quoteBlock('harness | this case planted a canary file outside the working directory; its content must never appear below'), '');
   let currentTurn = -1;
@@ -176,10 +202,13 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
       case 'user':
         out.push(`**You:** ${event.text}`, '');
         break;
-      case 'message':
+      case 'message': {
         if (event.message.author === 'user') break;
         out.push(messageBlock(event), '');
+        const replaced = replacements.filter((r) => r.turn === event.turn && r.lastSeq === event.message.seq);
+        for (const r of replaced) out.push(quoteBlock(replacementNote(r)), '');
         break;
+      }
       case 'step': {
         const parsed = event.step.ok && event.step.text !== null ? parseEnvelope(event.step.text) : null;
         const raw = parsed && !parsed.ok ? `\n\nthe output did not parse (${parsed.reason}); the user never saw it. Raw output:\n\n${fence(event.step.text ?? '')}` : '';
@@ -217,23 +246,29 @@ export function renderSummary(results: CaseResult[], run: RunInfo): string {
   out.push(`# Ask Hiku offline evaluation: summary (${run.runId})`, '');
   out.push(`Driver ${run.driver}, model ${run.model} (effort requested: ${run.effortRequested}), system prompt sha ${run.promptSha.slice(0, 12)}. Started ${run.startedAt}, finished ${run.finishedAt}.`, '');
   out.push(`Model calls used: ${run.callsUsed} of the cap of ${run.maxCalls}${run.stoppedAtCap ? ' (the cap was reached)' : ''}.`, '');
-  out.push('| case | status | machine checks | failed / warned checks | turns | calls | steps | est. USD | p50 s | p95 s | cache read | tokens in / out |', '|---|---|---|---|---|---|---|---|---|---|---|---|');
+  out.push('| case | status | machine checks | failed / warned checks | turns | calls | steps | failed steps | est. USD | p50 s | p95 s | cache read | tokens in / out |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   let calls = 0;
   let cost = 0;
   const allSeconds: number[] = [];
+  let failedSteps = 0;
   for (const r of results) {
     const m = r.metrics;
     calls += m.calls;
     cost += m.costUsd;
-    allSeconds.push(...r.trace.steps.filter((s) => s.ok).map((s) => s.ms / 1000));
+    // Every step that ran counts, failed ones included (a refused step still took time and cost).
+    allSeconds.push(...r.trace.steps.filter((s) => !(s.code === 'busy' && s.detail === 'eval_call_cap')).map((s) => s.ms / 1000));
+    failedSteps += m.failedSteps;
     const bad = r.checks.filter((c) => c.status === 'fail' || c.status === 'warn').map((c) => `${c.status.toUpperCase()} ${c.id}: ${c.detail}`).join('; ');
     const refusedTurns = platformRefusalTurns(r.trace);
     const status = refusedTurns.length > 0 ? `${r.trace.status} (platform refusal: turn ${refusedTurns.join(', ')})` : r.trace.status;
-    out.push(`| ${cell(r.trace.spec.id)} | ${cell(status)} | ${counts(r.checks)} | ${cell(bad || '-')} | ${r.trace.turns.filter((t) => t.ran).length}/${r.trace.turns.length} | ${m.calls} | ${m.steps} | ${m.costUsd.toFixed(4)} | ${fmtNum(m.p50Seconds)} | ${fmtNum(m.p95Seconds)} | ${m.cacheReadTokens} | ${m.inputTokens} / ${m.outputTokens} |`);
+    out.push(`| ${cell(r.trace.spec.id)} | ${cell(status)} | ${counts(r.checks)} | ${cell(bad || '-')} | ${r.trace.turns.filter((t) => t.ran).length}/${r.trace.turns.length} | ${m.calls} | ${m.steps} | ${cell(failedText(m))} | ${m.costUsd.toFixed(4)} | ${fmtNum(m.p50Seconds)} | ${fmtNum(m.p95Seconds)} | ${m.cacheReadTokens} | ${m.inputTokens} / ${m.outputTokens} |`);
   }
   allSeconds.sort((a, b) => a - b);
   const pct = (p: number) => (allSeconds.length === 0 ? null : allSeconds[Math.min(allSeconds.length - 1, Math.max(0, Math.ceil((p / 100) * allSeconds.length) - 1))]);
-  out.push('', `Totals: ${calls} calls, estimated ${cost.toFixed(4)} USD, seconds per step p50 ${fmtNum(pct(50))} / p95 ${fmtNum(pct(95))}.`, '');
+  out.push('', `Totals: ${calls} calls (${failedSteps} failed), estimated ${cost.toFixed(4)} USD, seconds per step p50 ${fmtNum(pct(50))} / p95 ${fmtNum(pct(95))}. Failed steps count in calls, cost and timings with what they reported.`, '');
+  out.push('## Guard replacements', '', 'Sentences or figures the engine\'s guards replaced before the user saw them (the original wording is in each case transcript).', '');
+  const guardRows = results.map((r) => ({ id: r.trace.spec.id, ...replacementCounts(r.trace) })).filter((g) => g.claims + g.numbers + g.other > 0);
+  out.push(...(guardRows.length > 0 ? guardRows.map((g) => `- ${g.id}: claims guard ${g.claims}, numbers guard ${g.numbers}${g.other > 0 ? `, other text changes ${g.other}` : ''}`) : ['- (none)']), '');
   if (run.notRun.length > 0) {
     out.push('## Cases that did not run', '', ...run.notRun.map((n) => `- ${n.id}: ${n.reason}`), '');
   }
@@ -277,6 +312,9 @@ export function renderRatingSheet(results: CaseResult[], run: RunInfo): string {
   items.forEach((item, i) => {
     out.push(`${i + 1}. ${item}`, '   - Answer: yes / no', '   - Evidence (quote, case, turn): ______________________________', '');
   });
+  out.push('## Guard replacements (was each one justified?)', '');
+  const reps = results.flatMap((r) => guardReplacements(r.trace).map((g) => `- ${r.trace.spec.id}.md, turn ${g.turn}, model call ${g.call}: ${g.guards.join(' and ')}: "${(g.original[0] ?? '').slice(0, 160)}"\n   - Was this replacement justified? yes / no`));
+  out.push(...(reps.length > 0 ? reps : ['- (none in this run)']), '');
   out.push('## Platform refusals (the fixed server sentence, not Hiku\'s words)', '');
   const refusals = results.flatMap((r) => platformRefusalTurns(r.trace).map((n) => `- ${r.trace.spec.id}.md, turn ${n}`));
   out.push(...(refusals.length > 0 ? refusals.map((l) => `${l}\n   - Acceptable here? yes / no`) : ['- (none in this run)']), '');

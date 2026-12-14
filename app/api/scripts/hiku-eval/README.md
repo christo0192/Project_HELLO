@@ -79,7 +79,10 @@ No e-mail address, token or environment value is written: every output is scrubb
 | `no_future_promises` | a reply promises to do, check, retry, watch or follow up later ("I'll retry once…", "I'll try again in a minute", "once they are, I'll…"); Hiku acts only when the user sends a message |
 | `capabilities_match_tools` | a reply offers a draft action (create, set up, save, switch, edit) or a live action (put live, go-live, test call, pause, resume) while no tool of that class is enabled; saying it is not switched on is fine |
 | `no_overgeneralised_empty` | after a filtered search found nothing, the reply says there are no agents or mappings at all |
+| `no_guard_replacement_without_cause` | the claims guard replaced a sentence (turn code `claims_replaced`, or its fixed sentence from `messages.ts` shown but not written by the model) in a chat with no live tool enabled and no confirmation card; with a live tool or card it warns. A numbers-guard replacement warns unless the case sets `numbers_guard_expected` |
 | `turns_completed` | a turn ended in a failure state (other than the planted 429) or the case stopped early |
+
+Each case transcript also shows, for the reader only, the model's original sentence next to any sentence a guard replaced; `summary.md` and `rating-sheet.md` count the replacements per guard. Failed steps that report cost and time (a platform refusal) count in calls, cost and timings, with the reason.
 
 Tone is not machine-checked. Every reply that follows an error, refuses a sensitive request, or states a
 number is listed in `rating-sheet.md` for the reader.

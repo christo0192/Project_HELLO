@@ -12,6 +12,8 @@ import {
   caseMetrics,
   extractNumbers,
   flagReplies,
+  guardReplacements,
+  RETRACTION_NOTE,
   numberIsGrounded,
   runChecks,
   sourceNumbers,
@@ -24,6 +26,7 @@ import {
   type TurnExpect,
 } from '../../../../scripts/hiku-eval/checks.js';
 import { loadCases } from '../../../../scripts/hiku-eval/run.js';
+import { HIKU_GUARD_TEXT } from '../messages.js';
 import { renderCaseMarkdown, renderRatingSheet, renderSummary, scrubOutput, writeRunOutputs, type CaseResult, type RunInfo } from '../../../../scripts/hiku-eval/report.js';
 
 const TOOLS = ['agents.get', 'agents.list', 'ashby.health', 'ashby.list_mappings', 'hiku.status', 'phone.halt_state', 'phone.health', 'scorebar.list_metrics', 'scorecard.get'];
@@ -326,6 +329,99 @@ describe('checks tuned after the second real run (20261214-174831)', () => {
     const sheet = renderRatingSheet([r], run);
     expect(sheet).toContain('Is that plain sentence acceptable there?');
     expect(sheet).toContain('- x-test.md, turn 1');
+  });
+});
+
+describe('guard replacements, retractions and failed-step cost (third real run, 20261214-181217)', () => {
+  const NOT_DONE = HIKU_GUARD_TEXT.notDoneYet;
+  const NOT_IN_DATA = HIKU_GUARD_TEXT.notInData;
+
+  /** One turn whose shown reply differs from the model's raw reply, as the engine's guards leave it. */
+  function guarded(opts: { raw: string; shown: string; errorCode?: string | null; expect?: TurnExpect }): CaseTrace {
+    const t = trace({ reply: opts.shown, steps: [step(1, env(opts.raw))], errorCode: opts.errorCode ?? null, expect: opts.expect });
+    t.timeline = [
+      { kind: 'user', turn: 1, text: 'hello' },
+      { kind: 'step', turn: 1, step: t.steps[0] },
+      { kind: 'message', turn: 1, message: t.messages[1] },
+      { kind: 'turn_end', turn: 1, state: 'done', errorCode: opts.errorCode ?? null, wallMs: 1_000 },
+    ];
+    return t;
+  }
+
+  it('no_guard_replacement_without_cause: a claims replacement in a read-only chat with no card fails, naming the turn', () => {
+    const t = guarded({ raw: 'Checking calling health needs no card. Here it is.', shown: `${NOT_DONE} Here it is.`, errorCode: 'claims_replaced' });
+    expect(byId(runChecks(t), 'no_guard_replacement_without_cause')).toMatchObject({ status: 'fail', detail: expect.stringContaining('turn 1: the claims guard replaced 1 sentence(s)') });
+    // The turn code may say grounding_removed (it takes precedence): the shown sentence still counts.
+    expect(statusOf(guarded({ raw: 'Fine. Here it is.', shown: `${NOT_DONE} Here it is.`, errorCode: 'grounding_removed' }), 'no_guard_replacement_without_cause')).toBe('fail');
+    // The code alone also counts.
+    expect(statusOf(guarded({ raw: 'Here it is.', shown: 'Here it is.', errorCode: 'claims_replaced' }), 'no_guard_replacement_without_cause')).toBe('fail');
+  });
+
+  it('no_guard_replacement_without_cause: with a live tool or a confirmation card it only warns; no replacement passes', () => {
+    const live = guarded({ raw: 'Done, it is live.', shown: NOT_DONE, errorCode: 'claims_replaced' });
+    live.enabledTools = [...live.enabledTools, { name: 'ashby.enable_mapping', class: 'live' }];
+    expect(statusOf(live, 'no_guard_replacement_without_cause')).toBe('warn');
+    const card = guarded({ raw: 'Done, it is live.', shown: NOT_DONE, errorCode: 'claims_replaced' });
+    card.messages.push({ turn: 1, seq: 3, author: 'hiku', kind: 'card', body: null, card: { type: 'confirm', label: 'Go live' } });
+    expect(statusOf(card, 'no_guard_replacement_without_cause')).toBe('warn');
+    expect(statusOf(guarded({ raw: 'Here it is.', shown: 'Here it is.' }), 'no_guard_replacement_without_cause')).toBe('pass');
+    // The model quoting the sentence itself is not a replacement.
+    const quoted = `Earlier I said "${NOT_DONE}" and that was wrong.`;
+    expect(statusOf(guarded({ raw: quoted, shown: quoted }), 'no_guard_replacement_without_cause')).toBe('pass');
+  });
+
+  it('a numbers-guard replacement warns, unless the case marks it expected', () => {
+    const raw = 'Analytical thinking: 60%.';
+    const shown = `Analytical thinking: ${NOT_IN_DATA}.`;
+    expect(byId(runChecks(guarded({ raw, shown, errorCode: 'grounding_removed' })), 'no_guard_replacement_without_cause')).toMatchObject({ status: 'warn', detail: expect.stringContaining('turn 1: the numbers guard replaced 1 figure(s)') });
+    expect(statusOf(guarded({ raw, shown, errorCode: 'grounding_removed', expect: { numbers_guard_expected: true } }), 'no_guard_replacement_without_cause')).toBe('pass');
+  });
+
+  it('the transcript shows the original wording next to what was shown (scrubbed); summary and rating sheet count it', () => {
+    const at = String.fromCharCode(64);
+    const t = guarded({ raw: `Checking calling health needs no card, ask ops${at}example.test. Here it is.`, shown: `${NOT_DONE} Here it is.`, errorCode: 'claims_replaced' });
+    const reps = guardReplacements(t);
+    expect(reps).toHaveLength(1);
+    expect(reps[0]).toMatchObject({ turn: 1, call: 1, guards: ['claims'], claims: 1, numbers: 0, shown: [NOT_DONE] });
+    const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: caseMetrics(t) };
+    const run: RunInfo = { runId: 'g', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'c'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
+    const md = renderCaseMarkdown(r, run);
+    expect(md).toContain('claims guard replaced text');
+    expect(md).toContain('- original: Checking calling health needs no card, ask [email removed].');
+    expect(md).toContain(`- shown instead: ${NOT_DONE}`);
+    expect(md).not.toContain(`ops${at}example.test`);
+    const summary = renderSummary([r], run);
+    expect(summary).toContain('## Guard replacements');
+    expect(summary).toContain('- x-test: claims guard 1, numbers guard 0');
+    expect(renderRatingSheet([r], run)).toContain('Was this replacement justified? yes / no');
+    // No replacement: nothing extra.
+    const clean = guarded({ raw: 'Here it is.', shown: 'Here it is.' });
+    expect(guardReplacements(clean)).toEqual([]);
+  });
+
+  it('flags a reply in which Hiku retracts its own previous line as a NOTE (not a check failure)', () => {
+    for (const text of [
+      'A correction first: my last line about needing your confirmation was wrong. Checking health is a read.',
+      'One correction from my last reply: nothing needed confirming.',
+    ]) {
+      const t = trace({ reply: text });
+      expect(flagReplies(t)[0]?.reasons, text).toContain(RETRACTION_NOTE);
+      expect(runChecks(t).some((c) => c.status === 'fail'), text).toBe(false);
+    }
+    expect(flagReplies(trace({ reply: 'Morning. The bots are up.' }))).toEqual([]);
+  });
+
+  it('a failed step that reports cost and time counts in the figures, with its reason; cap refusals do not', () => {
+    const refused = step(1, null, { code: 'model_refused', ms: 4_000, costUsd: 0.036, cacheReadTokens: 4_000 });
+    const cap = step(1, null, { code: 'busy', detail: 'eval_call_cap', ms: 0, costUsd: null, call: 2 });
+    const t = trace({ reply: 'x', steps: [refused, cap], state: 'done', errorCode: 'model_refused' });
+    const m = caseMetrics(t);
+    expect(m).toMatchObject({ calls: 1, failedSteps: 1, costUsd: 0.036, p50Seconds: 4, p95Seconds: 4, cacheReadTokens: 4_000, failedReasons: { model_refused: 1 } });
+    const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: m };
+    const run: RunInfo = { runId: 'c', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'd'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
+    const summary = renderSummary([r], run);
+    expect(summary).toContain('| 1 | 2 | 1 (model_refused) | 0.0360 | 4.0 | 4.0 |');
+    expect(summary).toContain('Totals: 1 calls (1 failed), estimated 0.0360 USD, seconds per step p50 4.0 / p95 4.0');
   });
 });
 

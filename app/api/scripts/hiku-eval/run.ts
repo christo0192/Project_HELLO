@@ -161,11 +161,12 @@ class CaseRecorder {
           detail: result.detail,
           text: null,
           ms,
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          costUsd: null,
+          // A failed step that reached the model (R49 model_refused) reports what it used and cost.
+          inputTokens: result.usage?.input_tokens ?? 0,
+          outputTokens: result.usage?.output_tokens ?? 0,
+          cacheReadTokens: result.usage?.cache_read_input_tokens ?? 0,
+          cacheWriteTokens: result.usage?.cache_creation_input_tokens ?? 0,
+          costUsd: typeof result.cost_usd === 'number' && Number.isFinite(result.cost_usd) ? result.cost_usd : null,
           transcriptChars,
         };
     if (!result.ok && result.code === 'busy' && result.detail === EVAL_CALL_CAP_DETAIL) this.capHit = true;
