@@ -515,7 +515,7 @@ describe('R52 and R53: one draft per reply, mirror fields, unknown outcomes', ()
     // Other tools keep the design's sentence.
     const u = world({ [K.update]: ok(ROLE_ROW), [K.roleGet]: ok({ ...ROLE_ROW, title: 'Old' }) });
     const { outcome } = await execute(u, 'agents.update', { role_id: ROLE, patch: { title: 'New' } });
-    expect(verificationSentence((outcome as { verification: never }).verification)).toMatch(/^I saved it, but reading it back shows the title/);
+    expect(verificationSentence((outcome as unknown as { verification: never }).verification)).toMatch(/^I saved it, but reading it back shows the title/);
   });
 
   it('the read-back must be the agent that was written (role id match)', async () => {
@@ -690,7 +690,7 @@ describe('agents.duplicate', () => {
     const w2 = world({ [K.duplicate]: ok(short, 201), [K.roleGet]: byId({ [COPY]: short, [ROLE]: ROLE_ROW }) });
     const second = await execute(w2, 'agents.duplicate', { role_id: ROLE });
     expect(second.outcome).toMatchObject({ kind: 'ok', verification: { status: 'mismatch', subject: 'the question list' } });
-    expect(verificationSentence((second.outcome as { verification: never }).verification)).toBe("The draft was saved, but the question list doesn't match what I sent. Open it on the Agents page, or tell me what to change.");
+    expect(verificationSentence((second.outcome as unknown as { verification: never }).verification)).toBe("The draft was saved, but the question list doesn't match what I sent. Open it on the Agents page, or tell me what to change.");
   });
 
   it('an R1 agent is the route 409', async () => {
