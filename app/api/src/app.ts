@@ -54,6 +54,7 @@ import { ashbyCandidateWorkflowRouter } from './routes/ashby-candidate-workflow.
 import { scorecardsRouter } from './routes/scorecards.js';
 import { createHikuRouter } from './routes/hiku.js';
 import { createHikuActionsRouter } from './routes/hiku-actions.js';
+import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -652,6 +653,11 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.post('/api/hiku/actions/:id/confirm', hikuActionLimiter);
     app.post('/api/hiku/actions/:id/decline', hikuActionLimiter);
     app.post('/api/hiku/admin/clear-halt', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'hiku-admin:', useUserKey: true }));
+    // S6 (design 3.5 / 3.7): a JD upload takes its own strict per-user bucket of 5 per hour, AFTER the
+    // default one like the message bucket, so its X-RateLimit-* headers describe the tighter one.
+    app.post('/api/hiku/conversations/:id/attachments', createRateLimitMiddleware({
+      config: { limit: 5, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'hiku-upload:', useUserKey: true,
+    }));
   }
 
   // Public: health endpoint (no auth). Bounded — `{ ok: true }` only, so
@@ -748,6 +754,8 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuRouter(hiku));
     // S4: confirm / decline a live action and clear the halt; the same visibility gate inside.
     app.use('/api/hiku', createHikuActionsRouter(hiku));
+    // S6: the JD upload; the same visibility gate inside.
+    app.use('/api/hiku', createHikuAttachmentsRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─

@@ -56,12 +56,15 @@ describe('createHikuRuntime: switched on', () => {
   let rt: HikuRuntimeHandle | null = null;
   afterEach(async () => { await rt?.stop(); rt = null; });
 
-  it('builds one engine with the nine read tools plus calc.compute, the unconfigured driver without a brain, and a stopped sweeper', () => {
+  it('builds one engine with the nine read tools, calc.compute and the seven S6 setup tools, the unconfigured driver without a brain, and a stopped sweeper', () => {
     const mem = new MemoryHikuStore();
     const log = vi.fn();
     rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'm-1', log });
     expect(rt).not.toBeNull();
-    expect(rt!.registry.size).toBe(10);
+    expect(rt!.registry.size).toBe(17);
+    // S6: the draft tools are registered (the catalogue is the same for everyone) but switched off by default.
+    expect(rt!.registry.get('agents.create_draft')?.class).toBe('draft');
+    expect(rt!.config.capabilities.writes).toBe(false);
     expect(rt!.registry.get('calc.compute')?.class).toBe('read');
     expect(rt!.machineId).toBe('m-1');
     expect(rt!.systemPrompt.text).not.toContain(AT);
