@@ -1,6 +1,6 @@
 /**
- * Ask Hiku: the sweep (design 3.8 crash recovery, rulings R26 and R29). The function only; nothing
- * schedules it in this slice (the routes slice runs it on any machine every 30 s).
+ * Ask Hiku: the sweep (design 3.8 crash recovery, rulings R26 and R29). lib/hiku/runtime.ts runs it
+ * on every machine with the runtime, at the cadence of HikuSweepCadence below.
  *
  * One pass:
  *   1. every `running` turn whose lease lapsed AND every `queued` turn whose lease lapsed (R26: a
@@ -81,4 +81,57 @@ export async function sweepHiku(options: HikuSweepOptions): Promise<HikuSweepRes
     }
   }
   return result;
+}
+
+/**
+ * The sweep's cadence (M047 S3.2 review): Hiku switched on but idle should not cost three database
+ * round trips every 30 s on every machine forever. The scheduler ticks every 30 s at most (a tick
+ * with nothing due makes no database call); a sweep runs only when it is due.
+ *
+ *  - After a sweep that found nothing, the gap to the next one grows step by step:
+ *    30 s, 60 s, 120 s, 240 s, then 270 s at most.
+ *  - Any sweep that changed something resets it to 30 s, and so does activity on THIS process
+ *    (a turn queued or a confirmation card inserted here): the next sweep is then due 30 s after the
+ *    last one.
+ *  - A sweep that failed keeps the current step (a database outage is not retried faster).
+ * Worst case for a turn left behind by a dead machine: its lease lapses (90 s), then the next sweep
+ * on any live machine with the runtime is at most 270 s plus one tick (at most 30 s) away, so it is
+ * swept within 5 minutes of the lapse.
+ *
+ * The three sweep statements (turns, tool calls, cards) stay three PostgREST round trips: folding
+ * them into one would need a new SQL function, and this slice adds no migration.
+ */
+export const HIKU_SWEEP_STEPS_MS: readonly number[] = Object.freeze([30_000, 60_000, 120_000, 240_000, 270_000]);
+
+export class HikuSweepCadence {
+  private level = 0;
+  private lastSweepAt = Number.NEGATIVE_INFINITY;
+  private nextDueAt = Number.NEGATIVE_INFINITY;
+
+  constructor(private readonly clock: () => number = () => Date.now()) {}
+
+  /** The current gap between sweeps. */
+  intervalMs(): number {
+    return HIKU_SWEEP_STEPS_MS[this.level];
+  }
+
+  /** Whether a sweep is due now. */
+  due(): boolean {
+    return this.clock() >= this.nextDueAt;
+  }
+
+  /** Record a finished sweep and schedule the next one. */
+  recordSweep(result: HikuSweepResult): void {
+    const changed = result.turnsInterrupted + result.toolCallsUnknown + result.pendingExpired + result.noticesPosted > 0;
+    if (changed) this.level = 0;
+    else if (result.errors === 0) this.level = Math.min(this.level + 1, HIKU_SWEEP_STEPS_MS.length - 1);
+    this.lastSweepAt = this.clock();
+    this.nextDueAt = this.lastSweepAt + this.intervalMs();
+  }
+
+  /** Something happened on this process that a later sweep may need to close: back to 30 s. */
+  activity(): void {
+    this.level = 0;
+    this.nextDueAt = Math.min(this.nextDueAt, this.lastSweepAt + HIKU_SWEEP_STEPS_MS[0]);
+  }
 }

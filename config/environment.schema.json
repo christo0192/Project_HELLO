@@ -263,6 +263,8 @@
         "HIKU_PENDING_ACTION_TTL_SECONDS": { "requiredInProduction": false, "secret": false },
         "HIKU_TOOL_TIMEOUT_MS": { "requiredInProduction": false, "secret": false },
         "HIKU_POLL_MAX_HELD": { "requiredInProduction": false, "secret": false },
+        "HIKU_POLL_MAX_HELD_PER_USER": { "requiredInProduction": false, "secret": false },
+        "HIKU_MAX_ACTIVE_CONVERSATIONS": { "requiredInProduction": false, "secret": false },
         "FLY_MACHINE_ID": { "requiredInProduction": false, "secret": false, "external": true },
         "PHONE_SCREENING_ENABLED": { "requiredInProduction": false, "secret": false },
         "PHONE_RUNTIME_ENABLED": { "requiredInProduction": false, "secret": false },

@@ -58,7 +58,7 @@ function fakeClient(rpcAnswer: unknown = 'declined', rpcError: unknown = null) {
       limit() { return api; },
       maybeSingle() { single = true; return api; },
       single() { single = true; return api; },
-      then(resolve: (v: unknown) => unknown) { const row = rows[table] ?? {}; return Promise.resolve({ data: single ? row : [row], error: null }).then(resolve); },
+      then(resolve: (v: unknown) => unknown) { const row = rows[table] ?? {}; return Promise.resolve({ data: single ? row : [row], error: null, count: 3 }).then(resolve); },
     };
     for (const name of ['eq', 'in', 'is', 'gt', 'lt', 'lte', 'gte']) api[name] = (c: string) => { op!.filters.push(c); return api; };
     return api;
@@ -77,6 +77,11 @@ describe('createSupabaseHikuChatStore against the migration', () => {
     expect(await store.createConversation({ ownerId: 'u', kind: 'setup_christy', title: 'T' })).toMatchObject({ id: 'c', lastSeq: 2 });
     expect(await store.listConversations('u', 50)).toHaveLength(1);
     expect(await store.getConversation('c')).toMatchObject({ ownerId: 'u' });
+    expect(await store.countActiveConversations('u')).toBe(3);
+    expect(await store.archiveConversation('c', 'u')).toMatchObject({ id: 'c' });
+    const archive = ops.find((o) => o.kind === 'update' && o.table === 'hiku_conversations');
+    expect(archive?.columns).toEqual(expect.arrayContaining(['status', 'archived_at']));
+    expect(archive?.filters).toEqual(expect.arrayContaining(['id', 'owner_id', 'status']));
     expect(await store.listMessagesAfter('c', 0, 100)).toHaveLength(1);
     expect(await store.messageByClientId('c', 'x')).toEqual({ id: 'm', seq: 1 });
     expect(await store.activeTurn('c')).toMatchObject({ id: 't' });
@@ -122,5 +127,11 @@ describe('MemoryHikuChatStore', () => {
     expect(await chats.declineForNewMessage('p1', USER_ID)).toBe('declined');
     expect(await chats.declineForNewMessage('p1', USER_ID)).toBe('already_decided');
     expect(await chats.pendingCard(a.id)).toBeNull();
+    expect(await chats.countActiveConversations(USER_ID)).toBe(2);
+    expect(await chats.archiveConversation(b.id, 'someone-else')).toBeNull();
+    expect(await chats.archiveConversation(b.id, USER_ID)).toMatchObject({ id: b.id, status: 'archived' });
+    expect(await chats.archiveConversation(b.id, USER_ID)).toBeNull();
+    expect(await chats.countActiveConversations(USER_ID)).toBe(1);
+    expect((await chats.listConversations(USER_ID, 10)).map((c) => c.title)).toEqual(['A']);
   });
 });

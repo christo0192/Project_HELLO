@@ -784,7 +784,9 @@ export class HikuEngine {
         if (!inserted.ok) {
           await this.finishCall(run, { id: outcome.callId, state: 'refused', refusalCode: 'pending_card_exists' });
           results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'pending_card_exists' }, afterSeq });
-          return 'ok';
+          // A card is still live in this chat (for example one a new message could not put aside):
+          // the turn ends with a plain server message instead of letting the model carry on.
+          return this.end(run, 'done', 'pending_card_exists', { kind: 'notice', body: HIKU_TEXT.pendingCardExists });
         }
         await this.finishCall(run, { id: outcome.callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
         await this.append(run, 'card', null, {

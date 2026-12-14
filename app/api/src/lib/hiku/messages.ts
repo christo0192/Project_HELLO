@@ -46,6 +46,10 @@ export const HIKU_TEXT = Object.freeze({
   switchedOff: 'Hiku is switched off right now.',
   // design 3.8
   longChat: 'This chat is getting long; start a new one for the next agent.',
+  // NEW (S3.2 review): a live proposal while another confirmation card is still waiting in the chat.
+  pendingCardExists: 'A confirmation card is already waiting in this chat. Decide on that one first.',
+  // NEW (S3.2 review): a user at HIKU_MAX_ACTIVE_CONVERSATIONS open chats tries to start another.
+  tooManyConversations: 'You have a lot of open chats. Archive or reuse one before starting another.',
   // NEW: a turn stopped by the cancel button.
   cancelled: 'Stopped. Nothing else was done.',
   // NEW: the sweeper closed a turn whose machine stopped renewing its lease (R26, R29).

@@ -13,7 +13,7 @@
  * "Something went wrong on my side. Nothing was changed."), the loopback route client and the
  * per-user loopback limiter, the registry of read tools, the system prompt ONCE (R20: the same
  * bytes for every user and step), one `HikuEventBus`, the engine with this machine's id, and one
- * scheduler loop that runs `sweepHiku` every 30 s.
+ * scheduler loop that runs `sweepHiku` (every 30 s while there is work, backing off to 270 s when idle).
  *
  * The sweep runs on every machine that has the runtime. That is safe without a lock: every write
  * it makes is a conditional UPDATE (a turn is interrupted, a call made unknown, a card expired only
@@ -39,7 +39,7 @@ import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from '
 import { HikuRouteClient, type HikuTurnSession } from './route-client.js';
 import { buildHikuStatus, type HikuStatusView } from './status.js';
 import { createSupabaseHikuStore, type HikuStore } from './store.js';
-import { sweepHiku } from './sweeper.js';
+import { HikuSweepCadence, sweepHiku } from './sweeper.js';
 import { createReadTools } from './tools/read-tools.js';
 import { HikuToolRegistry } from './tools/registry.js';
 
@@ -63,11 +63,12 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_TURN_LEASE_SECONDS, process.env.HIKU_TURN_LEASE_RENEW_MS, process.env.HIKU_CLAIM_RETRY_MS,
   process.env.HIKU_ALLOWANCE_STOP_AT, process.env.HIKU_CONTEXT_MAX_MESSAGES, process.env.HIKU_CONTEXT_MAX_CHARS,
   process.env.HIKU_PENDING_ACTION_TTL_SECONDS, process.env.HIKU_TOOL_TIMEOUT_MS, process.env.HIKU_POLL_MAX_HELD,
+  process.env.HIKU_POLL_MAX_HELD_PER_USER, process.env.HIKU_MAX_ACTIVE_CONVERSATIONS,
   process.env.FLY_MACHINE_ID,
 ];
 void _contractVisibleEnvReads;
 
-/** The sweep cadence (design 3.8: any machine, every 30 s). */
+/** The scheduler tick of the sweep loop; whether a tick sweeps is HikuSweepCadence's decision. */
 export const HIKU_SWEEP_INTERVAL_MS = 30_000;
 
 const MACHINE_ID_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
@@ -102,7 +103,11 @@ export interface HikuRuntimeHandle {
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
   /** Held long-polls on this machine (design 3.6: capped at HIKU_POLL_MAX_HELD). */
-  readonly polls: { held: number };
+  readonly polls: { held: number; byUser: Map<string, number> };
+  /** When the next sweep is due (tests and health). */
+  readonly sweepCadence: HikuSweepCadence;
+  /** One scheduler tick: sweeps only when due. */
+  sweepTick(): Promise<boolean>;
   visibleFor(user: HikuStaffUser | null | undefined): boolean;
   status(userId: string): Promise<HikuStatusView>;
   /**
@@ -139,6 +144,24 @@ function defaultLog(): HikuRuntimeLog {
   };
 }
 
+/** The store, noting activity that a later sweep may have to close (a turn queued, a card inserted). */
+function withActivity(store: HikuStore, onActivity: () => void): HikuStore {
+  return new Proxy(store, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target) as unknown;
+      if (typeof value !== 'function') return value;
+      if (prop === 'enqueueTurn' || prop === 'insertPendingAction') {
+        return async (...args: unknown[]) => {
+          const result = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          onActivity();
+          return result;
+        };
+      }
+      return (value as (...a: unknown[]) => unknown).bind(target);
+    },
+  });
+}
+
 export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuRuntimeHandle | null {
   const { config, problems } = readHikuConfig(options.env ?? process.env);
   if (!config.enabled) return null;
@@ -152,7 +175,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     if (!options.supabase) throw new Error('hiku_supabase_client_missing');
     return options.supabase;
   };
-  const store = options.makeStore ? options.makeStore(config) : createSupabaseHikuStore(needClient());
+  const cadence = new HikuSweepCadence(clock);
+  const store = withActivity(options.makeStore ? options.makeStore(config) : createSupabaseHikuStore(needClient()), () => cadence.activity());
   const chats = options.makeChatStore ? options.makeChatStore(config) : createSupabaseHikuChatStore(needClient());
   const driver = options.makeDriver
     ? options.makeDriver(config)
@@ -197,15 +221,21 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
 
   const sweepOnce = async (): Promise<boolean> => {
     const result = await sweepHiku({ store, events, clock });
+    cadence.recordSweep(result);
     if (result.errors > 0) log('hiku_sweep_errors', { code: String(result.errors) });
-    // The sweep's cadence is a correctness bound (a lapsed queue head blocks its chat, R26), so it
-    // always reports work: the loop keeps its 30 s base instead of backing off to the idle ceiling.
+    return true;
+  };
+  // The loop ticks every 15 to 30 s; a tick sweeps only when the cadence says a sweep is due (see
+  // HikuSweepCadence: 30 s after activity or a sweep that changed something, backing off to 270 s
+  // when idle). It always reports work so the scheduler keeps its 30 s base.
+  const sweepTick = async (): Promise<boolean> => {
+    if (cadence.due()) await sweepOnce();
     return true;
   };
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'hiku',
-    loops: [{ name: 'hiku-sweeper', intervalMs: HIKU_SWEEP_INTERVAL_MS, idleCeilingMs: 60_000, tick: sweepOnce }],
+    loops: [{ name: 'hiku-sweeper', intervalMs: HIKU_SWEEP_INTERVAL_MS, idleCeilingMs: 60_000, tick: sweepTick }],
   });
 
   async function closeAfterRejection(turnId: string, conversationId: string): Promise<void> {
@@ -235,7 +265,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     machineId,
     scheduler,
     clock,
-    polls: { held: 0 },
+    polls: { held: 0, byUser: new Map() },
+    sweepCadence: cadence,
+    sweepTick,
     visibleFor: (user) => hikuVisibleFor(config, user),
     status: (userId) => buildHikuStatus({ config, store, userId, nowMs: clock() }),
     async startTurn(input) {

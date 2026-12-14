@@ -118,6 +118,10 @@ export interface HikuConfig {
   /** One tool handler or live preview; also bounded by what is left of the turn's wall clock (review F5). */
   readonly toolTimeoutMs: number;
   readonly pollMaxHeld: number;
+  /** Held long-polls per user on one machine (M047 S3.2 review). */
+  readonly pollMaxHeldPerUser: number;
+  /** Active (not archived) chats one user may have (M047 S3.2 review). */
+  readonly maxActiveConversations: number;
   readonly capabilities: Readonly<Record<HikuCapability, boolean>>;
 }
 
@@ -296,6 +300,8 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
     pendingActionTtlSeconds: reader.int('HIKU_PENDING_ACTION_TTL_SECONDS', 600, 60, 3_600),
     toolTimeoutMs: reader.int('HIKU_TOOL_TIMEOUT_MS', 20_000, 1_000, 60_000),
     pollMaxHeld: reader.int('HIKU_POLL_MAX_HELD', 12, 1, 20),
+    pollMaxHeldPerUser: reader.int('HIKU_POLL_MAX_HELD_PER_USER', 2, 1, 10),
+    maxActiveConversations: reader.int('HIKU_MAX_ACTIVE_CONVERSATIONS', 200, 1, 10_000),
     capabilities: Object.freeze(capabilities),
   };
   // The lease must outlive several renewals, or one slow renewal loses the slot.

@@ -45,6 +45,10 @@ export interface HikuChatStore {
   /** The owner's active chats, most recent first. */
   listConversations(ownerId: string, limit: number): Promise<HikuConversationRecord[]>;
   getConversation(id: string): Promise<HikuConversationRecord | null>;
+  /** How many active (not archived) chats the owner has. */
+  countActiveConversations(ownerId: string): Promise<number>;
+  /** Archive the owner's active chat; null when it is not theirs or not active. Never deletes. */
+  archiveConversation(id: string, ownerId: string): Promise<HikuConversationRecord | null>;
   /** Messages with seq > afterSeq, oldest first, at most `limit`. */
   listMessagesAfter(conversationId: string, afterSeq: number, limit: number): Promise<HikuMessage[]>;
   /** The message a user posted with this client id, if any (the idempotency check before anything else). */
@@ -119,6 +123,30 @@ export function createSupabaseHikuChatStore(client: SupabaseClient): HikuChatSto
       const { data, error } = await client.from('hiku_conversations').select(CONVERSATION_COLUMNS).eq('id', id).maybeSingle();
       if (error) throw new HikuStoreError('hiku_store_conversation_read');
       return data ? toConversation(data as Row) : null;
+    },
+
+    async countActiveConversations(ownerId) {
+      const { count, error } = await client
+        .from('hiku_conversations')
+        .select('id', { count: 'exact', head: true })
+        .eq('owner_id', ownerId)
+        .eq('status', 'active');
+      if (error) throw new HikuStoreError('hiku_store_conversations_read');
+      return count ?? 0;
+    },
+
+    async archiveConversation(id, ownerId) {
+      const at = new Date().toISOString();
+      const { data, error } = await client
+        .from('hiku_conversations')
+        .update({ status: 'archived', archived_at: at })
+        .eq('id', id)
+        .eq('owner_id', ownerId)
+        .eq('status', 'active')
+        .select(CONVERSATION_COLUMNS);
+      if (error) throw new HikuStoreError('hiku_store_conversation_archive');
+      const row = Array.isArray(data) ? (data[0] as Row | undefined) : undefined;
+      return row ? toConversation(row) : null;
     },
 
     async listMessagesAfter(conversationId, afterSeq, limit) {
@@ -229,6 +257,17 @@ export class MemoryHikuChatStore implements HikuChatStore {
   }
 
   async getConversation(id: string): Promise<HikuConversationRecord | null> {
+    return this.record(id);
+  }
+
+  async countActiveConversations(ownerId: string): Promise<number> {
+    return [...this.mem.conversations.values()].filter((c) => c.ownerId === ownerId && c.status === 'active').length;
+  }
+
+  async archiveConversation(id: string, ownerId: string): Promise<HikuConversationRecord | null> {
+    const c = this.mem.conversations.get(id);
+    if (!c || c.ownerId !== ownerId || c.status !== 'active') return null;
+    c.status = 'archived';
     return this.record(id);
   }
 

@@ -16,8 +16,9 @@ import { MemoryHikuStore } from '../memory-store.js';
 import { HIKU_TEXT } from '../messages.js';
 import { loadSystemPromptText } from '../render.js';
 import { createHikuRuntime, hikuMachineId, UNCONFIGURED_DRIVER, type HikuRuntimeHandle } from '../runtime.js';
-import { ScriptedDriver } from '../scripted-driver.js';
-import { hikuTestConfig, USER_ID } from './helpers.js';
+import { ScriptedDriver, type ScriptedOutcome } from '../scripted-driver.js';
+import { HIKU_SWEEP_STEPS_MS } from '../sweeper.js';
+import { hikuTestConfig, reply, USER_ID } from './helpers.js';
 
 const AT = String.fromCharCode(64);
 const here = (p: string) => new URL(p, import.meta.url);
@@ -108,6 +109,109 @@ describe('createHikuRuntime: switched on', () => {
     now += 10 * 60 * 1000;
     expect(await rt!.sweepOnce()).toBe(true);
     expect(mem.messagesOf(c.id).at(-1)).toMatchObject({ kind: 'notice', body: HIKU_TEXT.interrupted });
+  });
+});
+
+describe('the token lives exactly as long as the turn on this machine', () => {
+  let rt: HikuRuntimeHandle | null = null;
+  afterEach(async () => { await rt?.stop(); rt = null; });
+
+  async function start(outcomes: ScriptedOutcome[], timing = { renewEveryMs: 1_000, claimRetryMs: 10, cancelPollMs: 0 }) {
+    const mem = new MemoryHikuStore();
+    rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), makeDriver: () => new ScriptedDriver(outcomes), machineId: 'm-1', engineTiming: timing, log: vi.fn() });
+    const c = mem.addConversation({ ownerId: USER_ID });
+    await mem.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: 'hi', clientMessageId: '33333333-3333-4333-8333-333333333333' });
+    const q = await rt!.engine.enqueue({ conversationId: c.id, userId: USER_ID, trigger: 'message' });
+    const turnId = (q as { turnId: string }).turnId;
+    const done = rt!.startTurn({ turnId, conversationId: c.id, user: { id: USER_ID, role: 'admin', firstName: 'Dana' }, session: { token: 'tok-value', userId: USER_ID, clientIp: null }, progress: null });
+    return { mem, turnId, done };
+  }
+
+  it('a turn that ends normally', async () => {
+    const { turnId, done } = await start([reply('Hello.')]);
+    expect(rt!.routes.hasSession(turnId)).toBe(true);
+    await done;
+    expect(rt!.routes.hasSession(turnId)).toBe(false);
+  });
+
+  it('a cancelled turn', async () => {
+    const { mem, turnId, done } = await start([{ hang: true }]);
+    await vi.waitFor(async () => expect((await mem.getTurn(turnId))?.state).toBe('running'));
+    expect(rt!.routes.hasSession(turnId)).toBe(true);
+    await rt!.engine.cancel(turnId);
+    await done;
+    expect((await mem.getTurn(turnId))?.state).toBe('cancelled');
+    expect(rt!.routes.hasSession(turnId)).toBe(false);
+  });
+
+  it('a turn that loses its lease', async () => {
+    const { mem, turnId, done } = await start([{ hang: true }], { renewEveryMs: 30, claimRetryMs: 10, cancelPollMs: 0, renewTimeoutMs: 20 } as never);
+    await vi.waitFor(async () => expect((await mem.getTurn(turnId))?.state).toBe('running'));
+    expect(rt!.routes.hasSession(turnId)).toBe(true);
+    mem.renewFails = Number.POSITIVE_INFINITY;
+    await done;
+    expect((await mem.getTurn(turnId))?.state).toBe('running'); // R29: nothing written after the loss
+    expect(rt!.routes.hasSession(turnId)).toBe(false);
+  });
+});
+
+describe('the sweep cadence backs off when idle and comes back on activity', () => {
+  it('30 s to start, then 60 s, 120 s, 240 s and 270 s while empty; a tick with nothing due makes no database call; activity and a non-empty sweep reset it', async () => {
+    let now = Date.parse('2026-12-14T08:00:00Z');
+    const mem = new MemoryHikuStore(() => now);
+    const sweeps = vi.spyOn(mem, 'interruptLapsedTurns');
+    const rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), makeDriver: () => new ScriptedDriver([]), machineId: 'm-1', clock: () => now, log: vi.fn() })!;
+    try {
+      const sweptAt: number[] = [];
+      const t0 = now;
+      // Tick every 15 s (the scheduler's fastest jittered tick) for 20 minutes.
+      for (let t = 0; t <= 20 * 60_000; t += 15_000) {
+        now = t0 + t;
+        const before = sweeps.mock.calls.length;
+        await rt.sweepTick();
+        if (sweeps.mock.calls.length > before) sweptAt.push(t);
+      }
+      const gaps = sweptAt.slice(1).map((t, i) => t - sweptAt[i]);
+      // After each empty sweep the gap grows: 60 s, 120 s, 240 s, then 270 s at most.
+      expect(gaps.slice(0, 5)).toEqual([60_000, 120_000, 240_000, 270_000, 270_000]);
+      expect(Math.max(...gaps)).toBe(HIKU_SWEEP_STEPS_MS.at(-1));
+      // Worst case between sweeps, with a 30 s tick: 270 s + 30 s = 5 minutes.
+      expect(HIKU_SWEEP_STEPS_MS.at(-1)! + 30_000).toBeLessThanOrEqual(5 * 60_000);
+      expect(rt.sweepCadence.intervalMs()).toBe(270_000);
+
+      // Activity on this process (a turn queued) brings it back to 30 s after the last sweep.
+      const last = sweptAt.at(-1)!;
+      const c = mem.addConversation({ ownerId: USER_ID });
+      now = t0 + last + 15_000;
+      await rt.engine.enqueue({ conversationId: c.id, userId: USER_ID, trigger: 'message' });
+      expect(rt.sweepCadence.intervalMs()).toBe(30_000);
+      await rt.sweepTick();
+      const atActivity = sweeps.mock.calls.length;
+      now = t0 + last + 30_000;
+      await rt.sweepTick();
+      expect(sweeps.mock.calls.length).toBe(atActivity + 1);
+
+      // A sweep that changed something keeps it at 30 s: the queued turn's lease lapses and is swept.
+      now += 10 * 60_000;
+      await rt.sweepTick();
+      expect(mem.messagesOf(c.id).at(-1)).toMatchObject({ body: HIKU_TEXT.interrupted });
+      expect(rt.sweepCadence.intervalMs()).toBe(30_000);
+    } finally {
+      await rt.stop();
+    }
+  });
+
+  it('a failed sweep keeps the current step', async () => {
+    let now = 0;
+    const mem = new MemoryHikuStore(() => now);
+    const rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), makeDriver: () => new ScriptedDriver([]), machineId: 'm-1', clock: () => now, log: vi.fn() })!;
+    await rt.sweepOnce();
+    expect(rt.sweepCadence.intervalMs()).toBe(60_000);
+    vi.spyOn(mem, 'interruptLapsedTurns').mockRejectedValueOnce(new Error('db down'));
+    now += 60_000;
+    await rt.sweepOnce();
+    expect(rt.sweepCadence.intervalMs()).toBe(60_000);
+    await rt.stop();
   });
 });
 
