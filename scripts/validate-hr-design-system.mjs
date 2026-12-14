@@ -173,6 +173,8 @@ export const EXPECTED_ROUTES = [
   '/sessions/:sessionId', '/screening/:sessionId', '/phone-calendar', '/impact',
   '/admin', '/admin/r1', '/mission-control', '/ashby-mission-control',
   '/ashby/review/:applicationLinkId', '/mfa/*',
+  // M047: the Ask Hiku chat (shown only when /api/me says hiku: true).
+  '/ask-hiku', '/ask-hiku/:conversationId',
 ];
 
 /** The only files that may print Plex Mono: a position in a recording. */
