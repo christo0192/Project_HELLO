@@ -298,7 +298,7 @@ describe('ScorebarSection', () => {
 
   // Ask Hiku's behaviour is covered in MetricAskHiku.test.tsx; these pin
   // only the wiring into this form.
-  it('puts Ask Hiku on the create form only — the edit form carries none', async () => {
+  it('puts Draft rubric (was Ask Hiku) on the create form only — the edit form carries none', async () => {
     api.listScorecardMetrics.mockResolvedValue([COMMUNICATION]);
     render(<ScorebarSection />);
     const user = userEvent.setup();
@@ -312,7 +312,7 @@ describe('ScorebarSection', () => {
     const form = await openCreate(user);
     expect(form.querySelectorAll('[data-ask-hiku]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-ask-hiku]')).toHaveLength(1);
-    expect(within(form).getByRole('button', { name: /^Ask Hiku/ })).toBeInTheDocument();
+    expect(within(form).getByRole('button', { name: /^Draft rubric/ })).toBeInTheDocument();
   });
 
   it("fills the create form's instruction and four rubric levels from Hiku's draft, and creates nothing", async () => {
@@ -325,7 +325,7 @@ describe('ScorebarSection', () => {
     await openCreate(user);
 
     await user.type(screen.getByLabelText('Name'), 'Ownership');
-    await user.click(screen.getByRole('button', { name: /^Ask Hiku/ }));
+    await user.click(screen.getByRole('button', { name: /^Draft rubric/ }));
 
     await waitFor(() =>
       expect(screen.getByLabelText('Scoring instruction')).toHaveValue(
@@ -354,7 +354,7 @@ describe('ScorebarSection', () => {
     await openCreate(user);
 
     await user.type(screen.getByLabelText('Name'), 'Ownership');
-    await user.click(screen.getByRole('button', { name: /^Ask Hiku/ }));
+    await user.click(screen.getByRole('button', { name: /^Draft rubric/ }));
     expect(await screen.findByText(drafted)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Create metric' }));
@@ -480,7 +480,7 @@ describe('ScorebarSection', () => {
     await user.click(screen.getByRole('button', { name: 'Create metric' }));
     expect(await screen.findByText('A scoring instruction is required.')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^Ask Hiku/ }));
+    await user.click(screen.getByRole('button', { name: /^Draft rubric/ }));
     await waitFor(() =>
       expect(screen.queryByText('A scoring instruction is required.')).not.toBeInTheDocument(),
     );

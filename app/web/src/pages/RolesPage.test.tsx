@@ -286,7 +286,7 @@ describe('RolesPage', () => {
     // refuses; the price is that keyboard users tab THROUGH it, which is the
     // correct trade and is asserted here so nobody "fixes" it back.
     await user.tab();
-    const askHiku = screen.getByRole('button', { name: /Ask Hiku/ });
+    const askHiku = screen.getByRole('button', { name: /Draft from title/ });
     expect(document.activeElement).toBe(askHiku);
     expect(askHiku).toHaveAttribute('aria-disabled', 'true');
     expect(askHiku).not.toBeDisabled();
@@ -484,7 +484,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
+    await user.click(screen.getByRole('button', { name: /Draft from title/ }));
 
     await waitFor(() =>
       expect(screen.getByLabelText('Job description')).toHaveValue(DRAFTED.jd),
@@ -516,7 +516,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
+    await user.click(screen.getByRole('button', { name: /Draft from title/ }));
 
     await waitFor(() =>
       expect(document.querySelector('[data-role-draft-note]')?.textContent).toContain(
@@ -540,7 +540,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
+    await user.click(screen.getByRole('button', { name: /Draft from title/ }));
 
     await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
     expect(confirmSpy.mock.calls[0][0]).toContain('Sales Advisr');
@@ -591,7 +591,7 @@ describe('RolesPage', () => {
     await chooseBotType();
 
     await user.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await user.click(screen.getByRole('button', { name: /Ask Hiku/ }));
+    await user.click(screen.getByRole('button', { name: /Draft from title/ }));
 
     await waitFor(() =>
       expect(document.querySelector('[data-role-draft-note]')?.textContent).toContain(
@@ -1379,7 +1379,7 @@ describe('The [MUST ASK] flag survives an edit', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'New agent' }));
     await chooseBotType();
     await userEvent.type(screen.getByLabelText('Job role'), 'Sales Advisor');
-    await userEvent.click(screen.getByRole('button', { name: /Ask Hiku/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Draft from title/ }));
     await waitFor(() =>
       expect((screen.getByLabelText('Question 3') as HTMLInputElement).value).toMatch(/CTC/),
     );
@@ -1886,7 +1886,7 @@ describe('Scorebar — the metric library moved here from Mission Control', () =
     await userEvent.type(within(drawer).getByLabelText('1 Poor'), 'No example.');
 
     // Existing text, so Ask Hiku asks before replacing it.
-    await userEvent.click(within(drawer).getByRole('button', { name: /^Ask Hiku/ }));
+    await userEvent.click(within(drawer).getByRole('button', { name: /^Draft rubric/ }));
     const confirm = await screen.findByRole('dialog', { name: "Replace what you've written?" });
     expect(confirm).toHaveFocus();
 
@@ -1911,7 +1911,7 @@ describe('Scorebar — the metric library moved here from Mission Control', () =
     expect(within(stillOpen).getByLabelText('1 Poor')).toHaveValue('No example.');
     expect(mockApi.draftMetricRubric).not.toHaveBeenCalled();
     // Focus is back on the button that opened the dialog, inside the drawer.
-    expect(within(stillOpen).getByRole('button', { name: /^Ask Hiku/ })).toHaveFocus();
+    expect(within(stillOpen).getByRole('button', { name: /^Draft rubric/ })).toHaveFocus();
 
     // And the drawer has Escape back once the dialog is gone.
     await userEvent.keyboard('{Escape}');

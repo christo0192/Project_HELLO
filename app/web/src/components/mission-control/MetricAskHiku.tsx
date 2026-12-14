@@ -1,5 +1,8 @@
 /**
- * MetricAskHiku — the "Ask Hiku" button on the Scorebar's Add-a-metric form.
+ * MetricAskHiku — the "Draft rubric" button on the Scorebar's Add-a-metric form.
+ *
+ * NAMING (M047 S5a, design 8.6). Labelled "Ask Hiku" until the Ask Hiku chat took that name; it now
+ * reads "Draft rubric". Behaviour is unchanged; the component keeps its file and export names.
  *
  * From the Name and Description the admin has typed, Hiku drafts the scoring
  * instruction and all four rubric levels (POST /api/scorecards/metrics/draft)
@@ -21,7 +24,7 @@
  *     plus `aria-busy` and the ◐ glyph. An earlier version also swapped the
  *     focused button's `aria-label` to the same sentence, so a screen reader
  *     read the busy state twice (name change on the focused control, then the
- *     live region). A stable visible "Ask Hiku" also keeps SC 2.5.3 true in
+ *     live region). A stable visible "Draft rubric" also keeps SC 2.5.3 true in
  *     both states: a static name over a visible label that changed to
  *     "Hiku is drafting…" would put the label outside the name.
  *   - Text the admin already wrote is never replaced without asking — and the
@@ -89,7 +92,7 @@ function errorCopy(err: unknown): string {
     if (err.status === 429) return ASK_HIKU_BUSY;
     if (err.status === 422 && err.message.trim()) return err.message;
     if (err.status === 0) return 'Hiku could not be reached. Check your connection and try again.';
-    if (err.status === 403) return 'Only admins can ask Hiku to draft a metric.';
+    if (err.status === 403) return 'Only admins can draft a metric rubric.';
   }
   return ASK_HIKU_FAILED;
 }
@@ -226,7 +229,7 @@ export function MetricAskHiku({ idPrefix, draft, onApply, resetKey = 0 }: Metric
           {/* Mounted from the first render, so it announces reliably. The
               ONLY place the busy state is put into words — on screen and to
               a screen reader alike — because the button's name and label
-              stay "Ask Hiku" throughout (see the header). */}
+              stay "Draft rubric" throughout (see the header). */}
           <p aria-live="polite" data-ask-hiku-status="" className="text-ink-secondary">
             {drafting ? ASK_HIKU_DRAFTING : status}
           </p>
@@ -245,9 +248,9 @@ export function MetricAskHiku({ idPrefix, draft, onApply, resetKey = 0 }: Metric
           aria-describedby={!nameReady && !drafting ? hintId : undefined}
           // STABLE. Swapping it while busy made the focused button announce
           // the same sentence the live region was already announcing.
-          aria-label="Ask Hiku to draft the scoring instruction and rubric"
+          aria-label="Draft rubric and scoring instruction"
           data-ask-hiku=""
-          // The Ask Hiku pill, verbatim — NO `opacity-*` anywhere in this
+          // The drafting pill, verbatim — NO `opacity-*` anywhere in this
           // component (ask-hiku-contrast.test.ts reads this class list).
           className={`ask-hiku relative inline-flex min-h-11 shrink-0 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink ${
             drafting ? 'cursor-progress' : !nameReady ? 'ask-hiku--idle cursor-not-allowed' : ''
@@ -256,7 +259,7 @@ export function MetricAskHiku({ idPrefix, draft, onApply, resetKey = 0 }: Metric
           <span aria-hidden="true" className="relative">
             {drafting ? '◐' : '✦'}
           </span>
-          <span className="relative">Ask Hiku</span>
+          <span className="relative">Draft rubric</span>
         </button>
       </div>
 

@@ -1,5 +1,5 @@
 /**
- * Ask Hiku — the button, and the progress it reports.
+ * Draft from title (was "Ask Hiku", renamed in M047 S5a) — the button, and the progress it reports.
  *
  * The reason this component exists in the shape it does: a draft runs v4-pro
  * up to three times at 133-206s a call, so it can legitimately be working for
@@ -77,10 +77,10 @@ function setup(props: Partial<React.ComponentProps<typeof AskHikuButton>> = {}) 
   return { onDrafted, onError, ...view };
 }
 
-// The SAME button in both states. Its label changes to "Asking Hiku…" while a
-// job runs, so a /Ask Hiku/ matcher would stop finding it at exactly the
+// The SAME button in both states. Its label changes to "Drafting…" while a
+// job runs, so a /Draft from title/ matcher would stop finding it at exactly the
 // moment the tests care most about what it is doing.
-const askHiku = () => screen.getByRole('button', { name: /Ask(ing)? Hiku/ });
+const askHiku = () => screen.getByRole('button', { name: /^(Draft from title|Drafting…)$/ });
 
 /** One poll interval, flushing whatever the tick awaited. */
 async function poll() {
@@ -285,7 +285,7 @@ describe('AskHikuButton', () => {
     const { onError } = setup();
     await act(async () => askHiku().click());
     await waitFor(() => expect(onError).toHaveBeenCalledWith('Hiku is not configured.'));
-    // And the button comes back, rather than staying stuck at "Asking Hiku…".
+    // And the button comes back, rather than staying stuck at "Drafting…".
     expect(askHiku()).not.toHaveAttribute('aria-disabled', 'true');
   });
 
@@ -313,7 +313,7 @@ describe('AskHikuButton', () => {
     // drafting", not "is THIS form's role drafting" — so adopting whatever it
     // returns reached the exact end state the 409 on start was added to
     // prevent, by the other path: leave a Sales Advisor draft running, reopen
-    // the form, type "Data Engineer", and the button says "Asking Hiku…"
+    // the form, type "Data Engineer", and the button says "Drafting…"
     // about someone else's subject.
     mockApi.getActiveRoleDraft.mockResolvedValue({
       active: { ...running(), id: 'other-role', job_role: 'Sales Advisor' },
@@ -612,11 +612,11 @@ describe('AskHikuButton', () => {
   it('CANCELS BOTH when a resume lands while a start is still in flight', async () => {
     // The real overlap, and the ordering matters: `start()` refuses while
     // `running`, so a job id cannot already exist when the press happens. It
-    // arrives DURING the press — Ask Hiku is pressed on a pre-filled form and
+    // arrives DURING the press — Draft from title is pressed on a pre-filled form and
     // the mount lookup then adopts a job for the same role.
     //
     // `cancel()` recorded the decision only on the no-job branch, so with a
-    // job id present the press looked ignored — label still "Asking Hiku…",
+    // job id present the press looked ignored — label still "Drafting…",
     // Cancel still mounted — and the start's job was adopted anyway.
     let releaseStart: (v: unknown) => void = () => {};
     let releaseResume: (v: unknown) => void = () => {};
@@ -645,7 +645,7 @@ describe('AskHikuButton', () => {
 
     // The adopted job is stopped...
     await waitFor(() => expect(mockApi.cancelRoleDraft).toHaveBeenCalledWith('adopted'));
-    // ...the press is VISIBLE rather than leaving "Asking Hiku…" on screen...
+    // ...the press is VISIBLE rather than leaving "Drafting…" on screen...
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument(),
     );

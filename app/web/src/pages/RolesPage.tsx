@@ -1622,7 +1622,7 @@ function RoleForm({
           }}
           // A reload leaves this field blank while a draft is still running.
           // Filling it from the adopted job makes the screen true: the button
-          // says "Asking Hiku…" and the field says what Hiku is drafting.
+          // says "Drafting…" and the field says what Hiku is drafting.
           // Information, not an error: nothing the operator did was wrong.
           onBusy={(message) => {
             setDraftNote(message);

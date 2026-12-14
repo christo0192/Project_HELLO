@@ -1,5 +1,5 @@
 /**
- * MetricAskHiku — Ask Hiku on the Scorebar's Add-a-metric form.
+ * MetricAskHiku — "Draft rubric" (was "Ask Hiku", renamed in M047 S5a) on the Scorebar's Add-a-metric form.
  *
  * Rendered on its own, with the form's state passed in as the `draft` prop
  * (a rerender is "the admin typed"), so these pin the component's contract
@@ -54,7 +54,7 @@ const HIKU_DRAFT = {
   },
 };
 
-const ASK_NAME = /^Ask Hiku to draft the scoring instruction and rubric$/;
+const ASK_NAME = /^Draft rubric and scoring instruction$/;
 const DRAFTING = 'Hiku is drafting the scoring instruction and rubric…';
 const DRAFTED = 'Hiku drafted the scoring instruction and rubric — review before creating.';
 const REPLACE_TITLE = "Replace what you've written?";
@@ -141,7 +141,7 @@ describe('MetricAskHiku — availability', () => {
 
   it('keeps the visible label inside the accessible name (SC 2.5.3)', () => {
     renderAsk(form({ name: 'Ownership' }));
-    expect(askButton()).toHaveTextContent('Ask Hiku');
+    expect(askButton()).toHaveTextContent('Draft rubric');
     expect(askButton()).toHaveTextContent('✦');
   });
 });
@@ -211,7 +211,7 @@ describe('MetricAskHiku — drafting', () => {
     const busy = await waitForBusy();
     // Same accessible name, same visible label (so SC 2.5.3 holds while busy).
     expect(busy).toHaveAccessibleName(ASK_NAME);
-    expect(busy).toHaveTextContent(/^◐\s*Ask Hiku$/);
+    expect(busy).toHaveTextContent(/^◐\s*Draft rubric$/);
     expect(busy).toHaveFocus();
     // The sentence exists in exactly one place: the visible live region.
     const said = screen.getAllByText(DRAFTING);
