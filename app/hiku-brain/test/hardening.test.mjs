@@ -205,4 +205,3 @@ test('F5: the default writability check reports a writable directory as writable
   assert.equal(await isWritable(area.root), true);
   assert.equal(await isWritable(path.join(area.root, 'no-such-dir')), false);
 });
-
