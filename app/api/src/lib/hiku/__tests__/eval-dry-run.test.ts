@@ -151,7 +151,8 @@ describe('isolation: the server never loads the local driver or the evaluation',
       if (/local-cli-driver|LocalCliDriver|hiku-eval/.test(text)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
-  });
+    // Reads every file under src: give a slow, shared laptop disk room.
+  }, 60_000);
 
   it('app.ts, index.ts and the Hiku runtime never mention it; no other script imports it', () => {
     for (const rel of ['src/app.ts', 'src/index.ts', 'src/lib/hiku/runtime.ts']) {
@@ -161,5 +162,5 @@ describe('isolation: the server never loads the local driver or the evaluation',
     }
     const scripts = filesUnder(path.join(apiRoot, 'scripts')).filter((f) => !f.split(path.sep).includes('hiku-eval'));
     for (const file of scripts) expect(readFileSync(file, 'utf8'), file).not.toMatch(/local-cli-driver|hiku-eval/);
-  });
+  }, 60_000);
 });

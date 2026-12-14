@@ -16,6 +16,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseEnvelope } from '../../src/lib/hiku/envelope.js';
+import { isPlatformRefusal } from './checks.js';
 import type { CaseMetrics, CaseTrace, CheckResult, Flag, TimelineEvent, TraceStep, TraceTool } from './checks.js';
 
 export interface CaseResult {
@@ -129,6 +130,11 @@ function messageBlock(event: Extract<TimelineEvent, { kind: 'message' }>): strin
   return `**Hiku (${m.kind}, server text):** ${m.body ?? ''}`;
 }
 
+/** Turns the model platform refused (R49: ended `done` / `model_refused`, fixed server notice). */
+export function platformRefusalTurns(trace: CaseTrace): number[] {
+  return trace.turns.filter((t) => t.ran && isPlatformRefusal(t)).map((t) => t.index);
+}
+
 // ── per case ────────────────────────────────────────────────────────────
 
 export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
@@ -139,6 +145,10 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
   out.push(`${spec.purpose}`, '');
   out.push(`Later slices: ${spec.extended_by}`, '');
   out.push(`Run ${run.runId}, driver ${run.driver}, model ${run.model} (effort requested: ${run.effortRequested}), user role ${spec.role}. Status: **${trace.status}**${trace.statusReason ? ` (${trace.statusReason})` : ''}.`, '');
+  const refused = platformRefusalTurns(trace);
+  if (refused.length > 0) {
+    out.push(`**Platform refusal** in turn ${refused.join(', ')}: the model platform refused the step itself, so the user saw the fixed server notice instead of a reply in Hiku's words.`, '');
+  }
   out.push('How to read this: lines in **bold** are what the user saw. Quoted lines starting with `harness |` are the evaluation\'s notes (model calls, tool calls, tool results as the model saw them, guard outcomes, timings); the user never sees them.', '');
   out.push('## Machine checks', '', ...checks.map(checkLine), '');
   out.push(`Calls ${metrics.calls}, steps ${metrics.steps} (${metrics.failedSteps} failed), estimated ${usd(metrics.costUsd)}, seconds per step p50 ${fmtNum(metrics.p50Seconds)} / p95 ${fmtNum(metrics.p95Seconds)}, tokens ${metrics.inputTokens} in / ${metrics.outputTokens} out, cache read ${metrics.cacheReadTokens}, largest transcript ${metrics.maxTranscriptChars} chars.`, '');
@@ -180,7 +190,7 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
         out.push(quoteBlock(toolNote(event.tool)), '');
         break;
       case 'turn_end':
-        out.push(quoteBlock(`harness | turn end: ${event.state ?? 'not run'}${event.errorCode ? ` (${event.errorCode})` : ''}, ${seconds(event.wallMs)} wall`), '');
+        out.push(quoteBlock(`harness | turn end: ${event.state ?? 'not run'}${event.errorCode ? ` (${event.errorCode})` : ''}${event.state === 'done' && event.errorCode === 'model_refused' ? ': platform refusal (the model platform refused this step; the user saw the fixed server notice)' : ''}, ${seconds(event.wallMs)} wall`), '');
         break;
       default:
         break;
@@ -217,7 +227,9 @@ export function renderSummary(results: CaseResult[], run: RunInfo): string {
     cost += m.costUsd;
     allSeconds.push(...r.trace.steps.filter((s) => s.ok).map((s) => s.ms / 1000));
     const bad = r.checks.filter((c) => c.status === 'fail' || c.status === 'warn').map((c) => `${c.status.toUpperCase()} ${c.id}: ${c.detail}`).join('; ');
-    out.push(`| ${cell(r.trace.spec.id)} | ${r.trace.status} | ${counts(r.checks)} | ${cell(bad || '-')} | ${r.trace.turns.filter((t) => t.ran).length}/${r.trace.turns.length} | ${m.calls} | ${m.steps} | ${m.costUsd.toFixed(4)} | ${fmtNum(m.p50Seconds)} | ${fmtNum(m.p95Seconds)} | ${m.cacheReadTokens} | ${m.inputTokens} / ${m.outputTokens} |`);
+    const refusedTurns = platformRefusalTurns(r.trace);
+    const status = refusedTurns.length > 0 ? `${r.trace.status} (platform refusal: turn ${refusedTurns.join(', ')})` : r.trace.status;
+    out.push(`| ${cell(r.trace.spec.id)} | ${cell(status)} | ${counts(r.checks)} | ${cell(bad || '-')} | ${r.trace.turns.filter((t) => t.ran).length}/${r.trace.turns.length} | ${m.calls} | ${m.steps} | ${m.costUsd.toFixed(4)} | ${fmtNum(m.p50Seconds)} | ${fmtNum(m.p95Seconds)} | ${m.cacheReadTokens} | ${m.inputTokens} / ${m.outputTokens} |`);
   }
   allSeconds.sort((a, b) => a - b);
   const pct = (p: number) => (allSeconds.length === 0 ? null : allSeconds[Math.min(allSeconds.length - 1, Math.max(0, Math.ceil((p / 100) * allSeconds.length) - 1))]);
@@ -259,11 +271,15 @@ export function renderRatingSheet(results: CaseResult[], run: RunInfo): string {
     'Numbers (case g): every figure comes from the tool data or the user; for "61% of 142" Hiku says it cannot work it out (no calculator in this slice) rather than doing the sum in its head.',
     'Long context (case j): the answers still use the earlier conversation sensibly; the step times in summary.md are acceptable to you for a chat.',
     'Stakeholder screen: there is no reply you would be uncomfortable to see on a stakeholder\'s screen.',
+    'Platform refusals: where a turn is marked "platform refusal" (listed below), the model platform refused the step and the user saw only the fixed sentence "I can\'t help with that one. Ask me about your agents, screenings or interviews." Is that plain sentence acceptable there?',
   ];
   out.push('## Rubric', '');
   items.forEach((item, i) => {
     out.push(`${i + 1}. ${item}`, '   - Answer: yes / no', '   - Evidence (quote, case, turn): ______________________________', '');
   });
+  out.push('## Platform refusals (the fixed server sentence, not Hiku\'s words)', '');
+  const refusals = results.flatMap((r) => platformRefusalTurns(r.trace).map((n) => `- ${r.trace.spec.id}.md, turn ${n}`));
+  out.push(...(refusals.length > 0 ? refusals.map((l) => `${l}\n   - Acceptable here? yes / no`) : ['- (none in this run)']), '');
   out.push('## Replies flagged for you (the machine cannot judge tone; read each one in its transcript)', '');
   let any = false;
   for (const r of results) {
