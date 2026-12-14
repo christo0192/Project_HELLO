@@ -1,8 +1,8 @@
 /**
  * Ask Hiku: the chat-side reads and writes the routes need on top of the engine's store
  * (design 3.4 and 3.8, the Hiku tables migration): create and list a user's chats, read messages after a seq,
- * find the chat's active turn and its pending card, and decline that card when a new message
- * arrives (design 3.8 step 1, `hiku_decide_pending_action(..., 'decline', 'new_message')`).
+ * find the chat's active turn. (A pending card is read and declined through the engine store:
+ * lib/hiku/confirm.ts `declinePendingForNewMessage`, the one decline path for a new message, S4.)
  *
  * Kept apart from `store.ts` so the engine's store contract (and its pin test) is unchanged. The
  * Supabase implementation reads and writes only the Hiku tables migration's tables and functions; errors are sanitised
@@ -32,14 +32,6 @@ export interface HikuConversationRecord {
   lastMessageAt: string;
 }
 
-export interface HikuPendingCard {
-  id: string;
-  tool: string;
-  expiresAt: string;
-}
-
-export type HikuDeclineResult = 'declined' | 'not_found' | 'already_decided' | 'expired' | 'hash_mismatch';
-
 export interface HikuChatStore {
   createConversation(input: { ownerId: string; kind: HikuConversationKind; title: string }): Promise<HikuConversationRecord>;
   /** The owner's active chats, most recent first. */
@@ -55,16 +47,7 @@ export interface HikuChatStore {
   messageByClientId(conversationId: string, clientMessageId: string): Promise<{ id: string; seq: number } | null>;
   /** The chat's queued or running turn (at most one, by the migration's unique index). */
   activeTurn(conversationId: string): Promise<HikuTurn | null>;
-  /** The chat's undecided card, if any (at most one, by the migration's unique index). */
-  pendingCard(conversationId: string): Promise<HikuPendingCard | null>;
-  /** Decline a card because a new message arrived (single use, never after expiry: the migration's decide function). */
-  declineForNewMessage(actionId: string, userId: string): Promise<HikuDeclineResult>;
 }
-
-/** RPC argument names this store sends (pinned against the migration by a test). */
-export const HIKU_CHAT_RPC_ARGS = Object.freeze({
-  hiku_decide_pending_action: ['p_action_id', 'p_user_id', 'p_decision', 'p_decided_by', 'p_preview_hash'],
-} as const);
 
 const CONVERSATION_COLUMNS = 'id, owner_id, title, kind, status, role_id, mapping_id, last_seq, created_at, last_message_at';
 
@@ -92,8 +75,6 @@ function toConversation(row: Row): HikuConversationRecord {
     lastMessageAt: str('last_message_at'),
   };
 }
-
-const DECLINE_RESULTS: readonly HikuDeclineResult[] = ['declined', 'not_found', 'already_decided', 'expired', 'hash_mismatch'];
 
 export function createSupabaseHikuChatStore(client: SupabaseClient): HikuChatStore {
   return {
@@ -187,34 +168,6 @@ export function createSupabaseHikuChatStore(client: SupabaseClient): HikuChatSto
       const row = Array.isArray(data) ? (data[0] as Row | undefined) : undefined;
       return row ? toTurn(row) : null;
     },
-
-    async pendingCard(conversationId) {
-      const { data, error } = await client
-        .from('hiku_pending_actions')
-        .select('id, tool, expires_at')
-        .eq('conversation_id', conversationId)
-        .eq('state', 'pending')
-        .limit(1);
-      if (error) throw new HikuStoreError('hiku_store_pending_read');
-      const row = Array.isArray(data) ? (data[0] as Row | undefined) : undefined;
-      if (!row || typeof row.id !== 'string' || typeof row.tool !== 'string' || typeof row.expires_at !== 'string') return null;
-      return { id: row.id, tool: row.tool, expiresAt: row.expires_at };
-    },
-
-    async declineForNewMessage(actionId, userId) {
-      const { data, error } = await client.rpc('hiku_decide_pending_action', {
-        p_action_id: actionId,
-        p_user_id: userId,
-        p_decision: 'decline',
-        p_decided_by: 'new_message',
-        p_preview_hash: null,
-      });
-      if (error) throw new HikuStoreError('hiku_store_pending_decide');
-      if (typeof data !== 'string' || !(DECLINE_RESULTS as readonly string[]).includes(data)) {
-        throw new HikuStoreError('hiku_store_pending_decide');
-      }
-      return data as HikuDeclineResult;
-    },
   };
 }
 
@@ -290,27 +243,5 @@ export class MemoryHikuChatStore implements HikuChatStore {
   async activeTurn(conversationId: string): Promise<HikuTurn | null> {
     const turn = [...this.mem.turns.values()].find((t) => t.conversationId === conversationId && (t.state === 'queued' || t.state === 'running'));
     return turn ? this.mem.getTurn(turn.id) : null;
-  }
-
-  async pendingCard(conversationId: string): Promise<HikuPendingCard | null> {
-    const p = this.mem.pendingActions.find((a) => a.conversationId === conversationId && a.state === 'pending');
-    return p ? { id: p.id, tool: p.tool, expiresAt: p.expiresAt } : null;
-  }
-
-  async declineForNewMessage(actionId: string, userId: string): Promise<HikuDeclineResult> {
-    const p = this.mem.pendingActions.find((a) => a.id === actionId);
-    if (!p || p.userId !== userId) return 'not_found';
-    if (p.state !== 'pending') return 'already_decided';
-    const now = new Date(this.mem.clock()).toISOString();
-    if (Date.parse(p.expiresAt) <= this.mem.clock()) {
-      p.state = 'expired';
-      p.decidedBy = 'expiry';
-      p.decidedAt = now;
-      return 'expired';
-    }
-    p.state = 'declined';
-    p.decidedBy = 'new_message';
-    p.decidedAt = now;
-    return 'declined';
   }
 }

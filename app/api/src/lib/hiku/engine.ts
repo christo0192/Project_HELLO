@@ -26,15 +26,35 @@
  *      state, automatic halt on `isolation_breach` or three `model_mismatch` in an hour (3.9).
  *   5. A turn always ends with a final state and a user-visible message, except after a lost lease,
  *      where R29 forbids writing and the sweeper posts the message.
+ *   S4 (confirmation protocol and guards):
+ *   6. At the start of a turn (after the claim) every turn settles the chat's confirmed-but-unrecorded
+ *      actions by read-back only (R30, confirm.ts), through this turn's own route-client session;
+ *      what it settled is given to the model as tool results. A `confirmation` turn's first input is
+ *      the synthetic result passed in. (The pending card of a chat is declined by the message route
+ *      when the new message is stored, design 3.8 step 1, not here.)
+ *   7. After every successful draft the tool's verify spec reads back (design 2.8); the verification
+ *      goes to the model with the result, and a fixed sentence is posted for mismatch,
+ *      check_unavailable and pending.
+ *   8. Before any Hiku text is stored, the grounding check (6.3) and the claims guard (T9) run over
+ *      `say` and every `ask`. A failure uses the turn's ONE repair step (shared with the envelope
+ *      repair; no model call of their own); if the repair is spent, unsupported numbers become "(not
+ *      in the data)" with the fixed notice, and claiming sentences become "I haven't done that yet: it
+ *      needs your confirmation." Counted on the turn: it ends with error_code `grounding_removed` or
+ *      `claims_replaced` (design 6.3 "counted in hiku_turns"); the third grounding removal in an IST day
+ *      for one user is logged as `guard_alert`.
  */
 
 import { randomUUID } from 'node:crypto';
 import { checkAdmission, type HikuAdmission } from './budget.js';
 import type { HikuConfig } from './config.js';
 import type { HikuDriverCode, HikuModelDriver, HikuStepResult, HikuStepSuccess } from './driver.js';
-import { ENVELOPE_REPAIR_HINT, parseEnvelope, type EnvelopeFailure } from './envelope.js';
+import { buildConfirmCard, reconcileConfirmedActions } from './confirm.js';
+import { ENVELOPE_REPAIR_HINT, parseEnvelope } from './envelope.js';
 import { HikuEventBus } from './events.js';
-import { HIKU_TEXT, queuePositionText } from './messages.js';
+import { CLAIMS_REPAIR_HINT, checkClaims, replaceClaims, type HikuClaimKind } from './guards/claims.js';
+import { HikuAllowedNumbers, checkGrounding, groundingRepairHint, replaceUnsupported } from './guards/grounding.js';
+import { HIKU_GUARD_TEXT, HIKU_TEXT, queuePositionText } from './messages.js';
+import { modelVerification, verificationSentence } from './verify.js';
 import { istDate, newBoundary, renderStepInput, type HikuRenderedToolResult, type HikuSystemPrompt } from './render.js';
 import type {
   HikuFinalTurnState,
@@ -63,8 +83,8 @@ export interface HikuTurnUser {
 }
 
 export type HikuEngineLog = (
-  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error',
-  fields: { turn_id?: string; step?: number; code?: string; state?: string; duration_ms?: number },
+  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved',
+  fields: { turn_id?: string; step?: number; code?: string; state?: string; duration_ms?: number; age_ms?: number },
 ) => void;
 
 export interface HikuEngineDeps {
@@ -103,6 +123,13 @@ class LeaseLost extends Error {
 }
 
 const MISMATCH_WINDOW_MS = 60 * 60 * 1000;
+/** Design 6.3: tool results and reports of the last 7 days are allowed sources. */
+const GROUNDING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const GROUNDING_USER_TEXTS = 400;
+/** Design 6.3: three grounding removals in an IST day for one user raise an admin notice. */
+const GROUNDING_ALERT_COUNT = 3;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const MISMATCH_HALT_COUNT = 3;
 const FINAL_STATES = new Set(['awaiting_confirmation', 'done', 'failed', 'interrupted', 'cancelled']);
 
@@ -158,8 +185,26 @@ class TurnRun {
   };
   renewTimer: ReturnType<typeof setInterval> | null = null;
   wallTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The numbers this turn may state (built on first use, design 6.3). */
+  grounding: HikuAllowedNumbers | null = null;
+  groundingReplaced = false;
+  claimsReplaced = false;
+  /** Posted as the turn's last message (a confirmation turn's outcome sentence, S4 review S1). */
+  closingPosted = false;
 
-  constructor(readonly turn: HikuTurn, readonly user: HikuTurnUser) {}
+  constructor(
+    readonly turn: HikuTurn,
+    readonly user: HikuTurnUser,
+    readonly initialResults: readonly HikuRenderedToolResult[],
+    readonly closingNotice: string | null = null,
+  ) {}
+
+  /** The guards' counter for the turn row (design 6.3), or null. */
+  get guardCode(): string | null {
+    if (this.groundingReplaced) return 'grounding_removed';
+    if (this.claimsReplaced) return 'claims_replaced';
+    return null;
+  }
 
   get stepSignal(): AbortSignal {
     return AbortSignal.any([this.cancelCtrl.signal, this.leaseCtrl.signal, this.wallCtrl.signal]);
@@ -265,13 +310,35 @@ export class HikuEngine {
     return requested || run !== undefined;
   }
 
+  /**
+   * Close a queued turn of this machine that will not run (S4 review F3: the fresh card of a
+   * superseded action could not be created). False when it was no longer queued or running here.
+   */
+  async finishQueued(turnId: string, errorCode: string): Promise<boolean> {
+    if (this.active.has(turnId)) return false;
+    const turn = await this.store.getTurn(turnId);
+    if (!turn || turn.state !== 'queued') return false;
+    const finished = await this.store.finishTurn({ turnId, machineId: this.deps.machineId, state: 'failed', errorCode });
+    if (finished) this.events.emit(turn.conversationId, { type: 'turn_end', turnId, state: 'failed' });
+    return finished;
+  }
+
   /** Whether this process is running the turn now. */
   isRunning(turnId: string): boolean {
     return this.active.has(turnId);
   }
 
   /** Run a queued turn to its end on this machine. */
-  async runTurn(input: { turnId: string; user: HikuTurnUser; progress?: Record<string, unknown> | null; chatKind?: string }): Promise<HikuTurnOutcome> {
+  async runTurn(input: {
+    turnId: string;
+    user: HikuTurnUser;
+    progress?: Record<string, unknown> | null;
+    chatKind?: string;
+    /** A confirmation turn's first input: the synthetic result of the decision (design 3.8, 4 step 5). */
+    initialResults?: readonly HikuRenderedToolResult[];
+    /** A server sentence posted as this turn's LAST message (S4 review S1: after the model's reply). */
+    closingNotice?: string | null;
+  }): Promise<HikuTurnOutcome> {
     const turn = await this.store.getTurn(input.turnId);
     if (!turn || turn.machineId !== this.deps.machineId || turn.userId !== input.user.id) {
       return { turnId: input.turnId, state: 'not_claimed', errorCode: null, steps: 0 };
@@ -284,7 +351,7 @@ export class HikuEngine {
     if (this.active.has(turn.id) || turn.state === 'running') {
       return { turnId: turn.id, state: 'not_claimed', errorCode: null, steps: 0 };
     }
-    const run = new TurnRun(turn, input.user);
+    const run = new TurnRun(turn, input.user, input.initialResults ?? [], input.closingNotice ?? null);
     run.leaseValidUntil = this.clock() + this.config.lease.seconds * 1000 - this.renewEveryMs;
     this.active.set(turn.id, run);
     this.startRenewal(run);
@@ -441,16 +508,124 @@ export class HikuEngine {
       const longAt = this.config.context.longChatMessages;
       if (before > 0 && before <= longAt && run.lastSeq > longAt) await this.append(run, 'notice', HIKU_TEXT.longChat);
     }
+    if (run.closingNotice && !run.closingPosted) {
+      // S4 review S1: the outcome sentence comes LAST, after whatever the model said.
+      run.closingPosted = true;
+      await this.append(run, 'notice', run.closingNotice);
+    }
     this.guard(run);
-    const finished = await this.store.finishTurn({ turnId: run.turn.id, machineId: this.deps.machineId, state, errorCode });
+    const code = errorCode ?? (state === 'done' || state === 'awaiting_confirmation' ? run.guardCode : null);
+    const finished = await this.store.finishTurn({ turnId: run.turn.id, machineId: this.deps.machineId, state, errorCode: code });
     if (!finished) {
       // Someone else (the sweeper) already closed it: the lease is gone (review MUST 1).
       this.loseLease(run);
       throw new LeaseLost();
     }
     this.events.emit(run.turn.conversationId, { type: 'turn_end', turnId: run.turn.id, state });
-    this.log('turn_end', { turn_id: run.turn.id, state, code: errorCode ?? undefined, step: run.steps });
-    return { turnId: run.turn.id, state, errorCode, steps: run.steps };
+    this.log('turn_end', { turn_id: run.turn.id, state, code: code ?? undefined, step: run.steps });
+    if (code === 'grounding_removed') await this.groundingAlert(run);
+    return { turnId: run.turn.id, state, errorCode: code, steps: run.steps };
+  }
+
+  /** Design 6.3: the third grounding removal in an IST day for one user is reported (never throws). */
+  private async groundingAlert(run: TurnRun): Promise<void> {
+    try {
+      const now = this.clock();
+      const dayStart = Math.floor((now + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS;
+      const count = await this.store.countUserTurnErrorsSince(run.user.id, 'grounding_removed', new Date(dayStart).toISOString());
+      if (count >= GROUNDING_ALERT_COUNT) this.log('guard_alert', { turn_id: run.turn.id, code: 'grounding_repeated' });
+    } catch {
+      // A counter must never fail the turn.
+    }
+  }
+
+  // ── guards (design 6.3, T9) ──
+
+  /** The turn's allowed numbers: stored sources once, then this turn's results as they arrive. */
+  private async groundingFor(run: TurnRun): Promise<HikuAllowedNumbers> {
+    if (run.grounding) return run.grounding;
+    const allowed = new HikuAllowedNumbers();
+    const sources = await this.store.listGroundingSources(
+      run.turn.conversationId,
+      new Date(this.clock() - GROUNDING_WINDOW_MS).toISOString(),
+      GROUNDING_USER_TEXTS,
+    );
+    for (const summary of sources.summaries) allowed.addJson(summary);
+    for (const report of sources.reports) allowed.addJson(report);
+    for (const text of sources.userTexts) allowed.addText(text);
+    for (const r of run.initialResults) allowed.addJson(r.data);
+    run.grounding = allowed;
+    return allowed;
+  }
+
+  /**
+   * The claims guard's state (S4 review S1 / S2). UNLOCKED: the claim kinds of each tool with an
+   * `executed` result in this turn whose verification is verified or pending (a mismatch or an
+   * unanswered read-back unlocks nothing). STATEFUL: the claim kinds of each live tool whose latest
+   * card in this chat is anything but a verified execution (pending, declined, expired, failed,
+   * superseded, or confirmed with no result yet).
+   */
+  private async claimState(run: TurnRun, results: readonly HikuRenderedToolResult[]): Promise<{ unlocked: Set<HikuClaimKind>; stateful: Set<HikuClaimKind> }> {
+    const kindsOf = (tool: string): readonly HikuClaimKind[] => {
+      const def = this.deps.registry.get(tool);
+      return def && def.class === 'live' ? def.claimKinds : [];
+    };
+    const verifiedStatus = (v: unknown): boolean => {
+      const status = v && typeof v === 'object' ? (v as { status?: unknown }).status : null;
+      return status === 'verified' || status === 'pending';
+    };
+    const unlocked = new Set<HikuClaimKind>();
+    for (const r of results) {
+      if (r.status === 'executed' && verifiedStatus(r.data.verification)) for (const k of kindsOf(r.tool)) unlocked.add(k);
+    }
+    const stateful = new Set<HikuClaimKind>();
+    const latest = new Map<string, Awaited<ReturnType<HikuStore['listConversationActions']>>[number]>();
+    for (const a of await this.store.listConversationActions(run.turn.conversationId, run.user.id, 20)) {
+      if (!latest.has(a.tool)) latest.set(a.tool, a);
+    }
+    for (const [tool, a] of latest) {
+      const verified = a.state === 'executed' && verifiedStatus(a.result?.verification);
+      if (!verified) for (const k of kindsOf(tool)) if (!unlocked.has(k)) stateful.add(k);
+    }
+    return { unlocked, stateful };
+  }
+
+  /**
+   * Both checks over the reply parts. Answers a repair hint (the turn's one repair step is still
+   * free), or the parts to store (replaced when the repair is spent) and the notice to post.
+   */
+  private async guardReply(
+    run: TurnRun,
+    say: string,
+    asks: string[],
+    results: readonly HikuRenderedToolResult[],
+    repairUsed: boolean,
+  ): Promise<{ repair: string } | { say: string; asks: string[]; notice: string | null }> {
+    const allowed = await this.groundingFor(run);
+    const parts = [say, ...asks];
+    const { unlocked, stateful } = await this.claimState(run, results);
+    const grounding = parts.map((part) => checkGrounding(part, allowed));
+    const claims = parts.map((part) => checkClaims(part, { unlocked, stateful }));
+    const groundingBad = grounding.some((g) => !g.ok);
+    const claimsBad = claims.some((c) => !c.ok);
+    if (!groundingBad && !claimsBad) return { say, asks, notice: null };
+    if (!repairUsed) {
+      const hints: string[] = [];
+      if (groundingBad) hints.push(groundingRepairHint(grounding.flatMap((g) => g.unsupported)));
+      if (claimsBad) hints.push(CLAIMS_REPAIR_HINT);
+      return { repair: hints.join('; and ') };
+    }
+    let removed = false;
+    const fixed = parts.map((part, i) => {
+      const withoutClaims = claims[i].ok ? part : replaceClaims(part, claims[i].claims);
+      const again = checkGrounding(withoutClaims, allowed);
+      if (again.ok) return withoutClaims;
+      removed = true;
+      return replaceUnsupported(withoutClaims, again.unsupported);
+    });
+    if (claimsBad) run.claimsReplaced = true;
+    if (removed) run.groundingReplaced = true;
+    return { say: fixed[0], asks: fixed.slice(1).filter((a) => a.trim() !== ''), notice: removed ? HIKU_GUARD_TEXT.figuresRemoved : null };
   }
 
   private wentWrongText(run: TurnRun): string {
@@ -518,10 +693,11 @@ export class HikuEngine {
     (run.wallTimer as { unref?: () => void }).unref?.();
 
     const limits = new HikuTurnToolLimits(this.config.limits);
-    const results: HikuRenderedToolResult[] = [];
+    const results: HikuRenderedToolResult[] = [...run.initialResults];
     const access = { role: run.user.role, capabilities: this.config.capabilities };
     const enabledTools = this.deps.registry.enabledFor(access);
-    let repairHint: EnvelopeFailure | null = null;
+    await this.startOfTurn(run, results);
+    let repairHint: string | null = null;
     let repairUsed = false;
     const chatKind = chatKindOverride ?? conversation.kind;
 
@@ -556,12 +732,16 @@ export class HikuEngine {
         history,
         olderToolCalls: older,
         currentResults: results,
-        repairHint: repairHint ? ENVELOPE_REPAIR_HINT[repairHint] : null,
+        repairHint,
         boundary: this.boundary(),
         maxMessages: this.config.context.maxMessages,
         maxChars: this.config.context.maxChars,
         untrustedMaxChars: this.config.context.untrustedMaxChars,
       });
+
+      // Design 6.3 rule 3: the numbers in this step's <hiku_context> may be stated.
+      const contextBlock = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(rendered.text);
+      if (contextBlock) (await this.groundingFor(run)).addText(contextBlock[0]);
 
       this.guard(run);
       this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'thinking' } });
@@ -596,28 +776,36 @@ export class HikuEngine {
       if (!envelope.ok) {
         if (!repairUsed) {
           repairUsed = true;
-          repairHint = envelope.reason;
+          repairHint = ENVELOPE_REPAIR_HINT[envelope.reason];
           continue;
         }
         return this.end(run, 'failed', 'bad_output', { kind: 'error', body: this.wentWrongText(run) });
       }
-      const say = normalizeModelText(envelope.say, this.config.context.sayMaxChars);
-      const asks = envelope.actions.ask.map((a) => normalizeModelText(a, 500)).filter((a) => a !== '');
+      let say = normalizeModelText(envelope.say, this.config.context.sayMaxChars);
+      let asks = envelope.actions.ask.map((a) => normalizeModelText(a, 500)).filter((a) => a !== '');
       const calls = envelope.actions.tool_calls;
 
-      if (calls.length === 0) {
-        if (say === '' && asks.length === 0) {
-          if (!repairUsed) {
-            repairUsed = true;
-            repairHint = 'empty';
-            continue;
-          }
-          return this.end(run, 'failed', 'bad_output', { kind: 'error', body: this.wentWrongText(run) });
+      if (calls.length === 0 && say === '' && asks.length === 0) {
+        if (!repairUsed) {
+          repairUsed = true;
+          repairHint = ENVELOPE_REPAIR_HINT.empty;
+          continue;
         }
-        repairHint = null;
-        const body = [say, ...asks].filter((p) => p !== '').join('\n\n');
-        await this.append(run, 'text', body, asks.length > 0 ? { type: 'asks', items: asks } : null);
-        return this.end(run, 'done', null, null);
+        return this.end(run, 'failed', 'bad_output', { kind: 'error', body: this.wentWrongText(run) });
+      }
+
+      // The guards, before anything of this reply is stored (design 6.3, T9).
+      let guardNotice: string | null = null;
+      if (say !== '' || asks.length > 0) {
+        const guarded = await this.guardReply(run, say, asks, results, repairUsed);
+        if ('repair' in guarded) {
+          repairUsed = true;
+          repairHint = guarded.repair;
+          continue;
+        }
+        say = guarded.say;
+        asks = guarded.asks;
+        guardNotice = guarded.notice;
       }
       repairHint = null;
 
@@ -625,6 +813,8 @@ export class HikuEngine {
         const body = [say, ...asks].filter((p) => p !== '').join('\n\n');
         await this.append(run, 'text', body, asks.length > 0 ? { type: 'asks', items: asks } : null);
       }
+      if (guardNotice) await this.append(run, 'notice', guardNotice);
+      if (calls.length === 0) return this.end(run, 'done', null, null);
 
       limits.startStep();
       let liveProposed = false;
@@ -649,6 +839,7 @@ export class HikuEngine {
             step,
             idx,
             signal: run.cancelCtrl.signal,
+            grounding: await this.groundingFor(run),
           },
           newId: this.newId,
           forceRefusal,
@@ -680,6 +871,38 @@ export class HikuEngine {
     }
   }
 
+  /**
+   * The start of a turn, after the claim (S4): settle confirmed-but-unrecorded actions by read-back
+   * (R30) through this turn's own route-client session, and hand what it settled to the model.
+   */
+  private async startOfTurn(run: TurnRun, results: HikuRenderedToolResult[]): Promise<void> {
+    const actionDeps = {
+      config: this.config,
+      store: this.store,
+      registry: this.deps.registry,
+      events: this.events,
+      clock: this.clock,
+      toolTimeoutMs: this.toolTimeoutMs,
+      log: (event: 'reconcile_unresolved' | 'reconcile_settled', fields: { code?: string; age_ms?: number }) => {
+        this.log(event === 'reconcile_unresolved' ? 'reconcile_unresolved' : 'reconciled', { turn_id: run.turn.id, code: fields.code, age_ms: fields.age_ms });
+      },
+    };
+    this.guard(run);
+    const settled = await reconcileConfirmedActions(actionDeps, { conversationId: run.turn.conversationId, user: run.user, turnId: run.turn.id });
+    this.guard(run);
+    settled
+      .filter((r) => r.status !== 'unresolved')
+      .forEach((r, i) => {
+        results.push({
+          callRef: `reconciled_${i + 1}`,
+          tool: r.tool,
+          status: r.status,
+          data: { status: r.status, reconciled: true, ...(r.verification ? { verification: modelVerification(r.verification) } : {}) },
+          afterSeq: run.lastSeq,
+        });
+      });
+  }
+
   /** Cancel, wall clock or lost lease between steps and tool calls. */
   private async stopReason(run: TurnRun): Promise<HikuTurnOutcome | null> {
     this.guard(run);
@@ -702,6 +925,10 @@ export class HikuEngine {
         const inserted = await this.store.insertToolCall(row);
         this.guard(run);
         return inserted;
+      },
+      setToolCallVerification: async (id, verification) => {
+        this.guard(run);
+        return this.store.setToolCallVerification(id, verification);
       },
       finishToolCall: async (finish) => {
         this.guard(run);
@@ -731,10 +958,16 @@ export class HikuEngine {
         results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: outcome.code }, afterSeq });
         if (outcome.code === 'turn_stopped') return 'stopped';
         return outcome.code === 'turn_tool_limit' || outcome.code === 'live_limit' ? 'limit' : 'ok';
-      case 'ok':
+      case 'ok': {
         if (outcome.cls !== 'read') run.markChanged('saved');
-        results.push({ callRef: ref, tool: outcome.tool, status: 'ok', data: outcome.result.data, untrusted: outcome.result.untrusted, afterSeq });
+        const data = outcome.verification ? { ...outcome.result.data, verification: modelVerification(outcome.verification) } : outcome.result.data;
+        results.push({ callRef: ref, tool: outcome.tool, status: 'ok', data, untrusted: outcome.result.untrusted, afterSeq });
+        // A successful result's numbers may be stated from now on (design 6.3 rules 1 and 4).
+        (await this.groundingFor(run)).addJson(outcome.result.data);
+        const sentence = outcome.verification ? verificationSentence(outcome.verification) : null;
+        if (sentence) await this.append(run, 'notice', sentence);
         return 'ok';
+      }
       case 'failed':
         // A draft or live handler that threw or ran out of time may have done its work (review F9).
         if (outcome.cls !== 'read' && (outcome.code === 'handler_error' || outcome.code === 'handler_timeout')) run.markChanged('maybe');
@@ -756,6 +989,14 @@ export class HikuEngine {
           results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'turn_stopped' }, afterSeq });
           if (run.cancelled) return this.end(run, 'cancelled', 'cancelled', { kind: 'notice', body: HIKU_TEXT.cancelled });
           return this.end(run, 'done', 'turn_wall_clock', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+        }
+        // S4 review M1: no new card for a tool whose earlier attempt in this chat is still unresolved.
+        this.guard(run);
+        const unresolved = await this.store.listConfirmedWithoutResult(run.turn.conversationId, run.user.id);
+        if (unresolved.some((a) => a.tool === outcome.tool)) {
+          await this.finishCall(run, { id: outcome.callId, state: 'refused', refusalCode: 'previous_attempt_unresolved' });
+          results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'previous_attempt_unresolved' }, afterSeq });
+          return this.end(run, 'done', 'previous_attempt_unresolved', { kind: 'notice', body: HIKU_GUARD_TEXT.stillChecking });
         }
         const expiresAt = new Date(this.clock() + this.config.pendingActionTtlSeconds * 1000).toISOString();
         let inserted: Awaited<ReturnType<HikuStore['insertPendingAction']>>;
@@ -789,17 +1030,17 @@ export class HikuEngine {
           return this.end(run, 'done', 'pending_card_exists', { kind: 'notice', body: HIKU_TEXT.pendingCardExists });
         }
         await this.finishCall(run, { id: outcome.callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
-        await this.append(run, 'card', null, {
-          type: 'confirm',
-          pending_action_id: inserted.id,
-          tool_call_id: outcome.callId,
+        // R33: the live tool's fixed action label, never a function of args (review F6); the body is
+        // the server-computed preview only.
+        await this.append(run, 'card', null, buildConfirmCard({
+          pendingActionId: inserted.id,
+          toolCallId: outcome.callId,
           tool: outcome.tool,
-          // The live tool's fixed action label, never a function of args (review F6).
-          label: outcome.confirmLabel,
+          confirmLabel: outcome.confirmLabel,
           preview: outcome.preview,
-          preview_hash: outcome.previewHash,
-          expires_at: expiresAt,
-        });
+          previewHash: outcome.previewHash,
+          expiresAt,
+        }));
         results.push({ callRef: ref, tool: outcome.tool, status: 'awaiting_confirmation', data: { status: 'awaiting_confirmation' }, afterSeq });
         return 'live';
       }

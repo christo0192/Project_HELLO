@@ -143,11 +143,30 @@ describe('HikuRouteClient: the token', () => {
   });
 });
 
+describe('HikuRouteClient: a call deadline (S4 review M1b)', () => {
+  it('a deadline that fires aborts the request in flight and answers timeout', async () => {
+    let aborted = false;
+    const impl = (async (_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+        reject(new Error('aborted'));
+      });
+    })) as unknown as typeof fetch;
+    const c = client({ fetchImpl: impl });
+    const deadline = new AbortController();
+    const pending = c.call('GET', '/api/roles', {}, undefined, { ...ctx(), deadline: deadline.signal });
+    setTimeout(() => deadline.abort(), 20);
+    expect(await pending).toEqual({ status: 'failed', code: 'timeout' });
+    expect(aborted).toBe(true);
+  });
+});
+
 describe('HikuRouteClient: 429 and caps', () => {
   it('answers rate_limited on a 429 with Retry-After, never retries, and blocks the rest of the turn', async () => {
     const f = fakeFetch(() => new Response('{}', { status: 429, headers: { 'retry-after': '12' } }));
     const c = client({ fetchImpl: f.impl });
-    expect(await c.call('GET', '/api/roles', {}, undefined, ctx())).toEqual({ status: 'rate_limited', retryAfterS: 12 });
+    // httpStatus 429: the route answered (the request was sent); a local refusal carries none.
+    expect(await c.call('GET', '/api/roles', {}, undefined, ctx())).toEqual({ status: 'rate_limited', retryAfterS: 12, httpStatus: 429 });
     expect(f.seen).toHaveLength(1);
     expect(await c.call('GET', '/api/phone/health', {}, undefined, ctx())).toEqual({ status: 'rate_limited' });
     expect(f.seen).toHaveLength(1);

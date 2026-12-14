@@ -347,7 +347,7 @@ describe('message -> turn -> events -> turn end', () => {
   it('a new message puts a pending card aside, with the fixed notice above the reply', async () => {
     const { app, mem } = build({ outcomes: [reply('Fine.')] });
     const id = await newChat(app);
-    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, createdAt: new Date().toISOString() });
+    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, result: null, createdAt: new Date().toISOString() });
     const post = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'actually, something else' });
     expect(post.status).toBe(202);
     expect(mem.pendingActions[0]).toMatchObject({ state: 'declined', decidedBy: 'new_message' });
@@ -608,7 +608,7 @@ describe('message and title text', () => {
   it('stores the message before declining a card: a failed append declines nothing', async () => {
     const { app, mem } = build({ outcomes: [reply('Fine.')] });
     const id = await newChat(app);
-    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, createdAt: new Date().toISOString() });
+    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, result: null, createdAt: new Date().toISOString() });
     mem.failOn.add('append_message');
     const failed = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'hello' });
     expect(failed.status).toBe(500);
@@ -619,8 +619,8 @@ describe('message and title text', () => {
   it('a decline that fails keeps the message and the turn goes ahead', async () => {
     const { app, mem, rt } = build({ outcomes: [reply('Fine.')] });
     const id = await newChat(app);
-    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, createdAt: new Date().toISOString() });
-    vi.spyOn(rt.chats, 'declineForNewMessage').mockRejectedValueOnce(new Error('db hiccup'));
+    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, result: null, createdAt: new Date().toISOString() });
+    vi.spyOn(mem, 'decidePendingAction').mockRejectedValueOnce(new Error('db hiccup'));
     const post = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'hello' });
     expect(post.status).toBe(202);
     await waitFor(async () => (await mem.getTurn(post.body.turn_id))?.state === 'done');

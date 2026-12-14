@@ -1,15 +1,14 @@
 /**
  * The chat store against the Hiku tables migration, with no database: every table, column and RPC
- * argument it uses exists; it never deletes; the decline is the migration's decide function with
- * ('decline', 'new_message'); the memory store mirrors it.
+ * it uses exists; it never deletes; it calls no database function (the decline of a pending card is
+ * lib/hiku/confirm.ts through the engine store, S4); the memory store mirrors it.
  */
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createSupabaseHikuChatStore, HIKU_CHAT_RPC_ARGS, MemoryHikuChatStore } from '../chat-store.js';
+import { createSupabaseHikuChatStore, MemoryHikuChatStore } from '../chat-store.js';
 import { MemoryHikuStore } from '../memory-store.js';
-import { HikuStoreError } from '../store.js';
 import { HIKU_MIGRATION_URL, USER_ID } from './helpers.js';
 
 const MIGRATION = readFileSync(HIKU_MIGRATION_URL, 'utf8');
@@ -26,11 +25,6 @@ function tables(): Map<string, Set<string>> {
     out.set(m[1], cols);
   }
   return out;
-}
-
-function functionParams(name: string): string[] {
-  const m = new RegExp(`create or replace function screening_v2\\.${name}\\(([\\s\\S]*?)\\)\\s*\\nreturns`).exec(MIGRATION);
-  return m ? m[1].split(',').map((p) => p.trim().split(/\s+/)[0]).filter(Boolean) : [];
 }
 
 interface Op { table: string; kind: string; columns: string[]; filters: string[] }
@@ -85,27 +79,19 @@ describe('createSupabaseHikuChatStore against the migration', () => {
     expect(await store.listMessagesAfter('c', 0, 100)).toHaveLength(1);
     expect(await store.messageByClientId('c', 'x')).toEqual({ id: 'm', seq: 1 });
     expect(await store.activeTurn('c')).toMatchObject({ id: 't' });
-    expect(await store.pendingCard('c')).toEqual({ id: 'pa', tool: 'x.y', expiresAt: NOW });
-    expect(await store.declineForNewMessage('pa', 'u')).toBe('declined');
     const t = tables();
     for (const op of ops) {
       expect(op.kind).not.toBe('delete');
       for (const c of [...op.columns, ...op.filters]) expect(t.get(op.table)?.has(c), `${op.table}.${c}`).toBe(true);
     }
-    expect(rpcs).toEqual([{ name: 'hiku_decide_pending_action', args: { p_action_id: 'pa', p_user_id: 'u', p_decision: 'decline', p_decided_by: 'new_message', p_preview_hash: null } }]);
-    expect(Object.keys(rpcs[0].args)).toEqual([...HIKU_CHAT_RPC_ARGS.hiku_decide_pending_action]);
-    expect(functionParams('hiku_decide_pending_action')).toEqual([...HIKU_CHAT_RPC_ARGS.hiku_decide_pending_action]);
-  });
-
-  it('sanitises errors and refuses an unknown decide answer', async () => {
-    await expect(createSupabaseHikuChatStore(fakeClient('weird').client).declineForNewMessage('pa', 'u')).rejects.toThrow(new HikuStoreError('hiku_store_pending_decide'));
-    await expect(createSupabaseHikuChatStore(fakeClient(null, { code: 'XX', message: 'private words' }).client).declineForNewMessage('pa', 'u'))
-      .rejects.toThrow(new HikuStoreError('hiku_store_pending_decide'));
+    // S4: the chat store neither reads nor decides pending cards (that is lib/hiku/confirm.ts through
+    // the engine store, the one decline path), so it calls no function at all.
+    expect(rpcs).toEqual([]);
   });
 });
 
 describe('MemoryHikuChatStore', () => {
-  it('creates, lists by recency, reads after a seq, and declines a pending card once', async () => {
+  it('creates, lists by recency, reads after a seq, archives', async () => {
     let now = Date.parse(NOW);
     const mem = new MemoryHikuStore(() => now);
     const chats = new MemoryHikuChatStore(mem);
@@ -121,12 +107,6 @@ describe('MemoryHikuChatStore', () => {
     expect((await chats.listMessagesAfter(a.id, 1, 10)).map((m) => m.body)).toEqual(['two']);
     expect(await chats.messageByClientId(a.id, '33333333-3333-4333-8333-333333333333')).toMatchObject({ seq: 1 });
     expect(await chats.messageByClientId(b.id, '33333333-3333-4333-8333-333333333333')).toBeNull();
-    mem.pendingActions.push({ id: 'p1', conversationId: a.id, toolCallId: 'tc', userId: USER_ID, tool: 'x.y', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(now + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, createdAt: NOW });
-    expect(await chats.pendingCard(a.id)).toMatchObject({ id: 'p1' });
-    expect(await chats.declineForNewMessage('p1', 'other')).toBe('not_found');
-    expect(await chats.declineForNewMessage('p1', USER_ID)).toBe('declined');
-    expect(await chats.declineForNewMessage('p1', USER_ID)).toBe('already_decided');
-    expect(await chats.pendingCard(a.id)).toBeNull();
     expect(await chats.countActiveConversations(USER_ID)).toBe(2);
     expect(await chats.archiveConversation(b.id, 'someone-else')).toBeNull();
     expect(await chats.archiveConversation(b.id, USER_ID)).toMatchObject({ id: b.id, status: 'archived' });

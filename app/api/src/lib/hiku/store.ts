@@ -6,9 +6,11 @@
  * `hiku_append_message` (seq in commit order, idempotent client id), turns through
  * `hiku_enqueue_turn` / `hiku_claim_turn_slot` / `hiku_renew_turn_lease` (all limits inside one
  * advisory lock), budgets through `hiku_budget_usage`. A pending action is only ever INSERTED
- * pending (the 0196 guard refuses anything else); deciding it belongs to
- * `hiku_decide_pending_action`, which this slice never calls. Before inserting a card the stale
- * pending card of the chat is expired (R27).
+ * pending (the 0196 guard refuses anything else); deciding it goes through
+ * `hiku_decide_pending_action` only (single use, owner only, wall-clock expiry, hash check), and the
+ * API's own moves after a decision are conditional updates that the guard allows: confirmed ->
+ * executed | failed | superseded with a result, never anything else (S4, R30). Before inserting a
+ * card the stale pending card of the chat is expired (R27).
  *
  * Errors are sanitised: a PostgREST error never propagates; every failure is a `HikuStoreError`
  * with a stable snake_case code and no interpolated value.
@@ -163,6 +165,58 @@ export interface HikuNewPendingAction {
   expiresAt: string;
 }
 
+export type HikuPendingState = 'pending' | 'confirmed' | 'declined' | 'expired' | 'executed' | 'failed' | 'superseded';
+export type HikuDecision = 'confirm' | 'decline';
+export type HikuDecidedBy = 'button' | 'new_message' | 'expiry';
+/** `hiku_decide_pending_action`'s answers (0196). */
+export type HikuDecideStatus = 'confirmed' | 'declined' | 'not_found' | 'already_decided' | 'expired' | 'hash_mismatch';
+export const HIKU_DECIDE_STATUSES: readonly HikuDecideStatus[] = ['confirmed', 'declined', 'not_found', 'already_decided', 'expired', 'hash_mismatch'];
+
+export interface HikuPendingActionRow extends HikuNewPendingAction {
+  id: string;
+  state: HikuPendingState;
+  decidedBy: HikuDecidedBy | null;
+  decidedAt: string | null;
+  result: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface HikuDecideInput {
+  actionId: string;
+  userId: string;
+  decision: HikuDecision;
+  /** 'button' for a confirm; 'button' or 'new_message' for a decline (0196 refuses anything else). */
+  decidedBy: 'button' | 'new_message';
+  /** Required for a confirm; ignored for a decline. */
+  previewHash: string | null;
+}
+
+export interface HikuFinishPendingInput {
+  id: string;
+  state: 'executed' | 'failed' | 'superseded';
+  result: Record<string, unknown>;
+}
+
+/** The final state of a tool call that waited for a card (S4). */
+export interface HikuFinishPendingToolCallInput {
+  id: string;
+  state: 'ok' | 'failed' | 'refused' | 'unknown_outcome';
+  refusalCode?: string | null;
+  httpStatus?: number | null;
+  resultSummary?: Record<string, unknown> | null;
+  verification?: Record<string, unknown> | null;
+}
+
+/** The grounding check's stored sources for one chat (design 6.3). */
+export interface HikuGroundingSources {
+  /** `result_summary` of the chat's successful tool calls since the cut-off. */
+  summaries: Record<string, unknown>[];
+  /** `hiku_reports.data` of the chat since the cut-off. */
+  reports: Record<string, unknown>[];
+  /** The chat's user messages (most recent first). */
+  userTexts: string[];
+}
+
 export interface HikuRuntimeState {
   halted: boolean;
   haltedReason: string | null;
@@ -228,6 +282,40 @@ export interface HikuStore extends HikuToolRecorder {
   /** R27: expire this chat's pending cards past their expiry; answers how many. */
   expireStalePendingActions(conversationId: string): Promise<number>;
   insertPendingAction(action: HikuNewPendingAction): Promise<{ ok: true; id: string } | { ok: false; reason: 'pending_exists' }>;
+
+  // confirmation protocol (S4, design section 4, R27, R30, R36)
+  /** `hiku_decide_pending_action`: its own committed call; single use, owner only, wall clock. */
+  decidePendingAction(input: HikuDecideInput): Promise<HikuDecideStatus>;
+  /** One pending action (any state) with the tool call that proposed it. */
+  getPendingAction(id: string): Promise<{ action: HikuPendingActionRow; toolCall: HikuToolCallRow | null } | null>;
+  /** Pending actions by id (any state; unknown ids are skipped): the card states of a page of messages. */
+  pendingActionsByIds(ids: readonly string[], scope: { conversationId: string; userId: string }): Promise<HikuPendingActionRow[]>;
+  /** This user's actions in a chat, newest first (the claims guard's live-card state, S4 review S2). */
+  listConversationActions(conversationId: string, userId: string, limit: number): Promise<HikuPendingActionRow[]>;
+  /** This user's `confirmed` actions with no result, in every chat (hiku.status, S4 review S4). */
+  countUnresolvedActions(userId: string): Promise<number>;
+  /**
+   * The ATOMIC claim right before a confirm-time handler runs (S4 review M2): pending_confirmation
+   * -> executing, started_at = now. False when the call is no longer waiting: do not execute.
+   */
+  claimPendingToolCall(id: string): Promise<boolean>;
+  /** The chat's card still `pending` (at most one), if any. */
+  getOpenPendingAction(conversationId: string): Promise<HikuPendingActionRow | null>;
+  /** confirmed -> executed | failed | superseded with its result; false when it was not `confirmed`. */
+  finishPendingAction(input: HikuFinishPendingInput): Promise<boolean>;
+  /** The chat's `confirmed` actions with no result yet (a crash between decision and result, R30). */
+  listConfirmedWithoutResult(conversationId: string, userId: string): Promise<HikuPendingActionRow[]>;
+  /** Finishes a tool call still `pending_confirmation`; false when it was not. */
+  finishPendingToolCall(input: HikuFinishPendingToolCallInput): Promise<boolean>;
+  /** Stores the verification of a call that finished `ok` (design 2.8); false when it is not `ok`. */
+  setToolCallVerification(id: string, verification: Record<string, unknown>): Promise<boolean>;
+
+  // guards (design 6.3)
+  listGroundingSources(conversationId: string, sinceIso: string, userTextLimit: number): Promise<HikuGroundingSources>;
+  /** Turns of one user that ended with `errorCode` since the cut-off (the guards' daily counter). */
+  countUserTurnErrorsSince(userId: string, errorCode: string, sinceIso: string): Promise<number>;
+  /** Clears the automatic halt (admin route, design 3.9); answers the halt it cleared, if any. */
+  clearHalt(): Promise<{ cleared: boolean; previousReason: string | null }>;
 
   getRuntimeState(): Promise<HikuRuntimeState>;
   setLoginState(state: HikuLoginState): Promise<void>;
@@ -302,12 +390,14 @@ export const HIKU_RPC_ARGS = Object.freeze({
   hiku_claim_turn_slot: ['p_turn_id', 'p_machine', 'p_lease_seconds', 'p_global_max', 'p_user_max'],
   hiku_renew_turn_lease: ['p_turn_id', 'p_machine', 'p_lease_seconds'],
   hiku_budget_usage: ['p_user_id', 'p_at'],
+  hiku_decide_pending_action: ['p_action_id', 'p_user_id', 'p_decision', 'p_decided_by', 'p_preview_hash'],
 } as const);
 
 /** Exported for the chat store (lib/hiku/chat-store.ts), which reads the same rows. */
 export const TURN_COLUMNS = 'id, conversation_id, user_id, trigger, state, steps, machine_id, lease_until, cancel_requested_at, error_code, created_at, started_at, finished_at';
 export const MESSAGE_COLUMNS = 'id, conversation_id, seq, author, kind, body, card, turn_id, created_at';
-const TOOL_CALL_COLUMNS = 'id, turn_id, conversation_id, user_id, step, idx, tool, class, args, args_hash, state, refusal_code, http_status, result_summary, label, started_at, finished_at';
+const TOOL_CALL_COLUMNS = 'id, turn_id, conversation_id, user_id, step, idx, tool, class, args, args_hash, state, refusal_code, http_status, result_summary, verification, label, started_at, finished_at';
+const PENDING_COLUMNS = 'id, conversation_id, tool_call_id, user_id, tool, args, args_hash, preview, preview_hash, state, decided_by, expires_at, decided_at, result, created_at';
 const RUNTIME_COLUMNS = 'halted, halted_reason, halted_at, login_state, credential_expires_at, allowance_utilization, allowance_type, allowance_resets_at, allowance_using_overage, allowance_overage_status, allowance_observed_at';
 
 type Row = Record<string, unknown>;
@@ -383,9 +473,30 @@ function toToolCall(row: Row): HikuToolCallRow {
     refusalCode: sn(row, 'refusal_code'),
     httpStatus: nn(row, 'http_status'),
     resultSummary: obj(row, 'result_summary'),
+    verification: obj(row, 'verification'),
     label: sn(row, 'label'),
     startedAt: s(row, 'started_at'),
     finishedAt: sn(row, 'finished_at'),
+  };
+}
+
+function toPendingAction(row: Row): HikuPendingActionRow {
+  return {
+    id: s(row, 'id'),
+    conversationId: s(row, 'conversation_id'),
+    toolCallId: s(row, 'tool_call_id'),
+    userId: s(row, 'user_id'),
+    tool: s(row, 'tool'),
+    args: obj(row, 'args') ?? {},
+    argsHash: s(row, 'args_hash'),
+    preview: obj(row, 'preview') ?? {},
+    previewHash: s(row, 'preview_hash'),
+    state: s(row, 'state') as HikuPendingState,
+    decidedBy: sn(row, 'decided_by') as HikuDecidedBy | null,
+    expiresAt: s(row, 'expires_at'),
+    decidedAt: sn(row, 'decided_at'),
+    result: obj(row, 'result'),
+    createdAt: s(row, 'created_at'),
   };
 }
 
@@ -649,6 +760,7 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
           refusal_code: finish.state === 'refused' ? storableErrorCode(finish.refusalCode ?? 'refused') : null,
           http_status: finish.httpStatus ?? null,
           result_summary: finish.resultSummary ?? null,
+          ...(finish.verification !== undefined ? { verification: finish.verification } : {}),
           finished_at: iso(),
         })
         .eq('id', finish.id)
@@ -692,6 +804,204 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
         throw new HikuStoreError('hiku_store_pending_insert');
       }
       return { ok: true, id: s(data as Row, 'id') };
+    },
+
+    async decidePendingAction(input) {
+      const data = await rpc<unknown>('hiku_decide_pending_action', {
+        p_action_id: input.actionId,
+        p_user_id: input.userId,
+        p_decision: input.decision,
+        p_decided_by: input.decidedBy,
+        p_preview_hash: input.decision === 'confirm' ? input.previewHash : null,
+      }, 'hiku_store_decide_pending_action');
+      if (typeof data !== 'string' || !(HIKU_DECIDE_STATUSES as readonly string[]).includes(data)) {
+        throw new HikuStoreError('hiku_store_decide_unknown_status');
+      }
+      return data as HikuDecideStatus;
+    },
+
+    async getPendingAction(id) {
+      const { data, error } = await client.from('hiku_pending_actions').select(PENDING_COLUMNS).eq('id', id).maybeSingle();
+      if (error) throw new HikuStoreError('hiku_store_pending_read');
+      if (!data) return null;
+      const action = toPendingAction(data as Row);
+      const call = await client.from('hiku_tool_calls').select(TOOL_CALL_COLUMNS).eq('id', action.toolCallId).maybeSingle();
+      if (call.error) throw new HikuStoreError('hiku_store_pending_read');
+      return { action, toolCall: call.data ? toToolCall(call.data as Row) : null };
+    },
+
+    async pendingActionsByIds(ids, scope) {
+      const out: HikuPendingActionRow[] = [];
+      // Batched (lib/id-batches.ts, scale guard); scoped to the chat and its owner in SQL.
+      for (const chunk of chunkIds([...new Set(ids)])) {
+        const { data, error } = await client
+          .from('hiku_pending_actions')
+          .select(PENDING_COLUMNS)
+          .eq('conversation_id', scope.conversationId)
+          .eq('user_id', scope.userId)
+          .in('id', chunk);
+        if (error) throw new HikuStoreError('hiku_store_pending_read');
+        out.push(...((data ?? []) as Row[]).map(toPendingAction));
+      }
+      return out;
+    },
+
+    async listConversationActions(conversationId, userId, limit) {
+      const { data, error } = await client
+        .from('hiku_pending_actions')
+        .select(PENDING_COLUMNS)
+        .eq('conversation_id', conversationId)
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(Math.max(1, Math.min(100, Math.floor(limit))));
+      if (error) throw new HikuStoreError('hiku_store_pending_read');
+      return ((data ?? []) as Row[]).map(toPendingAction);
+    },
+
+    async countUnresolvedActions(userId) {
+      const { count, error } = await client
+        .from('hiku_pending_actions')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('state', 'confirmed')
+        .is('result', null);
+      if (error) throw new HikuStoreError('hiku_store_pending_read');
+      return count ?? 0;
+    },
+
+    async claimPendingToolCall(id) {
+      const { data, error } = await client
+        .from('hiku_tool_calls')
+        .update({ state: 'executing', started_at: iso(), finished_at: null })
+        .eq('id', id)
+        .eq('state', 'pending_confirmation')
+        .select('id');
+      if (error) throw new HikuStoreError('hiku_store_tool_call_claim');
+      return Array.isArray(data) && data.length > 0;
+    },
+
+    async getOpenPendingAction(conversationId) {
+      const { data, error } = await client
+        .from('hiku_pending_actions')
+        .select(PENDING_COLUMNS)
+        .eq('conversation_id', conversationId)
+        .eq('state', 'pending')
+        .maybeSingle();
+      if (error) throw new HikuStoreError('hiku_store_pending_read');
+      return data ? toPendingAction(data as Row) : null;
+    },
+
+    async finishPendingAction(input) {
+      // Only from confirmed (the 0196 guard's confirmed -> executed | failed | superseded); the
+      // decision columns are never written here.
+      const { data, error } = await client
+        .from('hiku_pending_actions')
+        .update({ state: input.state, result: input.result })
+        .eq('id', input.id)
+        .eq('state', 'confirmed')
+        .select('id');
+      if (error) throw new HikuStoreError('hiku_store_pending_finish');
+      return Array.isArray(data) && data.length > 0;
+    },
+
+    async listConfirmedWithoutResult(conversationId, userId) {
+      const { data, error } = await client
+        .from('hiku_pending_actions')
+        .select(PENDING_COLUMNS)
+        .eq('conversation_id', conversationId)
+        .eq('user_id', userId)
+        .eq('state', 'confirmed')
+        .is('result', null)
+        .order('decided_at', { ascending: true })
+        .limit(20);
+      if (error) throw new HikuStoreError('hiku_store_pending_read');
+      return ((data ?? []) as Row[]).map(toPendingAction);
+    },
+
+    async finishPendingToolCall(input) {
+      const { data, error } = await client
+        .from('hiku_tool_calls')
+        .update({
+          state: input.state,
+          refusal_code: input.state === 'refused' ? storableErrorCode(input.refusalCode ?? 'refused') : null,
+          http_status: input.httpStatus ?? null,
+          result_summary: input.resultSummary ?? null,
+          verification: input.verification ?? null,
+          finished_at: iso(),
+        })
+        .eq('id', input.id)
+        .eq('state', 'pending_confirmation')
+        .select('id');
+      if (error) throw new HikuStoreError('hiku_store_tool_call_finish');
+      return Array.isArray(data) && data.length > 0;
+    },
+
+    async setToolCallVerification(id, verification) {
+      const { data, error } = await client
+        .from('hiku_tool_calls')
+        .update({ verification })
+        .eq('id', id)
+        .eq('state', 'ok')
+        .select('id');
+      if (error) throw new HikuStoreError('hiku_store_tool_call_verification');
+      return Array.isArray(data) && data.length > 0;
+    },
+
+    async listGroundingSources(conversationId, sinceIso, userTextLimit) {
+      const calls = await client
+        .from('hiku_tool_calls')
+        .select('result_summary')
+        .eq('conversation_id', conversationId)
+        .eq('state', 'ok')
+        .gte('started_at', sinceIso)
+        .order('started_at', { ascending: false })
+        .limit(200);
+      if (calls.error) throw new HikuStoreError('hiku_store_grounding_read');
+      const reports = await client
+        .from('hiku_reports')
+        .select('data')
+        .eq('conversation_id', conversationId)
+        .gte('generated_at', sinceIso)
+        .order('generated_at', { ascending: false })
+        .limit(20);
+      if (reports.error) throw new HikuStoreError('hiku_store_grounding_read');
+      const users = await client
+        .from('hiku_messages')
+        .select('body')
+        .eq('conversation_id', conversationId)
+        .eq('author', 'user')
+        .order('seq', { ascending: false })
+        .limit(Math.max(1, Math.min(1000, Math.floor(userTextLimit))));
+      if (users.error) throw new HikuStoreError('hiku_store_grounding_read');
+      return {
+        summaries: ((calls.data ?? []) as Row[]).map((r) => obj(r, 'result_summary')).filter((v): v is Record<string, unknown> => v !== null),
+        reports: ((reports.data ?? []) as Row[]).map((r) => obj(r, 'data')).filter((v): v is Record<string, unknown> => v !== null),
+        userTexts: ((users.data ?? []) as Row[]).map((r) => sn(r, 'body')).filter((v): v is string => v !== null),
+      };
+    },
+
+    async countUserTurnErrorsSince(userId, errorCode, sinceIso) {
+      const { count, error } = await client
+        .from('hiku_turns')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('error_code', errorCode)
+        .gte('created_at', sinceIso);
+      if (error) throw new HikuStoreError('hiku_store_turn_errors');
+      return count ?? 0;
+    },
+
+    async clearHalt() {
+      const before = await store.getRuntimeState();
+      const { data, error } = await client
+        .from('hiku_runtime_state')
+        .update({ halted: false, halted_reason: null, halted_at: null, halted_by: null, updated_at: iso() })
+        .eq('singleton', true)
+        .eq('halted', true)
+        .select('singleton');
+      if (error) throw new HikuStoreError('hiku_store_clear_halt');
+      const cleared = Array.isArray(data) && data.length > 0;
+      return { cleared, previousReason: cleared ? before.haltedReason : null };
     },
 
     async getRuntimeState() {

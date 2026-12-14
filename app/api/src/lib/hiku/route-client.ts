@@ -207,7 +207,7 @@ export class HikuRouteClient {
     pathTemplate: string,
     params: Readonly<Record<string, string>>,
     body: unknown,
-    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId'>,
+    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId' | 'deadline'>,
   ): Promise<HikuHandlerResult> {
     const spec = this.#routes.get(`${method} ${pathTemplate}`);
     if (!spec) return failed('route_not_allowed');
@@ -262,23 +262,29 @@ export class HikuRouteClient {
 
     let response: Response;
     const timeout = AbortSignal.timeout(this.#timeoutMs);
+    // The handler's own deadline too (S4 review M1b: a confirm-time handler's timeout aborts it; the
+    // turn's cancel signal is NOT used here, design 3.8). A request already sent may still have been
+    // done by the route: the caller treats that outcome as unknown.
+    const signal = ctx.deadline ? AbortSignal.any([timeout, ctx.deadline]) : timeout;
     try {
       response = await this.#fetch(url, {
         method,
         headers,
         body: payload,
         redirect: 'error',
-        signal: timeout,
+        signal,
       });
     } catch {
-      return failed(timeout.aborted ? 'timeout' : 'transport_error');
+      return failed(timeout.aborted || ctx.deadline?.aborted ? 'timeout' : 'transport_error');
     }
 
     if (response.status === 429) {
       session.blocked = true;
       await response.body?.cancel().catch(() => undefined);
       const retryAfterS = retryAfterSeconds(response.headers.get('retry-after'));
-      return retryAfterS === undefined ? { status: 'rate_limited' } : { status: 'rate_limited', retryAfterS };
+      // httpStatus 429 marks a refusal that came back from the route (the request WAS sent); the
+      // local refusals above carry none (S4 review M1).
+      return retryAfterS === undefined ? { status: 'rate_limited', httpStatus: 429 } : { status: 'rate_limited', retryAfterS, httpStatus: 429 };
     }
     let text: string | null;
     try {

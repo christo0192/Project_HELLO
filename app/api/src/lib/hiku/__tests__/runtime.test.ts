@@ -56,12 +56,13 @@ describe('createHikuRuntime: switched on', () => {
   let rt: HikuRuntimeHandle | null = null;
   afterEach(async () => { await rt?.stop(); rt = null; });
 
-  it('builds one engine with the nine read tools, the unconfigured driver without a brain, and a stopped sweeper', () => {
+  it('builds one engine with the nine read tools plus calc.compute, the unconfigured driver without a brain, and a stopped sweeper', () => {
     const mem = new MemoryHikuStore();
     const log = vi.fn();
     rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'm-1', log });
     expect(rt).not.toBeNull();
-    expect(rt!.registry.size).toBe(9);
+    expect(rt!.registry.size).toBe(10);
+    expect(rt!.registry.get('calc.compute')?.class).toBe('read');
     expect(rt!.machineId).toBe('m-1');
     expect(rt!.systemPrompt.text).not.toContain(AT);
     expect(rt!.scheduler.health().loops.map((l) => l.name)).toEqual(['hiku-sweeper']);

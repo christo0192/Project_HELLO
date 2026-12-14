@@ -12,6 +12,8 @@ import { MemoryHikuStore } from '../memory-store.js';
 import { buildSystemPrompt, loadSystemPromptText } from '../render.js';
 import { ScriptedDriver, type ScriptedOutcome } from '../scripted-driver.js';
 import { HikuToolRegistry, type HikuToolDefinition } from '../tools/registry.js';
+import type { HikuVerifyCheckResult } from '../verify.js';
+import type { HikuActionDeps } from '../confirm.js';
 
 /**
  * The Hiku tables migration, read by the SQL pin tests. The ONE place its file name is written, so a
@@ -40,10 +42,43 @@ export interface FakeToolState {
   /** When set, `test.go_live`'s preview waits for it. */
   previewGate: Promise<void> | null;
   previewStarted: (() => void) | null;
+  /** What the draft tools' read-back answers (design 2.8). */
+  draftVerify: HikuVerifyCheckResult[] | 'throw';
+  /** The test-only live tool's world (S4): one mapping, its waiting count, and what each part does. */
+  world: FakeWorld;
+}
+
+export interface FakeWorld {
+  mappingStatus: 'paused' | 'enabled';
+  waiting: number;
+  jobTitle: string;
+  handlerMode: 'ok' | 'throw' | 'fail' | 'rate_limited' | 'apply_then_throw' | 'apply_late' | 'apply_then_timeout_code' | 'transport_error' | 'apply_then_5xx' | 'apply_then_429' | 'ok_not_applied';
+  /** For 'apply_late': the handler applies after this many ms (past the tool timeout). */
+  applyDelayMs: number;
+  /** Whether the handler saw its deadline signal aborted (review M1b), per call. */
+  deadlineSeen: boolean[];
+  verifyMode: 'read' | 'unavailable' | 'pending';
+  /** The route-client session keys (ctx.turnId) the handler / preview / read-back ran under. */
+  handlerTurns: string[];
+  previewTurns: string[];
+  verifyTurns: string[];
+  /** When set, each phase records whether a route-client session was open for its turnId. */
+  sessionOpen: ((turnId: string) => boolean) | null;
+  sessionSeen: Array<[phase: string, open: boolean]>;
+  verifyModes: string[];
+  enableCalls: number;
+  verifyCalls: number;
 }
 
 export function newToolState(): FakeToolState {
-  return { readCalls: 0, draftCalls: 0, liveHandlerCalls: 0, livePreviewCalls: 0, docText: 'A plain job description.', slowGate: null, slowStarted: null, previewGate: null, previewStarted: null };
+  return {
+    readCalls: 0, draftCalls: 0, liveHandlerCalls: 0, livePreviewCalls: 0, docText: 'A plain job description.', slowGate: null, slowStarted: null, previewGate: null, previewStarted: null,
+    draftVerify: [{ name: 'title', outcome: 'ok' }],
+    world: {
+      mappingStatus: 'paused', waiting: 0, jobTitle: 'Data Analyst', handlerMode: 'ok', verifyMode: 'read', applyDelayMs: 0, deadlineSeen: [],
+      handlerTurns: [], previewTurns: [], verifyTurns: [], sessionOpen: null, sessionSeen: [], verifyModes: [], enableCalls: 0, verifyCalls: 0,
+    },
+  };
 }
 
 export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
@@ -136,6 +171,14 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
         return { status: 'ok', httpStatus: 201, raw: { id: 'd1', title: args.title } };
       },
       shaper: (raw) => ({ data: { id: (raw as { id: string }).id, saved: true } }),
+      verify: {
+        name: 'the draft read-back',
+        reads: 1,
+        run: async () => {
+          if (state.draftVerify === 'throw') throw new Error('read-back down');
+          return state.draftVerify;
+        },
+      },
     },
     {
       name: 'test.slow_draft',
@@ -152,6 +195,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
         return { status: 'ok', raw: { id: 'd2' } };
       },
       shaper: () => ({ data: { saved: true } }),
+      verify: { name: 'the draft read-back', reads: 1, run: async () => [{ name: 'saved', outcome: 'ok' }] },
     },
     {
       name: 'test.go_live',
@@ -163,6 +207,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       label: 'Go live',
       materialFields: ['would_admit'],
       confirmLabel: 'Go live',
+      claimKinds: ['live'],
       preview: async (args: { mapping_id: string }) => {
         state.livePreviewCalls += 1;
         state.previewStarted?.();
@@ -174,6 +219,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
         return { status: 'ok', raw: { executed: true } };
       },
       shaper: () => ({ data: { executed: true } }),
+      verify: { name: 'the mapping read-back', reads: 1, run: async () => [{ name: 'status', outcome: 'ok' }] },
     },
     {
       name: 'test.pause_calls',
@@ -185,6 +231,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       label: 'Pause calls',
       materialFields: ['running'],
       confirmLabel: 'Pause calls',
+      claimKinds: ['pause'],
       preview: async () => {
         state.livePreviewCalls += 1;
         return { preview: { running: true }, material: { running: true } };
@@ -194,8 +241,96 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
         return { status: 'ok', raw: {} };
       },
       shaper: () => ({ data: {} }),
+      verify: { name: 'the dialler read-back', reads: 1, run: async () => [{ name: 'halt', outcome: 'ok' }] },
     },
+    enableMappingTool(state),
   ];
+}
+
+/**
+ * The TEST-ONLY live tool of S4 (never registered in production): puts the world's one mapping live.
+ * Preview reads the waiting count (its material fact), the handler flips the mapping (counting every
+ * call, recording the session key it ran under), the read-back reads the mapping again.
+ */
+export function enableMappingTool(state: FakeToolState): HikuToolDefinition {
+  const w = state.world;
+  return {
+    name: 'test.enable_mapping',
+    class: 'live',
+    roles: ['admin'],
+    capability: 'ashby_go_live',
+    description: 'Turns a mapping on so Christy starts calling; needs the user to confirm a card (test tool).',
+    input: z.object({ mapping_id: z.string().uuid() }).strict(),
+    label: 'Putting the job live',
+    materialFields: ['would_admit'],
+    confirmLabel: 'Go live',
+    claimKinds: ['live'],
+    checkWhere: 'Live Jobs',
+    preview: async (args: { mapping_id: string }, ctx) => {
+      state.livePreviewCalls += 1;
+      w.previewTurns.push(ctx.turnId);
+      if (w.sessionOpen) w.sessionSeen.push(['preview', w.sessionOpen(ctx.turnId)]);
+      return { preview: { mapping_id: args.mapping_id, job: w.jobTitle, would_admit: w.waiting, status_now: w.mappingStatus }, material: { would_admit: w.waiting } };
+    },
+    handler: async (_args, ctx) => {
+      state.liveHandlerCalls += 1;
+      w.enableCalls += 1;
+      w.handlerTurns.push(ctx.turnId);
+      if (w.sessionOpen) w.sessionSeen.push(['handler', w.sessionOpen(ctx.turnId)]);
+      switch (w.handlerMode) {
+        case 'throw':
+          throw new Error('route down');
+        case 'apply_then_throw':
+          w.mappingStatus = 'enabled';
+          throw new Error('answer lost');
+        case 'apply_late':
+          // The route applies after the caller stopped waiting (review M1: slow handler, short timeout).
+          setTimeout(() => {
+            w.mappingStatus = 'enabled';
+          }, w.applyDelayMs).unref?.();
+          await new Promise((resolve) => setTimeout(resolve, w.applyDelayMs + 50));
+          w.deadlineSeen.push(ctx.deadline?.aborted === true);
+          return { status: 'ok', raw: { id: MAPPING_ID, status: 'enabled' } };
+        case 'apply_then_timeout_code':
+          w.mappingStatus = 'enabled';
+          return { status: 'failed', code: 'timeout' };
+        case 'ok_not_applied':
+          // The route answered ok but nothing changed (a read-back mismatch, review S1).
+          return { status: 'ok', httpStatus: 200, raw: { id: MAPPING_ID, status: 'enabled' } };
+        case 'transport_error':
+          return { status: 'failed', code: 'transport_error' };
+        case 'apply_then_5xx':
+          w.mappingStatus = 'enabled';
+          return { status: 'failed', code: 'unavailable', httpStatus: 503 };
+        case 'apply_then_429':
+          w.mappingStatus = 'enabled';
+          return { status: 'rate_limited', httpStatus: 429 };
+        case 'fail':
+          return { status: 'failed', code: 'mapping_not_found', httpStatus: 404 };
+        case 'rate_limited':
+          return { status: 'rate_limited', retryAfterS: 30 };
+        default:
+          w.mappingStatus = 'enabled';
+          return { status: 'ok', httpStatus: 200, raw: { id: MAPPING_ID, status: 'enabled', owner_email: 'x' + String.fromCharCode(64) + 'example.test' } };
+      }
+    },
+    shaper: (raw) => ({ data: { status: (raw as { status: string }).status } }),
+    verify: {
+      name: 'the mapping read-back',
+      reads: 1,
+      run: async ({ mode, ctx }) => {
+        w.verifyCalls += 1;
+        w.verifyTurns.push(ctx.turnId);
+        if (w.sessionOpen) w.sessionSeen.push(['verify', w.sessionOpen(ctx.turnId)]);
+        w.verifyModes.push(mode);
+        if (w.verifyMode === 'unavailable') return [{ name: 'the mapping read-back', outcome: 'unavailable' }];
+        // F4: 'pending' only once the change IS applied (checked first: not applied is always 'different').
+        if (w.mappingStatus !== 'enabled') return [{ name: 'status', outcome: 'different', field: 'the mapping status' }];
+        if (w.verifyMode === 'pending') return [{ name: 'status', outcome: 'ok' }, { name: 'question parts', outcome: 'pending', thing: 'The question parts' }];
+        return [{ name: 'status', outcome: 'ok' }];
+      },
+    },
+  };
 }
 
 /** A model reply: prose, then exactly one hiku-actions block. */
@@ -262,7 +397,12 @@ export function setup(options: SetupOptions = {}) {
     return list[list.length - 1];
   };
 
-  return { config, store, registry, systemPrompt, driver, events, engine, user, conversation, toolState, post, send, hikuMessages, lastMessage };
+  /** Confirm-protocol deps on the same store, registry and engine (overrides for the switch tests). */
+  function actionDeps(overrides: Partial<HikuActionDeps> = {}): HikuActionDeps {
+    return { config, store, registry, engine, events, reconcileGraceMs: 0, ...overrides };
+  }
+
+  return { config, store, registry, systemPrompt, driver, events, engine, user, conversation, toolState, post, send, hikuMessages, lastMessage, actionDeps };
 }
 
 export function deferred(): { promise: Promise<void>; resolve: () => void } {
