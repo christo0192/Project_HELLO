@@ -13,6 +13,12 @@ import { buildSystemPrompt, loadSystemPromptText } from '../render.js';
 import { ScriptedDriver, type ScriptedOutcome } from '../scripted-driver.js';
 import { HikuToolRegistry, type HikuToolDefinition } from '../tools/registry.js';
 
+/**
+ * The Hiku tables migration, read by the SQL pin tests. The ONE place its file name is written, so a
+ * renumbering is a one-line change.
+ */
+export const HIKU_MIGRATION_URL = new URL('../../../../../supabase/migrations/0196_hiku_chat_tables.sql', import.meta.url);
+
 /** A config for tests and fixtures: the defaults, switched on, everyone in the pilot, with overrides. */
 export function hikuTestConfig(overrides: HikuEnv = {}): HikuConfig {
   return readHikuConfig({ HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', ...overrides }).config;

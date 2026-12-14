@@ -18518,6 +18518,10 @@ components:
           type: boolean
           enum: [true]
           description: "M045 S10: present (true) only while CANDIDATE_LIST_MODE=server for a staff principal; the web then uses GET /api/candidates/page, /facets, /review-next, /pick and GET /api/dashboard/summary. Absent means the legacy list."
+        hiku:
+          type: boolean
+          enum: [true]
+          description: "M047: present (true) only while Ask Hiku is switched on (HIKU_ENABLED) and the user is a pilot interviewer or admin (HIKU_PILOT_USER_IDS); the web then shows Ask Hiku. Absent means no Ask Hiku."
       additionalProperties: false
 
     AdminMember:

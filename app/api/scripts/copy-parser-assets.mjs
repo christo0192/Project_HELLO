@@ -1,12 +1,29 @@
 #!/usr/bin/env node
+// Copies the non-TypeScript files the compiled API reads at run time next to the compiled code
+// (`npm run build` = tsc, then this). tsc emits only .js, so anything loaded by path must be copied:
+//  - src/lib/resume-parser-child.mjs: the resume parser child process;
+//  - src/lib/hiku/prompt/system.md: Ask Hiku's system prompt, read by loadSystemPromptText()
+//    (lib/hiku/render.ts) relative to the compiled render.js (M047, ruling R37).
 import { copyFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const scriptDir = dirname(fileURLToPath(import.meta.url));
-const apiRoot = join(scriptDir, '..');
-const source = join(apiRoot, 'src', 'lib', 'resume-parser-child.mjs');
-const destination = join(apiRoot, 'dist', 'src', 'lib', 'resume-parser-child.mjs');
+export const PARSER_ASSETS = Object.freeze([
+  'src/lib/resume-parser-child.mjs',
+  'src/lib/hiku/prompt/system.md',
+]);
 
-await mkdir(dirname(destination), { recursive: true });
-await copyFile(source, destination);
+/** Copy every asset from `apiRoot` into `outRoot` (default `<apiRoot>/dist`), keeping its path. */
+export async function copyParserAssets(apiRoot, outRoot = join(apiRoot, 'dist')) {
+  for (const asset of PARSER_ASSETS) {
+    const source = join(apiRoot, asset);
+    const destination = join(outRoot, asset);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(source, destination);
+  }
+}
+
+const scriptPath = fileURLToPath(import.meta.url);
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === pathToFileURL(scriptPath).href) {
+  await copyParserAssets(join(dirname(scriptPath), '..'));
+}

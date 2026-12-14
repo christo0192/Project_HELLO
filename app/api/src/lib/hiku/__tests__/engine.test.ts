@@ -127,11 +127,14 @@ describe('engine: live proposals (design 4 step 1)', () => {
   });
 
   it('a stale pending card is expired first (R27); a live one blocks the new card', async () => {
-    const t = setup({ outcomes: [reply('Card one.', { tool_calls: [goLive] }), reply('Card two.', { tool_calls: [goLive] }), reply('Noted, a card is already waiting.')] });
+    const t = setup({ outcomes: [reply('Card one.', { tool_calls: [goLive] }), reply('Card two.', { tool_calls: [goLive] })] });
     await t.send('first');
-    // Second turn while the first card is still live: refused as pending_card_exists, the turn goes on.
+    // Second turn while the first card is still live: refused as pending_card_exists, and the turn ends
+    // with the plain server message (S3.2 review), no further model step.
     const second = await t.send('again');
     expect(second.state).toBe('done');
+    expect(second.errorCode).toBe('pending_card_exists');
+    expect(t.lastMessage()).toMatchObject({ kind: 'notice', body: HIKU_TEXT.pendingCardExists });
     expect(t.store.pendingActions).toHaveLength(1);
     expect(t.store.toolCalls.at(-1)).toMatchObject({ state: 'refused', refusalCode: 'pending_card_exists' });
     // Make the first card stale; the next proposal expires it and is carded.

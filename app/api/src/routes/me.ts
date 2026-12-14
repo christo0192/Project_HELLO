@@ -7,13 +7,22 @@
  * resolver (req.authUser.appRole / req.authUser.active).
  */
 
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { requireRole } from '../lib/rbac.js';
 import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.js';
 import type { MeResponse } from '../schemas/me.js';
 import { serverCandidateListServing } from './candidate-list.js';
 
 export const meRouter = Router();
+
+function hikuVisible(req: Request): boolean {
+  const check = req.app?.locals?.hikuVisibleFor as ((user: Request['authUser']) => boolean) | undefined;
+  try {
+    return typeof check === 'function' && check(req.authUser) === true;
+  } catch {
+    return false;
+  }
+}
 
 // Any active recruiter (admin/interviewer/viewer) may read their own profile.
 meRouter.use(requireRole('viewer'));
@@ -39,6 +48,10 @@ meRouter.get('/', async (req, res, next) => { try {
     // an absent value means the legacy list, which is also what every older API means. Never for a
     // shared viewer, who cannot call those routes.
     ...(user.shared !== true && (await serverCandidateListServing()) ? { serverCandidateList: true } : {}),
+    // M047 (Ask Hiku, dark): sent only when true, like serverCandidateList, so with HIKU_ENABLED unset
+    // this answer is byte for byte what it was. True only for a pilot interviewer or admin while Hiku
+    // is on (lib/hiku/access.ts); app.ts sets the check only when the Hiku runtime exists.
+    ...(hikuVisible(req) ? { hiku: true as const } : {}),
   };
   res.json(body);
 } catch (e) { next(e); } });

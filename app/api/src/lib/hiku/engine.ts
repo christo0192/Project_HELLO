@@ -1,7 +1,7 @@
 /**
  * Ask Hiku: the conversation engine (design 3.1, 3.3, 3.6, 3.8, 3.9 and section 4 step 1, with
- * rulings R13 to R18, R20, R22 to R24 and R26 to R32). A library: no route, worker or scheduler
- * imports it in this slice.
+ * rulings R13 to R18, R20, R22 to R24 and R26 to R32). Built once per process by lib/hiku/runtime.ts
+ * (S3.2) and driven by routes/hiku.ts.
  *
  * One turn:
  *   1. Claim the request slot (`hiku_claim_turn_slot`), retrying every `claimRetryMs` (at most 1 s,
@@ -739,7 +739,9 @@ export class HikuEngine {
         // A draft or live handler that threw or ran out of time may have done its work (review F9).
         if (outcome.cls !== 'read' && (outcome.code === 'handler_error' || outcome.code === 'handler_timeout')) run.markChanged('maybe');
         results.push({ callRef: ref, tool: outcome.tool, status: 'failed', data: { status: 'failed', code: outcome.code, http_status: outcome.httpStatus }, afterSeq });
-        return 'ok';
+        // The turn's loopback cap (HIKU_MAX_LOOPBACK_PER_TURN, R37) is a per-turn limit like the tool
+        // cap: the turn ends with the limit template (design 2.1), no further tool runs.
+        return outcome.code === 'loopback_limit' ? 'limit' : 'ok';
       case 'unknown_outcome':
         if (outcome.cls !== 'read') run.markChanged('maybe');
         results.push({ callRef: ref, tool: outcome.tool, status: 'unknown_outcome', data: { status: 'unknown_outcome', code: outcome.code }, afterSeq });
@@ -782,7 +784,9 @@ export class HikuEngine {
         if (!inserted.ok) {
           await this.finishCall(run, { id: outcome.callId, state: 'refused', refusalCode: 'pending_card_exists' });
           results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'pending_card_exists' }, afterSeq });
-          return 'ok';
+          // A card is still live in this chat (for example one a new message could not put aside):
+          // the turn ends with a plain server message instead of letting the model carry on.
+          return this.end(run, 'done', 'pending_card_exists', { kind: 'notice', body: HIKU_TEXT.pendingCardExists });
         }
         await this.finishCall(run, { id: outcome.callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
         await this.append(run, 'card', null, {

@@ -55,9 +55,27 @@ import { questionPartsEnabled } from './lib/question-parts-jobs.js';
 import { warmQuestionPartsCache } from './lib/question-parts-attach.js';
 // M045 S4: the work probe (every *_PROBE switch off by default: nothing is built).
 import { createWorkProbe, registerWorkProbe, workProbeLog, type WorkProbeHandle } from './lib/work-probe/index.js';
+// M047: Ask Hiku (HIKU_ENABLED off by default: nothing is built).
+import { createHikuRuntime, type HikuRuntimeHandle } from './lib/hiku/runtime.js';
 
 const startupLogger = createLogger('startup');
-const app = createApp();
+
+// ── Ask Hiku runtime (disabled by default) ───────────────────────────────────
+// Its own try/catch, built BEFORE the app because the app mounts /api/hiku only when it exists.
+// `createHikuRuntime` returns null unless HIKU_ENABLED is exactly "true", so with the shipped default
+// nothing is constructed (no store, engine, driver, timer or loop) and createApp is given null: the
+// API is exactly what it was. A failure to build it must never prevent the API from serving; the
+// routes then stay unmounted (404), which is the safe direction.
+let hikuRuntime: HikuRuntimeHandle | null = null;
+try {
+  hikuRuntime = createHikuRuntime({ supabase: supabase as never, port: env.port });
+} catch {
+  // Sanitized: the error is not logged verbatim because it can carry config text.
+  startupLogger.warn('unknown_event', { error_category: 'hiku_runtime_start_failed' });
+  hikuRuntime = null;
+}
+
+const app = createApp({ hiku: hikuRuntime });
 const server = http.createServer(app);
 
 const shutdown = createShutdownController({ graceMs: env.shutdownGraceMs });
@@ -334,6 +352,11 @@ server.listen(env.port, () => {
     // invitation expiry loop.
     ashbyPartnerRuntime.scheduler.start();
   }
+  if (hikuRuntime) {
+    // Only present when HIKU_ENABLED is on: the sweeper loop (lapsed turns, unknown tool calls,
+    // expired cards) every 30 s.
+    hikuRuntime.scheduler.start();
+  }
   if (workProbe) {
     // M045 S4: only present when a probe switch is on. Started after the runtimes it wakes, and
     // registered for the staff health surface (Ashby Mission Control health, `workProbe`).
@@ -444,6 +467,15 @@ shutdown.boot(server).then(async (code) => {
       await r1StorageRuntime.stop();
     } catch {
       // Never let a worker-stop failure change the process exit code.
+    }
+  }
+  if (hikuRuntime) {
+    try {
+      // Stopped in its own try, like the others. Turns still running here lose their lease and the
+      // sweeper on another machine closes them with a notice (R26, R29).
+      await hikuRuntime.stop();
+    } catch {
+      // Never let a stop failure change the process exit code.
     }
   }
   if (ashbyPartnerRuntime) {
