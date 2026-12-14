@@ -3,8 +3,9 @@
 Who this is for: the owner (not an engineer) and the engineers on call. Plain words first; the exact
 commands are in the boxes.
 
-Status when this page was written (M047 slice S12): Ask Hiku is built but **switched off**. Read tools
-exist; drafting, go-live, test calls, dialler control, reports and the confirmation cards are later
+Status when this page was written (M047 slice S12): Ask Hiku is built but **switched off**. The read
+tools, the calculator (`calc.compute`), the number and claims guards, the confirmation cards and the
+audited clear-halt route exist; drafting, go-live, test calls, dialler control and reports are later
 slices and are marked "not yet built" below. Nothing changes for any user while `HIKU_ENABLED` is
 unset (ruling R3).
 
@@ -29,8 +30,11 @@ What Hiku is not:
 - never allowed to change approved wording (consent line, privacy notice, booking page, call openers);
 - never able to delete or rewrite anything about a candidate (no such tool exists, by design);
 - never able to do a live action on its own say-so: live actions (going live, test calls, pausing
-  dialling) need the user to click a confirmation card. **Not yet built:** those tools and cards arrive
-  in slices S4, S6, S8, S9 and S10; today Hiku says plainly it cannot do them.
+  dialling) need the user to confirm a card. The confirmation protocol is built: the card in the chat
+  and its two routes, `POST /api/hiku/actions/:id/confirm` and `POST /api/hiku/actions/:id/decline`
+  (only the card's owner; the server recomputes the preview and refuses a stale card; every decision is
+  single use). **Not yet built:** the live tools that would use it (go-live in S8, test calls in S9,
+  dialler control in S10); until they exist Hiku says plainly it cannot do those things.
 
 ## 2. Switches and their defaults (API app `project-hello-api`)
 
@@ -42,7 +46,7 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_PILOT_USER_IDS` | empty (nobody) | Who may use it: empty = nobody, `*` = every interviewer and admin, else a comma list of user ids. Viewers never get the chat (R2). |
 | `HIKU_CHAT_MODEL` | `claude-opus-5-5` | The only model accepted; any other answer is refused (`model_mismatch`). |
 | `HIKU_BRAIN_URL`, `HIKU_BRAIN_SECRET` | empty | Where the brain is and the shared bearer secret (32+ characters). Without both, every turn answers "Something went wrong on my side. Nothing was changed." |
-| `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status). |
+| `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status) and `calc.compute`, the only arithmetic Hiku may do. |
 | `HIKU_WRITES_ENABLED` | off | Draft writes. **Not yet built** (S6). |
 | `HIKU_LIVE_EDITS_ENABLED` | off | Edits to a live agent, each through a card. **Not yet built.** Leave off until asked. |
 | `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job, through a card. **Not yet built** (S8). |
@@ -60,24 +64,46 @@ Brain app (`project-hello-hiku-brain`): `HIKU_BRAIN_ENABLED` (off; the brain's o
 (2), `HIKU_STEP_TIMEOUT_MS`, and the secrets `HIKU_BRAIN_SECRET`, `CLAUDE_CODE_OAUTH_TOKEN`,
 `HIKU_CLAUDE_TOKEN_MINTED_ON`. Full table: `app/hiku-brain/README.md`.
 
-## 3. The kill switch and the automatic halt
+## 3. Stopping Hiku, and the automatic halt
 
-**Kill switch (any time, no questions asked):**
+Three ways to stop it, quickest and least disruptive first. Only the third restarts the API.
+
+**1. Brain only (no API restart).** On the brain app:
+
+```
+fly secrets set HIKU_BRAIN_ENABLED=false -a project-hello-hiku-brain
+```
+
+This restarts only the brain's machine; no call is affected. The chat pages stay; every new turn ends
+with "Something went wrong on my side. Nothing was changed." (the brain answers `503 disabled`, which
+the API treats as a step that never reached the model, so it costs nothing). Undo with `true`.
+
+**2. Runtime halt (no restart at all).** One row in the database (SQL editor, service role). Migration
+0196 requires a reason (1 to 500 characters) and a time whenever `halted` is true:
+
+```
+update screening_v2.hiku_runtime_state
+   set halted = true, halted_reason = 'manual: <why, in a few words>', halted_at = now(), updated_at = now()
+ where singleton;
+```
+
+From the next check on, every turn is refused at admission with "Hiku is switched off right now.", and
+a turn already running stops before its next model step (the engine re-checks admission before every
+step). Nothing else in HIKU changes. Clear it with the audited route below.
+
+**3. Lasting off (restarts the API).**
 
 ```
 fly secrets set HIKU_ENABLED=false -a project-hello-api
 ```
 
-The chat disappears for everyone; every other page keeps working. To stop only the model and keep the
-chat pages: `fly secrets set HIKU_BRAIN_ENABLED=false -a project-hello-hiku-brain` (every step then
-answers "Something went wrong on my side").
+Nothing is built and every `/api/hiku` path answers 404; every other page keeps working. A secrets
+change restarts the API machines: do it only when no call is live (ruling R39: read the live phone and
+R1 counts first), and check the machine states afterwards (a secrets update can leave one worker
+started and fail the next deploy's last check).
 
-A secrets change restarts the API machines. Do it at a time with no live call (ruling R39: read the
-live phone and R1 counts first), and check the machine states afterwards (a secrets update can leave
-one worker started and fail the next deploy's last check).
-
-**Automatic halt.** Hiku switches itself off for everyone ("Hiku has switched itself off for safety.
-An admin has been told.") when:
+**Automatic halt.** Hiku sets the same halt itself ("Hiku has switched itself off for safety. An admin
+has been told.") when:
 
 - the brain reports an **isolation breach** (the CLI showed a tool, an MCP server, a plugin outside the
   four built-ins, a hook event, or any tool activity), or
@@ -85,14 +111,24 @@ An admin has been told.") when:
 
 While halted, every new message gets "Hiku is switched off right now." Nothing else in HIKU changes.
 
-How to clear the halt: first find out why (the brain's logs name the breach detail, never any text).
-Fix the cause. **Not yet built:** the admin "clear halt" button and route arrive with slice S4. Until
-then an engineer clears it in the database (SQL editor, service role):
+**Clearing a halt (the audited route).** First find out why (the brain's logs name the breach detail,
+never any text) and fix the cause. Then an admin clears it through the API route
+`POST /api/hiku/admin/clear-halt` with the body `{"reason": "<why it is safe again>"}`:
+
+- who: a signed-in admin only; anyone else gets 404, as if the route did not exist;
+- where: there is no button for it in the web app yet; an engineer sends the request with an admin's
+  signed-in session;
+- what it records: an audit row (`resource.update`, resource `hiku_runtime`, action `clear_halt`, the
+  reason, whether it was halted and the previous halt reason) BEFORE the change. It fails closed: if the
+  audit row cannot be written, the halt stays. It answers `{cleared, previous_reason}`.
+
+Last resort only (the route is down, no admin session is available): the same change in SQL, which
+leaves no audit row, so note it in the incident record:
 
 ```
 update screening_v2.hiku_runtime_state
    set halted = false, halted_reason = null, halted_at = null, halted_by = null, updated_at = now()
- where singleton;
+ where singleton and halted;
 ```
 
 ## 4. The brain service
@@ -121,8 +157,10 @@ day 330.
    unset CLAUDE_TOKEN
    ```
 
-3. Clear the stored "expired" state so turns are tried again. **Not yet built:** the daily probe step and
-   an admin reset arrive later; until then an engineer runs:
+3. Clear the stored sign-in state so turns are tried again. The same is needed after "model unavailable"
+   (`login_state = 'model_unavailable'`, once the account can run Opus 5.5 again); a usage limit
+   (`limited`) clears itself when the allowance resets. **Not yet built:** a daily probe step and an
+   admin reset route; until then an engineer runs (last resort, SQL editor, service role):
 
    ```
    update screening_v2.hiku_runtime_state set login_state = 'unknown', updated_at = now() where singleton;
@@ -194,7 +232,8 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
 
 ## 7. Rollback
 
-- **Fastest:** the kill switch (section 3). Nothing else is needed for safety.
+- **Fastest:** the stops in section 3, in that order (brain only, then the runtime halt; neither restarts the
+  API), then the lasting off. Nothing else is needed for safety.
 - **Brain only:** `HIKU_BRAIN_ENABLED=false` on the brain app, or stop its machine
   (`fly scale count 0 -a project-hello-hiku-brain`).
 - **Code:** revert the Hiku pull request on `main` (API deploys follow the normal no-live-call rule).
@@ -229,4 +268,5 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
 9. Leave `HIKU_DIALLER_RESUME_ENABLED`, `HIKU_LIVE_EDITS_ENABLED` and `HIKU_LEXY_GO_LIVE_ENABLED` off
    until asked.
 
-Kill switch at any point: `fly secrets set HIKU_ENABLED=false -a project-hello-api`.
+To stop at any point: section 3 (brain only or the runtime halt need no API restart; `HIKU_ENABLED=false`
+restarts the API, so only with no call live).
