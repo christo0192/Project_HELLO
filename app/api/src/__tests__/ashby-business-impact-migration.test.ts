@@ -184,6 +184,9 @@ describe('0140 shape', () => {
       // 0194_candidate_list_rubric.sql (M045 S10b) adds a rubric column to the list read model, replaces the
       // list reads and the assessments dirty trigger of 0188; it touches nothing this test pins.
       '0194_candidate_list_rubric.sql',
+      // 0195_phone_pre_consent_hangup_cap.sql (the pre-consent hang-up cap) adds one constant function and
+      // re-lifts apply_phone_event; it touches nothing this test pins.
+      '0195_phone_pre_consent_hangup_cap.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

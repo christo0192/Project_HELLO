@@ -101,6 +101,9 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   'identity_unconfirmed',
   // 0168: cancelled — the candidate said no to the opening interest question.
   'candidate_not_interested',
+  // 0195: abandoned_no_answer — the candidate hung up before consent on the
+  // last phone_max_pre_consent_hangups() calls in a row ("Abandoned: hung up").
+  'pre_consent_hangup_limit',
 ] as const;
 
 const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST);

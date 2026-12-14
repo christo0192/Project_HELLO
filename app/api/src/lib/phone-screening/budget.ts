@@ -340,6 +340,12 @@ export function decidePhoneOutcome(
     // that already exists — rather than by a new counter. A gating counter
     // with no reset lifecycle is the one-way latch this project has already
     // paid for twice; the IST day supplies the lifecycle for free.
+    //
+    // 0195: in SQL, a HANG-UP that is the phone_max_pre_consent_hangups()-th
+    // in a row (read from the engagement's attempt history at event time)
+    // closes the engagement instead (abandoned_no_answer /
+    // pre_consent_hangup_limit). A single event cannot see that history, so
+    // this mirror describes one call, below the cap.
     case 'abandoned_pre_disclosure':
       return {
         ...base,
@@ -470,7 +476,11 @@ export const PHONE_OUTCOME_MIGRATION_REASONS: Readonly<
   provider_error: ['provider_budget_exhausted'],
   window_closed: [],
   cancelled: ['hr_cancelled', 'emergency_stop', 'ashby_stage_left', 'prereq_lost'],
-  abandoned_pre_disclosure: ['abandoned_pre_disclosure'],
+  // 0195: the cap on pre-consent hang-ups in a row closes the engagement as
+  // abandoned_no_answer / pre_consent_hangup_limit. It reads the attempt
+  // history, which this one-event decision cannot see, so decidePhoneOutcome
+  // stays non-terminal for a single abandoned_pre_disclosure.
+  abandoned_pre_disclosure: ['abandoned_pre_disclosure', 'pre_consent_hangup_limit'],
   // 0095, edge #30. The gate BREAKING is its own failure, with its own owner.
   // Not folded into any existing reason: an operator filtering for calls we
   // broke cannot recover them once merged with a candidate's refusal.

@@ -32,8 +32,13 @@ export const CANDIDATE_LIST_MODES: readonly CandidateListMode[] = ['legacy', 'sh
  *
  * 2 (0194): the facts hold the legacy row's `rubric`; every stored row of version 1 is rebuilt, and the
  * read model is not ready (readiness `other_version`) until the last one is.
+ *
+ * 3 (0195): status-key.ts maps `abandoned_no_answer` / `pre_consent_hangup_limit` to its own key,
+ * `abandoned_hung_up`. Production applies 0195 before this API deploys, so a row closed in between
+ * was stored under the old key; every stored row of version 2 is rebuilt, and the read model is not
+ * ready (readiness `other_version`) until the last one is.
  */
-export const FACTS_DERIVATION_VERSION = 2;
+export const FACTS_DERIVATION_VERSION = 3;
 
 export interface CandidateFactsConfig {
   mode: CandidateListMode;

@@ -46,7 +46,20 @@ import { fileURLToPath } from 'node:url';
 // BYTE FOR BYTE plus two marked `0168` blocks (the candidate.not_interested
 // branch and its session cancel), re-declares 0042's
 // chk_call_sessions_terminal_reason with 'not_interested', and adds
-// roles.interest_check. It is the newest phone body, so it sits FIRST.
+// roles.interest_check. 0195 lifts its apply_phone_event body again.
+// 0195 (the pre-consent hang-up cap) re-declares apply_phone_event from 0168
+// BYTE FOR BYTE plus two marked `0195` blocks (a declare line and the cap in
+// the pre-disclosure branch) and adds the constant
+// phone_max_pre_consent_hangups(). It is the newest phone body, so it sits FIRST.
+export const MIGRATION_0195_PATH = fileURLToPath(
+  new URL(
+    '../../../../supabase/migrations/0195_phone_pre_consent_hangup_cap.sql',
+    import.meta.url,
+  ),
+);
+
+export const MIGRATION_0195 = readFileSync(MIGRATION_0195_PATH, 'utf8');
+
 export const MIGRATION_0168_PATH = fileURLToPath(
   new URL(
     '../../../../supabase/migrations/0168_phone_interest_check.sql',
@@ -419,6 +432,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0195 — the pre-consent hang-up cap: apply_phone_event (0168 + two marked
+    // blocks) and its constant, so it precedes 0168.
+    { name: '0195', sql: MIGRATION_0195 },
     // 0168 — the opening interest check: apply_phone_event (0114 + two marked
     // blocks) and the session terminal-reason CHECK, so it precedes 0130.
     { name: '0168', sql: MIGRATION_0168 },
