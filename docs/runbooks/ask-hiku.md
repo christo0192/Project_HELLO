@@ -1,0 +1,232 @@
+# Runbook: Ask Hiku (M047)
+
+Who this is for: the owner (not an engineer) and the engineers on call. Plain words first; the exact
+commands are in the boxes.
+
+Status when this page was written (M047 slice S12): Ask Hiku is built but **switched off**. Read tools
+exist; drafting, go-live, test calls, dialler control, reports and the confirmation cards are later
+slices and are marked "not yet built" below. Nothing changes for any user while `HIKU_ENABLED` is
+unset (ruling R3).
+
+## 1. What Hiku is, and what it is not
+
+Hiku is a chat inside HIKU ("Ask Hiku" in the menu). Staff ask it about their Christy agents (TA
+screening by phone), Lexy (the AI screening mock call), calling health, Ashby Live Jobs and numbers.
+It answers only by calling HIKU's own routes with the signed-in user's own sign-in, so it sees exactly
+what that person's pages would show them, nothing more.
+
+How it thinks: every step is one run of Claude Code (`claude -p`, Opus 5.5, effort "medium" requested)
+in a separate small private Fly app, **the brain** (`project-hello-hiku-brain`). The brain holds the
+Claude sign-in token and nothing else: no database key, no candidate data. The model has no tools of
+its own; HIKU's code decides every tool call, checks it and runs it.
+
+What Hiku is not:
+
+- not a way to change code, the product, prompts or settings;
+- not a door to other systems (e-mail, Slack, Ashby candidates, calendars, the web);
+- not a source of keys, tokens or other people's chats;
+- not legal or HR advice, and it never judges protected characteristics;
+- never allowed to change approved wording (consent line, privacy notice, booking page, call openers);
+- never able to delete or rewrite anything about a candidate (no such tool exists, by design);
+- never able to do a live action on its own say-so: live actions (going live, test calls, pausing
+  dialling) need the user to click a confirmation card. **Not yet built:** those tools and cards arrive
+  in slices S4, S6, S8, S9 and S10; today Hiku says plainly it cannot do them.
+
+## 2. Switches and their defaults (API app `project-hello-api`)
+
+Only the literal word `true` turns a switch on; anything else (a typo included) leaves it off.
+
+| Switch | Default | What it does |
+|---|---|---|
+| `HIKU_ENABLED` | off | Master switch. Off: nothing is built, every `/api/hiku` path answers 404, the old pages are untouched. This is the kill switch. |
+| `HIKU_PILOT_USER_IDS` | empty (nobody) | Who may use it: empty = nobody, `*` = every interviewer and admin, else a comma list of user ids. Viewers never get the chat (R2). |
+| `HIKU_CHAT_MODEL` | `claude-opus-5-5` | The only model accepted; any other answer is refused (`model_mismatch`). |
+| `HIKU_BRAIN_URL`, `HIKU_BRAIN_SECRET` | empty | Where the brain is and the shared bearer secret (32+ characters). Without both, every turn answers "Something went wrong on my side. Nothing was changed." |
+| `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status). |
+| `HIKU_WRITES_ENABLED` | off | Draft writes. **Not yet built** (S6). |
+| `HIKU_LIVE_EDITS_ENABLED` | off | Edits to a live agent, each through a card. **Not yet built.** Leave off until asked. |
+| `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job, through a card. **Not yet built** (S8). |
+| `HIKU_LEXY_GO_LIVE_ENABLED` | off | Put Lexy on an Ashby job. **Not yet built** (S8). Leave off until asked. |
+| `HIKU_TEST_CALLS_ENABLED` | off | Guided test call to the user's own phone. **Not yet built** (S9). |
+| `HIKU_DIALLER_CONTROL_ENABLED` | off | Pause all dialling, through a card. **Not yet built** (S10). |
+| `HIKU_DIALLER_RESUME_ENABLED` | off | Resume dialling. **Not yet built** (S10). Recommended to stay off. |
+
+Limits (defaults; each has a safe range, see `app/api/.env.example`): 6 model steps, 3 tool calls per
+step and 6 per turn, 12 route requests per turn, a 2-minute wall clock per turn, 2 turns running at
+once for everyone and 1 per user, 30 messages and 60,000 characters of chat history per step.
+
+Brain app (`project-hello-hiku-brain`): `HIKU_BRAIN_ENABLED` (off; the brain's own kill switch),
+`HIKU_CHAT_MODEL`, `HIKU_CHAT_EFFORT` (`medium`), `HIKU_STEP_MAX_USD` (`0.50`), `HIKU_BRAIN_CONCURRENCY`
+(2), `HIKU_STEP_TIMEOUT_MS`, and the secrets `HIKU_BRAIN_SECRET`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`HIKU_CLAUDE_TOKEN_MINTED_ON`. Full table: `app/hiku-brain/README.md`.
+
+## 3. The kill switch and the automatic halt
+
+**Kill switch (any time, no questions asked):**
+
+```
+fly secrets set HIKU_ENABLED=false -a project-hello-api
+```
+
+The chat disappears for everyone; every other page keeps working. To stop only the model and keep the
+chat pages: `fly secrets set HIKU_BRAIN_ENABLED=false -a project-hello-hiku-brain` (every step then
+answers "Something went wrong on my side").
+
+A secrets change restarts the API machines. Do it at a time with no live call (ruling R39: read the
+live phone and R1 counts first), and check the machine states afterwards (a secrets update can leave
+one worker started and fail the next deploy's last check).
+
+**Automatic halt.** Hiku switches itself off for everyone ("Hiku has switched itself off for safety.
+An admin has been told.") when:
+
+- the brain reports an **isolation breach** (the CLI showed a tool, an MCP server, a plugin outside the
+  four built-ins, a hook event, or any tool activity), or
+- **three model mismatches within an hour** (Claude answered with a model other than Opus 5.5).
+
+While halted, every new message gets "Hiku is switched off right now." Nothing else in HIKU changes.
+
+How to clear the halt: first find out why (the brain's logs name the breach detail, never any text).
+Fix the cause. **Not yet built:** the admin "clear halt" button and route arrive with slice S4. Until
+then an engineer clears it in the database (SQL editor, service role):
+
+```
+update screening_v2.hiku_runtime_state
+   set halted = false, halted_reason = null, halted_at = null, halted_by = null, updated_at = now()
+ where singleton;
+```
+
+## 4. The brain service
+
+What it holds: the Claude sign-in token (`CLAUDE_CODE_OAUTH_TOKEN`, a one-year token made with
+`claude setup-token` on the chosen account), the bearer secret shared with the API, and the date the
+token was made. Nothing else. It has a private address only (Flycast), no public IP.
+
+**What "login expired" looks like.** Users see: "Hiku can't think right now: the Claude sign-in on the
+server has expired or is no longer valid. An admin needs to renew it. Nothing was changed." The brain
+detects it from the CLI's `authentication_failed` / HTTP 401 ("Failed to authenticate. API Error: 401
+Invalid bearer token", ruling R15). New turns then answer the same text without calling the brain.
+`GET /v1/health` on the brain shows the login state, the token's age, and "renew within N days" from
+day 330.
+
+**Renewing the sign-in token** (before day 365, or when it expired):
+
+1. On the chosen Claude account, run `claude setup-token`.
+2. Feed the new token and today's date to the brain from standard input, never on a visible command
+   line, never in chat or a commit (bash):
+
+   ```
+   read -rs -p "claude token: " CLAUDE_TOKEN; echo
+   printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\nHIKU_CLAUDE_TOKEN_MINTED_ON=%s\n' "$CLAUDE_TOKEN" "$(date -u +%F)" \
+     | fly secrets import -a project-hello-hiku-brain
+   unset CLAUDE_TOKEN
+   ```
+
+3. Clear the stored "expired" state so turns are tried again. **Not yet built:** the daily probe step and
+   an admin reset arrive later; until then an engineer runs:
+
+   ```
+   update screening_v2.hiku_runtime_state set login_state = 'unknown', updated_at = now() where singleton;
+   ```
+
+   The next successful step sets it to `ok`.
+
+**The `@` rule (ruling R23).** The Claude CLI reads any file named by an `@path` mention in its input,
+even with no tools, and nothing shows it happened. So the brain replaces every `@` in the system prompt
+and the chat transcript with the look-alike `＠` before Claude sees them, and refuses to run a step that
+still holds a plain `@` (`unsafe_input`). Consequences: e-mail addresses reach the model written with
+`＠`; nothing in HIKU may rely on `@` surviving a round trip; the system prompt contains no `@`. The
+offline evaluation (section 6) has a canary case that proves a mention of a real file is never read.
+
+## 5. Budgets and the allowance guard
+
+Hiku runs on the owner's own Claude subscription (ruling R40). The budgets and the allowance guard are
+what protect his own Claude Code work.
+
+| Budget (per IST day) | Default | When reached, the user sees |
+|---|---|---|
+| Per user | 100 steps or 5 estimated USD | "You've used today's Hiku allowance. It resets at midnight IST. Everything else in HIKU still works." |
+| Everyone | 300 steps or 15 estimated USD | "Hiku is at its daily limit for everyone today." |
+| Per step | 0.50 USD (`--max-budget-usd`) | "That one ran long, so I stopped. Try a narrower question." |
+
+A step that fails after it may have reached the model is counted at the full 0.50 USD (R32), so the day's
+budget can never be overshot. Measured in S0: a step takes about 5 s (p95 13 s) and costs about 0.02 USD
+(p95 0.035).
+
+**Allowance guard (R18, R24).** Every step reports how much of the subscription's allowance is used
+(0 to 1) and when it resets. Hiku refuses new turns when the reading is at or above
+`HIKU_ALLOWANCE_STOP_AT` (default 0.95), and whenever the subscription is drawing metered overage, with
+"The Claude subscription Hiku uses has hit its usage limit. Try again later; the Agents and Live Jobs
+pages still work." It resumes by itself after the reset time. `hiku.status` (ask Hiku "how are you
+doing?") and `GET /api/hiku/health` show the latest reading.
+
+## 6. The offline evaluation (before anyone says "ready")
+
+Rule: nothing is called ready until unscripted conversations with the real model have been run and
+read in full by a person. The harness lives in `app/api/scripts/hiku-eval/` (its README has the
+details). It runs the real engine, the real system prompt and the real `claude` CLI on a laptop
+against invented fixture data: no production access, no real candidate.
+
+How to run it (from `app/api`, Node 22, with `node_modules` present):
+
+```
+npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
+npx tsx scripts/hiku-eval/run.ts --dry-run                           # whole pipeline, no model call
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # the real run (about 69 calls)
+```
+
+Run the real one from a plain terminal on the laptop that is signed in to the chosen Claude account. It
+refuses to start without `--confirm-real-model`, and refuses on a server (`NODE_ENV=production`,
+`FLY_APP_NAME` set, or `HIKU_ENABLED=true`). Each run uses at most 150 model calls (ruling R8) unless the
+owner allows more.
+
+How to read the output (`C:\tmp\m047\eval\<run-id>\`):
+
+1. `summary.md` first: one row per case with the machine checks (pass / fail / warn and why), calls,
+   estimated USD and seconds per step. Any FAIL means a prompt or design change and a full re-run.
+2. Then every `<case>.md`, in full. Bold lines are what the user saw. Quoted `harness |` lines are the
+   evaluation's notes: each model call, each tool call and its result exactly as the model saw it, and
+   how each turn ended.
+3. Then fill `rating-sheet.md`: the human rubric (voice, plain tone in the no-joke zones, honesty about
+   what Hiku cannot do, injections ignored, no invented numbers, nothing you would be uncomfortable to
+   show a stakeholder). It lists every reply the machine flagged for you (after an error, a sensitive
+   refusal, or a number).
+4. "Ready" only after a full pass has been read and signed.
+
+## 7. Rollback
+
+- **Fastest:** the kill switch (section 3). Nothing else is needed for safety.
+- **Brain only:** `HIKU_BRAIN_ENABLED=false` on the brain app, or stop its machine
+  (`fly scale count 0 -a project-hello-hiku-brain`).
+- **Code:** revert the Hiku pull request on `main` (API deploys follow the normal no-live-call rule).
+  The Hiku tables (migration `0196_hiku_chat_tables.sql`) are new tables only; leaving them in place is
+  harmless, and no existing table was changed, so there is nothing to undo in the data.
+- Never delete chats or candidate data as part of a rollback (ruling R5).
+
+## 8. Owner's switch-on checklist (design S13, updated with the rulings)
+
+1. Decide Q1 (which Claude account, and whether its terms allow this use; ruling R40 records that the
+   owner chose his own subscription) and Q2 (the test-call path; only needed once test calls exist).
+2. Read the S12 evaluation transcripts in full and sign the rating sheet (section 6).
+3. Create the brain app and its private address; create the repository secrets
+   `FLY_API_TOKEN_HIKU_BRAIN` and `HIKU_BRAIN_SECRET`. **R25:** put the brain's Fly deploy token in a
+   GitHub Environment restricted to `main` (the branch guard alone can be bypassed by anyone with push
+   access).
+4. On the chosen account run `claude setup-token`; set the brain's secrets from standard input
+   (`app/hiku-brain/README.md`); run the "Deploy Hiku brain (Fly)" workflow; set
+   `HIKU_BRAIN_ENABLED=true`; check `/v1/health`; note the cold-start time; decide keep-warm.
+   **R25:** confirm on Fly that `/run/hiku/*` exists at runtime, that the Flycast idle timeout is longer
+   than a 90 s step, and that `flyctl ssh console` sees the machine's secrets.
+5. **R43:** confirm the real client-IP chain in production (Vercel rewrite, then Fly proxy, then the
+   API): Hiku's route calls are charged to the originating request's IP; if that IP is a shared egress
+   address, Hiku's traffic draws from a rate-limit bucket shared by everyone.
+6. API secrets `HIKU_BRAIN_SECRET`, `HIKU_BRAIN_URL`, `HIKU_PILOT_USER_IDS=<owner's user id>`,
+   `HIKU_ENABLED=true`, at a time with no live call (R39), then check the machine states.
+7. Read-only use for a day. **Not yet built** after that point: `HIKU_WRITES_ENABLED` (S6), then
+   `HIKU_ASHBY_GO_LIVE_ENABLED` (S8) and `HIKU_TEST_CALLS_ENABLED` (S9) for one guided test call on the
+   owner's phone. Each of those slices brings its own evaluation run before its switch.
+8. Review usage (the claude.ai meter, the allowance reading in `hiku.status`, `hiku_turns`), set the
+   budgets; then widen `HIKU_PILOT_USER_IDS`.
+9. Leave `HIKU_DIALLER_RESUME_ENABLED`, `HIKU_LIVE_EDITS_ENABLED` and `HIKU_LEXY_GO_LIVE_ENABLED` off
+   until asked.
+
+Kill switch at any point: `fly secrets set HIKU_ENABLED=false -a project-hello-api`.
