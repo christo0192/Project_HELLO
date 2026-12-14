@@ -557,11 +557,16 @@ const apiFlyText = readApiOptional("fly.toml");
 const watchFlyText = (() => {
   try { return readFileSync(path.join(root, "app/r1-watch/fly.toml"), "utf8"); } catch { return null; }
 })();
+// The Ask Hiku brain (M047) is a Fly app of this repo too: same region contract, read the same way.
+const brainFlyText = (() => {
+  try { return readFileSync(path.join(root, "app/hiku-brain/fly.toml"), "utf8"); } catch { return null; }
+})();
 const REGION_SCOPED = [
   ["fly.toml", browser],
   ["fly.phone.toml", phoneCfg],
   ...(apiFlyText !== null ? [["app/api/fly.toml", apiFlyText]] : []),
   ...(watchFlyText !== null ? [["app/r1-watch/fly.toml", watchFlyText]] : []),
+  ...(brainFlyText !== null ? [["app/hiku-brain/fly.toml", brainFlyText]] : []),
 ];
 for (const [label, text] of REGION_SCOPED) {
   const declared = topLevelStringAll(text, "primary_region");
@@ -588,6 +593,26 @@ if (watchFlyText !== null) {
   const killTimeout = watchFlyText.match(/^kill_timeout\s*=\s*(\d+)\s*(#.*)?$/m);
   ok(killTimeout !== null && Number(killTimeout[1]) >= 1 && Number(killTimeout[1]) <= 300,
     "app/r1-watch/fly.toml must declare kill_timeout (1..300 s)");
+}
+// The brain's own invariants: its name; its secrets, its kill switch (a secret, so `fly secrets set
+// HIKU_BRAIN_ENABLED=false` is the rollback and a deploy can never switch it on) and the variables
+// it refuses to start with are never [env] values; private (no forced HTTPS: Flycast is plain HTTP);
+// a kill_timeout within Fly's 300 s maximum.
+if (brainFlyText !== null) {
+  ok(topLevelString(brainFlyText, "app") === "project-hello-hiku-brain",
+    "app/hiku-brain/fly.toml must name the app project-hello-hiku-brain");
+  for (const name of ["HIKU_BRAIN_SECRET", "CLAUDE_CODE_OAUTH_TOKEN", "HIKU_CLAUDE_TOKEN_MINTED_ON", "HIKU_BRAIN_ENABLED",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_EFFORT_LEVEL", "ANTHROPIC_MODEL"]) {
+    ok(!envKeys(brainFlyText).includes(name), `app/hiku-brain/fly.toml must not set ${name} in [env]`);
+  }
+  ok(/^\s*force_https\s*=\s*false\s*(#.*)?$/m.test(brainFlyText),
+    "app/hiku-brain/fly.toml must set force_https = false (private Flycast service)");
+  ok(!/^\s*\[\[services\]\]/m.test(brainFlyText),
+    "app/hiku-brain/fly.toml must not declare [[services]]: its one service is the private http_service");
+  const killTimeout = brainFlyText.match(/^kill_timeout\s*=\s*(\d+)\s*(#.*)?$/m);
+  ok(killTimeout !== null && Number(killTimeout[1]) >= 1 && Number(killTimeout[1]) <= 300,
+    "app/hiku-brain/fly.toml must declare kill_timeout (1..300 s)");
 }
 notes.push(`worker_regions_approved=${APPROVED_WORKER_REGIONS.join(",")}`);
 notes.push(`region_configs_checked=${REGION_SCOPED.map(([l]) => l).join(",")}`);
