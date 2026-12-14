@@ -44,6 +44,17 @@
  *     machine of R1_WATCH_MACHINE_IDS, or once on the base URL; R23) with `fly-force-instance-id`; when
  *     none does, through any machine, to compose from the 360p parts. Neither a capture nor a part: no
  *     job (failed `compose_no_inputs`).
+ *   - JOB POLLS (2026-12-14): a job lives in one machine's memory. A job pinned to a listed machine is
+ *     asked on that machine; while no machine ids are listed, through the base URL once. A job started
+ *     through the proxy (no machine id, or an id no longer listed) is asked on EVERY listed machine side
+ *     by side: the first machine that knows it answers, and it is `not_found` (the watcher lost it) only
+ *     when every machine says so; any other failure means poll again. Before this, a status call that
+ *     the proxy sent to the other machine read as a lost job (three tries recorded `watcher_lost` for one
+ *     call although the watcher finished each). Known limits: a listed id that keeps failing (a stale id)
+ *     means a truly lost job is never `watcher_lost`; it ends on the poll budget (`compose_timeout`,
+ *     `postcall_timeout`) instead, and the pre-wake alerts on stale ids. And a RUNNING machine that is
+ *     missing from R1_WATCH_MACHINE_IDS is never asked: a job the proxy started on it reads as
+ *     `watcher_lost`, so the list must name every machine of the watcher app (the setup script does).
  *   - at most 12 polls across every try (a failed start counts as one), at most 3 tries; only a start
  *     that did not reach the watcher, or a job the watcher lost, is tried again.
  *   - done: complete the upload with the reported etags (or find it already complete), HEAD it (the
@@ -64,7 +75,9 @@
  *     candidate-only (mixed_multi, or none) hands over `candidate_only_inputs` (whether a machine holds
  *     the capture, and the candidate's own Recall parts) instead; a speaker-view file is never handed
  *     over (it may show Lexy's tile). At least one of the stored video and the worker audio, or no job.
- *     Polled a minute apart (at most 12 polls per try, 3 tries); then the coverage, both measured
+ *     Polled a minute apart (at most 12 polls per try, 3 tries), on the machines as COMPOSE's JOB POLLS
+ *     says (a job started with no machine id, as every candidate-only file's is, is asked on every listed
+ *     machine and is lost only when every machine says `not_found`); then the coverage, both measured
  *     offsets and the source are kept on the job row and the live flags are reconciled.
  *
  * Nothing here changes a status, a score or a verdict. Logs: closed words and bounded buckets only.
@@ -93,7 +106,7 @@ import { R1_INTEGRITY_SETTINGS_INVALID, r1IntegrityRulesForWatcher, resolveR1Int
 import type { R1IntegrityCandidateRow } from './store.js';
 import { r1MeetVideoSourceSwitch } from '../video-config.js';
 import { R1_MEET_INTEGRITY_POSTCALL_INVALID, R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegrityPostcallSwitch, r1IntegritySwitch } from './switch.js';
-import type { R1ComposeRequest, R1ComposeStatus, R1PostcallRequest, R1WatchJobsClient, R1WatchPart } from './watch-client.js';
+import type { R1ComposeRequest, R1ComposeStatus, R1PostcallRequest, R1WatchAnswer, R1WatchJobsClient, R1WatchPart } from './watch-client.js';
 
 export const R1_LANE_POLL_SECONDS = 60;
 export const R1_LANE_WAIT_SECONDS = 300;
@@ -130,6 +143,8 @@ export const R1_CANDIDATE_LANE_LOGS = Object.freeze({
   postcallDone: 'r1_integrity_postcall_done',
   postcallFailed: 'r1_integrity_postcall_failed',
   postcallSkipped: 'r1_integrity_postcall_skipped',
+  /** A job started through Fly's proxy was found by asking each listed machine (type = kind and end). */
+  jobFoundByAsking: 'r1_integrity_job_found_by_asking',
 } as const);
 
 const SETTING_NAME = 'R1_MEET_MULTI_PERSON_VIDEO';
@@ -345,6 +360,33 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
     return { held: false, machine: null };
   }
 
+  /**
+   * One status poll of a running watcher job (compose or post-call), as ONE answer (2026-12-14). A job
+   * lives in one machine's memory. A job pinned to a listed machine, or any job while no machine ids are
+   * listed (or the client is unconfigured), is asked once, exactly as before. A job started through Fly's
+   * proxy (no machine id, or an id no longer listed, which the client would drop) is asked on every
+   * listed machine side by side, so a poll waits one call timeout, not one per machine. In list order:
+   * the first `ok` wins; `not_found` only when every machine says so; otherwise the first other failure,
+   * which means poll again.
+   */
+  async function jobStatus<T extends { readonly status: string }>(job: R1IntegrityJob,
+    ask: (jobId: string, machine: string | null) => Promise<R1WatchAnswer<T>>): Promise<R1WatchAnswer<T>> {
+    const machines = deps.watcher.machines();
+    const noIds = machines.length === 0 || (machines.length === 1 && machines[0] === null);
+    if (noIds || (job.machineId !== null && machines.includes(job.machineId))) return ask(job.id, job.machineId);
+    const answers = await Promise.all(machines.map((machine) => ask(job.id, machine)));
+    const found = answers.find((answer) => answer.ok);
+    if (found !== undefined) {
+      // Only on the answer that ends the job, so normally one line per job (a finish that is deferred
+      // and polled again writes it again).
+      if (found.ok && (found.value.status === 'done' || found.value.status === 'failed')) {
+        deps.log.info({ error_category: R1_CANDIDATE_LANE_LOGS.jobFoundByAsking, error_type: `${job.kind}_${found.value.status}` });
+      }
+      return found;
+    }
+    return answers.find((answer) => !answer.ok && answer.error !== 'not_found') ?? answers[0]!;
+  }
+
   /** The candidate's own Recall parts with fresh links (never another participant's); [] when unavailable. */
   async function candidateParts(row: R1MeetVideoRow, bookingId: string | null): Promise<readonly R1WatchPart[]> {
     if (bookingId === null) return [];
@@ -540,7 +582,7 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
       await deps.jobs.finish(running.id, { status: 'failed', error: 'compose_timeout' }, nowIso());
       return failCompose(row, 'compose_timeout');
     }
-    const answer = await deps.watcher.composeStatus(running.id, running.machineId);
+    const answer = await jobStatus(running, (id, machine) => deps.watcher.composeStatus(id, machine));
     await deps.jobs.setPolls(running.id, running.polls + 1, nowIso());
     await deps.rows.update(row.session_id, ['composing'], { updated_at: nowIso() });
     if (!answer.ok) {
@@ -803,7 +845,7 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
       await deps.jobs.finish(job.id, { status: 'failed', error: 'postcall_timeout' }, nowIso());
       return postcallRetry(row, tries, result);
     }
-    const answer = await deps.watcher.postcallStatus(job.id, job.machineId);
+    const answer = await jobStatus(job, (id, machine) => deps.watcher.postcallStatus(id, machine));
     await deps.jobs.setPolls(job.id, job.polls + 1, nowIso());
     if (!answer.ok) {
       if (answer.error === 'not_found') {

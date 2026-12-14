@@ -16,6 +16,7 @@ import { recordingPrefix } from '../lib/r1/recording/keys.js';
 import {
   R1_COMPOSE_MAX_POLLS,
   R1_COMPOSE_PART_URLS,
+  R1_POSTCALL_MAX_POLLS,
   classifyR1MeetCall,
   r1MeetMultiPersonVideo,
 } from '../lib/r1/meet/integrity/recording-lane.js';
@@ -708,6 +709,262 @@ describe('the after-call pass (R1_MEET_INTEGRITY_POSTCALL)', () => {
     expect(w.row.content).toBe('composite_source');
     expect(w.jobs.map((j) => j.kind)).toEqual(['compose', 'post_call']);
     expect(w.jobs[1]!.withVideo).toBe(true);
+  });
+});
+
+describe('a job started through Fly\'s proxy is polled on every listed machine (2026-12-14, watcher_lost x3)', () => {
+  // The watcher app runs two machines and a job lives in one machine's memory. A job registered with no
+  // machine id was started through the proxy, so a status call through the proxy can land on the other
+  // machine and answer 404: the lane asks every listed machine by id before it believes `not_found`.
+  const A = '3d8d9e1c5e7089';
+  const B = '9080e6f3a12d87';
+  const GONE = '5a5a5a5a5a5a5a';
+  const FOUND = 'r1_integrity_job_found_by_asking';
+  const asks = (w: World) => w.watcher.statusAsks.map((a) => [a.kind, a.machine]);
+  const found = (w: World) => metas(w).filter((m) => m.error_category === FOUND);
+  const spentOf = (w: World) => w.jobs.reduce((sum, j) => sum + j.polls + (j.status === 'failed' ? 1 : 0), 0);
+
+  /** One person on camera, both machines listed: the after-call job starts with no machine id. */
+  async function postcallThroughProxy(): Promise<World> {
+    const w = createCandidateLaneWorld({ integrity: 'on' });
+    w.env.R1_WATCH_MACHINE_IDS = `${A},${B}`;
+    w.flags.push({ id: 'f-live-1', flag8: 'aaaaaaaa', origin: 'live', detectionId: 'd1', ruleId: 'face_absent',
+      startedAt: new Date(T0 + 60_000).toISOString(), endedAt: new Date(T0 + 70_000).toISOString(), postCallDetectionId: null, postCallStatus: 'none' });
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_running');
+    expect(w.jobs).toMatchObject([{ kind: 'post_call', status: 'running', attempt: 1, machineId: null }]);
+    expect(w.watcher.postcallMachines).toEqual([null]);
+    return w;
+  }
+
+  /** Another person on camera, no machine holds the capture: the compose job starts with no machine id. */
+  async function composeThroughProxy(): Promise<World> {
+    const w = createCandidateLaneWorld();
+    multiPerson(w);
+    w.env.R1_WATCH_MACHINE_IDS = `${A},${B}`;
+    w.watcher.captureHeldBy = undefined;
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('compose_running');
+    expect(w.jobs).toMatchObject([{ kind: 'compose', status: 'running', attempt: 1, machineId: null }]);
+    return w;
+  }
+
+  it('post_call found on the second machine: done at attempt 1, one start, flags reconciled once, both machines asked each poll', async () => {
+    const w = await postcallThroughProxy();
+    w.watcher.jobHeldBy = B;
+    w.watcher.postcallScript.push('running', 'done');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_running');
+    expect(w.jobs[0]).toMatchObject({ status: 'running', polls: 1 });
+    expect(asks(w)).toEqual([['post_call', A], ['post_call', B]]);
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'already_ready' });
+    expect(asks(w)).toEqual([['post_call', A], ['post_call', B], ['post_call', A], ['post_call', B]]);
+    expect(w.watcher.statusAsks.every((a) => a.jobId === w.jobs[0]!.id)).toBe(true);
+    expect(w.jobs).toHaveLength(1);
+    expect(w.jobs[0]).toMatchObject({ attempt: 1, status: 'done', error: null, polls: 2, coverageVideoS: 1500, source: 'file' });
+    expect(w.watcher.postcallBodies).toHaveLength(1);
+    expect(w.flags.map((f) => f.postCallStatus)).toEqual(['not_confirmed']);
+    expect(categories(w).filter((c) => c === 'r1_integrity_postcall_done')).toHaveLength(1);
+    expect(categories(w)).not.toContain('r1_integrity_postcall_failed');
+    // Done: later runs ask nobody.
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('already_ready');
+    expect(w.watcher.statusAsks).toHaveLength(4);
+  });
+
+  it('post_call held by the first machine: its answer wins, and the second was asked side by side', async () => {
+    const w = await postcallThroughProxy();
+    w.watcher.jobHeldBy = A;
+    w.watcher.postcallScript.push('done');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('already_ready');
+    expect(asks(w)).toEqual([['post_call', A], ['post_call', B]]);
+    expect(w.jobs).toMatchObject([{ attempt: 1, status: 'done', polls: 1 }]);
+  });
+
+  it('post_call that no listed machine knows: failed / watcher_lost and a new try, as today', async () => {
+    const w = await postcallThroughProxy();
+    w.watcher.jobHeldBy = GONE;
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_retry');
+    expect(asks(w)).toEqual([['post_call', A], ['post_call', B]]);
+    expect(w.jobs[0]).toMatchObject({ status: 'failed', error: 'watcher_lost', polls: 1 });
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_running');
+    expect(w.jobs.map((j) => [j.attempt, j.status])).toEqual([[1, 'failed'], [2, 'running']]);
+    expect(found(w)).toEqual([]);
+  });
+
+  it('post_call: one machine not_found, the holder unreachable: poll again; at the budget postcall_timeout, never watcher_lost', async () => {
+    const w = await postcallThroughProxy();
+    w.watcher.jobHeldBy = B;
+    w.watcher.machineError.set(B, 'unreachable');
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'defer', code: 'postcall_poll_failed', delaySeconds: 60 });
+    expect(w.jobs[0]).toMatchObject({ status: 'running', polls: 1 });
+    for (let i = 1; i < R1_POSTCALL_MAX_POLLS; i += 1) expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_poll_failed');
+    expect(w.jobs[0]).toMatchObject({ status: 'running', polls: R1_POSTCALL_MAX_POLLS });
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_retry');
+    expect(w.jobs[0]).toMatchObject({ status: 'failed', error: 'postcall_timeout' });
+    expect(w.jobs.some((j) => j.error === 'watcher_lost')).toBe(false);
+  });
+
+  it('post_call: the holder answers done while the other machine fails: the holder wins', async () => {
+    const w = await postcallThroughProxy();
+    w.watcher.jobHeldBy = B;
+    w.watcher.machineError.set(A, 'http_5xx');
+    w.watcher.postcallScript.push('done');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('already_ready');
+    expect(w.jobs).toMatchObject([{ attempt: 1, status: 'done', error: null, polls: 1 }]);
+  });
+
+  it('post_call with ONE machine listed and no machine id: that machine is asked by id, not the proxy', async () => {
+    const w = createCandidateLaneWorld({ integrity: 'on' });
+    w.env.R1_WATCH_MACHINE_IDS = A;
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_running');
+    expect(w.jobs).toMatchObject([{ kind: 'post_call', status: 'running', machineId: null }]);
+    w.watcher.jobHeldBy = A;
+    w.watcher.postcallScript.push('done');
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('already_ready');
+    expect(asks(w)).toEqual([['post_call', A]]);
+    expect(w.jobs).toMatchObject([{ attempt: 1, status: 'done', polls: 1 }]);
+  });
+
+  for (const error of ['timeout', 'http_5xx', 'http_4xx', 'malformed'] as const) {
+    it(`post_call: one machine not_found, the other ${error}: poll again, the job stays running`, async () => {
+      const w = await postcallThroughProxy();
+      w.watcher.jobHeldBy = B;
+      w.watcher.machineError.set(B, error);
+      expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('postcall_poll_failed');
+      expect(w.jobs).toMatchObject([{ status: 'running', polls: 1, error: null }]);
+    });
+  }
+
+  it('the client unconfigured after the start (no machines to ask): poll again, never watcher_lost (both kinds)', async () => {
+    const p = await postcallThroughProxy();
+    p.watcher.configured = false;
+    expect((await runR1MeetVideoFetch(p.deps, SESSION)).code).toBe('postcall_poll_failed');
+    expect(p.jobs).toMatchObject([{ status: 'running', polls: 1, error: null }]);
+    expect(asks(p)).toEqual([['post_call', null]]);
+
+    const c = await composeThroughProxy();
+    c.watcher.configured = false;
+    expect((await runR1MeetVideoFetch(c.deps, SESSION)).code).toBe('compose_poll_failed');
+    expect(c.jobs).toMatchObject([{ status: 'running', polls: 1, error: null }]);
+    expect(asks(c)).toEqual([['compose', null]]);
+  });
+
+  it('a job pinned to a listed machine: exactly one status call, to that machine (both kinds)', async () => {
+    const c = createCandidateLaneWorld();
+    multiPerson(c);
+    c.env.R1_WATCH_MACHINE_IDS = `${A},${B}`;
+    c.watcher.captureHeldBy = B;
+    await runR1MeetVideoFetch(c.deps, SESSION);
+    expect(c.jobs[0]).toMatchObject({ kind: 'compose', machineId: B });
+    expect((await runR1MeetVideoFetch(c.deps, SESSION)).code).toBe('compose_running');
+    expect(c.watcher.statusAsks).toEqual([{ kind: 'compose', jobId: c.jobs[0]!.id, machine: B }]);
+
+    const p = createCandidateLaneWorld({ integrity: 'on' });
+    multiPerson(p);
+    p.env.R1_MEET_MULTI_PERSON_VIDEO = 'mixed';
+    p.env.R1_WATCH_MACHINE_IDS = `${A},${B}`;
+    p.watcher.captureHeldBy = A;
+    expect((await runR1MeetVideoFetch(p.deps, SESSION)).code).toBe('postcall_running');
+    expect(p.jobs[0]).toMatchObject({ kind: 'post_call', machineId: A });
+    expect((await runR1MeetVideoFetch(p.deps, SESSION)).code).toBe('postcall_running');
+    expect(p.watcher.statusAsks).toEqual([{ kind: 'post_call', jobId: p.jobs[0]!.id, machine: A }]);
+  });
+
+  it('no machine ids configured, a job with no machine id: exactly one call through the proxy (both kinds)', async () => {
+    const p = createCandidateLaneWorld({ integrity: 'on' });
+    await runR1MeetVideoFetch(p.deps, SESSION);
+    expect(p.jobs[0]).toMatchObject({ kind: 'post_call', machineId: null });
+    expect((await runR1MeetVideoFetch(p.deps, SESSION)).code).toBe('postcall_running');
+    expect(p.watcher.statusAsks).toEqual([{ kind: 'post_call', jobId: p.jobs[0]!.id, machine: null }]);
+
+    const c = createCandidateLaneWorld();
+    multiPerson(c);
+    c.watcher.captureHeldBy = undefined;
+    await runR1MeetVideoFetch(c.deps, SESSION);
+    expect(c.jobs[0]).toMatchObject({ kind: 'compose', machineId: null });
+    expect((await runR1MeetVideoFetch(c.deps, SESSION)).code).toBe('compose_running');
+    expect(c.watcher.statusAsks).toEqual([{ kind: 'compose', jobId: c.jobs[0]!.id, machine: null }]);
+  });
+
+  it('compose found on the second machine: the composite is stored', async () => {
+    const w = await composeThroughProxy();
+    w.watcher.jobHeldBy = B;
+    w.watcher.composeScript.push('done');
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'done', code: 'stored_composite' });
+    expect(asks(w)).toEqual([['compose', A], ['compose', B]]);
+    expect(w.jobs).toMatchObject([{ attempt: 1, status: 'done', polls: 1 }]);
+    expect(w.row).toMatchObject({ status: 'ready', content: 'composite_source' });
+    expect(found(w)).toEqual([{ error_category: FOUND, error_type: 'compose_done' }]);
+  });
+
+  it('compose that no listed machine knows: watcher_lost, then a new try with two polls spent', async () => {
+    const w = await composeThroughProxy();
+    w.watcher.jobHeldBy = GONE;
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('compose_retry');
+    expect(asks(w)).toEqual([['compose', A], ['compose', B]]);
+    expect(w.jobs[0]).toMatchObject({ status: 'failed', error: 'watcher_lost', polls: 1 });
+    expect(spentOf(w)).toBe(2);
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('compose_running');
+    expect(w.jobs.map((j) => [j.attempt, j.status])).toEqual([[1, 'failed'], [2, 'running']]);
+    expect(spentOf(w)).toBe(2);
+  });
+
+  it('compose: one machine not_found, the holder unreachable: poll again, the job stays running', async () => {
+    const w = await composeThroughProxy();
+    w.watcher.jobHeldBy = B;
+    w.watcher.machineError.set(B, 'unreachable');
+    expect(await runR1MeetVideoFetch(w.deps, SESSION)).toEqual({ outcome: 'defer', code: 'compose_poll_failed', delaySeconds: 60 });
+    expect(w.jobs).toMatchObject([{ status: 'running', polls: 1, error: null }]);
+    expect(w.row.status).toBe('composing');
+  });
+
+  it('a job pinned to a machine no longer listed is asked on every listed machine (both kinds)', async () => {
+    const c = createCandidateLaneWorld();
+    multiPerson(c);
+    c.env.R1_WATCH_MACHINE_IDS = `${A},${B}`;
+    c.watcher.captureHeldBy = B;
+    await runR1MeetVideoFetch(c.deps, SESSION);
+    expect(c.jobs[0]).toMatchObject({ kind: 'compose', machineId: B });
+    // B was replaced: the client would drop the unlisted id and go through the proxy.
+    c.env.R1_WATCH_MACHINE_IDS = `${A},${GONE}`;
+    c.watcher.jobHeldBy = GONE;
+    c.watcher.composeScript.push('done');
+    expect((await runR1MeetVideoFetch(c.deps, SESSION)).code).toBe('stored_composite');
+    expect(asks(c)).toEqual([['compose', A], ['compose', GONE]]);
+
+    const p = createCandidateLaneWorld({ integrity: 'on' });
+    multiPerson(p);
+    p.env.R1_MEET_MULTI_PERSON_VIDEO = 'mixed';
+    p.env.R1_WATCH_MACHINE_IDS = `${A},${B}`;
+    p.watcher.captureHeldBy = A;
+    await runR1MeetVideoFetch(p.deps, SESSION);
+    expect(p.jobs[0]).toMatchObject({ kind: 'post_call', machineId: A });
+    p.env.R1_WATCH_MACHINE_IDS = `${B},${GONE}`;
+    p.watcher.jobHeldBy = GONE;
+    expect((await runR1MeetVideoFetch(p.deps, SESSION)).code).toBe('postcall_running');
+    expect(asks(p)).toEqual([['post_call', B], ['post_call', GONE]]);
+  });
+
+  it('one closed log line when a job is found by asking each machine; none for a pinned job; no ids in it', async () => {
+    const w = await postcallThroughProxy();
+    w.watcher.jobHeldBy = B;
+    w.watcher.postcallScript.push('running', 'done');
+    await runR1MeetVideoFetch(w.deps, SESSION);
+    await runR1MeetVideoFetch(w.deps, SESSION);
+    expect(w.jobs[0]).toMatchObject({ status: 'done' });
+    expect(found(w)).toEqual([{ error_category: FOUND, error_type: 'post_call_done' }]);
+    const line = JSON.stringify(found(w));
+    for (const id of [A, B, w.jobs[0]!.id, SESSION]) expect(line).not.toContain(id);
+    for (const secret of secretsOf(w)) expect(JSON.stringify(w.logs)).not.toContain(secret);
+
+    const p = createCandidateLaneWorld({ integrity: 'on' });
+    multiPerson(p);
+    p.env.R1_MEET_MULTI_PERSON_VIDEO = 'mixed';
+    p.env.R1_WATCH_MACHINE_IDS = `${A},${B}`;
+    p.watcher.captureHeldBy = A;
+    p.watcher.postcallScript.push('running', 'done');
+    await runR1MeetVideoFetch(p.deps, SESSION);
+    await runR1MeetVideoFetch(p.deps, SESSION);
+    await runR1MeetVideoFetch(p.deps, SESSION);
+    expect(p.jobs[0]).toMatchObject({ machineId: A, status: 'done' });
+    expect(found(p)).toEqual([]);
   });
 });
 
