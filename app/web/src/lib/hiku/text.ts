@@ -10,8 +10,9 @@
  * the tag characters.
  */
 
-// eslint-disable-next-line no-misleading-character-class
 const INVISIBLE =
+  // The class lists single code points on purpose (combining marks and selectors are what it removes).
+  // eslint-disable-next-line no-misleading-character-class
   /[\u00AD\u034F\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFE00-\uFE0F\uFEFF\uFFA0]|[\u{E0000}-\u{E007F}]/gu;
 
 /** The text without the characters above, with line breaks normalised to `\n`. */
