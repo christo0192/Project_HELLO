@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","cwd":"/run/hiku/empty","session_id":"00000000-0000-4000-8000-000000000000","tools":[],"mcp_servers":[],"model":"claude-opus-5-5","permissionMode":"dontAsk","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.346","plugins":[{"name":"cc-plugin-agents-md","path":"builtin","source":"cc-plugin-agents-md@builtin"}],"uuid":"00000000-0000-4000-8000-000000000001"}
+{"__fake":{"stderr":"fatal: the CLI stopped before it produced a result"}}
+{"__fake":{"exit":1}}

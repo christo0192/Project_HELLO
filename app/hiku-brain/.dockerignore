@@ -1,0 +1,5 @@
+test/
+README.md
+fly.toml
+.dockerignore
+**/node_modules

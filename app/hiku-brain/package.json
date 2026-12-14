@@ -1,0 +1,14 @@
+{
+  "name": "hiku-brain",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ask Hiku brain: one tool-less headless Claude Code step per request (M047 S1).",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test"
+  }
+}
