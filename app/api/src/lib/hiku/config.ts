@@ -1,0 +1,322 @@
+/**
+ * Ask Hiku (M047 S3.1): every Hiku setting, parsed strictly from an environment object.
+ *
+ * Nothing in this slice calls `readHikuConfig` with the real process environment: the engine is a
+ * library and no route, worker or scheduler imports it yet. The caller passes the environment in
+ * (`readHikuConfig(process.env)` in the slice that wires the routes), which is also why no variable
+ * is read by name from the process here: the slice that wires it declares every name below in
+ * `config/environment.schema.json` and `app/api/.env.example`.
+ *
+ * Parsing rules (fail closed):
+ *  - A boolean is on only when its value is exactly `true`. Unset or empty means the default. Any
+ *    other value (`True`, `yes`, `1`, `ture`) is OFF, whatever the default, and is reported in
+ *    `problems`. So a typo can never switch anything on, and a typo in an attempt to switch a
+ *    default-on capability off switches it off too.
+ *  - A number outside its bounds, or not a plain number, is the default and is reported.
+ *  - `HIKU_PILOT_USER_IDS`: unset or empty means NOBODY (the first switch-on is owner-only, design
+ *    3.9); `*` means every staff member allowed to chat; otherwise a comma-separated list of UUIDs.
+ *    One malformed entry voids the whole list (nobody) and is reported.
+ *  - The brain URL must be a plain http(s) origin with no credentials, query or fragment; the secret
+ *    must be 32+ characters. Either missing leaves the brain unusable (`brain.ready` false) and the
+ *    engine answers with the "something went wrong" wording instead of calling anything.
+ *
+ * Numbers: limits per ruling R17 (they replace design 3.6), lease 90 s / renew 20 s (design 3.8),
+ * claim retry at most every 1 s (R28), allowance stop 0.95 (R18), context caps (design 3.8).
+ */
+
+/** The capabilities a tool can be switched by. Only `reads` is on by default (design 2.1). */
+export const HIKU_CAPABILITIES = [
+  'reads',
+  'writes',
+  'live_edits',
+  'ashby_go_live',
+  'lexy_go_live',
+  'test_calls',
+  'dialler_control',
+  'dialler_resume',
+] as const;
+export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
+
+/** Environment variable for each capability switch, and its default. */
+export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: string; default: boolean }>> = Object.freeze({
+  reads: { name: 'HIKU_READS_ENABLED', default: true },
+  writes: { name: 'HIKU_WRITES_ENABLED', default: false },
+  live_edits: { name: 'HIKU_LIVE_EDITS_ENABLED', default: false },
+  ashby_go_live: { name: 'HIKU_ASHBY_GO_LIVE_ENABLED', default: false },
+  lexy_go_live: { name: 'HIKU_LEXY_GO_LIVE_ENABLED', default: false },
+  test_calls: { name: 'HIKU_TEST_CALLS_ENABLED', default: false },
+  dialler_control: { name: 'HIKU_DIALLER_CONTROL_ENABLED', default: false },
+  dialler_resume: { name: 'HIKU_DIALLER_RESUME_ENABLED', default: false },
+});
+
+export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+/** R16: the effort is requested, never reported. The engine always requests medium. */
+export const HIKU_EFFORT_REQUESTED = 'medium' as const;
+
+export type HikuPilot =
+  | { readonly mode: 'none' }
+  | { readonly mode: 'all' }
+  | { readonly mode: 'list'; readonly ids: ReadonlySet<string> };
+
+export interface HikuConfig {
+  readonly enabled: boolean;
+  readonly pilot: HikuPilot;
+  readonly model: string;
+  readonly effort: typeof HIKU_EFFORT_REQUESTED;
+  readonly brain: {
+    readonly url: string | null;
+    readonly secret: string | null;
+    /** True only when both the URL and the secret are valid. */
+    readonly ready: boolean;
+    /** Client-side ceiling for one POST /v1/step (brain step timeout + its slot wait + slack). */
+    readonly stepTimeoutMs: number;
+    readonly healthTimeoutMs: number;
+    readonly breakerFailures: number;
+    readonly breakerCooldownMs: number;
+  };
+  readonly limits: {
+    readonly stepsPerTurn: number;
+    readonly toolCallsPerStep: number;
+    readonly toolCallsPerTurn: number;
+    /** Live proposals (accepted or refused) a turn may make; the first accepted one ends the turn. */
+    readonly liveProposalsPerTurn: number;
+    readonly loopbackPerTurn: number;
+    readonly turnWallClockMs: number;
+  };
+  readonly budgets: {
+    readonly userDailySteps: number;
+    readonly userDailyUsd: number;
+    readonly globalDailySteps: number;
+    readonly globalDailyUsd: number;
+    /** R32: the per-step cap (the brain's --max-budget-usd); a failed step that may have reached the model counts at it. */
+    readonly stepMaxUsd: number;
+  };
+  readonly concurrency: {
+    readonly globalRunning: number;
+    readonly userRunning: number;
+    readonly userQueued: number;
+    readonly queueMax: number;
+    readonly queueMaxWaitMs: number;
+  };
+  readonly lease: {
+    readonly seconds: number;
+    readonly renewEveryMs: number;
+    /** R28: a queued turn's machine retries the claim on this fixed cadence (at most 1 s apart). */
+    readonly claimRetryMs: number;
+  };
+  /** R18: refuse new turns (and further steps) at or above this utilization. */
+  readonly allowanceStopAt: number;
+  readonly context: {
+    readonly maxMessages: number;
+    readonly maxChars: number;
+    readonly sayMaxChars: number;
+    readonly longChatMessages: number;
+    readonly untrustedMaxChars: number;
+  };
+  readonly pendingActionTtlSeconds: number;
+  /** One tool handler or live preview; also bounded by what is left of the turn's wall clock (review F5). */
+  readonly toolTimeoutMs: number;
+  readonly pollMaxHeld: number;
+  readonly capabilities: Readonly<Record<HikuCapability, boolean>>;
+}
+
+export type HikuEnv = Readonly<Record<string, string | undefined>>;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MODEL_RE = /^[a-z0-9][a-z0-9.-]{0,99}$/;
+
+class Reader {
+  readonly problems: string[] = [];
+  constructor(private readonly env: HikuEnv) {}
+
+  raw(name: string): string | undefined {
+    const value = this.env[name];
+    return typeof value === 'string' ? value.trim() : undefined;
+  }
+
+  bool(name: string, fallback: boolean): boolean {
+    const value = this.raw(name);
+    if (value === undefined || value === '') return fallback;
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    this.problems.push(`${name} must be exactly "true" or "false"; treated as false`);
+    return false;
+  }
+
+  int(name: string, fallback: number, min: number, max: number): number {
+    const value = this.raw(name);
+    if (value === undefined || value === '') return fallback;
+    if (!/^\d{1,12}$/.test(value)) {
+      this.problems.push(`${name} must be a whole number between ${min} and ${max}; using ${fallback}`);
+      return fallback;
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+      this.problems.push(`${name} must be a whole number between ${min} and ${max}; using ${fallback}`);
+      return fallback;
+    }
+    return parsed;
+  }
+
+  decimal(name: string, fallback: number, min: number, max: number): number {
+    const value = this.raw(name);
+    if (value === undefined || value === '') return fallback;
+    if (!/^\d{1,6}(\.\d{1,4})?$/.test(value)) {
+      this.problems.push(`${name} must be a number between ${min} and ${max}; using ${fallback}`);
+      return fallback;
+    }
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+      this.problems.push(`${name} must be a number between ${min} and ${max}; using ${fallback}`);
+      return fallback;
+    }
+    return parsed;
+  }
+}
+
+function readPilot(reader: Reader): HikuPilot {
+  const value = reader.raw('HIKU_PILOT_USER_IDS');
+  if (value === undefined || value === '') return { mode: 'none' };
+  if (value === '*') return { mode: 'all' };
+  const ids = new Set<string>();
+  for (const part of value.split(',')) {
+    const id = part.trim().toLowerCase();
+    if (id === '') continue;
+    if (!UUID_RE.test(id)) {
+      reader.problems.push('HIKU_PILOT_USER_IDS must be "*" or a comma-separated list of user ids; nobody is allowed');
+      return { mode: 'none' };
+    }
+    ids.add(id);
+  }
+  if (ids.size === 0) return { mode: 'none' };
+  return { mode: 'list', ids };
+}
+
+function readBrainUrl(reader: Reader): string | null {
+  const value = reader.raw('HIKU_BRAIN_URL');
+  if (value === undefined || value === '') return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocol');
+    if (url.username || url.password || url.search || url.hash) throw new Error('parts');
+    if (url.pathname !== '/' && url.pathname !== '') throw new Error('path');
+    return url.origin;
+  } catch {
+    reader.problems.push('HIKU_BRAIN_URL must be a plain http(s) origin such as http://host:80');
+    return null;
+  }
+}
+
+function readBrainSecret(reader: Reader): string | null {
+  const value = reader.raw('HIKU_BRAIN_SECRET');
+  if (value === undefined || value === '') return null;
+  if (value.length < 32 || /\s/.test(value)) {
+    reader.problems.push('HIKU_BRAIN_SECRET must be at least 32 characters with no spaces');
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Read every Hiku setting. Never throws: a malformed value becomes its safe default and a line in
+ * `problems` (names and bounds only, never a value).
+ */
+export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: string[] } {
+  const reader = new Reader(env);
+  const enabled = reader.bool('HIKU_ENABLED', false);
+  const pilot = readPilot(reader);
+
+  let model = reader.raw('HIKU_CHAT_MODEL') ?? '';
+  if (model === '') model = 'claude-opus-5-5';
+  else if (!MODEL_RE.test(model)) {
+    reader.problems.push('HIKU_CHAT_MODEL is not a model id; using claude-opus-5-5');
+    model = 'claude-opus-5-5';
+  }
+
+  const url = readBrainUrl(reader);
+  const secret = readBrainSecret(reader);
+
+  const capabilities = {} as Record<HikuCapability, boolean>;
+  for (const key of HIKU_CAPABILITIES) {
+    const sw = HIKU_CAPABILITY_SWITCHES[key];
+    capabilities[key] = reader.bool(sw.name, sw.default);
+  }
+
+  const stepsPerTurn = reader.int('HIKU_MAX_STEPS_PER_TURN', 6, 1, 6);
+  const config: HikuConfig = {
+    enabled,
+    pilot,
+    model,
+    effort: HIKU_EFFORT_REQUESTED,
+    brain: {
+      url,
+      secret,
+      ready: url !== null && secret !== null,
+      stepTimeoutMs: reader.int('HIKU_BRAIN_STEP_TIMEOUT_MS', 125_000, 5_000, 180_000),
+      healthTimeoutMs: reader.int('HIKU_BRAIN_HEALTH_TIMEOUT_MS', 5_000, 500, 30_000),
+      breakerFailures: reader.int('HIKU_BRAIN_BREAKER_FAILURES', 5, 1, 50),
+      breakerCooldownMs: reader.int('HIKU_BRAIN_BREAKER_COOLDOWN_MS', 30_000, 1_000, 600_000),
+    },
+    limits: {
+      stepsPerTurn,
+      toolCallsPerStep: reader.int('HIKU_MAX_TOOL_CALLS_PER_STEP', 3, 1, 3),
+      toolCallsPerTurn: reader.int('HIKU_MAX_TOOL_CALLS_PER_TURN', 6, 1, 6),
+      liveProposalsPerTurn: reader.int('HIKU_MAX_LIVE_PROPOSALS_PER_TURN', 2, 1, 2),
+      loopbackPerTurn: reader.int('HIKU_MAX_LOOPBACK_PER_TURN', 12, 1, 12),
+      turnWallClockMs: reader.int('HIKU_TURN_WALL_CLOCK_MS', 120_000, 10_000, 300_000),
+    },
+    budgets: {
+      userDailySteps: reader.int('HIKU_USER_DAILY_STEPS', 100, 1, 10_000),
+      userDailyUsd: reader.decimal('HIKU_USER_DAILY_USD', 5, 0.01, 1_000),
+      globalDailySteps: reader.int('HIKU_GLOBAL_DAILY_STEPS', 300, 1, 100_000),
+      globalDailyUsd: reader.decimal('HIKU_GLOBAL_DAILY_USD', 15, 0.01, 10_000),
+      stepMaxUsd: reader.decimal('HIKU_STEP_MAX_USD', 0.5, 0.01, 5),
+    },
+    concurrency: {
+      globalRunning: reader.int('HIKU_GLOBAL_RUNNING_TURNS', 2, 1, 50),
+      userRunning: reader.int('HIKU_USER_RUNNING_TURNS', 1, 1, 10),
+      userQueued: reader.int('HIKU_USER_QUEUED_TURNS', 1, 1, 10),
+      queueMax: reader.int('HIKU_QUEUE_MAX', 10, 1, 100),
+      queueMaxWaitMs: reader.int('HIKU_QUEUE_MAX_WAIT_MS', 300_000, 5_000, 1_800_000),
+    },
+    lease: {
+      seconds: reader.int('HIKU_TURN_LEASE_SECONDS', 90, 30, 600),
+      renewEveryMs: reader.int('HIKU_TURN_LEASE_RENEW_MS', 20_000, 1_000, 60_000),
+      claimRetryMs: reader.int('HIKU_CLAIM_RETRY_MS', 1_000, 100, 1_000),
+    },
+    allowanceStopAt: reader.decimal('HIKU_ALLOWANCE_STOP_AT', 0.95, 0.1, 1),
+    context: {
+      maxMessages: reader.int('HIKU_CONTEXT_MAX_MESSAGES', 30, 2, 100),
+      maxChars: reader.int('HIKU_CONTEXT_MAX_CHARS', 60_000, 5_000, 200_000),
+      sayMaxChars: 4_000,
+      longChatMessages: 300,
+      untrustedMaxChars: 30_000,
+    },
+    pendingActionTtlSeconds: reader.int('HIKU_PENDING_ACTION_TTL_SECONDS', 600, 60, 3_600),
+    toolTimeoutMs: reader.int('HIKU_TOOL_TIMEOUT_MS', 20_000, 1_000, 60_000),
+    pollMaxHeld: reader.int('HIKU_POLL_MAX_HELD', 12, 1, 20),
+    capabilities: Object.freeze(capabilities),
+  };
+  // The lease must outlive several renewals, or one slow renewal loses the slot.
+  if (config.lease.renewEveryMs * 3 > config.lease.seconds * 1000) {
+    reader.problems.push('HIKU_TURN_LEASE_RENEW_MS must be at most a third of the lease; using 20000 / 90');
+    (config as { lease: HikuConfig['lease'] }).lease = { seconds: 90, renewEveryMs: 20_000, claimRetryMs: config.lease.claimRetryMs };
+  }
+  return { config: deepFreeze(config), problems: reader.problems };
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !(value instanceof Set)) {
+    for (const inner of Object.values(value as Record<string, unknown>)) deepFreeze(inner);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+/** Whether a user may use Hiku at all under the pilot list (the role check is separate). */
+export function isPilotUser(config: HikuConfig, userId: string): boolean {
+  if (config.pilot.mode === 'all') return true;
+  if (config.pilot.mode === 'none') return false;
+  return config.pilot.ids.has(userId.toLowerCase());
+}

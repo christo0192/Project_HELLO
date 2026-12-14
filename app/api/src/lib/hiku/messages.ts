@@ -1,0 +1,67 @@
+/**
+ * Ask Hiku: every sentence the engine itself writes to a user (never model text).
+ *
+ * Wording is the design's exact text (ruling R9) where the design has it: section 3.3 (failures,
+ * with ruling R15's "or is no longer valid"), section 3.6 (daily limits), section 2.1 (turn limits),
+ * section 3.5 (loopback 429), section 8.3 (switched off). Lines marked NEW have no design text yet;
+ * they are plain, short and joke-free (no-joke zone), and are listed in the slice report for the
+ * owner.
+ */
+
+export const HIKU_TEXT = Object.freeze({
+  // design 3.3 + R15
+  loginExpired:
+    "Hiku can't think right now: the Claude sign-in on the server has expired or is no longer valid. An admin needs to renew it. Nothing was changed.",
+  // design 3.3 (model_unavailable and model_mismatch share the text)
+  modelUnavailable:
+    "The Claude account Hiku uses can't run Opus 5.5 right now, so I've stopped rather than answer with a different model. Nothing was changed.",
+  // design 3.3 (also R18 allowance stop and R24 overage)
+  usageLimit:
+    'The Claude subscription Hiku uses has hit its usage limit. Try again later; the Agents and Live Jobs pages still work.',
+  // design 3.3
+  overloaded: 'Claude is overloaded. Try again in a minute.',
+  // design 3.3
+  stepBudget: 'That one ran long, so I stopped. Try a narrower question.',
+  // design 3.3
+  isolationBreach: 'Hiku has switched itself off for safety. An admin has been told.',
+  // design 3.3 (timeout / spawn_failed / bad_output)
+  wentWrong: 'Something went wrong on my side. Nothing was changed.',
+  // NEW: the same failure after a draft or live tool already succeeded earlier in this turn, where
+  // "Nothing was changed" would be untrue.
+  wentWrongAfterChanges: 'Something went wrong on my side. What I saved earlier in this reply is still saved.',
+  // Review F9 (coordinator's wording): a draft or live call in this turn has an unknown outcome
+  // (timed out, threw, or was left mid-way).
+  wentWrongMaybeChanged: "Something went wrong on my side. Something may have been saved; I'll check when you ask again.",
+  // NEW (review F4): the pending action could not be stored, so no card exists and nothing ran.
+  cardNotCreated: "I couldn't create the confirmation card, so nothing was done. Ask me again in a moment.",
+  // design 2.1 (any per-turn limit)
+  turnLimit: 'That was a lot at once; ask me for the next part.',
+  // design 3.5 (a loopback 429)
+  slowDown: 'HIKU is asking me to slow down. Give it a minute and ask again; the other pages still work.',
+  // design 3.6
+  userDailyLimit: "You've used today's Hiku allowance. It resets at midnight IST. Everything else in HIKU still works.",
+  // design 3.6
+  globalDailyLimit: 'Hiku is at its daily limit for everyone today.',
+  // design 8.3 (switched off / halted, for turns after the halt)
+  switchedOff: 'Hiku is switched off right now.',
+  // design 3.8
+  longChat: 'This chat is getting long; start a new one for the next agent.',
+  // NEW: a turn stopped by the cancel button.
+  cancelled: 'Stopped. Nothing else was done.',
+  // NEW: the sweeper closed a turn whose machine stopped renewing its lease (R26, R29).
+  interrupted: 'That reply was interrupted on my side, so I stopped. Ask me again.',
+  // NEW: the busy answers when a message cannot even be queued (design 3.6 controls).
+  busyConversation: "I'm still working on your last message in this chat. Give me a moment.",
+  busyUser: "I'm already working on another chat for you. Try again when that one finishes.",
+  queueFull: 'Hiku is busy with other people right now. Try again in a minute.',
+  // NEW: a queued turn that never reached the front within the queue wait.
+  queueTimeout: 'Hiku is busy with other people right now. Try again in a minute.',
+});
+
+/** "You're 3rd in line" (design 3.6 / 8.3). */
+export function queuePositionText(position: number): string {
+  const n = Math.max(1, Math.floor(position));
+  const mod100 = n % 100;
+  const suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th';
+  return `You're ${n}${suffix} in line`;
+}

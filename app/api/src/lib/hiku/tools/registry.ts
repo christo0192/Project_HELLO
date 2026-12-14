@@ -1,0 +1,536 @@
+/**
+ * Ask Hiku: the closed tool registry (design 2.1) — the type and the mechanics only. No real tool is
+ * registered in this slice; tests register fake read, draft and live tools.
+ *
+ * Every call, in this order, before any handler runs:
+ *   1. per-step / per-turn limits (`HikuTurnToolLimits`)       -> step_tool_limit | turn_tool_limit | live_limit
+ *   2. unknown name (the registry is a closed map)             -> unknown_tool
+ *   3. the user's role is not one of the tool's roles          -> role_not_allowed
+ *   4. the tool's capability switch is off                     -> switched_off
+ *   5. the strict zod input schema refuses the args, or the args hold a NUL / lone surrogate or are
+ *      too large for Postgres (review F3)                      -> invalid_args
+ * A refused call is still recorded (one `hiku_tool_calls` row, state `refused`, label "Refused").
+ *
+ * Then, right before the handler or preview, the engine's stop check runs (lease, cancel, wall
+ * clock; review MUST 2 / 3). A `read` or `draft` tool runs its handler and the shaper reduces the raw
+ * answer to the allow-listed, model-visible fields; a `live` tool NEVER runs its handler here: its
+ * `preview` (server-side, side-effect free) is computed and the call is returned as a live proposal
+ * for the engine to turn into a pending action (design section 4). Handlers and previews are bounded
+ * by a timeout (review F5): a read that times out has failed; a draft or live call that times out has
+ * an unknown outcome. Every call is recorded with its args and result summary redacted
+ * (`redactForHiku`, review MUST 5) and the sha256 of its canonical args; idempotent by
+ * (turn, step, idx).
+ *
+ * Labels never carry model text (review F6): the status line and the action log use the tool's
+ * static `label`, or `labelFor(args)` built from VALIDATED args, sanitised and capped at 80
+ * characters; a confirmation card uses the live tool's fixed `confirmLabel`.
+ */
+
+import { z } from 'zod';
+import type { HikuCapability } from '../config.js';
+import { canonicalCopy, canonicalHash, canonicalJson } from '../canonical.js';
+import { TOOL_NAME_RE } from '../envelope.js';
+import { cleanDeep, hasBadText, PG_CAPS, pgJsonbOctets } from '../pg-limits.js';
+import { redactForHiku } from '../redact.js';
+import { normalizeModelText } from '../text.js';
+
+export type HikuToolClass = 'read' | 'draft' | 'live';
+export type HikuStaffRole = 'admin' | 'interviewer' | 'viewer';
+
+export const HIKU_TOOL_REFUSALS = [
+  'unknown_tool',
+  'role_not_allowed',
+  'switched_off',
+  'invalid_args',
+  'step_tool_limit',
+  'turn_tool_limit',
+  'live_limit',
+  'after_live_proposal',
+  'turn_stopped',
+  'pending_card_exists',
+] as const;
+export type HikuToolRefusal = (typeof HIKU_TOOL_REFUSALS)[number];
+
+/** Capabilities whose tools touch candidates, Ashby or dialling: only `live` tools may use them (F10). */
+export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
+  'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits',
+];
+
+/** The label stored and shown for a refused call (never model text). */
+export const REFUSED_LABEL = 'Refused';
+export const LABEL_MAX_CHARS = 80;
+
+export interface HikuToolContext {
+  userId: string;
+  role: HikuStaffRole;
+  conversationId: string;
+  turnId: string;
+  step: number;
+  idx: number;
+  /** The `hiku_tool_calls` row id (also the correlation id of any route call). */
+  callId: string;
+  /** The turn's cancel signal. A request already sent to a route is NOT cancelled by it (design 3.8). */
+  signal: AbortSignal;
+}
+
+/** What a handler answers. `raw` is shaped before anything reaches the model. */
+export type HikuHandlerResult =
+  | { status: 'ok'; raw: unknown; httpStatus?: number }
+  | { status: 'failed'; code: string; httpStatus?: number; raw?: unknown }
+  | { status: 'rate_limited'; retryAfterS?: number };
+
+/** The model-visible result of a tool: allow-listed fields only (design 2.1). */
+export interface HikuShapedResult {
+  data: Record<string, unknown>;
+  /** Text written by others (a JD, agent instructions): rendered in random-boundary untrusted blocks. */
+  untrusted?: Array<{ source: string; text: string }>;
+  /** Stored as `result_summary` (defaults to `data`), redacted. */
+  summary?: Record<string, unknown>;
+}
+
+export interface HikuLivePreview {
+  /** What the confirmation card shows; hashed into `preview_hash`. */
+  preview: Record<string, unknown>;
+  /** The material facts re-checked at confirm time (keys must equal the tool's `materialFields`). */
+  material: Record<string, unknown>;
+}
+
+interface HikuToolBase<A> {
+  name: string;
+  class: HikuToolClass;
+  roles: readonly HikuStaffRole[];
+  capability: HikuCapability;
+  /** One line for the system prompt's catalogue (identical for every user, R20). */
+  description: string;
+  /** Strict zod object (`.strict()`): unknown keys refused. */
+  input: z.ZodType<A>;
+  /** Fixed status / action-log label ("Reading the agents"). */
+  label: string;
+  /** Optional label from VALIDATED args; sanitised and capped at 80 characters. */
+  labelFor?: (args: A) => string;
+  handler: (args: A, ctx: HikuToolContext) => Promise<HikuHandlerResult>;
+  shaper: (raw: unknown, args: A) => HikuShapedResult;
+}
+
+export interface HikuReadOrDraftTool<A = Record<string, unknown>> extends HikuToolBase<A> {
+  class: 'read' | 'draft';
+}
+
+export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<A> {
+  class: 'live';
+  /** Server-side, side-effect free preview from current state (design 4 step 1). */
+  preview: (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | { status: 'failed'; code: string }>;
+  materialFields: readonly string[];
+  /** The card's fixed action label ("Go live"); never a function of args (F6). */
+  confirmLabel: string;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type HikuToolDefinition = HikuReadOrDraftTool<any> | HikuLiveTool<any>;
+
+export interface HikuToolAccess {
+  role: HikuStaffRole;
+  capabilities: Readonly<Record<HikuCapability, boolean>>;
+}
+
+export type HikuToolCheck =
+  | { ok: true; def: HikuToolDefinition; args: Record<string, unknown> }
+  | { ok: false; code: HikuToolRefusal; def: HikuToolDefinition | null };
+
+function isStrictObject(schema: unknown): boolean {
+  if (!(schema instanceof z.ZodObject)) return false;
+  const catchall = (schema.def as { catchall?: unknown }).catchall;
+  return catchall instanceof z.ZodNever;
+}
+
+function fixedLabel(text: unknown): boolean {
+  return typeof text === 'string' && text.trim() !== '' && text.length <= LABEL_MAX_CHARS && !text.includes('@') && !hasBadText(text);
+}
+
+/** A display label: model-free text through the prose sanitiser, one line, at most 80 characters. */
+export function sanitizeLabel(text: string): string {
+  return normalizeModelText(text, LABEL_MAX_CHARS).replace(/\s*\n\s*/g, ' ').trim();
+}
+
+export class HikuToolRegistry {
+  private readonly tools: ReadonlyMap<string, HikuToolDefinition>;
+
+  constructor(definitions: readonly HikuToolDefinition[]) {
+    const map = new Map<string, HikuToolDefinition>();
+    for (const def of definitions) {
+      if (!TOOL_NAME_RE.test(def.name) || def.name.includes('@')) throw new Error(`hiku_tool_name_invalid:${def.name}`);
+      if (map.has(def.name)) throw new Error(`hiku_tool_duplicate:${def.name}`);
+      if (!['read', 'draft', 'live'].includes(def.class)) throw new Error(`hiku_tool_class_invalid:${def.name}`);
+      if (!Array.isArray(def.roles) || def.roles.length === 0) throw new Error(`hiku_tool_roles_missing:${def.name}`);
+      if (!isStrictObject(def.input)) throw new Error(`hiku_tool_schema_not_strict:${def.name}`);
+      if (typeof def.handler !== 'function' || typeof def.shaper !== 'function') throw new Error(`hiku_tool_incomplete:${def.name}`);
+      if (!fixedLabel(def.label)) throw new Error(`hiku_tool_label_invalid:${def.name}`);
+      if (def.labelFor !== undefined && typeof def.labelFor !== 'function') throw new Error(`hiku_tool_label_invalid:${def.name}`);
+      if (typeof def.description !== 'string' || def.description.includes('@') || def.description.trim() === '') {
+        throw new Error(`hiku_tool_description_invalid:${def.name}`);
+      }
+      if (def.class === 'live') {
+        if (typeof def.preview !== 'function') throw new Error(`hiku_tool_live_without_preview:${def.name}`);
+        if (!Array.isArray(def.materialFields) || def.materialFields.length === 0) {
+          throw new Error(`hiku_tool_live_without_material:${def.name}`);
+        }
+        if (!fixedLabel(def.confirmLabel)) throw new Error(`hiku_tool_live_without_confirm_label:${def.name}`);
+      }
+      if (def.class === 'read' && def.capability !== 'reads') throw new Error(`hiku_tool_read_capability:${def.name}`);
+      if (def.class !== 'read' && def.capability === 'reads') throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
+      // Defence in depth (F10): a tool on a live switch is a live tool, so it can only ever be carded.
+      if (HIKU_LIVE_CAPABILITIES.includes(def.capability) && def.class !== 'live') {
+        throw new Error(`hiku_tool_live_capability_not_live:${def.name}`);
+      }
+      map.set(def.name, Object.freeze({ ...def }));
+    }
+    this.tools = map;
+  }
+
+  get size(): number {
+    return this.tools.size;
+  }
+
+  get(name: string): HikuToolDefinition | undefined {
+    return typeof name === 'string' ? this.tools.get(name) : undefined;
+  }
+
+  /** Every tool, sorted by name (the catalogue order, identical for every user). */
+  list(): HikuToolDefinition[] {
+    return [...this.tools.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+
+  /** Names this user may call right now: role allowed AND switch on (for `<hiku_context>`). */
+  enabledFor(access: HikuToolAccess): string[] {
+    return this.list()
+      .filter((def) => def.roles.includes(access.role) && access.capabilities[def.capability] === true)
+      .map((def) => def.name);
+  }
+
+  /** Steps 2 to 5 of the order above. Pure: no handler runs. */
+  check(call: { tool: string; args: unknown }, access: HikuToolAccess): HikuToolCheck {
+    const def = typeof call.tool === 'string' ? this.tools.get(call.tool) : undefined;
+    if (!def) return { ok: false, code: 'unknown_tool', def: null };
+    if (!def.roles.includes(access.role)) return { ok: false, code: 'role_not_allowed', def };
+    if (access.capabilities[def.capability] !== true) return { ok: false, code: 'switched_off', def };
+    if (hasBadText(call.args) || pgJsonbOctets(call.args) > PG_CAPS.argsOctets) return { ok: false, code: 'invalid_args', def };
+    const parsed = def.input.safeParse(call.args);
+    if (!parsed.success) return { ok: false, code: 'invalid_args', def };
+    return { ok: true, def, args: parsed.data as Record<string, unknown> };
+  }
+
+  /** The label for a validated call (F6): `labelFor(args)` sanitised, else the static label. */
+  labelOf(def: HikuToolDefinition, args: Record<string, unknown>): string {
+    if (def.labelFor) {
+      try {
+        const built = sanitizeLabel(String(def.labelFor(args)));
+        if (built !== '') return built;
+      } catch {
+        // fall back to the static label
+      }
+    }
+    return sanitizeLabel(def.label) || def.name;
+  }
+}
+
+/** Step 1: the per-step and per-turn limits (design 2.1 as amended by R17). */
+export class HikuTurnToolLimits {
+  private stepCalls = 0;
+  private turnCalls = 0;
+  private liveProposals = 0;
+
+  constructor(private readonly limits: { toolCallsPerStep: number; toolCallsPerTurn: number; liveProposalsPerTurn: number }) {}
+
+  startStep(): void {
+    this.stepCalls = 0;
+  }
+
+  get callsThisTurn(): number {
+    return this.turnCalls;
+  }
+
+  /** Counts the call (refused or not) and answers the limit it breaks, if any. */
+  admit(cls: HikuToolClass | null): 'step_tool_limit' | 'turn_tool_limit' | 'live_limit' | null {
+    this.stepCalls += 1;
+    this.turnCalls += 1;
+    if (cls === 'live') this.liveProposals += 1;
+    if (this.stepCalls > this.limits.toolCallsPerStep) return 'step_tool_limit';
+    if (this.turnCalls > this.limits.toolCallsPerTurn) return 'turn_tool_limit';
+    if (cls === 'live' && this.liveProposals > this.limits.liveProposalsPerTurn) return 'live_limit';
+    return null;
+  }
+}
+
+// ── recording ──
+
+export type HikuToolCallState = 'refused' | 'executing' | 'ok' | 'failed' | 'pending_confirmation' | 'unknown_outcome';
+
+export interface HikuNewToolCall {
+  id: string;
+  turnId: string;
+  conversationId: string;
+  userId: string;
+  step: number;
+  idx: number;
+  tool: string;
+  class: HikuToolClass | null;
+  args: Record<string, unknown>;
+  argsHash: string;
+  state: 'refused' | 'executing';
+  refusalCode: string | null;
+  label: string | null;
+}
+
+export interface HikuToolCallRow extends Omit<HikuNewToolCall, 'state'> {
+  state: HikuToolCallState;
+  httpStatus: number | null;
+  resultSummary: Record<string, unknown> | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface HikuToolCallFinish {
+  id: string;
+  state: Exclude<HikuToolCallState, 'executing'>;
+  refusalCode?: string | null;
+  httpStatus?: number | null;
+  resultSummary?: Record<string, unknown> | null;
+}
+
+/** The part of the store the registry records through. */
+export interface HikuToolRecorder {
+  /** Insert-once by (turn_id, step, idx): on a repeat, the stored row and inserted=false. */
+  insertToolCall(row: HikuNewToolCall): Promise<{ inserted: boolean; row: HikuToolCallRow }>;
+  /** Finishes a call that is still `executing`; false when it was not (swept, or already finished). */
+  finishToolCall(finish: HikuToolCallFinish): Promise<boolean>;
+}
+
+export type HikuToolOutcome =
+  | { kind: 'refused'; callId: string; code: HikuToolRefusal; tool: string; label: string | null }
+  | { kind: 'ok'; callId: string; tool: string; cls: HikuToolClass; label: string; result: HikuShapedResult; httpStatus: number | null }
+  | { kind: 'failed'; callId: string; tool: string; cls: HikuToolClass; label: string; code: string; httpStatus: number | null }
+  | { kind: 'rate_limited'; callId: string; tool: string; label: string; retryAfterS: number | null }
+  | {
+      kind: 'live_proposal';
+      callId: string;
+      tool: string;
+      label: string;
+      confirmLabel: string;
+      args: Record<string, unknown>;
+      argsHash: string;
+      preview: Record<string, unknown>;
+      previewHash: string;
+      material: Record<string, unknown>;
+    }
+  | { kind: 'unknown_outcome'; callId: string; tool: string; cls: HikuToolClass | null; label: string | null; code: string };
+
+/** Args as stored: redacted (MUST 5), cleaned, canonical, size-capped the Postgres way (F3). */
+export function storedArgs(args: unknown): Record<string, unknown> {
+  const source = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  let copy: Record<string, unknown>;
+  try {
+    copy = canonicalCopy(cleanDeep(redactForHiku(source)) as Record<string, unknown>);
+  } catch {
+    copy = { unserialisable: true };
+  }
+  return pgJsonbOctets(copy) > PG_CAPS.argsOctets ? { truncated: true } : copy;
+}
+
+export function argsHashOf(args: unknown): string {
+  try {
+    return canonicalHash(args ?? {});
+  } catch {
+    return canonicalHash({ unserialisable: true });
+  }
+}
+
+/** A result summary as stored: redacted, cleaned, size-capped the Postgres way. */
+export function storedSummary(summary: Record<string, unknown>): Record<string, unknown> {
+  try {
+    const copy = JSON.parse(canonicalJson(cleanDeep(redactForHiku(summary)))) as Record<string, unknown>;
+    if (!copy || typeof copy !== 'object' || Array.isArray(copy)) return { unserialisable: true };
+    return pgJsonbOctets(copy) > PG_CAPS.summaryOctets ? { truncated: true } : copy;
+  } catch {
+    return { unserialisable: true };
+  }
+}
+
+function outcomeFromStored(row: HikuToolCallRow): HikuToolOutcome {
+  const label = row.label ?? row.tool;
+  switch (row.state) {
+    case 'refused':
+      return { kind: 'refused', callId: row.id, code: (row.refusalCode ?? 'unknown_tool') as HikuToolRefusal, tool: row.tool, label: row.label };
+    case 'ok':
+      return { kind: 'ok', callId: row.id, tool: row.tool, cls: row.class ?? 'read', label, result: { data: row.resultSummary ?? {} }, httpStatus: row.httpStatus };
+    case 'failed':
+      return { kind: 'failed', callId: row.id, tool: row.tool, cls: row.class ?? 'read', label, code: 'failed', httpStatus: row.httpStatus };
+    default:
+      // executing (a crash mid-call), pending_confirmation or unknown_outcome: never run again.
+      return { kind: 'unknown_outcome', callId: row.id, tool: row.tool, cls: row.class, label: row.label, code: 'replayed' };
+  }
+}
+
+const TIMED_OUT = Symbol('timed_out');
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(TIMED_OUT), Math.max(0, ms));
+    (timer as { unref?: () => void }).unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export interface ExecuteToolCallInput {
+  registry: HikuToolRegistry;
+  limits: HikuTurnToolLimits;
+  recorder: HikuToolRecorder;
+  access: HikuToolAccess;
+  call: { tool: string; args: unknown };
+  ctx: Omit<HikuToolContext, 'callId'>;
+  newId: () => string;
+  /** A refusal forced by the engine (after a live proposal, or the turn is stopping). */
+  forceRefusal?: HikuToolRefusal;
+  /**
+   * Runs immediately before the handler or preview (MUST 2 / 3). It throws to abandon the call with
+   * no further write (a lost lease), or answers 'stop' to refuse it as `turn_stopped` (cancel, wall
+   * clock).
+   */
+  beforeRun?: () => 'stop' | null;
+  /** The handler / preview timeout (F5), already bounded by the turn's wall clock. */
+  timeoutMs?: number;
+  /** Called with the sanitised label right before the handler or preview runs (the status line). */
+  onStart?: (label: string) => void;
+}
+
+/** Run one tool call through every check, record it, and return what happened. */
+export async function executeToolCall(input: ExecuteToolCallInput): Promise<HikuToolOutcome> {
+  const { registry, limits, recorder, access, call, ctx } = input;
+  const toolName = typeof call.tool === 'string' && call.tool.length > 0 ? call.tool.slice(0, 100) : 'unknown';
+  const known = registry.get(toolName);
+  const limitRefusal = input.forceRefusal ?? limits.admit(known?.class ?? null);
+  const checked: HikuToolCheck = limitRefusal ? { ok: false, code: limitRefusal, def: known ?? null } : registry.check(call, access);
+  const rawArgs = checked.ok ? checked.args : (call.args as Record<string, unknown>);
+  const def = checked.def;
+  const label = checked.ok ? registry.labelOf(checked.def, checked.args) : def ? REFUSED_LABEL : null;
+
+  const row: HikuNewToolCall = {
+    id: input.newId(),
+    turnId: ctx.turnId,
+    conversationId: ctx.conversationId,
+    userId: ctx.userId,
+    step: ctx.step,
+    idx: ctx.idx,
+    tool: toolName,
+    class: def ? def.class : null,
+    args: storedArgs(rawArgs),
+    argsHash: argsHashOf(rawArgs),
+    state: checked.ok ? 'executing' : 'refused',
+    refusalCode: checked.ok ? null : checked.code,
+    label,
+  };
+  const recorded = await recorder.insertToolCall(row);
+  if (!recorded.inserted) {
+    const stored = outcomeFromStored(recorded.row);
+    if (recorded.row.state === 'executing') await recorder.finishToolCall({ id: recorded.row.id, state: 'unknown_outcome' });
+    return stored;
+  }
+  const callId = recorded.row.id;
+  if (!checked.ok) return { kind: 'refused', callId, code: checked.code, tool: toolName, label };
+
+  const okDef = checked.def;
+  const okLabel = label as string;
+  // The stop check right before anything runs (MUST 2 / 3). A throw (lost lease) leaves the row
+  // `executing` for the sweeper; 'stop' refuses the call.
+  if (input.beforeRun?.() === 'stop') {
+    await recorder.finishToolCall({ id: callId, state: 'refused', refusalCode: 'turn_stopped' });
+    return { kind: 'refused', callId, code: 'turn_stopped', tool: okDef.name, label: REFUSED_LABEL };
+  }
+  input.onStart?.(okLabel);
+  const toolCtx: HikuToolContext = { ...ctx, callId };
+  const timeoutMs = input.timeoutMs ?? 20_000;
+  const timedOutAsUnknown = async (): Promise<HikuToolOutcome> => {
+    await recorder.finishToolCall({ id: callId, state: 'unknown_outcome', resultSummary: { status: 'unknown_outcome', code: 'handler_timeout' } });
+    return { kind: 'unknown_outcome', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'handler_timeout' };
+  };
+
+  if (okDef.class === 'live') {
+    let preview: HikuLivePreview | { status: 'failed'; code: string } | typeof TIMED_OUT;
+    try {
+      preview = await withTimeout(okDef.preview(checked.args, toolCtx), timeoutMs);
+    } catch {
+      preview = { status: 'failed', code: 'preview_error' };
+    }
+    if (preview === TIMED_OUT) return timedOutAsUnknown();
+    if ('status' in preview) {
+      await recorder.finishToolCall({ id: callId, state: 'failed', resultSummary: { status: 'failed', code: preview.code } });
+      return { kind: 'failed', callId, tool: okDef.name, cls: 'live', label: okLabel, code: preview.code, httpStatus: null };
+    }
+    let args: Record<string, unknown>;
+    let previewCopy: Record<string, unknown>;
+    try {
+      args = canonicalCopy(checked.args);
+      previewCopy = canonicalCopy(preview.preview);
+      if (!previewCopy || typeof previewCopy !== 'object' || Array.isArray(previewCopy)) throw new Error('preview_shape');
+      if (hasBadText(previewCopy) || pgJsonbOctets(previewCopy) > PG_CAPS.previewOctets) throw new Error('preview_unstorable');
+    } catch {
+      await recorder.finishToolCall({ id: callId, state: 'failed', resultSummary: { status: 'failed', code: 'preview_invalid' } });
+      return { kind: 'failed', callId, tool: okDef.name, cls: 'live', label: okLabel, code: 'preview_invalid', httpStatus: null };
+    }
+    const material: Record<string, unknown> = {};
+    for (const field of okDef.materialFields) material[field] = preview.material[field] ?? null;
+    return {
+      kind: 'live_proposal',
+      callId,
+      tool: okDef.name,
+      label: okLabel,
+      confirmLabel: okDef.confirmLabel,
+      args,
+      argsHash: canonicalHash(args),
+      preview: previewCopy,
+      previewHash: canonicalHash(previewCopy),
+      material,
+    };
+  }
+
+  let result: HikuHandlerResult | typeof TIMED_OUT;
+  try {
+    result = await withTimeout(okDef.handler(checked.args, toolCtx), timeoutMs);
+  } catch {
+    result = { status: 'failed', code: 'handler_error' };
+  }
+  if (result === TIMED_OUT) {
+    if (okDef.class !== 'read') return timedOutAsUnknown();
+    await recorder.finishToolCall({ id: callId, state: 'failed', resultSummary: { status: 'failed', code: 'handler_timeout' } });
+    return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'handler_timeout', httpStatus: null };
+  }
+  if (result.status === 'rate_limited') {
+    const retryAfterS = Number.isFinite(result.retryAfterS) ? Math.max(0, Math.floor(result.retryAfterS as number)) : null;
+    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus: 429, resultSummary: { status: 'rate_limited', retry_after_s: retryAfterS } });
+    return { kind: 'rate_limited', callId, tool: okDef.name, label: okLabel, retryAfterS };
+  }
+  const httpStatus = Number.isInteger(result.httpStatus) && (result.httpStatus as number) >= 100 && (result.httpStatus as number) <= 599 ? (result.httpStatus as number) : null;
+  if (result.status === 'failed') {
+    const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
+    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
+    return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code, httpStatus };
+  }
+  let shaped: HikuShapedResult;
+  try {
+    shaped = okDef.shaper(result.raw, checked.args);
+    if (!shaped || typeof shaped.data !== 'object' || shaped.data === null || Array.isArray(shaped.data)) throw new Error('shape');
+  } catch {
+    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code: 'shaper_error' } });
+    return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'shaper_error', httpStatus };
+  }
+  await recorder.finishToolCall({ id: callId, state: 'ok', httpStatus, resultSummary: storedSummary(shaped.summary ?? shaped.data) });
+  return { kind: 'ok', callId, tool: okDef.name, cls: okDef.class, label: okLabel, result: shaped, httpStatus };
+}
