@@ -76,7 +76,8 @@ describe('exempt (design 6.3)', () => {
   });
 
   it('positions and ordinals', () => {
-    expect(values('question 13, step 22, questions 14 and 15, #16, the 23rd, Q 17, round 18')).toEqual([]);
+    // Positions are exempt; an ordinal above 10 is checked (review S3).
+    expect(values('question 13, step 22, questions 14 and 15, #16, the 23rd, Q 17, round 18, the 3rd')).toEqual(['23']);
     expect(values('13 questions')).toEqual(['13']);
   });
 
@@ -146,8 +147,8 @@ describe('matching (design 6.3)', () => {
     expect(a.isAllowed(Number.NaN)).toBe(false);
   });
 
-  it('sources take every numeral (dates and small numbers included), never names', () => {
-    expect(sourceNumerals('R1 on 2026-12-14 had 3 of 12').map((n) => n.value)).toEqual([2026, 12, 14, 3, 12]);
+  it('sources take every numeral but names, ids, timestamps, dates and times (review S3)', () => {
+    expect(sourceNumerals('R1 on 2026-12-14 had 3 of 12').map((n) => n.value)).toEqual([3, 12]);
   });
 });
 
@@ -168,5 +169,57 @@ describe('failure handling', () => {
     const started = Date.now();
     checkGrounding(text, allowed());
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe('review S3: the reproduced holes, closed', () => {
+  it('ISO timestamps, UUIDs and id-like strings are not harvested as sources', () => {
+    const a = allowed({ created_at: '2026-12-14T09:37:42.123Z', id: '33333333-3333-4333-8333-333333333333', ref: 'job_9f3a72b1c4d5e6', note: 'sent 2026-12-14T09:37:42Z ref A1B2C3D4E5F6G7' });
+    for (const n of [37, 42, 14, 12, 33, 2026, 9, 123]) expect(a.isAllowed(n), String(n)).toBe(false);
+    expect(checkGrounding('That took 37 minutes for 42 people.', a).ok).toBe(false);
+  });
+
+  it('the percent flag is kept: a count of 61 does not allow 61%; only ratio x 100 bridges', () => {
+    expect(checkGrounding('61% connected', allowed({ connected: 61 })).ok).toBe(false);
+    expect(checkGrounding('61% connected', allowed({ rate: 0.61 })).ok).toBe(true);
+    expect(checkGrounding('500% more', allowed({ calls: 5 })).ok).toBe(false);
+    expect(checkGrounding('61 people', allowed('61% of them')).ok).toBe(false);
+    expect(checkGrounding('61 percent', allowed('61% of them')).ok).toBe(true);
+  });
+
+  it('a slash pair is exempt only when it is a valid day/month', () => {
+    expect(values('on 14/12 and 12/14')).toEqual([]);
+    expect(values('38/45 answered and 30/45 too')).toEqual(['38', '45', '30', '45']);
+  });
+
+  it('currency and unit prefixes do not hide a number; magnitudes are checked as magnitudes', () => {
+    expect(values('Rs500 and INR5,000 and USD20 and Rs.750')).toEqual(['500', '5000', '20', '750']);
+    const checked = checkedNumerals('10k calls, 5 lakh rupees, 2 crore, 1.4e5 rows, 5L budget, 2Cr spend, 3 million');
+    expect(checked.map((n) => n.value * n.multiplier)).toEqual([10_000, 500_000, 20_000_000, 140_000, 500_000, 20_000_000, 3_000_000]);
+    expect(checkGrounding('about 12k calls', allowed({ calls: 12_034 })).ok).toBe(true);
+    expect(checkGrounding('about 13k calls', allowed({ calls: 12_034 })).ok).toBe(false);
+    expect(checkGrounding('about 12k calls', allowed({ calls: 12 })).ok).toBe(false);
+    expect(checkGrounding('5 lakh', allowed({ spend: 500_000 })).ok).toBe(true);
+  });
+
+  it('a 4-digit year is exempt only in a date context', () => {
+    expect(values('in 2026, since 2025, Q3 2026, FY 2027')).toEqual([]);
+    expect(values('we made 2026 calls')).toEqual(['2026']);
+  });
+
+  it('version strings are not flagged; ranges check both ends; unicode digits are normalised', () => {
+    expect(values('on version 2.3.1 of the app')).toEqual([]);
+    expect(values('between 20-30 and 40\u201350')).toEqual(['20', '30', '40', '50']);
+    expect(values('\uFF14\uFF15 calls')).toEqual(['45']);
+  });
+
+  it('calculator operands must match a source exactly, no rounding', () => {
+    const a = allowed({ rate: 0.6127, calls: 142 });
+    expect(a.isAllowed(142)).toBe(true);
+    expect(a.isAllowed(0.6127)).toBe(true);
+    expect(a.isAllowed(61.27)).toBe(true);
+    expect(a.isAllowed(0.61)).toBe(false);
+    expect(a.isAllowed(61)).toBe(false);
+    expect(a.isAllowed(142.4)).toBe(false);
   });
 });

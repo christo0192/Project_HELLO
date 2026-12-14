@@ -100,6 +100,10 @@ export const calcComputeTool: HikuReadOrDraftTool<HikuCalcInput> = {
   },
   shaper: (raw) => {
     const r = raw as { op: HikuCalcOp; operands: number[]; decimals: number; result: number };
-    return { data: { op: r.op, operands: r.operands, decimals: r.decimals, result: r.result } };
+    // A percent change is a percentage: its text form carries the % so the reply may state it as one
+    // (the grounding check keeps the percent flag, review S3).
+    const data: Record<string, unknown> = { op: r.op, operands: r.operands, decimals: r.decimals, result: r.result };
+    if (r.op === 'percent_change') data.result_percent = `${r.result}%`;
+    return { data };
   },
 };

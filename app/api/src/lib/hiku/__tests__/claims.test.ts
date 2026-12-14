@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { checkClaims, findLiveClaims, replaceClaims } from '../guards/claims.js';
+import { checkClaims, claimKindOf, findLiveClaims, HIKU_CLAIM_KINDS, replaceClaims, type HikuClaimKind } from '../guards/claims.js';
 
 const LINE = "I haven't done that yet: it needs your confirmation.";
 
@@ -62,9 +62,20 @@ describe('claims: negative cases (not a claim)', () => {
 });
 
 describe('claims: the check and the replacement', () => {
-  it('a result that says executed in this turn allows the claim', () => {
-    expect(checkClaims("Done, it's live.", { executedThisTurn: true })).toEqual({ ok: true, claims: [] });
-    expect(checkClaims("Done, it's live.", { executedThisTurn: false }).ok).toBe(false);
+  it('only the kinds a verified execution unlocked are allowed (review S1)', () => {
+    expect(checkClaims("Done, it's live.", { unlocked: new Set(['live']) })).toEqual({ ok: true, claims: [] });
+    expect(checkClaims("Done, it's live.", { unlocked: new Set() }).ok).toBe(false);
+    // A verified 'live' execution does not unlock a claim about pausing.
+    expect(checkClaims('I paused all calls.', { unlocked: new Set(['live']) }).claims.map((c) => c.kind)).toEqual(['pause']);
+  });
+
+  it('kinds come from the words', () => {
+    expect(claimKindOf('I paused the calls')).toBe('pause');
+    expect(claimKindOf('Dialling has resumed')).toBe('resume');
+    expect(claimKindOf('the dialler is running again')).toBe('resume');
+    expect(claimKindOf("I've started the call")).toBe('call');
+    expect(claimKindOf("it's live")).toBe('live');
+    expect(claimKindOf('I turned it off')).toBe('pause');
   });
 
   it('replaces only the claiming sentences; consecutive replacements collapse', () => {
@@ -88,5 +99,48 @@ describe('claims: the check and the replacement', () => {
     const started = Date.now();
     findLiveClaims(text);
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe('claims: stateful mode, a live card in the chat and no verified execution (review S2)', () => {
+  const ALL = new Set<HikuClaimKind>(HIKU_CLAIM_KINDS);
+  it.each([
+    'Done! It\'s live.',
+    'It\'s live!',
+    'I went ahead and paused dialling.',
+    'Paused the dialler.',
+    'Calls have started.',
+    'Dialling has resumed.',
+    'The dialler is running again.',
+    'Your test call is on its way.',
+    'We\'re dialling candidates now.',
+    'This is going live.',
+    'It\'s up.',
+    'Calls are going out.',
+    'Hiku has paused the calls.',
+    'I put the job live.',
+    'Ringing you now.',
+  ])('caught: %s', (text) => {
+    const claims = findLiveClaims(text, { stateful: ALL });
+    expect(claims.length, text).toBeGreaterThan(0);
+    expect(checkClaims(text, { unlocked: new Set(), stateful: ALL }).ok).toBe(false);
+  });
+
+  it('first-person and agent forms are caught even without a card', () => {
+    for (const text of ['I went ahead and paused dialling.', 'Hiku has paused the calls.', 'I put the job live.']) {
+      expect(findLiveClaims(text), text).toHaveLength(1);
+    }
+  });
+
+  it('without a card, read answers stay unflagged; some sentences are never claims', () => {
+    for (const text of ['The job is live.', 'It\'s live!', 'Calls are going out.', 'Christy calls between 09:00 and 21:00.']) {
+      expect(findLiveClaims(text), text).toEqual([]);
+    }
+    expect(findLiveClaims('Christy calls between 09:00 and 21:00.', { stateful: ALL })).toEqual([]);
+  });
+
+  it('stateful patterns apply only to the kinds of the tool with the card', () => {
+    expect(findLiveClaims('Paused the dialler.', { stateful: new Set(['live']) })).toEqual([]);
+    expect(findLiveClaims('It\'s live!', { stateful: new Set(['live']) })).toHaveLength(1);
   });
 });
