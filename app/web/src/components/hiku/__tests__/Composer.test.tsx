@@ -74,9 +74,10 @@ describe('Composer', () => {
 
   it('attach a JD is shown but off; the kind chips toggle; the footer is exact', async () => {
     const { container } = render(<Harness onSend={vi.fn()} />);
+    // No chat yet (no `attach`): off, and it says why.
     const attach = screen.getByRole('button', { name: /\+ Attach a JD/ });
-    expect(attach).toBeDisabled();
-    expect(attach).toHaveAttribute('title', 'Coming soon');
+    expect(attach).toHaveAttribute('aria-disabled', 'true');
+    expect(attach).toHaveAccessibleDescription('Send your first message, then attach the job description.');
     const christy = screen.getByRole('button', { name: 'Christy · TA screening' });
     expect(christy).toHaveAttribute('aria-pressed', 'false');
     await userEvent.click(christy);

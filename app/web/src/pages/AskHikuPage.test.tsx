@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AskHikuPage } from './AskHikuPage';
 import { ApiError } from '../lib/api-client';
 import { createAppQueryClient } from '../lib/query/client';
-import { HIKU_COPY } from '../lib/hiku/copy';
+import { HIKU_COPY, HIKU_UPLOAD_TEXT } from '../lib/hiku/copy';
 import type {
   HikuConversationDetailResponse,
   HikuConversationSummary,
@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   hikuHealth: vi.fn(),
   hikuConfirmAction: vi.fn(),
   hikuArchiveConversation: vi.fn(),
+  hikuUploadAttachment: vi.fn(),
   hikuDeclineAction: vi.fn(),
   hikuReportCsv: vi.fn(),
   getCandidate: vi.fn(),
@@ -457,5 +458,163 @@ describe('AskHikuPage: limits and switches (design 3.3, 3.6, 8.3)', () => {
     );
     renderPage(`/ask-hiku/${CID}`);
     expect(await screen.findByText(HIKU_COPY.unknownCard)).toBeInTheDocument();
+  });
+});
+
+describe('AskHikuPage: job description upload and setup details (setup slice)', () => {
+  const file = (name: string, size: number, type: string) => {
+    const f = new File(['x'], name, { type });
+    Object.defineProperty(f, 'size', { value: size });
+    return f;
+  };
+  const pick = async (f: File) => {
+    const input = document.querySelector<HTMLInputElement>('input[data-hiku-attach-input]');
+    if (!input) throw new Error('no file input');
+    await userEvent.upload(input, f, { applyAccept: false });
+  };
+  const attachmentMessage = (seq: number, name = 'jd.pdf') =>
+    message(seq, {
+      author: 'system',
+      kind: 'notice',
+      body: "Job description uploaded: PDF file, 1200 characters (attachment a-1). Upload job descriptions only: don't add candidate files here.",
+      card: { type: 'attachment', attachment_id: `a-${seq}`, filename: name, chars: 1200, truncated: false },
+    });
+
+  it('the button opens the picker; a wrong type and a file over 10 MB are refused before any request', async () => {
+    renderPage(`/ask-hiku/${CID}`);
+    const button = await screen.findByRole('button', { name: /\+ Attach a JD/ });
+    expect(button).not.toHaveAttribute('aria-disabled');
+    await pick(file('cv.png', 100, 'image/png'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_UPLOAD_TEXT.unsupported);
+    await pick(file('big.pdf', 10 * 1024 * 1024 + 1, 'application/pdf'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_UPLOAD_TEXT.tooLarge);
+    expect(api.hikuUploadAttachment).not.toHaveBeenCalled();
+  });
+
+  const CODES: Array<[string, ApiError, string]> = [
+    ['archived', new ApiError('x', 409, 'conversation_archived'), HIKU_UPLOAD_TEXT.archived],
+    ['limit', new ApiError('x', 409, 'attachment_limit'), HIKU_UPLOAD_TEXT.tooMany],
+    ['too large', new ApiError('x', 413, 'file_too_large'), HIKU_UPLOAD_TEXT.tooLarge],
+    ['invalid', new ApiError('x', 400, 'invalid_request'), HIKU_UPLOAD_TEXT.unsupported],
+    ['unsupported', new ApiError('x', 422, 'unsupported_file'), HIKU_UPLOAD_TEXT.unsupported],
+    ['infected', Object.assign(new ApiError('x', 422, 'not_clean'), { reason: 'infected' }), HIKU_UPLOAD_TEXT.infected],
+    ['not scanned', Object.assign(new ApiError('x', 422, 'not_clean'), { reason: 'scanner_timeout' }), HIKU_UPLOAD_TEXT.notScanned],
+    ['unreadable', new ApiError('x', 422, 'unreadable_file'), HIKU_UPLOAD_TEXT.unreadable],
+    ['rate limited', new ApiError('Too many requests. Please try again later.', 429), HIKU_UPLOAD_TEXT.rateLimited],
+    ['not found', new ApiError('x', 404, 'not_found'), HIKU_UPLOAD_TEXT.failed],
+    ['no answer', new ApiError('Could not reach the server.', 0), HIKU_UPLOAD_TEXT.failed],
+  ];
+  for (const [name, error, sentence] of CODES) {
+    it(`server refusal (${name}): its fixed sentence in an alert above the composer`, async () => {
+      api.hikuUploadAttachment.mockRejectedValue(error);
+      renderPage(`/ask-hiku/${CID}`);
+      await screen.findByRole('button', { name: /\+ Attach a JD/ });
+      await pick(file('jd.pdf', 2_000, 'application/pdf'));
+      expect(await screen.findByRole('alert')).toHaveTextContent(sentence);
+      expect(api.hikuUploadAttachment).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('uploading: a busy line and Cancel; success reads the chat, its progress and the list again', async () => {
+    let finish: (v: unknown) => void = () => {};
+    api.hikuUploadAttachment.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('button', { name: /\+ Attach a JD/ });
+    await pick(file('Senior Backend JD.pdf', 2_000, 'application/pdf'));
+    expect(await screen.findByText('Uploading Senior Backend JD.pdf…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel upload' })).toBeInTheDocument();
+    const [, sent, signal] = api.hikuUploadAttachment.mock.calls[0];
+    expect(sent).toBeInstanceOf(File);
+    expect(signal).toBeInstanceOf(AbortSignal);
+    await act(async () => finish({ attachment: { id: 'a1', filename: 'Senior Backend JD.pdf', chars: 1200, truncated: false } }));
+    await waitFor(() => expect(api.hikuGetConversation).toHaveBeenCalledTimes(2));
+    expect(api.hikuProgress).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /\+ Attach a JD/ })).toBeInTheDocument();
+  });
+
+  it('Cancel aborts the upload and says nothing went wrong', async () => {
+    api.hikuUploadAttachment.mockImplementation(
+      (_id: string, _f: File, signal: AbortSignal) => new Promise((_r, reject) => signal.addEventListener('abort', () => reject(new ApiError('aborted', 0)))),
+    );
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('button', { name: /\+ Attach a JD/ });
+    await pick(file('jd.txt', 200, 'text/plain'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel upload' }));
+    expect(await screen.findByRole('button', { name: /\+ Attach a JD/ })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('off at 3 files (counted from the loaded chat), in an archived chat, and while a reply runs', async () => {
+    api.hikuGetConversation.mockResolvedValueOnce(detail({ messages: [attachmentMessage(1), attachmentMessage(2), attachmentMessage(3)], last_seq: 3 }));
+    const first = renderPage(`/ask-hiku/${CID}`);
+    await screen.findByText('jd.pdf', undefined, { timeout: 3000 }).catch(() => undefined);
+    const atCap = await screen.findByRole('button', { name: /\+ Attach a JD/ });
+    await waitFor(() => expect(atCap).toHaveAttribute('aria-disabled', 'true'));
+    expect(atCap).toHaveAccessibleDescription(HIKU_UPLOAD_TEXT.tooMany);
+    await userEvent.click(atCap);
+    expect(api.hikuUploadAttachment).not.toHaveBeenCalled();
+    first.unmount();
+
+    api.hikuGetConversation.mockResolvedValueOnce(detail({ conversation: summary({ status: 'archived' }) }));
+    const second = renderPage(`/ask-hiku/${CID}`);
+    const archived = await screen.findByRole('button', { name: /\+ Attach a JD/ });
+    await waitFor(() => expect(archived).toHaveAccessibleDescription(HIKU_UPLOAD_TEXT.archived));
+    second.unmount();
+
+    api.hikuGetConversation.mockResolvedValueOnce(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/ask-hiku/${CID}`);
+    const running = await screen.findByRole('button', { name: /\+ Attach a JD/ });
+    await waitFor(() => expect(running).toHaveAccessibleDescription(HIKU_UPLOAD_TEXT.waitForReply));
+  });
+
+  it('the attachment notice: a hostile name and a 120-character name are text; size and the cut line from the card', async () => {
+    const hostile = '<img src=x onerror=alert(1)>.pdf';
+    const long = `${'a'.repeat(116)}.pdf`;
+    api.hikuGetConversation.mockResolvedValue(
+      detail({
+        messages: [
+          attachmentMessage(1, hostile),
+          message(2, {
+            author: 'system', kind: 'notice', body: 'Job description uploaded: text file, 100000 characters (attachment a-2). Only the first 100,000 characters were kept.',
+            card: { type: 'attachment', attachment_id: 'a-2', filename: long, chars: 100000, truncated: true },
+          }),
+        ],
+        last_seq: 2,
+      }),
+    );
+    const { container } = renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText(hostile)).toBeInTheDocument();
+    expect(container.querySelector('img')).toBeNull();
+    const longName = screen.getByText(long);
+    expect(longName).toHaveAttribute('title', long);
+    expect(screen.getByText('1,200 characters')).toBeInTheDocument();
+    expect(screen.getByText('100,000 characters · first 100,000 characters kept')).toBeInTheDocument();
+    expect(screen.getAllByText(/Job description uploaded:/)).toHaveLength(2);
+  });
+
+  it('the rail shows each step line and Open in Agents when the server sends them; the list uses the status line', async () => {
+    api.hikuProgress.mockResolvedValue({
+      ...progress,
+      progress_detail: { role_and_jd: 'Senior Backend Engineer', questions: '7 saved', scorecard: 'Default scorecard', test_call: null, go_live: null },
+      role_id: 'role-9',
+    });
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary({ status_line: 'Agent saved · scorecard set' })] });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Setup progress' }));
+    const nav = await screen.findByRole('navigation', { name: 'Setup progress' });
+    expect(within(nav).getByText('7 saved')).toBeInTheDocument();
+    expect(within(nav).getByText('Default scorecard')).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Open in Agents' })).toHaveAttribute('href', '/roles');
+    expect(screen.getByText('Agent saved · scorecard set')).toBeInTheDocument();
+  });
+
+  it('without the new fields: no step lines, no Open in Agents in the rail, the kind as the list line', async () => {
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Setup progress' }));
+    const nav = await screen.findByRole('navigation', { name: 'Setup progress' });
+    expect(within(nav).queryByText('7 saved')).toBeNull();
+    expect(within(nav).queryByRole('link', { name: 'Open in Agents' })).toBeNull();
+    expect(screen.getByText('Christy', { exact: true })).toBeInTheDocument();
   });
 });
