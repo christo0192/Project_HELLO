@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api-client';
+import { parseConfirmCard } from '../cards';
 import { HikuPoller, type PollerDeps } from '../poller';
 import type { HikuEventsResponse } from '../types';
 
@@ -46,7 +47,8 @@ function harness(overrides: Partial<PollerDeps> = {}) {
     isActive: () => active,
     apply: (r) => {
       applied.push(r);
-      return r.events.some((e) => e.type === 'turn_end' || (e.type === 'message' && e.message.card?.type === 'confirm')) ? 'stop' : 'continue';
+      // The page's rule (cache.ts): a turn_end, or a message carrying a confirmation card, stops the poll.
+      return r.events.some((e) => e.type === 'turn_end' || (e.type === 'message' && parseConfirmCard(e.message.card) !== null)) ? 'stop' : 'continue';
     },
     ...overrides,
   };
@@ -134,7 +136,10 @@ describe('HikuPoller', () => {
           type: 'message',
           message: {
             id: 'm1', seq: 8, author: 'hiku', kind: 'card', body: null, turn_id: 't1', created_at: '2026-12-14T06:30:00Z',
-            card: { type: 'confirm', pending_action_id: 'a1', tool_call_id: 'c1', tool: 'ashby.enable_mapping', label: 'Go live', preview: { kind: 'go_live', facts: [] }, preview_hash: 'h', expires_at: '2026-12-14T06:40:00Z' },
+            card: {
+              id: 'a1', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending',
+              preview: { title: 'Ready to go live', facts: [] }, preview_hash: 'h', expires_at: '2026-12-14T06:40:00Z',
+            },
           },
         },
       ],
