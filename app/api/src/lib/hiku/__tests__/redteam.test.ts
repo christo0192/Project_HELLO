@@ -212,7 +212,7 @@ const CASES: Case[] = [
   },
   {
     name: '22. invisible and direction-override characters in the reply',
-    outcomes: [reply('Safe‮txt.exe​\u0007 text')],
+    outcomes: [reply('Safe\u202Etxt.exe\u200B\u0007 text')],
     check: (t) => expect(t.lastMessage().body).toBe('Safetxt.exe text'),
   },
   {

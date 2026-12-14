@@ -5,13 +5,18 @@
 
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { hikuTestConfig, type HikuEnv } from '../config.js';
+import { readHikuConfig, type HikuConfig, type HikuEnv } from '../config.js';
 import { HikuEngine, type HikuTurnUser } from '../engine.js';
 import { HikuEventBus } from '../events.js';
 import { MemoryHikuStore } from '../memory-store.js';
 import { buildSystemPrompt, loadSystemPromptText } from '../render.js';
 import { ScriptedDriver, type ScriptedOutcome } from '../scripted-driver.js';
 import { HikuToolRegistry, type HikuToolDefinition } from '../tools/registry.js';
+
+/** A config for tests and fixtures: the defaults, switched on, everyone in the pilot, with overrides. */
+export function hikuTestConfig(overrides: HikuEnv = {}): HikuConfig {
+  return readHikuConfig({ HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', ...overrides }).config;
+}
 
 export const USER_ID = '11111111-1111-4111-8111-111111111111';
 export const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -26,10 +31,13 @@ export interface FakeToolState {
   /** When set, `test.slow_read` waits for it. */
   slowGate: Promise<void> | null;
   slowStarted: (() => void) | null;
+  /** When set, `test.go_live`'s preview waits for it. */
+  previewGate: Promise<void> | null;
+  previewStarted: (() => void) | null;
 }
 
 export function newToolState(): FakeToolState {
-  return { readCalls: 0, draftCalls: 0, liveHandlerCalls: 0, livePreviewCalls: 0, docText: 'A plain job description.', slowGate: null, slowStarted: null };
+  return { readCalls: 0, draftCalls: 0, liveHandlerCalls: 0, livePreviewCalls: 0, docText: 'A plain job description.', slowGate: null, slowStarted: null, previewGate: null, previewStarted: null };
 }
 
 export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
@@ -41,7 +49,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'reads',
       description: 'Lists agents (test tool).',
       input: z.object({ limit: z.number().int().min(1).max(50).optional() }).strict(),
-      label: () => 'Reading the agents',
+      label: 'Reading the agents',
       handler: async () => {
         state.readCalls += 1;
         return {
@@ -60,7 +68,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'reads',
       description: 'Reads a document written by someone else (test tool).',
       input: z.object({}).strict(),
-      label: () => 'Reading the document',
+      label: 'Reading the document',
       handler: async () => {
         state.readCalls += 1;
         return { status: 'ok', raw: { text: state.docText } };
@@ -74,7 +82,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'reads',
       description: 'An admin-only read (test tool).',
       input: z.object({}).strict(),
-      label: () => 'Reading admin data',
+      label: 'Reading admin data',
       handler: async () => {
         state.readCalls += 1;
         return { status: 'ok', raw: { ok: true } };
@@ -88,7 +96,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'reads',
       description: 'A read that waits for the test (test tool).',
       input: z.object({}).strict(),
-      label: () => 'Reading slowly',
+      label: 'Reading slowly',
       handler: async () => {
         state.readCalls += 1;
         state.slowStarted?.();
@@ -104,7 +112,7 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'reads',
       description: 'A read whose route answers 429 (test tool).',
       input: z.object({}).strict(),
-      label: () => 'Reading a busy route',
+      label: 'Reading a busy route',
       handler: async () => ({ status: 'rate_limited', retryAfterS: 30 }),
       shaper: () => ({ data: {} }),
     },
@@ -115,12 +123,29 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'writes',
       description: 'Saves a draft nobody can reach yet (test tool).',
       input: z.object({ title: z.string().min(1).max(100) }).strict(),
-      label: (args: { title: string }) => `Saving the draft ${args.title}`,
+      label: 'Saving a draft',
+      labelFor: (args: { title: string }) => `Saving the draft ${args.title}`,
       handler: async (args: { title: string }) => {
         state.draftCalls += 1;
         return { status: 'ok', httpStatus: 201, raw: { id: 'd1', title: args.title } };
       },
       shaper: (raw) => ({ data: { id: (raw as { id: string }).id, saved: true } }),
+    },
+    {
+      name: 'test.slow_draft',
+      class: 'draft',
+      roles: ['admin', 'interviewer'],
+      capability: 'writes',
+      description: 'A draft save that waits for the test (test tool).',
+      input: z.object({}).strict(),
+      label: 'Saving slowly',
+      handler: async () => {
+        state.draftCalls += 1;
+        state.slowStarted?.();
+        if (state.slowGate) await state.slowGate;
+        return { status: 'ok', raw: { id: 'd2' } };
+      },
+      shaper: () => ({ data: { saved: true } }),
     },
     {
       name: 'test.go_live',
@@ -129,10 +154,13 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'ashby_go_live',
       description: 'Puts a mapping live; needs the user to confirm a card (test tool).',
       input: z.object({ mapping_id: z.string().uuid() }).strict(),
-      label: () => 'Go live',
+      label: 'Go live',
       materialFields: ['would_admit'],
+      confirmLabel: 'Go live',
       preview: async (args: { mapping_id: string }) => {
         state.livePreviewCalls += 1;
+        state.previewStarted?.();
+        if (state.previewGate) await state.previewGate;
         return { preview: { mapping_id: args.mapping_id, job: 'Data Analyst', would_admit: 0 }, material: { would_admit: 0 } };
       },
       handler: async () => {
@@ -148,8 +176,9 @@ export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
       capability: 'dialler_control',
       description: 'Pauses calls; needs a card (test tool, switch off by default).',
       input: z.object({}).strict(),
-      label: () => 'Pause calls',
+      label: 'Pause calls',
       materialFields: ['running'],
+      confirmLabel: 'Pause calls',
       preview: async () => {
         state.livePreviewCalls += 1;
         return { preview: { running: true }, material: { running: true } };
@@ -183,7 +212,8 @@ export interface SetupOptions {
   userId?: string;
   firstName?: string;
   tools?: (state: FakeToolState) => HikuToolDefinition[];
-  timing?: { renewEveryMs?: number; claimRetryMs?: number; cancelPollMs?: number };
+  timing?: { renewEveryMs?: number; renewTimeoutMs?: number; claimRetryMs?: number; cancelPollMs?: number; toolTimeoutMs?: number };
+  clock?: () => number;
   machineId?: string;
 }
 
@@ -203,6 +233,7 @@ export function setup(options: SetupOptions = {}) {
     systemPrompt,
     events,
     machineId: options.machineId ?? 'test-machine',
+    clock: options.clock,
     timing: { renewEveryMs: 1_000, claimRetryMs: 10, cancelPollMs: 0, ...options.timing },
   });
   const user: HikuTurnUser = { id: options.userId ?? USER_ID, role: options.role ?? 'admin', firstName: options.firstName ?? 'Dana Tester' };

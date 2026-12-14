@@ -251,6 +251,32 @@ describe('createSupabaseHikuStore against 0195', () => {
     expect(await store.insertPendingAction({ conversationId: 'c', toolCallId: 'tc', userId: 'u', tool: 'x.y', args: {}, argsHash: 'a'.repeat(64), preview: {}, previewHash: 'b'.repeat(64), expiresAt: NOW })).toEqual({ ok: false, reason: 'pending_exists' });
   });
 
+  it('the sweep updates many turns in batches of at most 100 ids (scale guard)', async () => {
+    const { client, ops } = fakeClient();
+    const store = createSupabaseHikuStore(client, () => new Date(NOW));
+    const ids = Array.from({ length: 250 }, (_, i) => `turn-${i}`);
+    await store.markExecutingToolCallsUnknown(ids, NOW);
+    const batches = ops.filter((o) => o.table === 'hiku_tool_calls' && o.kind === 'update' && o.filters.some((f) => f.op === 'in'));
+    expect(batches.map((b) => (b.filters.find((f) => f.op === 'in')?.value as string[]).length)).toEqual([100, 100, 50]);
+    expect(batches.flatMap((b) => b.filters.find((f) => f.op === 'in')?.value as string[])).toEqual(ids);
+  });
+
+  it('a step is a plain insert and a duplicate is an explicit error (review F2)', async () => {
+    const { client, ops } = fakeClient({ insertError: { hiku_turn_steps: { code: '23505', message: 'duplicate' } } });
+    const store = createSupabaseHikuStore(client, () => new Date(NOW));
+    await expect(store.insertStep({ turnId: 't', step: 1, userId: 'u', kind: 'model', isError: false, errorCode: null, modelReported: null, costEstimateUsd: 0.1, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, durationMs: null, safetyStops: 0, allowanceUtilization: null, allowanceType: null, allowanceResetsAt: null, usingOverage: null, overageStatus: null }))
+      .rejects.toThrow(new HikuStoreError('hiku_store_step_duplicate'));
+    expect(ops.some((o) => o.table === 'hiku_turn_steps' && o.kind === 'upsert')).toBe(false);
+  });
+
+  it('a tool call is finished only while it is executing (review MUST 1)', async () => {
+    const { client, ops } = fakeClient();
+    const store = createSupabaseHikuStore(client, () => new Date(NOW));
+    expect(await store.finishToolCall({ id: 'tc', state: 'ok' })).toBe(true);
+    const finish = ops.find((o) => o.table === 'hiku_tool_calls' && o.kind === 'update');
+    expect(finish?.filters).toContainEqual({ op: 'eq', column: 'state', value: 'executing' });
+  });
+
   it('errors are sanitised: stable codes, never the database message', async () => {
     const secretish = 'relation "screening_v2.hiku_messages" row (body)=(private words)';
     const archived = createSupabaseHikuStore(fakeClient({ rpcError: { code: '55000', message: secretish } }).client);

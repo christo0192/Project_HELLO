@@ -14,7 +14,8 @@ describe('readHikuConfig', () => {
     expect(config.effort).toBe('medium');
     expect(config.brain.ready).toBe(false);
     expect(config.limits).toMatchObject({ stepsPerTurn: 6, toolCallsPerStep: 3, toolCallsPerTurn: 6, liveProposalsPerTurn: 2, loopbackPerTurn: 12, turnWallClockMs: 120_000 });
-    expect(config.budgets).toEqual({ userDailySteps: 100, userDailyUsd: 5, globalDailySteps: 300, globalDailyUsd: 15 });
+    expect(config.budgets).toEqual({ userDailySteps: 100, userDailyUsd: 5, globalDailySteps: 300, globalDailyUsd: 15, stepMaxUsd: 0.5 });
+    expect(config.toolTimeoutMs).toBe(20_000);
     expect(config.concurrency).toMatchObject({ globalRunning: 2, userRunning: 1, userQueued: 1, queueMax: 10 });
     expect(config.lease).toEqual({ seconds: 90, renewEveryMs: 20_000, claimRetryMs: 1_000 });
     expect(config.allowanceStopAt).toBe(0.95);

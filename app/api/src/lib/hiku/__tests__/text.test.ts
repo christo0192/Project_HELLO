@@ -30,7 +30,7 @@ describe('normalizeModelText (design 5.3, server half)', () => {
   });
 
   it('removes control, zero-width and direction-override characters; CRLF to LF; tabs to spaces', () => {
-    expect(normalizeModelText('a\u0000b\u0007c​d‮e﻿f\r\ng\th')).toBe('abcdef\ng h');
+    expect(normalizeModelText('a\u0000b\u0007c\u200Bd\u202Ee\uFEFFf\r\ng\th')).toBe('abcdef\ng h');
   });
 
   it('collapses blank-line runs and trims', () => {

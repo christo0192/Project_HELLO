@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { allowanceStops, checkAdmission, displayUtilization } from '../budget.js';
-import { hikuTestConfig } from '../config.js';
 import { HIKU_TEXT } from '../messages.js';
 import { DEFAULT_RUNTIME_STATE, type HikuBudgetUsage, type HikuRuntimeState } from '../store.js';
-import { USER_ID } from './helpers.js';
+import { hikuTestConfig, USER_ID } from './helpers.js';
 
 const NOW = Date.parse('2026-12-14T08:00:00Z');
 const usage = (over: Partial<HikuBudgetUsage> = {}): HikuBudgetUsage => ({

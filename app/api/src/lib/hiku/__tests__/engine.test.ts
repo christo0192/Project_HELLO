@@ -229,26 +229,27 @@ describe('engine: refused tool calls', () => {
 });
 
 describe('engine: driver failures (design 3.3)', () => {
-  const table: Array<[HikuDriverCode, string, string | null]> = [
-    ['login_expired', HIKU_TEXT.loginExpired, 'expired'],
-    ['model_unavailable', HIKU_TEXT.modelUnavailable, 'model_unavailable'],
-    ['model_mismatch', HIKU_TEXT.modelUnavailable, null],
-    ['usage_limit', HIKU_TEXT.usageLimit, 'limited'],
-    ['overloaded', HIKU_TEXT.overloaded, null],
-    ['busy', HIKU_TEXT.overloaded, null],
-    ['step_budget', HIKU_TEXT.stepBudget, null],
-    ['isolation_breach', HIKU_TEXT.isolationBreach, null],
-    ['timeout', HIKU_TEXT.wentWrong, null],
-    ['spawn_failed', HIKU_TEXT.wentWrong, null],
-    ['bad_output', HIKU_TEXT.wentWrong, null],
-    ['unsafe_input', HIKU_TEXT.wentWrong, null],
+  // R32: the cost a failed step is recorded at (0.5 = the step cap; 0 = the model never ran).
+  const table: Array<[HikuDriverCode, string, string | null, number]> = [
+    ['login_expired', HIKU_TEXT.loginExpired, 'expired', 0],
+    ['model_unavailable', HIKU_TEXT.modelUnavailable, 'model_unavailable', 0],
+    ['model_mismatch', HIKU_TEXT.modelUnavailable, null, 0.5],
+    ['usage_limit', HIKU_TEXT.usageLimit, 'limited', 0],
+    ['overloaded', HIKU_TEXT.overloaded, null, 0.5],
+    ['busy', HIKU_TEXT.overloaded, null, 0],
+    ['step_budget', HIKU_TEXT.stepBudget, null, 0.5],
+    ['isolation_breach', HIKU_TEXT.isolationBreach, null, 0.5],
+    ['timeout', HIKU_TEXT.wentWrong, null, 0.5],
+    ['spawn_failed', HIKU_TEXT.wentWrong, null, 0],
+    ['bad_output', HIKU_TEXT.wentWrong, null, 0.5],
+    ['unsafe_input', HIKU_TEXT.wentWrong, null, 0],
   ];
-  it.each(table)('%s', async (code, text, loginState) => {
+  it.each(table)('%s', async (code, text, loginState, cost) => {
     const t = setup({ outcomes: [scriptedFailure(code)] });
     const outcome = await t.send('hi');
     expect(outcome).toMatchObject({ state: 'failed', errorCode: code, steps: 1 });
     expect(t.lastMessage()).toMatchObject({ author: 'hiku', kind: 'error', body: text });
-    expect(t.store.steps[0]).toMatchObject({ isError: true, errorCode: code, costEstimateUsd: 0 });
+    expect(t.store.steps[0]).toMatchObject({ isError: true, errorCode: code, costEstimateUsd: cost });
     if (loginState) expect(t.store.runtime.loginState).toBe(loginState);
     expect(t.store.runtime.halted).toBe(code === 'isolation_breach');
   });

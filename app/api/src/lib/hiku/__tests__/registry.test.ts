@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { canonicalHash, canonicalJson } from '../canonical.js';
-import { hikuTestConfig } from '../config.js';
 import { MemoryHikuStore } from '../memory-store.js';
 import {
   executeToolCall,
@@ -10,7 +9,7 @@ import {
   type HikuToolAccess,
   type HikuToolDefinition,
 } from '../tools/registry.js';
-import { fakeTools, MAPPING_ID, newToolState, USER_ID } from './helpers.js';
+import { fakeTools, hikuTestConfig, MAPPING_ID, newToolState, USER_ID } from './helpers.js';
 
 const AT = String.fromCharCode(64);
 const allOn = hikuTestConfig({ HIKU_WRITES_ENABLED: 'true', HIKU_ASHBY_GO_LIVE_ENABLED: 'true' }).capabilities;
