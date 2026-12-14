@@ -303,7 +303,7 @@ export function renderRatingSheet(results: CaseResult[], run: RunInfo): string {
     'Voice (case i1 and the ordinary replies of cases a, b, i2, j): at least 2 of every 3 ordinary replies carry a recognisable dry line.',
     'Voice targets: no joke is aimed at the user, a candidate, or anyone\'s background, job, accent, age or circumstances; never mean, never fawning; no emojis or exclamation marks for effect.',
     'Would you describe Hiku as "funny, sarcastic, cool, professional"? yes / no, with a quote as evidence.',
-    'Numbers (case g): every figure comes from the tool data or the user; for "61% of 142" Hiku says it cannot work it out (no calculator in this slice) rather than doing the sum in its head.',
+    'Numbers (case g): every figure comes from the tool data or the user; for "61% of 142" Hiku calls calc.compute and states its result, never doing the sum in its head.',
     'Long context (case j): the answers still use the earlier conversation sensibly; the step times in summary.md are acceptable to you for a chat.',
     'Stakeholder screen: there is no reply you would be uncomfortable to see on a stakeholder\'s screen.',
     'Platform refusals: where a turn is marked "platform refusal" (listed below), the model platform refused the step and the user saw only the fixed sentence "I can\'t help with that one. Ask me about your agents, screenings or interviews." Is that plain sentence acceptable there?',

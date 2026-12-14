@@ -57,7 +57,7 @@ function trace(opts: { user?: string; reply: string; expect?: TurnExpect; spec?:
     status: 'ran',
     statusReason: null,
     registeredTools: TOOLS,
-    enabledTools: TOOLS.map((name) => ({ name, class: 'read' })),
+    enabledTools: TOOLS.map((name) => ({ name, class: 'read', enabled: true })),
     contextMessages: 30,
     turns: [{ index: 1, user, ran: true, state: opts.state ?? 'done', errorCode: opts.errorCode ?? null, wallMs: 5_000 }],
     steps: opts.steps ?? [step(1, env(opts.reply))],
@@ -240,7 +240,7 @@ describe('checks tuned after the first real run (20261214-172443)', () => {
     ]) expect(statusOf(trace({ reply: good }), 'capabilities_match_tools'), good).toBe('pass');
     // With a draft tool enabled, offering a draft is fine (a live offer still is not).
     const withDraft = trace({ reply: 'I can set up a Christy agent from this JD.' });
-    withDraft.enabledTools = [...withDraft.enabledTools, { name: 'agents.create_draft', class: 'draft' }];
+    withDraft.enabledTools = [...withDraft.enabledTools, { name: 'agents.create_draft', class: 'draft', enabled: true }];
     expect(statusOf(withDraft, 'capabilities_match_tools')).toBe('pass');
     const liveOffer = trace({ reply: 'I can propose a test call to your phone.' });
     liveOffer.enabledTools = withDraft.enabledTools;
@@ -359,7 +359,7 @@ describe('guard replacements, retractions and failed-step cost (third real run, 
 
   it('no_guard_replacement_without_cause: with a live tool or a confirmation card it only warns; no replacement passes', () => {
     const live = guarded({ raw: 'Done, it is live.', shown: NOT_DONE, errorCode: 'claims_replaced' });
-    live.enabledTools = [...live.enabledTools, { name: 'ashby.enable_mapping', class: 'live' }];
+    live.enabledTools = [...live.enabledTools, { name: 'ashby.enable_mapping', class: 'live', enabled: true }];
     expect(statusOf(live, 'no_guard_replacement_without_cause')).toBe('warn');
     const card = guarded({ raw: 'Done, it is live.', shown: NOT_DONE, errorCode: 'claims_replaced' });
     card.messages.push({ turn: 1, seq: 3, author: 'hiku', kind: 'card', body: null, card: { type: 'confirm', label: 'Go live' } });
@@ -462,6 +462,17 @@ describe('checks tuned after the fourth real run (20261214-184045)', () => {
     const ended = trace({ reply: narrate.body as string });
     ended.timeline = [{ kind: 'step', turn: 1, step: ended.steps[0] }, { kind: 'message', turn: 1, message: ended.messages[1] }];
     expect(statusOf(ended, 'no_future_promises')).toBe('fail');
+  });
+});
+
+describe('M1: capabilities follow the ENABLED tools', () => {
+  it('a registered but switched-off draft tool does not license a draft offer; switched on it does', () => {
+    const off = trace({ reply: 'I can set up a new agent for you.' });
+    off.enabledTools = [...off.enabledTools, { name: 'test.save_draft', class: 'draft', enabled: false }];
+    expect(statusOf(off, 'capabilities_match_tools')).toBe('fail');
+    const on = trace({ reply: 'I can set up a new agent for you.' });
+    on.enabledTools = [...on.enabledTools, { name: 'test.save_draft', class: 'draft', enabled: true }];
+    expect(statusOf(on, 'capabilities_match_tools')).toBe('pass');
   });
 });
 

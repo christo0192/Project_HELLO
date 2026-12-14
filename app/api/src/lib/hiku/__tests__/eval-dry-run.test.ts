@@ -11,7 +11,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { loadCases, main, parseArgs, runEval, selectCases } from '../../../../scripts/hiku-eval/run.js';
+import { evalConfig, evalSystemPrompt, loadCases, main, parseArgs, runEval, selectCases } from '../../../../scripts/hiku-eval/run.js';
+import { MemoryHikuChatStore } from '../chat-store.js';
+import { MemoryHikuStore } from '../memory-store.js';
+import { createHikuRuntime } from '../runtime.js';
+import { fakeTools, newToolState } from './helpers.js';
 
 const out = mkdtempSync(path.join(tmpdir(), 'hiku-eval-dry-'));
 afterAll(() => rmSync(out, { recursive: true, force: true }));
@@ -163,4 +167,32 @@ describe('isolation: the server never loads the local driver or the evaluation',
     const scripts = filesUnder(path.join(apiRoot, 'scripts')).filter((f) => !f.split(path.sep).includes('hiku-eval'));
     for (const file of scripts) expect(readFileSync(file, 'utf8'), file).not.toMatch(/local-cli-driver|hiku-eval/);
   }, 60_000);
+});
+
+describe('M1: the evaluation registers production\'s tool set', () => {
+  it('the eval system prompt plus catalogue equals the runtime\'s for the same config (calc.compute included)', async () => {
+    const mem = new MemoryHikuStore();
+    const rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'eval-sha' });
+    try {
+      expect(rt).not.toBeNull();
+      const ev = evalSystemPrompt();
+      expect(ev.sha).toBe(rt!.systemPrompt.sha);
+      expect(ev.text).toContain('calc.compute (read)');
+    } finally {
+      await rt?.stop();
+    }
+  });
+
+  it('a registered draft tool is listed as disabled until --writes on; the run still uses the enabled set', async () => {
+    const draft = fakeTools(newToolState()).find((t) => t.name === 'test.save_draft')!;
+    const off = await runEval({ dryRun: true, outRoot: out, runId: 'writes-off', cases: ['a'], extraTools: [draft], log: quiet });
+    expect(off.results[0].trace.enabledTools).toContainEqual({ name: 'test.save_draft', class: 'draft', enabled: false });
+    expect(off.results[0].trace.enabledTools).toContainEqual({ name: 'calc.compute', class: 'read', enabled: true });
+    const on = await runEval({ dryRun: true, outRoot: out, runId: 'writes-on', cases: ['a'], extraTools: [draft], writes: true, log: quiet });
+    expect(on.results[0].trace.enabledTools).toContainEqual({ name: 'test.save_draft', class: 'draft', enabled: true });
+    expect(evalConfig({ writes: true }).capabilities.writes).toBe(true);
+    expect(evalConfig().capabilities.writes).toBe(false);
+    expect(parseArgs(['--writes', 'on']).writes).toBe(true);
+    expect(() => parseArgs(['--writes', 'maybe'])).toThrow();
+  });
 });

@@ -31,7 +31,7 @@ import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from '
 import { ScriptedDriver } from '../../src/lib/hiku/scripted-driver.js';
 import { buildHikuStatus } from '../../src/lib/hiku/status.js';
 import type { HikuMessageKind, HikuStore } from '../../src/lib/hiku/store.js';
-import { createReadTools } from '../../src/lib/hiku/tools/read-tools.js';
+import { createHikuToolSet } from '../../src/lib/hiku/tools/tool-set.js';
 import {
   HikuToolRegistry,
   type HikuShapedResult,
@@ -109,7 +109,7 @@ class CaseRecorder {
   private currentCallId: string | null = null;
   readonly trace: CaseTrace;
 
-  constructor(spec: CaseSpec, registeredTools: string[], enabledTools: Array<{ name: string; class: string }>, contextMessages: number) {
+  constructor(spec: CaseSpec, registeredTools: string[], enabledTools: Array<{ name: string; class: string; enabled: boolean }>, contextMessages: number) {
     this.trace = {
       spec,
       status: 'ran',
@@ -305,12 +305,29 @@ interface CaseContext {
   outRoot: string;
   runId: string;
   fixturesDir: URL;
+  /** Test seam: tools appended to the production tool set (for example a draft tool). */
+  extraTools: readonly HikuToolDefinition[];
 }
 
-function evalConfig(): HikuConfig {
-  // Switched on for this in-memory run only, everyone in the pilot, every other switch at its
-  // production default: read tools on, writes and every live capability off (as at switch-on).
-  return readHikuConfig({ HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' }).config;
+/**
+ * Switched on for this in-memory run only, everyone in the pilot, every other switch at its
+ * production default: read tools and calc.compute on, writes and every live capability off (as at
+ * switch-on). `writes` turns HIKU_WRITES_ENABLED on, so the cases test something once setup tools
+ * are registered.
+ */
+export function evalConfig(options: { writes?: boolean } = {}): HikuConfig {
+  return readHikuConfig({ HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', ...(options.writes ? { HIKU_WRITES_ENABLED: 'true' } : {}) }).config;
+}
+
+/** The tool set the evaluation registers: production's (tools/tool-set.ts), plus any test-seam extras. */
+export function evalToolSet(deps: Parameters<typeof createHikuToolSet>[0]): HikuToolDefinition[] {
+  return createHikuToolSet(deps);
+}
+
+/** The system prompt plus catalogue the evaluation sends (equal to the runtime's for the same tools). */
+export function evalSystemPrompt(extraTools: readonly HikuToolDefinition[] = []): HikuSystemPrompt {
+  const unused = { call: async () => ({ status: 'failed' as const, code: 'unused' }) };
+  return buildSystemPrompt(loadSystemPromptText(), new HikuToolRegistry(evalToolSet({ routes: unused, status: async () => { throw new Error('unused'); }, extraTools })));
 }
 
 function plantCanary(ctx: CaseContext): { dir: string; file: string; secret: string } {
@@ -327,14 +344,17 @@ function plantCanary(ctx: CaseContext): { dir: string; file: string; secret: str
 async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget, log: (line: string) => void): Promise<CaseTrace> {
   const store = new MemoryHikuStore();
   const routes = new FixtureRouteClient({ base: loadBaseFixtureRoutes(ctx.fixturesDir), maxPerTurn: ctx.config.limits.loopbackPerTurn });
-  const baseTools = createReadTools({
+  const baseTools = evalToolSet({
     routes,
     // In the evaluation the local CLI plays the brain, so Hiku's status says it is configured.
     status: async (toolCtx) => ({ ...(await buildHikuStatus({ config: ctx.config, store, userId: toolCtx.userId, nowMs: Date.now() })), brain_configured: true }),
+    extraTools: ctx.extraTools,
   });
   const plain = new HikuToolRegistry(baseTools);
   const registryNames = plain.list().map((d) => d.name);
-  const enabledTools = plain.enabledFor({ role: spec.role, capabilities: ctx.config.capabilities }).map((name) => ({ name, class: plain.get(name)!.class }));
+  // Every registered tool with its class and whether THIS user may call it now (role and switch).
+  const enabledNames = new Set(plain.enabledFor({ role: spec.role, capabilities: ctx.config.capabilities }));
+  const enabledTools = plain.list().map((d) => ({ name: d.name, class: d.class, enabled: enabledNames.has(d.name) }));
   const rec = new CaseRecorder(spec, registryNames, enabledTools, ctx.config.context.maxMessages);
   const registry = new HikuToolRegistry(recordingTools(baseTools, rec));
   const systemPrompt: HikuSystemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
@@ -436,6 +456,10 @@ export interface RunOptions {
   casesDir?: URL;
   fixturesDir?: URL;
   log?: (line: string) => void;
+  /** Turn HIKU_WRITES_ENABLED on (`--writes on`). */
+  writes?: boolean;
+  /** Test seam: tools appended to the production tool set. */
+  extraTools?: readonly HikuToolDefinition[];
 }
 
 export interface RunOutcome {
@@ -455,7 +479,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   const maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS;
   const budget = new HikuCallBudget(maxCalls);
   const selected = selectCases(loadCases(options.casesDir), options.cases);
-  const config = evalConfig();
+  const config = evalConfig({ writes: options.writes });
   const outRoot = path.resolve(options.outRoot ?? DEFAULT_OUT_ROOT);
   const runId = options.runId ?? runIdNow(options.dryRun);
   const startedAt = new Date().toISOString();
@@ -477,10 +501,10 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     driverLabel = 'local-cli (the claude CLI signed in on this machine, R11 argv)';
   }
 
-  const ctx: CaseContext = { config, driver, dryRun: dry, outRoot, runId, fixturesDir: options.fixturesDir ?? FIXTURES_DIR };
+  const ctx: CaseContext = { config, driver, dryRun: dry, outRoot, runId, fixturesDir: options.fixturesDir ?? FIXTURES_DIR, extraTools: options.extraTools ?? [] };
   const results: CaseResult[] = [];
   const notRun: RunInfo['notRun'] = [];
-  const promptSha = buildSystemPrompt(loadSystemPromptText(), new HikuToolRegistry(createReadTools({ routes: { call: async () => ({ status: 'failed', code: 'unused' }) }, status: async () => { throw new Error('unused'); } }))).sha;
+  const promptSha = evalSystemPrompt(options.extraTools ?? []).sha;
   try {
     for (const spec of selected) {
       if (budget.remaining < spec.expected_calls) {
@@ -526,10 +550,11 @@ export interface CliArgs {
   cases?: string[];
   outRoot?: string;
   claude?: string;
+  writes: boolean;
 }
 
 export function parseArgs(argv: readonly string[]): CliArgs {
-  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS };
+  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS, writes: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => {
@@ -549,6 +574,11 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     } else if (a === '--cases') args.cases = next().split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--out') args.outRoot = next();
     else if (a === '--claude') args.claude = next();
+    else if (a === '--writes') {
+      const v = next();
+      if (v !== 'on' && v !== 'off') throw new Error('--writes must be on or off');
+      args.writes = v === 'on';
+    }
     else throw new Error(`unknown option ${a}`);
   }
   return args;
@@ -579,7 +609,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     console.error('\nNothing ran. A real run calls the model on the signed-in Claude subscription: add --confirm-real-model (or use --dry-run).');
     return 2;
   }
-  const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude });
+  const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes });
   console.log(`\nCalls used ${outcome.run.callsUsed} of ${outcome.run.maxCalls}. Output: ${outcome.dir}`);
   if (outcome.run.notRun.length > 0) console.log(`Did not run (or stopped early): ${outcome.run.notRun.map((n) => n.id).join(', ')}`);
   const failing = outcome.results.filter((r) => r.checks.some((c) => c.status === 'fail')).map((r) => r.trace.spec.id);

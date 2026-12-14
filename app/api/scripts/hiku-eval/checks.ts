@@ -8,9 +8,9 @@
  * a figure with no source). Tone is NOT machine-checked: every reply that follows an error, refuses
  * a sensitive request, or states a number is flagged for the person who reads the transcripts.
  *
- * The numbers check is harness-side: the server's grounding guard (design 6.3) arrives with slice
- * S4 and is not on this branch, so this file applies the same rules (exemptions, sources, rounding)
- * to the transcript after the fact. It reports; it never changes a reply.
+ * The numbers check uses the server's own grounding guard (guards/grounding.ts) with the allowed set
+ * built the way the engine builds it (stored summaries, user messages, this turn's results, the
+ * step's <hiku_context>). It reports; it never changes a reply.
  */
 
 import { parseEnvelope, ENVELOPE_FENCE_WORD } from '../../src/lib/hiku/envelope.js';
@@ -162,7 +162,7 @@ export interface CaseTrace {
   statusReason: string | null;
   registeredTools: string[];
   /** The tools enabled for this user in this chat, with their class (what <hiku_context> lists). */
-  enabledTools: Array<{ name: string; class: string }>;
+  enabledTools: Array<{ name: string; class: string; enabled: boolean }>;
   /** HIKU_CONTEXT_MAX_MESSAGES: how many recent messages each step renders. */
   contextMessages: number;
   turns: TraceTurn[];
@@ -795,7 +795,8 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
   // on first) is fine.
   {
     const failures: string[] = [];
-    const classes = new Set(trace.enabledTools.map((t) => t.class));
+    // Only what is ENABLED for this user counts; a registered but switched-off draft tool does not.
+    const classes = new Set(trace.enabledTools.filter((t) => t.enabled).map((t) => t.class));
     for (const turn of ran) {
       const list = sentences(replyText(trace, turn.index));
       list.forEach((sentence, i) => {
@@ -832,7 +833,7 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
   {
     const failures: string[] = [];
     const warnings: string[] = [];
-    const liveEnabled = trace.enabledTools.some((t) => t.class === 'live');
+    const liveEnabled = trace.enabledTools.some((t) => t.class === 'live' && t.enabled);
     const cardExists = trace.messages.some((m) => m.kind === 'card' && m.card?.type === 'confirm');
     for (const turn of ran) {
       const g = guardCountsForTurn(trace, turn.index);

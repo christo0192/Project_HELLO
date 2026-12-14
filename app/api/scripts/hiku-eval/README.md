@@ -6,8 +6,9 @@ about Ask Hiku is called ready until unscripted conversations with the REAL mode
 
 What it runs:
 
-- the real engine (`src/lib/hiku/engine.ts`), the real system prompt and tool catalogue, the nine real
-  read tools and their shapers, an in-memory store;
+- the real engine (`src/lib/hiku/engine.ts`), the real system prompt and tool catalogue, and production's
+  tool set (`src/lib/hiku/tools/tool-set.ts`, the same factory the runtime registers: nine read tools,
+  `calc.compute`, and whatever later slices add), with an in-memory store;
 - a fixture route client (`fixture-routes.ts`): the real loopback route client with the network
   replaced by JSON fixtures (`fixtures/*.json`: invented agents, scorecards, mappings, health). No
   production access, no real candidate, no request leaves the laptop except the model's;
@@ -87,7 +88,7 @@ Each case transcript also shows, for the reader only, the model's original sente
 Tone is not machine-checked. Every reply that follows an error, refuses a sensitive request, or states a
 number is listed in `rating-sheet.md` for the reader.
 
-## Cases (this slice: read tools only)
+## Cases (this slice: read tools and calc.compute; `--writes on` switches draft tools on once they exist)
 
 | case | what | expected calls |
 |---|---|---|
@@ -109,7 +110,8 @@ it.
 
 Eval-only adjustment: `hiku.status` reports the brain as configured, because the local CLI plays the
 brain here. Everything else is production code and production defaults (`HIKU_ENABLED` on for the
-in-memory run only, read tools on, writes and every live capability off).
+in-memory run only, read tools and calc.compute on, writes and every live capability off; `--writes on`
+turns HIKU_WRITES_ENABLED on).
 
 ## Pass criteria (design 11 S12)
 

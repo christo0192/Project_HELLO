@@ -1,0 +1,76 @@
+/**
+ * Ask Hiku: the ONE tool set (M047 S12 review M1, ruling R58). Pure: it builds tool definitions and
+ * the route list and nothing else (no store, no timer, no environment read), so the runtime and the
+ * offline evaluation register exactly the same tools and send the model exactly the same catalogue.
+ *
+ * Each tool group takes its own NAMED deps: production passes its real ones (runtime.ts), the
+ * evaluation passes fakes over fixtures (scripts/hiku-eval/run.ts). A new group is added the same
+ * way: a named field in `HikuToolSetDeps`, its routes in `HIKU_ALL_TOOL_ROUTES`, one line in
+ * `createHikuToolSet`; both sides must then supply it.
+ */
+
+import type { HikuReportStore } from '../report-store.js';
+import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
+import type { HikuStatusView } from '../status.js';
+import { calcComputeTool } from './calc.js';
+import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './dialler-tools.js';
+import { createGoLiveTools, HIKU_GO_LIVE_ROUTE_LIST } from './go-live-tools.js';
+import { createMonitorTools, HIKU_MONITOR_ROUTES } from './monitor-tools.js';
+import { createReadTools } from './read-tools.js';
+import type { HikuToolContext, HikuToolDefinition } from './registry.js';
+import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
+import { createSetupTools, HIKU_TOOL_ROUTES, type HikuSetupToolDeps } from './setup-tools.js';
+
+/**
+ * Every route a Hiku tool may call: the reads and setup writes (S3, S6), the monitoring and report
+ * reads (S7, GET only), the Live Jobs routes (S8), the two halt routes (S10). The route client is
+ * built with exactly this list.
+ */
+export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
+  ...HIKU_TOOL_ROUTES,
+  ...Object.values(HIKU_MONITOR_ROUTES),
+  ...Object.values(HIKU_REPORT_ROUTES),
+  ...HIKU_GO_LIVE_ROUTE_LIST,
+  ...HIKU_DIALLER_ROUTE_LIST,
+]);
+
+export interface HikuToolSetDeps {
+  /** The loopback route client, built with HIKU_ALL_TOOL_ROUTES. */
+  routes: Pick<HikuRouteClient, 'call'>;
+  /** The turn's memo (the route client's per-turn session), shared by setup, reports and go-live. */
+  turnMemo: (ctx: HikuToolContext) => Map<string, unknown> | null;
+  clock: () => number;
+  /** Read tools: hiku.status (Hiku's own state). */
+  status: (ctx: HikuToolContext) => Promise<HikuStatusView>;
+  /** S6 setup tools: attachments, the chat link, notices, the question-set and mapping reads. */
+  setup: Omit<HikuSetupToolDeps, 'routes' | 'turnMemo'>;
+  /** S7 reports: the report store and the server-built report card. */
+  reports: {
+    store: Pick<HikuReportStore, 'insertReport' | 'getReport' | 'countReportsSince'>;
+    postCard: (ctx: HikuToolContext, card: Record<string, unknown>, body: string) => Promise<void>;
+  };
+  // S8 go-live needs only routes, turnMemo and clock (above).
+  // S10 dialler control needs only routes and clock (above); a group with deps of its own adds a named
+  // field here.
+  /** TEST SEAM ONLY: extra tool definitions appended last (production passes none). */
+  extraTools?: readonly HikuToolDefinition[];
+}
+
+export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
+  const { routes, turnMemo, clock } = deps;
+  return [
+    ...createReadTools({ routes, status: deps.status }),
+    // S4: the only arithmetic (design 6.3); pure, no route.
+    calcComputeTool,
+    // S6: the setup tools (drafts on HIKU_WRITES_ENABLED, off by default) and the JD read.
+    ...createSetupTools({ routes, turnMemo, ...deps.setup }),
+    // S7: the monitoring reads (design 2.5; on `reads`) and the reports (design 2.7; on `reports`, off).
+    ...createMonitorTools({ routes, clock }),
+    ...createReportTools({ routes, reports: deps.reports.store, postCard: deps.reports.postCard, clock, turnMemo }),
+    // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off).
+    ...createGoLiveTools({ routes, turnMemo, clock }),
+    // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
+    ...createDiallerTools({ routes, clock }),
+    ...(deps.extraTools ?? []),
+  ];
+}

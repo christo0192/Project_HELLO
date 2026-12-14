@@ -41,16 +41,10 @@ import { resolveScanner, type Scanner } from '../malware-scanner.js';
 import { parseResume } from '../resume-parser.js';
 import type { HikuUploadDeps } from './attachments.js';
 import { createSupabaseHikuSetupStore, type HikuSetupStore } from './setup-store.js';
-import { createSetupTools, HIKU_TOOL_ROUTES } from './tools/setup-tools.js';
-import { createGoLiveTools, HIKU_GO_LIVE_ROUTE_LIST } from './tools/go-live-tools.js';
-import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './tools/dialler-tools.js';
+import { createHikuToolSet, HIKU_ALL_TOOL_ROUTES } from './tools/tool-set.js';
 import { buildHikuStatus, type HikuStatusView } from './status.js';
 import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
-import { calcComputeTool } from './tools/calc.js';
-import { createReadTools } from './tools/read-tools.js';
-import { createMonitorTools, HIKU_MONITOR_ROUTES } from './tools/monitor-tools.js';
-import { createReportTools, HIKU_REPORT_ROUTES } from './tools/report-tools.js';
 import { createSupabaseHikuReportStore, type HikuReportStore } from './report-store.js';
 import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
@@ -88,6 +82,9 @@ export const HIKU_SWEEP_INTERVAL_MS = 30_000;
 const MACHINE_ID_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
 
 /** This process's machine id: the Fly machine id when present, else a random id per process. */
+/** The tool-set factory the runtime registers (exported for the offline evaluation and its tests). */
+export { createHikuToolSet, HIKU_ALL_TOOL_ROUTES } from './tools/tool-set.js';
+
 export function hikuMachineId(env: HikuEnv): string {
   const fly = env.FLY_MACHINE_ID?.trim();
   if (fly && MACHINE_ID_RE.test(fly)) return fly;
@@ -245,9 +242,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     port: options.port ?? env.port,
     maxPerTurn: config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
-    // S6: the read routes plus the setup write routes (no DELETE, no archive); S7: the monitoring and
-    // report reads (GET only); S8: the Live Jobs routes; S10: the two halt routes.
-    routes: [...HIKU_TOOL_ROUTES, ...Object.values(HIKU_MONITOR_ROUTES), ...Object.values(HIKU_REPORT_ROUTES), ...HIKU_GO_LIVE_ROUTE_LIST, ...HIKU_DIALLER_ROUTE_LIST],
+    // Every tool route (tools/tool-set.ts): reads and setup writes, monitoring and report reads, Live Jobs.
+    routes: HIKU_ALL_TOOL_ROUTES,
   });
   // Built on first use, so a runtime without a Supabase client (tests) only fails if it uploads or
   // reads progress for a linked agent.
@@ -287,19 +283,17 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         return { text: r.text, totalLength: r.totalLength };
       }),
   };
-  const registry = new HikuToolRegistry([
-    ...createReadTools({
-      routes,
-      status: (ctx) => buildHikuStatus({ config, store, userId: ctx.userId, nowMs: clock() }),
-    }),
-    // S4: the only arithmetic (design 6.3); pure, no route.
-    calcComputeTool,
-    // S6: the setup tools (drafts on HIKU_WRITES_ENABLED, off by default) and the JD read.
-    ...createSetupTools({
-      routes,
+  // The one tool set (tools/tool-set.ts), shared with the offline evaluation: each group gets its real
+  // deps here and fakes there.
+  const turnMemo = (ctx: { turnId: string; userId: string }) => routes.turnMemo(ctx.turnId, ctx.userId);
+  const registry = new HikuToolRegistry(createHikuToolSet({
+    routes,
+    turnMemo,
+    clock,
+    status: (ctx) => buildHikuStatus({ config, store, userId: ctx.userId, nowMs: clock() }),
+    setup: {
       attachments: setup,
       candidateQuestions: (roleId) => setup.countCandidateQuestions(roleId),
-      turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId),
       mappingStatuses: (roleId) => setup.mappingStatuses(roleId),
       linkRole: async (ctx, roleId) => {
         await setup.linkConversationRole(ctx.conversationId, ctx.userId, roleId);
@@ -311,15 +305,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         const { seq } = await store.appendMessage({ conversationId: ctx.conversationId, author: 'hiku', kind: 'notice', body: text, turnId: ctx.turnId });
         events.emit(ctx.conversationId, { type: 'message', seq });
       },
-    }),
-    // S7: the monitoring reads (design 2.5; on `reads`) and the reports (design 2.7; on `reports`, off).
-    ...createMonitorTools({ routes, clock }),
-    ...createReportTools({
-      routes,
-      reports,
-      clock,
-      // S7 review S2: one report per turn, on the turn's own memo (the repair step included).
-      turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId),
+    },
+    reports: {
+      store: reports,
       // A server-built card, only while this machine still runs the turn (R29, R33).
       postCard: async (ctx, card, body) => {
         const turn = await store.getTurn(ctx.turnId);
@@ -327,13 +315,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         const { seq } = await store.appendMessage({ conversationId: ctx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: ctx.turnId });
         events.emit(ctx.conversationId, { type: 'message', seq });
       },
-    }),
-    // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off by default).
-    ...createGoLiveTools({ routes, turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId), clock }),
-    // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
-    ...createDiallerTools({ routes, clock }),
-    ...(options.extraTools ? options.extraTools({ routes }) : []),
-  ]);
+    },
+    extraTools: options.extraTools ? options.extraTools({ routes }) : [],
+  }));
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
   const engine = new HikuEngine({
     config,
