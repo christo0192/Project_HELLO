@@ -58,10 +58,12 @@ import { FRESH, queryKeys, queryPrefix } from '../lib/query/keys';
 import type { QueryPrefix } from '../lib/query/keys';
 import { fetchThroughCache, useAppQueryClient } from '../lib/query/scope';
 import { routePrefetchTask } from '../lib/query/route-prefetch';
+import { hikuEnabledFor } from '../lib/hiku/flag';
 import {
   Brand,
   BriefcaseIcon,
   CalendarIcon,
+  ChatIcon,
   CloseIcon,
   DashboardIcon,
   ImpactIcon,
@@ -176,6 +178,7 @@ const STATUS_DOT: Record<Status, string> = {
  * a candidate's name: a tab title reaches browser history and screen shares.
  */
 const ROUTE_TITLES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^\/ask-hiku/, 'Ask Hiku'],
   [/^\/dashboard/, 'Dashboard'],
   [/^\/impact/, 'Business impact'],
   [/^\/candidates\/./, 'Candidate'],
@@ -198,6 +201,7 @@ const ROLE_LABEL: Record<MembershipRole, string> = {
 
 /** Human page name for the top bar, derived from the first path segment. */
 const PAGE_TITLES: Array<[RegExp, string]> = [
+  [/^\/ask-hiku/, 'Ask Hiku'],
   [/^\/dashboard/, 'Dashboard'],
   [/^\/impact/, 'Business impact'],
   [/^\/candidates\/[^/]+/, 'Candidate'],
@@ -266,6 +270,10 @@ export function Layout() {
   const isDesktop = useIsDesktop();
   const showR1 = useR1Item();
   const haltLine = useCallingHaltLine(role, location.pathname, cachePrefix);
+  // M047: the Ask Hiku item only when /api/me says so (absent = off) and the role may chat.
+  const showHiku = hikuEnabledFor(me);
+  // The chat fills the sheet edge to edge (its own columns carry the padding).
+  const fullBleed = showHiku && location.pathname.startsWith('/ask-hiku');
   // M045 S14 (design 4c): a sidebar link warms its route (chunk and first reads) after 100 ms of hover or
   // focus, holding one place in the guard's bound of four per read it names. Each page area registers its own entry (lib/query/routes/); a link without one does nothing.
   // None outside the cache's provider, where nothing would be kept.
@@ -390,6 +398,18 @@ export function Layout() {
         {/* Drawn at 80% (1024px and wider) the ring is 2.5px so it stays 2px on screen, and with its 2px
             offset it reaches 4.5px: the room grows to 6px there, by the same trick, so it keeps every side. */}
         <nav className="-mx-1 flex-1 scroll-py-1 overflow-y-auto px-1 py-1 lg:-mx-1.5 lg:scroll-py-1.5 lg:px-1.5 lg:py-1.5" aria-label="Main navigation">
+          {/* M047: Ask Hiku sits above Workspace (picture F1), only for people the API serves it to.
+              No prefetch: the route is not registered (design 8.5), so hovering it asks nothing. */}
+          {showHiku && (
+            <div>
+              <NavLinkItem
+                to="/ask-hiku"
+                label="Ask Hiku"
+                icon={<ChatIcon className="h-4 w-4" />}
+                onNavigate={closeDrawer}
+              />
+            </div>
+          )}
           <NavGroup label="Workspace">
             <NavLinkItem
               to="/dashboard"
@@ -582,7 +602,7 @@ export function Layout() {
           tabIndex={-1}
           className="sheet m-2 min-w-0 flex-1 outline-none lg:ml-0"
         >
-          <div className="mx-auto max-w-page px-4 py-6 sm:p-6">
+          <div className={fullBleed ? 'h-full' : 'mx-auto max-w-page px-4 py-6 sm:p-6'}>
             <ErrorBoundary resetKey={location.pathname}>
               <Suspense fallback={<LoadingPanel />}>
                 <Fragment key={location.pathname}>

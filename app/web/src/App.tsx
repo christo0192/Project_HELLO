@@ -19,6 +19,7 @@
 import { lazy, Suspense, useMemo } from 'react';
 import {
   Navigate,
+  Outlet,
   Route,
   BrowserRouter as Router,
   Routes,
@@ -37,6 +38,7 @@ import { CandidatesPage } from './pages/CandidatesPage';
 import { StatusPage } from './pages/StatusPage';
 import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { hikuEnabledFor } from './lib/hiku/flag';
 
 /** Named-export wrapper for React.lazy (pages use named exports). */
 function lazyPage<T extends { [K in string]: unknown }>(
@@ -99,6 +101,8 @@ const AshbyScopedReviewPage = lazyPage(
   () => import('./pages/AshbyScopedReviewPage'),
   'AshbyScopedReviewPage',
 );
+// The Ask Hiku chat (M047): lazy, so nobody without the chat downloads it.
+const AskHikuPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuPage');
 const BusinessImpactPage = lazyPage(
   () => import('./pages/BusinessImpactPage'),
   'BusinessImpactPage',
@@ -120,11 +124,26 @@ export function PostAuthLanding() {
  * protected `*` → /candidates behavior, retargeted to the new landing);
  * unauthenticated users get a truthful branded 404 with sign-in escape.
  */
-function CatchAll() {
+export function CatchAll() {
   const { isLoading, isAuthenticated } = useAuth();
   if (isLoading) return null;
   if (isAuthenticated) return <Navigate to="/dashboard" replace />;
   return <NotFoundPage />;
+}
+
+/**
+ * M047 (rulings R2, R3): the Ask Hiku routes exist only for a person GET /api/me says `hiku: true` for,
+ * and only interviewers and admins. For everyone else `/ask-hiku` behaves EXACTLY as it did before the
+ * chat existed, as any unknown path: the catch-all element, in the catch-all's position (outside the
+ * sign-in check), so a signed-in person lands on the dashboard and a signed-out visitor sees the 404
+ * page. Nothing of the chat is rendered or requested. The gate waits while the session or GET /api/me is
+ * still being read, so a person who does have the chat is not sent away before the answer arrives.
+ */
+export function HikuGate() {
+  const { me, isLoading, isRoleLoading } = useAuth();
+  if (isLoading || isRoleLoading) return null;
+  if (!hikuEnabledFor(me)) return <CatchAll />;
+  return <Outlet />;
 }
 
 export default function App() {
@@ -252,6 +271,17 @@ export default function App() {
               </Suspense>
             }
           />
+        </Route>
+
+        {/* Ask Hiku (M047) — the Hiku gate first (without the flag: the catch-all, as before the chat
+            existed), then the sign-in check, then the shell. */}
+        <Route element={<HikuGate />}>
+          <Route element={<ProtectedRoute />}>
+            <Route element={<Layout />}>
+              <Route path="/ask-hiku" element={<AskHikuPage />} />
+              <Route path="/ask-hiku/:conversationId" element={<AskHikuPage />} />
+            </Route>
+          </Route>
         </Route>
 
         {/* Mission Control — admin-gated (UX only; APIs authoritative) */}

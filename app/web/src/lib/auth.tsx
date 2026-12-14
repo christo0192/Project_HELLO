@@ -237,7 +237,9 @@ function sameMe(a: MeResponse, b: MeResponse): boolean {
     a.legacyBrowserScreeningEnabled === b.legacyBrowserScreeningEnabled &&
     a.principal === b.principal &&
     // M045 S11: the server list switch, authoritative at each read (it can turn off again).
-    a.serverCandidateList === b.serverCandidateList
+    a.serverCandidateList === b.serverCandidateList &&
+    // M047: the Ask Hiku switch, authoritative at each read.
+    a.hiku === b.hiku
   );
 }
 

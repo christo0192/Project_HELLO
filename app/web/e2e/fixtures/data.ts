@@ -71,6 +71,7 @@ import type { ReviewMark } from '../../src/types';
 import type { R1MeetBooking } from '../../src/lib/r1-meet-bookings-types';
 import { FROZEN_NOW_MS } from './env';
 import { defaultImpactState, type ImpactFixtureState } from './impact';
+import { defaultHikuState, type HikuFixtureState } from './hiku';
 
 /* ── Time + id helpers ────────────────────────────────────────────────── */
 
@@ -1995,6 +1996,11 @@ export interface Dataset {
    * `r1` by round id.
    */
   reviewMarks: { enabled: boolean; phone: Record<string, ReviewMark>; r1: Record<string, R1ReviewMark> };
+  /**
+   * Ask Hiku (M047, design 8.4): the chat world (hiku.ts). The harness user has no `hiku` on `/api/me`
+   * (the chat is off), so this is read only by a spec or route that calls `enableHiku(db)` first.
+   */
+  hiku: HikuFixtureState;
 }
 
 /** A fresh, independently mutable copy of the synthetic world. */
@@ -2022,6 +2028,7 @@ export function createDataset(): Dataset {
     r1: { rounds: R1_ROUNDS, otherRounds: {}, queue: R1_QUEUE, deployed: true, mints: {}, review: R1_REVIEW, meet: { enabled: true, bookings: R1_MEET_BOOKINGS } },
     impact: defaultImpactState(),
     reviewMarks: { enabled: false, phone: {}, r1: {} },
+    hiku: defaultHikuState(CANDIDATES[0].id),
   });
   return {
     ...d,

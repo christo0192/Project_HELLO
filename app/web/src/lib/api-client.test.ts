@@ -59,6 +59,20 @@ describe('apiClient error parsing', () => {
     (globalThis as any).__resetNetworkCount?.();
   });
 
+  it('reads the code of an {error: {code, message}} envelope (M047), identifier-like only', async () => {
+    const refuse = (body: unknown) =>
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 409, statusText: 'Conflict', headers: { 'content-type': 'application/json' } }));
+    globalThis.fetch = refuse({ error: { code: 'busy_user', message: 'Fixed server words.' } }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/hiku/conversations/x/messages')).rejects.toMatchObject({ status: 409, code: 'busy_user', message: 'Fixed server words.' });
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'poll_cap' } }), {
+      status: 429, statusText: 'Too Many Requests', headers: { 'content-type': 'application/json', 'Retry-After': '4' },
+    })) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/hiku/conversations/x/events')).rejects.toMatchObject({ status: 429, retryAfterMs: 4000 });
+    globalThis.fetch = refuse({ error: { code: 'not a code' } }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/hiku/health')).rejects.toMatchObject({ code: null, message: '409 Conflict' });
+    (globalThis as any).__resetNetworkCount?.();
+  });
+
   it('keeps the keys a refusal names (M045), identifier-like strings only', async () => {
     const refuse = (body: unknown) =>
       vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 422, statusText: 'Unprocessable Entity', headers: { 'content-type': 'application/json' } }));

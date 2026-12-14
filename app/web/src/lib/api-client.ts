@@ -45,6 +45,8 @@ export class ApiError extends Error {
    * null when it named none. For deciding what to do, never for printing.
    */
   keys: string[] | null;
+  /** A 429's `Retry-After` in milliseconds (seconds form only), or null. Added for the Ask Hiku poll (M047). */
+  retryAfterMs: number | null = null;
   constructor(message: string, status: number, code: string | null = null, field: string | null = null, keys: string[] | null = null) {
     super(message);
     this.name = 'ApiError';
@@ -95,14 +97,16 @@ function errorKeysFromBody(data: unknown): string[] | null {
   return keys.filter((k): k is string => typeof k === 'string' && /^[a-z_][a-z0-9_]{0,63}$/i.test(k)).slice(0, 50);
 }
 
-/** A bare `error` that reads as a code, or the envelope's `error.type`. A sentence is not a code. */
+/** A bare `error` that reads as a code, or the envelope's `error.type` (else its identifier-like `error.code`). A sentence is not a code. */
 function errorCodeFromBody(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
   const { error } = data as { error?: unknown };
   if (typeof error === 'string') return /^\S+$/.test(error) ? error : null;
   if (error && typeof error === 'object') {
-    const { type } = error as { type?: unknown };
+    const { type, code } = error as { type?: unknown; code?: unknown };
     if (typeof type === 'string' && type.trim()) return type;
+    // The Ask Hiku routes (M047) answer `{error: {code, message?}}`.
+    if (typeof code === 'string' && /^[a-z_][a-z0-9_]{0,63}$/i.test(code)) return code;
   }
   return null;
 }
@@ -121,7 +125,10 @@ async function parseError(res: Response): Promise<never> {
   } catch {
     // ignore non-JSON error bodies
   }
-  throw new ApiError(message, res.status, code, field, keys);
+  const error = new ApiError(message, res.status, code, field, keys);
+  const retryAfter = Number(res.headers?.get?.('Retry-After') ?? NaN);
+  if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = Math.round(retryAfter * 1000);
+  throw error;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -172,7 +179,33 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * A non-JSON answer (a CSV export) as a Blob, with the same bearer token, 401 event and error parsing as
+ * `request`. Added for the Ask Hiku report CSV (M047).
+ */
+async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
+  let token: string | null = null;
+  try {
+    const result = await supabase.auth.getSession();
+    token = result?.data?.session?.access_token ?? null;
+  } catch {
+    token = null;
+  }
+  const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError('Could not reach the server. Is the API running on ' + BASE_URL + '?', 0);
+  }
+  if (res.status === 401) dispatchUnauthorized();
+  if (!res.ok) return parseError(res);
+  return res.blob();
+}
+
 export const apiClient = {
   request,
+  requestBlob,
   BASE_URL,
 };

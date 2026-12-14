@@ -64,6 +64,14 @@ describe('no read refetches on window focus or on reconnect', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('covers the Ask Hiku reads (M047): scanned, and kept current by the long-poll, never by an interval', () => {
+    const files = sourceFiles(SRC).map((file) => relative(SRC, file).replace(/\\/g, '/'));
+    expect(files).toEqual(expect.arrayContaining(['lib/hiku/queries.ts', 'pages/AskHikuPage.tsx']));
+    const source = withoutComments(readFileSync(join(SRC, 'lib/hiku/queries.ts'), 'utf8'));
+    expect(focusRefetchOptIns(source)).toEqual([]);
+    expect(source).not.toMatch(/refetchInterval/);
+  });
+
   it('the scan finds an opt-in (negative control)', () => {
     expect(focusRefetchOptIns('useQuery({ queryKey, refetchOnWindowFocus: true });')).toEqual(['refetchOnWindowFocus: true']);
     expect(focusRefetchOptIns("{ refetchOnReconnect: 'always' }")).toEqual(["refetchOnReconnect: 'always'"]);

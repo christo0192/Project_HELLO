@@ -1287,6 +1287,11 @@ export interface MeResponse {
    * list. Never sent for a shared viewer.
    */
   serverCandidateList?: true;
+  /**
+   * M047: true only while the API serves the Ask Hiku chat to this person (HIKU_ENABLED, pilot list,
+   * interviewer or admin). Absent (an older API, or the switch off) means false: no nav item, no route.
+   */
+  hiku?: boolean;
 }
 
 // ── Phase 9: candidate pre-join consent (invite-opaque) ─────────────

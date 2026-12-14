@@ -1,5 +1,9 @@
 /**
- * "Ask Hiku" — draft a role's JD, skills and questions from its job title.
+ * "Draft from title" — draft a role's JD, skills and questions from its job title.
+ *
+ * NAMING (M047 S5a, design 8.6). This button was labelled "Ask Hiku" until the Ask Hiku chat took that
+ * name; it now reads "Draft from title" (running: "Drafting…"). Behaviour is unchanged, and the
+ * component keeps its file and export names so nothing else churns.
  *
  * APP-SCOPE TOKENS ONLY. This briefly used `var(--c-accent)` and
  * `var(--c-ink-secondary)`, which are declared under `.candidate-scope` — a
@@ -42,7 +46,7 @@ export interface AskHikuButtonProps {
    * Called when a running job is ADOPTED on mount and the form's job role is
    * blank — a reload, typically. The form fills the field from it, so what is
    * on screen matches what is actually being drafted instead of showing an
-   * empty field above a button that says "Asking Hiku…".
+   * empty field above a button that says "Drafting…".
    */
   onResumed?: (jobRole: string) => void;
   /**
@@ -176,7 +180,7 @@ export function AskHikuButton({
         // operator drafting", not "is this form's role drafting". Adopting
         // whatever it returns reached the exact end state the 409 on `start`
         // was added to prevent, by the sibling path: leave a Sales Advisor
-        // draft running, reopen New role, and the button says "Asking Hiku…"
+        // draft running, reopen New role, and the button says "Drafting…"
         // without being pressed. Type "Data Engineer", and when the draft
         // lands a fresh form has nothing to overwrite — so the confirm never
         // fires and a Sales Advisor script fills a form headed Data Engineer.
@@ -288,7 +292,7 @@ export function AskHikuButton({
         // the job is still running server-side and the next tick finds it.
         //
         // It is NOT harmless for a 404 or a 403, where every subsequent tick
-        // fails the same way and the button sits on "Asking Hiku…" forever.
+        // fails the same way and the button sits on "Drafting…" forever.
         // Nothing deletes `role_drafts` rows today, so that is narrow rather
         // than theoretical-only; said plainly rather than left implied,
         // because the stale-heartbeat verdict does not help here (it needs a
@@ -366,7 +370,7 @@ export function AskHikuButton({
     // job id already exists — adopt a running draft on mount, then press Ask
     // Hiku before the lookup settles — and the old code only recorded the
     // decision on the no-job branch. In that overlap Cancel appeared to do
-    // nothing at all: the label stayed "Asking Hiku…", the button stayed
+    // nothing at all: the label stayed "Drafting…", the button stayed
     // mounted, and the start's job was adopted anyway.
     if (pendingStartRef.current) pendingStartRef.current.cancelled = true;
     // Cleared first, deliberately: the operator should not wait on the network
@@ -407,6 +411,7 @@ export function AskHikuButton({
           aria-disabled={idle || running}
           aria-busy={running}
           data-ask-hiku=""
+          title="Writes a JD, skills and questions from the job title."
           // NO `opacity-60` HERE, and that is the whole point of this class
           // list. CSS opacity composites the entire subtree, so fading the
           // button fades the LABEL with it: at .6 over the page it collapses to
@@ -417,7 +422,7 @@ export function AskHikuButton({
           //
           // Unavailability is carried by a flat measured fill instead, which
           // leaves the white label alone. There is no shortage of signal
-          // either way: the label itself changes to "Asking Hiku…", the glyph
+          // either way: the label itself changes to "Drafting…", the glyph
           // changes, Cancel appears, and the live region narrates the phase.
           className={`ask-hiku relative inline-flex min-h-11 items-center gap-2 overflow-hidden rounded-control border border-transparent px-5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink ${
             idle ? 'ask-hiku--idle cursor-not-allowed' : ''
@@ -426,7 +431,7 @@ export function AskHikuButton({
           <span aria-hidden="true" className="relative">
             {running ? '◐' : '✦'}
           </span>
-          <span className="relative">{running ? 'Asking Hiku…' : 'Ask Hiku'}</span>
+          <span className="relative">{running ? 'Drafting…' : 'Draft from title'}</span>
         </button>
 
         {running && (
