@@ -16,7 +16,8 @@
 
 import { canonicalHash } from '../canonical.js';
 import type { HikuVerifyCheckResult } from '../verify.js';
-import { cleanText, uuidOrNull } from './shapers.js';
+import { redactInPieces, uuidOrNull } from './shapers.js';
+import { cutText } from '../attachments.js';
 import type { HikuShapedResult } from './registry.js';
 
 type Obj = Record<string, unknown>;
@@ -207,24 +208,37 @@ export function shapeScorecardSet(raw: unknown, args: { role_id: string }): Hiku
 
 export const JD_SHOWN_MAX_CHARS = 30_000;
 
-/** `attachments.get_text`: the JD as untrusted text, at most 30,000 characters per read. */
+/** The file type the model may know (R54: never the file's name). */
+function fileKind(mime: unknown): string {
+  if (mime === 'application/pdf') return 'pdf';
+  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (mime === 'text/plain') return 'text';
+  return 'file';
+}
+
+/**
+ * `attachments.get_text`: the JD as untrusted text, at most 30,000 characters per read (cut without
+ * splitting a character), with e-mail addresses and phone-like numbers masked by the linear masker
+ * (R55; it runs on the cut text, in bounded pieces).
+ */
 export function shapeAttachmentText(raw: unknown): HikuShapedResult {
   const a = obj(raw) ?? {};
   const text = typeof a.text === 'string' ? a.text : '';
-  const shown = text.slice(0, JD_SHOWN_MAX_CHARS);
+  const cut = cutText(text, JD_SHOWN_MAX_CHARS);
+  const shown = cut === '' ? '' : redactInPieces(cut);
   const stored = text.length;
   const total = count(a.text_chars) ?? stored;
   const data = {
     attachment_id: uuidOrNull(a.id),
-    filename: cleanText(a.filename, 120),
+    file_type: fileKind(a.mime),
     chars: stored,
-    shown_chars: shown.length,
-    cut_for_this_read: stored > shown.length,
+    shown_chars: cut.length,
+    cut_for_this_read: stored > cut.length,
     cut_at_upload: total > stored,
   };
   return {
     data,
     untrusted: shown === '' ? [] : [{ source: 'jd', text: shown }],
-    summary: { attachment_id: data.attachment_id, chars: stored, shown_chars: shown.length },
+    summary: { attachment_id: data.attachment_id, chars: stored, shown_chars: cut.length },
   };
 }

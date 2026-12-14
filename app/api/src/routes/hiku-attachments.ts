@@ -23,7 +23,14 @@ import multer from 'multer';
 import { fillTemplate } from '../lib/hiku/messages.js';
 import { HIKU_UPLOAD_MAX_BYTES, processJdUpload } from '../lib/hiku/attachments.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
-import { HIKU_UPLOAD_NOTICE, HIKU_UPLOAD_NOTICE_CUT, HIKU_UPLOAD_TEXT } from '../lib/hiku/setup-messages.js';
+import { HIKU_UPLOAD_NOTICE, HIKU_UPLOAD_NOTICE_CUT, HIKU_UPLOAD_NOTICE_JD_ONLY, HIKU_UPLOAD_TEXT } from '../lib/hiku/setup-messages.js';
+
+/** The file type a notice names (R54: never the file's name). */
+function kindOf(mime: string): string {
+  if (mime === 'application/pdf') return 'PDF';
+  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'Word';
+  return 'text';
+}
 import { HIKU_ATTACHMENTS_PER_CONVERSATION } from '../lib/hiku/setup-store.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -50,7 +57,11 @@ function readBody(req: Request, res: Response): Promise<unknown> {
 
 export function createHikuAttachmentsRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
-  /** One upload per chat at a time on this machine, so the 3-per-chat count cannot be raced here. */
+  /**
+   * One upload per chat at a time on THIS machine, so the 3-per-chat count cannot be raced here.
+   * Across machines it can (S-5, the SQL-side fix is scheduled): with N machines taking uploads for the
+   * same chat at the same moment, the worst case is 2 + N attachments in that chat.
+   */
   const locks = new Map<string, Promise<void>>();
 
   router.use((req, res, next) => {
@@ -104,9 +115,12 @@ export function createHikuAttachmentsRouter(rt: HikuRuntimeHandle): Router {
       });
       const truncated = result.textChars > result.text.length;
       try {
-        const body = fillTemplate(HIKU_UPLOAD_NOTICE, { name: result.filename, chars: String(result.text.length), id: stored.id })
-          + (truncated ? HIKU_UPLOAD_NOTICE_CUT : '');
-        const { seq } = await rt.store.appendMessage({ conversationId: c.id, author: 'system', kind: 'notice', body, turnId: null });
+        // R54: the text (what the model reads) has the type, count and id only; the page shows the
+        // file's name from the card, which the renderer never sends to the model.
+        const body = fillTemplate(HIKU_UPLOAD_NOTICE, { kind: kindOf(result.mime), chars: String(result.text.length), id: stored.id })
+          + (truncated ? HIKU_UPLOAD_NOTICE_CUT : '') + HIKU_UPLOAD_NOTICE_JD_ONLY;
+        const card = { type: 'attachment', attachment_id: stored.id, filename: result.filename, chars: result.text.length, truncated };
+        const { seq } = await rt.store.appendMessage({ conversationId: c.id, author: 'system', kind: 'notice', body, card, turnId: null });
         rt.events.emit(c.id, { type: 'message', seq });
       } catch {
         // The attachment is stored; the notice is a convenience (its id is also in this answer).

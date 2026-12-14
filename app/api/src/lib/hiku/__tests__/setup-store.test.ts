@@ -78,8 +78,11 @@ describe('the Supabase setup store', () => {
     const store = createSupabaseHikuSetupStore(client);
     expect(await store.countAttachments('c')).toBe(2);
     await store.insertAttachment({ conversationId: 'c', ownerId: USER_ID, filename: 'jd.pdf', mime: 'application/pdf', bytes: 5, sha256: 'a'.repeat(64), textChars: 3, text: 'abc' });
-    expect(await store.getAttachment('a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1')).toMatchObject({ ownerId: USER_ID, conversationId: 'c', text: 'abc', textChars: 3 });
-    expect(await store.getAttachment('not-a-uuid')).toBeNull();
+    expect(await store.getAttachment('a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1', USER_ID, 'c')).toMatchObject({ ownerId: USER_ID, conversationId: 'c', text: 'abc', textChars: 3 });
+    expect(await store.getAttachment('not-a-uuid', USER_ID, 'c')).toBeNull();
+    // The owner and the chat are filters of the read itself, not only a check after it.
+    const read = ops.filter((o) => o.table === 'hiku_attachments' && o.kind === 'select').at(-1)!;
+    expect(read.filters).toEqual(expect.arrayContaining([['eq', 'id', 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1'], ['eq', 'owner_id', USER_ID], ['eq', 'conversation_id', 'c']]));
     expect(await store.linkConversationRole('c', USER_ID, ROLE_A)).toBe(true);
     for (const op of ops) {
       expect(op.kind).not.toBe('delete');
@@ -114,6 +117,22 @@ describe('the Supabase setup store', () => {
     for (const o of ops) for (const f of o.filters) if (f[0] === 'in') expect((f[2] as unknown[]).length).toBeLessThanOrEqual(100);
     expect(await createSupabaseHikuSetupStore(fakeClient().client).agentFacts([])).toEqual(new Map());
   });
+
+  it('the R50 count and the live check are role-scoped reads that fail closed', async () => {
+    const { client, ops } = fakeClient({ ashby_job_mappings: [{ status: 'paused' }, { status: 'enabled' }] });
+    const store = createSupabaseHikuSetupStore(client);
+    expect(await store.countCandidateQuestions(ROLE_A)).toBe(2);
+    expect(await store.mappingStatuses(ROLE_A)).toEqual(['paused', 'enabled']);
+    const count = ops.find((o) => o.table === 'candidate_screening_questions')!;
+    expect(count).toMatchObject({ kind: 'count', filters: [['eq', 'role_id', ROLE_A]] });
+    const live = ops.find((o) => o.table === 'ashby_job_mappings')!;
+    expect(live.columns).toEqual(['status']);
+    expect(live.filters).toEqual(expect.arrayContaining([['eq', 'role_id', ROLE_A], ['is', 'archived_at', null]]));
+    await expect(store.countCandidateQuestions('nope')).rejects.toThrow();
+    const broken = { from: () => ({ select: () => ({ eq: () => ({ is: () => ({ limit: async () => ({ data: null, error: { message: 'x' } }) }), then: (r: (v: unknown) => unknown) => Promise.resolve({ count: null, error: { message: 'x' } }).then(r) }) }) }) } as unknown as SupabaseClient;
+    await expect(createSupabaseHikuSetupStore(broken).countCandidateQuestions(ROLE_A)).rejects.toThrow();
+    await expect(createSupabaseHikuSetupStore(broken).mappingStatuses(ROLE_A)).rejects.toThrow();
+  });
 });
 
 describe('the memory setup store', () => {
@@ -124,7 +143,9 @@ describe('the memory setup store', () => {
     const c = await chats.createConversation({ ownerId: USER_ID, kind: 'setup_christy', title: 'x' });
     const a = await setup.insertAttachment({ conversationId: c.id, ownerId: USER_ID, filename: 'jd.txt', mime: 'text/plain', bytes: 3, sha256: 'b'.repeat(64), textChars: 3, text: 'abc' });
     expect(await setup.countAttachments(c.id)).toBe(1);
-    expect(await setup.getAttachment(a.id)).toMatchObject({ text: 'abc', ownerId: USER_ID });
+    expect(await setup.getAttachment(a.id, USER_ID, c.id)).toMatchObject({ text: 'abc', ownerId: USER_ID });
+    expect(await setup.getAttachment(a.id, OTHER_USER_ID, c.id)).toBeNull();
+    expect(await setup.getAttachment(a.id, USER_ID, 'another-chat')).toBeNull();
     await expect(setup.insertAttachment({ conversationId: c.id, ownerId: USER_ID, filename: 'x', mime: 'text/plain', bytes: 1, sha256: 'b'.repeat(64), textChars: 1, text: 'x'.repeat(100_001) })).rejects.toThrow();
     expect(await setup.linkConversationRole(c.id, OTHER_USER_ID, ROLE_A)).toBe(false);
     expect(await setup.linkConversationRole(c.id, USER_ID, ROLE_A)).toBe(true);

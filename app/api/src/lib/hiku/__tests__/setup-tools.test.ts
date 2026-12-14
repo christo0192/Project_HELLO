@@ -99,6 +99,8 @@ function world(answers: Record<string, Answer> = {}) {
     turnMemo: () => memo,
     mappingStatuses,
     routes: { call },
+    // By id only, so the tool's own owner and chat check is what these tests exercise (the stores
+    // filter in the read as well: setup-store.test.ts).
     attachments: { getAttachment: async (id) => attachments.find((a) => a.id === id) ?? null },
     linkRole,
     notify,
@@ -713,20 +715,49 @@ describe('scorecard.preview_weights and scorecard.set', () => {
 // ── attachments.get_text and the untrusted block ────────────────────────
 
 describe('attachments.get_text', () => {
-  it('returns the chat\'s own JD only in untrusted[], at most 30,000 characters, with the cut stated', async () => {
+  it('returns the chat\'s own JD only in untrusted[], at most 30,000 characters, with the cut stated and no file name', async () => {
     const w = world();
-    const text = 'A'.repeat(35_000);
+    const text = 'Sell courses. '.repeat(2_500);
     w.attachments.push({ id: ATT, conversationId: CONV, ownerId: USER, filename: 'Senior JD.pdf', mime: 'application/pdf', bytes: 9, textChars: 120_000, text, createdAt: 'now' });
     const { outcome } = await execute(w, 'attachments.get_text', { attachment_id: ATT }, { role: 'admin', capabilities: { ...CAPS, writes: false } });
     expect(outcome).toMatchObject({ kind: 'ok' });
     const result = (outcome as { result: { data: Record<string, unknown>; untrusted: Array<{ source: string; text: string }> } }).result;
-    expect(result.data).toEqual({ attachment_id: ATT, filename: 'Senior JD.pdf', chars: 35_000, shown_chars: 30_000, cut_for_this_read: true, cut_at_upload: true });
-    expect(result.untrusted).toEqual([{ source: 'jd', text: 'A'.repeat(30_000) }]);
-    expect(JSON.stringify(result.data)).not.toContain('AAAA');
+    expect(result.data).toEqual({ attachment_id: ATT, file_type: 'pdf', chars: 35_000, shown_chars: 30_000, cut_for_this_read: true, cut_at_upload: true });
+    expect(result.untrusted).toEqual([{ source: 'jd', text: text.slice(0, 30_000) }]);
+    expect(JSON.stringify(result)).not.toContain('Senior JD');
+    expect(JSON.stringify(result.data)).not.toContain('Sell courses');
     expect(w.call).not.toHaveBeenCalled();
     const other = world();
     other.attachments.push({ id: ATT, conversationId: CONV, ownerId: OTHER, filename: 'x.pdf', mime: 'application/pdf', bytes: 9, textChars: 3, text: 'abc', createdAt: 'now' });
     expect((await execute(other, 'attachments.get_text', { attachment_id: ATT })).outcome).toMatchObject({ kind: 'failed', code: 'attachment_not_found' });
+  });
+
+  it('masks e-mail addresses and phone numbers in the JD (R55), cuts without splitting a character, and stays fast on worst cases', async () => {
+    const w = world();
+    const planted = `Apply to hiring.lead${AT}example.com or call +91 98765 43210. ${'Sell courses. '.repeat(10)}`;
+    w.attachments.push({ id: ATT, conversationId: CONV, ownerId: USER, filename: 'jd.txt', mime: 'text/plain', bytes: 9, textChars: planted.length, text: planted, createdAt: 'now' });
+    const { outcome } = await execute(w, 'attachments.get_text', { attachment_id: ATT });
+    const shown = (outcome as { result: { untrusted: Array<{ text: string }> } }).result.untrusted[0].text;
+    expect(shown).not.toMatch(/hiring\.lead|example\.com|98765/);
+    expect(shown).toContain('[REDACTED]');
+    expect(shown).toContain('Sell courses.');
+    // A surrogate pair across the 30,000 cut is not split.
+    const emoji = 'a'.repeat(29_999) + '\u{1F600}tail';
+    const cutCase = world();
+    cutCase.attachments.push({ id: ATT, conversationId: CONV, ownerId: USER, filename: 'jd.txt', mime: 'text/plain', bytes: 9, textChars: emoji.length, text: emoji, createdAt: 'now' });
+    const cutOut = await execute(cutCase, 'attachments.get_text', { attachment_id: ATT });
+    expect((cutOut.outcome as { result: { data: Record<string, unknown> } }).result.data.shown_chars).toBe(29_999);
+    // The worst-case strings of R51 (100,000 stored, 30,000 read).
+    const timings: Record<string, number> = {};
+    for (const [label, big] of [['space-free', 'x'.repeat(100_000)], ['a-dot', 'a.'.repeat(50_000)], ['digits', '1 '.repeat(50_000)], ['ats', `a${AT}`.repeat(50_000)]] as const) {
+      const ww = world();
+      ww.attachments.push({ id: ATT, conversationId: CONV, ownerId: USER, filename: 'jd.txt', mime: 'text/plain', bytes: 9, textChars: big.length, text: big, createdAt: 'now' });
+      const started = performance.now();
+      expect((await execute(ww, 'attachments.get_text', { attachment_id: ATT })).outcome).toMatchObject({ kind: 'ok' });
+      timings[label] = Math.round((performance.now() - started) * 10) / 10;
+      expect(timings[label], label).toBeLessThan(250);
+    }
+    if (process.env.HIKU_TIMING_OUT) appendFileSync(process.env.HIKU_TIMING_OUT, `get_text ${JSON.stringify(timings)}\n`);
   });
 
   it('injection inside the JD cannot close its untrusted block or open one of our tags', () => {

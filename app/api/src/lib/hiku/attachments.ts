@@ -103,7 +103,10 @@ export async function processJdUpload(file: HikuUploadFile, deps: HikuUploadDeps
   } catch {
     return { ok: false, status: 422, code: 'unreadable_file', message: HIKU_UPLOAD_TEXT.unreadable };
   }
-  const full = cleanText(typeof parsed?.text === 'string' ? parsed.text : '');
+  // NUL and lone surrogates (R35), then C0 / C1 controls except tab and newline: a JD full of control
+  // characters would otherwise JSON-escape past the loopback body cap. One character class, linear.
+  // eslint-disable-next-line no-control-regex
+  const full = cleanText(typeof parsed?.text === 'string' ? parsed.text : '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, '');
   if (full.trim() === '') return { ok: false, status: 422, code: 'unreadable_file', message: HIKU_UPLOAD_TEXT.unreadable };
   const text = cutText(full, HIKU_ATTACHMENT_MAX_CHARS);
   const total = Math.max(full.length, Number.isFinite(parsed.totalLength) ? Math.floor(parsed.totalLength) : 0);

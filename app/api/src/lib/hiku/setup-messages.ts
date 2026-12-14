@@ -48,13 +48,16 @@ export const HIKU_UPLOAD_TEXT = Object.freeze({
 });
 
 /**
- * The notice posted in the chat after a JD upload (NEW). The model reads it in the transcript and
- * finds the attachment id there; the person sees the same line. `{name}` is a sanitised file name
- * (letters, digits, spaces and `._()-` only), `{chars}` the kept character count, `{id}` the UUID.
+ * The notice posted in the chat after a JD upload (NEW). R54: its text, which the model reads, holds
+ * only the file type, the kept character count and the attachment id, never the file's name (a person
+ * chooses it); the page shows the name from the notice's card (`card.filename`). `{kind}` is
+ * "PDF", "Word" or "text".
  */
-export const HIKU_UPLOAD_NOTICE = 'Job description uploaded: {name}, {chars} characters (attachment {id}).';
+export const HIKU_UPLOAD_NOTICE = 'Job description uploaded: {kind} file, {chars} characters (attachment {id}).';
 /** Appended to the notice when the text was cut at 100,000 characters (NEW). */
 export const HIKU_UPLOAD_NOTICE_CUT = ' Only the first 100,000 characters were kept.';
+/** Appended to every upload notice (NEW, coordinator's wording, R55). */
+export const HIKU_UPLOAD_NOTICE_JD_ONLY = " Upload job descriptions only: don't add candidate files here.";
 
 /** Progress details and the conversation sub-line (NEW; counts and states only). */
 export const HIKU_PROGRESS_TEXT = Object.freeze({

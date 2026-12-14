@@ -62,7 +62,8 @@ export interface HikuAgentFacts {
 export interface HikuSetupStore {
   countAttachments(conversationId: string): Promise<number>;
   insertAttachment(row: HikuNewAttachment): Promise<{ id: string; createdAt: string }>;
-  getAttachment(id: string): Promise<HikuAttachmentRecord | null>;
+  /** The attachment only when it belongs to this owner AND this conversation (filtered in the read). */
+  getAttachment(id: string, ownerId: string, conversationId: string): Promise<HikuAttachmentRecord | null>;
   /** Point the owner's chat at an agent; false when it is not theirs. */
   linkConversationRole(conversationId: string, ownerId: string, roleId: string): Promise<boolean>;
   /** Facts per role id; a role that cannot be read is absent from the map. */
@@ -146,9 +147,15 @@ export function createSupabaseHikuSetupStore(client: SupabaseClient): HikuSetupS
       return { id: r.id, createdAt: typeof r.created_at === 'string' ? r.created_at : new Date().toISOString() };
     },
 
-    async getAttachment(id) {
+    async getAttachment(id, ownerId, conversationId) {
       if (!UUID_RE.test(id)) return null;
-      const { data, error } = await client.from('hiku_attachments').select(ATTACHMENT_COLUMNS).eq('id', id).maybeSingle();
+      const { data, error } = await client
+        .from('hiku_attachments')
+        .select(ATTACHMENT_COLUMNS)
+        .eq('id', id)
+        .eq('owner_id', ownerId)
+        .eq('conversation_id', conversationId)
+        .maybeSingle();
       if (error) throw new HikuStoreError('hiku_store_attachments_read');
       return data ? toAttachment(data as Row) : null;
     },
@@ -261,8 +268,8 @@ export class MemoryHikuSetupStore implements HikuSetupStore {
     return { id, createdAt };
   }
 
-  async getAttachment(id: string): Promise<HikuAttachmentRecord | null> {
-    const a = this.attachments.find((x) => x.id === id);
+  async getAttachment(id: string, ownerId: string, conversationId: string): Promise<HikuAttachmentRecord | null> {
+    const a = this.attachments.find((x) => x.id === id && x.ownerId === ownerId && x.conversationId === conversationId);
     if (!a) return null;
     const { sha256: _s, ...rest } = a;
     return { ...rest };

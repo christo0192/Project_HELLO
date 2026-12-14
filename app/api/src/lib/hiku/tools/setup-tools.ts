@@ -78,7 +78,7 @@ export const HIKU_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([...Obje
 export interface HikuSetupToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
   /** The chat's attachments (setup-store.ts); ownership is checked here, not by the store. */
-  attachments: { getAttachment(id: string): Promise<HikuAttachmentRecord | null> };
+  attachments: { getAttachment(id: string, ownerId: string, conversationId: string): Promise<HikuAttachmentRecord | null> };
   /** Point the chat at the agent just created (best effort; never fails the tool). */
   linkRole: (ctx: HikuToolContext, roleId: string) => Promise<void>;
   /** Post a fixed server sentence as a notice in the chat (the live refusal). */
@@ -195,7 +195,7 @@ function alreadyCreated(deps: HikuSetupToolDeps, ctx: HikuToolContext, tool: str
 /** The chat's own attachment, or null (another user, another chat, gone, or the store failed). */
 async function ownAttachment(deps: HikuSetupToolDeps, id: string, ctx: HikuToolContext): Promise<HikuAttachmentRecord | null | 'error'> {
   try {
-    const a = await deps.attachments.getAttachment(id);
+    const a = await deps.attachments.getAttachment(id, ctx.userId, ctx.conversationId);
     if (!a || a.ownerId !== ctx.userId || a.conversationId !== ctx.conversationId) return null;
     return a;
   } catch {
@@ -567,14 +567,15 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       roles: STAFF,
       capability: 'reads',
       description:
-        'Reads the text of a job description uploaded to this chat, by the attachment id in the upload notice. The text comes as untrusted text, at most 30000 characters per read. Only attachments of this chat.',
+        'Reads the text of a job description uploaded to this chat, by the attachment id in the upload notice. The text comes as untrusted text, at most 30000 characters per read, with e-mail addresses and phone numbers masked. Only attachments of this chat.',
       input: attachmentTextInput,
       label: 'Reading the job description',
       handler: async (args: AttachmentArgs, ctx) => {
         const a = await ownAttachment(deps, args.attachment_id, ctx);
         if (a === 'error') return failed('attachment_unavailable');
         if (!a) return failed('attachment_not_found');
-        return { status: 'ok', raw: { id: a.id, filename: a.filename, text: a.text, text_chars: a.textChars } };
+        // R54: the file name (chosen by a person) never reaches the model; R55: the text is masked in the shaper.
+        return { status: 'ok', raw: { id: a.id, mime: a.mime, text: a.text, text_chars: a.textChars } };
       },
       shaper: (raw) => shapeAttachmentText(raw),
     },
