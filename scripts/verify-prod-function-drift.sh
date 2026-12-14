@@ -98,6 +98,8 @@ CHECKS=(
   "screening_v2.resolve_shared_viewer_access(uuid,uuid)|has_role"
   "screening_v2.shared_view_distinct_candidates(uuid,timestamptz)|shared_scorecard"
   "screening_v2.staff_access_check(uuid,uuid,text)|v_member_active"
+  "screening_v2.phone_max_pre_consent_hangups()|select 3"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|pre_consent_hangup_limit"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

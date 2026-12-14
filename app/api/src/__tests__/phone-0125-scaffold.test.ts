@@ -59,13 +59,15 @@ function section(n: number): string {
 describe(`${N} registration`, () => {
   it('is the second entry of PHONE_MIGRATIONS, directly behind 0130 (M017) and ahead of 0114', () => {
     const names = PHONE_MIGRATIONS.map((m) => m.name);
-    // 0168 (the opening interest check) lifts apply_phone_event and sits first.
-    expect(names[0]).toBe('0168');
-    expect(names[1]).toBe('0130');
-    expect(names[2]).toBe(N);
-    expect(names[3]).toBe('0114');
+    // 0168 (the opening interest check) lifts apply_phone_event; 0195 (the
+    // pre-consent hang-up cap) lifts it again from 0168 and sits first.
+    expect(names[0]).toBe('0195');
+    expect(names[1]).toBe('0168');
+    expect(names[2]).toBe('0130');
+    expect(names[3]).toBe(N);
+    expect(names[4]).toBe('0114');
     expect(names.filter((n) => n === N)).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[2].sql).toBe(MIGRATION_0125);
+    expect(PHONE_MIGRATIONS[3].sql).toBe(MIGRATION_0125);
   });
 
   it('is the one CI-legal 0125 file and the newest NON-R1 migration file before 0130 (M017)', () => {
@@ -109,11 +111,12 @@ describe(`${N} registration`, () => {
     // 0192_m045_work_probe.sql (M045 S4) adds the read-only work probe function and indexes its reads use (one partial index on phone_call_attempts for the recording sweep's attempt-link read): no phone body, so it is exempt by exact name too.
     // 0194_candidate_list_rubric.sql (M045 S10b) stores the rubric in the 0188 read model and replaces the 0191 list reads to filter and count by it: no phone body, so it is exempt by exact name too.
     // 0193_m045_phone_probe.sql (M045 S5b) adds NEW phone functions (the work probe's phone keys, the sweep-lease release), refills work_probe's reserved phone key and adds five partial indexes; it redeclares no phone function these extractors read: exempt by exact name.
-    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$/.test(f))).toBe(true);
+    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|_phone_pre_consent_hangup_cap\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$/.test(f))).toBe(true);
     const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$/.test(f));
-    expect(nonR1[nonR1.length - 3]).toBe(base);
-    expect(nonR1[nonR1.length - 2]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
-    expect(nonR1[nonR1.length - 1]).toMatch(/^0168_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 4]).toBe(base);
+    expect(nonR1[nonR1.length - 3]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
+    expect(nonR1[nonR1.length - 2]).toMatch(/^0168_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 1]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
   });
 });
 

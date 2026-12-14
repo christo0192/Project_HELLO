@@ -115,6 +115,20 @@ export function engagementStateTerm(state: string | null): Term {
   );
 }
 
+/**
+ * A cycle's state in words when its reason is known (the per-cycle history).
+ * 0195 closes a cycle whose candidate hung up before consent on the last
+ * three calls in a row as `abandoned_no_answer` / `pre_consent_hangup_limit`;
+ * it reads "Abandoned: hung up", like the candidate's list status. Every other
+ * state and reason reads as `engagementStateTerm`.
+ */
+export function engagementStateTermFor(state: string | null, reason: string | null | undefined): Term {
+  if (state === 'abandoned_no_answer' && reason === 'pre_consent_hangup_limit') {
+    return { label: 'Abandoned: hung up', tone: 'warning' };
+  }
+  return engagementStateTerm(state);
+}
+
 export function isTerminalEngagementState(state: string | null): boolean {
   return state !== null && TERMINAL_ENGAGEMENT_STATES.has(state as PhoneEngagementState);
 }

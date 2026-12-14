@@ -58,6 +58,8 @@ describe('candidateStatusTone and candidateStatusMark: each status has one famil
     ['phone_cancelled', 'closed', 'closed-light'],
     // No longer crimson: nobody on our side failed.
     ['abandoned_no_answer', 'warning', 'unresolved'],
+    // 0195: the candidate hung up before consent three times in a row; nobody on our side failed.
+    ['abandoned_hung_up', 'warning', 'unresolved'],
     ['wrong_number', 'warning', 'unresolved'],
     // It can go either way, and the decision record asks the owner about the reason that is ours.
     ['screening_abandoned', 'warning', 'unresolved-light'],
@@ -261,7 +263,7 @@ describe('engagementReasonLabel', () => {
       'candidate_opt_out', 'hr_cancelled', 'emergency_stop', 'ashby_stage_left', 'prereq_lost',
       'abandoned_pre_disclosure', 'consent_gate_failed', 'callback_deferred_in_call',
       'callback_deferral_limit', 'late_score_after_stranded_abort', 'screening_abandoned',
-      'identity_unconfirmed',
+      'identity_unconfirmed', 'pre_consent_hangup_limit',
     ]) {
       const label = engagementReasonLabel(reason);
       expect(label, reason).not.toMatch(/_/);
@@ -273,6 +275,10 @@ describe('engagementReasonLabel', () => {
     const label = engagementReasonLabel('screening_abandoned');
     expect(label).toBe('Abandoned: dropped before screening');
     expect(label).not.toMatch(/queued|screened/i);
+  });
+
+  it('0195: names the hang-up cap in the wording the owner was given', () => {
+    expect(engagementReasonLabel('pre_consent_hangup_limit')).toBe('Hung up before consent 3 times in a row');
   });
 
   it('M017: names the identity-mismatch release of an Ashby number', () => {
@@ -575,5 +581,48 @@ describe('candidateDisplayStatus: failed/screening_abandoned', () => {
       { label: 'Abandoned: dropped before screening', value: 2 },
       { label: 'Phone screen failed', value: 1 },
     ]);
+  });
+});
+
+describe('candidateDisplayStatus: abandoned_no_answer/pre_consent_hangup_limit (0195)', () => {
+  const hungUp = {
+    phone_state: 'abandoned_no_answer',
+    phone_state_reason: 'pre_consent_hangup_limit',
+    dial_count: 3,
+  } as const;
+
+  it('is its own key, "Abandoned: hung up", for every unsettled status', () => {
+    for (const status of ['new', 'queued', 'screening']) {
+      const ds = candidateDisplayStatus({ status, ...hungUp });
+      expect(ds.key, status).toBe('abandoned_hung_up');
+      expect(ds.label, status).toBe('Abandoned: hung up');
+      expect(ds.tone, status).toBe('warning');
+      expect(ds.detail, status).toContain('Hung up before consent 3 times in a row');
+    }
+  });
+
+  it('a viewer (no reason on the row) still sees Abandoned: no answer', () => {
+    expect(candidateStatusKey({ status: 'queued', ...hungUp, phone_state_reason: null })).toBe('abandoned_no_answer');
+  });
+
+  it('the no-answer ladder keeps its own key, and a settled decision still wins', () => {
+    expect(candidateStatusKey({
+      status: 'queued', phone_state: 'abandoned_no_answer', phone_state_reason: 'no_answer_budget_exhausted',
+    })).toBe('abandoned_no_answer');
+    expect(candidateStatusKey({ status: 'screened', ...hungUp })).toBe('screened');
+    // The reason only splits abandoned_no_answer: on another state it is not a key.
+    expect(candidateStatusKey({ status: 'queued', phone_state: 'failed', phone_state_reason: 'pre_consent_hangup_limit' }))
+      .toBe('phone_failed');
+  });
+
+  it('is counted under its own label', () => {
+    expect(candidateStatusLabel('abandoned_hung_up')).toBe('Abandoned: hung up');
+    expect(candidateStatusMark('abandoned_hung_up')).toBe('unresolved');
+    expect(
+      candidateStatusCounts([
+        { status: 'queued', ...hungUp },
+        { status: 'queued', phone_state: 'abandoned_no_answer', phone_state_reason: 'no_answer_budget_exhausted' },
+      ]).map((c) => c.label).sort(),
+    ).toEqual(['Abandoned: hung up', 'Abandoned: no answer']);
   });
 });

@@ -41,7 +41,8 @@ import { z } from 'zod';
 /** The display status keys, in the page's order (candidateFilters.ts CANDIDATE_STATUS_ORDER). */
 export const CANDIDATE_STATUS_ORDER = [
   'new', 'queued', 'screening', 'screened', 'advanced', 'rejected', 'consent_declined',
-  'abandoned_no_answer', 'phone_failed', 'screening_abandoned', 'wrong_number', 'opted_out', 'phone_cancelled',
+  'abandoned_no_answer', 'abandoned_hung_up', 'phone_failed', 'screening_abandoned', 'wrong_number',
+  'opted_out', 'phone_cancelled',
 ] as const;
 export const RECOMMENDATION_ORDER = ['advance', 'hold', 'reject'] as const;
 /** The resume-review filter's values (ResumeReviewBadge.tsx RESUME_REVIEW_ORDER): `ready` is not one. */

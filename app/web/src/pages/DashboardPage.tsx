@@ -118,8 +118,9 @@ import type { PhoneCalendarResponse } from '../types';
 /**
  * Display statuses that leave the completion denominator, beside
  * `consent_declined`. Each is a phone cycle that ENDED without a screening the
- * recruiter can decide on: nobody answered every attempt, the number is wrong,
- * or the candidate opted out. Counting them as "not yet decided" would hold
+ * recruiter can decide on: nobody answered every attempt, the candidate hung
+ * up before consent three times in a row, the number is wrong, or the
+ * candidate opted out. Counting them as "not yet decided" would hold
  * the completion figure down for people no recruiter can act on, exactly the
  * reason consent refusals were already excluded.
  *
@@ -132,6 +133,7 @@ import type { PhoneCalendarResponse } from '../types';
 const COMPLETION_EXCLUDED: ReadonlySet<string> = new Set([
   'consent_declined',
   'abandoned_no_answer',
+  'abandoned_hung_up',
   'opted_out',
   'wrong_number',
 ]);

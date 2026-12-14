@@ -199,6 +199,10 @@ candidate's attempt"). The outcomes this sweep posts **do** charge
 (`no_answer`, `reconnect`). If the sweep touched an attempt whose lease had
 already expired, a crash of ours would spend a candidate's anti-harassment
 budget — three would reach `abandoned_no_answer` for our own downtime.
+(The other way into `abandoned_no_answer`, 0195's three pre-consent hang-ups
+in a row, is not reachable from a reclaim either: a reclaimed leg is never a
+counted hang-up. An unanswered one is skipped and an answered one ends the
+run.)
 
 So the due-attempt reader requires `lease_expires_at > now`. Expired and NULL
 leases belong entirely to the reclaimer.

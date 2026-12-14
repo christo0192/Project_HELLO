@@ -59,8 +59,22 @@ Typical timeline, first dial at 10:00:
 | Our infrastructure deferred the dial (`infra_deferred`) | Phone never rang | +5 min backoff |
 | Lease reclaimed (attempt `abandoned`, no reason) | Treated as a system fault (phone did ring) | +5 h, or next day 09:00 |
 | Provider/transport failure | Separate provider budget (5) | Next day 09:00 |
-| **Picked up, then hung up before the disclosure** (`abandoned_pre_disclosure`) | By design, no cap | Next day 09:00 |
+| **Picked up, then hung up before the disclosure** (`abandoned_pre_disclosure`) | Not a miss. Since 0195, **3 such hang-ups in a row** close the cycle as `abandoned_no_answer` / `pre_consent_hangup_limit`, shown as **"Abandoned: hung up"** (see below) | Next day 09:00; after the 3rd in a row, none (rescreen as for no answer) |
 | "Not available / call later" at the identity question | Callback deferral | Next day 09:00 |
+
+**"In a row" for the hang-up cap (0195).** The run is read from the cycle's own attempts, oldest to
+newest, at the moment of each hang-up; there is no counter to reset or backfill.
+- A call that never reached a person does not break the run: no answer, busy, voicemail, a provider
+  error, or an abandoned / cancelled / consent-failed attempt that was never answered.
+- Any other answered call ends the run, including a "call me later" before the disclosure (it books a
+  callback) and a lease-reclaimed call that had been answered.
+- Every rescreen is a new cycle, so its run starts at zero. A candidate already past 3 is closed by
+  their own next hang-up, not retroactively.
+- Caveat: very old history (before 0114) and a reconnect leg that has no session plan can count as
+  a hang-up even after an earlier consented call dropped; such a cycle can close one hang-up early.
+- Off switch: a migration making `phone_max_pre_consent_hangups()` return null (and its line in
+  `scripts/verify-prod-function-drift.sh` changed to match). Full revert: re-issue the 0168
+  `apply_phone_event` and remove its drift line in the same change.
 
 ## 4. Candidate picks up
 
@@ -78,7 +92,7 @@ Typical timeline, first dial at 10:00:
 | Wrong number | `wrong_number` + number suppressed |
 | "Call me back", "busy", "who is this" | Re-ask once; never treated as consent |
 | Unclear / silent twice, or voicemail phrases | Treated as **voicemail** → counts as 1 miss |
-| Hangs up | `abandoned_pre_disclosure` → next day, not counted |
+| Hangs up | `abandoned_pre_disclosure` → next day, not counted; the 3rd hang-up in a row closes the cycle as "Abandoned: hung up" (0195) |
 
 ### During the interview
 | Event | Result |
@@ -100,7 +114,7 @@ Typical timeline, first dial at 10:00:
 ## 5. Known gaps (2026-10-05)
 
 1. **"Don't call me again" said at the consent question is ignored**: the bot says it will pass it on, but no suppression is written and the candidate is redialed. Compliance risk.
-2. **Pick-up-then-hang-up before disclosure is never counted** and has no cap: such a candidate can be called every day indefinitely.
+2. ~~**Pick-up-then-hang-up before disclosure is never counted** and has no cap: such a candidate can be called every day indefinitely.~~ Closed by 0195 (2026-12-14): 3 hang-ups before consent in a row close the cycle as "Abandoned: hung up". Still not a miss, and history is not backfilled: a candidate already past 3 is closed by their next hang-up (see the caveat in section 3).
 3. **"Call me back" twice at the consent question is charged as voicemail.**
 4. **The opening does not say why the bot is calling.** On 2026-10-05, 5/5 answered calls hung up during the opening (11–34 s).
 5. **Mid-call reconnect has never succeeded live** (0/2); partial finalization (180 s) can race the reconnect (120 s backoff).
@@ -139,7 +153,8 @@ then `phone_due_status` and one `phone_due_skip` / `phone_due_refusal` line per 
   every call that reached the phone across all cycles (lease-reclaimed legs and reconnects included;
   infra deferrals, provider errors and calls cancelled before ringing excluded). This is NOT the
   per-cycle no-answer counter in section 3. Finished phone outcomes show their own label instead,
-  e.g. **"Abandoned: no answer"**, "Opted out", "Wrong number".
+  e.g. **"Abandoned: no answer"**, **"Abandoned: hung up"** (3 hang-ups before consent in a row, 0195;
+  a viewer, who sees no phone reason, still reads "Abandoned: no answer"), "Opted out", "Wrong number".
 - **Call recordings:** every answered call with a ready recording can be played on the candidate page,
   including calls that ended before consent (tagged "Recorded before consent"). Each playback mints a
   short-lived link and is audited; quarantined or deleted recordings are never playable.
