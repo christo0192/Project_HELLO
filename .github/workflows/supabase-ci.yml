@@ -18,6 +18,7 @@ on:
       - 'scripts/test-r1-foundation.sh'
       - 'scripts/test-phone-0125.sh'
       - 'scripts/test-phone-hangup-cap.sh'
+      - 'scripts/test-phone-hangup-close.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -70,6 +71,7 @@ on:
       - 'scripts/test-r1-foundation.sh'
       - 'scripts/test-phone-0125.sh'
       - 'scripts/test-phone-hangup-cap.sh'
+      - 'scripts/test-phone-hangup-close.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -280,6 +282,22 @@ jobs:
       # do not, plus the off switch and the deploy's drift probes.
       - name: Pre-consent hang-up cap 0195 (isolated real Postgres)
         run: bash scripts/test-phone-hangup-cap.sh
+
+  phone-hangup-close-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # 0197 closes, once and at apply time, the waiting candidates already at
+      # or past the 0195 limit of pre-consent hang-ups in a row, moving
+      # eligible rows through an uncommitted `dialing` step. Only a real
+      # Postgres with call history played through the production RPCs proves
+      # which rows close and which never do (bound, scheduled, live, deferred,
+      # a live appointment), that limits null, 0 and 4 close nothing (or only
+      # the run of 4), that a held row lock makes it time out and close
+      # nothing, and that a second application changes nothing.
+      - name: One-time pre-consent hang-up close 0197 (isolated real Postgres)
+        run: bash scripts/test-phone-hangup-close.sh
 
   r1-concurrency-test:
     runs-on: ubuntu-latest
