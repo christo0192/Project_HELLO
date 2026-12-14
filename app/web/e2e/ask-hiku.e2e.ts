@@ -1,23 +1,24 @@
 /**
  * Ask Hiku (M047 S5, design 8.3-8.4): the chat page offline, every state, axe STRICT on each.
  *
- *   - Off by default: the harness user has no `hiku` on /api/me, so there is no nav item, `/ask-hiku` is
- *     the not-found page, and no Hiku endpoint is asked.
+ *   - Off by default: the harness user has no `hiku` on /api/me, so there is no nav item and `/ask-hiku`
+ *     behaves as before the chat existed (the catch-all: signed in, the dashboard; signed out, the 404
+ *     page), and no Hiku endpoint is asked.
  *   - On (`enableHiku`): both catalogued routes, every card, the running-turn status lines, the limit,
- *     halted and sign-in states, an error reply, an empty list, the phone slide-overs, and one flow:
- *     send, draft card, confirmation card, confirm, done.
+ *     halted and sign-in states, an error reply, an empty list, the phone slide-overs, archiving a chat,
+ *     and one flow: send, draft card, confirmation card, confirm, the confirmation turn's message.
  *
  * `HIKU_SHOTS_DIR=<dir>` also writes one screenshot per state and project (viewport only).
  */
 import path from 'node:path';
-import type { Page, TestInfo } from '@playwright/test';
+import { test as base, type Page, type TestInfo } from '@playwright/test';
 import { auditA11y } from './fixtures/axe';
 import { openRoute } from './fixtures/flows';
-import { expect, test, type AppHarness } from './fixtures/harness';
+import { expect, installHarness, reportHarness, test, type AppHarness } from './fixtures/harness';
 import { horizontalOverflow } from './fixtures/layout';
 import { ROUTES } from './fixtures/routes';
 import { HIKU_CONVERSATION_ID, HIKU_SECOND_ID, enableHiku } from './fixtures/hiku';
-import type { HikuMessage } from '../src/lib/hiku/types';
+import type { HikuMessage, HikuPendingCard } from '../src/lib/hiku/types';
 import { FROZEN_NOW_MS } from './fixtures/env';
 
 const SHOTS = process.env.HIKU_SHOTS_DIR;
@@ -49,20 +50,49 @@ async function strictAxe(app: AppHarness, testInfo: TestInfo, name: string) {
   }
 }
 
-test.describe('Ask Hiku is off unless /api/me says so', () => {
-  test('no nav item, /ask-hiku is not found, and nothing of Hiku is asked', async ({ app, page }) => {
+const at = new Date(FROZEN_NOW_MS).toISOString();
+const hikuText = (id: string, seq: number, body: string, turn = 'turn-sent'): HikuMessage => ({
+  id, seq, author: 'hiku', kind: 'text', body, card: null, turn_id: turn, created_at: at,
+});
+
+test.describe('Ask Hiku is off unless /api/me says so (signed in)', () => {
+  test('no nav item; /ask-hiku goes to the dashboard as any unknown path does; nothing of Hiku is asked', async ({ app, page }) => {
     await app.goto('/dashboard');
-    const nav = page.getByRole('navigation', { name: 'Main navigation' });
     if (await page.getByRole('button', { name: 'Open navigation menu' }).isVisible()) {
       await page.getByRole('button', { name: 'Open navigation menu' }).click();
     }
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
     await expect(nav.getByRole('link', { name: 'Dashboard' })).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Ask Hiku' })).toHaveCount(0);
-    await app.goto('/ask-hiku');
-    await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
+    await app.goto(`/ask-hiku/${HIKU_CONVERSATION_ID}`);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible();
     expect(app.calls.filter((c) => c.url.includes('/api/hiku'))).toEqual([]);
     app.expectHealthy();
   });
+
+  test('a viewer with hiku true is treated the same', async ({ app, page }) => {
+    app.db.me = { ...app.db.me, role: 'viewer', hiku: true };
+    await app.goto('/ask-hiku');
+    await expect(page).toHaveURL(/\/dashboard$/);
+    expect(app.calls.filter((c) => c.url.includes('/api/hiku'))).toEqual([]);
+  });
+});
+
+const signedOut = base.extend<{ out: AppHarness }>({
+  out: async ({ page }, provide, testInfo) => {
+    const harness = await installHarness(page, testInfo, { signedIn: false });
+    await provide(harness);
+    await reportHarness(harness, testInfo);
+  },
+});
+
+signedOut('signed out: /ask-hiku is the 404 page, as any unknown path, not the sign-in page', async ({ out, page }) => {
+  await out.goto('/ask-hiku');
+  await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/ask-hiku');
+  expect(out.calls.filter((c) => c.url.includes('/api/hiku'))).toEqual([]);
+  out.expectHealthy();
 });
 
 test.describe('Ask Hiku states (axe strict)', () => {
@@ -77,14 +107,16 @@ test.describe('Ask Hiku states (axe strict)', () => {
     });
   }
 
-  test('the chat holds every card, the nav item is current, and an idle chat does not poll', async ({ app, page }, testInfo) => {
+  test('the chat holds every card, the nav item is current, an open card means no status line, and an idle chat does not poll', async ({ app, page }, testInfo) => {
     await openChat(app);
     for (const region of ['Asha · backend screens', 'Test call · 6 min 12 s', 'Weekly summary', 'Yesterday, 15 Sep', 'Ready to go live']) {
       await expect(page.getByRole('region', { name: region })).toBeVisible();
     }
     await expect(page.getByText('Expires in 9:12')).toBeVisible();
-    await expect(page.getByRole('checkbox', { name: /From tomorrow, when you open this chat/ })).not.toBeChecked();
+    await expect(page.getByRole('checkbox')).toHaveCount(0);
     await expect(page.getByText('Sending a message puts this card aside')).toBeVisible();
+    await expect(page.getByText('Thinking…')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0);
     await expect(page.getByText('Hiku drafts freely. Anything that goes live waits for your confirmation.')).toBeVisible();
     await expect(page.locator('[data-candidate-chip]')).toHaveText('Meera Iyer');
     expect(app.calls.filter((c) => c.url.includes('/events'))).toEqual([]);
@@ -125,7 +157,14 @@ test.describe('Ask Hiku states (axe strict)', () => {
       setup(app);
       await openChat(app);
       await expect(page.getByRole('status').filter({ hasText: text })).toBeVisible();
+      // Said once on screen; the box keeps it only as its (hidden) description.
+      const shown = await page.evaluate(
+        (t) => [...document.querySelectorAll('body *')].filter((el) => el.children.length === 0 && el.textContent?.trim() === t && !el.closest('.sr-only')).length,
+        text,
+      );
+      expect(shown, 'the block sentence is shown once on screen').toBe(1);
       await expect(composer(page)).toBeDisabled();
+      await expect(composer(page)).toHaveAccessibleDescription(text);
       await strictAxe(app, testInfo, `ask-hiku-${name}`);
       await shot(page, testInfo, `ask-hiku-${name}`);
       app.expectHealthy();
@@ -134,11 +173,7 @@ test.describe('Ask Hiku states (axe strict)', () => {
 
   test('an error reply shows the server sentence with Try again', async ({ app, page }, testInfo) => {
     const chat = app.db.hiku.details[HIKU_SECOND_ID];
-    const error: HikuMessage = {
-      id: 'hm-err', seq: 3, author: 'hiku', kind: 'error', body: 'Something went wrong on my side. Nothing was changed.', card: null, turn_id: 'turn-x',
-      created_at: new Date(FROZEN_NOW_MS).toISOString(),
-    };
-    chat.messages.push(error);
+    chat.messages.push({ ...hikuText('hm-err', 3, 'Something went wrong on my side. Nothing was changed.', 'turn-x'), kind: 'error' });
     chat.last_seq = 3;
     chat.turn = { id: 'turn-x', state: 'failed', status: null };
     await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
@@ -176,14 +211,33 @@ test.describe('Ask Hiku states (axe strict)', () => {
     app.expectHealthy();
   });
 
-  test('flow: send, draft card, confirmation card, confirm, done', async ({ app, page }, testInfo) => {
-    const at = new Date(FROZEN_NOW_MS).toISOString();
+  test('archive: the header menu, a plain confirm step, and the chat leaves the list', async ({ app, page }, testInfo) => {
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    await page.getByRole('button', { name: /^More actions for Why did connect rate drop\?/ }).click();
+    await page.getByRole('menuitem', { name: 'Archive chat' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Archive this chat?' });
+    await expect(dialog.getByText('It leaves your chat list. Nothing Hiku set up is changed.')).toBeVisible();
+    await strictAxe(app, testInfo, 'ask-hiku-archive-confirm');
+    await shot(page, testInfo, 'ask-hiku-archive-confirm');
+    await dialog.getByRole('button', { name: 'Archive chat' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeVisible();
+    expect(app.db.hiku.archived).toEqual([HIKU_SECOND_ID]);
+    await expect(page.getByRole('link', { name: /Why did connect rate drop\?/ })).toHaveCount(0);
+    await shot(page, testInfo, 'ask-hiku-archived');
+    app.expectHealthy();
+  });
+
+  test('flow: send, draft card, confirmation card, confirm, the confirmation turn reports', async ({ app, page }, testInfo) => {
     const expires = new Date(FROZEN_NOW_MS + 10 * 60_000).toISOString();
+    const flowCard: HikuPendingCard = {
+      id: 'act-flow', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending', preview_hash: 'sha256:flow', expires_at: expires,
+      preview: { title: 'Ready to go live', facts: [{ label: 'Ashby job', value: 'Web Engineer' }] },
+    };
     app.db.hiku.afterSend.push(
       { events: [{ type: 'status', status: { kind: 'tool', label: 'Reading the agents' } }] },
       {
         events: [
-          { type: 'message', message: { id: 'f1', seq: 4, author: 'hiku', kind: 'text', body: 'Here is the draft.', card: null, turn_id: 'turn-sent', created_at: at } },
+          { type: 'message', message: hikuText('f1', 4, 'Here is the draft.') },
           {
             type: 'message',
             message: {
@@ -194,34 +248,35 @@ test.describe('Ask Hiku states (axe strict)', () => {
               },
             },
           },
-          {
-            type: 'message',
-            message: {
-              id: 'f3', seq: 6, author: 'hiku', kind: 'card', body: null, turn_id: 'turn-sent', created_at: at,
-              card: {
-                type: 'confirm', pending_action_id: 'act-flow', tool_call_id: 'tc-flow', tool: 'ashby.enable_mapping', label: 'Go live',
-                preview: { kind: 'go_live', facts: [{ label: 'Ashby job', value: 'Web Engineer' }] }, preview_hash: 'sha256:flow', expires_at: expires,
-              },
-            },
-          },
+          { type: 'message', message: { id: 'f3', seq: 6, author: 'hiku', kind: 'card', body: null, turn_id: 'turn-sent', created_at: at, card: flowCard } },
           { type: 'turn_end', turn_id: 'turn-sent', state: 'awaiting_confirmation' },
         ],
       },
     );
+    app.db.hiku.afterDecision.push({
+      events: [
+        { type: 'message', message: hikuText('f4', 7, 'Done: the Web Engineer job is live.', 'turn-confirmation') },
+        { type: 'turn_end', turn_id: 'turn-confirmation', state: 'done' },
+      ],
+    });
     await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
     await composer(page).fill('Set up a web engineer agent and put it live.');
     await composer(page).press('Enter');
-    await expect(page.getByRole('article', { name: 'You said' }).filter({ hasText: 'Set up a web engineer agent' })).toBeVisible();
+    await expect(page.getByRole('article', { name: 'You said' }).filter({ hasText: 'Set up a web engineer agent' })).toHaveCount(1);
     const card = page.getByRole('region', { name: 'Ready to go live' });
     await expect(card).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole('region', { name: 'Kiran · web screens' })).toBeVisible();
     await expect(card.getByRole('heading', { name: 'Ready to go live' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0);
     await strictAxe(app, testInfo, 'ask-hiku-awaiting-confirmation');
     await shot(page, testInfo, 'ask-hiku-awaiting-confirmation');
     await card.getByRole('button', { name: 'Go live' }).click();
-    await expect(card.getByText('Done.')).toBeVisible();
+    await expect(card.getByRole('status')).toHaveText('Done.');
+    await expect(card.getByRole('heading', { name: 'Ready to go live' })).toBeFocused();
+    await expect(page.getByText('Done: the Web Engineer job is live.')).toBeVisible({ timeout: 10_000 });
     expect(app.db.hiku.sent).toHaveLength(1);
-    expect(app.db.hiku.decided).toEqual([{ actionId: 'act-flow', decision: 'confirm', body: { preview_hash: 'sha256:flow', digest_opt_in: false } }]);
+    expect(app.db.hiku.decided).toEqual([{ actionId: 'act-flow', decision: 'confirm', body: { preview_hash: 'sha256:flow' } }]);
+    await strictAxe(app, testInfo, 'ask-hiku-confirmed');
     await shot(page, testInfo, 'ask-hiku-confirmed');
     app.expectHealthy();
   });

@@ -18,6 +18,7 @@
 import type {
   HikuActionInfo,
   HikuCard,
+  HikuPendingCard,
   HikuConversationDetailResponse,
   HikuConversationSummary,
   HikuEventsResponse,
@@ -58,6 +59,12 @@ export interface HikuFixtureState {
   actionStates: Record<string, HikuActionInfo>;
   /** After a send, the events the turn produces (the flow spec). */
   afterSend: HikuEventsResponse[];
+  /** After a confirm or decline, the confirmation turn's events (its id is then returned). */
+  afterDecision: HikuEventsResponse[];
+  /** Answer the next confirm with this status (default executed). */
+  confirmStatus?: 'executed' | 'failed' | 'superseded';
+  /** Chats archived by the page, in order. */
+  archived: string[];
 }
 
 const msg = (seq: number, minutesAgo: number, over: Partial<HikuMessage>): HikuMessage => ({
@@ -75,14 +82,14 @@ const msg = (seq: number, minutesAgo: number, over: Partial<HikuMessage>): HikuM
 const card = (seq: number, minutesAgo: number, c: HikuCard, body: string | null = null): HikuMessage =>
   msg(seq, minutesAgo, { kind: 'card', card: c, body });
 
-export const HIKU_CONFIRM_CARD: HikuCard = {
-  type: 'confirm',
-  pending_action_id: HIKU_ACTION_ID,
-  tool_call_id: 'tc-9',
+/** The pending card, as the API's chat read and card message carry it. */
+export const HIKU_CONFIRM_CARD: HikuPendingCard = {
+  id: HIKU_ACTION_ID,
   tool: 'ashby.enable_mapping',
   label: 'Go live',
+  state: 'pending',
   preview: {
-    kind: 'go_live',
+    title: 'Ready to go live',
     facts: [
       { label: 'Agent', value: 'Asha · backend screens (Christy · TA screening)' },
       { label: 'Ashby job', value: 'Senior Backend Engineer' },
@@ -183,7 +190,7 @@ function mainChat(starId: string): HikuConversationDetailResponse {
     has_more: false,
     last_seq: messages.length,
     turn: { id: 'turn-4', state: 'awaiting_confirmation', created_at: iso(FROZEN_NOW_MS - 3 * MIN), started_at: iso(FROZEN_NOW_MS - 3 * MIN), status: null },
-    pending_action: { id: HIKU_ACTION_ID, tool: 'ashby.enable_mapping', expires_at: (HIKU_CONFIRM_CARD as { expires_at: string }).expires_at },
+    pending_action: { ...HIKU_CONFIRM_CARD },
   };
 }
 
@@ -253,7 +260,9 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
     sent: [],
     stored: {},
     decided: [],
-    actionStates: { [HIKU_ACTION_ID]: { id: HIKU_ACTION_ID, state: 'pending', expires_at: (HIKU_CONFIRM_CARD as { expires_at: string }).expires_at } },
+    actionStates: { [HIKU_ACTION_ID]: { id: HIKU_ACTION_ID, state: 'pending', expires_at: HIKU_CONFIRM_CARD.expires_at } },
+    afterDecision: [],
+    archived: [],
     afterSend: [],
   };
 }
@@ -274,17 +283,27 @@ function nextSeq(detail: HikuConversationDetailResponse): number {
   return detail.messages.reduce((max, m) => Math.max(max, m.seq), 0) + 1;
 }
 
+/** The API's confirm / decline contract (M047 S4). */
 function decide(db: Dataset, actionId: string, decision: 'confirm' | 'decline', body: Record<string, unknown> | null): Res {
   db.hiku.decided.push({ actionId, decision, body });
   const action = db.hiku.actionStates[actionId];
   if (!action) return missing;
-  if (action.state !== 'pending') return { status: 409, json: { error: { code: 'already_decided' } } };
-  if (Date.parse(action.expires_at) <= FROZEN_NOW_MS) return { status: 410, json: { error: { code: 'expired' } } };
-  action.state = decision === 'confirm' ? 'executed' : 'declined';
+  if (action.state !== 'pending') return { status: 409, json: { error: { code: 'already_decided', message: 'That card was already decided.' } } };
+  if (Date.parse(action.expires_at) <= FROZEN_NOW_MS) return { status: 410, json: { error: { code: 'expired', message: 'That card expired.' } } };
+  const status = decision === 'confirm' ? (db.hiku.confirmStatus ?? 'executed') : 'declined';
+  action.state = status;
   action.decided_by = 'button';
-  action.decided_at = new Date(FROZEN_NOW_MS).toISOString();
-  for (const detail of Object.values(db.hiku.details)) if (detail.pending_action?.id === actionId) detail.pending_action = null;
-  return ok({ action: { ...action }, turn: null });
+  const detail = Object.values(db.hiku.details).find((d) => d.pending_action?.id === actionId);
+  if (detail) detail.pending_action = null;
+  // A confirmation turn reports the outcome when the spec queued its events.
+  let confirmationTurnId: string | null = null;
+  if (detail && db.hiku.afterDecision.length) {
+    confirmationTurnId = 'turn-confirmation';
+    detail.turn = { id: confirmationTurnId, state: 'queued', created_at: new Date(FROZEN_NOW_MS).toISOString(), started_at: null, status: null };
+    db.hiku.events.push(...db.hiku.afterDecision.splice(0));
+  }
+  if (decision === 'decline') return ok({ data: { action_id: actionId, status: 'declined', confirmation_turn_id: confirmationTurnId } });
+  return ok({ data: { action_id: actionId, status, code: null, verification: null, new_action_id: null, confirmation_turn_id: confirmationTurnId } });
 }
 
 /** Rows for the router (api-router.ts), one per endpoint of design 8.4. */
@@ -324,10 +343,10 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
           if (event.type === 'message') {
             detail.messages.push(event.message);
             detail.last_seq = Math.max(detail.last_seq, event.message.seq);
-            const c = event.message.card;
-            if (c?.type === 'confirm') {
-              db.hiku.actionStates[c.pending_action_id] = { id: c.pending_action_id, state: 'pending', expires_at: c.expires_at };
-              detail.pending_action = { id: c.pending_action_id, tool: c.tool, expires_at: c.expires_at };
+            const c = event.message.card as HikuPendingCard | null;
+            if (c && 'preview_hash' in c) {
+              db.hiku.actionStates[c.id] = { id: c.id, state: 'pending', expires_at: c.expires_at };
+              detail.pending_action = { ...c };
             }
           }
           if (event.type === 'turn_end' && detail.turn) detail.turn = { ...detail.turn, id: event.turn_id, state: event.state, status: null };
@@ -370,6 +389,21 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         db.hiku.events.push(...db.hiku.afterSend.splice(0));
         detail.turn = { id: 'turn-sent', state: 'queued', created_at: stored.created_at, started_at: null, status: null };
         return { status: 202, json: { status: 'queued', duplicate: false, turn_id: 'turn-sent', message: { id: stored.id, seq } } };
+      },
+    ],
+    [
+      'POST',
+      '/api/hiku/conversations/:id/archive',
+      ({ params }, db) => {
+        const detail = db.hiku.details[params.id];
+        if (!detail) return missing;
+        if (detail.turn && (detail.turn.state === 'queued' || detail.turn.state === 'running')) {
+          return { status: 409, json: { error: { code: 'busy_conversation', message: "I'm still working on your last message in this chat. Give me a moment." } } };
+        }
+        db.hiku.archived.push(params.id);
+        db.hiku.conversations = db.hiku.conversations.filter((c) => c.id !== params.id);
+        detail.conversation = { ...detail.conversation, status: 'archived' };
+        return ok({ conversation: detail.conversation });
       },
     ],
     ['POST', '/api/hiku/turns/:id/cancel', ({ params }) => ({ status: 202, json: { cancel_requested: true, turn_id: params.id } })],
