@@ -2,7 +2,7 @@
 
 # Ask Hiku brain (project-hello-hiku-brain, M047 S1).
 #
-#  - Node 22 (the same base family as app/api) plus the Claude Code CLI installed from npm at
+#  - Node 22 (the same base family as app/api, pinned by digest) plus the Claude Code CLI installed from npm at
 #    exactly the version in CLAUDE_CODE_VERSION. The build fails if that file is not a plain
 #    x.y.z version or if the installed `claude --version` does not report it; at run time the
 #    brain refuses to start on a mismatch too.
@@ -17,7 +17,9 @@
 #  - No dependency beyond the CLI: the brain is plain Node (no package-lock, nothing to install).
 #  - No secret is baked: HIKU_BRAIN_SECRET and CLAUDE_CODE_OAUTH_TOKEN are Fly secrets.
 
-FROM node:22-slim
+# Pinned by digest: the node:22-slim index CI resolved on 2026-12-14 (Quality run 49232627631,
+# job quality-hiku-brain). Bump the digest on purpose, never by tag.
+FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 ARG HIKU_BRAIN_BUILD=dev
 ENV NODE_ENV=production \
