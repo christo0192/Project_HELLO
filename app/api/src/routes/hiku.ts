@@ -1,0 +1,442 @@
+/**
+ * Ask Hiku: the chat routes under /api/hiku (M047 S3.2; design 3.5, 3.6, 3.8, 3.9, 8.4).
+ *
+ * Mounted by createApp ONLY when the Hiku runtime exists (HIKU_ENABLED=true and it was built), after
+ * the global sign-in check, the shared-viewer choke point and the viewer read-only guard, with its
+ * own rate limiters in the limiter section (app.ts). With the switch off nothing under /api/hiku is
+ * mounted at all, so every such path gets Express's own 404 having read nothing.
+ *
+ * Every route here:
+ *  - exists only for a user Hiku is visible to: interviewer or admin (D11), in the pilot list
+ *    (HIKU_PILOT_USER_IDS), never a shared viewer. Anyone else gets the same 404 as a missing path;
+ *  - reaches a chat only when the signed-in user owns it. Another user's chat, a malformed id and a
+ *    chat that does not exist answer the same 404 (admins do not read other people's chats);
+ *  - answers errors as `{ error: { code, message? } }` with a stable code and, where a person reads
+ *    it, the server's fixed wording (never model text, never a database message).
+ *
+ *   POST /conversations                       create a chat
+ *   GET  /conversations                       my chats, most recent first
+ *   GET  /conversations/:id                   one chat with its recent messages, active turn, card
+ *   POST /conversations/:id/messages          store a message and queue a turn (202)
+ *   GET  /conversations/:id/events?after=N    long-poll (design 3.8)
+ *   GET  /conversations/:id/progress          setup steps and the action log
+ *   POST /turns/:id/cancel                    stop a turn
+ *   GET  /health                              Hiku's own state
+ */
+
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import { extractBearerToken } from '../lib/auth.js';
+import { firstNameFromEmail } from '../lib/hiku/access.js';
+import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hiku/chat-store.js';
+import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
+import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
+import type { HikuMessage, HikuTurn } from '../lib/hiku/store.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// eslint-disable-next-line no-control-regex
+const CONTROL_RE = /[\u0000-\u001F\u007F]/g;
+
+/** Messages returned by the chat read and by each poll answer. */
+export const HIKU_MESSAGES_PAGE = 50;
+export const HIKU_EVENTS_PAGE = 100;
+/** Long-poll rules (design 3.8). */
+export const HIKU_POLL_HOLD_MS = 20_000;
+export const HIKU_POLL_RECHECK_MS = 2_000;
+export const HIKU_POLL_COALESCE_MS = 300;
+export const HIKU_POLL_RETRY_AFTER_MS = 3_000;
+
+const FINAL_STATES = new Set(['awaiting_confirmation', 'done', 'failed', 'interrupted', 'cancelled']);
+
+const createConversationSchema = z
+  .object({
+    kind: z.enum(HIKU_CONVERSATION_KINDS).optional(),
+    title: z.string().max(400).optional(),
+  })
+  .strict();
+
+const postMessageSchema = z
+  .object({
+    client_message_id: z.string().regex(UUID_RE),
+    text: z.string().max(8_000),
+  })
+  .strict();
+
+function notFound(res: Response): void {
+  res.status(404).json({ error: { code: 'not_found' } });
+}
+
+function fail(res: Response, status: number, code: string, message?: string): void {
+  res.status(status).json({ error: message ? { code, message } : { code } });
+}
+
+function serverError(res: Response): void {
+  if (!res.headersSent) fail(res, 500, 'hiku_error');
+}
+
+/** A chat title: one line, no control characters, 1 to 120 characters; else the default. */
+function cleanTitle(raw: string | undefined): string {
+  if (typeof raw !== 'string') return 'New chat';
+  const title = raw.replace(CONTROL_RE, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+  return title === '' ? 'New chat' : title;
+}
+
+export function conversationView(c: HikuConversationRecord): Record<string, unknown> {
+  return { id: c.id, title: c.title, kind: c.kind, status: c.status, created_at: c.createdAt, last_message_at: c.lastMessageAt };
+}
+
+export function messageView(m: HikuMessage): Record<string, unknown> {
+  return { id: m.id, seq: m.seq, author: m.author, kind: m.kind, body: m.body, card: m.card, turn_id: m.turnId, created_at: m.createdAt };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function createHikuRouter(rt: HikuRuntimeHandle): Router {
+  const router = Router();
+
+  // Visibility first: nothing below reads anything for a user Hiku does not exist for.
+  router.use((req, res, next) => {
+    if (!rt.config.enabled || !rt.visibleFor(req.authUser)) {
+      notFound(res);
+      return;
+    }
+    next();
+  });
+
+  /** The chat named by `:id` when the signed-in user owns it; else a 404 has been sent. */
+  async function ownConversation(req: Request, res: Response): Promise<HikuConversationRecord | null> {
+    const id = String(req.params.id ?? '');
+    if (!UUID_RE.test(id)) {
+      notFound(res);
+      return null;
+    }
+    const c = await rt.chats.getConversation(id);
+    if (!c || c.ownerId !== req.authUser?.id) {
+      notFound(res);
+      return null;
+    }
+    return c;
+  }
+
+  /** The status of an active turn: queue position, or the latest in-process status. */
+  async function statusOf(turn: HikuTurn): Promise<Record<string, unknown> | null> {
+    if (turn.state === 'queued') {
+      const position = await rt.store.queuePosition(turn.id);
+      return position === null ? null : { kind: 'queued', position, text: queuePositionText(position) };
+    }
+    if (turn.state !== 'running') return null;
+    const latest = rt.events.latestStatus(turn.conversationId);
+    if (latest && latest.kind !== 'queued') return { ...latest };
+    // Running on another machine (or not yet past its first status): the model is working.
+    return { kind: 'thinking' };
+  }
+
+  function turnView(turn: HikuTurn): Record<string, unknown> {
+    return { id: turn.id, state: turn.state, created_at: turn.createdAt, started_at: turn.startedAt };
+  }
+
+  function progressOf(c: HikuConversationRecord): Record<string, string> {
+    // S3 has read tools only: the agent link is all a chat can have yet. Later slices compute the rest.
+    return {
+      role_and_jd: c.roleId ? 'done' : 'not_started',
+      questions: 'unknown',
+      scorecard: 'unknown',
+      test_call: 'unknown',
+      go_live: 'unknown',
+    };
+  }
+
+  // ── chats ───────────────────────────────────────────────────────────
+
+  router.post('/conversations', async (req, res) => {
+    try {
+      const parsed = createConversationSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return fail(res, 400, 'invalid_request');
+      const c = await rt.chats.createConversation({
+        ownerId: req.authUser!.id,
+        kind: parsed.data.kind ?? 'other',
+        title: cleanTitle(parsed.data.title),
+      });
+      res.status(201).json({ conversation: conversationView(c) });
+    } catch {
+      serverError(res);
+    }
+  });
+
+  router.get('/conversations', async (req, res) => {
+    try {
+      const raw = typeof req.query.limit === 'string' ? req.query.limit : '';
+      const limit = /^\d{1,3}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 100 ? Number(raw) : 50;
+      const list = await rt.chats.listConversations(req.authUser!.id, limit);
+      res.json({ conversations: list.map(conversationView) });
+    } catch {
+      serverError(res);
+    }
+  });
+
+  router.get('/conversations/:id', async (req, res) => {
+    try {
+      const c = await ownConversation(req, res);
+      if (!c) return;
+      const [messages, turn, card] = await Promise.all([
+        rt.store.listRecentMessages(c.id, HIKU_MESSAGES_PAGE),
+        rt.chats.activeTurn(c.id),
+        rt.chats.pendingCard(c.id),
+      ]);
+      res.json({
+        conversation: conversationView(c),
+        messages: messages.map(messageView),
+        has_more: messages.length > 0 && messages[0].seq > 1,
+        last_seq: c.lastSeq,
+        turn: turn ? { ...turnView(turn), status: await statusOf(turn) } : null,
+        pending_action: card ? { id: card.id, tool: card.tool, expires_at: card.expiresAt } : null,
+      });
+    } catch {
+      serverError(res);
+    }
+  });
+
+  // ── messages and turns (design 3.8 step 1) ──────────────────────────
+
+  router.post('/conversations/:id/messages', async (req, res) => {
+    try {
+      const user = req.authUser!;
+      const parsed = postMessageSchema.safeParse(req.body ?? {});
+      const text = parsed.success ? parsed.data.text.trim() : '';
+      if (!parsed.success || text === '') return fail(res, 400, 'invalid_request');
+      const clientMessageId = parsed.data.client_message_id.toLowerCase();
+      const c = await ownConversation(req, res);
+      if (!c) return;
+      if (c.status !== 'active') return fail(res, 409, 'conversation_archived');
+
+      // Idempotent on client_message_id: a repost never declines a card or stores a second message.
+      const repost = await rt.chats.messageByClientId(c.id, clientMessageId);
+      const active = await rt.chats.activeTurn(c.id);
+      if (repost) {
+        if (active) {
+          return res.status(202).json({ status: 'queued', duplicate: true, turn_id: active.id, message: { id: repost.id, seq: repost.seq } });
+        }
+        if (repost.seq !== c.lastSeq) {
+          // Already answered: nothing to do.
+          return res.status(200).json({ status: 'duplicate', duplicate: true, turn_id: null, message: { id: repost.id, seq: repost.seq } });
+        }
+        // The earlier post was stored but never got a turn (busy, or the machine stopped): retry it.
+      } else if (active) {
+        return fail(res, 409, 'busy_conversation', HIKU_TEXT.busyConversation);
+      }
+
+      const turnUser = { id: user.id, role: user.appRole, firstName: firstNameFromEmail(user.email) };
+      const admission = await rt.engine.checkTurnAdmission(turnUser);
+      if (!admission.ok) return fail(res, 409, admission.code, admission.message);
+
+      let message = repost ? { id: repost.id, seq: repost.seq } : null;
+      if (!message) {
+        // A pending card is put aside by the new message (design 3.8 step 1).
+        let declinedLabel: string | null = null;
+        const card = await rt.chats.pendingCard(c.id);
+        if (card && (await rt.chats.declineForNewMessage(card.id, user.id)) === 'declined') {
+          const def = rt.registry.get(card.tool);
+          declinedLabel = def && def.class === 'live' ? def.confirmLabel : 'confirmation';
+        }
+        const stored = await rt.store.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: text, clientMessageId });
+        message = { id: stored.messageId, seq: stored.seq };
+        if (!stored.inserted) {
+          // Lost a race with the same post: answer as a repost.
+          const now = await rt.chats.activeTurn(c.id);
+          return res.status(202).json({ status: now ? 'queued' : 'duplicate', duplicate: true, turn_id: now?.id ?? null, message });
+        }
+        rt.events.emit(c.id, { type: 'message', seq: stored.seq });
+        if (declinedLabel !== null) {
+          const notice = await rt.store.appendMessage({
+            conversationId: c.id,
+            author: 'hiku',
+            kind: 'notice',
+            // design 3.8 step 1 (exact wording; the card's fixed action label, never model text)
+            body: `I've put the ${declinedLabel} card aside. Ask me again when you're ready.`,
+          });
+          rt.events.emit(c.id, { type: 'message', seq: notice.seq });
+        }
+      }
+
+      const queued = await rt.engine.enqueue({ conversationId: c.id, userId: user.id, trigger: 'message' });
+      if (queued.status !== 'queued') {
+        if (queued.status === 'not_found') return notFound(res);
+        return fail(res, queued.status === 'queue_full' ? 503 : 409, queued.status, queued.message);
+      }
+      res.status(202).json({ status: 'queued', duplicate: Boolean(repost), turn_id: queued.turnId, message });
+
+      // Fire and forget on this machine; every rejection is caught inside startTurn.
+      const token = extractBearerToken(req.headers.authorization) ?? '';
+      void rt
+        .startTurn({
+          turnId: queued.turnId,
+          conversationId: c.id,
+          user: turnUser,
+          session: { token, userId: user.id, clientIp: req.ip ?? null },
+          progress: progressOf(c),
+          chatKind: c.kind,
+        })
+        .catch(() => undefined);
+    } catch {
+      serverError(res);
+    }
+  });
+
+  router.post('/turns/:id/cancel', async (req, res) => {
+    try {
+      const id = String(req.params.id ?? '');
+      if (!UUID_RE.test(id)) return notFound(res);
+      const turn = await rt.store.getTurn(id);
+      if (!turn || turn.userId !== req.authUser!.id) return notFound(res);
+      if (turn.state !== 'queued' && turn.state !== 'running') return fail(res, 409, 'turn_not_active');
+      // Here: aborts the step in flight at once. Elsewhere: the flag reaches the turn within a renewal.
+      await rt.engine.cancel(id);
+      res.status(202).json({ cancel_requested: true, turn_id: id });
+    } catch {
+      serverError(res);
+    }
+  });
+
+  // ── long-poll (design 3.8) ──────────────────────────────────────────
+
+  interface Batch {
+    messages: HikuMessage[];
+    turn: HikuTurn | null;
+  }
+
+  async function readBatch(conversationId: string, after: number): Promise<Batch> {
+    const [messages, turn] = await Promise.all([
+      rt.chats.listMessagesAfter(conversationId, after, HIKU_EVENTS_PAGE),
+      rt.chats.activeTurn(conversationId),
+    ]);
+    return { messages, turn };
+  }
+
+  async function answer(after: number, batch: Batch, watchedTurnId: string | null): Promise<Record<string, unknown>> {
+    const events: Array<Record<string, unknown>> = batch.messages.map((m) => ({ type: 'message', message: messageView(m) }));
+    if (batch.turn) {
+      const status = await statusOf(batch.turn);
+      if (status) events.push({ type: 'status', status });
+    }
+    if (watchedTurnId && batch.turn?.id !== watchedTurnId) {
+      const ended = await rt.store.getTurn(watchedTurnId);
+      if (ended && FINAL_STATES.has(ended.state)) events.push({ type: 'turn_end', turn_id: ended.id, state: ended.state });
+    }
+    const lastSeq = batch.messages.reduce((max, m) => Math.max(max, m.seq), after);
+    return {
+      events,
+      last_seq: lastSeq,
+      has_more: batch.messages.length >= HIKU_EVENTS_PAGE,
+      turn: batch.turn ? turnView(batch.turn) : null,
+      ...(batch.turn ? {} : { idle: true }),
+    };
+  }
+
+  router.get('/conversations/:id/events', async (req, res) => {
+    let held = false;
+    try {
+      const rawAfter = req.query.after;
+      const after = rawAfter === undefined ? 0 : typeof rawAfter === 'string' && /^\d{1,15}$/.test(rawAfter) ? Number(rawAfter) : -1;
+      if (after < 0) return fail(res, 400, 'invalid_request');
+      const c = await ownConversation(req, res);
+      if (!c) return;
+
+      const first = await readBatch(c.id, after);
+      if (first.messages.length > 0) return res.json(await answer(after, first, null));
+      if (!first.turn) return res.json({ events: [], last_seq: after, has_more: false, turn: null, idle: true });
+      if (rt.polls.held >= rt.config.pollMaxHeld) return res.json({ events: [], retry_after_ms: HIKU_POLL_RETRY_AFTER_MS });
+
+      rt.polls.held += 1;
+      held = true;
+      const abort = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) abort.abort();
+      });
+      const watched = first.turn.id;
+      let local = first.turn.machineId === rt.machineId;
+      const deadline = rt.clock() + HIKU_POLL_HOLD_MS;
+      let batch: Batch | null = null;
+      for (;;) {
+        const remaining = deadline - rt.clock();
+        if (remaining <= 0) break;
+        const outcome = await rt.events.waitFor(c.id, local ? remaining : Math.min(remaining, HIKU_POLL_RECHECK_MS), abort.signal);
+        if (outcome === 'aborted' || abort.signal.aborted) return;
+        if (outcome === 'full') return res.json({ events: [], retry_after_ms: HIKU_POLL_RETRY_AFTER_MS });
+        if (outcome === 'event') {
+          // Coalesce: let a burst of rows land, then answer them together.
+          await sleep(HIKU_POLL_COALESCE_MS, abort.signal);
+          if (abort.signal.aborted) return;
+          break;
+        }
+        // Timed out. A turn on another machine is re-checked in the database, no more often than every 2 s.
+        if (!local && deadline - rt.clock() > 0) {
+          const recheck = await readBatch(c.id, after);
+          if (recheck.messages.length > 0 || recheck.turn?.id !== watched) {
+            batch = recheck;
+            break;
+          }
+          local = recheck.turn.machineId === rt.machineId;
+        }
+      }
+      if (abort.signal.aborted) return;
+      const final = batch ?? (await readBatch(c.id, after));
+      if (abort.signal.aborted) return;
+      res.json(await answer(after, final, watched));
+    } catch {
+      serverError(res);
+    } finally {
+      if (held) rt.polls.held = Math.max(0, rt.polls.held - 1);
+    }
+  });
+
+  // ── progress and health ─────────────────────────────────────────────
+
+  router.get('/conversations/:id/progress', async (req, res) => {
+    try {
+      const c = await ownConversation(req, res);
+      if (!c) return;
+      const calls = await rt.store.listRecentToolCalls(c.id, 60);
+      res.json({
+        progress: progressOf(c),
+        // "What Hiku has done": server labels only (R33), oldest first.
+        actions: calls.map((t) => ({
+          id: t.id,
+          tool: t.tool,
+          label: t.label,
+          state: t.state,
+          http_status: t.httpStatus,
+          started_at: t.startedAt,
+          finished_at: t.finishedAt,
+        })),
+      });
+    } catch {
+      serverError(res);
+    }
+  });
+
+  router.get('/health', async (req, res) => {
+    try {
+      res.json({ enabled: true, ...(await rt.status(req.authUser!.id)) });
+    } catch {
+      serverError(res);
+    }
+  });
+
+  return router;
+}

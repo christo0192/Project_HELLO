@@ -52,6 +52,8 @@ import {
 } from './routes/r1-book.js';
 import { ashbyCandidateWorkflowRouter } from './routes/ashby-candidate-workflow.js';
 import { scorecardsRouter } from './routes/scorecards.js';
+import { createHikuRouter } from './routes/hiku.js';
+import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
   oversizedJsonHandler,
@@ -135,6 +137,12 @@ export interface CreateAppOptions {
    * then built from these, sharing one clock. Production uses the module instances.
    */
   r1BookDeps?: R1BookRouterDeps;
+  /**
+   * Ask Hiku (M047, dark): the runtime index.ts builds once per process, or null. Only when it is
+   * given are /api/hiku, its rate limiters and the `/api/me` hiku flag mounted; absent or null (the
+   * default, and always while HIKU_ENABLED is unset) the app is exactly what it was before.
+   */
+  hiku?: HikuRuntimeHandle | null;
 }
 
 /**
@@ -612,6 +620,23 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Business impact (M031): interviewer+ aggregates and the candidate list behind them,
   // admin switches. Each is one database function call; the default bucket.
   app.use('/api/impact', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'impact:', useUserKey: true }));
+  // Ask Hiku (M047, dark; design 3.5 / 3.6): ONLY when the runtime exists. Every route but the
+  // events long-poll takes the default bucket under its own prefix; the poll is exempt from the Hiku
+  // buckets (it is still signed in, and capped per machine by HIKU_POLL_MAX_HELD inside the router).
+  // Sending a message also takes its own bucket of 10 per window, mounted on the POST like the role
+  // draft limiter and AFTER the default one, so its X-RateLimit-* headers describe the tighter one.
+  const hiku = opts.hiku ?? null;
+  if (hiku) {
+    const hikuDefaultLimiter = createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'hiku:', useUserKey: true });
+    app.use('/api/hiku', (req, res, next) => (
+      req.method === 'GET' && /^\/conversations\/[^/]+\/events\/?$/.test(req.path)
+        ? next()
+        : hikuDefaultLimiter(req, res, next)
+    ));
+    app.post('/api/hiku/conversations/:id/messages', createRateLimitMiddleware({
+      config: { limit: 10, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-msg:', useUserKey: true,
+    }));
+  }
 
   // Public: health endpoint (no auth). Bounded — `{ ok: true }` only, so
   // no model/provider/internal dependency leaks to unauthenticated callers.
@@ -700,6 +725,12 @@ export function createApp(opts: CreateAppOptions = {}) {
   // PHONE_SCREENING_ENABLED is off, its reads answer `enabled: false` without
   // touching the database and its mutations are refused with 503.
   app.use('/api/phone', phoneApiRouter);
+  // Ask Hiku (M047, dark): mounted only with the runtime; the router checks role, pilot list and
+  // chat ownership itself. `/api/me` reads app.locals.hikuVisibleFor for its hiku flag.
+  if (hiku) {
+    app.locals.hikuVisibleFor = hiku.visibleFor;
+    app.use('/api/hiku', createHikuRouter(hiku));
+  }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─
   // Handled inline by the auth/rate-limit middleware, no stack traces.

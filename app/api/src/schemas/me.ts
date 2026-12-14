@@ -26,4 +26,9 @@ export interface MeResponse {
    * Absent means the legacy list.
    */
   serverCandidateList?: true;
+  /**
+   * M047: present (true) only while Ask Hiku is switched on (HIKU_ENABLED) and this user is a pilot
+   * interviewer or admin; the web then shows Ask Hiku. Absent means no Ask Hiku.
+   */
+  hiku?: true;
 }
