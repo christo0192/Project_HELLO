@@ -191,6 +191,10 @@ describe('0140 shape', () => {
       // trigger on one of them, with no key to and no lock on any existing table; it touches nothing this
       // test pins.
       '0196_hiku_chat_tables.sql',
+      // 0197_phone_pre_consent_hangup_close.sql (one-time close of waiting candidates already at the 0195
+      // hang-up limit) is one do block writing phone_engagements rows and their ledger rows; it declares no
+      // function and touches nothing this test pins.
+      '0197_phone_pre_consent_hangup_close.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
