@@ -91,7 +91,17 @@ export function fromDetailResponse(fresh: HikuConversationDetailResponse, held?:
   const messages = fresh.messages.map((m) => (ids.has(m.id) && !m.client_message_id ? { ...m, client_message_id: ids.get(m.id) } : m));
   const pending = fresh.pending_action ? parseConfirmCard(fresh.pending_action) : null;
   const kept = (held?.actions ?? []).filter((a) => a.state !== 'pending' && a.id !== pending?.id);
-  const actions = pending ? [...kept, { id: pending.id, state: pending.state ?? ('pending' as const), expires_at: pending.expires_at }] : kept;
+  let actions: HikuActionInfo[] = pending ? [...kept, { id: pending.id, state: pending.state ?? ('pending' as const), expires_at: pending.expires_at }] : kept;
+  // A card message that carries a settled state is the server's word: it replaces what the page held (an
+  // `unknown` that has since settled to executed or failed). A server "pending" does not undo a decision
+  // this page has already made.
+  for (const m of fresh.messages) {
+    const card = m.kind === 'card' ? parseConfirmCard(m.card) : null;
+    if (!card?.state || card.state === 'pending' || card.id === pending?.id) continue;
+    const before = actions.find((x) => x.id === card.id);
+    if (before?.state === card.state) continue;
+    actions = upsertAction(actions, { id: card.id, state: card.state, expires_at: card.expires_at });
+  }
   const { status, ...turn } = fresh.turn ?? { status: null };
   return {
     conversation: fresh.conversation,
@@ -130,7 +140,9 @@ export function applyEvents(detail: HikuCachedDetail, events: HikuWireEvent[], r
         if (card) {
           const state = card.state ?? 'pending';
           if (state === 'pending') pendingCard = true;
-          next = { ...next, actions: upsertAction(next.actions, { id: card.id, state, expires_at: card.expires_at }) };
+          const prev = next.actions.find((x) => x.id === card.id);
+          const message = prev?.state === state ? prev.message : null;
+          next = { ...next, actions: upsertAction(next.actions, { id: card.id, state, expires_at: card.expires_at, ...(message ? { message } : {}) }) };
         }
         break;
       }

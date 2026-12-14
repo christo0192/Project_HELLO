@@ -99,6 +99,37 @@ describe('ConfirmCard', () => {
     });
   }
 
+  it('unknown: neither success nor failure; the server sentence as a status with an icon; no button', async () => {
+    const sentence = "I couldn't tell yet whether that went through. I'll check before doing anything else.";
+    const { container } = renderConfirm({ action: { ...pending, state: 'unknown', message: sentence } });
+    expect(screen.queryByRole('button')).toBeNull();
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent(sentence);
+    expect(status.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(status).not.toHaveTextContent(HIKU_COPY.cardExecuted);
+    expect(status).not.toHaveTextContent(HIKU_COPY.cardFailed);
+    expect(container.querySelector('[data-hiku-card="confirm"]')).toHaveAttribute('data-hiku-card-state', 'unknown');
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('unknown with no server sentence: the fixed line', () => {
+    renderConfirm({ action: null, card: { ...goLive, state: 'unknown' } });
+    expect(screen.getByRole('status')).toHaveTextContent("Hiku couldn't confirm whether this went through yet.");
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('confirmed (still running) keeps its in-progress line', () => {
+    renderConfirm({ action: { ...pending, state: 'confirmed' } });
+    expect(screen.getByRole('status')).toHaveTextContent(HIKU_COPY.cardConfirmed);
+  });
+
+  it('500 hiku_error: the plain error line; the card stays pending', async () => {
+    renderConfirm({ onConfirm: vi.fn().mockResolvedValue({ ok: false, error: 'hiku_error', message: null }) });
+    await userEvent.click(screen.getByRole('button', { name: 'Go live' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.cardHikuError);
+    expect(screen.getByRole('button', { name: 'Go live' })).toBeInTheDocument();
+  });
+
   it('no known action and no card state: no longer waiting', () => {
     renderConfirm({ action: null, card: { ...goLive, state: null } });
     expect(screen.queryByRole('button')).toBeNull();
@@ -240,6 +271,15 @@ describe('parseCard: malformed payloads never draw and never throw', () => {
     metrics: [{ key: 'k', label: 'l', value: '1' }], proportions: [{ key: 'k', label: 'l', value: 1, total: 2 }],
   };
   const DIGEST = { type: 'digest', date_label: 'd', metrics: [{ key: 'k', label: 'l', value: '1' }] };
+
+  it('the unknown state and the unresolved notice card parse', () => {
+    expect(parseConfirmCard({ ...RAW_CARD, state: 'unknown' })?.state).toBe('unknown');
+    expect(parseCard({ type: 'unresolved', pending_action_id: 'a1' })).toEqual({ kind: 'unresolved', card: { type: 'unresolved', pending_action_id: 'a1' } });
+    expect(parseCard({ type: 'unresolved' })).toBeNull();
+    expect(parseCard({ type: 'unresolved', pending_action_id: 7 })).toBeNull();
+    // A state word from a future server still degrades to the neutral notice.
+    expect(parseCard({ ...RAW_CARD, state: 'reconciling' })).toBeNull();
+  });
 
   it('the well-formed ones parse', () => {
     expect(parseCard(RAW_CARD)?.kind).toBe('confirm');

@@ -127,6 +127,23 @@ describe('hiku cache', () => {
     expect(activeTurnKey(r.detail)).toBeNull();
   });
 
+  it('an unknown card is not a pending card; a later settle (event or fresh read) replaces it', () => {
+    const r = applyEvents(base, [{ type: 'message', message: msg(4, { kind: 'card', card: card({ state: 'unknown' }) }) }]);
+    expect(r.pendingCard).toBe(false);
+    expect(r.detail.actions).toEqual([{ id: 'a1', state: 'unknown', expires_at: '2026-12-14T06:40:00Z' }]);
+    const held: HikuCachedDetail = { ...base, actions: [{ id: 'a1', state: 'unknown', expires_at: 'x', message: 'Not told yet.' }] };
+    // The same unknown again keeps the server sentence the confirm answer gave.
+    const same = applyEvents(held, [{ type: 'message', message: msg(5, { kind: 'card', card: card({ state: 'unknown' }) }) }]);
+    expect(same.detail.actions[0].message).toBe('Not told yet.');
+    const settled = applyEvents(held, [{ type: 'message', message: msg(6, { kind: 'card', card: card({ state: 'executed' }) }) }]);
+    expect(settled.detail.actions[0].state).toBe('executed');
+    const read = fromDetailResponse(
+      { conversation, messages: [msg(4, { kind: 'card', card: card({ state: 'failed' }) })], has_more: false, last_seq: 4, turn: null, pending_action: null },
+      held,
+    );
+    expect(read.actions).toEqual([{ id: 'a1', state: 'failed', expires_at: '2026-12-14T06:40:00Z' }]);
+  });
+
   it('the engine-shaped confirm card is read too', () => {
     const r = applyEvents(base, [
       {

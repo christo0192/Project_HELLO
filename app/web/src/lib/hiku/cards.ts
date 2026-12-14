@@ -15,6 +15,7 @@ import type {
   HikuFact,
   HikuReportCard,
   HikuTestCallCard,
+  HikuUnresolvedCard,
   HikuVerifyCard,
 } from './types';
 
@@ -27,7 +28,7 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const dateText = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
 const optional = <T>(v: unknown, check: (x: unknown) => x is T): boolean => v === undefined || v === null || check(v);
 
-const ACTION_STATES: ReadonlySet<string> = new Set(['pending', 'confirmed', 'declined', 'expired', 'executed', 'failed', 'superseded']);
+const ACTION_STATES: ReadonlySet<string> = new Set(['pending', 'confirmed', 'declined', 'expired', 'executed', 'failed', 'superseded', 'unknown']);
 
 /** The confirmation card as the page draws it. */
 export interface ConfirmCardData {
@@ -47,7 +48,8 @@ export type ParsedCard =
   | { kind: 'test_call'; card: HikuTestCallCard }
   | { kind: 'report'; card: HikuReportCard }
   | { kind: 'digest'; card: HikuDigestCard }
-  | { kind: 'verify'; card: HikuVerifyCard };
+  | { kind: 'verify'; card: HikuVerifyCard }
+  | { kind: 'unresolved'; card: HikuUnresolvedCard };
 
 function facts(raw: unknown): HikuFact[] | null {
   if (raw === undefined || raw === null) return [];
@@ -88,6 +90,11 @@ export function parseConfirmCard(raw: unknown): ConfirmCardData | null {
     expires_at: raw.expires_at,
     state: str(raw.state) ? (raw.state as HikuActionState) : null,
   };
+}
+
+/** The element id of a confirmation card, for a link from the notice about it. */
+export function confirmCardAnchor(actionId: string): string {
+  return `hiku-card-${actionId.replace(/[^A-Za-z0-9_-]/g, '')}`;
 }
 
 /** Is this card a confirmation card (by its type, or by the pending card's fields)? */
@@ -204,6 +211,8 @@ export function parseCard(raw: unknown): ParsedCard | null {
         const card = digest(raw);
         return card ? { kind: 'digest', card } : null;
       }
+      case 'unresolved':
+        return nonEmpty(raw.pending_action_id) ? { kind: 'unresolved', card: { type: 'unresolved', pending_action_id: raw.pending_action_id } } : null;
       case 'verify':
         return str(raw.status) && VERIFY.has(raw.status) ? { kind: 'verify', card: { type: 'verify', status: raw.status as HikuVerifyCard['status'] } } : null;
       default:

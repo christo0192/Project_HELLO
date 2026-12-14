@@ -193,11 +193,17 @@ export interface HikuHealthResponse {
   allowance: { utilization: number | null; resets_at: string | null; using_overage: boolean | null; stop_at: number };
   today: { steps_used: number; steps_limit: number; usd_used: number; usd_limit: number } | null;
   capabilities_on: string[];
+  /** Confirmed actions with no result yet (not shown). */
+  unresolved_actions?: number;
 }
 
 /* ── Confirmation cards and confirm / decline (design section 4) ──────── */
 
-export type HikuActionState = 'pending' | 'confirmed' | 'declined' | 'expired' | 'executed' | 'failed' | 'superseded';
+/**
+ * `confirmed`: the tool may still be running. `unknown` (confirm slice): confirmed, no result, and older than
+ * the tool's timeout; nobody can tell yet whether it happened. It is neither a success nor a failure.
+ */
+export type HikuActionState = 'pending' | 'confirmed' | 'declined' | 'expired' | 'executed' | 'failed' | 'superseded' | 'unknown';
 
 /** What the page knows of one card's action. */
 export interface HikuActionInfo {
@@ -205,6 +211,8 @@ export interface HikuActionInfo {
   state: HikuActionState;
   expires_at: string;
   decided_by?: 'button' | 'new_message' | 'expiry' | null;
+  /** Page-only: the server's fixed sentence that came with this state (an `unknown` confirm answer). */
+  message?: string | null;
 }
 
 export interface HikuFact {
@@ -239,17 +247,22 @@ export interface HikuConfirmInput {
 }
 
 /**
- * Confirm → 200. 409 `already_decided` / `hash_mismatch` (read the chat again), 410 `expired`,
- * 503 `audit_unavailable` (nothing was done; the card stays pending).
+ * Confirm → 200 (status `unknown`: the outcome cannot be told yet, see HikuActionState). 409
+ * `already_decided` (also: settled elsewhere) / `hash_mismatch` (read the chat again), 410 `expired`,
+ * 503 `audit_unavailable` (nothing was done; the card stays pending), 500 `hiku_error` (nothing was
+ * executed).
  */
 export interface HikuConfirmResponse {
   data: {
     action_id: string;
-    status: 'executed' | 'failed' | 'superseded';
+    status: 'executed' | 'failed' | 'superseded' | 'unknown';
+    /** `outcome_unknown` with status `unknown`. */
     code: string | null;
     verification: { status: string } | null;
     new_action_id: string | null;
     confirmation_turn_id: string | null;
+    /** The server's fixed sentence for status `unknown`; null for every other status. */
+    message?: string | null;
   };
 }
 
@@ -303,6 +316,15 @@ export interface HikuDigestCard {
   proportions?: Array<{ key: string; label: string; value: number; total: number }>;
 }
 
+/**
+ * A notice about a confirmed action whose outcome is still unknown after the grace period (posted once;
+ * the words are the server's, in the message `body`).
+ */
+export interface HikuUnresolvedCard {
+  type: 'unresolved';
+  pending_action_id: string;
+}
+
 /** A verify outcome (design 2.8): the words are the server template in the message `body`. */
 export interface HikuVerifyCard {
   type: 'verify';
@@ -316,7 +338,8 @@ export type HikuCard =
   | HikuTestCallCard
   | HikuReportCard
   | HikuDigestCard
-  | HikuVerifyCard;
+  | HikuVerifyCard
+  | HikuUnresolvedCard;
 
 /* ── Refusal codes on a send (409 unless noted) ───────────────────────── */
 
