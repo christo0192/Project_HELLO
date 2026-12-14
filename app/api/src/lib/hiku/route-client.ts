@@ -176,15 +176,16 @@ export class HikuRouteClient {
 
   constructor(options: HikuRouteClientOptions) {
     const routes = new Map<string, HikuRouteSpec>();
-    for (const spec of options.routes ?? Object.values(HIKU_READ_ROUTES)) {
+    for (const spec of (options.routes ?? Object.values(HIKU_READ_ROUTES)) as readonly HikuRouteSpec[]) {
       const declared = [...spec.template.matchAll(TEMPLATE_PARAM_RE)].map((m) => m[1]).sort();
       if (!spec.template.startsWith('/api/') || /[?#@\s]|\/\.\.?(\/|$)/.test(spec.template)
         || declared.join(',') !== Object.keys(spec.params).sort().join(',')) {
         throw new Error(`hiku_route_spec_invalid:${spec.method} ${spec.template}`);
       }
-      const query = spec.query ?? {};
-      if ((spec.method !== 'GET' && Object.keys(query).length > 0)
-        || !Object.entries(query).every(([key, kind]) => QUERY_KEY_RE.test(key) && Object.prototype.hasOwnProperty.call(QUERY_KIND_RE, kind))) {
+      const query: Readonly<Record<string, HikuRouteQueryKind>> = spec.query ?? {};
+      const queryEntries = Object.entries(query) as Array<[string, HikuRouteQueryKind]>;
+      if ((spec.method !== 'GET' && queryEntries.length > 0)
+        || !queryEntries.every(([key, kind]) => QUERY_KEY_RE.test(key) && Object.prototype.hasOwnProperty.call(QUERY_KIND_RE, kind))) {
         throw new Error(`hiku_route_spec_invalid:${spec.method} ${spec.template}`);
       }
       const key = `${spec.method} ${spec.template}`;
@@ -192,7 +193,7 @@ export class HikuRouteClient {
       // with two different kinds is a spec error.
       const earlier = routes.get(key);
       const mergedQuery: Record<string, HikuRouteQueryKind> = { ...(earlier?.query ?? {}) };
-      for (const [name, kind] of Object.entries(query)) {
+      for (const [name, kind] of queryEntries) {
         if (mergedQuery[name] !== undefined && mergedQuery[name] !== kind) throw new Error(`hiku_route_spec_invalid:${key}`);
         mergedQuery[name] = kind;
       }
