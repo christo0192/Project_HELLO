@@ -13,7 +13,7 @@ placeholder, and the model's words replaced by a short made-up reply:
 | `wrong-model.jsonl` | `--model` the account cannot use | init echoes the model; assistant `error: model_not_found`, status 404; result `is_error: true` with `subtype: "success"`, empty `modelUsage` |
 | `bad-login.jsonl` | an invalid `CLAUDE_CODE_OAUTH_TOKEN` | two `api_retry` events (`authentication_failed`, 401), assistant error, error result |
 | `hook-events.jsonl` | `--setting-sources project` with a project hook | `hook_started` / `hook_response` before init |
-| `structured-output-tool.jsonl` | `--json-schema` | init lists the `StructuredOutput` tool; result `error_max_turns` |
+| `structured-output-tool.jsonl` | `--json-schema` | the whole stream: init lists the `StructuredOutput` tool, assistant `tool_use`, `system/permission_denied`, a `user` `tool_result`, result `error_max_turns` |
 
 Hand-written (lines with a `__fake` key are directives to the fake, not output):
 `exit-no-result.jsonl` (init, stderr, exit 1, no result) and `malformed.jsonl` (a cut-off line).

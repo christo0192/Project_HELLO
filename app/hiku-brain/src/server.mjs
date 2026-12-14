@@ -12,7 +12,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { access, constants, mkdir, readdir, rm } from 'node:fs/promises';
+import { access, constants, readdir, rm } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -258,34 +258,45 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
   return server;
 }
 
-/** Start-up checks on the image's directories (Dockerfile). Returns problems (paths only). */
-export async function prepareDirectories(paths) {
+/** Whether the brain's own user may write to a path. */
+export async function isWritable(dir) {
+  try { await access(dir, constants.W_OK); return true; } catch { return false; }
+}
+
+async function emptyDirectory(dir) {
+  for (const entry of await readdir(dir)) await rm(path.join(dir, entry), { recursive: true, force: true });
+}
+
+/**
+ * Start-up checks on the image's directories (Dockerfile). Returns problems (paths only).
+ * `writable` is injectable because a read-only directory cannot be made on every platform the
+ * tests run on; production always uses the real access(W_OK) check.
+ */
+export async function prepareDirectories(paths, { writable = isWritable } = {}) {
   const problems = [];
+  // HOME and the working directory: empty and not writable, so the CLI finds no settings,
+  // CLAUDE.md, hooks or files to read and cannot leave any behind.
   for (const dir of [paths.home, paths.workDir]) {
+    let entries;
     try {
-      if ((await readdir(dir)).length > 0) problems.push(`${dir} must be empty`);
-      let writable = true;
-      try { await access(dir, constants.W_OK); } catch { writable = false; }
-      if (writable) problems.push(`${dir} must not be writable by the brain`);
+      entries = await readdir(dir);
     } catch {
       problems.push(`${dir} is missing`);
+      continue;
     }
+    if (entries.length > 0) problems.push(`${dir} must be empty`);
+    if (await writable(dir)) problems.push(`${dir} must not be writable by the brain`);
   }
-  try {
-    // The CLI's config directory is emptied at every boot: no settings, plugins, hooks or login
-    // from an earlier run can reach the next one.
-    for (const entry of await readdir(paths.configDir)) {
-      await rm(path.join(paths.configDir, entry), { recursive: true, force: true });
+  // The CLI's config directory and the prompt temp root are emptied at every boot: no settings,
+  // plugins, hooks or login from an earlier run, and no prompt file left by a step that died.
+  for (const dir of [paths.configDir, paths.tmpDir]) {
+    try {
+      await emptyDirectory(dir);
+    } catch {
+      problems.push(`${dir} is missing or cannot be emptied`);
+      continue;
     }
-    await access(paths.configDir, constants.W_OK);
-  } catch {
-    problems.push(`${paths.configDir} is missing or not writable`);
-  }
-  try {
-    await mkdir(paths.tmpDir, { recursive: true, mode: 0o700 });
-    await access(paths.tmpDir, constants.W_OK);
-  } catch {
-    problems.push(`${paths.tmpDir} is missing or not writable`);
+    if (!(await writable(dir))) problems.push(`${dir} must be writable by the brain`);
   }
   return problems;
 }

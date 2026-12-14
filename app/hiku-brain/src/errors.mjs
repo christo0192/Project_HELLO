@@ -17,6 +17,9 @@ export const CODES = Object.freeze({
   TIMEOUT: 'timeout',
   SPAWN_FAILED: 'spawn_failed',
   BAD_OUTPUT: 'bad_output',
+  // The step's text still held a U+0040 `@` after the M2 replacement (a guard against future edits);
+  // the CLI was not started.
+  UNSAFE_INPUT: 'unsafe_input',
   // Brain-side, not CLI outcomes: every slot stayed taken for the whole wait (design 3.6), and a
   // step whose caller went away (the API cancelled the turn) before it finished.
   BUSY: 'busy',

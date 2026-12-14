@@ -25,6 +25,7 @@ test('success: text, reported model, usage, cost, rate limit, safety stops, cred
   assert.equal(typeof result.duration_ms, 'number');
   assert.deepEqual(result.rate_limit, {
     utilization: 0.42, type: 'seven_day', resets_at: new Date(1900000000 * 1000).toISOString(), status: 'allowed',
+    is_using_overage: false, overage_status: 'rejected', // F3: passed through as the CLI reports them
   });
   assert.equal(result.safety_stops, 0);
   assert.equal(result.credential_expires_at, '2027-01-01T00:00:00.000Z');
@@ -142,16 +143,23 @@ test('isolation breach (R12): an MCP server in init', async () => {
   assert.deepEqual(result, { ok: false, code: 'isolation_breach', detail: 'init_mcp_servers:files' });
 });
 
-test('isolation breach (R12): a plugin that is not @builtin; the four built-ins pass', async () => {
+test('isolation breach (R12): a plugin outside the four built-in names; the four pass', async () => {
   const builtins = (await import('./helpers.mjs')).readEvents('success.jsonl')[0].plugins.map((p) => p.source);
   assert.deepEqual(builtins, ['cc-plugin-agents-md@builtin', 'cc-plugin-privacy@builtin',
     'cc-plugin-plugin-authoring@builtin', 'cc-plugin-verbs@builtin']);
   const result = await run(vary('success.jsonl', (ev) => {
     initOf(ev).plugins.push({ name: 'helper', path: '/home/x/.claude/plugins/helper', source: 'helper@some-marketplace' });
   }));
-  assert.deepEqual(result, { ok: false, code: 'isolation_breach', detail: 'init_plugins:helper' });
+  assert.deepEqual(result, { ok: false, code: 'isolation_breach', detail: 'init_plugins:helper@some-marketplace' });
   const unsourced = await run(vary('success.jsonl', (ev) => { initOf(ev).plugins.push({ name: 'nosource' }); }));
-  assert.equal(unsourced.code, 'isolation_breach');
+  assert.deepEqual(unsourced, { ok: false, code: 'isolation_breach', detail: 'init_plugins:?' });
+  // F8a: exactly the four R12 names, not any @builtin source.
+  const otherBuiltin = await run(vary('success.jsonl', (ev) => {
+    initOf(ev).plugins.push({ name: 'cc-plugin-new', path: 'builtin', source: 'cc-plugin-new@builtin' });
+  }));
+  assert.deepEqual(otherBuiltin, { ok: false, code: 'isolation_breach', detail: 'init_plugins:cc-plugin-new@builtin' });
+  const fewer = await run(vary('success.jsonl', (ev) => { initOf(ev).plugins = initOf(ev).plugins.slice(0, 2); }));
+  assert.equal(fewer.ok, true, 'a subset of the four is within the allowlist');
 });
 
 test('isolation breach (R12): hook events (the real `--setting-sources project` run with a project hook)', async () => {
@@ -182,17 +190,13 @@ test('malformed output (a line that is not JSON) is bad_output', async () => {
   assert.deepEqual(result, { ok: false, code: 'bad_output', detail: 'unparseable_line' });
 });
 
-test('stream integrity: no init, two results, no result, a tool use, or no text are bad_output', async () => {
+test('stream integrity: no init, two results, no result, or no text are bad_output', async () => {
   const noInit = await run(vary('success.jsonl', (ev) => ev.filter((e) => e.subtype !== 'init')));
   assert.deepEqual(noInit, { ok: false, code: 'bad_output', detail: 'no_init' });
   const twoResults = await run(vary('success.jsonl', (ev) => [...ev, resultOf(ev)]));
   assert.deepEqual(twoResults, { ok: false, code: 'bad_output', detail: 'more_than_one_result' });
   const noResult = await run(vary('success.jsonl', (ev) => ev.filter((e) => e.type !== 'result')));
   assert.deepEqual(noResult, { ok: false, code: 'bad_output', detail: 'no_result' });
-  const toolUse = await run(vary('success.jsonl', (ev) => {
-    ev.find((e) => e.type === 'assistant').message.content.push({ type: 'tool_use', id: 'x', name: 'Bash', input: {} });
-  }));
-  assert.deepEqual(toolUse, { ok: false, code: 'bad_output', detail: 'tool_use' });
   const noText = await run(vary('success.jsonl', (ev) => { delete resultOf(ev).result; }));
   assert.deepEqual(noText, { ok: false, code: 'bad_output', detail: 'no_text' });
 });
@@ -210,4 +214,24 @@ test('details never carry characters outside the safe set, even from hostile too
   const result = await run(vary('success.jsonl', (ev) => { initOf(ev).tools = ['<script>alert(1)</script>']; }));
   assert.equal(result.code, 'isolation_breach');
   assert.match(result.detail, /^[A-Za-z0-9_.:,@=+\-/ ?]*$/);
+});
+
+// F2: any sign that a tool path existed is an isolation breach, even when init listed no tools.
+test('tool path (F2): the real --json-schema stream with init cleaned still breaches on its tool_use', async () => {
+  const cleaned = (fn) => vary('structured-output-tool.jsonl', (ev) => { initOf(ev).tools = []; return fn ? fn(ev) : ev; });
+  assert.deepEqual(await run(cleaned()), { ok: false, code: 'isolation_breach', detail: 'tool_use:StructuredOutput' });
+  const noToolUse = cleaned((ev) => ev.filter((e) => !(e.type === 'assistant' && e.message.content.some((c) => c.type === 'tool_use'))));
+  assert.deepEqual(await run(noToolUse), { ok: false, code: 'isolation_breach', detail: 'permission_denied:StructuredOutput' });
+  const onlyUser = cleaned((ev) => ev.filter((e) => e.subtype !== 'permission_denied'
+    && !(e.type === 'assistant' && e.message.content.some((c) => c.type === 'tool_use'))));
+  assert.deepEqual(await run(onlyUser), { ok: false, code: 'isolation_breach', detail: 'tool_result' });
+});
+
+test('tool path (F2): a tool_use or server_tool_use block in an otherwise successful step', async () => {
+  for (const type of ['tool_use', 'server_tool_use']) {
+    const result = await run(vary('success.jsonl', (ev) => {
+      ev.find((e) => e.type === 'assistant').message.content.push({ type, id: 'x', name: 'web_search', input: {} });
+    }));
+    assert.deepEqual(result, { ok: false, code: 'isolation_breach', detail: `${type}:web_search` });
+  }
 });

@@ -4,10 +4,14 @@
 //
 // <scenario> is a .jsonl file replayed line by line to stdout (lines whose JSON has a `__fake`
 // key are directives, not output: {"__fake":{"sleep_ms":20}}, {"__fake":{"raw":"text"}},
-// {"__fake":{"stderr":"text"}}, {"__fake":{"exit":1}}), or one of the words:
+// {"__fake":{"bytes_b64":"..."}} writes those raw bytes (a UTF-8 character may be split across
+// two of them), {"__fake":{"stderr":"text"}}, {"__fake":{"exit":1}}), or one of the words:
 //   hang         read stdin, print an init line, then never exit; ignores SIGINT and SIGTERM
 //                (where the platform delivers them), so only SIGKILL ends it
 //   hang-clean   never exit by itself, exit 130 on SIGINT (the CLI's clean interrupt)
+//   grandchild   start a detached grandchild that inherits stdout and lives up to 15 s, write its
+//                pid to <record-file>.grandchild, print an init line and exit at once: the
+//                pipe stays open after this process is gone (the brain's hard stop must end it)
 // With --version anywhere in the argv it prints "<pinned> (Claude Code)", reading the pin from
 // ../CLAUDE_CODE_VERSION next to this file (the scenario word version=<x> overrides it).
 // When <record-file> is not "-", it writes {argv, env, cwd, stdin, system_prompt} there first.
@@ -15,6 +19,7 @@
 // Arguments, not environment variables, select the scenario: the brain hands the CLI an
 // allowlisted environment, so nothing else would reach this process.
 
+import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,7 +59,17 @@ if (recordPath !== '-') {
   writeFileSync(recordPath, JSON.stringify({ argv, env: { ...process.env }, cwd: process.cwd(), stdin, system_prompt: systemPrompt }));
 }
 
-if (scenario === 'hang' || scenario === 'hang-clean') {
+if (scenario === 'grandchild') {
+  const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {
+    detached: true,
+    stdio: ['ignore', 'inherit', 'inherit'],
+    windowsHide: true,
+  });
+  if (recordPath !== '-') writeFileSync(`${recordPath}.grandchild`, String(grandchild.pid));
+  grandchild.unref();
+  process.stdout.write(`${INIT}\n`);
+  process.exitCode = 0;
+} else if (scenario === 'hang' || scenario === 'hang-clean') {
   if (scenario === 'hang') {
     process.on('SIGINT', () => {});
     process.on('SIGTERM', () => {});
@@ -76,6 +91,9 @@ if (scenario === 'hang' || scenario === 'hang-clean') {
     }
     if (directive.sleep_ms) await sleep(directive.sleep_ms);
     if (typeof directive.raw === 'string') process.stdout.write(`${directive.raw}\n`);
+    if (typeof directive.bytes_b64 === 'string') {
+      await new Promise((resolve) => process.stdout.write(Buffer.from(directive.bytes_b64, 'base64'), resolve));
+    }
     if (typeof directive.stderr === 'string') process.stderr.write(`${directive.stderr}\n`);
     if (Number.isInteger(directive.exit)) { exitCode = directive.exit; break; }
   }

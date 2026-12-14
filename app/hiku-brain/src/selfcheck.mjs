@@ -5,7 +5,8 @@
 //     the allowlisted child environment WITHOUT a token, and a throwaway system-prompt file.
 //     `--system-prompt-file` and `--max-turns` are not in `claude --help` (R11), so this proves
 //     the pinned CLI still parses every flag: the run must not end in an option-parsing error.
-//     A control run with a made-up flag must be rejected, which proves the check can fail.
+//     A control run with a made-up flag must be rejected, which proves the check can fail. The
+//     real init event must pass the R12 isolation assertion, plugins included (F8a).
 //     Meant to run with no network (CI: docker run --network none), so nothing leaves the box.
 //
 //   node src/selfcheck.mjs health [--build <id>]
@@ -17,7 +18,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { readConfig } from './env.mjs';
-import { buildArgv, createRunner, isolationProblem, StreamState } from './runner.mjs';
+import { BUILTIN_PLUGINS, buildArgv, createRunner, isolationProblem, StreamState } from './runner.mjs';
 
 const PARSE_ERROR = /unknown option|unknown argument|unknown command|too many arguments|option '[^']+' argument missing|error: option/i;
 
@@ -49,8 +50,18 @@ async function checkArgv() {
     if (parseError) throw new Error(`the pinned CLI rejected the brain argv: ${parseError[0]}`);
     const init = real.state.inits[0];
     console.log(`argv accepted (exit ${real.run.exitCode ?? real.run.signal}${real.run.timedOut ? ', stopped after 60 s' : ''}; `
-      + `${real.state.lines} stream line(s); init ${init ? `seen, isolation ${isolationProblem(init) ?? 'clean'}` : 'not emitted without a login'})`);
-    if (init && isolationProblem(init)) throw new Error(`isolation assertion failed on the real CLI: ${isolationProblem(init)}`);
+      + `${real.state.lines} stream line(s); init ${init ? `seen, isolation ${isolationProblem(init) ?? 'clean'}` : 'not emitted'})`);
+    // F8a: the image's own init must pass the exact R12 assertion the brain applies to every step,
+    // so a CLI bump that changes its tools, MCP servers or built-in plugins fails CI here.
+    if (!init) throw new Error('the real CLI emitted no init event, so the isolation assertion (R12) could not be confirmed for this image');
+    const plugins = Array.isArray(init.plugins) ? init.plugins.map((p) => (typeof p === 'string' ? p : p?.source)) : [];
+    console.log(`init plugins: ${plugins.join(', ') || 'none'} (allowed: ${BUILTIN_PLUGINS.join(', ')})`);
+    const problem = isolationProblem(init);
+    if (problem) {
+      throw new Error(problem.startsWith('init_plugins:')
+        ? `the real CLI lists plugin(s) outside the R12 allowlist (src/runner.mjs BUILTIN_PLUGINS): ${problem.slice('init_plugins:'.length)}`
+        : `isolation assertion failed on the real CLI: ${problem}`);
+    }
 
     const control = await capture(['-p', '--hiku-selfcheck-no-such-flag', '--output-format', 'stream-json', '--verbose']);
     if (!PARSE_ERROR.test(control.out)) {

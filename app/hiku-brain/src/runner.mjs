@@ -113,7 +113,16 @@ export function createSemaphore(limit, { maxWaitMs = 30000, maxWaiting = 16 } = 
 
 // ── stream-json reading ──
 
-const BUILTIN_PLUGIN = /^[^@\s]+@builtin$/;
+/** R12: the only plugins the init event may list, by source. These four are the CLI's built-ins
+ *  on 2.1.346 (S0, Windows). The Linux image's list is confirmed in CI: `node src/selfcheck.mjs
+ *  argv` runs the real CLI in the image and fails, naming the plugin, if its init lists anything
+ *  else, so a CLI bump that changes the built-ins fails CI instead of halting production. */
+export const BUILTIN_PLUGINS = Object.freeze([
+  'cc-plugin-agents-md@builtin',
+  'cc-plugin-privacy@builtin',
+  'cc-plugin-plugin-authoring@builtin',
+  'cc-plugin-verbs@builtin',
+]);
 const NAME_LIST = (items) => items
   .map((item) => (typeof item === 'string' ? item : (item?.name ?? item?.source ?? '?')))
   .map((name) => String(name).replace(/[^A-Za-z0-9_.@:-]/g, '?').slice(0, 60))
@@ -127,11 +136,9 @@ export function isolationProblem(init) {
   if (init.mcp_servers.length > 0) return `init_mcp_servers:${NAME_LIST(init.mcp_servers)}`;
   if (init.plugins !== undefined) {
     if (!Array.isArray(init.plugins)) return 'init_plugins_unreadable';
-    const foreign = init.plugins.filter((p) => {
-      const source = typeof p === 'string' ? p : p?.source;
-      return typeof source !== 'string' || !BUILTIN_PLUGIN.test(source);
-    });
-    if (foreign.length > 0) return `init_plugins:${NAME_LIST(foreign)}`;
+    const sources = init.plugins.map((p) => (typeof p === 'string' ? p : p?.source));
+    const foreign = sources.filter((source) => typeof source !== 'string' || !BUILTIN_PLUGINS.includes(source));
+    if (foreign.length > 0) return `init_plugins:${NAME_LIST(foreign.map((source) => source ?? '?'))}`;
   }
   // `agents` lists built-in agent names and is ignored: no Agent tool exists (R12).
   return null;
@@ -151,6 +158,9 @@ function toRateLimit(info) {
     type: typeof info.rateLimitType === 'string' ? info.rateLimitType : null,
     resets_at: resetsAt,
     status: typeof info.status === 'string' ? info.status : null,
+    // Passed through as reported; the API decides what to do with them (no policy here).
+    is_using_overage: typeof info.isUsingOverage === 'boolean' ? info.isUsingOverage : null,
+    overage_status: typeof info.overageStatus === 'string' ? info.overageStatus : null,
   };
 }
 
@@ -165,7 +175,12 @@ export class StreamState {
     this.retryErrors = []; // [{ error, status }] from system/api_retry, in order
     this.results = [];
     this.rateLimit = null;
-    this.toolUse = false;
+    // Evidence that a tool path existed in the run (each is an isolation breach): the first one seen.
+    this.toolPath = null;
+  }
+
+  noteToolPath(detail) {
+    if (this.toolPath === null) this.toolPath = detail;
   }
 
   feed(line) {
@@ -192,8 +207,14 @@ export class StreamState {
         this.assistantErrors.push({ error: event.error, status: event.api_error_status });
       }
       const content = event.message?.content;
-      if (Array.isArray(content) && content.some((c) => c?.type === 'tool_use' || c?.type === 'server_tool_use')) {
-        this.toolUse = true;
+      const use = Array.isArray(content) ? content.find((c) => c?.type === 'tool_use' || c?.type === 'server_tool_use') : null;
+      if (use) this.noteToolPath(`${use.type}:${NAME_LIST([use.name ?? '?'])}`);
+    } else if (event.type === 'system' && event.subtype === 'permission_denied') {
+      this.noteToolPath(`permission_denied:${NAME_LIST([event.tool_name ?? '?'])}`);
+    } else if (event.type === 'user') {
+      const content = event.message?.content;
+      if ((Array.isArray(content) && content.some((c) => c?.type === 'tool_result')) || event.tool_use_result !== undefined) {
+        this.noteToolPath('tool_result');
       }
     } else if (event.type === 'rate_limit_event') {
       this.rateLimit = toRateLimit(event.rate_limit_info) ?? this.rateLimit;
@@ -239,8 +260,9 @@ function pickUsage(usage) {
  */
 export function classify(state, run, config) {
   if (run.spawnError) return failure(CODES.SPAWN_FAILED, run.spawnError);
-  if (run.cancelled) return failure(CODES.CANCELLED, 'caller_went_away');
-  if (run.timedOut) return failure(CODES.TIMEOUT, `after_ms:${config.stepTimeoutMs}`);
+  const hard = run.hardStopped ? ',hard_stop' : '';
+  if (run.cancelled) return failure(CODES.CANCELLED, `caller_went_away${hard}`);
+  if (run.timedOut) return failure(CODES.TIMEOUT, `after_ms:${config.stepTimeoutMs}${hard}`);
   if (run.outputLimit) return failure(CODES.BAD_OUTPUT, 'output_limit');
 
   if (state.hookEvents > 0) return failure(CODES.ISOLATION_BREACH, 'hook_event');
@@ -248,6 +270,8 @@ export function classify(state, run, config) {
     const breach = isolationProblem(init);
     if (breach) return failure(CODES.ISOLATION_BREACH, breach);
   }
+  // A tool call, a permission decision on one, or a tool result proves a tool path existed (F2).
+  if (state.toolPath) return failure(CODES.ISOLATION_BREACH, state.toolPath);
 
   if (state.unparseable > 0) return failure(CODES.BAD_OUTPUT, 'unparseable_line');
   if (state.inits.length > 1) return failure(CODES.BAD_OUTPUT, 'more_than_one_init');
@@ -271,7 +295,6 @@ export function classify(state, run, config) {
   if (usageModels.length === 0 || usageModels.some((m) => m !== config.model)) {
     return failure(CODES.MODEL_MISMATCH, `usage_models:${usageModels.join(',') || 'none'}`);
   }
-  if (state.toolUse) return failure(CODES.BAD_OUTPUT, 'tool_use');
   if (typeof result.result !== 'string') return failure(CODES.BAD_OUTPUT, 'no_text');
   if (run.exitCode !== 0) return failure(CODES.BAD_OUTPUT, `exit:${run.exitCode ?? run.signal}`);
 
@@ -293,6 +316,21 @@ export function classify(state, run, config) {
 
 const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
 
+/** U+0040 COMMERCIAL AT and its stand-in, U+FF20 FULLWIDTH COMMERCIAL AT. */
+export const AT = '\u0040';
+export const FULLWIDTH_AT = '\uFF20';
+
+/**
+ * M2: the headless CLI expands `@path` file mentions in its input even with no tools, so a chat
+ * message or a pasted JD containing ` @/proc/self/environ` would put that file (the token
+ * included) in front of the model, and no stream event shows it. Every `@` in the transcript and
+ * the system prompt is replaced by the fullwidth sign, unconditionally: no attempt is made to tell
+ * mentions from e-mail addresses. Deterministic, so the shared prompt prefix stays byte-identical.
+ */
+export function neutralizeAt(text) {
+  return text.replaceAll(AT, FULLWIDTH_AT);
+}
+
 /**
  * @param {object} options
  * @param {object} options.config     from readConfig()
@@ -300,7 +338,8 @@ const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
  * @param {string[]} [options.prefixArgs] arguments before the R11 argv (tests run a fake with node)
  * @param {Function} [options.spawnImpl]
  * @param {Function} [options.killImpl] (child, signal) => void; tests record the ladder with it
- * @param {{interruptToTermMs:number, termToKillMs:number}} [options.ladder]
+ * @param {{interruptToTermMs:number, termToKillMs:number, killToHardStopMs:number}} [options.ladder]
+ * @param {Function} [options.neutralize] the M2 `@` replacement; tests swap it to reach the guard
  * @param {object} [options.parentEnv] where PATH comes from
  */
 export function createRunner({
@@ -309,17 +348,19 @@ export function createRunner({
   prefixArgs = [],
   spawnImpl = spawn,
   killImpl = (child, signal) => { child.kill(signal); },
-  ladder = { interruptToTermMs: 2000, termToKillMs: 2000 },
+  ladder = { interruptToTermMs: 2000, termToKillMs: 2000, killToHardStopMs: 2000 },
   parentEnv = process.env,
   now = Date.now,
+  neutralize = neutralizeAt,
 } = {}) {
+  const hardStopMs = ladder.killToHardStopMs ?? 2000;
   const semaphore = createSemaphore(config.concurrency, { maxWaitMs: config.queueWaitMs });
   const childEnv = () => buildChildEnv(config, parentEnv);
 
   // onStderr exists for the image self-check only (src/selfcheck.mjs); steps never pass it.
   function runOnce(args, { stdinText = '', timeoutMs, signal, onLine, onStderr }) {
     return new Promise((resolve) => {
-      const run = { spawnError: null, cancelled: false, timedOut: false, outputLimit: false, exitCode: null, signal: null, durationMs: 0, signalsSent: [] };
+      const run = { spawnError: null, cancelled: false, timedOut: false, outputLimit: false, hardStopped: false, exitCode: null, signal: null, durationMs: 0, signalsSent: [] };
       const started = now();
       let child;
       try {
@@ -350,21 +391,35 @@ export function createRunner({
         resolve(run);
       };
 
-      // The ladder: SIGINT (headless: ends the turn cleanly), SIGTERM after 2 s, SIGKILL after 2 s more.
+      // The ladder: SIGINT (headless: ends the turn cleanly), SIGTERM after 2 s, SIGKILL after 2 s
+      // more, then a hard stop 2 s later: the child's pipes are destroyed and the run finishes even
+      // if 'close' never comes (a grandchild holding stdout open would otherwise keep the slot
+      // forever). The hard stop runs whether or not the direct child has already exited.
       let terminating = false;
+      const later = (ms, fn) => { timers.push(setTimeout(() => { if (!settled) fn(); }, ms)); };
       const send = (sig) => {
         if (exited) return;
         run.signalsSent.push(sig);
         try { killImpl(child, sig); } catch { /* already gone */ }
       };
+      const hardStop = () => {
+        run.hardStopped = true;
+        for (const stream of [child.stdin, child.stdout, child.stderr]) {
+          try { stream?.destroy(); } catch { /* already gone */ }
+        }
+        finish();
+      };
       const terminate = () => {
         if (terminating) return;
         terminating = true;
         send('SIGINT');
-        timers.push(setTimeout(() => {
+        later(ladder.interruptToTermMs, () => {
           send('SIGTERM');
-          timers.push(setTimeout(() => send('SIGKILL'), ladder.termToKillMs));
-        }, ladder.interruptToTermMs));
+          later(ladder.termToKillMs, () => {
+            send('SIGKILL');
+            later(hardStopMs, hardStop);
+          });
+        });
       };
       const onAbort = () => { run.cancelled = true; terminate(); };
       if (signal) {
@@ -379,13 +434,16 @@ export function createRunner({
         exited = true;
         finish();
       });
+      // Decode as one UTF-8 stream (M1): a character split across two chunks stays whole.
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
-        stdoutBytes += chunk.length;
+        stdoutBytes += Buffer.byteLength(chunk, 'utf8');
         if (stdoutBytes > MAX_STDOUT_BYTES) {
           if (!run.outputLimit) { run.outputLimit = true; terminate(); }
           return;
         }
-        pending += chunk.toString('utf8');
+        pending += chunk;
         let nl;
         while ((nl = pending.indexOf('\n')) >= 0) {
           onLine?.(pending.slice(0, nl));
@@ -424,15 +482,22 @@ export function createRunner({
     }
     let dir = null;
     try {
+      // M2: the last transformation before either string leaves the brain.
+      const safePrompt = neutralize(systemPrompt);
+      const safeTranscript = neutralize(transcript);
       try {
         dir = await mkdtemp(path.join(config.paths.tmpDir, 'step-'));
-        await writeFile(path.join(dir, 'system.txt'), systemPrompt, { encoding: 'utf8', mode: 0o600 });
+        await writeFile(path.join(dir, 'system.txt'), safePrompt, { encoding: 'utf8', mode: 0o600 });
       } catch (err) {
         return failure(CODES.SPAWN_FAILED, `prompt_file:${err?.code ?? 'error'}`);
       }
+      // Belt and braces for future edits: nothing with a U+0040 is ever handed to the CLI.
+      if (safePrompt.includes(AT) || safeTranscript.includes(AT)) {
+        return failure(CODES.UNSAFE_INPUT, safePrompt.includes(AT) ? 'at_sign_in_system_prompt' : 'at_sign_in_transcript');
+      }
       const state = new StreamState();
       const run = await runOnce(buildArgv(config, path.join(dir, 'system.txt')), {
-        stdinText: transcript,
+        stdinText: safeTranscript,
         timeoutMs: config.stepTimeoutMs,
         signal,
         onLine: (line) => state.feed(line),

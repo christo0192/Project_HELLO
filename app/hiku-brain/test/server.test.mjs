@@ -108,6 +108,8 @@ test('a step: 200 with the runner result; health then shows login ok, the allowa
     assert.equal(health.login_state, 'ok');
     assert.equal(health.credential_expires_at, '2027-01-01T00:00:00.000Z', 'R21');
     assert.equal(health.rate_limit.utilization, 0.42, 'R18: the latest allowance reading');
+    assert.equal(health.rate_limit.is_using_overage, false, 'F3: overage use passed through');
+    assert.equal(health.rate_limit.overage_status, 'rejected', 'F3: overage status passed through');
     assert.equal(health.steps_since_start, 1);
   } finally { await brain.stop(); }
 });
