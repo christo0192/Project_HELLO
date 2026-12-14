@@ -244,7 +244,8 @@ async function readRole(deps: HikuGoLiveToolDeps, roleId: string, ctx: HikuToolC
 
 interface JobView {
   id: string;
-  title: string | null;
+  /** The title as the route sent it, cut (R51: cleaned only for the few jobs shown, see jobTitle). */
+  rawTitle: string | null;
   status: 'open' | 'closed' | 'draft' | 'archived' | null;
 }
 
@@ -253,6 +254,12 @@ function jobStatus(value: unknown): JobView['status'] {
 }
 
 export const JOBS_SCAN_MAX = 1_000;
+const TITLE_RAW_MAX = 400;
+
+/** A job's title for a card or the model's untrusted block: cleaned, redacted, at most 200 characters. */
+function jobTitle(job: JobView): string | null {
+  return cleanText(job.rawTitle, 200);
+}
 
 export function jobsFrom(raw: unknown): { jobs: JobView[]; truncated: boolean; withheld: number | null } | null {
   const r = obj(raw);
@@ -262,7 +269,7 @@ export function jobsFrom(raw: unknown): { jobs: JobView[]; truncated: boolean; w
     const j = obj(item);
     const id = opaqueOrNull(j?.id);
     if (!j || !id) continue;
-    jobs.push({ id, title: cleanText(j.title, 200), status: jobStatus(j.status) });
+    jobs.push({ id, rawTitle: typeof j.title === 'string' ? j.title.slice(0, TITLE_RAW_MAX) : null, status: jobStatus(j.status) });
   }
   return { jobs, truncated: r.truncated === true || arr(r.jobs).length > JOBS_SCAN_MAX, withheld: count(r.withheld) };
 }
@@ -395,7 +402,7 @@ function agentFacts(role: RoleView | null, userId: string): Fact[] {
 }
 
 function jobFacts(job: JobView | Unread, jobId: string): Fact[] {
-  const title = job === 'not_found' ? V.jobUnlisted : job === 'unavailable' ? V.unknown : job.title ?? V.unknown;
+  const title = job === 'not_found' ? V.jobUnlisted : job === 'unavailable' ? V.unknown : jobTitle(job) ?? V.unknown;
   return [{ label: F.job, value: title }, { label: F.jobId, value: jobId }];
 }
 
@@ -435,7 +442,7 @@ function untrustedBlock(source: string, lines: string[]): Array<{ source: string
 export function shapeJobs(raw: unknown, args: ListJobsArgs): HikuShapedResult {
   const parsed = jobsFrom(raw) ?? { jobs: [], truncated: false, withheld: null };
   const query = typeof args.query === 'string' ? args.query.toLowerCase() : '';
-  const matched = query === '' ? parsed.jobs : parsed.jobs.filter((j) => (j.title ?? '').toLowerCase().includes(query));
+  const matched = query === '' ? parsed.jobs : parsed.jobs.filter((j) => (j.rawTitle ?? '').toLowerCase().includes(query));
   const shown = matched.slice(0, LIST_JOBS_MAX);
   return {
     data: {
@@ -444,7 +451,10 @@ export function shapeJobs(raw: unknown, args: ListJobsArgs): HikuShapedResult {
       truncated: matched.length > LIST_JOBS_MAX || parsed.truncated,
       withheld: parsed.withheld,
     },
-    untrusted: untrustedBlock('ashby_job_titles', shown.map((j) => (j.title ? `${j.id}: ${j.title}` : ''))),
+    untrusted: untrustedBlock('ashby_job_titles', shown.map((j) => {
+      const title = jobTitle(j);
+      return title ? `${j.id}: ${title}` : '';
+    })),
     summary: { job_count: shown.length, total: matched.length },
   };
 }
@@ -598,7 +608,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
     if (stages === 'unavailable') return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     const stage = christyStage(stages);
     // The job title is material too: the admin recognises the job by it, so a renamed job gets a fresh card.
-    const material = { role_id: role.id, external_job_id: args.external_job_id, job_title: job.title, current_mapping: 'none', stage_in_plan: stage !== null };
+    const material = { role_id: role.id, external_job_id: args.external_job_id, job_title: jobTitle(job), current_mapping: 'none', stage_in_plan: stage !== null };
     return {
       preview: {
         title: HIKU_GO_LIVE_CARD.createTitle,
@@ -710,7 +720,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
     const mapped = jobMapped(maps, args.external_job_id);
     if (mapped === null) return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     if (mapped) return refuse(ctx, 'job_already_mapped', T.jobAlreadyMapped);
-    const material = { external_job_id: args.external_job_id, job_title: job.title, job_status: job.status, current_mapping: 'none' };
+    const material = { external_job_id: args.external_job_id, job_title: jobTitle(job), job_status: job.status, current_mapping: 'none' };
     return {
       preview: {
         title: HIKU_GO_LIVE_CARD.lexyTitle,
