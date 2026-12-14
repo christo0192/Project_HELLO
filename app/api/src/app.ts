@@ -621,8 +621,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // admin switches. Each is one database function call; the default bucket.
   app.use('/api/impact', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'impact:', useUserKey: true }));
   // Ask Hiku (M047, dark; design 3.5 / 3.6): ONLY when the runtime exists. Every route but the
-  // events long-poll takes the default bucket under its own prefix; the poll is exempt from the Hiku
-  // buckets (it is still signed in, and capped per machine by HIKU_POLL_MAX_HELD inside the router).
+  // events long-poll takes the default bucket under its own prefix; the poll is exempt from those
+  // buckets but has its own (below), and its held polls are capped per machine and per user inside
+  // the router (HIKU_POLL_MAX_HELD, HIKU_POLL_MAX_HELD_PER_USER).
   // Sending a message also takes its own bucket of 10 per window, mounted on the POST like the role
   // draft limiter and AFTER the default one, so its X-RateLimit-* headers describe the tighter one.
   const hiku = opts.hiku ?? null;
@@ -635,6 +636,11 @@ export function createApp(opts: CreateAppOptions = {}) {
     ));
     app.post('/api/hiku/conversations/:id/messages', createRateLimitMiddleware({
       config: { limit: 10, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-msg:', useUserKey: true,
+    }));
+    // The long-poll has its own generous bucket (120 per window per user) so a looping client is
+    // bounded without touching any other Hiku or page bucket.
+    app.get('/api/hiku/conversations/:id/events', createRateLimitMiddleware({
+      config: { limit: 120, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-events:', useUserKey: true,
     }));
   }
 

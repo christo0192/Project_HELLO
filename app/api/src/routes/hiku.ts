@@ -17,6 +17,7 @@
  *   POST /conversations                       create a chat
  *   GET  /conversations                       my chats, most recent first
  *   GET  /conversations/:id                   one chat with its recent messages, active turn, card
+ *   POST /conversations/:id/archive           archive my chat (never deletes)
  *   POST /conversations/:id/messages          store a message and queue a turn (202)
  *   GET  /conversations/:id/events?after=N    long-poll (design 3.8)
  *   GET  /conversations/:id/progress          setup steps and the action log
@@ -30,6 +31,7 @@ import { extractBearerToken } from '../lib/auth.js';
 import { firstNameFromEmail } from '../lib/hiku/access.js';
 import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hiku/chat-store.js';
 import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
+import { hasBadText } from '../lib/hiku/pg-limits.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import type { HikuMessage, HikuTurn } from '../lib/hiku/store.js';
 
@@ -74,10 +76,14 @@ function serverError(res: Response): void {
   if (!res.headersSent) fail(res, 500, 'hiku_error');
 }
 
-/** A chat title: one line, no control characters, 1 to 120 characters; else the default. */
-function cleanTitle(raw: string | undefined): string {
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** A chat title: one line, no control characters or lone surrogates, 1 to 120 characters; else the default. */
+export function cleanTitle(raw: string | undefined): string {
   if (typeof raw !== 'string') return 'New chat';
-  const title = raw.replace(CONTROL_RE, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+  const title = raw.replace(CONTROL_RE, ' ').replace(LONE_SURROGATE_RE, '').replace(/\s+/g, ' ').trim().slice(0, 120)
+    // A cut through a surrogate pair leaves a lone half: drop it.
+    .replace(LONE_SURROGATE_RE, '').trim();
   return title === '' ? 'New chat' : title;
 }
 
@@ -167,7 +173,10 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
   router.post('/conversations', async (req, res) => {
     try {
       const parsed = createConversationSchema.safeParse(req.body ?? {});
-      if (!parsed.success) return fail(res, 400, 'invalid_request');
+      if (!parsed.success || hasBadText(parsed.data.title ?? '')) return fail(res, 400, 'invalid_request');
+      if ((await rt.chats.countActiveConversations(req.authUser!.id)) >= rt.config.maxActiveConversations) {
+        return fail(res, 409, 'too_many_conversations', HIKU_TEXT.tooManyConversations);
+      }
       const c = await rt.chats.createConversation({
         ownerId: req.authUser!.id,
         kind: parsed.data.kind ?? 'other',
@@ -212,6 +221,25 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     }
   });
 
+  router.post('/conversations/:id/archive', async (req, res) => {
+    try {
+      const c = await ownConversation(req, res);
+      if (!c) return;
+      if (c.status === 'archived') return res.json({ conversation: conversationView(c) });
+      if (await rt.chats.activeTurn(c.id)) return fail(res, 409, 'busy_conversation', HIKU_TEXT.busyConversation);
+      const archived = await rt.chats.archiveConversation(c.id, req.authUser!.id);
+      if (!archived) {
+        // Archived (or gone) between the read and the write: answer what it is now.
+        const now = await rt.chats.getConversation(c.id);
+        if (!now || now.ownerId !== req.authUser!.id) return notFound(res);
+        return res.json({ conversation: conversationView(now) });
+      }
+      res.json({ conversation: conversationView(archived) });
+    } catch {
+      serverError(res);
+    }
+  });
+
   // ── messages and turns (design 3.8 step 1) ──────────────────────────
 
   router.post('/conversations/:id/messages', async (req, res) => {
@@ -219,7 +247,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       const user = req.authUser!;
       const parsed = postMessageSchema.safeParse(req.body ?? {});
       const text = parsed.success ? parsed.data.text.trim() : '';
-      if (!parsed.success || text === '') return fail(res, 400, 'invalid_request');
+      if (!parsed.success || text === '' || hasBadText(text)) return fail(res, 400, 'invalid_request');
       const clientMessageId = parsed.data.client_message_id.toLowerCase();
       const c = await ownConversation(req, res);
       if (!c) return;
@@ -247,13 +275,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
 
       let message = repost ? { id: repost.id, seq: repost.seq } : null;
       if (!message) {
-        // A pending card is put aside by the new message (design 3.8 step 1).
-        let declinedLabel: string | null = null;
-        const card = await rt.chats.pendingCard(c.id);
-        if (card && (await rt.chats.declineForNewMessage(card.id, user.id)) === 'declined') {
-          const def = rt.registry.get(card.tool);
-          declinedLabel = def && def.class === 'live' ? def.confirmLabel : 'confirmation';
-        }
+        // The message is stored FIRST, so a failed append never leaves a card declined for nothing.
         const stored = await rt.store.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: text, clientMessageId });
         message = { id: stored.messageId, seq: stored.seq };
         if (!stored.inserted) {
@@ -262,6 +284,19 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
           return res.status(202).json({ status: now ? 'queued' : 'duplicate', duplicate: true, turn_id: now?.id ?? null, message });
         }
         rt.events.emit(c.id, { type: 'message', seq: stored.seq });
+        // Then a pending card is put aside by the new message (design 3.8 step 1). If the decline fails,
+        // the message stays and the turn goes ahead: a live proposal against the still-pending card
+        // ends the turn with a plain message (pending_card_exists).
+        let declinedLabel: string | null = null;
+        try {
+          const card = await rt.chats.pendingCard(c.id);
+          if (card && (await rt.chats.declineForNewMessage(card.id, user.id)) === 'declined') {
+            const def = rt.registry.get(card.tool);
+            declinedLabel = def && def.class === 'live' ? def.confirmLabel : 'confirmation';
+          }
+        } catch {
+          declinedLabel = null;
+        }
         if (declinedLabel !== null) {
           const notice = await rt.store.appendMessage({
             conversationId: c.id,
@@ -349,25 +384,70 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
   }
 
   router.get('/conversations/:id/events', async (req, res) => {
+    const userId = req.authUser!.id;
+    // Before any await: a client that goes away at any point ends the work at once and never takes
+    // (or at once frees) a held-poll slot.
+    const abort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) abort.abort();
+    });
     let held = false;
+    let unsubscribe: (() => void) | null = null;
     try {
       const rawAfter = req.query.after;
       const after = rawAfter === undefined ? 0 : typeof rawAfter === 'string' && /^\d{1,15}$/.test(rawAfter) ? Number(rawAfter) : -1;
       if (after < 0) return fail(res, 400, 'invalid_request');
       const c = await ownConversation(req, res);
-      if (!c) return;
+      if (!c || abort.signal.aborted) return;
+
+      // Subscribe BEFORE the first read, so an event written while that read runs (the turn ending,
+      // say) is remembered and wakes the wait at once instead of being lost for 20 s.
+      let pendingWake = false;
+      let notify: (() => void) | null = null;
+      unsubscribe = rt.events.subscribe(c.id, () => {
+        pendingWake = true;
+        notify?.();
+      });
+      if (!unsubscribe) return res.json({ events: [], retry_after_ms: HIKU_POLL_RETRY_AFTER_MS });
 
       const first = await readBatch(c.id, after);
+      if (abort.signal.aborted) return;
       if (first.messages.length > 0) return res.json(await answer(after, first, null));
       if (!first.turn) return res.json({ events: [], last_seq: after, has_more: false, turn: null, idle: true });
-      if (rt.polls.held >= rt.config.pollMaxHeld) return res.json({ events: [], retry_after_ms: HIKU_POLL_RETRY_AFTER_MS });
-
+      // Two caps on held polls: per machine (HIKU_POLL_MAX_HELD) and per user (HIKU_POLL_MAX_HELD_PER_USER).
+      const mine = rt.polls.byUser.get(userId) ?? 0;
+      if (rt.polls.held >= rt.config.pollMaxHeld || mine >= rt.config.pollMaxHeldPerUser) {
+        return res.json({ events: [], retry_after_ms: HIKU_POLL_RETRY_AFTER_MS });
+      }
       rt.polls.held += 1;
+      rt.polls.byUser.set(userId, mine + 1);
       held = true;
-      const abort = new AbortController();
-      res.on('close', () => {
-        if (!res.writableEnded) abort.abort();
+
+      const wait = (ms: number): Promise<'event' | 'timeout' | 'aborted'> => new Promise((resolve) => {
+        if (abort.signal.aborted) {
+          resolve('aborted');
+          return;
+        }
+        if (pendingWake) {
+          pendingWake = false;
+          resolve('event');
+          return;
+        }
+        const done = (outcome: 'event' | 'timeout' | 'aborted') => {
+          clearTimeout(timer);
+          notify = null;
+          abort.signal.removeEventListener('abort', onAbort);
+          resolve(outcome);
+        };
+        const onAbort = () => done('aborted');
+        const timer = setTimeout(() => done('timeout'), Math.max(0, ms));
+        notify = () => {
+          pendingWake = false;
+          done('event');
+        };
+        abort.signal.addEventListener('abort', onAbort, { once: true });
       });
+
       const watched = first.turn.id;
       let local = first.turn.machineId === rt.machineId;
       const deadline = rt.clock() + HIKU_POLL_HOLD_MS;
@@ -375,9 +455,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       for (;;) {
         const remaining = deadline - rt.clock();
         if (remaining <= 0) break;
-        const outcome = await rt.events.waitFor(c.id, local ? remaining : Math.min(remaining, HIKU_POLL_RECHECK_MS), abort.signal);
+        const outcome = await wait(local ? remaining : Math.min(remaining, HIKU_POLL_RECHECK_MS));
         if (outcome === 'aborted' || abort.signal.aborted) return;
-        if (outcome === 'full') return res.json({ events: [], retry_after_ms: HIKU_POLL_RETRY_AFTER_MS });
         if (outcome === 'event') {
           // Coalesce: let a burst of rows land, then answer them together.
           await sleep(HIKU_POLL_COALESCE_MS, abort.signal);
@@ -401,7 +480,13 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     } catch {
       serverError(res);
     } finally {
-      if (held) rt.polls.held = Math.max(0, rt.polls.held - 1);
+      unsubscribe?.();
+      if (held) {
+        rt.polls.held = Math.max(0, rt.polls.held - 1);
+        const left = (rt.polls.byUser.get(userId) ?? 1) - 1;
+        if (left > 0) rt.polls.byUser.set(userId, left);
+        else rt.polls.byUser.delete(userId);
+      }
     }
   });
 

@@ -23,6 +23,7 @@ import { MemoryHikuChatStore } from '../lib/hiku/chat-store.js';
 import { MemoryHikuStore } from '../lib/hiku/memory-store.js';
 import { HIKU_TEXT } from '../lib/hiku/messages.js';
 import { createHikuRuntime, type HikuRuntimeHandle } from '../lib/hiku/runtime.js';
+import { cleanTitle } from '../routes/hiku.js';
 import { ScriptedDriver, type ScriptedOutcome } from '../lib/hiku/scripted-driver.js';
 
 vi.mock('../lib/supabase.js', () => {
@@ -42,7 +43,9 @@ vi.mock('../lib/supabase.js', () => {
 });
 
 const AT = String.fromCharCode(64);
-const JWT_HEAD = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTAwMSIsImFhbCI6ImFhbDIifQ';
+// Built at run time from plain words (never a token-shaped literal): one dot, long enough for the
+// bearer sanity check in lib/auth.ts.
+const JWT_HEAD = ['hiku', 'route', 'test', 'bearer'].join('-') + '.' + ['plain', 'words'].join('-');
 const ADMIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const INT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const OUT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -50,12 +53,12 @@ const VIEW_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const ROLE = '44444444-4444-4444-8444-444444444444';
 
 const users: Record<string, AuthUser> = {
-  [`${JWT_HEAD}.admin`]: { id: ADMIN_ID, email: `dana.admin${AT}example.com`, aal: 'aal2', active: true, appRole: 'admin', orgId: null },
-  [`${JWT_HEAD}.int`]: { id: INT_ID, email: `ravi.int${AT}example.com`, aal: 'aal2', active: true, appRole: 'interviewer', orgId: null },
-  [`${JWT_HEAD}.out`]: { id: OUT_ID, email: `out${AT}example.com`, aal: 'aal2', active: true, appRole: 'admin', orgId: null },
-  [`${JWT_HEAD}.view`]: { id: VIEW_ID, email: `view${AT}example.com`, aal: 'aal2', active: true, appRole: 'viewer', orgId: null },
+  [`${JWT_HEAD}-admin`]: { id: ADMIN_ID, email: `dana.admin${AT}example.com`, aal: 'aal2', active: true, appRole: 'admin', orgId: null },
+  [`${JWT_HEAD}-int`]: { id: INT_ID, email: `ravi.int${AT}example.com`, aal: 'aal2', active: true, appRole: 'interviewer', orgId: null },
+  [`${JWT_HEAD}-out`]: { id: OUT_ID, email: `out${AT}example.com`, aal: 'aal2', active: true, appRole: 'admin', orgId: null },
+  [`${JWT_HEAD}-view`]: { id: VIEW_ID, email: `view${AT}example.com`, aal: 'aal2', active: true, appRole: 'viewer', orgId: null },
 };
-const T = { admin: `${JWT_HEAD}.admin`, int: `${JWT_HEAD}.int`, out: `${JWT_HEAD}.out`, view: `${JWT_HEAD}.view` };
+const T = { admin: `${JWT_HEAD}-admin`, int: `${JWT_HEAD}-int`, out: `${JWT_HEAD}-out`, view: `${JWT_HEAD}-view` };
 
 let signIns = 0;
 const getUser: TokenVerifier = async (token) => {
@@ -292,7 +295,7 @@ describe('message -> turn -> events -> turn end', () => {
     expect(driver.calls[0].transcript).not.toContain('dana.admin');
     // The token is in no table and was never sent to the brain.
     const tables = JSON.stringify({ c: [...mem.conversations.values()], m: [...mem.messages.values()], t: [...mem.turns.values()], tc: mem.toolCalls, s: mem.steps });
-    expect(tables).not.toContain('.admin');
+    expect(tables).not.toContain(T.admin);
     expect(JSON.stringify(driver.calls)).not.toContain(JWT_HEAD);
     const progress = await as(request(app).get(`/api/hiku/conversations/${id}/progress`), T.admin);
     expect(progress.body).toMatchObject({ progress: { role_and_jd: 'not_started' }, actions: [{ tool: 'agents.list', label: 'Reading the agents', state: 'ok', http_status: 200 }] });
@@ -449,11 +452,11 @@ describe('long-poll (design 3.8)', () => {
     }
   });
 
-  it('polls are exempt from the Hiku buckets; other Hiku routes take hiku: and the message bucket of 10', async () => {
+  it('polls take only their own events bucket (120); other Hiku routes take hiku: and the message bucket of 10', async () => {
     const { app } = build({ outcomes: Array.from({ length: 20 }, () => reply('ok')) });
     const id = await newChat(app);
     const poll = await as(request(app).get(`/api/hiku/conversations/${id}/events?after=0`), T.admin);
-    expect(poll.headers['x-ratelimit-limit']).toBe('300'); // only the global per-IP bucket
+    expect(poll.headers['x-ratelimit-limit']).toBe('120'); // its own events bucket, not hiku:
     const list = await as(request(app).get('/api/hiku/conversations'), T.admin);
     expect(list.headers['x-ratelimit-limit']).toBe('100');
     const post = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'x' });
@@ -506,6 +509,162 @@ describe('red team (read-only half): the model cannot reach past the closed list
     expect(fetch.seen.map((s) => s.url)).toEqual([`/api/roles/${ROLE}`]);
     expect(fetch.seen[0].headers.authorization).toBe(`Bearer ${T.int}`);
     expect(mem.toolCalls[0]).toMatchObject({ state: 'failed', httpStatus: 404 });
+  });
+});
+
+
+// ── S3.2 review hardening ───────────────────────────────────────────────
+
+describe('long-poll hardening', () => {
+  it('per-user held-poll cap: user A at the cap is refused, user B is still held', async () => {
+    const { app, rt } = build({ outcomes: [{ hang: true }, { hang: true }] });
+    const a = await newChat(app, T.admin);
+    const b = await newChat(app, T.int);
+    const pa = await as(request(app).post(`/api/hiku/conversations/${a}/messages`), T.admin).send({ client_message_id: cid(), text: 'a' });
+    const pb = await as(request(app).post(`/api/hiku/conversations/${b}/messages`), T.int).send({ client_message_id: cid(), text: 'b' });
+    const holdA1 = as(request(app).get(`/api/hiku/conversations/${a}/events?after=${pa.body.message.seq}`), T.admin).then((r) => r);
+    const holdA2 = as(request(app).get(`/api/hiku/conversations/${a}/events?after=${pa.body.message.seq}`), T.admin).then((r) => r);
+    await waitFor(() => rt.polls.byUser.get(ADMIN_ID) === 2);
+    const third = await as(request(app).get(`/api/hiku/conversations/${a}/events?after=${pa.body.message.seq}`), T.admin);
+    expect(third.body).toEqual({ events: [], retry_after_ms: 3000 });
+    const holdB = as(request(app).get(`/api/hiku/conversations/${b}/events?after=${pb.body.message.seq}`), T.int).then((r) => r);
+    await waitFor(() => rt.polls.byUser.get(INT_ID) === 1);
+    expect(rt.polls.held).toBe(3);
+    await as(request(app).post(`/api/hiku/turns/${pa.body.turn_id}/cancel`), T.admin);
+    await as(request(app).post(`/api/hiku/turns/${pb.body.turn_id}/cancel`), T.int);
+    for (const r of await Promise.all([holdA1, holdA2, holdB])) expect(r.status).toBe(200);
+    await waitFor(() => rt.polls.held === 0 && rt.polls.byUser.size === 0);
+  });
+
+  it('no lost wake-up: a turn that ends while the first read runs answers at once, not after 20 s', async () => {
+    const { app, rt } = build();
+    const id = await newChat(app);
+    const fakeTurn = { id: cid(), conversationId: id, userId: ADMIN_ID, trigger: 'message' as const, state: 'running' as const, steps: 0, machineId: 'test-machine', leaseUntil: new Date(Date.now() + 90_000).toISOString(), cancelRequestedAt: null, errorCode: null, createdAt: new Date().toISOString(), startedAt: new Date().toISOString(), finishedAt: null };
+    const realList = rt.chats.listMessagesAfter.bind(rt.chats);
+    // Injected ordering: during the poll's FIRST read the turn ends (the engine emits turn_end) but the
+    // read still saw it running and no new message.
+    vi.spyOn(rt.chats, 'activeTurn').mockResolvedValueOnce(fakeTurn);
+    vi.spyOn(rt.chats, 'listMessagesAfter').mockImplementationOnce(async () => {
+      rt.events.emit(id, { type: 'turn_end', turnId: fakeTurn.id, state: 'done' });
+      return [];
+    }).mockImplementation(realList);
+    const started = Date.now();
+    const res = await as(request(app).get(`/api/hiku/conversations/${id}/events?after=0`), T.admin);
+    expect(res.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(res.body.idle).toBe(true);
+    expect(rt.polls.held).toBe(0);
+    expect(rt.events.listenerCount(id)).toBe(0);
+  });
+
+  it('a client that disconnects before the first read never takes a slot', async () => {
+    const { app, rt } = build({ outcomes: [{ hang: true }] });
+    const server = http.createServer(app);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    try {
+      const id = await newChat(app);
+      const post = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'hi' });
+      const realGet = rt.chats.getConversation.bind(rt.chats);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      vi.spyOn(rt.chats, 'getConversation').mockImplementationOnce(async (cidArg: string) => { await gate; return realGet(cidArg); });
+      const port = (server.address() as AddressInfo).port;
+      const ac = new AbortController();
+      const p = fetch(`http://127.0.0.1:${port}/api/hiku/conversations/${id}/events?after=${post.body.message.seq}`, { headers: { authorization: `Bearer ${T.admin}` }, signal: ac.signal }).catch(() => null);
+      await new Promise((r) => setTimeout(r, 100));
+      ac.abort();
+      await p;
+      await new Promise((r) => setTimeout(r, 100));
+      release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(rt.polls.held).toBe(0);
+      expect(rt.polls.byUser.size).toBe(0);
+      expect(rt.events.listenerCount(id)).toBe(0);
+      await as(request(app).post(`/api/hiku/turns/${post.body.turn_id}/cancel`), T.admin);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+});
+
+describe('message and title text', () => {
+  it('refuses NUL and lone surrogates in a message or a title with a 400; titles are cleaned', async () => {
+    const { app, mem } = build();
+    const id = await newChat(app);
+    for (const text of ['bad\u0000text', 'half \ud800 pair', 'other half \udc00']) {
+      const res = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).set('content-type', 'application/json').send(JSON.stringify({ client_message_id: cid(), text }));
+      expect(res.status, text).toBe(400);
+    }
+    expect(mem.messagesOf(id)).toHaveLength(0);
+    // The wire carries JSON escapes (JSON.stringify writes \\u0000 and \\ud800), so the route itself refuses them.
+    expect(JSON.stringify({ t: 'half \ud800' })).toContain('\\ud800');
+    const nul = await as(request(app).post('/api/hiku/conversations'), T.admin).set('content-type', 'application/json').send(JSON.stringify({ title: 'a\u0000b' }));
+    expect(nul.status).toBe(400);
+    expect(cleanTitle('pair \ud83d\ude00 ok')).toBe('pair \ud83d\ude00 ok');
+    expect(cleanTitle('lone \ud83d end')).toBe('lone end');
+    expect(cleanTitle(`${'x'.repeat(119)}\ud83d\ude00`)).toBe('x'.repeat(119));
+  });
+
+  it('stores the message before declining a card: a failed append declines nothing', async () => {
+    const { app, mem } = build({ outcomes: [reply('Fine.')] });
+    const id = await newChat(app);
+    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, createdAt: new Date().toISOString() });
+    mem.failOn.add('append_message');
+    const failed = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'hello' });
+    expect(failed.status).toBe(500);
+    expect(mem.pendingActions[0].state).toBe('pending');
+    mem.failOn.delete('append_message');
+  });
+
+  it('a decline that fails keeps the message and the turn goes ahead', async () => {
+    const { app, mem, rt } = build({ outcomes: [reply('Fine.')] });
+    const id = await newChat(app);
+    mem.pendingActions.push({ id: 'p1', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'pending', decidedBy: null, decidedAt: null, createdAt: new Date().toISOString() });
+    vi.spyOn(rt.chats, 'declineForNewMessage').mockRejectedValueOnce(new Error('db hiccup'));
+    const post = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'hello' });
+    expect(post.status).toBe(202);
+    await waitFor(async () => (await mem.getTurn(post.body.turn_id))?.state === 'done');
+    expect(mem.pendingActions[0].state).toBe('pending');
+    expect(mem.messagesOf(id).map((m) => [m.author, m.body])).toEqual([['user', 'hello'], ['hiku', 'Fine.']]);
+  });
+});
+
+describe('open-chat cap and archive', () => {
+  it('refuses a chat past HIKU_MAX_ACTIVE_CONVERSATIONS; archiving one makes room', async () => {
+    const { app } = build({ env: { HIKU_MAX_ACTIVE_CONVERSATIONS: '2' } });
+    const first = await newChat(app);
+    await newChat(app);
+    const refused = await as(request(app).post('/api/hiku/conversations'), T.admin).send({});
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toEqual({ code: 'too_many_conversations', message: HIKU_TEXT.tooManyConversations });
+    // Another user's count is their own.
+    expect((await as(request(app).post('/api/hiku/conversations'), T.int).send({})).status).toBe(201);
+    const archived = await as(request(app).post(`/api/hiku/conversations/${first}/archive`), T.admin);
+    expect(archived.status).toBe(200);
+    expect(archived.body.conversation).toMatchObject({ id: first, status: 'archived' });
+    expect((await as(request(app).post('/api/hiku/conversations'), T.admin).send({})).status).toBe(201);
+  });
+
+  it('archive: owner only, idempotent, refused while a turn runs; an archived chat takes no message', async () => {
+    const { app, mem } = build({ outcomes: [{ hang: true }] });
+    const id = await newChat(app);
+    expect((await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.int)).status).toBe(404);
+    const post = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'hi' });
+    const busy = await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.admin);
+    expect(busy.status).toBe(409);
+    expect(busy.body.error.code).toBe('busy_conversation');
+    await as(request(app).post(`/api/hiku/turns/${post.body.turn_id}/cancel`), T.admin);
+    await waitFor(async () => (await mem.getTurn(post.body.turn_id))?.state === 'cancelled');
+    const done = await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.admin);
+    expect(done.body.conversation.status).toBe('archived');
+    const again = await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.admin);
+    expect(again.status).toBe(200);
+    expect(again.body.conversation.status).toBe('archived');
+    const msg = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'more' });
+    expect(msg.status).toBe(409);
+    expect(msg.body.error.code).toBe('conversation_archived');
+    expect((await as(request(app).get('/api/hiku/conversations'), T.admin)).body.conversations).toEqual([]);
+    expect(mem.conversations.get(id)?.status).toBe('archived');
   });
 });
 
