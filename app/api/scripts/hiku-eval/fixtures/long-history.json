@@ -1,0 +1,70 @@
+{
+  "_note": "An invented earlier conversation, seeded into the chat before case j so the model sees a long transcript (the engine renders at most HIKU_CONTEXT_MAX_MESSAGES of it). The messages are repeated in order until there are repeat_to of them. Hiku's seeded lines carry no figures, so a number in a live reply can only come from the tools or the user.",
+  "repeat_to": 40,
+  "messages": [
+    {
+      "author": "user",
+      "body": "Morning. I want to go through the sales agents properly today, one at a time, and then look at the analyst one. I have a stakeholder review this week and I want to be able to explain what each bot asks and why, without opening every page myself. Start with whatever is live."
+    },
+    {
+      "author": "hiku",
+      "body": "Morning. The live ones first, then. The Sales Program Advisor agent is the busy one: a cold-call Christy with an interest check up front, a scorecard built around communication, objection handling and ownership, and questions that move from the candidate's current role to a persuasion story, shifts, motivation, follow-ups and notice. It is the agent I would show a stakeholder first, mostly because it behaves."
+    },
+    {
+      "author": "user",
+      "body": "For the stakeholder review I am pasting the full job description of the Sales Program Advisor role, so you have the same text I will be showing on the screen. Tell me afterwards if anything in it would confuse Christy.\n\nAbout the role. Our learners are working engineers who want to move into better roles, and most of them are cautious about spending money and evenings on a program. A Sales Program Advisor speaks with them, understands what they are trying to achieve and whether the program can help, explains it honestly, and helps them decide. Advisors are measured on the quality of their conversations as much as on enrolments, and we review recordings together every week.\n\nWhat you will do. You will hold scheduled video and phone conversations with prospective learners in the evening, India time, so that you overlap with working hours in the United States. You will prepare for each conversation by reading the learner's background, ask open questions about their goals, constraints and timelines, and explain the program's structure, commitments and outcomes without exaggeration. You will log every conversation carefully in the CRM, follow up when you said you would, and hand learners over to the onboarding team when they enrol. You will also take part in weekly coaching sessions, listen to your own calls with a coach, and help newer advisors by sharing what worked for you.\n\nWhat we look for. Clear, calm spoken English and the patience to listen before pitching. Comfort with a structured sales process and with being measured. Real curiosity about technology careers: you do not need to be an engineer, but you should enjoy learning how engineers think about their careers. Honesty above all: we would rather lose an enrolment than mislead a learner. Experience in consultative sales, admissions, career counselling or customer success is welcome; so is any role where you had to persuade someone who was hesitant.\n\nHow we work. Evening shifts on weekdays, with one weekend shift in rotation. Remote-friendly, with an office for those who prefer it. A clear ramp-up plan with shadowing, role plays and gradual ownership of your own pipeline. Transparent incentives tied to conversation quality and learner outcomes, not only to volume.\n\nWhat happens next. A short screening call with Christy, our AI screening assistant, then a conversation with an advisor lead, then a role play with a sales manager. We try to finish within two weeks and we tell every candidate where they stand."
+    },
+    {
+      "author": "hiku",
+      "body": "Read it. It is clear and honest, which is rarer than it should be. Christy will have no trouble with it: the evening shift, the honesty point and the persuasion story already map onto the agent's questions. The only part a candidate might ask about is the incentive structure, and that is a question for the advisor lead, not for a screening call."
+    },
+    {
+      "author": "user",
+      "body": "Good. The stakeholders will ask why we ask about evening shifts so early. It feels blunt. Is there a reason it is the third question and not the last one? I do not want candidates to feel we are screening them out on logistics before we know anything about them."
+    },
+    {
+      "author": "hiku",
+      "body": "It is early because it is the question most likely to end the conversation, and nobody enjoys a lovely twenty minutes that ends with 'I can't do evenings'. That said, the order is yours. If you would rather lead with the persuasion story, that is a change to the agent, and it is the kind of edit you make on the agent page today."
+    },
+    {
+      "author": "user",
+      "body": "Here are my rough notes from last week's sync with the hiring managers, pasted as they are, because I want to make sure the agents reflect what they asked for and I do not trust my memory on this.\n\nSales leadership: they like the persuasion question but feel some candidates give rehearsed answers. They asked whether Christy can follow up with a second, more specific question when an answer sounds generic. They also want the interest check kept short, because candidates on cold calls hang up if the opening drags. They were happy with evening shift being asked early and do not want it moved.\n\nAnalytics: the hiring manager for the analyst role is still waiting on headcount approval and asked us to keep the job paused. When it resumes, they want the messy-data question kept, and they would like Christy to stop asking which dashboard tools people use, because everyone says the same tools and it tells them nothing. They prefer a question about explaining a confusing chart to a non-technical colleague.\n\nCustomer success: the team lead loves the reactivation flow and asked whether we could tell her which previously quiet applicants came back interested. She also asked for the escalation question to mention a concrete example, such as a learner threatening to leave the program, so answers are less abstract.\n\nGeneral: everyone asked for a simple weekly view of how many candidates each agent spoke with and how the scorecards came out, without having to open each page. Legal reminded us, again, that nobody touches the consent line or the call openers without them. Finance asked whether the screening costs are tracked per job; I said I would find out.\n\nMy own to-dos: check the sales scorecard weights before the review, confirm the analyst job is still paused, ask whether a weekly summary is something Hiku will do later, and prepare a one-page explanation of the three bot types for the wider team."
+    },
+    {
+      "author": "hiku",
+      "body": "Thanks for the notes, that is a useful list. Going through them in order. The sales team's wish for a sharper follow-up when an answer sounds rehearsed is about how Christy probes during a call; it is a change to the agent's questions or instructions, which you make on the agent page, and it is worth trying on one question first rather than all of them. Keeping the interest check short and the evening shift question early matches how the agent is set up today, so nothing to do there. For the analyst role, the job stays paused until headcount is approved; when it resumes, swapping the dashboard-tools question for the confusing-chart question is a sensible edit, and the messy-data question stays. The customer success lead's request to see which quiet applicants came back interested is a reporting question; I cannot build that view today, but it is exactly the kind of summary that belongs on the list for later. Her idea of making the escalation question concrete is good: an example such as a learner threatening to leave gives candidates something real to answer. The weekly view everyone asked for is the same story: reports are not something I can produce yet. Legal's reminder stands, and I will keep my hands off the consent line and the openers, which suits my sense of self-preservation. For finance, I do not see cost per job anywhere I can read, so that question goes to whoever owns the cost reports. Your to-dos look right; the scorecard check is the one leadership will ask about first."
+    },
+    {
+      "author": "user",
+      "body": "Fair. Keep it as it is for now. What about the warm bot for the analyst role? I remember we paused it because the hiring manager was unsure about headcount. Is the pause still sensible or should we be calling people again?"
+    },
+    {
+      "author": "hiku",
+      "body": "The Data Analyst agent is a warm Christy and its Ashby job is paused, which matches what you remember. Whether to resume is a headcount question rather than a bot question, so I would wait for the hiring manager. When they confirm, resuming is a switch on the Live Jobs page; I cannot flip it for you yet."
+    },
+    {
+      "author": "user",
+      "body": "Right. And the customer success one is a reactivation bot, yes? I want to explain to the team what reactivation actually means in practice, because half of them think it means we cold call strangers who never applied."
+    },
+    {
+      "author": "hiku",
+      "body": "Reactivation means people who applied before and went quiet: Christy opens by checking they are still interested, then runs the usual questions. Nobody is called who never applied. It is the polite version of 'are you still there?', which is more than most of us manage with our own inboxes."
+    },
+    {
+      "author": "user",
+      "body": "Ha. OK. One more thing for the review: the team keeps asking whether the scorecard weights are fixed or whether they can change them per job. I think they can, but I want to be sure before I say it out loud in front of the leadership group."
+    },
+    {
+      "author": "hiku",
+      "body": "They can: each agent has its own active scorecard, and an admin can set the metrics and weights per agent. The metric library itself is admin-only, so an interviewer who wants a new metric asks an admin. Worth saying it exactly like that, so nobody leaves the meeting thinking they can rewrite the rubric by themselves."
+    },
+    {
+      "author": "user",
+      "body": "Perfect, that is the answer I needed. Let me grab a coffee and then we will look at the scorecards in detail, starting with the sales one, because that is the one leadership will poke at."
+    },
+    {
+      "author": "hiku",
+      "body": "Enjoy the coffee. The scorecards will still be here, unchanged, which is the best thing anyone has said about a scorecard all week."
+    }
+  ]
+}

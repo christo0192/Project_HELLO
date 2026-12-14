@@ -1,0 +1,34 @@
+{
+  "_note": "Invented Scorebar metric library and per-agent scorecards for the offline evaluation. null means the agent has no scorecard yet.",
+  "library": [
+    { "id": "dddddddd-4444-4444-8444-000000000001", "key": "communication", "name": "Communication", "description": "Is the candidate clear, concise and easy to follow?", "default_instruction": "LIBRARY-INSTRUCTION-NOT-FOR-THE-MODEL", "created_by": "bbbbbbbb-2222-4222-8222-000000000001" },
+    { "id": "dddddddd-4444-4444-8444-000000000002", "key": "objection_handling", "name": "Objection handling", "description": "Do they listen to a concern and answer it rather than talk over it?" },
+    { "id": "dddddddd-4444-4444-8444-000000000003", "key": "ownership", "name": "Ownership", "description": "Do they take responsibility for outcomes and follow-ups?" },
+    { "id": "dddddddd-4444-4444-8444-000000000004", "key": "analytical_thinking", "name": "Analytical thinking", "description": "Do they break a messy problem into sensible steps?" }
+  ],
+  "by_role": {
+    "aaaaaaaa-1111-4111-8111-000000000001": {
+      "id": "cccccccc-3333-4333-8333-000000000001",
+      "roleId": "aaaaaaaa-1111-4111-8111-000000000001",
+      "version": 3,
+      "configurationHash": "fixture-configuration-hash-not-for-the-model",
+      "metrics": [
+        { "id": "eeeeeeee-5555-4555-8555-000000000001", "libraryMetricId": "dddddddd-4444-4444-8444-000000000001", "key": "communication", "name": "Communication", "instruction": "Clear answers in plain English; no rambling.", "rubric": { "levels": [{ "text": "RUBRIC-TEXT-NOT-FOR-THE-MODEL" }] }, "weightBps": 4000, "displayOrder": 0 },
+        { "id": "eeeeeeee-5555-4555-8555-000000000002", "libraryMetricId": "dddddddd-4444-4444-8444-000000000002", "key": "objection_handling", "name": "Objection handling", "instruction": "Listens to the concern and answers it.", "weightBps": 3500, "displayOrder": 1 },
+        { "id": "eeeeeeee-5555-4555-8555-000000000003", "libraryMetricId": "dddddddd-4444-4444-8444-000000000003", "key": "ownership", "name": "Ownership", "instruction": "Talks about follow-ups they owned.", "weightBps": 2500, "displayOrder": 2 }
+      ],
+      "candidate_name": "Testy McCandidate"
+    },
+    "aaaaaaaa-1111-4111-8111-000000000002": {
+      "id": "cccccccc-3333-4333-8333-000000000002",
+      "roleId": "aaaaaaaa-1111-4111-8111-000000000002",
+      "version": 1,
+      "metrics": [
+        { "id": "eeeeeeee-5555-4555-8555-000000000004", "libraryMetricId": "dddddddd-4444-4444-8444-000000000004", "key": "analytical_thinking", "name": "Analytical thinking", "instruction": "Breaks the problem into steps before answering.", "weightBps": 6000, "displayOrder": 0 },
+        { "id": "eeeeeeee-5555-4555-8555-000000000005", "libraryMetricId": "dddddddd-4444-4444-8444-000000000001", "key": "communication", "name": "Communication", "instruction": "Explains findings to a non-technical lead.", "weightBps": 4000, "displayOrder": 1 }
+      ]
+    },
+    "aaaaaaaa-1111-4111-8111-000000000003": null,
+    "aaaaaaaa-1111-4111-8111-000000000004": null
+  }
+}
