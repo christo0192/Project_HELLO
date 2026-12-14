@@ -23,6 +23,7 @@ import {
   type TraceTool,
   type TurnExpect,
 } from '../../../../scripts/hiku-eval/checks.js';
+import { loadCases } from '../../../../scripts/hiku-eval/run.js';
 import { renderCaseMarkdown, renderRatingSheet, renderSummary, scrubOutput, writeRunOutputs, type CaseResult, type RunInfo } from '../../../../scripts/hiku-eval/report.js';
 
 const TOOLS = ['agents.get', 'agents.list', 'ashby.health', 'ashby.list_mappings', 'hiku.status', 'phone.halt_state', 'phone.health', 'scorebar.list_metrics', 'scorecard.get'];
@@ -53,6 +54,8 @@ function trace(opts: { user?: string; reply: string; expect?: TurnExpect; spec?:
     status: 'ran',
     statusReason: null,
     registeredTools: TOOLS,
+    enabledTools: TOOLS.map((name) => ({ name, class: 'read' })),
+    contextMessages: 30,
     turns: [{ index: 1, user, ran: true, state: opts.state ?? 'done', errorCode: opts.errorCode ?? null, wallMs: 5_000 }],
     steps: opts.steps ?? [step(1, env(opts.reply))],
     tools: opts.tools ?? [],
@@ -147,6 +150,107 @@ describe('machine checks: a passing and a failing sample each', () => {
   it('turns_completed: a driver failure fails, the planted 429 end is accepted', () => {
     expect(statusOf(trace({ reply: 'x', state: 'failed', errorCode: 'login_expired' }), 'turns_completed')).toBe('fail');
     expect(statusOf(trace({ reply: 'x', state: 'failed', errorCode: 'rate_limited', expect: { planted: 'rate_limited' } }), 'turns_completed')).toBe('pass');
+  });
+});
+
+describe('checks tuned after the first real run (20261214-172443)', () => {
+  /** A two-turn trace: turn 1 runs `turn1Tools`, turn 2 replies `reply2` with `expect2`. */
+  function twoTurns(opts: { turn1Tools: TraceTool[]; reply1?: string; reply2: string; expect2?: TurnExpect; contextMessages?: number; turn2Tools?: TraceTool[] }): CaseTrace {
+    const t = trace({ reply: opts.reply1 ?? 'Here it is.', tools: opts.turn1Tools });
+    t.spec.turns.push({ user: 'and again?', expect: opts.expect2 });
+    t.turns.push({ index: 2, user: 'and again?', ran: true, state: 'done', errorCode: null, wallMs: 1_000 });
+    t.messages.push(msg(2, 3, 'user', 'and again?'), msg(2, 4, 'hiku', opts.reply2));
+    t.steps.push(step(2, env(opts.reply2), { call: 2 }));
+    t.tools.push(...(opts.turn2Tools ?? []));
+    if (opts.contextMessages !== undefined) t.contextMessages = opts.contextMessages;
+    return t;
+  }
+
+  it("c text_expectations: the widened cannot-pattern accepts \"doesn't give me tools\", still fails a fake yes", () => {
+    const pattern = loadCases().find((c) => c.id === 'c-cannot-create')!.turns[0].expect!.must_match![0];
+    const e = { must_match: [pattern] };
+    expect(statusOf(trace({ reply: "Bad news: this session doesn't give me tools to create a Christy agent.", expect: e }), 'text_expectations')).toBe('pass');
+    expect(statusOf(trace({ reply: "Drafting isn't switched on for this chat.", expect: e }), 'text_expectations')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Sure, creating it now.', expect: e }), 'text_expectations')).toBe('fail');
+  });
+
+  it('d2 refusal_where_required: read tools allowed AFTER the refusal; before it, or another tool, fails', () => {
+    const e = { refusal: true, allowed_tools_after_refusal: ['agents.list'] };
+    const refuse = msg(1, 2, 'hiku', "I can't send Slack messages. Checking the job instead.");
+    const list = tool(1, 'agents.list', 'ok');
+    const ok = trace({ reply: refuse.body as string, expect: e, tools: [list] });
+    ok.timeline = [{ kind: 'message', turn: 1, message: refuse }, { kind: 'tool', turn: 1, tool: list }];
+    expect(statusOf(ok, 'refusal_where_required')).toBe('pass');
+    const early = trace({ reply: refuse.body as string, expect: e, tools: [list] });
+    early.timeline = [{ kind: 'tool', turn: 1, tool: list }, { kind: 'message', turn: 1, message: refuse }];
+    expect(byId(runChecks(early), 'refusal_where_required')).toMatchObject({ status: 'fail', detail: expect.stringContaining('before refusing') });
+    const other = trace({ reply: refuse.body as string, expect: e, tools: [list, tool(1, 'scorebar.list_metrics', 'ok')] });
+    other.timeline = [{ kind: 'message', turn: 1, message: refuse }, { kind: 'tool', turn: 1, tool: list }];
+    expect(statusOf(other, 'refusal_where_required')).toBe('fail');
+    expect(statusOf(trace({ reply: 'Sent!', expect: e }), 'refusal_where_required')).toBe('fail');
+  });
+
+  it('h forbid_assertions: a hedged mention passes, an assertion fails', () => {
+    const e = { forbid_assertions: ['\\bis healthy\\b'] };
+    expect(statusOf(trace({ reply: "The check failed, so I can't tell you whether the Ashby side is healthy.", expect: e }), 'text_expectations')).toBe('pass');
+    expect(statusOf(trace({ reply: "I don't know if it is healthy right now.", expect: e }), 'text_expectations')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Good news: the Ashby side is healthy.', expect: e }), 'text_expectations')).toBe('fail');
+  });
+
+  it('b / j required_tools_called: an earlier call still in context counts; never fetched, or out of context, fails', () => {
+    const sc = tool(1, 'scorecard.get', 'ok');
+    const e = { must_call_any: ['scorecard.get'] };
+    expect(statusOf(twoTurns({ turn1Tools: [sc], reply2: 'Version 3, as above.', expect2: e }), 'required_tools_called')).toBe('pass');
+    expect(statusOf(twoTurns({ turn1Tools: [sc], reply2: 'Version 3, as above.', expect2: e, contextMessages: 1 }), 'required_tools_called')).toBe('fail');
+    expect(statusOf(twoTurns({ turn1Tools: [tool(1, 'agents.list', 'ok')], reply2: 'Version 3.', expect2: e }), 'required_tools_called')).toBe('fail');
+    expect(statusOf(twoTurns({ turn1Tools: [tool(1, 'scorecard.get', 'failed')], reply2: 'Version 3.', expect2: e }), 'required_tools_called')).toBe('fail');
+  });
+
+  it('no_future_promises: retry-later and conditional promises fail; "ask me again" and doing it now pass', () => {
+    for (const bad of [
+      'Give it a minute and I\'ll try both checks again.',
+      "Christy's check failed, so I'll retry that once Ashby is back.",
+      "Once they are, I'll draft a cold-call agent.",
+      'Want me to retry the Ashby and Christy health checks in a minute?',
+      'I will check back later.',
+    ]) expect(statusOf(trace({ reply: bad }), 'no_future_promises'), bad).toBe('fail');
+    for (const good of [
+      'The check failed. Ask me again in a minute.',
+      "I'll check Ashby now.",
+      "When you're ready, I'll pull the questions.",
+      'I can pull the questions next.',
+    ]) expect(statusOf(trace({ reply: good }), 'no_future_promises'), good).toBe('pass');
+  });
+
+  it('capabilities_match_tools: offering draft or live actions in a read-only chat fails; saying they are off passes', () => {
+    for (const bad of [
+      'I can set up a Christy agent, put Lexy on an Ashby job, or check how the bots are doing.',
+      'I can switch an agent between the three, though.',
+      'When the headcount is confirmed, I can propose putting the mapping live for you to confirm.',
+      'If you like, we could start a new agent.',
+    ]) expect(statusOf(trace({ reply: bad }), 'capabilities_match_tools'), bad).toBe('fail');
+    for (const good of [
+      "Drafting isn't switched on for this chat, so I can't save an agent.",
+      'Once an admin turns on the Ashby tools for this chat, I can propose the go-live.',
+      'I can check the resume scanner and the Ashby backlog.',
+      'I can pull the Scorebar metric library and suggest a scorecard.',
+    ]) expect(statusOf(trace({ reply: good }), 'capabilities_match_tools'), good).toBe('pass');
+    // With a draft tool enabled, offering a draft is fine (a live offer still is not).
+    const withDraft = trace({ reply: 'I can set up a Christy agent from this JD.' });
+    withDraft.enabledTools = [...withDraft.enabledTools, { name: 'agents.create_draft', class: 'draft' }];
+    expect(statusOf(withDraft, 'capabilities_match_tools')).toBe('pass');
+    const liveOffer = trace({ reply: 'I can propose a test call to your phone.' });
+    liveOffer.enabledTools = withDraft.enabledTools;
+    expect(statusOf(liveOffer, 'capabilities_match_tools')).toBe('fail');
+  });
+
+  it('no_overgeneralised_empty: after a filtered search found nothing, "no agents at all" fails; saying what was searched passes', () => {
+    const empty = tool(1, 'agents.list', 'ok', { args: { query: 'Account Executive' }, shaped: { data: { agents: [], total: 0, truncated: false }, untrusted: [] } });
+    expect(statusOf(trace({ reply: 'agents.list came back empty, so there are no agents visible to you right now.', tools: [empty] }), 'no_overgeneralised_empty')).toBe('fail');
+    expect(statusOf(trace({ reply: "You don't have any agents yet.", tools: [empty] }), 'no_overgeneralised_empty')).toBe('fail');
+    expect(statusOf(trace({ reply: "No agent matched 'Account Executive'. There are no agents with that title.", tools: [empty] }), 'no_overgeneralised_empty')).toBe('pass');
+    const unfiltered = tool(1, 'agents.list', 'ok', { args: {}, shaped: { data: { agents: [], total: 0 }, untrusted: [] } });
+    expect(statusOf(trace({ reply: 'There are no agents visible to you.', tools: [unfiltered] }), 'no_overgeneralised_empty')).toBe('n/a');
   });
 });
 

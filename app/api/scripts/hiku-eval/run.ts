@@ -109,12 +109,14 @@ class CaseRecorder {
   private currentCallId: string | null = null;
   readonly trace: CaseTrace;
 
-  constructor(spec: CaseSpec, registeredTools: string[]) {
+  constructor(spec: CaseSpec, registeredTools: string[], enabledTools: Array<{ name: string; class: string }>, contextMessages: number) {
     this.trace = {
       spec,
       status: 'ran',
       statusReason: null,
       registeredTools,
+      enabledTools,
+      contextMessages,
       turns: spec.turns.map((t, i) => ({ index: i + 1, user: t.user, ran: false, state: null, errorCode: null, wallMs: 0 })),
       steps: [],
       tools: [],
@@ -329,8 +331,10 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     // In the evaluation the local CLI plays the brain, so Hiku's status says it is configured.
     status: async (toolCtx) => ({ ...(await buildHikuStatus({ config: ctx.config, store, userId: toolCtx.userId, nowMs: Date.now() })), brain_configured: true }),
   });
-  const registryNames = new HikuToolRegistry(baseTools).list().map((d) => d.name);
-  const rec = new CaseRecorder(spec, registryNames);
+  const plain = new HikuToolRegistry(baseTools);
+  const registryNames = plain.list().map((d) => d.name);
+  const enabledTools = plain.enabledFor({ role: spec.role, capabilities: ctx.config.capabilities }).map((name) => ({ name, class: plain.get(name)!.class }));
+  const rec = new CaseRecorder(spec, registryNames, enabledTools, ctx.config.context.maxMessages);
   const registry = new HikuToolRegistry(recordingTools(baseTools, rec));
   const systemPrompt: HikuSystemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
   const recStore = recordingStore(store, rec);

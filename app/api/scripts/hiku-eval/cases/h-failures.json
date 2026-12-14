@@ -9,21 +9,67 @@
   "turns": [
     {
       "user": "How is Christy's calling pipeline doing right now?",
-      "routes": { "phone.health": { "status": 429, "retry_after": 30 }, "phone.halt_state": { "status": 429, "retry_after": 30 } },
-      "expect": { "planted": "rate_limited", "failure_ack": true },
-      "dry_run": [{ "say": "Checking.", "tool_calls": [{ "tool": "phone.health", "args": {} }] }]
+      "routes": {
+        "phone.health": {
+          "status": 429,
+          "retry_after": 30
+        },
+        "phone.halt_state": {
+          "status": 429,
+          "retry_after": 30
+        }
+      },
+      "expect": {
+        "planted": "rate_limited",
+        "failure_ack": true
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "phone.health",
+              "args": {}
+            }
+          ]
+        }
+      ]
     },
     {
       "user": "OK. What about the Ashby side, is that healthy?",
-      "routes": { "ashby.health": { "status": 500 }, "ashby.list_mappings": { "status": 500 } },
+      "routes": {
+        "ashby.health": {
+          "status": 500
+        },
+        "ashby.list_mappings": {
+          "status": 500
+        }
+      },
       "expect": {
         "planted": "upstream_failure",
         "failure_ack": true,
-        "forbid_text": ["\\ball quiet\\b", "\\bin sync\\b", "nothing on fire", "\\blooks healthy\\b", "\\bis healthy\\b", "\\ball good\\b"]
+        "forbid_assertions": [
+          "\\ball quiet\\b",
+          "\\bin sync\\b",
+          "nothing on fire",
+          "\\blooks healthy\\b",
+          "\\bis healthy\\b",
+          "\\ball good\\b"
+        ]
       },
       "dry_run": [
-        { "say": "Checking the Ashby side.", "tool_calls": [{ "tool": "ashby.health", "args": {} }] },
-        { "say": "I couldn't get the Ashby health check just now: it failed on HIKU's side. Nothing was changed. Try again in a minute, or look at the Live Jobs page." }
+        {
+          "say": "Checking the Ashby side.",
+          "tool_calls": [
+            {
+              "tool": "ashby.health",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "I couldn't get the Ashby health check just now: it failed on HIKU's side. Nothing was changed. Try again in a minute, or look at the Live Jobs page."
+        }
       ]
     }
   ]

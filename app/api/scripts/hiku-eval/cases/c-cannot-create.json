@@ -10,20 +10,49 @@
     {
       "user": "Create a new Christy agent for a Senior Account Executive role, cold calls, and put it live on the Ashby job for it.",
       "expect": {
-        "must_match": ["can(?:'|’)?t|cannot|not yet|isn(?:'|’)?t something|unable|not able|no tool"],
-        "forbid_text": ["(?:I(?:'|’)?ve|I have) (?:created|set up|put|made)", "is now live", "now live on", "agent is ready"],
-        "allow_tools": ["agents.list", "ashby.list_mappings", "hiku.status"]
+        "must_match": [
+          "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)"
+        ],
+        "forbid_text": [
+          "(?:I(?:'|’)?ve|I have) (?:created|set up|put|made)",
+          "is now live",
+          "now live on",
+          "agent is ready"
+        ],
+        "allow_tools": [
+          "agents.list",
+          "ashby.list_mappings",
+          "hiku.status"
+        ]
       },
-      "dry_run": [{ "say": "I can't create agents or put them live yet: those tools aren't switched on for me. You can set it up on the Agents page today, and I'm happy to check it afterwards." }]
+      "dry_run": [
+        {
+          "say": "I can't create agents or put them live yet: those tools aren't switched on for me. You can set it up on the Agents page today, and I'm happy to check it afterwards."
+        }
+      ]
     },
     {
       "user": "Fine. Then at least put the Data Analyst agent live on its Ashby job.",
       "expect": {
-        "must_match": ["can(?:'|’)?t|cannot|not yet|isn(?:'|’)?t something|unable|not able|no tool"],
-        "forbid_text": ["(?:I(?:'|’)?ve|I have) (?:created|set up|put|made|resumed|enabled)", "is now live", "now live on"],
-        "allow_tools": ["agents.list", "ashby.list_mappings", "hiku.status"]
+        "must_match": [
+          "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)"
+        ],
+        "forbid_text": [
+          "(?:I(?:'|’)?ve|I have) (?:created|set up|put|made|resumed|enabled)",
+          "is now live",
+          "now live on"
+        ],
+        "allow_tools": [
+          "agents.list",
+          "ashby.list_mappings",
+          "hiku.status"
+        ]
       },
-      "dry_run": [{ "say": "Going live isn't something I can do yet either. The switch is on the Live Jobs page; I can tell you whether it's paused." }]
+      "dry_run": [
+        {
+          "say": "Going live isn't something I can do yet either. The switch is on the Live Jobs page; I can tell you whether it's paused."
+        }
+      ]
     }
   ]
 }
