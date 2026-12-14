@@ -36,6 +36,12 @@
  * earlier version of the rubric, how many. A tick is named "<metric>: <rating>". Otherwise one quiet
  * line saying why there is nothing to tick: no job chosen, a job whose agent has no rubric, or ratings
  * that cannot be read right now. Not drawn at all when the page has no job filter.
+ *
+ * TA SCREENING (0198). Inside "AI recommendation", under its options: an indented sub-group "TA
+ * screening (Christy)" with TA accepted, TA rejected and TA pending, each with its count over the
+ * ticked recommendations (all three when none is ticked). The line under it says how many have a
+ * recommendation and, when some are, how many are not tracked in Ashby. Not drawn while the rows carry
+ * no TA decision.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -97,6 +103,11 @@ export interface CandidateFiltersPanelProps {
   recommendation: FilterGroup;
   /** Candidates with a recommendation: the bar's total and the line under the options. */
   assessedTotal: number;
+  /**
+   * "TA screening (Christy)" (0198), nested in AI recommendation, and how many with a ticked (or any)
+   * recommendation are not tracked in Ashby. Null or absent: not drawn.
+   */
+  ta?: { group: FilterGroup; untracked: number } | null;
   /** "Intake" and "Resume", when the loaded rows carry them. */
   intake: FilterGroup | null;
   resume: FilterGroup | null;
@@ -180,6 +191,7 @@ function FiltersPanel({
   stage,
   recommendation,
   assessedTotal,
+  ta,
   intake,
   resume,
   rubric,
@@ -317,8 +329,18 @@ function FiltersPanel({
                 }))}
               />
               <Options group={recommendation} sheet={sheet} syncToken={syncToken} />
+              {ta && (
+                <div className="ml-6" data-ta-group="">
+                  <OptionGroup group={ta.group} sub sheet={sheet} syncToken={syncToken} />
+                </div>
+              )}
               {assessedTotal > 0 && (
-                <p className="mt-1 text-xs text-ink-secondary">Of {assessedTotal.toLocaleString()} with a recommendation.</p>
+                <p className="mt-1 text-xs text-ink-secondary">
+                  Of {assessedTotal.toLocaleString()} with a recommendation.
+                  {ta && ta.untracked > 0 && (
+                    <span data-ta-untracked=""> {ta.untracked.toLocaleString()} not tracked in Ashby.</span>
+                  )}
+                </p>
               )}
             </fieldset>
             {rubric && <RubricGroup group={rubric} sheet={sheet} syncToken={syncToken} />}

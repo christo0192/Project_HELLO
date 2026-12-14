@@ -96,6 +96,9 @@ describe('the page URL, as the server takes it', () => {
     expect(sanitizeListQuery('status=new')).toBeNull();
     // The rubric key travels on: the server answers 422 for it, and that list is the legacy list's.
     expect(sanitizeListQuery('?rubric=m1:3&status=new')).toBe('rubric=m1%3A3&status=new');
+    // 0198: so does the TA key (M8): "Next not reviewed" and "back to list" keep a TA filter.
+    expect(sanitizeListQuery('?recommendation=advance&ta=pending&page=2')).toBe('recommendation=advance&ta=pending&page=2');
+    expect(sanitizeListQuery('?ta=pending&ta=accepted')).toBe('ta=pending');
     expect(sanitizeListQuery(`?q=${'a'.repeat(LIST_QUERY_MAX)}`)).toBeNull();
     expect(sanitizeListQuery(42)).toBeNull();
     expect(listQueryFrom({ listSearch: '?a=1' })).toBeNull();
@@ -262,6 +265,22 @@ describe('the answers', () => {
     expect(answer.review).toEqual({ all: 0, not_reviewed: 0, reviewed: 0 });
     expect(answer.arriving).toEqual({ count: 0, oldest_created_at: null });
     expect(answer.search_capped).toBe(true);
+  });
+
+  it('reads the TA group (0198) when present, and leaves it absent otherwise', () => {
+    const g = { advance: { accepted: 2, rejected: 1, pending: 3, untracked: 1 }, hold: { accepted: 0, rejected: 'x', pending: 1 } };
+    expect(readFacetsAnswer({ ta_decision: g }).ta_decision).toEqual({
+      advance: { accepted: 2, rejected: 1, pending: 3, untracked: 1 },
+      hold: { accepted: 0, rejected: 0, pending: 1, untracked: 0 },
+      reject: { accepted: 0, rejected: 0, pending: 0, untracked: 0 },
+    });
+    expect('ta_decision' in readFacetsAnswer({ total: 1 })).toBe(false);
+    expect('ta_decision' in readFacetsAnswer({ ta_decision: null })).toBe(false);
+  });
+
+  it('sends the TA key to the server, after the rubric and before the search', () => {
+    const filters = { ...EMPTY_CANDIDATE_FILTERS, recommendations: ['advance'], taDecisions: ['pending' as const, 'accepted' as const], query: 'made' };
+    expect(serverListParams(filters, DEFAULT_CANDIDATE_VIEW).toString()).toBe('recommendation=advance&ta=accepted%2Cpending&q=made');
   });
 });
 
