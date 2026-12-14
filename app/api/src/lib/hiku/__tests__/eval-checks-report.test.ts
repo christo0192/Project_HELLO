@@ -10,13 +10,11 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   caseMetrics,
-  extractNumbers,
+  findRepairs,
   flagReplies,
   guardReplacements,
   RETRACTION_NOTE,
-  numberIsGrounded,
   runChecks,
-  sourceNumbers,
   type CaseSpec,
   type CaseTrace,
   type CheckResult,
@@ -476,18 +474,62 @@ describe('M1: capabilities follow the ENABLED tools', () => {
   });
 });
 
-describe('number helpers', () => {
-  it('extracts figures and skips the design 6.3 exemptions', () => {
-    expect(extractNumbers('142 calls, 61% connected, 1,204 total, $0.50, 0.42').map((t) => t.raw)).toEqual(['142', '61%', '1,204', '0.42', '$0.50']);
-    expect(extractNumbers('3 agents, question 12, 14 Dec, 2026, 21:00, Opus 5.5, claude-opus-5-5, job_123, 24/7')).toEqual([]);
+describe('S1: numbers grounded by the server guard itself; M2: repairs made visible', () => {
+  it('R48: dates and times in the data never ground a figure (the old copy let them)', () => {
+    const health = tool(1, 'phone.health', 'ok', { shaped: { data: { window: { ist_date: '2026-12-14', close_ist: '21:00' } }, untrusted: [] } });
+    const t = trace({ reply: 'Last week: 14 completed, 12 no answer, 21 due.', tools: [health] });
+    expect(byId(runChecks(t), 'numbers_grounded')).toMatchObject({ status: 'fail', detail: expect.stringContaining('14') });
   });
 
-  it('rounding and percent-of-ratio match; anything else does not', () => {
-    const src = sourceNumbers(['{"ratio":0.6127,"n":142,"big":"1,204"}']);
-    expect(numberIsGrounded({ raw: '61%', value: 61, decimals: 0, percent: true }, src)).toBe(true);
-    expect(numberIsGrounded({ raw: '61.3%', value: 61.3, decimals: 1, percent: true }, src)).toBe(true);
-    expect(numberIsGrounded({ raw: '1204', value: 1204, decimals: 0, percent: false }, src)).toBe(true);
-    expect(numberIsGrounded({ raw: '87', value: 87, decimals: 0, percent: false }, src)).toBe(false);
+  it('a count does not ground a percentage; a ratio does', () => {
+    const counts = tool(1, 'phone.health', 'ok', { shaped: { data: { completed: 61 }, untrusted: [] } });
+    expect(statusOf(trace({ reply: 'That is 61% connected.', tools: [counts] }), 'numbers_grounded')).toBe('fail');
+    const ratio = tool(1, 'phone.health', 'ok', { shaped: { data: { connected_ratio: 0.6127 }, untrusted: [] } });
+    expect(statusOf(trace({ reply: 'That is 61% connected.', tools: [ratio] }), 'numbers_grounded')).toBe('pass');
+  });
+
+  /** Turn 1: a tool, then a reply the engine sent back, then the repaired reply that was shown. */
+  function repaired(firstSay: string, data: Record<string, unknown>, opts: { second?: string; expect?: TurnExpect } = {}): CaseTrace {
+    const sc = tool(1, 'scorecard.get', 'ok', { shaped: { data, untrusted: [] } });
+    const shown = 'Version 1: analytical thinking and communication.';
+    const t = trace({ reply: shown, tools: [sc], expect: opts.expect });
+    const s1 = step(1, env('Reading it.', { tool_calls: [{ tool: 'scorecard.get', args: {} }] }), { call: 1, contextBlock: '<hiku_context>limits: {"steps_left_in_turn":5}</hiku_context>' });
+    const s2 = step(1, env(firstSay), { call: 2 });
+    const s3 = step(1, env(opts.second ?? shown), { call: 3 });
+    const steps = opts.second ? [s1, s2, s3, step(1, env(shown), { call: 4 })] : [s1, s2, s3];
+    t.steps = steps;
+    t.messages = [msg(1, 1, 'user', 'scorecard?'), msg(1, 2, 'hiku', 'Reading it.'), msg(1, 3, 'hiku', shown)];
+    t.timeline = [
+      { kind: 'step', turn: 1, step: s1 }, { kind: 'message', turn: 1, message: t.messages[1] }, { kind: 'tool', turn: 1, tool: sc },
+      ...steps.slice(1, -1).map((s) => ({ kind: 'step' as const, turn: 1, step: s })),
+      { kind: 'step', turn: 1, step: steps[steps.length - 1] }, { kind: 'message', turn: 1, message: t.messages[2] },
+    ];
+    return t;
+  }
+
+  it('finds a reply sent back for repair, names the guard and the figure, and warns', () => {
+    const t = repaired('Analytical thinking: 60%, communication: 40%.', { scorecard: { metrics: [{ weight_percent: 60 }, { weight_percent: 40 }] } });
+    const reps = findRepairs(t);
+    expect(reps).toEqual([expect.objectContaining({ turn: 1, call: 2, reason: 'guard', guards: ['numbers'], tokens: ['60%', '40%'] })]);
+    expect(byId(runChecks(t), 'repairs')).toMatchObject({ status: 'warn', detail: expect.stringContaining('call 2 numbers (60%, 40%)') });
+    expect(statusOf(repaired('Analytical thinking: 60%.', { w: 60 }, { expect: { repair_expected: true } }), 'repairs')).toBe('pass');
+  });
+
+  it('two repairs in one turn fail; an ordinary turn has none', () => {
+    const t = repaired('Weights 60% and 40%.', { w: 60 }, { second: 'Still 60%.' });
+    expect(byId(runChecks(t), 'repairs')).toMatchObject({ status: 'fail', detail: expect.stringContaining('2 repairs') });
+    expect(findRepairs(trace({ reply: 'hi' }))).toEqual([]);
+  });
+
+  it('the transcript shows the unseen reply and the guard; summary and rating sheet count repairs', () => {
+    const t = repaired('Analytical thinking: 60%.', { w: 60 });
+    const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: caseMetrics(t) };
+    const run: RunInfo = { runId: 'rp', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'e'.repeat(64), maxCalls: 150, callsUsed: 3, stoppedAtCap: false, notRun: [] };
+    const md = renderCaseMarkdown(r, run);
+    expect(md).toContain('model call 2 was sent back for repair (numbers; the numbers guard rejected: 60%)');
+    expect(md).toContain('Analytical thinking: 60%.');
+    expect(renderSummary([r], run)).toContain('- x-test: 1 (numbers guard 1, claims guard 0, envelope 0)');
+    expect(renderRatingSheet([r], run)).toContain('Was sending it back justified? yes / no');
   });
 });
 

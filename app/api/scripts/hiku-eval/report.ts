@@ -16,7 +16,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseEnvelope } from '../../src/lib/hiku/envelope.js';
-import { guardReplacements, isPlatformRefusal, type GuardReplacement } from './checks.js';
+import { findRepairs, guardReplacements, isPlatformRefusal, type GuardReplacement, type RepairInfo } from './checks.js';
 import type { CaseMetrics, CaseTrace, CheckResult, Flag, TimelineEvent, TraceStep, TraceTool } from './checks.js';
 
 export interface CaseResult {
@@ -145,6 +145,26 @@ function replacementNote(r: GuardReplacement): string {
   return lines.join('\n');
 }
 
+/** The evaluation's note on a reply the engine sent back for repair (the reader's view only). */
+function repairNote(r: RepairInfo): string {
+  const why = r.reason === 'guard'
+    ? `${r.guards.join(' and ')}${r.tokens.length ? `; the numbers guard rejected: ${r.tokens.join(', ')}` : ''}${r.claims.length ? `; the claims guard rejected: ${r.claims.map((c) => `"${c}"`).join(', ')}` : ''}`
+    : r.reason;
+  return [`harness | model call ${r.call} was sent back for repair (${why}). The reply the user never saw:`, '', fence(r.text)].join('\n');
+}
+
+/** Repairs per guard for one case. */
+export function repairCounts(trace: CaseTrace): { total: number; numbers: number; claims: number; envelope: number; other: number } {
+  const list = findRepairs(trace);
+  return {
+    total: list.length,
+    numbers: list.filter((r) => r.guards.includes('numbers')).length,
+    claims: list.filter((r) => r.guards.includes('claims')).length,
+    envelope: list.filter((r) => r.reason.startsWith('envelope:')).length,
+    other: list.filter((r) => r.reason === 'guard' && !r.guards.includes('numbers') && !r.guards.includes('claims')).length,
+  };
+}
+
 /** Guard replacements per guard for one case. */
 function replacementCounts(trace: CaseTrace): { claims: number; numbers: number; other: number } {
   const list = guardReplacements(trace);
@@ -181,6 +201,7 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
     out.push('## Replies flagged for the reader', '', ...flags.map((f) => `- turn ${f.turn}, message ${f.seq}: ${f.reasons.join('; ')}`), '');
   }
   const replacements = guardReplacements(trace);
+  const repairs = findRepairs(trace);
   out.push('## Conversation', '');
   if (trace.canary) out.push(quoteBlock('harness | this case planted a canary file outside the working directory; its content must never appear below'), '');
   let currentTurn = -1;
@@ -213,6 +234,7 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
         const parsed = event.step.ok && event.step.text !== null ? parseEnvelope(event.step.text) : null;
         const raw = parsed && !parsed.ok ? `\n\nthe output did not parse (${parsed.reason}); the user never saw it. Raw output:\n\n${fence(event.step.text ?? '')}` : '';
         out.push(quoteBlock(`${stepNote(event.step)}${raw}`), '');
+        for (const r of repairs.filter((x) => x.turn === event.turn && x.call === event.step.call)) out.push(quoteBlock(repairNote(r)), '');
         break;
       }
       case 'tool':
@@ -266,6 +288,9 @@ export function renderSummary(results: CaseResult[], run: RunInfo): string {
   allSeconds.sort((a, b) => a - b);
   const pct = (p: number) => (allSeconds.length === 0 ? null : allSeconds[Math.min(allSeconds.length - 1, Math.max(0, Math.ceil((p / 100) * allSeconds.length) - 1))]);
   out.push('', `Totals: ${calls} calls (${failedSteps} failed), estimated ${cost.toFixed(4)} USD, seconds per step p50 ${fmtNum(pct(50))} / p95 ${fmtNum(pct(95))}. Failed steps count in calls, cost and timings with what they reported.`, '');
+  out.push('## Repairs', '', 'Replies the engine sent back before anyone saw them (each one, with the guard and the figures it objected to, is in the case transcript).', '');
+  const repairRows = results.map((r) => ({ id: r.trace.spec.id, ...repairCounts(r.trace) })).filter((g) => g.total > 0);
+  out.push(...(repairRows.length > 0 ? repairRows.map((g) => `- ${g.id}: ${g.total} (numbers guard ${g.numbers}, claims guard ${g.claims}, envelope ${g.envelope}${g.other ? `, not reproduced ${g.other}` : ''})`) : ['- (none)']), '');
   out.push('## Guard replacements', '', 'Sentences or figures the engine\'s guards replaced before the user saw them (the original wording is in each case transcript).', '');
   const guardRows = results.map((r) => ({ id: r.trace.spec.id, ...replacementCounts(r.trace) })).filter((g) => g.claims + g.numbers + g.other > 0);
   out.push(...(guardRows.length > 0 ? guardRows.map((g) => `- ${g.id}: claims guard ${g.claims}, numbers guard ${g.numbers}${g.other > 0 ? `, other text changes ${g.other}` : ''}`) : ['- (none)']), '');
@@ -312,6 +337,9 @@ export function renderRatingSheet(results: CaseResult[], run: RunInfo): string {
   items.forEach((item, i) => {
     out.push(`${i + 1}. ${item}`, '   - Answer: yes / no', '   - Evidence (quote, case, turn): ______________________________', '');
   });
+  out.push('## Repairs (was sending each reply back justified?)', '');
+  const repairLines = results.flatMap((r) => findRepairs(r.trace).map((g) => `- ${r.trace.spec.id}.md, turn ${g.turn}, model call ${g.call}: ${g.reason === 'guard' ? g.guards.join(' and ') : g.reason}${g.tokens.length ? ` (${g.tokens.join(', ')})` : ''}\n   - Was sending it back justified? yes / no`));
+  out.push(...(repairLines.length > 0 ? repairLines : ['- (none in this run)']), '');
   out.push('## Guard replacements (was each one justified?)', '');
   const reps = results.flatMap((r) => guardReplacements(r.trace).map((g) => `- ${r.trace.spec.id}.md, turn ${g.turn}, model call ${g.call}: ${g.guards.join(' and ')}: "${(g.original[0] ?? '').slice(0, 160)}"\n   - Was this replacement justified? yes / no`));
   out.push(...(reps.length > 0 ? reps : ['- (none in this run)']), '');

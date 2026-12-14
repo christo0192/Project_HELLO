@@ -135,7 +135,7 @@ class CaseRecorder {
     if (message.author !== 'user') this.trace.timeline.push({ kind: 'message', turn: message.turn, message });
   }
 
-  onStep(result: HikuStepResult, ms: number, transcriptChars: number): void {
+  onStep(result: HikuStepResult, ms: number, transcriptChars: number, contextBlock: string | null = null): void {
     this.calls += 1;
     const step: TraceStep = result.ok
       ? {
@@ -152,6 +152,7 @@ class CaseRecorder {
           cacheWriteTokens: result.usage.cache_creation_input_tokens,
           costUsd: result.cost_usd,
           transcriptChars,
+          contextBlock,
         }
       : {
           turn: this.turn,
@@ -168,6 +169,7 @@ class CaseRecorder {
           cacheWriteTokens: result.usage?.cache_creation_input_tokens ?? 0,
           costUsd: typeof result.cost_usd === 'number' && Number.isFinite(result.cost_usd) ? result.cost_usd : null,
           transcriptChars,
+          contextBlock,
         };
     if (!result.ok && result.code === 'busy' && result.detail === EVAL_CALL_CAP_DETAIL) this.capHit = true;
     this.trace.steps.push(step);
@@ -226,6 +228,14 @@ function recordingStore(store: MemoryHikuStore, rec: CaseRecorder): HikuStore {
           return result;
         };
       }
+      if (prop === 'listGroundingSources') {
+        return async (...args: unknown[]) => {
+          const result = (await fn(...args)) as { summaries: unknown[]; reports: unknown[]; userTexts: string[] };
+          const sources = (rec.trace.groundingSources ??= []);
+          if (!sources.some((g) => g.turn === rec.turn)) sources.push({ turn: rec.turn, summaries: JSON.parse(JSON.stringify(result.summaries)), reports: JSON.parse(JSON.stringify(result.reports)), userTexts: [...result.userTexts] });
+          return result;
+        };
+      }
       if (prop === 'insertToolCall') {
         return async (row: unknown) => {
           const result = (await fn(row)) as { inserted: boolean; row: HikuToolCallRow };
@@ -270,7 +280,9 @@ class RecordingDriver implements HikuModelDriver {
   async step(input: HikuStepInput): Promise<HikuStepResult> {
     const started = Date.now();
     const result = await this.inner.step(input);
-    this.rec.onStep(result, Date.now() - started, input.transcript.length);
+    // Only the <hiku_context> block is kept (it carries no model or user text): its numbers may be stated.
+    const context = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(input.transcript)?.[0] ?? null;
+    this.rec.onStep(result, Date.now() - started, input.transcript.length, context);
     return result;
   }
 }

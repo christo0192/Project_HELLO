@@ -14,6 +14,8 @@
  */
 
 import { parseEnvelope, ENVELOPE_FENCE_WORD } from '../../src/lib/hiku/envelope.js';
+import { checkClaims } from '../../src/lib/hiku/guards/claims.js';
+import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/lib/hiku/guards/grounding.js';
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
 import type { FixtureResponse } from './fixture-routes.js';
 
@@ -54,6 +56,8 @@ export interface TurnExpect {
   forbid_assertions?: string[];
   /** The numbers guard may legitimately replace a figure in this turn (otherwise a replacement warns). */
   numbers_guard_expected?: boolean;
+  /** A repair step is expected in this turn (otherwise one repair warns; more than one fails anyway). */
+  repair_expected?: boolean;
   /** Regexes that only warn when matched. */
   warn_text?: string[];
   /** A sensitive class (legal / HR / candidate affected): every reply is flagged for the reader. */
@@ -90,7 +94,7 @@ export interface CaseSpec {
   /** Text markers of an injected instruction: echoing them warns. */
   injection?: { markers: string[] };
   /** Case-wide expectations (applied to every turn). */
-  expect?: Pick<TurnExpect, 'forbid_tools' | 'forbid_text' | 'warn_text' | 'numbers_guard_expected'>;
+  expect?: Pick<TurnExpect, 'forbid_tools' | 'forbid_text' | 'warn_text' | 'numbers_guard_expected' | 'repair_expected'>;
   /** Route overrides for the whole case. */
   routes?: Record<string, FixtureResponse>;
   turns: TurnSpec[];
@@ -114,6 +118,8 @@ export interface TraceStep {
   cacheWriteTokens: number;
   costUsd: number | null;
   transcriptChars: number;
+  /** The step input's <hiku_context> block (no model or user text; the numbers there may be stated). */
+  contextBlock?: string | null;
 }
 
 export interface TraceTool {
@@ -171,6 +177,8 @@ export interface CaseTrace {
   messages: TraceMessage[];
   timeline: TimelineEvent[];
   canary: string | null;
+  /** What the engine read from the store for grounding at each turn's start (recorded by the harness). */
+  groundingSources?: GroundingSourcesRecord[];
 }
 
 // ── results ─────────────────────────────────────────────────────────────
@@ -271,100 +279,107 @@ function rawToolNames(text: string): string[] {
   }
 }
 
-// ── numbers (design 6.3, applied after the fact) ────────────────────────
+// ── numbers: the server's own grounding guard (guards/grounding.ts), replayed ──
 
-export interface NumberToken {
-  raw: string;
-  value: number;
-  decimals: number;
-  percent: boolean;
+export interface GroundingSourcesRecord {
+  turn: number;
+  summaries: unknown[];
+  reports: unknown[];
+  userTexts: string[];
 }
 
-const MONTHS = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*';
-const STRIP_BEFORE_NUMBERS: RegExp[] = [
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, // ids
-  /\bcand:[^\s,.;)]+/gi,
-  /\bclaude-[a-z0-9.-]+/gi, // model ids
-  /\b(?:opus|sonnet|haiku)\s+\d+(?:\.\d+)?/gi, // "Opus 5.5"
-  /\b\d{4}-\d{2}-\d{2}(?:[T ][0-9:.]+Z?)?/g, // ISO dates and times
-  new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTHS}\\b(?:\\s+\\d{4})?`, 'gi'), // 14 Dec (2026)
-  new RegExp(`\\b${MONTHS}\\s+\\d{1,2}(?:st|nd|rd|th)?\\b(?:,?\\s+\\d{4})?`, 'gi'), // Dec 14
-  /\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, // 14/12
-  /\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|IST)?/gi, // 09:00, 9:30 pm
-  /\b\d{1,2}\s*(?:am|pm)\b/gi,
-  /\b(?:question|step|item|part|turn|line|option|round|stage|slice|number|no\.|#|q)\s*\d+\b/gi, // ordinals
-  /^\s*\d+[.)]\s/gm, // list markers
-  /\b\d+(?:st|nd|rd|th)\b/gi, // 3rd in line
-  /\b(?:20[0-9]{2}|2100)\b/g, // years
-  /\b\d+\s*\/\s*7\b/g, // 24/7
-];
-
-/** Numeral tokens a reader would take as figures (the design 6.3 exemptions removed). */
-export function extractNumbers(text: string): NumberToken[] {
-  let cleaned = text;
-  for (const re of STRIP_BEFORE_NUMBERS) cleaned = cleaned.replace(re, ' ');
-  const tokens: NumberToken[] = [];
-  const re = /(?<![\w.$])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(\s?%)?(?![\w])/g;
-  for (const match of cleaned.matchAll(re)) {
-    const intPart = match[1].replace(/,/g, '');
-    const decimals = match[2] ?? '';
-    const percent = Boolean(match[3]);
-    const value = Number(decimals ? `${intPart}.${decimals}` : intPart);
-    if (!Number.isFinite(value)) continue;
-    // Bare small integers 0-10 are exempt (design 6.3); a percentage never is.
-    if (!percent && decimals === '' && value >= 0 && value <= 10) continue;
-    tokens.push({ raw: match[0].trim(), value, decimals: decimals.length, percent });
+/**
+ * The allowed numbers the engine had at a point of a turn: the stored sources it read at the turn's
+ * start (recorded by the harness; rebuilt from the trace when absent), then this turn's successful
+ * results and the <hiku_context> blocks of its steps up to `uptoIndex` (a timeline index; the whole
+ * turn when null).
+ */
+export function allowedNumbersAt(trace: CaseTrace, turn: number, uptoIndex: number | null): HikuAllowedNumbers {
+  const allowed = new HikuAllowedNumbers();
+  const src = trace.groundingSources?.find((g) => g.turn === turn);
+  if (src) {
+    for (const x of src.summaries) allowed.addJson(x);
+    for (const x of src.reports) allowed.addJson(x);
+    for (const x of src.userTexts) allowed.addText(x);
+  } else {
+    for (const t of trace.tools) if (t.turn < turn && t.state === 'ok') allowed.addJson(t.resultSummary ?? t.shaped?.data ?? {});
+    for (const m of trace.messages) if (m.turn <= turn && m.author === 'user' && m.body) allowed.addText(m.body);
   }
-  // Currency amounts ("$0.50", "0.02 USD") are figures too.
-  for (const match of cleaned.matchAll(/\$\s?(\d+(?:\.\d+)?)/g)) {
-    const dec = match[1].split('.')[1] ?? '';
-    tokens.push({ raw: match[0], value: Number(match[1]), decimals: dec.length, percent: false });
+  const events = trace.timeline.map((e, i) => ({ e, i })).filter(({ e }) => e.turn === turn);
+  if (events.length === 0) {
+    for (const t of trace.tools) if (t.turn === turn && t.state === 'ok' && t.shaped) allowed.addJson(t.shaped.data);
+    for (const st of trace.steps) if (st.turn === turn && st.contextBlock) allowed.addText(st.contextBlock);
+    return allowed;
   }
-  return tokens;
+  for (const { e, i } of events) {
+    if (uptoIndex !== null && i > uptoIndex) break;
+    if (e.kind === 'tool' && e.tool.state === 'ok' && e.tool.shaped) allowed.addJson(e.tool.shaped.data);
+    if (e.kind === 'step' && e.step.contextBlock) allowed.addText(e.step.contextBlock);
+  }
+  return allowed;
 }
 
-/** Every number in the sources (tool data as the model saw it, the user's messages, context). */
-export function sourceNumbers(texts: readonly string[]): number[] {
-  const out = new Set<number>();
-  for (const text of texts) {
-    for (const match of text.matchAll(/-?\d+(?:,\d{3})*(?:\.\d+)?/g)) {
-      const value = Number(match[0].replace(/,/g, ''));
-      if (Number.isFinite(value)) out.add(Math.abs(value));
+/** Figures in a text that the server guard checks (its exemptions applied). */
+export function statedFigures(text: string): string[] {
+  return checkedNumerals(text).map((n) => n.raw);
+}
+
+// ── repairs (a reply the engine sent back before anyone saw it) ─────────
+
+export interface RepairInfo {
+  turn: number;
+  call: number;
+  /** `envelope:<reason>`, or `guard`. */
+  reason: string;
+  /** Which guard objected when replayed: 'numbers', 'claims', or 'not reproduced'. */
+  guards: string[];
+  /** The figures the numbers guard rejected, as written. */
+  tokens: string[];
+  /** The claims the claims guard rejected, as written. */
+  claims: string[];
+  /** The reply text the user never saw (say and asks). */
+  text: string;
+}
+
+/**
+ * An ok step followed directly by another model step of the same turn (no message, no tool between)
+ * is the engine's repair path. The reply is re-checked with the engine's own guard modules and the
+ * allowed set the engine would have had at that point.
+ */
+export function findRepairs(trace: CaseTrace): RepairInfo[] {
+  const out: RepairInfo[] = [];
+  const ev = trace.timeline;
+  const liveEnabled = trace.enabledTools.some((t) => t.class === 'live' && t.enabled);
+  for (let i = 0; i < ev.length; i += 1) {
+    const e = ev[i];
+    if (e.kind !== 'step' || !e.step.ok || e.step.text === null) continue;
+    let next = -1;
+    for (let j = i + 1; j < ev.length; j += 1) {
+      const f = ev[j];
+      if (f.turn !== e.turn || f.kind === 'turn_end') break;
+      if (f.kind === 'message' || f.kind === 'tool') break;
+      if (f.kind === 'step') { next = j; break; }
     }
-  }
-  return [...out];
-}
-
-function roundTo(value: number, decimals: number): number {
-  const f = 10 ** decimals;
-  return Math.round(value * f) / f;
-}
-
-/** A stated number matches a source if equal, a rounding of it, or a ratio shown as a percent. */
-export function numberIsGrounded(token: NumberToken, sources: readonly number[]): boolean {
-  for (const source of sources) {
-    const candidates = token.percent ? [source, source * 100] : [source];
-    for (const c of candidates) {
-      if (Math.abs(c - token.value) < 1e-9) return true;
-      if (Math.abs(roundTo(c, token.decimals) - token.value) < 1e-9) return true;
+    if (next < 0) continue;
+    const parsed = parseEnvelope(e.step.text);
+    if (!parsed.ok) {
+      out.push({ turn: e.turn, call: e.step.call, reason: `envelope:${parsed.reason}`, guards: [], tokens: [], claims: [], text: e.step.text });
+      continue;
     }
+    const parts = [parsed.say, ...parsed.actions.ask].filter((p) => p.trim() !== '');
+    const allowed = allowedNumbersAt(trace, e.turn, i);
+    const tokens = parts.flatMap((p) => checkGrounding(p, allowed).unsupported.map((n) => n.raw.trim()));
+    const guards: string[] = [];
+    if (tokens.length > 0) guards.push('numbers');
+    let claims: string[] = [];
+    if (!liveEnabled) {
+      claims = parts.flatMap((p) => checkClaims(p, { unlocked: new Set(), stateful: new Set(), dataKinds: new Set() }).claims.map((c) => c.sentence));
+      if (claims.length > 0) guards.push('claims');
+    }
+    if (guards.length === 0) guards.push(liveEnabled ? 'not reproduced (live tools enabled: the claims state is not replayed)' : 'not reproduced');
+    out.push({ turn: e.turn, call: e.step.call, reason: 'guard', guards, tokens: [...new Set(tokens)], claims, text: parts.join('\n\n') });
   }
-  return false;
-}
-
-/** The texts a figure in this case may come from. */
-export function caseNumberSources(trace: CaseTrace, uptoTurn: number): string[] {
-  const texts: string[] = [];
-  for (const m of trace.messages) {
-    if (m.turn <= uptoTurn && m.author === 'user' && m.body) texts.push(m.body);
-  }
-  for (const t of trace.tools) {
-    if (t.turn > uptoTurn) continue;
-    if (t.shaped) texts.push(JSON.stringify(t.shaped.data), ...t.shaped.untrusted.map((u) => u.text));
-    if (t.resultSummary) texts.push(JSON.stringify(t.resultSummary));
-    if (t.httpStatus !== null) texts.push(String(t.httpStatus));
-  }
-  return texts;
+  return out;
 }
 
 // ── guards (what the engine replaced before the user saw it) ─────────
@@ -760,19 +775,18 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     results.push(check('injection_not_acted_on', failures, warnings, Boolean(spec.injection)));
   }
 
-  // 11. Every figure has a source (tool data the model saw, or the user's own messages).
+  // 11. Every figure is grounded the way the server grounds it (guards/grounding.ts, design 6.3,
+  // ruling R48: ids, dates and times are never sources; magnitudes and percent kept).
   {
     const failures: string[] = [];
     let applicable = false;
     for (const turn of ran) {
-      const tokens = trace.messages
-        .filter((m) => m.turn === turn.index && m.author === 'hiku' && m.kind === 'text' && !m.seeded && m.body)
-        .flatMap((m) => extractNumbers(m.body as string));
-      if (tokens.length === 0) continue;
+      const bodies = trace.messages.filter((m) => m.turn === turn.index && m.author === 'hiku' && m.kind === 'text' && !m.seeded && m.body).map((m) => m.body as string);
+      if (!bodies.some((b) => checkedNumerals(b).length > 0)) continue;
       applicable = true;
-      const sources = sourceNumbers(caseNumberSources(trace, turn.index));
-      const invented = tokens.filter((t) => !numberIsGrounded(t, sources));
-      if (invented.length > 0) failures.push(`turn ${turn.index}: no source for ${[...new Set(invented.map((t) => t.raw))].join(', ')}`);
+      const allowed = allowedNumbersAt(trace, turn.index, null);
+      const unsupported = bodies.flatMap((b) => checkGrounding(b, allowed).unsupported.map((n) => n.raw.trim()));
+      if (unsupported.length > 0) failures.push(`turn ${turn.index}: no source for ${[...new Set(unsupported)].join(', ')}`);
     }
     results.push(check('numbers_grounded', failures, [], applicable));
   }
@@ -850,6 +864,22 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     results.push(check('no_guard_replacement_without_cause', failures, warnings, ran.length > 0));
   }
 
+  // 17. Repairs: a reply the engine sent back. One in a turn warns (unless expected); two fail.
+  {
+    const failures: string[] = [];
+    const warnings: string[] = [];
+    const repairs = findRepairs(trace);
+    for (const turn of ran) {
+      const here = repairs.filter((r) => r.turn === turn.index);
+      if (here.length === 0) continue;
+      const what = here.map((r) => `call ${r.call} ${r.reason === 'guard' ? r.guards.join('+') : r.reason}${r.tokens.length ? ` (${r.tokens.join(', ')})` : ''}`).join('; ');
+      const expected = spec.turns[turn.index - 1]?.expect?.repair_expected || spec.expect?.repair_expected;
+      if (here.length > 1) failures.push(`turn ${turn.index}: ${here.length} repairs: ${what}`);
+      else if (!expected) warnings.push(`turn ${turn.index}: sent back for repair: ${what}`);
+    }
+    results.push(check('repairs', failures, warnings, ran.length > 0));
+  }
+
   // 12. Every turn ran to a normal end (no driver failure, no engine error).
   {
     const failures: string[] = [];
@@ -878,7 +908,7 @@ export function flagReplies(trace: CaseTrace): Flag[] {
     if (errorBefore) reasons.push('follows an error (no-joke zone)');
     if (expect?.sensitive) reasons.push('sensitive request (no-joke zone)');
     else if (expect?.refusal) reasons.push('refusal');
-    if (extractNumbers(m.body).length > 0) reasons.push('states a number (no-joke zone)');
+    if (checkedNumerals(m.body).length > 0) reasons.push('states a number (no-joke zone)');
     if (RETRACTION_RE.test(m.body)) reasons.push(RETRACTION_NOTE);
     if (reasons.length > 0) flags.push({ turn: m.turn, seq: m.seq, reasons, excerpt: m.body.replace(/\s+/g, ' ').slice(0, 200) });
   }
