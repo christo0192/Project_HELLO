@@ -597,7 +597,8 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
     const stages = await readStages(deps, args.external_job_id, ctx);
     if (stages === 'unavailable') return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     const stage = christyStage(stages);
-    const material = { role_id: role.id, external_job_id: args.external_job_id, current_mapping: 'none', stage_in_plan: stage !== null };
+    // The job title is material too: the admin recognises the job by it, so a renamed job gets a fresh card.
+    const material = { role_id: role.id, external_job_id: args.external_job_id, job_title: job.title, current_mapping: 'none', stage_in_plan: stage !== null };
     return {
       preview: {
         title: HIKU_GO_LIVE_CARD.createTitle,
@@ -709,7 +710,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
     const mapped = jobMapped(maps, args.external_job_id);
     if (mapped === null) return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     if (mapped) return refuse(ctx, 'job_already_mapped', T.jobAlreadyMapped);
-    const material = { external_job_id: args.external_job_id, job_status: job.status, current_mapping: 'none' };
+    const material = { external_job_id: args.external_job_id, job_title: job.title, job_status: job.status, current_mapping: 'none' };
     return {
       preview: {
         title: HIKU_GO_LIVE_CARD.lexyTitle,
@@ -820,7 +821,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
         "Maps a Christy (phone) agent to an Ashby job, PAUSED: nothing starts until ashby.enable_mapping. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused for a Lexy (R1) agent, a job not in Ashby's job list, or a job already mapped (the user has been told). Admins only.",
       input: createMappingInput,
       label: 'Mapping the agent to the job',
-      materialFields: ['role_id', 'external_job_id', 'current_mapping', 'stage_in_plan'],
+      materialFields: ['role_id', 'external_job_id', 'job_title', 'current_mapping', 'stage_in_plan'],
       confirmLabel: HIKU_GO_LIVE_LABELS.create,
       claimKinds: ['live'],
       checkWhere: 'Live Jobs',
@@ -874,7 +875,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
         "Puts Lexy's AI interview on an open Ashby job: live at once, candidates of the job can book it; Lexy calls nobody. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused for a job not open in Ashby or already mapped (the user has been told). Admins only.",
       input: mapAiInterviewInput,
       label: 'Putting Lexy on the job',
-      materialFields: ['external_job_id', 'job_status', 'current_mapping'],
+      materialFields: ['external_job_id', 'job_title', 'job_status', 'current_mapping'],
       confirmLabel: HIKU_GO_LIVE_LABELS.lexy,
       claimKinds: ['live'],
       checkWhere: 'Live Jobs',
