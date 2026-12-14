@@ -27,9 +27,9 @@ export interface HikuConversationSummary {
   status: 'active' | 'archived';
   created_at: string;
   last_message_at: string;
-  /** NOT sent by the API today: a server-built line under the title. The list falls back to the kind. */
+  /** Setup slice: a server-built line under the title ("Agent saved · scorecard set"), or null. The list falls back to the kind. */
   status_line?: string | null;
-  /** NOT sent by the API today: the agent this chat set up ("Open in Agents"). */
+  /** Setup slice: the agent this chat set up ("Open in Agents"), or null. */
   role_id?: string | null;
   /** NOT sent by the API today: a server-built line under the chat title. The page falls back to the kind. */
   subtitle?: string | null;
@@ -175,7 +175,30 @@ export interface HikuActionLogEntry {
 /** `GET /api/hiku/conversations/:id/progress` */
 export interface HikuProgressResponse {
   progress: Record<HikuProgressKey, HikuProgressValue>;
+  /** Setup slice: a short server line per step ("7 saved", "Default scorecard"), or null. Absent on older APIs. */
+  progress_detail?: Partial<Record<HikuProgressKey, string | null>>;
+  /** Setup slice: the chat's linked agent, for "Open in Agents". Absent on older APIs. */
+  role_id?: string | null;
   actions: HikuActionLogEntry[];
+}
+
+/* ── Job description upload (setup slice) ─────────────────────────────── */
+
+/** `POST /api/hiku/conversations/:id/attachments` (multipart, one field `file`) → 201. */
+export interface HikuUploadResponse {
+  attachment: { id: string; filename: string; chars: number; truncated: boolean };
+}
+
+/**
+ * The notice the server posts after an upload: the page shows the file's name from here (the notice's
+ * text, which the model reads, never names it). `filename` is user-chosen: always text.
+ */
+export interface HikuAttachmentCard {
+  type: 'attachment';
+  attachment_id: string;
+  filename: string;
+  chars: number;
+  truncated: boolean;
 }
 
 /* ── Health ───────────────────────────────────────────────────────────── */
@@ -339,7 +362,8 @@ export type HikuCard =
   | HikuReportCard
   | HikuDigestCard
   | HikuVerifyCard
-  | HikuUnresolvedCard;
+  | HikuUnresolvedCard
+  | HikuAttachmentCard;
 
 /* ── Refusal codes on a send (409 unless noted) ───────────────────────── */
 
@@ -360,4 +384,10 @@ export type HikuRefusalCode =
   /** 400 */
   | 'invalid_request'
   /** 409 on `POST /api/hiku/conversations` */
-  | 'too_many_conversations';
+  | 'too_many_conversations'
+  /** The upload route (setup slice). */
+  | 'attachment_limit'
+  | 'file_too_large'
+  | 'unsupported_file'
+  | 'not_clean'
+  | 'unreadable_file';

@@ -14,6 +14,7 @@ import type {
   HikuDigestCard,
   HikuFact,
   HikuReportCard,
+  HikuAttachmentCard,
   HikuTestCallCard,
   HikuUnresolvedCard,
   HikuVerifyCard,
@@ -49,7 +50,8 @@ export type ParsedCard =
   | { kind: 'report'; card: HikuReportCard }
   | { kind: 'digest'; card: HikuDigestCard }
   | { kind: 'verify'; card: HikuVerifyCard }
-  | { kind: 'unresolved'; card: HikuUnresolvedCard };
+  | { kind: 'unresolved'; card: HikuUnresolvedCard }
+  | { kind: 'attachment'; card: HikuAttachmentCard };
 
 function facts(raw: unknown): HikuFact[] | null {
   if (raw === undefined || raw === null) return [];
@@ -211,6 +213,13 @@ export function parseCard(raw: unknown): ParsedCard | null {
         const card = digest(raw);
         return card ? { kind: 'digest', card } : null;
       }
+      case 'attachment':
+        if (!nonEmpty(raw.attachment_id) || !nonEmpty(raw.filename) || !finite(raw.chars) || raw.chars < 0 || !Number.isInteger(raw.chars)) return null;
+        if (typeof raw.truncated !== 'boolean') return null;
+        return {
+          kind: 'attachment',
+          card: { type: 'attachment', attachment_id: raw.attachment_id, filename: cleanLine(raw.filename), chars: raw.chars, truncated: raw.truncated },
+        };
       case 'unresolved':
         return nonEmpty(raw.pending_action_id) ? { kind: 'unresolved', card: { type: 'unresolved', pending_action_id: raw.pending_action_id } } : null;
       case 'verify':

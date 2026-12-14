@@ -24,10 +24,11 @@ import { MessageList } from '../components/hiku/MessageList';
 import { ProgressPanel } from '../components/hiku/ProgressPanel';
 import { ApiError } from '../lib/api-client';
 import { actionFor, addOptimistic, emptyDetail, failOptimistic, turnActive } from '../lib/hiku/cache';
-import { parseConfirmCard, type ConfirmCardData } from '../lib/hiku/cards';
+import { parseCard, parseConfirmCard, type ConfirmCardData } from '../lib/hiku/cards';
 import { cleanLine } from '../lib/hiku/text';
+import { UPLOAD_MAX_PER_CHAT, precheckUpload, uploadErrorText } from '../lib/hiku/upload';
 import type { HikuCachedDetail } from '../lib/hiku/cache';
-import { HIKU_COPY, STICKY_REFUSALS } from '../lib/hiku/copy';
+import { HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS } from '../lib/hiku/copy';
 import { clampLabel } from '../lib/hiku/format';
 import {
   activeTurnKey,
@@ -133,6 +134,9 @@ export function AskHikuPage() {
   const [progressOpen, setProgressOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  // The JD upload (setup slice): the file uploading now, its cancel, and the last refusal.
+  const [uploading, setUploading] = useState<{ name: string; controller: AbortController } | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -320,6 +324,41 @@ export function AskHikuPage() {
     />
   );
   const progressPanel = <ProgressPanel progress={progressQuery.data ?? null} loading={progressQuery.isLoading} />;
+
+  // Files already in this chat: the attachment notices in the loaded chat (the server allows 3).
+  const attachmentCount = (detail?.messages ?? []).filter((m) => parseCard(m.card)?.kind === 'attachment').length;
+  const attachReason =
+    detail?.conversation.status === 'archived'
+      ? HIKU_UPLOAD_TEXT.archived
+      : attachmentCount >= UPLOAD_MAX_PER_CHAT
+        ? HIKU_UPLOAD_TEXT.tooMany
+        : active
+          ? HIKU_UPLOAD_TEXT.waitForReply
+          : null;
+
+  /** Check, then upload; the server's notice arrives with the next read of the chat. */
+  const attachFile = async (file: File) => {
+    if (!conversationId) return;
+    const refused = precheckUpload(file);
+    if (refused) {
+      setUploadError(refused);
+      return;
+    }
+    const controller = new AbortController();
+    setUploadError(null);
+    setUploading({ name: cleanLine(file.name) || file.name, controller });
+    try {
+      await api.hikuUploadAttachment(conversationId, file, controller.signal);
+      void cache.client.invalidateQueries({ queryKey: detailKey, exact: true });
+      void cache.client.invalidateQueries({ queryKey: queryKeys.hikuProgress(prefix, conversationId), exact: true });
+      void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+    } catch (error) {
+      if (!controller.signal.aborted) setUploadError(uploadErrorText(error));
+    } finally {
+      setUploading(null);
+      focusComposer();
+    }
+  };
   const blockNotice = block ? <BlockNotice block={block} /> : null;
 
   return (
@@ -428,7 +467,18 @@ export function AskHikuPage() {
                   </InlineNotice>
                 )}
                 {blockNotice}
+                {uploadError && (
+                  <InlineNotice tone="danger" role="alert" className="mb-3">
+                    {uploadError}
+                  </InlineNotice>
+                )}
                 <Composer
+                  attach={{
+                    onFile: (file) => void attachFile(file),
+                    disabledReason: attachReason,
+                    uploading: uploading?.name ?? null,
+                    onCancel: () => uploading?.controller.abort(),
+                  }}
                   value={text}
                   onChange={setText}
                   onSend={(value) => void sendInChat(value)}

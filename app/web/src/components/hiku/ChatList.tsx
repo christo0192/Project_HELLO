@@ -20,7 +20,7 @@ const KIND_LINE: Partial<Record<HikuConversationKind, string>> = {
 
 /** The server's line, or the chat's kind when the server sent none. */
 export function chatStatusLine(c: HikuConversationSummary): string | null {
-  return c.status_line?.trim() || KIND_LINE[c.kind] || null;
+  return (typeof c.status_line === 'string' ? cleanLine(c.status_line) : '') || KIND_LINE[c.kind] || null;
 }
 
 export interface ChatListProps {

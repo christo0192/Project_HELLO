@@ -4,8 +4,8 @@
  *   - Enter sends, Shift+Enter is a new line (and Enter while an input method is composing does nothing,
  *     so a Hindi or Japanese keyboard can finish its word). Focus stays in the box after sending.
  *   - At most 8,000 characters (design 3.8); an empty or blank message is not sent.
- *   - "+ Attach a JD" is shown but OFF: the attachments endpoint is not part of this slice's API (design
- *     8.4 lists none), so it says "Coming soon" instead of failing.
+ *   - "+ Attach a JD" (AttachControl.tsx) uploads a job description into the open chat (setup slice);
+ *     without `attach` (the home view: no chat yet) it is off and says why.
  *   - The Christy / Lexy chips set the kind of a NEW chat. In an existing chat they show its kind and
  *     cannot be changed.
  *   - `disabledReason` (a limit, a sign-in problem, the switch off) disables the box and says why.
@@ -14,6 +14,7 @@
 import { useId, type KeyboardEvent, type Ref } from 'react';
 import { cx } from '../design/cx';
 import { HIKU_COPY } from '../../lib/hiku/copy';
+import { AttachControl, type AttachProps } from './AttachControl';
 
 export const COMPOSER_MAX_CHARS = 8_000;
 
@@ -38,6 +39,8 @@ export interface ComposerProps {
   rows?: number;
   /** The footer line under the box (the home view places it under its starter cards instead). */
   footer?: boolean;
+  /** The JD upload (an open chat only). */
+  attach?: AttachProps;
 }
 
 function SendIcon() {
@@ -65,6 +68,7 @@ export function Composer({
   textareaRef,
   rows = 3,
   footer = true,
+  attach,
 }: ComposerProps) {
   const reasonId = useId();
   const noteId = useId();
@@ -137,10 +141,7 @@ export function Composer({
         />
         <div className="mt-2 flex items-center gap-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            <button type="button" disabled title={HIKU_COPY.comingSoon} className={cx(chipClass, 'cursor-not-allowed border-line-strong bg-surface text-ink-tertiary')}>
-              {HIKU_COPY.attachJd}
-              <span className="sr-only"> ({HIKU_COPY.comingSoon})</span>
-            </button>
+            <AttachControl attach={attach} />
             {chip('setup_christy', HIKU_COPY.chipChristy)}
             {chip('setup_lexy', HIKU_COPY.chipLexy)}
           </div>
