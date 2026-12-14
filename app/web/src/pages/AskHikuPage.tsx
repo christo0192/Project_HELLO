@@ -1,0 +1,458 @@
+/**
+ * Ask Hiku (M047 S5, design section 8): the chat page at `/ask-hiku` and `/ask-hiku/:conversationId`.
+ *
+ * Reached only through `HikuGate` (App.tsx): GET /api/me must say `hiku: true` for an interviewer or
+ * admin, else the route is the not-found page and nothing here is loaded or requested.
+ *
+ * Layout (F1-F3): the chat list | the conversation | the progress panel (1280 px and wider). Under 768 px
+ * one column: in a chat the list and the progress panel are slide-overs; on the home view the list sits
+ * under the starters (the phone's way into an older chat). Between, the progress panel is a slide-over.
+ *
+ * Network (design 3.5, 8.3): opening a chat reads the chat, its progress and the chat list, plus the
+ * health read (switch, sign-in and limit state, kept a minute). An idle chat asks nothing; the long-poll
+ * runs only while a turn is queued or running (lib/hiku/queries.ts `useHikuEvents`).
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api } from '../api';
+import { Button, ErrorPanel, InlineNotice, Skeleton, SlideOver, buttonClass } from '../components/design';
+import type { NoticeTone } from '../components/design';
+import { ChatList } from '../components/hiku/ChatList';
+import { Composer, type ComposerKind } from '../components/hiku/Composer';
+import { HikuHome } from '../components/hiku/HikuHome';
+import { MessageList } from '../components/hiku/MessageList';
+import { ProgressPanel } from '../components/hiku/ProgressPanel';
+import { ApiError } from '../lib/api-client';
+import { actionFor, addOptimistic, emptyDetail, failOptimistic, turnActive } from '../lib/hiku/cache';
+import type { HikuCachedDetail } from '../lib/hiku/cache';
+import { HIKU_COPY, STICKY_REFUSALS } from '../lib/hiku/copy';
+import { clampLabel } from '../lib/hiku/format';
+import {
+  afterSend,
+  newClientMessageId,
+  sendErrorText,
+  useHikuAction,
+  useHikuConversation,
+  useHikuConversations,
+  useHikuEvents,
+  useHikuHealth,
+  useHikuProgress,
+  useHikuSend,
+} from '../lib/hiku/queries';
+import type { HikuConfirmCard, HikuConversationKind, HikuHealthResponse } from '../lib/hiku/types';
+import { queryKeys } from '../lib/query/keys';
+import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
+
+function useMedia(query: string): boolean {
+  const read = () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(query).matches : false);
+  const [matches, setMatches] = useState(read);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mql = window.matchMedia(query);
+    const onChange = () => setMatches(mql.matches);
+    onChange();
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
+interface Block {
+  text: string;
+  tone: NoticeTone;
+}
+
+/**
+ * What stops new messages right now, from the health read (design 3.3, 3.6, 8.3; rulings R18, R24): the
+ * switch, the halt, the Claude sign-in, the shared allowance (at or above its stop line, or on overage),
+ * and this person's daily allowance. The API refuses the send for the same reasons; this only says so
+ * before anyone types.
+ */
+export function blockFromHealth(health: HikuHealthResponse | undefined): Block | null {
+  if (!health) return null;
+  if (!health.enabled || health.halted) return { text: HIKU_COPY.switchedOff, tone: 'neutral' };
+  if (health.login_state === 'expired') return { text: HIKU_COPY.loginExpired, tone: 'danger' };
+  if (health.login_state === 'model_unavailable') return { text: HIKU_COPY.modelUnavailable, tone: 'danger' };
+  const allowance = health.allowance;
+  if (
+    health.login_state === 'limited' ||
+    allowance?.using_overage === true ||
+    (typeof allowance?.utilization === 'number' && allowance.utilization >= allowance.stop_at)
+  ) {
+    return { text: HIKU_COPY.usageLimit, tone: 'warning' };
+  }
+  const today = health.today;
+  if (today && (today.steps_used >= today.steps_limit || today.usd_used >= today.usd_limit)) {
+    return { text: HIKU_COPY.userDailyLimit, tone: 'warning' };
+  }
+  return null;
+}
+
+const KIND_SUBTITLE: Partial<Record<HikuConversationKind, string>> = {
+  setup_christy: HIKU_COPY.chipChristy,
+  setup_lexy: HIKU_COPY.chipLexy,
+};
+
+function BlockNotice({ block }: { block: Block }) {
+  return (
+    <InlineNotice tone={block.tone} role="status" className="mb-3">
+      {block.text}
+    </InlineNotice>
+  );
+}
+
+export function AskHikuPage() {
+  const params = useParams();
+  const conversationId = params.conversationId ?? null;
+  const navigate = useNavigate();
+  const cache = useAppQueryClient();
+  const prefix = useQueryPrefix();
+
+  const narrow = useMedia('(max-width: 767px)');
+  const panelInline = useMedia('(min-width: 1280px)');
+
+  const list = useHikuConversations(cache);
+  const detailQuery = useHikuConversation(conversationId, cache);
+  const progressQuery = useHikuProgress(conversationId, cache);
+  const health = useHikuHealth(cache);
+
+  const detail: HikuCachedDetail | null = detailQuery.data ?? null;
+  const active = turnActive(detail);
+
+  const [text, setText] = useState('');
+  const [kind, setKind] = useState<ComposerKind>(null);
+  const [sending, setSending] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [stickyRefusal, setStickyRefusal] = useState<string | null>(null);
+  const [focusActionId, setFocusActionId] = useState<string | null>(null);
+  const [chatsOpen, setChatsOpen] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const chatsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const progressButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const detailKey = useMemo(() => queryKeys.hikuConversation(prefix, conversationId ?? ''), [prefix, conversationId]);
+
+  const onCardArrived = useCallback(() => {
+    const held = cache.client.getQueryData<HikuCachedDetail>(detailKey);
+    const last = [...(held?.messages ?? [])].reverse().find((m) => m.card?.type === 'confirm');
+    if (last?.card?.type === 'confirm') setFocusActionId(last.card.pending_action_id);
+  }, [cache, detailKey]);
+
+  const events = useHikuEvents(conversationId, cache, { active, onCardArrived });
+  const sender = useHikuSend(conversationId, cache);
+  const actions = useHikuAction(conversationId, cache);
+
+  const block = useMemo(() => {
+    const fromHealth = blockFromHealth(health.data);
+    if (fromHealth) return fromHealth;
+    return stickyRefusal ? { text: stickyRefusal, tone: 'warning' as NoticeTone } : null;
+  }, [health.data, stickyRefusal]);
+
+  // Keep the newest message in view.
+  const messageCount = detail?.messages.length ?? 0;
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messageCount, conversationId]);
+
+  const focusComposer = () => requestAnimationFrame(() => textareaRef.current?.focus());
+
+  const noteRefusal = (error: unknown) => {
+    if (error instanceof ApiError && error.code && STICKY_REFUSALS.has(error.code)) {
+      setStickyRefusal(sendErrorText(error));
+    }
+  };
+
+  /** A message in an open chat. */
+  const sendInChat = async (value: string) => {
+    setText('');
+    setSending(true);
+    try {
+      await sender.send(value);
+    } catch (error) {
+      noteRefusal(error);
+    } finally {
+      setSending(false);
+      focusComposer();
+    }
+  };
+
+  /** The first message: make the chat, send into it, then open it. */
+  const startChat = async (value: string) => {
+    setSending(true);
+    setHomeError(null);
+    let created: string | null = null;
+    try {
+      const { conversation } = await api.hikuCreateConversation(kind ? { kind } : {});
+      created = conversation.id;
+      const key = queryKeys.hikuConversation(prefix, conversation.id);
+      const seed = emptyDetail(conversation);
+      const clientMessageId = newClientMessageId();
+      try {
+        const answer = await api.hikuSendMessage(conversation.id, { client_message_id: clientMessageId, text: value });
+        const now = new Date().toISOString();
+        cache.client.setQueryData<HikuCachedDetail>(key, afterSend(addOptimistic(seed, clientMessageId, value, now), clientMessageId, answer));
+      } catch (error) {
+        noteRefusal(error);
+        const now = new Date().toISOString();
+        cache.client.setQueryData<HikuCachedDetail>(key, failOptimistic(addOptimistic(seed, clientMessageId, value, now), clientMessageId, sendErrorText(error)));
+      }
+      void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+      setText('');
+      setKind(null);
+      navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
+    } catch (error) {
+      if (!created) {
+        noteRefusal(error);
+        setHomeError(sendErrorText(error));
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const onPrefill = (value: string) => {
+    setText(value);
+    focusComposer();
+  };
+
+  const retryLast = useMemo(() => {
+    const lastUser = [...(detail?.messages ?? [])].reverse().find((m) => m.author === 'user' && !m.local);
+    if (!lastUser?.body || active || block) return null;
+    const body = lastUser.body;
+    return () => void sendInChat(body);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, active, block]);
+
+  const hasPendingCard = useMemo(
+    () =>
+      (detail?.messages ?? []).some((m) => {
+        if (m.card?.type !== 'confirm') return false;
+        return actionFor(detail, m.card.pending_action_id)?.state === 'pending';
+      }),
+    [detail],
+  );
+
+  const cancelTurn = async () => {
+    const turnId = detail?.turn?.id;
+    if (!turnId) return;
+    try {
+      // 202 `{cancel_requested}`: the turn stops between steps and the poll reports how it ended.
+      await api.hikuCancelTurn(turnId);
+    } catch {
+      // 409 `turn_not_active`: it already ended; the poll says how.
+    }
+  };
+
+  const onConfirm = (card: HikuConfirmCard, digest: boolean | undefined) =>
+    actions.confirm(card.pending_action_id, card.preview_hash, card.tool, digest).then((outcome) => {
+      if (outcome.error === 'expired') {
+        actions.writeAction({ id: card.pending_action_id, state: 'expired', expires_at: card.expires_at });
+      }
+      return outcome;
+    });
+  const onDecline = (card: HikuConfirmCard) =>
+    actions.decline(card.pending_action_id).then((outcome) => {
+      if (outcome.error === 'expired') {
+        actions.writeAction({ id: card.pending_action_id, state: 'expired', expires_at: card.expires_at });
+      }
+      return outcome;
+    });
+
+  const newChat = () => {
+    setChatsOpen(false);
+    setText('');
+    setKind(null);
+    navigate('/ask-hiku');
+    focusComposer();
+  };
+
+  const conversations = list.data?.conversations ?? null;
+  const summary = conversations?.find((c) => c.id === conversationId) ?? null;
+  const title = detail?.conversation.title ?? summary?.title ?? '';
+  const subtitle = detail?.conversation.subtitle?.trim() || KIND_SUBTITLE[detail?.conversation.kind ?? summary?.kind ?? 'other'] || null;
+  const roleId = detail?.conversation.role_id ?? null;
+
+  const statusText = !active
+    ? null
+    : detail?.status?.kind === 'queued'
+      ? clampLabel(detail.status.text)
+      : detail?.status?.kind === 'tool'
+        ? clampLabel(detail.status.label)
+        : HIKU_COPY.thinking;
+
+  const chatList = (
+    <ChatList
+      conversations={conversations}
+      loading={list.isLoading}
+      error={list.isError}
+      onRetry={() => void list.refetch()}
+      activeId={conversationId}
+      onNewChat={newChat}
+      onNavigate={() => setChatsOpen(false)}
+    />
+  );
+  const progressPanel = <ProgressPanel progress={progressQuery.data ?? null} loading={progressQuery.isLoading} />;
+  const blockNotice = block ? <BlockNotice block={block} /> : null;
+
+  return (
+    <div className="flex h-[calc(100dvh-4.5rem-2px)] min-h-[420px] overflow-hidden rounded-sheet lg:h-[calc(100vh/var(--app-zoom,1)-1rem-2px)]">
+      {!narrow && <div className="flex w-[300px] shrink-0 flex-col border-r border-line-strong bg-surface-secondary">{chatList}</div>}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {conversationId ? (
+          <>
+            <header className="flex flex-wrap items-start gap-3 border-b border-line-strong px-4 py-3 sm:px-8">
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-section text-ink">{title || ' '}</h1>
+                {subtitle && <p className="truncate text-label text-ink-secondary">{subtitle}</p>}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {narrow && (
+                  <Button ref={chatsButtonRef} size="sm" onClick={() => setChatsOpen(true)}>
+                    {HIKU_COPY.chatsButton}
+                  </Button>
+                )}
+                {!panelInline && (
+                  <Button ref={progressButtonRef} size="sm" onClick={() => setProgressOpen(true)}>
+                    {HIKU_COPY.progressHeading}
+                  </Button>
+                )}
+                {roleId && (
+                  <Link to="/roles" className={buttonClass('secondary', 'sm')}>
+                    {HIKU_COPY.openInAgents}
+                  </Link>
+                )}
+              </div>
+            </header>
+
+            <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto">
+              <div className="mx-auto w-full max-w-[860px] px-4 py-6 sm:px-8">
+                {detail ? (
+                  <MessageList
+                    detail={detail}
+                    focusActionId={focusActionId}
+                    onConfirm={onConfirm}
+                    onDecline={onDecline}
+                    onCardExpired={actions.expired}
+                    onPrefill={onPrefill}
+                    onRetrySend={(id, body) => void sender.retry(id, body).catch(noteRefusal)}
+                    onRetryLast={retryLast}
+                  />
+                ) : detailQuery.isError ? (
+                  <ErrorPanel message={HIKU_COPY.chatReadFailed} onRetry={() => void detailQuery.refetch()} retryLabel={HIKU_COPY.retry} />
+                ) : (
+                  <div aria-busy="true" className="space-y-4">
+                    <Skeleton height={44} width="60%" className="ml-auto block" />
+                    <Skeleton height={72} />
+                    <Skeleton height={120} />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-4 pb-3 pt-2 sm:px-8">
+              <div className="mx-auto w-full max-w-[860px]">
+                <div className="mb-2 flex min-h-6 items-center gap-3">
+                  <p role="status" aria-live="polite" className="min-w-0 flex-1 truncate text-label text-ink-secondary">
+                    {statusText}
+                  </p>
+                  {active && detail?.turn && (
+                    <button
+                      type="button"
+                      onClick={() => void cancelTurn()}
+                      className="text-label font-medium text-ink underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+                    >
+                      {HIKU_COPY.stop}
+                    </button>
+                  )}
+                </div>
+                {events.lostTouch && (
+                  <InlineNotice
+                    tone="warning"
+                    role="status"
+                    className="mb-3"
+                    action={
+                      <button type="button" onClick={events.retry} className="text-label font-medium text-ink underline underline-offset-2">
+                        {HIKU_COPY.retry}
+                      </button>
+                    }
+                  >
+                    {HIKU_COPY.lostTouch}
+                  </InlineNotice>
+                )}
+                {blockNotice}
+                <Composer
+                  value={text}
+                  onChange={setText}
+                  onSend={(value) => void sendInChat(value)}
+                  placeholder={HIKU_COPY.replyPlaceholder}
+                  note={hasPendingCard && !block ? HIKU_COPY.pendingCardNote : null}
+                  disabledReason={block ? block.text : null}
+                  sending={sending}
+                  kind={(detail?.conversation.kind === 'setup_christy' || detail?.conversation.kind === 'setup_lexy' ? detail.conversation.kind : null) as ComposerKind}
+                  kindLocked
+                  textareaRef={textareaRef}
+                  rows={2}
+                />
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <HikuHome
+              text={text}
+              onText={setText}
+              kind={kind}
+              onKind={setKind}
+              onSend={(value) => void startChat(value)}
+              sending={sending}
+              disabledReason={block ? block.text : null}
+              notice={
+                <>
+                  {blockNotice}
+                  {homeError && (
+                    <InlineNotice tone="danger" role="alert" className="mb-3">
+                      {homeError}
+                    </InlineNotice>
+                  )}
+                </>
+              }
+              textareaRef={textareaRef}
+              onStarter={(prefill, starterKind) => {
+                setText(prefill);
+                if (starterKind) setKind(starterKind);
+                focusComposer();
+              }}
+            />
+            {narrow && <div className="border-t border-line-strong bg-surface-secondary">{chatList}</div>}
+          </div>
+        )}
+      </div>
+
+      {conversationId && panelInline && (
+        <div className="w-[340px] shrink-0 overflow-y-auto border-l border-line-strong px-6 py-5">{progressPanel}</div>
+      )}
+
+      {narrow && conversationId && (
+        <SlideOver open={chatsOpen} onClose={() => setChatsOpen(false)} title={HIKU_COPY.chatsButton} idPrefix="hiku-chats" returnFocusRef={chatsButtonRef}>
+          {chatList}
+        </SlideOver>
+      )}
+      {conversationId && !panelInline && (
+        <SlideOver
+          open={progressOpen}
+          onClose={() => setProgressOpen(false)}
+          title={HIKU_COPY.progressHeading}
+          idPrefix="hiku-progress"
+          returnFocusRef={progressButtonRef}
+        >
+          {progressPanel}
+        </SlideOver>
+      )}
+    </div>
+  );
+}

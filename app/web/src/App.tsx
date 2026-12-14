@@ -19,6 +19,7 @@
 import { lazy, Suspense, useMemo } from 'react';
 import {
   Navigate,
+  Outlet,
   Route,
   BrowserRouter as Router,
   Routes,
@@ -37,6 +38,7 @@ import { CandidatesPage } from './pages/CandidatesPage';
 import { StatusPage } from './pages/StatusPage';
 import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { hikuEnabledFor } from './lib/hiku/flag';
 
 /** Named-export wrapper for React.lazy (pages use named exports). */
 function lazyPage<T extends { [K in string]: unknown }>(
@@ -99,6 +101,8 @@ const AshbyScopedReviewPage = lazyPage(
   () => import('./pages/AshbyScopedReviewPage'),
   'AshbyScopedReviewPage',
 );
+// The Ask Hiku chat (M047): lazy, so nobody without the chat downloads it.
+const AskHikuPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuPage');
 const BusinessImpactPage = lazyPage(
   () => import('./pages/BusinessImpactPage'),
   'BusinessImpactPage',
@@ -125,6 +129,17 @@ function CatchAll() {
   if (isLoading) return null;
   if (isAuthenticated) return <Navigate to="/dashboard" replace />;
   return <NotFoundPage />;
+}
+
+/**
+ * M047 (rulings R2, R3): the Ask Hiku routes exist only for a person GET /api/me says `hiku: true` for,
+ * and only interviewers and admins. For everyone else `/ask-hiku` is the plain not-found page, outside
+ * the shell, exactly as an unknown public path looks: nothing of the chat is rendered or requested.
+ */
+export function HikuGate() {
+  const { me } = useAuth();
+  if (!hikuEnabledFor(me)) return <NotFoundPage />;
+  return <Outlet />;
 }
 
 export default function App() {
@@ -252,6 +267,16 @@ export default function App() {
               </Suspense>
             }
           />
+        </Route>
+
+        {/* Ask Hiku (M047) — signed in, then the Hiku gate, then the shell. */}
+        <Route element={<ProtectedRoute />}>
+          <Route element={<HikuGate />}>
+            <Route element={<Layout />}>
+              <Route path="/ask-hiku" element={<AskHikuPage />} />
+              <Route path="/ask-hiku/:conversationId" element={<AskHikuPage />} />
+            </Route>
+          </Route>
         </Route>
 
         {/* Mission Control — admin-gated (UX only; APIs authoritative) */}

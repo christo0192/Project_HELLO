@@ -179,3 +179,12 @@ export function ImpactIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+/** A speech bubble: the Ask Hiku chat (M047). */
+export function ChatIcon({ className }: IconProps) {
+  return (
+    <svg {...base(className)}>
+      <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H9l-5 4v-4.5z" />
+    </svg>
+  );
+}
