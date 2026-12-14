@@ -1,13 +1,14 @@
 /**
  * Ruling R3: nothing of the chat is visible unless GET /api/me says `hiku: true` for an interviewer or
  * admin. With the field false or absent, or for a viewer or a shared viewer: no "Ask Hiku" nav item, and
- * `/ask-hiku` is the plain not-found page (no shell, no chat, no Hiku request).
+ * `/ask-hiku` behaves exactly as before the chat existed: the app's catch-all (signed in: the dashboard;
+ * signed out: the 404 page), with no Hiku request.
  */
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Layout } from '../../Layout';
-import { HikuGate } from '../../../App';
+import { CatchAll, HikuGate } from '../../../App';
 import { hikuEnabledFor } from '../../../lib/hiku/flag';
 import type { MeResponse } from '../../../types';
 
@@ -36,12 +37,16 @@ vi.mock('../../../api', () => ({
 }));
 
 let me: MeResponse | null;
+let signedIn = true;
+let roleLoading = false;
 vi.mock('../../../lib/auth', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../lib/auth')>()),
   useAuth: () => ({
-    user: { id: 'u1', email: 'recruiter@example.com' },
+    user: signedIn ? { id: 'u1', email: 'recruiter@example.com' } : null,
     signOut: vi.fn(),
-    isAuthenticated: true,
+    isAuthenticated: signedIn,
+    isLoading: false,
+    isRoleLoading: roleLoading,
     role: me?.role ?? null,
     principal: me?.principal ?? 'staff',
     me,
@@ -65,6 +70,7 @@ function renderShell(path = '/dashboard') {
         <Route element={<Layout />}>
           <Route path="/dashboard" element={<h1>Dashboard</h1>} />
         </Route>
+        <Route path="*" element={<CatchAll />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -72,6 +78,8 @@ function renderShell(path = '/dashboard') {
 
 beforeEach(() => {
   hikuCalls.mockReset();
+  signedIn = true;
+  roleLoading = false;
 });
 
 describe('hikuEnabledFor', () => {
@@ -93,7 +101,7 @@ describe('the Ask Hiku nav item and route', () => {
     ['a viewer with hiku true', ME({ hiku: true, role: 'viewer' })],
   ];
   for (const [name, answer] of OFF) {
-    it(`${name}: no nav item, and /ask-hiku is the not-found page`, () => {
+    it(`${name}: no nav item, and /ask-hiku goes to the dashboard as any unknown path does`, () => {
       me = answer;
       const view = renderShell('/dashboard');
       expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeInTheDocument();
@@ -101,12 +109,35 @@ describe('the Ask Hiku nav item and route', () => {
       expect(document.body.textContent).not.toMatch(/Ask Hiku/);
       view.unmount();
       renderShell('/ask-hiku');
-      expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
       expect(screen.queryByText('Chat page')).toBeNull();
-      expect(screen.queryByRole('navigation', { name: 'Main navigation' })).toBeNull();
       expect(hikuCalls).not.toHaveBeenCalled();
     });
   }
+
+  it('signed out: /ask-hiku is the 404 page, as any unknown path (not the sign-in page)', () => {
+    signedIn = false;
+    me = null;
+    renderShell('/ask-hiku');
+    expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+    expect(screen.queryByText('Chat page')).toBeNull();
+    expect(hikuCalls).not.toHaveBeenCalled();
+  });
+
+  it('the gate shows nothing while the session or /api/me is still being read', () => {
+    me = null;
+    roleLoading = true;
+    const { container } = render(
+      <MemoryRouter initialEntries={['/ask-hiku']}>
+        <Routes>
+          <Route element={<HikuGate />}>
+            <Route path="/ask-hiku" element={<h1>Chat page</h1>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(container.textContent).toBe('');
+  });
 
   it('hiku true: the item sits first, above Workspace, and the route opens in the shell', () => {
     me = ME({ hiku: true });

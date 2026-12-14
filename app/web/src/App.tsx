@@ -124,7 +124,7 @@ export function PostAuthLanding() {
  * protected `*` → /candidates behavior, retargeted to the new landing);
  * unauthenticated users get a truthful branded 404 with sign-in escape.
  */
-function CatchAll() {
+export function CatchAll() {
   const { isLoading, isAuthenticated } = useAuth();
   if (isLoading) return null;
   if (isAuthenticated) return <Navigate to="/dashboard" replace />;
@@ -133,12 +133,16 @@ function CatchAll() {
 
 /**
  * M047 (rulings R2, R3): the Ask Hiku routes exist only for a person GET /api/me says `hiku: true` for,
- * and only interviewers and admins. For everyone else `/ask-hiku` is the plain not-found page, outside
- * the shell, exactly as an unknown public path looks: nothing of the chat is rendered or requested.
+ * and only interviewers and admins. For everyone else `/ask-hiku` behaves EXACTLY as it did before the
+ * chat existed, as any unknown path: the catch-all element, in the catch-all's position (outside the
+ * sign-in check), so a signed-in person lands on the dashboard and a signed-out visitor sees the 404
+ * page. Nothing of the chat is rendered or requested. The gate waits while the session or GET /api/me is
+ * still being read, so a person who does have the chat is not sent away before the answer arrives.
  */
 export function HikuGate() {
-  const { me } = useAuth();
-  if (!hikuEnabledFor(me)) return <NotFoundPage />;
+  const { me, isLoading, isRoleLoading } = useAuth();
+  if (isLoading || isRoleLoading) return null;
+  if (!hikuEnabledFor(me)) return <CatchAll />;
   return <Outlet />;
 }
 
@@ -269,9 +273,10 @@ export default function App() {
           />
         </Route>
 
-        {/* Ask Hiku (M047) — signed in, then the Hiku gate, then the shell. */}
-        <Route element={<ProtectedRoute />}>
-          <Route element={<HikuGate />}>
+        {/* Ask Hiku (M047) — the Hiku gate first (without the flag: the catch-all, as before the chat
+            existed), then the sign-in check, then the shell. */}
+        <Route element={<HikuGate />}>
+          <Route element={<ProtectedRoute />}>
             <Route element={<Layout />}>
               <Route path="/ask-hiku" element={<AskHikuPage />} />
               <Route path="/ask-hiku/:conversationId" element={<AskHikuPage />} />
