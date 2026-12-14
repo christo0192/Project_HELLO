@@ -65,6 +65,7 @@ EVENTS = frozenset(
         "r1_watch_identity_engines",
         "r1_watch_capture_capped",
         "r1_watch_capture_swept",
+        "r1_watch_identity_summary",
         # API traffic
         "r1_watch_api_error",
         "r1_watch_still_failed",

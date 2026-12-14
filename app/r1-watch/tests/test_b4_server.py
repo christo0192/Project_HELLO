@@ -526,3 +526,34 @@ def test_m10_bind_with_the_bot_id_and_session_unknown_at_first() -> None:
             await ws.close()
 
     run_plain(body())
+
+
+# ── 2026-12-14: one identity summary line per socket ─────────────────────────
+
+
+def test_s9_the_identity_summary_is_logged_once_when_the_socket_closes() -> None:
+    """MUST 8: one closed ``r1_watch_identity_summary`` line at socket finish, nothing dropped."""
+    import json
+
+    async def body() -> None:
+        async with world() as w:
+            w.api.bot_participant_id = None  # Recall never listed the bot (the real call)
+            _watcher, url, log = await w.add_watcher()
+            assert w.http is not None
+            ws = await w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET))
+            t0 = int(time.time() * 1000)
+            await _send(ws, participant_event(BOT, "join", 101, t0))
+            for i in range(10):
+                t = t0 + i * 200
+                await _send(ws, video_message(BOT, 101, t, fake_video_payload(640, 360, faces=[face_spec()], key=(i == 0))))
+                await _send(ws, audio_message(BOT, 2147483647, t, tone_pcm(200, freq=400)))  # never joins
+            await ws.close()
+            await until(lambda: any(h["status"] == "ended" for h in w.api.health))
+            lines = [json.loads(line) for line in log.getvalue().splitlines()]
+            summaries = [line for line in lines if line["event"] == "r1_watch_identity_summary"]
+            assert len(summaries) == 1 and "dropped" not in summaries[0]
+            s = summaries[0]
+            assert (s["people_seen"], s["webcam_streams"], s["unlisted_audio"]) == (1, 1, 1)
+            assert s["bot_known"] is False and s["interviewer_ref"] is False and s["probe_samples"] >= 1
+
+    run_plain(body())
