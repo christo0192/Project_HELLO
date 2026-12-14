@@ -1,39 +1,41 @@
 /**
- * The confirmation card (design section 4, F3; test-call wording design 2.3).
+ * The confirmation card (design section 4, F3).
  *
- *   - Rendered ONLY from the server's `preview`; the primary button's label is the server's fixed
+ *   - Drawn ONLY from the server's card (lib/hiku/cards.ts checks it in full): the body from `preview`
+ *     (`title`, `facts`, `lines`; with none of them, one neutral line), the primary button from the fixed
  *     `label` ("Go live", "Call me", "Pause calls"), the other is "Not yet". No model text appears here.
- *   - Confirm sends the card's `preview_hash` (design 4.3). 409 (already decided): the chat is read
- *     once for the true state. 410: the card shows it expired. A request that failed says so and can be
- *     pressed again (confirmation is single use on the server, so a repeat is safe).
- *   - While pending it counts down to `expires_at`; at expiry it shows expired and the chat is read once.
- *   - The go-live card carries the morning digest checkbox, UNCHECKED (ruling R2, Q7).
- *   - A region named by its heading; `focusOnMount` moves focus to the heading (a card that just arrived).
+ *   - Confirm sends the card's `preview_hash`. 410: expired. 409 (already decided, hash mismatch): the
+ *     chat is read again and shows the current card. 503 `audit_unavailable`: nothing was done, the card
+ *     stays, the server's sentence is shown. No answer at all: "I couldn't reach the server…", then one
+ *     read of the chat shows the truth.
+ *   - The server's state decides. A pending card keeps its buttons even when the local countdown reaches
+ *     zero (the page then reads the chat once); a click after the real expiry gets the server's 410.
+ *   - A region named by its heading. The heading takes focus when the card arrives (`focusOnMount`) and
+ *     again when its state leaves pending; the state line is a status.
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button, InlineNotice } from '../../design';
 import { cx } from '../../design/cx';
 import { HIKU_COPY } from '../../../lib/hiku/copy';
 import { mmss } from '../../../lib/hiku/format';
+import type { ConfirmCardData } from '../../../lib/hiku/cards';
 import type { ActionOutcome } from '../../../lib/hiku/queries';
-import type { HikuActionInfo, HikuActionState, HikuConfirmCard as Card, HikuFact } from '../../../lib/hiku/types';
+import type { HikuActionInfo, HikuActionState, HikuFact } from '../../../lib/hiku/types';
 
-/** NEW: a confirm or decline request that did not go through. */
-export const CARD_REQUEST_FAILED = 'That did not go through. Try again.';
+type ShownState = HikuActionState | 'closed';
 
 export interface ConfirmCardProps {
-  card: Card;
+  card: ConfirmCardData;
+  /** What the page knows of this card's action (the chat read's pending card, decisions made here). */
   action: HikuActionInfo | null;
-  onConfirm: (digestOptIn: boolean | undefined) => Promise<ActionOutcome>;
+  onConfirm: () => Promise<ActionOutcome>;
   onDecline: () => Promise<ActionOutcome>;
-  /** The countdown reached zero while pending. */
+  /** The countdown reached zero while pending: the page reads the chat once. */
   onExpired: () => void;
   focusOnMount?: boolean;
   /** Injected clock for tests. */
   now?: () => number;
 }
-
-type ShownState = HikuActionState | 'closed';
 
 function stateLine(state: ShownState, action: HikuActionInfo | null): string | null {
   switch (state) {
@@ -56,12 +58,6 @@ function stateLine(state: ShownState, action: HikuActionInfo | null): string | n
   }
 }
 
-/** Only well-formed {label, value} string pairs from the preview are shown. */
-function validFacts(raw: unknown): HikuFact[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((f): f is HikuFact => Boolean(f) && typeof f.label === 'string' && typeof f.value === 'string');
-}
-
 function Facts({ facts }: { facts: HikuFact[] }) {
   if (facts.length === 0) return null;
   return (
@@ -78,36 +74,36 @@ function Facts({ facts }: { facts: HikuFact[] }) {
 
 export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, focusOnMount = false, now = Date.now }: ConfirmCardProps) {
   const headingId = useId();
-  const digestId = useId();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const [busy, setBusy] = useState<'confirm' | 'decline' | null>(null);
-  const [requestFailed, setRequestFailed] = useState(false);
-  const [localState, setLocalState] = useState<ShownState | null>(null);
-  const [digest, setDigest] = useState(false);
+  const [problem, setProblem] = useState<{ text: string; tone: 'danger' | 'warning' } | null>(null);
   const expiresMs = Date.parse(action?.expires_at ?? card.expires_at);
   const [left, setLeft] = useState(() => expiresMs - now());
 
-  // No known action: the chat's read named another card (or none) as pending, so this one is not waiting.
-  const state: ShownState = action
-    ? action.state !== 'pending'
-      ? action.state
-      : (localState ?? 'pending')
-    : (localState ?? (expiresMs <= now() ? 'expired' : 'closed'));
+  // The server's word: the page's knowledge of the action, else the card's own state; neither means the
+  // chat no longer names this card as pending.
+  const state: ShownState = action?.state ?? card.state ?? 'closed';
   const pending = state === 'pending';
-  const expiredFired = useRef(false);
+  const expiredAsked = useRef(false);
+  const wasPending = useRef(pending);
 
   useEffect(() => {
     if (focusOnMount) headingRef.current?.focus();
   }, [focusOnMount]);
+
+  // Leaving pending (a decision, an expiry, a re-read): focus the heading so the new state is found.
+  useEffect(() => {
+    if (wasPending.current && !pending) headingRef.current?.focus();
+    wasPending.current = pending;
+  }, [pending]);
 
   useEffect(() => {
     if (!pending) return undefined;
     const tick = () => {
       const remaining = expiresMs - now();
       setLeft(remaining);
-      if (remaining <= 0 && !expiredFired.current) {
-        expiredFired.current = true;
-        setLocalState('expired');
+      if (remaining <= 0 && !expiredAsked.current) {
+        expiredAsked.current = true;
         onExpired();
       }
     };
@@ -119,25 +115,16 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
   const run = async (which: 'confirm' | 'decline') => {
     if (busy || !pending) return;
     setBusy(which);
-    setRequestFailed(false);
-    const outcome = which === 'confirm' ? await onConfirm(card.preview.kind === 'go_live' ? digest : undefined) : await onDecline();
+    setProblem(null);
+    const outcome = which === 'confirm' ? await onConfirm() : await onDecline();
     setBusy(null);
-    if (outcome.error === 'expired') setLocalState('expired');
-    else if (outcome.error === 'failed') setRequestFailed(true);
+    if (outcome.ok) return;
+    if (outcome.error === 'unreachable') setProblem({ text: HIKU_COPY.cardUnreachable, tone: 'warning' });
+    else if (outcome.error === 'audit_unavailable') setProblem({ text: outcome.message ?? HIKU_COPY.cardRequestFailed, tone: 'warning' });
+    else if (outcome.error === 'failed') setProblem({ text: HIKU_COPY.cardRequestFailed, tone: 'danger' });
   };
 
-  const preview = card.preview ?? {};
-  const isTestCall = preview.kind === 'test_call' && typeof preview.job === 'string' && typeof preview.stage === 'string';
-  const textOr = (value: unknown, fallback: string) => (typeof value === 'string' && value.trim() ? value : fallback);
-  const title = isTestCall
-    ? HIKU_COPY.testCallTitle
-    : preview.kind === 'go_live'
-      ? textOr(preview.title, HIKU_COPY.goLiveTitle)
-      : textOr((preview as { title?: unknown }).title, card.label);
-  const facts = validFacts((preview as { facts?: unknown }).facts);
-  const lines = Array.isArray((preview as { lines?: unknown }).lines)
-    ? ((preview as { lines: unknown[] }).lines.filter((l) => typeof l === 'string') as string[])
-    : [];
+  const { title, facts, lines } = card.preview;
   const line = stateLine(state, action);
 
   return (
@@ -149,70 +136,39 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
     >
       <header className={cx('border-b px-4 py-3', pending ? 'border-info/30 bg-info/[0.08]' : 'border-line bg-surface-secondary')}>
         <h3 id={headingId} ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink">
-          {title}
+          {title ?? card.label}
         </h3>
-        {pending && !isTestCall && <p className="text-label text-ink-secondary">{HIKU_COPY.needsConfirmation}</p>}
+        {pending && <p className="text-label text-ink-secondary">{HIKU_COPY.needsConfirmation}</p>}
       </header>
 
       <div className="space-y-2 px-4 py-3 text-sm text-ink">
-        {isTestCall ? (
-          <>
-            <p>
-              This turns the mapping for {preview.job} on for up to 10 minutes so Christy can call you. Right now you are the only
-              person in the {preview.stage} stage. I&apos;ll switch the mapping back off as soon as your call starts, or after 10
-              minutes if it doesn&apos;t.
-            </p>
-            <p>
-              What could still go wrong: if someone moves another candidate into {preview.stage} in the next few minutes, they could
-              be called by this agent before you have approved it. I check every 5 seconds and switch the mapping off the moment I
-              see anyone else, but a call that starts in between would go ahead.
-            </p>
-            <Facts facts={facts} />
-          </>
-        ) : (
-          <>
-            <Facts facts={facts} />
-            {lines.map((text, i) => (
-              <p key={i}>{text}</p>
-            ))}
-          </>
-        )}
+        <Facts facts={facts} />
+        {lines.map((text, i) => (
+          <p key={i}>{text}</p>
+        ))}
+        {facts.length === 0 && lines.length === 0 && <p className="text-ink-secondary">{HIKU_COPY.cardNoDetails}</p>}
       </div>
 
       <footer className="space-y-2 border-t border-line bg-surface-secondary px-4 py-3">
-        {pending ? (
-          <>
-            {preview.kind === 'go_live' && (
-              <div className="flex items-start gap-2 text-label text-ink">
-                <input
-                  id={digestId}
-                  type="checkbox"
-                  checked={digest}
-                  onChange={(e) => setDigest(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 shrink-0 accent-[rgb(var(--ink-rgb))] focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-                />
-                <label htmlFor={digestId}>{HIKU_COPY.digestOptIn}</label>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="primary" size="sm" loading={busy === 'confirm'} disabled={busy !== null} onClick={() => void run('confirm')}>
-                {card.label}
-              </Button>
-              <Button variant="secondary" size="sm" loading={busy === 'decline'} disabled={busy !== null} onClick={() => void run('decline')}>
-                {HIKU_COPY.notYet}
-              </Button>
-              <span className="ml-auto text-label tabular-nums text-ink-secondary">{HIKU_COPY.expiresIn(mmss(left))}</span>
-            </div>
-            {requestFailed && (
-              <InlineNotice tone="danger" role="alert">
-                {CARD_REQUEST_FAILED}
-              </InlineNotice>
-            )}
-          </>
-        ) : (
-          <p className="text-label text-ink-secondary" data-hiku-card-state={state}>
-            {line}
-          </p>
+        {pending && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" size="sm" loading={busy === 'confirm'} disabled={busy !== null} onClick={() => void run('confirm')}>
+              {card.label}
+            </Button>
+            <Button variant="secondary" size="sm" loading={busy === 'decline'} disabled={busy !== null} onClick={() => void run('decline')}>
+              {HIKU_COPY.notYet}
+            </Button>
+            <span className="ml-auto text-label tabular-nums text-ink-secondary">{HIKU_COPY.expiresIn(mmss(left))}</span>
+          </div>
+        )}
+        {/* Mounted while pending too (empty), so the new state is announced when it arrives. */}
+        <p role="status" className={pending ? 'sr-only' : 'text-label text-ink-secondary'} data-hiku-card-state={state}>
+          {pending ? '' : line}
+        </p>
+        {problem && (
+          <InlineNotice tone={problem.tone} role="alert">
+            {problem.text}
+          </InlineNotice>
         )}
       </footer>
     </section>

@@ -7,6 +7,7 @@
  * `fromDetailResponse`: the running turn's status sits beside the turn, and the confirmation cards' states
  * are a list (`actions`), filled from the read's `pending_action` and from what happens on this page.
  */
+import { parseConfirmCard } from './cards';
 import type {
   HikuActionInfo,
   HikuConversationDetailResponse,
@@ -58,26 +59,43 @@ function sortMessages(messages: HikuCachedMessage[]): HikuCachedMessage[] {
   return [...stored, ...local];
 }
 
-/** Insert or replace a stored message (by id or seq). */
+/**
+ * Insert or replace a stored message (by id or seq). The client id of the copy it replaces is kept, so the
+ * page's React key for our own message never changes (the log does not announce it twice).
+ */
 export function upsertMessage(messages: HikuCachedMessage[], message: HikuMessage): HikuCachedMessage[] {
+  const replaced = messages.find((m) => !m.local && (m.seq === message.seq || m.id === message.id));
   const rest = messages.filter((m) => m.local || (m.seq !== message.seq && m.id !== message.id));
-  return sortMessages([...rest, message]);
+  const keep = replaced?.client_message_id && !message.client_message_id ? { ...message, client_message_id: replaced.client_message_id } : message;
+  return sortMessages([...rest, keep]);
+}
+
+/** The React key of a message: our client id for the life of the list, else the server id. */
+export function messageKey(message: HikuCachedMessage): string {
+  return message.client_message_id ?? message.id;
 }
 
 function upsertAction(actions: HikuActionInfo[], action: HikuActionInfo): HikuActionInfo[] {
   return [...actions.filter((a) => a.id !== action.id), action];
 }
 
-/** The API's chat read in the page's shape, keeping our unsent messages and the decisions made here. */
+/**
+ * The API's chat read in the page's shape, keeping our unsent messages, our client ids (stable keys) and
+ * the decisions made here. The read's pending card is authoritative: a held "pending" for another card
+ * is dropped.
+ */
 export function fromDetailResponse(fresh: HikuConversationDetailResponse, held?: HikuCachedDetail): HikuCachedDetail {
-  const locals = (held?.messages ?? []).filter((m) => m.local);
-  const pending = fresh.pending_action;
+  const heldMessages = held?.messages ?? [];
+  const locals = heldMessages.filter((m) => m.local);
+  const ids = new Map(heldMessages.filter((m) => !m.local && m.client_message_id).map((m) => [m.id, m.client_message_id]));
+  const messages = fresh.messages.map((m) => (ids.has(m.id) && !m.client_message_id ? { ...m, client_message_id: ids.get(m.id) } : m));
+  const pending = fresh.pending_action ? parseConfirmCard(fresh.pending_action) : null;
   const kept = (held?.actions ?? []).filter((a) => a.state !== 'pending' && a.id !== pending?.id);
-  const actions = pending ? [...kept, { id: pending.id, state: 'pending' as const, expires_at: pending.expires_at }] : kept;
+  const actions = pending ? [...kept, { id: pending.id, state: pending.state ?? ('pending' as const), expires_at: pending.expires_at }] : kept;
   const { status, ...turn } = fresh.turn ?? { status: null };
   return {
     conversation: fresh.conversation,
-    messages: sortMessages([...fresh.messages, ...locals]),
+    messages: sortMessages([...messages, ...locals]),
     has_more: fresh.has_more,
     last_seq: fresh.last_seq,
     turn: fresh.turn ? (turn as HikuTurnInfo) : null,
@@ -108,10 +126,11 @@ export function applyEvents(detail: HikuCachedDetail, events: HikuWireEvent[], r
     switch (event.type) {
       case 'message': {
         next = { ...next, messages: upsertMessage(next.messages, event.message) };
-        const card = event.message.card;
-        if (card?.type === 'confirm' && typeof card.pending_action_id === 'string') {
-          pendingCard = true;
-          next = { ...next, actions: upsertAction(next.actions, { id: card.pending_action_id, state: 'pending', expires_at: card.expires_at }) };
+        const card = event.message.kind === 'card' ? parseConfirmCard(event.message.card) : null;
+        if (card) {
+          const state = card.state ?? 'pending';
+          if (state === 'pending') pendingCard = true;
+          next = { ...next, actions: upsertAction(next.actions, { id: card.id, state, expires_at: card.expires_at }) };
         }
         break;
       }
@@ -119,6 +138,8 @@ export function applyEvents(detail: HikuCachedDetail, events: HikuWireEvent[], r
         next = { ...next, status: event.status };
         break;
       case 'turn_end':
+        // An older turn's end never overwrites a newer turn that is still queued or running.
+        if (next.turn && next.turn.id !== event.turn_id && ACTIVE.has(next.turn.state)) break;
         next = { ...next, status: null, turn: { ...(next.turn && next.turn.id === event.turn_id ? next.turn : {}), id: event.turn_id, state: event.state } };
         ended = true;
         break;
@@ -127,7 +148,12 @@ export function applyEvents(detail: HikuCachedDetail, events: HikuWireEvent[], r
     }
   }
   if (response?.turn && !ended) {
-    next = { ...next, turn: response.turn, status: ACTIVE.has(response.turn.state) ? next.status : null };
+    const older = next.turn && next.turn.id !== response.turn.id && ACTIVE.has(next.turn.state) && !ACTIVE.has(response.turn.state);
+    if (!older) next = { ...next, turn: response.turn, status: ACTIVE.has(response.turn.state) ? next.status : null };
+  }
+  // The poll stops on a pending card: the turn waits for the user, so no "Thinking…" and no Stop.
+  if (pendingCard && !ended && turnActive(next)) {
+    next = { ...next, status: null, turn: next.turn ? { ...next.turn, state: 'awaiting_confirmation' } : next.turn };
   }
   if (typeof response?.last_seq === 'number' && response.last_seq > next.last_seq) next = { ...next, last_seq: response.last_seq };
   return { detail: next, ended, pendingCard };

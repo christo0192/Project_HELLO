@@ -9,6 +9,7 @@ import { cx } from '../design/cx';
 import { Skeleton } from '../design';
 import { HIKU_COPY } from '../../lib/hiku/copy';
 import { groupConversations } from '../../lib/hiku/format';
+import { cleanLine } from '../../lib/hiku/text';
 import type { HikuConversationKind, HikuConversationSummary } from '../../lib/hiku/types';
 
 const KIND_LINE: Partial<Record<HikuConversationKind, string>> = {
@@ -38,7 +39,7 @@ export function ChatList({ conversations, loading, error, onRetry, activeId, onN
   const searchId = useId();
   const groups = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
-    const list = (conversations ?? []).filter((c) => c.status !== 'archived' && (!q || c.title.toLocaleLowerCase().includes(q)));
+    const list = (conversations ?? []).filter((c) => c.status !== 'archived' && (!q || cleanLine(c.title).toLocaleLowerCase().includes(q)));
     return groupConversations(list, nowMs ?? Date.now());
   }, [conversations, query, nowMs]);
 
@@ -102,7 +103,7 @@ export function ChatList({ conversations, loading, error, onRetry, activeId, onN
                           current ? 'border-line-strong bg-surface' : 'border-transparent hover:bg-ink/[0.05]',
                         )}
                       >
-                        <span className={cx('block truncate text-sm text-ink', current && 'font-semibold')}>{c.title}</span>
+                        <span className={cx('block truncate text-sm text-ink', current && 'font-semibold')}>{cleanLine(c.title)}</span>
                         {line && <span className={cx('block truncate text-label text-ink-secondary', current && 'font-medium')}>{line}</span>}
                       </Link>
                     </li>

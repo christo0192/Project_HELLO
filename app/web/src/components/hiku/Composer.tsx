@@ -111,7 +111,8 @@ export function Composer({
         </p>
       )}
       {disabledReason && (
-        <p id={reasonId} className="mb-1.5 text-label text-ink-secondary">
+        // The page shows the reason once, above; here it only describes the box to a screen reader.
+        <p id={reasonId} className="sr-only">
           {disabledReason}
         </p>
       )}

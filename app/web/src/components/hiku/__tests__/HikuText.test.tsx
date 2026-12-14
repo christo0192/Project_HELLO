@@ -7,7 +7,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { HikuText, cleanHikuText, parseBlocks } from '../HikuText';
 
 vi.mock('../CandidateChip', () => ({
-  CandidateChip: ({ candidateId }: { candidateId: string }) => <span data-candidate-chip="">{`chip:${candidateId}`}</span>,
+  CandidateChip: ({ candidateId, lookup = true }: { candidateId: string; lookup?: boolean }) => (
+    <span data-candidate-chip="" data-lookup={lookup ? 'yes' : 'no'}>{`chip:${candidateId}`}</span>
+  ),
 }));
 
 const HOSTILE: Array<[string, string]> = [
@@ -49,13 +51,23 @@ describe('HikuText: hostile strings', () => {
     expect(container.textContent).toBe('[bold](https://evil.example)');
   });
 
-  it('removes bidi overrides and zero-width characters, keeps everything else', () => {
-    const rlo = 'Open ‮txt.exe‬ now';
-    const zw = 'pay​pal‍ ⁦iso⁩ ﻿bom ‏mark';
-    const { container } = render(<HikuText text={`${rlo}\n\n${zw}`} />);
-    expect(container.textContent).toBe('Open txt.exe nowpaypal iso bom mark');
-    expect(container.textContent).not.toMatch(/[​-‏‪-‮⁦-⁩﻿]/);
-    expect(cleanHikuText('a‮b')).toBe('ab');
+  it('removes every invisible or drawing-changing character, keeps everything else', () => {
+    const c = (...codes: number[]) => String.fromCodePoint(...codes);
+    // Bidi controls and marks, zero-width characters, word joiner, BOM, soft hyphen, combining grapheme
+    // joiner, Mongolian vowel separator, Hangul fillers, variation selectors, tag characters.
+    const hidden = [0x202e, 0x202c, 0x2066, 0x2069, 0x200f, 0x200b, 0x200d, 0x2060, 0xfeff, 0x00ad, 0x034f, 0x180e, 0x115f, 0x1160, 0x3164, 0xffa0, 0xfe0f, 0xfe00, 0xe0041, 0xe007f];
+    const input = `Open ${c(0x202e)}txt.exe${c(0x202c)} now\n\n${hidden.map((h) => `a${c(h)}`).join('')}b`;
+    const { container } = render(<HikuText text={input} />);
+    expect(container.textContent).toBe(`Open txt.exe now${'a'.repeat(hidden.length)}b`);
+    for (const h of hidden) expect(container.textContent).not.toContain(c(h));
+    expect(cleanHikuText(`a${c(0x202e)}b`)).toBe('ab');
+  });
+
+  it('looks up at most ten distinct candidates per message; the rest are the neutral word', () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `0f8fad5b-d9cb-469f-a165-${String(i).padStart(12, '0')}`);
+    const { container } = render(<HikuText text={[...ids, ids[0]].map((id) => `cand:${id}`).join(' ')} />);
+    const chips = [...container.querySelectorAll('[data-candidate-chip]')].map((el) => el.getAttribute('data-lookup'));
+    expect(chips).toEqual([...Array(10).fill('yes'), 'no', 'no', 'yes']);
   });
 
   it('never uses dangerouslySetInnerHTML: a tag stays a text node', () => {

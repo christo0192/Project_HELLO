@@ -194,6 +194,28 @@ describe('HikuPoller', () => {
     expect(h.poller.running).toBe(false);
   });
 
+  it('a 429 waits its Retry-After (else 5 s) and is not a failure', async () => {
+    const onError = vi.fn();
+    const h = harness({ onError });
+    h.poller.start();
+    await flush();
+    const limited = new ApiError('slow down', 429);
+    limited.retryAfterMs = 7_000;
+    h.calls[0].reject(limited);
+    await flush();
+    await vi.advanceTimersByTimeAsync(6_999);
+    expect(h.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.calls).toHaveLength(2);
+    h.calls[1].reject(new ApiError('slow down', 429));
+    await flush();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.calls).toHaveLength(3);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('stops at once on a 4xx error (not 429)', async () => {
     const onError = vi.fn();
     const h = harness({ onError });

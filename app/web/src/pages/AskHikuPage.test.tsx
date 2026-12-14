@@ -32,6 +32,7 @@ const api = vi.hoisted(() => ({
   hikuProgress: vi.fn(),
   hikuHealth: vi.fn(),
   hikuConfirmAction: vi.fn(),
+  hikuArchiveConversation: vi.fn(),
   hikuDeclineAction: vi.fn(),
   hikuReportCsv: vi.fn(),
   getCandidate: vi.fn(),
@@ -139,6 +140,26 @@ describe('AskHikuPage: home (F1)', () => {
   });
 });
 
+describe('AskHikuPage: making a chat fails', () => {
+  it('too many chats: the server words; anything else: the plain sentence', async () => {
+    api.hikuCreateConversation
+      .mockRejectedValueOnce(new ApiError('You have a lot of open chats. Archive or reuse one before starting another.', 409, 'too_many_conversations'))
+      .mockRejectedValueOnce(new ApiError('500 Internal Server Error', 500));
+    renderPage('/ask-hiku');
+    await userEvent.type(screen.getByRole('textbox'), 'One more{Enter}');
+    expect(await screen.findByText('You have a lot of open chats. Archive or reuse one before starting another.')).toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox'), '{Enter}');
+    expect(await screen.findByText(HIKU_COPY.createFailed)).toBeInTheDocument();
+  });
+
+  it('odd characters: the plain invalid-request sentence', async () => {
+    api.hikuCreateConversation.mockRejectedValueOnce(new ApiError('400 Bad Request', 400, 'invalid_request'));
+    renderPage('/ask-hiku');
+    await userEvent.type(screen.getByRole('textbox'), 'x{Enter}');
+    expect(await screen.findByText(HIKU_COPY.invalidRequest)).toBeInTheDocument();
+  });
+});
+
 describe('AskHikuPage: a chat (F2, F3)', () => {
   it('idle chat: three reads plus health, named messages in a polite log, progress, and no polling', async () => {
     const { container } = renderPage(`/ask-hiku/${CID}`);
@@ -202,31 +223,122 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     expect(api.hikuEvents).toHaveBeenCalledTimes(2);
   }, 15_000);
 
-  it('a pending card: the note under the composer; confirming sends the preview hash', async () => {
-    api.hikuGetConversation.mockResolvedValue(
-      detail({
-        messages: [
-          message(1, {
-            kind: 'card',
-            body: null,
-            card: {
-              type: 'confirm', pending_action_id: 'a1', tool_call_id: 'c1', tool: 'ashby.enable_mapping', label: 'Go live',
-              preview: { kind: 'go_live', facts: [{ label: 'Ashby job', value: 'Senior Backend Engineer' }] },
-              preview_hash: 'ph-1', expires_at: new Date(Date.now() + 600_000).toISOString(),
-            },
-          }),
-        ],
-        turn: { id: 't1', state: 'awaiting_confirmation', status: null },
-        pending_action: { id: 'a1', tool: 'ashby.enable_mapping', expires_at: new Date(Date.now() + 600_000).toISOString() },
-      }),
-    );
-    api.hikuConfirmAction.mockResolvedValue({ action: { id: 'a1', state: 'executed', expires_at: T0 }, turn: null });
+  const pendingCard = (over: Record<string, unknown> = {}) => ({
+    id: 'a1', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending' as const,
+    preview: { title: 'Ready to go live', facts: [{ label: 'Ashby job', value: 'Senior Backend Engineer' }] },
+    preview_hash: 'ph-1', expires_at: new Date(Date.now() + 600_000).toISOString(), ...over,
+  });
+  const withCard = () =>
+    detail({
+      messages: [message(1, { kind: 'card', body: null, card: pendingCard() })],
+      turn: { id: 't1', state: 'awaiting_confirmation', status: null },
+      pending_action: pendingCard(),
+      last_seq: 1,
+    });
+
+  it('a pending card: the note under the composer, no status line; confirm sends only the preview hash and the confirmation turn reports', async () => {
+    api.hikuGetConversation.mockResolvedValue(withCard());
+    api.hikuConfirmAction.mockResolvedValue({
+      data: { action_id: 'a1', status: 'executed', code: null, verification: null, new_action_id: null, confirmation_turn_id: 't-confirm' },
+    });
+    api.hikuEvents.mockResolvedValueOnce({
+      events: [
+        { type: 'message', message: message(2, { body: 'It is live now.', turn_id: 't-confirm' }) },
+        { type: 'turn_end', turn_id: 't-confirm', state: 'done' },
+      ],
+    });
     renderPage(`/ask-hiku/${CID}`);
     expect(await screen.findByText(HIKU_COPY.pendingCardNote)).toBeInTheDocument();
+    expect(screen.queryByText(HIKU_COPY.thinking)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Go live' }));
-    expect(api.hikuConfirmAction).toHaveBeenCalledWith('a1', { preview_hash: 'ph-1', digest_opt_in: false });
+    expect(api.hikuConfirmAction).toHaveBeenCalledWith('a1', { preview_hash: 'ph-1' });
     expect(await screen.findByText(HIKU_COPY.cardExecuted)).toBeInTheDocument();
+    expect(await screen.findByText('It is live now.')).toBeInTheDocument();
+    expect(api.hikuEvents.mock.calls[0][1]).toBe(1);
     expect(screen.queryByText(HIKU_COPY.pendingCardNote)).toBeNull();
+  });
+
+  it('superseded with no confirmation turn: the chat is read once and the fresh card appears', async () => {
+    api.hikuGetConversation.mockResolvedValueOnce(withCard()).mockResolvedValueOnce(
+      detail({
+        messages: [
+          message(1, { kind: 'card', body: null, card: pendingCard({ state: 'superseded' }) }),
+          message(2, { kind: 'card', body: null, card: pendingCard({ id: 'a2', preview_hash: 'ph-2', preview: { title: 'Ready to go live (again)', facts: [] } }) }),
+        ],
+        turn: { id: 't1', state: 'awaiting_confirmation', status: null },
+        pending_action: pendingCard({ id: 'a2', preview_hash: 'ph-2' }),
+        last_seq: 2,
+      }),
+    );
+    api.hikuConfirmAction.mockResolvedValue({
+      data: { action_id: 'a1', status: 'superseded', code: null, verification: null, new_action_id: 'a2', confirmation_turn_id: null },
+    });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    expect(await screen.findByText(HIKU_COPY.cardSuperseded)).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Ready to go live (again)' })).toBeInTheDocument();
+    expect(api.hikuGetConversation).toHaveBeenCalledTimes(2);
+  });
+
+  it('a send that is refused leaves the pending card as it was (buttons and all)', async () => {
+    api.hikuGetConversation.mockResolvedValue(withCard());
+    api.hikuSendMessage.mockRejectedValue(new ApiError('409 Conflict', 409, 'busy_conversation'));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('button', { name: 'Go live' });
+    await userEvent.type(screen.getByRole('textbox'), 'Wait{Enter}');
+    expect(await screen.findByText(/Not sent\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Go live' })).toBeInTheDocument();
+    expect(screen.queryByText(HIKU_COPY.cardDeclinedByMessage)).toBeNull();
+  });
+
+  it('a send that is taken puts the card aside (and a later read agrees)', async () => {
+    api.hikuGetConversation.mockResolvedValueOnce(withCard()).mockResolvedValue(
+      detail({
+        messages: [message(1, { kind: 'card', body: null, card: pendingCard({ state: 'declined' }) })],
+        turn: { id: 't5', state: 'done', status: null },
+        pending_action: null,
+        last_seq: 5,
+      }),
+    );
+    api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't5', message: { id: 'm5', seq: 5 } });
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('button', { name: 'Go live' });
+    await userEvent.type(screen.getByRole('textbox'), 'Change the opener first{Enter}');
+    expect(await screen.findByText(HIKU_COPY.cardDeclinedByMessage)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Go live' })).toBeNull();
+  });
+
+  it('no answer to a confirm: says so and reads the chat once to show the truth', async () => {
+    api.hikuGetConversation.mockResolvedValue(withCard());
+    api.hikuConfirmAction.mockRejectedValue(new ApiError('Could not reach the server.', 0));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    expect(await screen.findByText(HIKU_COPY.cardUnreachable)).toBeInTheDocument();
+    await waitFor(() => expect(api.hikuGetConversation).toHaveBeenCalledTimes(2));
+  });
+
+  it('archive: the header menu, the plain confirm step, and the chat leaves the list', async () => {
+    api.hikuArchiveConversation.mockResolvedValue({ conversation: summary({ status: 'archived' }) });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: /^More actions for Senior Backend Engineer screening/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Archive chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Archive this chat?' });
+    expect(within(dialog).getByText(HIKU_COPY.archiveBody)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Archive chat' }));
+    expect(api.hikuArchiveConversation).toHaveBeenCalledWith(CID);
+    expect(await screen.findByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Senior Backend Engineer screening/ })).toBeNull();
+  });
+
+  it('archive refused while a turn runs: the server words in the dialog', async () => {
+    api.hikuArchiveConversation.mockRejectedValue(new ApiError("I'm still working on your last message in this chat. Give me a moment.", 409, 'busy_conversation'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: /^More actions for/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Archive chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Archive this chat?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Archive chat' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent("I'm still working on your last message in this chat.");
   });
 
   it('an error reply shows the server sentence with Retry, which sends the last message again', async () => {
@@ -261,7 +373,8 @@ describe('AskHikuPage: limits and switches (design 3.3, 3.6, 8.3)', () => {
       const box = await screen.findByRole('textbox');
       await waitFor(() => expect(box).toBeDisabled());
       expect(box).toHaveAccessibleDescription(text);
-      expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+      // Once on screen; the box keeps it only as hidden description text.
+      expect(screen.getAllByText(text).filter((el) => !el.closest('.sr-only'))).toHaveLength(1);
     });
   }
 

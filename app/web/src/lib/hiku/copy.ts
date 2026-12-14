@@ -40,11 +40,6 @@ export const HIKU_COPY = Object.freeze({
   // Confirmation card (design 4, F3)
   notYet: 'Not yet',
   needsConfirmation: 'Needs your confirmation',
-  goLiveTitle: 'Ready to go live',
-  // design 7: the go-live card's last line, used as the digest opt-in checkbox label (unchecked, R2)
-  digestOptIn: "From tomorrow, when you open this chat I'll post yesterday's calls, connect rate and verdict split here.",
-  // design 2.3 test-call card (exact)
-  testCallTitle: 'Test call: needs your confirmation',
   // Test-call result card (F3)
   readTranscript: 'Read the transcript',
   callMeAgain: 'Call me again',
@@ -99,7 +94,26 @@ export const HIKU_COPY = Object.freeze({
   cardDeclinedByMessage: 'Put aside when you sent a new message. Nothing was done.',
   cardExpired: 'This card expired. Nothing was done.',
   cardSuperseded: 'Something changed since this card was made, so nothing was done. Hiku will show a fresh card.',
-  cardFailed: 'It did not go through. Open the action log to see what happened.',
+  cardFailed: "It did not go through. The list under 'What Hiku has done' shows what happened.",
+  /** NEW: a confirm or decline that got no answer; one read of the chat follows. */
+  cardUnreachable: "I couldn't reach the server, so I don't know if that went through. Checking…",
+  /** NEW: a confirm or decline that failed for another reason (pressing again is safe: single use). */
+  cardRequestFailed: 'That did not go through. Try again.',
+  /** NEW: a card whose preview has nothing to show. */
+  cardNoDetails: 'Check the details in the progress panel',
+  /** NEW: the CSV download failed. */
+  downloadFailed: 'The download did not start. Try again.',
+  /** NEW: making a new chat failed. */
+  createFailed: 'The chat could not be created. Try again.',
+  /** NEW: 400 invalid_request on a message or a new chat. */
+  invalidRequest: "That text has characters I can't send. Remove them and try again.",
+  /** NEW: the archive action and its confirm step. */
+  moreActions: 'More actions',
+  archiveChat: 'Archive chat',
+  archiveTitle: 'Archive this chat?',
+  archiveBody: 'It leaves your chat list. Nothing Hiku set up is changed.',
+  cancel: 'Cancel',
+  archiveFailed: 'The chat was not archived. Try again.',
   /** NEW: a card the chat no longer names as pending (its outcome is in the messages after it). */
   cardClosed: 'No longer waiting for your answer.',
   /** NEW: a refused send in an archived chat (the API's own message is preferred when it sends one). */
@@ -166,6 +180,8 @@ export function refusalText(code: HikuRefusalCode | string | null | undefined): 
       return HIKU_COPY.usageLimit;
     case 'conversation_archived':
       return HIKU_COPY.conversationArchived;
+    case 'invalid_request':
+      return HIKU_COPY.invalidRequest;
     case 'login_expired':
       return HIKU_COPY.loginExpired;
     case 'model_unavailable':

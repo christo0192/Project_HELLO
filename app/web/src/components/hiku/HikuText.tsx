@@ -11,24 +11,32 @@
  * and code fences are shown verbatim and are never clickable. No `dangerouslySetInnerHTML`, no markdown
  * library, no HTML pass-through: React escapes every text node.
  *
- * Bidirectional-override and zero-width characters are removed before parsing, so model text cannot
- * reorder what the reader sees (a right-to-left override turning "txt.exe" into "exe.txt") or hide
+ * Invisible and drawing-changing characters are removed before parsing (lib/hiku/text.ts), so model text
+ * cannot reorder what the reader sees (a right-to-left override turning "txt.exe" into "exe.txt") or hide
  * characters between the visible ones.
+ *
+ * Candidate chips read the candidate's name for the first MAX_CHIP_LOOKUPS distinct candidates of one
+ * message only; the rest show the neutral word and read nothing.
  */
 import { Fragment, type ReactNode } from 'react';
+import { cleanText } from '../../lib/hiku/text';
 import { CandidateChip } from './CandidateChip';
 
-/** Bidi embeddings/overrides/isolates and marks, zero-width spaces/joiners, word joiner, BOM. */
-// eslint-disable-next-line no-misleading-character-class
-const INVISIBLE = /[​-‏‪-‮⁠-⁤⁦-⁩؜﻿]/g;
+/** At most this many distinct candidates per message have their name looked up. */
+export const MAX_CHIP_LOOKUPS = 10;
 
 const CAND_REF = /cand:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
 const ORDERED = /^(\d{1,3})\. (.*)$/;
 const BULLET = /^- (.*)$/;
+/**
+ * `**bold**` inside one line: the content starts and ends with a character that is neither a space nor
+ * `*`, and holds no `*` (no lookbehind, so every browser the app supports reads it).
+ */
+const BOLD = /\*\*([^*\s](?:[^*\n]*[^*\s])?)\*\*/g;
 
-/** The text HikuText shows for `input`: the input without the invisible characters above. */
+/** The text HikuText shows for `input` (lib/hiku/text.ts `cleanText`). */
 export function cleanHikuText(input: string): string {
-  return input.replace(/\r\n?/g, '\n').replace(INVISIBLE, '');
+  return cleanText(input);
 }
 
 type Block =
@@ -75,36 +83,40 @@ export function parseBlocks(text: string): Block[] {
   return blocks;
 }
 
+/** The candidates of one message whose name is looked up (the first MAX_CHIP_LOOKUPS distinct). */
+type ChipBudget = Set<string>;
+
 /** Candidate references inside a run of plain text. */
-function withChips(text: string, keyBase: string): ReactNode[] {
+function withChips(text: string, keyBase: string, budget: ChipBudget): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   for (const match of text.matchAll(CAND_REF)) {
     const at = match.index ?? 0;
     if (at > last) out.push(text.slice(last, at));
-    out.push(<CandidateChip key={`${keyBase}-c${at}`} candidateId={match[1].toLowerCase()} />);
+    const id = match[1].toLowerCase();
+    if (!budget.has(id) && budget.size < MAX_CHIP_LOOKUPS) budget.add(id);
+    out.push(<CandidateChip key={`${keyBase}-c${at}`} candidateId={id} lookup={budget.has(id)} />);
     last = at + match[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
 
-/** `**bold**` (non-empty, not nested, no space just inside the markers) inside one line; anything else stays literal. */
-function inline(text: string, keyBase: string): ReactNode[] {
+/** Bold runs inside one line; anything else stays literal. */
+function inline(text: string, keyBase: string, budget: ChipBudget): ReactNode[] {
   const out: ReactNode[] = [];
-  const bold = /\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*/g;
   let last = 0;
-  for (const match of text.matchAll(bold)) {
+  for (const match of text.matchAll(BOLD)) {
     const at = match.index ?? 0;
-    if (at > last) out.push(...withChips(text.slice(last, at), `${keyBase}-t${last}`));
+    if (at > last) out.push(...withChips(text.slice(last, at), `${keyBase}-t${last}`, budget));
     out.push(
       <strong key={`${keyBase}-b${at}`} className="font-semibold">
-        {withChips(match[1], `${keyBase}-b${at}`)}
+        {withChips(match[1], `${keyBase}-b${at}`, budget)}
       </strong>,
     );
     last = at + match[0].length;
   }
-  if (last < text.length) out.push(...withChips(text.slice(last), `${keyBase}-t${last}`));
+  if (last < text.length) out.push(...withChips(text.slice(last), `${keyBase}-t${last}`, budget));
   return out;
 }
 
@@ -115,6 +127,7 @@ export interface HikuTextProps {
 
 export function HikuText({ text, className }: HikuTextProps) {
   const blocks = parseBlocks(cleanHikuText(text));
+  const budget: ChipBudget = new Set();
   return (
     <div className={['space-y-2 [overflow-wrap:anywhere]', className].filter(Boolean).join(' ')} data-hiku-text="">
       {blocks.map((block, b) => {
@@ -125,7 +138,7 @@ export function HikuText({ text, className }: HikuTextProps) {
               {block.lines.map((line, i) => (
                 <Fragment key={`${key}-${i}`}>
                   {i > 0 && <br />}
-                  {inline(line, `${key}-${i}`)}
+                  {inline(line, `${key}-${i}`, budget)}
                 </Fragment>
               ))}
             </p>
@@ -135,7 +148,7 @@ export function HikuText({ text, className }: HikuTextProps) {
           return (
             <ol key={key} start={block.start} className="list-decimal space-y-1 pl-5">
               {block.items.map((item, i) => (
-                <li key={`${key}-${i}`}>{inline(item, `${key}-${i}`)}</li>
+                <li key={`${key}-${i}`}>{inline(item, `${key}-${i}`, budget)}</li>
               ))}
             </ol>
           );
@@ -143,7 +156,7 @@ export function HikuText({ text, className }: HikuTextProps) {
         return (
           <ul key={key} className="list-disc space-y-1 pl-5">
             {block.items.map((item, i) => (
-              <li key={`${key}-${i}`}>{inline(item, `${key}-${i}`)}</li>
+              <li key={`${key}-${i}`}>{inline(item, `${key}-${i}`, budget)}</li>
             ))}
           </ul>
         );

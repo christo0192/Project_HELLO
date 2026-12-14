@@ -8,8 +8,10 @@
  *     held-poll cap) waits at least that long.
  *   - Never more than one poll in flight: the loop is sequential and `start()` while it runs does nothing.
  *   - `dispose()` aborts the poll in flight (unmount, or the page moved to another conversation).
- *   - A transient failure (network, 5xx, 429) is retried with backoff (2 s, 4 s, 8 s); the third failure
- *     in a row, or any 4xx other than 429, ends the loop and reports it (`onError(…, true)`).
+ *   - A 429 (the server's held-poll cap) waits as `retry_after_ms` does: its `Retry-After`, else 5 s; it is
+ *     not a failure.
+ *   - A transient failure (network, 5xx) is retried with backoff (2 s, 4 s, 8 s); the third failure in a
+ *     row, or any other 4xx, ends the loop and reports it (`onError(…, true)`).
  *   - Hidden for more than 60 s: the loop stops before its next poll; `onVisible()` makes one catch-up
  *     poll (design 8.5).
  *
@@ -21,6 +23,7 @@ import type { HikuEventsResponse } from './types';
 export const POLL_MIN_GAP_MS = 2_000;
 export const HIDDEN_STOP_MS = 60_000;
 export const ERROR_BACKOFF_MS = [2_000, 4_000, 8_000] as const;
+export const RATE_LIMIT_WAIT_MS = 5_000;
 
 export type ApplyOutcome = 'continue' | 'stop';
 
@@ -46,7 +49,7 @@ export interface PollerDeps {
 
 function retryable(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
-  return error.status === 0 || error.status === 429 || error.status >= 500;
+  return error.status === 0 || error.status >= 500;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -132,6 +135,10 @@ export class HikuPoller {
         response = await this.deps.fetchEvents(this.deps.afterSeq(), signal);
       } catch (error) {
         if (signal.aborted) return;
+        if (error instanceof ApiError && error.status === 429) {
+          delay = Math.max(error.retryAfterMs ?? RATE_LIMIT_WAIT_MS, POLL_MIN_GAP_MS);
+          continue;
+        }
         errors += 1;
         const final = !retryable(error) || errors >= ERROR_BACKOFF_MS.length;
         this.deps.onError?.(error, final);

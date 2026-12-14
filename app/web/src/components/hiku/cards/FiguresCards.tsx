@@ -89,7 +89,7 @@ export function ReportCard({ card }: { card: HikuReportCard }) {
         </div>
         {failed && (
           <InlineNotice tone="danger" role="alert">
-            {HIKU_COPY.wentWrong}
+            {HIKU_COPY.downloadFailed}
           </InlineNotice>
         )}
       </footer>

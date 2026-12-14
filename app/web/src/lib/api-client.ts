@@ -45,6 +45,8 @@ export class ApiError extends Error {
    * null when it named none. For deciding what to do, never for printing.
    */
   keys: string[] | null;
+  /** A 429's `Retry-After` in milliseconds (seconds form only), or null. Added for the Ask Hiku poll (M047). */
+  retryAfterMs: number | null = null;
   constructor(message: string, status: number, code: string | null = null, field: string | null = null, keys: string[] | null = null) {
     super(message);
     this.name = 'ApiError';
@@ -123,7 +125,10 @@ async function parseError(res: Response): Promise<never> {
   } catch {
     // ignore non-JSON error bodies
   }
-  throw new ApiError(message, res.status, code, field, keys);
+  const error = new ApiError(message, res.status, code, field, keys);
+  const retryAfter = Number(res.headers?.get?.('Retry-After') ?? NaN);
+  if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = Math.round(retryAfter * 1000);
+  throw error;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

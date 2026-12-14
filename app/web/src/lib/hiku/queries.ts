@@ -34,6 +34,7 @@ import { HIKU_COPY, refusalText } from './copy';
 import { HikuPoller } from './poller';
 import type {
   HikuActionInfo,
+  HikuActionState,
   HikuConversationListResponse,
   HikuConversationSummary,
   HikuHealthResponse,
@@ -109,14 +110,20 @@ export interface HikuEventsState {
 /** Called after a batch: true when a NEW confirmation card arrived (the page moves focus to it). */
 export type CardArrived = () => void;
 
+/** The key the poll restarts on: the active turn's id and state, or null when no turn is active. */
+export function activeTurnKey(detail: HikuCachedDetail | null | undefined): string | null {
+  return detail?.turn && turnActive(detail) ? `${detail.turn.id}:${detail.turn.state}` : null;
+}
+
 /**
  * Run the long-poll for `conversationId` while its cached turn is queued or running (design 3.8, 8.5).
- * Aborts on unmount and when the conversation changes; one poll in flight at most.
+ * Aborts on unmount and when the conversation changes; one poll in flight at most. `turnKey`
+ * (`activeTurnKey`) restarts it whenever a turn becomes active, including a new turn after another.
  */
 export function useHikuEvents(
   conversationId: string | null,
   cache: AppQueryClient,
-  { active, onCardArrived }: { active: boolean; onCardArrived?: CardArrived },
+  { turnKey, onCardArrived }: { turnKey: string | null; onCardArrived?: CardArrived },
 ): HikuEventsState {
   const prefix = useQueryPrefix();
   const [lostTouch, setLostTouch] = useState(false);
@@ -177,10 +184,10 @@ export function useHikuEvents(
     };
   }, [conversationId, cache, prefix]);
 
-  // A turn became active (a send, a confirmation): start the loop. Idempotent while it runs.
+  // A turn became active (a send, a confirmation turn): start the loop. Idempotent while it runs.
   useEffect(() => {
-    if (active) pollerRef.current?.start();
-  }, [active]);
+    if (turnKey) pollerRef.current?.start();
+  }, [turnKey]);
 
   const retry = useCallback(() => {
     setLostTouch(false);
@@ -215,9 +222,14 @@ export function sendErrorText(error: unknown): string {
   return refusalText(error.code) ?? HIKU_COPY.wentWrong;
 }
 
-/** The stored message replaces ours; a queued turn (also on a duplicate whose turn is still active) starts the poll. */
+/**
+ * The stored message replaces ours; a queued turn (also on a duplicate whose turn is still active) starts
+ * the poll. Only now, with the message taken, is a pending card put aside (design 3.8 step 1): a refused
+ * or failed send leaves the card as it was.
+ */
 export function afterSend(held: HikuCachedDetail, clientMessageId: string, answer: HikuSendMessageResponse): HikuCachedDetail {
-  const resolved = resolveOptimistic(held, clientMessageId, answer.message);
+  const taken = answer.status === 'queued' ? declinePendingLocally(held, new Date().toISOString()) : held;
+  const resolved = resolveOptimistic(taken, clientMessageId, answer.message);
   if (!answer.turn_id) return resolved;
   const same = resolved.turn?.id === answer.turn_id;
   return { ...resolved, turn: same && resolved.turn ? resolved.turn : { id: answer.turn_id, state: 'queued' } };
@@ -240,9 +252,7 @@ export function useHikuSend(conversationId: string | null, cache: AppQueryClient
       if (!conversationId) return;
       const { client } = cache;
       const key = queryKeys.hikuConversation(prefix, conversationId);
-      client.setQueryData<HikuCachedDetail>(key, (held) =>
-        held ? declinePendingLocally(addOptimistic(held, clientMessageId, text, new Date().toISOString()), new Date().toISOString()) : held,
-      );
+      client.setQueryData<HikuCachedDetail>(key, (held) => (held ? addOptimistic(held, clientMessageId, text, new Date().toISOString()) : held));
       try {
         const answer = await api.hikuSendMessage(conversationId, { client_message_id: clientMessageId, text });
         client.setQueryData<HikuCachedDetail>(key, (held) => (held ? afterSend(held, clientMessageId, answer) : held));
@@ -275,10 +285,25 @@ export function invalidateAfterAction(client: QueryClient, prefix: QueryPrefix, 
   }
 }
 
-export interface ActionOutcome {
-  action: HikuActionInfo | null;
-  /** 409: already decided (the card is read again); 410: expired; other: the request failed. */
-  error: 'replayed' | 'expired' | 'failed' | null;
+/** What a confirm or decline press came to, for the card. */
+export type ActionOutcome =
+  | { ok: true; state: HikuActionState }
+  | {
+      ok: false;
+      /**
+       * expired: 410. stale: 409 already decided or hash mismatch (the chat is read again).
+       * audit_unavailable: 503, nothing done, the card stays. unreachable: no answer (the chat is read
+       * again to show the truth). failed: anything else.
+       */
+      error: 'expired' | 'stale' | 'audit_unavailable' | 'unreachable' | 'failed';
+      message: string | null;
+    };
+
+/** What the card needs to report back. */
+export interface ActionTarget {
+  id: string;
+  tool: string;
+  expires_at: string;
 }
 
 export function useHikuAction(conversationId: string | null, cache: AppQueryClient) {
@@ -286,58 +311,67 @@ export function useHikuAction(conversationId: string | null, cache: AppQueryClie
   const key = useMemo(() => queryKeys.hikuConversation(prefix, conversationId ?? ''), [prefix, conversationId]);
 
   const writeAction = useCallback(
-    (action: HikuActionInfo, turn?: HikuTurnInfo | null) => {
+    (action: HikuActionInfo) => {
       cache.client.setQueryData<HikuCachedDetail>(key, (held) =>
         held ? { ...held, actions: [...held.actions.filter((a) => a.id !== action.id), action] } : held,
       );
-      setTurn(cache.client, key, turn);
     },
     [cache, key],
   );
 
+  const reread = useCallback(() => {
+    void cache.client.invalidateQueries({ queryKey: key, exact: true });
+  }, [cache, key]);
+
   const settle = useCallback(
-    async (call: () => Promise<{ action: HikuActionInfo; turn?: HikuTurnInfo | null }>, tool: string | null): Promise<ActionOutcome> => {
+    async (
+      target: ActionTarget,
+      call: () => Promise<{ data: { status: HikuActionState; confirmation_turn_id: string | null } }>,
+    ): Promise<ActionOutcome> => {
       try {
-        const answer = await call();
-        writeAction(answer.action, answer.turn);
-        if (tool && (answer.action.state === 'executed' || answer.action.state === 'confirmed')) {
-          invalidateAfterAction(cache.client, prefix, tool);
-        }
+        const { data } = await call();
+        writeAction({ id: target.id, state: data.status, expires_at: target.expires_at, decided_by: 'button' });
+        if (data.status === 'executed') invalidateAfterAction(cache.client, prefix, target.tool);
         if (conversationId) {
           void cache.client.invalidateQueries({ queryKey: queryKeys.hikuProgress(prefix, conversationId), exact: true });
         }
-        return { action: answer.action, error: null };
+        // The decision starts a confirmation turn: poll for it (its message, a fresh card on superseded).
+        // Without one, read the chat once so nothing stays stale.
+        if (data.confirmation_turn_id) setTurn(cache.client, key, { id: data.confirmation_turn_id, state: 'queued' });
+        else reread();
+        return { ok: true, state: data.status };
       } catch (error) {
-        if (error instanceof ApiError && error.status === 410) return { action: null, error: 'expired' };
-        if (error instanceof ApiError && error.status === 409) {
-          // Already decided elsewhere (another tab, a replay): read the chat once for the true state.
-          void cache.client.invalidateQueries({ queryKey: key, exact: true });
-          return { action: null, error: 'replayed' };
+        const apiError = error instanceof ApiError ? error : null;
+        const words = apiError && apiError.code && !/^\d{3}\b/.test(apiError.message) ? apiError.message.trim() : null;
+        if (apiError?.status === 410) {
+          writeAction({ id: target.id, state: 'expired', expires_at: target.expires_at });
+          return { ok: false, error: 'expired', message: words };
         }
-        return { action: null, error: 'failed' };
+        if (apiError?.status === 409) {
+          reread();
+          return { ok: false, error: 'stale', message: words };
+        }
+        if (apiError?.status === 503 && apiError.code === 'audit_unavailable') {
+          return { ok: false, error: 'audit_unavailable', message: words };
+        }
+        if (!apiError || apiError.status === 0) {
+          reread();
+          return { ok: false, error: 'unreachable', message: null };
+        }
+        return { ok: false, error: 'failed', message: null };
       }
     },
-    [cache, conversationId, key, prefix, writeAction],
+    [cache, conversationId, key, prefix, reread, writeAction],
   );
 
   const confirm = useCallback(
-    (actionId: string, previewHash: string, tool: string, digestOptIn?: boolean) =>
-      settle(
-        () =>
-          api.hikuConfirmAction(actionId, {
-            preview_hash: previewHash,
-            ...(digestOptIn === undefined ? {} : { digest_opt_in: digestOptIn }),
-          }),
-        tool,
-      ),
+    (target: ActionTarget, previewHash: string) => settle(target, () => api.hikuConfirmAction(target.id, { preview_hash: previewHash })),
     [settle],
   );
-  const decline = useCallback((actionId: string) => settle(() => api.hikuDeclineAction(actionId), null), [settle]);
-  /** A card reached its expiry: one read of the chat (design 3.5, 8.3). */
-  const expired = useCallback(() => {
-    void cache.client.invalidateQueries({ queryKey: key, exact: true });
-  }, [cache, key]);
-  return { confirm, decline, expired, writeAction };
+  const decline = useCallback((target: ActionTarget) => settle(target, () => api.hikuDeclineAction(target.id)), [settle]);
+  /** A card's countdown reached zero: one read of the chat (design 3.5, 8.3); the server's state decides. */
+  const expired = reread;
+  return { confirm, decline, expired };
 }
 
 /** The chat list's row for a conversation id, if the list is held. */

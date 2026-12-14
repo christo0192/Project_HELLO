@@ -145,13 +145,15 @@ import type {
 import { readIntegrityFrame, readIntegrityReviewSaved, readR1Integrity } from './lib/r1-integrity';
 import type { IntegrityDecision } from './lib/r1-integrity';
 import type {
-  HikuActionResponse,
+  HikuArchiveResponse,
   HikuCancelResponse,
   HikuConfirmInput,
   HikuConversationDetailResponse,
+  HikuConfirmResponse,
   HikuConversationListResponse,
   HikuCreateConversationInput,
   HikuCreateConversationResponse,
+  HikuDeclineResponse,
   HikuEventsResponse,
   HikuHealthResponse,
   HikuProgressResponse,
@@ -1078,14 +1080,17 @@ export const api = {
   hikuProgress: (conversationId: string, signal?: AbortSignal) =>
     request<HikuProgressResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/progress`, { signal }),
   hikuHealth: (signal?: AbortSignal) => request<HikuHealthResponse>('/api/hiku/health', { signal }),
-  /** Single use; 409 replay, 410 expired, 404 not yours (design 4). */
+  /** Archive a chat (409 `busy_conversation` while a turn is active). */
+  hikuArchiveConversation: (conversationId: string) =>
+    request<HikuArchiveResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/archive`, { method: 'POST' }),
+  /** Single use; 409 already decided or hash mismatch, 410 expired, 503 audit unavailable (design 4). */
   hikuConfirmAction: (actionId: string, body: HikuConfirmInput) =>
-    request<HikuActionResponse>(`/api/hiku/actions/${encodeURIComponent(actionId)}/confirm`, {
+    request<HikuConfirmResponse>(`/api/hiku/actions/${encodeURIComponent(actionId)}/confirm`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   hikuDeclineAction: (actionId: string) =>
-    request<HikuActionResponse>(`/api/hiku/actions/${encodeURIComponent(actionId)}/decline`, {
+    request<HikuDeclineResponse>(`/api/hiku/actions/${encodeURIComponent(actionId)}/decline`, {
       method: 'POST',
       body: JSON.stringify({}),
     }),

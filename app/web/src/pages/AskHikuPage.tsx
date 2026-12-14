@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
-import { Button, ErrorPanel, InlineNotice, Skeleton, SlideOver, buttonClass } from '../components/design';
+import { Button, Dialog, ErrorPanel, InlineNotice, OverflowMenu, Skeleton, SlideOver, buttonClass } from '../components/design';
 import type { NoticeTone } from '../components/design';
 import { ChatList } from '../components/hiku/ChatList';
 import { Composer, type ComposerKind } from '../components/hiku/Composer';
@@ -24,10 +24,13 @@ import { MessageList } from '../components/hiku/MessageList';
 import { ProgressPanel } from '../components/hiku/ProgressPanel';
 import { ApiError } from '../lib/api-client';
 import { actionFor, addOptimistic, emptyDetail, failOptimistic, turnActive } from '../lib/hiku/cache';
+import { parseConfirmCard, type ConfirmCardData } from '../lib/hiku/cards';
+import { cleanLine } from '../lib/hiku/text';
 import type { HikuCachedDetail } from '../lib/hiku/cache';
 import { HIKU_COPY, STICKY_REFUSALS } from '../lib/hiku/copy';
 import { clampLabel } from '../lib/hiku/format';
 import {
+  activeTurnKey,
   afterSend,
   newClientMessageId,
   sendErrorText,
@@ -39,7 +42,7 @@ import {
   useHikuProgress,
   useHikuSend,
 } from '../lib/hiku/queries';
-import type { HikuConfirmCard, HikuConversationKind, HikuHealthResponse } from '../lib/hiku/types';
+import type { HikuConversationKind, HikuConversationListResponse, HikuHealthResponse } from '../lib/hiku/types';
 import { queryKeys } from '../lib/query/keys';
 import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 
@@ -118,6 +121,7 @@ export function AskHikuPage() {
 
   const detail: HikuCachedDetail | null = detailQuery.data ?? null;
   const active = turnActive(detail);
+  const turnKey = activeTurnKey(detail);
 
   const [text, setText] = useState('');
   const [kind, setKind] = useState<ComposerKind>(null);
@@ -127,21 +131,30 @@ export function AskHikuPage() {
   const [focusActionId, setFocusActionId] = useState<string | null>(null);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [progressOpen, setProgressOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const chatsButtonRef = useRef<HTMLButtonElement | null>(null);
   const progressButtonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLButtonElement | null>(null);
 
   const detailKey = useMemo(() => queryKeys.hikuConversation(prefix, conversationId ?? ''), [prefix, conversationId]);
 
   const onCardArrived = useCallback(() => {
     const held = cache.client.getQueryData<HikuCachedDetail>(detailKey);
-    const last = [...(held?.messages ?? [])].reverse().find((m) => m.card?.type === 'confirm');
-    if (last?.card?.type === 'confirm') setFocusActionId(last.card.pending_action_id);
+    for (const m of [...(held?.messages ?? [])].reverse()) {
+      const card = m.kind === 'card' ? parseConfirmCard(m.card) : null;
+      if (card) {
+        setFocusActionId(card.id);
+        return;
+      }
+    }
   }, [cache, detailKey]);
 
-  const events = useHikuEvents(conversationId, cache, { active, onCardArrived });
+  const events = useHikuEvents(conversationId, cache, { turnKey, onCardArrived });
   const sender = useHikuSend(conversationId, cache);
   const actions = useHikuAction(conversationId, cache);
 
@@ -207,7 +220,9 @@ export function AskHikuPage() {
     } catch (error) {
       if (!created) {
         noteRefusal(error);
-        setHomeError(sendErrorText(error));
+        // The API's own words (too many chats) or the design's for its code; never the first-person line.
+        const words = sendErrorText(error);
+        setHomeError(words === HIKU_COPY.wentWrong ? HIKU_COPY.createFailed : words);
       }
     } finally {
       setSending(false);
@@ -230,8 +245,8 @@ export function AskHikuPage() {
   const hasPendingCard = useMemo(
     () =>
       (detail?.messages ?? []).some((m) => {
-        if (m.card?.type !== 'confirm') return false;
-        return actionFor(detail, m.card.pending_action_id)?.state === 'pending';
+        const card = m.kind === 'card' ? parseConfirmCard(m.card) : null;
+        return card ? (actionFor(detail, card.id)?.state ?? card.state) === 'pending' : false;
       }),
     [detail],
   );
@@ -247,20 +262,29 @@ export function AskHikuPage() {
     }
   };
 
-  const onConfirm = (card: HikuConfirmCard, digest: boolean | undefined) =>
-    actions.confirm(card.pending_action_id, card.preview_hash, card.tool, digest).then((outcome) => {
-      if (outcome.error === 'expired') {
-        actions.writeAction({ id: card.pending_action_id, state: 'expired', expires_at: card.expires_at });
-      }
-      return outcome;
-    });
-  const onDecline = (card: HikuConfirmCard) =>
-    actions.decline(card.pending_action_id).then((outcome) => {
-      if (outcome.error === 'expired') {
-        actions.writeAction({ id: card.pending_action_id, state: 'expired', expires_at: card.expires_at });
-      }
-      return outcome;
-    });
+  const onConfirm = (card: ConfirmCardData) => actions.confirm(card, card.preview_hash);
+  const onDecline = (card: ConfirmCardData) => actions.decline(card);
+
+  /** Archive this chat (409 while a turn runs: the server's words are shown). */
+  const archive = async () => {
+    if (!conversationId) return;
+    setArchiving(true);
+    setArchiveError(null);
+    try {
+      await api.hikuArchiveConversation(conversationId);
+      cache.client.setQueryData<HikuConversationListResponse>(queryKeys.hikuConversations(prefix), (held) =>
+        held ? { ...held, conversations: held.conversations.filter((c) => c.id !== conversationId) } : held,
+      );
+      cache.client.removeQueries({ queryKey: detailKey, exact: true });
+      setArchiveOpen(false);
+      navigate('/ask-hiku');
+    } catch (error) {
+      const words = error instanceof ApiError && error.code && !/^\d{3}\b/.test(error.message) ? error.message.trim() : null;
+      setArchiveError(words || HIKU_COPY.archiveFailed);
+    } finally {
+      setArchiving(false);
+    }
+  };
 
   const newChat = () => {
     setChatsOpen(false);
@@ -272,7 +296,7 @@ export function AskHikuPage() {
 
   const conversations = list.data?.conversations ?? null;
   const summary = conversations?.find((c) => c.id === conversationId) ?? null;
-  const title = detail?.conversation.title ?? summary?.title ?? '';
+  const title = cleanLine(detail?.conversation.title ?? summary?.title ?? '');
   const subtitle = detail?.conversation.subtitle?.trim() || KIND_SUBTITLE[detail?.conversation.kind ?? summary?.kind ?? 'other'] || null;
   const roleId = detail?.conversation.role_id ?? null;
 
@@ -326,6 +350,24 @@ export function AskHikuPage() {
                     {HIKU_COPY.openInAgents}
                   </Link>
                 )}
+                {detail && (
+                  <OverflowMenu
+                    ref={menuRef}
+                    label={`${HIKU_COPY.moreActions} for ${title || 'this chat'}`}
+                    align="end"
+                    items={[
+                      {
+                        key: 'archive',
+                        label: HIKU_COPY.archiveChat,
+                        haspopup: 'dialog',
+                        onSelect: () => {
+                          setArchiveError(null);
+                          setArchiveOpen(true);
+                        },
+                      },
+                    ]}
+                  />
+                )}
               </div>
             </header>
 
@@ -341,6 +383,7 @@ export function AskHikuPage() {
                     onPrefill={onPrefill}
                     onRetrySend={(id, body) => void sender.retry(id, body).catch(noteRefusal)}
                     onRetryLast={retryLast}
+                    blockText={block?.text ?? null}
                   />
                 ) : detailQuery.isError ? (
                   <ErrorPanel message={HIKU_COPY.chatReadFailed} onRetry={() => void detailQuery.refetch()} retryLabel={HIKU_COPY.retry} />
@@ -435,6 +478,32 @@ export function AskHikuPage() {
 
       {conversationId && panelInline && (
         <div className="w-[340px] shrink-0 overflow-y-auto border-l border-line-strong px-6 py-5">{progressPanel}</div>
+      )}
+
+      {conversationId && (
+        <Dialog
+          open={archiveOpen}
+          onClose={() => setArchiveOpen(false)}
+          title={HIKU_COPY.archiveTitle}
+          description={HIKU_COPY.archiveBody}
+          idPrefix="hiku-archive"
+          returnFocusRef={menuRef}
+          busy={archiving}
+        >
+          {archiveError && (
+            <InlineNotice tone="danger" role="alert" className="mb-3">
+              {archiveError}
+            </InlineNotice>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="secondary" onClick={() => setArchiveOpen(false)} disabled={archiving}>
+              {HIKU_COPY.cancel}
+            </Button>
+            <Button variant="primary" loading={archiving} onClick={() => void archive()}>
+              {HIKU_COPY.archiveChat}
+            </Button>
+          </div>
+        </Dialog>
       )}
 
       {narrow && conversationId && (

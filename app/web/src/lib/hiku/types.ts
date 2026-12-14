@@ -2,9 +2,10 @@
  * Ask Hiku (M047): every request and response shape the web client assumes, in ONE file.
  *
  * RECONCILED (2026-12-14) with the API builder's routes (M047 S3.2): conversations, messages, events,
- * cancel, progress and health below are the API's exact shapes. NOT built on the API yet, so still as the
- * design has them (section 4, 6.2, 8.4) and to be checked again when they land: confirm / decline, the
- * report CSV, attachments, the digest, and every card body except the engine's confirmation card.
+ * cancel, progress, health, archive and confirm / decline below are the API's exact shapes (confirm /
+ * decline and the pending card reconciled again after review, round 2). NOT built on the API yet, so as
+ * the design has them: the report CSV, attachments, the digest, and every card body except the
+ * confirmation card.
  *
  * Errors on every Hiku route are `{error: {code, message?}}` (lib/api-client.ts reads `code`; `message` is
  * fixed server wording). A chat that is not yours, a bad id or a missing chat is 404 `not_found`.
@@ -102,8 +103,8 @@ export interface HikuConversationDetailResponse {
   has_more: boolean;
   last_seq: number;
   turn: (HikuTurnInfo & { status?: HikuStatus | null }) | null;
-  /** The chat's one pending confirmation card's action, if any. */
-  pending_action: { id: string; tool: string; expires_at: string } | null;
+  /** The chat's one pending confirmation card, if any (the same object a confirm card message carries). */
+  pending_action: HikuPendingCard | null;
 }
 
 /** `POST /api/hiku/conversations/:id/messages` body (design 3.8). `text` 1..8000 characters. */
@@ -141,6 +142,11 @@ export interface HikuEventsResponse {
   idle?: boolean;
   /** Over the server's held-poll cap: wait at least this long. */
   retry_after_ms?: number;
+}
+
+/** `POST /api/hiku/conversations/:id/archive` → 200 (409 `busy_conversation` while a turn is active). */
+export interface HikuArchiveResponse {
+  conversation: HikuConversationSummary;
 }
 
 /** `POST /api/hiku/turns/:id/cancel` → 202 (409 `turn_not_active`). */
@@ -189,61 +195,70 @@ export interface HikuHealthResponse {
   capabilities_on: string[];
 }
 
-/* ── Confirm / decline (NOT on the API yet: design section 4) ─────────── */
+/* ── Confirmation cards and confirm / decline (design section 4) ──────── */
 
 export type HikuActionState = 'pending' | 'confirmed' | 'declined' | 'expired' | 'executed' | 'failed' | 'superseded';
 
+/** What the page knows of one card's action. */
 export interface HikuActionInfo {
   id: string;
   state: HikuActionState;
   expires_at: string;
-  decided_at?: string | null;
   decided_by?: 'button' | 'new_message' | 'expiry' | null;
 }
-
-/** `POST /api/hiku/actions/:id/confirm` body. */
-export interface HikuConfirmInput {
-  preview_hash: string;
-  /** Go-live cards only: the morning digest checkbox (shown unchecked, ruling R2 / Q7). */
-  digest_opt_in?: boolean;
-}
-
-/** Answer of confirm and decline (assumed): the action's new state and the follow-up turn, if any. */
-export interface HikuActionResponse {
-  action: HikuActionInfo;
-  turn?: HikuTurnInfo | null;
-}
-
-/* ── Cards (all rendered from server data only) ───────────────────────── */
 
 export interface HikuFact {
   label: string;
   value: string;
 }
 
-/**
- * A confirmation card's preview (server-computed, design 4). The engine's preview shape per tool is not
- * fixed yet; the card reads `kind` when present (`test_call`: design 2.3's wording with `job` and `stage`;
- * `go_live`: F3 with the digest checkbox), else `title` and `facts` when they are there, else only the
- * server's label.
- */
-export type HikuConfirmPreview =
-  | { kind: 'test_call'; job: string; stage: string; facts?: HikuFact[] }
-  | { kind: 'go_live'; title?: string; facts: HikuFact[] }
-  | { kind?: 'generic'; title?: string; facts?: HikuFact[]; lines?: string[] };
+/** A server-built preview: the card body is drawn from these fields only. */
+export interface HikuCardPreview {
+  title?: string;
+  facts?: HikuFact[];
+  lines?: string[];
+}
 
-/** The engine's confirmation card (`engine.ts`, exact). */
-export interface HikuConfirmCard {
-  type: 'confirm';
-  pending_action_id: string;
-  tool_call_id: string;
+/**
+ * The pending card, as the chat read (`pending_action`) and a card message (`card`) carry it. `label` is
+ * the live tool's fixed action label ("Go live", "Call me", "Pause calls").
+ */
+export interface HikuPendingCard {
+  id: string;
   tool: string;
-  /** The live tool's fixed action label: "Go live", "Call me", "Pause calls". */
   label: string;
-  preview: HikuConfirmPreview;
+  preview: HikuCardPreview;
   preview_hash: string;
   expires_at: string;
+  state: HikuActionState;
 }
+
+/** `POST /api/hiku/actions/:id/confirm` body. */
+export interface HikuConfirmInput {
+  preview_hash: string;
+}
+
+/**
+ * Confirm → 200. 409 `already_decided` / `hash_mismatch` (read the chat again), 410 `expired`,
+ * 503 `audit_unavailable` (nothing was done; the card stays pending).
+ */
+export interface HikuConfirmResponse {
+  data: {
+    action_id: string;
+    status: 'executed' | 'failed' | 'superseded';
+    code: string | null;
+    verification: { status: string } | null;
+    new_action_id: string | null;
+    confirmation_turn_id: string | null;
+  };
+}
+
+/** Decline → 200. */
+export interface HikuDeclineResponse {
+  data: { action_id: string; status: 'declined'; confirmation_turn_id: string | null };
+}
+
+/* ── Other cards (the API has not built them; design shapes) ──────────── */
 
 /** Design 8.2 / F2 (no API yet). */
 export interface HikuAgentDraftCard {
@@ -294,8 +309,9 @@ export interface HikuVerifyCard {
   status: 'verified' | 'mismatch' | 'check_unavailable' | 'pending';
 }
 
+/** A card message's `card`: the pending card shape, or one of the design's cards (by `type`). */
 export type HikuCard =
-  | HikuConfirmCard
+  | HikuPendingCard
   | HikuAgentDraftCard
   | HikuTestCallCard
   | HikuReportCard
@@ -319,4 +335,6 @@ export type HikuRefusalCode =
   /** 503 */
   | 'queue_full'
   /** 400 */
-  | 'invalid_request';
+  | 'invalid_request'
+  /** 409 on `POST /api/hiku/conversations` */
+  | 'too_many_conversations';

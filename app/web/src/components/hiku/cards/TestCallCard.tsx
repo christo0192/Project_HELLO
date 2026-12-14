@@ -26,7 +26,7 @@ const STATE_WORD: Record<Exclude<Card['state'], 'done'>, string> = {
   calling: 'Calling you',
   in_call: 'On the call',
   scoring: 'Scoring',
-  failed: 'Did not connect',
+  failed: 'Did not finish',
 };
 
 export function TestCallCard({ card, onPrefill }: { card: Card; onPrefill: (text: string) => void }) {

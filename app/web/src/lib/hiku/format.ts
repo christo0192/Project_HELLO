@@ -2,6 +2,7 @@
  * Ask Hiku (M047): times and groupings the chat shows. Every clock time is India time (IST), as the
  * rest of HIKU writes it.
  */
+import { cleanLine } from './text';
 import type { HikuConversationSummary } from './types';
 
 const IST = 'Asia/Kolkata';
@@ -64,8 +65,8 @@ export function mmss(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-/** A server label for a status line or log row: one line, at most 80 characters (ruling R33). */
+/** A server label for a status line or log row: cleaned, one line, at most 80 characters (ruling R33). */
 export function clampLabel(text: string): string {
-  const one = text.replace(/\s+/g, ' ').trim();
+  const one = cleanLine(text);
   return one.length > 80 ? `${one.slice(0, 79)}…` : one;
 }
