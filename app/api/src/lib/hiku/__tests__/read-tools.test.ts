@@ -197,16 +197,18 @@ describe('shapers keep allow-listed fields only', () => {
     expect(JSON.stringify(shaped.data)).not.toContain('Ignore');
     expect(JSON.stringify(shaped.data)).not.toContain('Why sales');
     expect(shaped.data).toMatchObject({
-      id: ROLE, bot_type: 'warm', has_scorecard: true, jd_excerpt_cut: true, skills: ['Hindi', 'mail [REDACTED]'],
+      id: ROLE, bot_type: 'warm', has_scorecard: true, jd_excerpt_cut: true, skill_count: 2,
       questions: [
         { id: 'q1', category: 'introduction', mandatory: true, weight: 2, parts_status: 'ready', parts_count: 2 },
         { id: 'q2', category: null, mandatory: null, weight: null, parts_status: 'none', parts_count: null },
       ],
     });
     const sources = (shaped.untrusted ?? []).map((u) => u.source);
-    expect(sources).toEqual(['jd_excerpt', 'agent_instructions', 'agent_questions']);
+    expect(sources).toEqual(['jd_excerpt', 'agent_instructions', 'agent_skills', 'agent_questions']);
+    expect(JSON.stringify(shaped.data)).not.toContain('Hindi');
+    expect(shaped.untrusted?.[2]).toEqual({ source: 'agent_skills', text: 'Hindi\nmail [REDACTED]' });
     expect(shaped.untrusted?.[0].text.length).toBeLessThanOrEqual(2_002);
-    expect(shaped.untrusted?.[2].text).toBe('q1: Why sales?\nq2: Notice period?');
+    expect(shaped.untrusted?.[3].text).toBe('q1: Why sales?\nq2: Notice period?');
     expect(shapeAgent({ role, parts: null }).data.questions).toEqual(expect.arrayContaining([expect.objectContaining({ parts_status: 'unavailable' })]));
   });
 

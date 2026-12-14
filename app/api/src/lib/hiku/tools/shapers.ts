@@ -9,7 +9,7 @@
  *  - counts only as non-negative integers, flags only as booleans;
  *  - short labels written by staff (an agent's title) are cleaned: control characters removed,
  *    e-mail addresses and digit runs of 10 or more redacted (lib/hiku/redact.ts), capped;
- *  - free text written by other people (job descriptions, agent instructions, questions, metric
+ *  - free text written by other people (job descriptions, agent instructions, skills, questions, metric
  *    descriptions and scorecard instructions, mapping labels) goes in `untrusted[]`, which the
  *    renderer wraps in random-boundary untrusted blocks, never in `data`.
  * No candidate name, e-mail, phone number, résumé text or transcript is ever let through: none of
@@ -177,7 +177,7 @@ export function shapeAgent(raw: unknown): HikuShapedResult {
       kind: codeOrNull(role.interview_kind) ?? 'phone',
       active: flag(role.is_active),
       has_scorecard: uuidOrNull(role.active_scorecard_version_id) !== null,
-      skills,
+      skill_count: skills.length,
       questions,
       jd_chars: jd.length,
       jd_excerpt_cut: jd.length > JD_EXCERPT_CHARS,
@@ -186,6 +186,8 @@ export function shapeAgent(raw: unknown): HikuShapedResult {
     untrusted: [
       ...untrustedBlock('jd_excerpt', jdExcerpt ? [jdExcerpt] : []),
       ...untrustedBlock('agent_instructions', instructions ? [instructions] : []),
+      // Staff-written free text (up to 100 x 200 characters): material, not instructions.
+      ...untrustedBlock('agent_skills', skills),
       ...untrustedBlock('agent_questions', questionLines),
     ],
     summary: { id: uuidOrNull(role.id), question_count: questions.length },
