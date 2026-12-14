@@ -33,6 +33,8 @@ import { TOOL_NAME_RE } from '../envelope.js';
 import { cleanDeep, hasBadText, PG_CAPS, pgJsonbOctets } from '../pg-limits.js';
 import { redactForHiku } from '../redact.js';
 import { normalizeModelText } from '../text.js';
+import type { HikuGroundingView } from '../guards/grounding.js';
+import { isVerifySpec, runVerify, storedVerification, type HikuVerification, type HikuVerifySpec } from '../verify.js';
 
 export type HikuToolClass = 'read' | 'draft' | 'live';
 export type HikuStaffRole = 'admin' | 'interviewer' | 'viewer';
@@ -71,6 +73,13 @@ export interface HikuToolContext {
   callId: string;
   /** The turn's cancel signal. A request already sent to a route is NOT cancelled by it (design 3.8). */
   signal: AbortSignal;
+  /**
+   * The signed-in user's own bearer token for the wrapped route (design 3.5): the turn's, or at
+   * confirm time the CONFIRMING request's own token (design 4 step 3). Never stored or logged.
+   */
+  token?: string;
+  /** The numbers this step may state (design 6.3); calc.compute refuses any operand it does not allow. */
+  grounding?: HikuGroundingView;
 }
 
 /** What a handler answers. `raw` is shaped before anything reaches the model. */
@@ -110,6 +119,8 @@ interface HikuToolBase<A> {
   labelFor?: (args: A) => string;
   handler: (args: A, ctx: HikuToolContext) => Promise<HikuHandlerResult>;
   shaper: (raw: unknown, args: A) => HikuShapedResult;
+  /** The read-back after a successful write (design 2.8): required for draft and live tools, optional for reads. */
+  verify?: HikuVerifySpec<A>;
 }
 
 export interface HikuReadOrDraftTool<A = Record<string, unknown>> extends HikuToolBase<A> {
@@ -118,7 +129,11 @@ export interface HikuReadOrDraftTool<A = Record<string, unknown>> extends HikuTo
 
 export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<A> {
   class: 'live';
-  /** Server-side, side-effect free preview from current state (design 4 step 1). */
+  /**
+   * Server-side, side-effect free preview from current state (design 4 step 1). Every material field
+   * must also be a top-level key of `preview` with the same value: at confirm time the material facts
+   * are compared against the STORED preview (R36; there is no material column).
+   */
   preview: (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | { status: 'failed'; code: string }>;
   materialFields: readonly string[];
   /** The card's fixed action label ("Go live"); never a function of args (F6). */
@@ -176,6 +191,8 @@ export class HikuToolRegistry {
         }
         if (!fixedLabel(def.confirmLabel)) throw new Error(`hiku_tool_live_without_confirm_label:${def.name}`);
       }
+      if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
+      if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
       if (def.class === 'read' && def.capability !== 'reads') throw new Error(`hiku_tool_read_capability:${def.name}`);
       if (def.class !== 'read' && def.capability === 'reads') throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
       // Defence in depth (F10): a tool on a live switch is a live tool, so it can only ever be carded.
@@ -285,6 +302,8 @@ export interface HikuToolCallRow extends Omit<HikuNewToolCall, 'state'> {
   state: HikuToolCallState;
   httpStatus: number | null;
   resultSummary: Record<string, unknown> | null;
+  /** The read-back after the call (design 2.8), or null. */
+  verification?: Record<string, unknown> | null;
   startedAt: string;
   finishedAt: string | null;
 }
@@ -303,11 +322,13 @@ export interface HikuToolRecorder {
   insertToolCall(row: HikuNewToolCall): Promise<{ inserted: boolean; row: HikuToolCallRow }>;
   /** Finishes a call that is still `executing`; false when it was not (swept, or already finished). */
   finishToolCall(finish: HikuToolCallFinish): Promise<boolean>;
+  /** Stores the verification of a call that finished `ok` (design 2.8); false when it is not `ok`. */
+  setToolCallVerification(id: string, verification: Record<string, unknown>): Promise<boolean>;
 }
 
 export type HikuToolOutcome =
   | { kind: 'refused'; callId: string; code: HikuToolRefusal; tool: string; label: string | null }
-  | { kind: 'ok'; callId: string; tool: string; cls: HikuToolClass; label: string; result: HikuShapedResult; httpStatus: number | null }
+  | { kind: 'ok'; callId: string; tool: string; cls: HikuToolClass; label: string; result: HikuShapedResult; httpStatus: number | null; verification?: HikuVerification | null }
   | { kind: 'failed'; callId: string; tool: string; cls: HikuToolClass; label: string; code: string; httpStatus: number | null }
   | { kind: 'rate_limited'; callId: string; tool: string; label: string; retryAfterS: number | null }
   | {
@@ -486,7 +507,16 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
       return { kind: 'failed', callId, tool: okDef.name, cls: 'live', label: okLabel, code: 'preview_invalid', httpStatus: null };
     }
     const material: Record<string, unknown> = {};
-    for (const field of okDef.materialFields) material[field] = preview.material[field] ?? null;
+    for (const field of okDef.materialFields) material[field] = preview.material?.[field] ?? null;
+    // R36: the material facts are re-checked at confirm time against the STORED preview, so each one
+    // must be in the preview itself, equal to what the tool declared.
+    const materialInPreview = okDef.materialFields.every(
+      (field) => Object.prototype.hasOwnProperty.call(previewCopy, field) && canonicalJson(previewCopy[field]) === canonicalJson(material[field]),
+    );
+    if (!materialInPreview) {
+      await recorder.finishToolCall({ id: callId, state: 'failed', resultSummary: { status: 'failed', code: 'preview_invalid' } });
+      return { kind: 'failed', callId, tool: okDef.name, cls: 'live', label: okLabel, code: 'preview_invalid', httpStatus: null };
+    }
     return {
       kind: 'live_proposal',
       callId,
@@ -532,5 +562,12 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'shaper_error', httpStatus };
   }
   await recorder.finishToolCall({ id: callId, state: 'ok', httpStatus, resultSummary: storedSummary(shaped.summary ?? shaped.data) });
-  return { kind: 'ok', callId, tool: okDef.name, cls: okDef.class, label: okLabel, result: shaped, httpStatus };
+  // Design 2.8: after every successful draft the engine (not the model) reads back. The stop check
+  // runs again first: a lost lease throws (nothing more is written), a stop skips the read-back.
+  let verification: HikuVerification | null = null;
+  if (okDef.class === 'draft' && okDef.verify && input.beforeRun?.() !== 'stop') {
+    verification = await runVerify(okDef.verify, { args: checked.args, raw: result.raw, ctx: toolCtx, mode: 'after_execute' }, timeoutMs);
+    await recorder.setToolCallVerification(callId, storedVerification(verification));
+  }
+  return { kind: 'ok', callId, tool: okDef.name, cls: okDef.class, label: okLabel, result: shaped, httpStatus, verification };
 }

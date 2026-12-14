@@ -2,8 +2,9 @@
  * The Supabase store against migration 0196, with no database: a recording fake client runs every
  * store method, and every RPC name, RPC argument name, table name and column name the store sends is
  * checked against the migration text (so a rename on either side cannot drift silently). Also: the
- * store never deletes, never decides a pending action, inserts pending actions undecided only, and
- * sanitises errors.
+ * store never deletes, decides a pending action only through hiku_decide_pending_action, inserts
+ * pending actions undecided only, moves them afterwards only confirmed -> executed | failed |
+ * superseded (S4), and sanitises errors.
  */
 
 import { readFileSync } from 'node:fs';
@@ -55,7 +56,8 @@ const ROWS: Record<string, Record<string, unknown>> = {
   hiku_messages: { id: 'm', conversation_id: 'c', seq: 1, author: 'user', kind: 'text', body: 'x', card: null, turn_id: null, created_at: NOW },
   hiku_turns: { id: 't', conversation_id: 'c', user_id: 'u', trigger: 'message', state: 'queued', steps: 0, machine_id: 'm1', lease_until: NOW, cancel_requested_at: null, error_code: null, created_at: NOW, started_at: null, finished_at: null },
   hiku_tool_calls: { id: 'tc', turn_id: 't', conversation_id: 'c', user_id: 'u', step: 1, idx: 0, tool: 'x.y', class: 'read', args: {}, args_hash: 'a'.repeat(64), state: 'ok', refusal_code: null, http_status: 200, result_summary: {}, label: 'x', started_at: NOW, finished_at: NOW },
-  hiku_pending_actions: { id: 'pa' },
+  hiku_pending_actions: { id: 'pa', conversation_id: 'c', tool_call_id: 'tc', user_id: 'u', tool: 'x.y', args: {}, args_hash: 'a'.repeat(64), preview: {}, preview_hash: 'b'.repeat(64), state: 'confirmed', decided_by: 'button', expires_at: NOW, decided_at: NOW, result: null, created_at: NOW },
+  hiku_reports: { data: { calls: 142 } },
   hiku_runtime_state: { singleton: true, halted: false, halted_reason: null, halted_at: null, login_state: 'ok', credential_expires_at: null, allowance_utilization: '0.5000', allowance_type: null, allowance_resets_at: null, allowance_using_overage: false, allowance_overage_status: null, allowance_observed_at: null },
   hiku_turn_steps: { turn_id: 't' },
 };
@@ -65,6 +67,7 @@ const RPC_DATA: Record<string, unknown> = {
   hiku_claim_turn_slot: 'claimed',
   hiku_renew_turn_lease: true,
   hiku_budget_usage: [{ day_start: NOW, day_end: NOW, user_steps: '2', user_cost_usd: '0.0400', global_steps: '5', global_cost_usd: '0.1000' }],
+  hiku_decide_pending_action: 'confirmed',
 };
 
 function splitColumns(list: string): string[] {
@@ -162,6 +165,17 @@ async function exerciseEveryMethod(store: HikuStore): Promise<void> {
   await store.interruptLapsedTurns();
   await store.markExecutingToolCallsUnknown(['t'], NOW);
   await store.expireOverduePendingActions();
+  // S4: the confirmation protocol and the guards.
+  await store.decidePendingAction({ actionId: 'pa', userId: 'u', decision: 'confirm', decidedBy: 'button', previewHash: 'b'.repeat(64) });
+  await store.getPendingAction('pa');
+  await store.getOpenPendingAction('c');
+  await store.finishPendingAction({ id: 'pa', state: 'executed', result: { status: 'executed' } });
+  await store.listConfirmedWithoutResult('c');
+  await store.finishPendingToolCall({ id: 'tc', state: 'ok', httpStatus: 200, resultSummary: { status: 'executed' }, verification: { status: 'verified', checks: [] } });
+  await store.setToolCallVerification('tc', { status: 'verified', checks: [] });
+  await store.listGroundingSources('c', NOW, 400);
+  await store.countUserTurnErrorsSince('u', 'grounding_removed', NOW);
+  await store.clearHalt();
 }
 
 describe('the migration parse is sane', () => {
@@ -189,7 +203,21 @@ describe('createSupabaseHikuStore against 0196', () => {
       for (const key of fn?.required ?? []) expect(Object.keys(args), `${name} sends ${key}`).toContain(key);
       expect(Object.keys(args)).toEqual([...(HIKU_RPC_ARGS as Record<string, readonly string[]>)[name]]);
     }
-    expect(used.has('hiku_decide_pending_action')).toBe(false);
+    // S4: the only way a pending action is decided.
+    expect(rpcs.find((r) => r.name === 'hiku_decide_pending_action')?.args).toEqual({
+      p_action_id: 'pa', p_user_id: 'u', p_decision: 'confirm', p_decided_by: 'button', p_preview_hash: 'b'.repeat(64),
+    });
+  });
+
+  it('a decline sends no hash; an unknown answer of the decide function is an error', async () => {
+    const { client, rpcs } = fakeClient();
+    const store = createSupabaseHikuStore(client, () => new Date(NOW));
+    await store.decidePendingAction({ actionId: 'pa', userId: 'u', decision: 'decline', decidedBy: 'new_message', previewHash: 'b'.repeat(64) });
+    expect(rpcs.at(-1)?.args).toMatchObject({ p_decision: 'decline', p_decided_by: 'new_message', p_preview_hash: null });
+    const odd = fakeClient();
+    (odd.client as unknown as { rpc: unknown }).rpc = async () => ({ data: 'executed', error: null });
+    await expect(createSupabaseHikuStore(odd.client).decidePendingAction({ actionId: 'pa', userId: 'u', decision: 'confirm', decidedBy: 'button', previewHash: 'x' }))
+      .rejects.toThrow(new HikuStoreError('hiku_store_decide_unknown_status'));
   });
 
   it('every table and column the store touches exists in the migration; it never deletes', async () => {
@@ -206,18 +234,45 @@ describe('createSupabaseHikuStore against 0196', () => {
     }
   });
 
-  it('pending actions: inserted undecided only; updated only pending -> expired by expiry', async () => {
+  it('pending actions: inserted undecided only; updated only pending -> expired by expiry, or confirmed -> executed | failed | superseded (the 0196 GUARD)', async () => {
     const { client, ops } = fakeClient();
     await exerciseEveryMethod(createSupabaseHikuStore(client, () => new Date(NOW)));
     const pending = ops.filter((o) => o.table === 'hiku_pending_actions');
     const insert = pending.find((o) => o.kind === 'insert');
     expect(Object.keys(insert?.values ?? {})).not.toEqual(expect.arrayContaining(['state']));
     for (const key of ['state', 'decided_by', 'decided_at', 'result']) expect(insert?.values).not.toHaveProperty(key);
-    for (const update of pending.filter((o) => o.kind === 'update')) {
-      expect(update.values).toEqual({ state: 'expired', decided_by: 'expiry', decided_at: NOW });
-      expect(update.filters).toContainEqual({ op: 'eq', column: 'state', value: 'pending' });
-      expect(update.filters).toContainEqual({ op: 'lte', column: 'expires_at', value: NOW });
+    const updates = pending.filter((o) => o.kind === 'update');
+    expect(updates.length).toBe(3);
+    for (const update of updates) {
+      if (update.values?.state === 'expired') {
+        expect(update.values).toEqual({ state: 'expired', decided_by: 'expiry', decided_at: NOW });
+        expect(update.filters).toContainEqual({ op: 'eq', column: 'state', value: 'pending' });
+        expect(update.filters).toContainEqual({ op: 'lte', column: 'expires_at', value: NOW });
+      } else {
+        // The API's own move after a decision: never a decision column, only from confirmed.
+        expect(['executed', 'failed', 'superseded']).toContain(update.values?.state);
+        expect(Object.keys(update.values ?? {}).sort()).toEqual(['result', 'state']);
+        expect(update.filters).toContainEqual({ op: 'eq', column: 'state', value: 'confirmed' });
+      }
     }
+  });
+
+  it('a waiting tool call is finished only while pending_confirmation; a verification only on an ok call', async () => {
+    const { client, ops } = fakeClient();
+    await exerciseEveryMethod(createSupabaseHikuStore(client, () => new Date(NOW)));
+    const calls = ops.filter((o) => o.table === 'hiku_tool_calls' && o.kind === 'update');
+    const finish = calls.find((o) => o.values && 'verification' in o.values && 'state' in o.values);
+    expect(finish?.filters).toContainEqual({ op: 'eq', column: 'state', value: 'pending_confirmation' });
+    const verify = calls.find((o) => o.values && Object.keys(o.values).join() === 'verification');
+    expect(verify?.filters).toContainEqual({ op: 'eq', column: 'state', value: 'ok' });
+  });
+
+  it('clearing the halt only matches a halted row and never touches anything else', async () => {
+    const { client, ops } = fakeClient();
+    await createSupabaseHikuStore(client, () => new Date(NOW)).clearHalt();
+    const update = ops.find((o) => o.table === 'hiku_runtime_state' && o.kind === 'update');
+    expect(update?.values).toEqual({ halted: false, halted_reason: null, halted_at: null, halted_by: null, updated_at: NOW });
+    expect(update?.filters).toContainEqual({ op: 'eq', column: 'halted', value: true });
   });
 
   it('turn writes are fenced by the machine id and the active states', async () => {

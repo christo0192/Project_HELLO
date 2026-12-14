@@ -62,6 +62,37 @@ export const HIKU_TEXT = Object.freeze({
   queueTimeout: 'Hiku is busy with other people right now. Try again in a minute.',
 });
 
+/**
+ * The verify pattern's fixed sentences (design 2.8, exact text; `verified` is a check mark on the
+ * action-log line, no sentence). Placeholders are filled by `fillTemplate` with names from tool
+ * code, never model text.
+ */
+export const HIKU_VERIFY_TEXT = Object.freeze({
+  mismatch:
+    "I saved it, but reading it back shows {field} is different from what I sent. Nothing else was changed. Open it in Agents to check, or tell me to try again.",
+  checkUnavailable: "It went through, but I couldn't confirm it: {check} didn't answer. Ask me to check again in a minute.",
+  pending: 'Saved. {thing} is still being worked out; it will show in the progress panel.',
+});
+
+/** The confirmation protocol's and guards' fixed sentences (design 3.8, 6.3; the claims line is the coordinator's). */
+export const HIKU_GUARD_TEXT = Object.freeze({
+  // design 3.8 step 1: a new message while a card is pending declines it.
+  cardPutAside: "I've put the {action} card aside. Ask me again when you're ready.",
+  // design 6.3: the grounding check's replacement and notice.
+  notInData: '(not in the data)',
+  figuresRemoved: "Some figures were removed because I couldn't show where they came from.",
+  // S4 brief (coordinator's wording): a sentence claiming a live action happened with no `executed` result.
+  notDoneYet: "I haven't done that yet: it needs your confirmation.",
+});
+
+/** Fill `{name}` placeholders; a value is one line with no braces (it can never open another placeholder). */
+export function fillTemplate(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(/\{([a-z]+)\}/g, (whole, key: string) => {
+    const value = values[key];
+    return typeof value === 'string' ? value.replace(/[{}\n\r]/g, ' ').trim() : whole;
+  });
+}
+
 /** "You're 3rd in line" (design 3.6 / 8.3). */
 export function queuePositionText(position: number): string {
   const n = Math.max(1, Math.floor(position));

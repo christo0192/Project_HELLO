@@ -1,0 +1,172 @@
+/**
+ * S4: the grounding check (design 6.3), as pure functions: what counts as a numeral (hostile formats
+ * included), what is exempt, what matches, and the replacement. The engine wiring is in
+ * guards-engine.test.ts.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  checkGrounding,
+  checkedNumerals,
+  groundingRepairHint,
+  HikuAllowedNumbers,
+  replaceUnsupported,
+  sourceNumerals,
+} from '../guards/grounding.js';
+
+function allowed(...sources: Array<string | number | Record<string, unknown>>): HikuAllowedNumbers {
+  const a = new HikuAllowedNumbers();
+  for (const s of sources) {
+    if (typeof s === 'string') a.addText(s);
+    else if (typeof s === 'number') a.addNumber(s);
+    else a.addJson(s);
+  }
+  return a;
+}
+
+const values = (text: string) => checkedNumerals(text).map((n) => (n.percent ? `${n.value}%` : String(n.value)));
+
+describe('reading numerals', () => {
+  it('plain, decimal, percent and "percent"', () => {
+    expect(values('142 calls, 61% connected, 38.5 minutes, 12 percent dropped')).toEqual(['142', '61%', '38.5', '12%']);
+  });
+
+  it('thousands separators, Western and Indian, and commas that only separate', () => {
+    expect(values('1,234 and 1,234,567.5 and 1,23,456 rupees')).toEqual(['1234', '1234567.5', '123456']);
+    expect(values('lists like 12,34 or 110,12')).toEqual(['12', '34', '110', '12']);
+    // Three digits after a comma is a thousands group (Western), as a reader would take it.
+    expect(values('110,120')).toEqual(['110120']);
+  });
+
+  it('negative numbers, and ranges that are not negative', () => {
+    const neg = checkedNumerals('down -12% and −15 calls');
+    expect(neg.map((n) => [n.value, n.negative, n.percent])).toEqual([[12, true, true], [15, true, false]]);
+    expect(checkedNumerals('between 10-12 or 30–40 or 50 to 60').map((n) => [n.value, n.negative])).toEqual([[12, false], [30, false], [40, false], [50, false], [60, false]]);
+  });
+
+  it('numbers inside words are names (R1, Q3, M047, covid19); a trailing unit is still checked', () => {
+    expect(values('R1 and Q3 and M047 and covid19 and v2')).toEqual([]);
+    expect(values('about 12k candidates and 45x faster')).toEqual(['12', '45']);
+  });
+
+  it('unicode digits: fullwidth, Arabic-Indic, Devanagari, fullwidth percent', () => {
+    expect(values('６１％ connected')).toEqual(['61%']);
+    expect(values('١٤٢ calls')).toEqual(['142']);
+    expect(values('१४२ calls')).toEqual(['142']);
+    // Superscripts and fractions are not digits.
+    expect(values('10² and ½')).toEqual(['10'].filter(() => false));
+  });
+
+  it('a number split by markup is read whole', () => {
+    expect(values('6**1**% and 1**4**2 and `38`')).toEqual(['61%', '142', '38']);
+    const [n] = checkedNumerals('we saw 6**1**% today');
+    expect('we saw 6**1**% today'.slice(n.start, n.end)).toBe('6**1**%');
+  });
+});
+
+describe('exempt (design 6.3)', () => {
+  it('bare integers 0-10, but not with a sign, decimals, a separator or a percent', () => {
+    expect(values('0, 3, 7 and 10 things')).toEqual([]);
+    expect(values('5% and 5.0 and 11')).toEqual(['5%', '5', '11']);
+  });
+
+  it('list markers at the start of a line', () => {
+    expect(values('12. Ask about quota\n13) Ask about churn\n  14. third')).toEqual([]);
+    expect(values('Point 12. is a sentence end')).toEqual(['12']);
+  });
+
+  it('positions and ordinals', () => {
+    expect(values('question 13, step 22, questions 14 and 15, #16, the 23rd, Q 17, round 18')).toEqual([]);
+    expect(values('13 questions')).toEqual(['13']);
+  });
+
+  it('dates, years and times', () => {
+    expect(values('on 2026-12-14, at 2026-12-14T09:30:00Z, 14 Dec, Dec 14, 14th of December 2026, December 2026, 14/12, 14/12/2026, 21:00 IST, 9:30 pm, 11 am, 9 IST, in 2026')).toEqual([]);
+    expect(values('May 14 and 14 May')).toEqual([]);
+    expect(values('you may 15 times')).toEqual(['15']);
+    expect(values('in 1999 and 2101')).toEqual(['1999', '2101']);
+  });
+
+  it('UUIDs, candidate references, and phrases of a server card of this turn', () => {
+    expect(values('cand:3f2a9c11-1111-4111-8111-111111111111 and 33333333-3333-4333-8333-333333333333')).toEqual([]);
+    expect(checkedNumerals('the call took 6 min 12 s', ['6 min 12 s']).map((n) => n.value)).toEqual([]);
+    expect(checkedNumerals('the call took 16 min 12 s', ['6 min 12 s']).map((n) => n.value)).toEqual([16, 12]);
+  });
+});
+
+describe('matching (design 6.3)', () => {
+  it('a follow-up repeating last turn\'s figure passes; an invented one fails', () => {
+    const a = allowed({ calls: 142, connected_rate: 0.6127, finished: 38 });
+    expect(checkGrounding('Last week: 142 calls, 61% connected, 38 finished.', a).ok).toBe(true);
+    const bad = checkGrounding('Last week: 142 calls and 87 enrolled.', a);
+    expect(bad.ok).toBe(false);
+    expect(bad.unsupported.map((n) => n.raw)).toEqual(['87']);
+  });
+
+  it('rounding of a source to the stated decimals: 0.6127 -> 61%, 61.3%, 61.27%, but not 62% or 61.2%', () => {
+    const a = allowed({ rate: 0.6127 });
+    for (const ok of ['61%', '61.3%', '61.27%', '0.61', '0.613']) expect(checkGrounding(`rate ${ok}`, a).ok, ok).toBe(true);
+    for (const bad of ['62%', '61.2%', '0.62', '61.0%']) expect(checkGrounding(`rate ${bad}`, a).ok, bad).toBe(false);
+  });
+
+  it('percent <-> ratio both ways, and separators removed', () => {
+    expect(checkGrounding('0.61 of them', allowed('61% connected')).ok).toBe(true);
+    expect(checkGrounding('1,234 calls', allowed({ calls: 1234 })).ok).toBe(true);
+    expect(checkGrounding('1234 calls', allowed('1,234 calls')).ok).toBe(true);
+    expect(checkGrounding('12,34,567 rupees', allowed({ spend: 1234567 })).ok).toBe(true);
+  });
+
+  it('sign is presentation: "down 12%" and "-12%" state the magnitude of -0.12', () => {
+    const a = allowed({ change: -0.12 });
+    expect(checkGrounding('down 12%', a).ok).toBe(true);
+    expect(checkGrounding('-12%', a).ok).toBe(true);
+    expect(checkGrounding('-13%', a).ok).toBe(false);
+  });
+
+  it('"61% of 142" without a calculator result fails; with it, passes', () => {
+    const a = allowed('how many is 61% of 142?');
+    expect(checkGrounding('That is about 87 people.', a).ok).toBe(false);
+    a.addJson({ op: 'percent_of', operands: [61, 142], decimals: 0, result: 87 });
+    expect(checkGrounding('That is about 87 people.', a).ok).toBe(true);
+  });
+
+  it('unicode digits and markup still have to match a source', () => {
+    const a = allowed({ calls: 142 });
+    expect(checkGrounding('１４２ calls', a).ok).toBe(true);
+    expect(checkGrounding('1**4**3 calls', a).ok).toBe(false);
+  });
+
+  it('isAllowed for calculator operands: exactly as written, no small-integer exemption', () => {
+    const a = allowed('61% of 142');
+    expect(a.isAllowed(61)).toBe(true);
+    expect(a.isAllowed(142)).toBe(true);
+    expect(a.isAllowed(0.61)).toBe(true);
+    expect(a.isAllowed(143)).toBe(false);
+    expect(a.isAllowed(2)).toBe(false);
+    expect(a.isAllowed(Number.NaN)).toBe(false);
+  });
+
+  it('sources take every numeral (dates and small numbers included), never names', () => {
+    expect(sourceNumerals('R1 on 2026-12-14 had 3 of 12').map((n) => n.value)).toEqual([2026, 12, 14, 3, 12]);
+  });
+});
+
+describe('failure handling', () => {
+  it('replaces exactly the unsupported spans with "(not in the data)"', () => {
+    const text = 'We made 142 calls; 87 enrolled and 6**9**% liked it.';
+    const result = checkGrounding(text, allowed({ calls: 142 }));
+    expect(replaceUnsupported(text, result.unsupported)).toBe('We made 142 calls; (not in the data) enrolled and (not in the data) liked it.');
+  });
+
+  it('the repair hint lists the numbers as written', () => {
+    const result = checkGrounding('87 enrolled, 6**9**% liked, 87 again', allowed());
+    expect(groundingRepairHint(result.unsupported)).toBe('these numbers are not in the data: 87, 69%; use a tool, calc.compute, or drop them');
+  });
+
+  it('is linear on long hostile input', () => {
+    const text = `${'1,'.repeat(20_000)}2 ${'9'.repeat(5_000)} ${'question '.repeat(5_000)}`;
+    const started = Date.now();
+    checkGrounding(text, allowed());
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});

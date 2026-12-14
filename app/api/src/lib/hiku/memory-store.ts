@@ -7,7 +7,11 @@
  * (`hiku_claim_turn_slot`); lease renewal only while live (`hiku_renew_turn_lease`); one step row per
  * (turn, step); one tool call per (turn, step, idx); a pending action inserted pending only, at most
  * one pending card per chat, expiry after creation and within a day (the GUARD and its CHECKs); IST
- * budget days (`hiku_budget_usage`).
+ * budget days (`hiku_budget_usage`). S4: `hiku_decide_pending_action` step by step (owner only,
+ * already decided, expiry by the clock AFTER the row is found, hash check, single use) and the GUARD
+ * trigger for every later move (forward-only transitions pending -> confirmed | declined | expired and
+ * confirmed -> executed | failed | superseded; frozen decision; a positive decision before expiry);
+ * the verification CHECK (status in the four, 16,384 octets) and the result CHECK (65,536 octets).
  *
  * Test seams: `clock` (ms), `renewFails` (the next renewals answer false), `failOn` (an operation
  * throws), and direct read access to every table.
@@ -26,6 +30,13 @@ import {
   storableErrorCode,
   storableUtilization,
   type HikuBudgetUsage,
+  type HikuDecideInput,
+  type HikuDecideStatus,
+  type HikuFinishPendingInput,
+  type HikuFinishPendingToolCallInput,
+  type HikuGroundingSources,
+  type HikuPendingActionRow,
+  type HikuPendingState,
   type HikuClaimStatus,
   type HikuConversation,
   type HikuEnqueueStatus,
@@ -48,12 +59,27 @@ interface MemTurn extends HikuTurn {
   totals: HikuTurnTotals | null;
 }
 
-export interface MemPendingAction extends HikuNewPendingAction {
+export type MemPendingAction = HikuPendingActionRow;
+
+/** The GUARD's allowed state changes (0196). */
+const PENDING_TRANSITIONS: Readonly<Record<HikuPendingState, readonly HikuPendingState[]>> = Object.freeze({
+  pending: ['confirmed', 'declined', 'expired'],
+  confirmed: ['executed', 'failed', 'superseded'],
+  declined: [],
+  expired: [],
+  executed: [],
+  failed: [],
+  superseded: [],
+});
+const VERIFICATION_STATUSES = new Set(['verified', 'mismatch', 'check_unavailable', 'pending']);
+const TOOL_CALL_STATES = new Set(['refused', 'executing', 'ok', 'failed', 'pending_confirmation', 'unknown_outcome']);
+
+export interface MemReport {
   id: string;
-  state: 'pending' | 'confirmed' | 'declined' | 'expired' | 'executed' | 'failed' | 'superseded';
-  decidedBy: string | null;
-  decidedAt: string | null;
-  createdAt: string;
+  conversationId: string | null;
+  ownerId: string;
+  data: Record<string, unknown>;
+  generatedAt: string;
 }
 
 export interface MemStepRow extends HikuStepRow {
@@ -71,6 +97,7 @@ export class MemoryHikuStore implements HikuStore {
   readonly steps: MemStepRow[] = [];
   readonly toolCalls: HikuToolCallRow[] = [];
   readonly pendingActions: MemPendingAction[] = [];
+  readonly reports: MemReport[] = [];
   runtime: HikuRuntimeState = { ...DEFAULT_RUNTIME_STATE };
   /** While > 0, each renewal answers false and decrements (or set to Infinity). */
   renewFails = 0;
@@ -335,6 +362,7 @@ export class MemoryHikuStore implements HikuStore {
       args: JSON.parse(JSON.stringify(row.args)),
       httpStatus: null,
       resultSummary: null,
+      verification: null,
       startedAt: this.nowIso(),
       finishedAt: row.state === 'refused' ? this.nowIso() : null,
     };
@@ -371,9 +399,7 @@ export class MemoryHikuStore implements HikuStore {
     let count = 0;
     for (const p of this.pendingActions) {
       if (p.state === 'pending' && match(p) && Date.parse(p.expiresAt) <= nowMs) {
-        p.state = 'expired';
-        p.decidedBy = 'expiry';
-        p.decidedAt = this.nowIso();
+        this.movePending(p, 'expired', { by: 'expiry', at: this.nowIso() });
         count += 1;
       }
     }
@@ -404,10 +430,169 @@ export class MemoryHikuStore implements HikuStore {
       state: 'pending',
       decidedBy: null,
       decidedAt: null,
+      result: null,
       createdAt: this.nowIso(),
     };
     this.pendingActions.push(row);
     return { ok: true, id: row.id };
+  }
+
+  /**
+   * The GUARD (0196) for a state move: refuses anything but the decision graph, and a decision
+   * change once decided. The shown columns are never touched by this store.
+   */
+  private movePending(p: MemPendingAction, to: HikuPendingState, decision?: { by: MemPendingAction['decidedBy']; at: string }): void {
+    if (!PENDING_TRANSITIONS[p.state].includes(to)) throw new HikuStoreError('hiku_pending_action_bad_transition');
+    if (p.state !== 'pending' && decision) throw new HikuStoreError('hiku_pending_action_decision_frozen');
+    if (p.state === 'pending' && !decision) throw new HikuStoreError('hiku_pending_action_bad_transition');
+    if (decision) {
+      // CHECKs: expired <=> decided_by expiry; a positive decision by the button, before expires_at.
+      if ((to === 'expired') !== (decision.by === 'expiry')) throw new HikuStoreError('hiku_pending_action_bad_transition');
+      if (to === 'confirmed' && (decision.by !== 'button' || !(Date.parse(decision.at) < Date.parse(p.expiresAt)))) {
+        throw new HikuStoreError('hiku_pending_action_bad_transition');
+      }
+      p.decidedBy = decision.by;
+      p.decidedAt = decision.at;
+    }
+    p.state = to;
+  }
+
+  async decidePendingAction(input: HikuDecideInput): Promise<HikuDecideStatus> {
+    this.maybeFail('decide_pending_action');
+    // The function's argument check (SQLSTATE 22023).
+    if ((input.decision === 'confirm' && input.decidedBy !== 'button')
+      || (input.decision === 'decline' && input.decidedBy !== 'button' && input.decidedBy !== 'new_message')
+      || (input.decision !== 'confirm' && input.decision !== 'decline')) {
+      throw new HikuStoreError('hiku_store_decide_pending_action');
+    }
+    const p = this.pendingActions.find((a) => a.id === input.actionId);
+    if (!p || p.userId !== input.userId) return 'not_found';
+    if (p.state !== 'pending') return 'already_decided';
+    const nowMs = this.clock(); // clock_timestamp(), after the row is found
+    const at = new Date(nowMs).toISOString();
+    if (Date.parse(p.expiresAt) <= nowMs) {
+      this.movePending(p, 'expired', { by: 'expiry', at });
+      return 'expired';
+    }
+    if (input.decision === 'confirm') {
+      if (input.previewHash !== p.previewHash) return 'hash_mismatch';
+      this.movePending(p, 'confirmed', { by: 'button', at });
+      return 'confirmed';
+    }
+    this.movePending(p, 'declined', { by: input.decidedBy, at });
+    return 'declined';
+  }
+
+  async getPendingAction(id: string): Promise<{ action: HikuPendingActionRow; toolCall: HikuToolCallRow | null } | null> {
+    this.maybeFail('pending_read');
+    const p = this.pendingActions.find((a) => a.id === id);
+    if (!p) return null;
+    const call = this.toolCalls.find((t) => t.id === p.toolCallId);
+    return { action: JSON.parse(JSON.stringify(p)), toolCall: call ? { ...call } : null };
+  }
+
+  async getOpenPendingAction(conversationId: string): Promise<HikuPendingActionRow | null> {
+    this.maybeFail('pending_read');
+    const p = this.pendingActions.find((a) => a.conversationId === conversationId && a.state === 'pending');
+    return p ? JSON.parse(JSON.stringify(p)) : null;
+  }
+
+  async finishPendingAction(input: HikuFinishPendingInput): Promise<boolean> {
+    this.maybeFail('pending_finish');
+    const p = this.pendingActions.find((a) => a.id === input.id);
+    if (!p || p.state !== 'confirmed') return false; // the conditional update matches no row
+    if (!input.result || typeof input.result !== 'object' || hasBadText(input.result) || pgJsonbOctets(input.result) > PG_CHECK_OCTETS) {
+      throw new HikuStoreError('hiku_store_pending_finish');
+    }
+    this.movePending(p, input.state);
+    p.result = JSON.parse(JSON.stringify(input.result));
+    return true;
+  }
+
+  async listConfirmedWithoutResult(conversationId: string): Promise<HikuPendingActionRow[]> {
+    this.maybeFail('pending_read');
+    return this.pendingActions
+      .filter((a) => a.conversationId === conversationId && a.state === 'confirmed' && a.result === null)
+      .sort((a, b) => Date.parse(a.decidedAt ?? '') - Date.parse(b.decidedAt ?? ''))
+      .slice(0, 20)
+      .map((a) => JSON.parse(JSON.stringify(a)));
+  }
+
+  private checkVerification(verification: Record<string, unknown> | null | undefined): void {
+    if (verification === null || verification === undefined) return;
+    if (typeof verification !== 'object' || Array.isArray(verification) || !VERIFICATION_STATUSES.has(String(verification.status))
+      || hasBadText(verification) || pgJsonbOctets(verification) > 16_384) {
+      throw new HikuStoreError('hiku_store_tool_call_verification');
+    }
+  }
+
+  async finishPendingToolCall(input: HikuFinishPendingToolCallInput): Promise<boolean> {
+    this.maybeFail('tool_call_finish');
+    const row = this.toolCalls.find((t) => t.id === input.id);
+    if (!row) return false;
+    if (!TOOL_CALL_STATES.has(input.state)) throw new HikuStoreError('hiku_store_tool_call_finish');
+    if (input.resultSummary && (hasBadText(input.resultSummary) || pgJsonbOctets(input.resultSummary) > PG_CHECK_OCTETS)) {
+      throw new HikuStoreError('hiku_store_tool_call_finish');
+    }
+    this.checkVerification(input.verification);
+    if (row.state !== 'pending_confirmation') return false;
+    row.state = input.state;
+    row.refusalCode = input.state === 'refused' ? storableErrorCode(input.refusalCode ?? 'refused') : null;
+    row.httpStatus = input.httpStatus ?? null;
+    row.resultSummary = input.resultSummary ? JSON.parse(JSON.stringify(input.resultSummary)) : null;
+    row.verification = input.verification ? JSON.parse(JSON.stringify(input.verification)) : null;
+    row.finishedAt = this.nowIso();
+    return true;
+  }
+
+  async setToolCallVerification(id: string, verification: Record<string, unknown>): Promise<boolean> {
+    this.maybeFail('tool_call_verification');
+    this.checkVerification(verification);
+    const row = this.toolCalls.find((t) => t.id === id);
+    if (!row || row.state !== 'ok') return false;
+    row.verification = JSON.parse(JSON.stringify(verification));
+    return true;
+  }
+
+  /** Test fixture: a stored report (`hiku_reports`). */
+  addReport(input: { conversationId: string | null; ownerId: string; data: Record<string, unknown>; generatedAt?: string }): MemReport {
+    const report: MemReport = { id: randomUUID(), conversationId: input.conversationId, ownerId: input.ownerId, data: JSON.parse(JSON.stringify(input.data)), generatedAt: input.generatedAt ?? this.nowIso() };
+    this.reports.push(report);
+    return report;
+  }
+
+  async listGroundingSources(conversationId: string, sinceIso: string, userTextLimit: number): Promise<HikuGroundingSources> {
+    this.maybeFail('grounding_read');
+    const since = Date.parse(sinceIso);
+    const summaries = this.toolCalls
+      .filter((t) => t.conversationId === conversationId && t.state === 'ok' && Date.parse(t.startedAt) >= since && t.resultSummary)
+      .slice(-200)
+      .map((t) => JSON.parse(JSON.stringify(t.resultSummary)) as Record<string, unknown>);
+    const reports = this.reports
+      .filter((r) => r.conversationId === conversationId && Date.parse(r.generatedAt) >= since)
+      .slice(-20)
+      .map((r) => JSON.parse(JSON.stringify(r.data)) as Record<string, unknown>);
+    const userTexts = (this.messages.get(conversationId) ?? [])
+      .filter((m) => m.author === 'user' && typeof m.body === 'string')
+      .slice(-Math.max(1, Math.min(1000, Math.floor(userTextLimit))))
+      .reverse()
+      .map((m) => m.body as string);
+    return { summaries, reports, userTexts };
+  }
+
+  async countUserTurnErrorsSince(userId: string, errorCode: string, sinceIso: string): Promise<number> {
+    const since = Date.parse(sinceIso);
+    return [...this.turns.values()].filter((t) => t.userId === userId && t.errorCode === errorCode && Date.parse(t.createdAt) >= since).length;
+  }
+
+  async clearHalt(): Promise<{ cleared: boolean; previousReason: string | null }> {
+    this.maybeFail('clear_halt');
+    if (!this.runtime.halted) return { cleared: false, previousReason: null };
+    const previousReason = this.runtime.haltedReason;
+    this.runtime.halted = false;
+    this.runtime.haltedReason = null;
+    this.runtime.haltedAt = null;
+    return { cleared: true, previousReason };
   }
 
   // ── runtime state and budgets ──
