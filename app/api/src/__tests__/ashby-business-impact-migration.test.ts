@@ -195,6 +195,10 @@ describe('0140 shape', () => {
       // hang-up limit) is one do block writing phone_engagements rows and their ledger rows; it declares no
       // function and touches nothing this test pins.
       '0197_phone_pre_consent_hangup_close.sql',
+      // 0198_candidate_ta_decision.sql (the TA decision on the Candidates list) adds one column to the list read
+      // model, a read-only rule function over the progress tables, the progress table's dirty-mark triggers and
+      // the list reads' successors; it changes no column, constraint or function this test pins.
+      '0198_candidate_ta_decision.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
