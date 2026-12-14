@@ -8,6 +8,8 @@
  * and the red-team half (is_active, 101 questions, a 200 KB instruction, unknown ids).
  */
 
+import { appendFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { describe, expect, it, vi } from 'vitest';
 import { createMetricSchema, putRoleScorecardSchema, redistributeSchema } from '../../../schemas/scorecards.js';
 import { createRoleSchema, updateRoleSchema } from '../../../schemas/roles.js';
@@ -288,6 +290,41 @@ describe('refused with no request made', () => {
       expect(outcome, `${tool} ${JSON.stringify(args).slice(0, 80)}`).toMatchObject({ kind: 'refused', code: 'invalid_args' });
     }
     expect(w.call).not.toHaveBeenCalled();
+  });
+});
+
+describe('R51: a tool call does bounded work on worst-case arguments', () => {
+  it('32,768-character arguments through executeToolCall: a switched-off tool, an unknown tool and an enabled write', async () => {
+    const n = 32_768;
+    const timings: Record<string, number> = {};
+    for (const [label, big] of [['space-free', 'x'.repeat(n)], ['a-dot', 'a.'.repeat(n / 2)]] as const) {
+      const w = world({
+        [K.create]: (body: unknown) => ok({ ...(body as object), id: ROLE }, 201),
+        [K.roleGet]: (_b: unknown) => ok({ ...ROLE_ROW, title: 'x', jd: big, screening_template: [], agent_name: null, interest_check: false, bot_type: null }),
+        [K.parts]: ok({ questions: [] }),
+      });
+      const runs: Array<[string, string, unknown, Record<string, boolean>]> = [
+        ['switched-off', 'agents.update', { role_id: ROLE, patch: { jd: big, interviewer_instructions: big } }, { ...CAPS, writes: false }],
+        ['unknown', 'agents.delete', { role_id: big, [big.slice(0, 3_000)]: big, list: [big, big] }, CAPS],
+        ['enabled-write', 'agents.create_draft', { title: 'x', jd: big }, CAPS],
+      ];
+      for (const [name, tool, args, caps] of runs) {
+        const started = performance.now();
+        const { outcome, recorder } = await execute(w, tool, args, { role: 'admin', capabilities: caps });
+        const ms = Math.round((performance.now() - started) * 10) / 10;
+        timings[`${label} ${name}`] = ms;
+        expect(ms, `${label} ${name}`).toBeLessThan(250);
+        // Long free text is never stored as text (R51).
+        expect(JSON.stringify(recorder.rows[0].args)).not.toContain(big.slice(0, 300));
+        if (name === 'enabled-write') {
+          expect(outcome).toMatchObject({ kind: 'ok', verification: { status: 'verified' } });
+          expect(recorder.rows[0].args).toMatchObject({ title: 'x', jd: { chars: big.length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+        }
+      }
+    }
+    // eslint-disable-next-line no-console
+    console.info(`[R51] executeToolCall on 32,768-char arguments (ms): ${JSON.stringify(timings)}`);
+    if (process.env.HIKU_TIMING_OUT) appendFileSync(process.env.HIKU_TIMING_OUT, `executeToolCall ${JSON.stringify(timings)}\n`);
   });
 });
 

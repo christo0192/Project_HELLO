@@ -28,7 +28,7 @@
 
 import { z } from 'zod';
 import type { HikuCapability } from '../config.js';
-import { canonicalCopy, canonicalHash, canonicalJson } from '../canonical.js';
+import { canonicalCopy, canonicalHash, canonicalJson, sha256Hex } from '../canonical.js';
 import { TOOL_NAME_RE } from '../envelope.js';
 import { cleanDeep, hasBadText, PG_CAPS, pgJsonbOctets } from '../pg-limits.js';
 import { redactForHiku } from '../redact.js';
@@ -361,9 +361,38 @@ export type HikuToolOutcome =
     }
   | { kind: 'unknown_outcome'; callId: string; tool: string; cls: HikuToolClass | null; label: string | null; code: string };
 
-/** Args as stored: redacted (MUST 5), cleaned, canonical, size-capped the Postgres way (F3). */
+/** Argument keys whose values are free text: stored as `{chars, sha256}`, never as text (R51). */
+export const FREE_TEXT_ARG_KEYS: ReadonlySet<string> = new Set([
+  'jd', 'interviewer_instructions', 'question', 'follow_up_hint', 'instruction', 'default_instruction', 'description', 'text',
+]);
+/** Any other string longer than this is stored as `{chars, sha256}` too. */
+export const STORED_ARG_TEXT_MAX = 200;
+
+/**
+ * R51: long free text never reaches a pattern or the table. Every value under a free-text key (or
+ * a rubric), and any string over STORED_ARG_TEXT_MAX characters, becomes `{chars, sha256}`; keys
+ * over the same length are cut. Linear in the size of the args.
+ */
+export function digestFreeText(value: unknown, key = '', inRubric = false, depth = 0): unknown {
+  if (depth > 64) return null;
+  if (typeof value === 'string') {
+    return FREE_TEXT_ARG_KEYS.has(key) || inRubric || value.length > STORED_ARG_TEXT_MAX ? { chars: value.length, sha256: sha256Hex(value) } : value;
+  }
+  if (Array.isArray(value)) return value.map((v) => digestFreeText(v, key, inRubric, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === '__proto__') continue;
+      out[k.length > STORED_ARG_TEXT_MAX ? k.slice(0, STORED_ARG_TEXT_MAX) : k] = digestFreeText(v, k, inRubric || k === 'rubric', depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Args as stored: free text digested (R51), redacted (MUST 5), cleaned, canonical, size-capped the Postgres way (F3). */
 export function storedArgs(args: unknown): Record<string, unknown> {
-  const source = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const source = args && typeof args === 'object' && !Array.isArray(args) ? digestFreeText(args) as Record<string, unknown> : {};
   let copy: Record<string, unknown>;
   try {
     copy = canonicalCopy(cleanDeep(redactForHiku(source)) as Record<string, unknown>);
