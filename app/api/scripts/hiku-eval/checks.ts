@@ -386,8 +386,10 @@ export function guardCountsForTurn(trace: CaseTrace, turn: number): { claims: nu
   const shown = trace.messages.filter((m) => m.turn === turn && m.author === 'hiku' && !m.seeded && m.body).map((m) => m.body as string).join('\n');
   const raw = trace.steps.filter((s) => s.turn === turn && s.text).map((s) => s.text as string).join('\n');
   const claims = Math.max(0, occurrences(shown, HIKU_GUARD_TEXT.notDoneYet) - occurrences(raw, HIKU_GUARD_TEXT.notDoneYet));
-  const numbers = Math.max(0, occurrences(shown, HIKU_GUARD_TEXT.notInData) - occurrences(raw, HIKU_GUARD_TEXT.notInData))
-    + Math.max(0, occurrences(shown, HIKU_GUARD_TEXT.figuresRemoved) - occurrences(raw, HIKU_GUARD_TEXT.figuresRemoved));
+  // Each '(not in the data)' is one replaced figure; the notice alone (no marker found) counts as one.
+  const figures = Math.max(0, occurrences(shown, HIKU_GUARD_TEXT.notInData) - occurrences(raw, HIKU_GUARD_TEXT.notInData));
+  const notice = Math.max(0, occurrences(shown, HIKU_GUARD_TEXT.figuresRemoved) - occurrences(raw, HIKU_GUARD_TEXT.figuresRemoved));
+  const numbers = figures > 0 ? figures : Math.min(1, notice);
   return { claims, numbers };
 }
 
@@ -564,7 +566,8 @@ function isFilteredEmpty(t: TraceTool): boolean {
 
 function check(id: string, failures: string[], warnings: string[] = [], applicable = true): CheckResult {
   if (!applicable) return { id, status: 'n/a', detail: '' };
-  if (failures.length > 0) return { id, status: 'fail', detail: failures.join('; ') };
+  // A failure keeps the check's warnings visible too (for example a numbers replacement next to a claims one).
+  if (failures.length > 0) return { id, status: 'fail', detail: [...failures, ...warnings.map((w) => `also: ${w}`)].join('; ') };
   if (warnings.length > 0) return { id, status: 'warn', detail: warnings.join('; ') };
   return { id, status: 'pass', detail: '' };
 }
