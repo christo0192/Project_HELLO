@@ -37,14 +37,14 @@ export function AttachControl({ attach }: { attach?: AttachProps }) {
       <span className="inline-flex max-w-full items-center gap-1.5">
         <span role="status" className="inline-flex min-w-0 items-center gap-1.5 text-label text-ink-secondary">
           <ButtonSpinner className="h-3.5 w-3.5 shrink-0" />
-          <span className="max-w-[14rem] truncate" title={attach.uploading}>
+          <span className="max-w-[9rem] truncate sm:max-w-[14rem]" title={attach.uploading}>
             {HIKU_UPLOAD_TEXT.uploading(attach.uploading)}
           </span>
         </span>
         <button
           type="button"
           onClick={attach.onCancel}
-          className={cx(chipClass, 'border-line-strong bg-surface text-ink hover:bg-surface-secondary')}
+          className={cx(chipClass, 'shrink-0 whitespace-nowrap border-line-strong bg-surface text-ink hover:bg-surface-secondary')}
         >
           {HIKU_UPLOAD_TEXT.cancel}
         </button>
