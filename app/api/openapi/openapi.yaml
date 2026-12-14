@@ -4539,6 +4539,13 @@ paths:
           schema:
             type: string
             maxLength: 2048
+        - name: ta
+          in: query
+          required: false
+          description: "0198. The TA decision filter: a comma-separated subset of accepted, rejected, pending (what the TA team did with the Ashby application the shown recommendation comes from). Read as the page reads it: an unknown value is dropped, never refused (a value over 64 characters is a 400). A candidate matches when its ta_decision is one of the ticked; a candidate with none (no recommendation shown, or not tracked in Ashby) matches none. Understood only while CANDIDATE_TA_DECISION is not off; with the switch off the key is answered 422 unsupported_filter."
+          schema:
+            type: string
+            maxLength: 64
         - name: page
           in: query
           required: false
@@ -4594,7 +4601,7 @@ paths:
                 properties:
                   rows:
                     type: array
-                    description: The list's rows. Every row carries `rubric` (0194) - the ratings, or null - never absent.
+                    description: The list's rows. Every row carries `rubric` (0194) - the ratings, or null - never absent; and `ta_decision` (0198) on every row while CANDIDATE_TA_DECISION is not off, on none when it is.
                     items:
                       $ref: '#/components/schemas/CandidateListItem'
                   page:
@@ -4639,7 +4646,7 @@ paths:
               schema:
                 type: object
         '422':
-          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194). The web uses the legacy list for this query.
+          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194); `ta` (0198) is understood unless CANDIDATE_TA_DECISION is off, when it is answered here. The web uses the legacy list for this query.
           content:
             application/json:
               schema:
@@ -4697,6 +4704,10 @@ paths:
                   type: string
                   maxLength: 2048
                   description: The rubric filter, as in the GET query string (0194); at most 2,048 characters, the first 50 metric choices kept (limits the page never reaches).
+                ta:
+                  type: string
+                  maxLength: 64
+                  description: The TA decision filter, as in the GET query string (0198); understood only while CANDIDATE_TA_DECISION is not off (else 422 unsupported_filter).
                 sort:
                   type: string
                 dir:
@@ -4727,7 +4738,7 @@ paths:
                 properties:
                   rows:
                     type: array
-                    description: The list's rows. Every row carries `rubric` (0194) - the ratings, or null - never absent.
+                    description: The list's rows. Every row carries `rubric` (0194) - the ratings, or null - never absent; and `ta_decision` (0198) on every row while CANDIDATE_TA_DECISION is not off, on none when it is.
                     items:
                       $ref: '#/components/schemas/CandidateListItem'
                   page:
@@ -4772,7 +4783,7 @@ paths:
               schema:
                 type: object
         '422':
-          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194). The web uses the legacy list for this query.
+          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194); `ta` (0198) is understood unless CANDIDATE_TA_DECISION is off, when it is answered here. The web uses the legacy list for this query.
           content:
             application/json:
               schema:
@@ -4875,6 +4886,13 @@ paths:
           schema:
             type: string
             maxLength: 2048
+        - name: ta
+          in: query
+          required: false
+          description: "0198. The TA decision filter: a comma-separated subset of accepted, rejected, pending (what the TA team did with the Ashby application the shown recommendation comes from). Read as the page reads it: an unknown value is dropped, never refused (a value over 64 characters is a 400). A candidate matches when its ta_decision is one of the ticked; a candidate with none (no recommendation shown, or not tracked in Ashby) matches none. Understood only while CANDIDATE_TA_DECISION is not off; with the switch off the key is answered 422 unsupported_filter."
+          schema:
+            type: string
+            maxLength: 64
         - name: page
           in: query
           required: false
@@ -4953,6 +4971,39 @@ paths:
                       - $ref: '#/components/schemas/CandidateListRubricGroupSkipped'
                     nullable: true
                     description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. With rubric_group=0 it is {role_id, skipped: true} instead of the group (still null when there is no group). Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
+                  ta_decision:
+                    type: object
+                    additionalProperties: false
+                    required: [advance, hold, reject]
+                    description: "0198. The TA group of the Filters panel: per recommendation (advance = Select, hold = Borderline, reject = Reject) the candidates TA accepted, rejected and pending, and untracked (a shown recommendation with no tracked Ashby application: not tracked in Ashby); per recommendation the four add up to its count. Counted over the scope and the recommendation filter only (a recommendation the filter leaves out has zeros), never narrowed by the other filters, the search or the TA filter. Present while CANDIDATE_TA_DECISION is not off, absent when it is, so a client keys 'TA decisions available' on the field being present."
+                    properties:
+                      advance:
+                      type: object
+                      additionalProperties: false
+                      required: [accepted, rejected, pending, untracked]
+                      properties:
+                        accepted: { type: integer, minimum: 0 }
+                        rejected: { type: integer, minimum: 0 }
+                        pending: { type: integer, minimum: 0 }
+                        untracked: { type: integer, minimum: 0 }
+                      hold:
+                      type: object
+                      additionalProperties: false
+                      required: [accepted, rejected, pending, untracked]
+                      properties:
+                        accepted: { type: integer, minimum: 0 }
+                        rejected: { type: integer, minimum: 0 }
+                        pending: { type: integer, minimum: 0 }
+                        untracked: { type: integer, minimum: 0 }
+                      reject:
+                      type: object
+                      additionalProperties: false
+                      required: [accepted, rejected, pending, untracked]
+                      properties:
+                        accepted: { type: integer, minimum: 0 }
+                        rejected: { type: integer, minimum: 0 }
+                        pending: { type: integer, minimum: 0 }
+                        untracked: { type: integer, minimum: 0 }
                   search_capped:
                     type: boolean
                   facts_as_of:
@@ -4974,7 +5025,7 @@ paths:
               schema:
                 type: object
         '422':
-          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194). The web uses the legacy list for this query.
+          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194); `ta` (0198) is understood unless CANDIDATE_TA_DECISION is off, when it is answered here. The web uses the legacy list for this query.
           content:
             application/json:
               schema:
@@ -5032,6 +5083,10 @@ paths:
                   type: string
                   maxLength: 2048
                   description: The rubric filter, as in the GET query string (0194); at most 2,048 characters, the first 50 metric choices kept (limits the page never reaches).
+                ta:
+                  type: string
+                  maxLength: 64
+                  description: The TA decision filter, as in the GET query string (0198); understood only while CANDIDATE_TA_DECISION is not off (else 422 unsupported_filter).
                 rubric_group:
                   description: "0194. '0' or 0 skips the Rubric group; '1', 1 or absent computes it (as in the GET query string)."
 
@@ -5094,6 +5149,39 @@ paths:
                       - $ref: '#/components/schemas/CandidateListRubricGroupSkipped'
                     nullable: true
                     description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. With rubric_group=0 it is {role_id, skipped: true} instead of the group (still null when there is no group). Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
+                  ta_decision:
+                    type: object
+                    additionalProperties: false
+                    required: [advance, hold, reject]
+                    description: "0198. The TA group of the Filters panel: per recommendation (advance = Select, hold = Borderline, reject = Reject) the candidates TA accepted, rejected and pending, and untracked (a shown recommendation with no tracked Ashby application: not tracked in Ashby); per recommendation the four add up to its count. Counted over the scope and the recommendation filter only (a recommendation the filter leaves out has zeros), never narrowed by the other filters, the search or the TA filter. Present while CANDIDATE_TA_DECISION is not off, absent when it is, so a client keys 'TA decisions available' on the field being present."
+                    properties:
+                      advance:
+                      type: object
+                      additionalProperties: false
+                      required: [accepted, rejected, pending, untracked]
+                      properties:
+                        accepted: { type: integer, minimum: 0 }
+                        rejected: { type: integer, minimum: 0 }
+                        pending: { type: integer, minimum: 0 }
+                        untracked: { type: integer, minimum: 0 }
+                      hold:
+                      type: object
+                      additionalProperties: false
+                      required: [accepted, rejected, pending, untracked]
+                      properties:
+                        accepted: { type: integer, minimum: 0 }
+                        rejected: { type: integer, minimum: 0 }
+                        pending: { type: integer, minimum: 0 }
+                        untracked: { type: integer, minimum: 0 }
+                      reject:
+                      type: object
+                      additionalProperties: false
+                      required: [accepted, rejected, pending, untracked]
+                      properties:
+                        accepted: { type: integer, minimum: 0 }
+                        rejected: { type: integer, minimum: 0 }
+                        pending: { type: integer, minimum: 0 }
+                        untracked: { type: integer, minimum: 0 }
                   search_capped:
                     type: boolean
                   facts_as_of:
@@ -5115,7 +5203,7 @@ paths:
               schema:
                 type: object
         '422':
-          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194). The web uses the legacy list for this query.
+          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194); `ta` (0198) is understood unless CANDIDATE_TA_DECISION is off, when it is answered here. The web uses the legacy list for this query.
           content:
             application/json:
               schema:
@@ -5211,6 +5299,13 @@ paths:
           schema:
             type: string
             maxLength: 2048
+        - name: ta
+          in: query
+          required: false
+          description: "0198. The TA decision filter: a comma-separated subset of accepted, rejected, pending (what the TA team did with the Ashby application the shown recommendation comes from). Read as the page reads it: an unknown value is dropped, never refused (a value over 64 characters is a 400). A candidate matches when its ta_decision is one of the ticked; a candidate with none (no recommendation shown, or not tracked in Ashby) matches none. Understood only while CANDIDATE_TA_DECISION is not off; with the switch off the key is answered 422 unsupported_filter."
+          schema:
+            type: string
+            maxLength: 64
         - name: page
           in: query
           required: false
@@ -5287,7 +5382,7 @@ paths:
               schema:
                 type: object
         '422':
-          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194). The web uses the legacy list for this query.
+          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194); `ta` (0198) is understood unless CANDIDATE_TA_DECISION is off, when it is answered here. The web uses the legacy list for this query.
           content:
             application/json:
               schema:
@@ -5346,6 +5441,10 @@ paths:
                   type: string
                   maxLength: 2048
                   description: The rubric filter, as in the GET query string (0194); at most 2,048 characters, the first 50 metric choices kept (limits the page never reaches).
+                ta:
+                  type: string
+                  maxLength: 64
+                  description: The TA decision filter, as in the GET query string (0198); understood only while CANDIDATE_TA_DECISION is not off (else 422 unsupported_filter).
                 sort:
                   type: string
                 dir:
@@ -5400,7 +5499,7 @@ paths:
               schema:
                 type: object
         '422':
-          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194). The web uses the legacy list for this query.
+          description: A key the server does not understand (a filter it does not know yet); never ignored. `rubric` is understood (0194); `ta` (0198) is understood unless CANDIDATE_TA_DECISION is off, when it is answered here. The web uses the legacy list for this query.
           content:
             application/json:
               schema:
@@ -15648,6 +15747,11 @@ components:
             - $ref: '#/components/schemas/CandidateRubric'
           nullable: true
           description: 0183 (rubric filter). The per-metric ratings of the SAME assessment latest_recommendation comes from (the newest non-R1 assessment), read for the latest assessment ids only. null when that assessment is not a four-level role scorecard (a schema_version 1 or pre-0093 five-point screening, or none yet) and while a decision-use block hides the recommendation. OMITTED from every row when the ratings could not be read, so a client shows no rubric filter. Visible to whoever may open the candidate's scorecard (viewer and above; an interviewer only for owned candidates). On the server-side list (GET and POST /api/candidates/page, the dashboard summary's recent; 0194) every row carries it from the read model, never omitted.
+        ta_decision:
+          type: string
+          enum: [accepted, rejected, pending]
+          nullable: true
+          description: "0198 (TA decision). What the TA team did with the Ashby application of the SAME session latest_recommendation comes from: rejected when that application is archived in Ashby (at any stage); accepted when it is hired, or active at a stage past the job's Hello Christy stage; pending otherwise. null when no recommendation is shown (none, or a decision-use block) or the session has no tracked Ashby application (no link, another provider, an R1 public booking, an erased link, a restriction or deletion request): not tracked in Ashby. On every row or on none: OMITTED from every row when CANDIDATE_TA_DECISION is off or the decisions could not be read, so a client shows no TA filter. On the server-side list every row carries it from the read model while the switch is not off."
       additionalProperties: true
 
     CandidateDialCount:

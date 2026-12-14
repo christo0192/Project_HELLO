@@ -12,6 +12,7 @@
  */
 import type { AshbyJobStatus } from '../candidate-list-enrichment.js';
 import type { CandidateRubric } from '../candidate-rubric.js';
+import type { TaDecision } from '../candidate-ta-decision.js';
 import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from './status-key.js';
 
 /** One stored row as the refresher writes it (the apply RPC adds version and times). */
@@ -44,6 +45,12 @@ export interface CandidateFactsRow {
    * assessment is not a four-level role scorecard or a decision-use block hides it.
    */
   rubric: CandidateRubric | null;
+  /**
+   * The legacy row's `ta_decision` (0198): what the talent team did in Ashby with the application of the
+   * latest recommendation; null when there is no recommendation or no tracked application, and always
+   * null (unwritten: apply_v2 leaves the column) while CANDIDATE_TA_DECISION is off.
+   */
+  ta_decision: TaDecision | null;
 }
 
 /** A row ready to apply: the facts and the source stamp taken when its mark was claimed. */
@@ -63,15 +70,15 @@ export const FACTS_COLUMNS = [
   'candidate_id', 'role_id', 'owner_id', 'created_at', 'status', 'status_key', 'status_key_viewer',
   'decision_blocked', 'latest_session_id', 'latest_recommendation', 'latest_score', 'resume_review',
   'intake_type', 'ashby_job_mapping_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
-  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric', 'source_stamp',
-  'facts_version', 'source_claimed_at', 'refreshed_at',
+  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric', 'ta_decision',
+  'source_stamp', 'facts_version', 'source_claimed_at', 'refreshed_at',
 ].join(',');
 
 /** The field names the comparison reports. */
 export const COMPARED_FIELDS = [
   'status', 'role_id', 'status_key', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type',
   'ashby_job_status', 'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
-  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric',
+  'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric', 'ta_decision',
 ] as const;
 export type ComparedField = (typeof COMPARED_FIELDS)[number];
 
@@ -200,6 +207,8 @@ export function compareListRowWithFacts(
   check('waiting_since', sameInstant(waitingSinceOf(legacyKey, legacy.created_at), facts.waiting_since), phoneVouched);
   // The legacy list leaves `rubric` off every row when its ratings read failed: then it vouches for nothing.
   check('rubric', sameRubric(legacy.rubric, facts.rubric), 'rubric' in legacy);
+  // The legacy list leaves `ta_decision` off every row when the switch is off or its read failed.
+  check('ta_decision', sameText(legacy.ta_decision, facts.ta_decision), 'ta_decision' in legacy);
   return { missing: false, mismatched, skipped, notCompared, unlisted };
 }
 

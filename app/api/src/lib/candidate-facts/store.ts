@@ -10,6 +10,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chunkIds, mapChunks } from '../id-batches.js';
 import { FACTS_COLUMNS, type StampedFactsRow, type StoredFactsRow } from './facts.js';
+import { isTaDecisionEnabled } from '../candidate-ta-decision.js';
 
 export interface ClaimedCandidate {
   candidate_id: string;
@@ -102,8 +103,9 @@ export function createCandidateFactsStore(client: SupabaseClient): CandidateFact
     },
     async apply(claim, version, rows, missing, unchanged) {
       // 0194's apply (it stores `rubric`), under a new name: before that migration the call fails and
-      // nothing is written, so these rows can never be stored without their ratings.
-      const data = (await rpc('candidate_list_apply_v2', {
+      // nothing is written, so these rows can never be stored without their ratings. 0198's v3 stores
+      // `ta_decision` too; with CANDIDATE_TA_DECISION off, v2 leaves that column as it is.
+      const data = (await rpc(isTaDecisionEnabled() ? 'candidate_list_apply_v3' : 'candidate_list_apply_v2', {
         p_token: claim.token, p_claimed_at: claim.claimed_at, p_version: version, p_rows: rows, p_missing: missing,
         p_unchanged: unchanged,
       })) as Record<string, unknown> | null;

@@ -1659,6 +1659,18 @@ describe('live handler shapes match documented schemas', () => {
     expect(validateNamed({ role_id: mockRole.id }, 'CandidateRubric', spec)).not.toEqual([]);
   });
 
+  it('0198 TA decision: CandidateListItem.ta_decision is documented exactly', () => {
+    const row = { ...mockCandidateListItem, resume_review: null, dial_count: 0, phone_state: null, phone_state_reason: null, last_dialed_at: null };
+    for (const ta of ['accepted', 'rejected', 'pending', null]) {
+      expect(validateNamed({ ...row, ta_decision: ta }, 'CandidateListItem', spec), String(ta)).toEqual([]);
+    }
+    // Absent is valid too (switch off, or the decisions could not be read).
+    expect(validateNamed(row, 'CandidateListItem', spec)).toEqual([]);
+    // A value outside the three is a contract break (an archive reason, a stage name, free text).
+    expect(validateNamed({ ...row, ta_decision: 'archived' }, 'CandidateListItem', spec)).not.toEqual([]);
+    expect(validateNamed({ ...row, ta_decision: 'untracked' }, 'CandidateListItem', spec)).not.toEqual([]);
+  });
+
   it('GET /api/candidates → CandidateListItem[] with phone progress (dialled, never engaged, unknown)', async () => {
     // Phone progress is read only while phone screening is on.
     vi.stubEnv('PHONE_SCREENING_ENABLED', 'true');

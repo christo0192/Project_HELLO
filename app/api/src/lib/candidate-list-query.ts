@@ -3,7 +3,7 @@
  *
  * The server-side list endpoints (routes/candidate-list.ts) take the SAME keys the Candidates page
  * writes to its own address (web/src/components/talent/candidateFilters.ts: status, recommendation,
- * resume, intake, arriving, assessed, role, ashby, job, review, rubric, q, then page, size, sort, dir), so a
+ * resume, intake, arriving, assessed, role, ashby, job, review, rubric, ta, q, then page, size, sort, dir), so a
  * list address, the "Next not reviewed" hand-over and a server request are one thing. GET carries them
  * in the query string WITHOUT `q`; a request with search text is a POST with the same keys in a JSON
  * body (a name goes in no URL: lib/r1/queue.ts says why). This module reads them EXACTLY as the page
@@ -35,8 +35,15 @@
  * a repeated key is dropped, never refused. The SQL then keeps only the metrics the applied job's agent
  * offers and fills in each one's current definition (0194 candidate_list_rubric_resolve); with no job the
  * ticks change nothing, as on the page.
+ *
+ * THE TA DECISION FILTER (0198, `ta=accepted,pending`) is read as the page reads it (candidateFilters.ts):
+ * unknown values dropped, the closed order kept. It ANDs with the recommendation filter (the panel nests it
+ * under "AI recommendation"). While CANDIDATE_TA_DECISION is off the key is not understood: a request that
+ * carries it is answered 422 `unsupported_filter`, as an older API answers it, and the web falls back to
+ * the legacy list (which then shows the chip as not available, never a quietly wider list).
  */
 import { z } from 'zod';
+import { isTaDecisionEnabled, TA_DECISIONS, type TaDecision } from './candidate-ta-decision.js';
 
 /** The display status keys, in the page's order (candidateFilters.ts CANDIDATE_STATUS_ORDER). */
 export const CANDIDATE_STATUS_ORDER = [
@@ -48,6 +55,8 @@ export const RECOMMENDATION_ORDER = ['advance', 'hold', 'reject'] as const;
 /** The resume-review filter's values (ResumeReviewBadge.tsx RESUME_REVIEW_ORDER): `ready` is not one. */
 export const RESUME_REVIEW_ORDER = ['processing', 'needs_review', 'cancelled'] as const;
 export const INTAKE_TYPE_ORDER = ['resume_parsing', 'phone_parsing'] as const;
+/** The TA decision filter's values (candidateFilters.ts TA_ORDER, 0198). */
+export const TA_ORDER: readonly TaDecision[] = TA_DECISIONS;
 export const PAGE_SIZES = [10, 25, 50] as const;
 /** Longest search the URL contract keeps, in code points. */
 export const CANDIDATE_QUERY_MAX = 100;
@@ -71,8 +80,13 @@ const text = (max: number) => z.string().max(max).refine(NO_NUL, 'must not hold 
 /** The list keys the server understands (the page's own address keys). */
 export const LIST_FILTER_KEYS = [
   'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric',
-  'q', 'page', 'size', 'sort', 'dir',
+  'ta', 'q', 'page', 'size', 'sort', 'dir',
 ] as const;
+
+/** The keys understood only while their switch is on (0198 `ta`: CANDIDATE_TA_DECISION). */
+function switchedOffListKeys(): ReadonlySet<string> {
+  return isTaDecisionEnabled() ? new Set() : new Set(['ta']);
+}
 
 /** Keys that change nothing about which rows, counts or walk are answered, and may be ignored: none today. */
 export const IGNORABLE_LIST_KEYS: readonly string[] = [];
@@ -82,7 +96,8 @@ export const IGNORABLE_LIST_KEYS: readonly string[] = [];
  * (`after`, `before`, `current`). Every one of them is a possible filter: never ignored (422).
  */
 export function unsupportedListKeys(raw: Record<string, unknown>, routeKeys: readonly string[] = []): string[] {
-  const known = new Set<string>([...LIST_FILTER_KEYS, ...IGNORABLE_LIST_KEYS, ...routeKeys]);
+  const off = switchedOffListKeys();
+  const known = new Set<string>([...LIST_FILTER_KEYS, ...IGNORABLE_LIST_KEYS, ...routeKeys].filter((key) => !off.has(key)));
   return Object.keys(raw).filter((key) => !known.has(key)).sort();
 }
 
@@ -103,6 +118,7 @@ export const candidateListQuerySchema = z.object({
   job: text(64),
   review: text(32),
   rubric: text(2048),
+  ta: text(64),
   q: text(1000),
   page: text(32),
   size: text(8),
@@ -125,6 +141,8 @@ export interface CandidateListFilters {
   review: 'reviewed' | 'not_reviewed' | null;
   /** The ticked rubric ratings (0194), as the page reads them; empty when none is ticked. */
   rubric: RubricChoice[];
+  /** The ticked TA decisions (0198), in TA_ORDER; empty when none is ticked. */
+  taDecisions: TaDecision[];
   query: string;
 }
 
@@ -224,6 +242,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
       jobId: raw.job && CANONICAL_UUID.test(raw.job) ? raw.job : null,
       review: raw.review === 'reviewed' || raw.review === 'not_reviewed' ? raw.review : null,
       rubric: parseRubricParam(raw.rubric),
+      taDecisions: pick(raw.ta, TA_ORDER),
       query: normalizeCandidateQuery(raw.q),
     },
     view: {
@@ -306,6 +325,8 @@ export interface CandidateListSqlQuery {
   rubric: RubricChoice[];
   /** Facets only (0194): false skips the Rubric group's pass. Absent elsewhere. */
   rubric_group?: boolean;
+  /** The ticked TA decisions (0198): ANDed with the recommendation filter. */
+  ta: TaDecision[];
   /** The search terms (the page's tokens). Named `terms` in the query object. */
   terms: string[];
   phone_terms: Array<string | null>;
@@ -338,6 +359,7 @@ export function buildCandidateListQuery(
     job_state: filters.jobState === 'active' ? 'enabled' : filters.jobState === 'paused' ? 'paused' : null,
     review: filters.review,
     rubric: filters.rubric.map((c) => ({ key: c.key, levels: [...c.levels] })),
+    ta: [...filters.taDecisions],
     terms: search.tokens,
     phone_terms: withPhone ? search.phoneTokens : search.tokens.map(() => null),
     whole_phone: withPhone ? search.wholePhone : null,
@@ -348,7 +370,7 @@ export function buildCandidateListQuery(
 /** The empty reading (no filter, the first page): the Dashboard's and the pick's base. */
 export const NO_CANDIDATE_FILTERS: CandidateListFilters = Object.freeze({
   statuses: [], recommendations: [], resumeReview: [], intakeType: [], arriving: false, assessed: false,
-  roleId: null, jobState: null, jobId: null, review: null, rubric: [], query: '',
+  roleId: null, jobState: null, jobId: null, review: null, rubric: [], taDecisions: [], query: '',
 }) as CandidateListFilters;
 
 /** A candidate or round id as the review walk takes it: any case, answered lower-case; null otherwise. */

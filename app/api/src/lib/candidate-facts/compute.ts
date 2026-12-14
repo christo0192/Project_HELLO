@@ -22,6 +22,12 @@
  * is answered in `failed` (`rubric_read`) and backed off alone. When the first reads one by one all fail
  * too (an outage, not one candidate), the whole batch fails (`rubric_read`).
  *
+ * The TA decision (0198) is read by the same loader as the legacy list (loadListTaDecisions: one call to
+ * the SQL rule per 500 latest sessions), ONCE for the whole batch, and set by the same row builder. A
+ * failed read fails the whole batch (`ta_decision_read`): the refresher splits it and backs it off, and
+ * a wrong null is never stored. Not read while CANDIDATE_TA_DECISION is off (the row then holds null and
+ * the refresher writes with apply_v2, which leaves the column as it is).
+ *
  * The candidate's name is read only to decide whether the row is an arriving shell; it is never
  * stored, logged or returned. No phone number or email is read at all.
  */
@@ -44,6 +50,7 @@ import {
   latestAssessmentByCandidate,
   loadAssessmentRows,
   loadListRubrics,
+  loadListTaDecisions,
   loadR1SessionIdsAmong,
   readCandidateLinkRows,
   resumeReviewByCandidate,
@@ -52,6 +59,7 @@ import {
   type ListCandidateRow,
   type ListEnrichment,
 } from '../candidate-list-enrichment.js';
+import { isTaDecisionEnabled, isTaDecision, type TaDecision } from '../candidate-ta-decision.js';
 import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from './status-key.js';
 import type { CandidateFactsRow } from './facts.js';
 
@@ -67,6 +75,7 @@ export type ComputeFailure =
   | 'phone_read'
   | 'review_marks_read'
   | 'rubric_read'
+  | 'ta_decision_read'
   | 'compute_threw';
 
 export type ComputeResult =
@@ -181,15 +190,19 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
     const latest = latestAssessmentByCandidate(phoneOnly.rows);
     const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
 
-    const [links, phoneProgress, reviewMarks, rubrics] = await Promise.all([
+    const taOn = isTaDecisionEnabled();
+    const [links, phoneProgress, reviewMarks, rubrics, taDecisions] = await Promise.all([
       readCandidateLinkRows(presentIds, { tieBreak: true }).catch(() => null),
       readPhoneProgressStrict(presentIds).catch(() => null),
       (readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>).catch(() => null),
       loadListRubrics(latest, candidates).catch(() => null),
+      // TA decision (0198): once for the whole batch; not read while the switch is off.
+      taOn ? loadListTaDecisions(latest, candidates).catch(() => null) : Promise.resolve(undefined),
     ]);
     if (links === null || links.failed || !links.complete) return { ok: false, reason: 'links_read' };
     if (phoneProgress === null) return { ok: false, reason: 'phone_read' };
     if (reviewMarks === null) return { ok: false, reason: 'review_marks_read' };
+    if (taDecisions === null) return { ok: false, reason: 'ta_decision_read' };
     let rubricsRead = rubrics;
     const rubricFailed: string[] = [];
     if (rubricsRead === null) {
@@ -211,6 +224,7 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
       phoneProgress,
       reviewMarks,
       rubrics: rubricsRead,
+      taDecisions,
     };
     const mappingByCandidate = jobMappingByCandidate(links.rows);
 
@@ -248,6 +262,9 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
         in_flight_shell: isInFlightShellOf({ name: candidate.name, resume_review: row.resume_review, intake_type: row.intake_type }),
         waiting_since: waitingSinceOf(statusKey, createdAt),
         rubric: (row.rubric as CandidateRubric | null | undefined) ?? null,
+        // Null whenever the recommendation is (the column's check): the row builder answers null then.
+        ta_decision: isTaDecision(row.ta_decision) && text(row.latest_recommendation) !== null
+          ? (row.ta_decision as TaDecision) : null,
       };
     });
     return rubricFailed.length > 0
