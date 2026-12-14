@@ -42,6 +42,29 @@ describe('maskText', () => {
     expect(maskText('call me at 12345')).toBe('call me at 12345');
   });
 
+  it('masks a fullwidth or small at sign without normalising, and phone numbers with an area code in parentheses', () => {
+    const at = String.fromCharCode(0xff20);
+    const small = String.fromCharCode(0xfe6b);
+    expect(maskText(['jane', at, 'example.com'].join(''))).toBe(REDACTED);
+    expect(maskText(['write to jane.doe', small, 'example.co.in now'].join(''))).toBe(`write to ${REDACTED} now`);
+    expect(maskText('(555) 010-0000')).toBe(REDACTED);
+    expect(maskText('call +1 (555) 010-0000 today')).toBe(`call ${REDACTED} today`);
+    expect(maskText('(022) 2345 6789')).toBe(REDACTED);
+    // Not phone numbers: a date in parentheses next to a count, a short bracketed number, a year.
+    expect(maskText('(2026-12-14) 10 metrics')).toBe('(2026-12-14) 10 metrics');
+    expect(maskText('step (12) of 40, 7 saved')).toBe('step (12) of 40, 7 saved');
+    expect(maskText('(2026) 3 pending')).toBe('(2026) 3 pending');
+  });
+
+  it('stays linear on parentheses and at-sign floods', () => {
+    const at = String.fromCharCode(0xff20);
+    for (const flood of ['(12)'.repeat(8192), '('.repeat(32768), ['a', at].join('').repeat(16384), '(1'.repeat(16384)]) {
+      const started = performance.now();
+      maskText(flood, false);
+      expect(performance.now() - started).toBeLessThan(250);
+    }
+  });
+
   it('cuts at the cap before anything runs', () => {
     const out = maskText('word '.repeat(2_000));
     expect(out.startsWith('word word')).toBe(true);

@@ -89,12 +89,23 @@ function applyRanges(s: string, ranges: Array<[number, number]>): string {
  * The left part and the WHOLE right run are masked. Each character is visited a bounded number of
  * times: run ends and the last `.xx` of a run are computed once per run.
  */
+/** The at sign in any of its forms: ASCII, fullwidth U+FF20 (what the brain writes, R23) and small U+FE6B. */
+function isAt(code: number): boolean {
+  return code === 0x40 || code === 0xff20 || code === 0xfe6b;
+}
+
+/** The index of the next at sign (any form) at or after `from`, or -1. One pass. */
+function nextAt(s: string, from: number): number {
+  for (let i = Math.max(0, from); i < s.length; i += 1) if (isAt(s.charCodeAt(i))) return i;
+  return -1;
+}
+
 function maskEmails(s: string): string {
   const ranges: Array<[number, number]> = [];
   let from = 0;
   let runEnd = -1;
   let runDotLetters = -1;
-  let at = s.indexOf('@');
+  let at = nextAt(s, 0);
   while (at !== -1) {
     if (at >= runEnd) {
       // A new run: where it ends, and the last index of a '.' followed by 2+ letters inside it.
@@ -107,25 +118,39 @@ function maskEmails(s: string): string {
       runEnd = r;
     }
     let l = at;
-    while (l > from && !isSep(s, l - 1) && s[l - 1] !== '@') l -= 1;
+    while (l > from && !isSep(s, l - 1) && !isAt(s.charCodeAt(l - 1))) l -= 1;
     if (l < at && runDotLetters > at) {
       ranges.push([l, runEnd]);
       from = runEnd;
-      at = s.indexOf('@', runEnd);
+      at = nextAt(s, runEnd);
       continue;
     }
-    at = s.indexOf('@', at + 1);
+    at = nextAt(s, at + 1);
   }
   return applyRanges(s, ranges);
 }
 
-/** Phone-like digit runs: an optional `+`, then 10 or more digits with single ` `, `.` or `-` between. */
+/** An area code in parentheses at `i`: `(` + 2 to 5 digits + `)`. The index after `)`, else -1. Bounded look-ahead. */
+function areaCodeEnd(s: string, i: number): number {
+  if (s[i] !== '(') return -1;
+  let k = i + 1;
+  while (k < s.length && k - i <= 6 && isDigit(s.charCodeAt(k))) k += 1;
+  const n = k - i - 1;
+  return n >= 2 && n <= 5 && s[k] === ')' ? k + 1 : -1;
+}
+
+/**
+ * Phone-like digit runs: an optional `+`, then 10 or more digits with single ` `, `.` or `-` between
+ * groups; a group may be an area code in parentheses (`(555) 010-0000`, `+1 (555) 010-0000`). A date
+ * in parentheses is not an area code (it has separators inside), so `(2026-12-14) 10` is left alone.
+ */
 function maskDigitRuns(s: string): string {
   const ranges: Array<[number, number]> = [];
   let i = 0;
   while (i < s.length) {
     const startsPlus = s[i] === '+' && i + 1 < s.length && isDigit(s.charCodeAt(i + 1));
-    if (!startsPlus && !isDigit(s.charCodeAt(i))) {
+    const startsArea = !startsPlus && s[i] === '(' && areaCodeEnd(s, i) !== -1;
+    if (!startsPlus && !startsArea && !isDigit(s.charCodeAt(i))) {
       i += 1;
       continue;
     }
@@ -136,11 +161,20 @@ function maskDigitRuns(s: string): string {
       if (isDigit(s.charCodeAt(j))) {
         digits += 1;
         j += 1;
-      } else if ((s[j] === ' ' || s[j] === '.' || s[j] === '-') && j + 1 < s.length && isDigit(s.charCodeAt(j + 1))) {
-        j += 1;
-      } else {
-        break;
+        continue;
       }
+      const area = areaCodeEnd(s, j);
+      if (area !== -1) {
+        digits += area - j - 2;
+        j = area;
+        continue;
+      }
+      const sep = s[j] === ' ' || s[j] === '.' || s[j] === '-';
+      if (sep && j + 1 < s.length && (isDigit(s.charCodeAt(j + 1)) || areaCodeEnd(s, j + 1) !== -1)) {
+        j += 1;
+        continue;
+      }
+      break;
     }
     if (digits >= 10) ranges.push([start, j]);
     i = Math.max(j, i + 1);
