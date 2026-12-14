@@ -2,7 +2,7 @@
  * The progress panel (F2, F3, design 8.2): the five setup steps in the state the server computed (`done`,
  * `not_started`, or `unknown`, which is drawn neutral and never as an error), then "What Hiku has done" with
  * IST times and the server's labels. The step names are the approved pictures' (F2). The step in hand is
- * the first one not done after the done ones. `<nav aria-label="Setup progress">` with an
+ * the first not-started one (steps not known yet are skipped). `<nav aria-label="Setup progress">` with an
  * ordered list and `aria-current="step"` on the step in hand (design 8.3).
  */
 import { useId } from 'react';
@@ -23,16 +23,14 @@ export const PROGRESS_STEPS: ReadonlyArray<readonly [HikuProgressKey, string]> =
 
 type StepState = 'done' | 'current' | 'todo' | 'unknown';
 
-/** The shown state of each step: the first not-started step after a run of done ones is the step in hand. */
+/** The shown state of each step: the first not-started one is the step in hand. */
 export function stepStates(progress: Record<HikuProgressKey, HikuProgressValue> | undefined): StepState[] {
   let currentTaken = false;
   return PROGRESS_STEPS.map(([key]) => {
     const value = progress?.[key] ?? 'unknown';
     if (value === 'done') return 'done';
-    if (value === 'unknown') {
-      currentTaken = true;
-      return 'unknown';
-    }
+    // Not known yet: drawn neutral; it does not hold back the step in hand.
+    if (value === 'unknown') return 'unknown';
     if (!currentTaken) {
       currentTaken = true;
       return 'current';

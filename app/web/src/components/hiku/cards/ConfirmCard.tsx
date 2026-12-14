@@ -69,7 +69,7 @@ function Facts({ facts }: { facts: HikuFact[] }) {
       {facts.map((fact, i) => (
         <div key={`${fact.label}-${i}`} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-0.5 py-1.5 text-sm">
           <dt className="text-ink-secondary">{fact.label}</dt>
-          <dd className="text-right text-ink">{fact.value}</dd>
+          <dd className="ml-auto text-right text-ink">{fact.value}</dd>
         </div>
       ))}
     </dl>
