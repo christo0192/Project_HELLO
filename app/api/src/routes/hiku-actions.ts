@@ -41,7 +41,8 @@ import { confirmAction, declineAction, type HikuActionDeps, type HikuActionUser,
 import type { HikuTurnSession } from '../lib/hiku/route-client.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { HIKU_GUARD_TEXT } from '../lib/hiku/messages.js';
-import { progressOf } from './hiku.js';
+import { progressForModel } from '../lib/hiku/progress.js';
+import { progressFor } from './hiku.js';
 
 const log = createLogger('hiku');
 
@@ -113,7 +114,8 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
         conversationId: input.conversationId,
         user: input.user,
         session: input.session ?? { token: '', userId: input.user.id, clientIp: null },
-        progress: conversation ? progressOf(conversation) : null,
+        // S6: the same database-computed progress as a message turn (never fails: unknown on a read error).
+        progress: conversation ? progressForModel(await progressFor(rt, conversation)) : null,
         chatKind: conversation?.kind,
         initialResults: input.initialResults,
         closingNotice: input.closingNotice,

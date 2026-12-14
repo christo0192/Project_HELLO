@@ -167,17 +167,6 @@ async function cardActions(rt: HikuRuntimeHandle, messages: readonly HikuMessage
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-/** The S3 progress stub, kept for routes/hiku-actions.ts (S6 computes progress with `progressFor`). */
-export function progressOf(c: HikuConversationRecord): Record<string, string> {
-  return {
-    role_and_jd: c.roleId ? 'done' : 'not_started',
-    questions: 'unknown',
-    scorecard: 'unknown',
-    test_call: 'unknown',
-    go_live: 'unknown',
-  };
-}
-
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) {
