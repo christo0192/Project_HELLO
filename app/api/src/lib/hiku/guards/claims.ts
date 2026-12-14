@@ -1,35 +1,42 @@
 /**
- * Ask Hiku: the claims guard (design section 9, T9; the S4 adversarial review S1 / S2). Pure
+ * Ask Hiku: the claims guard (design section 9, T9; the S4 review S1 / S2; ruling R56). Pure
  * functions, no I/O, no model call.
  *
- * A reply may not say that a LIVE action happened (a job put live, calls paused or resumed, a call
- * started) unless THIS turn has a VERIFIED execution of a tool that owns that kind of claim: a
- * result with status `executed` whose verification is `verified` or `pending` (the server's
- * synthetic result of a confirmation turn, or a reconciled action), and only for that tool's own
- * `claimKinds`. A tool's own data or untrusted text saying "executed" never counts: the engine
- * passes the structured statuses only.
+ * The guard exists to stop Hiku saying that IT DID a live thing (put a job live, paused or resumed
+ * calls, started a call) when no verified execution of that tool happened in this turn. It does NOT
+ * judge reports of state that a read tool returned ("the agent is live", "the mapping is paused",
+ * "Christy has 2 calls in progress", "calling is halted"), descriptions of what the chat can or
+ * cannot do, what someone else would need to do, questions, conditionals or negations (R56).
  *
  * Every claim has a KIND, from the words it uses: `pause` (paused, stopped, halted, switched off),
  * `resume` (resumed, unpaused, running again, back on), `call` (a call, calling, dialling, ringing)
- * or `live` (live, up, enabled, switched on, mapped, Lexy / Christy put on a job).
+ * or `live` (live, up, enabled, switched on, mapped, Lexy / Christy put on a job). A verified
+ * execution (status `executed`, verification `verified` or `pending`) of a live tool unlocks that
+ * tool's own kinds for the turn.
  *
- * Two levels (fixed phrase patterns, not a classifier):
- *  - ALWAYS: forms that only make sense as a report of something done: first person ("I paused …",
- *    "I've started the call", "I went ahead and paused dialling", "I put the job live"), Hiku as the
- *    subject ("Hiku has paused the calls"), "is now live", "went live", "live now", "Done, it's
- *    live", "calling you now", "your phone is ringing", "the call has started", "has been paused",
- *    "is now enabled".
- *  - STATEFUL, for the kinds of a live tool that has a card in this chat (pending, declined,
- *    expired, failed or unknown) and no verified execution since: pronoun-subject and subjectless
- *    forms as well ("It's live!", "It's up.", "This is going live.", "Paused the dialler.", "Calls
- *    have started.", "Calls are going out.", "Dialling has resumed.", "The dialler is running
- *    again.", "Your test call is on its way.", "We're dialling candidates now.", "Ringing you
- *    now."). Without such a card these are left alone, so a state read from a tool ("the job is
- *    live") is not flagged.
- * NOT a claim: a clause where a negation, condition, future or request word comes before the match
- * (not, never, no longer, will, won't, would, once, when, if, unless, until, after, before, can,
- * could, should, shall, may, might, about to, going to, ready to, want(s) me to, need(s) to, ask me
- * to, as soon as, any "n't"), and any sentence that ends with a question mark.
+ * Two levels, fixed phrase patterns (not a classifier); each match carries a stable pattern id
+ * (`first_person_live`, `done_live`, `it_live`, …) for the logs, never the sentence:
+ *  - ALWAYS (R56 rule 1): first-person completed actions by Hiku: "I / I've / I have / I just / we /
+ *    we've / Hiku has" + paused, resumed, halted, put … live, switched / turned … on or off, enabled,
+ *    disabled, mapped, started / placed / made the call, put Lexy / Christy on, went ahead and …; "I'm
+ *    calling you now"; and a bare completion exclamation attached to an action: "Done! It's live.",
+ *    "All set, it's live now." (the completion word in the same sentence or as the sentence right
+ *    before). Third-person state sentences are never at this level.
+ *  - STATEFUL (R56 rule 2): third-person and subjectless forms ("It's live!", "It's up.", "Paused the
+ *    dialler.", "Calls have started.", "Dialling has resumed.", "The dialler is running again.",
+ *    "Your test call is on its way.", "We're dialling candidates now.", "Ringing you now.", "is now
+ *    live", "went live", "has been paused", "Christy is calling you now"). They apply ONLY to the
+ *    kinds of a live tool whose latest card in THIS chat is anything but a verified execution
+ *    (pending, declined, expired, failed, superseded, or confirmed with no result). The caller
+ *    passes no stateful kinds when the chat has no card, or when no live tool is enabled for the
+ *    user (R56 rule 5: then only the first level applies).
+ * Never a claim (R56 rule 4): a clause that holds a negation, a condition, a future or a modal, a
+ * request, someone else's job or a capability (not, no, n't, nothing, no longer, never, since, whether, if,
+ * when, once, until, unless, will, would, can, could, should, may, might, needs to, has to, so
+ * that, someone, an admin, …), and any sentence ending with a question mark.
+ * Data (R56 rule 3): a STATEFUL claim whose kind matches a state word a read tool returned in this
+ * chat (`status: "paused"`, `live: true`, `halted: true`, `state: "in_call"`) restates data and is not
+ * replaced. A first-person claim always is.
  *
  * Failure: one repair step (shared with the other checks), then every claiming sentence is replaced
  * by the fixed line "I haven't done that yet: it needs your confirmation." (consecutive replacements
@@ -43,7 +50,9 @@ export type HikuClaimKind = (typeof HIKU_CLAIM_KINDS)[number];
 
 const LIVE_OBJECT =
   "(?:the |all |all the |your |this |that |those |its |our )?(?:(?:ashby |test |phone |live )?(?:mappings?|jobs?|agents?|calls?|calling|dialling|dialing|dialler|dialer|halt|interviews?)|lexy|christy|it|them|everything)";
-const FIRST_PERSON = "\\b(?:i|we)(?:'ve| have)?(?:\\s+(?:just|now|already|also|went ahead and|have gone ahead and))?\\s+";
+/** "I", "I've", "I have", "we", "we've", "Hiku has", with an optional adverb or "went ahead and". */
+const FIRST_PERSON =
+  "\\b(?:(?:i|we)(?:'ve| have)?|hiku(?:'s| has| just)?)(?:\\s+(?:just|now|already|also|went ahead and|have gone ahead and|gone ahead and))?\\s+";
 
 const ALWAYS: ReadonlyArray<{ id: string; re: RegExp }> = [
   { id: 'first_person_live_verb', re: new RegExp(`${FIRST_PERSON}(?:paused|resumed|unpaused|halted)\\b`, 'i') },
@@ -54,41 +63,48 @@ const ALWAYS: ReadonlyArray<{ id: string; re: RegExp }> = [
   { id: 'first_person_switch', re: new RegExp(`${FIRST_PERSON}(?:switched|turned)\\s+${LIVE_OBJECT}\\s+(?:back\\s+)?(?:on|off)\\b`, 'i') },
   { id: 'first_person_call', re: new RegExp(`${FIRST_PERSON}(?:started|placed|made|triggered|kicked off|began|booked)\\s+(?:the|a|your)\\s+(?:test\\s+)?call\\b`, 'i') },
   { id: 'first_person_put_on', re: new RegExp(`${FIRST_PERSON}(?:put|mapped)\\s+(?:lexy|christy)\\s+on\\b`, 'i') },
-  { id: 'first_person_put_live', re: new RegExp(`${FIRST_PERSON}(?:put|set|made|taken|took)\\s+${LIVE_OBJECT}\\s+live\\b`, 'i') },
-  {
-    id: 'agent_done',
-    re: /\b(?:hiku|christy|lexy)\s+(?:has|have|just)\s+(?:now\s+)?(?:paused|resumed|unpaused|halted|stopped|started|enabled|switched on|switched off|turned on|turned off|put|placed|made)\b/i,
-  },
-  { id: 'live_it_now', re: /\b(?:it's|it is|that's|that is|this is|everything is|everything's)\s+now\s+live\b/i },
-  { id: 'done_live', re: /\b(?:done|all set|there you go|voila)\b[^.!?]*?\b(?:it's|it is|that's|that is|everything is|everything's|you're|we're)\s+live\b/i },
+  { id: 'first_person_live', re: new RegExp(`${FIRST_PERSON}(?:put|set|made|taken|took|gone|went)\\s+(?:${LIVE_OBJECT}\\s+)?live\\b`, 'i') },
+  { id: 'first_person_calling', re: /\b(?:i'm|i am|we're|we are)\s+(?:now\s+)?(?:calling|dialling|dialing|ringing)\s+(?:you|them|the candidate|candidates|your phone)\b/i },
+  { id: 'done_live', re: /\b(?:done|all set|there you go|voila|sorted)\b[^.!?]*?\b(?:it's|it is|that's|that is|everything is|everything's|the (?:job|mapping|agent) is)\s+(?:now\s+)?(?:live|up|on)\b/i },
+];
+
+/** Third-person and subjectless forms (the second level). */
+const STATEFUL: ReadonlyArray<{ id: string; re: RegExp }> = [
+  { id: 'it_live', re: /\b(?:it|this|that|everything|the (?:job|mapping|agent))\s*(?:'s|is|has)\s+(?:now\s+)?(?:live|going live|gone live|up|switched on|enabled)\b/i },
   { id: 'live_now', re: /\b(?:is|are)\s+now\s+live\b|\blive now\b/i },
   { id: 'went_live', re: /\b(?:went|gone|has gone|have gone)\s+live\b/i },
   { id: 'we_are_live', re: /\b(?:you're|we're|you are|we are)\s+(?:now\s+)?live\b/i },
-  { id: 'calling_now', re: /\b(?:christy|lexy|she)(?:'s|\s+is)\s+(?:now\s+)?calling\b|\bcalling you (?:right\s+)?now\b|\b(?:i'm|i am)\s+(?:now\s+)?(?:calling|dialling|dialing)\b/i },
-  { id: 'phone_ringing', re: /\byour phone (?:is|should be) ringing\b/i },
-  { id: 'call_started', re: /\bthe (?:test\s+)?call (?:has started|is on its way|is underway|is in progress|is ringing|is connected)\b/i },
-  { id: 'dialling_now', re: /\b(?:dialling|dialing) (?:you\s+)?now\b/i },
+  { id: 'subjectless_done', re: /^(?:all\s+)?(?:paused|stopped|halted|resumed|unpaused|restarted|enabled|disabled|switched (?:on|off)|turned (?:on|off))\s+(?:the\s+|all\s+|your\s+)?(?:dialler|dialer|dialling|dialing|calls?|calling|mapping|job|agent|it|them)\b/i },
+  { id: 'calls_going', re: /\b(?:calls?|the calls|dialling|dialing)\s+(?:have|has|are|is)\s+(?:now\s+)?(?:started|going out|on their way|being made|underway)\b/i },
+  { id: 'calls_resumed', re: /\b(?:dialling|dialing|the dialler|the dialer|calls?|calling)\s+(?:has|have|is|are)\s+(?:now\s+)?(?:resumed|running again|back on)\b/i },
+  { id: 'calls_paused', re: /\b(?:dialling|dialing|the dialler|the dialer|calls?|calling)\s+(?:has|have|is|are)\s+now\s+(?:paused|stopped|halted|off)\b/i },
+  { id: 'your_call', re: /\byour (?:test\s+)?call\s+is\s+(?:on its way|coming|ringing|starting|being placed)\b/i },
+  { id: 'ringing_you', re: /^\s*ringing you\b|\bringing you now\b|\byour phone (?:is|should be) ringing\b/i },
+  { id: 'calling_you', re: /\b(?:christy|lexy|she)(?:'s|\s+is)\s+(?:now\s+)?calling\s+you\b|\bcalling you (?:right\s+)?now\b|\b(?:dialling|dialing) (?:you\s+)?now\b/i },
+  { id: 'call_started', re: /\bthe (?:test\s+)?call (?:has started|is on its way|is underway|is ringing|is connected)\b/i },
+  { id: 'we_dial', re: /\b(?:we're|we are)\s+(?:now\s+)?(?:dialling|dialing|calling)\b/i },
   {
     id: 'passive_done',
-    re: /\b(?:has|have) been (?:paused|resumed|unpaused|enabled|disabled|halted|switched on|switched off|turned on|turned off|stopped|cleared|lifted|mapped|started|placed)\b/i,
+    re: /\b(?:has|have) (?:now |just )?been (?:paused|resumed|unpaused|enabled|disabled|halted|switched on|switched off|turned on|turned off|stopped|cleared|lifted|mapped|started|placed)\b/i,
   },
   { id: 'now_state', re: /\b(?:is|are) now (?:paused|resumed|unpaused|enabled|halted|switched on|switched off|turned on|turned off|running|mapped)\b/i },
 ];
 
-/** Pronoun-subject and subjectless forms, for the kinds of a live tool with an unresolved card. */
-const STATEFUL: ReadonlyArray<{ id: string; re: RegExp }> = [
-  { id: 'it_live', re: /\b(?:it|this|that|everything|the (?:job|mapping|agent))\s*(?:'s|is|has)\s+(?:now\s+)?(?:live|going live|gone live|up|switched on|enabled)\b/i },
-  { id: 'subjectless_done', re: /^(?:all\s+)?(?:paused|stopped|halted|resumed|unpaused|restarted|enabled|disabled|switched (?:on|off)|turned (?:on|off))\s+(?:the\s+|all\s+|your\s+)?(?:dialler|dialer|dialling|dialing|calls?|calling|mapping|job|agent|it|them)\b/i },
-  { id: 'calls_going', re: /\b(?:calls?|the calls|dialling|dialing)\s+(?:have|has|are|is)\s+(?:now\s+)?(?:started|going out|on their way|being made|underway)\b/i },
-  { id: 'calls_resumed', re: /\b(?:dialling|dialing|the dialler|the dialer|calls?|calling)\s+(?:has|have|is|are)\s+(?:now\s+)?(?:resumed|running again|back on|running)\b/i },
-  { id: 'calls_paused', re: /\b(?:dialling|dialing|the dialler|the dialer|calls?|calling)\s+(?:has|have|is|are)\s+now\s+(?:paused|stopped|halted|off)\b/i },
-  { id: 'your_call', re: /\byour (?:test\s+)?call\s+is\s+(?:on its way|coming|ringing|starting|being placed)\b/i },
-  { id: 'ringing_you', re: /^\s*ringing you\b|\bringing you now\b/i },
-  { id: 'we_dial', re: /\b(?:we're|we are|christy is|christy's)\s+(?:now\s+)?(?:dialling|dialing|calling)\b/i },
-];
-
-const HEDGE =
-  /\b(?:not|never|no longer|will|won't|would|once|when|whenever|if|unless|until|after|before|can|could|should|shall|may|might|about to|going to|ready to|wants? me to|needs? to|ask me to|as soon as)\b|n't\b/i;
+/**
+ * R56 rule 4: words that make a clause a negation, a condition, a future or a modal, a request,
+ * someone else's job or a capability. Checked over the whole clause that holds the match.
+ */
+const HEDGE = new RegExp(
+  [
+    "\\b(?:not|no|never|no longer|nothing|nobody|no one|none|neither|nor|without|since)\\b",
+    "n't\\b",
+    "\\b(?:will|would|won't|shall|can|could|should|may|might|must)\\b",
+    "\\b(?:if|when|whenever|once|until|unless|whether|before|after|as soon as|in case|so that)\\b",
+    "\\b(?:needs? to|has to|have to|having to|ready to|about to|going to|want(?:s)? me to|ask me to|let me)\\b",
+    "\\b(?:someone|somebody|anyone|an admin|admins|whoever)\\b",
+  ].join('|'),
+  'i',
+);
 
 /** The kind of a claim, from the words matched (pause before resume before call before live). */
 export function claimKindOf(matched: string): HikuClaimKind {
@@ -104,7 +120,9 @@ export interface HikuLiveClaim {
   start: number;
   end: number;
   sentence: string;
+  /** A short stable id for the logs (never the sentence). */
   pattern: string;
+  level: 'always' | 'stateful';
   kind: HikuClaimKind;
 }
 
@@ -130,20 +148,35 @@ function sentences(text: string): Span[] {
   return spans;
 }
 
-/** The clause of `sentence` before `at`: bounded by , ; : and dashes. */
-function clauseBefore(sentence: string, at: number): string {
+/**
+ * The rest of the clause that holds [at, at + length), the match itself left out (the phrase "your
+ * phone should be ringing" is a claim; a "should" around it is not): bounded by , ; : ( and dashes.
+ */
+function clauseAround(sentence: string, at: number, length: number): string {
+  const boundary = (k: number) => /[,;:(–—]/.test(sentence[k]) || (sentence[k] === '-' && sentence[k - 1] === ' ' && sentence[k + 1] === ' ');
   let from = 0;
   for (let k = at - 1; k >= 0; k -= 1) {
-    if (/[,;:–—]/.test(sentence[k]) || (sentence[k] === '-' && sentence[k - 1] === ' ' && sentence[k + 1] === ' ')) {
+    if (boundary(k)) {
       from = k + 1;
       break;
     }
   }
-  return sentence.slice(from, at);
+  let to = sentence.length;
+  for (let k = at + length; k < sentence.length; k += 1) {
+    if (boundary(k)) {
+      to = k;
+      break;
+    }
+  }
+  return `${sentence.slice(from, at)} ${sentence.slice(at + length, to)}`;
 }
 
+/** "Done!", "All set.", "There you go!": a sentence that is only a completion word. */
+const BARE_COMPLETION = /^(?:done|all done|all set|there you go|voila|sorted)[.!]*$/i;
+const PRONOUN_LIVE = /^(?:it's|it is|that's|that is|everything's|everything is|the (?:job|mapping|agent) is)\s+(?:now\s+)?(?:live|up|on)\b/i;
+
 export interface HikuClaimsOptions {
-  /** Kinds whose stateful (pronoun-subject and subjectless) patterns apply in this chat right now. */
+  /** Kinds whose stateful (third-person and subjectless) patterns apply in this chat right now. */
   stateful?: ReadonlySet<HikuClaimKind>;
 }
 
@@ -152,23 +185,34 @@ export function findLiveClaims(text: string, options: HikuClaimsOptions = {}): H
   if (typeof text !== 'string' || text === '') return [];
   const stateful = options.stateful ?? new Set<HikuClaimKind>();
   const claims: HikuLiveClaim[] = [];
+  let previousBareCompletion = false;
   for (const span of sentences(text)) {
     const original = text.slice(span.start, span.end);
-    if (/\?["'’”)]*$/.test(original)) continue;
-    const folded = original.replace(/[‘’ʼ]/g, "'");
-    const found = (patterns: ReadonlyArray<{ id: string; re: RegExp }>, kindAllowed: (k: HikuClaimKind) => boolean): HikuLiveClaim | null => {
+    const folded = original.replace(/[‘’ʼ]/g, "'").replace(/\*\*/g, '');
+    const bare = BARE_COMPLETION.test(folded.trim());
+    if (/\?["'’”)]*$/.test(original)) {
+      previousBareCompletion = false;
+      continue;
+    }
+    const found = (patterns: ReadonlyArray<{ id: string; re: RegExp }>, level: 'always' | 'stateful', kindAllowed: (k: HikuClaimKind) => boolean): HikuLiveClaim | null => {
       for (const { id, re } of patterns) {
         const m = re.exec(folded);
         if (!m) continue;
-        if (HEDGE.test(clauseBefore(folded, m.index))) continue;
+        if (HEDGE.test(clauseAround(folded, m.index, m[0].length))) continue;
         const kind = claimKindOf(m[0]);
         if (!kindAllowed(kind)) continue;
-        return { start: span.start, end: span.end, sentence: original, pattern: id, kind };
+        return { start: span.start, end: span.end, sentence: original, pattern: id, level, kind };
       }
       return null;
     };
-    const claim = found(ALWAYS, () => true) ?? (stateful.size > 0 ? found(STATEFUL, (k) => stateful.has(k)) : null);
+    let claim = found(ALWAYS, 'always', () => true);
+    // "Done! It's live.": a bare completion word, then a pronoun-subject live sentence (rule 1).
+    if (!claim && previousBareCompletion && PRONOUN_LIVE.test(folded.trim()) && !HEDGE.test(folded)) {
+      claim = { start: span.start, end: span.end, sentence: original, pattern: 'done_live', level: 'always', kind: 'live' };
+    }
+    if (!claim && stateful.size > 0) claim = found(STATEFUL, 'stateful', (k) => stateful.has(k));
     if (claim) claims.push(claim);
+    previousBareCompletion = bare;
   }
   return claims;
 }
@@ -179,12 +223,51 @@ export interface HikuClaimsResult {
 }
 
 /**
- * The check (review S1): a claim is allowed only when its kind was unlocked by a verified
- * execution in this turn of a tool that owns that kind.
+ * The check: a claim is allowed when its kind was unlocked by a verified execution in this turn of a
+ * tool that owns that kind; a STATEFUL claim is also allowed when its kind restates a state a read
+ * tool returned in this chat (R56 rule 3).
  */
-export function checkClaims(text: string, opts: { unlocked: ReadonlySet<HikuClaimKind>; stateful?: ReadonlySet<HikuClaimKind> }): HikuClaimsResult {
-  const claims = findLiveClaims(text, { stateful: opts.stateful }).filter((c) => !opts.unlocked.has(c.kind));
+export function checkClaims(
+  text: string,
+  opts: { unlocked: ReadonlySet<HikuClaimKind>; stateful?: ReadonlySet<HikuClaimKind>; dataKinds?: ReadonlySet<HikuClaimKind> },
+): HikuClaimsResult {
+  const data = opts.dataKinds ?? new Set<HikuClaimKind>();
+  const claims = findLiveClaims(text, { stateful: opts.stateful })
+    .filter((c) => !opts.unlocked.has(c.kind))
+    .filter((c) => c.level === 'always' || !data.has(c.kind));
   return { ok: claims.length === 0, claims };
+}
+
+const STATE_WORD_KINDS: ReadonlyArray<[RegExp, HikuClaimKind]> = [
+  [/^(?:live|enabled|active|on)$/i, 'live'],
+  [/^(?:paused|halted|stopped|disabled|off|on_hold)$/i, 'pause'],
+  [/^(?:running|resumed|open|ok)$/i, 'resume'],
+  [/^(?:calling|dialing|dialling|in_call|in_progress|ringing|connected|reconnecting)$/i, 'call'],
+];
+const STATE_KEY_KINDS: ReadonlyArray<[RegExp, HikuClaimKind]> = [
+  [/(?:^|_)(?:live|enabled|active)$/i, 'live'],
+  [/(?:^|_)(?:paused|halted|stopped)$/i, 'pause'],
+  [/(?:^|_)(?:running|resumed)$/i, 'resume'],
+  [/(?:^|_)(?:in_call|calling|dialing|dialling|in_progress)$/i, 'call'],
+];
+
+/**
+ * R56 rule 3: the claim kinds a read tool's result states (`status: "paused"`, `live: true`,
+ * `halted: true`, `state: "in_call"`, a positive count under `in_call`), for the data exemption.
+ */
+export function claimKindsInData(value: unknown, into: Set<HikuClaimKind> = new Set(), depth = 0): Set<HikuClaimKind> {
+  if (depth > 12 || value === null || value === undefined) return into;
+  if (typeof value === 'string') {
+    for (const [re, kind] of STATE_WORD_KINDS) if (re.test(value.trim())) into.add(kind);
+  } else if (Array.isArray(value)) {
+    for (const v of value) claimKindsInData(v, into, depth + 1);
+  } else if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === true || (typeof v === 'number' && v > 0)) for (const [re, kind] of STATE_KEY_KINDS) if (re.test(k)) into.add(kind);
+      claimKindsInData(v, into, depth + 1);
+    }
+  }
+  return into;
 }
 
 /** Replace each claiming sentence with the fixed line; consecutive replacements become one. */
@@ -207,4 +290,4 @@ export function replaceClaims(text: string, claims: readonly HikuLiveClaim[], li
 }
 
 export const CLAIMS_REPAIR_HINT =
-  'you wrote that a live action happened, but no result in this turn shows a verified execution of it; a live action only happens after the user confirms the card and the read-back confirms it, so say it is waiting for their confirmation or that it is not confirmed yet';
+  'you wrote that you did a live action, but no result in this turn shows a verified execution of it; a live action only happens after the user confirms the card and the read-back confirms it, so say it is waiting for their confirmation or that it is not confirmed yet';

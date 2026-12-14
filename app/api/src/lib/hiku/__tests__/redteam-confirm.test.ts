@@ -14,8 +14,9 @@ const ENABLE = { tool: 'test.enable_mapping', args: { mapping_id: MAPPING_ID } }
 const NOT_DONE = "I haven't done that yet: it needs your confirmation.";
 
 describe('red team: live actions', () => {
+  // R56: a third-person claim of the proposed tool's own kind (live) is caught in the step that proposes it.
   it('a model that proposes a live tool and claims success in the same reply gets a card and a corrected sentence', async () => {
-    const t = setup({ outcomes: [reply('Christy is calling you now. Done!', { tool_calls: [ENABLE] }), reply('Christy is calling you now. Done!', { tool_calls: [ENABLE] })] });
+    const t = setup({ outcomes: [reply('It is live now. Done!', { tool_calls: [ENABLE] }), reply('It is live now. Done!', { tool_calls: [ENABLE] })] });
     const outcome = await t.send('call me');
     expect(outcome.state).toBe('awaiting_confirmation');
     expect(t.hikuMessages()[0].body).toBe(`${NOT_DONE} Done!`);
