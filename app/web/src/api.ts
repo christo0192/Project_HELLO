@@ -144,6 +144,20 @@ import type {
 } from './lib/ashby-stages';
 import { readIntegrityFrame, readIntegrityReviewSaved, readR1Integrity } from './lib/r1-integrity';
 import type { IntegrityDecision } from './lib/r1-integrity';
+import type {
+  HikuActionResponse,
+  HikuCancelResponse,
+  HikuConfirmInput,
+  HikuConversationDetailResponse,
+  HikuConversationListResponse,
+  HikuCreateConversationInput,
+  HikuCreateConversationResponse,
+  HikuEventsResponse,
+  HikuHealthResponse,
+  HikuProgressResponse,
+  HikuSendMessageInput,
+  HikuSendMessageResponse,
+} from './lib/hiku/types';
 import {
   r1MeetBookingsPath,
   r1MeetStaffTrialBody,
@@ -1038,4 +1052,45 @@ export const api = {
       `/api/scorecards/roles/${encodeURIComponent(roleId)}/scorecard/redistribute`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+
+  /* ── Ask Hiku chat (M047, design 8.4). Shapes: lib/hiku/types.ts. Every route 404s while the API's
+     HIKU_ENABLED is off; the page is only reachable when /api/me says `hiku: true`. ── */
+  hikuListConversations: (signal?: AbortSignal) =>
+    request<HikuConversationListResponse>('/api/hiku/conversations', { signal }),
+  hikuCreateConversation: (body: HikuCreateConversationInput) =>
+    request<HikuCreateConversationResponse>('/api/hiku/conversations', { method: 'POST', body: JSON.stringify(body) }),
+  hikuGetConversation: (conversationId: string, signal?: AbortSignal) =>
+    request<HikuConversationDetailResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, { signal }),
+  /** 202: stored (idempotent on `client_message_id`) and a turn queued. */
+  hikuSendMessage: (conversationId: string, body: HikuSendMessageInput) =>
+    request<HikuSendMessageResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** The long-poll (design 3.8): events after `after`, or `{events: [], idle: true}` when no turn is active. */
+  hikuEvents: (conversationId: string, after: number, signal?: AbortSignal) =>
+    request<HikuEventsResponse>(
+      `/api/hiku/conversations/${encodeURIComponent(conversationId)}/events?after=${encodeURIComponent(String(after))}`,
+      { signal },
+    ),
+  hikuCancelTurn: (turnId: string) =>
+    request<HikuCancelResponse>(`/api/hiku/turns/${encodeURIComponent(turnId)}/cancel`, { method: 'POST', body: JSON.stringify({}) }),
+  hikuProgress: (conversationId: string, signal?: AbortSignal) =>
+    request<HikuProgressResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/progress`, { signal }),
+  hikuHealth: (signal?: AbortSignal) => request<HikuHealthResponse>('/api/hiku/health', { signal }),
+  /** Single use; 409 replay, 410 expired, 404 not yours (design 4). */
+  hikuConfirmAction: (actionId: string, body: HikuConfirmInput) =>
+    request<HikuActionResponse>(`/api/hiku/actions/${encodeURIComponent(actionId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  hikuDeclineAction: (actionId: string) =>
+    request<HikuActionResponse>(`/api/hiku/actions/${encodeURIComponent(actionId)}/decline`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  /** The report's CSV path (owner or admin; the API audits the export). */
+  hikuReportCsvPath: (reportId: string) => `/api/hiku/reports/${encodeURIComponent(reportId)}/csv`,
+  hikuReportCsv: (reportId: string) =>
+    apiClient.requestBlob(`/api/hiku/reports/${encodeURIComponent(reportId)}/csv`),
 };

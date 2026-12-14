@@ -59,6 +59,13 @@ export const FRESH = {
   admin: 30_000,
   /** Any read that writes an audit row when read: read on every visit, never prefetched. */
   audited: 0,
+  /**
+   * Ask Hiku (M047, design 8.5): 0. A chat is read once on open and then kept current by the long-poll
+   * writing events into the cache (setQueryData), never by refetching.
+   */
+  hiku: 0,
+  /** Ask Hiku health (switch, sign-in and limit state): one read per minute at most. */
+  hikuHealth: 60_000,
 } as const;
 
 /** How long an unused answer stays in memory (design 4b). */
@@ -100,6 +107,8 @@ export const areaKeys = {
   phone: (p: QueryPrefix) => k(p, 'phone'),
   /** Every admin read. */
   admin: (p: QueryPrefix) => k(p, 'admin'),
+  /** Every Ask Hiku read (M047). */
+  hiku: (p: QueryPrefix) => k(p, 'hiku'),
 } as const;
 
 /** The keys themselves. Parameters are the page's own canonical strings (URL query, ids). */
@@ -148,6 +157,13 @@ export const queryKeys = {
   phoneHalt: (p: QueryPrefix) => k(p, 'phone', 'halt'),
   /** The phone calendar between two instants (AUDITED read: FRESH.audited). */
   phoneCalendar: (p: QueryPrefix, from: string, to: string) => k(p, 'phone', 'calendar', from, to),
+
+  /** Ask Hiku (M047, design 8.5): the chat list, one chat with its messages, its progress, a report. */
+  hikuConversations: (p: QueryPrefix) => k(p, 'hiku', 'conversations'),
+  hikuConversation: (p: QueryPrefix, conversationId: string) => k(p, 'hiku', 'conversation', conversationId),
+  hikuProgress: (p: QueryPrefix, conversationId: string) => k(p, 'hiku', 'progress', conversationId),
+  hikuReport: (p: QueryPrefix, reportId: string) => k(p, 'hiku', 'report', reportId),
+  hikuHealth: (p: QueryPrefix) => k(p, 'hiku', 'health'),
 
   /** An admin read, by name ('allowlist', 'members', 'audit', ...) and its own query string. */
   admin: (p: QueryPrefix, name: string, query = '') => k(p, 'admin', name, query),

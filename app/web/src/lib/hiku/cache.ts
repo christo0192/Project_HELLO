@@ -1,0 +1,193 @@
+/**
+ * Ask Hiku (M047): pure functions over the cached chat (`hikuConversation` key, design 8.5). The long-poll
+ * writes each answer in here with `setQueryData`, and a send adds an optimistic message keyed by its
+ * `client_message_id`; nothing here reads the network.
+ *
+ * The cache holds the page's own shape (`HikuCachedDetail`), made from the API's chat read by
+ * `fromDetailResponse`: the running turn's status sits beside the turn, and the confirmation cards' states
+ * are a list (`actions`), filled from the read's `pending_action` and from what happens on this page.
+ */
+import type {
+  HikuActionInfo,
+  HikuConversationDetailResponse,
+  HikuConversationSummary,
+  HikuEventsResponse,
+  HikuMessage,
+  HikuStatus,
+  HikuTurnInfo,
+  HikuTurnState,
+  HikuWireEvent,
+} from './types';
+
+/** A message as the page holds it: the server's, or one of ours still on its way. */
+export type HikuCachedMessage = HikuMessage & {
+  /** Present only on an optimistic user message the server has not stored yet. */
+  local?: { state: 'sending' | 'failed'; error?: string | null };
+};
+
+export interface HikuCachedDetail {
+  conversation: HikuConversationSummary;
+  messages: HikuCachedMessage[];
+  has_more: boolean;
+  last_seq: number;
+  turn: HikuTurnInfo | null;
+  /** The running turn's latest status (one at a time; they overwrite each other). */
+  status: HikuStatus | null;
+  /** Known states of confirmation cards' actions, by id. */
+  actions: HikuActionInfo[];
+}
+
+const ACTIVE: ReadonlySet<HikuTurnState> = new Set(['queued', 'running']);
+
+/** True while a turn is queued or running: the only time the client polls (design 3.8). */
+export function turnActive(detail: HikuCachedDetail | null | undefined): boolean {
+  return Boolean(detail?.turn && ACTIVE.has(detail.turn.state));
+}
+
+/** The long-poll cursor: the highest stored seq (optimistic messages have none). */
+export function maxSeq(detail: HikuCachedDetail | null | undefined): number {
+  let max = detail?.last_seq ?? 0;
+  for (const m of detail?.messages ?? []) if (!m.local && m.seq > max) max = m.seq;
+  return max;
+}
+
+function sortMessages(messages: HikuCachedMessage[]): HikuCachedMessage[] {
+  // Stored messages by seq; optimistic ones stay last, in the order they were sent.
+  const stored = messages.filter((m) => !m.local).sort((a, b) => a.seq - b.seq);
+  const local = messages.filter((m) => m.local);
+  return [...stored, ...local];
+}
+
+/** Insert or replace a stored message (by id or seq). */
+export function upsertMessage(messages: HikuCachedMessage[], message: HikuMessage): HikuCachedMessage[] {
+  const rest = messages.filter((m) => m.local || (m.seq !== message.seq && m.id !== message.id));
+  return sortMessages([...rest, message]);
+}
+
+function upsertAction(actions: HikuActionInfo[], action: HikuActionInfo): HikuActionInfo[] {
+  return [...actions.filter((a) => a.id !== action.id), action];
+}
+
+/** The API's chat read in the page's shape, keeping our unsent messages and the decisions made here. */
+export function fromDetailResponse(fresh: HikuConversationDetailResponse, held?: HikuCachedDetail): HikuCachedDetail {
+  const locals = (held?.messages ?? []).filter((m) => m.local);
+  const pending = fresh.pending_action;
+  const kept = (held?.actions ?? []).filter((a) => a.state !== 'pending' && a.id !== pending?.id);
+  const actions = pending ? [...kept, { id: pending.id, state: 'pending' as const, expires_at: pending.expires_at }] : kept;
+  const { status, ...turn } = fresh.turn ?? { status: null };
+  return {
+    conversation: fresh.conversation,
+    messages: sortMessages([...fresh.messages, ...locals]),
+    has_more: fresh.has_more,
+    last_seq: fresh.last_seq,
+    turn: fresh.turn ? (turn as HikuTurnInfo) : null,
+    status: fresh.turn && ACTIVE.has(fresh.turn.state) ? (status ?? null) : null,
+    actions,
+  };
+}
+
+/** An empty chat (a chat we just made). */
+export function emptyDetail(conversation: HikuConversationSummary): HikuCachedDetail {
+  return { conversation, messages: [], has_more: false, last_seq: 0, turn: null, status: null, actions: [] };
+}
+
+export interface AppliedEvents {
+  detail: HikuCachedDetail;
+  /** A `turn_end` arrived. */
+  ended: boolean;
+  /** A confirmation card arrived: the turn waits for the user, so polling stops. */
+  pendingCard: boolean;
+}
+
+/** Apply one events answer. Status events overwrite each other (design 3.8). */
+export function applyEvents(detail: HikuCachedDetail, events: HikuWireEvent[], response?: Pick<HikuEventsResponse, 'turn' | 'last_seq'>): AppliedEvents {
+  let next = detail;
+  let ended = false;
+  let pendingCard = false;
+  for (const event of events) {
+    switch (event.type) {
+      case 'message': {
+        next = { ...next, messages: upsertMessage(next.messages, event.message) };
+        const card = event.message.card;
+        if (card?.type === 'confirm' && typeof card.pending_action_id === 'string') {
+          pendingCard = true;
+          next = { ...next, actions: upsertAction(next.actions, { id: card.pending_action_id, state: 'pending', expires_at: card.expires_at }) };
+        }
+        break;
+      }
+      case 'status':
+        next = { ...next, status: event.status };
+        break;
+      case 'turn_end':
+        next = { ...next, status: null, turn: { ...(next.turn && next.turn.id === event.turn_id ? next.turn : {}), id: event.turn_id, state: event.state } };
+        ended = true;
+        break;
+      default:
+        break;
+    }
+  }
+  if (response?.turn && !ended) {
+    next = { ...next, turn: response.turn, status: ACTIVE.has(response.turn.state) ? next.status : null };
+  }
+  if (typeof response?.last_seq === 'number' && response.last_seq > next.last_seq) next = { ...next, last_seq: response.last_seq };
+  return { detail: next, ended, pendingCard };
+}
+
+/** Add our own message before the server answers (design 8.5: optimistic, keyed by client id). */
+export function addOptimistic(detail: HikuCachedDetail, clientMessageId: string, text: string, nowIso: string): HikuCachedDetail {
+  const without = detail.messages.filter((m) => !(m.local && m.client_message_id === clientMessageId));
+  const message: HikuCachedMessage = {
+    id: `local-${clientMessageId}`,
+    seq: -1,
+    author: 'user',
+    kind: 'text',
+    body: text,
+    card: null,
+    turn_id: null,
+    client_message_id: clientMessageId,
+    created_at: nowIso,
+    local: { state: 'sending' },
+  };
+  return { ...detail, messages: sortMessages([...without, message]) };
+}
+
+/** The server stored our message (id and seq from its answer): it becomes an ordinary message. */
+export function resolveOptimistic(detail: HikuCachedDetail, clientMessageId: string, stored: { id: string; seq: number } & Partial<HikuMessage>): HikuCachedDetail {
+  const mine = detail.messages.find((m) => m.local && m.client_message_id === clientMessageId);
+  const others = detail.messages.filter((m) => m !== mine);
+  if (others.some((m) => !m.local && (m.id === stored.id || m.seq === stored.seq))) return { ...detail, messages: others };
+  const base: HikuCachedMessage = mine ?? {
+    id: stored.id, seq: stored.seq, author: 'user', kind: 'text', body: stored.body ?? null, card: null, turn_id: null, created_at: new Date().toISOString(),
+  };
+  const { local: _local, ...rest } = base;
+  const message: HikuCachedMessage = { ...rest, ...stored, client_message_id: clientMessageId };
+  return { ...detail, messages: sortMessages([...others, message]) };
+}
+
+export function failOptimistic(detail: HikuCachedDetail, clientMessageId: string, error: string | null): HikuCachedDetail {
+  return {
+    ...detail,
+    messages: detail.messages.map((m) =>
+      m.local && m.client_message_id === clientMessageId ? { ...m, local: { state: 'failed', error } } : m,
+    ),
+  };
+}
+
+/**
+ * A new message declines a pending card on the server (design 3.8 step 1, D17); say so on the card at once
+ * (the server's notice arrives as a message).
+ */
+export function declinePendingLocally(detail: HikuCachedDetail, nowIso: string): HikuCachedDetail {
+  if (!detail.actions.some((a) => a.state === 'pending')) return detail;
+  return {
+    ...detail,
+    actions: detail.actions.map((a) =>
+      a.state === 'pending' ? { ...a, state: 'declined', decided_by: 'new_message', decided_at: nowIso } : a,
+    ),
+  };
+}
+
+/** The known state of a confirmation card's action, by pending action id. */
+export function actionFor(detail: HikuCachedDetail | null | undefined, actionId: string): HikuActionInfo | null {
+  return detail?.actions.find((a) => a.id === actionId) ?? null;
+}

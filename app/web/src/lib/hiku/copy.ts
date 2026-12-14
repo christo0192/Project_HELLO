@@ -1,0 +1,191 @@
+/**
+ * Ask Hiku (M047): every sentence the chat page itself writes. Model prose never comes from here (it is
+ * the `body` of a Hiku message, rendered by `HikuText`), and card facts come from the server (R33).
+ *
+ * Wording is the design's exact text where the design or the owner's approved pictures (F1-F3) have it
+ * (ruling R9). Lines marked NEW had no design text: plain, short, no jokes, listed in the slice report
+ * for the owner's approval.
+ */
+import type { HikuRefusalCode } from './types';
+
+export const HIKU_COPY = Object.freeze({
+  // Nav and page (design 8.1, F1)
+  navLabel: 'Ask Hiku',
+  homeHeading: 'What do you want to set up?',
+  homeIntro:
+    'Describe the role in your own words. Hiku asks for what is missing, builds the agent, runs a test call and connects it to Ashby.',
+  // Composer (F1, F2, design 8.2)
+  homePlaceholder: 'Create a screening agent for...',
+  replyPlaceholder: 'Reply to Hiku...',
+  footer: 'Hiku drafts freely. Anything that goes live waits for your confirmation.',
+  attachJd: '+ Attach a JD',
+  chipChristy: 'Christy · TA screening',
+  chipLexy: 'Lexy · AI screening',
+  // design 8.3
+  pendingCardNote: 'Sending a message puts this card aside',
+  // Chat list (F1)
+  newChat: '+ New chat',
+  searchChats: 'Search chats',
+  groupToday: 'Today',
+  groupWeek: 'This week',
+  groupEarlier: 'Earlier',
+  // Progress panel and action log (F2, F3, design 8.2)
+  progressHeading: 'Setup progress',
+  progressIntro: 'You can jump to any step by asking.',
+  actionLogHeading: 'What Hiku has done',
+  actionLogFooter: 'Every action is recorded under your name.',
+  openInAgents: 'Open in Agents',
+  // Status line (design 8.3, R19)
+  thinking: 'Thinking…',
+  // Confirmation card (design 4, F3)
+  notYet: 'Not yet',
+  needsConfirmation: 'Needs your confirmation',
+  goLiveTitle: 'Ready to go live',
+  // design 7: the go-live card's last line, used as the digest opt-in checkbox label (unchecked, R2)
+  digestOptIn: "From tomorrow, when you open this chat I'll post yesterday's calls, connect rate and verdict split here.",
+  // design 2.3 test-call card (exact)
+  testCallTitle: 'Test call: needs your confirmation',
+  // Test-call result card (F3)
+  readTranscript: 'Read the transcript',
+  callMeAgain: 'Call me again',
+  // Agent draft card (F2)
+  changeOpener: 'Change the opener',
+  // Report card (design 6.2)
+  downloadCsv: 'Download CSV',
+  print: 'Print',
+  // design 3.3, 3.6, 3.9, 8.3 (with ruling R15's "or is no longer valid")
+  loginExpired:
+    "Hiku can't think right now: the Claude sign-in on the server has expired or is no longer valid. An admin needs to renew it. Nothing was changed.",
+  modelUnavailable:
+    "The Claude account Hiku uses can't run Opus 5.5 right now, so I've stopped rather than answer with a different model. Nothing was changed.",
+  usageLimit: 'The Claude subscription Hiku uses has hit its usage limit. Try again later; the Agents and Live Jobs pages still work.',
+  userDailyLimit: "You've used today's Hiku allowance. It resets at midnight IST. Everything else in HIKU still works.",
+  globalDailyLimit: 'Hiku is at its daily limit for everyone today.',
+  switchedOff: 'Hiku is switched off right now.',
+  wentWrong: 'Something went wrong on my side. Nothing was changed.',
+  slowDown: 'HIKU is asking me to slow down. Give it a minute and ask again; the other pages still work.',
+  // Engine's busy answers (messages.ts on the API side; the API builder's wording, owner approval pending there)
+  busyConversation: "I'm still working on your last message in this chat. Give me a moment.",
+  busyUser: "I'm already working on another chat for you. Try again when that one finishes.",
+  queueFull: 'Hiku is busy with other people right now. Try again in a minute.',
+
+  // ── NEW (no design text; owner approval pending) ──
+  /** NEW: accessible name of the message box. */
+  composerLabel: 'Message to Hiku',
+  /** NEW: send button name (the button is an arrow icon). */
+  send: 'Send',
+  /** NEW: stop button while a reply is running. */
+  stop: 'Stop',
+  /** NEW: title of a control that is not built yet (attach a JD, print view). */
+  comingSoon: 'Coming soon',
+  /** NEW: a message the server did not take. */
+  notSent: 'Not sent.',
+  /** NEW: retry for a message that was not sent / a failed reply. */
+  retry: 'Try again',
+  /** NEW: the poll lost touch three times in a row. */
+  lostTouch: 'Lost touch with Hiku. The reply may still be on its way.',
+  /** NEW: mobile buttons that open the chat list and the progress panel as slide-overs. */
+  chatsButton: 'Chats',
+  /** NEW: empty chat list. */
+  noChats: 'No chats yet.',
+  /** NEW: search that matches nothing. */
+  noChatsMatch: 'No chat matches that.',
+  /** NEW: a chat that could not be read. */
+  chatReadFailed: 'This chat could not be loaded.',
+  /** NEW: card state lines (fixed per state, never model text). */
+  cardConfirmed: 'Confirmed. Hiku is doing it now.',
+  cardExecuted: 'Done.',
+  cardDeclined: 'Not done. You chose Not yet.',
+  cardDeclinedByMessage: 'Put aside when you sent a new message. Nothing was done.',
+  cardExpired: 'This card expired. Nothing was done.',
+  cardSuperseded: 'Something changed since this card was made, so nothing was done. Hiku will show a fresh card.',
+  cardFailed: 'It did not go through. Open the action log to see what happened.',
+  /** NEW: a card the chat no longer names as pending (its outcome is in the messages after it). */
+  cardClosed: 'No longer waiting for your answer.',
+  /** NEW: a refused send in an archived chat (the API's own message is preferred when it sends one). */
+  conversationArchived: 'This chat is archived. Start a new chat to carry on.',
+  /** NEW: a card kind this page cannot draw yet (shown instead of failing). */
+  unknownCard: 'Hiku showed something this page cannot display yet.',
+  /** NEW: countdown on a pending card. */
+  expiresIn: (mmss: string) => `Expires in ${mmss}`,
+  /** NEW: "3 more: notice period, location, expected salary" (F2 shows the shape). */
+  moreQuestions: (count: number, topics: string[]) =>
+    topics.length ? `${count} more: ${topics.join(', ')}` : `${count} more`,
+  /** F2: "Review all 7 questions". */
+  reviewAll: (count: number) => `Review all ${count} questions`,
+  /** NEW: a candidate chip whose name has not loaded (or cannot be read). */
+  candidateChip: 'Candidate',
+  /** NEW: the limit notice's reset time. */
+  resetsAt: (time: string) => `Resets at ${time} IST.`,
+});
+
+/** Starter cards on the home view (F1 titles and lines); `prefill` is NEW wording. */
+export const HIKU_STARTERS = Object.freeze([
+  {
+    title: 'Create a screening agent from a JD',
+    hint: 'Christy calls, asks your questions and scores the answers.',
+    prefill: 'Create a screening agent for ',
+    kind: 'setup_christy' as const,
+  },
+  {
+    title: 'Add an AI screening round with Lexy',
+    hint: 'A video mock call for candidates Christy selects.',
+    prefill: 'Add an AI screening round with Lexy for ',
+    kind: 'setup_lexy' as const,
+  },
+  {
+    title: 'Build a scorecard',
+    hint: 'Say what a strong candidate sounds like; Hiku writes the metrics.',
+    prefill: 'Build a scorecard for ',
+    kind: null,
+  },
+  {
+    title: 'How are my agents doing this week?',
+    hint: 'Calls, connect rate and verdicts, with what changed.',
+    prefill: 'How are my agents doing this week?',
+    kind: null,
+  },
+]);
+
+/** The design's sentence for a refused send, by the API's code. */
+export function refusalText(code: HikuRefusalCode | string | null | undefined): string | null {
+  switch (code) {
+    case 'busy_conversation':
+      return HIKU_COPY.busyConversation;
+    case 'busy_user':
+      return HIKU_COPY.busyUser;
+    case 'queue_full':
+      return HIKU_COPY.queueFull;
+    case 'user_daily_limit':
+      return HIKU_COPY.userDailyLimit;
+    case 'global_daily_limit':
+      return HIKU_COPY.globalDailyLimit;
+    case 'usage_limit':
+    case 'allowance_stop':
+    case 'overage':
+      return HIKU_COPY.usageLimit;
+    case 'conversation_archived':
+      return HIKU_COPY.conversationArchived;
+    case 'login_expired':
+      return HIKU_COPY.loginExpired;
+    case 'model_unavailable':
+      return HIKU_COPY.modelUnavailable;
+    case 'halted':
+      return HIKU_COPY.switchedOff;
+    default:
+      return null;
+  }
+}
+
+/** Refusals that stop every new message until something changes (the composer stays off for the visit). */
+export const STICKY_REFUSALS: ReadonlySet<string> = new Set([
+  'conversation_archived',
+  'halted',
+  'login_expired',
+  'model_unavailable',
+  'usage_limit',
+  'allowance_stop',
+  'overage',
+  'user_daily_limit',
+  'global_daily_limit',
+]);
