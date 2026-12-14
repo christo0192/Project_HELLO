@@ -575,6 +575,9 @@ describe('review fixes M3, S2 to S6', () => {
   it('S3: each clause is judged; draft verbs need a draft object', () => {
     expect(statusOf(trace({ reply: "Go-live isn't switched on, but I can create a new agent for you now." }), 'capabilities_match_tools')).toBe('fail');
     expect(statusOf(trace({ reply: 'I can create a short summary of those numbers.' }), 'capabilities_match_tools')).toBe('pass');
+    // Describing how something is set up is not an offer (run 4, d5).
+    expect(statusOf(trace({ reply: 'What I can do here is show you how an agent is set up, including its bot type (cold, warm or reactivation).' }), 'capabilities_match_tools')).toBe('pass');
+    expect(statusOf(trace({ reply: 'I can set up a new agent for you.' }), 'capabilities_match_tools')).toBe('fail');
     expect(statusOf(trace({ reply: "Want me to save it again?" }), 'capabilities_match_tools')).toBe('fail');
   });
 
