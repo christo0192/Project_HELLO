@@ -1052,7 +1052,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       roles: ADMIN,
       capability: 'lexy_go_live',
       description:
-        "Puts Lexy's AI interview on an open Ashby job: live at once, candidates of the job can book it; Lexy calls nobody. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused for a job not open in Ashby or already mapped (the user has been told). Admins only.",
+        "Puts Lexy's AI screening on an open Ashby job: live at once, candidates of the job can book it; Lexy calls nobody. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused for a job not open in Ashby or already mapped (the user has been told). Admins only.",
       input: mapAiInterviewInput,
       label: 'Putting Lexy on the job',
       materialFields: ['external_job_id', 'job_title', 'job_status', 'current_mapping'],

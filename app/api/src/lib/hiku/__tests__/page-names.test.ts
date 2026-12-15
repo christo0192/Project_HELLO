@@ -36,4 +36,16 @@ describe('page names in fixed sentences (R64)', () => {
     }
     expect(found).toEqual([]);
   });
+
+  it("Lexy's round is \"AI screening\" on staff pages, never \"AI interview\"", () => {
+    const found = sources.filter(({ text }) => /\bAI interview(?:s|\b)/i.test(text)).map(({ name }) => name);
+    expect(found).toEqual([]);
+  });
+
+  it('the chat home page does not promise a test call (there is no such tool)', () => {
+    const copy = readFileSync(new URL('../../../../../web/src/lib/hiku/copy.ts', import.meta.url), 'utf8');
+    const intro = /homeIntro:\s*'([^']+)'/.exec(copy)?.[1];
+    expect(intro).toContain('Hiku asks for what is missing');
+    expect(intro).not.toMatch(/test call/i);
+  });
 });

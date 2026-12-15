@@ -147,7 +147,7 @@ export const DIALLER = Object.freeze({
   resumeTitle: "Resume Christy's calling",
   resumeLabel: 'Resume calling',
   pauseEscalate: 'Calling is already halted; this raises the reason in force, so only that reason can clear it.',
-  pauseEveryJob: "This stops new calls for every job at once, not one job. Lexy's AI interviews are not affected.",
+  pauseEveryJob: "This stops new calls for every job at once, not one job. Lexy's AI screenings are not affected.",
   pauseInProgress: 'A call already in progress carries on to its end. First calls and retries wait, and are dialled after the halt is cleared.',
   pauseReconnect:
     'If a call drops while calling is halted, it is reconnected only if the halt is cleared within about 30 minutes; after that the call is closed and scored as it stands.',
@@ -241,7 +241,7 @@ export function serverPauseCard(over: { id: string; expiresAt: string }): HikuPe
       facts: [
         { label: 'Ashby job', value: 'Senior Backend Engineer - Payments Platform (Bengaluru, hybrid)' },
         { label: 'Ashby job id', value: 'f3b2c1d0-9e8f-4a7b-8c6d-5e4f3a2b1c0d' },
-        { label: 'Screening', value: "Christy's phone screening" },
+        { label: 'Screening', value: "Christy's TA screening" },
         { label: 'Agent', value: 'Senior Backend Engineer, Bengaluru (Go, Kafka, payments platform)' },
         { label: 'Status now', value: 'Live' },
         { label: 'After you confirm', value: 'Paused' },

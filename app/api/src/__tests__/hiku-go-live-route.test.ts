@@ -853,7 +853,7 @@ describe('(i) red team', () => {
       facts: [
         { label: 'Ashby job', value: 'Sales Advisor, Mumbai' },
         { label: 'Ashby job id', value: 'job-mapped' },
-        { label: 'Screening', value: "Christy's phone screening" },
+        { label: 'Screening', value: "Christy's TA screening" },
         { label: 'Agent', value: 'Sales Advisor' },
         { label: 'Status now', value: 'Live' },
         { label: 'After you confirm', value: 'Paused' },

@@ -46,7 +46,7 @@ export const HIKU_REPORT_ROW_LABELS: Readonly<Record<string, string>> = Object.f
   'impact.scored': 'Scored by Christy',
   'impact.decided': 'Decided',
   'impact.moved_forward': 'Moved forward',
-  'impact.r1': 'Reached the AI interview',
+  'impact.r1': 'Reached AI screening (Lexy)',
   'impact.r2': 'Reached the next round',
   'impact.offer': 'Offer',
   'impact.hired': 'Hired',

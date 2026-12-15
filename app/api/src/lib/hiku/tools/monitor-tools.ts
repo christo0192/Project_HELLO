@@ -148,7 +148,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "Lexy's AI interview rounds you may see, by view (to-review, in-progress, reviewed or all; default to-review): the count per view, counts by status on the first 50, and at most 20 rounds with a candidate reference, status, channel, attempts and recommendation.",
+      description: "Lexy's AI screening rounds you may see, by view (to-review, in-progress, reviewed or all; default to-review): the count per view, counts by status on the first 50, and at most 20 rounds with a candidate reference, status, channel, attempts and recommendation.",
       input: z.object({ view: z.enum(R1_VIEWS).optional() }).strict(),
       label: "Reading Lexy's rounds",
       handler: (args: { view?: string }, ctx) => get(deps, R.lexyRounds, {}, ctx, { view: args.view ?? 'to-review', page_size: '50' }),

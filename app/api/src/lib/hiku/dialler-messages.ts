@@ -49,7 +49,7 @@ export const HIKU_DIALLER_VALUE = Object.freeze({
 });
 
 export const HIKU_DIALLER_LINES = Object.freeze({
-  pauseEveryJob: "This stops new calls for every job at once, not one job. Lexy's AI interviews are not affected.",
+  pauseEveryJob: "This stops new calls for every job at once, not one job. Lexy's AI screenings are not affected.",
   pauseInProgress: 'A call already in progress carries on to its end. First calls and retries wait, and are dialled after the halt is cleared.',
   // S10 review (suspected, traced): 0125's reconnect hold is 30 minutes, then the call is finalized.
   pauseReconnect:
