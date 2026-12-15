@@ -127,7 +127,7 @@ export function haltClearedBy(reason: string | null | undefined): HikuHaltCleare
  */
 export const HIKU_STOP_AGAIN_NOTE = Object.freeze({
   halt: 'Not confirmed as halted. A second halt is safe and is the right move: tell the user calls may still be going out, offer the halt card again now, and say they can halt it in Mission Control. Never advise against halting again.',
-  pause: 'Not confirmed as paused. Pausing this job again is safe and is the right move: tell the user calls for this job may still be starting, offer to pause it again, and say they can pause it on the Live Jobs page. Never advise against pausing again.',
+  pause: 'Not confirmed as paused. Pausing this job again is safe and is the right move: tell the user calls for this job may still be starting, offer to pause it again, and say they can pause it in Ashby Live Jobs (its own page in the menu, not part of Mission Control). Never advise against pausing again.',
 });
 
 /** Refusals before a resume card (posted as a notice; the model gets the code). */
