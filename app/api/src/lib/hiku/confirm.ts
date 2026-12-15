@@ -566,6 +566,8 @@ export async function confirmAction(
 
 /** R71: rows whose start could not be written for a fail-open tool: written complete at the end instead. */
 const unloggedStarts = new Map<string, Parameters<HikuChangeLogStore['insert']>[0]>();
+/** Review NIT: the halt never waits for its log row; the insert runs alongside and its end is awaited first. */
+const startsInFlight = new Map<string, Promise<void>>();
 
 /**
  * R71: the change-log row of a confirmed card, `started`, before anything runs. True when written (or when
@@ -583,12 +585,23 @@ async function startChangeLog(
     source: 'confirm' as const,
     action: action.tool,
     pendingActionId: action.id,
-    toolCallId: toolCall?.id ?? null,
+    toolCallId: toolCall?.id ?? action.toolCallId,
     conversationId: action.conversationId,
     actor: { id: input.user.id, email: input.actor?.email ?? null, role: input.user.role, ip: input.actor?.ip ?? input.session?.clientIp ?? null },
     ...describeLiveChange(action.tool, action.args, action.preview),
     outcome: 'started' as const,
   };
+  if (failOpen) {
+    // The halt of all calling (R63) goes on at once; its row is written alongside, a failed one at the end.
+    if (startsInFlight.size > 500) startsInFlight.clear();
+    const log = deps.changeLog;
+    startsInFlight.set(action.id, db(deps, log.insert(entry)).catch(() => {
+      deps.log?.('after_run_error', { code: 'change_log_start_failed' });
+      if (unloggedStarts.size > 500) unloggedStarts.clear();
+      unloggedStarts.set(action.id, entry);
+    }));
+    return true;
+  }
   try {
     await db(deps, deps.changeLog.insert(entry));
     return true;
@@ -607,6 +620,11 @@ async function startChangeLog(
 async function finishChangeLog(deps: HikuActionDeps, actionId: string, outcome: Exclude<HikuChangeOutcome, 'started'>, code: string | null): Promise<void> {
   if (!deps.changeLog) return;
   try {
+    const inFlight = startsInFlight.get(actionId);
+    if (inFlight) {
+      startsInFlight.delete(actionId);
+      await inFlight;
+    }
     const unlogged = unloggedStarts.get(actionId);
     if (unlogged) {
       unloggedStarts.delete(actionId);
@@ -625,6 +643,9 @@ function executedOutcome(verification: HikuVerification | null): 'done' | 'diffe
   if (verification.status === 'mismatch') return 'different';
   return 'unclear';
 }
+
+/** A started change-log row this old with nothing running is a crash in the middle (review S1). */
+export const HIKU_CHANGE_LOG_STALE_MS = 15 * 60_000;
 
 /** The confirming request's token, for this execution only: never stored, closed in finally. */
 async function runConfirmed(
@@ -1029,6 +1050,15 @@ export async function reconcileConfirmedActions(
   const now = nowMs(deps);
   const out: HikuReconciled[] = [];
   let attempts = 0;
+  // Review S1: a change-log row still `started` 15 minutes on (a crash in the middle) becomes `unclear`; the
+  // read-back below may still settle it to done / different / failed.
+  if (deps.changeLog) {
+    try {
+      await deps.changeLog.markStale(input.user.id, new Date(now - HIKU_CHANGE_LOG_STALE_MS).toISOString());
+    } catch (err) {
+      logAfterRun(deps, err);
+    }
+  }
   // A reconcile that cannot read never fails the turn it starts (it would fail every turn of the chat).
   let open: HikuPendingActionRow[];
   try {

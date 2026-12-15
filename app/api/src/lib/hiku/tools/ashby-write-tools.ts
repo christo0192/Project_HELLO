@@ -42,7 +42,7 @@ export const HIKU_ASHBY_WRITE_TEXT = Object.freeze({
   checkWhere: 'Ashby',
   previewFailed: 'I could not check Ashby just now, so nothing was sent. Try again in a minute.',
   unknown: 'I could not tell whether Ashby took this. I will not send it again; check the candidate in Ashby before asking again.',
-  failed: 'Ashby did not take this, so nothing changed.',
+  failed: 'Nothing was changed in Ashby.',
   expired: 'That card expired, so nothing was sent to Ashby.',
   refused: 'Nothing was sent to Ashby.',
   noteMismatch: 'Ashby answered, but I could not find the note on the profile yet. Check {field} in Ashby before asking again.',
@@ -103,14 +103,22 @@ function previewFrom(answer: HikuHandlerResult): HikuLivePreview | HikuPreviewRe
   return { preview: rec(r.card), material: rec(r.material) };
 }
 
-/** A write route's answer as a handler result: unknown when the request may have been taken. */
-function writeResult(answer: HikuHandlerResult): HikuHandlerResult {
+/**
+ * A write route's answer as a handler result (review S2): `definite` refusals (nothing was changed: the daily
+ * limit, no confirmed card, Ashby refused, a refused stage, a missing key permission) are failures with status
+ * 409, so confirm.ts records them as definite and says nothing changed; only a request that may have been
+ * taken is `unknown`.
+ */
+export function writeResult(answer: HikuHandlerResult): HikuHandlerResult {
   if (answer.status !== 'ok') return answer;
   const r = rec(answer.raw);
   if (r.ok === true) return answer;
   const code = typeof r.code === 'string' && CODE_RE.test(r.code) ? r.code : 'ashby_error';
-  if (r.unknown === true) return { status: 'unknown', code };
-  return { status: 'failed', code };
+  if (r.definite === true) {
+    const permission = typeof r.permission === 'string' && /^[A-Za-z]{1,64}$/.test(r.permission) ? r.permission : null;
+    return { status: 'failed', code, httpStatus: 409, ...(permission ? { detail: { permission } } : {}) };
+  }
+  return { status: 'unknown', code };
 }
 
 export function createAshbyWriteTools(deps: HikuAshbyWriteToolDeps): HikuToolDefinition[] {
@@ -203,7 +211,8 @@ export function createAshbyWriteTools(deps: HikuAshbyWriteToolDeps): HikuToolDef
         return { candidate_id: a.candidate_id, notify: a.notify === true, text: { chars: typeof a.text === 'string' ? a.text.length : 0 } };
       },
       preview: async (args: NoteArgs, ctx) => previewFrom(await call(R.notePreview, { ...args, conversation_id: ctx.conversationId }, ctx)),
-      handler: async (args: NoteArgs, ctx) => writeResult(await call(R.note, { ...args, conversation_id: ctx.conversationId }, ctx)),
+      // Review M1: only the tool call id; the route writes exactly what the stored, confirmed card showed.
+      handler: async (_args: NoteArgs, ctx) => writeResult(await call(R.note, { tool_call_id: ctx.callId }, ctx)),
       shaper: () => ({ data: { note_added: true } }),
       verify: noteReadBack,
     },
@@ -226,7 +235,7 @@ export function createAshbyWriteTools(deps: HikuAshbyWriteToolDeps): HikuToolDef
       expiredNotice: HIKU_ASHBY_WRITE_TEXT.expired,
       refusedNotice: HIKU_ASHBY_WRITE_TEXT.refused,
       preview: async (args: MoveArgs, ctx) => previewFrom(await call(R.movePreview, { ...args }, ctx)),
-      handler: async (args: MoveArgs, ctx) => writeResult(await call(R.move, { ...args }, ctx)),
+      handler: async (_args: MoveArgs, ctx) => writeResult(await call(R.move, { tool_call_id: ctx.callId }, ctx)),
       shaper: () => ({ data: { moved: true } }),
       verify: moveReadBack,
     },

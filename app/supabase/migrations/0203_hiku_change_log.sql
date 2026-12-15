@@ -46,6 +46,8 @@ create table if not exists screening_v2.hiku_change_log (
   outcome               text not null,
   outcome_code          text,
   erased_at             timestamptz,
+  -- A confirmed Ashby write claims its row once, in the database, right before it calls Ashby (one write per row).
+  claimed_at            timestamptz,
   constraint chk_hiku_change_log_source check (source in ('confirm', 'draft')),
   constraint chk_hiku_change_log_action check (action ~ '^[a-z][a-z0-9_]{0,40}(\.[a-z][a-z0-9_]{0,40}){0,2}$'),
   constraint chk_hiku_change_log_role check (actor_role in ('admin', 'interviewer', 'viewer')),
@@ -67,6 +69,9 @@ create table if not exists screening_v2.hiku_change_log (
 comment on table screening_v2.hiku_change_log is
   'Ask Hiku (0203): every change made through Hiku, by account as it was then. Append only (trigger trg_hiku_change_log_guard).';
 
+alter table screening_v2.hiku_change_log add column if not exists claimed_at timestamptz;
+
+create unique index if not exists uq_hiku_change_log_tool_call on screening_v2.hiku_change_log (tool_call_id) where source = 'confirm' and tool_call_id is not null;
 create unique index if not exists uq_hiku_change_log_pending_action on screening_v2.hiku_change_log (pending_action_id) where pending_action_id is not null;
 create index if not exists idx_hiku_change_log_created on screening_v2.hiku_change_log (created_at desc);
 create index if not exists idx_hiku_change_log_actor on screening_v2.hiku_change_log (actor_id, created_at desc);
@@ -81,7 +86,7 @@ language plpgsql
 set search_path = screening_v2, pg_temp
 as $fn$
 declare
-  v_free_complete constant text[] := array['outcome', 'outcome_code', 'completed_at', 'after_text'];
+  v_free_complete constant text[] := array['outcome', 'outcome_code', 'completed_at'];
   v_free_erase constant text[] := array['target_name', 'detail', 'before_text', 'after_text', 'erased_at'];
 begin
   if tg_op = 'DELETE' then
@@ -95,7 +100,12 @@ begin
     end if;
     return new;
   end if;
-  -- (1) completing a started or unclear row
+  -- (3) the one claim of a started row (an Ashby write, right before it is sent): claimed_at null -> a time
+  if old.outcome = 'started' and old.claimed_at is null and new.claimed_at is not null
+     and (to_jsonb(new) - 'claimed_at') is not distinct from (to_jsonb(old) - 'claimed_at') then
+    return new;
+  end if;
+  -- (1) completing a started or unclear row (outcome, code and time only)
   if old.outcome in ('started', 'unclear') and new.outcome in ('done', 'different', 'failed', 'unclear', 'not_run')
      and not (old.outcome = 'unclear' and new.outcome in ('unclear', 'not_run'))
      and (to_jsonb(new) - v_free_complete) is not distinct from (to_jsonb(old) - v_free_complete) then

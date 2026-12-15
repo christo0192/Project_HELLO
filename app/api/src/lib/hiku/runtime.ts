@@ -294,9 +294,11 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   };
   const changeLog: HikuChangeLogStore = {
     insert: (e) => realChangeLog().insert(e),
-    finish: (id, o, c, a) => realChangeLog().finish(id, o, c, a),
+    finish: (id, o, c) => realChangeLog().finish(id, o, c),
     list: (f) => realChangeLog().list(f),
     countSince: (a, acts, since) => realChangeLog().countSince(a, acts, since),
+    claim: (t, a, act) => realChangeLog().claim(t, a, act),
+    markStale: (a, before) => realChangeLog().markStale(a, before),
   };
   // S7: built on first use, like the setup store.
   let reportStore: HikuReportStore | null = null;

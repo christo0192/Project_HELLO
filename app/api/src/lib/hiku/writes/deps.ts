@@ -12,6 +12,13 @@ import { createMetadataLogger } from '../../../integrations/ashby/logging.js';
 import { HIKU_ASHBY_CLIENT_BOUNDS } from '../reads/deps.js';
 import { HikuAshbyWriter, type HikuMoveFacts } from './ashby-writer.js';
 
+/**
+ * The writer's client bounds (review M2): ONE attempt. AshbyClient.request retries a 5xx even for a mutation,
+ * so a 502 after Ashby committed would write the note (and its notification) twice; an unclear write is read
+ * back instead, never sent again.
+ */
+export const HIKU_ASHBY_WRITE_CLIENT_BOUNDS = Object.freeze({ ...HIKU_ASHBY_CLIENT_BOUNDS, maxAttempts: 1 });
+
 export interface HikuWritesDeps {
   ashby: () => HikuAshbyWriter | null;
 }
@@ -21,12 +28,12 @@ export function hikuMoveFacts(supabase: SupabaseClient) {
   return async (q: { applicationId: string; jobId: string }): Promise<HikuMoveFacts | null> => {
     const { data: maps, error: mapErr } = await supabase
       .from('ashby_job_mappings')
-      .select('status, mapping_kind, ai_screening_stage_id')
+      .select('status, mapping_kind, ai_screening_stage_id, screening_mode')
       .eq('external_job_id', q.jobId)
       .is('archived_at', null)
       .limit(5);
     if (mapErr) return null;
-    const rows = (maps ?? []) as Array<{ status: string; mapping_kind: string | null; ai_screening_stage_id: string | null }>;
+    const rows = (maps ?? []) as Array<{ status: string; mapping_kind: string | null; ai_screening_stage_id: string | null; screening_mode: string | null }>;
     const phone = rows.find((m) => m.mapping_kind !== 'r1_interview') ?? rows[0] ?? null;
     const { data: link, error: linkErr } = await supabase
       .from('ashby_application_links')
@@ -49,7 +56,7 @@ export function hikuMoveFacts(supabase: SupabaseClient) {
       engagementState = (eng as { state?: string } | null)?.state ?? null;
     }
     return {
-      mapping: phone ? { status: phone.status, kind: phone.mapping_kind ?? 'phone', christyStageId: phone.ai_screening_stage_id } : null,
+      mapping: phone ? { status: phone.status, kind: phone.mapping_kind ?? 'phone', christyStageId: phone.ai_screening_stage_id, mode: phone.screening_mode } : null,
       imported: typeof linkId === 'string',
       engagementState,
     };
@@ -65,7 +72,7 @@ export function createHikuWritesDeps(supabase: SupabaseClient | undefined, env: 
       const runtime = loadAshbyRuntimeConfig(env);
       writer = supabase && isAshbyReadOnlyProbeActive(config, runtime)
         ? new HikuAshbyWriter({
-          client: createAshbyClient({ apiKey: runtime.apiKey, logger: createMetadataLogger('hiku-ashby-write'), ...HIKU_ASHBY_CLIENT_BOUNDS }),
+          client: createAshbyClient({ apiKey: runtime.apiKey, logger: createMetadataLogger('hiku-ashby-write'), ...HIKU_ASHBY_WRITE_CLIENT_BOUNDS }),
           moveFacts: hikuMoveFacts(supabase),
         })
         : null;
