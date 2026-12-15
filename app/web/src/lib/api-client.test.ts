@@ -8,7 +8,7 @@ vi.mock('./supabase', () => ({
   },
 }));
 
-import { ApiError, apiClient } from './api-client';
+import { ApiError, apiClient, dispositionFilename } from './api-client';
 
 describe('apiClient error parsing', () => {
   beforeEach(() => {
@@ -90,6 +90,31 @@ describe('apiClient error parsing', () => {
     globalThis.fetch = refuse({ error: 'unsupported_filter' }) as unknown as typeof fetch;
     await expect(apiClient.request('/api/candidates/facets')).rejects.toMatchObject({ keys: null });
     expect(new ApiError('x', 500).keys).toBeNull();
+    (globalThis as any).__resetNetworkCount?.();
+  });
+});
+
+describe('apiClient file downloads (Ask Hiku report CSV)', () => {
+  it('reads the file name from Content-Disposition, plain or RFC 5987, never a path', () => {
+    expect(dispositionFilename('attachment; filename="hiku-report-9b7e.csv"')).toBe('hiku-report-9b7e.csv');
+    expect(dispositionFilename('attachment; filename=report.csv')).toBe('report.csv');
+    expect(dispositionFilename("attachment; filename*=UTF-8''r%C3%A9port.csv")).toBe(`r${String.fromCharCode(0xe9)}port.csv`);
+    expect(dispositionFilename('attachment; filename="../../etc/passwd"')).toBe('passwd');
+    expect(dispositionFilename('attachment; filename=".."')).toBeNull();
+    expect(dispositionFilename('attachment')).toBeNull();
+    expect(dispositionFilename(null)).toBeNull();
+  });
+
+  it('returns the body and the server file name; an error answer is an ApiError', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response('report,scope\n', { status: 200, headers: { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="hiku-report-1.csv"' } }),
+    ).mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 'not_found' } }), { status: 404, headers: { 'content-type': 'application/json' } }),
+    ) as unknown as typeof fetch;
+    const file = await apiClient.requestFile('/api/hiku/reports/1/export?format=csv');
+    expect(file.filename).toBe('hiku-report-1.csv');
+    expect(await file.blob.text()).toBe('report,scope\n');
+    await expect(apiClient.requestFile('/api/hiku/reports/1/export?format=csv')).rejects.toMatchObject({ status: 404, code: 'not_found' });
     (globalThis as any).__resetNetworkCount?.();
   });
 });

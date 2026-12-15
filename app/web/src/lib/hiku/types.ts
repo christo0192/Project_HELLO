@@ -3,9 +3,10 @@
  *
  * RECONCILED (2026-12-14) with the API builder's routes (M047 S3.2): conversations, messages, events,
  * cancel, progress, health, archive and confirm / decline below are the API's exact shapes (confirm /
- * decline and the pending card reconciled again after review, round 2). NOT built on the API yet, so as
- * the design has them: the report CSV, attachments, the digest, and every card body except the
- * confirmation card.
+ * decline and the pending card reconciled again after review, round 2). The reports slice (S7: report
+ * card, report read, CSV and print export, digest card, digest opt-in) and the go-live `already_done`
+ * answer (S8) are the API's exact shapes too. NOT built on the API yet, so as the design has them: the
+ * agent draft and test call cards.
  *
  * Errors on every Hiku route are `{error: {code, message?}}` (lib/api-client.ts reads `code`; `message` is
  * fixed server wording). A chat that is not yours, a bad id or a missing chat is 404 `not_found`.
@@ -33,6 +34,8 @@ export interface HikuConversationSummary {
   role_id?: string | null;
   /** NOT sent by the API today: a server-built line under the chat title. The page falls back to the kind. */
   subtitle?: string | null;
+  /** The chat's "Morning digest" switch (S7 follow-up). Absent on older APIs: read as off. */
+  digest_opt_in?: boolean;
 }
 
 /** `GET /api/hiku/conversations?limit=1..100` (default 50), newest message first. */
@@ -218,15 +221,20 @@ export interface HikuHealthResponse {
   capabilities_on: string[];
   /** Confirmed actions with no result yet (not shown). */
   unresolved_actions?: number;
+  /** Whether the daily digest exists on this server (HIKU_DIGEST_ENABLED). Absent on older APIs: no. */
+  digest_available?: boolean;
 }
 
 /* ── Confirmation cards and confirm / decline (design section 4) ──────── */
 
 /**
+ * `already_done` (S8): the confirm found the thing already done (another admin put the job live between
+ * card and click); nothing ran. The confirm answer says so, and (S7 follow-up) so does a card read back
+ * later, with the guard's `code`.
  * `confirmed`: the tool may still be running. `unknown` (confirm slice): confirmed, no result, and older than
  * the tool's timeout; nobody can tell yet whether it happened. It is neither a success nor a failure.
  */
-export type HikuActionState = 'pending' | 'confirmed' | 'declined' | 'expired' | 'executed' | 'failed' | 'superseded' | 'unknown';
+export type HikuActionState = 'pending' | 'confirmed' | 'declined' | 'expired' | 'executed' | 'failed' | 'superseded' | 'unknown' | 'already_done';
 
 /** What the page knows of one card's action. */
 export interface HikuActionInfo {
@@ -262,6 +270,8 @@ export interface HikuPendingCard {
   preview_hash: string;
   expires_at: string;
   state: HikuActionState;
+  /** With state `already_done` (S7 follow-up): the guard's code (`already_live`, `already_paused`). */
+  code?: string;
 }
 
 /** `POST /api/hiku/actions/:id/confirm` body. */
@@ -278,13 +288,13 @@ export interface HikuConfirmInput {
 export interface HikuConfirmResponse {
   data: {
     action_id: string;
-    status: 'executed' | 'failed' | 'superseded' | 'unknown';
-    /** `outcome_unknown` with status `unknown`. */
+    status: 'executed' | 'failed' | 'superseded' | 'unknown' | 'already_done';
+    /** `outcome_unknown` with status `unknown`; `already_live` / `already_paused` with `already_done`. */
     code: string | null;
     verification: { status: string } | null;
     new_action_id: string | null;
     confirmation_turn_id: string | null;
-    /** The server's fixed sentence for status `unknown`; null for every other status. */
+    /** The server's fixed sentence for status `unknown`; null for every other status (also `already_done`). */
     message?: string | null;
   };
 }
@@ -294,7 +304,7 @@ export interface HikuDeclineResponse {
   data: { action_id: string; status: 'declined'; confirmation_turn_id: string | null };
 }
 
-/* ── Other cards (the API has not built them; design shapes) ──────────── */
+/* ── Other cards ───────────────────────────────────────────────────────── */
 
 /** Design 8.2 / F2 (no API yet). */
 export interface HikuAgentDraftCard {
@@ -320,23 +330,85 @@ export interface HikuTestCallCard {
   metrics: Array<{ name: string; level: number; max: number }>;
 }
 
-/** Design 6.2 (no API yet). */
+/**
+ * One block of a report (S7, reports.ts `blockView`): every word is the server's fixed text (heading,
+ * clock note, as-of line, row labels). A value is a count or score (number), a rate as
+ * "61.0% (73 of 120)", or "not available".
+ */
+export interface HikuReportBlock {
+  heading: string;
+  note: string;
+  as_of: string;
+  rows: Array<{ label: string; value: number | string }>;
+}
+
+/** The report card (S7, reports.ts `buildReportCard`), built from the stored report row only (R33). */
 export interface HikuReportCard {
   type: 'report';
   report_id: string;
   title: string;
-  range_label: string;
-  data_as_of: string;
-  metrics: Array<{ key: string; label: string; value: string; context?: string | null }>;
-  proportions?: Array<{ key: string; label: string; value: number; total: number }>;
+  /** "All jobs", "One job: {name}" or "One agent: {name}" (the title, or the id when none was stored). */
+  scope: string;
+  /** The job's or agent's id; null for all jobs. Absent on older APIs. */
+  scope_id?: string | null;
+  blocks: HikuReportBlock[];
+  /** The export formats the server offers (`csv`, `print`). */
+  exports: string[];
 }
 
-/** Design 7 (no API yet). */
+export type HikuReportKind = 'job_week' | 'agent_performance' | 'funnel' | 'stakeholder_summary';
+
+/** `GET /api/hiku/reports/:id` (404 while HIKU_REPORTS_ENABLED is off, or not yours). */
+export interface HikuReportResponse {
+  report: { id: string; kind: HikuReportKind; title: string; from: string; to: string; generated_at: string; card: HikuReportCard };
+}
+
+/**
+ * `GET /api/hiku/reports/:id/export?format=print` → `{print}` (reports.ts `buildReportPrint`): plain data,
+ * no HTML. `lines` holds "Prepared by HIKU on … (IST) from HIKU data you may see."; `footer` the fixed
+ * closing sentence. `format=csv` answers text/csv with `Content-Disposition: attachment; filename="…"`.
+ */
+export interface HikuReportPrint {
+  report_id: string;
+  /** Not shown; a kind this page does not know is still drawn. */
+  kind: string;
+  title: string;
+  scope: string;
+  scope_id?: string | null;
+  from: string;
+  to: string;
+  generated_at: string;
+  lines: string[];
+  blocks: HikuReportBlock[];
+  footer: string;
+}
+
+export interface HikuReportPrintResponse {
+  print: HikuReportPrint;
+}
+
+export type HikuDigestCode = 'dialler_halted' | 'ashby_operations_failed' | 'appointments_overdue' | 'hiku_actions_unresolved';
+
+/**
+ * The morning digest (S7, digest.ts): the words are the message `body` ("Today so far: … Ask me for
+ * details."); the card carries the counts. A quiet day posts nothing.
+ */
 export interface HikuDigestCard {
   type: 'digest';
-  date_label: string;
-  metrics: Array<{ key: string; label: string; value: string; context?: string | null }>;
-  proportions?: Array<{ key: string; label: string; value: number; total: number }>;
+  items: Array<{ code: HikuDigestCode; count: number }>;
+}
+
+/**
+ * `POST /api/hiku/conversations/:id/digest` (404 while HIKU_DIGEST_ENABLED is off; 409
+ * `conversation_archived`). `posted:false` reasons: switched_off, too_early, not_due, unavailable,
+ * nothing_to_report, not_posted. The page ignores every one of them.
+ */
+export type HikuDigestResponse = { posted: true; message: { seq: number } } | { posted: false; reason: string };
+
+/** `PUT /api/hiku/conversations/:id/digest-opt-in` `{opt_in}` (404 while the digest is off). */
+export interface HikuDigestOptInResponse {
+  conversation_id: string;
+  digest_opt_in: boolean;
 }
 
 /**

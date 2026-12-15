@@ -1,10 +1,12 @@
 /**
  * Ask Hiku (M047 S5, design 8.4): the fake chat API and its data, in the API builder's shapes
- * (src/lib/hiku/types.ts; errors `{error: {code, message?}}`). Confirm / decline, the report CSV and the
- * card bodies other than the confirmation card follow the design until the API has them.
+ * (src/lib/hiku/types.ts; errors `{error: {code, message?}}`). The report card, its CSV and print
+ * exports, the digest card and its routes, and the go-live card are server-shaped
+ * (src/test/hikuServerFixtures.ts copies the API's strings). The agent draft and test call cards follow
+ * the design until the API has them.
  *
  * `HIKU_CONVERSATION_ID` is one chat whose messages hold every card the page draws (agent draft, verify
- * notice, test call, a pending go-live confirmation, report, digest) plus prose with a list, bold and a
+ * notice, test call, report, digest, and a pending go-live confirmation for a resumed job) plus prose with a list, bold and a
  * candidate chip; a second and third chat fill the list's three groups. `db.hiku` reaches every state
  * of design 8.3: change it before `goto` (health for limit / switched off / sign-in expired, `events`
  * for a running turn, `details` for an error reply).
@@ -27,6 +29,15 @@ import type {
   HikuProgressResponse,
 } from '../../src/lib/hiku/types';
 import type { Dataset } from './data';
+import {
+  SERVER_DIGEST_BODY,
+  SERVER_DIGEST_CARD,
+  GO_LIVE,
+  serverGoLiveCard,
+  serverReportCard,
+  serverReportCsvFilename,
+  serverReportPrint,
+} from '../../src/test/hikuServerFixtures';
 import { FROZEN_NOW_MS } from './env';
 
 export const HIKU_CONVERSATION_ID = '6d1c2b6e-0b8a-4c43-9d2f-2a1f0e3b7c01';
@@ -61,8 +72,18 @@ export interface HikuFixtureState {
   afterSend: HikuEventsResponse[];
   /** After a confirm or decline, the confirmation turn's events (its id is then returned). */
   afterDecision: HikuEventsResponse[];
-  /** Answer the next confirm with this status (default executed). */
-  confirmStatus?: 'executed' | 'failed' | 'superseded' | 'unknown';
+  /** Answer the next confirm with this status (default executed). `already_done` is stored as failed, as the API does. */
+  confirmStatus?: 'executed' | 'failed' | 'superseded' | 'unknown' | 'already_done';
+  /** HIKU_DIGEST_ENABLED: off, every digest route answers 404 (health's `digest_available` says the same). */
+  digestEnabled: boolean;
+  /** Each chat's opt-in as the page set it (the chat read carries it too: `conversation.digest_opt_in`). */
+  digestOptIn: Record<string, boolean>;
+  /** Digest requests the page made, by chat. */
+  digestAsked: string[];
+  /** Whether the next digest request for an opted-in chat posts the digest (else `posted:false, not_due`). */
+  digestPosts: boolean;
+  /** Report exports the page asked for. */
+  exports: Array<{ reportId: string; format: string }>;
   /** Chats archived by the page, in order. */
   archived: string[];
   /** JD upload (setup slice): the name the fake server reports (the harness cannot read multipart). */
@@ -88,25 +109,12 @@ const msg = (seq: number, minutesAgo: number, over: Partial<HikuMessage>): HikuM
 const card = (seq: number, minutesAgo: number, c: HikuCard, body: string | null = null): HikuMessage =>
   msg(seq, minutesAgo, { kind: 'card', card: c, body });
 
-/** The pending card, as the API's chat read and card message carry it. */
-export const HIKU_CONFIRM_CARD: HikuPendingCard = {
-  id: HIKU_ACTION_ID,
-  tool: 'ashby.enable_mapping',
-  label: 'Go live',
-  state: 'pending',
-  preview: {
-    title: 'Ready to go live',
-    facts: [
-      { label: 'Agent', value: 'Asha · backend screens (Christy · TA screening)' },
-      { label: 'Ashby job', value: 'Senior Backend Engineer' },
-      { label: 'Stage that triggers a call', value: 'Christy stage' },
-      { label: 'What happens next', value: 'Candidates moved into that stage are called' },
-      { label: 'Waiting in that stage now', value: '14 candidates' },
-    ],
-  },
-  preview_hash: 'sha256:preview-go-live',
-  expires_at: iso(FROZEN_NOW_MS + 9 * MIN + 12_000),
-};
+/** The pending card, as the API's chat read and card message carry it: the go-live card for a resumed job. */
+export const HIKU_CONFIRM_CARD: HikuPendingCard = serverGoLiveCard({ id: HIKU_ACTION_ID, expiresAt: iso(FROZEN_NOW_MS + 9 * MIN + 12_000) });
+export { GO_LIVE };
+
+/** The report the main chat holds, as the report tool posts it (the message body is the title). */
+export const HIKU_REPORT_CARD = serverReportCard(HIKU_REPORT_ID);
 
 function mainChat(starId: string): HikuConversationDetailResponse {
   const messages: HikuMessage[] = [
@@ -150,34 +158,8 @@ function mainChat(starId: string): HikuConversationDetailResponse {
         { name: 'Availability and notice', level: 2, max: 4 },
       ],
     }),
-    msg(9, 10, {
-      kind: 'card',
-      card: {
-        type: 'report',
-        report_id: HIKU_REPORT_ID,
-        title: 'Weekly summary',
-        range_label: '9 to 15 Sep',
-        data_as_of: iso(FROZEN_NOW_MS - 2 * 60 * MIN),
-        metrics: [
-          { key: 'calls', label: 'Calls', value: '142' },
-          { key: 'connected', label: 'Connected', value: '87', context: '61% of calls' },
-          { key: 'select', label: 'Select', value: '19' },
-        ],
-        proportions: [
-          { key: 'select', label: 'Select', value: 19, total: 87 },
-          { key: 'borderline', label: 'Borderline', value: 31, total: 87 },
-          { key: 'reject', label: 'Reject', value: 37, total: 87 },
-        ],
-      },
-    }),
-    card(10, 9, {
-      type: 'digest',
-      date_label: 'Yesterday, 15 Sep',
-      metrics: [
-        { key: 'calls', label: 'Calls', value: '31' },
-        { key: 'connect', label: 'Connect rate', value: '58%', context: '18 of 31' },
-      ],
-    }),
+    card(9, 10, HIKU_REPORT_CARD, HIKU_REPORT_CARD.title),
+    card(10, 9, SERVER_DIGEST_CARD, SERVER_DIGEST_BODY),
     msg(11, 3, { author: 'user', body: 'Sounds right. Go live.' }),
     msg(12, 2, { body: 'This is the one step I will not take on my own. Check it and confirm.' }),
     card(13, 2, HIKU_CONFIRM_CARD),
@@ -191,6 +173,7 @@ function mainChat(starId: string): HikuConversationDetailResponse {
       status: 'active',
       created_at: iso(FROZEN_NOW_MS - 30 * MIN),
       last_message_at: iso(FROZEN_NOW_MS - 2 * MIN),
+      digest_opt_in: false,
     },
     messages,
     has_more: false,
@@ -203,7 +186,7 @@ function mainChat(starId: string): HikuConversationDetailResponse {
 function shortChat(id: string, title: string, kind: HikuConversationSummary['kind'], daysAgo: number): HikuConversationDetailResponse {
   const at = FROZEN_NOW_MS - daysAgo * DAY;
   return {
-    conversation: { id, title, kind, status: 'active', created_at: iso(at), last_message_at: iso(at) },
+    conversation: { id, title, kind, status: 'active', created_at: iso(at), last_message_at: iso(at), digest_opt_in: false },
     messages: [
       msg(1, daysAgo * 24 * 60, { author: 'user', body: title }),
       msg(2, daysAgo * 24 * 60, { body: 'Connect rate dropped because 40% of numbers were called outside the window.' }),
@@ -260,6 +243,7 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
       allowance: { utilization: 0.31, resets_at: iso(FROZEN_NOW_MS + 4 * 60 * MIN), using_overage: false, stop_at: 0.95 },
       today: { steps_used: 12, steps_limit: 100, usd_used: 0.4, usd_limit: 5 },
       capabilities_on: [],
+      digest_available: true,
     },
     events: [],
     sendRefusal: null,
@@ -273,6 +257,11 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
     uploadRefusal: null,
     uploads: [],
     afterSend: [],
+    digestEnabled: true,
+    digestOptIn: {},
+    digestAsked: [],
+    digestPosts: false,
+    exports: [],
   };
 }
 
@@ -281,7 +270,8 @@ export function enableHiku(db: Dataset): void {
   db.me = { ...db.me, hiku: true };
 }
 
-type Res = { status: number; json?: unknown; text?: string; contentType?: string };
+/** `headers`: extra response headers (a download's Content-Disposition and its CORS exposure); the harness sends them. */
+type Res = { status: number; json?: unknown; text?: string; contentType?: string; headers?: Record<string, string> };
 type Req = { params: Record<string, string>; query: URLSearchParams; body: Record<string, unknown> | null };
 type Handler = (req: Req, db: Dataset) => Res;
 
@@ -300,7 +290,8 @@ function decide(db: Dataset, actionId: string, decision: 'confirm' | 'decline', 
   if (action.state !== 'pending') return { status: 409, json: { error: { code: 'already_decided', message: 'That card was already decided.' } } };
   if (Date.parse(action.expires_at) <= FROZEN_NOW_MS) return { status: 410, json: { error: { code: 'expired', message: 'That card expired.' } } };
   const status = decision === 'confirm' ? (db.hiku.confirmStatus ?? 'executed') : 'declined';
-  action.state = status;
+  // The API records an already-done confirm as a failed action (confirm.ts `alreadyDone`).
+  action.state = status === 'already_done' ? 'failed' : status;
   action.decided_by = 'button';
   const detail = Object.values(db.hiku.details).find((d) => d.pending_action?.id === actionId);
   if (detail) detail.pending_action = null;
@@ -318,7 +309,7 @@ function decide(db: Dataset, actionId: string, decision: 'confirm' | 'decline', 
     data: {
       action_id: actionId,
       status,
-      code: unknown ? 'outcome_unknown' : null,
+      code: unknown ? 'outcome_unknown' : status === 'already_done' ? 'already_live' : null,
       verification: null,
       new_action_id: null,
       confirmation_turn_id: confirmationTurnId,
@@ -473,11 +464,86 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
     ['POST', '/api/hiku/turns/:id/cancel', ({ params }) => ({ status: 202, json: { cancel_requested: true, turn_id: params.id } })],
     ['POST', '/api/hiku/actions/:id/confirm', ({ params, body }, db) => decide(db, params.id, 'confirm', body)],
     ['POST', '/api/hiku/actions/:id/decline', ({ params, body }, db) => decide(db, params.id, 'decline', body)],
+    // Reports (S7, routes/hiku-reports.ts): owner or admin, else the same 404 as a missing report.
     [
       'GET',
-      '/api/hiku/reports/:id/csv',
+      '/api/hiku/reports/:id',
       ({ params }) =>
-        params.id === HIKU_REPORT_ID ? { status: 200, text: 'metric,value\ncalls,142\nconnected,87\n', contentType: 'text/csv' } : missing,
+        params.id === HIKU_REPORT_ID
+          ? ok({
+              report: {
+                id: HIKU_REPORT_ID,
+                kind: 'job_week',
+                title: HIKU_REPORT_CARD.title,
+                from: '2026-12-08',
+                to: '2026-12-14',
+                generated_at: serverReportPrint(HIKU_REPORT_ID).generated_at,
+                card: HIKU_REPORT_CARD,
+              },
+            })
+          : missing,
+    ],
+    [
+      'GET',
+      '/api/hiku/reports/:id/export',
+      ({ params, query }, db) => {
+        const format = query.get('format');
+        if (format !== 'csv' && format !== 'print') return { status: 400, json: { error: { code: 'invalid_request' } } };
+        if (params.id !== HIKU_REPORT_ID) return missing;
+        db.hiku.exports.push({ reportId: params.id, format });
+        if (format === 'print') return ok({ print: serverReportPrint(HIKU_REPORT_ID) });
+        return {
+          status: 200,
+          contentType: 'text/csv; charset=utf-8',
+          // The browser reads the file name only when the API's origin exposes the header.
+          headers: {
+            'content-disposition': `attachment; filename="${serverReportCsvFilename(HIKU_REPORT_ID)}"`,
+            'access-control-expose-headers': 'content-range, content-disposition',
+          },
+          text: 'report,scope,from,to,block,clock,data_as_of,figure,value,numerator,denominator\n',
+        };
+      },
+    ],
+    // The digest (S7): 404 while HIKU_DIGEST_ENABLED is off; 409 for an archived chat.
+    [
+      'POST',
+      '/api/hiku/conversations/:id/digest',
+      ({ params }, db) => {
+        const detail = db.hiku.details[params.id];
+        if (!db.hiku.digestEnabled || !detail) return missing;
+        if (detail.conversation.status !== 'active') return { status: 409, json: { error: { code: 'conversation_archived' } } };
+        db.hiku.digestAsked.push(params.id);
+        if (detail.conversation.digest_opt_in !== true || !db.hiku.digestPosts) return ok({ posted: false, reason: 'not_due' });
+        db.hiku.digestPosts = false;
+        const seq = nextSeq(detail);
+        detail.messages.push({
+          id: `hm-digest-${seq}`,
+          seq,
+          author: 'hiku',
+          kind: 'card',
+          body: SERVER_DIGEST_BODY,
+          card: { ...SERVER_DIGEST_CARD },
+          turn_id: null,
+          created_at: new Date(FROZEN_NOW_MS).toISOString(),
+        });
+        detail.last_seq = seq;
+        return ok({ posted: true, message: { seq } });
+      },
+    ],
+    [
+      'PUT',
+      '/api/hiku/conversations/:id/digest-opt-in',
+      ({ params, body }, db) => {
+        const detail = db.hiku.details[params.id];
+        if (!db.hiku.digestEnabled || !detail) return missing;
+        if (typeof body?.opt_in !== 'boolean') return { status: 400, json: { error: { code: 'invalid_request' } } };
+        if (detail.conversation.status !== 'active') return { status: 409, json: { error: { code: 'conversation_archived' } } };
+        db.hiku.digestOptIn[params.id] = body.opt_in;
+        detail.conversation = { ...detail.conversation, digest_opt_in: body.opt_in };
+        const row = db.hiku.conversations.find((c) => c.id === params.id);
+        if (row) row.digest_opt_in = body.opt_in;
+        return ok({ conversation_id: params.id, digest_opt_in: body.opt_in });
+      },
     ],
   ];
 }

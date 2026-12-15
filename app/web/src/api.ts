@@ -154,9 +154,13 @@ import type {
   HikuCreateConversationInput,
   HikuCreateConversationResponse,
   HikuDeclineResponse,
+  HikuDigestOptInResponse,
+  HikuDigestResponse,
   HikuEventsResponse,
   HikuHealthResponse,
   HikuProgressResponse,
+  HikuReportPrintResponse,
+  HikuReportResponse,
   HikuSendMessageInput,
   HikuSendMessageResponse,
   HikuUploadResponse,
@@ -1105,8 +1109,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  /** The report's CSV path (owner or admin; the API audits the export). */
-  hikuReportCsvPath: (reportId: string) => `/api/hiku/reports/${encodeURIComponent(reportId)}/csv`,
+  /* Reports and the digest (S7). Every route 404s while its switch is off, and a report that is not yours
+     (owner or admin) answers the same 404. */
+  hikuReport: (reportId: string, signal?: AbortSignal) =>
+    request<HikuReportResponse>(`/api/hiku/reports/${encodeURIComponent(reportId)}`, { signal }),
+  /** The stored report as CSV, with the server's file name (the API audits the export). */
   hikuReportCsv: (reportId: string) =>
-    apiClient.requestBlob(`/api/hiku/reports/${encodeURIComponent(reportId)}/csv`),
+    apiClient.requestFile(`/api/hiku/reports/${encodeURIComponent(reportId)}/export?format=csv`),
+  /** The print view's data (plain data, no HTML; the API audits the export). */
+  hikuReportPrint: (reportId: string, signal?: AbortSignal) =>
+    request<HikuReportPrintResponse>(`/api/hiku/reports/${encodeURIComponent(reportId)}/export?format=print`, { signal }),
+  /** Ask for today's digest in this chat (the server decides: opt-in, after 09:00 IST, once a day). */
+  hikuDigest: (conversationId: string) =>
+    request<HikuDigestResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/digest`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  hikuDigestOptIn: (conversationId: string, optIn: boolean) =>
+    request<HikuDigestOptInResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/digest-opt-in`, {
+      method: 'PUT',
+      body: JSON.stringify({ opt_in: optIn }),
+    }),
 };

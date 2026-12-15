@@ -71,8 +71,6 @@ export const HIKU_COPY = Object.freeze({
   send: 'Send',
   /** NEW: stop button while a reply is running. */
   stop: 'Stop',
-  /** NEW: title of a control that is not built yet (attach a JD, print view). */
-  comingSoon: 'Coming soon',
   /** NEW: a message the server did not take. */
   notSent: 'Not sent.',
   /** NEW: retry for a message that was not sent / a failed reply. */
@@ -101,14 +99,39 @@ export const HIKU_COPY = Object.freeze({
   cardRequestFailed: 'That did not go through. Try again.',
   /** NEW: a confirmed action whose outcome nobody can tell yet, when the server sent no sentence. */
   cardUnknown: "Hiku couldn't confirm whether this went through yet.",
-  /** NEW: 500 hiku_error on confirm or decline (nothing was executed). */
+  /** NEW: 500 hiku_error on a decline (nothing was done). */
   cardHikuError: "Something failed on Hiku's side, so nothing was done. Try again.",
+  /** NEW: 500 hiku_error on a confirm: it may have run, so the page does not say it did not. */
+  cardHikuErrorConfirm: "Something failed on Hiku's side. Check whether it went through before trying again.",
   /** NEW: the link on an "unresolved" notice to the card it is about. */
   goToCard: 'Show the card',
   /** NEW: a card whose preview has nothing to show. */
   cardNoDetails: 'Check the details in the progress panel',
   /** NEW: the CSV download failed. */
   downloadFailed: 'The download did not start. Try again.',
+  /** NEW: the report card's button that opens the print view. */
+  printView: 'Print view',
+  /** NEW: the report table's column headers (the CSV's `figure` and `value` columns). */
+  reportFigure: 'Figure',
+  reportValue: 'Value',
+  /** NEW: 404 on the CSV or the print view (reports switched off, or the report is not yours). */
+  reportUnavailable: 'This report is not available to you right now.',
+  /** NEW: the print view could not be read for another reason. */
+  reportLoadFailed: 'The report could not be loaded. Try again.',
+  /** NEW: the print view's way back (hidden in the printout). */
+  backToAskHiku: 'Back to Ask Hiku',
+  /** NEW: the per-chat digest switch in the chat's menu. */
+  morningDigest: 'Morning digest',
+  /** NEW: said in a status region when the digest switch is saved. */
+  digestOn: 'Morning digest on.',
+  digestOff: 'Morning digest off.',
+  /** NEW: the print view's heading and line before the report has loaded (or when it cannot). */
+  reportHeading: 'Report',
+  reportLoading: 'Loading the report…',
+  /** NEW: the digest switch could not be saved. */
+  digestSaveFailed: 'The morning digest setting was not saved. Try again.',
+  /** NEW: a go-live card the server found already done (nothing ran); the server's sentence follows. */
+  alreadyDone: 'Already done.',
   /** NEW: making a new chat failed. */
   createFailed: 'The chat could not be created. Try again.',
   /** NEW: 400 invalid_request on a message or a new chat. */
@@ -178,6 +201,34 @@ export const HIKU_UPLOAD_TEXT = Object.freeze({
   truncated: 'first 100,000 characters kept',
   /** NEW: stop an upload. */
   cancel: 'Cancel upload',
+});
+
+/** The report's "not available" value (report-messages.ts `HIKU_REPORT_NOT_AVAILABLE`): shown muted. */
+export const HIKU_REPORT_NOT_AVAILABLE = 'not available';
+
+/**
+ * The digest's wording, copied EXACTLY from the server (report-messages.ts `HIKU_DIGEST_TEXT`): the card
+ * draws one line per item only when the message body holds exactly these sentences, else the body as given.
+ */
+export const HIKU_DIGEST_TEXT = Object.freeze({
+  opening: 'Today so far:',
+  items: Object.freeze({
+    dialler_halted: "Christy's calling is halted.",
+    ashby_operations_failed: '{n} Ashby Live Jobs operations have failed.',
+    appointments_overdue: '{n} Christy callbacks are overdue.',
+    hiku_actions_unresolved: '{n} of my confirmed actions still have an unclear outcome.',
+  }),
+  closing: 'Ask me for details.',
+});
+
+/**
+ * The server's sentence for an `already_done` confirm (go-live-messages.ts `HIKU_GO_LIVE_TEXT.alreadyLive` /
+ * `alreadyPaused`), by the answer's `code`. The confirm answer carries the code but no sentence (the
+ * server posts the sentence as the turn's closing notice), so the card shows the copy.
+ */
+export const HIKU_ALREADY_DONE_TEXT: Readonly<Record<string, string>> = Object.freeze({
+  already_live: 'That job is already live.',
+  already_paused: 'That job is already paused.',
 });
 
 /** The server's progress line for a linked agent that no longer exists (setup-messages.ts HIKU_PROGRESS_TEXT.agentMissing). */

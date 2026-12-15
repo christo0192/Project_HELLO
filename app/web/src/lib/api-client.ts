@@ -194,10 +194,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /**
- * A non-JSON answer (a CSV export) as a Blob, with the same bearer token, 401 event and error parsing as
- * `request`. Added for the Ask Hiku report CSV (M047).
+ * The file name in a `Content-Disposition` header (`filename="…"`, or the RFC 5987 `filename*=UTF-8''…`),
+ * cut to its last path part; null when there is none or it is unusable.
  */
-async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
+export function dispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  let name: string | null = null;
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header);
+  if (star) {
+    try {
+      name = decodeURIComponent(star[1].trim());
+    } catch {
+      name = null;
+    }
+  }
+  if (!name) {
+    const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/.exec(header);
+    name = plain ? (plain[1] ?? plain[2] ?? '').trim() : null;
+  }
+  if (!name) return null;
+  const last = name.split(/[\\/]/).pop()?.trim() ?? '';
+  return last && last !== '.' && last !== '..' ? last : null;
+}
+
+/**
+ * A non-JSON answer (the Ask Hiku report CSV, M047) as a Blob and the server's file name
+ * (`Content-Disposition`), with the same bearer token, 401 event and error parsing as `request`.
+ */
+async function requestFile(path: string, init?: RequestInit): Promise<{ blob: Blob; filename: string | null }> {
   let token: string | null = null;
   try {
     const result = await supabase.auth.getSession();
@@ -215,11 +239,11 @@ async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
   }
   if (res.status === 401) dispatchUnauthorized();
   if (!res.ok) return parseError(res);
-  return res.blob();
+  return { blob: await res.blob(), filename: dispositionFilename(res.headers.get('Content-Disposition')) };
 }
 
 export const apiClient = {
   request,
-  requestBlob,
+  requestFile,
   BASE_URL,
 };

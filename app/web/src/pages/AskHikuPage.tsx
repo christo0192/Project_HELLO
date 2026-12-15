@@ -13,6 +13,8 @@
  * runs only while a turn is queued or running (lib/hiku/queries.ts `useHikuEvents`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// The report print view lives in this chunk (App.tsx loads it from here).
+export { AskHikuReportPrintPage } from './AskHikuReportPrintPage';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { Button, Dialog, ErrorPanel, InlineNotice, OverflowMenu, Skeleton, SlideOver, buttonClass } from '../components/design';
@@ -29,7 +31,8 @@ import { cleanLine } from '../lib/hiku/text';
 import { UPLOAD_MAX_PER_CHAT, precheckUpload, uploadErrorText, uploadableFile } from '../lib/hiku/upload';
 import { cancelUpload, refuseUpload, startUpload, useHikuUpload } from '../lib/hiku/uploads';
 import type { HikuCachedDetail } from '../lib/hiku/cache';
-import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS } from '../lib/hiku/copy';
+import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS, refusalText } from '../lib/hiku/copy';
+import { saveDigestOptIn, useDigestOnOpen } from '../lib/hiku/digest';
 import { clampLabel } from '../lib/hiku/format';
 import {
   activeTurnKey,
@@ -73,7 +76,21 @@ interface Block {
  * and this person's daily allowance. The API refuses the send for the same reasons; this only says so
  * before anyone types.
  */
-export function blockFromHealth(health: HikuHealthResponse | undefined): Block | null {
+export /** The newest card message, when it is a confirmation card still waiting for a decision; else null. */
+function newestPendingCardMessage(detail: HikuCachedDetail | null): string | null {
+  if (!detail) return null;
+  for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
+    const m = detail.messages[i];
+    if (m.kind !== 'card' || !m.card) continue;
+    const card = parseConfirmCard(m.card);
+    if (!card) return null;
+    const state = actionFor(detail, card.id)?.state ?? card.state;
+    return state === 'pending' ? m.id : null;
+  }
+  return null;
+}
+
+function blockFromHealth(health: HikuHealthResponse | undefined): Block | null {
   if (!health) return null;
   if (!health.enabled || health.halted) return { text: HIKU_COPY.switchedOff, tone: 'neutral' };
   if (health.login_state === 'expired') return { text: HIKU_COPY.loginExpired, tone: 'danger' };
@@ -139,6 +156,15 @@ export function AskHikuPage() {
   // neither follows the person into another chat nor is lost when they come back).
   const upload = useHikuUpload(conversationId);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  // The per-chat morning digest (S7, lib/hiku/digest.ts): the switch in the chat's menu (shown only when
+  // the health read says the digest exists here; its state is the chat read's), and one request for
+  // today's digest when a chat whose switch is on is opened.
+  const digestAvailable = health.data?.digest_available === true;
+  const digestOptIn = detail?.conversation.digest_opt_in === true;
+  const [digestError, setDigestError] = useState<string | null>(null);
+  const [digestSaving, setDigestSaving] = useState(false);
+  const [digestSaid, setDigestSaid] = useState('');
+  const chatActive = detail?.conversation.status === 'active';
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -163,17 +189,71 @@ export function AskHikuPage() {
   const sender = useHikuSend(conversationId, cache);
   const actions = useHikuAction(conversationId, cache);
 
+  const readChat = useCallback(() => {
+    void cache.client.invalidateQueries({ queryKey: detailKey, exact: true });
+  }, [cache, detailKey]);
+  useDigestOnOpen(conversationId, chatActive && digestAvailable, digestOptIn, readChat);
+
+  const toggleDigest = async () => {
+    const id = conversationId;
+    if (!id || digestSaving) return;
+    setDigestError(null);
+    setDigestSaid('');
+    setDigestSaving(true);
+    const result = await saveDigestOptIn(id, !digestOptIn);
+    setDigestSaving(false);
+    if (result.ok) {
+      // The server's answer is the truth: write it where the page reads the switch (the chat and the list).
+      cache.client.setQueryData<HikuCachedDetail>(queryKeys.hikuConversation(prefix, id), (held) =>
+        held ? { ...held, conversation: { ...held.conversation, digest_opt_in: result.optIn } } : held,
+      );
+      cache.client.setQueryData<HikuConversationListResponse>(queryKeys.hikuConversations(prefix), (held) =>
+        held ? { ...held, conversations: held.conversations.map((c) => (c.id === id ? { ...c, digest_opt_in: result.optIn } : c)) } : held,
+      );
+      setDigestSaid(result.optIn ? HIKU_COPY.digestOn : HIKU_COPY.digestOff);
+      return;
+    }
+    const apiError = result.error instanceof ApiError ? result.error : null;
+    // A 404: the digest is not (or no longer) on this server; read health again so the menu follows.
+    if (apiError?.status === 404) void cache.client.invalidateQueries({ queryKey: queryKeys.hikuHealth(prefix), exact: true });
+    const words = apiError?.code === 'conversation_archived' ? refusalText('conversation_archived') : null;
+    setDigestError(words ?? HIKU_COPY.digestSaveFailed);
+  };
+
   const block = useMemo(() => {
     const fromHealth = blockFromHealth(health.data);
     if (fromHealth) return fromHealth;
     return stickyRefusal ? { text: stickyRefusal, tone: 'warning' as NoticeTone } : null;
   }, [health.data, stickyRefusal]);
 
-  // Keep the newest message in view.
+  // Keep the newest message in view, except a pending confirmation card (review M1): when the newest
+  // card asks for a decision (it just arrived, or the chat was opened or reloaded with it), its START is
+  // brought into view, so the line saying who is called or what stops is read before the buttons; then
+  // its heading takes focus (without scrolling) unless the person is already somewhere else on the page.
   const messageCount = detail?.messages.length ?? 0;
+  const latestDetail = useRef(detail);
+  useEffect(() => {
+    latestDetail.current = detail;
+  });
   useEffect(() => {
     const el = scrollerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const pendingMessageId = newestPendingCardMessage(latestDetail.current);
+    const card = pendingMessageId
+      ? el.querySelector<HTMLElement>(`[data-hiku-message-id="${CSS.escape(pendingMessageId)}"] [data-hiku-card="confirm"]`)
+      : null;
+    if (!card) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+    // A short window scrolls the page too (the chat area has a fixed height there): bring the chat area
+    // itself into view, below the sticky top bar (its scroll margin).
+    const box = el.getBoundingClientRect();
+    if (box.top < 0 || box.bottom > window.innerHeight) el.scrollIntoView?.({ block: 'start' });
+    const heading = card.querySelector<HTMLElement>('h3');
+    const elsewhere = document.activeElement && document.activeElement !== document.body && document.activeElement !== heading;
+    if (heading && !elsewhere) heading.focus({ preventScroll: true });
   }, [messageCount, conversationId]);
 
   const focusComposer = () => requestAnimationFrame(() => textareaRef.current?.focus());
@@ -372,7 +452,9 @@ export function AskHikuPage() {
   const blockNotice = block ? <BlockNotice block={block} /> : null;
 
   return (
-    <div className="flex h-[calc(100dvh-4.5rem-2px)] min-h-[420px] overflow-hidden rounded-sheet lg:h-[calc(100vh/var(--app-zoom,1)-1rem-2px)]">
+    // A short window (a phone on its side, 200-400% zoom): the chat's own height would leave the messages
+    // no room at all, so the page grows instead, the messages keep a fixed area and the page scrolls.
+    <div className="flex h-[calc(100dvh-4.5rem-2px)] min-h-[420px] overflow-hidden rounded-sheet lg:h-[calc(100vh/var(--app-zoom,1)-1rem-2px)] [@media(max-height:560px)]:h-auto [@media(max-height:560px)]:overflow-visible">
       {!narrow && <div className="flex w-[300px] shrink-0 flex-col border-r border-line-strong bg-surface-secondary">{chatList}</div>}
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -405,6 +487,16 @@ export function AskHikuPage() {
                     label={`${HIKU_COPY.moreActions} for ${title || 'this chat'}`}
                     align="end"
                     items={[
+                      ...(chatActive && digestAvailable
+                        ? [
+                            {
+                              key: 'digest',
+                              label: HIKU_COPY.morningDigest,
+                              checked: digestOptIn,
+                              onSelect: () => void toggleDigest(),
+                            },
+                          ]
+                        : []),
                       {
                         key: 'archive',
                         label: HIKU_COPY.archiveChat,
@@ -419,8 +511,19 @@ export function AskHikuPage() {
                 )}
               </div>
             </header>
+            {/* Says the saved state of the digest switch (the menu has closed by then). */}
+            <p role="status" className="sr-only" data-hiku-digest-status="">
+              {digestSaid}
+            </p>
+            {digestError && (
+              <div className="border-b border-line px-4 py-2 sm:px-8">
+                <InlineNotice tone="danger" role="alert">
+                  {digestError}
+                </InlineNotice>
+              </div>
+            )}
 
-            <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto">
+            <div ref={scrollerRef} data-hiku-scroller="" className="min-h-0 flex-1 scroll-mt-16 overflow-y-auto [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none">
               <div className="mx-auto w-full max-w-[860px] px-4 py-6 sm:px-8">
                 {detail ? (
                   <MessageList

@@ -103,6 +103,8 @@ const AshbyScopedReviewPage = lazyPage(
 );
 // The Ask Hiku chat (M047): lazy, so nobody without the chat downloads it.
 const AskHikuPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuPage');
+// The report print view rides in the same chunk (AskHikuPage.tsx re-exports it).
+const AskHikuReportPrintPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuReportPrintPage');
 const BusinessImpactPage = lazyPage(
   () => import('./pages/BusinessImpactPage'),
   'BusinessImpactPage',
@@ -281,6 +283,15 @@ export default function App() {
               <Route path="/ask-hiku" element={<AskHikuPage />} />
               <Route path="/ask-hiku/:conversationId" element={<AskHikuPage />} />
             </Route>
+            {/* A report's print view: outside the shell, so the printout is the report alone. */}
+            <Route
+              path="/ask-hiku/reports/:reportId/print"
+              element={
+                <Suspense fallback={null}>
+                  <AskHikuReportPrintPage />
+                </Suspense>
+              }
+            />
           </Route>
         </Route>
 

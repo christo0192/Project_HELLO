@@ -3,8 +3,10 @@
  *   - the confirmation card: body from `preview` only (title, facts, lines, else one neutral line), the
  *     button from the server's label, every state, the server's pending beats the local clock, focus and
  *     a status line when the state changes, the errors of the confirm contract;
- *   - the agent, test-call, report and digest cards;
- *   - `parseCard` with malformed payloads for every card: null (a neutral notice), never a throw.
+ *   - the `already_done` state, and the go-live card for a resumed job with its 13 facts and long lines;
+ *   - the agent, test-call, report (table, CSV download, print view link) and digest cards;
+ *   - `parseCard` / `parseReportPrint` with malformed payloads for every card: null (a neutral notice),
+ *     never a throw.
  */
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -13,14 +15,30 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmCard } from '../cards/ConfirmCard';
 import { AgentDraftCard } from '../cards/AgentDraftCard';
 import { TestCallCard } from '../cards/TestCallCard';
-import { DigestCard, ReportCard } from '../cards/FiguresCards';
+import { DigestCard } from '../cards/DigestCard';
+import { ReportCard, safeCsvName, saveBlob } from '../cards/ReportCard';
+import { reportValueText } from '../cards/ReportBlocks';
 import { HIKU_COPY } from '../../../lib/hiku/copy';
-import { parseCard, parseConfirmCard, type ConfirmCardData } from '../../../lib/hiku/cards';
+import { ApiError } from '../../../lib/api-client';
+import { parseCard, parseConfirmCard, parseReportPrint, type ConfirmCardData } from '../../../lib/hiku/cards';
+import {
+  DIALLER,
+  GO_LIVE,
+  serverHaltCard,
+  serverResumeCard,
+  SERVER_DIGEST_BODY,
+  SERVER_DIGEST_CARD,
+  serverGoLiveCard,
+  serverReportCard,
+  serverReportCsvFilename,
+  serverReportPrint,
+} from '../../../test/hikuServerFixtures';
 import type { ActionOutcome } from '../../../lib/hiku/queries';
 import type { HikuActionInfo } from '../../../lib/hiku/types';
 
 const hikuReportCsv = vi.hoisted(() => vi.fn());
 vi.mock('../../../api', () => ({ api: { hikuReportCsv: (...a: unknown[]) => hikuReportCsv(...a) } }));
+// Not a wall-clock date: the cards are given this clock.
 
 const NOW = Date.parse('2026-12-14T06:30:00Z');
 const now = () => NOW;
@@ -123,11 +141,95 @@ describe('ConfirmCard', () => {
     expect(screen.getByRole('status')).toHaveTextContent(HIKU_COPY.cardConfirmed);
   });
 
-  it('500 hiku_error: the plain error line; the card stays pending', async () => {
-    renderConfirm({ onConfirm: vi.fn().mockResolvedValue({ ok: false, error: 'hiku_error', message: null }) });
+  it('500 hiku_error on a confirm: "check whether it went through"; the alert goes once a read shows it settled', async () => {
+    const { rerender, onDecline, onExpired } = renderConfirm({ onConfirm: vi.fn().mockResolvedValue({ ok: false, error: 'hiku_error', message: null }) });
     await userEvent.click(screen.getByRole('button', { name: 'Go live' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.cardHikuError);
+    expect(await screen.findByRole('alert')).toHaveTextContent("Something failed on Hiku's side. Check whether it went through before trying again.");
+    expect(screen.getByRole('alert')).not.toHaveTextContent('nothing was done');
     expect(screen.getByRole('button', { name: 'Go live' })).toBeInTheDocument();
+    rerender(<ConfirmCard card={goLive} action={{ ...pending, state: 'executed' }} onConfirm={vi.fn()} onDecline={onDecline} onExpired={onExpired} now={now} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Done.');
+  });
+
+  it('500 hiku_error on a decline keeps "so nothing was done"', async () => {
+    renderConfirm({ onDecline: vi.fn().mockResolvedValue({ ok: false, error: 'hiku_error', message: null }) });
+    await userEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.cardHikuError);
+  });
+
+  it('the confirm button is described by the card lines', () => {
+    renderConfirm({ card: { ...goLive, preview: { title: 'T', facts: [], lines: ['Christy calls candidates who reach that stage.', 'Second line.'] } } });
+    expect(screen.getByRole('button', { name: 'Go live' })).toHaveAccessibleDescription('Christy calls candidates who reach that stage. Second line.');
+  });
+
+  it('a card taller than the chat area repeats its decisive line directly above the buttons (hidden from screen readers)', () => {
+    const card = parseConfirmCard(serverHaltCard({ id: 'a1', expiresAt: goLive.expires_at })) as ConfirmCardData;
+    const height = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { height: this.matches('section') ? 1400 : 0, top: 0, bottom: 0, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    const room = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-hiku-scroller') ? 600 : 0;
+    });
+    const { container, unmount } = render(
+      <div data-hiku-scroller="">
+        <ConfirmCard card={card} action={pending} onConfirm={vi.fn()} onDecline={vi.fn()} onExpired={vi.fn()} now={now} />
+      </div>,
+    );
+    const repeat = container.querySelector('[data-hiku-card-repeat]') as HTMLElement;
+    expect(repeat).toHaveTextContent(DIALLER.pauseEscalate);
+    expect(repeat).toHaveAttribute('aria-hidden', 'true');
+    // Directly above the buttons.
+    const button = screen.getByRole('button', { name: DIALLER.haltLabel });
+    expect(repeat.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(repeat.nextElementSibling).toContainElement(button);
+    expect(repeat.parentElement).toHaveAttribute("data-hiku-card-actions", "");
+    unmount();
+    room.mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-hiku-scroller') ? 2000 : 0;
+    });
+    const short = render(
+      <div data-hiku-scroller="">
+        <ConfirmCard card={card} action={pending} onConfirm={vi.fn()} onDecline={vi.fn()} onExpired={vi.fn()} now={now} />
+      </div>,
+    );
+    expect(short.container.querySelector('[data-hiku-card-repeat]')).toBeNull();
+    height.mockRestore();
+    room.mockRestore();
+  });
+
+  it('already_done read back from the server (no answer on this page): the sentence from its code', () => {
+    const card = parseConfirmCard({ ...RAW_CARD, state: 'already_done', code: 'already_paused' }) as ConfirmCardData;
+    expect(card.code).toBe('already_paused');
+    renderConfirm({ action: null, card });
+    expect(screen.getByRole('status')).toHaveTextContent('Already done. That job is already paused.');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('the halt card at its longest (7 lines, 5 facts) and the resume card that lasts two minutes', async () => {
+    const halt = parseConfirmCard(serverHaltCard({ id: 'h1', expiresAt: new Date(NOW + 10 * 60_000).toISOString() })) as ConfirmCardData;
+    const { container, unmount } = renderConfirm({ card: halt, action: { id: 'h1', state: 'pending', expires_at: halt.expires_at } });
+    const region = screen.getByRole('region', { name: DIALLER.haltTitle });
+    expect(region.querySelectorAll('[data-hiku-card-lines] p')).toHaveLength(7);
+    expect(region.querySelectorAll('dt')).toHaveLength(5);
+    expect(within(region).getByRole('button', { name: DIALLER.haltLabel })).toBeInTheDocument();
+    await expect(container).toHaveNoViolations();
+    unmount();
+    vi.useFakeTimers();
+    let clock = NOW;
+    const resume = parseConfirmCard(serverResumeCard({ id: 'r1', expiresAt: new Date(NOW + 120_000).toISOString() })) as ConfirmCardData;
+    const view = renderConfirm({ card: resume, action: { id: 'r1', state: 'pending', expires_at: resume.expires_at }, now: () => clock });
+    expect(screen.getByText('Expires in 2:00')).toBeInTheDocument();
+    clock += 61_000;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(screen.getByText('Expires in 0:59')).toBeInTheDocument();
+    clock += 60_000;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(view.onExpired).toHaveBeenCalledTimes(1);
   });
 
   it('no known action and no card state: no longer waiting', () => {
@@ -177,6 +279,43 @@ describe('ConfirmCard', () => {
   it('a card that just arrived takes focus on its heading', () => {
     renderConfirm({ focusOnMount: true });
     expect(screen.getByRole('heading', { name: 'Ready to go live' })).toHaveFocus();
+  });
+
+  it('already_done: neutral, "Already done." with the server sentence and an icon, no button, not a failure', async () => {
+    const { container } = renderConfirm({ action: { ...pending, state: 'already_done', message: GO_LIVE.alreadyLive } });
+    expect(screen.queryByRole('button')).toBeNull();
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent(`Already done. ${GO_LIVE.alreadyLive}`);
+    expect(status.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(status).not.toHaveTextContent(HIKU_COPY.cardFailed);
+    const card = container.querySelector('[data-hiku-card="confirm"]') as HTMLElement;
+    expect(card).toHaveAttribute('data-hiku-card-state', 'already_done');
+    expect(card.className).not.toMatch(/error|warning|danger/);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('already_done without a sentence: "Already done." alone', () => {
+    renderConfirm({ action: { ...pending, state: 'already_done' } });
+    expect(screen.getByRole('status')).toHaveTextContent(/^Already done\.$/);
+  });
+
+  it('the go-live card for a resumed job: 13 facts, both lines first and at body size, ids wrap', async () => {
+    const card = parseConfirmCard(serverGoLiveCard({ id: 'a1', expiresAt: goLive.expires_at })) as ConfirmCardData;
+    expect(card).not.toBeNull();
+    const { container } = renderConfirm({ card });
+    const region = screen.getByRole('region', { name: GO_LIVE.enableTitle });
+    expect(region.querySelectorAll('dt')).toHaveLength(13);
+    expect(within(region).getByText('f3b2c1d0-9e8f-4a7b-8c6d-5e4f3a2b1c0d')).toHaveClass('[overflow-wrap:anywhere]');
+    const who = within(region).getByText(GO_LIVE.enableWho);
+    expect(GO_LIVE.enableWho.length).toBeGreaterThan(280);
+    expect(who.parentElement).toHaveClass('text-sm', 'text-ink');
+    // The sentence saying who is called comes before the facts.
+    const firstFact = region.querySelector('dl') as HTMLElement;
+    expect(who.compareDocumentPosition(firstFact) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(region).getByText(GO_LIVE.windowOpen)).toBeInTheDocument();
+    expect(within(region).getByRole('button', { name: 'Go live' })).toBeInTheDocument();
+    await expect(container).toHaveNoViolations();
   });
 });
 
@@ -231,33 +370,182 @@ describe('the other cards', () => {
     expect(screen.getByText('Did not finish')).toBeInTheDocument();
   });
 
-  it('report: figures from data, CSV download, Print off; a failed download says so in plain words', async () => {
-    hikuReportCsv.mockResolvedValueOnce(new Blob(['a,b\n1,2'], { type: 'text/csv' })).mockRejectedValueOnce(new Error('x'));
-    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() });
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    const { container } = render(
-      <ReportCard
-        card={{
-          type: 'report', report_id: 'rep-1', title: 'Weekly summary', range_label: '1 to 7 Dec', data_as_of: '2026-12-14T03:30:00Z',
-          metrics: [{ key: 'calls', label: 'Calls', value: '142' }],
-          proportions: [{ key: 'connect', label: 'Connected', value: 87, total: 142 }],
-        }}
-      />,
-    );
-    expect(screen.getByText('142')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Print/ })).toBeDisabled();
-    await userEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
-    expect(hikuReportCsv).toHaveBeenCalledWith('rep-1');
-    expect(click).toHaveBeenCalled();
-    await expect(container).toHaveNoViolations();
-    await userEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('The download did not start. Try again.');
+});
+
+function renderReport(card = serverReportCard()) {
+  return render(
+    <MemoryRouter initialEntries={['/ask-hiku/c1']}>
+      <ReportCard card={card} />
+    </MemoryRouter>,
+  );
+}
+
+describe('ReportCard', () => {
+  afterEach(() => {
+    hikuReportCsv.mockReset();
+    vi.restoreAllMocks();
   });
 
-  it('digest: the server date line and figures', () => {
-    render(<DigestCard card={{ type: 'digest', date_label: 'Yesterday, 13 Dec', metrics: [{ key: 'calls', label: 'Calls', value: '31' }] }} />);
-    expect(screen.getByRole('region', { name: 'Yesterday, 13 Dec' })).toBeInTheDocument();
-    expect(screen.getByText('31')).toBeInTheDocument();
+  it('title, scope, then each block: heading, clock note and as-of line visible, a real table', async () => {
+    const { container } = renderReport();
+    const region = screen.getByRole('region', { name: 'Job report, 2026-12-08 to 2026-12-14' });
+    expect(within(region).getByText('One job: Senior Backend Engineer - Payments Platform')).toBeInTheDocument();
+    expect(within(region).getByRole('heading', { level: 4, name: 'Pipeline and verdicts' })).toBeInTheDocument();
+    expect(within(region).getByText('These figures use IST days. Verdict counts leave out candidates whose result is blocked from use.')).toBeVisible();
+    expect(within(region).getByText('Data as of 2026-12-14 09:30 (IST)')).toBeVisible();
+    expect(within(region).getByText('These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.')).toBeVisible();
+    expect(within(region).getByText('Data as of: not available')).toBeVisible();
+    const table = within(region).getByRole('table', { name: 'Pipeline and verdicts' });
+    expect(table).toHaveAccessibleDescription('These figures use IST days. Verdict counts leave out candidates whose result is blocked from use. Data as of 2026-12-14 09:30 (IST)');
+    expect(within(table).getByRole('columnheader', { name: 'Figure' })).toBeInTheDocument();
+    expect(within(table).getByRole('rowheader', { name: 'Came in' })).toBeInTheDocument();
+    const value = within(table).getByRole('cell', { name: '1,240' });
+    expect(value).toHaveClass('text-right');
+    expect(table).toHaveClass('tabular-nums');
+    expect(within(table).getByRole('cell', { name: 'not available' })).toHaveClass('text-ink-secondary');
+    expect(within(region).getByRole('cell', { name: '61.0% (73 of 120)' })).toHaveClass('text-ink');
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('Download CSV: busy while it runs, then saved under the server file name', async () => {
+    let finish: (v: { blob: Blob; filename: string | null }) => void = () => {};
+    hikuReportCsv.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() });
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    renderReport();
+    const button = screen.getByRole('button', { name: 'Download CSV' });
+    await userEvent.click(button);
+    expect(hikuReportCsv).toHaveBeenCalledWith(serverReportCard().report_id);
+    // Busy without being disabled: focus stays on the button through the download.
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAttribute('aria-busy', 'true');
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    expect(hikuReportCsv).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ blob: new Blob(['report,scope\n'], { type: 'text/csv' }), filename: serverReportCsvFilename() }));
+    expect(names).toEqual([serverReportCsvFilename()]);
+    expect(button).not.toHaveAttribute('aria-disabled');
+    expect(button).toHaveFocus();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a download with no file name from the server falls back to the report id', async () => {
+    hikuReportCsv.mockResolvedValueOnce({ blob: new Blob(['x']), filename: null });
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() });
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    renderReport();
+    await userEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    expect(names).toEqual([`hiku-report-${serverReportCard().report_id}.csv`]);
+  });
+
+  const FAILURES: Array<[string, unknown, string]> = [
+    ['404 (off, or not yours)', new ApiError('not_found', 404, 'not_found'), HIKU_COPY.reportUnavailable],
+    ['500', new ApiError('hiku_error', 500, 'hiku_error'), HIKU_COPY.downloadFailed],
+    ['no answer', new ApiError('Could not reach the server.', 0), HIKU_COPY.downloadFailed],
+  ];
+  for (const [name, error, text] of FAILURES) {
+    it(`a failed download (${name}) says so in plain words`, async () => {
+      hikuReportCsv.mockRejectedValueOnce(error);
+      renderReport();
+      await userEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(text);
+      expect(screen.getByRole('button', { name: 'Download CSV' })).toBeEnabled();
+    });
+  }
+
+  it('Print view opens the print route; each button only when the server offers the format', () => {
+    const { unmount } = renderReport();
+    expect(screen.getByRole('link', { name: 'Print view' })).toHaveAttribute('href', `/ask-hiku/reports/${serverReportCard().report_id}/print`);
+    unmount();
+    renderReport({ ...serverReportCard(), exports: ['csv'] });
+    expect(screen.queryByRole('link', { name: 'Print view' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Download CSV' })).toBeInTheDocument();
+  });
+});
+
+describe('report values and file names', () => {
+  it('values as the server sent them: whole numbers grouped, others never rounded, -0 is 0, strings as they came', () => {
+    expect(reportValueText(1240)).toBe('1,240');
+    expect(reportValueText(0)).toBe('0');
+    expect(reportValueText(-0)).toBe('0');
+    expect(reportValueText(3.14159265)).toBe('3.14159265');
+    expect(reportValueText(2.5)).toBe('2.5');
+    expect(reportValueText(-12)).toBe('-12');
+    expect(reportValueText(1e21)).toBe('1e+21');
+    expect(reportValueText('61.0% (73 of 120)')).toBe('61.0% (73 of 120)');
+  });
+
+  it('a very long value wraps in its cell instead of being cut', () => {
+    const long = '9'.repeat(80);
+    const card = serverReportCard();
+    renderReport({ ...card, blocks: [{ ...card.blocks[0], rows: [{ label: 'Came in', value: long }] }] });
+    const cell = screen.getByRole('cell', { name: long });
+    expect(cell).toHaveClass('[overflow-wrap:anywhere]');
+    expect(cell).not.toHaveClass('whitespace-nowrap');
+  });
+
+  it('the saved file name: no control, bidi, colon or slash characters, always .csv, else the fallback', () => {
+    const rlo = String.fromCharCode(0x202e);
+    const fb = 'hiku-report-1.csv';
+    expect(safeCsvName('hiku-report-1.csv', fb)).toBe('hiku-report-1.csv');
+    expect(safeCsvName(`evil${rlo}vsc.exe`, fb)).toBe('evilvsc.exe.csv');
+    expect(safeCsvName('a:b\u0007c.CSV', fb)).toBe('abc.CSV');
+    expect(safeCsvName('report', fb)).toBe('report.csv');
+    expect(safeCsvName('..', fb)).toBe(fb);
+    expect(safeCsvName(`${rlo}`, fb)).toBe(fb);
+    expect(safeCsvName(null, fb)).toBe(fb);
+  });
+
+  it('the download link is released after a minute, not at once', () => {
+    vi.useFakeTimers();
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: revoke });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    saveBlob(new Blob(['x']), 'a.csv');
+    vi.advanceTimersByTime(1_000);
+    expect(revoke).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(60_000);
+    expect(revoke).toHaveBeenCalledWith('blob:x');
+    vi.restoreAllMocks();
+  });
+
+  it('Download CSV and Print view are described by the card title', () => {
+    renderReport();
+    expect(screen.getByRole('button', { name: 'Download CSV' })).toHaveAccessibleDescription('Job report, 2026-12-08 to 2026-12-14');
+    expect(screen.getByRole('link', { name: 'Print view' })).toHaveAccessibleDescription('Job report, 2026-12-08 to 2026-12-14');
+  });
+});
+
+describe('DigestCard', () => {
+  it('the server body, one line per item with an icon and its count, the closing line', async () => {
+    const { container } = render(<DigestCard card={SERVER_DIGEST_CARD} body={SERVER_DIGEST_BODY} />);
+    expect(screen.getByText('Today so far:')).toBeInTheDocument();
+    const items = screen.getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual([
+      "Christy's calling is halted.",
+      '2 Ashby Live Jobs operations have failed.',
+      '3 Christy callbacks are overdue.',
+      '1 of my confirmed actions still have an unclear outcome.',
+    ]);
+    for (const li of items) expect(li.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(items[2]).getByText('3').tagName).toBe('STRONG');
+    expect(screen.getByText('Ask me for details.')).toBeInTheDocument();
+    // Every line the card shows is in the body, word for word.
+    for (const li of items) expect(SERVER_DIGEST_BODY).toContain(li.textContent ?? '-');
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('a body that is not the fixed wording for these counts is shown as it came, without the list', () => {
+    render(<DigestCard card={SERVER_DIGEST_CARD} body="Today so far: something else. Ask me for details." />);
+    expect(screen.queryByRole('list')).toBeNull();
+    expect(screen.getByText('Today so far: something else. Ask me for details.')).toBeInTheDocument();
   });
 });
 
@@ -266,11 +554,9 @@ describe('parseCard: malformed payloads never draw and never throw', () => {
     type: 'agent_draft', role_id: 'r', agent_name: 'A', subtitle: 'S', status: 'draft', question_count: 2, questions: [{ text: 'Q' }], more_topics: ['x'],
   };
   const CALL = { type: 'test_call', candidate_id: 'c', state: 'done', duration_s: 10, verdict: 'select', overall_score: 80, subtitle: 's', metrics: [{ name: 'm', level: 1, max: 4 }] };
-  const REPORT = {
-    type: 'report', report_id: 'r', title: 't', range_label: 'r', data_as_of: '2026-12-14T03:30:00Z',
-    metrics: [{ key: 'k', label: 'l', value: '1' }], proportions: [{ key: 'k', label: 'l', value: 1, total: 2 }],
-  };
-  const DIGEST = { type: 'digest', date_label: 'd', metrics: [{ key: 'k', label: 'l', value: '1' }] };
+  const REPORT = serverReportCard();
+  const BLOCK = REPORT.blocks[0];
+  const DIGEST = SERVER_DIGEST_CARD;
 
   it('the unknown state and the unresolved notice card parse', () => {
     expect(parseConfirmCard({ ...RAW_CARD, state: 'unknown' })?.state).toBe('unknown');
@@ -314,11 +600,23 @@ describe('parseCard: malformed payloads never draw and never throw', () => {
     ['call: negative duration', { ...CALL, duration_s: -1 }],
     ['call: metric with max 0', { ...CALL, metrics: [{ name: 'm', level: 1, max: 0 }] }],
     ['call: metric level a string', { ...CALL, metrics: [{ name: 'm', level: '1', max: 4 }] }],
-    ['report: metrics not an array', { ...REPORT, metrics: {} }],
-    ['report: a metric value a number', { ...REPORT, metrics: [{ key: 'k', label: 'l', value: 1 }] }],
-    ['report: proportion total NaN', { ...REPORT, proportions: [{ key: 'k', label: 'l', value: 1, total: Number.NaN }] }],
-    ['report: bad data_as_of', { ...REPORT, data_as_of: 'yesterday' }],
-    ['digest: no date label', { ...DIGEST, date_label: 3 }],
+    ['report: no report id', { ...REPORT, report_id: '' }],
+    ['report: no scope', { ...REPORT, scope: undefined }],
+    ['report: blocks not an array', { ...REPORT, blocks: {} }],
+    ['report: a block with no heading', { ...REPORT, blocks: [{ ...BLOCK, heading: '' }] }],
+    ['report: a block note not a string', { ...REPORT, blocks: [{ ...BLOCK, note: 1 }] }],
+    ['report: rows not an array', { ...REPORT, blocks: [{ ...BLOCK, rows: 'x' }] }],
+    ['report: a row value a boolean', { ...REPORT, blocks: [{ ...BLOCK, rows: [{ label: 'Came in', value: true }] }] }],
+    ['report: a row value NaN', { ...REPORT, blocks: [{ ...BLOCK, rows: [{ label: 'Came in', value: Number.NaN }] }] }],
+    ['report: a row with no label', { ...REPORT, blocks: [{ ...BLOCK, rows: [{ label: '', value: 1 }] }] }],
+    ['report: exports with a number', { ...REPORT, exports: ['csv', 3] }],
+    ['report: the old design shape', { type: 'report', report_id: 'r', title: 't', range_label: 'r', data_as_of: '2026-12-14T03:30:00Z', metrics: [] }],
+    ['digest: no items', { type: 'digest', items: [] }],
+    ['digest: the old design shape', { type: 'digest', date_label: 'd', metrics: [] }],
+    ['digest: an unknown code', { type: 'digest', items: [{ code: 'weather', count: 1 }] }],
+    ['digest: a code twice', { type: 'digest', items: [{ code: 'dialler_halted', count: 1 }, { code: 'dialler_halted', count: 1 }] }],
+    ['digest: a fractional count', { type: 'digest', items: [{ code: 'appointments_overdue', count: 1.5 }] }],
+    ['digest: a negative count', { type: 'digest', items: [{ code: 'appointments_overdue', count: -1 }] }],
     ['verify: unknown status', { type: 'verify', status: 'fine' }],
   ];
   for (const [name, raw] of BAD) {
@@ -327,6 +625,23 @@ describe('parseCard: malformed payloads never draw and never throw', () => {
       expect(parseCard(raw)).toBeNull();
     });
   }
+
+  it('the print export parses; a malformed one is null', () => {
+    const print = serverReportPrint();
+    expect(parseReportPrint(print)).toEqual(print);
+    // An unknown kind (never shown) is drawn all the same: each retry would be another audited export.
+    expect(parseReportPrint({ ...print, kind: 'weekly' })?.title).toBe(print.title);
+    expect(parseReportPrint({ ...print, kind: undefined })?.kind).toBe('');
+    expect(parseReportPrint({ ...print, kind: 3 })).toBeNull();
+    expect(parseReportPrint({ ...print, footer: undefined })).toBeNull();
+    expect(parseReportPrint({ ...print, lines: [1] })).toBeNull();
+    expect(parseReportPrint({ ...print, blocks: [{ heading: 'h' }] })).toBeNull();
+    expect(parseReportPrint('print')).toBeNull();
+  });
+
+  it('already_done parses as a card state (a later server may send it)', () => {
+    expect(parseConfirmCard({ ...RAW_CARD, state: 'already_done' })?.state).toBe('already_done');
+  });
 
   it('a getter that throws is caught', () => {
     const hostile = { type: 'agent_draft', get role_id(): string { throw new Error('boom'); } };

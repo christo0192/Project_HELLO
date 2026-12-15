@@ -27,7 +27,8 @@ import { HikuAvatar } from './Avatars';
 import { HikuText } from './HikuText';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
-import { DigestCard, ReportCard } from './cards/FiguresCards';
+import { DigestCard } from './cards/DigestCard';
+import { ReportCard } from './cards/ReportCard';
 import { TestCallCard } from './cards/TestCallCard';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
@@ -156,7 +157,7 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
     case 'report':
       return <ReportCard card={parsed.card} />;
     case 'digest':
-      return <DigestCard card={parsed.card} />;
+      return <DigestCard card={parsed.card} body={message.body} />;
     case 'attachment':
       return <AttachmentNotice card={parsed.card} body={message.body} />;
     case 'unresolved':
@@ -249,7 +250,7 @@ export function MessageList(props: MessageListProps) {
         const prev = messages[i - 1];
         const showMark = !prev || prev.author === 'user';
         return (
-          <article key={messageKey(message)} aria-label="Hiku said" className="flex gap-3">
+          <article key={messageKey(message)} aria-label="Hiku said" data-hiku-message-id={message.id} className="flex gap-3">
             <span className="w-7 shrink-0">{showMark && <HikuAvatar />}</span>
             <div className="min-w-0 flex-1 pt-0.5">
               <HikuBody message={message} props={props} isLast={isLast} />
