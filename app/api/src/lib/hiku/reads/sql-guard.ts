@@ -327,6 +327,8 @@ function checkRelation(tokens: readonly HikuSqlToken[], at: number, ctes: Readon
   if (!t) refuse('relation_missing');
   if (t.kind === 'punct' && t.value === '(') return;
   if (t.kind !== 'word') refuse('relation_missing');
+  if (deniedName(t.value)) refuse(`name:${t.value}`);
+  if (FORBIDDEN.has(t.value)) refuse(`word:${t.value}`);
   if (tokens[i + 1]?.value === '(') return; // a function in FROM: checked as a function call
   if (t.value === 'hiku_read') {
     if (tokens[i + 1]?.value !== '.' || tokens[i + 2]?.kind !== 'word' || !VIEWS.has(tokens[i + 2].value)) {
