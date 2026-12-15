@@ -22,6 +22,9 @@ import type { NoticeTone } from '../components/design';
 import { ChatList } from '../components/hiku/ChatList';
 import { Composer, type ComposerKind } from '../components/hiku/Composer';
 import { HikuHome } from '../components/hiku/HikuHome';
+// M047 slice M mount points: attention list, memory, "My Hiku agents" (components/hiku/mine).
+import { useHikuMine } from '../components/hiku/mine/useHikuMine';
+import { HikuMineContext } from '../components/hiku/mine/MineCards';
 import { MessageList } from '../components/hiku/MessageList';
 import { ProgressPanel } from '../components/hiku/ProgressPanel';
 import { ApiError } from '../lib/api-client';
@@ -190,6 +193,8 @@ export function AskHikuPage() {
 
   const events = useHikuEvents(conversationId, cache, { turnKey, onCardArrived });
   const sender = useHikuSend(conversationId, cache);
+  // M047 slice M mount point.
+  const mine = useHikuMine({ conversationId: conversationId ?? null, text, onText: setText });
   const actions = useHikuAction(conversationId, cache);
 
   const readChat = useCallback(() => {
@@ -289,6 +294,8 @@ export function AskHikuPage() {
     try {
       const { conversation } = await api.hikuCreateConversation(kind ? { kind } : {});
       created = conversation.id;
+      // M047 slice M mount point: the agent picked on the home page answers in the new chat.
+      await mine.applyTo(conversation.id);
       const key = queryKeys.hikuConversation(prefix, conversation.id);
       const seed = emptyDetail(conversation);
       const clientMessageId = newClientMessageId();
@@ -470,6 +477,7 @@ export function AskHikuPage() {
                 {subtitle && <p className="truncate text-label text-ink-secondary">{subtitle}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {mine.buttons}
                 {narrow && (
                   <Button ref={chatsButtonRef} size="sm" className={TOUCH} onClick={() => setChatsOpen(true)}>
                     {HIKU_COPY.chatsButton}
@@ -530,6 +538,7 @@ export function AskHikuPage() {
             <div ref={scrollerRef} data-hiku-scroller="" className="min-h-0 flex-1 scroll-mt-16 overflow-y-auto [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none">
               <div className="mx-auto w-full max-w-[860px] px-4 py-6 sm:px-8">
                 {detail ? (
+                  <HikuMineContext.Provider value={mine.context}>
                   <MessageList
                     detail={detail}
                     focusActionId={focusActionId}
@@ -541,6 +550,7 @@ export function AskHikuPage() {
                     onRetryLast={retryLast}
                     blockText={block?.text ?? null}
                   />
+                  </HikuMineContext.Provider>
                 ) : detailQuery.isError ? (
                   <ErrorPanel message={HIKU_COPY.chatReadFailed} onRetry={() => void detailQuery.refetch()} retryLabel={HIKU_COPY.retry} />
                 ) : (
@@ -590,7 +600,9 @@ export function AskHikuPage() {
                     {upload.error.text}
                   </InlineNotice>
                 )}
+                {mine.chip}
                 <Composer
+                  mention={mine.mention}
                   attach={{
                     onFile: attachFile,
                     disabledReason: attachReason,
@@ -633,6 +645,14 @@ export function AskHikuPage() {
                       {homeError}
                     </InlineNotice>
                   )}
+                  {mine.chip}
+                </>
+              }
+              mention={mine.mention}
+              extra={
+                <>
+                  <div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>
+                  {mine.home}
                 </>
               }
               textareaRef={textareaRef}
@@ -677,6 +697,7 @@ export function AskHikuPage() {
         </Dialog>
       )}
 
+      {mine.panels}
       {narrow && conversationId && (
         <SlideOver open={chatsOpen} onClose={() => setChatsOpen(false)} title={HIKU_COPY.chatsButton} idPrefix="hiku-chats" returnFocusRef={chatsButtonRef}>
           {chatList}

@@ -30,6 +30,9 @@ import { ConfirmCard } from './cards/ConfirmCard';
 import { DigestCard } from './cards/DigestCard';
 import { ReportCard } from './cards/ReportCard';
 import { TestCallCard } from './cards/TestCallCard';
+// M047 slice M mount point: the memory and agent proposal cards.
+import { MineCardView } from './mine/MineCards';
+import { parseMineCard } from '../../lib/hiku/mine';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
   verified: 'success',
@@ -136,6 +139,9 @@ function UnresolvedNotice({ body, actionId, detail }: { body: string | null; act
 
 function CardView({ message, props }: { message: HikuCachedMessage; props: MessageListProps }) {
   const parsed = useMemo(() => parseCard(message.card), [message.card]);
+  // M047 slice M mount point: a memory or agent proposal card (checked in full) draws itself.
+  const mine = useMemo(() => parseMineCard(message.card), [message.card]);
+  if (mine) return <MineCardView card={mine} />;
   if (!parsed) return <Neutral body={message.body} />;
   switch (parsed.kind) {
     case 'confirm':

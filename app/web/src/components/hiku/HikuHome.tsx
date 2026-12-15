@@ -2,7 +2,7 @@
  * The empty state (F1): Hiku's mark, "What do you want to set up?", the composer, and four starter cards
  * that fill the composer (they send nothing by themselves).
  */
-import type { ReactNode, Ref } from 'react';
+import type { ComponentProps, ReactNode, Ref } from 'react';
 import { HIKU_COPY, HIKU_STARTERS } from '../../lib/hiku/copy';
 import { HikuAvatar } from './Avatars';
 import { Composer, type ComposerKind } from './Composer';
@@ -19,9 +19,13 @@ export interface HikuHomeProps {
   textareaRef: Ref<HTMLTextAreaElement>;
   /** Focus the composer after a starter filled it. */
   onStarter: (prefill: string, kind: ComposerKind) => void;
+  /** M047 slice M mount point: the attention list and the user's own agents, under the composer. */
+  extra?: ReactNode;
+  /** M047 slice M mount point: the composer's "@" menu. */
+  mention?: ComponentProps<typeof Composer>['mention'];
 }
 
-export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter }: HikuHomeProps) {
+export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, mention }: HikuHomeProps) {
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col items-center px-4 py-10 text-center sm:px-6 md:py-16">
       <HikuAvatar size="lg" />
@@ -41,7 +45,9 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
           textareaRef={textareaRef}
           rows={3}
           footer={false}
+          mention={mention}
         />
+        {extra}
       </div>
       <ul className="mt-4 grid w-full grid-cols-1 gap-3 text-left md:grid-cols-2">
         {HIKU_STARTERS.map((starter) => (

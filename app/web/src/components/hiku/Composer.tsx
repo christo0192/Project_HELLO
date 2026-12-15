@@ -15,6 +15,8 @@ import { useId, type KeyboardEvent, type Ref } from 'react';
 import { cx } from '../design/cx';
 import { HIKU_COPY } from '../../lib/hiku/copy';
 import { AttachControl, type AttachProps } from './AttachControl';
+// M047 slice M mount point: the "@" menu of the user's own agents.
+import type { ComposerMention } from './mine/AgentMention';
 
 export const COMPOSER_MAX_CHARS = 8_000;
 
@@ -41,6 +43,8 @@ export interface ComposerProps {
   footer?: boolean;
   /** The JD upload (an open chat only). */
   attach?: AttachProps;
+  /** M047 slice M: the "@" menu of the user's own agents (absent while that switch is off). */
+  mention?: ComposerMention;
 }
 
 function SendIcon() {
@@ -69,6 +73,7 @@ export function Composer({
   rows = 3,
   footer = true,
   attach,
+  mention,
 }: ComposerProps) {
   const reasonId = useId();
   const noteId = useId();
@@ -81,6 +86,8 @@ export function Composer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // M047 slice M mount point: the "@" menu takes its own keys first (arrows, Enter, Tab, Escape).
+    if (mention?.onKeyDown(event)) return;
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     submit();
@@ -122,11 +129,13 @@ export function Composer({
       )}
       <div
         className={cx(
-          'rounded-card border border-line-strong bg-surface px-3.5 pb-3 pt-3 transition-colors focus-within:border-ink',
+          'relative rounded-card border border-line-strong bg-surface px-3.5 pb-3 pt-3 transition-colors focus-within:border-ink',
           disabled && 'bg-surface-secondary',
         )}
       >
+        {mention?.popup}
         <textarea
+          {...mention?.inputProps}
           ref={textareaRef}
           value={value}
           onChange={(e) => onChange(e.target.value.slice(0, COMPOSER_MAX_CHARS))}
