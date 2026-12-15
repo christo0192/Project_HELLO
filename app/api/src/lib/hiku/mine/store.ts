@@ -66,7 +66,8 @@ export type HikuAgentWriteRefusal = 'limit' | 'total_limit' | 'name_taken';
 
 export interface HikuMineStore {
   listMemories(ownerId: string): Promise<HikuMemoryRow[]>;
-  insertMemory(ownerId: string, m: { kind: HikuMemoryKind; subject: string; text: string; sourceConversationId: string | null }): Promise<HikuMemoryRow | 'limit'>;
+  /** 'exists': the owner already has this text (case ignored; 0202's unique index, review N4). */
+  insertMemory(ownerId: string, m: { kind: HikuMemoryKind; subject: string; text: string; sourceConversationId: string | null }): Promise<HikuMemoryRow | 'limit' | 'exists'>;
   updateMemory(ownerId: string, id: string, m: { kind: HikuMemoryKind; subject: string; text: string }): Promise<HikuMemoryRow | null>;
   deleteMemory(ownerId: string, id: string): Promise<boolean>;
   /** Every memory of the owner; how many went. */
@@ -88,6 +89,12 @@ export interface HikuMineStore {
   clearChatAgent(ownerId: string, conversationId: string): Promise<void>;
   /** Removes the agent from every chat of the owner (an archive). */
   clearAgentChats(ownerId: string, agentId: string): Promise<void>;
+  /**
+   * Review S3/S4: the live phone agents (an enabled Ashby mapping) without a scorecard or without questions,
+   * read slim (no job description). `ownerId` scopes it exactly as GET /api/roles does for an interviewer;
+   * null reads every agent (an admin). Lexy agents (interview_kind sales_r1) have neither and are skipped.
+   */
+  liveAgentGaps(ownerId: string | null): Promise<{ count: number; titles: string[] }>;
 }
 
 type Row = Record<string, unknown>;
@@ -195,6 +202,7 @@ export function createSupabaseHikuMineStore(client: SupabaseClient): HikuMineSto
         .single();
       if (error) {
         if (guardWord(error) === 'hiku_memory_limit') return 'limit';
+        if ((error as { code?: unknown }).code === '23505') return 'exists';
         throw new HikuStoreError('hiku_mine_memory_insert');
       }
       return toMemory(data as Row);
@@ -334,6 +342,40 @@ export function createSupabaseHikuMineStore(client: SupabaseClient): HikuMineSto
       const { error } = await client.from('hiku_chat_agents').delete().eq('agent_id', agentId).eq('owner_id', ownerId);
       if (error) throw new HikuStoreError('hiku_mine_chat_agent_write');
     },
+
+    async liveAgentGaps(ownerId) {
+      const { data: maps, error: mapError } = await client
+        .from('ashby_job_mappings')
+        .select('role_id')
+        .is('archived_at', null)
+        .eq('status', 'enabled')
+        .not('role_id', 'is', null)
+        .limit(1_000);
+      if (mapError) throw new HikuStoreError('hiku_mine_attention_read');
+      const liveIds = [...new Set(((maps ?? []) as Row[]).map((m) => m.role_id).filter((v): v is string => typeof v === 'string'))];
+      if (liveIds.length === 0) return { count: 0, titles: [] };
+      let count = 0;
+      const titles: string[] = [];
+      for (let i = 0; i < liveIds.length; i += 100) {
+        // Slim: no job description, no instructions; the question list only for its length.
+        let q = client
+          .from('roles')
+          .select('id, title, interview_kind, active_scorecard_version_id, screening_template')
+          .in('id', liveIds.slice(i, i + 100));
+        if (ownerId !== null) q = q.eq('owner_id', ownerId);
+        const { data, error } = await q;
+        if (error) throw new HikuStoreError('hiku_mine_attention_read');
+        for (const r of (data ?? []) as Row[]) {
+          if (r.interview_kind !== null && r.interview_kind !== undefined) continue;
+          const noScorecard = r.active_scorecard_version_id === null || r.active_scorecard_version_id === undefined;
+          const noQuestions = !Array.isArray(r.screening_template) || r.screening_template.length === 0;
+          if (!noScorecard && !noQuestions) continue;
+          count += 1;
+          if (titles.length < 5 && typeof r.title === 'string') titles.push(r.title);
+        }
+      }
+      return { count, titles };
+    },
   };
 }
 
@@ -367,7 +409,9 @@ export class MemoryHikuMineStore implements HikuMineStore {
   }
 
   async insertMemory(ownerId: string, m: { kind: HikuMemoryKind; subject: string; text: string; sourceConversationId: string | null }) {
-    if ((await this.listMemories(ownerId)).length >= MEMORY_PER_ACCOUNT) return 'limit' as const;
+    const mine = await this.listMemories(ownerId);
+    if (mine.length >= MEMORY_PER_ACCOUNT) return 'limit' as const;
+    if (mine.some((x) => x.text.toLowerCase() === m.text.toLowerCase())) return 'exists' as const;
     const now = this.now();
     const row: HikuMemoryRow = { id: this.id(), ownerId, ...m, createdAt: now, updatedAt: now };
     this.memories.set(row.id, row);
@@ -473,6 +517,13 @@ export class MemoryHikuMineStore implements HikuMineStore {
 
   async clearAgentChats(ownerId: string, agentId: string) {
     for (const [c, v] of this.chatAgents) if (v.ownerId === ownerId && v.agentId === agentId) this.chatAgents.delete(c);
+  }
+
+  /** Test seam: what liveAgentGaps answers. */
+  gaps: { count: number; titles: string[] } = { count: 0, titles: [] };
+
+  async liveAgentGaps(_ownerId: string | null) {
+    return { count: this.gaps.count, titles: [...this.gaps.titles] };
   }
 }
 

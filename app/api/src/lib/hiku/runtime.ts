@@ -421,7 +421,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       try {
         // M047 slice M: the user's own memory and the chat's own agent, read once at the turn's start.
         // Review S2: a failure here fails closed (only the always-tools), never open.
-        const personal = await mine.personalFor({ userId: input.user.id, conversationId: input.conversationId }).catch(() => agentUnavailablePersonal());
+        const personal = await mine.personalFor({ userId: input.user.id, conversationId: input.conversationId, turnId: input.turnId }).catch(() => agentUnavailablePersonal());
         const user = personal ? { ...input.user, personal: { block: personal.block, ground: personal.ground, ...(personal.allowTool ? { allowTool: personal.allowTool } : {}) } } : input.user;
         await engine.runTurn({ turnId: input.turnId, user, progress: input.progress, chatKind: input.chatKind, initialResults: input.initialResults, closingNotice: input.closingNotice });
       } catch {
@@ -429,6 +429,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         await closeAfterRejection(input.turnId, input.conversationId);
       } finally {
         routes.closeTurn(input.turnId);
+        mine.endTurn(input.turnId);
       }
     },
     sweepOnce,

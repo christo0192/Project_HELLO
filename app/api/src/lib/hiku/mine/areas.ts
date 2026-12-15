@@ -12,7 +12,7 @@
  *   reports     report.*, audit.*, db.*, candidates.summary
  *   actions     every live or draft tool (each still needs its own area too, and its card)
  *
- * Always usable, whatever is ticked: hiku.status, calc.compute, attention.today, memory.propose,
+ * Always usable, whatever is ticked: hiku.status, calc.compute, memory.propose,
  * agents_mine.propose, and the tools that STOP calls (HIKU_STOP_CALL_TOOLS, ruling R63): an agent can never
  * stand between a person and the emergency stop.
  *
@@ -30,13 +30,14 @@ export type HikuAgentAreas = Readonly<Record<HikuAgentArea, boolean>>;
 export const AGENT_ALWAYS_TOOLS: ReadonlySet<string> = new Set([
   'hiku.status',
   'calc.compute',
-  'attention.today',
   'memory.propose',
   'agents_mine.propose',
   ...HIKU_STOP_CALL_TOOLS,
 ]);
 
 const EXACT: Readonly<Record<string, Exclude<HikuAgentArea, 'actions'>>> = Object.freeze({
+  // Review N1: the list is mostly about candidates; its calling and Ashby items follow those areas.
+  'attention.today': 'candidates',
   'lexy.rounds': 'candidates',
   'lexy.meet_bookings': 'candidates',
   'lexy.settings': 'agents',

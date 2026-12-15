@@ -35,6 +35,10 @@ export interface HikuMineToolDeps {
   clock: () => number;
   /** This user's confirmed Hiku actions with no outcome yet. */
   unresolvedActions: (ctx: HikuToolContext) => Promise<number>;
+  /** Live phone agents without a scorecard or questions (slim; the interviewer's own). */
+  agentGaps: (ctx: HikuToolContext) => Promise<{ count: number; titles: string[] }>;
+  /** The areas the chat's own agent has off this turn (review N1), or none. */
+  areasOff: (ctx: HikuToolContext) => { calling?: boolean; ashby?: boolean } | undefined;
   /** The text of the user's latest message in this chat (the message that started the turn), or null. */
   latestUserText: (ctx: HikuToolContext) => Promise<string | null>;
   /** A server-built card, only while this machine still runs the turn. */
@@ -143,6 +147,8 @@ export function createMineTools(deps: HikuMineToolDeps): HikuToolDefinition[] {
           clock: deps.clock,
           call: (route, body, query) => deps.routes.call(route.method, route.template, {}, body, ctx, query),
           unresolvedActions: () => deps.unresolvedActions(ctx),
+          agentGaps: () => deps.agentGaps(ctx),
+          areasOff: deps.areasOff(ctx),
         });
         return { status: 'ok', httpStatus: 200, raw: result };
       },

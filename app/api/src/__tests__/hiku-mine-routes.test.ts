@@ -68,10 +68,9 @@ function loopback() {
   const impl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const u = new URL(String(url));
     seen.push({ path: u.pathname, auth: (init?.headers as Record<string, string> | undefined)?.authorization });
-    if (u.pathname === '/api/phone/health') return Response.json({ admission: { halted: false }, appointments: { overdue: 0 } });
+    if (u.pathname === '/api/phone/halt-state') return Response.json({ admission: { halted: false } });
     if (u.pathname === '/api/integrations/ashby/mission-control/health') return Response.json({ backlog: { operationsFailed: 0 } });
     if (u.pathname === '/api/candidates/page') return Response.json({ total: 0, rows: [] });
-    if (u.pathname === '/api/roles') return Response.json([]);
     if (u.pathname === '/api/interview-rounds') return Response.json({ view: 'to-review', counts: { 'to-review': 0 }, rounds: [] });
     if (u.pathname === '/api/interview-rounds/meet-bookings') return Response.json({ bookings: [] });
     return Response.json({ error: 'not_found' }, { status: 404 });
@@ -287,7 +286,10 @@ describe('attention', () => {
     expect(first.status).toBe(200);
     expect(first.body.attention.quiet).toBe(true);
     const reads = b.fetch.seen.length;
-    expect(reads).toBe(6);
+    expect(reads).toBe(5);
+    // Review S3: nothing that writes an audit row per read, and no job descriptions.
+    expect(b.fetch.seen.map((s) => s.path)).not.toContain('/api/phone/health');
+    expect(b.fetch.seen.map((s) => s.path)).not.toContain('/api/roles');
     expect(b.fetch.seen.every((s) => s.auth === `Bearer ${T.int}`)).toBe(true);
     await as(request(b.app).get('/api/hiku/attention'), T.int);
     expect(b.fetch.seen.length).toBe(reads);
