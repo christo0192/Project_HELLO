@@ -8638,7 +8638,7 @@ paths:
       tags: [ashby]
       operationId: getAshbyRuntimeHealth
       summary: Ashby integration and runtime health
-      description: Booleans, bounded integers and counts ONLY — never the API key, the webhook secret, an allowlisted resume host, an invite token, a presigned URL, or any candidate field. Makes no live-connectivity claim: `provider` is always `unknown` because this handler contacts no provider. Interviewer role or above; deliberately separate from the unauthenticated liveness-only /api/health.
+      description: Booleans, bounded integers and counts ONLY — never the API key, the webhook secret, an allowlisted resume host, an invite token, a presigned URL, or any candidate field. Makes no live-connectivity claim: `provider` is always `unknown` because this handler contacts no provider. Interviewer role or above; deliberately separate from the unauthenticated liveness-only /api/health. The reconcile degrade reasons include reconciliation_window_large (the last drained incremental pass paged 20 pages or more, the frozen sync token's early warning) and reconciliation_stale (no drained pass for longer than the larger of 7 hours and two reconcile intervals); backlog carries reconcilePagesLastRun, reconcileLastFullSyncAt and reconcileLastSuccessAgeSec for them.
       security:
         - bearerAuth: []
       responses:
@@ -13685,6 +13685,10 @@ components:
         phoneParsingEnabled:
           description: M017 (ADR-0018). Effective value of the ASHBY_PHONE_PARSING_ENABLED kill switch in THIS process; true only for the literal "true". A Fly secret overrides the fly.toml [env] value, so this is the read-back after a flip. Optional so an older API stays valid.
           type: boolean
+        reconcileTokenRule:
+          description: Effective value of the ASHBY_RECONCILE_TOKEN_RULE switch in THIS process. final (default) installs the final page's new sync token of an incremental sweep; first_seen is the old rule, kept as a kill switch. Optional so an older API stays valid.
+          type: string
+          enum: [final, first_seen]
       additionalProperties: false
 
     AshbyScannerState:

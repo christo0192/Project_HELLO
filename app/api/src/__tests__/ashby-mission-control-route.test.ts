@@ -535,6 +535,23 @@ describe('GET /health — real liveness, not configuration', () => {
     }
   });
 
+  it('scales reconciliation_stale with the configured reconcile interval', async () => {
+    const backlogAged = (sec: number) => async () => ({
+      ...emptyBacklog(),
+      reconcileLastSuccessAt: new Date(Date.now() - sec * 1000).toISOString(),
+      reconcileLastSuccessAgeSec: sec,
+    });
+    const reasonsFor = async (env: NodeJS.ProcessEnv, sec: number) => (await request(appWithDeps('interviewer', {
+      ...base, configSource: env, schedulerSnapshot: healthySchedulerSnapshot, backlog: backlogAged(sec),
+    })).get('/mc/health')).body.reasons as string[];
+    // The default cadence: 7 hours.
+    expect(await reasonsFor(activeEnv(), 8 * 3600)).toContain('reconciliation_stale');
+    // A legacy cadence of 8 hours: 9 hours since the last pass is normal; 17 hours is not.
+    const slow = activeEnv({ ASHBY_RECONCILE_INTERVAL_MS: String(8 * 3_600_000) });
+    expect(await reasonsFor(slow, 9 * 3600)).not.toContain('reconciliation_stale');
+    expect(await reasonsFor(slow, 17 * 3600)).toContain('reconciliation_stale');
+  });
+
   it('surfaces the manual-delivery and writeback backlogs', async () => {
     const res = await request(appWithDeps('interviewer', {
       ...base, schedulerSnapshot: healthySchedulerSnapshot,

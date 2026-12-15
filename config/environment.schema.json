@@ -177,6 +177,7 @@
         "ASHBY_RECONCILE_HISTORY_ROW_MS": { "requiredInProduction": false, "secret": false },
         "ASHBY_RECONCILE_RECOVERY_MAX_ENQUEUE": { "requiredInProduction": false, "secret": false },
         "ASHBY_RECONCILE_RECEIPT_LOOKUP": { "requiredInProduction": false, "secret": false },
+        "ASHBY_RECONCILE_TOKEN_RULE": { "requiredInProduction": false, "secret": false },
         "SCHEDULER_INTERVAL_MODE": { "requiredInProduction": false, "secret": false },
         "LOOP_WAKE_MODE": { "requiredInProduction": false, "secret": false },
         "QUEUE_DRAIN_MODE": { "requiredInProduction": false, "secret": false },

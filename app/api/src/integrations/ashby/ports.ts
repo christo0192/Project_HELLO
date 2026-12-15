@@ -164,6 +164,12 @@ export interface SyncCheckpoint {
    */
   recoveryStartedAt?: string | null;
   recoveryEnqueued?: number;
+  /**
+   * Pages the last DRAINED run paged (`pages_last_run`, written by the advance).
+   * probe_first takes one leased pass after a large one, so the health reading
+   * of the incremental window comes back to the truth.
+   */
+  pagesLastRun?: number;
 }
 
 /** Outcome of `CheckpointStore.reserveRecoveryEnqueue` (M045 S1). */

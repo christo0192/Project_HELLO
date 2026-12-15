@@ -92,6 +92,7 @@ import { BarList, LineChart } from '../components/charts';
 import type { BarListDatum, BarTone } from '../components/charts';
 import { countPerDay, formatDay, formatDayLabel, formatDayTime } from '../components/charts/dates';
 import { ScreeningKpis } from '../components/dashboard/ScreeningKpis';
+import { IntakeDelayBanner } from '../components/mission-control/IntakeDelayBanner';
 import {
   anyPhoneProgressUnknown,
   candidateDisplayStatus,
@@ -383,6 +384,8 @@ export function DashboardPage() {
           </>
         }
       />
+
+      <IntakeDelayBanner className="mt-6" />
 
       {phoneProgressUnknown && (
         <InlineNotice tone="warning" role="none" className="mt-6">
