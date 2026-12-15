@@ -51,7 +51,7 @@ import type { HikuDriverCode, HikuModelDriver, HikuStepResult, HikuStepSuccess }
 import { buildConfirmCard, reconcileConfirmedActions } from './confirm.js';
 import { ENVELOPE_REPAIR_HINT, parseEnvelope } from './envelope.js';
 import { HikuEventBus } from './events.js';
-import { CLAIMS_REPAIR_HINT, checkClaims, claimKindsInData, replaceClaims, type HikuClaimKind } from './guards/claims.js';
+import { CLAIMS_REPAIR_HINT, checkClaims, claimKindsForTargets, claimKindsInData, replaceClaims, type HikuClaimKind } from './guards/claims.js';
 import { HikuAllowedNumbers, checkGrounding, groundingReasons, groundingRepairHint, replaceUnsupported } from './guards/grounding.js';
 import { HIKU_GUARD_TEXT, HIKU_TEXT, queuePositionText } from './messages.js';
 import { modelVerification, verificationSentence } from './verify.js';
@@ -68,6 +68,7 @@ import { normalizeModelText } from './text.js';
 import {
   executeToolCall,
   HikuTurnToolLimits,
+  sameAttemptScope,
   type HikuStaffRole,
   type HikuToolOutcome,
   type HikuToolRecorder,
@@ -586,6 +587,15 @@ export class HikuEngine {
       if (r.status === 'executed' && verifiedStatus(r.data.verification)) for (const k of kindsOf(r.tool)) unlocked.add(k);
     }
     const stateful = new Set<HikuClaimKind>();
+    // S8 review S2(c): each card-bound kind, with when its card was decided (null: still pending, or
+    // proposed in this step) and the ids it targets.
+    const bound = new Map<HikuClaimKind, Array<{ after: number | null; targets: string[] }>>();
+    const bind = (k: HikuClaimKind, after: number | null, args: Record<string, unknown> | null) => {
+      const targets = Object.entries(args ?? {})
+        .filter(([key, v]) => key.endsWith('_id') && typeof v === 'string' && v.length >= 3)
+        .map(([, v]) => (v as string).toLowerCase());
+      bound.set(k, [...(bound.get(k) ?? []), { after, targets }]);
+    };
     const access = { role: run.user.role, capabilities: this.config.capabilities };
     const liveEnabled = this.deps.registry.enabledFor(access).some((name) => this.deps.registry.get(name)?.class === 'live');
     if (liveEnabled) {
@@ -595,17 +605,41 @@ export class HikuEngine {
       }
       for (const [tool, a] of latest) {
         const verified = a.state === 'executed' && verifiedStatus(a.result?.verification);
-        if (!verified) for (const k of kindsOf(tool)) if (!unlocked.has(k)) stateful.add(k);
+        if (!verified) {
+          const decided = a.decidedAt ? Date.parse(a.decidedAt) : Number.NaN;
+          for (const k of kindsOf(tool)) {
+            if (unlocked.has(k)) continue;
+            stateful.add(k);
+            bind(k, Number.isFinite(decided) && a.state !== 'pending' ? decided : null, a.args);
+          }
+        }
       }
-      for (const tool of proposedTools) for (const k of kindsOf(tool)) if (!unlocked.has(k)) stateful.add(k);
+      for (const tool of proposedTools) {
+        for (const k of kindsOf(tool)) {
+          if (unlocked.has(k)) continue;
+          stateful.add(k);
+          bind(k, null, null);
+        }
+      }
     }
-    // R56 rule 3: what read tools returned (this turn, and earlier turns of this chat).
+    // R56 rule 3: what read tools returned (this turn, and earlier turns of this chat). S8 review S2(c):
+    // for a kind bound to a card that is not a verified execution, a read restates it only when it was
+    // made AFTER that card was decided and names the card's target id (a pending card: never).
     const dataKinds = new Set<HikuClaimKind>();
     if (stateful.size > 0) {
       const isRead = (tool: string) => this.deps.registry.get(tool)?.class === 'read';
-      for (const r of results) if (r.status === 'ok' && isRead(r.tool)) claimKindsInData(r.data, dataKinds);
+      const admit = (data: unknown, at: number) => {
+        for (const k of claimKindsInData(data)) {
+          const cards = bound.get(k);
+          // The state word must sit in the very object that names the card's target.
+          if (cards && !cards.every((c) => c.after !== null && at >= c.after && claimKindsForTargets(data, c.targets).has(k))) continue;
+          dataKinds.add(k);
+        }
+      };
+      const now = this.clock();
+      for (const r of results) if (r.status === 'ok' && isRead(r.tool)) admit(r.data, now);
       for (const c of await this.store.listRecentToolCalls(run.turn.conversationId, 60)) {
-        if (c.state === 'ok' && c.class === 'read' && c.resultSummary) claimKindsInData(c.resultSummary, dataKinds);
+        if (c.state === 'ok' && c.class === 'read' && c.resultSummary) admit(c.resultSummary, Date.parse(c.startedAt));
       }
     }
     return { unlocked, stateful, dataKinds };
@@ -1032,7 +1066,8 @@ export class HikuEngine {
         // S4 review M1: no new card for a tool whose earlier attempt in this chat is still unresolved.
         this.guard(run);
         const unresolved = await this.store.listConfirmedWithoutResult(run.turn.conversationId, run.user.id);
-        if (unresolved.some((a) => a.tool === outcome.tool)) {
+        // S8 review S9: narrowed to the same target when the tool says how (pausing another mapping is never blocked).
+        if (unresolved.some((a) => a.tool === outcome.tool && sameAttemptScope(this.deps.registry.get(outcome.tool), a.args, outcome.args))) {
           await this.finishCall(run, { id: outcome.callId, state: 'refused', refusalCode: 'previous_attempt_unresolved' });
           results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'previous_attempt_unresolved' }, afterSeq });
           return this.end(run, 'done', 'previous_attempt_unresolved', { kind: 'notice', body: HIKU_GUARD_TEXT.stillChecking });

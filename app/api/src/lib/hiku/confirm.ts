@@ -61,6 +61,8 @@ import type { HikuRenderedToolResult } from './render.js';
 import type { HikuRouteClient, HikuTurnSession } from './route-client.js';
 import { HikuStoreError, type HikuPendingActionRow, type HikuStore } from './store.js';
 import {
+  fixedSentence,
+  sameAttemptScope,
   storedArgs,
   storedSummary,
   type HikuHandlerResult,
@@ -125,7 +127,8 @@ export interface HikuActionDeps {
   log?: HikuActionLog;
 }
 
-export type HikuConfirmStatus = 'executed' | 'failed' | 'superseded' | 'unknown';
+/** `already_done` (S8 review S6): the fresh preview found the thing already done ("already live"); nothing ran. */
+export type HikuConfirmStatus = 'executed' | 'failed' | 'superseded' | 'unknown' | 'already_done';
 
 interface StartedTurn {
   confirmationTurnId: string | null;
@@ -297,7 +300,7 @@ async function finalizeCall(deps: HikuActionDeps, finish: HikuToolCallFinish): P
 }
 
 interface Synthetic {
-  status: 'executed' | 'declined' | 'expired' | 'superseded' | 'failed' | 'unknown';
+  status: 'executed' | 'declined' | 'expired' | 'superseded' | 'failed' | 'unknown' | 'already_done';
   code?: string | null;
   verification?: HikuVerification | null;
   result?: Record<string, unknown> | null;
@@ -392,27 +395,33 @@ async function freshPreview(
   args: Record<string, unknown>,
   ctx: HikuToolContext,
   timeoutMs: number,
-): Promise<{ preview: Record<string, unknown>; previewHash: string } | { code: string }> {
+): Promise<{ preview: Record<string, unknown>; previewHash: string } | { code: string; notice: string | null; done: boolean }> {
   let answer: Awaited<ReturnType<HikuLiveTool['preview']>> | typeof TIMED_OUT;
+  const fallback = fixedSentence(def.previewFailedNotice) ? def.previewFailedNotice : null;
   try {
     answer = await withTimeout(def.preview(args, ctx), timeoutMs);
   } catch {
-    return { code: 'preview_unavailable' };
+    return { code: 'check_unavailable', notice: fallback, done: false };
   }
-  if (answer === TIMED_OUT || 'status' in answer) return { code: 'preview_unavailable' };
+  if (answer === TIMED_OUT) return { code: 'preview_timeout', notice: fallback, done: false };
+  // S8 review S6: a guard that refuses at confirm time keeps its own code and sentence.
+  if ('status' in answer) {
+    const code = typeof answer.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(answer.code) ? answer.code : 'preview_unavailable';
+    return { code, notice: fixedSentence(answer.notice) ? answer.notice : null, done: answer.done === true };
+  }
   try {
     const preview = canonicalCopy(answer.preview);
-    if (!preview || typeof preview !== 'object' || Array.isArray(preview)) return { code: 'preview_invalid' };
-    if (hasBadText(preview) || pgJsonbOctets(preview) > PG_CAPS.previewOctets) return { code: 'preview_invalid' };
+    if (!preview || typeof preview !== 'object' || Array.isArray(preview)) return { code: 'preview_invalid', notice: null, done: false };
+    if (hasBadText(preview) || pgJsonbOctets(preview) > PG_CAPS.previewOctets) return { code: 'preview_invalid', notice: null, done: false };
     for (const field of def.materialFields) {
       if (!Object.prototype.hasOwnProperty.call(preview, field)
         || canonicalJson(preview[field]) !== canonicalJson(answer.material?.[field] ?? null)) {
-        return { code: 'preview_invalid' };
+        return { code: 'preview_invalid', notice: null, done: false };
       }
     }
     return { preview, previewHash: canonicalHash(preview) };
   } catch {
-    return { code: 'preview_invalid' };
+    return { code: 'preview_invalid', notice: null, done: false };
   }
 }
 
@@ -505,9 +514,9 @@ async function executeConfirmed(
   sessionKey: string,
 ): Promise<HikuConfirmResult> {
   const timeoutMs = timeoutOf(deps);
-  const failed = async (callState: 'refused' | 'failed', code: string): Promise<HikuConfirmResult> => {
+  const failed = async (callState: 'refused' | 'failed', code: string, closingNotice: string | null = null): Promise<HikuConfirmResult> => {
     await finishWithoutExecuting(deps, action, toolCall, callState, code);
-    const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool);
+    const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, { closingNotice });
     return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
   };
 
@@ -523,11 +532,17 @@ async function executeConfirmed(
     if (canonicalJson(checked.args) !== canonicalJson(action.args)) return await failed('failed', 'args_mismatch');
     // Review M1: no second attempt at the same tool while an earlier one is still unresolved.
     const unresolved = await db(deps, deps.store.listConfirmedWithoutResult(action.conversationId, user.id));
-    if (unresolved.some((other) => other.id !== action.id && other.tool === action.tool)) return await failed('refused', 'previous_attempt_unresolved');
+    // S8 review S9: narrowed to the same target when the tool says how.
+    if (unresolved.some((other) => other.id !== action.id && other.tool === action.tool && sameAttemptScope(def, other.args, action.args))) {
+      return await failed('refused', 'previous_attempt_unresolved');
+    }
 
     const previewCtx = toolContext(action, toolCall, user, sessionKey);
     const fresh = await freshPreview(def, action.args, previewCtx, timeoutMs);
-    if ('code' in fresh) return await failed('failed', fresh.code);
+    if ('code' in fresh) {
+      if (fresh.done && toolCall) return await alreadyDone(deps, action, toolCall, fresh.code, fresh.notice, user, session);
+      return await failed('failed', fresh.code, fresh.notice);
+    }
     const changed = materialChanges(def.materialFields, action.preview, fresh.preview);
     if (changed.length > 0) return await supersede(deps, action, toolCall, def, fresh, changed, user, session);
 
@@ -603,6 +618,26 @@ async function executeConfirmed(
     }
     throw err;
   }
+}
+
+/**
+ * S8 review S6: the fresh preview found the thing already done (another admin enabled the job between
+ * card and click). Nothing runs; it is recorded apart from a failure (`already_done`, with the guard's
+ * code) and the guard's sentence closes the turn.
+ */
+async function alreadyDone(
+  deps: HikuActionDeps,
+  action: HikuPendingActionRow,
+  toolCall: HikuToolCallRow,
+  code: string,
+  notice: string | null,
+  user: HikuActionUser,
+  session: HikuTurnSession | undefined,
+): Promise<HikuConfirmResult> {
+  await finalizeCall(deps, { id: toolCall.id, state: 'refused', refusalCode: code, resultSummary: { status: 'already_done', code } });
+  await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'already_done', code } });
+  const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'already_done', code }), action.tool, { closingNotice: notice });
+  return { ok: true, http: 200, actionId: action.id, status: 'already_done', code, verification: null, newActionId: null, ...started };
 }
 
 /** Review M1: an outcome nobody can tell yet. Nothing is written to the action; the turn is told `unknown`. */

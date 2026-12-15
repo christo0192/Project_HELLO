@@ -118,6 +118,19 @@ export interface HikuShapedResult {
   summary?: Record<string, unknown>;
 }
 
+/**
+ * A preview that refuses (S8): a stable code, the fixed sentence the user is told (posted as a notice
+ * when the card is proposed, and as the closing notice when the refusal happens at confirm time, S8
+ * review S6), and `done` when what was asked for is already the case ("already live": not a failure
+ * of intent).
+ */
+export interface HikuPreviewRefusal {
+  status: 'failed';
+  code: string;
+  notice?: string;
+  done?: boolean;
+}
+
 export interface HikuLivePreview {
   /** What the confirmation card shows; hashed into `preview_hash`. */
   preview: Record<string, unknown>;
@@ -155,7 +168,7 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    * must also be a top-level key of `preview` with the same value: at confirm time the material facts
    * are compared against the STORED preview (R36; there is no material column).
    */
-  preview: (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | { status: 'failed'; code: string }>;
+  preview: (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | HikuPreviewRefusal>;
   materialFields: readonly string[];
   /** The card's fixed action label ("Go live"); never a function of args (F6). */
   confirmLabel: string;
@@ -167,6 +180,17 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
   claimKinds: readonly HikuClaimKind[];
   /** Where a person checks the outcome ("Live Jobs"), for the unresolved notice (S4 review S4). */
   checkWhere?: string;
+  /**
+   * The fixed sentence when the preview itself times out or throws (S8 review S7): a definite "nothing
+   * was sent", never "something may have been saved".
+   */
+  previewFailedNotice?: string;
+  /**
+   * Narrows the "an earlier attempt is still unresolved" block (R45) to attempts on the same target
+   * (S8 review S9: pausing one mapping is never blocked by another mapping's unresolved pause). Absent:
+   * any unresolved attempt of the tool blocks.
+   */
+  unresolvedScope?: (args: A) => string | null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -189,6 +213,26 @@ function isStrictObject(schema: unknown): boolean {
 
 function fixedLabel(text: unknown): boolean {
   return typeof text === 'string' && text.trim() !== '' && text.length <= LABEL_MAX_CHARS && !text.includes('@') && !hasBadText(text);
+}
+
+/** A fixed sentence from tool code: one line, no at sign, at most 300 characters. */
+export function fixedSentence(text: unknown): text is string {
+  return typeof text === 'string' && text.trim() !== '' && text.length <= 300 && !text.includes('@') && !/[\n\r{}]/.test(text) && !hasBadText(text);
+}
+
+/**
+ * R45 as narrowed by a tool's `unresolvedScope` (S8 review S9): does an unresolved attempt with `a`
+ * block a new one with `b`? Yes unless both scopes are known and differ.
+ */
+export function sameAttemptScope(def: HikuToolDefinition | undefined, a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  if (!def || def.class !== 'live' || !def.unresolvedScope) return true;
+  try {
+    const x = def.unresolvedScope(a);
+    const y = def.unresolvedScope(b);
+    return x === null || y === null || x === y;
+  } catch {
+    return true;
+  }
 }
 
 /** A display label: model-free text through the prose sanitiser, one line, at most 80 characters. */
@@ -223,6 +267,8 @@ export class HikuToolRegistry {
           throw new Error(`hiku_tool_live_without_claim_kinds:${def.name}`);
         }
         if (def.checkWhere !== undefined && !fixedLabel(def.checkWhere)) throw new Error(`hiku_tool_check_where_invalid:${def.name}`);
+        if (def.previewFailedNotice !== undefined && !fixedSentence(def.previewFailedNotice)) throw new Error(`hiku_tool_preview_notice_invalid:${def.name}`);
+        if (def.unresolvedScope !== undefined && typeof def.unresolvedScope !== 'function') throw new Error(`hiku_tool_unresolved_scope_invalid:${def.name}`);
       }
       if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
@@ -564,14 +610,22 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
   };
 
   if (okDef.class === 'live') {
-    let preview: HikuLivePreview | { status: 'failed'; code: string } | typeof TIMED_OUT;
+    let preview: HikuLivePreview | HikuPreviewRefusal | typeof TIMED_OUT;
     try {
       preview = await withTimeout(okDef.preview(checked.args, toolCtx), timeoutMs);
     } catch {
-      preview = { status: 'failed', code: 'preview_error' };
+      preview = { status: 'failed', code: 'check_unavailable', notice: okDef.previewFailedNotice };
     }
-    if (preview === TIMED_OUT) return timedOutAsUnknown();
+    // S8 review S7: a preview only reads, so its timeout is a definite failure (nothing was sent).
+    if (preview === TIMED_OUT) preview = { status: 'failed', code: 'preview_timeout', notice: okDef.previewFailedNotice };
     if ('status' in preview) {
+      if (fixedSentence(preview.notice)) {
+        try {
+          await toolCtx.notice?.(preview.notice);
+        } catch {
+          // a lost lease: the finish below is refused by the turn's guarded recorder
+        }
+      }
       await recorder.finishToolCall({ id: callId, state: 'failed', resultSummary: { status: 'failed', code: preview.code } });
       return { kind: 'failed', callId, tool: okDef.name, cls: 'live', label: okLabel, code: preview.code, httpStatus: null };
     }

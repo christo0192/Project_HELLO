@@ -56,17 +56,21 @@ describe('createHikuRuntime: switched on', () => {
   let rt: HikuRuntimeHandle | null = null;
   afterEach(async () => { await rt?.stop(); rt = null; });
 
-  it('builds one engine with the nine read tools, calc.compute and the seven S6 setup tools, the unconfigured driver without a brain, and a stopped sweeper', () => {
+  it('builds one engine with the nine read tools, calc.compute, the seven S6 setup tools and the eight S8 go-live tools, the unconfigured driver without a brain, and a stopped sweeper', () => {
     const mem = new MemoryHikuStore();
     const log = vi.fn();
     rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'm-1', log });
     expect(rt).not.toBeNull();
     // S7: plus the ten monitoring reads and the five report tools (on `reports`, off by default).
-    expect(rt!.registry.size).toBe(32);
+    expect(rt!.registry.size).toBe(40);
     expect(rt!.registry.get('candidate.brief')?.class).toBe('read');
     expect(rt!.registry.get('report.funnel')?.capability).toBe('reports');
     expect(rt!.config.capabilities.reports).toBe(false);
     expect(rt!.config.digestEnabled).toBe(false);
+    // S8: the live go-live tools are registered but switched off by default (R3, R4).
+    expect(rt!.registry.get('ashby.enable_mapping')?.class).toBe('live');
+    expect(rt!.config.capabilities.ashby_go_live).toBe(false);
+    expect(rt!.config.capabilities.lexy_go_live).toBe(false);
     // S6: the draft tools are registered (the catalogue is the same for everyone) but switched off by default.
     expect(rt!.registry.get('agents.create_draft')?.class).toBe('draft');
     expect(rt!.config.capabilities.writes).toBe(false);

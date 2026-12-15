@@ -353,7 +353,8 @@ describe('message -> turn -> events -> turn end', () => {
     expect(mem.pendingActions[0]).toMatchObject({ state: 'declined', decidedBy: 'new_message' });
     expect(mem.messagesOf(id).slice(0, 2).map((m) => [m.author, m.kind, m.body])).toEqual([
       ['user', 'text', 'actually, something else'],
-      ['hiku', 'notice', "I've put the confirmation card aside. Ask me again when you're ready."],
+      // S8: ashby.enable_mapping is a real live tool now, so the notice names its fixed button.
+      ['hiku', 'notice', "I've put the Go live card aside. Ask me again when you're ready."],
     ]);
     await waitFor(async () => (await mem.getTurn(post.body.turn_id))?.state === 'done');
   });
