@@ -235,6 +235,9 @@ describe('0138 shape', () => {
       // 0202_hiku_memory_and_agents.sql (M047 slice M) adds three NEW hiku_* tables (memory, own agents, a chat's
       // agent) and their guard triggers: no Ashby table, row or function.
       '0202_hiku_memory_and_agents.sql',
+      // 0203_hiku_change_log.sql (M047 writes, R71) adds the Ask Hiku change log table, its guard trigger and
+      // one erase function; it alters no table and touches nothing this test pins.
+      '0203_hiku_change_log.sql',
     ]);
   });
 
