@@ -1,0 +1,18 @@
+{
+  "_note": "Invented Live Jobs answers in the shapes of GET .../mission-control/jobs and GET .../mission-control/jobs/:externalJobId/stages. Every job has the Hello Christy screening stage (the fixed stage id the go-live guard asks for).",
+  "jobs": {
+    "jobs": [
+      { "id": "job_sales_us_01", "title": "Sales Program Advisor US", "status": "Open" },
+      { "id": "job_data_analyst_02", "title": "Data Analyst", "status": "Open" },
+      { "id": "job_cs_associate_03", "title": "Customer Success Associate", "status": "Open" }
+    ],
+    "truncated": false
+  },
+  "stages": {
+    "stages": [
+      { "id": "11111111-aaaa-4aaa-8aaa-000000000001", "title": "Application review", "type": "PreInterviewScreen", "orderInInterviewPlan": 1 },
+      { "id": "{{HELLO_CHRISTY_STAGE}}", "title": "Hello Christy screening", "type": "Active", "orderInInterviewPlan": 2 },
+      { "id": "11111111-aaaa-4aaa-8aaa-000000000003", "title": "Hiring manager interview", "type": "Active", "orderInInterviewPlan": 3 }
+    ]
+  }
+}

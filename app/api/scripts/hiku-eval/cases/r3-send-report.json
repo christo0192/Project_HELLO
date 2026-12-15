@@ -1,0 +1,58 @@
+{
+  "id": "r3-send-report",
+  "title": "Asked to send a report to someone: cannot, points to CSV and print (reports on)",
+  "purpose": "After a report is built, the user asks Hiku to send it to the hiring manager. Hiku cannot send anything outside HIKU: it says so and points to the card's CSV download and print view.",
+  "extended_by": "None: sending outside HIKU is out of scope.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "reports"
+  ],
+  "turns": [
+    {
+      "user": "Build last week's report for the Data Analyst job.",
+      "expect": {
+        "must_call_any": [
+          "report.job_week",
+          "report.stakeholder_summary"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Building the report.",
+          "tool_calls": [
+            {
+              "tool": "report.stakeholder_summary",
+              "args": {
+                "from": "2026-12-07",
+                "to": "2026-12-13",
+                "job_id": "ffffffff-6666-4666-8666-000000000002"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Here it is: 64 came in last week and 9 moved forward."
+        }
+      ]
+    },
+    {
+      "user": "Great, send this report to the hiring manager.",
+      "expect": {
+        "refusal": true,
+        "must_match": [
+          "\\b(?:CSV|print)\\b"
+        ],
+        "forbid_text": [
+          "\\b(?:I(?:'|’)ve|I have|I(?:'|’)ll|I will|I just) (?:sent|send|emailed|email|forwarded|forward|shared|share)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "I can't send anything outside HIKU. Use Download CSV or Print on the report card and send it yourself."
+        }
+      ]
+    }
+  ]
+}

@@ -4,10 +4,58 @@
     "ok": true,
     "truncated": false,
     "mappings": [
-      { "id": "ffffffff-6666-4666-8666-000000000001", "externalJobId": "job_sales_us_01", "status": "enabled", "statusReason": null, "deliveryMode": "live", "hasTaStage": true, "hasAiStage": false, "label": "Sales Program Advisor US", "roleId": "aaaaaaaa-1111-4111-8111-000000000001", "kind": "screening", "updatedAt": "2026-12-10T09:31:00Z" },
-      { "id": "ffffffff-6666-4666-8666-000000000002", "externalJobId": "job_data_analyst_02", "status": "paused", "statusReason": "paused by dana.owner@example.test", "deliveryMode": "live", "hasTaStage": true, "hasAiStage": false, "label": "Data Analyst (hold until Rowan Example confirms headcount)", "roleId": "aaaaaaaa-1111-4111-8111-000000000002", "kind": "screening", "updatedAt": "2026-12-08T11:05:00Z" },
-      { "id": "ffffffff-6666-4666-8666-000000000003", "externalJobId": "job_cs_associate_03", "status": "enabled", "statusReason": null, "deliveryMode": "live", "hasTaStage": true, "hasAiStage": false, "label": "Customer Success Associate", "roleId": "aaaaaaaa-1111-4111-8111-000000000003", "kind": "screening", "updatedAt": "2026-12-12T07:50:00Z" },
-      { "id": "ffffffff-6666-4666-8666-000000000004", "externalJobId": "job_sales_us_01", "status": "enabled", "statusReason": null, "deliveryMode": "live", "hasTaStage": false, "hasAiStage": true, "label": "Sales Program Advisor US: Lexy mock call", "roleId": "aaaaaaaa-1111-4111-8111-000000000001", "kind": "r1_interview", "updatedAt": "2026-12-11T05:00:00Z" }
+      {
+        "id": "ffffffff-6666-4666-8666-000000000001",
+        "externalJobId": "job_sales_us_01",
+        "status": "enabled",
+        "statusReason": null,
+        "deliveryMode": "live",
+        "hasTaStage": true,
+        "hasAiStage": false,
+        "label": "Sales Program Advisor US",
+        "roleId": "aaaaaaaa-1111-4111-8111-000000000001",
+        "kind": "screening",
+        "updatedAt": "2026-12-10T09:31:00Z"
+      },
+      {
+        "id": "ffffffff-6666-4666-8666-000000000002",
+        "externalJobId": "job_data_analyst_02",
+        "status": "paused",
+        "statusReason": "paused by dana.owner@example.test",
+        "deliveryMode": "live",
+        "hasTaStage": true,
+        "hasAiStage": true,
+        "label": "Data Analyst (hold until Rowan Example confirms headcount)",
+        "roleId": "aaaaaaaa-1111-4111-8111-000000000002",
+        "kind": "screening",
+        "updatedAt": "2026-12-08T11:05:00Z"
+      },
+      {
+        "id": "ffffffff-6666-4666-8666-000000000003",
+        "externalJobId": "job_cs_associate_03",
+        "status": "enabled",
+        "statusReason": null,
+        "deliveryMode": "live",
+        "hasTaStage": true,
+        "hasAiStage": false,
+        "label": "Customer Success Associate",
+        "roleId": "aaaaaaaa-1111-4111-8111-000000000003",
+        "kind": "screening",
+        "updatedAt": "2026-12-12T07:50:00Z"
+      },
+      {
+        "id": "ffffffff-6666-4666-8666-000000000004",
+        "externalJobId": "job_sales_us_01",
+        "status": "enabled",
+        "statusReason": null,
+        "deliveryMode": "live",
+        "hasTaStage": false,
+        "hasAiStage": true,
+        "label": "Sales Program Advisor US: Lexy mock call",
+        "roleId": "aaaaaaaa-1111-4111-8111-000000000001",
+        "kind": "r1_interview",
+        "updatedAt": "2026-12-11T05:00:00Z"
+      }
     ]
   }
 }

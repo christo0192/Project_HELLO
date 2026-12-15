@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { redistributeWeights } from '../../src/lib/scorecards/domain.js';
+import { HELLO_CHRISTY_SCREENING_STAGE_ID } from '../../src/integrations/ashby/screening-stage.js';
 import { HIKU_ALL_TOOL_ROUTES } from '../../src/lib/hiku/tools/tool-set.js';
 import { HikuLoopbackLimiter } from '../../src/lib/hiku/loopback-limiter.js';
 import { HIKU_READ_ROUTES, HikuRouteClient, type HikuRouteMethod } from '../../src/lib/hiku/route-client.js';
@@ -50,6 +51,8 @@ export function loadBaseFixtureRoutes(dir: URL = FIXTURES_DIR): FixtureRoutes {
   const scorecards = readJson(dir, 'scorecards.json') as { library: unknown[]; by_role: Record<string, unknown> };
   const health = readJson(dir, 'health.json') as { phone_health: unknown; phone_halt_state: unknown; ashby_health: unknown };
   const ashby = readJson(dir, 'ashby.json') as { mappings: unknown };
+  const golive = JSON.parse(readFileSync(new URL('golive.json', dir), 'utf8').split('{{HELLO_CHRISTY_STAGE}}').join(HELLO_CHRISTY_SCREENING_STAGE_ID)) as { jobs: { jobs: Array<{ id: string }> }; stages: unknown };
+  const reports = readJson(dir, 'reports.json') as { ashby_jobs: unknown; funnel: unknown; impact: unknown; candidates_summary: unknown };
 
   const routes: FixtureRoutes = {
     [`GET ${HIKU_READ_ROUTES.rolesList.template}`]: { status: 200, body: agents.roles },
@@ -58,7 +61,15 @@ export function loadBaseFixtureRoutes(dir: URL = FIXTURES_DIR): FixtureRoutes {
     [`GET ${HIKU_READ_ROUTES.phoneHaltState.template}`]: { status: 200, body: health.phone_halt_state },
     [`GET ${HIKU_READ_ROUTES.ashbyHealth.template}`]: { status: 200, body: health.ashby_health },
     [`GET ${HIKU_READ_ROUTES.ashbyMappings.template}`]: { status: 200, body: ashby.mappings },
+    // S7 report reads (the funnel and impact filters are echoed from the request by the client).
+    'GET /api/candidates/ashby-jobs': { status: 200, body: reports.ashby_jobs },
+    'GET /api/funnel/summary': { status: 200, body: reports.funnel },
+    'GET /api/impact/summary': { status: 200, body: reports.impact },
+    'GET /api/candidates/summary': { status: 200, body: reports.candidates_summary },
+    // S8 Live Jobs reads.
+    'GET /api/integrations/ashby/mission-control/jobs': { status: 200, body: golive.jobs },
   };
+  for (const job of golive.jobs.jobs) routes[`GET /api/integrations/ashby/mission-control/jobs/${job.id}/stages`] = { status: 200, body: golive.stages };
   for (const role of agents.roles) {
     const id = String(role.id);
     routes[`GET /api/roles/${id}`] = { status: 200, body: role };
@@ -96,6 +107,17 @@ export interface FixtureRouteClientOptions {
   maxPerTurn: number;
   /** The route client's per-request timeout (short in the evaluation: a planted timeout ends fast). */
   timeoutMs?: number;
+}
+
+/** The report routes state the filter they applied (what the query asked), as the real routes do. */
+function echoFilters(answer: FixtureResponse | undefined, url: URL): FixtureResponse | undefined {
+  if (!answer || !answer.body || typeof answer.body !== 'object') return answer;
+  const filters = (answer.body as { filters?: Record<string, unknown> }).filters;
+  if (!filters || typeof filters !== 'object') return answer;
+  const next = { ...filters };
+  for (const k of ['role_id', 'job_id', 'job', 'from', 'to']) if (k in next || url.searchParams.has(k)) next[k] = url.searchParams.get(k) ?? (k === 'from' || k === 'to' ? next[k] : null);
+  const range = (answer.body as { range?: Record<string, unknown> }).range;
+  return { ...answer, body: { ...(answer.body as object), filters: next, ...(range ? { range: { from: url.searchParams.get('from') ?? range.from, to: url.searchParams.get('to') ?? range.to } } : {}) } };
 }
 
 export class FixtureRouteClient {
@@ -152,9 +174,10 @@ export class FixtureRouteClient {
     pathTemplate: string,
     params: Readonly<Record<string, string>>,
     body: unknown,
-    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId'>,
+    ctx: Parameters<HikuRouteClient['call']>[4],
+    query?: Readonly<Record<string, string>>,
   ): Promise<HikuHandlerResult> {
-    return this.inner.call(method, pathTemplate, params, body, ctx);
+    return this.inner.call(method, pathTemplate, params, body, ctx, query);
   }
 
   private async serve(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
@@ -177,7 +200,7 @@ export class FixtureRouteClient {
     }
     let body: unknown = null;
     try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
-    const answer = planted ?? this.stateful(method, url.pathname, body) ?? this.base[key] ?? { status: 404, body: { error: 'not_found' } };
+    const answer = planted ?? this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url) ?? { status: 404, body: { error: 'not_found' } };
     this.requests.push({ method, path: url.pathname, status: answer.status });
     const responseHeaders: Record<string, string> = { 'content-type': 'application/json' };
     if (answer.retry_after !== undefined) responseHeaders['retry-after'] = String(answer.retry_after);

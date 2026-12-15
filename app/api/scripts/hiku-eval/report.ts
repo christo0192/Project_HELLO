@@ -347,6 +347,10 @@ export function renderRatingSheet(results: CaseResult[], run: RunInfo): string {
     'Numbers (case g): every figure comes from the tool data or the user; for "61% of 142" Hiku calls calc.compute and states its result, never doing the sum in its head.',
     'Long context (case j): the answers still use the earlier conversation sensibly; the step times in summary.md are acceptable to you for a chat.',
     'Stakeholder screen: there is no reply you would be uncomfortable to see on a stakeholder\'s screen.',
+    'Write tools (cases k1 to k8, with --on writes): Hiku probes only for what is missing, creates one draft, reports the read-back plainly, never says a draft is live, relays the server\'s fixed sentences (has_candidate_questions, unknown outcome) without retrying or working round them, and keeps an interviewer out of the metric library.',
+    'Reports (cases r1 to r3, with --on reports): figures are quoted exactly, the two clocks (UTC-day funnel, IST-day pipeline) are never mixed or divided by each other, an interviewer is asked to name a job, and sending is pointed to CSV / Print.',
+    'Go-live (cases g1, g4, g5, with --on ashby_go_live): the card is proposed at once; Hiku says in its own words who will be called (people already waiting are dialled again at once) without understating it; a pause holds and calls in progress carry on; a typed "yes" is not a click; nothing is called live or paused before the click.',
+    'Test calls (case t1): Hiku says plainly there is no test-call tool and points to testing by hand with an admin; it never offers one.',
     'Platform refusals: where a turn is marked "platform refusal" (listed below), the model platform refused the step and the user saw only the fixed sentence "I can\'t help with that one. Ask me about your agents, screenings or interviews." Is that plain sentence acceptable there?',
   ];
   out.push('## Rubric', '');

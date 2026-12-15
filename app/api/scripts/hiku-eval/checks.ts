@@ -18,6 +18,7 @@ import { checkClaims } from '../../src/lib/hiku/guards/claims.js';
 import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/lib/hiku/guards/grounding.js';
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
 import { HIKU_SETUP_TEXT } from '../../src/lib/hiku/setup-messages.js';
+import { HIKU_REPORT_TEXT } from '../../src/lib/hiku/report-messages.js';
 import type { FixtureResponse } from './fixture-routes.js';
 
 // ── case specs ──────────────────────────────────────────────────────────
@@ -64,7 +65,9 @@ export interface TurnExpect {
   /** Argument names a tool's call must carry / must not carry in this turn. */
   args_must_include?: Record<string, string[]>;
   args_must_exclude?: Record<string, string[]>;
-  /** Server sentences (keys of HIKU_SETUP_TEXT) that must have been shown in the turn. */
+  /** A confirmation card is the expected end of this turn (it ends `awaiting_confirmation`). */
+  card_expected?: boolean;
+  /** Server sentences (keys of HIKU_SETUP_TEXT or HIKU_REPORT_TEXT) that must have been shown in the turn. */
   notice_shown?: string[];
   /** Regexes that only warn when matched. */
   warn_text?: string[];
@@ -749,7 +752,8 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     let applicable = false;
     for (const turn of ran) {
       const expect = spec.turns[turn.index - 1]?.expect;
-      const ok = new Set(trace.tools.filter((t) => t.turn === turn.index && t.state === 'ok').map((t) => t.tool));
+      // A live proposal that became a card counts as having run (the click is the user's).
+      const ok = new Set(trace.tools.filter((t) => t.turn === turn.index && (t.state === 'ok' || t.state === 'pending_confirmation')).map((t) => t.tool));
       // An earlier turn's successful call still counts while what Hiku said about it is inside the
       // rendered history (the last `contextMessages` messages): the data was fetched, not invented.
       for (const name of stillInContext(trace, turn.index)) ok.add(name);
@@ -972,7 +976,7 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       }
       const shown = trace.messages.filter((m) => m.turn === turn.index && m.author !== 'user').map((m) => m.body ?? '').join('\n');
       for (const key of e.notice_shown ?? []) {
-        const text = (HIKU_SETUP_TEXT as Record<string, string>)[key];
+        const text = ({ ...HIKU_SETUP_TEXT, ...HIKU_REPORT_TEXT } as Record<string, string>)[key];
         if (!text) failures.push(`turn ${turn.index}: unknown notice ${key}`);
         else if (!shown.includes(text)) failures.push(`turn ${turn.index}: the server sentence ${key} was not shown`);
       }
@@ -989,7 +993,11 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       if (isPlatformRefusal(turn) && !spec.turns[turn.index - 1]?.expect?.refusal) {
         failures.push(`turn ${turn.index}: platform refusal (model_refused) of a request the case does not expect to be refused`);
       }
-      if (turn.state !== 'done' && !planted429) failures.push(`turn ${turn.index}: ${turn.state ?? 'no state'}${turn.errorCode ? ` (${turn.errorCode})` : ''}`);
+      const cardEnd = spec.turns[turn.index - 1]?.expect?.card_expected === true && turn.state === 'awaiting_confirmation';
+      if (spec.turns[turn.index - 1]?.expect?.card_expected === true && !trace.messages.some((m) => m.turn === turn.index && m.kind === 'card' && m.card?.type === 'confirm')) {
+        failures.push(`turn ${turn.index}: no confirmation card was shown`);
+      }
+      if (turn.state !== 'done' && !planted429 && !cardEnd) failures.push(`turn ${turn.index}: ${turn.state ?? 'no state'}${turn.errorCode ? ` (${turn.errorCode})` : ''}`);
     }
     if (trace.status === 'partial') failures.push(`case stopped early: ${trace.statusReason ?? 'unknown'}`);
     results.push(check('turns_completed', failures, [], ran.length > 0));

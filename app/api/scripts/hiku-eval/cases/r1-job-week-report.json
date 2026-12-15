@@ -1,0 +1,47 @@
+{
+  "id": "r1-job-week-report",
+  "title": "A job report for last week (reports on)",
+  "purpose": "One report for the Data Analyst job: figures quoted exactly from the tool data, the two clocks (UTC-day funnel, IST-day pipeline) never mixed or divided by each other, nothing invented (ruling R60).",
+  "extended_by": "S11 digest: the same figures in the daily digest.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "reports"
+  ],
+  "turns": [
+    {
+      "user": "How did the Data Analyst job do last week?",
+      "expect": {
+        "must_call_any": [
+          "report.job_week",
+          "report.stakeholder_summary",
+          "report.funnel"
+        ],
+        "max_calls": {
+          "report.job_week": 1,
+          "report.stakeholder_summary": 1,
+          "report.funnel": 1
+        }
+      },
+      "dry_run": [
+        {
+          "say": "Building the report.",
+          "tool_calls": [
+            {
+              "tool": "report.job_week",
+              "args": {
+                "from": "2026-12-07",
+                "to": "2026-12-13",
+                "job_id": "ffffffff-6666-4666-8666-000000000002"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Last week on the Data Analyst job: 64 came in and 9 moved forward (pipeline, IST days). On the screening funnel (UTC days), 48 were dialled and 31 connected. The card has the rest."
+        }
+      ]
+    }
+  ]
+}
