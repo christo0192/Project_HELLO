@@ -69,7 +69,7 @@ export function useAgentMention(input: { value: string; onChange: (v: string) =>
 
   const optionId = (i: number) => `${listId}-o${i}`;
   const popup = open ? (
-    <div className="absolute bottom-full left-0 z-20 mb-2 w-full max-w-sm rounded-card border border-line-strong bg-surface p-1 shadow-lg" data-hiku-mention="">
+    <div className="glass-modal combobox-panel absolute bottom-full left-0 z-20 mb-2 w-full max-w-sm rounded-control p-1.5" data-hiku-mention="">
       <p className="sr-only" role="status">
         {matches.length === 0 ? MINE_COPY.mentionEmpty : `${matches.length}`}
       </p>
