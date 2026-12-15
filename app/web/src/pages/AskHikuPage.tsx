@@ -24,10 +24,12 @@ import { MessageList } from '../components/hiku/MessageList';
 import { ProgressPanel } from '../components/hiku/ProgressPanel';
 import { ApiError } from '../lib/api-client';
 import { actionFor, addOptimistic, emptyDetail, failOptimistic, turnActive } from '../lib/hiku/cache';
-import { parseConfirmCard, type ConfirmCardData } from '../lib/hiku/cards';
+import { parseCard, parseConfirmCard, type ConfirmCardData } from '../lib/hiku/cards';
 import { cleanLine } from '../lib/hiku/text';
+import { UPLOAD_MAX_PER_CHAT, precheckUpload, uploadErrorText, uploadableFile } from '../lib/hiku/upload';
+import { cancelUpload, refuseUpload, startUpload, useHikuUpload } from '../lib/hiku/uploads';
 import type { HikuCachedDetail } from '../lib/hiku/cache';
-import { HIKU_COPY, STICKY_REFUSALS } from '../lib/hiku/copy';
+import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS } from '../lib/hiku/copy';
 import { clampLabel } from '../lib/hiku/format';
 import {
   activeTurnKey,
@@ -133,6 +135,9 @@ export function AskHikuPage() {
   const [progressOpen, setProgressOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  // The JD upload (setup slice): THIS chat's upload state (lib/hiku/uploads.ts keeps it per chat, so it
+  // neither follows the person into another chat nor is lost when they come back).
+  const upload = useHikuUpload(conversationId);
   const [archiveError, setArchiveError] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -298,7 +303,10 @@ export function AskHikuPage() {
   const summary = conversations?.find((c) => c.id === conversationId) ?? null;
   const title = cleanLine(detail?.conversation.title ?? summary?.title ?? '');
   const subtitle = detail?.conversation.subtitle?.trim() || KIND_SUBTITLE[detail?.conversation.kind ?? summary?.kind ?? 'other'] || null;
-  const roleId = detail?.conversation.role_id ?? null;
+  // The chat's agent (the conversation view, else the progress read); no link when the server says the
+  // agent is gone. One "Open in Agents" for the page: the header's.
+  const agentMissing = progressQuery.data?.progress_detail?.role_and_jd === HIKU_AGENT_MISSING;
+  const roleId = agentMissing ? null : (detail?.conversation.role_id ?? progressQuery.data?.role_id ?? null);
 
   const statusText = !active
     ? null
@@ -320,6 +328,47 @@ export function AskHikuPage() {
     />
   );
   const progressPanel = <ProgressPanel progress={progressQuery.data ?? null} loading={progressQuery.isLoading} />;
+
+  // Files already in this chat: the attachment notices in the loaded chat (the server allows 3).
+  const attachmentCount = (detail?.messages ?? []).filter((m) => parseCard(m.card)?.kind === 'attachment').length;
+  const attachReason = block
+    ? block.text
+    : detail?.conversation.status === 'archived'
+      ? HIKU_UPLOAD_TEXT.archived
+      : attachmentCount >= UPLOAD_MAX_PER_CHAT
+        ? HIKU_UPLOAD_TEXT.tooMany
+        : active
+          ? HIKU_UPLOAD_TEXT.waitForReply
+          : null;
+
+  /**
+   * Check, then upload into THIS chat. However it ends (a file stored, a refusal, a Cancel after the
+   * server already stored it) the chat, its progress and the list are read once, so the server's notice
+   * shows and counts toward the cap. Focus is moved by the attach control only (it never leaves another
+   * control or another chat).
+   */
+  const attachFile = (file: File) => {
+    const id = conversationId;
+    if (!id) return;
+    const refused = precheckUpload(file);
+    if (refused) {
+      refuseUpload(id, refused);
+      return;
+    }
+    const { client } = cache;
+    startUpload({
+      conversationId: id,
+      name: cleanLine(file.name) || file.name,
+      send: (signal) => api.hikuUploadAttachment(id, uploadableFile(file), signal),
+      errorText: uploadErrorText,
+      nameOf: (answer) => cleanLine(answer.attachment?.filename ?? ''),
+      onSettled: () => {
+        void client.invalidateQueries({ queryKey: queryKeys.hikuConversation(prefix, id), exact: true });
+        void client.invalidateQueries({ queryKey: queryKeys.hikuProgress(prefix, id), exact: true });
+        void client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+      },
+    });
+  };
   const blockNotice = block ? <BlockNotice block={block} /> : null;
 
   return (
@@ -428,7 +477,22 @@ export function AskHikuPage() {
                   </InlineNotice>
                 )}
                 {blockNotice}
+                {upload.error && (
+                  // Keyed by the refusal's number: the same refusal twice is a new alert, read again.
+                  <InlineNotice key={upload.error.n} tone="danger" role="alert" className="mb-3">
+                    {upload.error.text}
+                  </InlineNotice>
+                )}
                 <Composer
+                  attach={{
+                    onFile: attachFile,
+                    disabledReason: attachReason,
+                    uploading: upload.uploading?.name ?? null,
+                    onCancel: () => {
+                      if (conversationId) cancelUpload(conversationId);
+                    },
+                    doneText: upload.done?.text ?? null,
+                  }}
                   value={text}
                   onChange={setText}
                   onSend={(value) => void sendInChat(value)}

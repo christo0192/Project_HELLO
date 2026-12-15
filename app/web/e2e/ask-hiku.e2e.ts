@@ -98,6 +98,96 @@ signedOut('signed out: /ask-hiku is the 404 page, as any unknown path, not the s
 test.describe('Ask Hiku states (axe strict)', () => {
   test.beforeEach(({ app }) => enableHiku(app.db));
 
+  test('JD upload: the attach control, the uploading state, then the notice with the name and the progress lines', async ({ app, page }, testInfo) => {
+    app.db.hiku.uploadName = 'Web Engineer JD.txt';
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    const attach = page.getByRole('button', { name: /\+ Attach a JD/ });
+    await expect(attach).toBeVisible();
+    await expect(attach).not.toHaveAttribute('aria-disabled');
+    await strictAxe(app, testInfo, 'ask-hiku-attach-control');
+    await shot(page, testInfo, 'ask-hiku-attach-control');
+
+    // Hold the upload until the busy state has been checked.
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/api/hiku/conversations/*/attachments', async (route) => {
+      if (route.request().method() === 'POST') await gate;
+      await route.fallback();
+    });
+    await attach.focus();
+    await page.locator('input[data-hiku-attach-input]').setInputFiles({ name: 'Web Engineer JD.txt', mimeType: 'text/plain', buffer: Buffer.from('Web Engineer. Go, PostgreSQL.') });
+    await expect(page.getByText('Uploading Web Engineer JD.txt…').first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cancel upload' })).toBeVisible();
+    // The focused Attach button was replaced: focus is on Cancel, not lost to the page.
+    await expect(page.getByRole('button', { name: 'Cancel upload' })).toBeFocused();
+    await expect(page.locator('[data-hiku-upload-status]')).toHaveText('Uploading Web Engineer JD.txt…');
+    await strictAxe(app, testInfo, 'ask-hiku-uploading');
+    await shot(page, testInfo, 'ask-hiku-uploading');
+    release();
+
+    const notice = page.locator('[data-hiku-card="attachment"]');
+    await expect(notice).toContainText('Web Engineer JD.txt');
+    await expect(notice).toContainText('1,834 characters');
+    await expect(notice).toContainText("Upload job descriptions only: don't add candidate files here.");
+    expect(app.db.hiku.uploads).toEqual([HIKU_SECOND_ID]);
+    await expect(page.locator('[data-hiku-upload-status]')).toHaveText('Uploaded Web Engineer JD.txt.');
+    await expect(page.getByRole('button', { name: /\+ Attach a JD/ })).toBeFocused();
+    // One Open in Agents for the page: the header's.
+    await expect(page.getByRole('link', { name: 'Open in Agents' })).toHaveCount(1);
+    if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: 'Setup progress' }).click();
+    const rail = page.getByRole('navigation', { name: 'Setup progress' });
+    await expect(rail.getByText('7 saved')).toBeVisible();
+    await expect(rail.getByText('Default scorecard')).toBeVisible();
+    if (testInfo.project.name === 'mobile') await page.getByRole('dialog', { name: 'Setup progress' }).getByRole('button', { name: 'Close' }).click();
+    await notice.scrollIntoViewIfNeeded();
+    await strictAxe(app, testInfo, 'ask-hiku-attachment-notice');
+    await shot(page, testInfo, 'ask-hiku-attachment-notice');
+    app.expectHealthy();
+  });
+
+  test('JD upload per chat: an upload in one chat does not follow the person into another', async ({ app, page }, testInfo) => {
+    app.db.hiku.uploadName = 'jd.pdf';
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/api/hiku/conversations/*/attachments', async (route) => {
+      if (route.request().method() === 'POST') await gate;
+      await route.fallback();
+    });
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    await page.locator('input[data-hiku-attach-input]').setInputFiles({ name: 'jd.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 x') });
+    await expect(page.getByRole('button', { name: 'Cancel upload' })).toBeVisible();
+    // Open the other chat (the list is a slide-over on a phone).
+    if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('link', { name: /Senior Backend Engineer screening/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cancel upload' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /\+ Attach a JD/ })).not.toHaveAttribute('aria-disabled', 'true');
+    await strictAxe(app, testInfo, 'ask-hiku-upload-other-chat');
+    // Back to the first chat: its upload is still there; let it finish.
+    await page.goBack();
+    await expect(page.getByRole('heading', { level: 1, name: 'Why did connect rate drop?' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cancel upload' })).toBeVisible();
+    release();
+    await expect(page.locator('[data-hiku-card="attachment"]')).toContainText('jd.pdf');
+    app.expectHealthy();
+  });
+
+  test('JD upload refused: a wrong type before any request, then a server refusal, each with its sentence', async ({ app, page }, testInfo) => {
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    await page.locator('input[data-hiku-attach-input]').setInputFiles({ name: 'candidate.png', mimeType: 'image/png', buffer: Buffer.from('x') });
+    await expect(page.getByRole('alert')).toHaveText('I can read PDF, Word (.docx) or plain text files up to 10 MB.');
+    expect(app.db.hiku.uploads).toEqual([]);
+    await strictAxe(app, testInfo, 'ask-hiku-upload-error');
+    await shot(page, testInfo, 'ask-hiku-upload-error');
+    app.db.hiku.uploadRefusal = { status: 422, code: 'not_clean', reason: 'infected', message: "That file didn't pass the virus check, so I didn't keep it." };
+    await page.locator('input[data-hiku-attach-input]').setInputFiles({ name: 'jd.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 x') });
+    await expect(page.getByRole('alert')).toHaveText("That file didn't pass the virus check, so I didn't keep it.");
+    expect(app.db.hiku.uploads).toEqual([HIKU_SECOND_ID]);
+    // The browser logs the 422 itself.
+    app.consoleErrors.splice(0, app.consoleErrors.length, ...app.consoleErrors.filter((e) => !/status of 422/.test(e)));
+    app.expectHealthy();
+  });
+
   test('confirm: the outcome is unknown at first, then the next poll settles it to executed', async ({ app, page }, testInfo) => {
     const sentence = "I couldn't tell yet whether that went through. I'll check before doing anything else.";
     app.db.hiku.confirmStatus = 'unknown';

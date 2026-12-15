@@ -139,6 +139,50 @@ export const HIKU_COPY = Object.freeze({
   resetsAt: (time: string) => `Resets at ${time} IST.`,
 });
 
+/**
+ * The JD upload's refusals: copied EXACTLY from the server (app/api/src/lib/hiku/setup-messages.ts
+ * `HIKU_UPLOAD_TEXT`), so a refusal before any request and the server's own read the same.
+ */
+export const HIKU_UPLOAD_TEXT = Object.freeze({
+  // server: HIKU_UPLOAD_TEXT.unsupported
+  unsupported: 'I can read PDF, Word (.docx) or plain text files up to 10 MB.',
+  // server: HIKU_UPLOAD_TEXT.tooLarge
+  tooLarge: 'That file is over 10 MB. I can read PDF, Word (.docx) or plain text files up to 10 MB.',
+  // server: HIKU_UPLOAD_TEXT.infected
+  infected: "That file didn't pass the virus check, so I didn't keep it.",
+  // server: HIKU_UPLOAD_TEXT.notScanned
+  notScanned: "I couldn't check that file for viruses right now, so I didn't keep it. Try again in a few minutes.",
+  // server: HIKU_UPLOAD_TEXT.unreadable
+  unreadable: "I couldn't read any text in that file, so I didn't keep it.",
+  // server: HIKU_UPLOAD_TEXT.tooMany
+  tooMany: 'This chat already has 3 files. Start a new chat for another job description.',
+  // server: HIKU_UPLOAD_TEXT.archived
+  archived: 'This chat is archived. Start a new chat to upload a file.',
+  /** NEW: 429 from the upload or the general bucket (they cannot be told apart). */
+  tooManyRequests: 'Too many requests just now. Try again in a bit.',
+  /** design 8.3 wording: 404 on an upload (Hiku off for this person, or the chat is gone). */
+  unavailable: 'Hiku is switched off right now.',
+  /** NEW: the status region after a 201. */
+  uploaded: (name: string) => `Uploaded ${name}.`,
+  /** NEW: any other failure (not found, server error, no answer). */
+  failed: 'The file was not uploaded. Try again.',
+  /** NEW: the attach button while a reply is running. */
+  waitForReply: "Wait for Hiku's reply before adding a file.",
+  /** NEW: the attach button on the home view (there is no chat to add it to yet). */
+  startFirst: 'Send your first message, then attach the job description.',
+  /** NEW: the busy line while a file uploads. */
+  uploading: (name: string) => `Uploading ${name}…`,
+  /** NEW: the attachment notice's size line. */
+  chars: (n: number) => `${n.toLocaleString('en-US')} characters`,
+  /** NEW (coordinator's wording): when the server cut the text. */
+  truncated: 'first 100,000 characters kept',
+  /** NEW: stop an upload. */
+  cancel: 'Cancel upload',
+});
+
+/** The server's progress line for a linked agent that no longer exists (setup-messages.ts HIKU_PROGRESS_TEXT.agentMissing). */
+export const HIKU_AGENT_MISSING = 'Agent not found';
+
 /** Starter cards on the home view (F1 titles and lines); `prefill` is NEW wording. */
 export const HIKU_STARTERS = Object.freeze([
   {

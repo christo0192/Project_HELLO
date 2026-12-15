@@ -159,6 +159,7 @@ import type {
   HikuProgressResponse,
   HikuSendMessageInput,
   HikuSendMessageResponse,
+  HikuUploadResponse,
 } from './lib/hiku/types';
 import {
   r1MeetBookingsPath,
@@ -1080,6 +1081,16 @@ export const api = {
   hikuProgress: (conversationId: string, signal?: AbortSignal) =>
     request<HikuProgressResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/progress`, { signal }),
   hikuHealth: (signal?: AbortSignal) => request<HikuHealthResponse>('/api/hiku/health', { signal }),
+  /** Upload a job description into a chat (multipart, one field `file`; same pattern as uploadResume). */
+  hikuUploadAttachment: (conversationId: string, file: File, signal?: AbortSignal) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<HikuUploadResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/attachments`, {
+      method: 'POST',
+      body: form,
+      signal,
+    });
+  },
   /** Archive a chat (409 `busy_conversation` while a turn is active). */
   hikuArchiveConversation: (conversationId: string) =>
     request<HikuArchiveResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/archive`, { method: 'POST' }),

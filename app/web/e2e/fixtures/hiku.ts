@@ -65,6 +65,12 @@ export interface HikuFixtureState {
   confirmStatus?: 'executed' | 'failed' | 'superseded' | 'unknown';
   /** Chats archived by the page, in order. */
   archived: string[];
+  /** JD upload (setup slice): the name the fake server reports (the harness cannot read multipart). */
+  uploadName: string;
+  /** Answer the next upload with this refusal instead of 201. */
+  uploadRefusal: { status: number; code: string; reason?: string; message?: string } | null;
+  /** Uploads the page made, by chat. */
+  uploads: string[];
 }
 
 const msg = (seq: number, minutesAgo: number, over: Partial<HikuMessage>): HikuMessage => ({
@@ -263,6 +269,9 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
     actionStates: { [HIKU_ACTION_ID]: { id: HIKU_ACTION_ID, state: 'pending', expires_at: HIKU_CONFIRM_CARD.expires_at } },
     afterDecision: [],
     archived: [],
+    uploadName: 'jd.txt',
+    uploadRefusal: null,
+    uploads: [],
     afterSend: [],
   };
 }
@@ -418,6 +427,47 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         db.hiku.conversations = db.hiku.conversations.filter((c) => c.id !== params.id);
         detail.conversation = { ...detail.conversation, status: 'archived' };
         return ok({ conversation: detail.conversation });
+      },
+    ],
+    [
+      'POST',
+      '/api/hiku/conversations/:id/attachments',
+      ({ params }, db) => {
+        const detail = db.hiku.details[params.id];
+        if (!detail) return missing;
+        db.hiku.uploads.push(params.id);
+        const refusal = db.hiku.uploadRefusal;
+        if (refusal) {
+          db.hiku.uploadRefusal = null;
+          return { status: refusal.status, json: { error: { code: refusal.code, ...(refusal.reason ? { reason: refusal.reason } : {}), ...(refusal.message ? { message: refusal.message } : {}) } } };
+        }
+        const seq = nextSeq(detail);
+        const id = `att-${seq}`;
+        const chars = 1834;
+        detail.messages.push({
+          id: `hm-att-${seq}`,
+          seq,
+          author: 'system',
+          kind: 'notice',
+          body: `Job description uploaded: text file, ${chars} characters (attachment ${id}). Upload job descriptions only: don't add candidate files here.`,
+          card: { type: 'attachment', attachment_id: id, filename: db.hiku.uploadName, chars, truncated: false } as unknown as HikuCard,
+          turn_id: null,
+          created_at: new Date(FROZEN_NOW_MS).toISOString(),
+        });
+        detail.last_seq = seq;
+        // The progress the server computes (lib/hiku/progress.ts) once an agent with a JD and 7 questions
+        // and no scorecard of its own is linked: no line for a done role_and_jd, "7 saved", and the default
+        // scorecard as not started. (The real API links the agent when Hiku saves it; the fake does it here.)
+        const progress = db.hiku.progress[params.id];
+        if (progress) {
+          progress.progress = { ...progress.progress, role_and_jd: 'done', questions: 'done', scorecard: 'not_started' };
+          progress.progress_detail = { role_and_jd: null, questions: '7 saved', scorecard: 'Default scorecard', test_call: null, go_live: null };
+          progress.role_id = HIKU_ROLE_ID;
+        }
+        detail.conversation = { ...detail.conversation, role_id: HIKU_ROLE_ID, status_line: 'Agent saved · default scorecard' };
+        const row = db.hiku.conversations.find((c) => c.id === params.id);
+        if (row) Object.assign(row, { role_id: HIKU_ROLE_ID, status_line: 'Agent saved · default scorecard' });
+        return { status: 201, json: { attachment: { id, filename: db.hiku.uploadName, chars, truncated: false } } };
       },
     ],
     ['POST', '/api/hiku/turns/:id/cancel', ({ params }) => ({ status: 202, json: { cancel_requested: true, turn_id: params.id } })],
