@@ -27,7 +27,8 @@ import { HikuAvatar } from './Avatars';
 import { HikuText } from './HikuText';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
-import { DigestCard, ReportCard } from './cards/FiguresCards';
+import { DigestCard } from './cards/DigestCard';
+import { ReportCard } from './cards/ReportCard';
 import { TestCallCard } from './cards/TestCallCard';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
@@ -156,7 +157,7 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
     case 'report':
       return <ReportCard card={parsed.card} />;
     case 'digest':
-      return <DigestCard card={parsed.card} />;
+      return <DigestCard card={parsed.card} body={message.body} />;
     case 'attachment':
       return <AttachmentNotice card={parsed.card} body={message.body} />;
     case 'unresolved':

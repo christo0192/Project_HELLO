@@ -13,6 +13,8 @@
  * runs only while a turn is queued or running (lib/hiku/queries.ts `useHikuEvents`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// The report print view lives in this chunk (App.tsx loads it from here).
+export { AskHikuReportPrintPage } from './AskHikuReportPrintPage';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { Button, Dialog, ErrorPanel, InlineNotice, OverflowMenu, Skeleton, SlideOver, buttonClass } from '../components/design';
@@ -29,7 +31,8 @@ import { cleanLine } from '../lib/hiku/text';
 import { UPLOAD_MAX_PER_CHAT, precheckUpload, uploadErrorText, uploadableFile } from '../lib/hiku/upload';
 import { cancelUpload, refuseUpload, startUpload, useHikuUpload } from '../lib/hiku/uploads';
 import type { HikuCachedDetail } from '../lib/hiku/cache';
-import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS } from '../lib/hiku/copy';
+import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS, refusalText } from '../lib/hiku/copy';
+import { saveDigestOptIn, useDigestOnOpen, useDigestState } from '../lib/hiku/digest';
 import { clampLabel } from '../lib/hiku/format';
 import {
   activeTurnKey,
@@ -139,6 +142,11 @@ export function AskHikuPage() {
   // neither follows the person into another chat nor is lost when they come back).
   const upload = useHikuUpload(conversationId);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  // The per-chat morning digest (S7, lib/hiku/digest.ts): the switch in the chat's menu, and one request
+  // for today's digest when a chat whose switch is on is opened.
+  const digest = useDigestState(conversationId, detail?.conversation.digest_opt_in);
+  const [digestError, setDigestError] = useState<string | null>(null);
+  const chatActive = detail?.conversation.status === 'active';
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -162,6 +170,21 @@ export function AskHikuPage() {
   const events = useHikuEvents(conversationId, cache, { turnKey, onCardArrived });
   const sender = useHikuSend(conversationId, cache);
   const actions = useHikuAction(conversationId, cache);
+
+  const readChat = useCallback(() => {
+    void cache.client.invalidateQueries({ queryKey: detailKey, exact: true });
+  }, [cache, detailKey]);
+  useDigestOnOpen(conversationId, chatActive && digest.available, digest.optIn, readChat);
+
+  const toggleDigest = async () => {
+    if (!conversationId) return;
+    setDigestError(null);
+    const result = await saveDigestOptIn(conversationId, !digest.optIn);
+    if (result.ok || result.unavailable) return;
+    const apiError = result.error instanceof ApiError ? result.error : null;
+    const words = apiError?.code === 'conversation_archived' ? refusalText('conversation_archived') : null;
+    setDigestError(words ?? HIKU_COPY.digestSaveFailed);
+  };
 
   const block = useMemo(() => {
     const fromHealth = blockFromHealth(health.data);
@@ -405,6 +428,16 @@ export function AskHikuPage() {
                     label={`${HIKU_COPY.moreActions} for ${title || 'this chat'}`}
                     align="end"
                     items={[
+                      ...(chatActive && digest.available
+                        ? [
+                            {
+                              key: 'digest',
+                              label: HIKU_COPY.morningDigest,
+                              checked: digest.optIn,
+                              onSelect: () => void toggleDigest(),
+                            },
+                          ]
+                        : []),
                       {
                         key: 'archive',
                         label: HIKU_COPY.archiveChat,
@@ -419,6 +452,13 @@ export function AskHikuPage() {
                 )}
               </div>
             </header>
+            {digestError && (
+              <div className="border-b border-line px-4 py-2 sm:px-8">
+                <InlineNotice tone="danger" role="alert">
+                  {digestError}
+                </InlineNotice>
+              </div>
+            )}
 
             <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto">
               <div className="mx-auto w-full max-w-[860px] px-4 py-6 sm:px-8">

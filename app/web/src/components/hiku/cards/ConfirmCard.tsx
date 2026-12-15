@@ -14,6 +14,12 @@
  *     success nor a failure: a warning look with an icon and words (never colour alone), the server's
  *     sentence when it sent one, and no button (the server refuses a second attempt until the first
  *     settles). A later settle replaces it. `confirmed` (still running) keeps its in-progress line.
+ *   - `already_done` (S8: the confirm found the thing already done, e.g. another admin put the job live
+ *     between card and click; nothing ran) is neutral, not an error: "Already done." with the server's
+ *     sentence, an icon, and no button. Only the confirm answer says so (the server stores it as failed).
+ *   - The go-live previews are long: up to 13 facts and lines of ~290 characters. The lines come first,
+ *     at body size, so the sentence saying who is called is read before the facts; a fact's value may
+ *     wrap anywhere (ids), and on a phone a fact's label sits above its value.
  *   - A region named by its heading. The heading takes focus when the card arrives (`focusOnMount`) and
  *     again when its state leaves pending; the state line is a status.
  */
@@ -59,6 +65,8 @@ function stateLine(state: ShownState, action: HikuActionInfo | null): string | n
       return HIKU_COPY.cardSuperseded;
     case 'unknown':
       return action?.message?.trim() || HIKU_COPY.cardUnknown;
+    case 'already_done':
+      return action?.message?.trim() ? `${HIKU_COPY.alreadyDone} ${action.message.trim()}` : HIKU_COPY.alreadyDone;
     case 'failed':
       return HIKU_COPY.cardFailed;
     default:
@@ -77,14 +85,24 @@ function UnknownIcon() {
   );
 }
 
+/** A tick in a circle: "already done" (decorative; the words say it). */
+function DoneIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="mt-0.5 h-4 w-4 shrink-0 text-ink-secondary" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="m8.5 12.5 2.5 2.5 4.5-5" />
+    </svg>
+  );
+}
+
 function Facts({ facts }: { facts: HikuFact[] }) {
   if (facts.length === 0) return null;
   return (
     <dl className="divide-y divide-line">
       {facts.map((fact, i) => (
-        <div key={`${fact.label}-${i}`} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-0.5 py-1.5 text-sm">
-          <dt className="text-ink-secondary">{fact.label}</dt>
-          <dd className="ml-auto text-right text-ink">{fact.value}</dd>
+        <div key={`${fact.label}-${i}`} className="grid gap-x-6 gap-y-0.5 py-1.5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+          <dt className="text-label text-ink-secondary">{fact.label}</dt>
+          <dd className="min-w-0 text-sm text-ink [overflow-wrap:anywhere]">{fact.value}</dd>
         </div>
       ))}
     </dl>
@@ -147,6 +165,7 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
   const { title, facts, lines } = card.preview;
   const line = stateLine(state, action);
   const unknown = state === 'unknown';
+  const done = state === 'already_done';
 
   return (
     <section
@@ -169,12 +188,16 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
         {pending && <p className="text-label text-ink-secondary">{HIKU_COPY.needsConfirmation}</p>}
       </header>
 
-      <div className="space-y-2 px-4 py-3 text-sm text-ink">
+      <div className="space-y-3 px-4 py-3">
+        {lines.length > 0 && (
+          <div className="space-y-2 text-sm leading-6 text-ink [overflow-wrap:anywhere]">
+            {lines.map((text, i) => (
+              <p key={i}>{text}</p>
+            ))}
+          </div>
+        )}
         <Facts facts={facts} />
-        {lines.map((text, i) => (
-          <p key={i}>{text}</p>
-        ))}
-        {facts.length === 0 && lines.length === 0 && <p className="text-ink-secondary">{HIKU_COPY.cardNoDetails}</p>}
+        {facts.length === 0 && lines.length === 0 && <p className="text-sm text-ink-secondary">{HIKU_COPY.cardNoDetails}</p>}
       </div>
 
       <footer className="space-y-2 border-t border-line bg-surface-secondary px-4 py-3">
@@ -192,10 +215,11 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
         {/* Mounted while pending too (empty), so the new state is announced when it arrives. */}
         <p
           role="status"
-          className={pending ? 'sr-only' : cx('text-label', unknown ? 'flex items-start gap-2 font-medium text-ink' : 'text-ink-secondary')}
+          className={pending ? 'sr-only' : cx('text-label', unknown || done ? 'flex items-start gap-2 font-medium text-ink' : 'text-ink-secondary')}
           data-hiku-card-line={state}
         >
           {unknown && <UnknownIcon />}
+          {done && <DoneIcon />}
           {pending ? '' : line}
         </p>
         {problem && (

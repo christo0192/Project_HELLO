@@ -12,8 +12,12 @@ import type {
   HikuActionState,
   HikuAgentDraftCard,
   HikuDigestCard,
+  HikuDigestCode,
   HikuFact,
+  HikuReportBlock,
   HikuReportCard,
+  HikuReportKind,
+  HikuReportPrint,
   HikuAttachmentCard,
   HikuTestCallCard,
   HikuUnresolvedCard,
@@ -29,7 +33,17 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const dateText = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
 const optional = <T>(v: unknown, check: (x: unknown) => x is T): boolean => v === undefined || v === null || check(v);
 
-const ACTION_STATES: ReadonlySet<string> = new Set(['pending', 'confirmed', 'declined', 'expired', 'executed', 'failed', 'superseded', 'unknown']);
+const ACTION_STATES: ReadonlySet<string> = new Set([
+  'pending',
+  'confirmed',
+  'declined',
+  'expired',
+  'executed',
+  'failed',
+  'superseded',
+  'unknown',
+  'already_done',
+]);
 
 /** The confirmation card as the page draws it. */
 export interface ConfirmCardData {
@@ -104,25 +118,6 @@ function looksLikeConfirm(raw: Obj): boolean {
   return raw.type === 'confirm' || (raw.type === undefined && 'preview_hash' in raw);
 }
 
-function figures(raw: Obj): Pick<HikuReportCard, 'metrics' | 'proportions'> | null {
-  if (!Array.isArray(raw.metrics)) return null;
-  const metrics: HikuReportCard['metrics'] = [];
-  for (const m of raw.metrics) {
-    if (!isObj(m) || !str(m.key) || !str(m.label) || !str(m.value) || !optional(m.context, str)) return null;
-    metrics.push({ key: m.key, label: cleanLine(m.label), value: cleanLine(m.value), context: str(m.context) ? cleanLine(m.context) : null });
-  }
-  let proportions: HikuReportCard['proportions'];
-  if (raw.proportions !== undefined && raw.proportions !== null) {
-    if (!Array.isArray(raw.proportions)) return null;
-    proportions = [];
-    for (const p of raw.proportions) {
-      if (!isObj(p) || !str(p.key) || !str(p.label) || !finite(p.value) || !finite(p.total) || p.value < 0 || p.total < 0) return null;
-      proportions.push({ key: p.key, label: cleanLine(p.label), value: p.value, total: p.total });
-    }
-  }
-  return { metrics, proportions };
-}
-
 const DRAFT_STATUS = new Set(['draft', 'saved', 'live']);
 const CALL_STATE = new Set(['waiting', 'calling', 'in_call', 'scoring', 'done', 'failed']);
 const VERDICTS = new Set(['select', 'borderline', 'reject']);
@@ -174,18 +169,72 @@ function testCall(raw: Obj): HikuTestCallCard | null {
   };
 }
 
-function report(raw: Obj): HikuReportCard | null {
-  if (!nonEmpty(raw.report_id) || !str(raw.title) || !str(raw.range_label) || !dateText(raw.data_as_of)) return null;
-  const f = figures(raw);
-  if (!f) return null;
-  return { type: 'report', report_id: raw.report_id, title: cleanLine(raw.title), range_label: cleanLine(raw.range_label), data_as_of: raw.data_as_of, ...f };
+/** A report's blocks (card and print view alike), each checked in full; null when any is not what this page draws. */
+function reportBlocks(raw: unknown): HikuReportBlock[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: HikuReportBlock[] = [];
+  for (const b of raw) {
+    if (!isObj(b) || !nonEmpty(b.heading) || !str(b.note) || !str(b.as_of) || !Array.isArray(b.rows)) return null;
+    const rows: HikuReportBlock['rows'] = [];
+    for (const r of b.rows) {
+      if (!isObj(r) || !nonEmpty(r.label) || !(finite(r.value) || str(r.value))) return null;
+      rows.push({ label: cleanLine(r.label), value: str(r.value) ? cleanLine(r.value) : r.value });
+    }
+    out.push({ heading: cleanLine(b.heading), note: cleanLine(b.note), as_of: cleanLine(b.as_of), rows });
+  }
+  return out;
 }
 
+function report(raw: Obj): HikuReportCard | null {
+  if (!nonEmpty(raw.report_id) || !nonEmpty(raw.title) || !str(raw.scope)) return null;
+  const blocks = reportBlocks(raw.blocks);
+  const exports = strings(raw.exports);
+  if (!blocks || !exports) return null;
+  return { type: 'report', report_id: raw.report_id, title: cleanLine(raw.title), scope: cleanLine(raw.scope), blocks, exports };
+}
+
+const REPORT_KINDS: ReadonlySet<string> = new Set(['job_week', 'agent_performance', 'funnel', 'stakeholder_summary']);
+
+/** The print export's `print` object, checked in full; null when this page cannot draw it. Never throws. */
+export function parseReportPrint(raw: unknown): HikuReportPrint | null {
+  try {
+    if (!isObj(raw)) return null;
+    if (!nonEmpty(raw.report_id) || !(str(raw.kind) && REPORT_KINDS.has(raw.kind)) || !nonEmpty(raw.title) || !str(raw.scope)) return null;
+    if (!str(raw.from) || !str(raw.to) || !str(raw.generated_at) || !str(raw.footer)) return null;
+    const blocks = reportBlocks(raw.blocks);
+    const lines = strings(raw.lines);
+    if (!blocks || !lines) return null;
+    return {
+      report_id: raw.report_id,
+      kind: raw.kind as HikuReportKind,
+      title: cleanLine(raw.title),
+      scope: cleanLine(raw.scope),
+      from: raw.from,
+      to: raw.to,
+      generated_at: raw.generated_at,
+      lines,
+      blocks,
+      footer: cleanLine(raw.footer),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The digest's codes, in the server's order (report-messages.ts `HIKU_DIGEST_CODES`). */
+export const DIGEST_CODES: readonly HikuDigestCode[] = ['dialler_halted', 'ashby_operations_failed', 'appointments_overdue', 'hiku_actions_unresolved'];
+
 function digest(raw: Obj): HikuDigestCard | null {
-  if (!str(raw.date_label)) return null;
-  const f = figures(raw);
-  if (!f) return null;
-  return { type: 'digest', date_label: cleanLine(raw.date_label), ...f };
+  if (!Array.isArray(raw.items) || raw.items.length === 0) return null;
+  const items: HikuDigestCard['items'] = [];
+  const seen = new Set<string>();
+  for (const item of raw.items) {
+    if (!isObj(item) || !(str(item.code) && (DIGEST_CODES as readonly string[]).includes(item.code)) || seen.has(item.code)) return null;
+    seen.add(item.code);
+    if (!finite(item.count) || !Number.isInteger(item.count) || item.count < 0) return null;
+    items.push({ code: item.code as HikuDigestCode, count: item.count });
+  }
+  return { type: 'digest', items };
 }
 
 /** A card message's `card`, checked in full; null when this page cannot draw it. Never throws. */

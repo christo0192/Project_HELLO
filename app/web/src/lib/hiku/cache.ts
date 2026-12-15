@@ -10,6 +10,7 @@
 import { parseConfirmCard } from './cards';
 import type {
   HikuActionInfo,
+  HikuActionState,
   HikuConversationDetailResponse,
   HikuConversationSummary,
   HikuEventsResponse,
@@ -80,6 +81,15 @@ function upsertAction(actions: HikuActionInfo[], action: HikuActionInfo): HikuAc
 }
 
 /**
+ * The server stores an `already_done` confirm (S8) as `failed`: the page that got the confirm answer keeps
+ * its "Already done" over the read's `failed` for the same card. Only this page knows; a reload shows
+ * the server's `failed`.
+ */
+function keepsAlreadyDone(before: HikuActionInfo | undefined, state: HikuActionState): boolean {
+  return before?.state === 'already_done' && state === 'failed';
+}
+
+/**
  * The API's chat read in the page's shape, keeping our unsent messages, our client ids (stable keys) and
  * the decisions made here. The read's pending card is authoritative: a held "pending" for another card
  * is dropped.
@@ -99,7 +109,7 @@ export function fromDetailResponse(fresh: HikuConversationDetailResponse, held?:
     const card = m.kind === 'card' ? parseConfirmCard(m.card) : null;
     if (!card?.state || card.state === 'pending' || card.id === pending?.id) continue;
     const before = actions.find((x) => x.id === card.id);
-    if (before?.state === card.state) continue;
+    if (before?.state === card.state || keepsAlreadyDone(before, card.state)) continue;
     actions = upsertAction(actions, { id: card.id, state: card.state, expires_at: card.expires_at });
   }
   const { status, ...turn } = fresh.turn ?? { status: null };
@@ -141,6 +151,7 @@ export function applyEvents(detail: HikuCachedDetail, events: HikuWireEvent[], r
           const state = card.state ?? 'pending';
           if (state === 'pending') pendingCard = true;
           const prev = next.actions.find((x) => x.id === card.id);
+          if (keepsAlreadyDone(prev, state)) break;
           const message = prev?.state === state ? prev.message : null;
           next = { ...next, actions: upsertAction(next.actions, { id: card.id, state, expires_at: card.expires_at, ...(message ? { message } : {}) }) };
         }
