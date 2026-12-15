@@ -3,10 +3,10 @@
  *   POST /api/integrations/ashby/mission-control/scorecards/thin-backfill
  *
  * Admin only. The body is exactly { dryRun, scope, limit? }. The list is the
- * 0201 function (here an injected reader); each listed row runs, one at a time,
+ * 0204 function (here an injected reader); each listed row runs, one at a time,
  * through the live path's scorecard seam (here an injected enqueue). A dry run
  * writes nothing; the switch off answers 409 and lists nothing; more than 200
- * rows answers 409; a read failure (also before 0201 is applied) is a clean
+ * rows answers 409; a read failure (also before 0204 is applied) is a clean
  * 500. Answers and audit rows carry counts only: no id of any kind. A repeat
  * run after a confirm lists nothing, because a link with a card is never
  * listed again.
@@ -44,7 +44,7 @@ function id(kind: number, n: number): string {
   return `7b2b000${kind}-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
 
-/** n made-up rows: the first `paused` on paused mappings (0201 lists those first), then enabled. */
+/** n made-up rows: the first `paused` on paused mappings (0204 lists those first), then enabled. */
 function rows(n: number, paused = 0): ThinBackfillRow[] {
   return Array.from({ length: n }, (_, i) => ({
     applicationLinkId: id(1, i + 1),
@@ -58,7 +58,7 @@ function rows(n: number, paused = 0): ThinBackfillRow[] {
 
 /**
  * The list and the seam over one in-memory world: a link that got an
- * operation (`inserted`) is never listed again, as 0201 excludes any link with
+ * operation (`inserted`) is never listed again, as 0204 excludes any link with
  * a scorecard_write.
  */
 function world(initial: ThinBackfillRow[], seam: (row: ThinBackfillRow, opts: { dryRun?: boolean; allowPausedMapping?: boolean }) => string = (_r, o) => (o.dryRun ? 'would_enqueue' : 'inserted')) {
@@ -180,7 +180,7 @@ describe('refusals before anything runs', () => {
     expect(res.body.results).toEqual({ would_enqueue: 200 });
   });
 
-  it('a read failure (0201 not applied yet) is a clean 500 that never echoes the database', async () => {
+  it('a read failure (0204 not applied yet) is a clean 500 that never echoes the database', async () => {
     vi.stubEnv(SWITCH, 'true');
     const readRows = vi.fn(async () => { throw new Error('PGRST202 Could not find the function screening_v2.ashby_thin_scorecard_backfill_rows'); });
     const enqueueFor = vi.fn();
@@ -244,7 +244,7 @@ describe('the dry run', () => {
 });
 
 describe('the confirm: a canary of one, then the rest, then nothing', () => {
-  it('limit 1 writes the first listed row only (paused first, oldest first, as 0201 orders them)', async () => {
+  it('limit 1 writes the first listed row only (paused first, oldest first, as 0204 orders them)', async () => {
     vi.stubEnv(SWITCH, 'true');
     const all = rows(4, 2);
     const w = world(all);
@@ -321,7 +321,7 @@ describe('thin-scorecard-backfill module', () => {
     in_ai_stage: true, answered_none: false, ...over,
   });
 
-  it('parses the 0201 rows', () => {
+  it('parses the 0204 rows', () => {
     expect(parseThinBackfillRows([raw()])).toEqual([{
       applicationLinkId: id(1, 1), sessionId: id(2, 1), mappingStatus: 'paused', recommendation: 'reject', inAiStage: true, answeredNone: false,
     }]);
@@ -339,7 +339,7 @@ describe('thin-scorecard-backfill module', () => {
     expect(() => parseThinBackfillRows(data)).toThrow(/^ashby_thin_backfill_read_error$/);
   });
 
-  it('reads through the 0201 function with its two arguments, and hides a database error', async () => {
+  it('reads through the 0204 function with its two arguments, and hides a database error', async () => {
     const rpc = vi.fn(async () => ({ data: [raw()], error: null }));
     expect(await readThinBackfillRows({ rpc }, true, 201)).toHaveLength(1);
     expect(rpc).toHaveBeenCalledWith('ashby_thin_scorecard_backfill_rows', { p_include_paused: true, p_limit: 201 });

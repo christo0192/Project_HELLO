@@ -1,5 +1,5 @@
 /**
- * Static pins for migration 0201 (request 2A): the read-only list behind the
+ * Static pins for migration 0204 (request 2A): the read-only list behind the
  * thin-call scorecard backfill. Real Postgres proves the rows it lists and
  * leaves out (app/supabase/tests/ashby_thin_scorecard_backfill_assert.sql via
  * scripts/test-ashby-thin-scorecard-backfill.sh); this file pins its shape so
@@ -12,15 +12,15 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const MIGRATIONS = resolve(ROOT, 'app/supabase/migrations');
-const FILE = '0201_ashby_thin_scorecard_backfill.sql';
+const FILE = '0204_ashby_thin_scorecard_backfill.sql';
 const SQL = readFileSync(resolve(MIGRATIONS, FILE), 'utf8');
 /** The SQL without comments, one space between tokens, lower case. */
 const CODE = SQL.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n').replace(/\s+/g, ' ').toLowerCase();
 const SIGNATURE = 'screening_v2.ashby_thin_scorecard_backfill_rows(boolean, integer)';
 
-describe('0201: one read-only function and nothing else', () => {
-  it('is the only migration numbered 0201', () => {
-    expect(readdirSync(MIGRATIONS).filter((f) => f.startsWith('0201_'))).toEqual([FILE]);
+describe('0204: one read-only function and nothing else', () => {
+  it('is the only migration numbered 0204', () => {
+    expect(readdirSync(MIGRATIONS).filter((f) => f.startsWith('0204_'))).toEqual([FILE]);
   });
 
   it('creates exactly one function, and no table, view, index, trigger, type or policy', () => {

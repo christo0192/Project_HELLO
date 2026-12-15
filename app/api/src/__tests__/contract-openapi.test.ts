@@ -819,7 +819,7 @@ describe('OpenAPI document integrity', () => {
     // M047 (R68 follow-up) adds ONE read: GET /api/candidates/scored (who Christy scored on IST days,
     //   counts and rows from one set; CandidatesScored). 231 + 1 = 232.
     // Request 2A adds ONE admin write: POST /api/integrations/ashby/mission-control/scorecards/thin-backfill
-    //   (the thin-call scorecard backfill over the 0201 list; inline bodies, no new schema). 232 + 1 = 233.
+    //   (the thin-call scorecard backfill over the 0204 list; inline bodies, no new schema). 232 + 1 = 233.
     expect(Object.keys(paths).length).toBe(233);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)

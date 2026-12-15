@@ -1,4 +1,4 @@
--- 0201: the read-only list behind the thin-call scorecard backfill (request 2A), proven on real Postgres.
+-- 0204: the read-only list behind the thin-call scorecard backfill (request 2A), proven on real Postgres.
 --
 -- Executed by scripts/test-ashby-thin-scorecard-backfill.sh inside scripts/supabase-test.sh's local
 -- Supabase stack, against the complete schema (every migration applied; never stubs). ONE transaction,

@@ -1113,18 +1113,18 @@ fi
 log '0198: PASS — TA decision assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
-# 0201: the thin-call scorecard backfill's read-only list (request 2A) —
+# 0204: the thin-call scorecard backfill's read-only list (request 2A) —
 # service_role only, the rule and each of its exclusions, the scope, the
 # order (paused first, then oldest) and the limit, in one rolled-back
 # transaction.
 # =====================================================================
-log '0201: thin-call scorecard backfill assertions...'
+log '0204: thin-call scorecard backfill assertions...'
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-ashby-thin-scorecard-backfill.sh 2>&1 | tee -a "$RESULTS_FILE"
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0201 thin-call scorecard backfill assertions FAILED.'
+  log 'ERROR: 0204 thin-call scorecard backfill assertions FAILED.'
   exit 1
 fi
-log '0201: PASS — thin-call scorecard backfill assertions ran against the complete migration chain in supabase-check.'
+log '0204: PASS — thin-call scorecard backfill assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

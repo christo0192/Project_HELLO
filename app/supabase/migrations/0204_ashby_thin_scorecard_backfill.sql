@@ -1,4 +1,4 @@
--- 0201: the read-only list behind the thin-call scorecard backfill (request 2A).
+-- 0204: the read-only list behind the thin-call scorecard backfill (request 2A).
 --
 -- WHY. Owner decision (2026-12-15, verbatim): "Write a scorecard for thin calls too, clearly marked as
 -- thin ... also push the scorecard in ashby for the previously missed ones". The live path (API,

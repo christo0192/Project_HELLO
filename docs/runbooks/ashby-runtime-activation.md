@@ -1280,7 +1280,7 @@ Candidates book R1 on a job that is live in **either** list (the public booking 
 live enabled mapping of the application's job). Pausing or deleting an AI Screening (Lexy) job stops new
 bookings for it; bookings already made stay.
 
-## 14. Thin-call scorecards (request 2A, migration 0201)
+## 14. Thin-call scorecards (request 2A, migration 0204)
 
 **What changed.** A thin call is a phone screening whose interview evidence was
 graded `insufficient`: the call was cut off on our side, the candidate answered
@@ -1337,7 +1337,7 @@ one at a time.
 
 `POST /api/integrations/ashby/mission-control/scorecards/thin-backfill` (admin). The
 body is exactly `{ "dryRun": <boolean>, "scope": "enabled" | "all", "limit": <1..200> }`
-(`limit` optional). Migration 0201 lists the links whose newest assessment is a thin
+(`limit` optional). Migration 0204 lists the links whose newest assessment is a thin
 call with a verdict and that never had a card, leaving out terminal, erased,
 public-booking, appeal-blocked and restricted candidates and archived, non-screening
 or unverified-form mappings. `scope: "all"` also lists paused mappings; the owner's
@@ -1348,12 +1348,12 @@ live path's scorecard seam under the admin's id. The answer is counts only:
 `answeredNone`) and `results` (rows by status). A dry run answers `would_enqueue`
 per row and writes nothing. Errors: `409 thin_scorecards_off` (switch off, nothing
 listed), `409 too_many` (more than 200 rows), `500 mission_control_read_error`
-(the list could not be read, also before 0201 is applied).
+(the list could not be read, also before 0204 is applied).
 
 Order (do not skip a step; the cards cannot be retracted):
 
-1. Deploy: the PR merges, 0201 applies 15-60 min after main's Quality run, then the
-   API deploys. Until 0201 is applied the route answers `500`.
+1. Deploy: the PR merges, 0204 applies 15-60 min after main's Quality run, then the
+   API deploys. Until 0204 is applied the route answers `500`.
 2. Right before the dry run, count the same population without the function
    (read-only, counts only) and note the rows by mapping status and verdict. Thin
    calls keep arriving (2-5 a day) until the live path is deployed, and after it
@@ -1399,5 +1399,5 @@ Order (do not skip a step; the cards cannot be retracted):
 7. Rerun step 2: it now lists 0 rows (every link has a `scorecard_write`). A repeat
    of step 6 lists nothing and enqueues nothing.
 
-Rollback: the kill switch above. 0201 is forward-only and harmless (one read-only,
+Rollback: the kill switch above. 0204 is forward-only and harmless (one read-only,
 service-role-only function).

@@ -8897,7 +8897,7 @@ paths:
       tags: [ashby]
       operationId: backfillAshbyThinScorecards
       summary: Preview, or write, the Ashby scorecards of past thin calls (request 2A)
-      description: Admin-only. Lists, through the read-only function ashby_thin_scorecard_backfill_rows (migration 0201), the Ashby application links whose newest assessment is a thin call (interview evidence graded insufficient) with a verdict and that never had a scorecard_write operation, leaving out terminal, erased, public-booking, appeal-blocked and restricted links and archived, non-screening or unverified-form mappings. `scope` enabled lists enabled mappings only; `scope` all also lists paused ones. Rows come paused first, then oldest first; `limit` (1 to 200) takes the first rows of that order, so a canary of one is the oldest paused row. Each taken row runs, one at a time, through the live path's scorecard seam (enqueueScorecardWrite), under the admin's id, so the card is built, marked as a thin call in its first Summary line and refused exactly as a live one. `dryRun` true runs every check and enqueues nothing (results `would_enqueue`); false enqueues (results `inserted`, or the seam's refusal code), and the operation worker writes the cards to Ashby. Repeat-safe - a link with any card is never listed again. One audit row before the run (fail-closed, counts only) and, for a real run, one after it with the results. No stage move. Counts only - no link, session, application or candidate id, and no name.
+      description: Admin-only. Lists, through the read-only function ashby_thin_scorecard_backfill_rows (migration 0204), the Ashby application links whose newest assessment is a thin call (interview evidence graded insufficient) with a verdict and that never had a scorecard_write operation, leaving out terminal, erased, public-booking, appeal-blocked and restricted links and archived, non-screening or unverified-form mappings. `scope` enabled lists enabled mappings only; `scope` all also lists paused ones. Rows come paused first, then oldest first; `limit` (1 to 200) takes the first rows of that order, so a canary of one is the oldest paused row. Each taken row runs, one at a time, through the live path's scorecard seam (enqueueScorecardWrite), under the admin's id, so the card is built, marked as a thin call in its first Summary line and refused exactly as a live one. `dryRun` true runs every check and enqueues nothing (results `would_enqueue`); false enqueues (results `inserted`, or the seam's refusal code), and the operation worker writes the cards to Ashby. Repeat-safe - a link with any card is never listed again. One audit row before the run (fail-closed, counts only) and, for a real run, one after it with the results. No stage move. Counts only - no link, session, application or candidate id, and no name.
       security:
         - bearerAuth: []
       requestBody:
@@ -9031,7 +9031,7 @@ paths:
                   max:
                     type: integer
         '500':
-          description: The list could not be read (also before 0201 is applied), or the audit row could not be written; nothing was enqueued. Sanitized.
+          description: The list could not be read (also before 0204 is applied), or the audit row could not be written; nothing was enqueued. Sanitized.
           content:
             application/json:
               schema:

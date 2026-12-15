@@ -54,7 +54,7 @@
  *                                    (idempotent, audited, no Ashby call)
  *   POST /scorecards/thin-backfill — admin (request 2A): { dryRun, scope,
  *                                    limit? } lists the thin calls that never
- *                                    got a card (0201) and runs each through
+ *                                    got a card (0204) and runs each through
  *                                    the live scorecard seam; counts only
  *
  * Every mutation is race-safe + audited inside its RPC (0031), the M031
@@ -383,7 +383,7 @@ export interface AshbyMissionControlDeps {
   progress?: ProgressStore;
   /**
    * Request 2A: the thin-call scorecard backfill's two seams (tests).
-   * Production reads the 0201 list with the service role, and enqueues
+   * Production reads the 0204 list with the service role, and enqueues
    * through `createWorkflowStores(supabase, adminId).enqueueScorecardWrite`,
    * the live path's seam, under the admin's id.
    */
@@ -523,7 +523,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       runtimeActive: isAshbyRuntimeActive(loadAshbyConfig(source), loadAshbyRuntimeConfig(source)),
     };
   };
-  // Request 2A: the thin-call backfill's list (0201) and the live scorecard
+  // Request 2A: the thin-call backfill's list (0204) and the live scorecard
   // seam, built under the admin's id so each enqueue's audit row names them.
   const thinBackfill = deps.thinBackfill ?? {
     readRows: (includePaused: boolean, limit: number) => readThinBackfillRows(supabase as never, includePaused, limit),
@@ -1397,13 +1397,13 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
 
   // ── Thin-call scorecard backfill (admin, request 2A) ──────────────────────
   // Owner decision (2026-12-15): "push the scorecard in ashby for the
-  // previously missed ones". 0201 lists the links whose newest assessment is a
+  // previously missed ones". 0204 lists the links whose newest assessment is a
   // thin call with a verdict and that never had a card; each one runs, one at
   // a time, through `enqueueScorecardWrite`, the live path's seam: the same
   // build, the same thin line, the same refusals and the same marker. Body,
   // exactly: `{ dryRun: boolean, scope: 'enabled' | 'all', limit?: 1..200 }`.
   // `scope: 'all'` also takes paused (never archived) screening mappings;
-  // `limit` takes the first rows in 0201's order (paused first, oldest first),
+  // `limit` takes the first rows in 0204's order (paused first, oldest first),
   // which is how the runbook's canary of one is written. A dry run runs every
   // check and enqueues nothing (`would_enqueue`). Repeat-safe: a link with
   // any card is never listed again. Answers and audit rows carry counts only.
@@ -1420,7 +1420,7 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       // One more than may run, so "too many" is visible.
       rows = await thinBackfill.readRows(body.scope === 'all', THIN_BACKFILL_MAX_ROWS + 1);
     } catch {
-      // Never echo why (before 0201 is applied PostgREST names the function).
+      // Never echo why (before 0204 is applied PostgREST names the function).
       res.status(500).json({ ok: false, error: 'mission_control_read_error' }); return;
     }
     if (rows.length > THIN_BACKFILL_MAX_ROWS) {

@@ -4,7 +4,7 @@
  * Owner decision (2026-12-15): "also push the scorecard in ashby for the previously missed ones" and
  * "Write all 35" (those that answered 0 questions but carry a verdict included). No stage move.
  *
- * Migration 0201 LISTS the links (`ashby_thin_scorecard_backfill_rows`: newest assessment thin with
+ * Migration 0204 LISTS the links (`ashby_thin_scorecard_backfill_rows`: newest assessment thin with
  * a verdict, never a card, none of the exclusions). This module counts them and runs each one, one at
  * a time, through the SAME store seam the live path uses (`enqueueScorecardWrite`), so a backfilled
  * card is built, marked as thin and refused exactly as a live one: one code path, one marker.
@@ -20,7 +20,7 @@ export const THIN_BACKFILL_MAX_ROWS = 200;
 const VERDICTS = ['advance', 'hold', 'reject'] as const;
 type Verdict = (typeof VERDICTS)[number];
 
-/** One listed link, as 0201 returns it. The ids never leave the server. */
+/** One listed link, as 0204 returns it. The ids never leave the server. */
 export interface ThinBackfillRow {
   readonly applicationLinkId: string;
   readonly sessionId: string;
@@ -77,8 +77,8 @@ export interface ThinBackfillRpcClient {
 }
 
 /**
- * Read the list (0201). `includePaused` is the route's `scope: 'all'`. Any database error throws a
- * fixed code: the route answers a clean 500 and never echoes it (before 0201 is applied PostgREST
+ * Read the list (0204). `includePaused` is the route's `scope: 'all'`. Any database error throws a
+ * fixed code: the route answers a clean 500 and never echoes it (before 0204 is applied PostgREST
  * answers PGRST202, which must not reach the admin).
  */
 export async function readThinBackfillRows(
