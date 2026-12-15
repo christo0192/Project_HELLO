@@ -43,7 +43,7 @@ function world(cands: Cand[], assessments: LatestAssessmentRow[], r1: string[] =
       if (fail.candidates) return null;
       return cands
         .filter((c) => ids.includes(c.id) && (scope.kind === 'all' || c.owner_id === scope.ownerId) && (!roleId || c.role_id === roleId))
-        .map(({ owner_id: _o, job: _j, ...c }) => ({ ...c, email: `${c.name.toLowerCase()}${String.fromCharCode(64)}example.test`, status: 'screened', created_at: '2026-12-01T00:00:00.000Z' }));
+        .map(({ job: _j, ...c }) => ({ ...c, email: `${c.name.toLowerCase()}${String.fromCharCode(64)}example.test`, status: 'screened', created_at: '2026-12-01T00:00:00.000Z' }));
     },
     async jobsOf(ids) {
       calls.push('jobs');

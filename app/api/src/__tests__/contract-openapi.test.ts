@@ -816,7 +816,9 @@ describe('OpenAPI document integrity', () => {
     // M045 S10 (dark, 404 unless CANDIDATE_LIST_MODE=server) adds SIX reads: GET /api/candidates/page,
     //   /facets, /review-next and /pick, GET /api/dashboard/summary and GET
     //   /api/interview-rounds/review-next (inline bodies, no new schema). 225 + 6 = 231.
-    expect(Object.keys(paths).length).toBe(231);
+    // M047 (R68 follow-up) adds ONE read: GET /api/candidates/scored (who Christy scored on IST days,
+    //   counts and rows from one set; CandidatesScored). 231 + 1 = 232.
+    expect(Object.keys(paths).length).toBe(232);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -966,7 +968,9 @@ describe('OpenAPI document integrity', () => {
     // M045 S10b (0194): + CandidateListRubricGroup, the Rubric group of /api/candidates/facets
     //   (role_id, rated_total, earlier_version, metrics), and CandidateListRubricGroupSkipped, its
     //   rubric_group=0 form (role_id, skipped), both additionalProperties:false. 305 + 2 = 307.
-    expect(Object.keys(schemas).length).toBe(307);
+    // M047: GET /api/candidates/scored adds THREE: CandidatesScored, CandidatesScoredCounts and
+    //   CandidatesScoredRow, all additionalProperties:false. 307 + 3 = 310.
+    expect(Object.keys(schemas).length).toBe(310);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

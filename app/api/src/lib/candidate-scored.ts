@@ -92,7 +92,7 @@ export function istWindow(from: string, to: string): { start: string; end: strin
 export type ScoredScope = { kind: 'all' } | { kind: 'owner'; ownerId: string };
 
 /** The candidate columns the answer is built from. */
-export const SCORED_CANDIDATE_COLUMNS = 'id,name,email,phone_e164,status,role_id,created_at,decision_use_blocked_at';
+export const SCORED_CANDIDATE_COLUMNS = 'id,name,email,phone_e164,status,role_id,created_at,decision_use_blocked_at,owner_id';
 
 export interface ScoredReads {
   /** Read 1: the candidate id of every assessment created in [start, end). Null on any failure. */
@@ -192,7 +192,8 @@ export async function readScoredCandidates(
     const assessment = id ? latest.get(id) : undefined;
     if (!id || !assessment || !scoredSet.has(id)) continue;
     // Belt and braces: the read applied scope and agent; a row that says otherwise is left out.
-    if (scope.kind === 'owner' && raw.owner_id !== undefined && raw.owner_id !== scope.ownerId) continue;
+    // owner_id is read for this check only (review N4) and never answered.
+    if (scope.kind === 'owner' && raw.owner_id !== scope.ownerId) continue;
     if (query.roleId && raw.role_id !== query.roleId) continue;
     if (jobs && jobs.get(id) !== query.jobId) continue;
     const withheld = raw.decision_use_blocked_at !== null;
