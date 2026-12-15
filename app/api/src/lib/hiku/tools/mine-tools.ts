@@ -35,6 +35,8 @@ export interface HikuMineToolDeps {
   clock: () => number;
   /** This user's confirmed Hiku actions with no outcome yet. */
   unresolvedActions: (ctx: HikuToolContext) => Promise<number>;
+  /** Admins: Christy callbacks overdue (count and up to five names). */
+  overdueCallbacks: (ctx: HikuToolContext) => Promise<{ count: number; names: string[] }>;
   /** Live phone agents without a scorecard or questions (slim; the interviewer's own). */
   agentGaps: (ctx: HikuToolContext) => Promise<{ count: number; titles: string[] }>;
   /** The areas the chat's own agent has off this turn (review N1), or none. */
@@ -148,6 +150,7 @@ export function createMineTools(deps: HikuMineToolDeps): HikuToolDefinition[] {
           call: (route, body, query) => deps.routes.call(route.method, route.template, {}, body, ctx, query),
           unresolvedActions: () => deps.unresolvedActions(ctx),
           agentGaps: () => deps.agentGaps(ctx),
+          overdueCallbacks: () => deps.overdueCallbacks(ctx),
           areasOff: deps.areasOff(ctx),
         });
         return { status: 'ok', httpStatus: 200, raw: result };

@@ -83,6 +83,7 @@ export function createHikuMinePart(opts: {
       return {
         unresolvedActions: (ctx: HikuToolContext) => opts.store.countUnresolvedActions(ctx.userId),
         agentGaps: (ctx: HikuToolContext) => gapsFor(ctx.userId, ctx.role === 'admin' ? 'admin' : 'interviewer'),
+        overdueCallbacks: () => store.overdueCallbacks(new Date(opts.clock()).toISOString()),
         areasOff: (ctx: HikuToolContext) => areasByTurn.get(ctx.turnId),
         latestUserText: (ctx: HikuToolContext) => latestUserText(ctx.conversationId),
         postCard,
@@ -154,6 +155,7 @@ export function createHikuMinePart(opts: {
           call: (route, body, query) => opts.routes.call(route.method, route.template, {}, body, { turnId: sessionId, userId, callId: randomUUID() }, query),
           unresolvedActions: () => opts.store.countUnresolvedActions(userId),
           agentGaps: () => gapsFor(userId, role),
+          overdueCallbacks: () => store.overdueCallbacks(new Date(opts.clock()).toISOString()),
         });
         cache.set(key, { at: now, attention });
         if (cache.size > 1_000) cache.delete(cache.keys().next().value as string);

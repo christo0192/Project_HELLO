@@ -403,7 +403,7 @@ function unusedDeps(extraTools: readonly HikuToolDefinition[]): HikuToolSetDeps 
     status: never,
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
-    mine: { unresolvedActions: never, agentGaps: never, areasOff: () => undefined, latestUserText: never, postCard: never },
+    mine: { unresolvedActions: never, agentGaps: never, overdueCallbacks: never, areasOff: () => undefined, latestUserText: never, postCard: never },
     extraTools,
   };
 }
@@ -463,6 +463,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     mine: {
       unresolvedActions: (toolCtx) => store.countUnresolvedActions(toolCtx.userId),
       agentGaps: async () => ({ count: 0, titles: [] }),
+      overdueCallbacks: async () => ({ count: 0, names: [] }),
       areasOff: () => undefined,
       latestUserText: async (toolCtx) => {
         const recent = await store.listRecentMessages(toolCtx.conversationId, 12);

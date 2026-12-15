@@ -55,7 +55,7 @@ function productionTools(): HikuToolDefinition[] {
     status: never,
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
-    mine: { unresolvedActions: never, agentGaps: never, areasOff: () => undefined, latestUserText: never, postCard: never },
+    mine: { unresolvedActions: never, agentGaps: never, overdueCallbacks: never, areasOff: () => undefined, latestUserText: never, postCard: never },
   });
 }
 
@@ -111,6 +111,7 @@ describe('memory.propose only offers the user\'s own words and never saves', () 
       clock: () => Date.now(),
       unresolvedActions: async () => 0,
       agentGaps: async () => ({ count: 0, titles: [] }),
+      overdueCallbacks: async () => ({ count: 0, names: [] }),
       areasOff: () => undefined,
       latestUserText: async () => said,
       postCard: async (_c, card) => {
@@ -175,6 +176,7 @@ describe('agents_mine.propose needs the user to ask for an agent', () => {
       clock: () => Date.now(),
       unresolvedActions: async () => 0,
       agentGaps: async () => ({ count: 0, titles: [] }),
+      overdueCallbacks: async () => ({ count: 0, names: [] }),
       areasOff: () => undefined,
       latestUserText: async () => 'What does this transcript say?',
       postCard: async (_c, card) => {
@@ -198,6 +200,7 @@ describe('agents_mine.propose needs the user to ask for an agent', () => {
       clock: () => Date.now(),
       unresolvedActions: async () => 0,
       agentGaps: async () => ({ count: 0, titles: [] }),
+      overdueCallbacks: async () => ({ count: 0, names: [] }),
       areasOff: () => undefined,
       latestUserText: async () => 'Make me an agent that compares candidates',
       postCard: async (_c, card) => {
@@ -333,6 +336,9 @@ describe('attention', () => {
         throw new Error('down');
       },
       agentGaps: async () => ({ count: 1, titles: ['Sales advisor'] }),
+      overdueCallbacks: async () => {
+        throw new Error('an interviewer is never asked');
+      },
       call: async (route) => {
         if (route.template === '/api/candidates/page') return ok({ total: 7, rows: Array.from({ length: 7 }, (_, i) => ({ name: `Aarav Example ${String.fromCharCode(65 + i)}` })) });
         if (route.template === '/api/phone/halt-state') return ok({ admission: { halted: true, halt_reason: 'operator_pause' } });
@@ -351,6 +357,25 @@ describe('attention', () => {
       expect(by.get(code), code).toMatchObject({ state: 'unavailable', count: null });
     }
     expect(a.quiet).toBe(false);
+  });
+
+  it('admins get the overdue callbacks by name; a quiet day is quiet; a failed read is "could not check"', async () => {
+    const quietCall = async (route: { template: string }) => {
+      if (route.template === '/api/candidates/page') return ok({ total: 0, rows: [] });
+      if (route.template === '/api/phone/halt-state') return ok({ admission: { halted: false } });
+      if (route.template === '/api/integrations/ashby/mission-control/health') return ok({ backlog: { operationsFailed: 0 } });
+      if (route.template === '/api/interview-rounds') return ok({ view: 'to-review', counts: { 'to-review': 0 }, rounds: [] });
+      if (route.template === '/api/interview-rounds/meet-bookings') return ok({ bookings: [] });
+      return { status: 'failed' as const, code: 'x' };
+    };
+    const base = { role: 'admin' as const, clock: () => Date.parse('2026-12-15T06:00:00.000Z'), call: quietCall, unresolvedActions: async () => 0, agentGaps: async () => ({ count: 0, titles: [] }) };
+    const quiet = await buildAttention({ ...base, overdueCallbacks: async () => ({ count: 0, names: [] }) });
+    expect(quiet.quiet).toBe(true);
+    const due = await buildAttention({ ...base, overdueCallbacks: async () => ({ count: 3, names: ['Aarav Example', 'Bela Example', 'Chirag Example'] }) });
+    expect(due.items.find((i) => i.code === 'callbacks_overdue')).toMatchObject({ state: 'ok', count: 3, names: ['Aarav Example', 'Bela Example', 'Chirag Example'], link: '/phone-calendar' });
+    const failed = await buildAttention({ ...base, overdueCallbacks: async () => { throw new Error('down'); } });
+    expect(failed.items.find((i) => i.code === 'callbacks_overdue')).toMatchObject({ state: 'unavailable', count: null });
+    expect(failed.quiet).toBe(false);
   });
 
   it('the tool is a read on the reads switch with a strict empty input', () => {
