@@ -36,6 +36,7 @@ import { normalizeModelText } from '../text.js';
 import type { HikuGroundingView } from '../guards/grounding.js';
 import { HIKU_CLAIM_KINDS, type HikuClaimKind } from '../guards/claims.js';
 import { isVerifySpec, runVerify, storedVerification, type HikuVerification, type HikuVerifySpec } from '../verify.js';
+import { HikuStoreError } from '../store.js';
 
 export type HikuToolClass = 'read' | 'draft' | 'live';
 export type HikuStaffRole = 'admin' | 'interviewer' | 'viewer';
@@ -118,6 +119,19 @@ export interface HikuShapedResult {
   summary?: Record<string, unknown>;
 }
 
+/**
+ * A preview that refuses (S8): a stable code, the fixed sentence the user is told (posted as a notice
+ * when the card is proposed, and as the closing notice when the refusal happens at confirm time, S8
+ * review S6), and `done` when what was asked for is already the case ("already live": not a failure
+ * of intent).
+ */
+export interface HikuPreviewRefusal {
+  status: 'failed';
+  code: string;
+  notice?: string;
+  done?: boolean;
+}
+
 export interface HikuLivePreview {
   /** What the confirmation card shows; hashed into `preview_hash`. */
   preview: Record<string, unknown>;
@@ -155,7 +169,7 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    * must also be a top-level key of `preview` with the same value: at confirm time the material facts
    * are compared against the STORED preview (R36; there is no material column).
    */
-  preview: (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | { status: 'failed'; code: string }>;
+  preview: (args: A, ctx: HikuToolContext) => Promise<HikuLivePreview | HikuPreviewRefusal>;
   materialFields: readonly string[];
   /** The card's fixed action label ("Go live"); never a function of args (F6). */
   confirmLabel: string;
@@ -165,8 +179,47 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    * catches pronoun-subject and subjectless forms of them.
    */
   claimKinds: readonly HikuClaimKind[];
+  /**
+   * S10: the kinds watched (stateful patterns, the data rule) while this tool's card is not a verified
+   * execution, when wider than what a verified execution unlocks (a job pause card also watches the
+   * ambiguous "Paused."). Must include every claim kind. Defaults to `claimKinds`.
+   */
+  watchKinds?: readonly HikuClaimKind[];
+  /**
+   * S10: false when an unresolved attempt of this tool never blocks a new one (halting calling is
+   * idempotent and the safe direction). Defaults to blocking (R45).
+   */
+  unresolvedBlocks?: false;
+  /**
+   * S10 review (R63): sentences of the tool's own for the ways a click can end without a verified
+   * execution, used instead of the generic ones (fixed, one line, at most 300 characters): an unknown
+   * outcome, a definite failure or a confirm-time refusal, a card clicked after it expired, and a
+   * refusal before any card (role, switch, invalid arguments).
+   */
+  unknownNotice?: string;
+  failedNotice?: string;
+  expiredNotice?: string;
+  refusedNotice?: string;
+  /** S10 review S1: this tool's own card life in seconds (shorter than the default only). */
+  pendingTtlSeconds?: number;
+  /**
+   * S10 review S5: the confirm-time decision audit may fail open (logged) for this tool, because the
+   * wrapped route audits the action in its own transaction. `dialler.pause_all` only.
+   */
+  auditFailOpen?: true;
   /** Where a person checks the outcome ("Live Jobs"), for the unresolved notice (S4 review S4). */
   checkWhere?: string;
+  /**
+   * The fixed sentence when the preview itself times out or throws (S8 review S7): a definite "nothing
+   * was sent", never "something may have been saved".
+   */
+  previewFailedNotice?: string;
+  /**
+   * Narrows the "an earlier attempt is still unresolved" block (R45) to attempts on the same target
+   * (S8 review S9: pausing one mapping is never blocked by another mapping's unresolved pause). Absent:
+   * any unresolved attempt of the tool blocks.
+   */
+  unresolvedScope?: (args: A) => string | null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -189,6 +242,30 @@ function isStrictObject(schema: unknown): boolean {
 
 function fixedLabel(text: unknown): boolean {
   return typeof text === 'string' && text.trim() !== '' && text.length <= LABEL_MAX_CHARS && !text.includes('@') && !hasBadText(text);
+}
+
+/** The one tool that may skip the unresolved block and fail its decision audit open (R63). */
+export const HIKU_FAIL_OPEN_TOOL = 'dialler.pause_all';
+
+/** A fixed sentence from tool code: one line, no at sign, at most 300 characters. */
+export function fixedSentence(text: unknown): text is string {
+  return typeof text === 'string' && text.trim() !== '' && text.length <= 300 && !text.includes('@') && !/[\n\r{}]/.test(text) && !hasBadText(text);
+}
+
+/**
+ * R45 as narrowed by a tool's `unresolvedScope` (S8 review S9): does an unresolved attempt with `a`
+ * block a new one with `b`? Yes unless both scopes are known and differ.
+ */
+export function sameAttemptScope(def: HikuToolDefinition | undefined, a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  if (def && def.class === 'live' && def.unresolvedBlocks === false) return false;
+  if (!def || def.class !== 'live' || !def.unresolvedScope) return true;
+  try {
+    const x = def.unresolvedScope(a);
+    const y = def.unresolvedScope(b);
+    return x === null || y === null || x === y;
+  } catch {
+    return true;
+  }
 }
 
 /** A display label: model-free text through the prose sanitiser, one line, at most 80 characters. */
@@ -223,6 +300,23 @@ export class HikuToolRegistry {
           throw new Error(`hiku_tool_live_without_claim_kinds:${def.name}`);
         }
         if (def.checkWhere !== undefined && !fixedLabel(def.checkWhere)) throw new Error(`hiku_tool_check_where_invalid:${def.name}`);
+        if (def.previewFailedNotice !== undefined && !fixedSentence(def.previewFailedNotice)) throw new Error(`hiku_tool_preview_notice_invalid:${def.name}`);
+        if (def.unresolvedScope !== undefined && typeof def.unresolvedScope !== 'function') throw new Error(`hiku_tool_unresolved_scope_invalid:${def.name}`);
+        for (const key of ['unknownNotice', 'failedNotice', 'expiredNotice', 'refusedNotice'] as const) {
+          if (def[key] !== undefined && !fixedSentence(def[key])) throw new Error(`hiku_tool_notice_invalid:${def.name}:${key}`);
+        }
+        if (def.pendingTtlSeconds !== undefined && (!Number.isInteger(def.pendingTtlSeconds) || def.pendingTtlSeconds < 60 || def.pendingTtlSeconds > 600)) {
+          throw new Error(`hiku_tool_pending_ttl_invalid:${def.name}`);
+        }
+        // S10 review S7 / S5 (R63): only the halt of all calling may skip the unresolved block or fail
+        // its decision audit open; anything else doing so is a registration error.
+        if (def.unresolvedBlocks === false && def.name !== HIKU_FAIL_OPEN_TOOL) throw new Error(`hiku_tool_unresolved_blocks_not_allowed:${def.name}`);
+        if (def.auditFailOpen !== undefined && (def.auditFailOpen !== true || def.name !== HIKU_FAIL_OPEN_TOOL)) throw new Error(`hiku_tool_audit_fail_open_not_allowed:${def.name}`);
+        if (def.watchKinds !== undefined && (!Array.isArray(def.watchKinds)
+          || !def.watchKinds.every((k) => (HIKU_CLAIM_KINDS as readonly string[]).includes(k))
+          || !def.claimKinds.every((k) => def.watchKinds!.includes(k)))) {
+          throw new Error(`hiku_tool_watch_kinds_invalid:${def.name}`);
+        }
       }
       if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
@@ -473,6 +567,20 @@ function outcomeFromStored(row: HikuToolCallRow): HikuToolOutcome {
 
 const TIMED_OUT = Symbol('timed_out');
 
+/**
+ * R45 / R65 for draft and live writes: once a write may have been done, a STORE failure while recording
+ * it must not turn the outcome into an error (the engine would then say "Nothing was changed"). Only a
+ * store error is absorbed (the call row is left for the sweeper to close as unknown); anything else,
+ * a lost lease above all (R29), is thrown as before.
+ */
+async function recordAfterWrite(work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
+  } catch (err) {
+    if (!(err instanceof HikuStoreError)) throw err;
+  }
+}
+
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => resolve(TIMED_OUT), Math.max(0, ms));
@@ -545,7 +653,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     return stored;
   }
   const callId = recorded.row.id;
-  if (!checked.ok) return { kind: 'refused', callId, code: checked.code, tool: toolName, label };
+  if (!checked.ok) {
+    // S10 review M3: a live tool's own sentence for a refusal before any card (role, switch, arguments).
+    if (def && def.class === 'live' && fixedSentence(def.refusedNotice) && ['role_not_allowed', 'switched_off', 'invalid_args'].includes(checked.code)) {
+      try {
+        await ctx.notice?.(def.refusedNotice);
+      } catch {
+        // a lost lease: the turn's guard stops it
+      }
+    }
+    return { kind: 'refused', callId, code: checked.code, tool: toolName, label };
+  }
 
   const okDef = checked.def;
   const okLabel = label as string;
@@ -559,19 +677,27 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
   const toolCtx: HikuToolContext = { ...ctx, callId };
   const timeoutMs = input.timeoutMs ?? 20_000;
   const timedOutAsUnknown = async (): Promise<HikuToolOutcome> => {
-    await recorder.finishToolCall({ id: callId, state: 'unknown_outcome', resultSummary: { status: 'unknown_outcome', code: 'handler_timeout' } });
+    await recordAfterWrite(() => recorder.finishToolCall({ id: callId, state: 'unknown_outcome', resultSummary: { status: 'unknown_outcome', code: 'handler_timeout' } }));
     return { kind: 'unknown_outcome', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'handler_timeout' };
   };
 
   if (okDef.class === 'live') {
-    let preview: HikuLivePreview | { status: 'failed'; code: string } | typeof TIMED_OUT;
+    let preview: HikuLivePreview | HikuPreviewRefusal | typeof TIMED_OUT;
     try {
       preview = await withTimeout(okDef.preview(checked.args, toolCtx), timeoutMs);
     } catch {
-      preview = { status: 'failed', code: 'preview_error' };
+      preview = { status: 'failed', code: 'check_unavailable', notice: okDef.previewFailedNotice };
     }
-    if (preview === TIMED_OUT) return timedOutAsUnknown();
+    // S8 review S7: a preview only reads, so its timeout is a definite failure (nothing was sent).
+    if (preview === TIMED_OUT) preview = { status: 'failed', code: 'preview_timeout', notice: okDef.previewFailedNotice };
     if ('status' in preview) {
+      if (fixedSentence(preview.notice)) {
+        try {
+          await toolCtx.notice?.(preview.notice);
+        } catch {
+          // a lost lease: the finish below is refused by the turn's guarded recorder
+        }
+      }
       await recorder.finishToolCall({ id: callId, state: 'failed', resultSummary: { status: 'failed', code: preview.code } });
       return { kind: 'failed', callId, tool: okDef.name, cls: 'live', label: okLabel, code: preview.code, httpStatus: null };
     }
@@ -631,13 +757,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
   if (result.status === 'unknown' && okDef.class !== 'read') {
     // R53: the request may have done its work: unknown, never failed (the engine marks "maybe changed").
     const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'unknown_outcome';
-    await recorder.finishToolCall({ id: callId, state: 'unknown_outcome', httpStatus, resultSummary: { status: 'unknown_outcome', code } });
+    await recordAfterWrite(() => recorder.finishToolCall({ id: callId, state: 'unknown_outcome', httpStatus, resultSummary: { status: 'unknown_outcome', code } }));
     return { kind: 'unknown_outcome', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code };
   }
   if (result.status === 'failed' || result.status === 'unknown') {
     const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
     const detail = result.status === 'failed' ? sanitizeDetail(result.detail) : undefined;
-    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code, ...(detail ?? {}) } });
+    // A draft whose handler threw may have written (the engine says "may have been saved"): its record
+    // failing must not hide that. A read's failure is recorded as before.
+    const finishFailed = () => recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code, ...(detail ?? {}) } });
+    if (okDef.class === 'read') await finishFailed();
+    else await recordAfterWrite(finishFailed);
     return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code, httpStatus, ...(detail ? { detail } : {}) };
   }
   let shaped: HikuShapedResult;
@@ -648,13 +778,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code: 'shaper_error' } });
     return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'shaper_error', httpStatus };
   }
-  await recorder.finishToolCall({ id: callId, state: 'ok', httpStatus, resultSummary: storedSummary(shaped.summary ?? shaped.data) });
+  const finishOk = () => recorder.finishToolCall({ id: callId, state: 'ok', httpStatus, resultSummary: storedSummary(shaped.summary ?? shaped.data) });
+  // A write that succeeded is reported as such even when its record cannot be written (R45).
+  if (okDef.class === 'read') await finishOk();
+  else await recordAfterWrite(finishOk);
   // Design 2.8: after every successful draft the engine (not the model) reads back. The stop check
   // runs again first: a lost lease throws (nothing more is written), a stop skips the read-back.
   let verification: HikuVerification | null = null;
   if (okDef.class === 'draft' && okDef.verify && input.beforeRun?.() !== 'stop') {
     verification = await runVerify(okDef.verify, { args: checked.args, raw: result.raw, ctx: toolCtx, mode: 'after_execute' }, timeoutMs);
-    await recorder.setToolCallVerification(callId, storedVerification(verification));
+    const v = verification;
+    await recordAfterWrite(() => recorder.setToolCallVerification(callId, storedVerification(v)));
   }
   return { kind: 'ok', callId, tool: okDef.name, cls: okDef.class, label: okLabel, result: shaped, httpStatus, verification };
 }

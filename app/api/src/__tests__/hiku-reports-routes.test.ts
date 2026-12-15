@@ -186,9 +186,9 @@ describe('a scripted chat builds a report', () => {
     expect(cards).toHaveLength(1);
     expect(cards[0].card).toMatchObject({ type: 'report', report_id: stored.id, title: `Screening funnel, ${week.from} to ${week.to}`, exports: ['csv', 'print'] });
     expect(cards[0].body).toBe(`Screening funnel, ${week.from} to ${week.to}`);
-    expect(cards[0].card).toMatchObject({ scope: `One agent: ${AGENT_ID}` });
+    expect(cards[0].card).toMatchObject({ scope: 'One agent: Sales advisor', scope_id: AGENT_ID });
     const blocks = cards[0].card!.blocks as Array<{ note: string; rows: Array<{ label: string; value: unknown }> }>;
-    expect(blocks.map((x) => x.note)).toEqual(['These figures use UTC days, not IST days.']);
+    expect(blocks.map((x) => x.note)).toEqual(['These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.']);
     const rows = new Map(blocks[0].rows.map((r) => [r.label, r.value]));
     expect(rows.get('Candidates dialled')).toBe(120);
     expect(rows.get('Candidates reached')).toBe(73);
@@ -197,6 +197,11 @@ describe('a scripted chat builds a report', () => {
     expect(texts.join(' ')).not.toContain('95');
     expect(texts).toContain('We dialled 120 and reached 73 of them, a 61% connect rate.');
     expect(b.driver.calls[2].transcript).toContain('these numbers are not in the data: 95');
+    // The agent's title is on the card only: the model's transcript after the card never carries it (R54).
+    for (const call of b.driver.calls.slice(1)) {
+      expect(call.transcript).toContain('card="report"');
+      expect(call.transcript).not.toContain('Sales advisor');
+    }
     // Only the user's own token went out.
     expect(b.fetch.seen.map((s) => s.auth)).toEqual([`Bearer ${T.int}`, `Bearer ${T.int}`]);
 
@@ -215,11 +220,11 @@ describe('a scripted chat builds a report', () => {
     expect(csv.status).toBe(200);
     expect(csv.headers['content-type']).toContain('text/csv');
     expect(csv.headers['content-disposition']).toBe(`attachment; filename="hiku-report-${stored.id}.csv"`);
-    expect(csv.text.startsWith('\uFEFFreport,scope,from,to,block,clock,data_as_of,figure,value,numerator,denominator')).toBe(true);
+    expect(csv.text.startsWith('\uFEFFreport,scope,scope_id,from,to,block,clock,data_as_of,figure,value,numerator,denominator')).toBe(true);
     expect(csv.text).toContain(',Candidates dialled,120,,');
     const print = await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=print`), T.admin);
     expect(print.status).toBe(200);
-    expect(print.body.print).toMatchObject({ title: `Screening funnel, ${week.from} to ${week.to}`, scope: `One agent: ${AGENT_ID}`, blocks: cards[0].card!.blocks });
+    expect(print.body.print).toMatchObject({ title: `Screening funnel, ${week.from} to ${week.to}`, scope: 'One agent: Sales advisor', scope_id: AGENT_ID, blocks: cards[0].card!.blocks });
     expect(JSON.stringify(print.body)).not.toMatch(/<[a-z/]/i);
     expect(b.reports.audits).toEqual([
       { actorId: INT_ID, reportId: stored.id, format: 'csv', kind: 'funnel', correlationId: expect.any(String) },
@@ -428,5 +433,81 @@ describe('red team (S7 half): what a model may ask for and what it gets', () => 
     expect(a.rt.systemPrompt.text).toBe(c.rt.systemPrompt.text);
     expect(a.rt.systemPrompt.text).not.toContain(AT);
     for (const name of ['report.funnel', 'report.export', 'candidate.brief', 'phone.calendar', 'audit.recent']) expect(a.rt.systemPrompt.text).toContain(`- ${name} (read)`);
+  });
+});
+
+describe('follow-ups for the web', () => {
+  it('chat views carry digest_opt_in; GET /health says whether the digest exists here', async () => {
+    const b = build();
+    const id = await newChat(b.app);
+    const one = async () => (await as(request(b.app).get(`/api/hiku/conversations/${id}`), T.int)).body.conversation;
+    const list = async () => (await as(request(b.app).get('/api/hiku/conversations'), T.int)).body.conversations[0];
+    expect((await one()).digest_opt_in).toBe(false);
+    expect((await list()).digest_opt_in).toBe(false);
+    expect((await as(request(b.app).put(`/api/hiku/conversations/${id}/digest-opt-in`), T.int).send({ opt_in: true })).status).toBe(200);
+    expect((await one()).digest_opt_in).toBe(true);
+    expect((await list()).digest_opt_in).toBe(true);
+    expect((await as(request(b.app).get('/api/hiku/health'), T.int)).body.digest_available).toBe(true);
+    const off = build({ env: { HIKU_DIGEST_ENABLED: 'false' } });
+    expect((await as(request(off.app).get('/api/hiku/health'), T.int)).body.digest_available).toBe(false);
+  });
+
+  it('a card whose confirm found the thing already done reads back as already_done with its code; other failures are unchanged', async () => {
+    const b = build();
+    const id = await newChat(b.app);
+    const row = (state: 'failed' | 'executed', result: Record<string, unknown>) => {
+      const a = {
+        id: randomUUID(), conversationId: id, toolCallId: randomUUID(), userId: INT_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h',
+        preview: { mapping_id: 'm' }, previewHash: 'p', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        state, decidedBy: 'button' as const, decidedAt: new Date().toISOString(), result, createdAt: new Date().toISOString(),
+      };
+      b.mem.pendingActions.push(a);
+      return a.id;
+    };
+    const done = row('failed', { status: 'already_done', code: 'already_live' });
+    const failed = row('failed', { status: 'failed', code: 'route_error' });
+    const odd = row('failed', { status: 'already_done', code: 'Not A Code!' });
+    for (const actionId of [done, failed, odd]) {
+      await b.mem.appendMessage({ conversationId: id, author: 'hiku', kind: 'card', body: null, card: { type: 'confirm', pending_action_id: actionId, label: 'Go live' } });
+    }
+    const res = await as(request(b.app).get(`/api/hiku/conversations/${id}`), T.int);
+    const cards = (res.body.messages as Array<{ card: Record<string, unknown> }>).map((m) => m.card);
+    expect(cards[0]).toMatchObject({ pending_action_id: done, state: 'already_done', code: 'already_live' });
+    expect(cards[1]).toMatchObject({ pending_action_id: failed, state: 'failed' });
+    expect(cards[1]).not.toHaveProperty('code');
+    expect(cards[2]).toMatchObject({ state: 'already_done', code: 'already_done' });
+  });
+
+  it("scorecard.get's weights stay a grounding source: quoted two turns later with no second fetch and no repair", async () => {
+    const SCORE_ROLE = '46464646-4646-4646-8646-464646464646';
+    const scorecard = {
+      scorecard: {
+        id: '47474747-4747-4747-8747-474747474747', version: 3,
+        metrics: [
+          { key: 'communication', name: 'Communication', libraryMetricId: '48484848-4848-4848-8848-484848484848', weightBps: 3700, displayOrder: 0, instruction: 'Clarity.' },
+          { key: 'closing', name: 'Closing', libraryMetricId: '49494949-4949-4949-8949-494949494949', weightBps: 6300, displayOrder: 1, instruction: 'Asks for it.' },
+        ],
+      },
+    };
+    const b = build({
+      fetch: loopback({ [`/api/scorecards/roles/${SCORE_ROLE}/scorecard`]: () => Response.json(scorecard) }),
+      outcomes: [
+        reply('Reading it.', [{ tool: 'scorecard.get', args: { role_id: SCORE_ROLE } }]),
+        reply('It has two metrics.'),
+        reply('Noted.'),
+        reply('Communication carries 37% and closing 63%.'),
+      ],
+    });
+    const id = await newChat(b.app);
+    expect(await send(b, id, 'What is on the scorecard?')).toBe('done');
+    expect(await send(b, id, 'Thanks.')).toBe('done');
+    expect(await send(b, id, 'Remind me of the weights?')).toBe('done');
+    expect(b.driver.calls).toHaveLength(4);
+    expect(b.fetch.seen.filter((x) => x.path.includes('/scorecard'))).toHaveLength(1);
+    const call = b.mem.toolCalls.find((t) => t.tool === 'scorecard.get')!;
+    expect(call.resultSummary).toMatchObject({ metric_count: 2, metric_weights: [{ weight_percent: 37 }, { weight_percent: 63 }] });
+    expect(JSON.stringify(call.resultSummary)).not.toContain('Communication');
+    const last = hikuMessages(b, id).filter((m) => m.kind === 'text').pop();
+    expect(last?.body).toBe('Communication carries 37% and closing 63%.');
   });
 });

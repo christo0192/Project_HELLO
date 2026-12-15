@@ -61,6 +61,8 @@ import type { HikuRenderedToolResult } from './render.js';
 import type { HikuRouteClient, HikuTurnSession } from './route-client.js';
 import { HikuStoreError, type HikuPendingActionRow, type HikuStore } from './store.js';
 import {
+  fixedSentence,
+  sameAttemptScope,
   storedArgs,
   storedSummary,
   type HikuHandlerResult,
@@ -82,7 +84,12 @@ export interface HikuDecisionEvent {
   decidedBy: 'button' | 'new_message' | 'expiry';
 }
 
-export type HikuActionLog = (event: 'reconcile_unresolved' | 'reconcile_settled', fields: { code?: string; age_ms?: number }) => void;
+/**
+ * `after_run_error` (R45, R63, R65): a throw once the handler may have run (recording the outcome,
+ * the read-back, starting the confirmation turn), or while recording a decline or a reconcile. Its
+ * code only (a store code such as `hiku_store_pending_finish`, else `error`); never any content.
+ */
+export type HikuActionLog = (event: 'reconcile_unresolved' | 'reconcile_settled' | 'decision_audit_failed' | 'after_run_error', fields: { code?: string; age_ms?: number }) => void;
 
 export interface HikuActionDeps {
   /** The config, or a getter read at decision time (a switch turned off since the card must refuse). */
@@ -125,7 +132,8 @@ export interface HikuActionDeps {
   log?: HikuActionLog;
 }
 
-export type HikuConfirmStatus = 'executed' | 'failed' | 'superseded' | 'unknown';
+/** `already_done` (S8 review S6): the fresh preview found the thing already done ("already live"); nothing ran. */
+export type HikuConfirmStatus = 'executed' | 'failed' | 'superseded' | 'unknown' | 'already_done';
 
 interface StartedTurn {
   confirmationTurnId: string | null;
@@ -142,6 +150,8 @@ export type HikuConfirmResult =
       code: string | null;
       verification: HikuVerification | null;
       newActionId: string | null;
+      /** The fixed sentence the route answers as `message` (an unknown outcome's). */
+      notice?: string | null;
     } & StartedTurn)
   | { ok: false; http: 404; code: 'not_found' }
   | { ok: false; http: 409; code: 'already_decided' | 'hash_mismatch' }
@@ -179,6 +189,8 @@ const TIMED_OUT = Symbol('timed_out');
  */
 export const HIKU_PRE_SEND_CODES: ReadonlySet<string> = new Set([
   'route_not_allowed', 'invalid_route_param', 'invalid_args', 'invalid_route_body', 'request_body_too_large', 'no_session', 'loopback_limit',
+  // S10 review S1: a handler's own re-read just before its request found the state changed or unreadable.
+  'state_changed', 'state_unreadable',
 ]);
 
 /**
@@ -239,6 +251,20 @@ async function db<T>(deps: HikuActionDeps, work: Promise<T>): Promise<T> {
   return answer;
 }
 
+/** A thrown error as a stable code: a store code, else `error` (never the message of anything else). */
+export function errorCode(err: unknown): string {
+  if (err instanceof HikuStoreError && typeof err.message === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(err.message)) return err.message;
+  return 'error';
+}
+
+function logAfterRun(deps: Pick<HikuActionDeps, 'log'>, err: unknown): void {
+  try {
+    deps.log?.('after_run_error', { code: errorCode(err) });
+  } catch {
+    // logging never changes an answer
+  }
+}
+
 function defaultBackground(work: Promise<unknown>): void {
   work.catch(() => undefined);
 }
@@ -297,7 +323,7 @@ async function finalizeCall(deps: HikuActionDeps, finish: HikuToolCallFinish): P
 }
 
 interface Synthetic {
-  status: 'executed' | 'declined' | 'expired' | 'superseded' | 'failed' | 'unknown';
+  status: 'executed' | 'declined' | 'expired' | 'superseded' | 'failed' | 'unknown' | 'already_done';
   code?: string | null;
   verification?: HikuVerification | null;
   result?: Record<string, unknown> | null;
@@ -367,6 +393,29 @@ async function startConfirmationTurn(
 }
 
 /**
+ * R45 / R65: the confirmation turn once the handler may have run (or a decline is committed). It never
+ * throws: a failure is logged, and the closing sentence is posted directly instead (best effort; the
+ * route also answers it), so the answer about what happened is never replaced by an error.
+ */
+async function startAfterRun(
+  deps: HikuActionDeps,
+  conversationId: string,
+  user: HikuActionUser,
+  session: HikuTurnSession | undefined,
+  make: () => Synthetic,
+  tool: string,
+  closingNotice: string | null,
+): Promise<StartedTurn> {
+  try {
+    return await startConfirmationTurn(deps, conversationId, user, session, make, tool, { closingNotice });
+  } catch (err) {
+    logAfterRun(deps, err);
+    if (closingNotice) await notice(deps, conversationId, closingNotice).catch(() => undefined);
+    return { confirmationTurnId: null, turn: null };
+  }
+}
+
+/**
  * The confirm-time checks (b): the same gates a new call meets, as they are NOW. On success the
  * registry's schema-parsed args (review F6: the caller requires them canonically equal to the stored ones).
  */
@@ -392,27 +441,33 @@ async function freshPreview(
   args: Record<string, unknown>,
   ctx: HikuToolContext,
   timeoutMs: number,
-): Promise<{ preview: Record<string, unknown>; previewHash: string } | { code: string }> {
+): Promise<{ preview: Record<string, unknown>; previewHash: string } | { code: string; notice: string | null; done: boolean }> {
   let answer: Awaited<ReturnType<HikuLiveTool['preview']>> | typeof TIMED_OUT;
+  const fallback = fixedSentence(def.previewFailedNotice) ? def.previewFailedNotice : null;
   try {
     answer = await withTimeout(def.preview(args, ctx), timeoutMs);
   } catch {
-    return { code: 'preview_unavailable' };
+    return { code: 'check_unavailable', notice: fallback, done: false };
   }
-  if (answer === TIMED_OUT || 'status' in answer) return { code: 'preview_unavailable' };
+  if (answer === TIMED_OUT) return { code: 'preview_timeout', notice: fallback, done: false };
+  // S8 review S6: a guard that refuses at confirm time keeps its own code and sentence.
+  if ('status' in answer) {
+    const code = typeof answer.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(answer.code) ? answer.code : 'preview_unavailable';
+    return { code, notice: fixedSentence(answer.notice) ? answer.notice : null, done: answer.done === true };
+  }
   try {
     const preview = canonicalCopy(answer.preview);
-    if (!preview || typeof preview !== 'object' || Array.isArray(preview)) return { code: 'preview_invalid' };
-    if (hasBadText(preview) || pgJsonbOctets(preview) > PG_CAPS.previewOctets) return { code: 'preview_invalid' };
+    if (!preview || typeof preview !== 'object' || Array.isArray(preview)) return { code: 'preview_invalid', notice: null, done: false };
+    if (hasBadText(preview) || pgJsonbOctets(preview) > PG_CAPS.previewOctets) return { code: 'preview_invalid', notice: null, done: false };
     for (const field of def.materialFields) {
       if (!Object.prototype.hasOwnProperty.call(preview, field)
         || canonicalJson(preview[field]) !== canonicalJson(answer.material?.[field] ?? null)) {
-        return { code: 'preview_invalid' };
+        return { code: 'preview_invalid', notice: null, done: false };
       }
     }
     return { preview, previewHash: canonicalHash(preview) };
   } catch {
-    return { code: 'preview_invalid' };
+    return { code: 'preview_invalid', notice: null, done: false };
   }
 }
 
@@ -453,7 +508,9 @@ export async function confirmAction(
     } catch {
       // The expiry is the safe direction and is already recorded on the row.
     }
-    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'expired' }), action.tool);
+    // S10 review M3: a tool may say in its own words what an expired card means (the halt: calls go on).
+    const expiredNotice = liveDef(deps.registry, action.tool)?.expiredNotice ?? null;
+    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'expired' }), action.tool, { closingNotice: fixedSentence(expiredNotice) ? expiredNotice : null });
     return { ok: false, http: 410, code: 'expired', actionId: action.id, ...started };
   }
   // Review M2: only a positive answer goes on; anything else (a declined, an unknown word) stops here.
@@ -463,16 +520,30 @@ export async function confirmAction(
   if (!loaded || loaded.action.state !== 'confirmed' || loaded.action.userId !== input.user.id || loaded.action.result !== null) return HIKU_ERROR;
   const { action, toolCall } = loaded;
 
-  // (b) the audit gate: no audit row, nothing executes.
+  // (b) the audit gate: no audit row, nothing executes. S10 review S5 (R63): the halt of all calling
+  // alone goes on (logged), because the phone route audits the halt in its own transaction.
   try {
     await deps.onDecision?.({ actionId: action.id, conversationId: action.conversationId, tool: action.tool, decision: 'confirmed', decidedBy: 'button' });
   } catch {
+    if (liveDef(deps.registry, action.tool)?.auditFailOpen === true) {
+      deps.log?.('decision_audit_failed', { code: action.tool.slice(0, 64) });
+      return await runConfirmed(deps, action, toolCall, input);
+    }
     await finishWithoutExecuting(deps, action, toolCall, 'failed', 'audit_unavailable');
     const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'failed', code: 'audit_unavailable' }), action.tool);
     return { ok: false, http: 503, code: 'audit_unavailable', actionId: action.id, ...started };
   }
 
-  // The confirming request's token, for this execution only: never stored, closed in finally.
+  return runConfirmed(deps, action, toolCall, input);
+}
+
+/** The confirming request's token, for this execution only: never stored, closed in finally. */
+async function runConfirmed(
+  deps: HikuActionDeps,
+  action: HikuPendingActionRow,
+  toolCall: HikuToolCallRow | null,
+  input: { user: HikuActionUser; session?: HikuTurnSession },
+): Promise<HikuConfirmResult> {
   const sessionKey = (deps.newId ?? randomUUID)();
   if (deps.sessions && input.session) deps.sessions.openTurn(sessionKey, input.session);
   try {
@@ -505,9 +576,12 @@ async function executeConfirmed(
   sessionKey: string,
 ): Promise<HikuConfirmResult> {
   const timeoutMs = timeoutOf(deps);
-  const failed = async (callState: 'refused' | 'failed', code: string): Promise<HikuConfirmResult> => {
+  // S10 review M3: the tool's own sentence when it ends without running (or with a definite failure).
+  const ownFailed = liveDef(deps.registry, action.tool)?.failedNotice;
+  const failedNotice = fixedSentence(ownFailed) ? ownFailed : null;
+  const failed = async (callState: 'refused' | 'failed', code: string, closingNotice: string | null = null): Promise<HikuConfirmResult> => {
     await finishWithoutExecuting(deps, action, toolCall, callState, code);
-    const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool);
+    const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, { closingNotice: closingNotice ?? failedNotice });
     return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
   };
 
@@ -523,11 +597,17 @@ async function executeConfirmed(
     if (canonicalJson(checked.args) !== canonicalJson(action.args)) return await failed('failed', 'args_mismatch');
     // Review M1: no second attempt at the same tool while an earlier one is still unresolved.
     const unresolved = await db(deps, deps.store.listConfirmedWithoutResult(action.conversationId, user.id));
-    if (unresolved.some((other) => other.id !== action.id && other.tool === action.tool)) return await failed('refused', 'previous_attempt_unresolved');
+    // S8 review S9: narrowed to the same target when the tool says how.
+    if (unresolved.some((other) => other.id !== action.id && other.tool === action.tool && sameAttemptScope(def, other.args, action.args))) {
+      return await failed('refused', 'previous_attempt_unresolved');
+    }
 
     const previewCtx = toolContext(action, toolCall, user, sessionKey);
     const fresh = await freshPreview(def, action.args, previewCtx, timeoutMs);
-    if ('code' in fresh) return await failed('failed', fresh.code);
+    if ('code' in fresh) {
+      if (fresh.done && toolCall) return await alreadyDone(deps, action, toolCall, fresh.code, fresh.notice, user, session);
+      return await failed('failed', fresh.code, fresh.notice);
+    }
     const changed = materialChanges(def.materialFields, action.preview, fresh.preview);
     if (changed.length > 0) return await supersede(deps, action, toolCall, def, fresh, changed, user, session);
 
@@ -559,9 +639,11 @@ async function executeConfirmed(
     if (result.status !== 'ok') {
       // A definite failure: refused before sending, or a 4xx (not 408 / 429) from the route.
       const code = result.status === 'rate_limited' ? 'rate_limited' : /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
+      // R45: `failed` is said only once it is recorded; a throw while recording it reaches the catch
+      // below, which answers unknown, and the action (left `confirmed`) is settled by read-back.
       await deps.store.finishToolCall({ id: toolCall.id, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
       await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
-      const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool);
+      const started = await startAfterRun(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, failedNotice);
       return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
     }
 
@@ -577,32 +659,77 @@ async function executeConfirmed(
     } catch {
       code = 'shaper_error';
     }
-    const verification = def.verify ? await runVerify(def.verify, { args: action.args, raw: result.raw, ctx, mode: 'after_execute' }, timeoutMs) : null;
-    const stored = verification ? storedVerification(verification) : null;
+    // The read-back. R45: a throw here reaches the catch below (nobody can tell yet): nothing is
+    // recorded, the answer is unknown, and reconcile settles it.
+    const verification: HikuVerification | null = def.verify ? await runVerify(def.verify, { args: action.args, raw: result.raw, ctx, mode: 'after_execute' }, timeoutMs) : null;
+    const stored: Record<string, unknown> | null = verification ? storedVerification(verification) : null;
     // (e) the tool call first, then the action: a crash between leaves `confirmed` with no result,
-    // which reconcile settles by reading back.
-    await deps.store.finishToolCall({ id: toolCall.id, state: 'ok', httpStatus, resultSummary: summary, verification: stored });
-    await deps.store.finishPendingAction({ id: action.id, state: 'executed', result: storedSummary({ status: 'executed', code, summary, verification: stored }) });
-    const started = await startConfirmationTurn(
+    // which reconcile settles by reading back. A throw recording either is logged, never answered as an
+    // error (R45): the answer is `executed` when the action is recorded or the read-back verified it,
+    // else `unknown`; a row left `confirmed` is settled by read-back (never run again).
+    try {
+      await deps.store.finishToolCall({ id: toolCall.id, state: 'ok', httpStatus, resultSummary: summary, verification: stored });
+    } catch (err) {
+      logAfterRun(deps, err);
+    }
+    let recorded = false;
+    try {
+      await deps.store.finishPendingAction({ id: action.id, state: 'executed', result: storedSummary({ status: 'executed', code, summary, verification: stored }) });
+      recorded = true;
+    } catch (err) {
+      logAfterRun(deps, err);
+    }
+    if (!recorded && verification?.status !== 'verified') return await answerUnknown(deps, action, user, session);
+    let closing: string | null = null;
+    try {
+      closing = verification ? verificationSentence(verification) : null;
+    } catch {
+      closing = null;
+    }
+    const started = await startAfterRun(
       deps,
       action.conversationId,
       user,
       session,
       () => ({ status: 'executed', code, verification, result: code ? null : data }),
       action.tool,
-      { closingNotice: verification ? verificationSentence(verification) : null },
+      closing,
     );
     return { ok: true, http: 200, actionId: action.id, status: 'executed', code, verification, newActionId: null, ...started };
   } catch (err) {
     if (!mayHaveRun) {
+      // Nothing was sent: the error stands (the route answers 500), and the action is failed.
       try {
         await finishWithoutExecuting(deps, action, toolCall, 'failed', 'internal_error');
       } catch {
         // Left confirmed; reconcile reads back after the grace.
       }
+      throw err;
     }
-    throw err;
+    // R45 / R65: the handler may have run. Never an error that reads as "nothing was done".
+    logAfterRun(deps, err);
+    return answerUnknown(deps, action, user, session);
   }
+}
+
+/**
+ * S8 review S6: the fresh preview found the thing already done (another admin enabled the job between
+ * card and click). Nothing runs; it is recorded apart from a failure (`already_done`, with the guard's
+ * code) and the guard's sentence closes the turn.
+ */
+async function alreadyDone(
+  deps: HikuActionDeps,
+  action: HikuPendingActionRow,
+  toolCall: HikuToolCallRow,
+  code: string,
+  notice: string | null,
+  user: HikuActionUser,
+  session: HikuTurnSession | undefined,
+): Promise<HikuConfirmResult> {
+  await finalizeCall(deps, { id: toolCall.id, state: 'refused', refusalCode: code, resultSummary: { status: 'already_done', code } });
+  await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'already_done', code } });
+  const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'already_done', code }), action.tool, { closingNotice: notice });
+  return { ok: true, http: 200, actionId: action.id, status: 'already_done', code, verification: null, newActionId: null, ...started };
 }
 
 /** Review M1: an outcome nobody can tell yet. Nothing is written to the action; the turn is told `unknown`. */
@@ -612,16 +739,17 @@ async function answerUnknown(
   user: HikuActionUser,
   session: HikuTurnSession | undefined,
 ): Promise<HikuConfirmResult> {
-  const started = await startConfirmationTurn(
-    deps,
-    action.conversationId,
-    user,
-    session,
-    () => ({ status: 'unknown', code: 'outcome_unknown' }),
-    action.tool,
-    { closingNotice: HIKU_GUARD_TEXT.outcomeUnknown },
-  );
-  return { ok: true, http: 200, actionId: action.id, status: 'unknown', code: 'outcome_unknown', verification: null, newActionId: null, ...started };
+  // S10 review M3: a tool's own unknown-outcome sentence (the halt: treat calls as still going out).
+  let notice: string = HIKU_GUARD_TEXT.outcomeUnknown;
+  try {
+    const own = liveDef(deps.registry, action.tool)?.unknownNotice;
+    if (fixedSentence(own)) notice = own as string;
+  } catch {
+    // the general sentence
+  }
+  // Never throws (R65): a turn that cannot start posts the sentence directly; the route answers it too.
+  const started = await startAfterRun(deps, action.conversationId, user, session, () => ({ status: 'unknown', code: 'outcome_unknown' }), action.tool, notice);
+  return { ok: true, http: 200, actionId: action.id, status: 'unknown', code: 'outcome_unknown', verification: null, newActionId: null, notice, ...started };
 }
 
 /** R36: a material fact changed. Nothing runs; the action is superseded and a fresh card is shown. */
@@ -686,7 +814,8 @@ async function createFreshCard(
   });
   await deps.store.finishToolCall({ id: callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
   await deps.store.expireStalePendingActions(action.conversationId); // R27
-  const expiresAt = new Date(nowMs(deps) + configOf(deps).pendingActionTtlSeconds * 1000).toISOString();
+  const ttl = def.pendingTtlSeconds ? Math.min(def.pendingTtlSeconds, configOf(deps).pendingActionTtlSeconds) : configOf(deps).pendingActionTtlSeconds;
+  const expiresAt = new Date(nowMs(deps) + ttl * 1000).toISOString();
   const inserted = await deps.store.insertPendingAction({
     conversationId: action.conversationId,
     toolCallId: callId,
@@ -739,13 +868,25 @@ async function reconcileOne(
   const stored = storedVerification(verification);
   // F4: in mode 'reconcile' a spec reports `pending` only when the change IS applied and settling.
   if (verification.status === 'verified' || verification.status === 'pending') {
-    if (toolCall) await finalizeCall(deps, { id: toolCall.id, state: 'ok', resultSummary: { status: 'executed', reconciled: true }, verification: stored });
-    await deps.store.finishPendingAction({ id: action.id, state: 'executed', result: { status: 'executed', reconciled: true, verification: stored } });
+    // R45: the read-back is the truth; a throw recording it is logged and the row is settled again
+    // (by read-back) next time, never run again.
+    try {
+      if (toolCall) await finalizeCall(deps, { id: toolCall.id, state: 'ok', resultSummary: { status: 'executed', reconciled: true }, verification: stored });
+      await deps.store.finishPendingAction({ id: action.id, state: 'executed', result: { status: 'executed', reconciled: true, verification: stored } });
+    } catch (err) {
+      logAfterRun(deps, err);
+    }
     return { actionId: action.id, tool: action.tool, status: 'executed', verification };
   }
   if (verification.status === 'mismatch') {
-    if (toolCall) await finalizeCall(deps, { id: toolCall.id, state: 'failed', resultSummary: { status: 'failed', code: 'not_applied', reconciled: true }, verification: stored });
-    await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code: 'not_applied', reconciled: true, verification: stored } });
+    try {
+      if (toolCall) await finalizeCall(deps, { id: toolCall.id, state: 'failed', resultSummary: { status: 'failed', code: 'not_applied', reconciled: true }, verification: stored });
+      await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code: 'not_applied', reconciled: true, verification: stored } });
+    } catch (err) {
+      logAfterRun(deps, err);
+      // Not recorded: it stays open and is read back again; nothing is said about it yet.
+      return { actionId: action.id, tool: action.tool, status: 'unresolved', verification };
+    }
     return { actionId: action.id, tool: action.tool, status: 'failed', verification };
   }
   return { actionId: action.id, tool: action.tool, status: 'unresolved', verification };
@@ -793,28 +934,42 @@ export async function reconcileConfirmedActions(
   const now = nowMs(deps);
   const out: HikuReconciled[] = [];
   let attempts = 0;
-  for (const action of await deps.store.listConfirmedWithoutResult(input.conversationId, input.user.id)) {
+  // A reconcile that cannot read never fails the turn it starts (it would fail every turn of the chat).
+  let open: HikuPendingActionRow[];
+  try {
+    open = await deps.store.listConfirmedWithoutResult(input.conversationId, input.user.id);
+  } catch (err) {
+    logAfterRun(deps, err);
+    return out;
+  }
+  for (const action of open) {
     if (attempts >= HIKU_RECONCILE_PER_TURN) break;
     if (action.userId !== input.user.id) continue;
     const decided = action.decidedAt ? Date.parse(action.decidedAt) : Number.NaN;
     if (!Number.isFinite(decided) || now - decided < grace) continue;
-    const loaded = await deps.store.getPendingAction(action.id);
-    const toolCall = loaded?.toolCall ?? null;
-    // A claimed call is in flight until the grace has passed since its claim.
-    if (toolCall?.state === 'executing' && now - Date.parse(toolCall.startedAt) < grace) continue;
-    if (!backoffAllows(action.id, now)) continue;
-    attempts += 1;
-    const def = liveDef(deps.registry, action.tool);
-    const settled = await reconcileOne(deps, action, toolCall, def, input.user, input.turnId);
-    if (settled.status === 'unresolved') {
-      deps.log?.('reconcile_unresolved', { code: action.tool.slice(0, 64), age_ms: Math.max(0, now - decided) });
+    try {
+      const loaded = await deps.store.getPendingAction(action.id);
+      const toolCall = loaded?.toolCall ?? null;
+      // A claimed call is in flight until the grace has passed since its claim.
+      if (toolCall?.state === 'executing' && now - Date.parse(toolCall.startedAt) < grace) continue;
+      if (!backoffAllows(action.id, now)) continue;
+      attempts += 1;
+      const def = liveDef(deps.registry, action.tool);
+      const settled = await reconcileOne(deps, action, toolCall, def, input.user, input.turnId);
+      if (settled.status === 'unresolved') {
+        deps.log?.('reconcile_unresolved', { code: action.tool.slice(0, 64), age_ms: Math.max(0, now - decided) });
+        recordBackoff(action.id, now, grace);
+        await tellUnresolvedOnce(deps, action, def).catch((err) => logAfterRun(deps, err));
+      } else {
+        reconcileBackoff.delete(action.id);
+        deps.log?.('reconcile_settled', { code: settled.status, age_ms: Math.max(0, now - decided) });
+      }
+      out.push(settled);
+    } catch (err) {
+      // Read-back only, never the handler: an action whose settling threw stays open with a backoff.
+      logAfterRun(deps, err);
       recordBackoff(action.id, now, grace);
-      await tellUnresolvedOnce(deps, action, def);
-    } else {
-      reconcileBackoff.delete(action.id);
-      deps.log?.('reconcile_settled', { code: settled.status, age_ms: Math.max(0, now - decided) });
     }
-    out.push(settled);
   }
   return out;
 }
@@ -830,16 +985,25 @@ export async function declineAction(
   const decision = await deps.store.decidePendingAction({ actionId: input.actionId, userId: input.user.id, decision: 'decline', decidedBy: 'button', previewHash: null });
   if (decision === 'not_found') return { ok: false, http: 404, code: 'not_found' };
   if (decision !== 'declined' && decision !== 'expired') return { ok: false, http: 409, code: 'already_decided' };
-  const loaded = await deps.store.getPendingAction(input.actionId);
-  if (!loaded) throw new Error('hiku_decline_action_missing');
-  const { action, toolCall } = loaded;
-  if (decision === 'expired') {
-    if (toolCall) await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'refused', refusalCode: 'expired', resultSummary: { status: 'expired' } });
-    return { ok: false, http: 410, code: 'expired', actionId: action.id };
+  // The decision is committed: what follows is bookkeeping, and a throw in it never turns the answer
+  // into an error (R65); the row already says declined / expired.
+  let loaded: Awaited<ReturnType<HikuStore['getPendingAction']>>;
+  try {
+    loaded = await deps.store.getPendingAction(input.actionId);
+  } catch (err) {
+    logAfterRun(deps, err);
+    loaded = null;
   }
-  if (toolCall) await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'refused', refusalCode: 'declined', resultSummary: { status: 'declined' } });
-  const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'declined' }), action.tool);
-  return { ok: true, http: 200, actionId: action.id, status: 'declined', ...started };
+  const toolCall = loaded?.toolCall ?? null;
+  if (decision === 'expired') {
+    if (toolCall) await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'refused', refusalCode: 'expired', resultSummary: { status: 'expired' } }).catch((err) => logAfterRun(deps, err));
+    return { ok: false, http: 410, code: 'expired', actionId: input.actionId };
+  }
+  if (toolCall) await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'refused', refusalCode: 'declined', resultSummary: { status: 'declined' } }).catch((err) => logAfterRun(deps, err));
+  const started = loaded
+    ? await startAfterRun(deps, loaded.action.conversationId, input.user, input.session, () => ({ status: 'declined' }), loaded.action.tool, null)
+    : { confirmationTurnId: null, turn: null };
+  return { ok: true, http: 200, actionId: input.actionId, status: 'declined', ...started };
 }
 
 /**

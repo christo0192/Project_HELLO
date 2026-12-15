@@ -71,8 +71,11 @@ function impactAnswer(url?: URL) {
   };
 }
 const assessedAnswer = { assessed_count: 61, average_score: 2.9, recommendation_distribution: { advance: 20, hold: 25, reject: 16 } };
-const jobsAnswer = { jobs: [{ id: JOB, name: PII.label, status: 'enabled', role_id: ROLE }] };
-const roleAnswer = { id: ROLE, title: PII.label, jd: PII.resume, owner_id: USER };
+// The job's and the agent's names as the owner-scoped routes give them (text other people wrote).
+const JOB_NAME = 'Sales Advisor 777, Pune';
+const AGENT_TITLE = 'Closer 888 desk';
+const jobsAnswer = { jobs: [{ id: JOB, name: JOB_NAME, status: 'enabled', role_id: ROLE }] };
+const roleAnswer = { id: ROLE, title: AGENT_TITLE, jd: PII.resume, owner_id: USER };
 
 function world(opts: { clock?: () => number; postCard?: ReturnType<typeof vi.fn>; memo?: Map<string, unknown> } = {}) {
   const mem = new MemoryHikuStore(() => NOW);
@@ -211,12 +214,12 @@ describe('the stored report and its card equal the source routes (design S7 done
     expect(w.postCard).toHaveBeenCalledTimes(1);
     const [, card, body] = w.postCard.mock.calls[0] as [unknown, Record<string, unknown>, string];
     expect(card).toEqual(buildReportCard(report));
-    expect(card).toMatchObject({ type: 'report', title: 'Stakeholder summary, 2026-12-01 to 2026-12-07', scope: 'All jobs', exports: ['csv', 'print'] });
+    expect(card).toMatchObject({ type: 'report', title: 'Stakeholder summary, 2026-12-01 to 2026-12-07', scope: 'All jobs', scope_id: null, exports: ['csv', 'print'] });
     expect(body).toBe('Stakeholder summary, 2026-12-01 to 2026-12-07');
     const blocks = card.blocks as Array<{ heading: string; note: string; as_of: string; rows: Array<{ label: string; value: unknown }> }>;
     expect(blocks.map((b) => [b.heading, b.note, b.as_of])).toEqual([
-      ['Pipeline and verdicts', 'These figures use IST days.', 'Data as of 2026-12-14 10:30 (IST)'],
-      ['Screening funnel', 'These figures use UTC days, not IST days.', 'Data as of 2026-12-14 09:30 (IST)'],
+      ['Pipeline and verdicts', 'These figures use IST days. Verdict counts leave out candidates whose result is blocked from use.', 'Data as of 2026-12-14 10:30 (IST)'],
+      ['Screening funnel', 'These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.', 'Data as of 2026-12-14 09:30 (IST)'],
       ['All-time screening results', 'All time, every job you can see; not limited to these dates.', 'Data as of: not available'],
     ]);
     const L = HIKU_REPORT_ROW_LABELS;
@@ -252,7 +255,7 @@ describe('the stored report and its card equal the source routes (design S7 done
       expect(report.data.blocks.map((b) => b.source)).toEqual(['impact', 'funnel']);
       expect(w.routes.seen).not.toContain('/api/candidates/summary');
       const card = buildReportCard(report);
-      expect(card.scope).toBe(`One job: ${JOB}`);
+      expect(card).toMatchObject({ scope: `One job: ${JOB_NAME}`, scope_id: JOB });
       expect(JSON.stringify(card)).not.toContain('all jobs you can see');
     }
   });
@@ -460,14 +463,14 @@ function storedFixture(over: Partial<HikuReportData> = {}): HikuStoredReport {
 describe('CSV and print view', () => {
   it('CSV: fixed header, one line per figure with scope, block, clock and as-of; formula-neutralised; BOM and CRLF', () => {
     const csv = buildReportCsv(storedFixture());
-    expect(csv.startsWith('﻿report,scope,from,to,block,clock,data_as_of,figure,value,numerator,denominator\r\n')).toBe(true);
-    const prefix = `"Screening funnel, 2026-12-01 to 2026-12-07",One agent: ${ROLE},2026-12-01,2026-12-07,Screening funnel,"These figures use UTC days, not IST days.",Data as of 2026-12-14 09:30 (IST)`;
+    expect(csv.startsWith('\uFEFFreport,scope,scope_id,from,to,block,clock,data_as_of,figure,value,numerator,denominator\r\n')).toBe(true);
+    const prefix = `"Screening funnel, 2026-12-01 to 2026-12-07",One agent: ${ROLE},${ROLE},2026-12-01,2026-12-07,Screening funnel,"These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.",Data as of 2026-12-14 09:30 (IST)`;
     expect(csv).toContain(`${prefix},Candidates dialled,120,,\r\n`);
     expect(csv).toContain(`${prefix},"Reached, of dialled",${73 / 120},73,120\r\n`);
     const hostile = buildReportCsv(storedFixture({ range: { from: '=HYPERLINK("http://x")', to: '+1' }, blocks: [{ source: 'funnel', clock: 'utc_days', as_of: null, rows: [
       { key: 'funnel.dialed', kind: 'count', value: -3 },
     ] }] }));
-    const cells = hostile.replace('﻿', '').split('\r\n')[1];
+    const cells = hostile.replace('\uFEFF', '').split('\r\n')[1];
     expect(cells).toContain(`'=HYPERLINK`);
     expect(cells).toContain(`'+1`);
     expect(cells).toContain(`'-3`);
@@ -479,7 +482,7 @@ describe('CSV and print view', () => {
 
   it('print view: plain data, fixed sentences, scope, blocks with clock and as-of, no markup from data', () => {
     const p = buildReportPrint(storedFixture());
-    expect(p).toMatchObject({ title: 'Screening funnel, 2026-12-01 to 2026-12-07', scope: `One agent: ${ROLE}`, from: '2026-12-01', to: '2026-12-07', lines: ['Prepared by HIKU on 2026-12-14 09:30 (IST) from HIKU data you may see.'] });
+    expect(p).toMatchObject({ title: 'Screening funnel, 2026-12-01 to 2026-12-07', scope: `One agent: ${ROLE}`, scope_id: ROLE, from: '2026-12-01', to: '2026-12-07', lines: ['Prepared by HIKU on 2026-12-14 09:30 (IST) from HIKU data you may see.'] });
     expect(JSON.stringify(p)).not.toMatch(/<[a-z/]/i);
     expect(p.blocks).toEqual(buildReportCard(storedFixture()).blocks);
   });
@@ -504,5 +507,59 @@ describe('R51: under 50 ms on worst-case input', () => {
       run();
       expect(Math.min(timeIt(run), timeIt(run), timeIt(run)), name).toBeLessThan(50);
     }
+  });
+});
+
+describe('the scope names the job or agent (follow-up 1)', () => {
+  it('the title the server read is stored in params, shown on the card, CSV and print, and never reaches the model or the numbers guard', async () => {
+    const w = world();
+    const { outcome, recorder } = await execute(w.registry, 'report.job_week', { ...WEEK, job_id: JOB }, { role: 'interviewer' });
+    expect(outcome.kind).toBe('ok');
+    const [report] = stored(w);
+    expect(report.params).toMatchObject({ job_id: JOB, scope_title: JOB_NAME });
+    expect(JSON.stringify(report.data)).not.toContain('Sales Advisor');
+    const card = w.postCard.mock.calls[0][1] as Record<string, unknown>;
+    expect(card).toMatchObject({ title: 'Job report, 2026-12-01 to 2026-12-07', scope: `One job: ${JOB_NAME}`, scope_id: JOB });
+    expect(buildReportPrint(report)).toMatchObject({ scope: `One job: ${JOB_NAME}`, scope_id: JOB });
+    expect(buildReportCsv(report)).toContain(`,"One job: ${JOB_NAME}",${JOB},2026-12-01,`);
+    // The model and the stored result summary: ids only, never the name.
+    // (Words only: a random report id may hold any digits; the number is checked by the guard below.)
+    for (const leak of ['Sales Advisor', 'Pune']) {
+      expect(JSON.stringify(outcome), leak).not.toContain(leak);
+      expect(JSON.stringify(recorder.rows), leak).not.toContain(leak);
+    }
+    const allowed = new HikuAllowedNumbers();
+    const sources = await w.mem.listGroundingSources(CONV, '2000-01-01T00:00:00.000Z', 100);
+    for (const r of sources.reports) allowed.addJson(r);
+    for (const row of recorder.rows) if (row.resultSummary) allowed.addJson(row.resultSummary);
+    expect(checkGrounding('We called 777 people.', allowed).ok).toBe(false);
+
+    const agent = world();
+    expect((await execute(agent.registry, 'report.agent_performance', { ...WEEK, role_id: ROLE }, { role: 'interviewer' })).outcome.kind).toBe('ok');
+    expect(buildReportCard(stored(agent)[0])).toMatchObject({ scope: `One agent: ${AGENT_TITLE}`, scope_id: ROLE });
+    expect(JSON.stringify(agent.postCard.mock.calls[0][1])).toContain(AGENT_TITLE);
+  });
+
+  it('a title is cleaned and capped; a hostile title is formula-escaped in the CSV; a missing title or an old row falls back to the id', async () => {
+    const hostile = world();
+    hostile.routes.answers.set('/api/candidates/ashby-jobs', { status: 200, body: { jobs: [{ id: JOB, name: `=HYPERLINK("x")\u0007 ${'y'.repeat(300)}` }] } });
+    await execute(hostile.registry, 'report.job_week', { ...WEEK, job_id: JOB });
+    const [report] = stored(hostile);
+    const title = report.params.scope_title as string;
+    expect(title.length).toBeLessThanOrEqual(121);
+    expect(title).not.toContain('\u0007');
+    const line = buildReportCsv(report).replace('\uFEFF', '').split('\r\n')[1];
+    // The scope cell starts with the fixed phrase, so a title can never lead a cell; quoting still applies.
+    expect(line).toContain(`"One job: =HYPERLINK(""x"")`);
+    const cellOf = (t: string) => buildReportCsv({ ...report, params: { scope_title: t } }).split('\r\n')[1];
+    expect(cellOf('@cmd')).toContain(`,One job: @cmd,${JOB},`);
+
+    const untitled = world();
+    untitled.routes.answers.set('/api/candidates/ashby-jobs', { status: 200, body: { jobs: [{ id: JOB, name: null }] } });
+    await execute(untitled.registry, 'report.job_week', { ...WEEK, job_id: JOB });
+    expect(buildReportCard(stored(untitled)[0]).scope).toBe(`One job: ${JOB}`);
+    // A row stored before titles existed (no scope_title in params) still renders.
+    expect(buildReportCard({ ...stored(untitled)[0], params: { from: WEEK.from, to: WEEK.to, job_id: JOB } })).toMatchObject({ scope: `One job: ${JOB}`, scope_id: JOB });
+    expect(buildReportCard({ ...stored(untitled)[0], params: undefined as never }).scope).toBe(`One job: ${JOB}`);
   });
 });

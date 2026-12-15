@@ -49,6 +49,13 @@ export interface HikuVerifyCheckResult {
   thing?: string;
   /** Short server-side detail for the record (redacted, capped); never shown as a sentence. */
   detail?: string;
+  /**
+   * S8 review S3: context that is not part of "did it apply" (a calling halt, Ashby health). A fixed
+   * sentence from tool code, posted as the closing notice when the read-back is otherwise verified.
+   */
+  notice?: string;
+  /** Flat facts the model sees with the verification (`halted`, `phone_enabled`), from tool code. */
+  facts?: Record<string, string | number | boolean | null>;
 }
 
 export interface HikuVerifyInput<A = Record<string, unknown>> {
@@ -76,6 +83,8 @@ export interface HikuVerifySpec<A = Record<string, unknown>> {
    * placeholder (R52: a create whose read-back differs says the draft exists). Never model text.
    */
   mismatchTemplate?: string;
+  /** S10 review M3: optional fixed sentence when the read-back does not answer, with an optional `{check}`. */
+  unavailableTemplate?: string;
 }
 
 export interface HikuVerificationCheck {
@@ -93,6 +102,12 @@ export interface HikuVerification {
   subject: string | null;
   /** The spec's own mismatch sentence, if it has one (not stored). */
   mismatchTemplate?: string;
+  /** The spec's own read-back-unanswered sentence, if it has one (not stored). */
+  unavailableTemplate?: string;
+  /** The first check's context sentence (S8 review S3), for a verified read-back. */
+  notice?: string | null;
+  /** The checks' context facts for the model. */
+  facts?: Record<string, string | number | boolean | null>;
 }
 
 const NAME_MAX = 60;
@@ -125,7 +140,9 @@ export function isVerifySpec(value: unknown): value is HikuVerifySpec {
     && (spec.reads === 1 || spec.reads === 2 || spec.reads === 3)
     && typeof spec.run === 'function'
     && (spec.mismatchTemplate === undefined
-      || (typeof spec.mismatchTemplate === 'string' && spec.mismatchTemplate.includes('{field}') && !spec.mismatchTemplate.includes('@') && spec.mismatchTemplate.length <= 300));
+      || (typeof spec.mismatchTemplate === 'string' && !spec.mismatchTemplate.includes('@') && spec.mismatchTemplate.length <= 300))
+    && (spec.unavailableTemplate === undefined
+      || (typeof spec.unavailableTemplate === 'string' && !spec.unavailableTemplate.includes('@') && spec.unavailableTemplate.length <= 300));
 }
 
 /** The status from the check results (precedence in the header). */
@@ -146,10 +163,19 @@ export function verificationFrom(spec: Pick<HikuVerifySpec, 'name'>, results: re
     if (outcome === 'unavailable' && !unavailable) unavailable = r ?? { name: specName, outcome };
     if (outcome === 'pending' && !pending) pending = r;
   }
-  if (different) return { status: 'mismatch', checks, subject: cleanName(different.field ?? different.name, cleanName(different.name, specName)) };
-  if (unavailable) return { status: 'check_unavailable', checks, subject: cleanName(unavailable.name, specName) };
-  if (pending) return { status: 'pending', checks, subject: cleanName(pending.thing ?? pending.name, specName) };
-  return { status: 'verified', checks, subject: null };
+  const notice = results.slice(0, MAX_CHECKS).map((r) => r?.notice).find((n): n is string => typeof n === 'string' && n.trim() !== '' && n.length <= 300 && !/[@{}\n\r]/.test(n)) ?? null;
+  const facts: Record<string, string | number | boolean | null> = {};
+  for (const r of results.slice(0, MAX_CHECKS)) {
+    for (const [k, v] of Object.entries(r?.facts ?? {}).slice(0, 8)) {
+      if (!/^[a-z][a-z0-9_]{0,40}$/.test(k)) continue;
+      if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && /^[a-z0-9_]{1,40}$/.test(v))) facts[k] = v;
+    }
+  }
+  const context = { ...(notice ? { notice } : {}), ...(Object.keys(facts).length > 0 ? { facts } : {}) };
+  if (different) return { status: 'mismatch', checks, subject: cleanName(different.field ?? different.name, cleanName(different.name, specName)), ...context };
+  if (unavailable) return { status: 'check_unavailable', checks, subject: cleanName(unavailable.name, specName), ...context };
+  if (pending) return { status: 'pending', checks, subject: cleanName(pending.thing ?? pending.name, specName), ...context };
+  return { status: 'verified', checks, subject: null, ...context };
 }
 
 const TIMED_OUT = Symbol('verify_timed_out');
@@ -160,7 +186,11 @@ const TIMED_OUT = Symbol('verify_timed_out');
  */
 export async function runVerify<A>(spec: HikuVerifySpec<A>, input: HikuVerifyInput<A>, timeoutMs: number): Promise<HikuVerification> {
   const v = await runVerifyInner(spec, input, timeoutMs);
-  return typeof spec.mismatchTemplate === 'string' ? { ...v, mismatchTemplate: spec.mismatchTemplate } : v;
+  return {
+    ...v,
+    ...(typeof spec.mismatchTemplate === 'string' ? { mismatchTemplate: spec.mismatchTemplate } : {}),
+    ...(typeof spec.unavailableTemplate === 'string' ? { unavailableTemplate: spec.unavailableTemplate } : {}),
+  };
 }
 
 async function runVerifyInner<A>(spec: HikuVerifySpec<A>, input: HikuVerifyInput<A>, timeoutMs: number): Promise<HikuVerification> {
@@ -191,7 +221,7 @@ export function storedVerification(v: HikuVerification): Record<string, unknown>
 
 /** What the model sees about a verification (status and check names only). */
 export function modelVerification(v: HikuVerification): Record<string, unknown> {
-  return { status: v.status, checks: v.checks.map((c) => ({ name: c.name, ok: c.ok })) };
+  return { status: v.status, checks: v.checks.map((c) => ({ name: c.name, ok: c.ok })), ...(v.facts ? { facts: v.facts } : {}) };
 }
 
 /** The fixed user sentence for a verification (design 2.8), or null when verified (a check mark). */
@@ -200,10 +230,11 @@ export function verificationSentence(v: HikuVerification): string | null {
     case 'mismatch':
       return fillTemplate(v.mismatchTemplate ?? HIKU_VERIFY_TEXT.mismatch, { field: v.subject ?? 'one field' });
     case 'check_unavailable':
-      return fillTemplate(HIKU_VERIFY_TEXT.checkUnavailable, { check: v.subject ?? 'the read-back' });
+      return fillTemplate(v.unavailableTemplate ?? HIKU_VERIFY_TEXT.checkUnavailable, { check: v.subject ?? 'the read-back' });
     case 'pending':
       return fillTemplate(HIKU_VERIFY_TEXT.pending, { thing: v.subject ?? 'Part of it' });
     default:
-      return null;
+      // S8 review S3: verified, with a context sentence ("It's live. Calling is halted right now…").
+      return v.notice ?? null;
   }
 }

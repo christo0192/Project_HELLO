@@ -167,7 +167,8 @@ describe('R56 rules 3 and 4: data, negations, conditionals, someone else, capabi
 
   it('rule 3: a stateful claim that restates a read tool\'s value is not replaced; a first-person one is', () => {
     const data = claimKindsInData({ agents: [{ title: 'Data Analyst', status: 'paused' }, { title: 'Sales', live: true }], halted: false, in_call: 2 });
-    expect([...data].sort()).toEqual(['call', 'live', 'pause']);
+    // S10: a paused state restates a job's pause as well as calling's.
+    expect([...data].sort()).toEqual(['call', 'job_pause', 'live', 'pause']);
     expect(checkClaims('It\'s live!', { unlocked: NONE, stateful: ALL, dataKinds: data }).ok).toBe(true);
     expect(checkClaims('It\'s live!', { unlocked: NONE, stateful: ALL, dataKinds: new Set() }).ok).toBe(false);
     expect(checkClaims('I put the job live.', { unlocked: NONE, stateful: ALL, dataKinds: data }).ok).toBe(false);

@@ -248,7 +248,14 @@ export function shapeScorecard(raw: unknown, args: { role_id: string }): HikuSha
       scorecard: { version_id: uuidOrNull(version.id), version: count(version.version), metrics },
     },
     untrusted: untrustedBlock('scorecard_instructions', lines),
-    summary: { role_id: args.role_id, version: count(version.version), metric_count: metrics.length },
+    // The weights stay a grounding source in later turns (R57: a `weight_percent` key is a percentage);
+    // numbers only, no names, at most the 50 metrics above.
+    summary: {
+      role_id: args.role_id,
+      version: count(version.version),
+      metric_count: metrics.length,
+      metric_weights: metrics.map((m) => ({ weight_percent: m.weight_percent })),
+    },
   };
 }
 

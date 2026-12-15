@@ -258,6 +258,13 @@ export class HikuRouteClient {
     body: unknown,
     ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId' | 'deadline'>,
     query?: Readonly<Record<string, string>>,
+    /**
+     * S10 review (R63): `noBlock` — a 429 from this read does not block the rest of the turn (the halt's
+     * preview read); `essential` — the halt of all calling itself: never refused by Hiku's own limiter, the
+     * turn's loopback cap or an earlier 429 (the route's own limits still apply; a 429 it answers is an
+     * unknown outcome).
+     */
+    options: { noBlock?: boolean; essential?: boolean } = {},
   ): Promise<HikuHandlerResult> {
     const spec = this.#routes.get(`${method} ${pathTemplate}`);
     if (!spec) return failed('route_not_allowed');
@@ -303,11 +310,13 @@ export class HikuRouteClient {
 
     const session = this.#sessions.get(ctx.turnId);
     if (!session || session.userId !== ctx.userId) return failed('no_session');
-    if (session.blocked) return { status: 'rate_limited' };
+    if (session.blocked && !options.essential) return { status: 'rate_limited' };
     session.count += 1;
-    if (session.count > this.#maxPerTurn) return failed('loopback_limit');
-    const take = this.#limiter.take(session.userId);
-    if (!take.ok) return { status: 'rate_limited', retryAfterS: take.retryAfterS };
+    if (session.count > this.#maxPerTurn && !options.essential) return failed('loopback_limit');
+    if (!options.essential) {
+      const take = this.#limiter.take(session.userId);
+      if (!take.ok) return { status: 'rate_limited', retryAfterS: take.retryAfterS };
+    }
 
     const headers: Record<string, string> = {
       accept: 'application/json',
@@ -338,7 +347,7 @@ export class HikuRouteClient {
     }
 
     if (response.status === 429) {
-      session.blocked = true;
+      if (!options.noBlock && !options.essential) session.blocked = true;
       await response.body?.cancel().catch(() => undefined);
       const retryAfterS = retryAfterSeconds(response.headers.get('retry-after'));
       // httpStatus 429 marks a refusal that came back from the route (the request WAS sent); the
