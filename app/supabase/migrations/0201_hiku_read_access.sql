@@ -39,7 +39,7 @@
 -- membership in the new owner role and the new owner's CREATE on the function's schema: postgres is
 -- granted hiku_reader, and hiku_reader gets CREATE on screening_v2 only for the ALTER and loses it
 -- again in the same transaction (revoked once more at the end, and checked: the migration fails if it kept
--- it). The role's attributes are re-asserted on every run (ALTER ROLE), so an older role cannot keep more.
+-- it). On every run the role's LOGIN / INHERIT are re-asserted and any other attribute refuses the migration.
 --
 -- NOTE FOR LATER MIGRATIONS that touch these views or the function: set a short lock_timeout first
 -- (`set local lock_timeout = '5s'`), so a replace never queues behind live traffic.
@@ -47,16 +47,40 @@
 -- LOCKS. CREATE VIEW takes ACCESS SHARE on the tables it reads (no conflict with reads or writes); no
 -- table is altered. Idempotent: every statement can run twice.
 
+-- Supabase: `postgres` is not a superuser. CREATE ROLE takes only attributes it may set (the rest default to
+-- off); ALTER ROLE names only LOGIN / INHERIT (naming SUPERUSER, REPLICATION or BYPASSRLS at all is refused
+-- for a non-superuser); an existing role that carries any other attribute is REFUSED below, never reset.
 do $$
 begin
   if not exists (select 1 from pg_roles where rolname = 'hiku_reader') then
-    create role hiku_reader nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+    create role hiku_reader nologin noinherit;
   end if;
 end
 $$;
 
-alter role hiku_reader nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
-grant hiku_reader to postgres;
+alter role hiku_reader nologin noinherit;
+
+do $$
+declare r record;
+begin
+  select * into r from pg_roles where rolname = 'hiku_reader';
+  if r.rolsuper or r.rolbypassrls or r.rolreplication or r.rolcreaterole or r.rolcreatedb or r.rolcanlogin or r.rolinherit then
+    raise exception 'hiku_reader carries an attribute it must not have; fix the role by hand before this migration';
+  end if;
+end
+$$;
+
+-- ALTER FUNCTION ... OWNER TO needs the migration user to be able to SET ROLE hiku_reader. From Postgres 16 the
+-- creator gets ADMIN but not SET, and GRANT takes WITH SET; Postgres 15 has neither the option nor the need.
+do $$
+begin
+  if current_setting('server_version_num')::int >= 160000 then
+    execute 'grant hiku_reader to postgres with set true, inherit false';
+  else
+    execute 'grant hiku_reader to postgres';
+  end if;
+end
+$$;
 
 create schema if not exists hiku_read;
 comment on schema hiku_read is 'Ask Hiku read-only views (0201): explicit columns only; read by hiku_reader through screening_v2.hiku_read_query.';

@@ -773,7 +773,8 @@ function analyzeMigrations(files) {
         }
         const role = /^alter\s+role\s+([a-z_][a-z0-9_]*)\b/i.exec(stmt.trim());
         if (role) {
-          if (rolesCreatedHere.has(role[1].toLowerCase()) && !/\b(superuser|bypassrls|createrole|replication|login|password)\b/i.test(stmt.replace(/\bno(superuser|bypassrls|createrole|replication|login)\b/gi, ""))) {
+          // Exactly `alter role <own role> nologin noinherit` (in any order, either one): nothing else.
+          if (rolesCreatedHere.has(role[1].toLowerCase()) && /^alter\s+role\s+[a-z_][a-z0-9_]*(\s+(nologin|noinherit))+\s*;?\s*$/i.test(stmt.trim())) {
             ok(migration, stmt, "ALTER_ROLE_OWN_ROLE", "attributes of a role created here, only ever narrowing");
           } else {
             red(migration, stmt, "ALTER_ROLE_UNSANCTIONED", "ALTER ROLE is allowed only to narrow a role created in the same migration");
@@ -878,7 +879,7 @@ function runSelfTests() {
     const own = "do $$ begin if not exists (select 1 from pg_roles where rolname = 'r_reader') then create role r_reader nologin; end if; end $$;\n"
       + "create or replace function screening_v2.f_read(p text) returns json language sql stable as $f$ select '{}'::json $f$;\n";
     const { findings, reds } = runScannerOn([
-      { name: "9101_positive_owner.sql", sql: own + "alter function screening_v2.f_read(text) owner to r_reader;\nalter role r_reader nologin noinherit nosuperuser nobypassrls;" },
+      { name: "9101_positive_owner.sql", sql: own + "alter function screening_v2.f_read(text) owner to r_reader;\nalter role r_reader nologin noinherit;" },
     ]);
     check("P-0201 own function to own role → OK", reds.length === 0 && findings.some((f) => f.rule === "ALTER_FUNCTION_OWNER_OWN_ROLE") && findings.some((f) => f.rule === "ALTER_ROLE_OWN_ROLE"), "expected the narrow rules to pass");
   }
@@ -890,7 +891,7 @@ function runSelfTests() {
   }
   {
     const { reds } = runScannerOn([
-      { name: "9103_negative_owner_other_role.sql", sql: "create or replace function screening_v2.f_read(p text) returns json language sql stable as $f$ select '{}'::json $f$;\nalter function screening_v2.f_read(text) owner to postgres;\nalter role authenticator superuser;" },
+      { name: "9103_negative_owner_other_role.sql", sql: "create or replace function screening_v2.f_read(p text) returns json language sql stable as $f$ select '{}'::json $f$;\nalter function screening_v2.f_read(text) owner to postgres;\nalter role authenticator superuser;\ndo $$ begin create role r_other nologin; end $$;\nalter role r_other nologin bypassrls;" },
     ]);
     check("N-0201b OWNER TO a role not created here, and ALTER ROLE of another role → RED",
       reds.some((r) => r.rule === "ALTER_FUNCTION_OWNER_UNSANCTIONED") && reds.some((r) => r.rule === "ALTER_ROLE_UNSANCTIONED"), "expected both unsanctioned rules");
