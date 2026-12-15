@@ -181,17 +181,20 @@ comment on view hiku_read.applications is 'Ashby applications imported into HIKU
 create or replace view hiku_read.application_progress as
 select
   p.application_link_id as application_id,
-  p.status as status,
-  p.current_stage_id as current_stage_id,
-  p.current_stage_entered_at as current_stage_entered_at,
+  (c.decision_use_blocked_at is not null) as decision_use_blocked,
+  case when c.decision_use_blocked_at is null then p.status end as status,
+  case when c.decision_use_blocked_at is null then p.current_stage_id end as current_stage_id,
+  case when c.decision_use_blocked_at is null then p.current_stage_entered_at end as current_stage_entered_at,
   p.current_job_id as current_job_id,
-  p.archive_reason_type as archive_reason_type,
-  p.archived_at as archived_at,
+  case when c.decision_use_blocked_at is null then p.archive_reason_type end as archive_reason_type,
+  case when c.decision_use_blocked_at is null then p.archived_at end as archived_at,
   p.ashby_updated_at as ashby_updated_at,
   p.last_checked_at as last_checked_at,
   p.check_error_code as check_error_code
-from screening_v2.ashby_application_progress p;
-comment on view hiku_read.application_progress is 'The application''s CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id).';
+from screening_v2.ashby_application_progress p
+left join screening_v2.ashby_application_links l on l.id = p.application_link_id
+left join screening_v2.candidates c on c.id = l.candidate_id;
+comment on view hiku_read.application_progress is 'The application''s CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.';
 
 create or replace view hiku_read.phone_engagements as
 select
@@ -357,14 +360,14 @@ select
   case when c.decision_use_blocked_at is null then r.overall end as overall,
   r.assessment_id as assessment_id,
   r.status_written_at as status_written_at,
-  r.pending_reject_until as pending_reject_until,
+  case when c.decision_use_blocked_at is null then r.pending_reject_until end as pending_reject_until,
   r.held_minutes as held_minutes,
   r.created_by as created_by,
   r.created_at as created_at,
   r.updated_at as updated_at
 from screening_v2.interview_rounds r
 left join screening_v2.candidates c on c.id = r.candidate_id;
-comment on view hiku_read.lexy_rounds is 'Lexy AI interview rounds (R1) of a candidate: status, attempts and the verdict (null under a decision-use block).';
+comment on view hiku_read.lexy_rounds is 'Lexy AI interview rounds (R1) of a candidate: status, attempts and the verdict (verdict, score and pending_reject_until null under a decision-use block).';
 
 create or replace view hiku_read.lexy_attempts as
 select
@@ -476,7 +479,7 @@ select
   f.p95_ttfc_sec as p95_ttfc_sec,
   f.refreshed_at as refreshed_at
 from screening_v2.funnel_stage_daily f;
-comment on view hiku_read.funnel_daily_by_agent is 'Daily funnel per agent BY COHORT: cohort_day is the UTC day the candidates ENTERED, not the day they were dialled or scored. For "scored today" use assessments.scored_on_ist; for dials use phone_attempts.dialled_on_ist.';
+comment on view hiku_read.funnel_daily_by_agent is 'Daily funnel per agent BY COHORT: cohort_day is the UTC day the candidates ENTERED, not the day they were dialled or scored. For "scored today" use assessments.scored_on_ist; for dials use phone_attempts.dialled_on_ist. Counts include candidates under a decision-use block, as the funnel pages do.';
 
 create or replace view hiku_read.funnel_daily_by_job as
 select

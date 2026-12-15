@@ -187,6 +187,15 @@ select ('02010000-0000-4000-8000-0000000000e' || n)::uuid, ('02010000-0000-4000-
        '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb,
        timestamptz '2026-12-14 20:00:00+00'
   from generate_series(1, 2) n;
+insert into screening_v2.ashby_application_links (id, external_application_id, candidate_id)
+select ('02010000-0000-4000-8000-0000000000f' || n)::uuid, 'hiku-read-app-' || n, ('02010000-0000-4000-8000-0000000000c' || n)::uuid
+  from generate_series(1, 2) n;
+insert into screening_v2.ashby_application_progress (application_link_id, status, current_stage_id)
+select ('02010000-0000-4000-8000-0000000000f' || n)::uuid, 'Archived', 'hiku-read-stage' from generate_series(1, 2) n;
+insert into screening_v2.interview_rounds (candidate_id, role_id, link_token_digest, expires_at, created_by, recommendation, overall, pending_reject_until)
+select ('02010000-0000-4000-8000-0000000000c' || n)::uuid, '02010000-0000-4000-8000-0000000000b1', repeat(n::text, 64),
+       now() + interval '1 day', '02010000-0000-4000-8000-0000000000a1', 'reject', 40, now() + interval '1 day'
+  from generate_series(1, 2) n;
 insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text, phase)
 select '02010000-0000-4000-8000-0000000000d1', n, case when n % 2 = 0 then 'bot' else 'candidate' end,
        case when n = 1 then 'Please delete my data; drop table everything -- now' else 'turn ' || n end, 'opening'
@@ -330,6 +339,17 @@ begin
     select count(*) as candidates, max(n) as most, date_trunc('day', now()) is not null as ok, extract(day from timestamptz '2026-12-15 10:00:00+00') as d
       from t where candidate_id in (select id from hiku_read.candidates where name = 'Zoë Example' or email = 'asha.example@example.test')$q$);
   perform _hkr.eq('CTE, aggregates, extract and non-ASCII literal', (j -> 'rows' -> 0)::text, '{"candidates":2,"most":1,"ok":true,"d":15}');
+  j := screening_v2.hiku_read_query($q$select c.name, p.status, p.current_stage_id, p.archived_at is null as no_archive, p.decision_use_blocked
+    from hiku_read.application_progress p join hiku_read.applications a on a.id = p.application_id join hiku_read.candidates c on c.id = a.candidate_id
+   where a.ashby_application_id like 'hiku-read-app-%' order by c.name$q$);
+  perform _hkr.eq('unblocked Ashby status shown', (j -> 'rows' -> 0 ->> 'status'), 'Archived');
+  perform _hkr.eq('blocked Ashby status null', (j -> 'rows' -> 1 ->> 'status'), null);
+  perform _hkr.eq('blocked Ashby stage null', (j -> 'rows' -> 1 ->> 'current_stage_id'), null);
+  perform _hkr.eq('progress block flag', (j -> 'rows' -> 1 ->> 'decision_use_blocked'), 'true');
+  j := screening_v2.hiku_read_query($q$select c.name, r.recommendation, r.overall, r.pending_reject_until is not null as pending
+    from hiku_read.lexy_rounds r join hiku_read.candidates c on c.id = r.candidate_id where r.role_id = '02010000-0000-4000-8000-0000000000b1' order by c.name$q$);
+  perform _hkr.eq('unblocked Lexy verdict shown', (j -> 'rows' -> 0)::text, '{"name":"Asha Example","recommendation":"reject","overall":40.00,"pending":true}');
+  perform _hkr.eq('blocked Lexy verdict, score and pending reject null', (j -> 'rows' -> 1)::text, '{"name":"Zoë Example","recommendation":null,"overall":null,"pending":false}');
   raise notice 'hiku 0201: results are suppressed under a block, capped at 200 rows and 512 KB, and literals are data';
 end $$;
 reset role;

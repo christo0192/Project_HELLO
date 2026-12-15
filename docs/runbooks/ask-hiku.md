@@ -381,7 +381,16 @@ What it never sees: anything in `auth`, `vault`, `storage` or any other schema; 
 digests, lease tokens, invite / booking / manage tokens and links, meeting links, webhook payloads, storage keys,
 recording URLs, OTPs; the `hiku_*` tables (other people's chats); consent records (IP address, user agent,
 proof). A candidate under a decision-use block (an open appeal) reads with verdict, scores and reasons null,
-exactly as the Candidates page shows them.
+exactly as the Candidates page shows them: assessments (verdict, scores, every reason), lexy_rounds (verdict,
+score, pending reject) and application_progress (the Ashby status, stage and archive fields, which the list's TA
+decision is built from). Still readable under a block, as the app's own pages show them: the candidate's status
+(advanced / rejected are status changes staff made), recruiter notes (staff writing), transcripts, and the daily
+funnel counts (aggregates that include blocked candidates, as the funnel pages do). The Ashby tags HIKU wrote
+(Christy: Select ...) are Ashby's own data and `ashby.read` shows them like Ashby does.
+
+Confidential Ashby jobs: the database holds no Ashby job title. A mapping has the Ashby job id and the label an
+admin typed; mappings and their applications are what Live Jobs and the Candidates page already show admins.
+`ashby.read` is the only path to Ashby job data, and it hides confidential jobs.
 
 Limits: one statement (SELECT or WITH ... SELECT), allowlisted functions only (no `generate_series`, regular
 expressions, settings, sleeps, file or network functions), no comments, semicolons, double quotes or dollar

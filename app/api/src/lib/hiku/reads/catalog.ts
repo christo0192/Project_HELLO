@@ -70,10 +70,11 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
   },
   {
     name: 'application_progress',
-    columns: ['application_id', 'status', 'current_stage_id', 'current_stage_entered_at', 'current_job_id',
-      'archive_reason_type', 'archived_at', 'ashby_updated_at', 'last_checked_at', 'check_error_code'],
+    columns: ['application_id', 'decision_use_blocked', 'status', 'current_stage_id', 'current_stage_entered_at',
+      'current_job_id', 'archive_reason_type', 'archived_at', 'ashby_updated_at',
+      'last_checked_at', 'check_error_code'],
     freeText: [],
-    comment: "The application's CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id).",
+    comment: "The application's CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.",
   },
   {
     name: 'phone_engagements',
@@ -138,7 +139,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'assessment_id', 'status_written_at', 'pending_reject_until', 'held_minutes', 'created_by',
       'created_at', 'updated_at'],
     freeText: [],
-    comment: 'Lexy AI interview rounds (R1) of a candidate: status, attempts and the verdict (null under a decision-use block).',
+    comment: 'Lexy AI interview rounds (R1) of a candidate: status, attempts and the verdict (verdict, score and pending_reject_until null under a decision-use block).',
   },
   {
     name: 'lexy_attempts',
@@ -174,12 +175,12 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
   {
     name: 'funnel_daily_by_agent',
     columns: ['cohort_day', 'role_id', 'candidates_total', 'entered_parse', 'parsed_ok', 'needs_review',
-      'parse_failed', 'dialed', 'connected', 'consent_passed', 'consent_dropped', 'answered_ge1', 'scored',
-      'qualified', 'on_hold', 'disqualified', 'human_review', 'reached_reference_check', 'hr_qualified',
-      'hr_disqualified', 'hr_awaiting', 'hr_unknown', 'attempts_total', 'connects_total',
-      'total_call_seconds', 'median_ttfc_sec', 'p95_ttfc_sec', 'refreshed_at'],
+      'parse_failed', 'dialed', 'connected', 'consent_passed', 'consent_dropped', 'answered_ge1',
+      'scored', 'qualified', 'on_hold', 'disqualified', 'human_review', 'reached_reference_check',
+      'hr_qualified', 'hr_disqualified', 'hr_awaiting', 'hr_unknown', 'attempts_total',
+      'connects_total', 'total_call_seconds', 'median_ttfc_sec', 'p95_ttfc_sec', 'refreshed_at'],
     freeText: [],
-    comment: "Daily funnel per agent BY COHORT: cohort_day is the UTC day the candidates ENTERED, not the day they were dialled or scored. For \"scored today\" use assessments.scored_on_ist; for dials use phone_attempts.dialled_on_ist.",
+    comment: 'Daily funnel per agent BY COHORT: cohort_day is the UTC day the candidates ENTERED, not the day they were dialled or scored. For "scored today" use assessments.scored_on_ist; for dials use phone_attempts.dialled_on_ist. Counts include candidates under a decision-use block, as the funnel pages do.',
   },
   {
     name: 'funnel_daily_by_job',
