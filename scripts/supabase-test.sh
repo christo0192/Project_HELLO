@@ -1187,6 +1187,20 @@ fi
 log '0205: PASS — TA feedback store assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0206: the Calibration page reads — the agreement mapping (withdrawn is
+# never a TA reject), the population and its fences, the owner's scope,
+# the filters, list rows without TA free text, facets, the detail and the
+# candidate card, in one rolled-back transaction.
+# =====================================================================
+log '0206: Calibration reads assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-calibration-reads.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0206 Calibration reads assertions FAILED.'
+  exit 1
+fi
+log '0206: PASS — Calibration reads assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
