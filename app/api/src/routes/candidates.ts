@@ -18,6 +18,8 @@ import { requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { candidateScope } from '../lib/candidate-scope.js';
 import { redactCandidatePhone } from '../lib/candidate-phone.js';
+import { parseScoredQuery, readScoredCandidates } from '../lib/candidate-scored.js';
+import { createScoredReads } from '../lib/candidate-scored-reads.js';
 import { loadCandidatePhoneProgress, phoneProgressFields } from '../lib/candidate-phone-progress.js';
 import { attemptConsentStage, loadLegConsentFacts, NO_LEG_CONSENT_FACTS } from '../lib/attempt-consent-stage.js';
 import {
@@ -469,6 +471,31 @@ candidatesRouter.get('/summary', requireRole('viewer'), async (req, res, next) =
     average_score: scoreCount > 0 ? Math.round((scoreSum / scoreCount) * 10) / 10 : null,
     recommendation_distribution: distribution,
   });
+});
+
+// Who Christy scored on given IST days (M047, R68 follow-up): viewer and above, an interviewer's own
+// candidates only, the list's phone redaction and decision-use suppression. The rule, the one selected
+// set behind both the counts and the rows, and the reads are in lib/candidate-scored.ts. No free-text
+// key, so a GET is right. No audit row, like the list. Any failed read is a 503, never zeros. Declared
+// before `/:id`, whose uuid check would otherwise answer it 400.
+candidatesRouter.get('/scored', requireRole('viewer'), async (req, res, next) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const query = parseScoredQuery(req.query as Record<string, unknown>);
+    if (!query) {
+      res.status(400).json({ error: { type: 'validation_error', message: 'from and to are IST days (YYYY-MM-DD, at most 31 days); role_id and job_id UUIDs; recommendation advance, hold, reject or none; limit 1 to 100' } });
+      return;
+    }
+    const role = req.authUser?.appRole;
+    const answer = await readScoredCandidates(createScoredReads(), query, candidateScope(req.authUser), (row) => redactCandidatePhone(row, role));
+    if (!answer) {
+      res.status(503).json({ error: 'service_unavailable' });
+      return;
+    }
+    res.json(answer);
+  } catch (e) {
+    next(e);
+  }
 });
 
 /** One Ashby job the Candidates page can filter by (`GET /api/candidates/ashby-jobs`). */
