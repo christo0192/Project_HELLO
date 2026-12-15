@@ -93,10 +93,13 @@ Each closed the way the cap closes: "Abandoned: hung up", nothing charged, HR ca
 those calls. When the queue offers a cycle that already has 3 dials, admission closes it instead of
 dialling: `abandoned_no_answer` / `dial_limit_reached`, shown as "Abandoned: no answer" (no badge of
 its own yet). No call is placed, nothing is charged, nothing is written to Ashby, and HR can rescreen
-as for no answer (a rescreen is a new cycle, so its count starts at zero).
+as for no answer (a rescreen is a new cycle, so its count starts at zero). A cycle 3 cannot be
+rescreened, so closing one is final.
 - What counts as a dial: the same rule as "dialed N" on the Candidates page. Every attempt that
   reached the phone counts, answered or not. Not counted: a provider error, a dial our infrastructure
   deferred, and a cancelled or window-closed attempt that was never answered.
+- Two cases count although the candidate may have heard nothing useful: a dial whose worker died and
+  was reclaimed (the phone may not have rung), and a call that ended because our consent step failed.
 - Exceptions (the cycle is still dialled after 3):
   - a callback the candidate booked (a scheduled call, or a live appointment on the cycle);
   - a callback we owe: a booked slot that came and went (fulfilled or missed) with no real dial
@@ -112,7 +115,8 @@ as for no answer (a rescreen is a new cycle, so its count starts at zero).
   This counts both the one-time close below and every later close at admission.
 - Off switch: a migration making `phone_max_dials_per_cycle()` return null, with its line in
   `scripts/verify-prod-function-drift.sh` changed from `|select 3` to `|select null` in the same
-  change. Cycles already closed stay closed (HR can rescreen them). Full revert: re-issue the 0130
+  change. Cycles already closed stay closed (HR can rescreen them, except a cycle 3). The off switch
+  needs a deploy. To stop at once, use the operator halt, which stops every dial. Full revert: re-issue the 0130
   `admit_phone_attempt` and remove the four 0199 drift lines in the same change.
 
 **One-time close of the waiting cycles already at 3 dials (0200).** The rule above acts only when a

@@ -467,6 +467,22 @@ pol42c_race_phase 'capacity'  'pol42c-cap' 11 11 'advisory'   "$POL42C_TS_CAPACI
 # engagement while waiting on the one-live index. Invert the sweeper's
 # two locks and this phase turns red with a 40P01; that inversion is a
 # recorded mutation control.
+#
+# 0199 closes an engagement at its 4th cold admission, and a reclaimed attempt
+# counts as a dial. This phase admits each engagement ten times on purpose, so
+# the limit is switched off here and its own definition is restored after the
+# assert: shortening the workers instead would weaken the contention.
+PHONE_DIAL_LIMIT_DEF="$(docker exec "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 -t -A \
+  -c "select pg_get_functiondef('screening_v2.phone_max_dials_per_cycle()'::regprocedure)")"
+case "$PHONE_DIAL_LIMIT_DEF" in
+  *'select 3'*) ;;
+  *) log 'ERROR: 0199 phone_max_dials_per_cycle() could not be saved before the lock-order phase.'; exit 1 ;;
+esac
+docker exec "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
+  -c "create or replace function screening_v2.phone_max_dials_per_cycle() returns integer language sql immutable set search_path to 'pg_catalog' as 'select null::integer'"
+
 log '0042: Seeding eight engagements for the lock-order / deadlock phase...'
 docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
@@ -497,6 +513,13 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
   -v 'tag=pol42c-lock' -v 'mode=lock_order' -v "ts=${POL42C_TS_LOCKORDER}" \
   < app/supabase/tests/phone_admission_concurrency_assert.sql
+# Put the 0199 limit back, and prove it, before anything else runs.
+docker exec "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q -c "$PHONE_DIAL_LIMIT_DEF"
+if [ "$(docker exec "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -t -A \
+  -c 'select screening_v2.phone_max_dials_per_cycle()')" != '3' ]; then
+  log 'ERROR: 0199 dial limit was not restored after the lock-order phase.'; exit 1
+fi
 pol42c_cleanup
 POL42C_OUT=''
 log '0042: PASS — lock_order: eight concurrent admit/apply/reclaim workers, zero deadlocks.'

@@ -232,6 +232,7 @@ describe('0199: the helpers', () => {
       + 'and a.admitted_at >= ap.starts_at '
       + "and a.kind <> 'reconnect' "
       + "and a.outcome_class is distinct from 'provider_error' "
+      + "and not (coalesce(a.outcome_class in ('cancelled','window_closed'), false) and a.answered_at is null) "
       + "and not (a.state = 'abandoned' and a.abandon_reason is not distinct from 'infra_deferred')))");
   });
 });

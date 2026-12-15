@@ -382,8 +382,8 @@ end;
 $$;
 
 -- e3: a booked slot that has not bought a placed dial (M1). The missed slot
--- is owed one dial; a provider_error, an infra_deferred abandonment or a
--- reconnect leg after its start does not pay it; the first placed cold dial
+-- is owed one dial; a provider_error, an infra_deferred abandonment, an
+-- unanswered cancelled attempt or a reconnect leg after its start does not pay it; the first placed cold dial
 -- does, and the next cold dial closes the row.
 do $$
 declare s constant text := 'e3_callback_owed'; eng uuid; r jsonb; att uuid;
@@ -399,16 +399,17 @@ begin
   perform _dialcap.dial(eng, 5, 'provider_error');
   perform _dialcap.dial(eng, 6, null, false, 'abandoned', 'infra_deferred');
   perform _dialcap.dial(eng, 7, 'disconnected', true, 'ended', null, 'reconnect');
+  perform _dialcap.dial(eng, 8, 'cancelled', false);
   perform _dialcap.ok(s, 'still_owed_after_unplaced_and_reconnect',
     screening_v2.phone_engagement_callback_owed(eng));
   perform _dialcap.ok(s, 'reconnect_leg_counts', screening_v2.phone_engagement_reached_dials(eng) = 4);
 
-  r := _dialcap.admit(eng, 'initial', _dialcap.at(8));
+  r := _dialcap.admit(eng, 'initial', _dialcap.at(9));
   perform _dialcap.ok(s, 'owed_dial_placed', r->>'status' = 'ok', r::text);
   att := (r->>'attempt_id')::uuid;
   perform _dialcap.ok(s, 'paid', not screening_v2.phone_engagement_callback_owed(eng));
-  perform _dialcap.must_ring_out(att, _dialcap.at(8));
-  r := _dialcap.admit(eng, 'no_answer_retry', _dialcap.at(10));
+  perform _dialcap.must_ring_out(att, _dialcap.at(9));
+  r := _dialcap.admit(eng, 'no_answer_retry', _dialcap.at(11));
   perform _dialcap.ok(s, 'next_cold_dial_closes',
     r->>'status' = 'engagement_terminal' and _dialcap.closed(eng), r::text || ' ' || _dialcap.state(eng));
 end;
