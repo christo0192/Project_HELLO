@@ -28,6 +28,7 @@ import { HikuText } from './HikuText';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
 import { DigestCard } from './cards/DigestCard';
+import { EmailDraftCard } from './cards/EmailDraftCard';
 import { ReportCard } from './cards/ReportCard';
 import { TestCallCard } from './cards/TestCallCard';
 // M047 slice M mount point: the memory and agent proposal cards.
@@ -162,6 +163,8 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
       return <TestCallCard card={parsed.card} onPrefill={props.onPrefill} />;
     case 'report':
       return <ReportCard card={parsed.card} />;
+    case 'email_draft':
+      return <EmailDraftCard card={parsed.card} />;
     case 'digest':
       return <DigestCard card={parsed.card} body={message.body} />;
     case 'attachment':

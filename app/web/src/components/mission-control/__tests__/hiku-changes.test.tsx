@@ -1,7 +1,9 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { changesCsv, csvCell, type HikuChangeRow } from '../HikuChangesSection';
-import { EmailDraftCard, parseEmailDraftCard } from '../../hiku/cards/EmailDraftCard';
+import { EmailDraftCard } from '../../hiku/cards/EmailDraftCard';
+import { parseCard } from '../../../lib/hiku/cards';
+import { parseEmailDraftCard } from '../../../lib/hiku/email-draft';
 
 const AT = String.fromCharCode(64);
 const row: HikuChangeRow = {
@@ -37,6 +39,9 @@ describe('E-mail draft card', () => {
     expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open in Ashby' }).getAttribute('href')).toBe('https://app.ashbyhq.com/candidates/abc');
     expect(screen.getByText("Hiku can't send this. Copy it, then send it from Ashby.")).toBeTruthy();
+  });
+  it('parseCard draws it as an e-mail draft card in the chat', () => {
+    expect(parseCard(raw)).toMatchObject({ kind: 'email_draft', card: { subject: 'Next steps' } });
   });
   it('drops a link to any other host', () => {
     expect(parseEmailDraftCard({ ...raw, profile_url: 'https://evil.example/x' })?.profile_url).toBeNull();

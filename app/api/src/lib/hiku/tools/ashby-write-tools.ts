@@ -34,6 +34,8 @@ export interface HikuAshbyWriteToolDeps {
 
 /** The e-mail draft card's fixed last line (ruling 8). */
 export const HIKU_EMAIL_DRAFT_LAST_LINE = "Hiku can't send this. Copy it, then send it from Ashby.";
+/** The card message's body (review S3): a fixed sentence, never the draft itself. */
+export const HIKU_EMAIL_DRAFT_BODY = 'E-mail draft (not sent)';
 
 /** The fixed sentences of these cards (server text; never model text). */
 export const HIKU_ASHBY_WRITE_TEXT = Object.freeze({
@@ -179,7 +181,7 @@ export function createAshbyWriteTools(deps: HikuAshbyWriteToolDeps): HikuToolDef
         profile_url: typeof r.profileUrl === 'string' ? r.profileUrl : null,
         last_line: HIKU_EMAIL_DRAFT_LAST_LINE,
       };
-      await deps.postCard!(ctx, card, `E-mail draft: ${args.subject}`);
+      await deps.postCard!(ctx, card, HIKU_EMAIL_DRAFT_BODY);
       return { status: 'ok', raw: { card_posted: true } };
     },
     shaper: () => ({ data: { card_posted: true, sent: false } }),

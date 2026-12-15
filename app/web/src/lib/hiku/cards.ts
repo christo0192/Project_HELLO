@@ -7,6 +7,7 @@
  * The confirmation card is the API's pending card (`{id, tool, label, preview, preview_hash, expires_at,
  * state}`, types.ts); the engine's earlier shape (`type: 'confirm'`, `pending_action_id`) is read too.
  */
+import { parseEmailDraftCard, type HikuEmailDraftCard } from './email-draft';
 import { cleanLine } from './text';
 import type {
   HikuActionState,
@@ -66,7 +67,8 @@ export type ParsedCard =
   | { kind: 'digest'; card: HikuDigestCard }
   | { kind: 'verify'; card: HikuVerifyCard }
   | { kind: 'unresolved'; card: HikuUnresolvedCard }
-  | { kind: 'attachment'; card: HikuAttachmentCard };
+  | { kind: 'attachment'; card: HikuAttachmentCard }
+  | { kind: 'email_draft'; card: HikuEmailDraftCard };
 
 function facts(raw: unknown): HikuFact[] | null {
   if (raw === undefined || raw === null) return [];
@@ -271,6 +273,10 @@ export function parseCard(raw: unknown): ParsedCard | null {
       case 'digest': {
         const card = digest(raw);
         return card ? { kind: 'digest', card } : null;
+      }
+      case 'email_draft': {
+        const card = parseEmailDraftCard(raw);
+        return card ? { kind: 'email_draft', card } : null;
       }
       case 'attachment':
         if (!nonEmpty(raw.attachment_id) || !nonEmpty(raw.filename) || !finite(raw.chars) || raw.chars < 0 || !Number.isInteger(raw.chars)) return null;
