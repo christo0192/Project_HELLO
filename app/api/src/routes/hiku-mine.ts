@@ -195,6 +195,10 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
       if (!memoryOn(res)) return;
       const body = (req.body ?? {}) as Record<string, unknown>;
       if (body.confirm !== FORGET_ALL_CONFIRM || Object.keys(body).length !== 1) return fail(res, 400, 'confirm_required');
+      // Review S5: the proposal cards in the chats these came from are blanked too (best effort, then the rows).
+      for (const m of await rt.mine.store.listMemories(me(req))) {
+        if (m.sourceConversationId) await rt.mine.store.blankMemoryCards(me(req), m.sourceConversationId, m.text).catch(() => 0);
+      }
       const deleted = await rt.mine.store.deleteAllMemories(me(req));
       log.info('unknown_event', { error_category: 'hiku_memory_forget_all' });
       res.json({ deleted });
@@ -208,7 +212,10 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
       if (!memoryOn(res)) return;
       const id = idParam(req);
       if (!id) return notFound(res);
-      if (!(await rt.mine.store.deleteMemory(me(req), id))) return notFound(res);
+      const held = (await rt.mine.store.listMemories(me(req))).find((m) => m.id === id);
+      if (!held || !(await rt.mine.store.deleteMemory(me(req), id))) return notFound(res);
+      // Review S5: the card that showed it in its chat is blanked too.
+      if (held.sourceConversationId) await rt.mine.store.blankMemoryCards(me(req), held.sourceConversationId, held.text).catch(() => 0);
       res.status(204).end();
     } catch {
       serverError(res);

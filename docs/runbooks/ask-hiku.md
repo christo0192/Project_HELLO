@@ -383,12 +383,24 @@ rule, which ranks above both. In a chat: the
 preferences below every rule. Why past candidates were rejected is read live (verdict reasons and, R73, recruiter
 notes), never copied into memory.
 
-- **Erasure of a candidate**: a memory may hold a candidate's name only because the user wrote it. On an erasure
-  request, search every account's memories for the name and delete those rows:
-  `delete from screening_v2.hiku_memories where text ilike '%<name>%' or subject ilike '%<name>%';` (service role,
-  after checking the rows it matches). The user can also do it from the Memory panel ("Forget").
-- A user leaving: their rows stay keyed to their id and nobody else reads them; delete them by `owner_id`
-  (`hiku_memories`, `hiku_user_agents`; `hiku_chat_agents` follows the agents).
+- **Erasure of a candidate**: a memory or an agent may hold a candidate's name only because its owner wrote it.
+  On an erasure request, look in every account (service role, check the matched rows before deleting or
+  changing them):
+  - memories: `select id, owner_id from screening_v2.hiku_memories where text ilike '%<name>%' or subject ilike '%<name>%';`
+    then `delete from screening_v2.hiku_memories where id in (...)`;
+  - agents: `select id, owner_id from screening_v2.hiku_user_agents where name ilike '%<name>%' or description ilike '%<name>%'
+    or instructions ilike '%<name>%' or starter ilike '%<name>%' or inputs::text ilike '%<name>%';` then edit the text
+    out in the owner's form, or archive and delete the agent;
+  - proposal cards in chats: `select id from screening_v2.hiku_messages where kind = 'card' and card->>'type' in
+    ('memory_proposal', 'agent_proposal') and card::text ilike '%<name>%';` then
+    `update screening_v2.hiku_messages set card = jsonb_build_object('type', 'memory_forgotten'), body = 'Forgotten.' where id in (...)`.
+  The user can also do it themselves: "Forget" in the Memory panel deletes the memory AND blanks its card in the
+  chat it was saved from ("Forgotten."); a card in any other chat, or one never saved, stays until the chat's
+  retention ends or the step above is run.
+- **A removed account**: removing someone from the pilot list or their staff role stops their use at once (every
+  request checks both). Their rows stay keyed to their id and nobody else reads them. Delete them by hand:
+  `delete from screening_v2.hiku_memories where owner_id = '<id>';` and
+  `delete from screening_v2.hiku_user_agents where owner_id = '<id>';` (`hiku_chat_agents` follows the agents).
 
 **My Hiku agents** (`HIKU_USER_AGENTS_ENABLED`). Table `screening_v2.hiku_user_agents` (+ `hiku_chat_agents`, which
 agent answers in which chat). Private to the account, at most 50 in use and 100 counting archived ones, the name
