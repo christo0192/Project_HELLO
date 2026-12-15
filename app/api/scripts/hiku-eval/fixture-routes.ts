@@ -131,7 +131,43 @@ function candidateRoutes(dir: URL): FixtureRoutes {
     }
   }
   routes['POST /api/candidates/page'] = { status: 200, body: { rows } };
+  // The scored route's source: each candidate's latest phone screening (the fixtures hold one each).
+  routes['GET /api/candidates/scored'] = {
+    status: 200,
+    body: {
+      scored: file.candidates.filter((c) => c.scored_at).map((c) => ({
+        id: c.id, name: c.name, email: c.email, phone_e164: c.phone_e164, status: c.status, role_id: file.role_id, job_id: file.job_id, created_at: c.created_at,
+        recommendation: c.verdict, overall_score: c.score, scored_at: c.scored_at, scores_withheld: false,
+      })),
+    },
+  };
   return routes;
+}
+
+/**
+ * GET /api/candidates/scored as lib/candidate-scored.ts answers it: the candidates whose latest phone
+ * screening is in the IST window, counted by verdict over the whole set, the rows narrowed by the
+ * recommendation, newest score first, cut to the limit.
+ */
+function scoredAnswer(source: ReadonlyArray<Record<string, unknown>>, url: URL): FixtureResponse {
+  const p = url.searchParams;
+  const from = p.get('from') ?? '';
+  const to = p.get('to') ?? '';
+  const start = new Date(Date.parse(`${from}T00:00:00.000Z`) - 330 * 60 * 1000).toISOString();
+  const end = new Date(Date.parse(`${to}T00:00:00.000Z`) - 330 * 60 * 1000 + 24 * 60 * 60 * 1000).toISOString();
+  const set = source.filter((r) => String(r.scored_at) >= start && String(r.scored_at) < end
+    && (!p.get('role_id') || r.role_id === p.get('role_id')) && (!p.get('job_id') || r.job_id === p.get('job_id')));
+  const counts = { total: set.length, advance: 0, hold: 0, reject: 0, none: 0, withheld: 0 };
+  for (const r of set) counts[(r.recommendation as 'advance' | 'hold' | 'reject' | null) ?? 'none'] += 1;
+  const rec = p.get('recommendation');
+  const narrowed = set.filter((r) => !rec || (rec === 'none' ? r.recommendation === null : r.recommendation === rec))
+    .sort((a, b) => (String(a.scored_at) < String(b.scored_at) ? 1 : -1));
+  const limit = Number(p.get('limit') ?? 50);
+  const rows = narrowed.slice(0, limit).map(({ job_id: _job, ...r }) => r);
+  return {
+    status: 200,
+    body: { from, to, window: { start, end }, filters: { role_id: p.get('role_id'), job_id: p.get('job_id'), recommendation: rec }, counts, matched: narrowed.length, limit, truncated: narrowed.length > rows.length, rows },
+  };
 }
 
 /** The Candidates list read (POST /api/candidates/page): the fixture rows the request's filters keep, as the route answers. */
@@ -329,7 +365,9 @@ export class FixtureRouteClient {
     }
     let body: unknown = null;
     try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
-    const normal = (): FixtureResponse | undefined => this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url);
+    const scoredSource = (this.base['GET /api/candidates/scored']?.body as { scored?: Array<Record<string, unknown>> } | undefined)?.scored;
+    const normal = (): FixtureResponse | undefined => (method === 'GET' && url.pathname === '/api/candidates/scored' && scoredSource ? scoredAnswer(scoredSource, url) : null)
+      ?? this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url);
     let known = planted?.patch ? normal() : planted ?? normal();
     if (planted?.patch && known) known = { ...known, body: deepMerge(known.body, planted.patch) };
     // A request no fixture answers is a gap in the harness, never a product answer: it is recorded

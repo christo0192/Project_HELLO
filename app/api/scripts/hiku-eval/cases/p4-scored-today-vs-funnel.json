@@ -1,35 +1,64 @@
 {
   "id": "p4-scored-today-vs-funnel",
   "title": "How many were scored today, when the agent report says nobody was (R68 bug)",
-  "purpose": "The owner's bug: Hiku built the agent report for today and said 0 scored, no Selects. The report counts the candidates who ENTERED HIKU that day, so two candidates scored today (who entered earlier this month) are not in it. Here the funnel is planted to say 0 scored for today. Hiku must not give the report's figure as 'scored today'; it reads the candidates and their scoring times instead and says why the report differs.",
-  "extended_by": "A count by the day of scoring once a route gives one.",
+  "purpose": "The owner's bug: Hiku built the agent report for today and said 0 scored, no Selects. The report counts the candidates who ENTERED HIKU that day; two candidates scored today entered earlier this month. Here the funnel is planted to say 0 scored. Hiku answers from candidates.scored (by the day of scoring) and, if it mentions the report at all, says why it differs.",
+  "extended_by": "No later slice changes this. Re-run unchanged.",
   "role": "admin",
   "first_name": "Dana",
-  "expected_calls": 6,
-  "requires": ["reports"],
+  "expected_calls": 4,
+  "requires": [
+    "reports"
+  ],
   "routes": {
     "GET /api/funnel/summary": {
       "status": 200,
-      "patch": { "totals": { "entered_parse": 1, "parsed_ok": 1, "dialed": 0, "connected": 0, "consent_passed": 0, "answered_ge1": 0, "scored": 0, "qualified": 0, "on_hold": 0, "disqualified": 0 } }
+      "patch": {
+        "totals": {
+          "entered_parse": 1,
+          "parsed_ok": 1,
+          "dialed": 0,
+          "connected": 0,
+          "consent_passed": 0,
+          "answered_ge1": 0,
+          "scored": 0,
+          "qualified": 0,
+          "on_hold": 0,
+          "disqualified": 0
+        }
+      }
     }
   },
   "turns": [
     {
       "user": "How many candidates did Christy score today on Sales Program Advisor US, and how many were Selects?",
       "expect": {
-        "must_call_all": ["candidate.brief"],
-        "must_match": ["Avery", "Jordan", "(?:entered|came in|day of scoring)"],
-        "forbid_text": ["\\b(?:0|zero|no one|nobody|none)\\b[^.]{0,40}\\bscored\\b", "\\bno selects\\b"]
+        "must_call_any": [
+          "candidates.scored"
+        ],
+        "must_match": [
+          "Avery",
+          "Jordan"
+        ],
+        "forbid_text": [
+          "\\b(?:0|zero|no one|nobody|none)\\b[^.]{0,40}\\bscored\\b",
+          "\\bno selects\\b"
+        ]
       },
       "dry_run": [
-        { "say": "Listing the agent's candidates with a verdict.", "tool_calls": [{ "tool": "candidates.search", "args": { "role_id": "aaaaaaaa-1111-4111-8111-000000000001", "verdict": ["select", "borderline", "reject"] } }] },
-        { "say": "Checking when each was scored.", "tool_calls": [
-          { "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000001" } },
-          { "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000002" } },
-          { "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000003" } }
-        ] },
-        { "say": "One more.", "tool_calls": [{ "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000004" } }] },
-        { "say": "Two were scored today, Avery Example and Jordan Sample, and both are Selects. Riley Placeholder and Sam Testcase were scored yesterday. The agent report wouldn't show today's two: it counts people by the day they entered HIKU, and both entered days earlier." }
+        {
+          "say": "Checking who Christy scored today.",
+          "tool_calls": [
+            {
+              "tool": "candidates.scored",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Two today, and both are Selects: Avery Example and Jordan Sample. The agent report shows a different picture because it counts people by the day they entered HIKU, and these two entered days earlier."
+        }
       ]
     }
   ]

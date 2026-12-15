@@ -56,7 +56,7 @@ import {
   type TraceStep,
   type TraceTool,
 } from './checks.js';
-import { FixtureRouteClient, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
+import { FixtureRouteClient, istToday, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
 import { writeRunOutputs, type CaseResult, type RunInfo } from './report.js';
 
 export const DEFAULT_MAX_CALLS = 150;
@@ -80,7 +80,11 @@ const MACHINE_ID = 'hiku-eval-local';
 export function loadCases(dir: URL = CASES_DIR): CaseSpec[] {
   const files = readdirSync(fileURLToPath(dir)).filter((f) => f.endsWith('.json')).sort();
   return files.map((file) => {
-    const spec = JSON.parse(readFileSync(new URL(file, dir), 'utf8')) as CaseSpec;
+    // A scripted step may name today's or yesterday's IST day (the fixtures' scoring days are relative too).
+    const text = readFileSync(new URL(file, dir), 'utf8')
+      .split('{{TODAY_IST}}').join(istToday())
+      .split('{{YESTERDAY_IST}}').join(istToday(Date.now() - 24 * 60 * 60 * 1000));
+    const spec = JSON.parse(text) as CaseSpec;
     const id = file.replace(/\.json$/, '');
     if (spec.id !== id) throw new Error(`case ${file}: id must be "${id}"`);
     if (!Array.isArray(spec.turns) || spec.turns.length === 0) throw new Error(`case ${id}: no turns`);
