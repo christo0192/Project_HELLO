@@ -1100,6 +1100,63 @@ describe('AskHikuPage: the working row (R70)', () => {
     expect(workingRow()!.querySelector('[data-hiku-mark]')).toHaveAttribute('data-animate', 'false');
   });
 
+  it('a Stop the server did not take: the row works again, says so, and Stop can be pressed again', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    api.hikuCancelTurn
+      .mockRejectedValueOnce(new ApiError('500 Internal Server Error', 500))
+      .mockRejectedValueOnce(new ApiError('Could not reach the server.', 0))
+      .mockResolvedValueOnce({ cancel_requested: true });
+    renderPage(`/ask-hiku/${CID}`);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await userEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.stopFailed);
+      expect(workingRow()).toHaveAttribute('data-mode', 'words');
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(workingRow()).toHaveAttribute('data-mode', 'stopping'));
+    expect(screen.queryByText(HIKU_COPY.stopFailed)).toBeNull();
+    expect(api.hikuCancelTurn).toHaveBeenCalledTimes(3);
+  });
+
+  it('a Stop that finds the turn already over (409) stays still until the chat says how it ended', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    api.hikuCancelTurn.mockRejectedValueOnce(new ApiError('turn_not_active', 409, 'turn_not_active'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(api.hikuCancelTurn).toHaveBeenCalled());
+    expect(workingRow()).toHaveAttribute('data-mode', 'stopping');
+    expect(screen.queryByText(HIKU_COPY.stopFailed)).toBeNull();
+  });
+
+  it('a Confirm on its way in one chat shows no wait in another chat; back in the first, it does', async () => {
+    const OTHER = '99999999-2222-4333-8444-555555555555';
+    const card = {
+      id: 'a3', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending' as const,
+      preview: { title: 'Ready to go live', facts: [{ label: 'Ashby job', value: 'Senior Backend Engineer' }] },
+      preview_hash: 'ph-3', expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(), summary({ id: OTHER, title: 'Another chat', kind: 'other' })] });
+    api.hikuGetConversation.mockImplementation(async (id: string) =>
+      id === OTHER
+        ? detail({ conversation: summary({ id: OTHER, title: 'Another chat', kind: 'other' }) })
+        : detail({ messages: [message(1, { kind: 'card', body: null, card })], turn: { id: 't1', state: 'awaiting_confirmation', status: null }, pending_action: card, last_seq: 1 }),
+    );
+    api.hikuConfirmAction.mockImplementationOnce(() => new Promise(() => {}));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    expect(workingText()).toBe(HIKU_COPY.workingConfirm);
+    await userEvent.click(screen.getByRole('link', { name: /Another chat/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Another chat' })).toBeInTheDocument();
+    expect(workingRow()).toBeNull();
+    expect(workingStatus()).toHaveTextContent('');
+    await userEvent.click(screen.getByRole('link', { name: /Senior Backend Engineer screening/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeInTheDocument();
+    expect(workingText()).toBe(HIKU_COPY.workingConfirm);
+  });
+
   it('home: the first message and the row show while the chat is being made, then the chat carries on', async () => {
     let created: (v: unknown) => void = () => {};
     api.hikuCreateConversation.mockImplementationOnce(() => new Promise((resolve) => (created = resolve)));

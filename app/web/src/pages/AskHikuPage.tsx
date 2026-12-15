@@ -164,11 +164,11 @@ export function AskHikuPage() {
   // The working row (R70): a new chat being made from the home view (its first message, shown at once),
   // a Confirm or Not yet press still on its way, the confirmation turn it started, and a Stop pressed.
   const [starting, setStarting] = useState<{ text: string; kind: ComposerKind } | null>(null);
-  const [confirmPressed, setConfirmPressed] = useState(false);
-  // Which button started it: only a real Confirm says "Checking that it went through".
-  const [decision, setDecision] = useState<'confirm' | 'decline'>('confirm');
-  const [confirmTurnId, setConfirmTurnId] = useState<string | null>(null);
+  // Per chat (a press in one chat never shows a wait in another): the press still on its way, which
+  // button it was (only a real Confirm says "Checking that it went through"), and the turn it started.
+  const [decisions, setDecisions] = useState<Record<string, { pressed: boolean; which: 'confirm' | 'decline'; turnId: string | null }>>({});
   const [stoppingTurnId, setStoppingTurnId] = useState<string | null>(null);
+  const [stopFailed, setStopFailed] = useState<string | null>(null);
   const [progressOpen, setProgressOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -371,12 +371,17 @@ export function AskHikuPage() {
   const cancelTurn = async () => {
     const turnId = detail?.turn?.id;
     if (!turnId) return;
+    setStopFailed(null);
     setStoppingTurnId(turnId);
     try {
       // 202 `{cancel_requested}`: the turn stops between steps and the poll reports how it ended.
       await api.hikuCancelTurn(turnId);
-    } catch {
-      // 409 `turn_not_active`: it already ended; the poll says how.
+    } catch (error) {
+      // 409 `turn_not_active`: it already ended; the poll says how. Anything else: the stop did not
+      // go through and the turn runs on, so the row goes back to working and Stop can be pressed again.
+      if (error instanceof ApiError && error.status === 409) return;
+      setStoppingTurnId((held) => (held === turnId ? null : held));
+      setStopFailed(turnId);
     }
   };
 
@@ -385,14 +390,16 @@ export function AskHikuPage() {
    * confirmation turn the decision starts (its id is in the chat once the answer is written).
    */
   const decide = async (which: 'confirm' | 'decline', run: () => ReturnType<typeof actions.confirm>) => {
-    setDecision(which);
-    setConfirmPressed(true);
+    const chat = conversationId;
+    if (!chat) return run();
+    const key = detailKey;
+    setDecisions((all) => ({ ...all, [chat]: { pressed: true, which, turnId: all[chat]?.turnId ?? null } }));
     try {
       return await run();
     } finally {
-      const held = cache.client.getQueryData<HikuCachedDetail>(detailKey);
-      if (held?.turn && turnActive(held)) setConfirmTurnId(held.turn.id);
-      setConfirmPressed(false);
+      const held = cache.client.getQueryData<HikuCachedDetail>(key);
+      const turnId = held?.turn && turnActive(held) ? held.turn.id : null;
+      setDecisions((all) => ({ ...all, [chat]: { pressed: false, which, turnId: turnId ?? all[chat]?.turnId ?? null } }));
     }
   };
   const onConfirm = (card: ConfirmCardData) => decide('confirm', () => actions.confirm(card, card.preview_hash));
@@ -438,6 +445,8 @@ export function AskHikuPage() {
 
   // The working row (R70): up from the moment a message is sent until the turn ends; a lost connection,
   // a refusal, a failure or the end of the turn takes it away at once.
+  const here = conversationId ? decisions[conversationId] : undefined;
+  const confirmPressed = here?.pressed === true;
   const chatWaiting = Boolean(conversationId) && isWaiting(detail, { confirmPressed, lostTouch: events.lostTouch });
   const homeWaiting = !conversationId && starting !== null;
   const waiting = chatWaiting || homeWaiting;
@@ -452,7 +461,7 @@ export function AskHikuPage() {
       ? {
           startedAt: waitStart.current.at,
           status: chatWaiting && active ? (detail?.status ?? null) : null,
-          plain: homeWaiting ? (isSeriousText(starting?.text) ? 'serious' : null) : plainReason(detail, { confirmPressed, confirmTurnId, decision }),
+          plain: homeWaiting ? (isSeriousText(starting?.text) ? 'serious' : null) : plainReason(detail, { confirmPressed, confirmTurnId: here?.turnId ?? null, decision: here?.which }),
           stopping: Boolean(active && detail?.turn && detail.turn.id === stoppingTurnId),
           canStop: Boolean(active && detail?.turn),
         }
@@ -640,6 +649,11 @@ export function AskHikuPage() {
               <div className="mx-auto w-full max-w-[860px]">
                 {/* The words of the wait are in the working row; Stop stays here, by the box. */}
                 <div className="mb-2 flex min-h-6 items-center justify-end gap-3">
+                  {active && detail?.turn && stopFailed === detail.turn.id && (
+                    <p role="alert" data-hiku-stop-failed="" className="min-w-0 flex-1 text-label text-error-text">
+                      {HIKU_COPY.stopFailed}
+                    </p>
+                  )}
                   {active && detail?.turn && (
                     <button
                       type="button"
