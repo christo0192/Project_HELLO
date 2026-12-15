@@ -57,6 +57,7 @@ const changesQuery = z.object({
   /** Part of the account's e-mail (case ignored). */
   account: z.string().trim().min(1).max(120).regex(/^[^\u0000-\u001f]+$/).optional(),
   limit: z.coerce.number().int().min(1).max(1_000).default(200),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
 }).strict();
 
 function notFound(res: Response): void {
@@ -279,7 +280,7 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     try {
       const rows = await rt.changeLog.list({
         actorId: q.data.actor_id, action: q.data.action, fromIso: q.data.from, toIso: q.data.to,
-        candidateId: q.data.candidate_id, accountContains: q.data.account, limit: q.data.limit,
+        candidateId: q.data.candidate_id, accountContains: q.data.account, limit: q.data.limit, offset: q.data.offset,
       });
       res.json({ data: { changes: rows, more: rows.length >= q.data.limit } });
     } catch {
