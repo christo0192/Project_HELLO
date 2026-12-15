@@ -189,6 +189,23 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    * idempotent and the safe direction). Defaults to blocking (R45).
    */
   unresolvedBlocks?: false;
+  /**
+   * S10 review (R63): sentences of the tool's own for the ways a click can end without a verified
+   * execution, used instead of the generic ones (fixed, one line, at most 300 characters): an unknown
+   * outcome, a definite failure or a confirm-time refusal, a card clicked after it expired, and a
+   * refusal before any card (role, switch, invalid arguments).
+   */
+  unknownNotice?: string;
+  failedNotice?: string;
+  expiredNotice?: string;
+  refusedNotice?: string;
+  /** S10 review S1: this tool's own card life in seconds (shorter than the default only). */
+  pendingTtlSeconds?: number;
+  /**
+   * S10 review S5: the confirm-time decision audit may fail open (logged) for this tool, because the
+   * wrapped route audits the action in its own transaction. `dialler.pause_all` only.
+   */
+  auditFailOpen?: true;
   /** Where a person checks the outcome ("Live Jobs"), for the unresolved notice (S4 review S4). */
   checkWhere?: string;
   /**
@@ -225,6 +242,9 @@ function isStrictObject(schema: unknown): boolean {
 function fixedLabel(text: unknown): boolean {
   return typeof text === 'string' && text.trim() !== '' && text.length <= LABEL_MAX_CHARS && !text.includes('@') && !hasBadText(text);
 }
+
+/** The one tool that may skip the unresolved block and fail its decision audit open (R63). */
+export const HIKU_FAIL_OPEN_TOOL = 'dialler.pause_all';
 
 /** A fixed sentence from tool code: one line, no at sign, at most 300 characters. */
 export function fixedSentence(text: unknown): text is string {
@@ -281,6 +301,16 @@ export class HikuToolRegistry {
         if (def.checkWhere !== undefined && !fixedLabel(def.checkWhere)) throw new Error(`hiku_tool_check_where_invalid:${def.name}`);
         if (def.previewFailedNotice !== undefined && !fixedSentence(def.previewFailedNotice)) throw new Error(`hiku_tool_preview_notice_invalid:${def.name}`);
         if (def.unresolvedScope !== undefined && typeof def.unresolvedScope !== 'function') throw new Error(`hiku_tool_unresolved_scope_invalid:${def.name}`);
+        for (const key of ['unknownNotice', 'failedNotice', 'expiredNotice', 'refusedNotice'] as const) {
+          if (def[key] !== undefined && !fixedSentence(def[key])) throw new Error(`hiku_tool_notice_invalid:${def.name}:${key}`);
+        }
+        if (def.pendingTtlSeconds !== undefined && (!Number.isInteger(def.pendingTtlSeconds) || def.pendingTtlSeconds < 60 || def.pendingTtlSeconds > 600)) {
+          throw new Error(`hiku_tool_pending_ttl_invalid:${def.name}`);
+        }
+        // S10 review S7 / S5 (R63): only the halt of all calling may skip the unresolved block or fail
+        // its decision audit open; anything else doing so is a registration error.
+        if (def.unresolvedBlocks === false && def.name !== HIKU_FAIL_OPEN_TOOL) throw new Error(`hiku_tool_unresolved_blocks_not_allowed:${def.name}`);
+        if (def.auditFailOpen !== undefined && (def.auditFailOpen !== true || def.name !== HIKU_FAIL_OPEN_TOOL)) throw new Error(`hiku_tool_audit_fail_open_not_allowed:${def.name}`);
         if (def.watchKinds !== undefined && (!Array.isArray(def.watchKinds)
           || !def.watchKinds.every((k) => (HIKU_CLAIM_KINDS as readonly string[]).includes(k))
           || !def.claimKinds.every((k) => def.watchKinds!.includes(k)))) {
@@ -608,7 +638,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     return stored;
   }
   const callId = recorded.row.id;
-  if (!checked.ok) return { kind: 'refused', callId, code: checked.code, tool: toolName, label };
+  if (!checked.ok) {
+    // S10 review M3: a live tool's own sentence for a refusal before any card (role, switch, arguments).
+    if (def && def.class === 'live' && fixedSentence(def.refusedNotice) && ['role_not_allowed', 'switched_off', 'invalid_args'].includes(checked.code)) {
+      try {
+        await ctx.notice?.(def.refusedNotice);
+      } catch {
+        // a lost lease: the turn's guard stops it
+      }
+    }
+    return { kind: 'refused', callId, code: checked.code, tool: toolName, label };
+  }
 
   const okDef = checked.def;
   const okLabel = label as string;

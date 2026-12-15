@@ -107,6 +107,10 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
     sessions: rt.routes,
     runInBackground: options.runInBackground,
     onDecision,
+    // S10 review S5: the halt of all calling went on although its decision audit failed (counted, no ids).
+    log: (event, fields) => {
+      if (event === 'decision_audit_failed') log.warn('unknown_event', { error_category: 'hiku_decision_audit_failed', error_type: fields.code ?? 'tool' });
+    },
     startTurn: async (input) => {
       const conversation = await rt.chats.getConversation(input.conversationId);
       await rt.startTurn({
@@ -164,7 +168,7 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
               new_action_id: result.newActionId,
               confirmation_turn_id: result.confirmationTurnId,
               // S4 review M1: the fixed sentence for an outcome nobody can tell yet (status 'unknown').
-              message: result.status === 'unknown' ? HIKU_GUARD_TEXT.outcomeUnknown : null,
+              message: result.status === 'unknown' ? result.notice ?? HIKU_GUARD_TEXT.outcomeUnknown : null,
             },
           });
         case 404:

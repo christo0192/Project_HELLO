@@ -83,6 +83,8 @@ export interface HikuVerifySpec<A = Record<string, unknown>> {
    * placeholder (R52: a create whose read-back differs says the draft exists). Never model text.
    */
   mismatchTemplate?: string;
+  /** S10 review M3: optional fixed sentence when the read-back does not answer, with an optional `{check}`. */
+  unavailableTemplate?: string;
 }
 
 export interface HikuVerificationCheck {
@@ -100,6 +102,8 @@ export interface HikuVerification {
   subject: string | null;
   /** The spec's own mismatch sentence, if it has one (not stored). */
   mismatchTemplate?: string;
+  /** The spec's own read-back-unanswered sentence, if it has one (not stored). */
+  unavailableTemplate?: string;
   /** The first check's context sentence (S8 review S3), for a verified read-back. */
   notice?: string | null;
   /** The checks' context facts for the model. */
@@ -136,7 +140,9 @@ export function isVerifySpec(value: unknown): value is HikuVerifySpec {
     && (spec.reads === 1 || spec.reads === 2 || spec.reads === 3)
     && typeof spec.run === 'function'
     && (spec.mismatchTemplate === undefined
-      || (typeof spec.mismatchTemplate === 'string' && spec.mismatchTemplate.includes('{field}') && !spec.mismatchTemplate.includes('@') && spec.mismatchTemplate.length <= 300));
+      || (typeof spec.mismatchTemplate === 'string' && !spec.mismatchTemplate.includes('@') && spec.mismatchTemplate.length <= 300))
+    && (spec.unavailableTemplate === undefined
+      || (typeof spec.unavailableTemplate === 'string' && !spec.unavailableTemplate.includes('@') && spec.unavailableTemplate.length <= 300));
 }
 
 /** The status from the check results (precedence in the header). */
@@ -180,7 +186,11 @@ const TIMED_OUT = Symbol('verify_timed_out');
  */
 export async function runVerify<A>(spec: HikuVerifySpec<A>, input: HikuVerifyInput<A>, timeoutMs: number): Promise<HikuVerification> {
   const v = await runVerifyInner(spec, input, timeoutMs);
-  return typeof spec.mismatchTemplate === 'string' ? { ...v, mismatchTemplate: spec.mismatchTemplate } : v;
+  return {
+    ...v,
+    ...(typeof spec.mismatchTemplate === 'string' ? { mismatchTemplate: spec.mismatchTemplate } : {}),
+    ...(typeof spec.unavailableTemplate === 'string' ? { unavailableTemplate: spec.unavailableTemplate } : {}),
+  };
 }
 
 async function runVerifyInner<A>(spec: HikuVerifySpec<A>, input: HikuVerifyInput<A>, timeoutMs: number): Promise<HikuVerification> {
@@ -220,7 +230,7 @@ export function verificationSentence(v: HikuVerification): string | null {
     case 'mismatch':
       return fillTemplate(v.mismatchTemplate ?? HIKU_VERIFY_TEXT.mismatch, { field: v.subject ?? 'one field' });
     case 'check_unavailable':
-      return fillTemplate(HIKU_VERIFY_TEXT.checkUnavailable, { check: v.subject ?? 'the read-back' });
+      return fillTemplate(v.unavailableTemplate ?? HIKU_VERIFY_TEXT.checkUnavailable, { check: v.subject ?? 'the read-back' });
     case 'pending':
       return fillTemplate(HIKU_VERIFY_TEXT.pending, { thing: v.subject ?? 'Part of it' });
     default:

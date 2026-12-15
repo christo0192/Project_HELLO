@@ -353,6 +353,11 @@ export class HikuEngine {
       return { turnId: turn.id, state: 'not_claimed', errorCode: null, steps: 0 };
     }
     const run = new TurnRun(turn, input.user, input.initialResults ?? [], input.closingNotice ?? null);
+    // S10 review M3: a confirmation turn after an executed or unknown live action never says "Nothing was changed".
+    for (const r of run.initialResults) {
+      if (r.status === 'executed') run.markChanged('saved');
+      else if (r.status === 'unknown') run.markChanged('maybe');
+    }
     run.leaseValidUntil = this.clock() + this.config.lease.seconds * 1000 - this.renewEveryMs;
     this.active.set(turn.id, run);
     this.startRenewal(run);
@@ -637,7 +642,9 @@ export class HikuEngine {
         for (const k of claimKindsInData(data)) {
           const cards = bound.get(k);
           // The state word must sit in the very object that names the card's target.
-          if (cards && !cards.every((c) => c.after !== null && at >= c.after && claimKindsForTargets(data, c.targets).has(k))) continue;
+          if (cards && !cards.every((c) => c.after !== null && at >= c.after
+            // S10 review S6: a card with no target id (calling as a whole) is restated by any read after it.
+            && (c.targets.length === 0 ? claimKindsInData(data) : claimKindsForTargets(data, c.targets)).has(k))) continue;
           dataKinds.add(k);
         }
       };
@@ -1077,7 +1084,10 @@ export class HikuEngine {
           results.push({ callRef: ref, tool: outcome.tool, status: 'refused', data: { status: 'refused', code: 'previous_attempt_unresolved' }, afterSeq });
           return this.end(run, 'done', 'previous_attempt_unresolved', { kind: 'notice', body: HIKU_GUARD_TEXT.stillChecking });
         }
-        const expiresAt = new Date(this.clock() + this.config.pendingActionTtlSeconds * 1000).toISOString();
+        // S10 review S1: a tool may give its card a shorter life (the resume of calling).
+        const liveDef = this.deps.registry.get(outcome.tool);
+        const ttlSeconds = liveDef && liveDef.class === 'live' && liveDef.pendingTtlSeconds ? Math.min(liveDef.pendingTtlSeconds, this.config.pendingActionTtlSeconds) : this.config.pendingActionTtlSeconds;
+        const expiresAt = new Date(this.clock() + ttlSeconds * 1000).toISOString();
         let inserted: Awaited<ReturnType<HikuStore['insertPendingAction']>>;
         try {
           this.guard(run);

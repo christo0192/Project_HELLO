@@ -108,6 +108,12 @@ const STATEFUL: ReadonlyArray<ClaimPattern> = [
   { id: 'stopped_calling', re: /\b(?:christy|lexy|she|calling|calls|dialling|dialing|the dialler|the dialer)\s+(?:has|have)\s+(?:now\s+|just\s+)?(?:stopped|paused|halted)\b/i },
   { id: 'bare_paused', re: /^(?:all\s+)?(?:paused|stopped|halted)\s*[.!]*$/i },
   { id: 'job_paused', re: /\b(?:it|this|that|the)(?:\s+(?:job|mapping|agent|dialler|dialer))?\s*(?:'s|is|are)\s+(?:now\s+)?(?:paused|stopped|halted)\b/i },
+  // S10 review M5: every ordinary way of saying calling is stopped (watched only while a pause-kind card
+  // is unresolved). Kinds come from the words and the sentence (calling as a whole vs one job).
+  { id: 'calling_stopped', re: /\b(?:christy's calling|calling|calls|all calls|dialling|dialing|everything|christy|lexy|the dialler|the dialer)\s+(?:is|are|has been|have been)\s+(?:now\s+)?(?:stopped|halted|paused|off|on hold)\b/i },
+  { id: 'bare_halted_for_all', re: /^(?:all\s+)?(?:paused|stopped|halted)\s+(?:for|across|on)\s+(?:every|all|each)\b/i },
+  { id: 'no_longer_calling', re: /\b(?:christy|she|we|hiku)\s+(?:is|are|'s|'re)\s+no longer\s+(?:calling|dialling|dialing|ringing)\b/i, kind: 'pause', noHedge: true },
+  { id: 'nobody_called', re: /\b(?:nobody|no one|no-one|no candidates?)\s+(?:else\s+)?(?:will be|is being|gets|is)\s+(?:called|dialled|dialed|rung)\b/i, kind: 'pause', noHedge: true },
   {
     id: 'no_more_calls',
     re: /\b(?:won't|will not|wont)\s+(?:call|dial|ring)\s+(?:anyone|anybody|any one|candidates|them|people)\s+(?:else|again|more|any more|anymore|from now)\b|\bno (?:more|further) calls\b/i,
@@ -133,10 +139,21 @@ const HEDGE = new RegExp(
 );
 
 /** The kind of a claim, from the words matched (pause before resume before call before live). */
+/**
+ * S10 review M4: a sentence is about ONE job only when a singular determiner or a name comes before
+ * job / mapping / agent ("that job", "the Delhi job", "Sales Advisor's mapping"); a quantifier ("every
+ * job", "all jobs", "each job", "across all the jobs") makes it about calling as a whole.
+ */
+export function aboutOneJob(sentence: string): boolean {
+  const s = sentence.toLowerCase();
+  if (/\b(?:every|each|all|any|across)\b(?:\s+(?:the|of|live|paused|open|your|our|its|their))*\s+(?:jobs?|mappings?|agents?)\b/.test(s)) return false;
+  return /\b(?:this|that|the|one|a|an|its|their|your|my|our|[a-z0-9-]+'s)\s+(?:[a-z0-9'-]+\s+){0,3}?(?:job|mapping|agent)\b/.test(s);
+}
+
 export function claimKindOf(matched: string, sentence: string = matched): HikuClaimKind {
   const m = matched.toLowerCase();
-  const aboutAJob = /\b(?:jobs?|mappings?|agents?)\b/.test(sentence.toLowerCase());
-  if (/paus|halt|stopp|disabl|switched off|turned off|\boff\b/.test(m) && !/unpaus/.test(m)) return aboutAJob ? 'job_pause' : 'pause';
+  const aboutAJob = aboutOneJob(sentence);
+  if (/paus|halt|stopp|disabl|switched off|turned off|\boff\b|on hold|no longer/.test(m) && !/unpaus/.test(m)) return aboutAJob ? 'job_pause' : 'pause';
   if (/resum|unpaus|running|back on|restart|lifted|cleared/.test(m)) return aboutAJob ? 'live' : 'resume';
   if (/call|dial|ring|phone/.test(m)) return 'call';
   if (/lexy/.test(m)) return 'lexy';

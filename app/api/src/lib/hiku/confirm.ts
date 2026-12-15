@@ -84,7 +84,7 @@ export interface HikuDecisionEvent {
   decidedBy: 'button' | 'new_message' | 'expiry';
 }
 
-export type HikuActionLog = (event: 'reconcile_unresolved' | 'reconcile_settled', fields: { code?: string; age_ms?: number }) => void;
+export type HikuActionLog = (event: 'reconcile_unresolved' | 'reconcile_settled' | 'decision_audit_failed', fields: { code?: string; age_ms?: number }) => void;
 
 export interface HikuActionDeps {
   /** The config, or a getter read at decision time (a switch turned off since the card must refuse). */
@@ -145,6 +145,8 @@ export type HikuConfirmResult =
       code: string | null;
       verification: HikuVerification | null;
       newActionId: string | null;
+      /** The fixed sentence the route answers as `message` (an unknown outcome's). */
+      notice?: string | null;
     } & StartedTurn)
   | { ok: false; http: 404; code: 'not_found' }
   | { ok: false; http: 409; code: 'already_decided' | 'hash_mismatch' }
@@ -182,6 +184,8 @@ const TIMED_OUT = Symbol('timed_out');
  */
 export const HIKU_PRE_SEND_CODES: ReadonlySet<string> = new Set([
   'route_not_allowed', 'invalid_route_param', 'invalid_args', 'invalid_route_body', 'request_body_too_large', 'no_session', 'loopback_limit',
+  // S10 review S1: a handler's own re-read just before its request found the state changed or unreadable.
+  'state_changed', 'state_unreadable',
 ]);
 
 /**
@@ -462,7 +466,9 @@ export async function confirmAction(
     } catch {
       // The expiry is the safe direction and is already recorded on the row.
     }
-    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'expired' }), action.tool);
+    // S10 review M3: a tool may say in its own words what an expired card means (the halt: calls go on).
+    const expiredNotice = liveDef(deps.registry, action.tool)?.expiredNotice ?? null;
+    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'expired' }), action.tool, { closingNotice: fixedSentence(expiredNotice) ? expiredNotice : null });
     return { ok: false, http: 410, code: 'expired', actionId: action.id, ...started };
   }
   // Review M2: only a positive answer goes on; anything else (a declined, an unknown word) stops here.
@@ -472,16 +478,30 @@ export async function confirmAction(
   if (!loaded || loaded.action.state !== 'confirmed' || loaded.action.userId !== input.user.id || loaded.action.result !== null) return HIKU_ERROR;
   const { action, toolCall } = loaded;
 
-  // (b) the audit gate: no audit row, nothing executes.
+  // (b) the audit gate: no audit row, nothing executes. S10 review S5 (R63): the halt of all calling
+  // alone goes on (logged), because the phone route audits the halt in its own transaction.
   try {
     await deps.onDecision?.({ actionId: action.id, conversationId: action.conversationId, tool: action.tool, decision: 'confirmed', decidedBy: 'button' });
   } catch {
+    if (liveDef(deps.registry, action.tool)?.auditFailOpen === true) {
+      deps.log?.('decision_audit_failed', { code: action.tool.slice(0, 64) });
+      return await runConfirmed(deps, action, toolCall, input);
+    }
     await finishWithoutExecuting(deps, action, toolCall, 'failed', 'audit_unavailable');
     const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'failed', code: 'audit_unavailable' }), action.tool);
     return { ok: false, http: 503, code: 'audit_unavailable', actionId: action.id, ...started };
   }
 
-  // The confirming request's token, for this execution only: never stored, closed in finally.
+  return runConfirmed(deps, action, toolCall, input);
+}
+
+/** The confirming request's token, for this execution only: never stored, closed in finally. */
+async function runConfirmed(
+  deps: HikuActionDeps,
+  action: HikuPendingActionRow,
+  toolCall: HikuToolCallRow | null,
+  input: { user: HikuActionUser; session?: HikuTurnSession },
+): Promise<HikuConfirmResult> {
   const sessionKey = (deps.newId ?? randomUUID)();
   if (deps.sessions && input.session) deps.sessions.openTurn(sessionKey, input.session);
   try {
@@ -514,9 +534,12 @@ async function executeConfirmed(
   sessionKey: string,
 ): Promise<HikuConfirmResult> {
   const timeoutMs = timeoutOf(deps);
+  // S10 review M3: the tool's own sentence when it ends without running (or with a definite failure).
+  const ownFailed = liveDef(deps.registry, action.tool)?.failedNotice;
+  const failedNotice = fixedSentence(ownFailed) ? ownFailed : null;
   const failed = async (callState: 'refused' | 'failed', code: string, closingNotice: string | null = null): Promise<HikuConfirmResult> => {
     await finishWithoutExecuting(deps, action, toolCall, callState, code);
-    const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, { closingNotice });
+    const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, { closingNotice: closingNotice ?? failedNotice });
     return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
   };
 
@@ -576,7 +599,7 @@ async function executeConfirmed(
       const code = result.status === 'rate_limited' ? 'rate_limited' : /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
       await deps.store.finishToolCall({ id: toolCall.id, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
       await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
-      const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool);
+      const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, { closingNotice: failedNotice });
       return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
     }
 
@@ -647,6 +670,9 @@ async function answerUnknown(
   user: HikuActionUser,
   session: HikuTurnSession | undefined,
 ): Promise<HikuConfirmResult> {
+  // S10 review M3: a tool's own unknown-outcome sentence (the halt: treat calls as still going out).
+  const own = liveDef(deps.registry, action.tool)?.unknownNotice;
+  const notice = fixedSentence(own) ? own : HIKU_GUARD_TEXT.outcomeUnknown;
   const started = await startConfirmationTurn(
     deps,
     action.conversationId,
@@ -654,9 +680,9 @@ async function answerUnknown(
     session,
     () => ({ status: 'unknown', code: 'outcome_unknown' }),
     action.tool,
-    { closingNotice: HIKU_GUARD_TEXT.outcomeUnknown },
+    { closingNotice: notice },
   );
-  return { ok: true, http: 200, actionId: action.id, status: 'unknown', code: 'outcome_unknown', verification: null, newActionId: null, ...started };
+  return { ok: true, http: 200, actionId: action.id, status: 'unknown', code: 'outcome_unknown', verification: null, newActionId: null, notice, ...started };
 }
 
 /** R36: a material fact changed. Nothing runs; the action is superseded and a fresh card is shown. */
@@ -721,7 +747,8 @@ async function createFreshCard(
   });
   await deps.store.finishToolCall({ id: callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
   await deps.store.expireStalePendingActions(action.conversationId); // R27
-  const expiresAt = new Date(nowMs(deps) + configOf(deps).pendingActionTtlSeconds * 1000).toISOString();
+  const ttl = def.pendingTtlSeconds ? Math.min(def.pendingTtlSeconds, configOf(deps).pendingActionTtlSeconds) : configOf(deps).pendingActionTtlSeconds;
+  const expiresAt = new Date(nowMs(deps) + ttl * 1000).toISOString();
   const inserted = await deps.store.insertPendingAction({
     conversationId: action.conversationId,
     toolCallId: callId,
