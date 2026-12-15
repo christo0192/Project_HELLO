@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from '../lib/candidate-facts/status-key.js';
+import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from '../lib/candidate-facts/status-key.js';
 
 const api = fileURLToPath(new URL('../lib/candidate-facts/status-key.ts', import.meta.url));
 const web = fileURLToPath(new URL('../../../web/src/components/talent/status-key.ts', import.meta.url));
@@ -46,12 +46,11 @@ describe('the shared cases, against the API copy', () => {
     expect(candidateStatusKeyOf({ ...c, phone_state_reason: null })).toBe(c.viewer_key);
   });
 
-  it('waiting since: created_at while the key waits, null otherwise', () => {
-    for (const key of ['new', 'queued', 'screening', 'screened']) expect(waitingSinceOf(key, '2026-11-20T00:00:00Z')).toBe('2026-11-20T00:00:00Z');
-    for (const key of ['advanced', 'rejected', 'consent_declined', 'abandoned_no_answer', 'phone_failed', 'screening_abandoned']) {
-      expect(waitingSinceOf(key, '2026-11-20T00:00:00Z')).toBeNull();
-    }
-    expect(waitingSinceOf('new', 'not a date')).toBeNull();
+  it('the date added: created_at as given whenever it is a time, null otherwise (no status rule)', () => {
+    expect(addedAtOf('2026-11-20T00:00:00Z')).toBe('2026-11-20T00:00:00Z');
+    // PostgREST sends microseconds and an offset: kept as sent, the SQL reads the same instant.
+    expect(addedAtOf('2026-11-20T10:00:00.123456+00:00')).toBe('2026-11-20T10:00:00.123456+00:00');
+    for (const bad of ['not a date', '', null, undefined, 1_763_600_000_000, {}]) expect(addedAtOf(bad)).toBeNull();
   });
 
   it('arriving shell: no name and a resume in progress or a phone intake', () => {

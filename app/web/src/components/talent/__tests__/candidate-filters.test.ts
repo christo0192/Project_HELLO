@@ -16,6 +16,8 @@ import {
   EMPTY_CANDIDATE_FILTERS,
   DEFAULT_CANDIDATE_VIEW,
   applyCandidateListView,
+  candidateAddedAt,
+  FIRST_SORT_DIR,
   formatWaiting,
   isInFlightShell,
   orderCandidates,
@@ -617,8 +619,20 @@ describe('the list view in the URL', () => {
     expect(view(written.toString())).toEqual({ page: 3, size: 25, sort: 'score', dir: 'asc' });
   });
 
-  it.each(['page=0', 'page=-1', 'page=1.5', 'page=x', 'size=7', 'sort=name', 'dir=asc'])('drops %s', (qs) => {
+  // `sort=waiting` is the Date column's old name: an old link opens unsorted, like any unknown sort.
+  it.each(['page=0', 'page=-1', 'page=1.5', 'page=x', 'size=7', 'sort=name', 'dir=asc', 'sort=waiting', 'sort=waiting&dir=asc'])('drops %s', (qs) => {
     expect(view(qs)).toEqual(DEFAULT_CANDIDATE_VIEW);
+  });
+
+  it('reads and writes the Date sort in both directions; no direction is descending', () => {
+    expect(view('sort=date')).toEqual({ ...DEFAULT_CANDIDATE_VIEW, sort: 'date', dir: 'desc' });
+    expect(view('sort=date&dir=asc')).toEqual({ ...DEFAULT_CANDIDATE_VIEW, sort: 'date', dir: 'asc' });
+    const written = applyCandidateListView(new URLSearchParams('status=new'), { ...DEFAULT_CANDIDATE_VIEW, sort: 'date', dir: 'asc' });
+    expect(written.toString()).toBe('status=new&sort=date&dir=asc');
+  });
+
+  it('starts Recommendation highest first and Date oldest first', () => {
+    expect(FIRST_SORT_DIR).toEqual({ score: 'desc', date: 'asc' });
   });
 });
 
@@ -643,9 +657,40 @@ describe('orderCandidates', () => {
     expect(ids(orderCandidates(rows, { sort: 'score', dir: 'asc' }))).toEqual(['low', 'high', 'none']);
   });
 
-  it('counts a settled candidate as not waiting', () => {
-    const rows = [row('done', { status: 'rejected' }), row('old', { created_at: '2026-09-01T00:00:00.000Z' }), row('new')];
-    expect(ids(orderCandidates(rows, { sort: 'waiting', dir: 'desc' }))).toEqual(['old', 'new', 'done']);
+  it('sorts every candidate by the date added, settled or not: ascending oldest first, descending newest first', () => {
+    const rows = [
+      row('mid', { status: 'rejected', created_at: '2026-10-01T12:00:00.000Z' }),
+      row('old', { status: 'advanced', created_at: '2026-09-01T12:00:00.000Z' }),
+      row('new', { status: 'new', created_at: '2026-11-01T12:00:00.000Z' }),
+    ];
+    expect(ids(orderCandidates(rows, { sort: 'date', dir: 'asc' }))).toEqual(['old', 'mid', 'new']);
+    expect(ids(orderCandidates(rows, { sort: 'date', dir: 'desc' }))).toEqual(['new', 'mid', 'old']);
+  });
+
+  it('puts a row whose date cannot be read last, in either direction', () => {
+    const rows = [
+      row('bad', { created_at: 'not a date' }),
+      row('old', { created_at: '2026-09-01T12:00:00.000Z' }),
+      row('new', { created_at: '2026-11-01T12:00:00.000Z' }),
+    ];
+    expect(ids(orderCandidates(rows, { sort: 'date', dir: 'asc' }))).toEqual(['old', 'new', 'bad']);
+    expect(ids(orderCandidates(rows, { sort: 'date', dir: 'desc' }))).toEqual(['new', 'old', 'bad']);
+  });
+
+  it('keeps the API order (newest first, then id) among rows added at the same instant', () => {
+    const at = '2026-10-01T12:00:00.000Z';
+    const rows = [row('a', { created_at: at }), row('b', { created_at: at }), row('c', { created_at: '2026-09-01T12:00:00.000Z' })];
+    expect(ids(orderCandidates(rows, { sort: 'date', dir: 'asc' }))).toEqual(['c', 'a', 'b']);
+    expect(ids(orderCandidates(rows, { sort: 'date', dir: 'desc' }))).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('candidateAddedAt', () => {
+  it('is created_at for every status, and null only when it is not a time', () => {
+    for (const status of ['new', 'queued', 'screening', 'screened', 'advanced', 'rejected', 'consent_declined']) {
+      expect(candidateAddedAt(cand({ status, created_at: '2026-11-20T10:00:00.000Z' }))).toBe('2026-11-20T10:00:00.000Z');
+    }
+    expect(candidateAddedAt(cand({ created_at: 'not a date' }))).toBeNull();
   });
 });
 

@@ -1,5 +1,6 @@
 /**
- * The candidate DISPLAY status key, and the two list facts derived next to it.
+ * The candidate DISPLAY status key, and the two list facts derived next to it
+ * (the date added and the arriving-shell flag).
  *
  * ONE implementation in TWO byte-identical copies, because the API and the web
  * build and deploy separately and neither may import the other's source:
@@ -122,16 +123,17 @@ export function candidateStatusKeyOf(c: CandidateStatusKeyInput): string {
   return candidateStatusKeyParts(c).key;
 }
 
-/** Keys a person or the system still has to act on. Anything else is not waiting. */
-export const WAITING_STATUS_KEYS: ReadonlySet<string> = new Set(['new', 'queued', 'screening', 'screened']);
-
 /**
- * When a candidate started waiting: the moment they were added, while their
- * status key still needs someone to act; null otherwise. A timestamp, not a
- * duration: "how long" is worked out against the clock when it is shown.
+ * When the candidate was added: their `created_at`, for EVERY candidate whatever
+ * the status, or null when it is not a readable time. The list's Date column
+ * shows it and sorts by it (owner, 2026-12-15: "show the date the candidate got
+ * added in the hello christy"). The Ashby import creates the candidate when the
+ * application enters the Hello Christy stage, so this is that day, except for a
+ * re-entry (the day of the last entry) and a late or backlog import (the day it
+ * was picked up). The read model stores it in `waiting_since`, the column's 0188
+ * name.
  */
-export function waitingSinceOf(statusKey: string, createdAt: unknown): string | null {
-  if (!WAITING_STATUS_KEYS.has(statusKey)) return null;
+export function addedAtOf(createdAt: unknown): string | null {
   return typeof createdAt === 'string' && Number.isFinite(Date.parse(createdAt)) ? createdAt : null;
 }
 

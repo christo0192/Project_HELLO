@@ -114,9 +114,10 @@ import {
   applyCandidateListView,
   candidateDisplayName,
   candidateListName,
-  candidateWaitingSince,
+  candidateAddedAt,
   DEFAULT_CANDIDATE_VIEW,
   EMPTY_CANDIDATE_FILTERS,
+  FIRST_SORT_DIR,
   formatWaiting,
   isInFlightShell,
   orderCandidates,
@@ -133,6 +134,7 @@ import {
 import type { PipelineTone } from "../components/talent";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
+import { formatDay } from "../components/charts/dates";
 import { VerdictMark } from "../components/session/VerdictMark";
 import { CandidateFiltersButton } from "../components/talent/CandidateFiltersPanel";
 import type { RubricGroupProps } from "../components/talent/CandidateFiltersPanel";
@@ -1311,16 +1313,20 @@ export function CandidatesPage() {
   /** Server mode, past the numbered pages: the pager says how the rest of the list is reached. */
   const pastNumberedPages = serverMode && sp !== null && (sp.total ?? 0) > LIST_OFFSET_CAP && serverPageShown >= sp.page_limit;
 
-  /** One press orders the column, the next flips it, the third hands it back. */
+  /**
+   * One press orders the column (Recommendation highest first, Date oldest first: FIRST_SORT_DIR), the
+   * next flips it, the third hands it back.
+   */
   const toggleSort = (key: CandidateSortKey) => {
     writeSearch(
       (base) => {
         const from = parseCandidateListView(base);
+        const first = FIRST_SORT_DIR[key];
         const next: Pick<CandidateListView, "sort" | "dir"> =
           from.sort !== key
-            ? { sort: key, dir: "desc" }
-            : from.dir === "desc"
-              ? { sort: key, dir: "asc" }
+            ? { sort: key, dir: first }
+            : from.dir === first
+              ? { sort: key, dir: first === "desc" ? "asc" : "desc" }
               : { sort: null, dir: DEFAULT_CANDIDATE_VIEW.dir };
         return applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), { ...from, ...next, page: 1 });
       },
@@ -1328,8 +1334,10 @@ export function CandidatesPage() {
     );
   };
 
-  // One reading of the clock per render: every row's age is measured from it.
+  // One reading of the clock per render: every row's age is measured from it, and
+  // the Date column decides from it whether a date needs its year.
   const now = Date.now();
+  const today = new Date(now);
   /** Shells being read among these rows: the line above the table says how many. */
   const arrivals = useMemo(() => visible.filter(isInFlightShell), [visible]);
   const oldestArrival = arrivals.reduce<string | null>(
@@ -2046,11 +2054,12 @@ export function CandidatesPage() {
             )}
 
           {/* The list API stops at PostgREST's 1,000-row cap; a search over a
-              capped list would silently miss the older rows. */}
-          {!serverMode && (filters.query || jobState) && rawCandidates && rawCandidates.length >= 1000 && (
+              capped list would silently miss the older rows, and so would the
+              Date order: oldest first would start at the oldest of these. */}
+          {!serverMode && (filters.query || jobState || view.sort === "date") && rawCandidates && rawCandidates.length >= 1000 && (
             <InlineNotice tone="warning" className="mt-3">
-              Showing the newest {rawCandidates.length.toLocaleString()} candidates; search and the
-              Active / Paused counts cover only these.
+              Showing the newest {rawCandidates.length.toLocaleString()} candidates; search
+              {view.sort === "date" ? ", the date order" : ""} and the Active / Paused counts cover only these.
             </InlineNotice>
           )}
 
@@ -2103,10 +2112,12 @@ export function CandidatesPage() {
                           already shows the not reviewed rows in one press. On a
                           narrower window the state is a line under Status instead. */}
                       {reviewColumn && <Th className="whitespace-nowrap">{REVIEW_WORDS.column}</Th>}
+                      {/* Date (owner, 2026-12-15, was "Waiting"): the day the candidate was
+                          added to Hello Christy, for every row, and the list sorts by it. */}
                       <SortHeader
-                        label="Waiting"
-                        sortKey="waiting"
-                        description="since added, for candidates still in progress"
+                        label="Date"
+                        sortKey="date"
+                        description="added to Hello Christy"
                         view={view}
                         onSort={toggleSort}
                         className="whitespace-nowrap"
@@ -2122,7 +2133,8 @@ export function CandidatesPage() {
                       const next = candidateNextAction(ds.key);
                       const role = c.role_id ? roleById.get(c.role_id) : undefined;
                       const displayName = candidateListName(c, now);
-                      const waitingSince = candidateWaitingSince(c);
+                      const addedAt = candidateAddedAt(c);
+                      const addedDay = formatDay(addedAt, { now: today });
                       return (
                         <Tr key={c.id}>
                           <Td className="py-2">
@@ -2228,11 +2240,18 @@ export function CandidatesPage() {
                               />
                             </Td>
                           )}
+                          {/* "15 Dec", the year only outside this one (the Dashboard's
+                              "Added 15 Dec"); the day and time on hover; the exact
+                              instant in `dateTime`. The viewer's own time zone. */}
                           <Td
                             className="whitespace-nowrap tabular-nums text-[var(--c-ink-secondary)]"
-                            title={waitingSince ? `Added ${formatDateTime(waitingSince)}` : undefined}
+                            title={addedAt && addedDay ? `Added ${formatDateTime(addedAt)}` : undefined}
                           >
-                            {waitingSince ? formatWaiting(waitingSince, now) : "—"}
+                            {addedAt && addedDay ? (
+                              <time dateTime={new Date(addedAt).toISOString()}>{addedDay}</time>
+                            ) : (
+                              "—"
+                            )}
                           </Td>
                           <Td className="whitespace-nowrap">
                             <NextActionCell

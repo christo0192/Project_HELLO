@@ -12,6 +12,8 @@ import { CandidatesPage } from './CandidatesPage';
 import { pickOption } from '../components/design/__tests__/helpers';
 import { mockCandidate, mockRole } from '../test/helpers';
 import { EMPTY_FUNNEL_TOTALS } from '../test/funnel';
+import { formatDay } from '../components/charts/dates';
+import { formatDateTime } from '../lib/datetime';
 
 const mockApi = {
   listRoles: vi.fn(),
@@ -192,28 +194,121 @@ describe('sorting', () => {
     expect(header(/^Recommendation/)).toHaveAttribute('aria-sort', 'none');
   });
 
-  it('sorts by waiting, longest first', async () => {
-    renderPage('/candidates?sort=waiting');
-    await screen.findByText('Person 1');
-    expect(header(/^Waiting/)).toHaveAttribute('aria-sort', 'descending');
-    expect(names()).toEqual(['Person 1', 'Person 2', 'Person 3', 'Person 4']);
+  describe('by the date added', () => {
+    // As the API sends them: newest first. Person 1 was added first (row() dates rise with i).
+    const apiOrder = () => [4, 3, 2, 1].map((i) => row(i, { status: i === 2 ? 'rejected' : 'screened' }));
+    const search = () => screen.getByTestId('search');
+
+    it('is headed Date, says what it orders by, and starts unsorted', async () => {
+      mockApi.listCandidates.mockResolvedValue(apiOrder());
+      renderPage();
+      await screen.findByText('Person 1');
+      // jsdom puts a space before the hidden ", added to …" that a browser does not: "Date, added to Hello Christy".
+      const name = /^Date ?, added to Hello Christy$/;
+      expect(screen.getByRole('columnheader', { name })).toHaveAttribute('aria-sort', 'none');
+      expect(within(header(/^Date/)).getByRole('button', { name })).toBeInTheDocument();
+      expect(screen.queryByRole('columnheader', { name: /^Waiting/ })).toBeNull();
+      expect(names()).toEqual(['Person 4', 'Person 3', 'Person 2', 'Person 1']);
+    });
+
+    it('orders oldest first on the first press, newest first on the second, and hands the order back on the third', async () => {
+      mockApi.listCandidates.mockResolvedValue(apiOrder());
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByText('Person 1');
+      await user.click(within(header(/^Date/)).getByRole('button'));
+      await waitFor(() => expect(search().textContent).toBe('?sort=date&dir=asc'));
+      expect(header(/^Date/)).toHaveAttribute('aria-sort', 'ascending');
+      expect(within(header(/^Date/)).getByRole('button')).toHaveTextContent('↑');
+      // A settled candidate (Person 2, rejected) has a date too, and sorts in among the rest.
+      expect(names()).toEqual(['Person 1', 'Person 2', 'Person 3', 'Person 4']);
+      await user.click(within(header(/^Date/)).getByRole('button'));
+      await waitFor(() => expect(search().textContent).toBe('?sort=date'));
+      expect(header(/^Date/)).toHaveAttribute('aria-sort', 'descending');
+      expect(within(header(/^Date/)).getByRole('button')).toHaveTextContent('↓');
+      expect(names()).toEqual(['Person 4', 'Person 3', 'Person 2', 'Person 1']);
+      await user.click(within(header(/^Date/)).getByRole('button'));
+      await waitFor(() => expect(search()).toBeEmptyDOMElement());
+      expect(header(/^Date/)).toHaveAttribute('aria-sort', 'none');
+    });
+
+    it('opens ?sort=date newest first, and ?sort=date&dir=asc oldest first', async () => {
+      mockApi.listCandidates.mockResolvedValue([row(2), row(4), row(1), row(3)]);
+      const view = renderPage('/candidates?sort=date');
+      await screen.findByText('Person 1');
+      expect(header(/^Date/)).toHaveAttribute('aria-sort', 'descending');
+      expect(names()).toEqual(['Person 4', 'Person 3', 'Person 2', 'Person 1']);
+      view.unmount();
+      renderPage('/candidates?sort=date&dir=asc');
+      await screen.findByText('Person 1');
+      expect(header(/^Date/)).toHaveAttribute('aria-sort', 'ascending');
+      expect(names()).toEqual(['Person 1', 'Person 2', 'Person 3', 'Person 4']);
+    });
+
+    it('warns that the date order covers only the newest 1,000 when the legacy list is capped', async () => {
+      mockApi.listCandidates.mockResolvedValue(Array.from({ length: 1000 }, (_, i) => row(i)));
+      const view = renderPage('/candidates');
+      await screen.findByText('Person 0');
+      // Unsorted and unsearched, the cap changes nothing the page claims.
+      expect(screen.queryByText(/Showing the newest/)).toBeNull();
+      view.unmount();
+      renderPage('/candidates?sort=date&dir=asc');
+      expect(
+        await screen.findByText('Showing the newest 1,000 candidates; search, the date order and the Active / Paused counts cover only these.'),
+      ).toBeInTheDocument();
+    });
+
+    it('opens an old ?sort=waiting link unsorted, in the API order', async () => {
+      mockApi.listCandidates.mockResolvedValue([row(2), row(4), row(1), row(3)]);
+      renderPage('/candidates?sort=waiting&dir=asc');
+      await screen.findByText('Person 1');
+      expect(header(/^Date/)).toHaveAttribute('aria-sort', 'none');
+      expect(header(/^Recommendation/)).toHaveAttribute('aria-sort', 'none');
+      expect(names()).toEqual(['Person 2', 'Person 4', 'Person 1', 'Person 3']);
+    });
   });
 });
 
-describe('waiting', () => {
-  it('prints how long a candidate in progress has waited, and a dash once they are done', async () => {
+describe('the Date column', () => {
+  // Midday UTC, so the calendar day is the same in UTC (CI) and India (this team's laptops).
+  const THIS_YEAR = `${new Date().getFullYear()}-10-02T12:00:00.000Z`;
+  const LAST_YEAR = `${new Date().getFullYear() - 1}-12-31T12:00:00.000Z`;
+  const dateCell = (name: string) => {
+    const cells = screen.getByRole('link', { name }).closest('tr')!.querySelectorAll('td');
+    return cells[cells.length - 2];
+  };
+
+  it('prints the day every candidate was added, settled or not, with the time on hover', async () => {
     mockApi.listCandidates.mockResolvedValue([
-      row(1, { status: 'screened', created_at: new Date(Date.now() - 3 * 86_400_000).toISOString() }),
-      row(2, { status: 'rejected' }),
+      row(1, { status: 'screened', created_at: THIS_YEAR }),
+      row(2, { status: 'rejected', created_at: THIS_YEAR }),
+      row(3, { status: 'advanced', created_at: LAST_YEAR }),
     ]);
     renderPage();
-    const waiting = (name: string) => {
-      const cells = screen.getByRole('link', { name }).closest('tr')!.querySelectorAll('td');
-      return cells[cells.length - 2].textContent;
-    };
     await screen.findByText('Person 1');
-    expect(waiting('Person 1')).toBe('3 d');
-    expect(waiting('Person 2')).toBe('—');
+    // "2 Oct" within the year (the Dashboard's "Added 2 Oct"); the year only outside it.
+    expect(dateCell('Person 1').textContent).toBe('2 Oct');
+    expect(dateCell('Person 1').textContent).toBe(formatDay(THIS_YEAR));
+    expect(dateCell('Person 2').textContent).toBe('2 Oct');
+    expect(dateCell('Person 3').textContent).toBe(`31 Dec ${new Date().getFullYear() - 1}`);
+    // The exact instant for machines, and the day and time for a pointer.
+    expect(dateCell('Person 1').querySelector('time')).toHaveAttribute('datetime', THIS_YEAR);
+    expect(dateCell('Person 1')).toHaveAttribute('title', `Added ${formatDateTime(THIS_YEAR)}`);
+    expect(dateCell('Person 3')).toHaveAttribute('title', `Added ${formatDateTime(LAST_YEAR)}`);
+    expect(dateCell('Person 1').className).toContain('whitespace-nowrap');
+  });
+
+  it('writes a valid datetime for a time with microseconds, and a dash with no title for a time it cannot read', async () => {
+    mockApi.listCandidates.mockResolvedValue([
+      row(1, { created_at: '2026-10-02T12:00:00.123456+00:00' }),
+      row(2, { created_at: 'not a date' }),
+    ]);
+    renderPage();
+    await screen.findByText('Person 1');
+    expect(dateCell('Person 1').querySelector('time')).toHaveAttribute('datetime', '2026-10-02T12:00:00.123Z');
+    expect(dateCell('Person 2').textContent).toBe('—');
+    expect(dateCell('Person 2')).not.toHaveAttribute('title');
+    expect(dateCell('Person 2').querySelector('time')).toBeNull();
   });
 });
 

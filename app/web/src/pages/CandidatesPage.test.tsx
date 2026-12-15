@@ -90,7 +90,7 @@ function withLocation(): ReactNode {
 
 /**
  * Each row's cell under the column headed `name`, keyed by the candidate's
- * name. POSITIONAL on purpose: several columns (Role, Skills, Exp., Waiting)
+ * name. POSITIONAL on purpose: several columns (Role, Skills, Exp., Date)
  * can show "—", so an unscoped text query cannot tell which column said it.
  */
 function columnByCandidate(name: string): Map<string, string> {
@@ -537,7 +537,7 @@ describe('CandidatesPage', () => {
     renderPage('/candidates?sort=agent&dir=asc');
     await screen.findByText('Jane Doe');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    for (const name of [/^Recommendation/, /^Waiting/]) {
+    for (const name of [/^Recommendation/, /^Date/]) {
       expect(screen.getByRole('columnheader', { name })).toHaveAttribute('aria-sort', 'none');
     }
     expect([...columnByCandidate('Name').keys()]).toEqual(defaultOrder);
@@ -808,7 +808,7 @@ describe('CandidatesPage table columns', () => {
     const table = screen.getByRole('table');
     const headers = Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent ?? '');
     const cells = rowOf('Screened Sam').querySelectorAll('td');
-    for (const column of ['Exp.', 'Recommendation', 'Waiting', 'Next action']) {
+    for (const column of ['Exp.', 'Recommendation', 'Date', 'Next action']) {
       const at = headers.findIndex((header) => header.startsWith(column));
       expect(cells[at].className, column).toContain('whitespace-nowrap');
     }
