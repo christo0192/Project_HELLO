@@ -17,11 +17,11 @@ describe('declarations', () => {
     expect(new HikuToolRegistry(tools).size).toBe(2);
     expect(byName.get('dialler.pause_all')).toMatchObject({
       class: 'live', roles: ['admin'], capability: 'dialler_control', confirmLabel: 'Halt all calls', claimKinds: ['pause'], watchKinds: ['pause', 'job_pause'],
-      materialFields: ['requested_reason'], unresolvedBlocks: false, auditFailOpen: true, checkWhere: 'the Phone page',
+      materialFields: ['requested_reason'], unresolvedBlocks: false, auditFailOpen: true, checkWhere: 'Mission Control',
     });
     expect(byName.get('dialler.resume')).toMatchObject({
       class: 'live', roles: ['admin'], capability: 'dialler_resume', confirmLabel: 'Resume calling', claimKinds: ['resume'],
-      materialFields: ['halted', 'halt_reason_in_force', 'waiting_band'], checkWhere: 'the Phone page',
+      materialFields: ['halted', 'halt_reason_in_force', 'waiting_band'], checkWhere: 'Mission Control',
     });
     expect(byName.get('dialler.resume')?.unresolvedBlocks).toBeUndefined();
     expect(byName.get('dialler.resume')?.auditFailOpen).toBeUndefined();

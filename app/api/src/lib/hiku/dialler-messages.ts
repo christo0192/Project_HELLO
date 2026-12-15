@@ -78,26 +78,26 @@ export const HIKU_DIALLER_LINES = Object.freeze({
  */
 export const HIKU_HALT_OUTCOME = Object.freeze({
   // The review's wording.
-  unknown: "I couldn't tell whether calling was halted. Treat calls as still going out: ask me to halt again, or halt it on the Phone page.",
+  unknown: "I couldn't tell whether calling was halted. Treat calls as still going out: ask me to halt again, or halt it in Mission Control.",
   // The review's wording.
-  mismatch: 'The halt was sent, but reading it back shows calling is not halted as asked. Calls may still be going out: halt it on the Phone page.',
+  mismatch: 'The halt was sent, but reading it back shows calling is not halted as asked. Calls may still be going out: halt it in Mission Control.',
   verified: 'Calling is halted. Reason in force: {reason}.',
-  unavailable: 'The halt was sent, but I could not read it back. Treat calls as still going out until the Phone page shows calling halted.',
-  failed: "The halt didn't go through, so calls may still be going out. Halt it on the Phone page.",
-  expired: 'That halt card ran out of time, so calling was not halted. Calls may still be going out: halt it on the Phone page.',
-  refused: "I can't halt calling from here. If calls must stop, halt them on the Phone page.",
-  previewFailed: "I couldn't make the halt card. If calls must stop now, halt them on the Phone page.",
-  alreadyHalted: 'Calling is already halted for this reason or a stronger one. The Phone page shows which.',
+  unavailable: 'The halt was sent, but I could not read it back. Treat calls as still going out until Mission Control shows calling halted.',
+  failed: "The halt didn't go through, so calls may still be going out. Halt it in Mission Control.",
+  expired: 'That halt card ran out of time, so calling was not halted. Calls may still be going out: halt it in Mission Control.',
+  refused: "I can't halt calling from here. If calls must stop, halt them in Mission Control.",
+  previewFailed: "I couldn't make the halt card. If calls must stop now, halt them in Mission Control.",
+  alreadyHalted: 'Calling is already halted for this reason or a stronger one. Mission Control shows which.',
   // The review's wording.
   phoneOff:
-    "Phone screening reads as switched off on the server that answered, so I can't halt from here. If calls are still going out, halt it on the Phone page.",
+    "Phone screening reads as switched off on the server that answered, so I can't halt from here. If calls are still going out, halt it in Mission Control.",
 });
 
 /** How a resume can end. */
 export const HIKU_RESUME_OUTCOME = Object.freeze({
-  unknown: "I couldn't tell whether calling was resumed. Check the Phone page before asking me again.",
-  mismatch: 'The resume was sent, but reading it back shows calling is still halted. Check the Phone page.',
-  unavailable: 'The resume was sent, but I could not read it back. Check the Phone page.',
+  unknown: "I couldn't tell whether calling was resumed. Check Mission Control before asking me again.",
+  mismatch: 'The resume was sent, but reading it back shows calling is still halted. Check Mission Control.',
+  unavailable: 'The resume was sent, but I could not read it back. Check Mission Control.',
   failed: "The resume didn't go through, so calling is still halted.",
   expired: 'That resume card ran out of time, so calling is still halted. Ask me again if you still want to resume.',
 });
@@ -108,7 +108,7 @@ export const HIKU_DIALLER_TEXT = Object.freeze({
   notHalted: 'Calling is not halted.',
   stateUnavailable: "I couldn't read whether calling is halted, so I didn't make a card. Try again in a minute.",
   safetyHalt:
-    'Calling was halted for {reason}. A halt like that is cleared only by a person on the Phone page, after checking why it was raised.',
+    'Calling was halted for {reason}. A halt like that is cleared through the phone halt runbook, after checking why it was raised, not from here.',
   reasonMismatch: "That isn't the reason calling was halted for, so I didn't make a card.",
   checkUnavailable: "I couldn't check what calling is doing right now, so I didn't make a card. Try again in a minute.",
 });

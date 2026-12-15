@@ -560,7 +560,7 @@ describe('M1 / S5 (R63): nothing read can supersede or refuse the halt', () => {
     expect(fake.halted).toBe(true);
   });
 
-  it('phone screening reads as off on the answering server: the reworded refusal names the Phone page', async () => {
+  it('phone screening reads as off on the answering server: the reworded refusal names Mission Control', async () => {
     fake.enabled = false;
     const b = build({ outcomes: [reply('Halting.', [PAUSE]), reply('OK.')] });
     const id = await newChat(b);
@@ -647,7 +647,7 @@ describe('the cards say what the click does (R59, R63)', () => {
     expect(life).toBeLessThanOrEqual(120_000);
   });
 
-  it('a stronger halt over an operator pause: an escalation card; the same or a weaker one: already halted, naming the Phone page', async () => {
+  it('a stronger halt over an operator pause: an escalation card; the same or a weaker one: already halted, naming Mission Control', async () => {
     fake.halted = true;
     fake.reason = 'operator_pause';
     const b = build({ outcomes: [reply('Card.', [{ tool: 'dialler.pause_all', args: { reason: 'legal_hold' } }])] });
@@ -682,13 +682,13 @@ describe('the resume (the unsafe direction, R63)', () => {
     ['cost_control', 'cost control'],
     ['legal_hold', 'legal hold'],
     ['emergency_stop', 'emergency stop'],
-  ])('a %s halt is never cleared here: the fixed sentence points to the Phone page', async (reason, words) => {
+  ])('a %s halt is never cleared here: the fixed sentence points to Mission Control', async (reason, words) => {
     fake.halted = true;
     fake.reason = reason;
     const b = build({ outcomes: [reply('Resuming.', [{ tool: 'dialler.resume', args: { halt_reason: reason } }]), reply('Understood.')] });
     const id = await newChat(b);
     await send(b, id, 'resume');
-    expect(notices(b, id)).toEqual([`Calling was halted for ${words}. A halt like that is cleared only by a person on the Phone page, after checking why it was raised.`]);
+    expect(notices(b, id)).toEqual([`Calling was halted for ${words}. A halt like that is cleared through the phone halt runbook, after checking why it was raised, not from here.`]);
     expect(fake.writes()).toEqual([]);
   });
 
@@ -809,7 +809,7 @@ describe('claims with real dialler cards (M4, M5, S6)', () => {
 });
 
 describe('roles and switches', () => {
-  it('an interviewer is refused before any request, and told to use the Phone page', async () => {
+  it('an interviewer is refused before any request, and told to use Mission Control', async () => {
     const b = build({ outcomes: [reply('Halting.', [PAUSE]), reply('That is an admin step.')] });
     const id = await newChat(b, T.int);
     await send(b, id, 'halt', T.int);
@@ -818,7 +818,7 @@ describe('roles and switches', () => {
     expect(fake.seen).toEqual([]);
   });
 
-  it('switches unset: neither tool is enabled for the model, both are refused (the halt names the Phone page), nothing is read', async () => {
+  it('switches unset: neither tool is enabled for the model, both are refused (the halt names Mission Control), nothing is read', async () => {
     const b = build({ env: { HIKU_DIALLER_CONTROL_ENABLED: '', HIKU_DIALLER_RESUME_ENABLED: '' }, outcomes: [reply('Trying.', [PAUSE, RESUME]), reply('Off.')] });
     const id = await newChat(b);
     await send(b, id, 'halt');

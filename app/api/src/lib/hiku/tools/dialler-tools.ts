@@ -34,7 +34,7 @@
  * writers are POST /halt and its compensating re-halt in routes/phone.ts); every halt is a person's
  * choice of reason. Only `operator_pause` (the everyday pause, the one Mission Control's own Resume
  * offers, 0110 header) may be cleared here. `provider_incident`, `cost_control`, `legal_hold` and
- * `emergency_stop` are safety halts: refused with a fixed sentence that points to the Phone page. A
+ * `emergency_stop` are safety halts: refused with a fixed sentence that points to Mission Control. A
  * missing control row reads as halted (`halt_unreadable`) and is never cleared.
  *
  * Counts (R59): /api/phone/health gives fleet-wide `engagements_by_state` and `concurrency.live`.
@@ -376,7 +376,7 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
       confirmLabel: HIKU_DIALLER_LABELS.pause,
       claimKinds: ['pause'],
       watchKinds: ['pause', 'job_pause'],
-      checkWhere: 'the Phone page',
+      checkWhere: 'Mission Control',
       previewFailedNotice: HALT.previewFailed,
       unknownNotice: HALT.unknown,
       failedNotice: HALT.failed,
@@ -398,13 +398,13 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
       roles: ['admin'],
       capability: 'dialler_resume',
       description:
-        "Clears an operator pause of Christy's calling, so she calls again for every live job: everyone already due (first calls, retries, reconnects, booked callbacks), a few at a time. halt_reason must name the halt in force. A halt for any other reason (provider incident, cost control, legal hold, emergency stop) is never cleared here: the user is told to use the Phone page. Needs the user to confirm a card the server builds, which lasts two minutes; you get awaiting_confirmation and must stop. Admins only.",
+        "Clears an operator pause of Christy's calling, so she calls again for every live job: everyone already due (first calls, retries, reconnects, booked callbacks), a few at a time. halt_reason must name the halt in force. A halt for any other reason (provider incident, cost control, legal hold, emergency stop) is never cleared here: the user is told to use Mission Control. Needs the user to confirm a card the server builds, which lasts two minutes; you get awaiting_confirmation and must stop. Admins only.",
       input: resumeInput,
       label: 'Resuming calling',
       materialFields: ['halted', 'halt_reason_in_force', 'waiting_band'],
       confirmLabel: HIKU_DIALLER_LABELS.resume,
       claimKinds: ['resume'],
-      checkWhere: 'the Phone page',
+      checkWhere: 'Mission Control',
       previewFailedNotice: T.checkUnavailable,
       unknownNotice: RESUME.unknown,
       failedNotice: RESUME.failed,
