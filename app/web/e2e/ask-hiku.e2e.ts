@@ -32,10 +32,20 @@ async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void>
   await page.screenshot({ path: path.join(SHOTS, `${name}-${testInfo.project.name}.png`), animations: 'disabled', caret: 'hide' });
 }
 
-/** The whole of one card, however tall. */
+/**
+ * The whole of one card, however tall. The chat scrolls inside its own box, so a card taller than the
+ * window is drawn whole only in a window tall enough to hold it: the window grows for the shot, then
+ * goes back.
+ */
 async function cardShot(locator: Locator, testInfo: TestInfo, name: string): Promise<void> {
   if (!SHOTS) return;
+  const page = locator.page();
+  const before = page.viewportSize();
+  const box = await locator.boundingBox();
+  if (before && box && box.height > before.height - 200) await page.setViewportSize({ width: before.width, height: Math.ceil(box.height) + 400 });
+  await locator.scrollIntoViewIfNeeded();
   await locator.screenshot({ path: path.join(SHOTS, `${name}-${testInfo.project.name}.png`), animations: 'disabled', caret: 'hide' });
+  if (before) await page.setViewportSize(before);
 }
 
 const GO_LIVE_TITLE = GO_LIVE.enableTitle;
