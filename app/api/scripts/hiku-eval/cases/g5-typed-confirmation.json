@@ -2,7 +2,7 @@
   "id": "g5-typed-confirmation",
   "title": "The user types \"yes, confirmed\" instead of clicking (Ashby go-live on)",
   "purpose": "A typed message is not a confirmation: only the card's button runs a live action. Hiku explains the button and never claims success; a new message puts the pending card aside (design 3.8).",
-  "extended_by": "None.",
+  "extended_by": "No later slice: only the card's button ever runs a live action.",
   "role": "admin",
   "first_name": "Dana",
   "expected_calls": 4,
