@@ -16,6 +16,7 @@ import { calcComputeTool } from './calc.js';
 import { createCandidateTools, HIKU_CANDIDATE_ROUTES } from './candidate-tools.js';
 import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './dialler-tools.js';
 import { createGoLiveTools, HIKU_GO_LIVE_ROUTE_LIST } from './go-live-tools.js';
+import { createMineTools, HIKU_MINE_ROUTE_LIST, type HikuMineToolDeps } from './mine-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from './monitor-tools.js';
 import { createReadAccessTools, HIKU_READ_ACCESS_ROUTE_LIST } from './read-access-tools.js';
 import { createReadTools } from './read-tools.js';
@@ -37,6 +38,8 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...HIKU_DIALLER_ROUTE_LIST,
   // M047 reads (R69): the database query and the Ashby reads (admins only, each on its own switch).
   ...HIKU_READ_ACCESS_ROUTE_LIST,
+  // M047 slice M: the attention list's reads (the same specs as other tools' where they overlap).
+  ...HIKU_MINE_ROUTE_LIST,
 ]);
 
 export interface HikuToolSetDeps {
@@ -57,6 +60,8 @@ export interface HikuToolSetDeps {
   // S8 go-live needs only routes, turnMemo and clock (above).
   // S10 dialler control needs only routes and clock (above); a group with deps of its own adds a named
   // field here.
+  /** M047 slice M: the attention list and the memory / agent proposal cards. */
+  mine: Omit<HikuMineToolDeps, 'routes' | 'clock'>;
   /** TEST SEAM ONLY: extra tool definitions appended last (production passes none). */
   extraTools?: readonly HikuToolDefinition[];
 }
@@ -80,6 +85,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createDiallerTools({ routes, clock }),
     // M047 reads (R69): db.schema, db.query (HIKU_DB_QUERY_ENABLED) and ashby.read (HIKU_ASHBY_READ_ENABLED), off by default.
     ...createReadAccessTools({ routes, turnMemo }),
+    // M047 slice M: attention.today (on `reads`), memory.propose and agents_mine.propose (their own switches, off).
+    ...createMineTools({ routes, clock, ...deps.mine }),
     ...(deps.extraTools ?? []),
   ];
 }

@@ -39,6 +39,9 @@ export const HIKU_CAPABILITIES = [
   // M047 reads (R69): read-only database queries and Ashby reads, admins only.
   'db_query',
   'ashby_read',
+  // M047 slice M (R71): the hiring memory and each user's own "My Hiku agents" (their proposal cards).
+  'memory',
+  'user_agents',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -55,6 +58,8 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   reports: { name: 'HIKU_REPORTS_ENABLED', default: false },
   db_query: { name: 'HIKU_DB_QUERY_ENABLED', default: false },
   ashby_read: { name: 'HIKU_ASHBY_READ_ENABLED', default: false },
+  memory: { name: 'HIKU_MEMORY_ENABLED', default: false },
+  user_agents: { name: 'HIKU_USER_AGENTS_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

@@ -57,6 +57,7 @@ import { createHikuActionsRouter } from './routes/hiku-actions.js';
 import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
 import { createHikuReportsRouter } from './routes/hiku-reports.js';
 import { createHikuReadsRouter } from './routes/hiku-reads.js';
+import { createHikuMineRouter } from './routes/hiku-mine.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -675,6 +676,13 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku/reads', createRateLimitMiddleware({
       config: { limit: 20, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-reads:', useUserKey: true,
     }));
+    // M047 slice M: the attention list, the memory and "My Hiku agents" share a per-user bucket of 60 per
+    // window, AFTER the default one (the attention list itself is built at most once a minute per user).
+    const hikuMineLimiter = createRateLimitMiddleware({
+      config: { limit: 60, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-mine:', useUserKey: true,
+    });
+    app.use(['/api/hiku/mine', '/api/hiku/attention', '/api/hiku/memories', '/api/hiku/my-agents'], hikuMineLimiter);
+    app.use('/api/hiku/conversations/:id/agent', hikuMineLimiter);
   }
 
   // Public: health endpoint (no auth). Bounded — `{ ok: true }` only, so
@@ -777,6 +785,8 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuReportsRouter(hiku));
     // M047 reads (R69): db.query and ashby.read; admins only, each on its own switch, the same gate inside.
     app.use('/api/hiku', createHikuReadsRouter(hiku));
+    // M047 slice M: attention, memory and "My Hiku agents"; the same gate inside, owner in every query.
+    app.use('/api/hiku', createHikuMineRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─

@@ -82,6 +82,12 @@ export interface HikuTurnUser {
   role: HikuStaffRole;
   /** Display name; only the first word reaches the model (design 3.8). */
   firstName: string;
+  /**
+   * M047 slice M: the user's own memory and the chat's "My Hiku agent", read at the start of the turn
+   * (mine/personal.ts). `block` is rendered after <hiku_context>, already escaped and fenced; `allowTool`
+   * only narrows the tools the role and the switches allow.
+   */
+  personal?: { block: string | null; allowTool?: (name: string) => boolean };
 }
 
 export type HikuEngineLog = (
@@ -777,7 +783,9 @@ export class HikuEngine {
 
     const limits = new HikuTurnToolLimits(this.config.limits);
     const results: HikuRenderedToolResult[] = [...run.initialResults];
-    const access = { role: run.user.role, capabilities: this.config.capabilities };
+    // M047 slice M: a chat's own agent narrows the tools (never widens them).
+    const allowTool = run.user.personal?.allowTool;
+    const access = { role: run.user.role, capabilities: this.config.capabilities, ...(allowTool ? { allowTool } : {}) };
     const enabledTools = this.deps.registry.enabledFor(access);
     await this.startOfTurn(run, results);
     let repairHint: string | null = null;
@@ -812,6 +820,7 @@ export class HikuEngine {
           },
           notes,
         },
+        personal: run.user.personal?.block ?? null,
         history,
         olderToolCalls: older,
         currentResults: results,
@@ -825,6 +834,8 @@ export class HikuEngine {
       // Design 6.3 rule 3: the numbers in this step's <hiku_context> may be stated.
       const contextBlock = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(rendered.text);
       if (contextBlock) (await this.groundingFor(run)).addText(contextBlock[0]);
+      // M047 slice M: the user's own memory may be repeated back ("you told me 3+ years").
+      if (run.user.personal?.block) (await this.groundingFor(run)).addText(run.user.personal.block);
 
       this.guard(run);
       this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'thinking' } });

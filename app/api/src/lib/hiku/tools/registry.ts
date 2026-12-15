@@ -61,7 +61,7 @@ export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
 ];
 
 /** Capabilities only `read` tools may use (and every read tool uses one of them). */
-export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read'];
+export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read', 'memory', 'user_agents'];
 
 /** The label stored and shown for a refused call (never model text). */
 export const REFUSED_LABEL = 'Refused';
@@ -238,6 +238,11 @@ export interface HikuToolAccess {
   role: HikuStaffRole;
   /** A capability missing here is off (fail closed). */
   capabilities: Readonly<Partial<Record<HikuCapability, boolean>>>;
+  /**
+   * M047 slice M: a narrowing only (a "My Hiku agent" answering in this chat). A tool it answers false for
+   * is refused as switched off; it is asked only AFTER the role and the switch allowed the tool.
+   */
+  allowTool?: (name: string) => boolean;
 }
 
 export type HikuToolCheck =
@@ -331,6 +336,7 @@ export class HikuToolRegistry {
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
       // M047 S7: a read tool is on `reads`, or on `reports` (the report tools store a row of Hiku's own).
       // M047 reads (R69): or on `db_query` / `ashby_read`, which only read-class tools may use.
+      // M047 slice M: or on `memory` / `user_agents` (their tools only post a proposal card; the user saves it).
       if (def.class === 'read' && !HIKU_READ_CAPABILITIES.includes(def.capability)) throw new Error(`hiku_tool_read_capability:${def.name}`);
       if (def.class !== 'read' && HIKU_READ_CAPABILITIES.includes(def.capability)) throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
       // Defence in depth (F10): a tool on a live switch is a live tool, so it can only ever be carded.
@@ -359,6 +365,7 @@ export class HikuToolRegistry {
   enabledFor(access: HikuToolAccess): string[] {
     return this.list()
       .filter((def) => def.roles.includes(access.role) && access.capabilities[def.capability] === true)
+      .filter((def) => !access.allowTool || access.allowTool(def.name))
       .map((def) => def.name);
   }
 
@@ -368,6 +375,7 @@ export class HikuToolRegistry {
     if (!def) return { ok: false, code: 'unknown_tool', def: null };
     if (!def.roles.includes(access.role)) return { ok: false, code: 'role_not_allowed', def };
     if (access.capabilities[def.capability] !== true) return { ok: false, code: 'switched_off', def };
+    if (access.allowTool && !access.allowTool(def.name)) return { ok: false, code: 'switched_off', def };
     if (hasBadText(call.args) || pgJsonbOctets(call.args) > PG_CAPS.argsOctets) return { ok: false, code: 'invalid_args', def };
     const parsed = def.input.safeParse(call.args);
     if (!parsed.success) return { ok: false, code: 'invalid_args', def };
@@ -505,6 +513,8 @@ export const FREE_TEXT_ARG_KEYS: ReadonlySet<string> = new Set([
   'jd', 'interviewer_instructions', 'question', 'follow_up_hint', 'instruction', 'default_instruction', 'description', 'text',
   // R68: a candidate name searched for (candidates.search) is never stored as text.
   'name_contains',
+  // M047 slice M: a proposed memory or agent is stored with the call as its length and hash only.
+  'subject', 'instructions', 'starter', 'agent_name', 'label', 'hint',
 ]);
 /** Any other string longer than this is stored as `{chars, sha256}` too. */
 export const STORED_ARG_TEXT_MAX = 200;
