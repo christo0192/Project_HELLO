@@ -87,7 +87,8 @@ export const HIKU_GO_LIVE_LINES = Object.freeze({
   halted: "Christy's calling is halted right now, so no calls start until the halt is cleared.",
   phoneUnknown: "I couldn't read Christy's calling state, so I can't say whether calls start right away.",
   windowClosed: 'The calling window is closed right now; calls start when it opens at {open} IST.',
-  windowOpen: 'Calls can start as soon as a candidate reaches that stage.',
+  // R59: on a resumed job the held people are dialled at once, so this never says calls wait for a new arrival.
+  windowOpen: 'The calling window is open, so calls can start as soon as you confirm.',
   // R59 / S8 review M1(c): a pause holds, it does not cancel.
   pauseChristy:
     'Christy stops starting new calls for this job. A call already in progress carries on. Retries and booked callbacks are held, not cancelled: a callback whose time passes while paused is missed, and all of them are dialled when the job goes live again.',
