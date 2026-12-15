@@ -118,6 +118,8 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_DIALLER_RESUME_ENABLED` | off | Clear an operator pause of calling, through a two-minute card (`dialler.resume`); any other halt (provider incident, cost control, legal hold, emergency stop) is never cleared here: the phone halt runbook. Built (S10). Recommended to stay off. |
 | `HIKU_DB_QUERY_ENABLED` | off | Admins only: `db.schema` and `db.query`, one read-only SELECT over the `hiku_read` views (migration 0201). See section 9. |
 | `HIKU_ASHBY_READ_ENABLED` | off | Admins only: `ashby.read`, a closed list of Ashby READS (never a write). See section 9. |
+| `HIKU_MEMORY_ENABLED` | off | The hiring memory: "remember that ..." cards, the Memory panel, and the user's own memories in their chats (section 10). Built (slice M, migration 0202). |
+| `HIKU_USER_AGENTS_ENABLED` | off | "My Hiku agents": each user's own saved helpers, the "@" menu and the agent chip (section 10). Built (slice M, migration 0202). |
 
 Halting Christy's calling, by hand or through Hiku: **Mission Control** has the "Halt all calling" button
 (every job at once; a call in progress carries on; Lexy is not affected), and clears an **operator pause**
@@ -484,3 +486,46 @@ Set `HIKU_DB_QUERY_ENABLED` or `HIKU_ASHBY_READ_ENABLED` to `false` (or unset it
 the catalogue and the routes answer 404. `HIKU_ENABLED=false` removes everything. To cut the database access at
 the database itself, a person with database rights runs
 `revoke execute on function screening_v2.hiku_read_query(text) from service_role;` (undo with `grant`).
+## 10. Attention list, hiring memory and My Hiku agents (slice M, rulings R71 and R73)
+
+Owner's words (R71): "3. yes", "4. yes", "5. yes and make it customisable and shown by each user as per the account.
+so that they can create their own hiku agent and save it under their accoutn and use it when they need."
+
+**What needs my attention today** (no switch of its own; follows `HIKU_READS_ENABLED`). The block on the Ask Hiku
+home page and the tool `attention.today` build the same list from existing routes, with the user's own token:
+calling halted (and its reason), Hiku actions whose outcome is unclear, Selects nobody has reviewed (needs
+`CANDIDATE_LIST_MODE=server`; otherwise "could not check"), Christy callbacks overdue, Lexy rounds waiting for
+review, Meet bookings today, failed Ashby operations, and live agents without a scorecard or questions. A source
+that fails says "could not check", never zero. The page builds it at most once a minute per user; no model call.
+
+**Hiring memory** (`HIKU_MEMORY_ENABLED`). Table `screening_v2.hiku_memories`, private to its owner: no other user's
+chat reads it, admins included; the routes put the signed-in user in every query. At most 200 per account and 400
+characters each (a database trigger holds the limit under parallel saves). Saved ONLY by the user's own click:
+Save on a card Hiku shows (the card's text must be the user's own words from their latest message; a line in a
+resume, transcript, JD, note or tool result is refused before any card) or Add in the Memory panel. Refused before
+storing: protected traits, passwords and keys, medical or family facts, contact details. In a chat: the
+`general` ones and those whose subject the chat names, at most 30 and 4,000 characters, fenced as the user's
+preferences below every rule. Why past candidates were rejected is read live (verdict reasons and, R73, recruiter
+notes), never copied into memory.
+
+- **Erasure of a candidate**: a memory may hold a candidate's name only because the user wrote it. On an erasure
+  request, search every account's memories for the name and delete those rows:
+  `delete from screening_v2.hiku_memories where text ilike '%<name>%' or subject ilike '%<name>%';` (service role,
+  after checking the rows it matches). The user can also do it from the Memory panel ("Forget").
+- A user leaving: their rows stay keyed to their id and nobody else reads them; delete them by `owner_id`
+  (`hiku_memories`, `hiku_user_agents`; `hiku_chat_agents` follows the agents).
+
+**My Hiku agents** (`HIKU_USER_AGENTS_ENABLED`). Table `screening_v2.hiku_user_agents` (+ `hiku_chat_agents`, which
+agent answers in which chat). Private to the account, at most 50 in use and 100 counting archived ones, the name
+unique per account. Made in the form (three templates: weekly job summary, interview brief, compare these
+candidates) or drafted by Hiku on a card the user opens, edits and saves; Hiku only drafts when the user's message
+asks for an agent. Used by picking it on the home page or typing "@" in the message box; it stays on for the chat
+until removed (the chip's "Remove"). What an agent can never do: its areas only NARROW the tools the user's role
+and the switches already allow; any live action still needs its Confirm card and the `actions` area; the stop
+tools (halt calling, pause a job) are always there; the instructions cannot change the safety, halt or no-joke
+rules or reveal the prompt. An agent never runs by itself (no schedule). Archiving takes it off every chat at once;
+removing a user's access removes their use at once (the pilot list and role are checked on every request).
+
+To switch on (owner's go for each): set the switch on `project-hello-api` after migration 0202 is applied, run the
+evaluation cases `m1`, `m2` and `m3` with `--on memory,user_agents` and read them (section 6). Off again: unset the
+switch; the rows stay and nothing reads them.
