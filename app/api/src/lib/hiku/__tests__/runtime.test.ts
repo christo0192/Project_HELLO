@@ -64,7 +64,8 @@ describe('createHikuRuntime: switched on', () => {
     // S7: plus the ten monitoring reads and the five report tools (on `reports`, off by default); S10: the two dialler tools.
     // M047 reads: db.schema, db.query (on `db_query`) and ashby.read (on `ashby_read`), both off by default.
     // M047 slice M: plus attention.today, memory.propose and agents_mine.propose.
-    expect(rt!.registry.size).toBe(51);
+    // R71: plus ashby.add_note and ashby.move_stage (on `ashby_write`, off), ashby.email_draft and changes.list.
+    expect(rt!.registry.size).toBe(55);
     expect(rt!.registry.get('candidates.search')?.class).toBe('read');
     expect(rt!.registry.get('candidate.transcript')?.roles).toEqual(['admin']);
     expect(rt!.registry.get('db.query')?.roles).toEqual(['admin']);

@@ -815,9 +815,16 @@ describe('no Ashby write is reachable from Hiku', () => {
       'applicationChangeStage', 'candidateAddTag', 'candidateRemoveTag', 'applicationFeedbackSubmit', 'applicationFeedbackRequestCreate',
       'fileInfo', 'listAllApplications', 'createAshbyRuntime', ...WRITE_OPS.map((op) => `'${op}'`),
     ];
+    // R71: the two Ashby writes after Confirm live in writes/ashby-writer.ts only (its own structural test,
+    // ashby-writes.test.ts, holds the list to exactly those two); every other name stays banned there too.
+    const R71_WRITES = new Set(['applicationChangeStage', "'application.changeStage'", "'candidate.createNote'"]);
     for (const f of files) {
       const text = readFileSync(f, 'utf8');
-      for (const b of banned) expect(text.includes(b), `${path.basename(f)} names ${b}`).toBe(false);
+      const writer = f.split(path.sep).join('/').endsWith('lib/hiku/writes/ashby-writer.ts');
+      for (const b of banned) {
+        if (writer && R71_WRITES.has(b)) continue;
+        expect(text.includes(b), `${path.basename(f)} names ${b}`).toBe(false);
+      }
     }
     // The reader calls client methods only from its closed list, and never `.request(`.
     const reader = readFileSync(path.resolve(HERE, '../reads/ashby-reader.ts'), 'utf8');
