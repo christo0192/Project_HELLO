@@ -160,9 +160,21 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => injectAssessmentRunner(null));
+afterEach(() => { injectAssessmentRunner(null); vi.unstubAllEnvs(); });
 
 describe('phone first score — grade persisted, one status rule', () => {
+  // Request 2A: pinned OFF. The observer (mocked here) decides the Ashby card
+  // from the grade; this path only hands it the grade and never writes a status.
+  beforeEach(() => vi.stubEnv('ASHBY_THIN_SCORECARDS_ENABLED', 'false'));
+
+  it.each(['false', 'true'])('request 2A: with the thin-card switch at %s the a744741c shape still writes no status and hands the observer the grade', async (value) => {
+    vi.stubEnv('ASHBY_THIN_SCORECARDS_ENABLED', value);
+    setDefault('phone_session_progress', progress('asked_declined', 'asked_declined'));
+    await runAssessment(SESSION_ID, { source: 'phone', partial: true, covered: 2, total: 4, disconnectReason: 'candidate_hangup' });
+    expect(callsFor('candidates', 'update')).toHaveLength(0);
+    expect(observeAshbyCompletion).toHaveBeenCalledWith(SESSION_ID, expect.anything(), { evidenceGrade: 'insufficient' });
+  });
+
   it('a744741c shape (partial, 0/4 answered, MEASURED): insufficient, held at Ashby, status NOT written (0125)', async () => {
     // 0125 (M013 D1/D3): a measured 0-answer phone row was not a screening.
     // The candidate stays at its pre-assessment status (`screening`); the

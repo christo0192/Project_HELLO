@@ -6,7 +6,8 @@
  *      design was calibrated on (a744741c, 01c5a5dc, e3a187ed, 7f6bb294,
  *      494a13d5, 5cf5809c, ae3d53e1) — 2026-10-03 read-only dry-run;
  *   2. the completion observer HOLDS an insufficient row
- *      (`held_insufficient_evidence`, 0 enqueues);
+ *      (`held_insufficient_evidence`, 0 enqueues) while the request 2A
+ *      thin-scorecard switch is off (pinned off for the whole file);
  *   3. `enqueueScorecardWrite` refuses before the RPC; a missing column is
  *      decision; any other read error fails closed;
  *   4. `readScorecardSource` carries the grade; the marker and the form are
@@ -17,7 +18,7 @@
  * Zero network: every client is an in-memory double.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -46,6 +47,11 @@ import {
   type SagaDeps,
 } from '../integrations/ashby/orchestration.js';
 import { runClaimedAshbyOperation } from '../integrations/ashby/operation-worker.js';
+
+// Request 2A: this file proves the HELD path, which is the thin-scorecard
+// switch OFF. The switch-on twins live in ashby-thin-scorecard.test.ts.
+beforeEach(() => vi.stubEnv('ASHBY_THIN_SCORECARDS_ENABLED', 'false'));
+afterEach(() => vi.unstubAllEnvs());
 
 const LINK_ID = '11111111-1111-4111-8111-111111111111';
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
