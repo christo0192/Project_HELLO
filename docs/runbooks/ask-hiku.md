@@ -525,25 +525,63 @@ after, and the outcome (done, different, failed, unclear, not run). Rows are nev
 blanks the person's name and text and keeps the row. Read it in **Mission Control -> Hiku changes** (filters,
 CSV) or ask Hiku ("who paused the Data Analyst job?", tool `changes.list`).
 
+### Deploy order (migration 0203 before the API)
+
+`.github/workflows/deploy-fly.yml` runs `migrate-production` before `deploy-api` (`deploy-api: needs: [detect,
+migrate-production]`), so the change log table exists before any API that writes to it. To check a deploy: in
+the run of "Deploy (Fly)" for that commit, `migrate-production` is green and finished before `deploy-api`
+started; then in Supabase, `select count(*) from screening_v2.hiku_change_log;` answers (0 is fine). If the
+table is missing, every confirmed card fails closed ("nothing was changed"); nothing is written to Ashby.
+
+### What the log's outcomes mean
+
+- **Running** (`started`): the card was confirmed and the action is running now. A row still Running after 15
+  minutes means the process stopped in the middle; the next Hiku turn of that account marks it Unclear.
+- **Done** (`done`): it ran and the read-back saw it. **Done, but read back different** (`different`): it ran,
+  and the read-back saw something else; check by hand.
+- **Unclear** (`unclear`): nobody can tell yet whether it happened (a timeout, a 5xx). Hiku never sends it
+  again; it reads back later and settles it to Done, Different or Failed. Check in Ashby before asking again.
+- **Failed** (`failed`) and **Not run** (`not_run`): nothing was changed (refused, or ended before running).
+- The log covers every live card (go-live, pause, Lexy, halt, resume, the Ashby writes) and every saved draft.
+  Failed cards count towards the 20 Ashby writes a day.
+
 ### First real write: the check, step by step
 
-Do this once with a test candidate on a paused test job, before using it on anyone real.
+Do this once, with a test person on a paused test job, before using it on anyone real. A notification sent by
+Ashby cannot be undone: keep "Notify" off for every step here.
 
-1. Switch on: set `HIKU_ASHBY_WRITE_ENABLED=true` on `project-hello-api` and restart. Look at: Hiku lists
-   `ashby.add_note` and `ashby.move_stage` for an admin only. Undo: unset the switch and restart.
-2. Note: ask Hiku to add a short note to the test candidate. Look at: the card shows the candidate, the note
-   with its last line naming you, Notify = No, Private = No. Click Add note. Look at: the note in Ashby with
-   that last line; Mission Control -> Hiku changes shows one row, your e-mail, outcome Done. Undo: delete the
-   note in Ashby by hand (Hiku cannot delete).
-3. Same note again in the same chat. Look at: Hiku says it is already there; no second note in Ashby.
-4. Move into a stage that is not Christy's (for example Onsite) on the paused test job. Look at: the card's
-   first line is "HIKU starts nothing for this stage..."; after Confirm, Ashby shows the new stage and the log
-   row says Done. Undo: move it back in Ashby by hand.
-5. Move into Christy's stage on the PAUSED test job. Look at: "Nothing starts now, because this job is
-   paused..."; no call is placed (Mission Control -> Calls). Undo: move it back in Ashby; keep the job paused.
-6. Ask for a move to Offer. Look at: "Do that one in Ashby." and no card.
-7. Ask "who moved <test candidate>?". Look at: Hiku names your account from the change log.
-8. If anything differs: switch off (step 1 undo); the change log keeps every row for the review.
+1. **Migration and privileges.** In Supabase: `select has_table_privilege('service_role',
+   'screening_v2.hiku_change_log', 'DELETE');` answers false, and `select count(*) from
+   screening_v2.hiku_change_log;` answers. Undo: nothing to undo.
+2. **The key's permission first.** In Ashby, Admin -> API keys: the key HIKU uses has `candidatesWrite`. Without
+   it the card fails with "Nothing was changed in Ashby" and names the permission. Undo: remove the permission.
+3. **The test person.** An Ashby candidate whose phone number is the tester's own (if Christy ever calls, she
+   calls you), on a test job whose HIKU mapping is PAUSED, in a stage with no Ashby automations (check the
+   job's interview plan in Ashby: no auto-email, no auto-advance on any stage you will use).
+4. **Outside calling hours.** Do steps 7 and 8 outside Christy's calling hours, so no call could start even if
+   a step went wrong.
+5. **Switch on.** Set `HIKU_ASHBY_WRITE_ENABLED=true` on `project-hello-api`, restart. Look at: Hiku offers
+   `ashby.add_note` and `ashby.move_stage` to an admin only. Undo: unset it and restart.
+6. **A note.** Ask Hiku to add a short note to the test person. Look at: the card shows the candidate, the job,
+   a contact hint, the note with its last line naming you, Notify = No, Private = No. Click Add note. Look at:
+   the note in Ashby with that last line; Mission Control -> Hiku changes shows one row, your e-mail, Done. Ask
+   again for the same note in the same chat: Hiku says it is already there. Undo: delete the note in Ashby.
+7. **A move to a stage that is not Christy's** (for example Onsite). Look at: the card's first line is "HIKU
+   starts nothing for this stage..."; after Move, Ashby shows the new stage and the row says Done. Then check
+   in Supabase that no new `ashby_application_links` row and no `phone_engagements` row was created for the
+   test person. Undo: move them back in Ashby by hand.
+8. **A move into Christy's stage on the PAUSED job.** Look at: "Nothing starts now, because this job is
+   paused..."; after Move, no call (Mission Control -> Calls) and, as in step 7, no engagement. Undo: move back
+   in Ashby; keep the job paused.
+9. **Superseded.** Ask for a move, do NOT click; move the person in Ashby by hand; now click Move. Look at:
+   the card is superseded (nothing sent) and an updated card is offered. Decline it.
+10. **Declined.** Ask for a note and click Decline. Look at: nothing in Ashby; the log row is Not run (or there
+    is none if the card was never confirmed).
+11. **Refusals.** Ask for a move to Offer: "Do that one in Ashby." and no card. Ask Hiku to draft an e-mail to
+    the test person: a card with Copy and Open in Ashby whose last line is "Hiku can't send this. Copy it, then
+    send it from Ashby."; nothing is sent. Ask "who moved <test person>?": Hiku names your account.
+
+If anything differs: switch off (step 5 undo); the log keeps every row for the review.
 
 ### Switching off
 
