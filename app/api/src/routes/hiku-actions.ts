@@ -88,7 +88,7 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
     next();
   });
 
-  const actionUser = (user: AuthUser): HikuActionUser => ({ id: user.id, role: user.appRole, firstName: firstNameFromEmail(user.email) });
+  const actionUser = (user: AuthUser): HikuActionUser => ({ id: user.id, role: user.appRole, firstName: firstNameFromEmail(user.email), email: user.email ?? null });
 
   /** The request's own session for the route client: held for one execution or one turn only. */
   const sessionOf = (req: Request): HikuTurnSession => ({
@@ -107,6 +107,8 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
     sessions: rt.routes,
     runInBackground: options.runInBackground,
     onDecision,
+    // R71: every confirmed live action is written to the change log, by account.
+    changeLog: rt.changeLog,
     // S10 review S5: the halt of all calling went on although its decision audit failed (counted, no ids).
     log: (event, fields) => {
       if (event === 'decision_audit_failed') log.warn('unknown_event', { error_category: 'hiku_decision_audit_failed', error_type: fields.code ?? 'tool' });
@@ -156,7 +158,13 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
           // Fail-closed (resource.update): a throw here stops the execution.
           await audit(req, { actionId: event.actionId, tool: event.tool, decision: event.decision });
         }),
-        { actionId: id.toLowerCase(), user: actionUser(req.authUser!), previewHash: body.data.preview_hash, session: sessionOf(req) },
+        {
+          actionId: id.toLowerCase(),
+          user: actionUser(req.authUser!),
+          previewHash: body.data.preview_hash,
+          session: sessionOf(req),
+          actor: { email: req.authUser!.email ?? null, ip: req.ip ?? null },
+        },
       );
       switch (result.http) {
         case 200:

@@ -73,6 +73,8 @@ import {
   type HikuToolRegistry,
 } from './tools/registry.js';
 import { modelVerification, runVerify, storedVerification, verificationSentence, type HikuVerification } from './verify.js';
+import type { HikuChangeLogStore, HikuChangeOutcome } from './change-log.js';
+import { describeLiveChange } from './change-log-describe.js';
 
 export type HikuActionUser = HikuTurnUser;
 
@@ -123,6 +125,12 @@ export interface HikuActionDeps {
    * fail-closed audit): a throw stops execution, the action is failed (`audit_unavailable`).
    */
   onDecision?: (event: HikuDecisionEvent) => Promise<void>;
+  /**
+   * R71: the change log. Its row is written BEFORE the action runs (fail-closed like the audit: no row,
+   * nothing runs, except the halt of all calling, R63, whose row is written after) and completed at every way
+   * the click ends, and again when reconcile settles an unclear one. Absent: nothing is logged (tests).
+   */
+  changeLog?: HikuChangeLogStore;
   /** Handler / preview / read-back timeout (default: the config's tool timeout). */
   toolTimeoutMs?: number;
   /** A confirmed action younger than this (from its decision, and from its claim) is left alone by reconcile. */
@@ -486,7 +494,14 @@ const HIKU_ERROR = { ok: false, http: 500, code: 'hiku_error' } as const;
 
 export async function confirmAction(
   deps: HikuActionDeps,
-  input: { actionId: string; user: HikuActionUser; previewHash: string; session?: HikuTurnSession },
+  input: {
+    actionId: string;
+    user: HikuActionUser;
+    previewHash: string;
+    session?: HikuTurnSession;
+    /** R71: the signed-in account as it is now (the change log stores it as it was then). */
+    actor?: { email: string | null; ip?: string | null };
+  },
 ): Promise<HikuConfirmResult> {
   if (typeof input.actionId !== 'string' || !UUID_RE.test(input.actionId)) return { ok: false, http: 404, code: 'not_found' };
   const previewHash = typeof input.previewHash === 'string' ? input.previewHash : '';
@@ -526,19 +541,89 @@ export async function confirmAction(
 
   // (b) the audit gate: no audit row, nothing executes. S10 review S5 (R63): the halt of all calling
   // alone goes on (logged), because the phone route audits the halt in its own transaction.
+  const failOpen = liveDef(deps.registry, action.tool)?.auditFailOpen === true;
   try {
     await deps.onDecision?.({ actionId: action.id, conversationId: action.conversationId, tool: action.tool, decision: 'confirmed', decidedBy: 'button' });
   } catch {
-    if (liveDef(deps.registry, action.tool)?.auditFailOpen === true) {
+    if (failOpen) {
       deps.log?.('decision_audit_failed', { code: action.tool.slice(0, 64) });
+      await startChangeLog(deps, action, toolCall, input, true);
       return await runConfirmed(deps, action, toolCall, input);
     }
     await finishWithoutExecuting(deps, action, toolCall, 'failed', 'audit_unavailable');
     const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'failed', code: 'audit_unavailable' }), action.tool);
     return { ok: false, http: 503, code: 'audit_unavailable', actionId: action.id, ...started };
   }
+  // R71: the change-log row before anything runs; no row, nothing runs (the halt alone goes on, R63).
+  if (!(await startChangeLog(deps, action, toolCall, input, failOpen))) {
+    await finishWithoutExecuting(deps, action, toolCall, 'failed', 'change_log_unavailable');
+    const started = await startConfirmationTurn(deps, action.conversationId, input.user, input.session, () => ({ status: 'failed', code: 'change_log_unavailable' }), action.tool);
+    return { ok: false, http: 503, code: 'audit_unavailable', actionId: action.id, ...started };
+  }
 
   return runConfirmed(deps, action, toolCall, input);
+}
+
+/** R71: rows whose start could not be written for a fail-open tool: written complete at the end instead. */
+const unloggedStarts = new Map<string, Parameters<HikuChangeLogStore['insert']>[0]>();
+
+/**
+ * R71: the change-log row of a confirmed card, `started`, before anything runs. True when written (or when
+ * there is no log). A fail-open tool (the halt) goes on without it and its row is written when it ends.
+ */
+async function startChangeLog(
+  deps: HikuActionDeps,
+  action: HikuPendingActionRow,
+  toolCall: HikuToolCallRow | null,
+  input: { user: HikuActionUser; session?: HikuTurnSession; actor?: { email: string | null; ip?: string | null } },
+  failOpen: boolean,
+): Promise<boolean> {
+  if (!deps.changeLog) return true;
+  const entry = {
+    source: 'confirm' as const,
+    action: action.tool,
+    pendingActionId: action.id,
+    toolCallId: toolCall?.id ?? null,
+    conversationId: action.conversationId,
+    actor: { id: input.user.id, email: input.actor?.email ?? null, role: input.user.role, ip: input.actor?.ip ?? input.session?.clientIp ?? null },
+    ...describeLiveChange(action.tool, action.args, action.preview),
+    outcome: 'started' as const,
+  };
+  try {
+    await db(deps, deps.changeLog.insert(entry));
+    return true;
+  } catch {
+    deps.log?.('after_run_error', { code: 'change_log_start_failed' });
+    if (failOpen) {
+      if (unloggedStarts.size > 500) unloggedStarts.clear();
+      unloggedStarts.set(action.id, entry);
+      return true;
+    }
+    return false;
+  }
+}
+
+/** R71: complete the card's change-log row. Never throws: a lost completion is logged, the action stands. */
+async function finishChangeLog(deps: HikuActionDeps, actionId: string, outcome: Exclude<HikuChangeOutcome, 'started'>, code: string | null): Promise<void> {
+  if (!deps.changeLog) return;
+  try {
+    const unlogged = unloggedStarts.get(actionId);
+    if (unlogged) {
+      unloggedStarts.delete(actionId);
+      await deps.changeLog.insert({ ...unlogged, outcome, outcomeCode: code });
+      return;
+    }
+    await deps.changeLog.finish(actionId, outcome, code && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : null);
+  } catch {
+    deps.log?.('after_run_error', { code: 'change_log_finish_failed' });
+  }
+}
+
+/** The change-log outcome of an executed action, from its read-back. */
+function executedOutcome(verification: HikuVerification | null): 'done' | 'different' | 'unclear' {
+  if (!verification || verification.status === 'verified' || verification.status === 'pending') return 'done';
+  if (verification.status === 'mismatch') return 'different';
+  return 'unclear';
 }
 
 /** The confirming request's token, for this execution only: never stored, closed in finally. */
@@ -569,6 +654,7 @@ async function finishWithoutExecuting(
     await finalizeCall(deps, { id: toolCall.id, state: callState, refusalCode: callState === 'refused' ? code : null, resultSummary: { status: 'failed', code } });
   }
   await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
+  await finishChangeLog(deps, action.id, 'not_run', code);
 }
 
 async function executeConfirmed(
@@ -647,6 +733,7 @@ async function executeConfirmed(
       // below, which answers unknown, and the action (left `confirmed`) is settled by read-back.
       await deps.store.finishToolCall({ id: toolCall.id, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
       await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
+      await finishChangeLog(deps, action.id, 'failed', code);
       const started = await startAfterRun(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, failedNotice);
       return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
     }
@@ -684,6 +771,7 @@ async function executeConfirmed(
       logAfterRun(deps, err);
     }
     if (!recorded && verification?.status !== 'verified') return await answerUnknown(deps, action, user, session);
+    await finishChangeLog(deps, action.id, executedOutcome(verification), verification?.status === 'mismatch' ? 'read_back_different' : code);
     let closing: string | null = null;
     try {
       closing = verification ? verificationSentence(verification) : null;
@@ -732,6 +820,7 @@ async function alreadyDone(
 ): Promise<HikuConfirmResult> {
   await finalizeCall(deps, { id: toolCall.id, state: 'refused', refusalCode: code, resultSummary: { status: 'already_done', code } });
   await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'already_done', code } });
+  await finishChangeLog(deps, action.id, 'not_run', code);
   const started = await startConfirmationTurn(deps, action.conversationId, user, session, () => ({ status: 'already_done', code }), action.tool, { closingNotice: notice });
   return { ok: true, http: 200, actionId: action.id, status: 'already_done', code, verification: null, newActionId: null, ...started };
 }
@@ -743,6 +832,7 @@ async function answerUnknown(
   user: HikuActionUser,
   session: HikuTurnSession | undefined,
 ): Promise<HikuConfirmResult> {
+  await finishChangeLog(deps, action.id, 'unclear', 'outcome_unknown');
   // S10 review M3: a tool's own unknown-outcome sentence (the halt: treat calls as still going out).
   let notice: string = HIKU_GUARD_TEXT.outcomeUnknown;
   try {
@@ -769,6 +859,7 @@ async function supersede(
 ): Promise<HikuConfirmResult> {
   await deps.store.finishPendingToolCall({ id: toolCall.id, state: 'refused', refusalCode: 'superseded', resultSummary: { status: 'superseded', changed } });
   await deps.store.finishPendingAction({ id: action.id, state: 'superseded', result: { status: 'superseded', changed } });
+  await finishChangeLog(deps, action.id, 'not_run', 'superseded');
   let newActionId: string | null = null;
   const started = await startConfirmationTurn(
     deps,
@@ -960,6 +1051,9 @@ export async function reconcileConfirmedActions(
       attempts += 1;
       const def = liveDef(deps.registry, action.tool);
       const settled = await reconcileOne(deps, action, toolCall, def, input.user, input.turnId);
+      // R71: an unclear change settles in the log too (done / different / failed), never run again.
+      if (settled.status === 'executed') await finishChangeLog(deps, action.id, executedOutcome(settled.verification), null);
+      if (settled.status === 'failed') await finishChangeLog(deps, action.id, 'failed', 'not_applied');
       if (settled.status === 'unresolved') {
         deps.log?.('reconcile_unresolved', { code: action.tool.slice(0, 64), age_ms: Math.max(0, now - decided) });
         recordBackoff(action.id, now, grace);

@@ -49,6 +49,7 @@ import { createSupabaseHikuReportStore, type HikuReportStore } from './report-st
 import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
 import { createHikuReadsDeps, type HikuReadsDeps } from './reads/deps.js';
+import { createSupabaseHikuChangeLog, MemoryHikuChangeLog, type HikuChangeLogStore } from './change-log.js';
 import type { HikuRenderedToolResult } from './render.js';
 import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
 import { agentUnavailablePersonal } from './mine/personal.js';
@@ -131,6 +132,8 @@ export interface HikuRuntimeHandle {
   readonly reads: HikuReadsDeps;
   /** M047 slice M: the attention list, the hiring memory and "My Hiku agents" (mine/runtime-part.ts). */
   readonly mine: HikuMinePart;
+  /** R71: the change log (confirmed live actions and saved drafts, by account). */
+  readonly changeLog: HikuChangeLogStore;
   readonly machineId: string;
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
@@ -179,6 +182,8 @@ export interface CreateHikuRuntimeOptions {
   makeReads?: () => HikuReadsDeps;
   /** M047 slice M test seam: the memory and agents store (production builds the Supabase one on first use). */
   makeMineStore?: (config: HikuConfig) => HikuMineStore;
+  /** R71 test seam: the change log (production builds the Supabase one on first use). */
+  makeChangeLog?: () => HikuChangeLogStore;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -275,6 +280,19 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     countCandidateQuestions: (roleId) => realSetup().countCandidateQuestions(roleId),
     mappingStatuses: (roleId) => realSetup().mappingStatuses(roleId),
   };
+  // R71: the change log, built on first use like the stores below.
+  let changeLogStore: HikuChangeLogStore | null = null;
+  const realChangeLog = (): HikuChangeLogStore => {
+    // Production always passes the Supabase client; a runtime built without one (tests) logs in memory.
+    if (!changeLogStore) changeLogStore = options.makeChangeLog ? options.makeChangeLog() : options.supabase ? createSupabaseHikuChangeLog(options.supabase, clock) : new MemoryHikuChangeLog(clock);
+    return changeLogStore;
+  };
+  const changeLog: HikuChangeLogStore = {
+    insert: (e) => realChangeLog().insert(e),
+    finish: (id, o, c, a) => realChangeLog().finish(id, o, c, a),
+    list: (f) => realChangeLog().list(f),
+    countSince: (a, acts, since) => realChangeLog().countSince(a, acts, since),
+  };
   // S7: built on first use, like the setup store.
   let reportStore: HikuReportStore | null = null;
   const realReports = (): HikuReportStore => {
@@ -353,6 +371,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     events,
     clock: options.clock,
     timing: options.engineTiming,
+    // R71: saved drafts are written to the change log.
+    changeLog,
     log: (event, fields) => {
       if (event === 'engine_error' || event === 'lease_lost' || event === 'halted') log(`hiku_${event}`, { code: fields.code });
       // S4 review S4: a confirmed action whose outcome a read-back still cannot tell, with its age.
@@ -415,6 +435,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
     reads: options.makeReads ? options.makeReads() : createHikuReadsDeps(options.supabase),
     mine,
+    changeLog,
     machineId,
     scheduler,
     clock,
