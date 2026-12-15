@@ -27,6 +27,8 @@ export interface HikuConversationRecord {
   status: 'active' | 'archived';
   roleId: string | null;
   mappingId: string | null;
+  /** The chat's digest opt-in (design 7; unchecked by default, R2/Q7). */
+  digestOptIn: boolean;
   lastSeq: number;
   createdAt: string;
   lastMessageAt: string;
@@ -49,7 +51,7 @@ export interface HikuChatStore {
   activeTurn(conversationId: string): Promise<HikuTurn | null>;
 }
 
-const CONVERSATION_COLUMNS = 'id, owner_id, title, kind, status, role_id, mapping_id, last_seq, created_at, last_message_at';
+const CONVERSATION_COLUMNS = 'id, owner_id, title, kind, status, role_id, mapping_id, digest_opt_in, last_seq, created_at, last_message_at';
 
 type Row = Record<string, unknown>;
 
@@ -70,6 +72,7 @@ function toConversation(row: Row): HikuConversationRecord {
     status: str('status') === 'archived' ? 'archived' : 'active',
     roleId: opt('role_id'),
     mappingId: opt('mapping_id'),
+    digestOptIn: row.digest_opt_in === true,
     lastSeq: seq,
     createdAt: str('created_at'),
     lastMessageAt: str('last_message_at'),
@@ -180,7 +183,7 @@ export class MemoryHikuChatStore implements HikuChatStore {
   private record(id: string): HikuConversationRecord | null {
     const c = this.mem.conversations.get(id);
     if (!c) return null;
-    const extra = c as unknown as { roleId?: string | null; mappingId?: string | null };
+    const extra = c as unknown as { roleId?: string | null; mappingId?: string | null; digestOptIn?: boolean };
     return {
       id: c.id,
       ownerId: c.ownerId,
@@ -189,6 +192,7 @@ export class MemoryHikuChatStore implements HikuChatStore {
       status: c.status,
       roleId: extra.roleId ?? null,
       mappingId: extra.mappingId ?? null,
+      digestOptIn: extra.digestOptIn === true,
       lastSeq: c.lastSeq,
       createdAt: this.created.get(c.id) ?? c.lastMessageAt,
       lastMessageAt: c.lastMessageAt,

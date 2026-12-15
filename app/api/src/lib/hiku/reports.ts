@@ -6,8 +6,9 @@
  * in `hiku_reports.data`. Everything a person or the model later sees comes from that stored row:
  *  - the card `{type:'report', report_id, title, scope, blocks:[{heading, note, as_of, rows:[{label,
  *    value}]}], exports}` (R33: the title is a fixed template plus the dates, the scope a fixed phrase
- *    plus the id from the stored request, each label a fixed string by row key, each value a number or
- *    a fixed-format string; nothing from the model and nothing a person chose, R54);
+ *    plus the job's or agent's name as the server read it in the ownership check (stored in `params`,
+ *    never in `data`, never sent to the model; its id when no name was stored), each label a fixed
+ *    string by row key, each value a number or a fixed-format string; nothing from the model, R54);
  *  - the CSV export (every cell neutralised against spreadsheet formulas: leading `=`, `+`, `-`, `@`,
  *    tab, CR or LF gets an apostrophe; RFC 4180 quoting);
  *  - the print view (plain data for the web to render; no HTML is built here).
@@ -252,13 +253,32 @@ function istStamp(iso: string): string {
   return new Date(ms + 330 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
 }
 
-/** The fixed scope phrase from the STORED scope (ids only; never a title anyone typed). */
-export function scopePhrase(data: Pick<HikuReportData, 'scope'>): string {
-  const job = uuidOrNull(data.scope?.job_id);
-  const role = uuidOrNull(data.scope?.role_id);
-  if (job) return HIKU_REPORT_SCOPE.job.replace('{id}', job);
-  if (role) return HIKU_REPORT_SCOPE.agent.replace('{id}', role);
-  return HIKU_REPORT_SCOPE.all;
+// eslint-disable-next-line no-control-regex
+const SCOPE_TITLE_CONTROL_RE = /[\u0000-\u001F\u007F]/g;
+
+/**
+ * The stored scope title (follow-up 1): the job's or agent's name the server read in the ownership
+ * check, kept in the report's `params` (never `data`). Re-checked here for rows written by any
+ * version: a string, control characters removed, at most 120 characters; else null.
+ */
+export function storedScopeTitle(params: unknown): string | null {
+  const raw = params && typeof params === 'object' && !Array.isArray(params) ? (params as Record<string, unknown>).scope_title : undefined;
+  if (typeof raw !== 'string' || raw.length > 400) return null;
+  const title = raw.replace(SCOPE_TITLE_CONTROL_RE, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return title === '' ? null : title;
+}
+
+/**
+ * The scope of a stored report: the fixed phrase with the job's or agent's title (or its id when no
+ * title was stored), and the id itself.
+ */
+export function reportScope(report: Pick<HikuStoredReport, 'data'> & { params?: unknown }): { phrase: string; id: string | null } {
+  const job = uuidOrNull(report.data.scope?.job_id);
+  const role = uuidOrNull(report.data.scope?.role_id);
+  const title = storedScopeTitle(report.params);
+  if (job) return { phrase: HIKU_REPORT_SCOPE.job.replace('{name}', title ?? job), id: job };
+  if (role) return { phrase: HIKU_REPORT_SCOPE.agent.replace('{name}', title ?? role), id: role };
+  return { phrase: HIKU_REPORT_SCOPE.all, id: null };
 }
 
 /** The fixed as-of line of a block. */
@@ -278,12 +298,14 @@ function blockView(block: HikuReportBlock): { heading: string; note: string; as_
 }
 
 /** The card a report turn posts: built from the STORED row only (R33). */
-export function buildReportCard(report: Pick<HikuStoredReport, 'id' | 'kind' | 'data'>): Record<string, unknown> {
+export function buildReportCard(report: Pick<HikuStoredReport, 'id' | 'kind' | 'data'> & { params?: unknown }): Record<string, unknown> {
+  const scope = reportScope(report);
   return {
     type: 'report',
     report_id: report.id,
     title: reportTitle(report.kind, report.data.range.from, report.data.range.to),
-    scope: scopePhrase(report.data),
+    scope: scope.phrase,
+    scope_id: scope.id,
     blocks: blocksOf(report.data).filter((b) => Object.prototype.hasOwnProperty.call(HIKU_REPORT_BLOCKS, b.source)).map(blockView),
     exports: [...HIKU_REPORT_EXPORT_FORMATS],
   };
@@ -301,10 +323,10 @@ export function reportCsvCell(field: string): string {
 }
 
 /** The CSV of a stored report: fixed header; one line per figure with its scope, block, clock and as-of. */
-export function buildReportCsv(report: Pick<HikuStoredReport, 'kind' | 'data'>): string {
+export function buildReportCsv(report: Pick<HikuStoredReport, 'kind' | 'data'> & { params?: unknown }): string {
   const lines: string[] = [HIKU_REPORT_CSV_COLUMNS.map(reportCsvCell).join(',')];
   const title = reportTitle(report.kind, report.data.range.from, report.data.range.to);
-  const scope = scopePhrase(report.data);
+  const scope = reportScope(report);
   for (const block of blocksOf(report.data)) {
     const text = Object.prototype.hasOwnProperty.call(HIKU_REPORT_BLOCKS, block.source) ? HIKU_REPORT_BLOCKS[block.source] : null;
     if (!text) continue;
@@ -314,7 +336,8 @@ export function buildReportCsv(report: Pick<HikuStoredReport, 'kind' | 'data'>):
       if (!label) continue;
       const cells = [
         title,
-        scope,
+        scope.phrase,
+        scope.id ?? '',
         report.data.range.from,
         report.data.range.to,
         text.heading,
@@ -344,6 +367,7 @@ export function buildReportPrint(report: HikuStoredReport): Record<string, unkno
     kind: report.kind,
     title: card.title,
     scope: card.scope,
+    scope_id: card.scope_id,
     from: report.data.range.from,
     to: report.data.range.to,
     generated_at: report.generatedAt,

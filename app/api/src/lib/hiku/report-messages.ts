@@ -70,16 +70,21 @@ export const HIKU_REPORT_NOT_AVAILABLE = 'not available';
 export type HikuReportSource = 'impact' | 'funnel' | 'candidates';
 
 /** NEW (review F4 / S1): each block's heading and its clock line (R60: figures on different clocks are labelled). */
+// Blocked results: impact_summary_v2 (0190) joins verdicts with "not f.decision_blocked"; the funnel view
+// (v_funnel_candidate, 0144) never reads decision_use_blocked_at. Both are said, so the two blocks can differ openly.
 export const HIKU_REPORT_BLOCKS: Readonly<Record<HikuReportSource, { heading: string; note: string }>> = Object.freeze({
-  impact: { heading: 'Pipeline and verdicts', note: 'These figures use IST days.' },
-  funnel: { heading: 'Screening funnel', note: 'These figures use UTC days, not IST days.' },
+  impact: { heading: 'Pipeline and verdicts', note: 'These figures use IST days. Verdict counts leave out candidates whose result is blocked from use.' },
+  funnel: { heading: 'Screening funnel', note: 'These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.' },
   candidates: { heading: 'All-time screening results', note: 'All time, every job you can see; not limited to these dates.' },
 });
 
-/** NEW (review S1): the scope phrase ({id} is the job mapping or agent id from the stored request). */
+/**
+ * NEW (review S1, follow-up 1): the scope phrase. {name} is the job's or agent's title as the server
+ * read it in the ownership check, or its id when no title was stored (older rows, an untitled job).
+ */
 export const HIKU_REPORT_SCOPE = Object.freeze({
-  job: 'One job: {id}',
-  agent: 'One agent: {id}',
+  job: 'One job: {name}',
+  agent: 'One agent: {name}',
   all: 'All jobs',
 });
 
@@ -100,7 +105,7 @@ export const HIKU_REPORT_PRINT_TEXT = Object.freeze({
 });
 
 /** The CSV header (fixed). */
-export const HIKU_REPORT_CSV_COLUMNS = Object.freeze(['report', 'scope', 'from', 'to', 'block', 'clock', 'data_as_of', 'figure', 'value', 'numerator', 'denominator']);
+export const HIKU_REPORT_CSV_COLUMNS = Object.freeze(['report', 'scope', 'scope_id', 'from', 'to', 'block', 'clock', 'data_as_of', 'figure', 'value', 'numerator', 'denominator']);
 
 export type HikuDigestCode = 'dialler_halted' | 'ashby_operations_failed' | 'appointments_overdue' | 'hiku_actions_unresolved';
 

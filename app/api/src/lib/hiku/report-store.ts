@@ -216,6 +216,8 @@ export class MemoryHikuReportStore implements HikuReportStore {
     const d = this.digest.get(conversationId) ?? { optIn: false, lastPostedOn: null };
     d.optIn = optIn;
     this.digest.set(conversationId, d);
+    // The conversation row's own column, as the chat reads show it.
+    (c as unknown as { digestOptIn?: boolean }).digestOptIn = optIn;
     return true;
   }
 }
