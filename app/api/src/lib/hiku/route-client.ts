@@ -34,12 +34,33 @@ import { HikuLoopbackLimiter } from './loopback-limiter.js';
 
 export type HikuRouteMethod = 'GET' | 'POST' | 'PUT';
 export type HikuRouteParamKind = 'uuid' | 'opaque';
+/**
+ * M047 S7: the kinds a query value may be. A route spec names the query keys it accepts and each
+ * key's kind; any other key, or a value that does not match its kind, is refused before a request.
+ *   uuid     a UUID
+ *   day      YYYY-MM-DD
+ *   instant  a UTC ISO-8601 instant (2026-12-14T00:00:00.000Z)
+ *   int      1 to 6 digits
+ *   code     a lower-case code ([a-z][a-z0-9_-]{0,31})
+ */
+export type HikuRouteQueryKind = 'uuid' | 'day' | 'instant' | 'int' | 'code';
 
 export interface HikuRouteSpec {
   readonly method: HikuRouteMethod;
   readonly template: string;
   readonly params: Readonly<Record<string, HikuRouteParamKind>>;
+  /** The query keys this route may be given (GET only), each with its kind. None when absent. */
+  readonly query?: Readonly<Record<string, HikuRouteQueryKind>>;
 }
+
+const QUERY_KIND_RE: Readonly<Record<HikuRouteQueryKind, RegExp>> = Object.freeze({
+  uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  day: /^\d{4}-\d{2}-\d{2}$/,
+  instant: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/,
+  int: /^\d{1,6}$/,
+  code: /^[a-z][a-z0-9_-]{0,31}$/,
+});
+const QUERY_KEY_RE = /^[a-z][a-z_]{0,31}$/;
 
 export const UUID_PARAM_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
@@ -155,13 +176,28 @@ export class HikuRouteClient {
 
   constructor(options: HikuRouteClientOptions) {
     const routes = new Map<string, HikuRouteSpec>();
-    for (const spec of options.routes ?? Object.values(HIKU_READ_ROUTES)) {
+    for (const spec of (options.routes ?? Object.values(HIKU_READ_ROUTES)) as readonly HikuRouteSpec[]) {
       const declared = [...spec.template.matchAll(TEMPLATE_PARAM_RE)].map((m) => m[1]).sort();
       if (!spec.template.startsWith('/api/') || /[?#@\s]|\/\.\.?(\/|$)/.test(spec.template)
         || declared.join(',') !== Object.keys(spec.params).sort().join(',')) {
         throw new Error(`hiku_route_spec_invalid:${spec.method} ${spec.template}`);
       }
-      routes.set(`${spec.method} ${spec.template}`, Object.freeze({ ...spec, params: Object.freeze({ ...spec.params }) }));
+      const query: Readonly<Record<string, HikuRouteQueryKind>> = spec.query ?? {};
+      const queryEntries = Object.entries(query) as Array<[string, HikuRouteQueryKind]>;
+      if ((spec.method !== 'GET' && queryEntries.length > 0)
+        || !queryEntries.every(([key, kind]) => QUERY_KEY_RE.test(key) && Object.prototype.hasOwnProperty.call(QUERY_KIND_RE, kind))) {
+        throw new Error(`hiku_route_spec_invalid:${spec.method} ${spec.template}`);
+      }
+      const key = `${spec.method} ${spec.template}`;
+      // The same route listed twice (two slices both read it) merges its query keys; a key listed
+      // with two different kinds is a spec error.
+      const earlier = routes.get(key);
+      const mergedQuery: Record<string, HikuRouteQueryKind> = { ...(earlier?.query ?? {}) };
+      for (const [name, kind] of queryEntries) {
+        if (mergedQuery[name] !== undefined && mergedQuery[name] !== kind) throw new Error(`hiku_route_spec_invalid:${key}`);
+        mergedQuery[name] = kind;
+      }
+      routes.set(key, Object.freeze({ ...spec, params: Object.freeze({ ...spec.params }), query: Object.freeze(mergedQuery) }));
     }
     this.#routes = routes;
     const port = options.port;
@@ -212,6 +248,8 @@ export class HikuRouteClient {
   /**
    * Call one listed route as the turn's user. `params` fill the template's `:name` parts and must
    * be exactly the template's parameters, each a UUID or an opaque id as the route list says.
+   * `query` (GET only, M047 S7): keys the route spec lists, each value matching its kind; sent in
+   * sorted key order, and the URL is checked to carry exactly that query.
    */
   async call(
     method: HikuRouteMethod,
@@ -219,6 +257,7 @@ export class HikuRouteClient {
     params: Readonly<Record<string, string>>,
     body: unknown,
     ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId' | 'deadline'>,
+    query?: Readonly<Record<string, string>>,
   ): Promise<HikuHandlerResult> {
     const spec = this.#routes.get(`${method} ${pathTemplate}`);
     if (!spec) return failed('route_not_allowed');
@@ -233,11 +272,20 @@ export class HikuRouteClient {
       if (typeof value !== 'string' || DOTS_ONLY_RE.test(value) || !re.test(value)) return failed('invalid_route_param');
     }
     const path = spec.template.replace(TEMPLATE_PARAM_RE, (_m, name: string) => encodeURIComponent(params[name]));
-    const url = `http://127.0.0.1:${this.#port()}${path}`;
-    // Defence in depth: the URL fetch will request must have exactly the path built here (no dot
-    // segment resolved, nothing re-encoded), or the call never leaves.
+    const allowedQuery = spec.query ?? {};
+    const queryKeys = Object.keys(query ?? {}).sort();
+    for (const name of queryKeys) {
+      const kind = Object.prototype.hasOwnProperty.call(allowedQuery, name) ? allowedQuery[name] : undefined;
+      const value = (query as Record<string, unknown>)[name];
+      if (kind === undefined || typeof value !== 'string' || !QUERY_KIND_RE[kind].test(value)) return failed('invalid_route_param');
+    }
+    const search = queryKeys.length === 0 ? '' : `?${new URLSearchParams(queryKeys.map((name) => [name, (query as Record<string, string>)[name]])).toString()}`;
+    const url = `http://127.0.0.1:${this.#port()}${path}${search}`;
+    // Defence in depth: the URL fetch will request must have exactly the path (and query) built
+    // here (no dot segment resolved, nothing re-encoded), or the call never leaves.
     try {
-      if (new URL(url).pathname !== path) return failed('invalid_args');
+      const parsed = new URL(url);
+      if (parsed.pathname !== path || parsed.search !== search) return failed('invalid_args');
     } catch {
       return failed('invalid_args');
     }

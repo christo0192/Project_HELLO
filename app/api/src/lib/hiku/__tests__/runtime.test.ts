@@ -61,7 +61,12 @@ describe('createHikuRuntime: switched on', () => {
     const log = vi.fn();
     rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'm-1', log });
     expect(rt).not.toBeNull();
-    expect(rt!.registry.size).toBe(17);
+    // S7: plus the ten monitoring reads and the five report tools (on `reports`, off by default).
+    expect(rt!.registry.size).toBe(32);
+    expect(rt!.registry.get('candidate.brief')?.class).toBe('read');
+    expect(rt!.registry.get('report.funnel')?.capability).toBe('reports');
+    expect(rt!.config.capabilities.reports).toBe(false);
+    expect(rt!.config.digestEnabled).toBe(false);
     // S6: the draft tools are registered (the catalogue is the same for everyone) but switched off by default.
     expect(rt!.registry.get('agents.create_draft')?.class).toBe('draft');
     expect(rt!.config.capabilities.writes).toBe(false);
