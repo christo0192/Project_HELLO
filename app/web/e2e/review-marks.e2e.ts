@@ -136,15 +136,31 @@ test.describe('the Candidates list Review column, by width', () => {
   // One rule (useReviewColumn): its own column from 1060px wide, a line under Status narrower. Measured
   // against the panel, never in pixel constants: wherever the column is drawn the table fits its panel.
   // 1059 and 1060 are the two sides of the switch: the line at 1059, the column at 1060.
-  for (const width of [1024, 1059, 1060, 1100, 1280, 1366, 1440]) {
-    test(`at ${width} the review state shows and the table does not scroll sideways`, async ({ app, page }, testInfo) => {
+  // The Date column reads "15 Dec" inside the current year and "15 Dec 2025" outside it. The frozen
+  // clock and every fixture date are in 2026, so each width runs twice: as the fixtures are, and with
+  // every candidate's date moved back a year (order kept), the wider text every row carries from 1 Jan.
+  const cases = [1024, 1059, 1060, 1100, 1280, 1366, 1440].flatMap((width) => [
+    { width, lastYear: false },
+    { width, lastYear: true },
+  ]);
+  for (const { width, lastYear } of cases) {
+    const dates = lastYear ? 'dates with their year' : 'dates of this year';
+    test(`at ${width}, ${dates}, the review state shows and the table does not scroll sideways`, async ({ app, page }, testInfo) => {
       test.skip(testInfo.project.name !== 'desktop', 'desk widths');
       markEveryThird(app);
       // The widest status label `status.ts` has, on the first row: the worst case for the Status column.
       Object.assign(app.db.candidates[0], { status: 'screening', phone_state: 'failed', phone_state_reason: 'screening_abandoned' });
+      if (lastYear) {
+        for (const c of app.db.candidates) c.created_at = new Date(Date.parse(c.created_at) - 366 * 86_400_000).toISOString();
+      }
       await page.setViewportSize({ width, height: 900 });
       await app.goto('/candidates');
       await expect(page.getByRole('table').getByText('Abandoned: dropped before screening')).toBeVisible();
+      // The Date cell is the table's only <time>: every row carries the year, or none does.
+      const days = page.locator('tbody time');
+      await expect(days.first()).toBeVisible();
+      const dayText = lastYear ? /^\d{1,2} [A-Z][a-z]{2} \d{4}$/ : /^\d{1,2} [A-Z][a-z]{2}$/;
+      for (const text of await days.allTextContents()) expect(text, 'the Date cell').toMatch(dayText);
       await expect(page.getByRole('columnheader', { name: 'Agent' })).toHaveCount(0);
       await expect(page.getByRole('columnheader', { name: 'Role' })).toBeVisible();
 
