@@ -312,6 +312,8 @@ export class FixtureRouteClient {
   /** The halt state answer (GET /api/phone/halt-state), changed by halt and clear (0110's rule). */
   haltState: { admission: { control_present: boolean; halted: boolean; halt_reason: string | null } } & Record<string, unknown> = { ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null } };
   readonly scorecards = new Map<string, unknown>();
+  /** M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). */
+  readonly reads = JSON.parse(readFileSync(new URL('reads.json', FIXTURES_DIR), 'utf8')) as { db_query: unknown; ashby: Record<string, unknown> };
 
   /** The route client's per-turn memo (the setup, report and go-live tools keep their turn state there). */
   turnMemo(turnId: string, userId: string): Map<string, unknown> | null {
@@ -404,6 +406,12 @@ export class FixtureRouteClient {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const live = this.liveRoutes(method, path, b);
     if (live) return live;
+    // M047 reads: the database query and the Ashby reads (invented answers, by operation).
+    if (method === 'POST' && path === '/api/hiku/reads/db-query') return { status: 200, body: this.reads.db_query };
+    if (method === 'POST' && path === '/api/hiku/reads/ashby') {
+      const answer = this.reads.ashby[String(b.op)];
+      return { status: 200, body: answer ?? { ok: false, code: 'not_found' } };
+    }
     if (method === 'GET' && path === '/api/roles') return { status: 200, body: [...this.roles.values()] };
     let m = /^\/api\/roles\/([0-9a-f-]{36})$/.exec(path);
     if (m && method === 'GET') {
