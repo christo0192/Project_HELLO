@@ -70,9 +70,11 @@ export const HIKU_REPORT_NOT_AVAILABLE = 'not available';
 export type HikuReportSource = 'impact' | 'funnel' | 'candidates';
 
 /** NEW (review F4 / S1): each block's heading and its clock line (R60: figures on different clocks are labelled). */
+// Blocked results: impact_summary_v2 (0190) joins verdicts with "not f.decision_blocked"; the funnel view
+// (v_funnel_candidate, 0144) never reads decision_use_blocked_at. Both are said, so the two blocks can differ openly.
 export const HIKU_REPORT_BLOCKS: Readonly<Record<HikuReportSource, { heading: string; note: string }>> = Object.freeze({
-  impact: { heading: 'Pipeline and verdicts', note: 'These figures use IST days.' },
-  funnel: { heading: 'Screening funnel', note: 'These figures use UTC days, not IST days.' },
+  impact: { heading: 'Pipeline and verdicts', note: 'These figures use IST days. Verdict counts leave out candidates whose result is blocked from use.' },
+  funnel: { heading: 'Screening funnel', note: 'These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.' },
   candidates: { heading: 'All-time screening results', note: 'All time, every job you can see; not limited to these dates.' },
 });
 

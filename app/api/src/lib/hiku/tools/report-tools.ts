@@ -323,7 +323,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     }, ctx);
   }
 
-  const CLOCKS = 'Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
+  const CLOCKS = 'Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Pipeline verdict counts leave out candidates whose result is blocked from use; funnel verdict counts include them, so the two can differ. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
   const LIMITS = 'At most one report per reply (already_reported gives the first id) and 20 a day.';
 
   return [

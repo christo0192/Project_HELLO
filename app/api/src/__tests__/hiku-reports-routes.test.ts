@@ -188,7 +188,7 @@ describe('a scripted chat builds a report', () => {
     expect(cards[0].body).toBe(`Screening funnel, ${week.from} to ${week.to}`);
     expect(cards[0].card).toMatchObject({ scope: 'One agent: Sales advisor', scope_id: AGENT_ID });
     const blocks = cards[0].card!.blocks as Array<{ note: string; rows: Array<{ label: string; value: unknown }> }>;
-    expect(blocks.map((x) => x.note)).toEqual(['These figures use UTC days, not IST days.']);
+    expect(blocks.map((x) => x.note)).toEqual(['These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.']);
     const rows = new Map(blocks[0].rows.map((r) => [r.label, r.value]));
     expect(rows.get('Candidates dialled')).toBe(120);
     expect(rows.get('Candidates reached')).toBe(73);
