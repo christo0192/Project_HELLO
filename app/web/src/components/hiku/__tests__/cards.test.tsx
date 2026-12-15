@@ -183,6 +183,7 @@ describe('ConfirmCard', () => {
     const button = screen.getByRole('button', { name: DIALLER.haltLabel });
     expect(repeat.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(repeat.nextElementSibling).toContainElement(button);
+    expect(repeat.parentElement).toHaveAttribute("data-hiku-card-actions", "");
     unmount();
     room.mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute('data-hiku-scroller') ? 2000 : 0;

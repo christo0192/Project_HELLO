@@ -74,9 +74,9 @@ export interface HikuFixtureState {
   afterDecision: HikuEventsResponse[];
   /** Answer the next confirm with this status (default executed). `already_done` is stored as failed, as the API does. */
   confirmStatus?: 'executed' | 'failed' | 'superseded' | 'unknown' | 'already_done';
-  /** HIKU_DIGEST_ENABLED: off, every digest route answers 404. */
+  /** HIKU_DIGEST_ENABLED: off, every digest route answers 404 (health's `digest_available` says the same). */
   digestEnabled: boolean;
-  /** Each chat's stored digest opt-in (the API keeps it in its own column; the chat read does not carry it). */
+  /** Each chat's opt-in as the page set it (the chat read carries it too: `conversation.digest_opt_in`). */
   digestOptIn: Record<string, boolean>;
   /** Digest requests the page made, by chat. */
   digestAsked: string[];
@@ -173,6 +173,7 @@ function mainChat(starId: string): HikuConversationDetailResponse {
       status: 'active',
       created_at: iso(FROZEN_NOW_MS - 30 * MIN),
       last_message_at: iso(FROZEN_NOW_MS - 2 * MIN),
+      digest_opt_in: false,
     },
     messages,
     has_more: false,
@@ -185,7 +186,7 @@ function mainChat(starId: string): HikuConversationDetailResponse {
 function shortChat(id: string, title: string, kind: HikuConversationSummary['kind'], daysAgo: number): HikuConversationDetailResponse {
   const at = FROZEN_NOW_MS - daysAgo * DAY;
   return {
-    conversation: { id, title, kind, status: 'active', created_at: iso(at), last_message_at: iso(at) },
+    conversation: { id, title, kind, status: 'active', created_at: iso(at), last_message_at: iso(at), digest_opt_in: false },
     messages: [
       msg(1, daysAgo * 24 * 60, { author: 'user', body: title }),
       msg(2, daysAgo * 24 * 60, { body: 'Connect rate dropped because 40% of numbers were called outside the window.' }),
@@ -242,6 +243,7 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
       allowance: { utilization: 0.31, resets_at: iso(FROZEN_NOW_MS + 4 * 60 * MIN), using_overage: false, stop_at: 0.95 },
       today: { steps_used: 12, steps_limit: 100, usd_used: 0.4, usd_limit: 5 },
       capabilities_on: [],
+      digest_available: true,
     },
     events: [],
     sendRefusal: null,
@@ -511,7 +513,7 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         if (!db.hiku.digestEnabled || !detail) return missing;
         if (detail.conversation.status !== 'active') return { status: 409, json: { error: { code: 'conversation_archived' } } };
         db.hiku.digestAsked.push(params.id);
-        if (!db.hiku.digestOptIn[params.id] || !db.hiku.digestPosts) return ok({ posted: false, reason: 'not_due' });
+        if (detail.conversation.digest_opt_in !== true || !db.hiku.digestPosts) return ok({ posted: false, reason: 'not_due' });
         db.hiku.digestPosts = false;
         const seq = nextSeq(detail);
         detail.messages.push({
@@ -537,6 +539,9 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         if (typeof body?.opt_in !== 'boolean') return { status: 400, json: { error: { code: 'invalid_request' } } };
         if (detail.conversation.status !== 'active') return { status: 409, json: { error: { code: 'conversation_archived' } } };
         db.hiku.digestOptIn[params.id] = body.opt_in;
+        detail.conversation = { ...detail.conversation, digest_opt_in: body.opt_in };
+        const row = db.hiku.conversations.find((c) => c.id === params.id);
+        if (row) row.digest_opt_in = body.opt_in;
         return ok({ conversation_id: params.id, digest_opt_in: body.opt_in });
       },
     ],
