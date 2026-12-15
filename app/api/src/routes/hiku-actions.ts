@@ -110,6 +110,8 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
     // S10 review S5: the halt of all calling went on although its decision audit failed (counted, no ids).
     log: (event, fields) => {
       if (event === 'decision_audit_failed') log.warn('unknown_event', { error_category: 'hiku_decision_audit_failed', error_type: fields.code ?? 'tool' });
+      // R45 / R65: a throw once the action may have run (or the decision was committed); its code only.
+      if (event === 'after_run_error') log.warn('unknown_event', { error_category: 'hiku_action_after_run_error', error_type: fields.code ?? 'error' });
     },
     startTurn: async (input) => {
       const conversation = await rt.chats.getConversation(input.conversationId);
@@ -195,7 +197,8 @@ export function createHikuActionsRouter(rt: HikuRuntimeHandle, options: HikuActi
       const result = await declineAction(depsFor(), { actionId: id.toLowerCase(), user: actionUser(req.authUser!), session: sessionOf(req) });
       switch (result.http) {
         case 200: {
-          const loaded = await rt.store.getPendingAction(result.actionId);
+          // The decline is committed: a failed read for the audit row never turns this into an error (R65).
+          const loaded = await rt.store.getPendingAction(result.actionId).catch(() => null);
           await auditOutcome(req, { actionId: result.actionId, tool: loaded?.action.tool ?? '', decision: 'declined' });
           return res.status(200).json({ data: { action_id: result.actionId, status: 'declined', confirmation_turn_id: result.confirmationTurnId } });
         }

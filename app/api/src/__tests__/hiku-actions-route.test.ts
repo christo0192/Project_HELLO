@@ -308,6 +308,26 @@ describe('review M1 / S4 at the route: an outcome nobody can tell', () => {
     expect(health.body.unresolved_actions).toBe(1);
   });
 
+  it('R45 / R65: once the action may have run, a store failure answers 200 unknown (never 500); before it, 500 means nothing ran', async () => {
+    const b = build({ outcomes: [reply('Card.', [ENABLE]), reply('Not sure yet.')] });
+    const { card } = await withCard(b);
+    b.mem.failOn.add('pending_finish');
+    b.state.world.verifyMode = 'unavailable';
+    const res = await as(request(b.app).post(`/api/hiku/actions/${card.id}/confirm`), T.admin).send({ preview_hash: card.preview_hash });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ status: 'unknown', code: 'outcome_unknown', message: "I couldn't tell yet whether that went through. I'll check before doing anything else." });
+    expect(b.mem.pendingActions[0]).toMatchObject({ state: 'confirmed', result: null });
+    expect(b.state.world.enableCalls).toBe(1);
+
+    const before = build({ outcomes: [reply('Card.', [ENABLE])] });
+    const second = await withCard(before);
+    before.mem.failOn.add('tool_call_claim');
+    const refused = await as(request(before.app).post(`/api/hiku/actions/${second.card.id}/confirm`), T.admin).send({ preview_hash: second.card.preview_hash });
+    expect(refused.status).toBe(500);
+    expect(refused.body).toEqual({ error: { code: 'hiku_error' } });
+    expect(before.state.world.enableCalls).toBe(0);
+  });
+
   it('the implicit decline of a new message is audited (its failure never blocks the message: lib test F5)', async () => {
     const b = build({ outcomes: [reply('Card.', [ENABLE]), reply('Set aside.')] });
     const { id } = await withCard(b);

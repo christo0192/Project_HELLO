@@ -36,6 +36,7 @@ import { normalizeModelText } from '../text.js';
 import type { HikuGroundingView } from '../guards/grounding.js';
 import { HIKU_CLAIM_KINDS, type HikuClaimKind } from '../guards/claims.js';
 import { isVerifySpec, runVerify, storedVerification, type HikuVerification, type HikuVerifySpec } from '../verify.js';
+import { HikuStoreError } from '../store.js';
 
 export type HikuToolClass = 'read' | 'draft' | 'live';
 export type HikuStaffRole = 'admin' | 'interviewer' | 'viewer';
@@ -566,6 +567,20 @@ function outcomeFromStored(row: HikuToolCallRow): HikuToolOutcome {
 
 const TIMED_OUT = Symbol('timed_out');
 
+/**
+ * R45 / R65 for draft and live writes: once a write may have been done, a STORE failure while recording
+ * it must not turn the outcome into an error (the engine would then say "Nothing was changed"). Only a
+ * store error is absorbed (the call row is left for the sweeper to close as unknown); anything else,
+ * a lost lease above all (R29), is thrown as before.
+ */
+async function recordAfterWrite(work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
+  } catch (err) {
+    if (!(err instanceof HikuStoreError)) throw err;
+  }
+}
+
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => resolve(TIMED_OUT), Math.max(0, ms));
@@ -662,7 +677,7 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
   const toolCtx: HikuToolContext = { ...ctx, callId };
   const timeoutMs = input.timeoutMs ?? 20_000;
   const timedOutAsUnknown = async (): Promise<HikuToolOutcome> => {
-    await recorder.finishToolCall({ id: callId, state: 'unknown_outcome', resultSummary: { status: 'unknown_outcome', code: 'handler_timeout' } });
+    await recordAfterWrite(() => recorder.finishToolCall({ id: callId, state: 'unknown_outcome', resultSummary: { status: 'unknown_outcome', code: 'handler_timeout' } }));
     return { kind: 'unknown_outcome', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'handler_timeout' };
   };
 
@@ -742,13 +757,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
   if (result.status === 'unknown' && okDef.class !== 'read') {
     // R53: the request may have done its work: unknown, never failed (the engine marks "maybe changed").
     const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'unknown_outcome';
-    await recorder.finishToolCall({ id: callId, state: 'unknown_outcome', httpStatus, resultSummary: { status: 'unknown_outcome', code } });
+    await recordAfterWrite(() => recorder.finishToolCall({ id: callId, state: 'unknown_outcome', httpStatus, resultSummary: { status: 'unknown_outcome', code } }));
     return { kind: 'unknown_outcome', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code };
   }
   if (result.status === 'failed' || result.status === 'unknown') {
     const code = /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
     const detail = result.status === 'failed' ? sanitizeDetail(result.detail) : undefined;
-    await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code, ...(detail ?? {}) } });
+    // A draft whose handler threw may have written (the engine says "may have been saved"): its record
+    // failing must not hide that. A read's failure is recorded as before.
+    const finishFailed = () => recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code, ...(detail ?? {}) } });
+    if (okDef.class === 'read') await finishFailed();
+    else await recordAfterWrite(finishFailed);
     return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code, httpStatus, ...(detail ? { detail } : {}) };
   }
   let shaped: HikuShapedResult;
@@ -759,13 +778,17 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     await recorder.finishToolCall({ id: callId, state: 'failed', httpStatus, resultSummary: { status: 'failed', code: 'shaper_error' } });
     return { kind: 'failed', callId, tool: okDef.name, cls: okDef.class, label: okLabel, code: 'shaper_error', httpStatus };
   }
-  await recorder.finishToolCall({ id: callId, state: 'ok', httpStatus, resultSummary: storedSummary(shaped.summary ?? shaped.data) });
+  const finishOk = () => recorder.finishToolCall({ id: callId, state: 'ok', httpStatus, resultSummary: storedSummary(shaped.summary ?? shaped.data) });
+  // A write that succeeded is reported as such even when its record cannot be written (R45).
+  if (okDef.class === 'read') await finishOk();
+  else await recordAfterWrite(finishOk);
   // Design 2.8: after every successful draft the engine (not the model) reads back. The stop check
   // runs again first: a lost lease throws (nothing more is written), a stop skips the read-back.
   let verification: HikuVerification | null = null;
   if (okDef.class === 'draft' && okDef.verify && input.beforeRun?.() !== 'stop') {
     verification = await runVerify(okDef.verify, { args: checked.args, raw: result.raw, ctx: toolCtx, mode: 'after_execute' }, timeoutMs);
-    await recorder.setToolCallVerification(callId, storedVerification(verification));
+    const v = verification;
+    await recordAfterWrite(() => recorder.setToolCallVerification(callId, storedVerification(v)));
   }
   return { kind: 'ok', callId, tool: okDef.name, cls: okDef.class, label: okLabel, result: shaped, httpStatus, verification };
 }

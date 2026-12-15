@@ -125,7 +125,8 @@ describe('confirm: the request session is held for one execution only', () => {
     ['a route failure', (t: ReturnType<typeof setup>) => { t.toolState.world.handlerMode = 'fail'; }, 'resolves'],
     ['a handler that throws', (t: ReturnType<typeof setup>) => { t.toolState.world.handlerMode = 'throw'; }, 'resolves'],
     ['a refusal before anything runs', (t: ReturnType<typeof setup>) => { t.store.runtime.halted = true; }, 'resolves'],
-    ['a store that dies after the handler ran', (t: ReturnType<typeof setup>) => { t.store.failOn.add('pending_finish'); }, 'rejects'],
+    // R45 / R65: after the handler may have run the call never rejects (it answers executed or unknown).
+    ['a store that dies after the handler ran', (t: ReturnType<typeof setup>) => { t.store.failOn.add('pending_finish'); }, 'resolves'],
   ] as const)('%s: the session is closed', async (_name, arrange, settle) => {
     const { t, action, user } = await withCard();
     const sessions = sessionsSpy();
@@ -642,7 +643,8 @@ describe('crash recovery (R30): reconciled by read-back, never re-executed', () 
   it('a crash after execution and before the result write: settled as executed by read-back; the handler ran once', async () => {
     const { t, action, user } = await withCard();
     t.store.failOn.add('pending_finish'); // the result write dies
-    await expect(confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).rejects.toThrow(HikuStoreError);
+    // R45 / R65: no error once it may have run; the read-back verified it, so the answer is executed.
+    await expect(confirmAction(t.actionDeps(), { actionId: action.id, user, previewHash: action.previewHash })).resolves.toMatchObject({ http: 200, status: 'executed' });
     expect(t.toolState.world.enableCalls).toBe(1);
     expect(t.store.pendingActions[0]).toMatchObject({ state: 'confirmed', result: null });
     t.store.failOn.delete('pending_finish');
