@@ -206,6 +206,9 @@ describe('0140 shape', () => {
       // do block writing phone_engagements rows and their ledger rows; it declares no function and touches
       // nothing this test pins.
       '0200_phone_dial_limit_close.sql',
+      // 0201_hiku_read_access.sql (M047 reads) adds a NOLOGIN role, the hiku_read views and one read-only function
+      // owned by that role; it alters no table and touches nothing this test pins.
+      '0201_hiku_read_access.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

@@ -229,6 +229,9 @@ describe('0138 shape', () => {
       // 0200_phone_dial_limit_close.sql (one-time close of waiting cycles already at the 0199 limit) writes
       // only phone_engagements rows and their ledger rows: no Ashby table, row or function.
       '0200_phone_dial_limit_close.sql',
+      // 0201_hiku_read_access.sql (M047 reads) adds a NOLOGIN role, the hiku_read views and one read-only function
+      // owned by that role; it alters no table and touches nothing this test pins.
+      '0201_hiku_read_access.sql',
     ]);
   });
 
