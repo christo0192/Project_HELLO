@@ -206,6 +206,9 @@ describe('0140 shape', () => {
       // do block writing phone_engagements rows and their ledger rows; it declares no function and touches
       // nothing this test pins.
       '0200_phone_dial_limit_close.sql',
+      // 0202_hiku_memory_and_agents.sql (M047 slice M) adds three NEW hiku_* tables (memory, own agents, a chat's
+      // agent) and their guard triggers; it alters no existing table and touches nothing this test pins.
+      '0202_hiku_memory_and_agents.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

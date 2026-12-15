@@ -1113,6 +1113,21 @@ fi
 log '0198: PASS — TA decision assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0202 (M047 slice M): Ask Hiku's hiring memory and "My Hiku agents" —
+# posture, every CHECK, one name per owner, the limits, the frozen
+# owner and the chat-agent guard in one rolled-back transaction; then
+# the 200 / 50 limits under real parallel sessions (committed fixtures,
+# deleted again).
+# =====================================================================
+log '0202: Ask Hiku memory and agents assertions and the parallel limits...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-hiku-mine.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0202 Ask Hiku memory and agents assertions FAILED.'
+  exit 1
+fi
+log '0202: PASS — Ask Hiku memory and agents assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
