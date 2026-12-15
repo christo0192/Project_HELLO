@@ -1882,8 +1882,12 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
   // stopped on a page/item cap or the deadline is partial and must NOT advance
   // the cursor past unprocessed work (dedup makes the next full run idempotent).
   let tokenNotAdvanced = false;
+  // The token a drained run installs. An empty final-page token is "no new
+  // token": it is never installed (the RPC refuses '' and every pass would
+  // fail), so an incremental sweep keeps the token it sent, exactly as when the
+  // final page carries none.
+  const installToken = sweepToken ?? (syncToken || sentSyncToken || null);
   if (stop === 'drained') {
-    const installToken = sweepToken ?? syncToken ?? null;
     await deps.checkpoints.advance({
       checkpointKey,
       // Earliest-wins within this run too; the store coalesces with any token
@@ -1940,7 +1944,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     }
   }
 
-  const tokenInstalled = advanced && (sweepToken ?? syncToken ?? null) !== null;
+  const tokenInstalled = advanced && installToken !== null;
   const partialProgress: PartialProgress = {
     resumed: resumeFrom !== null,
     checkpoints: anchors,

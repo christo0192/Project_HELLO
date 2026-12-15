@@ -8638,7 +8638,7 @@ paths:
       tags: [ashby]
       operationId: getAshbyRuntimeHealth
       summary: Ashby integration and runtime health
-      description: Booleans, bounded integers and counts ONLY — never the API key, the webhook secret, an allowlisted resume host, an invite token, a presigned URL, or any candidate field. Makes no live-connectivity claim: `provider` is always `unknown` because this handler contacts no provider. Interviewer role or above; deliberately separate from the unauthenticated liveness-only /api/health. The reconcile degrade reasons include reconciliation_window_large (the last drained incremental pass paged 20 pages or more, the frozen sync token's early warning) and reconciliation_stale (no drained pass for more than 7 hours); backlog carries reconcilePagesLastRun, reconcileLastFullSyncAt and reconcileLastSuccessAgeSec for them.
+      description: Booleans, bounded integers and counts ONLY — never the API key, the webhook secret, an allowlisted resume host, an invite token, a presigned URL, or any candidate field. Makes no live-connectivity claim: `provider` is always `unknown` because this handler contacts no provider. Interviewer role or above; deliberately separate from the unauthenticated liveness-only /api/health. The reconcile degrade reasons include reconciliation_window_large (the last drained incremental pass paged 20 pages or more, the frozen sync token's early warning) and reconciliation_stale (no drained pass for longer than the larger of 7 hours and two reconcile intervals); backlog carries reconcilePagesLastRun, reconcileLastFullSyncAt and reconcileLastSuccessAgeSec for them.
       security:
         - bearerAuth: []
       responses:

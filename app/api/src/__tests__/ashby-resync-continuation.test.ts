@@ -1359,8 +1359,8 @@ describe('admission and bounds are preserved end to end', () => {
  * Ashby, as its pagination guide describes it. A request that carries a
  * `syncToken` (incremental) gets that SAME token back on every page while
  * `moreDataAvailable` is true; the final page carries `final`: a new token, the
- * sent one again (`echo`) or none (`none`). A request without a token (full)
- * gets a token on the final page only.
+ * sent one again (`echo`), none (`none`) or an empty string (`empty`). A
+ * request without a token (full) gets a token on the final page only.
  */
 class AshbyLikeProvider implements ApplicationLister {
   /** What each request carried, in order (opaque fixture values only). */
@@ -1370,7 +1370,7 @@ class AshbyLikeProvider implements ApplicationLister {
     readonly pages: number,
     readonly perPage: number,
     readonly newToken: string,
-    readonly final: 'new' | 'echo' | 'none' = 'new',
+    readonly final: 'new' | 'echo' | 'none' | 'empty' = 'new',
   ) {}
 
   async applicationList<T = OpaqueRecord[]>(params?: ApplicationListParams): Promise<AshbyResult<T>> {
@@ -1385,6 +1385,7 @@ class AshbyLikeProvider implements ApplicationLister {
     if (more) token = params?.syncToken;
     else if (this.final === 'new') token = this.newToken;
     else if (this.final === 'echo') token = params?.syncToken;
+    else if (this.final === 'empty') token = '';
     return {
       results: results as unknown as T,
       moreDataAvailable: more,
@@ -1503,7 +1504,7 @@ describe('the token rule (ASHBY_RECONCILE_TOKEN_RULE)', () => {
     expect(checkpoints.saves.map((s) => s.sweepToken)).toEqual(['tok-page-1', 'tok-page-1']);
   });
 
-  it.each(['echo', 'none'] as const)(
+  it.each(['echo', 'none', 'empty'] as const)(
     'T4: a drained multi-page incremental sweep whose final page returns %s re-installs the sent token and says so',
     async (final) => {
       const sink = new TestMetricSink();
@@ -1545,6 +1546,75 @@ describe('the token rule (ASHBY_RECONCILE_TOKEN_RULE)', () => {
     const second = await runReconciliation(deps(provider, checkpoints, receipts, ENABLED, { caps: { maxPages: 2 } }));
     expect(second.pages).toBe(1);
     expect(second.tokenNotAdvanced).toBe(true);
+  });
+
+  it('an empty final-page token is never installed: an incremental sweep keeps the token it sent, every pass', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    for (let pass = 0; pass < 2; pass += 1) {
+      const r = await runReconciliation(deps(new AshbyLikeProvider(3, 5, 'tB', 'empty'), checkpoints, new FakeReceipts()));
+      expect(r.stop).toBe('drained');
+      expect(r.advanced).toBe(true);
+      expect(checkpoints.advances.at(-1)?.syncToken).toBe('tA');
+      expect(checkpoints.row.syncToken).toBe('tA');
+      clock.ms += 120_000;
+    }
+    expect(checkpoints.advances.some((a) => a.syncToken === '')).toBe(false);
+  });
+
+  it('an empty final-page token on a full sweep installs no token (nothing to fail on)', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = new FakeCheckpointStore(() => clock.ms);
+    const r = await runReconciliation(deps(new AshbyLikeProvider(2, 5, 'tFull', 'empty'), checkpoints, new FakeReceipts()));
+    expect(r.mode).toBe('full');
+    expect(r.stop).toBe('drained');
+    expect(checkpoints.advances.at(-1)?.syncToken).toBeNull();
+    expect(r.partialProgress.tokenInstalled).toBe(false);
+  });
+
+  it('S5: an anchor the old rule left (banked echo) re-installs the old token once, and the next sweep heals it', async () => {
+    // The deploy restart: the OLD code (first_seen) stopped mid-sweep and left
+    // an anchor whose banked token is the echo of the stored token.
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    const receipts = new FakeReceipts();
+    const provider = new AshbyLikeProvider(4, 10, 'tB');
+    const old = await runReconciliation(deps(provider, checkpoints, receipts, ENABLED, {
+      tokenRule: 'first_seen', caps: { maxPages: 2 },
+    }));
+    expect(old.stop).toBe('page_cap');
+    expect(checkpoints.row.sweepToken).toBe('tA');
+
+    // The NEW code resumes that anchor and reaches the new token, but the
+    // store coalesces with the banked echo (0034), so the old token is
+    // installed. The counter does not see it (it compares what this run asked
+    // to install), which is why the runbook says to wait one more pass.
+    clock.ms += 10_000;
+    const resumed = await runReconciliation(deps(provider, checkpoints, receipts));
+    expect(resumed.partialProgress.resumed).toBe(true);
+    expect(resumed.stop).toBe('drained');
+    expect(checkpoints.advances.at(-1)?.syncToken).toBe('tB');
+    expect(checkpoints.row.syncToken).toBe('tA');
+    expect(checkpoints.row.sweepToken).toBeNull();
+    expect(resumed.tokenNotAdvanced).toBeUndefined();
+    expect(receipts.seen.size).toBe(40);
+
+    // The heal: the next sweep sends tA again, its anchors bank nothing, and
+    // the final page's new token is installed.
+    clock.ms += 120_000;
+    const healProvider = new AshbyLikeProvider(4, 10, 'tC');
+    const healed = await runReconciliation(deps(healProvider, checkpoints, receipts));
+    expect(healProvider.sent.every((s) => s.syncToken === 'tA')).toBe(true);
+    expect(healed.stop).toBe('drained');
+    expect(checkpoints.saves.slice(-3).every((s) => s.sweepToken === null)).toBe(true);
+    expect(checkpoints.row.syncToken).toBe('tC');
+    expect(healed.tokenNotAdvanced).toBeUndefined();
+
+    // And the pass after sends the healed token.
+    clock.ms += 120_000;
+    const after = new AshbyLikeProvider(1, 0, 'tD');
+    await runReconciliation(deps(after, checkpoints, receipts));
+    expect(after.sent[0]?.syncToken).toBe('tC');
   });
 
   it('a full sweep is unchanged: it sends no token and installs the final page token', async () => {

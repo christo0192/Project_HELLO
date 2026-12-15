@@ -25,6 +25,7 @@ import {
   readBacklog,
   RECONCILE_SYNC_DEGRADED_AFTER_SEC,
   DEGRADE_THRESHOLDS,
+  reconcileStaleAfterSec,
   type BacklogView,
 } from '../integrations/ashby/runtime-health.js';
 import { loadAshbyRuntimeConfig, describeAshbyRuntime, loadAshbyConfig } from '../integrations/ashby/config.js';
@@ -425,6 +426,27 @@ describe('health: reconciliation_window_large and reconciliation_stale (T7)', ()
     expect(verdictOf({ ...BASE_BACKLOG, reconcileLastSuccessAgeSec: null }).reasons).toEqual([]);
     // Not active: idle, never stale.
     expect(evaluateDegradation({ active: false, scheduler: SCHEDULER, backlog: at(99_999) })).toEqual({ status: 'idle', reasons: [] });
+  });
+
+  it('stale scales with the reconcile interval: two intervals when that is longer than 7 hours', () => {
+    const at = (sec: number) => ({ ...BASE_BACKLOG, reconcileLastSuccessAt: iso(sec * 1000), reconcileLastSuccessAgeSec: sec });
+    const withInterval = (sec: number, reconcileIntervalMs?: number) =>
+      evaluateDegradation({ active: true, scheduler: SCHEDULER, backlog: at(sec), reconcileIntervalMs }).reasons;
+    // The floor: the legacy default (15 min) and probe_first (2 min) keep 7 hours.
+    expect(reconcileStaleAfterSec()).toBe(25_200);
+    expect(reconcileStaleAfterSec(900_000)).toBe(25_200);
+    expect(reconcileStaleAfterSec(120_000)).toBe(25_200);
+    expect(withInterval(25_201, 900_000)).toEqual(['reconciliation_stale']);
+    // A legacy cadence of 8 hours: 9 hours between passes is normal, 16 h + 1 s is a dead loop.
+    expect(reconcileStaleAfterSec(8 * 3_600_000)).toBe(57_600);
+    expect(withInterval(9 * 3600, 8 * 3_600_000)).toEqual([]);
+    expect(withInterval(57_600, 8 * 3_600_000)).toEqual([]);
+    expect(withInterval(57_601, 8 * 3_600_000)).toEqual(['reconciliation_stale']);
+    // The longest interval (24 hours): 47 hours is not stale.
+    expect(withInterval(47 * 3600, 86_400_000)).toEqual([]);
+    // Nonsense in, the floor out.
+    expect(reconcileStaleAfterSec(Number.NaN)).toBe(25_200);
+    expect(reconcileStaleAfterSec(-1)).toBe(25_200);
   });
 
   it('readBacklog turns a last success 7 h + 1 s old into reconciliation_stale', async () => {

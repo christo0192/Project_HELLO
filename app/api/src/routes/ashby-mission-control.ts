@@ -769,7 +769,11 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       const scanner = deps.scanner ? await deps.scanner() : await readScannerHealth(source);
 
       const verdict = backlog
-        ? evaluateDegradation({ active: runtime.active, scheduler, backlog, scanner })
+        ? evaluateDegradation({
+          active: runtime.active, scheduler, backlog, scanner,
+          // The stale threshold scales with the configured reconcile cadence.
+          reconcileIntervalMs: rc.reconcileIntervalMs,
+        })
         : {
             status: 'degraded' as const,
             reasons: runtime.active && !scanner.ready

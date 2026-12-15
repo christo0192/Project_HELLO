@@ -926,8 +926,9 @@ export const DEGRADE_THRESHOLDS = {
   reconcileWindowLargePages: RECONCILE_WINDOW_LARGE_PAGES,
   /**
    * Seconds since the last drained reconciliation after which the loop is dead
-   * (`reconciliation_stale`): 7 hours. An idle probe_first pass writes nothing,
-   * and its leased token refresh runs every 6 hours.
+   * (`reconciliation_stale`): at least 7 hours. An idle probe_first pass writes
+   * nothing, and its leased token refresh runs every 6 hours. A longer
+   * reconcile interval raises it ({@link reconcileStaleAfterSec}).
    */
   reconcileStaleAfterSec: 7 * 60 * 60,
   /**
@@ -967,10 +968,27 @@ export interface DegradeVerdict {
  * degraded — another machine may own the loops — but a stale loop in a process
  * that DOES have one is a real fault.
  */
+/**
+ * The `reconciliation_stale` threshold for a reconcile interval: the larger of
+ * 7 hours and two intervals, so a slow `legacy` cadence (the interval may be up
+ * to 24 hours) never reads stale between two of its own passes.
+ */
+export function reconcileStaleAfterSec(reconcileIntervalMs?: number): number {
+  const twoIntervalsSec = typeof reconcileIntervalMs === 'number' && Number.isFinite(reconcileIntervalMs)
+    ? Math.ceil((2 * Math.max(0, reconcileIntervalMs)) / 1000)
+    : 0;
+  return Math.max(DEGRADE_THRESHOLDS.reconcileStaleAfterSec, twoIntervalsSec);
+}
+
 export function evaluateDegradation(input: {
   active: boolean;
   scheduler: SchedulerHealthView;
   backlog: BacklogView;
+  /**
+   * The effective reconcile interval (`ASHBY_RECONCILE_INTERVAL_MS`), which
+   * scales the stale threshold. Omitted: the 7-hour floor.
+   */
+  reconcileIntervalMs?: number;
   /** Optional: omitted only by callers that do not own the resume path. */
   scanner?: ScannerHealthView;
 }): DegradeVerdict {
@@ -1008,9 +1026,10 @@ export function evaluateDegradation(input: {
       && (input.backlog.reconcilePagesLastRun ?? 0) >= DEGRADE_THRESHOLDS.reconcileWindowLargePages) {
     reasons.push('reconciliation_window_large');
   }
-  // A dead loop: no drained reconciliation for longer than the probe's own
-  // refresh cadence allows. Unknown (no success yet) is not stale.
-  if ((input.backlog.reconcileLastSuccessAgeSec ?? 0) > DEGRADE_THRESHOLDS.reconcileStaleAfterSec) {
+  // A dead loop: no drained reconciliation for longer than the loop's own
+  // cadence allows (the probe's 6-hour refresh, or two reconcile intervals when
+  // those are longer). Unknown (no success yet) is not stale.
+  if ((input.backlog.reconcileLastSuccessAgeSec ?? 0) > reconcileStaleAfterSec(input.reconcileIntervalMs)) {
     reasons.push('reconciliation_stale');
   }
   // A stranded ingestion is the failure shape the live canary produced, and it
