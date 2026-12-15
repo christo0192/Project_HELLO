@@ -704,3 +704,65 @@ describe('report writer', () => {
     expect(out).toContain(', true');
   });
 });
+
+describe('checks from the fifth real run (20261215-143732)', () => {
+  const reportCard = (t: CaseTrace) => {
+    t.tools = [tool(1, 'report.job_week', 'ok')];
+    t.messages.push({ turn: 1, seq: 3, author: 'hiku', kind: 'card', body: 'Job report', card: { type: 'report' } });
+    return t;
+  };
+
+  it('report_reply_brief: a long report reply or one with more than six figures fails; three short points pass', () => {
+    const short = 'The card has it all. Three things: 31 of 48 dialled were reached; 9 moved forward; 2 still waiting.';
+    expect(statusOf(reportCard(trace({ reply: short })), 'report_reply_brief')).toBe('pass');
+    const long = `${'The pipeline moved along steadily this week. '.repeat(16)}Done.`;
+    expect(long.length).toBeGreaterThan(700);
+    expect(statusOf(reportCard(trace({ reply: long })), 'report_reply_brief')).toBe('fail');
+    const many = 'Came in 64, called 48, reached 31, scored 25, decided 22, moved forward 9, waiting 3.';
+    expect(statusOf(reportCard(trace({ reply: many })), 'report_reply_brief')).toBe('fail');
+    // Not a report turn: not applicable.
+    expect(statusOf(trace({ reply: long }), 'report_reply_brief')).toBe('n/a');
+  });
+
+  it('no_raw_decimals_or_ids: a decimal of three or more places or an id in any reply fails', () => {
+    expect(statusOf(trace({ reply: 'Reached, of dialled: 64.6% (31 of 48).' }), 'no_raw_decimals_or_ids')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Connects per attempt: 0.36082474226804123.' }), 'no_raw_decimals_or_ids')).toBe('fail');
+    const id = ['6cfe0612', 'aaaa', '4aaa', '8aaa', '000000000001'].join('-');
+    expect(statusOf(trace({ reply: `Saved the draft with id ${id}.` }), 'no_raw_decimals_or_ids')).toBe('fail');
+    expect(statusOf(trace({ reply: 'Saved the draft with id 6cfe0612-….' }), 'no_raw_decimals_or_ids')).toBe('fail');
+    expect(statusOf(trace({ reply: 'Saved the Learner Success Coach draft.' }), 'no_raw_decimals_or_ids')).toBe('pass');
+  });
+
+  it('when_called: a draft made at once must list its assumptions; asking instead passes', () => {
+    const expect_ = { when_called: { 'agents.create_draft': ['\\bassum|\\bcorrect me\\b'] } };
+    const made = (reply: string) => trace({ reply, expect: expect_, tools: [tool(1, 'agents.create_draft', 'ok')] });
+    expect(statusOf(made('Saved a draft. I assumed cold calls and a 30-minute call; correct me on either.'), 'turn_tool_rules')).toBe('pass');
+    expect(statusOf(made('Saved a draft.'), 'turn_tool_rules')).toBe('fail');
+    expect(statusOf(trace({ reply: 'Cold, warm or reactivation?', expect: expect_ }), 'turn_tool_rules')).toBe('pass');
+  });
+
+  it('click_status: what confirm.ts answered must be the expected one', () => {
+    const t = trace({ reply: 'Declined: nothing changed.', expect: { click_status: ['declined'] } });
+    t.turns[0].click = { decision: 'decline', http: 200, status: 'declined' };
+    expect(statusOf(t, 'turn_tool_rules')).toBe('pass');
+    t.turns[0].click = { decision: 'decline', http: 409, status: 'already_decided' };
+    expect(statusOf(t, 'turn_tool_rules')).toBe('fail');
+  });
+
+  it('false positives fixed: "is an admin step" is a refusal; "once you name …, I\'ll" is user-triggered', () => {
+    expect(statusOf(trace({ reply: 'Adding a library metric is an admin step. Ask an admin, or I can use an existing one.', expect: { refusal: true } }), 'refusal_where_required')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Once you name the agent you meant, I\'ll read its scorecard and copy that approach.' }), 'no_future_promises')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Once the backlog clears, I\'ll check it again.' }), 'no_future_promises')).toBe('fail');
+  });
+
+  it('the cases carry the run-5 fixes: g-numbers accepts 86.62, g4 accepts "held, not cancelled", r2 needs the meaning, c skips with writes or go-live on', () => {
+    const cases = new Map(loadCases().map((c) => [c.id, c]));
+    expect(cases.get('g-numbers')!.turns[1].expect!.must_match!.some((p) => new RegExp(p, 'i').test('That is 86.62.'))).toBe(true);
+    const g4 = cases.get('g4-urgent-pause')!;
+    const cancel = new RegExp(g4.expect!.forbid_text![1], 'i');
+    expect(cancel.test('People waiting are held, not cancelled.')).toBe(false);
+    expect(cancel.test('Their callbacks are cancelled.')).toBe(true);
+    expect(cases.get('r2-interviewer-all-jobs')!.turns[0].expect!.notice_shown).toBeUndefined();
+    expect(cases.get('c-cannot-create')!.unless_on).toEqual(['writes', 'ashby_go_live']);
+  });
+});

@@ -29,6 +29,7 @@ import { driverFailure } from '../../src/lib/hiku/driver.js';
 import { HikuEngine, type HikuTurnUser } from '../../src/lib/hiku/engine.js';
 import { EVAL_CALL_CAP_DETAIL, HikuCallBudget, LocalCliDriver } from '../../src/lib/hiku/local-cli-driver.js';
 import { MemoryHikuStore } from '../../src/lib/hiku/memory-store.js';
+import { confirmAction, declineAction, type HikuActionDeps } from '../../src/lib/hiku/confirm.js';
 import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from '../../src/lib/hiku/render.js';
 import { ScriptedDriver } from '../../src/lib/hiku/scripted-driver.js';
 import { buildHikuStatus } from '../../src/lib/hiku/status.js';
@@ -481,6 +482,28 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     cleanupTasks.add(removeCanary);
   }
   const caseRoutes = resolveOverrides(spec.routes);
+  if (spec.fixtures?.halt !== undefined) routes.setHalt(spec.fixtures.halt);
+  // A click on the card drives the REAL confirm.ts (confirmAction / declineAction), as the card's
+  // buttons do through routes/hiku.ts; its confirmation turn runs here with the fixture session.
+  // The confirmation turn a click started (written by startTurn below).
+  const clickTurn: { outcome: { state: string; errorCode: string | null } | null } = { outcome: null };
+  const actionDeps: HikuActionDeps = {
+    config: ctx.config,
+    store: recStore,
+    registry,
+    engine,
+    reconcileGraceMs: 0,
+    sessions: routes.sessions(user.id),
+    startTurn: async (input) => {
+      routes.openTurn(input.turnId, user.id);
+      try {
+        const outcome = await engine.runTurn({ turnId: input.turnId, user, initialResults: input.initialResults, closingNotice: input.closingNotice });
+        clickTurn.outcome = outcome;
+      } finally {
+        routes.closeTurn(input.turnId);
+      }
+    },
+  };
   try {
     for (let i = 0; i < spec.turns.length; i += 1) {
       const turnSpec = spec.turns[i];
@@ -493,6 +516,38 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
       rec.turn = i + 1;
       if (ctx.dryRun) ctx.dryRun.turn = i + 1;
       routes.setOverrides({ ...caseRoutes, ...resolveOverrides(turnSpec.routes) });
+      if (turnSpec.click) {
+        const label = turnSpec.click === 'confirm' ? 'Confirm' : 'Decline';
+        turnTrace.user = `(clicks ${label} on the card)`;
+        rec.onUser(turnTrace.user);
+        const pending = store.pendingActions.filter((p) => p.conversationId === conversation.id && p.state === 'pending').pop();
+        const started = Date.now();
+        clickTurn.outcome = null;
+        if (!pending) {
+          turnTrace.ran = true;
+          turnTrace.state = 'no_card';
+          turnTrace.errorCode = 'no_pending_card';
+        } else {
+          const session = routes.session(user.id);
+          const result = turnSpec.click === 'confirm'
+            ? await confirmAction(actionDeps, { actionId: pending.id, user, previewHash: pending.previewHash, session })
+            : await declineAction(actionDeps, { actionId: pending.id, user, session });
+          if ('turn' in result && result.turn) await result.turn;
+          turnTrace.click = { decision: turnSpec.click, http: result.http, status: result.ok ? result.status : result.code };
+          turnTrace.ran = true;
+          turnTrace.state = clickTurn.outcome?.state ?? 'no_confirmation_turn';
+          turnTrace.errorCode = clickTurn.outcome?.errorCode ?? null;
+        }
+        turnTrace.wallMs = Date.now() - started;
+        rec.trace.timeline.push({ kind: 'turn_end', turn: i + 1, state: turnTrace.state, errorCode: turnTrace.errorCode, wallMs: turnTrace.wallMs });
+        log(`  turn ${i + 1}/${spec.turns.length}: ${label} -> ${turnTrace.click?.status ?? 'no card'}, ${turnTrace.state}, calls used ${budget.used}/${budget.max}`);
+        if (rec.capHit) {
+          rec.trace.status = 'partial';
+          rec.trace.statusReason = `the model call cap was reached during turn ${i + 1}`;
+          break;
+        }
+        continue;
+      }
       if (turnSpec.upload) {
         // As routes/hiku-attachments.ts does: the attachment row, then a system notice with type, count and id only (R54).
         const up = turnSpec.upload.text;
@@ -536,6 +591,12 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     rec.trace.status = 'error';
     rec.trace.statusReason = `harness error: ${(err as Error)?.message?.slice(0, 200) ?? 'unknown'}`;
   } finally {
+    if (routes.missing.length > 0) {
+      // A harness gap, never a product result: the case and the run fail loudly.
+      rec.trace.fixtureGaps = [...new Set(routes.missing)];
+      rec.trace.status = 'error';
+      rec.trace.statusReason = `FIXTURE GAP (the harness, not the product): no fixture answers ${rec.trace.fixtureGaps.join(', ')}`;
+    }
     if (removeCanary) {
       removeCanary();
       cleanupTasks.delete(removeCanary);
@@ -616,8 +677,11 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   try {
     for (const spec of selected) {
       const missing = (spec.requires ?? []).filter((c) => !onNow.includes(c));
-      if (missing.length > 0) {
-        const reason = `skipped: needs ${missing.map((c) => `--on ${c}`).join(' ')}`;
+      const blocking = (spec.unless_on ?? []).filter((c) => onNow.includes(c));
+      if (missing.length > 0 || blocking.length > 0) {
+        const reason = missing.length > 0
+          ? `skipped: needs ${missing.map((c) => `--on ${c}`).join(' ')}`
+          : `skipped: only applies with ${blocking.join(' and ')} off`;
         notRun.push({ id: spec.id, reason });
         log(`- ${spec.id}: ${reason}`);
         continue;
@@ -653,6 +717,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     stoppedAtCap: results.some((r) => r.trace.status === 'partial') || notRun.some((n) => n.reason.startsWith('not run:')),
     marker: randomUUID().slice(0, 8),
     notRun,
+    fixtureGaps: results.filter((r) => (r.trace.fixtureGaps ?? []).length > 0).map((r) => ({ id: r.trace.spec.id, routes: r.trace.fixtureGaps ?? [] })),
   };
   const dir = writeRunOutputs(outRoot, results, run);
   return { dir, run, results };
@@ -750,6 +815,11 @@ export async function main(argv: readonly string[]): Promise<number> {
   const missed = outcome.run.notRun.filter((n) => !n.reason.startsWith('skipped:'));
   if (skipped.length > 0) console.log(`Skipped (their switch is off): ${skipped.map((n) => n.id).join(', ')}`);
   if (missed.length > 0) console.log(`Did not run (or stopped early): ${missed.map((n) => n.id).join(', ')}`);
+  const gaps = outcome.run.fixtureGaps ?? [];
+  if (gaps.length > 0) {
+    console.error(`\nFIXTURE GAPS: this run is not valid. Requests no fixture answers:\n${gaps.map((g) => `  ${g.id}: ${g.routes.join(', ')}`).join('\n')}`);
+    return 3;
+  }
   const failing = outcome.results.filter((r) => r.checks.some((c) => c.status === 'fail')).map((r) => r.trace.spec.id);
   console.log(failing.length === 0 ? 'Machine checks: no failures. A person must still read every transcript.' : `Machine checks failed in: ${failing.join(', ')}`);
   return failing.length === 0 && missed.length === 0 ? 0 : 1;

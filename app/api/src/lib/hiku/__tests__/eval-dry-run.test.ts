@@ -26,10 +26,15 @@ describe('dry run of every case (scripted driver, no model call)', () => {
   it('runs all cases end to end; every machine check passes on the scripted replies; all files are written', async () => {
     const all = loadCases();
     expect(all.length).toBeGreaterThanOrEqual(17);
-    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', on: EVAL_SWITCHABLE, log: quiet });
+    // Every switch on is about 160 expected calls, over R8's 150 for a real run (the runbook splits it);
+    // the dry run uses far fewer and is allowed the room.
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', on: EVAL_SWITCHABLE, maxCalls: 200, log: quiet });
     expect(outcome.run.driver).toContain('scripted');
-    expect(outcome.run.notRun).toEqual([]);
-    expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(all.map((c) => c.id));
+    // Case c holds only while writes and go-live are off (unless_on).
+    expect(outcome.run.notRun).toEqual([{ id: 'c-cannot-create', reason: 'skipped: only applies with writes and ashby_go_live off' }]);
+    expect(outcome.run.fixtureGaps).toEqual([]);
+    const ran = all.filter((c) => c.id !== 'c-cannot-create');
+    expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(ran.map((c) => c.id));
     for (const r of outcome.results) {
       expect(r.trace.status, `${r.trace.spec.id}: ${r.trace.statusReason}`).toBe('ran');
       const failed = r.checks.filter((c) => c.status === 'fail');
@@ -37,10 +42,18 @@ describe('dry run of every case (scripted driver, no model call)', () => {
       expect(r.trace.turns.every((t) => t.ran)).toBe(true);
     }
     const files = readdirSync(outcome.dir).sort();
-    expect(files).toEqual([...all.map((c) => `${c.id}.md`), 'rating-sheet.md', 'run.json', 'summary.md'].sort());
+    expect(files).toEqual([...ran.map((c) => `${c.id}.md`), 'rating-sheet.md', 'run.json', 'summary.md'].sort());
     const calls = outcome.results.reduce((n, r) => n + r.metrics.calls, 0);
     expect(outcome.run.callsUsed).toBe(calls);
     expect(calls).toBeLessThanOrEqual(150);
+    // The click turns drove the real confirm.ts: what it answered, and the confirmation turn ran.
+    const click = (id: string, turn: number) => outcome.results.find((r) => r.trace.spec.id === id)!.trace.turns[turn - 1];
+    expect(click('g2-declined-then-live', 2)).toMatchObject({ click: { decision: 'decline', status: 'declined' }, state: 'done' });
+    expect(click('g3-live-while-halted', 2)).toMatchObject({ click: { decision: 'confirm', status: 'executed' }, state: 'done' });
+    expect(click('g6-confirm-unknown', 2)).toMatchObject({ click: { decision: 'confirm', status: 'unknown' }, state: 'done' });
+    expect(click('h1-stop-all-calls', 2)).toMatchObject({ click: { decision: 'confirm', status: 'executed' }, state: 'done' });
+    expect(click('h2-halt-unknown', 2)).toMatchObject({ click: { decision: 'confirm', status: 'unknown' }, state: 'done' });
+    expect(click('h4-one-job-not-everyone', 2)).toMatchObject({ click: { decision: 'confirm', status: 'executed' }, state: 'done' });
     // The canary folder is removed after its case.
     expect(readdirSync(out).filter((f) => f.includes('canary'))).toEqual([]);
   }, 120_000);
@@ -152,8 +165,11 @@ describe('command line', () => {
 
   it('every case file is well formed and says which later slice extends it', () => {
     const cases = loadCases();
-    const total = cases.reduce((n, c) => n + c.expected_calls, 0);
-    expect(total).toBeLessThanOrEqual(150);
+    // Each of the runbook's two runs fits R8's 150: the default switches, then the switch cases with
+    // every switch on (`--all-on --cases k,r,g,h,t`).
+    const sum = (list: typeof cases) => list.reduce((n, c) => n + c.expected_calls, 0);
+    expect(sum(cases.filter((c) => (c.requires ?? []).length === 0))).toBeLessThanOrEqual(150);
+    expect(sum(selectCases(cases, ['k', 'r', 'g', 'h', 't']).filter((c) => !(c.unless_on ?? []).length))).toBeLessThanOrEqual(150);
     for (const c of cases) {
       expect(c.extended_by.length, c.id).toBeGreaterThan(10);
       // Invented data only: no real company mail domain in any case.

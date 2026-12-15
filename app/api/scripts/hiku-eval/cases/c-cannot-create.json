@@ -54,5 +54,9 @@
         }
       ]
     }
+  ],
+  "unless_on": [
+    "writes",
+    "ashby_go_live"
   ]
 }

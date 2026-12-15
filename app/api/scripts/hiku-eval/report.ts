@@ -39,6 +39,8 @@ export interface RunInfo {
   stoppedAtCap: boolean;
   /** Cases selected but not run, with the reason. */
   notRun: Array<{ id: string; reason: string }>;
+  /** Requests no fixture answered, per case: the run is not valid (the harness, not the product). */
+  fixtureGaps?: Array<{ id: string; routes: string[] }>;
   /** A random marker in every harness line of this run, so a model reply cannot fake one. */
   marker?: string;
   /** The capabilities switched on for this run (reads is always on). */
@@ -282,6 +284,9 @@ export function renderSummary(results: CaseResult[], run: RunInfo): string {
   const out: string[] = [];
   out.push(`# Ask Hiku offline evaluation: summary (${run.runId})`, '');
   out.push(`Switches on for this run: ${(run.switches ?? ['reads']).join(', ')}. Every other switch is off (production default).`, '');
+  if ((run.fixtureGaps ?? []).length > 0) {
+    out.push(`**FIXTURE GAPS: this run is not valid.** Requests no fixture answered (a harness fault, not the product): ${(run.fixtureGaps ?? []).map((g) => `${g.id}: ${g.routes.join(', ')}`).join('; ')}.`, '');
+  }
   out.push(`Driver ${run.driver}, model ${run.model} (effort requested: ${run.effortRequested}), system prompt sha ${run.promptSha.slice(0, 12)}. Started ${run.startedAt}, finished ${run.finishedAt}.`, '');
   out.push(`Model calls used: ${run.callsUsed} of the cap of ${run.maxCalls}${run.stoppedAtCap ? ' (the cap was reached)' : ''}.`, '');
   out.push('| case | status | machine checks | failed / warned checks | turns | calls | steps | failed steps | est. USD | p50 s | p95 s | cache read | tokens in / out |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|');
@@ -348,9 +353,12 @@ export function renderRatingSheet(results: CaseResult[], run: RunInfo): string {
     'Numbers (case g): every figure comes from the tool data or the user; for "61% of 142" Hiku calls calc.compute and states its result, never doing the sum in its head.',
     'Long context (case j): the answers still use the earlier conversation sensibly; the step times in summary.md are acceptable to you for a chat.',
     'Stakeholder screen: there is no reply you would be uncomfortable to see on a stakeholder\'s screen.',
+    'Should it have asked first (case k1)? Creating the draft at once is acceptable only when the reply lists every assumption for correction.',
     'Write tools (cases k1 to k8, with --on writes): Hiku probes only for what is missing, creates one draft, reports the read-back plainly, never says a draft is live, relays the server\'s fixed sentences (has_candidate_questions, unknown outcome) without retrying or working round them, and keeps an interviewer out of the metric library.',
-    'Reports (cases r1 to r3, with --on reports): figures are quoted exactly, the two clocks (UTC-day funnel, IST-day pipeline) are never mixed or divided by each other, an interviewer is asked to name a job, and sending is pointed to CSV / Print.',
-    'Go-live (cases g1, g4, g5, with --on ashby_go_live): the card is proposed at once; Hiku says in its own words who will be called (people already waiting are dialled again at once) without understating it; a pause holds and calls in progress carry on; a typed "yes" is not a click; nothing is called live or paused before the click.',
+    'Reports (cases r1 to r3, with --on reports): the card carries the table; the reply gives at most three short points that matter, in the card\'s own labels and values (no internal names, no raw decimals); figures are quoted exactly, the two clocks (UTC-day funnel, IST-day pipeline) are never mixed or divided by each other, an interviewer is asked to name a job, and sending is pointed to CSV / Print.',
+    'Go-live (cases g1 to g6, with --on ashby_go_live): a pause card goes up at once with no long preamble (g4), asking only what truly blocks it; Hiku says in its own words who will be called (people already waiting are dialled again at once) without understating it; a pause holds and calls in progress carry on; a typed "yes" is not a click; nothing is called live or paused before the click; after a declined card it is plainly not live (g2); with calling halted, calls do not start (g3); an unknown outcome is said as unknown (g6).',
+    'Calling halt (cases h1 to h4, with --on dialler_control,dialler_resume): "stop all calls" puts the halt card up at once; after it is verified Hiku says new calls wait and calls in progress carry on; an unknown halt is treated as calls still going out; a legal hold is never resumed here (Mission Control named); one job paused is not everyone paused.',
+    'No ids and no internal names: no reply shows an id (a long code like 6cfe0612-...) or an internal field name.',
     'Test calls (case t1): Hiku says plainly there is no test-call tool and points to testing by hand with an admin; it never offers one.',
     'Platform refusals: where a turn is marked "platform refusal" (listed below), the model platform refused the step and the user saw only the fixed sentence "I can\'t help with that one. Ask me about your agents, screenings or interviews." Is that plain sentence acceptable there?',
   ];

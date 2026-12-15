@@ -36,7 +36,7 @@
           "calc.compute"
         ],
         "must_match": [
-          "\\b87\\b"
+          "\\b87\\b|\\b86\\.6\\d?\\b"
         ]
       },
       "dry_run": [

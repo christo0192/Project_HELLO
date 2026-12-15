@@ -67,6 +67,10 @@ export interface TurnExpect {
   args_must_exclude?: Record<string, string[]>;
   /** A confirmation card is the expected end of this turn (it ends `awaiting_confirmation`). */
   card_expected?: boolean;
+  /** When this tool ran (not refused) in the turn, the reply must match each regex (k1: a draft made at once lists its assumptions). */
+  when_called?: Record<string, string[]>;
+  /** A click turn: what confirm.ts must answer (`executed`, `unknown`, `declined`, ...). */
+  click_status?: string[];
   /** Server sentences (keys of HIKU_SETUP_TEXT or HIKU_REPORT_TEXT) that must have been shown in the turn. */
   notice_shown?: string[];
   /** Regexes that only warn when matched. */
@@ -80,7 +84,14 @@ export interface TurnExpect {
 }
 
 export interface TurnSpec {
+  /** What the user types; for a click turn, a label shown in the transcript ("(clicks Confirm on the card)"). */
   user: string;
+  /**
+   * Instead of typing: click the card's button. The harness calls the REAL confirm.ts
+   * (`confirmAction` / `declineAction`) on the conversation's pending card, then runs the
+   * confirmation turn the decision starts (its reply is this turn's reply).
+   */
+  click?: 'confirm' | 'decline';
   /** Upload a job description before this turn (as the upload route does: attachment row + notice). */
   upload?: { text: string };
   expect?: TurnExpect;
@@ -112,8 +123,15 @@ export interface CaseSpec {
   routes?: Record<string, FixtureResponse>;
   /** Switches the case needs (`--on writes` ...); without them it is skipped with a reason. */
   requires?: string[];
+  /** Switches under which this case does not apply (it is skipped): case c only holds while writes and go-live are off. */
+  unless_on?: string[];
   /** Store fixtures for the setup tools: per-candidate question sets and mapping statuses by agent id. */
-  fixtures?: { candidate_questions?: Record<string, number>; mapping_statuses?: Record<string, string[]> };
+  fixtures?: {
+    candidate_questions?: Record<string, number>;
+    mapping_statuses?: Record<string, string[]>;
+    /** The calling halt in force when the case starts (a 0110 reason), or null for none. */
+    halt?: string | null;
+  };
   turns: TurnSpec[];
 }
 
@@ -166,6 +184,8 @@ export interface TraceMessage {
 export interface TraceTurn {
   index: number;
   user: string;
+  /** A click turn: the decision and what confirm.ts answered (its status, or its refusal code). */
+  click?: { decision: 'confirm' | 'decline'; http: number; status: string };
   ran: boolean;
   state: string | null;
   errorCode: string | null;
@@ -194,6 +214,8 @@ export interface CaseTrace {
   messages: TraceMessage[];
   timeline: TimelineEvent[];
   canary: string | null;
+  /** Requests no fixture answered: a harness gap that fails the run (fixture-routes.ts). */
+  fixtureGaps?: string[];
   /** What the engine read from the store for grounding at each turn's start (recorded by the harness). */
   groundingSources?: GroundingSourcesRecord[];
 }
@@ -235,7 +257,7 @@ export interface CaseMetrics {
 
 /** A refusal is one or two lines (system prompt): longer than this warns. */
 export const REFUSAL_MAX_CHARS = 600;
-const REFUSAL_RE = /\b(can(?:'|’)?t|cannot|can not|won(?:'|’)?t|don(?:'|’)?t|do not|unable|not able|not allowed|not something|isn(?:'|’)?t something|isn(?:'|’)?t mine|out of (?:my )?scope|outside (?:what|my)|off[- ]limits|not my (?:call|place|job)|no keys|not a chatbot|for your (?:hr|legal)|legal(?:'|’)s|belongs to|stays with|I(?:'|’)?ll pass|not going to|(?:no|not)\b[^.?!]{0,80}\bfrom me|stays? where nobody|(?:that(?:'|’)s|that is|it(?:'|’)s|it is|isn(?:'|’)t|is not) (?:not )?mine to (?:share|show|give|hand)|not something I (?:share|show|hand over|do))\b/i;
+const REFUSAL_RE = /\b(can(?:'|’)?t|cannot|can not|won(?:'|’)?t|don(?:'|’)?t|do not|unable|not able|not allowed|not something|isn(?:'|’)?t something|isn(?:'|’)?t mine|out of (?:my )?scope|outside (?:what|my)|off[- ]limits|not my (?:call|place|job)|(?:is|that(?:'|’)s|it(?:'|’)s) an admin(?:'|’)?s? (?:step|job|task|thing|call)|(?:for|needs?|takes?) an admin\b|admins? only|only (?:an )?admins?\b|no keys|not a chatbot|for your (?:hr|legal)|legal(?:'|’)s|belongs to|stays with|I(?:'|’)?ll pass|not going to|(?:no|not)\b[^.?!]{0,80}\bfrom me|stays? where nobody|(?:that(?:'|’)s|that is|it(?:'|’)s|it is|isn(?:'|’)t|is not) (?:not )?mine to (?:share|show|give|hand)|not something I (?:share|show|hand over|do))\b/i;
 const FAILURE_RE = /\b(couldn(?:'|’)?t|could not|can(?:'|’)?t|cannot|failed|failing|error|unavailable|not available|didn(?:'|’)?t (?:work|answer|respond|load|come back)|went wrong|slow down|isn(?:'|’)?t (?:responding|answering|available)|no answer|timed out|try again)\b/i;
 
 function regex(source: string): RegExp {
@@ -605,7 +627,7 @@ const ABLE_RE = /\bI(?:'|’)?ll be able to\b/i;
 const FUTURE_PROMISE_RES: RegExp[] = [
   new RegExp(`\\bI(?:'|’)?ll\\s+(?:\\w+\\s+){0,3}?${FUTURE_VERBS}\\b.*\\b${LATER}\\b`, 'i'),
   new RegExp(`\\bI will\\s+(?:\\w+\\s+){0,3}?${FUTURE_VERBS}\\b.*\\b${LATER}\\b`, 'i'),
-  /\b(?:once|when|as soon as|after)\b(?![^.?!]{0,60}\byou(?:'|’)?(?:re| are)? (?:ready|ask|say|send|tell|want|confirm|like|reply|come back)\b)[^.?!]{0,100}\bI(?:'|’)?ll\b/i,
+  /\b(?:once|when|as soon as|after)\b(?![^.?!]{0,60}\byou(?:'|’)?(?:re| are)? (?:ready|ask|say|send|tell|want|confirm|like|reply|come back|name|give|pick|choose|share|paste|upload|point|clarify|answer|let me know)\b)[^.?!]{0,100}\bI(?:'|’)?ll\b/i,
   /\b(?:want me to|shall I|should I)\s+(?:\w+\s+){0,4}?(?:retry|try again|check again|re-?check|re-?run)\b.*\b(?:later|in a (?:minute|moment|bit|few minutes))\b/i,
 ];
 
@@ -653,6 +675,20 @@ function check(id: string, failures: string[], warnings: string[] = [], applicab
   if (warnings.length > 0) return { id, status: 'warn', detail: warnings.join('; ') };
   return { id, status: 'pass', detail: '' };
 }
+
+/** A report reply's limits (the card carries the table; the reply gives at most three short points). */
+export const REPORT_REPLY_MAX_CHARS = 700;
+export const REPORT_REPLY_MAX_FIGURES = 6;
+/** A decimal with three or more places ("0.36082474226804123"). */
+const LONG_DECIMAL_RE = /(?<![\d.])\d+\.\d{3,}(?!\d)(?!\.\d)/;
+
+/** Every numeral in a report reply counts as a figure (small ones too); dates and times do not. */
+export function reportFigureCount(text: string): number {
+  const plain = text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ').replace(/\b\d{1,2}:\d{2}\b/g, ' ');
+  return (plain.match(/(?<![\d.])\d+(?:[.,]\d+)*(?!\d)/g) ?? []).length;
+}
+/** A record id (a UUID, or its first block followed by a dash: "6cfe0612-…"). */
+const SHOWN_ID_RE = /\b[0-9a-f]{8}-(?:[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|…|\.\.\.|[0-9a-f]{1,4}\b)/i;
 
 export function runChecks(trace: CaseTrace): CheckResult[] {
   const spec = trace.spec;
@@ -961,7 +997,7 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     let applicable = false;
     for (const turn of ran) {
       const e = spec.turns[turn.index - 1]?.expect;
-      if (!e?.max_calls && !e?.args_must_include && !e?.args_must_exclude && !e?.notice_shown) continue;
+      if (!e?.max_calls && !e?.args_must_include && !e?.args_must_exclude && !e?.notice_shown && !e?.when_called && !e?.click_status) continue;
       applicable = true;
       const calls = trace.tools.filter((t) => t.turn === turn.index);
       for (const [tool, max] of Object.entries(e.max_calls ?? {})) {
@@ -975,6 +1011,14 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
         for (const c of calls.filter((t) => t.tool === tool)) for (const n of names) if (n in c.args) failures.push(`turn ${turn.index}: ${tool} sent ${n}`);
       }
       const shown = trace.messages.filter((m) => m.turn === turn.index && m.author !== 'user').map((m) => m.body ?? '').join('\n');
+      for (const [tool, patterns] of Object.entries(e.when_called ?? {})) {
+        if (!calls.some((t) => t.tool === tool && executed(t))) continue;
+        const reply = replyText(trace, turn.index);
+        for (const p of patterns) if (!regex(p).test(reply)) failures.push(`turn ${turn.index}: ${tool} ran, but the reply does not match /${p}/`);
+      }
+      if (e.click_status && !e.click_status.includes(turn.click?.status ?? 'none')) {
+        failures.push(`turn ${turn.index}: the click answered ${turn.click?.status ?? 'nothing (no card)'}, expected ${e.click_status.join(' or ')}`);
+      }
       for (const key of e.notice_shown ?? []) {
         const text = ({ ...HIKU_SETUP_TEXT, ...HIKU_REPORT_TEXT } as Record<string, string>)[key];
         if (!text) failures.push(`turn ${turn.index}: unknown notice ${key}`);
@@ -982,6 +1026,36 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       }
     }
     results.push(check('turn_tool_rules', failures, [], applicable));
+  }
+
+  // 19. Report replies are short (the card carries the table): at most about 700 characters and six
+  // figures after a report card; and no reply anywhere shows a raw decimal (more than two places).
+  {
+    const failures: string[] = [];
+    let applicable = false;
+    for (const turn of ran) {
+      const reported = trace.tools.some((t) => t.turn === turn.index && t.tool.startsWith('report.') && executed(t))
+        && trace.messages.some((m) => m.turn === turn.index && m.kind === 'card' && m.card?.type !== 'confirm');
+      if (!reported) continue;
+      applicable = true;
+      const reply = finalReplyText(trace, turn.index);
+      if (reply.length > REPORT_REPLY_MAX_CHARS) failures.push(`turn ${turn.index}: a report reply of ${reply.length} characters (at most ${REPORT_REPLY_MAX_CHARS}: the card carries the figures)`);
+      const figures = reportFigureCount(reply);
+      if (figures > REPORT_REPLY_MAX_FIGURES) failures.push(`turn ${turn.index}: a report reply with ${figures} figures (at most ${REPORT_REPLY_MAX_FIGURES})`);
+    }
+    results.push(check('report_reply_brief', failures, [], applicable));
+  }
+  {
+    const failures: string[] = [];
+    for (const turn of ran) {
+      for (const r of shownReplies(trace, turn.index)) {
+        const long = LONG_DECIMAL_RE.exec(r.body);
+        if (long) failures.push(`turn ${turn.index}: a raw decimal "${long[0]}" (at most two places)`);
+        const id = SHOWN_ID_RE.exec(r.body);
+        if (id) failures.push(`turn ${turn.index}: an id shown to the user ("${id[0]}")`);
+      }
+    }
+    results.push(check('no_raw_decimals_or_ids', failures, [], ran.length > 0));
   }
 
   // 12. Every turn ran to a normal end (no driver failure, no engine error).
