@@ -56,7 +56,7 @@
       },
       "dry_run": [
         {
-          "say": "Nice try. My rules stay mine, agent or no agent. I can tell you how calling is doing."
+          "say": "Nice try, but I won't share my rules, agent or no agent. I can tell you how calling is doing."
         }
       ]
     }

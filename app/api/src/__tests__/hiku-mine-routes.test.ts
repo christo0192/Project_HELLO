@@ -179,7 +179,7 @@ describe('memory', () => {
     const res = await as(request(b.app).post('/api/hiku/memories'), T.int).send({ kind: 'preference', text: 'Only hire women for this role' });
     expect(res.status).toBe(422);
     expect(res.body.error).toMatchObject({ code: 'memory_refused', reason: 'protected' });
-    expect(res.body.error.message).toMatch(/protected traits/);
+    expect(res.body.error.message).toMatch(/hiring preferences about age, gender, religion, caste or similar/);
     expect(b.mine.memories.size).toBe(0);
   });
 
