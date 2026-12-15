@@ -62,7 +62,6 @@
  */
 
 import { z } from 'zod';
-import { PHONE_HALT_REASONS, type PhoneHaltReason } from '../../phone-screening/vocabulary.js';
 import {
   HIKU_DIALLER_CARD,
   HIKU_DIALLER_FACT as F,
@@ -96,15 +95,23 @@ export interface HikuDiallerToolDeps {
  * 0110's total order (0110 header "THE RULE", and the array inlined in its `set_phone_halt`): a
  * stronger reason escalates a halt in force, a weaker or equal one changes nothing.
  */
-export const HALT_PRECEDENCE: readonly PhoneHaltReason[] = ['operator_pause', 'cost_control', 'provider_incident', 'legal_hold', 'emergency_stop'];
+export const HALT_PRECEDENCE = ['operator_pause', 'cost_control', 'provider_incident', 'legal_hold', 'emergency_stop'] as const;
+
+/**
+ * The phone domain's closed list of halt reasons, kept here as words: only the files enumerated in
+ * phone-screening-structural.test.ts may import that module, and these tools go through the phone routes.
+ * hiku-dialler-halt-reasons.test.ts fails if this list and the domain's ever differ.
+ */
+export const HALT_REASONS = HALT_PRECEDENCE;
+export type HaltReason = (typeof HALT_REASONS)[number];
 /** The only halt Hiku may clear. */
-export const CLEARABLE_HALT: PhoneHaltReason = 'operator_pause';
+export const CLEARABLE_HALT: HaltReason = 'operator_pause';
 /** S10 review S1: a resume card lives two minutes (the default card life is longer). */
 export const RESUME_CARD_SECONDS = 120;
 /** S10 review M1 / R63: the halt preview's own read waits at most this long (below the smallest tool timeout, 1 s), then the card shows Unknown. */
 export const HALT_PREVIEW_READ_MS = 800;
 
-const reasonEnum = z.enum(PHONE_HALT_REASONS);
+const reasonEnum = z.enum(HALT_REASONS);
 export const pauseAllInput = z.object({ reason: reasonEnum }).strict();
 /** The halt in force must be named (routes/phone.ts /halt/clear, `phoneHaltClearSchema`). */
 export const resumeInput = z.object({ halt_reason: reasonEnum }).strict();
@@ -128,7 +135,7 @@ export function countBand(n: number | null): string | null {
 
 /** The rank of a halt reason in 0110's order; -1 for anything else (an unreadable or unknown reason). */
 export function haltRank(reason: unknown): number {
-  return typeof reason === 'string' ? HALT_PRECEDENCE.indexOf(reason as PhoneHaltReason) : -1;
+  return typeof reason === 'string' ? HALT_PRECEDENCE.indexOf(reason as HaltReason) : -1;
 }
 
 export interface DiallerState {
@@ -136,7 +143,7 @@ export interface DiallerState {
   enabled: boolean | null;
   halted: boolean | null;
   /** The reason in force (0110: the most restrictive raised), or null. */
-  reason: PhoneHaltReason | 'halt_unreadable' | null;
+  reason: HaltReason | 'halt_unreadable' | null;
   inProgress: number | null;
   waiting: number | null;
   windowOpen: boolean | null;
@@ -171,7 +178,7 @@ export function diallerFrom(raw: unknown): DiallerState {
     }
   }
   const rawReason = a?.halt_reason;
-  const reason = rawReason === 'halt_unreadable' || (typeof rawReason === 'string' && (PHONE_HALT_REASONS as readonly string[]).includes(rawReason))
+  const reason = rawReason === 'halt_unreadable' || (typeof rawReason === 'string' && (HALT_REASONS as readonly string[]).includes(rawReason))
     ? (rawReason as DiallerState['reason'])
     : null;
   return {
@@ -238,9 +245,9 @@ function windowValue(s: DiallerState): string {
 
 export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinition[] {
   const clock = deps.clock ?? Date.now;
-  const post = (spec: HikuRouteSpec, reason: PhoneHaltReason, ctx: HikuToolContext, essential = false): Promise<HikuHandlerResult> => {
+  const post = (spec: HikuRouteSpec, reason: HaltReason, ctx: HikuToolContext, essential = false): Promise<HikuHandlerResult> => {
     // The body the route's own schema takes (`phoneHaltSchema` / `phoneHaltClearSchema`), checked here too.
-    if (!(PHONE_HALT_REASONS as readonly string[]).includes(reason)) return Promise.resolve({ status: 'failed', code: 'invalid_route_body' });
+    if (!(HALT_REASONS as readonly string[]).includes(reason)) return Promise.resolve({ status: 'failed', code: 'invalid_route_body' });
     return deps.routes.call('POST', spec.template, {}, { reason }, ctx, undefined, { essential });
   };
   const haltState = async (ctx: HikuToolContext): Promise<DiallerState | null> => {
@@ -358,7 +365,7 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
 
   const shapeHalt = (raw: unknown): { data: Record<string, unknown> } => {
     const r = obj(raw) ?? {};
-    const reason = typeof r.reason === 'string' && (PHONE_HALT_REASONS as readonly string[]).includes(r.reason) ? r.reason : null;
+    const reason = typeof r.reason === 'string' && (HALT_REASONS as readonly string[]).includes(r.reason) ? r.reason : null;
     return { data: { halted: true, reason_in_force: reason } };
   };
 
