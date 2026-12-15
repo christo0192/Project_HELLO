@@ -102,6 +102,8 @@ export function conversationView(c: HikuConversationRecord, statusLine: string |
   return {
     id: c.id, title: c.title, kind: c.kind, status: c.status, created_at: c.createdAt, last_message_at: c.lastMessageAt,
     role_id: c.roleId, status_line: statusLine,
+    // S7 follow-up: the chat's digest opt-in, so the page need not guess it.
+    digest_opt_in: c.digestOptIn === true,
   };
 }
 
@@ -142,11 +144,27 @@ async function conversationViews(rt: HikuRuntimeHandle, list: readonly HikuConve
  * `unknown` for an action that was confirmed, has no result and was decided longer ago than a
  * handler may run (S4 review S4: an outcome nobody could tell yet).
  */
+const ACTION_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** The guard's code when a failed action's stored result says `already_done`; null for anything else. */
+export function alreadyDoneCode(a: Pick<HikuPendingActionRow, 'state' | 'result'>): string | null {
+  if (a.state !== 'failed' || !a.result || typeof a.result !== 'object' || Array.isArray(a.result)) return null;
+  const r = a.result as Record<string, unknown>;
+  if (r.status !== 'already_done') return null;
+  return typeof r.code === 'string' && r.code.length <= 64 && ACTION_CODE_RE.test(r.code) ? r.code : 'already_done';
+}
+
 export function pendingActionView(rt: Pick<HikuRuntimeHandle, 'registry' | 'config' | 'clock'>, a: HikuPendingActionRow, storedLabel?: unknown): Record<string, unknown> {
   const def = rt.registry.get(a.tool);
   const label = def && def.class === 'live' ? def.confirmLabel : typeof storedLabel === 'string' ? storedLabel : 'Confirm';
   const decided = a.decidedAt ? Date.parse(a.decidedAt) : Number.NaN;
   const unknown = a.state === 'confirmed' && a.result === null && Number.isFinite(decided) && rt.clock() - decided > rt.config.toolTimeoutMs;
+  // S7 follow-up: a confirm that found the thing already done is stored `failed` with the result
+  // `{status:'already_done', code}` (lib/hiku/confirm.ts); a reload shows it as such, with its code.
+  const done = alreadyDoneCode(a);
+  if (done !== null) {
+    return { id: a.id, tool: a.tool, label, preview: a.preview, preview_hash: a.previewHash, expires_at: a.expiresAt, state: 'already_done', code: done };
+  }
   return { id: a.id, tool: a.tool, label, preview: a.preview, preview_hash: a.previewHash, expires_at: a.expiresAt, state: unknown ? 'unknown' : a.state };
 }
 
@@ -588,7 +606,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
 
   router.get('/health', async (req, res) => {
     try {
-      res.json({ enabled: true, ...(await rt.status(req.authUser!.id)) });
+      // S7 follow-up: whether the daily digest exists here at all (HIKU_DIGEST_ENABLED).
+      res.json({ enabled: true, ...(await rt.status(req.authUser!.id)), digest_available: rt.config.digestEnabled === true });
     } catch {
       serverError(res);
     }
