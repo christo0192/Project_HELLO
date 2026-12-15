@@ -220,14 +220,15 @@ select ('02010000-0000-4000-8000-0000000000e' || n)::uuid, ('02010000-0000-4000-
        '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb,
        timestamptz '2026-12-14 20:00:00+00'
   from generate_series(1, 2) n;
--- Fan-out: one candidate, 2 sessions, 3 assessments (2 on the first session, 1 on the second).
+-- Fan-out: one candidate, 2 sessions, 3 assessments (2 on the first session, 1 on the second). Browser-sourced: a phone
+-- session has at most one first assessment (uq_assessments_phone_session).
 insert into screening_v2.candidates (id, name, email, status) values
   ('02010000-0000-4000-8000-0000000000c3', 'Fan Example', 'fan.example@example.test', 'screened');
 insert into screening_v2.call_sessions (id, candidate_id, mode, status, duration_sec) values
   ('02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000c3', 'live', 'created', 100),
   ('02010000-0000-4000-8000-0000000000d4', '02010000-0000-4000-8000-0000000000c3', 'live', 'created', 50);
 insert into screening_v2.assessments (session_id, candidate_id, source, overall_score, recommendation, provenance)
-select s, '02010000-0000-4000-8000-0000000000c3', 'phone', 60, 'hold',
+select s, '02010000-0000-4000-8000-0000000000c3', 'browser', 60, 'hold',
        '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb
   from unnest(array['02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000d4']::uuid[]) s;
 insert into screening_v2.ashby_application_links (id, external_application_id, candidate_id)
