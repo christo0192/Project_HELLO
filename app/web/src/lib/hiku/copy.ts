@@ -130,6 +130,8 @@ export const HIKU_COPY = Object.freeze({
   reportLoading: 'Loading the report…',
   /** NEW: the digest switch could not be saved. */
   digestSaveFailed: 'The morning digest setting was not saved. Try again.',
+  /** NEW: the heading over the rest of a stop card (its first line and buttons come first). */
+  whatThisDoes: 'What this does',
   /** NEW: a go-live card the server found already done (nothing ran); the server's sentence follows. */
   alreadyDone: 'Already done.',
   /** NEW: making a new chat failed. */
@@ -230,6 +232,12 @@ export const HIKU_ALREADY_DONE_TEXT: Readonly<Record<string, string>> = Object.f
   already_live: 'That job is already live.',
   already_paused: 'That job is already paused.',
 });
+
+/**
+ * The halt card's escalation line (dialler-messages.ts `HIKU_DIALLER_LINES.pauseEscalate`): when the server
+ * puts it first, the line after it ("This stops new calls for every job at once…") is decisive too.
+ */
+export const HIKU_HALT_ESCALATE_LINE = 'Calling is already halted; this raises the reason in force, so only that reason can clear it.';
 
 /** The server's progress line for a linked agent that no longer exists (setup-messages.ts HIKU_PROGRESS_TEXT.agentMissing). */
 export const HIKU_AGENT_MISSING = 'Agent not found';

@@ -26,6 +26,9 @@
  *     the buttons come into view, that line is right above them. The page scrolls a newly arrived or
  *     reopened pending card so its START is in view (AskHikuPage.tsx); the heading then takes focus
  *     without scrolling.
+ *   - Cards that STOP calls (`STOP_FIRST_TOOLS`) put the buttons right under the heading and the first
+ *     decisive line, with the rest under "What this does": an emergency stop must be one look away. Every
+ *     other card, an unknown tool included, keeps reading first (lines, facts, then the buttons).
  *   - A 500 `hiku_error` on a confirm does not say nothing was done (it may have run); its alert goes
  *     once the card is no longer pending.
  *   - A region named by its heading. The heading takes focus when the card arrives (`focusOnMount`) and
@@ -35,13 +38,26 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { Button, InlineNotice } from '../../design';
 import { cx } from '../../design/cx';
-import { HIKU_ALREADY_DONE_TEXT, HIKU_COPY } from '../../../lib/hiku/copy';
+import { HIKU_ALREADY_DONE_TEXT, HIKU_COPY, HIKU_HALT_ESCALATE_LINE } from '../../../lib/hiku/copy';
 import { mmss } from '../../../lib/hiku/format';
 import { confirmCardAnchor, type ConfirmCardData } from '../../../lib/hiku/cards';
 import type { ActionOutcome } from '../../../lib/hiku/queries';
 import type { HikuActionInfo, HikuActionState, HikuFact } from '../../../lib/hiku/types';
 
 type ShownState = HikuActionState | 'closed';
+
+/**
+ * The tools whose card STOPS calls: the buttons come first, under the heading and the decisive line, so a
+ * stop is never a long scroll away on a phone. A card that STARTS calls (`ashby.enable_mapping`,
+ * `dialler.resume`, `ashby.map_ai_interview`) keeps reading first, and so does any tool not listed here
+ * (the careful layout is the default).
+ */
+export const STOP_FIRST_TOOLS: ReadonlySet<string> = new Set(['dialler.pause_all', 'ashby.pause_mapping']);
+
+/** How many of a stop card's lines lead (shown above its buttons): the first, or the escalation line and the next. */
+export function leadLineCount(lines: readonly string[]): number {
+  return lines[0] === HIKU_HALT_ESCALATE_LINE && lines.length > 1 ? 2 : Math.min(1, lines.length);
+}
 
 export interface ConfirmCardProps {
   card: ConfirmCardData;
@@ -147,6 +163,7 @@ function useTallerThanView(ref: RefObject<HTMLElement | null>, enabled: boolean)
 export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, focusOnMount = false, anchor = true, now = Date.now }: ConfirmCardProps) {
   const headingId = useId();
   const linesId = useId();
+  const moreId = useId();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState<'confirm' | 'decline' | null>(null);
@@ -204,7 +221,47 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
   const line = stateLine(state, action, card.code);
   const unknown = state === 'unknown';
   const done = state === 'already_done';
-  const tall = useTallerThanView(sectionRef, pending && lines.length > 0);
+  const stopFirst = STOP_FIRST_TOOLS.has(card.tool);
+  // A stop card's decisive line already sits right above its buttons: no repeat.
+  const tall = useTallerThanView(sectionRef, pending && lines.length > 0 && !stopFirst);
+  const lead = stopFirst ? lines.slice(0, leadLineCount(lines)) : lines;
+  const more = stopFirst ? lines.slice(lead.length) : [];
+  const describedBy = [lead.length > 0 ? linesId : null, more.length > 0 ? moreId : null].filter(Boolean).join(' ') || undefined;
+
+  const actions = pending ? (
+    // The repeat and the buttons share one box with no gap between them: the line's box ends where
+    // the buttons begin, so no scroll position shows the buttons whole without some of the line.
+    <div data-hiku-card-actions="">
+      {tall && (
+        // A repeat for the eye (the button's description already carries the lines): aria-hidden.
+        <p aria-hidden="true" data-hiku-card-repeat="" className="pb-2 text-sm font-medium leading-6 text-ink [overflow-wrap:anywhere]">
+          {lines[0]}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          loading={busy === 'confirm'}
+          disabled={busy !== null}
+          aria-describedby={describedBy}
+          onClick={() => void run('confirm')}
+        >
+          {card.label}
+        </Button>
+        <Button variant="secondary" size="sm" loading={busy === 'decline'} disabled={busy !== null} onClick={() => void run('decline')}>
+          {HIKU_COPY.notYet}
+        </Button>
+        <span className="ml-auto text-label tabular-nums text-ink-secondary">{HIKU_COPY.expiresIn(mmss(left))}</span>
+      </div>
+    </div>
+  ) : null;
+  const problemNotice =
+    problem && pending ? (
+      <InlineNotice tone={problem.tone} role="alert">
+        {problem.text}
+      </InlineNotice>
+    ) : null;
 
   return (
     <section
@@ -214,6 +271,7 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
       aria-labelledby={headingId}
       data-hiku-card="confirm"
       data-hiku-card-state={state}
+      data-hiku-card-layout={stopFirst ? 'stop-first' : 'reading-first'}
       className={cx('overflow-hidden rounded-card border', pending ? 'border-info/60' : unknown ? 'border-warning' : 'border-line-strong')}
     >
       <header
@@ -229,46 +287,43 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
       </header>
 
       <div className="space-y-3 px-4 py-3">
-        {lines.length > 0 && (
-          <div id={linesId} data-hiku-card-lines="" className="space-y-2 text-sm leading-6 text-ink [overflow-wrap:anywhere]">
-            {lines.map((text, i) => (
-              <p key={i}>{text}</p>
-            ))}
+        {/* On a stop card the decisive lines and the buttons touch (no gap): wherever the buttons are whole in
+            view, some of those lines are too. */}
+        <div data-hiku-card-lead="">
+          {lead.length > 0 && (
+            <div
+              id={linesId}
+              data-hiku-card-lines=""
+              className={cx('space-y-2 text-sm leading-6 text-ink [overflow-wrap:anywhere]', stopFirst && pending && 'pb-3')}
+            >
+              {lead.map((text, i) => (
+                <p key={i}>{text}</p>
+              ))}
+            </div>
+          )}
+          {stopFirst && actions}
+        </div>
+        {stopFirst && problemNotice}
+        {stopFirst && (more.length > 0 || facts.length > 0) && (
+          <div className="space-y-3 border-t border-line pt-3">
+            <h4 className="text-label font-medium text-ink-secondary">{HIKU_COPY.whatThisDoes}</h4>
+            {more.length > 0 && (
+              <div id={moreId} data-hiku-card-more-lines="" className="space-y-2 text-sm leading-6 text-ink [overflow-wrap:anywhere]">
+                {more.map((text, i) => (
+                  <p key={i}>{text}</p>
+                ))}
+              </div>
+            )}
+            <Facts facts={facts} />
           </div>
         )}
-        <Facts facts={facts} />
+        {!stopFirst && <Facts facts={facts} />}
         {facts.length === 0 && lines.length === 0 && <p className="text-sm text-ink-secondary">{HIKU_COPY.cardNoDetails}</p>}
       </div>
 
-      <footer className="space-y-2 border-t border-line bg-surface-secondary px-4 py-3">
-        {pending && (
-          // The repeat and the buttons share one box with no gap between them: the line's box ends where
-          // the buttons begin, so no scroll position shows the buttons whole without some of the line.
-          <div data-hiku-card-actions="">
-            {tall && (
-              // A repeat for the eye (the button's description already carries the lines): aria-hidden.
-              <p aria-hidden="true" data-hiku-card-repeat="" className="pb-2 text-sm font-medium leading-6 text-ink [overflow-wrap:anywhere]">
-                {lines[0]}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                loading={busy === 'confirm'}
-                disabled={busy !== null}
-                aria-describedby={lines.length > 0 ? linesId : undefined}
-                onClick={() => void run('confirm')}
-              >
-                {card.label}
-              </Button>
-              <Button variant="secondary" size="sm" loading={busy === 'decline'} disabled={busy !== null} onClick={() => void run('decline')}>
-                {HIKU_COPY.notYet}
-              </Button>
-              <span className="ml-auto text-label tabular-nums text-ink-secondary">{HIKU_COPY.expiresIn(mmss(left))}</span>
-            </div>
-          </div>
-        )}
+      {/* On a pending stop card the buttons are up top: the footer holds only the (empty) status line. */}
+      <footer className={stopFirst && pending ? 'sr-only' : 'space-y-2 border-t border-line bg-surface-secondary px-4 py-3'}>
+        {!stopFirst && actions}
         {/* Mounted while pending too (empty), so the new state is announced when it arrives. */}
         <p
           role="status"
@@ -279,11 +334,7 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
           {done && <DoneIcon />}
           {pending ? '' : line}
         </p>
-        {problem && pending && (
-          <InlineNotice tone={problem.tone} role="alert">
-            {problem.text}
-          </InlineNotice>
-        )}
+        {!stopFirst && problemNotice}
       </footer>
     </section>
   );

@@ -21,7 +21,7 @@ import { openRoute } from './fixtures/flows';
 import { expect, installHarness, reportHarness, test, type AppHarness } from './fixtures/harness';
 import { horizontalOverflow } from './fixtures/layout';
 import { ROUTES } from './fixtures/routes';
-import { serverGoLiveCard, serverHaltCard, serverResumeCard, DIALLER } from '../src/test/hikuServerFixtures';
+import { serverGoLiveCard, serverHaltCard, serverPauseCard, serverResumeCard, DIALLER, PAUSE } from '../src/test/hikuServerFixtures';
 import { GO_LIVE, HIKU_CONFIRM_CARD, HIKU_CONVERSATION_ID, HIKU_REPORT_CARD, HIKU_REPORT_ID, HIKU_SECOND_ID, enableHiku } from './fixtures/hiku';
 import type { HikuMessage, HikuPendingCard } from '../src/lib/hiku/types';
 import { FROZEN_NOW_MS } from './fixtures/env';
@@ -602,9 +602,12 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
     ['phone 390 x 844', 'mobile', null],
     ['200% zoom (640 x 400)', 'desktop', { width: 640, height: 400 }],
   ];
-  const CARDS: Array<[string, () => HikuPendingCard, string]> = [
-    ['go-live', () => serverGoLiveCard({ id: 'act-arrive-go-live', expiresAt: new Date(FROZEN_NOW_MS + 10 * 60_000).toISOString() }), GO_LIVE.enableWho],
-    ['halt', () => serverHaltCard({ id: 'act-arrive-halt', expiresAt: new Date(FROZEN_NOW_MS + 10 * 60_000).toISOString() }), DIALLER.pauseEscalate],
+  // The third field: a card that STOPS calls shows its buttons under the decisive line, so on arrival the
+  // button is in view too (S10 follow-up); a card that starts calls reads first.
+  const CARDS: Array<[string, () => HikuPendingCard, string, boolean]> = [
+    ['go-live', () => serverGoLiveCard({ id: 'act-arrive-go-live', expiresAt: new Date(FROZEN_NOW_MS + 10 * 60_000).toISOString() }), GO_LIVE.enableWho, false],
+    ['halt', () => serverHaltCard({ id: 'act-arrive-halt', expiresAt: new Date(FROZEN_NOW_MS + 10 * 60_000).toISOString() }), DIALLER.pauseEscalate, true],
+    ['pause', () => serverPauseCard({ id: 'act-arrive-pause', expiresAt: new Date(FROZEN_NOW_MS + 10 * 60_000).toISOString() }), PAUSE.christy, true],
   ];
 
   /** Where the decisive line, its repeat and the confirm button are, inside the chat area and the window. */
@@ -615,12 +618,14 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
         const box = scroller.getBoundingClientRect();
         const card = [...document.querySelectorAll<HTMLElement>('[data-hiku-card="confirm"]')].reverse().find((c) => c.querySelector('h3')?.textContent === cardTitle);
         if (!card) throw new Error('no card');
+        // `touching`: the box reaches the edge of the chat area (zero height in view). The accepted edge of
+        // review item 3: a stop card's lines end exactly where its buttons begin.
         const seen = (el: Element | null) => {
-          if (!el) return { top: null as number | null, visible: false, whole: false };
+          if (!el) return { top: null as number | null, visible: false, touching: false, whole: false };
           const r = el.getBoundingClientRect();
           const top = Math.max(r.top, box.top, 0);
           const bottom = Math.min(r.bottom, box.bottom, window.innerHeight);
-          return { top: Math.round(r.top), visible: bottom - top > 0, whole: r.top >= Math.max(box.top, 0) && r.bottom <= Math.min(box.bottom, window.innerHeight) };
+          return { top: Math.round(r.top), visible: bottom - top > 0, touching: bottom - top >= 0, whole: r.top >= Math.max(box.top, 0) && r.bottom <= Math.min(box.bottom, window.innerHeight) };
         };
         const button = [...card.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) ?? null;
         return {
@@ -628,6 +633,8 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
           chatTop: Math.round(box.top),
           chatBottom: Math.round(box.bottom),
           who: seen(card.querySelector('[data-hiku-card-lines] p')),
+          // A stop card's decisive lines as one block (the escalation line and "This stops new calls…").
+          lead: seen(card.querySelector('[data-hiku-card-lines]')),
           repeat: seen(card.querySelector('[data-hiku-card-repeat]')),
           button: seen(button),
         };
@@ -637,7 +644,7 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
   }
 
   /** Every scroll position of the chat area (and, when the page itself scrolls, of the window). */
-  async function sweep(page: Page, cardTitle: string, label: string): Promise<string[]> {
+  async function sweep(page: Page, cardTitle: string, label: string, stopFirst: boolean): Promise<string[]> {
     const problems: string[] = [];
     const windowMax = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
     for (const winY of windowMax > 0 ? [0, windowMax] : [0]) {
@@ -651,14 +658,16 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
           (document.querySelector('[data-hiku-scroller]') as HTMLElement).scrollTop = top;
         }, y);
         const at = await where(page, cardTitle, label);
-        if (at.button.whole && !at.who.visible && !at.repeat.visible) problems.push(`window ${winY}, chat ${y}: ${JSON.stringify(at)}`);
+        // A stop card: any of its decisive lines counts (they sit right above its buttons).
+        const lineInView = at.who.visible || at.repeat.visible || (stopFirst && at.lead.touching);
+        if (at.button.whole && !lineInView) problems.push(`window ${winY}, chat ${y}: ${JSON.stringify(at)}`);
       }
     }
     return problems;
   }
 
   for (const [size, project, viewport] of SIZES) {
-    for (const [name, make, whoLine] of CARDS) {
+    for (const [name, make, whoLine, stopFirst] of CARDS) {
       test(`${size}: the ${name} card, on arrival and after a reload`, async ({ app, page }, testInfo) => {
         test.skip(testInfo.project.name !== project, `${size} runs in the ${project} project`);
         if (viewport) await page.setViewportSize(viewport);
@@ -672,7 +681,7 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
           ],
         });
         await openChat(app);
-        await composer(page).fill(name === 'halt' ? 'Halt all calling now.' : 'Put the Payments job live again.');
+        await composer(page).fill(name === 'halt' ? 'Halt all calling now.' : name === 'pause' ? 'Pause the Payments job.' : 'Put the Payments job live again.');
         await composer(page).press('Enter');
         // The newest card of that title (the chat already holds a go-live card, now put aside).
         const region = page.getByRole('region', { name: title }).last();
@@ -681,6 +690,7 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
         await expect(who).toHaveText(whoLine);
         // On arrival: no scrolling by the test.
         await expect(who).toBeInViewport();
+        if (stopFirst) await expect(region.getByRole('button', { name: card.label })).toBeInViewport({ ratio: 1 });
         await expect(region.getByRole('heading', { name: title })).toBeFocused();
         await expect(region.getByRole('button', { name: card.label })).toHaveAccessibleDescription(new RegExp(whoLine.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
         const arrived = await where(page, title, card.label);
@@ -692,10 +702,11 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
         await expect(page.getByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeVisible();
         const again = page.getByRole('region', { name: title }).last();
         await expect(again.locator('[data-hiku-card-lines] p').first()).toBeInViewport();
+        if (stopFirst) await expect(again.getByRole('button', { name: card.label })).toBeInViewport({ ratio: 1 });
         const reloaded = await where(page, title, card.label);
         console.log(`[M1] ${size} ${name} reload ${JSON.stringify(reloaded)}`);
         // Never the button without the line, at any scroll position.
-        expect(await sweep(page, title, card.label)).toEqual([]);
+        expect(await sweep(page, title, card.label, stopFirst)).toEqual([]);
         await strictAxe(app, testInfo, `ask-hiku-m1-${name}`);
         app.expectHealthy();
       });
@@ -722,6 +733,23 @@ test.describe('Ask Hiku live cards open where the decisive line is (review M1)',
     await shot(page, testInfo, 'ask-hiku-arrives-resume');
     await strictAxe(app, testInfo, 'ask-hiku-resume-card');
     await cardShot(region, testInfo, 'ask-hiku-resume-card');
+    app.expectHealthy();
+  });
+
+  test('phone header: the chat title has its own row, 30+ characters readable, 44 px targets', async ({ app, page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile', 'phone');
+    await openChat(app);
+    const title = page.getByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+    const fit = await title.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, chars: el.textContent?.length ?? 0 }));
+    console.log(`[header] ${JSON.stringify(fit)}`);
+    expect(fit.chars).toBeGreaterThanOrEqual(30);
+    expect(fit.scroll).toBeLessThanOrEqual(fit.client);
+    for (const name of ['Chats', 'Setup progress', /^More actions for/]) {
+      const box = await page.getByRole('button', { name }).boundingBox();
+      expect(box?.height ?? 0, `${String(name)} is a 44 px target`).toBeGreaterThanOrEqual(44);
+    }
+    await strictAxe(app, testInfo, 'ask-hiku-header');
+    await shot(page, testInfo, 'ask-hiku-header');
     app.expectHealthy();
   });
 

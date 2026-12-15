@@ -76,7 +76,10 @@ interface Block {
  * and this person's daily allowance. The API refuses the send for the same reasons; this only says so
  * before anyone types.
  */
-export /** The newest card message, when it is a confirmation card still waiting for a decision; else null. */
+export /** The header's small buttons reach the 44 px touch target on a touch screen, like the More menu beside them. */
+const TOUCH = '[@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:px-4';
+
+/** The newest card message, when it is a confirmation card still waiting for a decision; else null. */
 function newestPendingCardMessage(detail: HikuCachedDetail | null): string | null {
   if (!detail) return null;
   for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
@@ -460,24 +463,25 @@ export function AskHikuPage() {
       <div className="flex min-w-0 flex-1 flex-col">
         {conversationId ? (
           <>
+            {/* Under 768 px the title has a row of its own, so it is read, not cut to "Senio…" by the buttons. */}
             <header className="flex flex-wrap items-start gap-3 border-b border-line-strong px-4 py-3 sm:px-8">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 basis-full md:flex-1 md:basis-0" data-hiku-chat-title="">
                 <h1 className="truncate text-section text-ink">{title || ' '}</h1>
                 {subtitle && <p className="truncate text-label text-ink-secondary">{subtitle}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {narrow && (
-                  <Button ref={chatsButtonRef} size="sm" onClick={() => setChatsOpen(true)}>
+                  <Button ref={chatsButtonRef} size="sm" className={TOUCH} onClick={() => setChatsOpen(true)}>
                     {HIKU_COPY.chatsButton}
                   </Button>
                 )}
                 {!panelInline && (
-                  <Button ref={progressButtonRef} size="sm" onClick={() => setProgressOpen(true)}>
+                  <Button ref={progressButtonRef} size="sm" className={TOUCH} onClick={() => setProgressOpen(true)}>
                     {HIKU_COPY.progressHeading}
                   </Button>
                 )}
                 {roleId && (
-                  <Link to="/roles" className={buttonClass('secondary', 'sm')}>
+                  <Link to="/roles" className={buttonClass('secondary', 'sm', TOUCH)}>
                     {HIKU_COPY.openInAgents}
                   </Link>
                 )}
