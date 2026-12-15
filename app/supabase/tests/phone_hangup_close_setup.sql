@@ -214,6 +214,16 @@ returns integer language sql stable as $$
      and (e.id is null or to_jsonb(e) is distinct from s.rec);
 $$;
 
+-- 0199 closes a row at its next cold admission once it has 3 dials; the
+-- histories below dial one row up to 5 times, so 0199's limit is switched off
+-- for this database (the job's own container). 0197 does not read it.
+create or replace function screening_v2.phone_max_dials_per_cycle()
+returns integer
+language sql
+immutable
+set search_path to 'pg_catalog'
+as $$ select null::integer $$;
+
 -- ── The limit is switched off while history is played ─────────────────
 insert into _hangclose.saved (k, v)
 values ('limit_def', pg_get_functiondef('screening_v2.phone_max_pre_consent_hangups()'::regprocedure));

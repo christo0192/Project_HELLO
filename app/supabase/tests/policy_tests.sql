@@ -9003,6 +9003,18 @@ begin
                                                    -- constant, declared and
                                                    -- granted identically.
                                                    'phone_max_pre_consent_hangups',
+                                                   -- 0199. The dial limit per cycle
+                                                   -- (the same kind of constant)
+                                                   -- and its two readers, plain
+                                                   -- `language sql stable` reads
+                                                   -- called only from the definer
+                                                   -- admission and the 0200 close;
+                                                   -- revoked from public/anon/
+                                                   -- authenticated, granted only
+                                                   -- to service_role.
+                                                   'phone_max_dials_per_cycle',
+                                                   'phone_engagement_reached_dials',
+                                                   'phone_engagement_callback_owed',
                                                    'phone_event_metadata_sanitized',
                                                    'phone_next_window_open',
                                                    -- 0045. A pure constant of the
@@ -10068,6 +10080,17 @@ begin
 
   update screening_v2.phone_call_attempts set state = 'abandoned' where id = v_att;
   update screening_v2.phone_engagements set state = 'eligible' where id = v_eng;
+  -- 0199: this row now has 3 dials that reached the phone (two on day 1, one
+  -- above), so its next cold dial would be closed by the dial limit. The
+  -- question here is the abandoned attempt and the daily index, not the
+  -- limit, so day 1's first dial is re-labelled a provider_error (refused
+  -- before ringing), which the limit does not count.
+  update screening_v2.phone_call_attempts set outcome_class = 'provider_error'
+   where engagement_id = v_eng and admitted_at = v_t;
+  perform _policy_tests.assert(
+    '0199: the abandoned-attempt check runs below the dial limit (2 counted dials)',
+    screening_v2.phone_engagement_reached_dials(v_eng) = 2,
+    'reached=' || screening_v2.phone_engagement_reached_dials(v_eng));
   v_res := screening_v2.admit_phone_attempt(v_eng, 'no_answer_retry', null, 60,
                                             v_t + interval '2 days');
   perform _policy_tests.assert(
