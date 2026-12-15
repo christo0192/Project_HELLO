@@ -120,6 +120,7 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_ASHBY_READ_ENABLED` | off | Admins only: `ashby.read`, a closed list of Ashby READS (never a write). See section 9. |
 | `HIKU_MEMORY_ENABLED` | off | The hiring memory: "remember that ..." cards, the Memory panel, and the user's own memories in their chats (section 10). Built (slice M, migration 0202). |
 | `HIKU_USER_AGENTS_ENABLED` | off | "My Hiku agents": each user's own saved helpers, the "@" menu and the agent chip (section 10). Built (slice M, migration 0202). |
+| `HIKU_ASHBY_WRITE_ENABLED` | off | Admins only: two Ashby writes, each only after Confirm on a card: `ashby.add_note` and `ashby.move_stage`; at most 20 a day per account; every one in the change log (migration 0203). See section 11. |
 
 Halting Christy's calling, by hand or through Hiku: **Mission Control** has the "Halt all calling" button
 (every job at once; a call in progress carries on; Lexy is not affected), and clears an **operator pause**
@@ -550,3 +551,68 @@ removing a user's access removes their use at once (the pilot list and role are 
 To switch on (owner's go for each): set the switch on `project-hello-api` after migration 0202 is applied, run the
 evaluation cases `m1`, `m2` and `m3` with `--on memory,user_agents` and read them (section 6). Off again: unset the
 switch; the rows stay and nothing reads them.
+
+## 11. Ashby writes and the change log (owner ruling R71)
+
+Owner, 2026-12-15: "go ahead. yes ask it to write to ashby only after you click confirm and make sure to add
+logs of these important changes came from which account".
+
+### What Hiku can write to Ashby (`HIKU_ASHBY_WRITE_ENABLED`, off)
+
+Exactly two Ashby writes, both `live` tools, admins only, one candidate per card, each only after the person
+who asked clicks Confirm (a test holds this closed: `lib/hiku/__tests__/ashby-writes.test.ts`):
+
+- `ashby.add_note`: one plain-text note on a candidate (`candidate.createNote`). Never private, people who
+  follow the candidate are notified only when the user asked (the card says which). Hiku adds a last line:
+  "Added by <e-mail> via HIKU (ref XXXXX)". Ashby shows HIKU's key as the author; that line names the person.
+- `ashby.move_stage`: one application to another stage of its job (`application.changeStage`). Refused:
+  Archived, Hired and Offer stages ("Do that one in Ashby."), the stage it is already in, a stage outside the
+  job's plan, a confidential job, and while Christy is on a call with the candidate.
+
+The card's first line for a move is worked out by the server: the move starts Christy's screening (an enabled
+Christy stage, not imported before); nothing starts now (paused job); Christy will not call again (imported
+before); HIKU starts nothing (any other stage); or, when HIKU's own records cannot be read, that a call may
+start. Moving someone OUT of Christy's stage does not stop calls already queued (the card says so).
+
+Safety: confirm re-reads and refuses a card whose stage changed ("superseded"); the route writes only when a
+confirmed card of the same account has its started change-log row; a write is never retried (a timeout is
+"unclear" and settled by reading back: a note by its ref, a move by the current stage); at most 20 writes per
+account per India day. `ashby.email_draft` (on `HIKU_ASHBY_READ_ENABLED`) only shows a draft with Copy and
+Open in Ashby: "Hiku can't send this. Copy it, then send it from Ashby."
+
+The Ashby key needs **candidatesWrite** for both writes (a 403 `missing_endpoint_permission` names it).
+
+### The change log (migration 0203, `screening_v2.hiku_change_log`)
+
+One row per confirmed card (written BEFORE it runs; if the row cannot be written, nothing runs, except the
+halt of all calling, logged when it ends) and per saved draft (after its read-back; never blocks the draft).
+It stores the account as it was then (id, e-mail, role, shortened IP), the action, the target, before and
+after, and the outcome (done, different, failed, unclear, not run). Rows are never deleted; erasure (DSAR)
+blanks the person's name and text and keeps the row. Read it in **Mission Control -> Hiku changes** (filters,
+CSV) or ask Hiku ("who paused the Data Analyst job?", tool `changes.list`).
+
+### First real write: the check, step by step
+
+Do this once with a test candidate on a paused test job, before using it on anyone real.
+
+1. Switch on: set `HIKU_ASHBY_WRITE_ENABLED=true` on `project-hello-api` and restart. Look at: Hiku lists
+   `ashby.add_note` and `ashby.move_stage` for an admin only. Undo: unset the switch and restart.
+2. Note: ask Hiku to add a short note to the test candidate. Look at: the card shows the candidate, the note
+   with its last line naming you, Notify = No, Private = No. Click Add note. Look at: the note in Ashby with
+   that last line; Mission Control -> Hiku changes shows one row, your e-mail, outcome Done. Undo: delete the
+   note in Ashby by hand (Hiku cannot delete).
+3. Same note again in the same chat. Look at: Hiku says it is already there; no second note in Ashby.
+4. Move into a stage that is not Christy's (for example Onsite) on the paused test job. Look at: the card's
+   first line is "HIKU starts nothing for this stage..."; after Confirm, Ashby shows the new stage and the log
+   row says Done. Undo: move it back in Ashby by hand.
+5. Move into Christy's stage on the PAUSED test job. Look at: "Nothing starts now, because this job is
+   paused..."; no call is placed (Mission Control -> Calls). Undo: move it back in Ashby; keep the job paused.
+6. Ask for a move to Offer. Look at: "Do that one in Ashby." and no card.
+7. Ask "who moved <test candidate>?". Look at: Hiku names your account from the change log.
+8. If anything differs: switch off (step 1 undo); the change log keeps every row for the review.
+
+### Switching off
+
+Unset `HIKU_ASHBY_WRITE_ENABLED` (or set false) and restart: both tools disappear and the routes answer 404.
+Cards already shown fail at Confirm. The change log stays (Mission Control keeps showing it).
+
