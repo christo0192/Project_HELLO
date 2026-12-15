@@ -50,9 +50,11 @@ export interface WorkingRowProps {
   plain: PlainReason | null;
   stopping: boolean;
   canStop: boolean;
+  /** The new chat's row while it is being made: the home view's character shrinks into its mark. */
+  transitionName?: string;
 }
 
-export function WorkingRow({ startedAt, status, plain, stopping, canStop }: WorkingRowProps) {
+export function WorkingRow({ startedAt, status, plain, stopping, canStop, transitionName }: WorkingRowProps) {
   const reduced = useReducedMotion();
   const seed = startedAt >>> 0;
   const order = useMemo(() => wordOrder(seed), [seed]);
@@ -93,7 +95,12 @@ export function WorkingRow({ startedAt, status, plain, stopping, canStop }: Work
   return (
     <div data-hiku-working="" data-mode={view.mode} data-started-at={startedAt} data-reduced={reduced ? 'true' : 'false'} aria-hidden="true" className="flex gap-3">
       <span className="w-7 shrink-0">
-        <HikuMark mood={view.mode === 'queued' || view.mode === 'stopping' ? 'idle' : 'thinking'} animate={moving} />
+        {/* Worried and still for a halt, a pause, a go-live, a resume or after an error (no bounce). */}
+        <HikuMark
+          mood={view.mode === 'queued' || view.mode === 'stopping' ? 'idle' : plain === 'serious' || plain === 'after_error' ? 'worried' : 'thinking'}
+          animate={moving && plain !== 'serious' && plain !== 'after_error'}
+          transitionName={transitionName}
+        />
       </span>
       <div className="min-w-0 flex-1 pt-0.5">
         <span className="hiku-working__line text-sm leading-6 text-ink-secondary">

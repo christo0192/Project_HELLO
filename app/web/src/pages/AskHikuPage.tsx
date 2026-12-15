@@ -13,6 +13,7 @@
  * runs only while a turn is queued or running (lib/hiku/queries.ts `useHikuEvents`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 // The report print view lives in this chunk (App.tsx loads it from here).
 export { AskHikuReportPrintPage } from './AskHikuReportPrintPage';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -21,7 +22,7 @@ import { Button, Dialog, ErrorPanel, InlineNotice, OverflowMenu, Skeleton, Slide
 import type { NoticeTone } from '../components/design';
 import { ChatList } from '../components/hiku/ChatList';
 import { Composer, type ComposerKind } from '../components/hiku/Composer';
-import { HikuHome } from '../components/hiku/HikuHome';
+import { HIKU_CHARACTER_TRANSITION, HikuHome } from '../components/hiku/HikuHome';
 // M047 slice M mount points: attention list, memory, "My Hiku agents" (components/hiku/mine).
 import { useHikuMine } from '../components/hiku/mine/useHikuMine';
 import { HikuMineContext } from '../components/hiku/mine/MineCards';
@@ -172,6 +173,8 @@ export function AskHikuPage() {
   const [decisions, setDecisions] = useState<Record<string, { pressed: boolean; which: 'confirm' | 'decline'; turnId: string | null }>>({});
   const [stoppingTurnId, setStoppingTurnId] = useState<string | null>(null);
   const [stopFailed, setStopFailed] = useState<string | null>(null);
+  const openChat = useRef<string | null>(conversationId);
+  openChat.current = conversationId;
   const [progressOpen, setProgressOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -307,7 +310,25 @@ export function AskHikuPage() {
   const startChat = async (value: string) => {
     setSending(true);
     setHomeError(null);
-    setStarting({ text: value, kind });
+    // The character shrinks into the new chat's waiting row (a View Transition where the browser has
+    // one and motion is allowed; otherwise the row simply appears).
+    // Never after the chat has opened (a transition's update runs a frame later).
+    let over = false;
+    const begin = () => {
+      if (!over && !openChat.current) setStarting({ text: value, kind });
+    };
+    type Transition = { ready?: Promise<unknown>; finished?: Promise<unknown>; updateCallbackDone?: Promise<unknown> };
+    const doc = document as Document & { startViewTransition?: (update: () => void) => Transition };
+    const still = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof doc.startViewTransition === 'function' && !still) {
+      try {
+        const transition = doc.startViewTransition(() => flushSync(begin));
+        // A skipped transition (another one started, the tab hid) only skips the movement.
+        for (const done of [transition?.ready, transition?.finished, transition?.updateCallbackDone]) done?.catch(() => undefined);
+      } catch {
+        begin();
+      }
+    } else begin();
     let created: string | null = null;
     try {
       const { conversation } = await api.hikuCreateConversation(kind ? { kind } : {});
@@ -334,8 +355,10 @@ export function AskHikuPage() {
       void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
       setText('');
       setKind(null);
+      over = true;
       navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
     } catch (error) {
+      over = true;
       if (!created) {
         setStarting(null);
         noteRefusal(error);
@@ -439,6 +462,7 @@ export function AskHikuPage() {
   };
 
   const newChat = () => {
+    setStarting(null);
     setChatsOpen(false);
     setText('');
     setKind(null);
@@ -478,7 +502,7 @@ export function AskHikuPage() {
           canStop: Boolean(active && detail?.turn),
         }
       : null;
-  const workingRow = wait ? <WorkingRow {...wait} /> : null;
+  const workingRow = wait ? <WorkingRow {...wait} transitionName={homeWaiting ? HIKU_CHARACTER_TRANSITION : undefined} /> : null;
 
   // The row comes into view when it appears (unless a confirmation card waits for a decision: then the
   // card's own rule above holds and nothing moves).
@@ -638,6 +662,8 @@ export function AskHikuPage() {
                 {detail ? (
                   <HikuMineContext.Provider value={mine.context}>
                   <MessageList
+                    key={conversationId}
+                    liveMark={!wait}
                     detail={detail}
                     focusActionId={focusActionId}
                     onConfirm={onConfirm}

@@ -198,6 +198,21 @@ async function toRealRoutes(page: Page, base: string) {
   });
 }
 
+/**
+ * Animations still running that are not the one live mark beside Hiku's newest messages (which breathes
+ * by design, R70) and not a reply's soft entrance that has not finished yet.
+ */
+async function strayAnimations(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    document
+      .getAnimations()
+      .filter((a) => a.playState === 'running')
+      .map((a) => (a.effect as KeyframeEffect | null)?.target as Element | null)
+      .filter((el): el is Element => Boolean(el) && !el!.closest('[data-live]') && !el!.closest('.hiku-reply-in'))
+      .map((el) => el.className.toString()),
+  );
+}
+
 /** Text whose middle is under a Hiku mark (the character must never cover words). */
 function coveredText(page: Page): Promise<string[]> {
   return page.evaluate(() => {
@@ -238,7 +253,7 @@ async function strictAxe(live: Live, testInfo: TestInfo, name: string) {
 /** Open the home view and send a first message; returns when the chat has opened. */
 async function firstMessage(live: Live, text: string, how: 'enter' | 'button' = 'enter') {
   await live.app.goto('/ask-hiku');
-  await expect(live.page.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeVisible();
+  await expect(live.page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
   await composer(live.page).fill(text);
   if (how === 'enter') await composer(live.page).press('Enter');
   else await live.page.getByRole('button', { name: 'Send' }).click();
@@ -298,7 +313,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     await expect(status(page)).toHaveText('');
     expect(await live.said()).toEqual(['Hiku is working']);
     // Nothing keeps moving after the turn.
-    expect(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length)).toBe(0);
+    expect(await strayAnimations(page)).toEqual([]);
     await live.finish();
   });
 
@@ -601,7 +616,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     const chat = page.url();
     if (test.info().project.name === 'mobile') await page.getByRole('button', { name: 'Chats' }).click();
     await page.getByRole('button', { name: '+ New chat' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
     await expect(row(page)).toHaveCount(0);
     await expect(status(page)).toHaveText('');
     await page.goBack();
@@ -745,7 +760,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     );
     expect(changes.length).toBeLessThanOrEqual(1);
     for (const ms of changes) expect(ms % 8_000 < 700 || ms % 8_000 > 7_900, `a change at ${ms} ms`).toBe(true);
-    expect(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length)).toBe(0);
+    expect(await strayAnimations(page)).toEqual([]);
     await expect(hikuSaid(page, 'Calm answer.')).toBeVisible({ timeout: 10_000 });
     await live.finish();
   });
@@ -812,7 +827,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     expect(changes, 'the row drew while the tab was hidden').toBe(0);
     await expect(hikuSaid(page, 'Welcome back.')).toBeVisible({ timeout: 15_000 });
     await expect(row(page)).toHaveCount(0);
-    expect(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length)).toBe(0);
+    expect(await strayAnimations(page)).toEqual([]);
     await live.finish();
   });
 });

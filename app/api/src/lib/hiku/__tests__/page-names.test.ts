@@ -53,7 +53,8 @@ describe('page names in fixed sentences (R64)', () => {
   it('the chat home page does not promise a test call (there is no such tool)', () => {
     const copy = readFileSync(new URL('../../../../../web/src/lib/hiku/copy.ts', import.meta.url), 'utf8');
     const intro = /homeIntro:\s*'([^']+)'/.exec(copy)?.[1];
-    expect(intro).toContain('Hiku asks for what is missing');
+    // R68 / R70: the companion's one plain line (candidates, agents and calls, or an agent set up).
+    expect(intro).toMatch(/candidates, agents and calls/);
     expect(intro).not.toMatch(/test call/i);
   });
 });

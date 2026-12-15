@@ -118,7 +118,7 @@ export const ROUTES: RouteCase[] = [
   { name: 'admin-redirect', path: '/admin', heading: 'Mission Control', landmark: 'Session status mix', finalPath: /\/mission-control$/ },
   { name: 'ashby-mission-control', path: '/ashby-mission-control', heading: 'Ashby Live Jobs', landmark: 'Application workflows' },
   // Ask Hiku (M047 S5): only for a user /api/me gives the chat, so each route turns it on first.
-  { name: 'ask-hiku-home', path: '/ask-hiku', heading: 'What do you want to set up?', landmark: 'Senior Backend Engineer screening', prepare: enableHiku },
+  { name: 'ask-hiku-home', path: '/ask-hiku', heading: 'What do you need?', landmark: 'Senior Backend Engineer screening', prepare: enableHiku },
   { name: 'ask-hiku-chat', path: `/ask-hiku/${HIKU_CONVERSATION_ID}`, heading: 'Senior Backend Engineer screening', landmark: 'Setup progress', prepare: enableHiku },
   { name: 'ashby-scoped-review', path: `/ashby/review/${SCOPED_REVIEW_LINK_ID}`, heading: 'Meera Iyer', landmark: /^Latest screening/ },
 ];

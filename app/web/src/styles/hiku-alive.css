@@ -97,6 +97,56 @@
   to { transform: rotate(360deg); }
 }
 
+/* The live mark beside Hiku's newest messages: a spark once when a reply lands, one calm bloom after a
+   confirmed action, worried and still after an error (eyes low, no breathing). */
+.hiku-mark::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 46%;
+  pointer-events: none;
+  opacity: 0;
+}
+.hiku-mark[data-mood='found'][data-animate='true']::after {
+  border: 2px solid rgb(var(--info-rgb) / 0.7);
+  animation: hiku-spark 700ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+}
+.hiku-mark[data-mood='success'][data-animate='true']::after {
+  background: radial-gradient(circle, rgb(var(--info-rgb) / 0.45) 0%, rgb(var(--info-rgb) / 0) 70%);
+  animation: hiku-bloom 1400ms ease-out 1 both;
+}
+.hiku-mark[data-mood='worried'] .hiku-mark__eye {
+  transform: scaleY(0.55) translateY(25%);
+}
+.hiku-mark[data-mood='worried'] {
+  filter: saturate(0.6);
+}
+
+@keyframes hiku-spark {
+  0% { opacity: 0.9; transform: scale(0.9); }
+  100% { opacity: 0; transform: scale(1.7); }
+}
+
+@keyframes hiku-bloom {
+  0% { opacity: 0; transform: scale(0.8); }
+  35% { opacity: 1; transform: scale(1.6); }
+  100% { opacity: 0; transform: scale(2.4); }
+}
+
+/* A reply comes in softly: its blocks rise and fade in, all within 400 ms. The text is in the page at
+   once (screen readers, copy and tests read it whole); only its paint is eased in. */
+.hiku-reply-in > * {
+  animation: hiku-reply-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.hiku-reply-in > * > :nth-child(2) { animation: hiku-reply-in 280ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both; }
+.hiku-reply-in > * > :nth-child(3) { animation: hiku-reply-in 280ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both; }
+.hiku-reply-in > * > :nth-child(n + 4) { animation: hiku-reply-in 280ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both; }
+
+@keyframes hiku-reply-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
 /* ── The working row ────────────────────────────────────────────────────── */
 
 /* One line of words, the height of one line of a reply (the reply takes its place without a jump). */
@@ -148,6 +198,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hiku-mark::after,
+  .hiku-reply-in > *,
+  .hiku-reply-in > * > *,
   .hiku-mark,
   .hiku-mark__face,
   .hiku-mark__eye,

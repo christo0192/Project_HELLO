@@ -127,15 +127,23 @@ beforeEach(() => {
 describe('AskHikuPage: home (F1)', () => {
   it('shows the heading, the composer, the starters and the footer; a starter fills the composer', async () => {
     const { container } = renderPage('/ask-hiku');
-    expect(screen.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
     expect(await screen.findByText('Senior Backend Engineer screening')).toBeInTheDocument();
     // The API sends no status line yet: the list says the chat's kind.
     expect(screen.getByText('Christy', { exact: true })).toBeInTheDocument();
     expect(screen.getByText('Today')).toBeInTheDocument();
     expect(screen.getByText(HIKU_COPY.footer)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: /Add an AI screening round with Lexy/ }));
-    expect(screen.getByRole('textbox', { name: 'Message to Hiku' })).toHaveValue('Add an AI screening round with Lexy for ');
+    // The companion's four starters (R68); Lexy stays one tap away through the composer's chip.
+    for (const title of ['Who did Christy select today?', 'Who should I call first?', 'Create a screening agent from a JD', 'How are my agents doing this week?']) {
+      expect(screen.getByRole('button', { name: new RegExp(title.replace('?', '\\?')) })).toBeInTheDocument();
+    }
+    expect(screen.getByRole('textbox', { name: 'Message to Hiku' })).toHaveAttribute('placeholder', 'Ask about candidates, agents or calls…');
+    await userEvent.click(screen.getByRole('button', { name: /Create a screening agent from a JD/ }));
+    expect(screen.getByRole('textbox', { name: 'Message to Hiku' })).toHaveValue('Create a screening agent for ');
+    expect(screen.getByRole('button', { name: 'Christy · TA screening' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Lexy · AI screening' }));
     expect(screen.getByRole('button', { name: 'Lexy · AI screening' })).toHaveAttribute('aria-pressed', 'true');
+    expect(document.body.textContent).not.toMatch(/AI interview|test call/i);
     await expect(container).toHaveNoViolations();
     expect(api.hikuGetConversation).not.toHaveBeenCalled();
     expect(api.hikuEvents).not.toHaveBeenCalled();
@@ -436,7 +444,7 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     expect(within(dialog).getByText(HIKU_COPY.archiveBody)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Archive chat' }));
     expect(api.hikuArchiveConversation).toHaveBeenCalledWith(CID);
-    expect(await screen.findByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Senior Backend Engineer screening/ })).toBeNull();
   });
 
@@ -721,7 +729,7 @@ describe('AskHikuPage: job description upload and setup details (setup slice)', 
     await pick(file('a.pdf', 100, 'application/pdf'));
     await screen.findByRole('button', { name: 'Cancel upload' });
     await userEvent.click(screen.getByRole('button', { name: HIKU_COPY.newChat }));
-    await screen.findByRole('heading', { level: 1, name: 'What do you want to set up?' });
+    await screen.findByRole('heading', { level: 1, name: 'What do you need?' });
     expect(screen.queryByRole('button', { name: 'Cancel upload' })).toBeNull();
     await openChat('Data Analyst screening');
     expect(screen.queryByRole('button', { name: 'Cancel upload' })).toBeNull();
