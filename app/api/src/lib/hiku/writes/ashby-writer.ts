@@ -26,7 +26,7 @@ import { mapAshbyError } from '../reads/ashby-reader.js';
 /** The client methods this module uses: the two writes and the reads they need. */
 export type HikuAshbyWriteClient = Pick<AshbyClient,
   'candidateCreateNote' | 'applicationChangeStage' | 'candidateInfo' | 'applicationInfo' | 'candidateListNotes'
-  | 'jobList' | 'jobInterviewPlanInfo'>;
+  | 'jobList' | 'jobInterviewPlanInfo' | 'candidateSearchByNameOrEmail'>;
 
 /** The two Ashby writes Hiku may make (a test holds this list closed). */
 export const HIKU_ASHBY_WRITE_ENDPOINTS = Object.freeze(['candidate.createNote', 'application.changeStage'] as const);
@@ -104,6 +104,7 @@ export const HIKU_MOVE_LINES = Object.freeze({
   paused: (name: string) => `Nothing starts now, because this job is paused. If the job goes live later, Christy will call ${name}.`,
   pausedInvite: (name: string) => `Nothing starts now, because this job is paused. If the job goes live later, HIKU will make an interview invitation for ${name}.`,
   untyped: 'That stage has no type in Ashby, so I cannot tell what it does. Do that one in Ashby.',
+  namesake: (name: string) => `More than one candidate in Ashby is named ${name}: check the job and contact details above.`,
   notAgain: 'Christy will not call again because of this move.',
   nothing: 'HIKU starts nothing for this stage. Ashby may run its own automations for it.',
   unknown: 'I could not check what HIKU does when someone enters this stage, so a call may start.',
@@ -166,6 +167,21 @@ export class HikuAshbyWriter {
     return null;
   }
 
+  /**
+   * Whether Ashby has more than one candidate with exactly this name (one search read, up to 5 results); null
+   * when it cannot tell. Ashby's search is not per job, so the card says "in Ashby", not "on this job".
+   */
+  async #namesake(name: string): Promise<boolean | null> {
+    if (name.length < 2) return null;
+    try {
+      const res = await this.#client.candidateSearchByNameOrEmail({ name, limit: 5 }, { deadlineAt: this.#now() + HIKU_ASHBY_WRITE_LIMITS.deadlineMs });
+      const same = (Array.isArray(res.results) ? res.results : []).filter((c) => (sanitizeTitle(rec(c)?.name) ?? '').toLowerCase() === name.toLowerCase());
+      return same.length > 1;
+    } catch {
+      return null;
+    }
+  }
+
   async #guard<T>(fn: () => Promise<T>): Promise<T | HikuWriteOutcome> {
     try {
       return await runInAshbyLane('interactive', fn);
@@ -202,7 +218,10 @@ export class HikuAshbyWriter {
             { label: 'Private', value: 'No' },
           ],
           note_text: note,
-          lines: ['The note goes into Ashby as written above. Ashby shows HIKU\'s key as its author, so the last line names you.'],
+          lines: [
+            ...((await this.#namesake(who.name)) === true ? [HIKU_MOVE_LINES.namesake(who.name)] : []),
+            'The note goes into Ashby as written above. Ashby shows HIKU\'s key as its author, so the last line names you.',
+          ],
           ...material,
           change_log: { target_kind: 'candidate', target_id: args.candidate_id.toLowerCase(), target_name: who.name, ashby_candidate_id: args.candidate_id.toLowerCase(), after: 'Note added', detail: text.slice(0, 200) },
         },
@@ -301,6 +320,19 @@ export class HikuAshbyWriter {
       if (christy && currentId === christy && facts?.engagementState && !terminal.has(facts.engagementState)) lines.push(HIKU_MOVE_LINES.leavesChristy(name));
       if (effect !== 'nothing' && effect !== 'unknown') lines.push('Ashby may run its own automations for this stage too.');
       const material = { application_id: args.application_id.toLowerCase(), stage_now_id: currentId, stage_after_id: target.id.toLowerCase(), effect };
+      // Two people with the same name (review): the contact hint, as on the note card, and a line when Ashby has
+      // more than one candidate of that name. Moving the wrong one can start a call.
+      const candidateId = idOf(rec(app.candidate)?.id);
+      let contact: string | null = null;
+      if (candidateId) {
+        try {
+          contact = contactHint(rec((await this.#client.candidateInfo(candidateId, undefined, { deadlineAt: this.#now() + HIKU_ASHBY_WRITE_LIMITS.deadlineMs })).results) ?? {});
+        } catch {
+          contact = null;
+        }
+      }
+      // After the effect line: the card's first line stays what HIKU does because of the move.
+      if ((await this.#namesake(name)) === true) lines.splice(1, 0, HIKU_MOVE_LINES.namesake(name));
       const stageNow = sanitizeTitle(current?.title) ?? 'unknown';
       return {
         ok: true,
@@ -309,6 +341,7 @@ export class HikuAshbyWriter {
           title: 'Move in Ashby',
           facts: [
             { label: 'Candidate', value: name },
+            ...(contact ? [{ label: 'Contact', value: contact }] : []),
             { label: 'Job', value: sanitizeTitle(rec(app.job)?.title) ?? 'the job' },
             { label: 'Stage now', value: stageNow },
             { label: 'Stage after', value: target.title ?? 'the stage' },

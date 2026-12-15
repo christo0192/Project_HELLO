@@ -132,6 +132,8 @@ interface FakeOpts {
   notes?: string[];
   failWrite?: unknown;
   failRead?: boolean;
+  /** Candidates Ashby's name search finds (default: only Asha Test). */
+  namesakes?: number;
 }
 function fakeClient(o: FakeOpts = {}) {
   const calls: string[] = [];
@@ -159,7 +161,11 @@ function fakeClient(o: FakeOpts = {}) {
     },
     async candidateInfo() {
       calls.push('candidate.info');
-      return { results: { id: CAND, name: 'Asha Test', applicationIds: [APP] } };
+      return { results: { id: CAND, name: 'Asha Test', applicationIds: [APP], primaryEmailAddress: { value: `asha.t${AT}example.test` }, primaryPhoneNumber: { value: '+91 98000 01234' } } };
+    },
+    async candidateSearchByNameOrEmail() {
+      calls.push('candidate.search');
+      return { results: Array.from({ length: o.namesakes ?? 1 }, (_, i) => ({ id: `c000000${i}-0000-4000-8000-000000000001`, name: 'Asha Test' })) };
     },
     async candidateListNotes() {
       calls.push('candidate.listNotes');
@@ -236,6 +242,26 @@ describe('R71 writer: a stage move card says what HIKU does, worked out per case
       expect(await card({ engagementState })).toMatchObject({ ok: false, code: 'on_call', notice: HIKU_MOVE_LINES.onCall('Asha Test') });
     }
     expect(await card({}, STAGE_ONSITE, { jobId: HIDDEN_JOB })).toMatchObject({ ok: false, code: 'not_available' });
+  });
+});
+
+describe('R71 writer: two people with the same name', () => {
+  it('both cards show the contact hint; a second Ashby candidate of that name adds a line after the effect line', async () => {
+    const one = fakeClient();
+    const w1 = new HikuAshbyWriter({ client: one.client as never, moveFacts: facts({ mapping: christyMapping('enabled') }) });
+    const move1 = await w1.previewMove({ application_id: APP, stage_id: STAGE_CHRISTY });
+    if (!move1.ok) throw new Error(move1.code);
+    expect(JSON.stringify(move1.card.facts)).toContain('"Contact","value":"e-mail ash…, phone …1234"');
+    expect(move1.card.lines as string[]).not.toContain(HIKU_MOVE_LINES.namesake('Asha Test'));
+    const two = fakeClient({ namesakes: 2 });
+    const w2 = new HikuAshbyWriter({ client: two.client as never, moveFacts: facts({ mapping: christyMapping('enabled') }) });
+    const move2 = await w2.previewMove({ application_id: APP, stage_id: STAGE_CHRISTY });
+    if (!move2.ok) throw new Error(move2.code);
+    expect((move2.card.lines as string[]).slice(0, 2)).toEqual([HIKU_MOVE_LINES.starts('Asha Test'), HIKU_MOVE_LINES.namesake('Asha Test')]);
+    const note = await w2.previewNote({ candidate_id: CAND, text: 'Keen.', notify: false }, { email: null }, 'QQQQQ');
+    if (!note.ok) throw new Error(note.code);
+    expect(note.card.lines as string[]).toContain(HIKU_MOVE_LINES.namesake('Asha Test'));
+    expect(JSON.stringify(note.card.facts)).toContain('"Contact"');
   });
 });
 
