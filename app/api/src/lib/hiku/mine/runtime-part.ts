@@ -18,7 +18,7 @@ import type { HikuStore } from '../store.js';
 import type { HikuToolClass, HikuToolContext, HikuToolRegistry } from '../tools/registry.js';
 import type { HikuMineToolDeps } from '../tools/mine-tools.js';
 import { buildAttention, type HikuAttention } from './attention.js';
-import { buildPersonal, type HikuPersonal } from './personal.js';
+import { agentUnavailablePersonal, buildPersonal, type HikuPersonal } from './personal.js';
 import { createSupabaseHikuMineStore, type HikuMineStore } from './store.js';
 
 export const ATTENTION_CACHE_MS = 60_000;
@@ -109,7 +109,9 @@ export function createHikuMinePart(opts: {
             void store.touchAgent(userId, id, new Date(opts.clock()).toISOString()).catch(() => opts.log('hiku_mine_agent_touch_failed'));
           }
         } catch {
+          // Review S2: fail closed. The user chose to narrow this chat; without the agent, only the always-tools.
           opts.log('hiku_mine_agent_unavailable');
+          return agentUnavailablePersonal();
         }
       }
       const classOf = (name: string): HikuToolClass | null => opts.registry().get(name)?.class ?? null;

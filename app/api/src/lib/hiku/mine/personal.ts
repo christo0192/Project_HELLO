@@ -18,7 +18,7 @@
  */
 
 import { escapeText, newBoundary } from '../render.js';
-import { AGENT_AREAS, agentToolFilter } from './areas.js';
+import { AGENT_ALWAYS_TOOLS, AGENT_AREAS, agentToolFilter } from './areas.js';
 import { MEMORY_CONTEXT_MAX_CHARS, MEMORY_CONTEXT_MAX_ENTRIES, MEMORY_GENERAL_SUBJECT } from './memory-text.js';
 import type { HikuMemoryRow, HikuUserAgentRow } from './store.js';
 import type { HikuToolClass } from '../tools/registry.js';
@@ -100,6 +100,14 @@ export interface HikuPersonal {
   allowTool?: (name: string) => boolean;
   /** For the caller's log line: counts and ids only. */
   facts: { memories: number; agentId: string | null };
+}
+
+/** The fixed line when the chat's agent could not be read (review S2): only the always-tools are on. */
+export const AGENT_UNAVAILABLE_LINE = "<my_agent_unavailable>The user's saved agent for this chat could not be loaded. Only basic tools are on for this turn. Say so in one line, then help as far as you can.</my_agent_unavailable>";
+
+/** Fail closed (review S2): the chat's agent could not be read, so the turn gets only the always-tools. */
+export function agentUnavailablePersonal(): HikuPersonal {
+  return { block: AGENT_UNAVAILABLE_LINE, ground: null, allowTool: (name: string) => AGENT_ALWAYS_TOOLS.has(name), facts: { memories: 0, agentId: null } };
 }
 
 /** The personal part of a turn's input. `boundary` is a test seam (production draws a fresh one). */
