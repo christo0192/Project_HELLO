@@ -91,7 +91,7 @@ export function WorkingRow({ startedAt, status, plain, stopping, canStop }: Work
   const moving = view.animate && !reduced;
 
   return (
-    <div data-hiku-working="" data-mode={view.mode} aria-hidden="true" className="flex gap-3">
+    <div data-hiku-working="" data-mode={view.mode} data-started-at={startedAt} data-reduced={reduced ? 'true' : 'false'} aria-hidden="true" className="flex gap-3">
       <span className="w-7 shrink-0">
         <HikuMark mood={view.mode === 'queued' || view.mode === 'stopping' ? 'idle' : 'thinking'} animate={moving} />
       </span>

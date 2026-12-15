@@ -335,16 +335,26 @@ export function AskHikuPage() {
       navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
     } catch (error) {
       if (!created) {
+        setStarting(null);
         noteRefusal(error);
         // The API's own words (too many chats) or the design's for its code; never the first-person line.
         const words = sendErrorText(error);
         setHomeError(words === HIKU_COPY.wentWrong ? HIKU_COPY.createFailed : words);
+      } else {
+        // Made but not opened: never leave the "being made" view up with nothing behind it.
+        setStarting(null);
       }
     } finally {
       setSending(false);
-      setStarting(null);
     }
   };
+
+  // The new chat's view takes over from the "being made" view only once its address is open: the
+  // router's navigation is a transition, so clearing it with the send would leave a moment with no
+  // wait at all (the row would restart and the status region would speak twice).
+  useEffect(() => {
+    if (conversationId) setStarting(null);
+  }, [conversationId]);
 
   const onPrefill = (value: string) => {
     setText(value);
@@ -440,13 +450,16 @@ export function AskHikuPage() {
   const chatWaiting = Boolean(conversationId) && isWaiting(detail, { confirmPressed, lostTouch: events.lostTouch });
   const homeWaiting = !conversationId && starting !== null;
   const waiting = chatWaiting || homeWaiting;
-  const waitStart = useRef<number | null>(null);
+  // When this wait began: kept from the home view into the new chat, started again in another chat.
+  const waitStart = useRef<{ chat: string | null; at: number } | null>(null);
   if (!waiting) waitStart.current = null;
-  else if (waitStart.current === null) waitStart.current = turnStartMs(detail) ?? Date.now();
+  else if (waitStart.current === null || (waitStart.current.chat !== null && waitStart.current.chat !== conversationId)) {
+    waitStart.current = { chat: conversationId, at: turnStartMs(detail) ?? Date.now() };
+  } else waitStart.current.chat = conversationId;
   const wait: WorkingRowProps | null =
     waiting && waitStart.current !== null
       ? {
-          startedAt: waitStart.current,
+          startedAt: waitStart.current.at,
           status: chatWaiting && active ? (detail?.status ?? null) : null,
           plain: homeWaiting ? (isSeriousText(starting?.text) ? 'serious' : null) : plainReason(detail, { confirmPressed, confirmTurnId }),
           stopping: Boolean(active && detail?.turn && detail.turn.id === stoppingTurnId),
@@ -598,7 +611,15 @@ export function AskHikuPage() {
               </div>
             )}
 
-            <div ref={scrollerRef} data-hiku-scroller="" className="min-h-0 flex-1 scroll-mt-16 overflow-y-auto [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none">
+            {/* Focusable, so a keyboard can scroll a long chat (a chat of plain text has nothing else to focus). */}
+            <div
+              ref={scrollerRef}
+              data-hiku-scroller=""
+              role="region"
+              aria-label={HIKU_COPY.messagesRegion}
+              tabIndex={0}
+              className="min-h-0 flex-1 scroll-mt-16 overflow-y-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none"
+            >
               <div className="mx-auto w-full max-w-[860px] px-4 py-6 sm:px-8">
                 {detail ? (
                   <HikuMineContext.Provider value={mine.context}>
@@ -698,7 +719,12 @@ export function AskHikuPage() {
                 <h1 className="truncate text-section text-ink">{HIKU_COPY.newChatTitle}</h1>
               </div>
             </header>
-            <div className="min-h-0 flex-1 overflow-y-auto [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none">
+            <div
+              role="region"
+              aria-label={HIKU_COPY.messagesRegion}
+              tabIndex={0}
+              className="min-h-0 flex-1 overflow-y-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none"
+            >
               <div className="mx-auto w-full max-w-[860px] space-y-5 px-4 py-6 sm:px-8">
                 <article aria-label="You said" className="flex flex-col items-end gap-1.5">
                   <UserBubble text={starting.text} />
