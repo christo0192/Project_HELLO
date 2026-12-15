@@ -186,7 +186,7 @@ describe('a scripted chat builds a report', () => {
     expect(cards).toHaveLength(1);
     expect(cards[0].card).toMatchObject({ type: 'report', report_id: stored.id, title: `Screening funnel, ${week.from} to ${week.to}`, exports: ['csv', 'print'] });
     expect(cards[0].body).toBe(`Screening funnel, ${week.from} to ${week.to}`);
-    expect(cards[0].card).toMatchObject({ scope: `One agent: ${AGENT_ID}` });
+    expect(cards[0].card).toMatchObject({ scope: 'One agent: Sales advisor', scope_id: AGENT_ID });
     const blocks = cards[0].card!.blocks as Array<{ note: string; rows: Array<{ label: string; value: unknown }> }>;
     expect(blocks.map((x) => x.note)).toEqual(['These figures use UTC days, not IST days.']);
     const rows = new Map(blocks[0].rows.map((r) => [r.label, r.value]));
@@ -197,6 +197,11 @@ describe('a scripted chat builds a report', () => {
     expect(texts.join(' ')).not.toContain('95');
     expect(texts).toContain('We dialled 120 and reached 73 of them, a 61% connect rate.');
     expect(b.driver.calls[2].transcript).toContain('these numbers are not in the data: 95');
+    // The agent's title is on the card only: the model's transcript after the card never carries it (R54).
+    for (const call of b.driver.calls.slice(1)) {
+      expect(call.transcript).toContain('card="report"');
+      expect(call.transcript).not.toContain('Sales advisor');
+    }
     // Only the user's own token went out.
     expect(b.fetch.seen.map((s) => s.auth)).toEqual([`Bearer ${T.int}`, `Bearer ${T.int}`]);
 
@@ -215,11 +220,11 @@ describe('a scripted chat builds a report', () => {
     expect(csv.status).toBe(200);
     expect(csv.headers['content-type']).toContain('text/csv');
     expect(csv.headers['content-disposition']).toBe(`attachment; filename="hiku-report-${stored.id}.csv"`);
-    expect(csv.text.startsWith('\uFEFFreport,scope,from,to,block,clock,data_as_of,figure,value,numerator,denominator')).toBe(true);
+    expect(csv.text.startsWith('\uFEFFreport,scope,scope_id,from,to,block,clock,data_as_of,figure,value,numerator,denominator')).toBe(true);
     expect(csv.text).toContain(',Candidates dialled,120,,');
     const print = await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=print`), T.admin);
     expect(print.status).toBe(200);
-    expect(print.body.print).toMatchObject({ title: `Screening funnel, ${week.from} to ${week.to}`, scope: `One agent: ${AGENT_ID}`, blocks: cards[0].card!.blocks });
+    expect(print.body.print).toMatchObject({ title: `Screening funnel, ${week.from} to ${week.to}`, scope: 'One agent: Sales advisor', scope_id: AGENT_ID, blocks: cards[0].card!.blocks });
     expect(JSON.stringify(print.body)).not.toMatch(/<[a-z/]/i);
     expect(b.reports.audits).toEqual([
       { actorId: INT_ID, reportId: stored.id, format: 'csv', kind: 'funnel', correlationId: expect.any(String) },

@@ -76,10 +76,13 @@ export const HIKU_REPORT_BLOCKS: Readonly<Record<HikuReportSource, { heading: st
   candidates: { heading: 'All-time screening results', note: 'All time, every job you can see; not limited to these dates.' },
 });
 
-/** NEW (review S1): the scope phrase ({id} is the job mapping or agent id from the stored request). */
+/**
+ * NEW (review S1, follow-up 1): the scope phrase. {name} is the job's or agent's title as the server
+ * read it in the ownership check, or its id when no title was stored (older rows, an untitled job).
+ */
 export const HIKU_REPORT_SCOPE = Object.freeze({
-  job: 'One job: {id}',
-  agent: 'One agent: {id}',
+  job: 'One job: {name}',
+  agent: 'One agent: {name}',
   all: 'All jobs',
 });
 
@@ -100,7 +103,7 @@ export const HIKU_REPORT_PRINT_TEXT = Object.freeze({
 });
 
 /** The CSV header (fixed). */
-export const HIKU_REPORT_CSV_COLUMNS = Object.freeze(['report', 'scope', 'from', 'to', 'block', 'clock', 'data_as_of', 'figure', 'value', 'numerator', 'denominator']);
+export const HIKU_REPORT_CSV_COLUMNS = Object.freeze(['report', 'scope', 'scope_id', 'from', 'to', 'block', 'clock', 'data_as_of', 'figure', 'value', 'numerator', 'denominator']);
 
 export type HikuDigestCode = 'dialler_halted' | 'ashby_operations_failed' | 'appointments_overdue' | 'hiku_actions_unresolved';
 

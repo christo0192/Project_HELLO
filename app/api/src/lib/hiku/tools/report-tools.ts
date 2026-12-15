@@ -52,6 +52,7 @@ import {
 } from '../reports.js';
 import type { HikuHandlerResult, HikuShapedResult, HikuToolContext, HikuToolDefinition } from './registry.js';
 import { daySchema, spanDays } from './monitor-tools.js';
+import { cleanText } from './shapers.js';
 
 /** The routes the report tools read (added to the route client's closed list). GET only. */
 export const HIKU_REPORT_ROUTES = Object.freeze({
@@ -109,15 +110,29 @@ async function readAll(reads: Read[]): Promise<{ ok: true; raws: unknown[] } | {
   return { ok: true, raws };
 }
 
-/** The job is one this user may see (an interviewer: a mapping they own), by the owner-scoped list. */
-function jobVisible(raw: unknown, jobId: string): boolean {
+/** The job, if this user may see it (an interviewer: a mapping they own), from the owner-scoped list. */
+function visibleJob(raw: unknown, jobId: string): Record<string, unknown> | null {
   const jobs = (raw as { jobs?: unknown } | null)?.jobs;
-  if (!Array.isArray(jobs)) return false;
+  if (!Array.isArray(jobs)) return null;
   const wanted = jobId.toLowerCase();
-  return jobs.slice(0, 5_000).some((j) => {
+  const found = jobs.slice(0, 5_000).find((j) => {
     const id = (j as { id?: unknown } | null)?.id;
     return typeof id === 'string' && id.length === 36 && id.toLowerCase() === wanted;
   });
+  return found && typeof found === 'object' ? (found as Record<string, unknown>) : null;
+}
+
+/** Cap on a stored scope title (a job's or agent's name), like other short titles. */
+export const REPORT_SCOPE_TITLE_MAX = 120;
+
+/**
+ * The name of the job or agent as the SERVER read it in the ownership check, cleaned (control
+ * characters out, addresses and long digit runs redacted) and capped. Text other people wrote: it is
+ * stored in the report's `params` (never in `data`, the grounding source) and shown on the card, CSV
+ * and print view only; the model never gets it (R54).
+ */
+function scopeTitle(value: unknown): string | null {
+  return cleanText(value, REPORT_SCOPE_TITLE_MAX);
 }
 
 async function tell(ctx: HikuToolContext, text: string): Promise<void> {
@@ -235,20 +250,24 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     return { status: 'ok', raw: { report: stored, card_posted: cardPosted } };
   }
 
-  /** The job, when given, must be one the user may see (checked first, before any summary read). */
-  async function ownJob(jobId: string | undefined, ctx: HikuToolContext): Promise<HikuHandlerResult | null> {
-    if (!jobId) return null;
+  /**
+   * The job, when given, must be one the user may see (checked first, before any summary read). Its
+   * name, as that read gave it, becomes the report's scope title.
+   */
+  async function ownJob(jobId: string | undefined, ctx: HikuToolContext): Promise<{ refused: HikuHandlerResult } | { title: string | null }> {
+    if (!jobId) return { title: null };
     const jobs = await call(R.ashbyJobs, {}, ctx)();
-    if (jobs.status !== 'ok') return jobs;
-    return jobVisible(jobs.raw, jobId) ? null : failed('not_found');
+    if (jobs.status !== 'ok') return { refused: jobs };
+    const job = visibleJob(jobs.raw, jobId);
+    return job ? { title: scopeTitle(job.name) } : { refused: failed('not_found') };
   }
 
   async function impactAndFunnel(args: { job_id?: string; from: string; to: string }, ctx: HikuToolContext, kind: HikuReportKind): Promise<HikuHandlerResult> {
     const jobId = args.job_id?.toLowerCase();
     const refused = await admit(ctx, Boolean(jobId));
     if (refused) return refused;
-    const notOwned = await ownJob(jobId, ctx);
-    if (notOwned) return notOwned;
+    const owned = await ownJob(jobId, ctx);
+    if ('refused' in owned) return owned.refused;
     const window = { from: args.from, to: args.to };
     // All-jobs figures only in an unscoped (admin) stakeholder summary (review F2).
     const withAssessed = kind === 'stakeholder_summary' && !jobId;
@@ -265,7 +284,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     if (!impact || !funnel || (withAssessed && !assessed)) return failed('bad_source');
     return storeAndPost({
       kind,
-      params: { from: args.from, to: args.to, job_id: jobId ?? null },
+      params: { from: args.from, to: args.to, job_id: jobId ?? null, scope_title: owned.title },
       scope: { job_id: jobId ?? null, role_id: null },
       range: window,
       blocks: [
@@ -285,17 +304,19 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     const reads: Read[] = [];
     // Ownership first: the owner-scoped agent read answers 404 for an agent that is not yours.
     if (roleId) reads.push(call(R.roleGet, { id: roleId }, ctx));
-    const notOwned = await ownJob(jobId, ctx);
-    if (notOwned) return notOwned;
+    const owned = await ownJob(jobId, ctx);
+    if ('refused' in owned) return owned.refused;
     const query = roleId ? { ...window, role_id: roleId } : jobId ? { ...window, job_id: jobId } : window;
     reads.push(call(R.funnelSummary, {}, ctx, query));
     const got = await readAll(reads);
     if (!got.ok) return got.result;
     const funnel = guarded(() => funnelBlock(got.raws[got.raws.length - 1], { role_id: roleId ?? null, job_id: jobId ?? null }));
     if (!funnel) return failed('bad_source');
+    // The agent's title as its owner-scoped read gave it, else the job's.
+    const title = roleId ? scopeTitle((got.raws[0] as { title?: unknown } | null)?.title) : owned.title;
     return storeAndPost({
       kind,
-      params: { from: args.from, to: args.to, role_id: roleId ?? null, job_id: jobId ?? null },
+      params: { from: args.from, to: args.to, role_id: roleId ?? null, job_id: jobId ?? null, scope_title: title },
       scope: { job_id: jobId ?? null, role_id: roleId ?? null },
       range: window,
       blocks: [{ block: funnel, path: R.funnelSummary.template }],
