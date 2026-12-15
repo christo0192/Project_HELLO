@@ -139,7 +139,7 @@ export function createMineTools(deps: HikuMineToolDeps): HikuToolDefinition[] {
       roles: STAFF,
       capability: 'reads',
       description:
-        'THE tool for "what needs my attention today" or "what should I look at": one list of what is waiting for this user, each with a count, up to five names and the page that holds it: calling halted (with its reason code), my Hiku actions whose outcome is unclear, Selects nobody has reviewed, Christy callbacks overdue, Lexy rounds waiting for review, Meet bookings today, failed Ashby operations, and live agents without a scorecard or questions. An item whose state is unavailable could not be checked: say so, never call it zero. quiet true means nothing is waiting: say that in one line.',
+        'THE tool for "what needs my attention today" or "what should I look at": one list of what is waiting for this user, each with a count, up to five names and the page that holds it (page: its name in the menu; say it exactly so): calling halted (with its reason code), my Hiku actions whose outcome is unclear, Selects nobody has reviewed, Christy callbacks overdue, Lexy rounds waiting for review, Meet bookings today, failed Ashby operations, and live agents without a scorecard or questions. An item whose state is unavailable could not be checked: say so, never call it zero. quiet true means nothing is waiting: say that in one line.',
       input: z.object({}).strict(),
       label: 'Checking what needs you today',
       handler: async (_args, ctx) => {
@@ -157,7 +157,9 @@ export function createMineTools(deps: HikuMineToolDeps): HikuToolDefinition[] {
       },
       shaper: (raw) => {
         const a = raw as HikuAttention;
-        return { data: { day: a.day, quiet: a.quiet, items: a.items }, summary: attentionSummary(a) };
+        // The model gets the menu's page name (R64), never the path: it named "/ashby-mission-control" wrongly.
+        const items = a.items.map(({ link: _link, ...rest }) => rest);
+        return { data: { day: a.day, quiet: a.quiet, items }, summary: attentionSummary(a) };
       },
     },
     {

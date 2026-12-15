@@ -64,6 +64,26 @@ export interface HikuAttentionItem {
   reason: string | null;
   /** The page that holds the list, or null when the user's role has no such page. */
   link: string | null;
+  /** That page's name in the web menu (R64), for the model to name it: never a path or a guess. */
+  page: string | null;
+}
+
+/** The menu's own name for each link (web Layout.tsx; page-names.test.ts pins them). */
+export const ATTENTION_PAGE_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  '/mission-control': 'Mission Control',
+  '/ask-hiku': 'Ask Hiku',
+  '/candidates': 'Candidates',
+  '/interviews': 'R1 interviews',
+  '/phone-calendar': 'Phone calendar',
+  '/ashby-mission-control': 'Ashby Live Jobs',
+  '/roles': 'Agents',
+});
+
+/** The menu name of a link: the page part of the path, before any `?` or a sub-page. */
+export function pageNameOf(link: string | null): string | null {
+  if (!link) return null;
+  const base = `/${link.split('?')[0].split('/').filter(Boolean)[0] ?? ''}`;
+  return ATTENTION_PAGE_NAMES[base] ?? null;
 }
 
 export interface HikuAttention {
@@ -104,9 +124,10 @@ function istDay(nowMs: number): string {
 }
 
 function item(code_: HikuAttentionCode, link: string | null, value: { count: number; names?: string[]; more?: boolean; reason?: string | null } | null): HikuAttentionItem {
-  if (!value) return { code: code_, state: 'unavailable', count: null, names: [], more: false, reason: null, link };
+  const page = pageNameOf(link);
+  if (!value) return { code: code_, state: 'unavailable', count: null, names: [], more: false, reason: null, link, page };
   const names = (value.names ?? []).slice(0, ATTENTION_NAMES_MAX);
-  return { code: code_, state: 'ok', count: value.count, names, more: value.more ?? value.count > names.length, reason: value.reason ?? null, link };
+  return { code: code_, state: 'ok', count: value.count, names, more: value.more ?? value.count > names.length, reason: value.reason ?? null, link, page };
 }
 
 function namesOf(rows: unknown[], key: string): string[] {
