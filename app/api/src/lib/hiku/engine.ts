@@ -87,7 +87,7 @@ export interface HikuTurnUser {
    * (mine/personal.ts). `block` is rendered after <hiku_context>, already escaped and fenced; `allowTool`
    * only narrows the tools the role and the switches allow.
    */
-  personal?: { block: string | null; allowTool?: (name: string) => boolean };
+  personal?: { block: string | null; ground?: string | null; allowTool?: (name: string) => boolean };
 }
 
 export type HikuEngineLog = (
@@ -834,8 +834,9 @@ export class HikuEngine {
       // Design 6.3 rule 3: the numbers in this step's <hiku_context> may be stated.
       const contextBlock = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(rendered.text);
       if (contextBlock) (await this.groundingFor(run)).addText(contextBlock[0]);
-      // M047 slice M: the user's own memory may be repeated back ("you told me 3+ years").
-      if (run.user.personal?.block) (await this.groundingFor(run)).addText(run.user.personal.block);
+      // M047 slice M: the user's own memory texts may be repeated back ("you told me 3+ years"); never the
+      // agent's instructions or the fence (review N3).
+      if (run.user.personal?.ground) (await this.groundingFor(run)).addText(run.user.personal.ground);
 
       this.guard(run);
       this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'thinking' } });

@@ -34,7 +34,7 @@ import { extractBearerToken } from '../lib/auth.js';
 import { createLogger } from '../lib/logger.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { MEMORY_PER_ACCOUNT, MEMORY_REFUSAL_TEXT } from '../lib/hiku/mine/memory-text.js';
-import { AGENT_TEMPLATES, AGENT_NAME_MAX, agentView, parseAgentFields, parseMemory } from '../lib/hiku/mine/validate.js';
+import { AGENT_TEMPLATES, AGENT_NAME_MAX, agentTextRefusal, agentView, parseAgentFields, parseMemory } from '../lib/hiku/mine/validate.js';
 import { AGENTS_IN_USE_MAX, AGENTS_TOTAL_MAX, type HikuMemoryRow, type HikuUserAgentFields } from '../lib/hiku/mine/store.js';
 
 const log = createLogger('hiku');
@@ -241,6 +241,8 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
       if (!agentsOn(res)) return;
       const parsed = parseAgentFields(req.body ?? {}, false);
       if (!parsed.ok) return fail(res, 400, 'invalid_request', undefined, { field: parsed.field });
+      const refused = agentTextRefusal(parsed.value);
+      if (refused) return fail(res, 422, 'agent_refused', MEMORY_REFUSAL_TEXT[refused], { reason: refused });
       const saved = await rt.mine.store.insertAgent(me(req), parsed.value as HikuUserAgentFields);
       if (typeof saved === 'string') return refusal(res, saved);
       log.info('unknown_event', { error_category: 'hiku_agent_saved' });
@@ -272,6 +274,8 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
       if (v === null) return fail(res, 400, 'invalid_request', undefined, { field: 'version' });
       const parsed = parseAgentFields(fields, true);
       if (!parsed.ok) return fail(res, 400, 'invalid_request', undefined, { field: parsed.field });
+      const refused = agentTextRefusal(parsed.value);
+      if (refused) return fail(res, 422, 'agent_refused', MEMORY_REFUSAL_TEXT[refused], { reason: refused });
       const saved = await rt.mine.store.updateAgent(me(req), id, v, parsed.value);
       if (saved === null) return notFound(res);
       if (typeof saved === 'string') return refusal(res, saved);
@@ -288,6 +292,8 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
       const source = id ? await rt.mine.store.getAgent(me(req), id) : null;
       if (!source) return notFound(res);
       const { id: _id, ownerId: _o, lastUsedAt: _l, archivedAt: _a, version: _ver, createdAt: _c, updatedAt: _u, ...fields } = source;
+      const refused = agentTextRefusal(fields);
+      if (refused) return fail(res, 422, 'agent_refused', MEMORY_REFUSAL_TEXT[refused], { reason: refused });
       for (let n = 1; n <= 5; n += 1) {
         const suffix = n === 1 ? ' (copy)' : ` (copy ${n})`;
         const name = `${source.name.slice(0, AGENT_NAME_MAX - suffix.length).trimEnd()}${suffix}`;
@@ -310,6 +316,12 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
         if (!id) return notFound(res);
         const v = version(req.body);
         if (v === null) return fail(res, 400, 'invalid_request', undefined, { field: 'version' });
+        if (action === 'restore') {
+          const current = await rt.mine.store.getAgent(me(req), id);
+          if (!current) return notFound(res);
+          const refused = agentTextRefusal(current);
+          if (refused) return fail(res, 422, 'agent_refused', MEMORY_REFUSAL_TEXT[refused], { reason: refused });
+        }
         const saved = await rt.mine.store.updateAgent(me(req), id, v, { archived: action === 'archive' });
         if (saved === null) return notFound(res);
         if (typeof saved === 'string') return refusal(res, saved);
