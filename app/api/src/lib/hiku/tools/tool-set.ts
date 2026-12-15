@@ -69,7 +69,7 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     // S7: the monitoring reads (design 2.5; on `reads`) and the reports (design 2.7; on `reports`, off).
     ...createMonitorTools({ routes, clock }),
     // R68: the candidate reads (search by verdict, agent, job or name; one candidate's transcript).
-    ...createCandidateTools({ routes }),
+    ...createCandidateTools({ routes, clock }),
     ...createReportTools({ routes, reports: deps.reports.store, postCard: deps.reports.postCard, clock, turnMemo }),
     // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off).
     ...createGoLiveTools({ routes, turnMemo, clock }),

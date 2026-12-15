@@ -12,7 +12,7 @@ import { HikuRouteClient } from '../route-client.js';
 import { HikuToolRegistry } from '../tools/registry.js';
 import { createCandidateTools, HIKU_CANDIDATE_ROUTES, HIKU_CANDIDATE_STATUSES } from '../tools/candidate-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from '../tools/monitor-tools.js';
-import { shapeCandidateBrief, shapeCandidateSearch, shapeCandidateTranscript, TRANSCRIPT_MAX_CHARS } from '../tools/candidate-shapers.js';
+import { shapeCandidateBrief, shapeCandidatesScored, shapeCandidateSearch, shapeCandidateTranscript, TRANSCRIPT_MAX_CHARS } from '../tools/candidate-shapers.js';
 import { AT, CAND, execute, ROLE, JOB, timeIt, USER } from './s7-helpers.js';
 
 const NAME = 'Avery Example';
@@ -39,7 +39,7 @@ function routes(answers: Record<string, { status: number; body?: unknown }>, max
   });
   const client = new HikuRouteClient({ port: 4321, maxPerTurn, fetchImpl: impl as unknown as typeof fetch, routes: [...Object.values(HIKU_CANDIDATE_ROUTES), ...Object.values(HIKU_MONITOR_ROUTES)] });
   client.openTurn('turn-s7', { token: ['cand', 'test', 'bearer'].join('-'), userId: USER, clientIp: null });
-  const registry = new HikuToolRegistry([...createCandidateTools({ routes: client }), ...createMonitorTools({ routes: client })]);
+  const registry = new HikuToolRegistry([...createCandidateTools({ routes: client, clock: () => Date.parse('2026-12-15T10:00:00.000Z') }), ...createMonitorTools({ routes: client })]);
   return { seen, registry };
 }
 
@@ -86,7 +86,7 @@ const transcriptAnswer = {
 describe('catalogue and roles', () => {
   it('read tools on reads, strict, fixed labels, no at sign; the transcript is admin-only as on the page', () => {
     const list = createCandidateTools({ routes: { call: vi.fn() } });
-    expect(list.map((t) => t.name)).toEqual(['candidates.search', 'candidate.transcript']);
+    expect(list.map((t) => t.name)).toEqual(['candidates.scored', 'candidates.search', 'candidate.transcript']);
     for (const t of list) {
       expect(t.class).toBe('read');
       expect(t.capability).toBe('reads');
@@ -105,6 +105,57 @@ describe('catalogue and roles', () => {
     const { outcome } = await execute(registry, 'candidate.transcript', { candidate_id: CAND }, { role: 'interviewer' });
     expect(outcome).toMatchObject({ kind: 'refused', code: 'role_not_allowed' });
     expect(seen).toEqual([]);
+  });
+});
+
+const scoredAnswer = {
+  from: '2026-12-15', to: '2026-12-15', window: { start: '2026-12-14T18:30:00.000Z', end: '2026-12-15T18:30:00.000Z' },
+  filters: { role_id: ROLE, job_id: null, recommendation: 'advance' },
+  counts: { total: 11, advance: 4, hold: 3, reject: 3, none: 0, withheld: 1 }, matched: 4, limit: 2, truncated: true,
+  rows: [
+    { id: CAND, name: NAME, email: EMAIL, phone_e164: PHONE, status: 'screened', role_id: ROLE, recommendation: 'advance', overall_score: 88, scored_at: '2026-12-15T06:20:00.000Z', scores_withheld: false },
+    { id: CAND2, name: 'Jordan Sample', status: 'screened', role_id: ROLE, recommendation: null, overall_score: null, scored_at: '2026-12-15T04:05:00.000Z', scores_withheld: true },
+  ],
+};
+
+describe('candidates.scored', () => {
+  it('asks the scored route for today (IST) by default; counts and names reach the model, never the stored summary', async () => {
+    const { seen, registry } = routes({ 'GET /api/candidates/scored': { status: 200, body: scoredAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer } });
+    const { outcome, recorder } = await execute(registry, 'candidates.scored', { role_id: ROLE, verdict: 'select', limit: 2 });
+    expect(seen.map((s) => s.path)).toEqual([`/api/candidates/scored?from=2026-12-15&limit=2&recommendation=advance&role_id=${ROLE}&to=2026-12-15`, '/api/roles']);
+    const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(data).toMatchObject({
+      from: '2026-12-15', to: '2026-12-15', verdict_filter: 'select', matched: 4, shown: 2, more_not_shown: true,
+      counts: { scored: 11, select: 4, borderline: 3, reject: 3, no_verdict: 0, withheld: 1 },
+    });
+    expect(data.candidates).toEqual([
+      { ref: `cand:${CAND}`, name: NAME, verdict: 'Select', score: 88, scored_at_ist: '2026-12-15 11:50', status: 'screened', agent: 'Sales Program Advisor US' },
+      { ref: `cand:${CAND2}`, name: 'Jordan Sample', verdict: null, score: null, scored_at_ist: '2026-12-15 09:35', scores_withheld: true, status: 'screened', agent: 'Sales Program Advisor US' },
+    ]);
+    const stored = JSON.stringify(recorder.rows[0].resultSummary);
+    expect(stored).not.toMatch(/Avery|Jordan|example\.test|0000011111/);
+    expect(recorder.rows[0].resultSummary).toMatchObject({ counts: { scored: 11, select: 4 }, matched: 4 });
+  });
+
+  it('one day given means that day; a window over 31 days or backwards is refused before any request', async () => {
+    const { seen, registry } = routes({ 'GET /api/candidates/scored': { status: 200, body: scoredAnswer }, 'GET /api/roles': { status: 200, body: [] } });
+    await execute(registry, 'candidates.scored', { from: '2026-12-14' });
+    expect(seen[0].path).toBe('/api/candidates/scored?from=2026-12-14&limit=50&to=2026-12-14');
+    const access = { role: 'admin' as const, capabilities: { reads: true } as never };
+    for (const args of [{ from: '2026-11-01', to: '2026-12-15' }, { from: '2026-12-15', to: '2026-12-14' }, { verdict: 'withheld' }, { limit: 101 }, { day: 'today' }]) {
+      expect(registry.check({ tool: 'candidates.scored', args }, access), JSON.stringify(args)).toMatchObject({ ok: false, code: 'invalid_args' });
+    }
+  });
+
+  it('a failed route read is a failed tool call (never zeros)', async () => {
+    const { registry } = routes({ 'GET /api/candidates/scored': { status: 503, body: { error: 'service_unavailable' } } });
+    expect((await execute(registry, 'candidates.scored', {})).outcome).toMatchObject({ kind: 'failed', code: 'unavailable' });
+  });
+
+  it('R51: the shaper stays under 50 ms on worst-case input', () => {
+    const huge = 'x'.repeat(500_000);
+    const rows = Array.from({ length: 5_000 }, () => ({ id: CAND, name: huge, role_id: ROLE, scored_at: huge }));
+    expect(timeIt(() => shapeCandidatesScored({ answer: { rows, counts: {} }, roles: Array.from({ length: 5_000 }, () => ({ id: ROLE, title: huge })) }))).toBeLessThan(50);
   });
 });
 

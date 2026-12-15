@@ -5,6 +5,8 @@
  *                         in its JSON body, never a URL), plus GET /api/roles and
  *                         GET /api/candidates/ashby-jobs for the agents' and jobs' names
  *                                                           viewer and up on the routes; interviewer, admin here
+ *   candidates.scored     GET /api/candidates/scored (who Christy scored on IST days, counts and names),
+ *                         plus GET /api/roles for the agents' names          viewer and up on the route; interviewer, admin here
  *   candidate.transcript  GET /api/candidates/:id (which sessions are this candidate's) +
  *                         GET /api/screening/:id (the turns)                       admin (the route's own rule)
  *
@@ -26,7 +28,8 @@ import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import type { HikuHandlerResult, HikuToolContext, HikuToolDefinition } from './registry.js';
 import { HIKU_MONITOR_ROUTES } from './monitor-tools.js';
-import { SEARCH_DEFAULT_SHOWN, SEARCH_SHOWN_MAX, shapeCandidateSearch, shapeCandidateTranscript } from './candidate-shapers.js';
+import { SCORED_SHOWN_MAX, SEARCH_DEFAULT_SHOWN, SEARCH_SHOWN_MAX, shapeCandidateSearch, shapeCandidatesScored, shapeCandidateTranscript } from './candidate-shapers.js';
+import { daySchema, spanDays } from './monitor-tools.js';
 import { mArr, mObj, mUuid } from './monitor-shapers.js';
 
 /** The routes of the candidate reads (added to the route client's closed list). */
@@ -37,10 +40,13 @@ export const HIKU_CANDIDATE_ROUTES = Object.freeze({
   candidateGet: HIKU_MONITOR_ROUTES.candidateGet,
   candidateRounds: { method: 'GET', template: '/api/candidates/:id/interview-rounds', params: { id: 'uuid' } },
   screeningGet: { method: 'GET', template: '/api/screening/:id', params: { id: 'uuid' } },
+  scored: { method: 'GET', template: '/api/candidates/scored', params: {}, query: { from: 'day', to: 'day', role_id: 'uuid', job_id: 'uuid', recommendation: 'code', limit: 'int' } },
 } as const satisfies Record<string, HikuRouteSpec>);
 
 export interface HikuCandidateToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
+  /** The clock (candidates.scored's default day); Date.now when absent. */
+  clock?: () => number;
 }
 
 const STAFF = ['admin', 'interviewer'] as const;
@@ -76,6 +82,30 @@ const searchInput = z
 
 type SearchArgs = z.infer<typeof searchInput>;
 
+/** candidates.scored: an IST day window (default: today), at most 31 days. */
+export const SCORED_MAX_DAYS = 31;
+const SCORED_VERDICTS = { select: 'advance', borderline: 'hold', reject: 'reject', none: 'none' } as const;
+
+const scoredInput = z
+  .object({
+    from: daySchema.optional(),
+    to: daySchema.optional(),
+    role_id: uuid.optional(),
+    job_id: uuid.optional(),
+    verdict: z.enum(['select', 'borderline', 'reject', 'none']).optional(),
+    limit: z.number().int().min(1).max(SCORED_SHOWN_MAX).optional(),
+  })
+  .strict()
+  .refine((v) => !v.from || !v.to || v.from <= v.to, { message: 'from must not be after to' })
+  .refine((v) => !v.from || !v.to || spanDays(v.from, v.to) <= SCORED_MAX_DAYS, { message: 'at most 31 days' });
+
+type ScoredArgs = z.infer<typeof scoredInput>;
+
+/** Today's IST calendar day. */
+function istToday(nowMs: number): string {
+  return new Date(nowMs + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 /** The list's page size that holds `limit` rows (its sizes are 10, 25 and 50). */
 function pageSize(limit: number): string {
   return limit <= 10 ? '10' : limit <= 25 ? '25' : '50';
@@ -91,16 +121,41 @@ async function optional(read: Promise<HikuHandlerResult>): Promise<{ raw: unknow
 }
 
 export function createCandidateTools(deps: HikuCandidateToolDeps): HikuToolDefinition[] {
-  const call = (route: HikuRouteSpec, params: Record<string, string>, body: unknown, ctx: HikuToolContext) =>
-    deps.routes.call(route.method, route.template, params, body, ctx);
+  const call = (route: HikuRouteSpec, params: Record<string, string>, body: unknown, ctx: HikuToolContext, query?: Record<string, string>) =>
+    deps.routes.call(route.method, route.template, params, body, ctx, query);
 
   return [
+    {
+      name: 'candidates.scored',
+      class: 'read',
+      roles: STAFF,
+      capability: 'reads',
+      description: `THE tool for "how many were scored today / yesterday / this week" and "who": the candidates Christy scored between two IST days (from and to as YYYY-MM-DD, at most 31 days; both left out means today), counted by the day of their latest screening (a re-score counts once). Optional agent (role_id), Ashby job (job_id), verdict (select, borderline, reject, none). Returns the counts over the whole set (scored, select, borderline, reject, no_verdict, withheld for an appeal) and at most ${SCORED_SHOWN_MAX} (default 50) candidates, newest score first, with name, cand: reference, verdict, score, scored_at_ist, status and agent; matched equals the count the verdict names. Reports and the funnel count people by the day they entered HIKU instead: never use them for this.`,
+      input: scoredInput,
+      label: 'Reading who was scored',
+      handler: async (args: ScoredArgs, ctx) => {
+        const today = istToday((deps.clock ?? Date.now)());
+        const from = args.from ?? args.to ?? today;
+        const to = args.to ?? args.from ?? today;
+        if (from > to || spanDays(from, to) > SCORED_MAX_DAYS) return { status: 'failed', code: 'invalid_window' };
+        const query: Record<string, string> = { from, to, limit: String(args.limit ?? 50) };
+        if (args.role_id) query.role_id = args.role_id.toLowerCase();
+        if (args.job_id) query.job_id = args.job_id.toLowerCase();
+        if (args.verdict) query.recommendation = SCORED_VERDICTS[args.verdict];
+        const answer = await call(R.scored, {}, undefined, ctx, query);
+        if (answer.status !== 'ok') return answer;
+        const roles = await optional(call(R.rolesList, {}, undefined, ctx));
+        if (roles.stop) return roles.stop;
+        return { status: 'ok', httpStatus: answer.httpStatus, raw: { answer: answer.raw, roles: roles.raw } };
+      },
+      shaper: (raw) => shapeCandidatesScored(raw),
+    },
     {
       name: 'candidates.search',
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: `Finds candidates you may see, newest arrivals first: by agent (role_id), Ashby job (job_id), Christy verdict (select, borderline, reject), status, or name (name_contains: part of a name). Returns how many matched and at most ${SEARCH_SHOWN_MAX} (default ${SEARCH_DEFAULT_SHOWN}) with name, cand: reference, verdict, score, status, agent, job and the IST day they entered HIKU. The verdict is each candidate's LATEST Christy screening, not one from a given day: when each was scored is in candidate.brief. Blocked results (an appeal) show no verdict, as on the page. Use this for "who are the Selects for this agent" and "find a candidate by name".`,
+      description: `Finds candidates you may see, newest arrivals first: by agent (role_id), Ashby job (job_id), Christy verdict (select, borderline, reject), status, or name (name_contains: part of a name). Returns how many matched and at most ${SEARCH_SHOWN_MAX} (default ${SEARCH_DEFAULT_SHOWN}) with name, cand: reference, verdict, score, status, agent, job and the IST day they entered HIKU. The verdict is each candidate's LATEST Christy screening, not one from a given day: who was scored on which days is candidates.scored. Blocked results (an appeal) show no verdict, as on the page. Use this for "who are the Selects for this agent" and "find a candidate by name".`,
       input: searchInput,
       label: 'Searching the candidates',
       handler: async (args: SearchArgs, ctx) => {

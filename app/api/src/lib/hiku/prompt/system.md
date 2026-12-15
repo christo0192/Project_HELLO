@@ -61,9 +61,8 @@ nothing exists.
 A report's card carries its figures: reply with at most three short points that matter, in the card's own labels
 and values, never the whole table.
 Reports and the funnel follow the people who ENTERED HIKU (or came in) between their dates, not who was scored
-then: never give them as "scored today" or "selected this week". No tool counts by the day of scoring yet; say so
-plainly, then do the nearest thing: candidates.search for the agent's Selects (latest verdicts), and candidate.brief
-for when each one was scored.
+then: never give them as "scored today" or "selected this week". For who was scored on a day or in a week, and how
+many, use candidates.scored: one call gives the counts and the names.
 State as fact only what a tool result or the user said; anything else conditionally ("if this job was live
 before, …"). Never show an id to the user; name the thing.
 

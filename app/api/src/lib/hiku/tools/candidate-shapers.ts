@@ -138,13 +138,88 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
       shown: shown.length,
       more_not_shown: matched !== null ? matched > shown.length : page.has_more === true,
       order: 'newest_arrival_first',
-      verdict_is: 'each candidate\'s latest Christy screening; when it was scored: candidate.brief',
+      verdict_is: 'each candidate\'s latest Christy screening; who was scored on which day: candidates.scored',
       filters,
       candidates: shown,
     },
     ...(untrusted.length > 0 ? { untrusted } : {}),
     // Stored (and a later turn's grounding source): counts and filters only, never a name (R68).
     summary: { matched, shown: shown.length, by_verdict_shown: byVerdict, filters },
+  };
+}
+
+// ── candidates.scored ───────────────────────────────────────────────────
+
+export const SCORED_SHOWN_MAX = 100;
+
+/**
+ * GET /api/candidates/scored (+ the agents' titles): who Christy scored between two IST days, counted
+ * by verdict over the whole set, and the candidates (capped) with name, verdict, score and the IST time
+ * of the score. `raw` is `{ answer, roles }`. Counts and rows come from one set on the server, so
+ * `matched` always equals the count the verdict filter names.
+ */
+export function shapeCandidatesScored(raw: unknown): HikuShapedResult {
+  const r = mObj(raw) ?? {};
+  const answer = mObj(r.answer) ?? {};
+  const counts = mObj(answer.counts) ?? {};
+  const rows = mArr(answer.rows, SCORED_SHOWN_MAX + 10);
+  const wanted = new Set<string>();
+  for (const item of rows) {
+    const roleId = mUuid(mObj(item)?.role_id);
+    if (roleId) wanted.add(roleId);
+  }
+  const roles = titlesById(r.roles, 'title', wanted);
+  const untrusted: Array<{ source: string; text: string }> = [];
+  const shown: Obj[] = [];
+  for (const item of rows) {
+    if (shown.length >= SCORED_SHOWN_MAX) break;
+    const row = mObj(item);
+    const ref = candRef(row?.id);
+    if (!row || !ref) continue;
+    const who = personName(row.name);
+    if (who.unusual && who.text) untrusted.push({ source: 'candidate_name', text: `${ref}: ${who.text}` });
+    const withheld = row.scores_withheld === true;
+    const roleId = mUuid(row.role_id);
+    shown.push({
+      ref,
+      name: who.name,
+      ...(who.unusual ? { name_unusual: true } : {}),
+      verdict: withheld ? null : verdictOf(row.recommendation),
+      score: withheld ? null : mNum(row.overall_score),
+      scored_at_ist: istStamp(row.scored_at),
+      ...(withheld ? { scores_withheld: true } : {}),
+      status: mCode(row.status),
+      agent: roleId ? roles.get(roleId) ?? null : null,
+    });
+  }
+  const filters = mObj(answer.filters) ?? {};
+  const rec = typeof filters.recommendation === 'string' ? filters.recommendation : null;
+  const verdictFilter = rec === 'advance' ? 'select' : rec === 'hold' ? 'borderline' : rec === 'reject' ? 'reject' : rec === 'none' ? 'no_verdict' : null;
+  const data = {
+    from: typeof answer.from === 'string' ? answer.from : null,
+    to: typeof answer.to === 'string' ? answer.to : null,
+    days_are: 'IST days, by when Christy scored (the latest screening of each candidate; a re-score counts once)',
+    counts: {
+      scored: mCount(counts.total),
+      select: mCount(counts.advance),
+      borderline: mCount(counts.hold),
+      reject: mCount(counts.reject),
+      no_verdict: mCount(counts.none),
+      withheld: mCount(counts.withheld),
+    },
+    verdict_filter: verdictFilter,
+    role_id: mUuid(filters.role_id),
+    job_id: mUuid(filters.job_id),
+    matched: mCount(answer.matched),
+    shown: shown.length,
+    more_not_shown: answer.truncated === true,
+    candidates: shown,
+  };
+  return {
+    data,
+    ...(untrusted.length > 0 ? { untrusted } : {}),
+    // Stored: the window, counts and filters, never a name (R68).
+    summary: { from: data.from, to: data.to, counts: data.counts, verdict_filter: verdictFilter, matched: data.matched, shown: shown.length },
   };
 }
 

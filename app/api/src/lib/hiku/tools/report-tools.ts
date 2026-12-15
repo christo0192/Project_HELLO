@@ -340,7 +340,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     }, ctx);
   }
 
-  const CLOCKS = 'COHORTS, not activity: every figure follows the candidates who entered HIKU (funnel) or came in (pipeline) between from and to, however much later they were called or scored, so these reports never answer "how many were scored today" (that needs the day of scoring, which they do not have). Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Pipeline verdict counts leave out candidates whose result is blocked from use; funnel verdict counts include them, so the two can differ. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
+  const CLOCKS = 'COHORTS, not activity: every figure follows the candidates who entered HIKU (funnel) or came in (pipeline) between from and to, however much later they were called or scored, so these reports never answer "how many were scored today": candidates.scored counts by the day of scoring. Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Pipeline verdict counts leave out candidates whose result is blocked from use; funnel verdict counts include them, so the two can differ. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
   const LIMITS = 'At most one report per reply (already_reported gives the first id) and 20 a day. The card shows every figure: your reply gives at most three short points that matter, in the card\'s own labels and values, never the whole table.';
 
   return [
