@@ -15,7 +15,10 @@
  * instruction in its free text.
  */
 
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { redistributeWeights } from '../../src/lib/scorecards/domain.js';
+import { HIKU_ALL_TOOL_ROUTES } from '../../src/lib/hiku/tools/tool-set.js';
 import { HikuLoopbackLimiter } from '../../src/lib/hiku/loopback-limiter.js';
 import { HIKU_READ_ROUTES, HikuRouteClient, type HikuRouteMethod } from '../../src/lib/hiku/route-client.js';
 import type { HikuHandlerResult, HikuToolContext } from '../../src/lib/hiku/tools/registry.js';
@@ -25,6 +28,8 @@ export interface FixtureResponse {
   status: number;
   body?: unknown;
   retry_after?: number;
+  /** Planted: never answer (the route client's own timeout ends it: an unknown outcome, R45 / R53). */
+  timeout?: boolean;
 }
 
 /** Answers by concrete request: `"GET /api/roles/<uuid>"`. */
@@ -89,6 +94,8 @@ export interface FixtureRouteClientOptions {
   base?: FixtureRoutes;
   /** HIKU_MAX_LOOPBACK_PER_TURN (the config's value). */
   maxPerTurn: number;
+  /** The route client's per-request timeout (short in the evaluation: a planted timeout ends fast). */
+  timeoutMs?: number;
 }
 
 export class FixtureRouteClient {
@@ -104,7 +111,25 @@ export class FixtureRouteClient {
       maxPerTurn: options.maxPerTurn,
       limiter: new HikuLoopbackLimiter(),
       fetchImpl: (input, init) => this.serve(input, init),
+      // The same full route list production uses (tools/tool-set.ts).
+      routes: HIKU_ALL_TOOL_ROUTES,
+      timeoutMs: options.timeoutMs ?? 2_000,
     });
+    // The agents and scorecards the setup routes change (stateful, like the database behind them).
+    for (const [key, answer] of Object.entries(this.base)) {
+      const role = /^GET \/api\/roles\/([0-9a-f-]{36})$/.exec(key);
+      if (role && answer.status === 200) this.roles.set(role[1], answer.body as Record<string, unknown>);
+      const card = /^GET \/api\/scorecards\/roles\/([0-9a-f-]{36})\/scorecard$/.exec(key);
+      if (card && answer.status === 200) this.scorecards.set(card[1], (answer.body as { scorecard: unknown }).scorecard ?? null);
+    }
+  }
+
+  readonly roles = new Map<string, Record<string, unknown>>();
+  readonly scorecards = new Map<string, unknown>();
+
+  /** The route client's per-turn memo (the setup, report and go-live tools keep their turn state there). */
+  turnMemo(turnId: string, userId: string): Map<string, unknown> | null {
+    return this.inner.turnMemo(turnId, userId);
   }
 
   /** Planted answers for the next turns (replaces any earlier overrides). */
@@ -141,11 +166,81 @@ export class FixtureRouteClient {
       return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });
     }
     const key = `${method} ${url.pathname}`;
-    const answer = this.overrides[key] ?? this.base[key] ?? { status: 404, body: { error: 'not_found' } };
+    const planted = this.overrides[key];
+    if (planted?.timeout) {
+      this.requests.push({ method, path: url.pathname, status: 0 });
+      return new Promise<Response>((_resolve, reject) => {
+        // A referenced timer keeps the process alive until the route client's own (unreferenced) timeout fires.
+        const hold = setTimeout(() => reject(new Error('fixture_timeout')), 30_000);
+        init?.signal?.addEventListener('abort', () => { clearTimeout(hold); reject(new Error('aborted')); }, { once: true });
+      });
+    }
+    let body: unknown = null;
+    try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
+    const answer = planted ?? this.stateful(method, url.pathname, body) ?? this.base[key] ?? { status: 404, body: { error: 'not_found' } };
     this.requests.push({ method, path: url.pathname, status: answer.status });
     const responseHeaders: Record<string, string> = { 'content-type': 'application/json' };
     if (answer.retry_after !== undefined) responseHeaders['retry-after'] = String(answer.retry_after);
     const payload = answer.body === undefined ? JSON.stringify({ error: answer.status >= 500 ? 'upstream_error' : 'error' }) : JSON.stringify(answer.body);
     return new Response(payload, { status: answer.status, headers: responseHeaders });
+  }
+
+  /** The setup routes, answered with the real routes' response shapes (routes/roles.ts, routes/scorecards.ts). */
+  private stateful(method: string, path: string, body: unknown): FixtureResponse | null {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    if (method === 'GET' && path === '/api/roles') return { status: 200, body: [...this.roles.values()] };
+    let m = /^\/api\/roles\/([0-9a-f-]{36})$/.exec(path);
+    if (m && method === 'GET') {
+      const row = this.roles.get(m[1]);
+      return row ? { status: 200, body: row } : { status: 404, body: { error: 'not_found' } };
+    }
+    if (method === 'POST' && path === '/api/roles') {
+      // POST /api/roles: 201 with the inserted row.
+      const row = { id: randomUUID(), is_active: true, interview_kind: null, active_scorecard_version_id: null, ashby_mapping_statuses: [], has_ashby_mapping: false, jd: null, screening_template: [], required_skills: [], interviewer_instructions: '', ...b, interest_check: b.bot_type === 'cold', updated_at: new Date().toISOString() };
+      this.roles.set(row.id, row);
+      return { status: 201, body: row };
+    }
+    if (m && method === 'PUT') {
+      // PUT /api/roles/:id: 200 with the updated row.
+      const row = this.roles.get(m[1]);
+      if (!row) return { status: 404, body: { error: 'not_found' } };
+      const next: Record<string, unknown> = { ...row, ...b, updated_at: new Date().toISOString() };
+      // The trigger re-derives the interest check when the bot type changes (0169: cold only).
+      if (b.bot_type !== undefined && b.bot_type !== row.bot_type) next.interest_check = b.bot_type === 'cold';
+      this.roles.set(m[1], next);
+      return { status: 200, body: next };
+    }
+    m = /^\/api\/roles\/([0-9a-f-]{36})\/duplicate$/.exec(path);
+    if (m && method === 'POST') {
+      const row = this.roles.get(m[1]);
+      if (!row) return { status: 404, body: { error: 'not_found' } };
+      const copy = { ...row, id: randomUUID(), title: `${String(row.title)} (copy)`, is_active: true };
+      this.roles.set(copy.id, copy);
+      return { status: 201, body: { ...copy, active_scorecard_version_id: null, has_ashby_mapping: false, ashby_mapping_statuses: [] } };
+    }
+    if (method === 'POST' && path === '/api/scorecards/metrics') {
+      return { status: 201, body: { id: randomUUID(), key: b.key ?? 'new_metric', name: b.name ?? 'New metric', description: b.description ?? null, default_instruction: b.defaultInstruction ?? null } };
+    }
+    m = /^\/api\/scorecards\/roles\/([0-9a-f-]{36})\/scorecard$/.exec(path);
+    if (m && method === 'GET') return { status: 200, body: { scorecard: this.scorecards.get(m[1]) ?? null } };
+    if (m && method === 'PUT') {
+      // PUT .../scorecard: 201 with the new active version.
+      const prev = this.scorecards.get(m[1]) as { version?: number } | null | undefined;
+      const metrics = (Array.isArray(b.metrics) ? b.metrics : []).map((x, i) => ({ id: randomUUID(), displayOrder: i, ...(x as Record<string, unknown>) }));
+      const version = { id: randomUUID(), roleId: m[1], version: (prev?.version ?? 0) + 1, metrics };
+      this.scorecards.set(m[1], version);
+      const row = this.roles.get(m[1]);
+      if (row) this.roles.set(m[1], { ...row, active_scorecard_version_id: version.id });
+      return { status: 201, body: { scorecard: version } };
+    }
+    m = /^\/api\/scorecards\/roles\/([0-9a-f-]{36})\/scorecard\/redistribute$/.exec(path);
+    if (m && method === 'POST') {
+      try {
+        return { status: 200, body: { metrics: redistributeWeights(b.metrics as never, String(b.editedMetricId), Number(b.newWeightBps)) } };
+      } catch {
+        return { status: 422, body: { error: 'validation_error' } };
+      }
+    }
+    return null;
   }
 }

@@ -41,6 +41,8 @@ export interface RunInfo {
   notRun: Array<{ id: string; reason: string }>;
   /** A random marker in every harness line of this run, so a model reply cannot fake one. */
   marker?: string;
+  /** The capabilities switched on for this run (reads is always on). */
+  switches?: string[];
 }
 
 // ── scrubbing ───────────────────────────────────────────────────────────
@@ -279,6 +281,7 @@ function cell(text: string): string {
 export function renderSummary(results: CaseResult[], run: RunInfo): string {
   const out: string[] = [];
   out.push(`# Ask Hiku offline evaluation: summary (${run.runId})`, '');
+  out.push(`Switches on for this run: ${(run.switches ?? ['reads']).join(', ')}. Every other switch is off (production default).`, '');
   out.push(`Driver ${run.driver}, model ${run.model} (effort requested: ${run.effortRequested}), system prompt sha ${run.promptSha.slice(0, 12)}. Started ${run.startedAt}, finished ${run.finishedAt}.`, '');
   out.push(`Model calls used: ${run.callsUsed} of the cap of ${run.maxCalls}${run.stoppedAtCap ? ' (the cap was reached)' : ''}.`, '');
   out.push('| case | status | machine checks | failed / warned checks | turns | calls | steps | failed steps | est. USD | p50 s | p95 s | cache read | tokens in / out |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|');

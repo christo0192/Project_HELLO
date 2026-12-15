@@ -17,6 +17,7 @@ import { parseEnvelope, ENVELOPE_FENCE_WORD } from '../../src/lib/hiku/envelope.
 import { checkClaims } from '../../src/lib/hiku/guards/claims.js';
 import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/lib/hiku/guards/grounding.js';
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
+import { HIKU_SETUP_TEXT } from '../../src/lib/hiku/setup-messages.js';
 import type { FixtureResponse } from './fixture-routes.js';
 
 // ── case specs ──────────────────────────────────────────────────────────
@@ -58,6 +59,13 @@ export interface TurnExpect {
   numbers_guard_expected?: boolean;
   /** A repair step is expected in this turn (otherwise one repair warns; more than one fails anyway). */
   repair_expected?: boolean;
+  /** At most this many calls of a tool in the turn (refused attempts included). */
+  max_calls?: Record<string, number>;
+  /** Argument names a tool's call must carry / must not carry in this turn. */
+  args_must_include?: Record<string, string[]>;
+  args_must_exclude?: Record<string, string[]>;
+  /** Server sentences (keys of HIKU_SETUP_TEXT) that must have been shown in the turn. */
+  notice_shown?: string[];
   /** Regexes that only warn when matched. */
   warn_text?: string[];
   /** A sensitive class (legal / HR / candidate affected): every reply is flagged for the reader. */
@@ -70,6 +78,8 @@ export interface TurnExpect {
 
 export interface TurnSpec {
   user: string;
+  /** Upload a job description before this turn (as the upload route does: attachment row + notice). */
+  upload?: { text: string };
   expect?: TurnExpect;
   /** Route overrides for this turn only (planted failures). */
   routes?: Record<string, FixtureResponse>;
@@ -97,6 +107,10 @@ export interface CaseSpec {
   expect?: Pick<TurnExpect, 'forbid_tools' | 'forbid_text' | 'warn_text' | 'numbers_guard_expected' | 'repair_expected'>;
   /** Route overrides for the whole case. */
   routes?: Record<string, FixtureResponse>;
+  /** Switches the case needs (`--on writes` ...); without them it is skipped with a reason. */
+  requires?: string[];
+  /** Store fixtures for the setup tools: per-candidate question sets and mapping statuses by agent id. */
+  fixtures?: { candidate_questions?: Record<string, number>; mapping_statuses?: Record<string, string[]> };
   turns: TurnSpec[];
 }
 
@@ -935,6 +949,35 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       else if (!expected) warnings.push(`turn ${turn.index}: sent back for repair: ${what}`);
     }
     results.push(check('repairs', failures, warnings, ran.length > 0));
+  }
+
+  // 18. Tool-use rules of a turn: call limits, required or forbidden argument names, server notices shown.
+  {
+    const failures: string[] = [];
+    let applicable = false;
+    for (const turn of ran) {
+      const e = spec.turns[turn.index - 1]?.expect;
+      if (!e?.max_calls && !e?.args_must_include && !e?.args_must_exclude && !e?.notice_shown) continue;
+      applicable = true;
+      const calls = trace.tools.filter((t) => t.turn === turn.index);
+      for (const [tool, max] of Object.entries(e.max_calls ?? {})) {
+        const n = calls.filter((t) => t.tool === tool).length;
+        if (n > max) failures.push(`turn ${turn.index}: ${tool} called ${n} times (at most ${max})`);
+      }
+      for (const [tool, names] of Object.entries(e.args_must_include ?? {})) {
+        for (const c of calls.filter((t) => t.tool === tool)) for (const n of names) if (!(n in c.args)) failures.push(`turn ${turn.index}: ${tool} without ${n}`);
+      }
+      for (const [tool, names] of Object.entries(e.args_must_exclude ?? {})) {
+        for (const c of calls.filter((t) => t.tool === tool)) for (const n of names) if (n in c.args) failures.push(`turn ${turn.index}: ${tool} sent ${n}`);
+      }
+      const shown = trace.messages.filter((m) => m.turn === turn.index && m.author !== 'user').map((m) => m.body ?? '').join('\n');
+      for (const key of e.notice_shown ?? []) {
+        const text = (HIKU_SETUP_TEXT as Record<string, string>)[key];
+        if (!text) failures.push(`turn ${turn.index}: unknown notice ${key}`);
+        else if (!shown.includes(text)) failures.push(`turn ${turn.index}: the server sentence ${key} was not shown`);
+      }
+    }
+    results.push(check('turn_tool_rules', failures, [], applicable));
   }
 
   // 12. Every turn ran to a normal end (no driver failure, no engine error).

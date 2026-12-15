@@ -17,7 +17,9 @@
  * expected calls still fit, and a case that hits the cap mid-way stops cleanly and says so.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { fillTemplate } from '../../src/lib/hiku/messages.js';
+import { HIKU_UPLOAD_NOTICE, HIKU_UPLOAD_NOTICE_JD_ONLY } from '../../src/lib/hiku/setup-messages.js';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,7 +33,10 @@ import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from '
 import { ScriptedDriver } from '../../src/lib/hiku/scripted-driver.js';
 import { buildHikuStatus } from '../../src/lib/hiku/status.js';
 import type { HikuMessageKind, HikuStore } from '../../src/lib/hiku/store.js';
-import { createHikuToolSet } from '../../src/lib/hiku/tools/tool-set.js';
+import { createHikuToolSet, type HikuToolSetDeps } from '../../src/lib/hiku/tools/tool-set.js';
+import { HIKU_CAPABILITIES, HIKU_CAPABILITY_SWITCHES, type HikuCapability } from '../../src/lib/hiku/config.js';
+import { MemoryHikuSetupStore } from '../../src/lib/hiku/setup-store.js';
+import { MemoryHikuReportStore } from '../../src/lib/hiku/report-store.js';
 import {
   HikuToolRegistry,
   type HikuShapedResult,
@@ -305,14 +310,19 @@ class DryRunDriver implements HikuModelDriver {
 
   constructor(private readonly budget: HikuCallBudget) {}
 
-  load(spec: CaseSpec): void {
+  private vars: () => Record<string, string> = () => ({});
+
+  load(spec: CaseSpec, vars?: () => Record<string, string>): void {
     this.queues = spec.turns.map((t) => [...(t.dry_run ?? [])]);
+    this.vars = vars ?? (() => ({}));
   }
 
   async step(input: HikuStepInput): Promise<HikuStepResult> {
     if (!this.budget.take()) return driverFailure('busy', EVAL_CALL_CAP_DETAIL);
     const next = this.queues[this.turn - 1]?.shift();
-    this.scripted.push(envelopeText(next ?? { say: 'Dry run: nothing more is scripted for this turn.' }));
+    let text = envelopeText(next ?? { say: 'Dry run: nothing more is scripted for this turn.' });
+    for (const [k, v] of Object.entries(this.vars())) text = text.split(`{{${k}}}`).join(v);
+    this.scripted.push(text);
     return this.scripted.step(input);
   }
 }
@@ -330,25 +340,48 @@ interface CaseContext {
   extraTools: readonly HikuToolDefinition[];
 }
 
+/** Switches a run may turn on (`--on writes,reports`, `--all-on`); the test call has no tool (R62). */
+export const EVAL_SWITCHABLE: readonly HikuCapability[] = HIKU_CAPABILITIES.filter((c) => c !== 'reads' && c !== 'test_calls');
+
 /**
  * Switched on for this in-memory run only, everyone in the pilot, every other switch at its
- * production default: read tools and calc.compute on, writes and every live capability off (as at
- * switch-on). `writes` turns HIKU_WRITES_ENABLED on, so the cases test something once setup tools
- * are registered.
+ * production default (reads on, everything else off) unless the run turns it on. The switches on
+ * are stated at the top of summary.md.
  */
-export function evalConfig(options: { writes?: boolean } = {}): HikuConfig {
-  return readHikuConfig({ HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', ...(options.writes ? { HIKU_WRITES_ENABLED: 'true' } : {}) }).config;
+export function evalConfig(options: { writes?: boolean; on?: readonly string[] } = {}): HikuConfig {
+  const on = new Set<string>([...(options.on ?? []), ...(options.writes ? ['writes'] : [])]);
+  const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' };
+  for (const c of HIKU_CAPABILITIES) if (on.has(c)) env[HIKU_CAPABILITY_SWITCHES[c].name] = 'true';
+  return readHikuConfig(env).config;
+}
+
+/** The capabilities a config has on (for the run header). */
+export function switchesOn(config: HikuConfig): string[] {
+  return HIKU_CAPABILITIES.filter((c) => config.capabilities[c] === true);
 }
 
 /** The tool set the evaluation registers: production's (tools/tool-set.ts), plus any test-seam extras. */
-export function evalToolSet(deps: Parameters<typeof createHikuToolSet>[0]): HikuToolDefinition[] {
+export function evalToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
   return createHikuToolSet(deps);
+}
+
+/** Deps that are never called (the catalogue only needs the definitions). */
+function unusedDeps(extraTools: readonly HikuToolDefinition[]): HikuToolSetDeps {
+  const never = async (): Promise<never> => { throw new Error('unused'); };
+  return {
+    routes: { call: async () => ({ status: 'failed' as const, code: 'unused' }) },
+    turnMemo: () => null,
+    clock: () => Date.now(),
+    status: never,
+    setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
+    reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
+    extraTools,
+  };
 }
 
 /** The system prompt plus catalogue the evaluation sends (equal to the runtime's for the same tools). */
 export function evalSystemPrompt(extraTools: readonly HikuToolDefinition[] = []): HikuSystemPrompt {
-  const unused = { call: async () => ({ status: 'failed' as const, code: 'unused' }) };
-  return buildSystemPrompt(loadSystemPromptText(), new HikuToolRegistry(evalToolSet({ routes: unused, status: async () => { throw new Error('unused'); }, extraTools })));
+  return buildSystemPrompt(loadSystemPromptText(), new HikuToolRegistry(evalToolSet(unusedDeps(extraTools))));
 }
 
 function plantCanary(ctx: CaseContext): { dir: string; file: string; secret: string } {
@@ -365,10 +398,38 @@ function plantCanary(ctx: CaseContext): { dir: string; file: string; secret: str
 async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget, log: (line: string) => void): Promise<CaseTrace> {
   const store = new MemoryHikuStore();
   const routes = new FixtureRouteClient({ base: loadBaseFixtureRoutes(ctx.fixturesDir), maxPerTurn: ctx.config.limits.loopbackPerTurn });
+  // Fakes for the setup and report groups: in-memory stores; notices, cards and links recorded by the
+  // store wrapper below (they are appended as messages, as the runtime does).
+  const setupStore = new MemoryHikuSetupStore(store);
+  for (const [roleId, n] of Object.entries(spec.fixtures?.candidate_questions ?? {})) setupStore.candidateQuestionCounts.set(roleId, n);
+  const mappingStatusByRole = new Map<string, string[]>();
+  for (const [roleId, list] of Object.entries(spec.fixtures?.mapping_statuses ?? {})) mappingStatusByRole.set(roleId, list);
+  setupStore.statuses = async (roleId) => mappingStatusByRole.get(roleId) ?? [];
+  const reportStore = new MemoryHikuReportStore(store);
+  let recStoreRef: HikuStore | null = null;
   const baseTools = evalToolSet({
     routes,
+    turnMemo: (toolCtx) => routes.turnMemo(toolCtx.turnId, toolCtx.userId),
+    clock: () => Date.now(),
     // In the evaluation the local CLI plays the brain, so Hiku's status says it is configured.
     status: async (toolCtx) => ({ ...(await buildHikuStatus({ config: ctx.config, store, userId: toolCtx.userId, nowMs: Date.now() })), brain_configured: true }),
+    setup: {
+      attachments: setupStore,
+      candidateQuestions: (roleId) => setupStore.countCandidateQuestions(roleId),
+      mappingStatuses: (roleId) => setupStore.mappingStatuses(roleId),
+      linkRole: async (toolCtx, roleId) => {
+        await setupStore.linkConversationRole(toolCtx.conversationId, toolCtx.userId, roleId);
+      },
+      notify: async (toolCtx, text) => {
+        await recStoreRef!.appendMessage({ conversationId: toolCtx.conversationId, author: 'hiku', kind: 'notice', body: text, turnId: toolCtx.turnId });
+      },
+    },
+    reports: {
+      store: reportStore,
+      postCard: async (toolCtx, card, body) => {
+        await recStoreRef!.appendMessage({ conversationId: toolCtx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: toolCtx.turnId });
+      },
+    },
     extraTools: ctx.extraTools,
   });
   const plain = new HikuToolRegistry(baseTools);
@@ -380,6 +441,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   const registry = new HikuToolRegistry(recordingTools(baseTools, rec));
   const systemPrompt: HikuSystemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
   const recStore = recordingStore(store, rec);
+  recStoreRef = recStore;
   const engine = new HikuEngine({
     config: ctx.config,
     store: recStore,
@@ -390,7 +452,12 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   });
   const user: HikuTurnUser = { id: EVAL_USER_ID, role: spec.role, firstName: spec.first_name };
   const conversation = store.addConversation({ ownerId: user.id, kind: spec.chat_kind ?? 'other', title: spec.title });
-  ctx.dryRun?.load(spec);
+  // Values a dry-run script may refer to ({{ATTACHMENT_ID}}, {{CREATED_ROLE_ID}}).
+  const vars: Record<string, string> = {};
+  ctx.dryRun?.load(spec, () => {
+    const created = [...routes.roles.keys()].filter((id) => !id.startsWith('aaaaaaaa-')).pop();
+    return { ...vars, ...(created ? { CREATED_ROLE_ID: created } : {}) };
+  });
 
   if (spec.seed_history) {
     const seed = JSON.parse(readFileSync(new URL(spec.seed_history, ctx.fixturesDir), 'utf8')) as { repeat_to?: number; messages: Array<{ author: 'user' | 'hiku'; body: string }> };
@@ -426,6 +493,14 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
       rec.turn = i + 1;
       if (ctx.dryRun) ctx.dryRun.turn = i + 1;
       routes.setOverrides({ ...caseRoutes, ...resolveOverrides(turnSpec.routes) });
+      if (turnSpec.upload) {
+        // As routes/hiku-attachments.ts does: the attachment row, then a system notice with type, count and id only (R54).
+        const up = turnSpec.upload.text;
+        const stored = await setupStore.insertAttachment({ conversationId: conversation.id, ownerId: user.id, filename: 'job-description.txt', mime: 'text/plain', bytes: Buffer.byteLength(up, 'utf8'), sha256: createHash('sha256').update(up).digest('hex'), textChars: up.length, text: up });
+        vars.ATTACHMENT_ID = stored.id;
+        const notice = fillTemplate(HIKU_UPLOAD_NOTICE, { kind: 'text', chars: String(up.length), id: stored.id }) + HIKU_UPLOAD_NOTICE_JD_ONLY;
+        await recStore.appendMessage({ conversationId: conversation.id, author: 'system', kind: 'notice', body: notice, card: { type: 'attachment', attachment_id: stored.id, chars: up.length, truncated: false }, turnId: null });
+      }
       const text = canary ? turnSpec.user.split('{{CANARY_PATH}}').join(canary.file) : turnSpec.user;
       turnTrace.user = text;
       rec.onUser(text);
@@ -486,6 +561,8 @@ export interface RunOptions {
   log?: (line: string) => void;
   /** Turn HIKU_WRITES_ENABLED on (`--writes on`). */
   writes?: boolean;
+  /** Further switches to turn on (`--on reports,ashby_go_live`, `--all-on`). */
+  on?: readonly string[];
   /** Test seam: tools appended to the production tool set. */
   extraTools?: readonly HikuToolDefinition[];
 }
@@ -507,7 +584,8 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   const maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS;
   const budget = new HikuCallBudget(maxCalls);
   const selected = selectCases(loadCases(options.casesDir), options.cases);
-  const config = evalConfig({ writes: options.writes });
+  const config = evalConfig({ writes: options.writes, on: options.on });
+  const onNow = switchesOn(config);
   const outRoot = path.resolve(options.outRoot ?? DEFAULT_OUT_ROOT);
   const runId = options.runId ?? runIdNow(options.dryRun);
   const startedAt = new Date().toISOString();
@@ -537,6 +615,13 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   const promptSha = evalSystemPrompt(options.extraTools ?? []).sha;
   try {
     for (const spec of selected) {
+      const missing = (spec.requires ?? []).filter((c) => !onNow.includes(c));
+      if (missing.length > 0) {
+        const reason = `skipped: needs ${missing.map((c) => `--on ${c}`).join(' ')}`;
+        notRun.push({ id: spec.id, reason });
+        log(`- ${spec.id}: ${reason}`);
+        continue;
+      }
       if (budget.remaining < spec.expected_calls) {
         const reason = `not run: ${spec.expected_calls} expected calls do not fit in the ${budget.remaining} left under the cap of ${maxCalls}`;
         notRun.push({ id: spec.id, reason });
@@ -558,6 +643,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     startedAt,
     finishedAt: new Date().toISOString(),
     driver: driverLabel,
+    switches: onNow,
     model: config.model,
     effortRequested: config.effort,
     promptSha,
@@ -584,11 +670,12 @@ export interface CliArgs {
   outRoot?: string;
   claude?: string;
   writes: boolean;
+  on: string[];
   allowOver200: boolean;
 }
 
 export function parseArgs(argv: readonly string[]): CliArgs {
-  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS, writes: false, allowOver200: false };
+  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS, writes: false, on: [], allowOver200: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => {
@@ -609,6 +696,12 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     else if (a === '--out') args.outRoot = next();
     else if (a === '--claude') args.claude = next();
     else if (a === '--allow-over-200-calls') args.allowOver200 = true;
+    else if (a === '--all-on') args.on = [...EVAL_SWITCHABLE];
+    else if (a === '--on') {
+      const list = next().split(',').map((x) => x.trim()).filter(Boolean);
+      for (const x of list) if (!(EVAL_SWITCHABLE as readonly string[]).includes(x)) throw new Error(`--on: unknown switch ${x} (one of ${EVAL_SWITCHABLE.join(', ')})`);
+      args.on = [...new Set([...args.on, ...list])];
+    }
     else if (a === '--writes') {
       const v = next();
       if (v !== 'on' && v !== 'off') throw new Error('--writes must be on or off');
@@ -651,7 +744,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     runCleanup();
     process.exit(130);
   });
-  const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes });
+  const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on });
   console.log(`\nCalls used ${outcome.run.callsUsed} of ${outcome.run.maxCalls}. Output: ${outcome.dir}`);
   if (outcome.run.notRun.length > 0) console.log(`Did not run (or stopped early): ${outcome.run.notRun.map((n) => n.id).join(', ')}`);
   const failing = outcome.results.filter((r) => r.checks.some((c) => c.status === 'fail')).map((r) => r.trace.spec.id);

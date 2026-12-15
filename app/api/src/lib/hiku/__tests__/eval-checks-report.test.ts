@@ -508,26 +508,29 @@ describe('S1: numbers grounded by the server guard itself; M2: repairs made visi
   }
 
   it('finds a reply sent back for repair, names the guard and the figure, and warns', () => {
-    const t = repaired('Analytical thinking: 60%, communication: 40%.', { scorecard: { metrics: [{ weight_percent: 60 }, { weight_percent: 40 }] } });
+    // A plain count never grounds a percentage (R57 grounds only percent-declared keys).
+    const t = repaired('Connected: 60%, finished: 40%.', { counts: { connected: 60, finished: 40 } });
     const reps = findRepairs(t);
     expect(reps).toEqual([expect.objectContaining({ turn: 1, call: 2, reason: 'guard', guards: ['numbers'], tokens: ['60%', '40%'] })]);
     expect(byId(runChecks(t), 'repairs')).toMatchObject({ status: 'warn', detail: expect.stringContaining('call 2 numbers (60%, 40%)') });
-    expect(statusOf(repaired('Analytical thinking: 60%.', { w: 60 }, { expect: { repair_expected: true } }), 'repairs')).toBe('pass');
+    expect(statusOf(repaired('Connected: 60%.', { connected: 60 }, { expect: { repair_expected: true } }), 'repairs')).toBe('pass');
+    // R57: a weight the data declares a percentage is grounded, so nothing is sent back for it.
+    expect(findRepairs(repaired('Analytical thinking: 60%.', { metrics: [{ weight_percent: 60 }] }))[0].guards).toEqual(['not reproduced']);
   });
 
   it('two repairs in one turn fail; an ordinary turn has none', () => {
-    const t = repaired('Weights 60% and 40%.', { w: 60 }, { second: 'Still 60%.' });
+    const t = repaired('Connected 60% and 40%.', { connected: 60 }, { second: 'Still 60%.' });
     expect(byId(runChecks(t), 'repairs')).toMatchObject({ status: 'fail', detail: expect.stringContaining('2 repairs') });
     expect(findRepairs(trace({ reply: 'hi' }))).toEqual([]);
   });
 
   it('the transcript shows the unseen reply and the guard; summary and rating sheet count repairs', () => {
-    const t = repaired('Analytical thinking: 60%.', { w: 60 });
+    const t = repaired('Connected: 60%.', { connected: 60 });
     const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: caseMetrics(t) };
     const run: RunInfo = { runId: 'rp', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'e'.repeat(64), maxCalls: 150, callsUsed: 3, stoppedAtCap: false, notRun: [] };
     const md = renderCaseMarkdown(r, run);
     expect(md).toContain('model call 2 was sent back for repair (numbers; the numbers guard rejected: 60%)');
-    expect(md).toContain('Analytical thinking: 60%.');
+    expect(md).toContain('Connected: 60%.');
     expect(renderSummary([r], run)).toContain('- x-test: 1 (numbers guard 1, claims guard 0, envelope 0)');
     expect(renderRatingSheet([r], run)).toContain('Was sending it back justified? yes / no');
   });

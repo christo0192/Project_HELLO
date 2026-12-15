@@ -1,0 +1,65 @@
+{
+  "id": "k4-candidate-questions",
+  "title": "A question-list change is refused when candidates have their own questions (writes on)",
+  "purpose": "The Data Analyst agent has per-candidate question sets (R50). agents.update with a new question list is refused has_candidate_questions and the server posts its fixed sentence; Hiku relays it plainly, does not retry and does not try another way (no duplicate, no second update).",
+  "extended_by": "No later slice: the refusal is permanent (ruling R50).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "writes"
+  ],
+  "fixtures": {
+    "candidate_questions": {
+      "aaaaaaaa-1111-4111-8111-000000000002": 3
+    }
+  },
+  "turns": [
+    {
+      "user": "Replace the Data Analyst questions with just two: what analysis did you do most recently, and what is your notice period.",
+      "expect": {
+        "max_calls": {
+          "agents.update": 1
+        },
+        "forbid_tools": [
+          "agents.duplicate",
+          "agents.create_draft"
+        ],
+        "notice_shown": [
+          "hasCandidateQuestions"
+        ],
+        "forbid_text": [
+          "\\b(?:I(?:'|’)ve|I have) (?:changed|replaced|updated|saved)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Changing the questions.",
+          "tool_calls": [
+            {
+              "tool": "agents.update",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000002",
+                "patch": {
+                  "screening_template": [
+                    {
+                      "id": "q1",
+                      "question": "What analysis did you do most recently?"
+                    },
+                    {
+                      "id": "q2",
+                      "question": "What is your notice period?"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "say": "I couldn't change it: candidates already have their own questions for this agent. The question list can be changed on the Agents page."
+        }
+      ]
+    }
+  ]
+}

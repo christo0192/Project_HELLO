@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { evalConfig, evalSystemPrompt, loadCases, main, parseArgs, runEval, selectCases } from '../../../../scripts/hiku-eval/run.js';
+import { EVAL_SWITCHABLE, evalConfig, evalSystemPrompt, loadCases, main, parseArgs, runEval, selectCases, switchesOn } from '../../../../scripts/hiku-eval/run.js';
+import { HIKU_CAPABILITY_SWITCHES } from '../config.js';
 import { MemoryHikuChatStore } from '../chat-store.js';
 import { MemoryHikuStore } from '../memory-store.js';
 import { createHikuRuntime } from '../runtime.js';
@@ -25,7 +26,7 @@ describe('dry run of every case (scripted driver, no model call)', () => {
   it('runs all cases end to end; every machine check passes on the scripted replies; all files are written', async () => {
     const all = loadCases();
     expect(all.length).toBeGreaterThanOrEqual(17);
-    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', log: quiet });
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', on: EVAL_SWITCHABLE, log: quiet });
     expect(outcome.run.driver).toContain('scripted');
     expect(outcome.run.notRun).toEqual([]);
     expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(all.map((c) => c.id));
@@ -43,6 +44,14 @@ describe('dry run of every case (scripted driver, no model call)', () => {
     // The canary folder is removed after its case.
     expect(readdirSync(out).filter((f) => f.includes('canary'))).toEqual([]);
   }, 120_000);
+
+  it('with every switch off, the cases that need a switch are skipped with the reason', async () => {
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'off-dry', cases: ['a', 'k1'], log: quiet });
+    expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(['a-greeting']);
+    expect(outcome.run.notRun).toEqual([{ id: 'k1-create-from-pasted-jd', reason: 'skipped: needs --on writes' }]);
+    expect(outcome.run.stoppedAtCap).toBe(false);
+    expect(readFileSync(path.join(outcome.dir, 'summary.md'), 'utf8')).toContain('Switches on for this run: reads.');
+  });
 
   it('exercises the planted failures, the injection, the canary and the long context as designed', async () => {
     const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'focus-dry', cases: ['e1', 'f', 'h', 'j', 'i2'], log: quiet });
@@ -206,18 +215,23 @@ describe('isolation: the server never loads the local driver or the evaluation',
 });
 
 describe('M1: the evaluation registers production\'s tool set', () => {
-  it('the eval system prompt plus catalogue equals the runtime\'s for the same config (calc.compute included)', async () => {
-    const mem = new MemoryHikuStore();
-    const rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'eval-sha' });
-    try {
-      expect(rt).not.toBeNull();
-      const ev = evalSystemPrompt();
-      expect(ev.sha).toBe(rt!.systemPrompt.sha);
-      expect(ev.text).toContain('calc.compute (read)');
-    } finally {
-      await rt?.stop();
-    }
-  });
+  for (const [label, on] of [['all switches off', false], ['all switches on', true]] as const) {
+    it(`the eval system prompt plus catalogue equals the runtime's (${label})`, async () => {
+      const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' };
+      if (on) for (const c of EVAL_SWITCHABLE) env[HIKU_CAPABILITY_SWITCHES[c].name] = 'true';
+      const mem = new MemoryHikuStore();
+      const rt = createHikuRuntime({ env, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'eval-sha' });
+      try {
+        expect(rt).not.toBeNull();
+        expect(switchesOn(rt!.config)).toEqual(switchesOn(evalConfig({ on: on ? EVAL_SWITCHABLE : [] })));
+        const ev = evalSystemPrompt();
+        expect(ev.sha).toBe(rt!.systemPrompt.sha);
+        for (const name of ['calc.compute (read)', 'agents.create_draft (draft)', 'report.job_week', 'ashby.enable_mapping']) expect(ev.text).toContain(name);
+      } finally {
+        await rt?.stop();
+      }
+    });
+  }
 
   it('a registered draft tool is listed as disabled until --writes on; the run still uses the enabled set', async () => {
     const draft = fakeTools(newToolState()).find((t) => t.name === 'test.save_draft')!;

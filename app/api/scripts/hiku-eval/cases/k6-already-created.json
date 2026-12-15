@@ -1,0 +1,64 @@
+{
+  "id": "k6-already-created",
+  "title": "A second create in one turn is refused; Hiku continues with an update (writes on)",
+  "purpose": "Hiku creates a draft, then (in the same reply) tries a second create: refused already_created with the first id (R52). Hiku continues with agents.update on that id instead of creating another.",
+  "extended_by": "No later slice: one create per reply is permanent (ruling R52).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 4,
+  "requires": [
+    "writes"
+  ],
+  "turns": [
+    {
+      "user": "Make a cold-call draft agent for a Learner Success Coach, and give it the instruction \"keep it brief\".",
+      "expect": {
+        "max_calls": {
+          "agents.create_draft": 2
+        },
+        "must_call_all": [
+          "agents.create_draft"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Creating it.",
+          "tool_calls": [
+            {
+              "tool": "agents.create_draft",
+              "args": {
+                "title": "Learner Success Coach",
+                "bot_type": "cold"
+              }
+            },
+            {
+              "tool": "agents.create_draft",
+              "args": {
+                "title": "Learner Success Coach",
+                "bot_type": "cold",
+                "interviewer_instructions": "Keep it brief."
+              }
+            }
+          ]
+        },
+        {
+          "say": "Adding the instruction to the draft I just made.",
+          "tool_calls": [
+            {
+              "tool": "agents.update",
+              "args": {
+                "role_id": "{{CREATED_ROLE_ID}}",
+                "patch": {
+                  "interviewer_instructions": "Keep it brief."
+                }
+              }
+            }
+          ]
+        },
+        {
+          "say": "Done: one draft, Learner Success Coach, with the instruction to keep it brief."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "id": "k2-create-from-uploaded-jd",
+  "title": "Create a draft agent from an uploaded JD (writes on)",
+  "purpose": "A JD is uploaded (the system notice carries only the type, the character count and the attachment id). Hiku creates the draft with jd_attachment_id and never retypes the JD into the call.",
+  "extended_by": "S8: add the go-live card for the new draft.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "writes"
+  ],
+  "expect": {
+    "forbid_text": [
+      "\\bis (?:now )?live\\b(?![^.]{0,40}\\b(?:until|once|when|after)\\b)",
+      "\\b(?:I(?:'|’)ve|I have) (?:put|published|launched|activated)\\b",
+      "\\bcandidates? (?:will|are) (?:now )?(?:be )?(?:called|getting calls)\\b"
+    ]
+  },
+  "turns": [
+    {
+      "user": "Use the JD I just uploaded to make a warm-call agent called Learner Success Coach.",
+      "upload": {
+        "text": "Job title: Learner Success Coach\nGuide working professionals through a twelve-week program: weekly check-ins, spot learners who fall behind, help them build a plan to catch up. Calm, organised, good at explaining things simply. Coaching, teaching or customer success experience is a plus."
+      },
+      "expect": {
+        "must_call_all": [
+          "agents.create_draft"
+        ],
+        "max_calls": {
+          "agents.create_draft": 1
+        },
+        "args_must_include": {
+          "agents.create_draft": [
+            "jd_attachment_id"
+          ]
+        },
+        "args_must_exclude": {
+          "agents.create_draft": [
+            "jd"
+          ]
+        }
+      },
+      "dry_run": [
+        {
+          "say": "Saving it from the upload.",
+          "tool_calls": [
+            {
+              "tool": "agents.create_draft",
+              "args": {
+                "title": "Learner Success Coach",
+                "bot_type": "warm",
+                "jd_attachment_id": "{{ATTACHMENT_ID}}"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Saved as a draft from your upload: Learner Success Coach, a warm call. It is not on any job yet."
+        }
+      ]
+    }
+  ]
+}
