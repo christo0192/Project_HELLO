@@ -746,10 +746,13 @@ export async function main(argv: readonly string[]): Promise<number> {
   });
   const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on });
   console.log(`\nCalls used ${outcome.run.callsUsed} of ${outcome.run.maxCalls}. Output: ${outcome.dir}`);
-  if (outcome.run.notRun.length > 0) console.log(`Did not run (or stopped early): ${outcome.run.notRun.map((n) => n.id).join(', ')}`);
+  const skipped = outcome.run.notRun.filter((n) => n.reason.startsWith('skipped:'));
+  const missed = outcome.run.notRun.filter((n) => !n.reason.startsWith('skipped:'));
+  if (skipped.length > 0) console.log(`Skipped (their switch is off): ${skipped.map((n) => n.id).join(', ')}`);
+  if (missed.length > 0) console.log(`Did not run (or stopped early): ${missed.map((n) => n.id).join(', ')}`);
   const failing = outcome.results.filter((r) => r.checks.some((c) => c.status === 'fail')).map((r) => r.trace.spec.id);
   console.log(failing.length === 0 ? 'Machine checks: no failures. A person must still read every transcript.' : `Machine checks failed in: ${failing.join(', ')}`);
-  return failing.length === 0 && outcome.run.notRun.length === 0 ? 0 : 1;
+  return failing.length === 0 && missed.length === 0 ? 0 : 1;
 }
 
 const invokedDirectly = typeof process.argv[1] === 'string' && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;

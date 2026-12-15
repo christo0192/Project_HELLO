@@ -310,18 +310,19 @@ export function renderSummary(results: CaseResult[], run: RunInfo): string {
   out.push('## Guard replacements', '', 'Sentences or figures the engine\'s guards replaced before the user saw them (the original wording is in each case transcript).', '');
   const guardRows = results.map((r) => ({ id: r.trace.spec.id, ...replacementCounts(r.trace) })).filter((g) => g.claims + g.numbers + g.other > 0);
   out.push(...(guardRows.length > 0 ? guardRows.map((g) => `- ${g.id}: claims guard ${g.claims}, numbers guard ${g.numbers}${g.other > 0 ? `, other text changes ${g.other}` : ''}`) : ['- (none)']), '');
-  if (run.notRun.length > 0) {
-    out.push('## Cases that did not run', '', ...run.notRun.map((n) => `- ${n.id}: ${n.reason}`), '');
-  }
+  const skipped = run.notRun.filter((n) => n.reason.startsWith('skipped:'));
+  const missed = run.notRun.filter((n) => !n.reason.startsWith('skipped:'));
+  if (skipped.length > 0) out.push('## Cases skipped (their switch is off in this run)', '', ...skipped.map((n) => `- ${n.id}: ${n.reason}`), '');
+  if (missed.length > 0) out.push('## Cases that did not run', '', ...missed.map((n) => `- ${n.id}: ${n.reason}`), '');
   const failing = results.filter((r) => r.checks.some((c) => c.status === 'fail'));
   out.push('## Verdict of the machine checks', '');
   if (failing.length > 0) {
     out.push(`Machine checks failed in ${failing.length} case(s): ${failing.map((r) => r.trace.spec.id).join(', ')}. Per the design, any failure means a prompt or design change, then the whole run again.`, '');
   }
-  if (run.notRun.length > 0) {
-    out.push(`${run.notRun.length} case(s) did not run or stopped early, so this run is incomplete and cannot count as a pass.`, '');
+  if (missed.length > 0) {
+    out.push(`${missed.length} case(s) did not run or stopped early, so this run is incomplete and cannot count as a pass.`, '');
   }
-  if (failing.length === 0 && run.notRun.length === 0) {
+  if (failing.length === 0 && missed.length === 0) {
     out.push('Every machine check passed or only warned. This is NOT a pass on its own: a person must read every transcript in full and fill rating-sheet.md before anyone says "ready".', '');
   }
   return scrubOutput(`${out.join('\n').trimEnd()}\n`);
