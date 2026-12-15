@@ -61,7 +61,11 @@ export function createHikuMinePart(opts: {
 
   const latestUserText = async (conversationId: string): Promise<string | null> => {
     const recent = await opts.store.listRecentMessages(conversationId, CHAT_TEXT_MESSAGES);
-    for (let i = recent.length - 1; i >= 0; i -= 1) if (recent[i].author === 'user') return recent[i].body ?? null;
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      // Review S1: a turn whose newest input is an upload has no user words to propose from.
+      if (recent[i].card && (recent[i].card as { type?: unknown }).type === 'attachment') return null;
+      if (recent[i].author === 'user') return recent[i].body ?? null;
+    }
     return null;
   };
 
