@@ -2,7 +2,8 @@
  * The Ask Hiku page (design 8.3) against a mocked API: every state renders, an idle chat asks nothing
  * after its reads, a send shows at once and a failed one is retried under the SAME client id, the poll
  * runs only while a turn is active and stops on turn_end, and the limit, switched-off and sign-in states
- * disable the composer with the design's sentences.
+ * disable the composer with the design's sentences. The reports slice: the morning digest switch in the
+ * chat's menu and the one digest request on opening; the go-live `already_done` answer.
  */
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -14,6 +15,8 @@ import { ApiError } from '../lib/api-client';
 import { createAppQueryClient } from '../lib/query/client';
 import { HIKU_COPY, HIKU_UPLOAD_TEXT } from '../lib/hiku/copy';
 import { resetUploadsForTests } from '../lib/hiku/uploads';
+import { resetDigestForTests } from '../lib/hiku/digest';
+import { GO_LIVE } from '../test/hikuServerFixtures';
 import type {
   HikuConversationDetailResponse,
   HikuConversationSummary,
@@ -37,6 +40,8 @@ const api = vi.hoisted(() => ({
   hikuUploadAttachment: vi.fn(),
   hikuDeclineAction: vi.fn(),
   hikuReportCsv: vi.fn(),
+  hikuDigest: vi.fn(),
+  hikuDigestOptIn: vi.fn(),
   getCandidate: vi.fn(),
 }));
 vi.mock('../api', () => ({ api }));
@@ -105,6 +110,8 @@ function renderPage(path: string) {
 
 beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
+  window.localStorage.clear();
+  resetDigestForTests();
   role.value = 'admin';
   api.hikuListConversations.mockResolvedValue({ conversations: [summary()] });
   api.hikuGetConversation.mockResolvedValue(detail());
@@ -287,6 +294,41 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
       });
     });
     expect(await within(card).findByText(HIKU_COPY.cardExecuted)).toBeInTheDocument();
+  });
+
+  it('200 already_done: "Already done." with the server sentence, no buttons; the turn\'s failed card does not undo it', async () => {
+    // The first read has the pending card; any later read is the server's: the card failed, a closing notice.
+    api.hikuGetConversation.mockResolvedValueOnce(withCard()).mockResolvedValue(
+      detail({
+        messages: [
+          message(1, { kind: 'card', body: null, card: pendingCard({ state: 'failed' }) }),
+          message(3, { kind: 'notice', author: 'system', body: GO_LIVE.alreadyLive, turn_id: 't-confirm' }),
+        ],
+        pending_action: null,
+        last_seq: 3,
+      }),
+    );
+    api.hikuConfirmAction.mockResolvedValue({
+      data: { action_id: 'a1', status: 'already_done', code: 'already_live', verification: null, new_action_id: null, confirmation_turn_id: 't-confirm', message: null },
+    });
+    api.hikuEvents.mockResolvedValueOnce({
+      events: [
+        // The server closes the turn with the guard's sentence as a notice (and stores the action as failed).
+        { type: 'message', message: message(3, { kind: 'notice', author: 'system', body: GO_LIVE.alreadyLive, turn_id: 't-confirm' }) },
+        { type: 'turn_end', turn_id: 't-confirm', state: 'done' },
+      ],
+    });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    const card = screen.getByRole('region', { name: 'Ready to go live' });
+    expect(await within(card).findByRole('status')).toHaveTextContent(`Already done. ${GO_LIVE.alreadyLive}`);
+    expect(within(card).queryByRole('button')).toBeNull();
+    await waitFor(() => expect(api.hikuEvents).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getAllByText(GO_LIVE.alreadyLive, { exact: false }).length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(api.hikuGetConversation.mock.calls.length).toBeGreaterThanOrEqual(1));
+    expect(within(card).getByRole('status')).toHaveTextContent('Already done.');
+    expect(within(card).queryByText(HIKU_COPY.cardFailed)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('500 hiku_error: the plain error line, and one read puts the card back in its server state', async () => {
@@ -791,5 +833,86 @@ describe('AskHikuPage: job description upload and setup details (setup slice)', 
     expect(within(nav).queryByText('7 saved')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Open in Agents' })).toBeNull();
     expect(screen.getByText('Christy', { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe('AskHikuPage: the morning digest (reports slice)', () => {
+  const openMenu = async () => userEvent.click(await screen.findByRole('button', { name: /^More actions for Senior Backend Engineer screening/ }));
+
+  it('the switch is in the chat menu, off by default; switching it on saves it and asks for today\'s digest once', async () => {
+    api.hikuDigestOptIn.mockResolvedValue({ conversation_id: CID, digest_opt_in: true });
+    api.hikuDigest.mockResolvedValue({ posted: true, message: { seq: 3 } });
+    renderPage(`/ask-hiku/${CID}`);
+    await openMenu();
+    const item = await screen.findByRole('menuitemcheckbox', { name: 'Morning digest' });
+    expect(item).toHaveAttribute('aria-checked', 'false');
+    expect(api.hikuDigest).not.toHaveBeenCalled();
+    await userEvent.click(item);
+    expect(api.hikuDigestOptIn).toHaveBeenCalledWith(CID, true);
+    await waitFor(() => expect(api.hikuDigest).toHaveBeenCalledTimes(1));
+    // A posted digest is a new message: the chat is read again to show it.
+    await waitFor(() => expect(api.hikuGetConversation).toHaveBeenCalledTimes(2));
+    await openMenu();
+    expect(await screen.findByRole('menuitemcheckbox', { name: 'Morning digest' })).toHaveAttribute('aria-checked', 'true');
+    expect(api.hikuDigest).toHaveBeenCalledTimes(1);
+  });
+
+  it('opening a chat whose switch is on asks once; posted:false is ignored; the same day it is not asked again', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ digest_opt_in: true }) }));
+    api.hikuDigest.mockResolvedValue({ posted: false, reason: 'not_due' });
+    const first = renderPage(`/ask-hiku/${CID}`);
+    await waitFor(() => expect(api.hikuDigest).toHaveBeenCalledTimes(1));
+    expect(api.hikuDigest).toHaveBeenCalledWith(CID);
+    await openMenu();
+    expect(await screen.findByRole('menuitemcheckbox', { name: 'Morning digest' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.hikuGetConversation).toHaveBeenCalledTimes(1);
+    first.unmount();
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText(/Two things before I draft/)).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.hikuDigest).toHaveBeenCalledTimes(1);
+  });
+
+  it('too early: posted:false is ignored and a later opening asks again', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ digest_opt_in: true }) }));
+    api.hikuDigest.mockResolvedValue({ posted: false, reason: 'too_early' });
+    const first = renderPage(`/ask-hiku/${CID}`);
+    await waitFor(() => expect(api.hikuDigest).toHaveBeenCalledTimes(1));
+    first.unmount();
+    renderPage(`/ask-hiku/${CID}`);
+    await waitFor(() => expect(api.hikuDigest).toHaveBeenCalledTimes(2));
+  });
+
+  it('a 404 (the digest is switched off on the server): the switch disappears, nothing is said', async () => {
+    api.hikuDigestOptIn.mockRejectedValue(new ApiError('not_found', 404, 'not_found'));
+    renderPage(`/ask-hiku/${CID}`);
+    await openMenu();
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'Morning digest' }));
+    await waitFor(() => expect(api.hikuDigestOptIn).toHaveBeenCalledTimes(1));
+    await openMenu();
+    expect(await screen.findByRole('menuitem', { name: 'Archive chat' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Morning digest' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.hikuDigest).not.toHaveBeenCalled();
+  });
+
+  it('a save that fails otherwise says so and leaves the switch as it was', async () => {
+    api.hikuDigestOptIn.mockRejectedValue(new ApiError('500 Internal Server Error', 500, 'hiku_error'));
+    renderPage(`/ask-hiku/${CID}`);
+    await openMenu();
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'Morning digest' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.digestSaveFailed);
+    await openMenu();
+    expect(await screen.findByRole('menuitemcheckbox', { name: 'Morning digest' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('an archived chat has no switch and asks for nothing', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ status: 'archived', digest_opt_in: true }) }));
+    renderPage(`/ask-hiku/${CID}`);
+    await openMenu();
+    expect(await screen.findByRole('menuitem', { name: 'Archive chat' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
+    expect(api.hikuDigest).not.toHaveBeenCalled();
   });
 });
