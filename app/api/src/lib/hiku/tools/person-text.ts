@@ -43,4 +43,3 @@ export function istStamp(value: unknown): string | null {
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 16).replace('T', ' ') : null;
 }
-
