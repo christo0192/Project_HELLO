@@ -84,7 +84,7 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     // M047 reads (R69): db.schema, db.query (HIKU_DB_QUERY_ENABLED) and ashby.read (HIKU_ASHBY_READ_ENABLED), off by default.
     ...createReadAccessTools({ routes, turnMemo }),
     // R71: ashby.add_note and ashby.move_stage (HIKU_ASHBY_WRITE_ENABLED, off) and changes.list (reads).
-    ...createAshbyWriteTools({ routes }),
+    ...createAshbyWriteTools({ routes, postCard: deps.reports.postCard }),
     ...(deps.extraTools ?? []),
   ];
 }

@@ -22,12 +22,18 @@ export const HIKU_ASHBY_WRITE_ROUTES = Object.freeze({
   move: { method: 'POST', template: '/api/hiku/writes/move', params: {} },
   moveCheck: { method: 'POST', template: '/api/hiku/writes/move/check', params: {} },
   changes: { method: 'GET', template: '/api/hiku/changes', params: {} },
+  emailDraft: { method: 'POST', template: '/api/hiku/email-draft', params: {} },
 } as const satisfies Record<string, HikuRouteSpec>);
 export const HIKU_ASHBY_WRITE_ROUTE_LIST: readonly HikuRouteSpec[] = Object.freeze(Object.values(HIKU_ASHBY_WRITE_ROUTES));
 
 export interface HikuAshbyWriteToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
+  /** Posts a server-built card into the chat (the e-mail draft card); absent: the draft tool is not offered. */
+  postCard?: (ctx: HikuToolContext, card: Record<string, unknown>, body: string) => Promise<void>;
 }
+
+/** The e-mail draft card's fixed last line (ruling 8). */
+export const HIKU_EMAIL_DRAFT_LAST_LINE = "Hiku can't send this. Copy it, then send it from Ashby.";
 
 /** The fixed sentences of these cards (server text; never model text). */
 export const HIKU_ASHBY_WRITE_TEXT = Object.freeze({
@@ -59,6 +65,13 @@ const moveInput = z.object({
   stage_id: z.string().uuid(),
 }).strict();
 type MoveArgs = z.infer<typeof moveInput>;
+
+const emailInput = z.object({
+  candidate_id: z.string().uuid(),
+  subject: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(4_000),
+}).strict();
+type EmailArgs = z.infer<typeof emailInput>;
 
 const changesInput = z.object({
   action: z.string().regex(/^[a-z][a-z0-9_.]{0,80}$/).optional(),
@@ -132,7 +145,40 @@ export function createAshbyWriteTools(deps: HikuAshbyWriteToolDeps): HikuToolDef
     },
   };
 
+  const emailTool: HikuToolDefinition[] = deps.postCard ? [{
+    name: 'ashby.email_draft',
+    class: 'read',
+    roles: ['admin'],
+    capability: 'ashby_read',
+    description:
+      "Admins only. Shows the user an e-mail draft to ONE candidate as a card with Copy and Open in Ashby. Nothing is sent: Hiku cannot send e-mail; the user copies it and sends it from Ashby. candidate_id is the Ashby candidate id; subject and body are the draft, written for the user to edit.",
+    input: emailInput,
+    label: 'Drafting an e-mail',
+    storedArgsOf: (args: unknown) => {
+      const a = rec(args);
+      return { candidate_id: a.candidate_id, subject: { chars: String(a.subject ?? '').length }, body: { chars: String(a.body ?? '').length } };
+    },
+    handler: async (args: EmailArgs, ctx) => {
+      const answer = await call(R.emailDraft, { candidate_id: args.candidate_id }, ctx);
+      if (answer.status !== 'ok') return answer;
+      const r = rec(answer.raw);
+      if (r.ok !== true) return { status: 'failed', code: typeof r.code === 'string' && CODE_RE.test(r.code) ? r.code : 'ashby_unavailable' };
+      const card = {
+        type: 'email_draft',
+        candidate_name: typeof r.name === 'string' ? r.name : 'the candidate',
+        subject: args.subject,
+        body: args.body,
+        profile_url: typeof r.profileUrl === 'string' ? r.profileUrl : null,
+        last_line: HIKU_EMAIL_DRAFT_LAST_LINE,
+      };
+      await deps.postCard!(ctx, card, `E-mail draft: ${args.subject}`);
+      return { status: 'ok', raw: { card_posted: true } };
+    },
+    shaper: () => ({ data: { card_posted: true, sent: false } }),
+  }] : [];
+
   return [
+    ...emailTool,
     {
       name: 'ashby.add_note',
       class: 'live',

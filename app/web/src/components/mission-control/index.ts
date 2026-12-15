@@ -23,6 +23,7 @@ export { FunnelSection } from './FunnelSection';
 export { R1Section } from './R1Section';
 export { StagesSection } from './StagesSection';
 export { AuditSection } from './AuditSection';
+export { HikuChangesSection } from './HikuChangesSection';
 export { MaintenanceSection } from './MaintenanceSection';
 export { OperatorHaltControl } from './OperatorHaltControl';
 export {
