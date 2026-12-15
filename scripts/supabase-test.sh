@@ -1172,6 +1172,21 @@ fi
 log '0204: PASS — thin-call scorecard backfill assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0205: the TA feedback store for bot calibration — posture, coverage
+# (a succeeded Christy scorecard and 0198's fences), the canary cap as a
+# total, the lease, gone marking after a complete read only, change
+# detection, notes per HIKU candidate, private notes, erasure and purge,
+# in one rolled-back transaction.
+# =====================================================================
+log '0205: TA feedback store assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-ashby-ta-feedback.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0205 TA feedback store assertions FAILED.'
+  exit 1
+fi
+log '0205: PASS — TA feedback store assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
