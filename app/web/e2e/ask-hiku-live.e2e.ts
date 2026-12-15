@@ -407,6 +407,30 @@ test.describe('Ask Hiku working row against the real routes', () => {
     await live.finish();
   });
 
+  test('a Stop the server did not take: the row works again and says so; the second Stop stops it', async ({ live }) => {
+    const { page } = live;
+    live.allowConsole(/status of 500/);
+    await live.script({ hang: true });
+    await firstMessage(live, 'Never mind');
+    let failOnce = true;
+    await page.route(`${MOCK_API_ORIGIN}/api/hiku/turns/*/cancel`, async (route) => {
+      if (route.request().method() === 'POST' && failOnce) {
+        failOnce = false;
+        return route.fulfill({ status: 500, headers: CORS_HEADERS(route), contentType: 'application/json', body: JSON.stringify({ error: { code: 'hiku_error' } }) });
+      }
+      return route.fallback();
+    });
+    const stop = page.getByRole('button', { name: 'Stop' });
+    await expect(stop).toBeVisible({ timeout: 10_000 });
+    await stop.click();
+    await expect(page.locator('[data-hiku-stop-failed]')).toHaveText('The stop did not go through. Try again.');
+    await expect(row(page)).toHaveAttribute('data-mode', 'words');
+    await stop.click();
+    await expect(row(page)).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.locator('[data-hiku-stop-failed]')).toHaveCount(0);
+    await live.finish();
+  });
+
   test('busy: a third chat while one works and one waits is refused; the row ends there at once', async ({ live }) => {
     const { page } = live;
     live.allowConsole(/status of 409/);

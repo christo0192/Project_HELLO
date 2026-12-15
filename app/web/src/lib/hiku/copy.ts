@@ -170,6 +170,8 @@ export const HIKU_COPY = Object.freeze({
   workingPlain: 'Working on it',
   /** NEW: plain words after Confirm or Not yet on a card. */
   workingConfirm: 'Checking that it went through',
+  /** NEW: a Stop the server did not take (not a 409: the turn runs on; Stop can be pressed again). */
+  stopFailed: 'The stop did not go through. Try again.',
   /** NEW: after Stop, until the turn ends. */
   workingStopping: 'Stopping…',
   /** NEW: a wait longer than about 12 seconds. */
