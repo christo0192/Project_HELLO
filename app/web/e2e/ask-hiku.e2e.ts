@@ -7,17 +7,21 @@
  *   - On (`enableHiku`): both catalogued routes, every card, the running-turn status lines, the limit,
  *     halted and sign-in states, an error reply, an empty list, the phone slide-overs, archiving a chat,
  *     and one flow: send, draft card, confirmation card, confirm, the confirmation turn's message.
+ *   - The reports slice, against server-shaped data (src/test/hikuServerFixtures.ts): the report card's
+ *     table, its CSV download and its print view (and a print view's 404); the digest card; the morning
+ *     digest switch; the go-live card for a resumed job; an `already_done` confirm.
  *
- * `HIKU_SHOTS_DIR=<dir>` also writes one screenshot per state and project (viewport only).
+ * `HIKU_SHOTS_DIR=<dir>` also writes one screenshot per state and project (viewport only; a card's own
+ * shot is the whole card).
  */
 import path from 'node:path';
-import { test as base, type Page, type TestInfo } from '@playwright/test';
+import { test as base, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { auditA11y } from './fixtures/axe';
 import { openRoute } from './fixtures/flows';
 import { expect, installHarness, reportHarness, test, type AppHarness } from './fixtures/harness';
 import { horizontalOverflow } from './fixtures/layout';
 import { ROUTES } from './fixtures/routes';
-import { HIKU_CONVERSATION_ID, HIKU_SECOND_ID, enableHiku } from './fixtures/hiku';
+import { GO_LIVE, HIKU_CONFIRM_CARD, HIKU_CONVERSATION_ID, HIKU_REPORT_CARD, HIKU_REPORT_ID, HIKU_SECOND_ID, enableHiku } from './fixtures/hiku';
 import type { HikuMessage, HikuPendingCard } from '../src/lib/hiku/types';
 import { FROZEN_NOW_MS } from './fixtures/env';
 
@@ -27,6 +31,14 @@ async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void>
   if (!SHOTS) return;
   await page.screenshot({ path: path.join(SHOTS, `${name}-${testInfo.project.name}.png`), animations: 'disabled', caret: 'hide' });
 }
+
+/** The whole of one card, however tall. */
+async function cardShot(locator: Locator, testInfo: TestInfo, name: string): Promise<void> {
+  if (!SHOTS) return;
+  await locator.screenshot({ path: path.join(SHOTS, `${name}-${testInfo.project.name}.png`), animations: 'disabled', caret: 'hide' });
+}
+
+const GO_LIVE_TITLE = GO_LIVE.enableTitle;
 
 const route = (name: string) => {
   const found = ROUTES.find((r) => r.name === name);
@@ -204,7 +216,7 @@ test.describe('Ask Hiku states (axe strict)', () => {
     );
     await openChat(app);
     // The settle brings the card again as a new message: follow the first one.
-    const card = page.getByRole('region', { name: 'Ready to go live' }).first();
+    const card = page.getByRole('region', { name: GO_LIVE_TITLE }).first();
     await card.getByRole('button', { name: 'Go live' }).click();
     await expect(card.getByRole('status')).toHaveText(sentence);
     await expect(card.getByRole('button')).toHaveCount(0);
@@ -215,7 +227,7 @@ test.describe('Ask Hiku states (axe strict)', () => {
     await expect(card.getByRole('status')).toHaveText('Done.', { timeout: 15_000 });
     await expect(card).toHaveAttribute('data-hiku-card-state', 'executed');
     await expect(page.locator(`#${'hiku-card-'}${app.db.hiku.decided[0]?.actionId ?? ''}`)).toHaveCount(1);
-    expect(app.db.hiku.decided).toEqual([{ actionId: expect.any(String), decision: 'confirm', body: { preview_hash: 'sha256:preview-go-live' } }]);
+    expect(app.db.hiku.decided).toEqual([{ actionId: expect.any(String), decision: 'confirm', body: { preview_hash: HIKU_CONFIRM_CARD.preview_hash } }]);
     app.expectHealthy();
   });
 
@@ -230,9 +242,10 @@ test.describe('Ask Hiku states (axe strict)', () => {
 
   test('the chat holds every card, the nav item is current, an open card means no status line, and an idle chat does not poll', async ({ app, page }, testInfo) => {
     await openChat(app);
-    for (const region of ['Asha · backend screens', 'Test call · 6 min 12 s', 'Weekly summary', 'Yesterday, 15 Sep', 'Ready to go live']) {
+    for (const region of ['Asha · backend screens', 'Test call · 6 min 12 s', HIKU_REPORT_CARD.title, GO_LIVE_TITLE]) {
       await expect(page.getByRole('region', { name: region })).toBeVisible();
     }
+    await expect(page.locator('[data-hiku-card="digest"]')).toBeVisible();
     await expect(page.getByText('Expires in 9:12')).toBeVisible();
     await expect(page.getByRole('checkbox')).toHaveCount(0);
     await expect(page.getByText('Sending a message puts this card aside')).toBeVisible();
@@ -399,6 +412,167 @@ test.describe('Ask Hiku states (axe strict)', () => {
     expect(app.db.hiku.decided).toEqual([{ actionId: 'act-flow', decision: 'confirm', body: { preview_hash: 'sha256:flow' } }]);
     await strictAxe(app, testInfo, 'ask-hiku-confirmed');
     await shot(page, testInfo, 'ask-hiku-confirmed');
+    app.expectHealthy();
+  });
+
+  test('report card: the table, Download CSV under the server file name, then the print view', async ({ app, page }, testInfo) => {
+    await openChat(app);
+    const card = page.getByRole('region', { name: HIKU_REPORT_CARD.title });
+    await card.scrollIntoViewIfNeeded();
+    await expect(card.getByText(HIKU_REPORT_CARD.scope)).toBeVisible();
+    await expect(card.getByText('These figures use IST days.')).toBeVisible();
+    await expect(card.getByText('Data as of 2026-12-14 09:30 (IST)')).toBeVisible();
+    await expect(card.getByText('Data as of: not available')).toBeVisible();
+    const funnel = card.getByRole('table', { name: 'Screening funnel' });
+    await expect(funnel.getByRole('rowheader', { name: 'Reached, of dialled' })).toBeVisible();
+    await expect(funnel.getByRole('cell', { name: '61.0% (73 of 120)' })).toBeVisible();
+    await expect(card.getByRole('table', { name: 'Pipeline and verdicts' }).getByRole('cell', { name: '1,240' })).toHaveCSS('text-align', 'right');
+    await strictAxe(app, testInfo, 'ask-hiku-report-card');
+    await cardShot(card, testInfo, 'ask-hiku-report-card');
+
+    const download = page.waitForEvent('download');
+    await card.getByRole('button', { name: 'Download CSV' }).click();
+    expect((await download).suggestedFilename()).toBe(`hiku-report-${HIKU_REPORT_ID}.csv`);
+    await expect(card.getByRole('alert')).toHaveCount(0);
+
+    await card.getByRole('link', { name: 'Print view' }).click();
+    await expect(page).toHaveURL(new RegExp(`/ask-hiku/reports/${HIKU_REPORT_ID}/print$`));
+    await expect(page.getByRole('heading', { level: 1, name: HIKU_REPORT_CARD.title })).toBeVisible();
+    await expect(page.getByText('Prepared by HIKU on 2026-12-14 09:35 (IST) from HIKU data you may see.')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Screening funnel' })).toBeVisible();
+    await expect(page.getByText('Figures are counts from HIKU. Rates show the two counts they come from.')).toBeVisible();
+    // No app shell: no main navigation, no Ask Hiku header.
+    await expect(page.getByRole('navigation', { name: 'Main navigation' })).toHaveCount(0);
+    await app.settle();
+    await strictAxe(app, testInfo, 'ask-hiku-report-print');
+    await shot(page, testInfo, 'ask-hiku-report-print');
+    await page.evaluate(() => {
+      (window as unknown as { printed: number }).printed = 0;
+      window.print = () => {
+        (window as unknown as { printed: number }).printed += 1;
+      };
+    });
+    await page.getByRole('button', { name: 'Print' }).click();
+    expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
+    // The printout: the actions are hidden, the blocks stay with their headings.
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.getByRole('navigation', { name: 'Report actions' })).toBeHidden();
+    await expect(page.locator('[data-hiku-report-block]').first()).toHaveCSS('break-inside', 'avoid');
+    await shot(page, testInfo, 'ask-hiku-report-print-media');
+    await page.emulateMedia({ media: 'screen' });
+    expect(app.db.hiku.exports).toEqual([
+      { reportId: HIKU_REPORT_ID, format: 'csv' },
+      { reportId: HIKU_REPORT_ID, format: 'print' },
+    ]);
+    await page.getByRole('link', { name: 'Back to Ask Hiku' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeVisible();
+    app.expectHealthy();
+  });
+
+  test('report print view: a report that is not there is said in plain words', async ({ app, page }, testInfo) => {
+    await app.goto('/ask-hiku/reports/00000000-0000-4000-8000-000000000000/print');
+    await expect(page.getByRole('alert')).toHaveText('This report is not available to you right now.');
+    await expect(page.getByRole('button', { name: 'Print' })).toHaveCount(0);
+    await strictAxe(app, testInfo, 'ask-hiku-report-print-missing');
+    await shot(page, testInfo, 'ask-hiku-report-print-missing');
+    // The browser logs the 404 itself.
+    app.consoleErrors.splice(0, app.consoleErrors.length, ...app.consoleErrors.filter((e) => !/status of 404/.test(e)));
+    app.expectHealthy();
+  });
+
+  test('digest card: the server body, one line per item with an icon and its count', async ({ app, page }, testInfo) => {
+    await openChat(app);
+    const digest = page.locator('[data-hiku-card="digest"]');
+    await digest.scrollIntoViewIfNeeded();
+    await expect(digest.getByText('Today so far:')).toBeVisible();
+    await expect(digest.getByRole('listitem')).toHaveText([
+      "Christy's calling is halted.",
+      '2 Ashby Live Jobs operations have failed.',
+      '3 Christy callbacks are overdue.',
+      '1 of my confirmed actions still have an unclear outcome.',
+    ]);
+    await expect(digest.locator('li svg[aria-hidden="true"]')).toHaveCount(4);
+    await expect(digest.getByText('Ask me for details.')).toBeVisible();
+    await strictAxe(app, testInfo, 'ask-hiku-digest-card');
+    await cardShot(digest, testInfo, 'ask-hiku-digest-card');
+    app.expectHealthy();
+  });
+
+  test('morning digest: the switch in the chat menu, off by default; on, it asks once and the digest arrives', async ({ app, page }, testInfo) => {
+    app.db.hiku.digestPosts = true;
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    expect(app.db.hiku.digestAsked).toEqual([]);
+    await page.getByRole('button', { name: /^More actions for Why did connect rate drop\?/ }).click();
+    const item = page.getByRole('menuitemcheckbox', { name: 'Morning digest' });
+    await expect(item).toHaveAttribute('aria-checked', 'false');
+    await strictAxe(app, testInfo, 'ask-hiku-digest-menu');
+    await shot(page, testInfo, 'ask-hiku-digest-menu');
+    await item.click();
+    await expect(page.locator('[data-hiku-card="digest"]')).toBeVisible();
+    expect(app.db.hiku.digestOptIn).toEqual({ [HIKU_SECOND_ID]: true });
+    expect(app.db.hiku.digestAsked).toEqual([HIKU_SECOND_ID]);
+    await page.getByRole('button', { name: /^More actions for Why did connect rate drop\?/ }).click();
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Morning digest' })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    // Opened again the same day: today's digest was posted, so it is not asked for again.
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1, name: 'Why did connect rate drop?' })).toBeVisible();
+    await app.settle();
+    expect(app.db.hiku.digestAsked).toEqual([HIKU_SECOND_ID]);
+    app.expectHealthy();
+  });
+
+  test('morning digest switched off on the server: the switch goes after its 404 and nothing is said', async ({ app, page }) => {
+    app.db.hiku.digestEnabled = false;
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    const menu = page.getByRole('button', { name: /^More actions for Why did connect rate drop\?/ });
+    await menu.click();
+    await page.getByRole('menuitemcheckbox', { name: 'Morning digest' }).click();
+    await menu.click();
+    await expect(page.getByRole('menuitem', { name: 'Archive chat' })).toBeVisible();
+    await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    app.consoleErrors.splice(0, app.consoleErrors.length, ...app.consoleErrors.filter((e) => !/status of 404/.test(e)));
+    app.expectHealthy();
+  });
+
+  test('the go-live card for a resumed job: 13 facts, the long lines first, no sideways scroll', async ({ app, page }, testInfo) => {
+    await openChat(app);
+    const card = page.getByRole('region', { name: GO_LIVE_TITLE });
+    await card.scrollIntoViewIfNeeded();
+    await expect(card.locator('dt')).toHaveCount(13);
+    const who = card.getByText(GO_LIVE.enableWho);
+    await expect(who).toBeVisible();
+    // Body size: the same as Hiku's own prose on this page (the desktop draws the app smaller).
+    const prose = await page.getByText('Two things before I draft:').evaluate((el) => getComputedStyle(el).fontSize);
+    await expect(who).toHaveCSS('font-size', prose);
+    await expect(card.getByText(GO_LIVE.windowOpen)).toBeVisible();
+    await expect(card.getByText('Open now (09:00 to 21:00 IST)')).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Go live' })).toBeVisible();
+    await strictAxe(app, testInfo, 'ask-hiku-go-live-resumed');
+    await cardShot(card, testInfo, 'ask-hiku-go-live-resumed');
+    app.expectHealthy();
+  });
+
+  test('already done: another admin put the job live first; a neutral "Already done." with the server sentence', async ({ app, page }, testInfo) => {
+    app.db.hiku.confirmStatus = 'already_done';
+    app.db.hiku.afterDecision.push({
+      events: [
+        { type: 'message', message: { id: 'ad1', seq: 15, author: 'system', kind: 'notice', body: GO_LIVE.alreadyLive, card: null, turn_id: 'turn-confirmation', created_at: at } },
+        { type: 'turn_end', turn_id: 'turn-confirmation', state: 'done' },
+      ],
+    });
+    await openChat(app);
+    const card = page.getByRole('region', { name: GO_LIVE_TITLE });
+    await card.getByRole('button', { name: 'Go live' }).click();
+    await expect(card.getByRole('status')).toHaveText(`Already done. ${GO_LIVE.alreadyLive}`);
+    await expect(card).toHaveAttribute('data-hiku-card-state', 'already_done');
+    await expect(card.getByRole('button')).toHaveCount(0);
+    // The turn's closing notice arrives; the card keeps "Already done." (the server stored it as failed).
+    await expect(page.getByRole('article', { name: 'Hiku said' }).filter({ hasText: GO_LIVE.alreadyLive }).last()).toBeVisible();
+    await expect(card.getByRole('status')).toHaveText(`Already done. ${GO_LIVE.alreadyLive}`);
+    await strictAxe(app, testInfo, 'ask-hiku-already-done');
+    await cardShot(card, testInfo, 'ask-hiku-already-done');
     app.expectHealthy();
   });
 });
