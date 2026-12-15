@@ -45,7 +45,12 @@
 
 import { HIKU_GUARD_TEXT } from '../messages.js';
 
-export const HIKU_CLAIM_KINDS = ['live', 'pause', 'resume', 'call'] as const;
+/**
+ * `live` (a job or agent put live), `pause`, `resume`, `call`, and (S8 review S1, R59) `map` (a job mapped,
+ * which leaves it PAUSED), `lexy` (Lexy put on a job) and `christy` (Christy put on a job): a verified
+ * create (paused) unlocks only `map`, a verified Lexy mapping never unlocks Christy or calling claims.
+ */
+export const HIKU_CLAIM_KINDS = ['live', 'pause', 'resume', 'call', 'map', 'lexy', 'christy'] as const;
 export type HikuClaimKind = (typeof HIKU_CLAIM_KINDS)[number];
 
 const LIVE_OBJECT =
@@ -54,7 +59,15 @@ const LIVE_OBJECT =
 const FIRST_PERSON =
   "\\b(?:(?:i|we)(?:'ve| have)?|hiku(?:'s| has| just)?)(?:\\s+(?:just|now|already|also|went ahead and|have gone ahead and|gone ahead and))?\\s+";
 
-const ALWAYS: ReadonlyArray<{ id: string; re: RegExp }> = [
+/** A claim pattern; `kind` fixes the kind (else it comes from the words), `noHedge` skips the hedge test. */
+interface ClaimPattern {
+  id: string;
+  re: RegExp;
+  kind?: HikuClaimKind;
+  noHedge?: boolean;
+}
+
+const ALWAYS: ReadonlyArray<ClaimPattern> = [
   { id: 'first_person_live_verb', re: new RegExp(`${FIRST_PERSON}(?:paused|resumed|unpaused|halted)\\b`, 'i') },
   {
     id: 'first_person_object',
@@ -69,7 +82,7 @@ const ALWAYS: ReadonlyArray<{ id: string; re: RegExp }> = [
 ];
 
 /** Third-person and subjectless forms (the second level). */
-const STATEFUL: ReadonlyArray<{ id: string; re: RegExp }> = [
+const STATEFUL: ReadonlyArray<ClaimPattern> = [
   { id: 'it_live', re: /\b(?:it|this|that|everything|the (?:job|mapping|agent))\s*(?:'s|is|has)\s+(?:now\s+)?(?:live|going live|gone live|up|switched on|enabled)\b/i },
   { id: 'live_now', re: /\b(?:is|are)\s+now\s+live\b|\blive now\b/i },
   { id: 'went_live', re: /\b(?:went|gone|has gone|have gone)\s+live\b/i },
@@ -88,6 +101,16 @@ const STATEFUL: ReadonlyArray<{ id: string; re: RegExp }> = [
     re: /\b(?:has|have) (?:now |just )?been (?:paused|resumed|unpaused|enabled|disabled|halted|switched on|switched off|turned on|turned off|stopped|cleared|lifted|mapped|started|placed)\b/i,
   },
   { id: 'now_state', re: /\b(?:is|are) now (?:paused|resumed|unpaused|enabled|halted|switched on|switched off|turned on|turned off|running|mapped)\b/i },
+  // S8 review S2(b): the pause forms (the dangerous direction: the admin believes calls stopped while they go on).
+  { id: 'stopped_calling', re: /\b(?:christy|lexy|she|calling|calls|dialling|dialing|the dialler|the dialer)\s+(?:has|have)\s+(?:now\s+|just\s+)?(?:stopped|paused|halted)\b/i },
+  { id: 'bare_paused', re: /^(?:all\s+)?(?:paused|stopped|halted)\s*[.!]*$/i },
+  { id: 'job_paused', re: /\b(?:it|this|that|the)(?:\s+(?:job|mapping|agent|dialler|dialer))?\s*(?:'s|is|are)\s+(?:now\s+)?(?:paused|stopped|halted)\b/i },
+  {
+    id: 'no_more_calls',
+    re: /\b(?:won't|will not|wont)\s+(?:call|dial|ring)\s+(?:anyone|anybody|any one|candidates|them|people)\s+(?:else|again|more|any more|anymore|from now)\b|\bno (?:more|further) calls\b/i,
+    kind: 'pause',
+    noHedge: true,
+  },
 ];
 
 /**
@@ -112,6 +135,9 @@ export function claimKindOf(matched: string): HikuClaimKind {
   if (/paus|halt|stopp|disabl|switched off|turned off|\boff\b/.test(m) && !/unpaus/.test(m)) return 'pause';
   if (/resum|unpaus|running|back on|restart|lifted|cleared/.test(m)) return 'resume';
   if (/call|dial|ring|phone/.test(m)) return 'call';
+  if (/lexy/.test(m)) return 'lexy';
+  if (/christy/.test(m)) return 'christy';
+  if (/\bmapped\b/.test(m)) return 'map';
   return 'live';
 }
 
@@ -152,7 +178,7 @@ function sentences(text: string): Span[] {
  * The rest of the clause that holds [at, at + length), the match itself left out (the phrase "your
  * phone should be ringing" is a claim; a "should" around it is not): bounded by , ; : ( and dashes.
  */
-function clauseAround(sentence: string, at: number, length: number): string {
+function clauseAround(sentence: string, at: number, length: number, beforeOnly = false): string {
   const boundary = (k: number) => /[,;:(–—]/.test(sentence[k]) || (sentence[k] === '-' && sentence[k - 1] === ' ' && sentence[k + 1] === ' ');
   let from = 0;
   for (let k = at - 1; k >= 0; k -= 1) {
@@ -168,6 +194,9 @@ function clauseAround(sentence: string, at: number, length: number): string {
       break;
     }
   }
+  // S8 review S2(a): a first-person claim is judged by the words BEFORE it only ("I've put the job live
+  // and Christy will start calling" is a claim; the later "will" is about something else).
+  if (beforeOnly) return sentence.slice(from, at);
   return `${sentence.slice(from, at)} ${sentence.slice(at + length, to)}`;
 }
 
@@ -194,12 +223,12 @@ export function findLiveClaims(text: string, options: HikuClaimsOptions = {}): H
       previousBareCompletion = false;
       continue;
     }
-    const found = (patterns: ReadonlyArray<{ id: string; re: RegExp }>, level: 'always' | 'stateful', kindAllowed: (k: HikuClaimKind) => boolean): HikuLiveClaim | null => {
-      for (const { id, re } of patterns) {
+    const found = (patterns: ReadonlyArray<ClaimPattern>, level: 'always' | 'stateful', kindAllowed: (k: HikuClaimKind) => boolean): HikuLiveClaim | null => {
+      for (const { id, re, kind: fixedKind, noHedge } of patterns) {
         const m = re.exec(folded);
         if (!m) continue;
-        if (HEDGE.test(clauseAround(folded, m.index, m[0].length))) continue;
-        const kind = claimKindOf(m[0]);
+        if (!noHedge && HEDGE.test(clauseAround(folded, m.index, m[0].length, level === 'always'))) continue;
+        const kind = fixedKind ?? claimKindOf(m[0]);
         if (!kindAllowed(kind)) continue;
         return { start: span.start, end: span.end, sentence: original, pattern: id, level, kind };
       }
@@ -267,6 +296,23 @@ export function claimKindsInData(value: unknown, into: Set<HikuClaimKind> = new 
       claimKindsInData(v, into, depth + 1);
     }
   }
+  return into;
+}
+
+/**
+ * S8 review S2(c): the claim kinds stated by the objects of `value` that NAME one of `targets` (a mapping
+ * row whose id is the card's mapping id), so a state word about another mapping never exempts a claim
+ * about this card. Targets are compared lower-cased; walks at most 12 levels.
+ */
+export function claimKindsForTargets(value: unknown, targets: readonly string[], into: Set<HikuClaimKind> = new Set(), depth = 0): Set<HikuClaimKind> {
+  if (depth > 12 || targets.length === 0 || value === null || typeof value !== 'object') return into;
+  if (Array.isArray(value)) {
+    for (const v of value) claimKindsForTargets(v, targets, into, depth + 1);
+    return into;
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.some(([, v]) => typeof v === 'string' && targets.includes(v.toLowerCase()))) claimKindsInData(value, into);
+  for (const [, v] of entries) claimKindsForTargets(v, targets, into, depth + 1);
   return into;
 }
 

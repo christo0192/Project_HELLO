@@ -89,7 +89,8 @@ describe('R56 rule 3: a value a read tool returned is not replaced', () => {
       input: z.object({}).strict(),
       label: 'Reading the mapping',
       handler: async () => ({ status: 'ok', raw: {} }),
-      shaper: () => ({ data: { mapping: { status: 'enabled', live: true } } }),
+      // S8 review S2(c): the read must name the card's target (the mapping id) and come after the decision.
+      shaper: () => ({ data: { mapping: { id: MAPPING_ID, status: 'enabled', live: true } } }),
     };
     const t = setup({ tools: (state) => [...fakeTools(state), statusRead], outcomes: [reply('Card.', { tool_calls: [ENABLE] })] });
     await t.send('put it live');
