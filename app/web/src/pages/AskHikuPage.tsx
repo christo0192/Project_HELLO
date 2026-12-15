@@ -247,6 +247,10 @@ export function AskHikuPage() {
       return;
     }
     el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+    // A short window scrolls the page too (the chat area has a fixed height there): bring the chat area
+    // itself into view, below the sticky top bar (its scroll margin).
+    const box = el.getBoundingClientRect();
+    if (box.top < 0 || box.bottom > window.innerHeight) el.scrollIntoView?.({ block: 'start' });
     const heading = card.querySelector<HTMLElement>('h3');
     const elsewhere = document.activeElement && document.activeElement !== document.body && document.activeElement !== heading;
     if (heading && !elsewhere) heading.focus({ preventScroll: true });
@@ -519,7 +523,7 @@ export function AskHikuPage() {
               </div>
             )}
 
-            <div ref={scrollerRef} data-hiku-scroller="" className="min-h-0 flex-1 overflow-y-auto [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none">
+            <div ref={scrollerRef} data-hiku-scroller="" className="min-h-0 flex-1 scroll-mt-16 overflow-y-auto [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none">
               <div className="mx-auto w-full max-w-[860px] px-4 py-6 sm:px-8">
                 {detail ? (
                   <MessageList

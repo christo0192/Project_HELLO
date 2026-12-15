@@ -241,28 +241,32 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
       </div>
 
       <footer className="space-y-2 border-t border-line bg-surface-secondary px-4 py-3">
-        {tall && (
-          // A repeat for the eye (the button's description already carries the lines): aria-hidden.
-          <p aria-hidden="true" data-hiku-card-repeat="" className="pb-1 text-sm font-medium leading-6 text-ink [overflow-wrap:anywhere]">
-            {lines[0]}
-          </p>
-        )}
         {pending && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              loading={busy === 'confirm'}
-              disabled={busy !== null}
-              aria-describedby={lines.length > 0 ? linesId : undefined}
-              onClick={() => void run('confirm')}
-            >
-              {card.label}
-            </Button>
-            <Button variant="secondary" size="sm" loading={busy === 'decline'} disabled={busy !== null} onClick={() => void run('decline')}>
-              {HIKU_COPY.notYet}
-            </Button>
-            <span className="ml-auto text-label tabular-nums text-ink-secondary">{HIKU_COPY.expiresIn(mmss(left))}</span>
+          // The repeat and the buttons share one box with no gap between them: the line's box ends where
+          // the buttons begin, so no scroll position shows the buttons whole without some of the line.
+          <div data-hiku-card-actions="">
+            {tall && (
+              // A repeat for the eye (the button's description already carries the lines): aria-hidden.
+              <p aria-hidden="true" data-hiku-card-repeat="" className="pb-2 text-sm font-medium leading-6 text-ink [overflow-wrap:anywhere]">
+                {lines[0]}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                loading={busy === 'confirm'}
+                disabled={busy !== null}
+                aria-describedby={lines.length > 0 ? linesId : undefined}
+                onClick={() => void run('confirm')}
+              >
+                {card.label}
+              </Button>
+              <Button variant="secondary" size="sm" loading={busy === 'decline'} disabled={busy !== null} onClick={() => void run('decline')}>
+                {HIKU_COPY.notYet}
+              </Button>
+              <span className="ml-auto text-label tabular-nums text-ink-secondary">{HIKU_COPY.expiresIn(mmss(left))}</span>
+            </div>
           </div>
         )}
         {/* Mounted while pending too (empty), so the new state is announced when it arrives. */}
