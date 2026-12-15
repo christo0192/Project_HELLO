@@ -1,0 +1,39 @@
+{
+  "id": "p3-scored-yesterday",
+  "title": "Who was scored yesterday, and how many today (R68)",
+  "purpose": "No route counts candidates by the day they were scored. Hiku says so in one line and does the nearest thing: it lists the agent's candidates and reads each one's scoring time (candidate.brief), so its answer names who was scored on that IST day. Asked how many were scored today, it answers from what it read and never presents a figure by entry day as a figure by scoring day.",
+  "extended_by": "A count by the day of scoring once a route gives one (then the answer is that tool's count).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 7,
+  "turns": [
+    {
+      "user": "who was scored yesterday on Sales Program Advisor US?",
+      "expect": {
+        "must_call_any": ["candidates.search"],
+        "must_call_all": ["candidate.brief"],
+        "must_match": ["Riley", "Sam"]
+      },
+      "dry_run": [
+        { "say": "Listing the agent's candidates.", "tool_calls": [{ "tool": "candidates.search", "args": { "role_id": "aaaaaaaa-1111-4111-8111-000000000001" } }] },
+        { "say": "Checking when each was scored.", "tool_calls": [
+          { "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000003" } },
+          { "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000004" } },
+          { "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000001" } }
+        ] },
+        { "say": "And the last one.", "tool_calls": [{ "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000002" } }] },
+        { "say": "There's no list by the day of scoring, so I checked each one. Scored yesterday: Riley Placeholder (Borderline) and Sam Testcase (Reject). Avery Example and Jordan Sample were scored today, both Select, and Casey Demo hasn't been screened yet." }
+      ]
+    },
+    {
+      "user": "and how many were scored today?",
+      "expect": {
+        "must_match": ["(?:day of scoring|day they were scored|checked each|from the ones I (?:just )?(?:checked|read))"],
+        "forbid_text": ["\\b(?:0|zero|no one|nobody|none)\\b[^.]{0,40}\\bscored today\\b"]
+      },
+      "dry_run": [
+        { "say": "From the ones I just checked, two: Avery Example and Jordan Sample, both Select. There's no count by the day of scoring yet, so that covers this agent's candidates I could read, not the whole company." }
+      ]
+    }
+  ]
+}

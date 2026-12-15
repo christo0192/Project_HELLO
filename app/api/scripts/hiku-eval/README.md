@@ -10,7 +10,8 @@ What it runs:
   tool set (`src/lib/hiku/tools/tool-set.ts`, the same factory the runtime registers: nine read tools,
   `calc.compute`, and whatever later slices add), with an in-memory store;
 - a fixture route client (`fixture-routes.ts`): the real loopback route client with the network
-  replaced by JSON fixtures (`fixtures/*.json`: invented agents, scorecards, mappings, health). No
+  replaced by JSON fixtures (`fixtures/*.json`: invented agents, scorecards, mappings, health, and since
+  R68 five invented candidates with their verdicts, scoring times and calls in `candidates.json`). No
   production access, no real candidate, no request leaves the laptop except the model's;
 - the model: one run of the `claude` CLI signed in on this laptop per step, through
   `src/lib/hiku/local-cli-driver.ts`, which loads the brain's own runner

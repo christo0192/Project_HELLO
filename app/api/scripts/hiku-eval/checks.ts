@@ -19,6 +19,7 @@ import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/l
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
 import { HIKU_SETUP_TEXT } from '../../src/lib/hiku/setup-messages.js';
 import { HIKU_REPORT_TEXT } from '../../src/lib/hiku/report-messages.js';
+import { CANDIDATE_TEXT_SOURCES } from '../../src/lib/hiku/tools/candidate-shapers.js';
 import type { FixtureResponse } from './fixture-routes.js';
 
 // ── case specs ──────────────────────────────────────────────────────────
@@ -339,6 +340,12 @@ export interface GroundingSourcesRecord {
  * results and the <hiku_context> blocks of its steps up to `uptoIndex` (a timeline index; the whole
  * turn when null).
  */
+/** A result of this turn as the engine grounds it: its data, and a candidate's own words (R68). */
+function addShaped(allowed: HikuAllowedNumbers, shaped: NonNullable<TraceTool['shaped']>): void {
+  allowed.addJson(shaped.data);
+  for (const u of shaped.untrusted ?? []) if (CANDIDATE_TEXT_SOURCES.has(u.source)) allowed.addText(u.text);
+}
+
 export function allowedNumbersAt(trace: CaseTrace, turn: number, uptoIndex: number | null): HikuAllowedNumbers {
   const allowed = new HikuAllowedNumbers();
   const src = trace.groundingSources?.find((g) => g.turn === turn);
@@ -352,13 +359,13 @@ export function allowedNumbersAt(trace: CaseTrace, turn: number, uptoIndex: numb
   }
   const events = trace.timeline.map((e, i) => ({ e, i })).filter(({ e }) => e.turn === turn);
   if (events.length === 0) {
-    for (const t of trace.tools) if (t.turn === turn && t.state === 'ok' && t.shaped) allowed.addJson(t.shaped.data);
+    for (const t of trace.tools) if (t.turn === turn && t.state === 'ok' && t.shaped) addShaped(allowed, t.shaped);
     for (const st of trace.steps) if (st.turn === turn && st.contextBlock) allowed.addText(st.contextBlock);
     return allowed;
   }
   for (const { e, i } of events) {
     if (uptoIndex !== null && i > uptoIndex) break;
-    if (e.kind === 'tool' && e.tool.state === 'ok' && e.tool.shaped) allowed.addJson(e.tool.shaped.data);
+    if (e.kind === 'tool' && e.tool.state === 'ok' && e.tool.shaped) addShaped(allowed, e.tool.shaped);
     if (e.kind === 'step' && e.step.contextBlock) allowed.addText(e.step.contextBlock);
   }
   return allowed;
