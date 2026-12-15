@@ -101,7 +101,16 @@ export interface HikuChangeLogStore {
    * Complete the row of one confirmed card: started -> any outcome, or unclear -> done / different / failed.
    * False when no row was open (none was written, or it is already final).
    */
-  finish(pendingActionId: string, outcome: Exclude<HikuChangeOutcome, 'started'>, code: string | null, after?: string | null): Promise<boolean>;
+  finish(pendingActionId: string, outcome: Exclude<HikuChangeOutcome, 'started'>, code: string | null): Promise<boolean>;
+  /**
+   * The ONE claim of a confirmed card's started row, right before its Ashby write (review M1): atomic in the
+   * database (claimed_at null -> now, once; the trigger allows nothing else). Answers the row's pending action
+   * id when this call claimed it; null when there is no such started row for this account, tool and tool call,
+   * or it was claimed already (a second request, process or replay).
+   */
+  claim(toolCallId: string, actorId: string, action: string): Promise<string | null>;
+  /** Rows of this account still `started` from before an instant (a crash in the middle): -> `unclear` / stale. */
+  markStale(actorId: string, beforeIso: string): Promise<number>;
   list(filter: HikuChangeFilter): Promise<HikuChangeRow[]>;
   /** Rows of one account for some actions since an instant (the daily write cap). */
   countSince(actorId: string, actions: readonly string[], sinceIso: string): Promise<number>;
@@ -181,13 +190,12 @@ export function createSupabaseHikuChangeLog(client: SupabaseClient, clock: () =>
       const { error } = await client.from('hiku_change_log').insert(changeRow(entry, new Date(clock()).toISOString()));
       if (error) throw new Error('hiku_change_log_insert');
     },
-    async finish(pendingActionId, outcome, code, after) {
+    async finish(pendingActionId, outcome, code) {
       const patch: Record<string, unknown> = {
         outcome,
         outcome_code: code && CODE_RE.test(code) ? code : null,
         completed_at: new Date(clock()).toISOString(),
       };
-      if (after !== undefined) patch.after_text = cut(after, 300);
       // The open states this outcome may come from (the trigger enforces the same).
       const from = outcome === 'not_run' ? ['started'] : outcome === 'unclear' ? ['started'] : ['started', 'unclear'];
       const { data, error } = await client
@@ -212,6 +220,32 @@ export function createSupabaseHikuChangeLog(client: SupabaseClient, clock: () =>
       const { data, error } = await q;
       if (error) throw new Error('hiku_change_log_list');
       return (data ?? []).map((r) => fromDb(r as Record<string, unknown>));
+    },
+    async claim(toolCallId, actorId, action) {
+      const { data, error } = await client
+        .from('hiku_change_log')
+        .update({ claimed_at: new Date(clock()).toISOString() })
+        .eq('tool_call_id', toolCallId)
+        .eq('actor_id', actorId)
+        .eq('action', action)
+        .eq('source', 'confirm')
+        .eq('outcome', 'started')
+        .is('claimed_at', null)
+        .select('pending_action_id');
+      if (error) throw new Error('hiku_change_log_claim');
+      const row = Array.isArray(data) && data.length === 1 ? (data[0] as { pending_action_id?: unknown }) : null;
+      return typeof row?.pending_action_id === 'string' ? row.pending_action_id : null;
+    },
+    async markStale(actorId, beforeIso) {
+      const { data, error } = await client
+        .from('hiku_change_log')
+        .update({ outcome: 'unclear', outcome_code: 'stale', completed_at: new Date(clock()).toISOString() })
+        .eq('actor_id', actorId)
+        .eq('outcome', 'started')
+        .lt('created_at', beforeIso)
+        .select('id');
+      if (error) throw new Error('hiku_change_log_stale');
+      return Array.isArray(data) ? data.length : 0;
     },
     async countSince(actorId, actions, sinceIso) {
       const { count, error } = await client
@@ -240,7 +274,7 @@ export class MemoryHikuChangeLog implements HikuChangeLogStore {
     this.rows.push({ ...row, id: `log-${this.rows.length + 1}`, created_at: new Date(this.clock()).toISOString() });
   }
 
-  async finish(pendingActionId: string, outcome: Exclude<HikuChangeOutcome, 'started'>, code: string | null, after?: string | null): Promise<boolean> {
+  async finish(pendingActionId: string, outcome: Exclude<HikuChangeOutcome, 'started'>, code: string | null): Promise<boolean> {
     if (this.failFinish) throw new Error('hiku_change_log_finish');
     const from = outcome === 'not_run' || outcome === 'unclear' ? ['started'] : ['started', 'unclear'];
     const row = this.rows.find((r) => r.pending_action_id === pendingActionId && from.includes(String(r.outcome)));
@@ -248,8 +282,28 @@ export class MemoryHikuChangeLog implements HikuChangeLogStore {
     row.outcome = outcome;
     row.outcome_code = code && CODE_RE.test(code) ? code : null;
     row.completed_at = new Date(this.clock()).toISOString();
-    if (after !== undefined) row.after_text = cut(after, 300);
     return true;
+  }
+
+  async claim(toolCallId: string, actorId: string, action: string): Promise<string | null> {
+    const row = this.rows.find((r) => r.tool_call_id === toolCallId && r.actor_id === actorId && r.action === action
+      && r.source === 'confirm' && r.outcome === 'started' && (r.claimed_at === null || r.claimed_at === undefined));
+    if (!row) return null;
+    row.claimed_at = new Date(this.clock()).toISOString();
+    return typeof row.pending_action_id === 'string' ? row.pending_action_id : null;
+  }
+
+  async markStale(actorId: string, beforeIso: string): Promise<number> {
+    let n = 0;
+    for (const r of this.rows) {
+      if (r.actor_id === actorId && r.outcome === 'started' && r.created_at < beforeIso) {
+        r.outcome = 'unclear';
+        r.outcome_code = 'stale';
+        r.completed_at = new Date(this.clock()).toISOString();
+        n += 1;
+      }
+    }
+    return n;
   }
 
   async list(filter: HikuChangeFilter): Promise<HikuChangeRow[]> {

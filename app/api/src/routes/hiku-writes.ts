@@ -5,26 +5,28 @@
  * visibility gate, admins only (anyone else gets the same 404 as a missing path).
  *
  *   POST /writes/note/preview  { candidate_id, text, notify }   the card of a note (reads only)
- *   POST /writes/note          { candidate_id, text, notify }   the note itself (after Confirm)
+ *   POST /writes/note          { tool_call_id }                 the note of that confirmed card
  *   POST /writes/note/check    { candidate_id, text }           is our note there (the read-back)
  *   POST /writes/move/preview  { application_id, stage_id }     the card of a stage move (reads only)
- *   POST /writes/move          { application_id, stage_id }     the move itself (after Confirm)
+ *   POST /writes/move          { tool_call_id }                 the move of that confirmed card
  *   POST /writes/move/check    { application_id, stage_id }     is the application in that stage
  *       all six: 404 unless HIKU_ASHBY_WRITE_ENABLED is on.
  *   GET  /changes?actor_id&account&action&from&to&candidate_id&limit   the change log (any switch; admins only)
  *   POST /email-draft { candidate_id }   the e-mail draft card's name and Ashby link (HIKU_ASHBY_READ_ENABLED)
  *
- * The two writes run ONLY when the request carries the confirming account's own session AND a started
- * change-log row for a confirmed card of this tool by this account exists (confirm.ts writes it before the
- * handler runs): a direct call without a confirmed card is refused. At most 20 writes per account per IST
- * day (counted from the change log). Nothing here logs a note's text or a name.
+ * The two writes take ONLY their tool call id (review M1). The route claims that card's started change-log row
+ * once, atomically (confirm.ts wrote it before the handler ran; a replay finds it claimed), loads the pending
+ * action (this account's, this tool, confirmed) and writes exactly what the STORED card showed: no body value
+ * decides anything. Definite refusals answer `definite` ("nothing was changed"); a write whose outcome is unknown
+ * answers 200 with `unknown`. At most 20 writes per account per IST day (counted from the change log; cards
+ * that failed count too). Nothing here logs a note's text or a name.
  */
 
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { createLogger } from '../lib/logger.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
-import { HIKU_ASHBY_WRITE_LIMITS, hikuWriteRef } from '../lib/hiku/writes/ashby-writer.js';
+import { HIKU_ASHBY_WRITE_LIMITS, hikuWriteRef, noteSha256 } from '../lib/hiku/writes/ashby-writer.js';
 import { istDayStartIso } from './hiku-reads.js';
 
 const log = createLogger('hiku');
@@ -41,6 +43,10 @@ export const hikuNoteArgs = z.object({
 }).strict();
 export const hikuNoteCheckArgs = z.object({ candidate_id: UUID, text: z.string().trim().min(1).max(HIKU_ASHBY_WRITE_LIMITS.noteMax), conversation_id: UUID }).strict();
 export const hikuMoveArgs = z.object({ application_id: UUID, stage_id: UUID }).strict();
+/** The note tool's STORED args (what the confirmed card was built from). */
+const hikuNoteStoredArgs = z.object({ candidate_id: UUID, text: z.string(), notify: z.boolean() }).strict();
+/** A write names only its own tool call: everything else comes from the stored, confirmed card (review M1). */
+export const writeBody = z.object({ tool_call_id: UUID }).strict();
 
 const changesQuery = z.object({
   actor_id: UUID.optional(),
@@ -88,8 +94,44 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
   }
 
   /**
-   * True when this account has a confirmed card of `tool` running now: its started change-log row, written by
-   * confirm.ts after the click and before the handler. A write without one is refused.
+   * Refused for certain, nothing was changed: 200 with `definite` (the tool turns it into a failure with
+   * status 409, so confirm.ts records a definite failure and the code survives for the log and the model).
+   */
+  function refused(res: Response, code: string, permission?: string): void {
+    res.json({ ok: false, code, definite: true, ...(permission ? { permission } : {}) });
+  }
+
+  /** A writer answer as the route's: ok, unknown (200), or a definite refusal (409). */
+  function answer(res: Response, out: { ok: true } | { ok: false; code: string; unknown?: boolean; definite?: boolean; permission?: string }): void {
+    if (out.ok) return void res.json(out);
+    if (out.unknown) return void res.json({ ok: false, code: out.code, unknown: true });
+    refused(res, out.code, out.permission);
+  }
+
+  /**
+   * Review M1: THIS card, claimed once. The started change-log row of exactly this tool call, this account and
+   * this tool is claimed atomically (a second request, process or replay finds it claimed and is refused); its
+   * pending action must be this account's, of this tool, confirmed. Answers the STORED args and preview.
+   */
+  async function claimCard(req: Request, tool: string, toolCallId: string): Promise<{ ok: true; args: Record<string, unknown>; preview: Record<string, unknown> } | { ok: false; code: string }> {
+    const userId = req.authUser!.id;
+    const used = await usedToday(userId);
+    if (used === null) return { ok: false, code: 'budget_unreadable' };
+    // This write's own started row is counted: more than the cap means it is over. Cards that failed count too.
+    if (used > HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return { ok: false, code: 'daily_write_limit' };
+    const pendingActionId = await rt.changeLog.claim(toolCallId.toLowerCase(), userId, tool);
+    if (!pendingActionId) return { ok: false, code: 'not_confirmed' };
+    const loaded = await rt.store.getPendingAction(pendingActionId);
+    const action = loaded?.action;
+    if (!action || action.userId !== userId || action.tool !== tool || action.state !== 'confirmed' || action.toolCallId !== toolCallId.toLowerCase()) {
+      return { ok: false, code: 'not_confirmed' };
+    }
+    return { ok: true, args: action.args, preview: action.preview };
+  }
+
+  /**
+   * True when this account has a started card of `tool` now (its change-log row, written by confirm.ts before
+   * the handler): at the confirm-time re-check of a preview, that row is the card's own and is not counted.
    */
   async function confirmedNow(userId: string, tool: string): Promise<boolean> {
     try {
@@ -130,18 +172,22 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
   });
 
   router.post('/writes/note', async (req, res) => {
-    const body = hikuNoteArgs.safeParse(req.body);
+    const body = writeBody.safeParse(req.body);
     if (!body.success) return void bad(res);
     try {
-      if (!(await confirmedNow(req.authUser!.id, 'ashby.add_note'))) return void res.json({ ok: false, code: 'not_confirmed' });
-      const used = await usedToday(req.authUser!.id);
-      if (used === null) return void res.json({ ok: false, code: 'budget_unreadable' });
-      // This write's own started row is counted: more than the cap means it is over.
-      if (used > HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return void res.json({ ok: false, code: 'daily_write_limit' });
+      const card = await claimCard(req, 'ashby.add_note', body.data.tool_call_id);
+      if (!card.ok) return void refused(res, card.code);
+      const args = hikuNoteStoredArgs.safeParse(card.args);
+      const p = card.preview;
+      // Only what the stored card confirms decides: its candidate, its exact note (hash checked) and its notify.
+      if (!args.success || typeof p.note_text !== 'string' || noteSha256(p.note_text) !== p.note_sha256
+        || p.candidate_id !== args.data.candidate_id.toLowerCase() || p.notify !== args.data.notify) {
+        return void refused(res, 'card_mismatch');
+      }
       const w = writer(res);
       if (!w) return;
-      const ref = hikuWriteRef(body.data.conversation_id, body.data.candidate_id, body.data.text);
-      res.json(await w.executeNote(body.data, { email: req.authUser!.email ?? null }, ref));
+      const out = await w.executeNote({ candidate_id: args.data.candidate_id, note: p.note_text, notify: args.data.notify });
+      answer(res, out);
     } catch {
       // Unknown: the request may have been sent. The read-back settles it.
       log.warn('unknown_event', { error_category: 'hiku_ashby_note_failed' });
@@ -180,16 +226,21 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
   });
 
   router.post('/writes/move', async (req, res) => {
-    const body = hikuMoveArgs.safeParse(req.body);
+    const body = writeBody.safeParse(req.body);
     if (!body.success) return void bad(res);
     try {
-      if (!(await confirmedNow(req.authUser!.id, 'ashby.move_stage'))) return void res.json({ ok: false, code: 'not_confirmed' });
-      const used = await usedToday(req.authUser!.id);
-      if (used === null) return void res.json({ ok: false, code: 'budget_unreadable' });
-      if (used > HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return void res.json({ ok: false, code: 'daily_write_limit' });
+      const card = await claimCard(req, 'ashby.move_stage', body.data.tool_call_id);
+      if (!card.ok) return void refused(res, card.code);
+      const args = hikuMoveArgs.safeParse(card.args);
+      const p = card.preview;
+      if (!args.success || p.application_id !== args.data.application_id.toLowerCase() || p.stage_after_id !== args.data.stage_id.toLowerCase()) {
+        return void refused(res, 'card_mismatch');
+      }
       const w = writer(res);
       if (!w) return;
-      res.json(await w.executeMove(body.data));
+      // Review M1b: the move compares the stage, the target and the effect the card showed right before writing.
+      const out = await w.executeMove(args.data, { stage_now_id: p.stage_now_id, stage_after_id: p.stage_after_id, effect: p.effect });
+      answer(res, out);
     } catch {
       log.warn('unknown_event', { error_category: 'hiku_ashby_move_failed' });
       if (!res.headersSent) res.json({ ok: false, code: 'outcome_unknown', unknown: true });

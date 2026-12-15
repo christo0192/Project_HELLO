@@ -4,7 +4,8 @@
 --   1. posture: RLS on with no policy; service_role may select, insert and update, never delete; anon,
 --      authenticated and PUBLIC nothing; the erase function executable by service_role only; no foreign key;
 --   2. every CHECK rejects a bad value (by constraint name), one confirmed card has one row;
---   3. append only: a started row completes once (only outcome, code, time and after_text change), an
+--   3. append only: a started row is claimed at most once and completes once (only outcome, code and time
+--      change; never the after text), an
 --      unclear row settles to done / different / failed only, a completed row never changes, nothing deletes,
 --      the account, action and target are frozen;
 --   4. erasure: the candidate's rows (by candidate id or Ashby candidate id) lose name and text and keep the
@@ -91,14 +92,20 @@ begin
   perform _hcl.fails('no delete', $q$delete from screening_v2.hiku_change_log where id = '02030000-0000-4000-8000-000000000001'$q$, '42501');
   perform _hcl.fails('the account is frozen', $q$update screening_v2.hiku_change_log set actor_email = 'someone.else@example.test' where id = '02030000-0000-4000-8000-000000000001'$q$, '42501');
   perform _hcl.fails('the action is frozen while completing', $q$update screening_v2.hiku_change_log set outcome = 'done', completed_at = now(), action = 'ashby.move_stage' where id = '02030000-0000-4000-8000-000000000001'$q$, '42501');
+  perform _hcl.fails('the after text is frozen while completing', $q$update screening_v2.hiku_change_log set outcome = 'done', completed_at = now(), after_text = 'Something else' where id = '02030000-0000-4000-8000-000000000001'$q$, '42501');
+  update screening_v2.hiku_change_log set claimed_at = now() where id = '02030000-0000-4000-8000-000000000001';
+  perform _hcl.eq('claimed once', (select (claimed_at is not null)::text from screening_v2.hiku_change_log where id = '02030000-0000-4000-8000-000000000001'), 'true');
+  perform _hcl.fails('never claimed twice', $q$update screening_v2.hiku_change_log set claimed_at = now() + interval '1 second' where id = '02030000-0000-4000-8000-000000000001'$q$, '42501');
+  perform _hcl.fails('a claim changes nothing else', $q$update screening_v2.hiku_change_log set claimed_at = now(), outcome_code = 'x' where id = '02030000-0000-4000-8000-000000000002'$q$, '42501');
   perform _hcl.fails('the target is frozen while completing', $q$update screening_v2.hiku_change_log set outcome = 'done', completed_at = now(), target_name = 'Someone Else' where id = '02030000-0000-4000-8000-000000000001'$q$, '42501');
   update screening_v2.hiku_change_log set outcome = 'done', outcome_code = null, completed_at = now() where id = '02030000-0000-4000-8000-000000000001';
   perform _hcl.eq('completed', (select outcome from screening_v2.hiku_change_log where id = '02030000-0000-4000-8000-000000000001'), 'done');
   perform _hcl.fails('a completed row never changes', $q$update screening_v2.hiku_change_log set outcome = 'failed' where id = '02030000-0000-4000-8000-000000000001'$q$, '42501');
   update screening_v2.hiku_change_log set outcome = 'unclear', outcome_code = 'outcome_unknown', completed_at = now() where id = '02030000-0000-4000-8000-000000000002';
   perform _hcl.fails('unclear never becomes not_run', $q$update screening_v2.hiku_change_log set outcome = 'not_run' where id = '02030000-0000-4000-8000-000000000002'$q$, '42501');
-  update screening_v2.hiku_change_log set outcome = 'different', outcome_code = 'read_back_different', after_text = 'Phone screen' where id = '02030000-0000-4000-8000-000000000002';
-  perform _hcl.eq('unclear settled', (select outcome || '/' || after_text from screening_v2.hiku_change_log where id = '02030000-0000-4000-8000-000000000002'), 'different/Phone screen');
+  update screening_v2.hiku_change_log set outcome = 'different', outcome_code = 'read_back_different' where id = '02030000-0000-4000-8000-000000000002';
+  perform _hcl.eq('unclear settled', (select outcome || '/' || after_text from screening_v2.hiku_change_log where id = '02030000-0000-4000-8000-000000000002'), 'different/Onsite');
+  perform _hcl.fails('a completed row is never claimed', $q$update screening_v2.hiku_change_log set claimed_at = now() where id = '02030000-0000-4000-8000-000000000002'$q$, '42501');
   perform _hcl.fails('a settled row never changes', $q$update screening_v2.hiku_change_log set outcome = 'done' where id = '02030000-0000-4000-8000-000000000002'$q$, '42501');
   perform _hcl.fails('a draft row never changes', $q$update screening_v2.hiku_change_log set outcome = 'different' where id = '02030000-0000-4000-8000-000000000003'$q$, '42501');
   raise notice 'hiku 0203: append only holds';

@@ -997,6 +997,8 @@ export class HikuEngine {
       events: this.events,
       clock: this.clock,
       toolTimeoutMs: this.toolTimeoutMs,
+      // Review S1: reconcile settles the change log too (started / unclear rows of this account).
+      changeLog: this.deps.changeLog,
       log: (event: 'reconcile_unresolved' | 'reconcile_settled' | 'decision_audit_failed' | 'after_run_error', fields: { code?: string; age_ms?: number }) => {
         if (event === 'decision_audit_failed') return;
         // R45: a settle whose recording threw (its code only).

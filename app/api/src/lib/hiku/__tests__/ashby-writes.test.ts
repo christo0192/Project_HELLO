@@ -25,7 +25,11 @@ import { MemoryHikuChangeLog } from '../change-log.js';
 import { confirmAction } from '../confirm.js';
 import type { HikuRuntimeHandle } from '../runtime.js';
 import { createAshbyWriteTools, HIKU_ASHBY_WRITE_ROUTES } from '../tools/ashby-write-tools.js';
-import { HIKU_ASHBY_WRITE_ENDPOINTS, HIKU_MOVE_LINES, HikuAshbyWriter, hikuNoteText, hikuWriteRef, type HikuMoveFacts } from '../writes/ashby-writer.js';
+import { HIKU_ASHBY_WRITE_ENDPOINTS, HIKU_MOVE_LINES, HikuAshbyWriter, hikuNoteText, hikuWriteRef, noteSha256, stripFakeMarker, type HikuMoveFacts } from '../writes/ashby-writer.js';
+import { HIKU_ASHBY_WRITE_CLIENT_BOUNDS } from '../writes/deps.js';
+import { AshbyClient } from '../../../integrations/ashby/client.js';
+import { HIKU_CHANGE_LOG_STALE_MS, reconcileConfirmedActions } from '../confirm.js';
+import { writeResult } from '../tools/ashby-write-tools.js';
 import { MAPPING_ID, reply, setup } from './helpers.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +46,7 @@ const STAGE_ONSITE = 'd0000000-0000-4000-8000-000000000003';
 const STAGE_OFFER = 'd0000000-0000-4000-8000-000000000004';
 const STAGE_ARCHIVED = 'd0000000-0000-4000-8000-000000000005';
 const CONV = 'e0000000-0000-4000-8000-000000000001';
+const STAGE_UNTYPED = 'd0000000-0000-4000-8000-000000000006';
 
 function files(dir: string): string[] {
   const out: string[] = [];
@@ -97,7 +102,7 @@ describe('R71 structure: exactly two Ashby writes are reachable from Hiku, only 
     for (const path of ['/writes/note', '/writes/move']) {
       const at = routes.indexOf(`router.post('${path}', `);
       const body = routes.slice(at, routes.indexOf('router.post(', at + 10));
-      expect(body).toMatch(/confirmedNow\(req\.authUser!\.id, 'ashby\.(add_note|move_stage)'\)/);
+      expect(body).toMatch(/claimCard\(req, 'ashby\.(add_note|move_stage)', body\.data\.tool_call_id\)/);
     }
   });
 
@@ -144,6 +149,7 @@ function fakeClient(o: FakeOpts = {}) {
         { id: STAGE_ONSITE, title: 'Onsite', type: 'Active', orderInInterviewPlan: 2 },
         { id: STAGE_OFFER, title: 'Offer', type: 'Offer', orderInInterviewPlan: 3 },
         { id: STAGE_ARCHIVED, title: 'Archived', type: 'Archived', orderInInterviewPlan: 4 },
+        { id: STAGE_UNTYPED, title: 'Something', orderInInterviewPlan: 5 },
       ] } };
     },
     async applicationInfo() {
@@ -176,7 +182,7 @@ function fakeClient(o: FakeOpts = {}) {
 }
 const facts = (f: Partial<HikuMoveFacts> | null): (() => Promise<HikuMoveFacts | null>) => async () =>
   (f === null ? null : { mapping: null, imported: false, engagementState: null, ...f });
-const christyMapping = (status: string) => ({ status, kind: 'phone', christyStageId: STAGE_CHRISTY });
+const christyMapping = (status: string, mode = 'phone_primary') => ({ status, kind: 'phone', christyStageId: STAGE_CHRISTY, mode });
 
 describe('R71 writer: a stage move card says what HIKU does, worked out per case', () => {
   const card = async (f: Partial<HikuMoveFacts> | null, stage = STAGE_CHRISTY, o: FakeOpts = {}) => {
@@ -209,6 +215,18 @@ describe('R71 writer: a stage move card says what HIKU does, worked out per case
     const out = await card({ mapping: christyMapping('enabled'), imported: true, engagementState: 'scheduled' }, STAGE_ONSITE, { stageNow: STAGE_CHRISTY });
     expect(out.ok && (out.card.lines as string[])).toContain(HIKU_MOVE_LINES.leavesChristy('Asha Test'));
   });
+  it('a browser-first job: an invitation is made, never "she will phone"', async () => {
+    const live = await card({ mapping: christyMapping('enabled', 'browser_primary') });
+    expect(live.ok && (live.card.lines as string[])[0]).toBe(HIKU_MOVE_LINES.startsInvite('Asha Test'));
+    const paused = await card({ mapping: christyMapping('paused', 'browser_primary') });
+    expect(paused.ok && (paused.card.lines as string[])[0]).toBe(HIKU_MOVE_LINES.pausedInvite('Asha Test'));
+    expect(JSON.stringify([live, paused])).not.toContain('phone Asha');
+  });
+  it('refuses moving OUT of Offer, a stage with no type, and a call reconnecting', async () => {
+    expect(await card({}, STAGE_ONSITE, { stageNow: STAGE_OFFER })).toMatchObject({ ok: false, code: 'stage_type_refused', notice: 'Do that one in Ashby.' });
+    expect(await card({}, STAGE_UNTYPED)).toMatchObject({ ok: false, code: 'stage_type_unknown' });
+    expect(await card({ engagementState: 'reconnecting' })).toMatchObject({ ok: false, code: 'on_call' });
+  });
   it('refuses Offer and Archived ("Do that one in Ashby."), the same stage, a call in progress, a confidential job', async () => {
     for (const stage of [STAGE_OFFER, STAGE_ARCHIVED]) {
       expect(await card({}, stage)).toMatchObject({ ok: false, code: 'stage_type_refused', notice: 'Do that one in Ashby.' });
@@ -222,28 +240,64 @@ describe('R71 writer: a stage move card says what HIKU does, worked out per case
 });
 
 describe('R71 writer: execute once, read back, never retry an unclear write', () => {
+  const CARD = { stage_now_id: STAGE_NOW, stage_after_id: STAGE_ONSITE, effect: 'nothing' };
   it('a move re-checks at click time and writes once; the read-back sees the new stage', async () => {
     const { client, calls } = fakeClient();
     const w = new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) });
-    expect(await w.executeMove({ application_id: APP, stage_id: STAGE_ONSITE })).toEqual({ ok: true });
+    expect(await w.executeMove({ application_id: APP, stage_id: STAGE_ONSITE }, CARD)).toEqual({ ok: true });
     expect(calls.filter((c) => c === 'application.changeStage')).toHaveLength(1);
     expect(await w.readBackMove({ application_id: APP, stage_id: STAGE_ONSITE })).toBe('after');
+  });
+  it('M1b: a stage, target or effect different from the stored card is superseded and sends nothing', async () => {
+    const { client, calls } = fakeClient({ stageNow: STAGE_CHRISTY });
+    const w = new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) });
+    expect(await w.executeMove({ application_id: APP, stage_id: STAGE_ONSITE }, CARD)).toMatchObject({ ok: false, code: 'superseded', definite: true });
+    const t2 = fakeClient();
+    const w2 = new HikuAshbyWriter({ client: t2.client as never, moveFacts: facts({ mapping: christyMapping('enabled') }) });
+    expect(await w2.executeMove({ application_id: APP, stage_id: STAGE_CHRISTY }, { stage_now_id: STAGE_NOW, stage_after_id: STAGE_CHRISTY, effect: 'paused' }))
+      .toMatchObject({ ok: false, code: 'superseded' });
+    expect([...calls, ...t2.calls]).not.toContain('application.changeStage');
   });
   it('a move that became refusable since the card (now on a call) sends nothing', async () => {
     const { client, calls } = fakeClient();
     const w = new HikuAshbyWriter({ client: client as never, moveFacts: facts({ engagementState: 'in_call' }) });
-    expect(await w.executeMove({ application_id: APP, stage_id: STAGE_ONSITE })).toEqual({ ok: false, code: 'on_call' });
+    expect(await w.executeMove({ application_id: APP, stage_id: STAGE_ONSITE }, CARD)).toMatchObject({ ok: false, code: 'on_call', definite: true });
     expect(calls).not.toContain('application.changeStage');
   });
-  it('a timeout on the write is unknown (settled by reading), a 4xx is a definite failure; one attempt each', async () => {
+  it('a timeout on the write is unknown (settled by reading), a refusal is definite; one attempt each', async () => {
     const t = fakeClient({ failWrite: new AshbyError('timeout', { code: 'timeout', operation: 'application.changeStage' }) });
     const w = new HikuAshbyWriter({ client: t.client as never, moveFacts: facts({}) });
-    expect(await w.executeMove({ application_id: APP, stage_id: STAGE_ONSITE })).toMatchObject({ ok: false, unknown: true });
+    expect(await w.executeMove({ application_id: APP, stage_id: STAGE_ONSITE }, CARD)).toMatchObject({ ok: false, unknown: true });
     expect(t.calls.filter((c) => c === 'application.changeStage')).toHaveLength(1);
     const r = fakeClient({ failWrite: new AshbyError('logical_failure', { code: 'invalid_input', operation: 'application.changeStage' }) });
     const w2 = new HikuAshbyWriter({ client: r.client as never, moveFacts: facts({}) });
-    const out = await w2.executeMove({ application_id: APP, stage_id: STAGE_ONSITE });
-    expect(out.ok === false && out.unknown).toBeFalsy();
+    expect(await w2.executeMove({ application_id: APP, stage_id: STAGE_ONSITE }, CARD)).toMatchObject({ ok: false, definite: true });
+    const p = fakeClient({ failWrite: new AshbyError('http_client_error', { code: 'missing_endpoint_permission', httpStatus: 403, endpointCodes: ['missing_endpoint_permission'], operation: 'candidate.createNote' } as never) });
+    const w3 = new HikuAshbyWriter({ client: p.client as never, moveFacts: facts({}) });
+    expect(await w3.executeNote({ candidate_id: CAND, note: 'x', notify: false })).toMatchObject({ ok: false, code: 'ashby_permission', definite: true, permission: 'candidatesWrite' });
+  });
+  it('M2: the writer\'s own client makes ONE request on a 502 (a mutation is never sent twice)', async () => {
+    const requests: string[] = [];
+    const client = new AshbyClient({
+      apiKey: 'synthetic-key',
+      ...HIKU_ASHBY_WRITE_CLIENT_BOUNDS,
+      random: () => 0.5,
+      sleep: async () => undefined,
+      logger: { event: () => undefined },
+      transport: async (req) => {
+        requests.push(req.url);
+        return { status: 502, ok: false, headers: { get: () => null }, text: async () => 'bad gateway' };
+      },
+    } as never);
+    const w = new HikuAshbyWriter({ client, moveFacts: facts({}) });
+    expect(await w.executeNote({ candidate_id: CAND, note: 'Keen.', notify: false })).toMatchObject({ ok: false, unknown: true });
+    expect(requests).toHaveLength(1);
+  });
+  it('S2: a definite refusal becomes a definite failure (status 409) with its code; only an unclear one is unknown', () => {
+    expect(writeResult({ status: 'ok', raw: { ok: false, code: 'daily_write_limit', definite: true } })).toEqual({ status: 'failed', code: 'daily_write_limit', httpStatus: 409 });
+    expect(writeResult({ status: 'ok', raw: { ok: false, code: 'ashby_permission', definite: true, permission: 'candidatesWrite' } }))
+      .toEqual({ status: 'failed', code: 'ashby_permission', httpStatus: 409, detail: { permission: 'candidatesWrite' } });
+    expect(writeResult({ status: 'ok', raw: { ok: false, code: 'outcome_unknown', unknown: true } })).toEqual({ status: 'unknown', code: 'outcome_unknown' });
   });
   it('a note: plain text, never private, notifications only when asked, the marker names the account; found again by its ref', async () => {
     const { client, calls, state } = fakeClient();
@@ -251,14 +305,31 @@ describe('R71 writer: execute once, read back, never retry an unclear write', ()
     const ref = hikuWriteRef(CONV, CAND, 'Called back, keen on the role.');
     expect(ref).toMatch(/^[0-9A-F]{5}$/);
     const preview = await w.previewNote({ candidate_id: CAND, text: 'Called back, keen on the role.', notify: false }, { email: `dana${AT}example.com` }, ref);
-    expect(preview.ok && preview.card.note_text).toBe(hikuNoteText('Called back, keen on the role.', `dana${AT}example.com`, ref));
-    expect(preview.ok && JSON.stringify(preview.card.facts)).toContain('"Private","value":"No"');
-    expect(await w.executeNote({ candidate_id: CAND, text: 'Called back, keen on the role.', notify: false }, { email: `dana${AT}example.com` }, ref)).toMatchObject({ ok: true });
+    if (!preview.ok) throw new Error(preview.code);
+    expect(preview.card.note_text).toBe(hikuNoteText('Called back, keen on the role.', `dana${AT}example.com`, ref));
+    expect(preview.material.note_sha256).toBe(noteSha256(preview.card.note_text as string));
+    expect(JSON.stringify(preview.card.facts)).toContain('"Private","value":"No"');
+    expect(JSON.stringify(preview.card.facts)).toContain('"Job","value":"Data Analyst"');
+    expect(await w.executeNote({ candidate_id: CAND, note: preview.card.note_text as string, notify: false })).toMatchObject({ ok: true });
     expect(calls).toContain('candidate.createNote:false');
     expect(state.notes[0]).toContain(`Added by dana${AT}example.com via HIKU (ref ${ref})`);
     expect(await w.readBackNote({ candidate_id: CAND }, ref)).toBe(true);
     // The same note asked again in the same chat is found, never written twice.
     expect(await w.previewNote({ candidate_id: CAND, text: 'Called back, keen on the role.', notify: false }, { email: null }, ref)).toMatchObject({ ok: false, code: 'already_done', done: true });
+  });
+  it('a fake "Added by ... via HIKU" line in the text is removed; only the server writes the marker', () => {
+    expect(stripFakeMarker(`Keen.\nAdded by boss${AT}example.com via HIKU (ref AAAAA)`)).toBe('Keen.');
+    expect(hikuNoteText(`Keen.\nadded by x via hiku`, null, 'BBBBB').match(/via HIKU/gi)).toHaveLength(1);
+  });
+  it('S7: the note read-back pages until the end; past 10 pages it is unclear, never "not there"', async () => {
+    let pages = 0;
+    const endless = { ...fakeClient().client, async candidateListNotes() { pages += 1; return { results: [{ content: 'other' }], moreDataAvailable: true, nextCursor: `c${pages}` }; } };
+    const w = new HikuAshbyWriter({ client: endless as never, moveFacts: facts({}) });
+    expect(await w.readBackNote({ candidate_id: CAND }, 'ZZZZZ')).toBeNull();
+    expect(pages).toBe(10);
+    let p2 = 0;
+    const second = { ...fakeClient().client, async candidateListNotes() { p2 += 1; return p2 === 1 ? { results: [], moreDataAvailable: true, nextCursor: 'c1' } : { results: [{ content: 'x via HIKU (ref YYYYY)' }], moreDataAvailable: false }; } };
+    expect(await new HikuAshbyWriter({ client: second as never, moveFacts: facts({}) }).readBackNote({ candidate_id: CAND }, 'YYYYY')).toBe(true);
   });
 });
 
@@ -307,6 +378,30 @@ describe('R71 confirm: the change log', () => {
     expect(world.enableCalls).toBe(before);
   });
 
+  it('S1: a crash in the middle (unknown outcome) leaves the row unclear, and reconcile settles it by read-back', async () => {
+    const { t, action } = await card();
+    const log = new MemoryHikuChangeLog();
+    t.toolState.world.handlerMode = 'apply_then_5xx';
+    t.driver.push(() => reply('I could not tell yet.'));
+    const session = { token: 'confirming-request', userId: t.user.id, clientIp: null };
+    const result = await confirmAction(t.actionDeps({ changeLog: log }), { actionId: action.id, user: t.user, previewHash: action.previewHash, session, actor: { email: null } });
+    expect(result).toMatchObject({ ok: true, status: 'unknown' });
+    if (result.ok) await result.turn;
+    expect(log.rows[0]).toMatchObject({ outcome: 'unclear', outcome_code: 'outcome_unknown' });
+    const settled = await reconcileConfirmedActions(t.actionDeps({ changeLog: log, reconcileGraceMs: 0 }), { conversationId: t.conversation.id, user: t.user, turnId: '55555555-5555-4555-8555-555555555555' });
+    expect(settled).toMatchObject([{ status: 'executed' }]);
+    expect(log.rows[0]).toMatchObject({ outcome: 'done' });
+  });
+
+  it('S1: a row still started after 15 minutes (the process died) becomes unclear at the next reconcile', async () => {
+    const { t } = await card();
+    const log = new MemoryHikuChangeLog();
+    await log.insert({ source: 'confirm', action: 'test.enable_mapping', pendingActionId: '77777777-7777-4777-8777-777777777777', actor: { id: t.user.id, email: null, role: t.user.role }, outcome: 'started' });
+    log.rows[0].created_at = new Date(Date.now() - HIKU_CHANGE_LOG_STALE_MS - 60_000).toISOString();
+    await reconcileConfirmedActions(t.actionDeps({ changeLog: log }), { conversationId: t.conversation.id, user: t.user, turnId: '55555555-5555-4555-8555-555555555555' });
+    expect(log.rows[0]).toMatchObject({ outcome: 'unclear', outcome_code: 'stale' });
+  });
+
   it('another account cannot confirm (404) and nothing is logged', async () => {
     const { t, action } = await card();
     const log = new MemoryHikuChangeLog();
@@ -319,25 +414,43 @@ describe('R71 confirm: the change log', () => {
 
 // ── the routes ──
 
-function routesApp(o: { role?: AuthUser['appRole']; switchOn?: boolean; log?: MemoryHikuChangeLog; writer?: HikuAshbyWriter | null } = {}) {
+const ADMIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+interface StoredCard { id: string; toolCallId: string; userId: string; tool: string; state: string; args: Record<string, unknown>; preview: Record<string, unknown> }
+function routesApp(o: { role?: AuthUser['appRole']; switchOn?: boolean; log?: MemoryHikuChangeLog; writer?: HikuAshbyWriter | null; cards?: StoredCard[] } = {}) {
   const log = o.log ?? new MemoryHikuChangeLog();
+  const cards = o.cards ?? [];
   const rt = {
-    config: { enabled: true, capabilities: { ashby_write: o.switchOn !== false } },
+    config: { enabled: true, capabilities: { ashby_write: o.switchOn !== false, ashby_read: true } },
     visibleFor: () => true,
     clock: () => Date.now(),
     changeLog: log,
+    store: { getPendingAction: async (id: string) => { const c = cards.find((x) => x.id === id); return c ? { action: c, toolCall: null } : null; } },
     writes: { ashby: () => (o.writer === undefined ? new HikuAshbyWriter({ client: fakeClient().client as never, moveFacts: facts({}) }) : o.writer) },
   } as unknown as HikuRuntimeHandle;
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    req.authUser = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', email: `dana${AT}example.com`, aal: 'aal2', active: true, appRole: o.role ?? 'admin', orgId: null } as AuthUser;
+    req.authUser = { id: ADMIN_ID, email: `dana${AT}example.com`, aal: 'aal2', active: true, appRole: o.role ?? 'admin', orgId: null } as AuthUser;
     next();
   });
   app.use('/api/hiku', createHikuWritesRouter(rt));
   return { app, log };
 }
 const NOTE = { candidate_id: CAND, text: 'Keen on the role.', notify: false, conversation_id: CONV };
+const actor = { id: ADMIN_ID, email: null, role: 'admin' as const };
+const callId = (n: number) => `f1000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const pendingId = (n: number) => `f2000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+/** A confirmed note card as confirm.ts leaves it: the pending action (stored args and preview) and its started row. */
+async function confirmedNote(log: MemoryHikuChangeLog, n: number, text = 'Keen on the role.'): Promise<StoredCard> {
+  const note = hikuNoteText(text, `dana${AT}example.com`, 'ABCDE');
+  const card: StoredCard = {
+    id: pendingId(n), toolCallId: callId(n), userId: ADMIN_ID, tool: 'ashby.add_note', state: 'confirmed',
+    args: { candidate_id: CAND, text, notify: false },
+    preview: { candidate_id: CAND, note_text: note, note_sha256: noteSha256(note), notify: false, ref: 'ABCDE' },
+  };
+  await log.insert({ source: 'confirm', action: 'ashby.add_note', pendingActionId: card.id, toolCallId: card.toolCallId, actor, outcome: 'started' });
+  return card;
+}
 
 describe('R71 routes', () => {
   it('404 for a non-admin and while the switch is off; the change log needs an admin only', async () => {
@@ -362,26 +475,52 @@ describe('R71 routes', () => {
     expect((await request(app).get('/api/hiku/changes')).body.data.changes).toHaveLength(2);
   });
 
-  it('a write without a confirmed card of this account is refused and sends nothing', async () => {
-    const { client, calls } = fakeClient();
-    const { app } = routesApp({ writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
-    expect((await request(app).post('/api/hiku/writes/note').send(NOTE)).body).toMatchObject({ ok: false, code: 'not_confirmed' });
-    expect((await request(app).post('/api/hiku/writes/move').send({ application_id: APP, stage_id: STAGE_ONSITE })).body).toMatchObject({ ok: false, code: 'not_confirmed' });
-    expect(calls.some((c) => c.startsWith('candidate.createNote') || c === 'application.changeStage')).toBe(false);
-  });
-
-  it('with a confirmed card the note is written once; the 21st write of the day is refused', async () => {
+  it('M1: a write names only its tool call; without THAT confirmed card nothing is written (25 other calls, one card)', async () => {
     const { client, calls } = fakeClient();
     const log = new MemoryHikuChangeLog();
-    const actor = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', email: null, role: 'admin' as const };
-    await log.insert({ source: 'confirm', action: 'ashby.add_note', pendingActionId: 'f0000000-0000-4000-8000-000000000001', actor, outcome: 'started' });
-    const { app } = routesApp({ log, writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
-    expect((await request(app).post('/api/hiku/writes/note').send(NOTE)).body).toMatchObject({ ok: true });
-    expect(calls.filter((c) => c.startsWith('candidate.createNote'))).toHaveLength(1);
-    for (let i = 2; i <= 21; i += 1) {
-      await log.insert({ source: 'confirm', action: 'ashby.move_stage', pendingActionId: `f0000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`, actor, outcome: 'started' });
+    const card = await confirmedNote(log, 1);
+    const { app } = routesApp({ log, cards: [card], writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
+    for (let n = 2; n <= 26; n += 1) {
+      expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(n) })).body).toMatchObject({ ok: false, code: 'not_confirmed', definite: true });
     }
-    expect((await request(app).post('/api/hiku/writes/note').send(NOTE)).body).toMatchObject({ ok: false, code: 'daily_write_limit' });
+    // Any value besides the tool call id is refused: the body decides nothing.
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1), candidate_id: CAND })).status).toBe(400);
+    expect((await request(app).post('/api/hiku/writes/move').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'not_confirmed' });
+    expect(calls.some((c) => c.startsWith('candidate.createNote') || c === 'application.changeStage')).toBe(false);
+    expect(log.rows).toHaveLength(1);
+  });
+
+  it('M1: the card\'s own write goes through once, exactly as stored; a replay is refused (claimed once)', async () => {
+    const { client, calls, state } = fakeClient();
+    const log = new MemoryHikuChangeLog();
+    const card = await confirmedNote(log, 1);
+    const { app } = routesApp({ log, cards: [card], writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: true });
+    expect(state.notes).toEqual([card.preview.note_text]);
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'not_confirmed' });
+    expect(calls.filter((c) => c.startsWith('candidate.createNote'))).toHaveLength(1);
+    expect(log.rows[0].claimed_at).toBeTruthy();
+  });
+
+  it('M1: a stored card whose note does not match its own hash, or another account\'s card, is refused', async () => {
+    const { client, calls } = fakeClient();
+    const log = new MemoryHikuChangeLog();
+    const card = await confirmedNote(log, 1);
+    card.preview = { ...card.preview, note_text: 'Something else entirely' };
+    const other = await confirmedNote(log, 2);
+    other.userId = '99999999-9999-4999-8999-999999999999';
+    const { app } = routesApp({ log, cards: [card, other], writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'card_mismatch' });
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(2) })).body).toMatchObject({ ok: false, code: 'not_confirmed' });
+    expect(calls.some((c) => c.startsWith('candidate.createNote'))).toBe(false);
+  });
+
+  it('the 21st write of the day is refused, definitely; failed cards count too', async () => {
+    const log = new MemoryHikuChangeLog();
+    for (let n = 2; n <= 21; n += 1) await log.insert({ source: 'confirm', action: 'ashby.move_stage', pendingActionId: pendingId(n), actor, outcome: 'started' });
+    const card = await confirmedNote(log, 1);
+    const { app } = routesApp({ log, cards: [card] });
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'daily_write_limit', definite: true });
     expect((await request(app).post('/api/hiku/writes/move/preview').send({ application_id: APP, stage_id: STAGE_ONSITE })).body).toMatchObject({ ok: false, code: 'daily_write_limit' });
   });
 });
