@@ -15,6 +15,7 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, InlineNotice, SlideOver } from '../../design';
 import { MINE_COPY, MINE_KEYS, mineApi, mineErrorText, type AgentDraft, type MyAgent } from '../../../lib/hiku/mine';
+import { useHikuHealth } from '../../../lib/hiku/queries';
 import { AttentionBlock } from './AttentionBlock';
 import { useAgentMention, type ComposerMention } from './AgentMention';
 import { MemoryPanel } from './MemoryPanel';
@@ -37,9 +38,13 @@ export interface HikuMine {
 export function useHikuMine(input: { conversationId: string | null; text: string; onText: (v: string) => void }): HikuMine {
   const client = useQueryClient();
   const { conversationId } = input;
-  const status = useQuery({ queryKey: MINE_KEYS.status, queryFn: () => mineApi.status(), staleTime: 5 * 60_000, retry: false });
-  const agentsOn = status.data?.agents === true;
-  const memoryOn = status.data?.memory === true;
+  // Which parts are on comes from the page's own health read (`capabilities_on`): with the switches off the
+  // page asks nothing of slice M at all (no extra read, no failed request).
+  const health = useHikuHealth();
+  const on = new Set(health.data?.capabilities_on ?? []);
+  const agentsOn = on.has('user_agents');
+  const memoryOn = on.has('memory');
+  const attentionOn = on.has('reads');
   const agentsQuery = useQuery({ queryKey: MINE_KEYS.agents, queryFn: () => mineApi.agents(), enabled: agentsOn, retry: false });
   const chatAgentQuery = useQuery({
     queryKey: MINE_KEYS.chatAgent(conversationId ?? ''),
@@ -173,7 +178,7 @@ export function useHikuMine(input: { conversationId: string | null; text: string
 
   const home = (
     <div className="mt-6 w-full space-y-3 text-left" data-hiku-mine-home="">
-      {status.data?.attention && <AttentionBlock />}
+      {attentionOn && <AttentionBlock />}
       {agentsOn && agents.length > 0 && (
         <section aria-labelledby="hiku-home-agents" className="space-y-2">
           <h2 id="hiku-home-agents" className="text-label font-medium text-ink">

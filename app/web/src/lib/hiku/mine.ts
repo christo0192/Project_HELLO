@@ -198,6 +198,7 @@ export const MINE_COPY = Object.freeze({
 
   mentionLabel: 'Choose one of your agents. Enter picks, Escape closes.',
   mentionEmpty: 'No agent matches.',
+  mentionCount: (n: number) => `${n} ${n === 1 ? 'agent' : 'agents'}. Enter picks, Escape closes.`,
   answeringAs: 'Answering as',
   removeAgent: 'Remove',
   removeAgentLabel: (name: string) => `Stop using ${name} in this chat`,

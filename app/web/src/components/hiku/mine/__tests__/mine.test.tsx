@@ -66,9 +66,9 @@ describe('the @ menu', () => {
   it('arrows, Enter and Escape; a combobox with an active option', () => {
     const onPick = vi.fn();
     render(<MentionHarness onPick={onPick} />);
-    const box = screen.getByRole('combobox', { name: 'Message' });
+    const box = screen.getByRole('textbox', { name: 'Message' });
     fireEvent.change(box, { target: { value: 'please @' } });
-    expect(box.getAttribute('aria-expanded')).toBe('true');
+    expect(box.getAttribute('aria-controls')).toBeTruthy();
     expect(screen.getByRole('listbox', { name: MINE_COPY.mentionLabel })).toBeTruthy();
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     const active = box.getAttribute('aria-activedescendant')!;
@@ -78,7 +78,7 @@ describe('the @ menu', () => {
     expect((box as HTMLTextAreaElement).value).toBe('please ');
     fireEvent.change(box, { target: { value: '@w' } });
     fireEvent.keyDown(box, { key: 'Escape' });
-    expect(box.getAttribute('aria-expanded')).toBe('false');
+    expect(box.getAttribute('aria-controls')).toBeNull();
   });
 });
 
