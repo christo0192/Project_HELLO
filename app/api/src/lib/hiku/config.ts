@@ -42,6 +42,8 @@ export const HIKU_CAPABILITIES = [
   // M047 slice M (R71): the hiring memory and each user's own "My Hiku agents" (their proposal cards).
   'memory',
   'user_agents',
+  // R71: two Ashby writes (a note, a stage move), each only after a person clicks Confirm; admins only.
+  'ashby_write',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -60,6 +62,7 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   ashby_read: { name: 'HIKU_ASHBY_READ_ENABLED', default: false },
   memory: { name: 'HIKU_MEMORY_ENABLED', default: false },
   user_agents: { name: 'HIKU_USER_AGENTS_ENABLED', default: false },
+  ashby_write: { name: 'HIKU_ASHBY_WRITE_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

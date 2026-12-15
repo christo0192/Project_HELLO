@@ -58,6 +58,7 @@ import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
 import { createHikuReportsRouter } from './routes/hiku-reports.js';
 import { createHikuReadsRouter } from './routes/hiku-reads.js';
 import { createHikuMineRouter } from './routes/hiku-mine.js';
+import { createHikuWritesRouter } from './routes/hiku-writes.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -683,6 +684,10 @@ export function createApp(opts: CreateAppOptions = {}) {
     });
     app.use(['/api/hiku/mine', '/api/hiku/attention', '/api/hiku/memories', '/api/hiku/my-agents'], hikuMineLimiter);
     app.use('/api/hiku/conversations/:id/agent', hikuMineLimiter);
+    // R71: the Ashby writes (each after Confirm; 20 a day per account) take their own small bucket.
+    app.use('/api/hiku/writes', createRateLimitMiddleware({
+      config: { limit: 20, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-writes:', useUserKey: true,
+    }));
   }
 
   // Public: health endpoint (no auth). Bounded — `{ ok: true }` only, so
@@ -787,6 +792,8 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuReadsRouter(hiku));
     // M047 slice M: attention, memory and "My Hiku agents"; the same gate inside, owner in every query.
     app.use('/api/hiku', createHikuMineRouter(hiku));
+    // R71: the two Ashby writes (each after Confirm, HIKU_ASHBY_WRITE_ENABLED) and the change log; admins only.
+    app.use('/api/hiku', createHikuWritesRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─

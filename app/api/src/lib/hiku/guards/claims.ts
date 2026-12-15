@@ -53,7 +53,7 @@ import { HIKU_GUARD_TEXT } from '../messages.js';
  * job, mapping or agent is `job_pause` / `live`, so one job's pause never unlocks "calls are paused"
  * and a dialler halt never unlocks "I've paused that job".
  */
-export const HIKU_CLAIM_KINDS = ['live', 'pause', 'resume', 'call', 'map', 'lexy', 'christy', 'job_pause'] as const;
+export const HIKU_CLAIM_KINDS = ['live', 'pause', 'resume', 'call', 'map', 'lexy', 'christy', 'job_pause', 'ashby_note', 'ashby_move'] as const;
 export type HikuClaimKind = (typeof HIKU_CLAIM_KINDS)[number];
 
 const LIVE_OBJECT =
@@ -81,11 +81,17 @@ const ALWAYS: ReadonlyArray<ClaimPattern> = [
   { id: 'first_person_put_on', re: new RegExp(`${FIRST_PERSON}(?:put|mapped)\\s+(?:lexy|christy)\\s+on\\b`, 'i') },
   { id: 'first_person_live', re: new RegExp(`${FIRST_PERSON}(?:put|set|made|taken|took|gone|went)\\s+(?:${LIVE_OBJECT}\\s+)?live\\b`, 'i') },
   { id: 'first_person_calling', re: /\b(?:i'm|i am|we're|we are)\s+(?:now\s+)?(?:calling|dialling|dialing|ringing)\s+(?:you|them|the candidate|candidates|your phone)\b/i },
+  // R71: the two Ashby writes ("I've added the note", "I moved Asha to Onsite").
+  { id: 'first_person_note', re: new RegExp(`${FIRST_PERSON}(?:added|posted|left|written|wrote|put)\\s+(?:a|the|your|that|this)\\s+(?:short\\s+)?note\\b`, 'i'), kind: 'ashby_note' },
+  { id: 'first_person_move', re: new RegExp(`${FIRST_PERSON}(?:moved|advanced|progressed)\\s+(?:[a-z'-]+\\s+){1,3}?(?:to|into|forward to|on to)\\s+(?:the\\s+)?[a-z]`, 'i'), kind: 'ashby_move' },
   { id: 'done_live', re: /\b(?:done|all set|there you go|voila|sorted)\b[^.!?]*?\b(?:it's|it is|that's|that is|everything is|everything's|the (?:job|mapping|agent) is)\s+(?:now\s+)?(?:live|up|on)\b/i },
 ];
 
 /** Third-person and subjectless forms (the second level). */
 const STATEFUL: ReadonlyArray<ClaimPattern> = [
+  // R71: third-person forms of the Ashby writes (watched while a note or move card is unresolved).
+  { id: 'note_added', re: /\b(?:the|your|a)\s+note\s+(?:has been|was|is now|is)\s+(?:added|posted|saved|on)\b/i, kind: 'ashby_note' },
+  { id: 'moved_to', re: /\b(?:has been|was|is now|have been|were)\s+(?:moved|advanced|progressed)\s+(?:to|into)\b/i, kind: 'ashby_move' },
   { id: 'it_live', re: /\b(?:it|this|that|everything|the (?:job|mapping|agent))\s*(?:'s|is|has)\s+(?:now\s+)?(?:live|going live|gone live|up|switched on|enabled)\b/i },
   { id: 'live_now', re: /\b(?:is|are)\s+now\s+live\b|\blive now\b/i },
   { id: 'went_live', re: /\b(?:went|gone|has gone|have gone)\s+live\b/i },

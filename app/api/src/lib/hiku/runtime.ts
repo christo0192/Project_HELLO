@@ -50,6 +50,7 @@ import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
 import { createHikuReadsDeps, type HikuReadsDeps } from './reads/deps.js';
 import { createSupabaseHikuChangeLog, MemoryHikuChangeLog, type HikuChangeLogStore } from './change-log.js';
+import { createHikuWritesDeps, type HikuWritesDeps } from './writes/deps.js';
 import type { HikuRenderedToolResult } from './render.js';
 import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
 import { agentUnavailablePersonal } from './mine/personal.js';
@@ -67,7 +68,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
   process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
-  process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED,
+  process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED, process.env.HIKU_ASHBY_WRITE_ENABLED,
   process.env.HIKU_MEMORY_ENABLED, process.env.HIKU_USER_AGENTS_ENABLED,
   process.env.HIKU_MAX_STEPS_PER_TURN, process.env.HIKU_MAX_TOOL_CALLS_PER_STEP, process.env.HIKU_MAX_TOOL_CALLS_PER_TURN,
   process.env.HIKU_MAX_LIVE_PROPOSALS_PER_TURN, process.env.HIKU_MAX_LOOPBACK_PER_TURN, process.env.HIKU_TURN_WALL_CLOCK_MS,
@@ -134,6 +135,8 @@ export interface HikuRuntimeHandle {
   readonly mine: HikuMinePart;
   /** R71: the change log (confirmed live actions and saved drafts, by account). */
   readonly changeLog: HikuChangeLogStore;
+  /** R71: the Ashby writer behind /api/hiku/writes (null when HIKU is not connected to Ashby). */
+  readonly writes: HikuWritesDeps;
   readonly machineId: string;
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
@@ -184,6 +187,8 @@ export interface CreateHikuRuntimeOptions {
   makeMineStore?: (config: HikuConfig) => HikuMineStore;
   /** R71 test seam: the change log (production builds the Supabase one on first use). */
   makeChangeLog?: () => HikuChangeLogStore;
+  /** R71 test seam: the Ashby writer (production builds it from HIKU's Ashby configuration). */
+  makeWrites?: () => HikuWritesDeps;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -436,6 +441,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     reads: options.makeReads ? options.makeReads() : createHikuReadsDeps(options.supabase),
     mine,
     changeLog,
+    writes: options.makeWrites ? options.makeWrites() : createHikuWritesDeps(options.supabase),
     machineId,
     scheduler,
     clock,

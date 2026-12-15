@@ -12,6 +12,7 @@
 import type { HikuReportStore } from '../report-store.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import type { HikuStatusView } from '../status.js';
+import { createAshbyWriteTools, HIKU_ASHBY_WRITE_ROUTE_LIST } from './ashby-write-tools.js';
 import { calcComputeTool } from './calc.js';
 import { createCandidateTools, HIKU_CANDIDATE_ROUTES } from './candidate-tools.js';
 import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './dialler-tools.js';
@@ -40,6 +41,8 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...HIKU_READ_ACCESS_ROUTE_LIST,
   // M047 slice M: the attention list's reads (the same specs as other tools' where they overlap).
   ...HIKU_MINE_ROUTE_LIST,
+  // R71: the two Ashby writes (each after Confirm) and the change log.
+  ...HIKU_ASHBY_WRITE_ROUTE_LIST,
 ]);
 
 export interface HikuToolSetDeps {
@@ -87,6 +90,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createReadAccessTools({ routes, turnMemo }),
     // M047 slice M: attention.today (on `reads`), memory.propose and agents_mine.propose (their own switches, off).
     ...createMineTools({ routes, clock, ...deps.mine }),
+    // R71: ashby.add_note and ashby.move_stage (HIKU_ASHBY_WRITE_ENABLED, off) and changes.list (reads).
+    ...createAshbyWriteTools({ routes }),
     ...(deps.extraTools ?? []),
   ];
 }
