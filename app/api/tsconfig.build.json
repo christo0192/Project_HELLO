@@ -7,6 +7,7 @@
     "src/**/*.spec.ts",
     "scripts/**/*.test.ts",
     "scripts/hiku-eval/**",
+    "scripts/hiku-e2e/**",
     "src/lib/hiku/local-cli-driver.ts"
   ]
 }
