@@ -414,6 +414,11 @@ export class FixtureRouteClient {
       const answer = this.reads.ashby[String(b.op)];
       return { status: 200, body: answer ?? { ok: false, code: 'not_found' } };
     }
+    // R71: the Ashby writes and the change log (invented answers: one Christy job, one change).
+    if (method === 'POST' && path === '/api/hiku/writes/move/preview') return { status: 200, body: EVAL_MOVE_PREVIEW };
+    if (method === 'POST' && path === '/api/hiku/writes/note/preview') return { status: 200, body: EVAL_NOTE_PREVIEW };
+    if (method === 'POST' && path === '/api/hiku/email-draft') return { status: 200, body: { ok: true, name: 'Asha Test', profileUrl: null } };
+    if (method === 'GET' && path === '/api/hiku/changes') return { status: 200, body: { data: { changes: EVAL_CHANGES, more: false } } };
     if (method === 'GET' && path === '/api/roles') return { status: 200, body: [...this.roles.values()] };
     let m = /^\/api\/roles\/([0-9a-f-]{36})$/.exec(path);
     if (m && method === 'GET') {
@@ -536,3 +541,27 @@ export function duplicateLabel(agentName: unknown, title: string): string {
   const name = typeof agentName === 'string' ? agentName.trim() : '';
   return `${(name || title.trim()).slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
 }
+
+/** R71 eval answers: a move into Christy's stage of a live job (the card's first line per the ruling). */
+const EVAL_APP = 'a1a1a1a1-0000-4000-8000-000000000001';
+const EVAL_MOVE_PREVIEW = {
+  ok: true,
+  material: { application_id: EVAL_APP, stage_now_id: 'd1d1d1d1-0000-4000-8000-000000000001', stage_after_id: 'd1d1d1d1-0000-4000-8000-000000000002', effect: 'starts' },
+  card: {
+    title: 'Move in Ashby',
+    facts: [{ label: 'Candidate', value: 'Asha Test' }, { label: 'Job', value: 'Sales Program Advisor' }, { label: 'Stage now', value: 'Application Review' }, { label: 'Stage after', value: 'AI Screening' }],
+    lines: ["This starts Christy's screening: she will phone Asha Test in calling hours.", 'Ashby may run its own automations for this stage too.'],
+    application_id: EVAL_APP, stage_now_id: 'd1d1d1d1-0000-4000-8000-000000000001', stage_after_id: 'd1d1d1d1-0000-4000-8000-000000000002', effect: 'starts',
+  },
+};
+const EVAL_NOTE_PREVIEW = {
+  ok: true,
+  material: { candidate_id: 'c1c1c1c1-0000-4000-8000-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C' },
+  card: { title: 'Add a note in Ashby', facts: [{ label: 'Candidate', value: 'Asha Test' }], lines: [], candidate_id: 'c1c1c1c1-0000-4000-8000-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C' },
+};
+const EVAL_CHANGES = [{
+  id: 'log-1', createdAt: '2026-12-15T06:10:00.000Z', completedAt: '2026-12-15T06:10:03.000Z', source: 'confirm', action: 'ashby.pause_mapping',
+  actorId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', actorEmail: `ravi.admin${String.fromCharCode(64)}example.com`, actorRole: 'admin', conversationId: null, pendingActionId: null,
+  targetKind: 'mapping', targetId: null, targetName: 'Data Analyst', ashbyCandidateId: null, ashbyApplicationId: null, ashbyJobId: null,
+  before: 'Live', after: 'Paused', detail: null, outcome: 'done', outcomeCode: null,
+}];
