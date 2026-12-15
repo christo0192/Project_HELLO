@@ -12,6 +12,11 @@
  * only `reconcileLastSuccessAt`, `reconcileNoProgressRuns` and `reconciliation_not_advancing`; the
  * line then says OK or not advancing, from those. Nothing is claimed that the payload does not say:
  * a payload that cannot be read is "could not be read", never OK.
+ *
+ * Two more reasons (the token rule fix, 2026-12-15), read from `reasons` only, so an older API simply
+ * never shows them: `reconciliation_stale` (no completed sync for longer than the loop allows: a dead
+ * loop) and `reconciliation_window_large` (every pass re-reads a large window of Ashby changes: the
+ * frozen sync token's early warning). Both need attention.
  */
 import { ashbyErrorCodeLabel } from '../../lib/ashby-labels';
 import { formatDateTime, formatRelative } from '../../lib/datetime';
@@ -37,6 +42,10 @@ export type AshbySyncState =
   | { kind: 'not_advancing'; since: string | null }
   | { kind: 'blocked'; since: string | null; code: string; nextRetryAt: string | null }
   | { kind: 'halted'; since: string | null }
+  /** `reconciliation_stale`: no sync has completed for longer than the loop allows. */
+  | { kind: 'stale'; lastSuccessAt: string | null }
+  /** `reconciliation_window_large`: each pass re-reads a large window of Ashby changes. */
+  | { kind: 'window_large'; lastSuccessAt: string | null }
   /** The API says `idle`: the Ashby runtime is not switched on in its configuration. */
   | { kind: 'off' }
   /** The payload could not describe the sync. */
@@ -79,12 +88,20 @@ export function ashbySyncState(health: AshbyMcHealthResponse | null | undefined)
     // An older API has no stall instant: the sync has not advanced since its last success.
     return { kind: 'not_advancing', since: stalledSince ?? lastSuccessAt };
   }
+  if (reasons.includes('reconciliation_stale')) return { kind: 'stale', lastSuccessAt };
+  if (reasons.includes('reconciliation_window_large')) return { kind: 'window_large', lastSuccessAt };
   return { kind: 'ok', lastSuccessAt };
 }
 
 /** Whether the line needs someone's attention (drawn in the warning tone). */
 export function ashbySyncNeedsAttention(state: AshbySyncState): boolean {
-  return state.kind === 'not_advancing' || state.kind === 'blocked' || state.kind === 'halted';
+  return (
+    state.kind === 'not_advancing' ||
+    state.kind === 'blocked' ||
+    state.kind === 'halted' ||
+    state.kind === 'stale' ||
+    state.kind === 'window_large'
+  );
 }
 
 /** The line, in plain words. The Ashby code's words are shown for `blocked` only. */
@@ -107,6 +124,14 @@ export function ashbySyncLine(state: AshbySyncState, now: Date = new Date()): st
       return state.since
         ? `Ashby sync: halted since ${formatDateTime(state.since)}, waiting for an operator`
         : 'Ashby sync: halted, waiting for an operator';
+    case 'stale':
+      return state.lastSuccessAt
+        ? `Ashby sync: no completed sync since ${formatDateTime(state.lastSuccessAt)}`
+        : 'Ashby sync: no completed sync recorded';
+    case 'window_large':
+      return state.lastSuccessAt
+        ? `Ashby sync: slow, each pass re-reads a large backlog of Ashby changes. Last success ${formatRelative(state.lastSuccessAt, now)}`
+        : 'Ashby sync: slow, each pass re-reads a large backlog of Ashby changes';
     case 'off':
       return 'Ashby sync: off, the Ashby integration is not switched on';
     case 'unknown':

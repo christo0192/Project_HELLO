@@ -171,6 +171,7 @@ import { reviewQueueOf, type ReviewQueue } from "../lib/review-queue";
 import { REVIEW_WORDS, rowsCarryReviewState } from "../lib/review-marks";
 import type { ReviewFilter } from "../lib/review-marks";
 import { useAuthRole, useAuthUserId } from "../lib/auth";
+import { IntakeDelayBanner } from "../components/mission-control/IntakeDelayBanner";
 import type { PageSize, PaginationState } from "../components/design/Pagination";
 import {
   LIST_OFFSET_CAP,
@@ -1524,6 +1525,8 @@ export function CandidatesPage() {
           </Button>
         }
       />
+
+      <IntakeDelayBanner className="mb-4" />
 
       <UploadPanel
         id={uploadPanelId}
