@@ -65,6 +65,8 @@ export function AttentionBlock() {
     retry: false,
   });
   const attention = query.data?.attention ?? null;
+  // A read that fails (404 while switched off, 500) leaves the home page exactly as it was before.
+  if (query.isError) return null;
   // Only what is due, or could not be checked; a zero is not news.
   const shown = attention ? attention.items.filter((i) => i.state === 'unavailable' || (i.count ?? 0) > 0) : [];
   return (
@@ -83,7 +85,7 @@ export function AttentionBlock() {
             <Skeleton height={18} width="70%" />
             <Skeleton height={18} width="55%" />
           </div>
-        ) : query.isError || !attention ? (
+        ) : !attention ? (
           <p className="px-2 py-1 text-label text-ink-secondary">{MINE_COPY.attentionFailed}</p>
         ) : shown.length === 0 ? (
           <p className="px-2 py-1 text-sm text-ink-secondary">{MINE_COPY.attentionQuiet}</p>
