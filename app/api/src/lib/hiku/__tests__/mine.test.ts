@@ -388,3 +388,25 @@ describe('a turn whose newest input is an upload has no user words to propose fr
     expect(await part.toolDeps(async () => undefined).latestUserText(ctx())).toBe('Remember that I like short replies');
   });
 });
+
+describe('fail closed when the chat agent cannot be read (review S2)', () => {
+  it('only the always-tools, and a line saying so', async () => {
+    const store = new MemoryHikuMineStore();
+    store.getChatAgent = async () => {
+      throw new Error('down');
+    };
+    const part = createHikuMinePart({
+      config: readHikuConfig({ HIKU_ENABLED: 'true', HIKU_USER_AGENTS_ENABLED: 'true' }).config,
+      store: { countUnresolvedActions: async () => 0, listRecentMessages: async () => [] },
+      routes: { openTurn: () => undefined, closeTurn: () => undefined, call: async () => ({ status: 'failed', code: 'x' }) },
+      registry: () => new HikuToolRegistry([]),
+      clock: () => Date.now(),
+      makeMineStore: () => store,
+      log: () => undefined,
+    });
+    const p = await part.personalFor({ userId: OWNER, conversationId: CHAT });
+    expect(p?.block).toContain('could not be loaded');
+    expect(p?.allowTool?.('candidates.search')).toBe(false);
+    expect(p?.allowTool?.('dialler.pause_all')).toBe(true);
+  });
+});

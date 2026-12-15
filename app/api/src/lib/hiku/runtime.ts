@@ -51,6 +51,7 @@ import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
 import { createHikuReadsDeps, type HikuReadsDeps } from './reads/deps.js';
 import type { HikuRenderedToolResult } from './render.js';
 import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
+import { agentUnavailablePersonal } from './mine/personal.js';
 import type { HikuMineStore } from './mine/store.js';
 
 // The env-contract checker (scripts/check-env-contract.mjs) scans for `process.env.<VAR>` literals;
@@ -426,7 +427,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       routes.openTurn(input.turnId, input.session);
       try {
         // M047 slice M: the user's own memory and the chat's own agent, read once at the turn's start.
-        const personal = await mine.personalFor({ userId: input.user.id, conversationId: input.conversationId }).catch(() => null);
+        // Review S2: a failure here fails closed (only the always-tools), never open.
+        const personal = await mine.personalFor({ userId: input.user.id, conversationId: input.conversationId }).catch(() => agentUnavailablePersonal());
         const user = personal ? { ...input.user, personal: { block: personal.block, ground: personal.ground, ...(personal.allowTool ? { allowTool: personal.allowTool } : {}) } } : input.user;
         await engine.runTurn({ turnId: input.turnId, user, progress: input.progress, chatKind: input.chatKind, initialResults: input.initialResults, closingNotice: input.closingNotice });
       } catch {
