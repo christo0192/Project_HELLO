@@ -71,13 +71,30 @@ chat itself (`hiku_messages`) now holds names and other details whenever Hiku or
 like any other chat text, kept with the chat (180 days intended; the retention job is not built yet).
 Note: HIKU's candidate erasure (data subject requests, `lib/dsar.ts`) does not reach Hiku chats today.
 
+**Correction to migration 0196.** Its header says "NO CANDIDATE DATA. Candidates are referenced by id
+only. Message text is staff-written chat text." That was true when it was written and is not since R68:
+Hiku's replies in `hiku_messages` can hold candidate names, e-mail addresses, phone numbers (admins),
+verdicts, scores and quotes from calls, and so can a user's own messages. The migration is applied and
+is not edited; this runbook is where the current rule lives. What 0196 says of the other tables still
+holds: `hiku_tool_calls` arguments and summaries, `hiku_turn_steps` and `hiku_reports` hold no candidate
+personal data (ids, codes, counts and digests only).
+
+**E-mail addresses in replies.** The brain turns every `@` into the fullwidth sign before the model reads
+anything (R23), so the model writes addresses with it. The reply shown and stored gets the plain `@`
+back (`text.ts`); the brain neutralises it again whenever the chat is replayed to the model.
+
 **Numbers:** the numbers guard still checks every figure. A phone number, date, salary ("18 LPA"), notice
 period or score that is in a tool result of the same turn (including the candidate's own words) passes;
 an invented one is still caught.
 
 **"Scored today":** the reports and the funnel count candidates by the day they entered HIKU (or came
-in), not the day they were scored; their headings now say so. No route counts by the day of scoring
-yet: Hiku says so and reads each candidate's scoring time (`candidate.brief`) instead.
+in), not the day they were scored; their headings now say so. Who was scored on an IST day, and how many,
+comes from `GET /api/candidates/scored` (Hiku's `candidates.scored`): each candidate's LATEST phone
+screening, counted on the IST day it was created (a re-score once, Lexy's rounds never), the counts by
+verdict and the names from the same set, an appeal counted as "withheld" with no verdict or score,
+interviewers their own candidates only. Its first read filters `assessments.created_at`, which has no
+index: a table scan, fine at today's size (thousands of rows); add an index if assessments grow by orders
+of magnitude.
 
 ## 2. Switches and their defaults (API app `project-hello-api`)
 
