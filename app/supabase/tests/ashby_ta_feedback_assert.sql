@@ -378,8 +378,18 @@ select _tafb.raises('T10 the answers check refuses 201 answers', format(
 select _tafb.raises('T10 the note check refuses 20,001 characters', format(
   'insert into screening_v2.ashby_ta_notes (ashby_note_id, candidate_id, external_candidate_id, author_kind, content_text, content_hash) '
   'values (%L, %L, %L, %L, repeat(''x'', 20001), md5(''x''))', 'tafb-note-big', _tafb.cid(8), 'tafb-person-shared', 'ta'), '23514');
+-- 30 answers of 2,000 Devanagari letters: 180,000 octets, over the 131,072 the CHECK allows (S1).
+select _tafb.ok('T10 answers over the octet bound are stored empty and truncated, never refused',
+  _tafb.rec(8, _tafb.token('c10', 8), _tafb.t(3007), _tafb.ok_result(_tafb.t(3007),
+    jsonb_build_array(_tafb.card('tafb-fb-huge') || jsonb_build_object('answers',
+      (select jsonb_agg(jsonb_build_object('title', 'q', 'type', 'LongText', 'text', repeat('क', 2000))) from generate_series(1, 30)))),
+    null))->>'status' = 'ok');
+select _tafb.ok('T10 the oversized card is kept with no answers, marked truncated',
+  (select answers = '[]'::jsonb and truncated from screening_v2.ashby_ta_feedback where ashby_feedback_id = 'tafb-fb-huge'));
+select _tafb.claim('c10b', 50, 4, _tafb.t(3007) + interval '30 seconds');
+select _tafb.ok('T10 link 8 claimed again', _tafb.claimed('c10b') = '08', _tafb.claimed('c10b'));
 select _tafb.ok('T10 an error code record releases the lease',
-  _tafb.rec(8, _tafb.token('c10', 8), _tafb.t(3007), jsonb_build_object('outcome', 'error', 'error_code', 'record_refused',
+  _tafb.rec(8, _tafb.token('c10b', 8), _tafb.t(3007) + interval '30 seconds', jsonb_build_object('outcome', 'error', 'error_code', 'record_refused',
     'next_check_at', _tafb.t(6000)))->>'status' = 'ok');
 
 -- ═══ T11 not covered any more ═════════════════════════════════════════════

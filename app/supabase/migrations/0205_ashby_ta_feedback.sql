@@ -430,6 +430,8 @@ declare
   v_n        integer;
   v_hash     text;
   v_text     text;
+  v_answers  jsonb;
+  v_trunc    boolean;
   e          jsonb;
   r          record;
 begin
@@ -523,11 +525,20 @@ begin
          or jsonb_typeof(coalesce(e->'answers', '[]'::jsonb)) <> 'array' then
         return jsonb_build_object('status', 'invalid_feedback');
       end if;
+      -- The answers CHECK is a backstop the worker never reaches (it counts UTF-8 bytes); answers over
+      -- it are stored empty and truncated, never refused: a refusal would drop the whole link and put
+      -- the row, staff free text, into the database log (review S1).
+      v_answers := coalesce(e->'answers', '[]'::jsonb);
+      v_trunc := coalesce((e->>'truncated')::boolean, false);
+      if jsonb_array_length(v_answers) > 200 or octet_length(v_answers::text) > 131072 then
+        v_answers := '[]'::jsonb;
+        v_trunc := true;
+      end if;
       v_hash := md5(jsonb_build_object(
         'a', e->'author_kind', 'f', e->'form_kind', 'u', e->'author_user_id', 'n', e->'author_name',
         'd', e->'form_definition_id', 't', e->'form_title', 'i', e->'interview_id', 's', e->'submitted_at',
-        'ov', e->'overall_value', 'ol', e->'overall_label', 'x', coalesce(e->'answers', '[]'::jsonb),
-        'tr', e->'truncated')::text);
+        'ov', e->'overall_value', 'ol', e->'overall_label', 'x', v_answers,
+        'tr', to_jsonb(v_trunc))::text);
       select f.application_link_id, f.content_hash, f.gone_at into r
         from screening_v2.ashby_ta_feedback f where f.ashby_feedback_id = e->>'ashby_feedback_id';
       if found and r.application_link_id <> p_link_id then
@@ -545,7 +556,7 @@ begin
         e->>'ashby_feedback_id', p_link_id, v_link.candidate_id, e->>'author_kind', e->>'form_kind',
         e->>'author_user_id', e->>'author_name', e->>'form_definition_id', e->>'form_title',
         e->>'interview_id', (e->>'submitted_at')::timestamptz, e->>'overall_value', e->>'overall_label',
-        coalesce(e->'answers', '[]'::jsonb), coalesce((e->>'truncated')::boolean, false), v_hash,
+        v_answers, v_trunc, v_hash,
         v_now, v_now, null)
       on conflict (ashby_feedback_id) do update
          set candidate_id = excluded.candidate_id, author_kind = excluded.author_kind,
@@ -619,7 +630,8 @@ begin
          check_error_code = v_code,
          last_read_at = v_now,
          feedback_complete = (v_feedback is not null),
-         notes_complete = (v_notes is not null),
+         -- A link with no Ashby person stores no notes: never "read completely" (review NIT).
+         notes_complete = (v_notes is not null and v_link.external_candidate_id is not null),
          seen_status = v_status, seen_stage_id = v_stage, seen_ashby_updated_at = v_updated,
          updated_at = v_now
    where application_link_id = p_link_id;

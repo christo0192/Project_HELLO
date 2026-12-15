@@ -20,9 +20,12 @@ import {
 } from '../integrations/ashby/index.js';
 import {
   MAX_ANSWERS,
+  MAX_ANSWERS_BYTES,
   MAX_ANSWER_TEXT,
   MAX_NOTE_TEXT,
   answerFor,
+  cutToJsonBytes,
+  isSensitiveTitle,
   classifyFeedback,
   cleanText,
   parseFeedbackEntry,
@@ -38,6 +41,21 @@ const TA_FORM = '44444444-4444-4444-8444-444444444444';
 const TA_USER = '55555555-5555-4555-8555-555555555555';
 
 const CTX: TaFeedbackContext = { christyFormIds: new Set([CHRISTY_FORM]), r1FormId: R1_FORM, dexUserId: DEX };
+
+/** The 0205 answers CHECK: octet_length(answers::text) <= 131072. */
+const ANSWERS_OCTETS = 131_072;
+
+/** jsonb's text form as Postgres prints it: a space after every `:` and `,` outside strings. */
+function pgJsonbText(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(pgJsonbText).join(', ')}]`;
+  if (v !== null && typeof v === 'object') {
+    return `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${pgJsonbText(x)}`).join(', ')}}`;
+  }
+  return JSON.stringify(v);
+}
+const octets = (v: unknown): number => Buffer.byteLength(pgJsonbText(v), 'utf8');
+/** Whether a text is whole UTF-16: no lone surrogate (a character cut in half). */
+const whole = (t: string): boolean => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(t);
 
 const field = (over: Partial<ProbeFormField>): ProbeFormField => ({
   id: 'f1', title: 'Made up field', path: 'p1', type: 'String', required: null, options: [], optionsTruncated: false, ...over,
@@ -90,6 +108,17 @@ function entry(over: Record<string, unknown> = {}) {
   };
 }
 
+describe('cutToJsonBytes', () => {
+  it('cuts on a character boundary, counting UTF-8 and JSON escapes', () => {
+    expect(cutToJsonBytes('abc', 2)).toBe('ab');
+    expect(cutToJsonBytes('कख', 5)).toBe('क');
+    expect(cutToJsonBytes('a😀b', 4)).toBe('a');
+    expect(cutToJsonBytes('a😀b', 5)).toBe('a😀');
+    expect(cutToJsonBytes('"x', 2)).toBe('"');
+    expect(cutToJsonBytes('"x', 1)).toBe('');
+  });
+});
+
 describe('cleanText', () => {
   it('removes NUL and control characters, keeps tab, newline and return', () => {
     expect(cleanText('a\u0000b\u0007c\td\ne\rf\u007f\u0085', 100)).toEqual({ text: 'abc\td\ne\rf', truncated: false });
@@ -141,6 +170,28 @@ describe('answerFor: values only for the allowlisted types (M9)', () => {
       const answer = answerFor(field({ type, title: 'Made up title' }), { value: 'secret-value', city: 'x' });
       expect(answer).toEqual({ title: 'Made up title', type });
     });
+  it.each([
+    ['Number', 'Expected CTC (LPA)', 18],
+    ['Number', 'Current salary', 1200000],
+    ['String', 'Current city', 'Made up city'],
+    ['String', 'Preferred location', 'Made up place'],
+    ['LongText', 'Home address', 'Made up street'],
+    ['String', 'Phone number', '00000'],
+    ['String', 'Personal e-mail', 'made.up@example.test'],
+    ['ValueSelect', 'Compensation band', 'b'],
+    ['Number', 'Expected pay', 10],
+    ['RichText', 'Current package', 'Made up package'],
+  ])('a %s answer titled "%s" keeps title and type only (S5)', (type, title, value) => {
+    const opts = [{ value: 'b', label: 'Made up band' }];
+    expect(answerFor(field({ type, title, options: opts }), value)).toEqual({ title, type });
+  });
+  it('the title denylist is whole words: unrelated titles keep their values', () => {
+    for (const t of ['Why', 'Communication', 'Payment terms understood', 'Capacity to learn', 'Overall recommendation', 'Relocation?']) {
+      expect(isSensitiveTitle(t)).toBe(false);
+    }
+    expect(isSensitiveTitle(null)).toBe(false);
+    expect(answerFor(field({ type: 'Number', title: 'Years of experience' }), 4)).toMatchObject({ number: 4 });
+  });
   it('nothing submitted is no answer', () => {
     expect(answerFor(field({ type: 'String' }), null)).toBeNull();
     expect(answerFor(field({ type: 'String' }), undefined)).toBeNull();
@@ -193,8 +244,35 @@ describe('parseFeedbackEntry', () => {
     const fields = Array.from({ length: 20 }, (_, i) => ({ path: `q${i}`, title: `Q${i}`, type: 'LongText' }));
     const values = Object.fromEntries(fields.map((f) => [f.path, 'y'.repeat(MAX_ANSWER_TEXT)]));
     const row = parseFeedbackEntry(entry({ formDefinition: form(fields), submittedValues: values }), CTX);
-    expect(JSON.stringify(row!.answers).length).toBeLessThan(65_536);
+    expect(octets(row!.answers)).toBeLessThanOrEqual(MAX_ANSWERS_BYTES);
     expect(row!.truncated).toBe(true);
+  });
+  it.each([
+    ['Devanagari (3 bytes a letter)', 'क'],
+    ['CJK (3 bytes)', '字'],
+    ['emoji (4 bytes, a surrogate pair)', '😀'],
+    ['quotes and newlines (escaped to 2 bytes)', '"\n'],
+  ])('counts UTF-8 bytes the way Postgres does: %s stays under the column CHECK (S1)', (_label, unit) => {
+    const fields = Array.from({ length: 40 }, (_, i) => ({ path: `q${i}`, title: `Q${i}`, type: 'LongText' }));
+    const text = unit.repeat(Math.floor(MAX_ANSWER_TEXT / unit.length));
+    const values = Object.fromEntries(fields.map((f) => [f.path, text]));
+    const row = parseFeedbackEntry(entry({ formDefinition: form(fields), submittedValues: values }), CTX);
+    expect(octets(row!.answers)).toBeLessThanOrEqual(MAX_ANSWERS_BYTES);
+    expect(octets(row!.answers)).toBeLessThan(ANSWERS_OCTETS);
+    expect(row!.truncated).toBe(true);
+    // The answer at the bound is cut to the room left, on a character boundary, and marked.
+    const last = row!.answers[row!.answers.length - 1];
+    expect(last.truncated).toBe(true);
+    expect(last.text!.length).toBeLessThan(text.length);
+    expect(whole(last.text!)).toBe(true);
+    expect(text.startsWith(last.text!)).toBe(true);
+  });
+  it('a card under the byte bound is kept whole', () => {
+    const fields = Array.from({ length: 3 }, (_, i) => ({ path: `q${i}`, title: `Q${i}`, type: 'LongText' }));
+    const values = Object.fromEntries(fields.map((f) => [f.path, 'क'.repeat(1_000)]));
+    const row = parseFeedbackEntry(entry({ formDefinition: form(fields), submittedValues: values }), CTX);
+    expect(row!.truncated).toBe(false);
+    expect(row!.answers.map((a) => a.text)).toEqual(['क'.repeat(1_000), 'क'.repeat(1_000), 'क'.repeat(1_000)]);
   });
   it('a card with no submitting or credited user is readable, classified by form (S5)', () => {
     const row = parseFeedbackEntry(entry({ submittedByUser: null, creditedToUser: null }), CTX);

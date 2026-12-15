@@ -30,12 +30,41 @@ export type TaNoteAuthorKind = 'ta' | 'system' | 'bot';
 export const VALUE_TYPES = ['Score', 'ValueSelect', 'MultiValueSelect', 'Boolean', 'RichText', 'String', 'LongText', 'Number'] as const;
 const TEXT_TYPES = new Set(['RichText', 'String', 'LongText']);
 
+/**
+ * Field titles whose VALUE is never kept, whatever the type (review S5): pay, location and contact
+ * details. A form with "Expected CTC (LPA)" as a Number or "Current city" as a String keeps
+ * `{title, type}` only. Whole words, any case; a false match only hides a value.
+ */
+export const SENSITIVE_TITLE_RE = new RegExp(
+  '\\b(?:' + [
+    'salar(?:y|ies)', 'ctc', 'compensation', 'remuneration', 'pay', 'payout', 'wages?', 'stipend', 'income',
+    'package', 'lpa', 'lakhs?', 'city', 'town', 'location', 'address', 'pin ?code', 'zip ?code', 'postal ?code',
+    'hometown', 'residence', 'phone', 'mobile', 'whats ?app', 'telephone', 'contact (?:number|no|details)',
+    'e-?mail', 'date of birth', 'dob', 'aadhaa?r', 'passport',
+  ].join('|') + ')\\b',
+  'i',
+);
+
+/** Whether a field's title names pay, location or contact details (its value is then not kept). */
+export function isSensitiveTitle(title: string | null): boolean {
+  return title !== null && SENSITIVE_TITLE_RE.test(title);
+}
+
 /** Bounds (the 0205 CHECKs are the backstop). */
 export const MAX_ANSWER_TEXT = 8_000;
 export const MAX_NOTE_TEXT = 20_000;
 export const MAX_ANSWERS = 200;
-/** Serialized answers of one card; the column allows 128 KB, this leaves room for JSON escaping. */
-export const MAX_ANSWERS_BYTES = 60_000;
+/**
+ * Serialized answers of one card, in UTF-8 BYTES the way Postgres counts them (review S1): the 0205
+ * CHECK is `octet_length(answers::text) <= 131072`. Each answer is costed as its JSON text in UTF-8
+ * plus {@link ANSWER_BYTES_SLACK} for the spaces jsonb's text form adds, so the stored text stays
+ * well under the CHECK for any script (Devanagari and CJK are 3 bytes a character, emoji 4).
+ */
+export const MAX_ANSWERS_BYTES = 100_000;
+/** jsonb's text form puts a space after every `:` and `,`: at most 8 keys an answer, plus the comma. */
+export const ANSWER_BYTES_SLACK = 24;
+/** An answer is not cut to fewer than this many bytes of text; below it the answer is left out. */
+const MIN_CUT_TEXT_BYTES = 64;
 export const MAX_LABELS = 20;
 const MAX_NAME = 120;
 const MAX_TITLE = 120;
@@ -79,6 +108,55 @@ export function cleanText(raw: unknown, max: number): { text: string | null; tru
     truncated = true;
   }
   return { text: s.trim().length === 0 ? null : s, truncated };
+}
+
+/** UTF-8 bytes of one code point inside a JSON string: `"`, `\` and the kept controls are escaped. */
+function jsonCodePointBytes(cp: number): number {
+  if (cp === 0x22 || cp === 0x5c || cp === 0x09 || cp === 0x0a || cp === 0x0d) return 2;
+  if (cp < 0x20) return 6;
+  if (cp < 0x80) return 1;
+  if (cp < 0x800) return 2;
+  if (cp < 0x10000) return 3;
+  return 4;
+}
+
+/** UTF-8 bytes of a value's JSON text, as Postgres counts the stored jsonb text (less its spaces). */
+export function jsonUtf8Bytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+/**
+ * The longest prefix of `s` whose JSON-escaped UTF-8 text is at most `maxBytes`, never cut inside a
+ * character (a surrogate pair stays whole).
+ */
+export function cutToJsonBytes(s: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (const ch of s) {
+    const b = jsonCodePointBytes(ch.codePointAt(0) ?? 0);
+    if (bytes + b > maxBytes) break;
+    bytes += b;
+    end += ch.length;
+  }
+  return s.slice(0, end);
+}
+
+/** What one answer costs inside the card's stored answers (see {@link MAX_ANSWERS_BYTES}). */
+export function answerBytes(answer: TaAnswer): number {
+  return jsonUtf8Bytes(answer) + ANSWER_BYTES_SLACK;
+}
+
+/**
+ * An answer cut to fit `room` bytes: its text cut on a character boundary and marked truncated, or
+ * null when it has no text to cut or too little room is left.
+ */
+export function fitAnswer(answer: TaAnswer, room: number): TaAnswer | null {
+  if (answer.text === undefined) return null;
+  const shell: TaAnswer = { ...answer, text: '', truncated: true };
+  const textRoom = room - answerBytes(shell);
+  if (textRoom < MIN_CUT_TEXT_BYTES) return null;
+  const text = cutToJsonBytes(answer.text, textRoom);
+  return text.trim().length === 0 ? null : { ...shell, text };
 }
 
 /** A text value given as a plain string or as Ashby's `{ type, value }` wrapper. */
@@ -189,14 +267,15 @@ function labelFor(field: ProbeFormField, value: unknown): string | null {
 }
 
 /**
- * One answer of an allowlisted type, or `{title, type}` with no value for any other type. Null when
- * nothing usable was submitted for the field.
+ * One answer of an allowlisted type, or `{title, type}` with no value for any other type and for a
+ * title that names pay, location or contact details ({@link isSensitiveTitle}). Null when nothing
+ * usable was submitted for the field.
  */
 export function answerFor(field: ProbeFormField, value: unknown): TaAnswer | null {
   if (value === undefined || value === null) return null;
   const base: TaAnswer = { title: field.title, type: field.type };
   const type = field.type ?? '';
-  if (!(VALUE_TYPES as readonly string[]).includes(type)) return base;
+  if (!(VALUE_TYPES as readonly string[]).includes(type) || isSensitiveTitle(field.title)) return base;
   if (type === 'Score') {
     const { score, comments } = scoreOf(value);
     const c = cleanText(textOf(comments), MAX_ANSWER_TEXT);
@@ -273,13 +352,20 @@ export function parseFeedbackEntry(raw: unknown, ctx: TaFeedbackContext): TaFeed
           overallLabel = field.type === 'Score' ? v : labelFor(field, raw);
         }
       }
-      const answer = answerFor(field, value);
+      let answer = answerFor(field, value);
       if (!answer) continue;
       if (answer.truncated) truncated = true;
-      const size = JSON.stringify(answer).length + 1;
-      if (answers.length >= MAX_ANSWERS || bytes + size > MAX_ANSWERS_BYTES) {
+      if (answers.length >= MAX_ANSWERS) {
         truncated = true;
         continue;
+      }
+      let size = answerBytes(answer);
+      if (bytes + size > MAX_ANSWERS_BYTES) {
+        // Over the card's byte bound: a text answer is cut to the room left, anything else is left out.
+        truncated = true;
+        answer = fitAnswer(answer, MAX_ANSWERS_BYTES - bytes);
+        if (!answer) continue;
+        size = answerBytes(answer);
       }
       bytes += size;
       answers.push(answer);

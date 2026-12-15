@@ -18,14 +18,18 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { AshbyError } from '../integrations/ashby/errors.js';
 import { ASHBY_OPERATIONS } from '../integrations/ashby/types.js';
+import { currentAshbyLane } from '../integrations/ashby/request-lane.js';
+import { ASHBY_BULK_QUEUES } from '../integrations/ashby/runtime-workers.js';
 import { TA_FEEDBACK_BOUNDS, loadAshbyTaFeedbackConfig, type AshbyTaFeedbackConfig } from '../integrations/ashby/config.js';
 import {
   CADENCE,
   MAX_BUSY_SKIPS,
   MAX_PAGES,
   RATE_LIMIT_HOLD_MS,
+  TA_BUSY_QUEUES,
   TA_FEEDBACK_READ_OPERATIONS,
   assertTaFeedbackReadOnly,
+  createTaFeedbackStore,
   errorBackoffMs,
   nextCheckDelayMs,
   parseHealth,
@@ -83,7 +87,7 @@ function world(opts: {
   seeded?: number;
 } = {}) {
   let clock = T0;
-  const calls: Array<{ op: string; id: string; cursor?: string; at: number }> = [];
+  const calls: Array<{ op: string; id: string; cursor?: string; at: number; lane: string }> = [];
   const pageIndex = new Map<string, number>();
   const take = (key: string, pages: Page[] | undefined) => {
     const i = pageIndex.get(key) ?? 0;
@@ -94,12 +98,12 @@ function world(opts: {
   };
   const reader: TaFeedbackReader = {
     applicationFeedbackListPage: vi.fn(async (params) => {
-      calls.push({ op: 'applicationFeedback.list', id: params.applicationId, cursor: params.cursor, at: clock });
+      calls.push({ op: 'applicationFeedback.list', id: params.applicationId, cursor: params.cursor, at: clock, lane: currentAshbyLane() });
       clock += 50;
       return take(`fb:${params.applicationId}`, opts.feedback?.[params.applicationId]) as never;
     }),
     candidateListNotes: vi.fn(async (params) => {
-      calls.push({ op: 'candidate.listNotes', id: params.candidateId, cursor: params.cursor, at: clock });
+      calls.push({ op: 'candidate.listNotes', id: params.candidateId, cursor: params.cursor, at: clock, lane: currentAshbyLane() });
       clock += 50;
       return take(`n:${params.candidateId}`, opts.notes?.[params.candidateId]) as never;
     }),
@@ -159,9 +163,18 @@ describe('config', () => {
     expect(loadAshbyTaFeedbackConfig({ ASHBY_TA_FEEDBACK_ENABLED: 'TRUE' }).enabled).toBe(false);
     expect(loadAshbyTaFeedbackConfig({ ASHBY_TA_FEEDBACK_ENABLED: 'true' }).enabled).toBe(true);
   });
-  it('defaults: 1 call a second, no cap, notes on, private text stored (D1)', () => {
+  it('defaults: one call every 2 s per machine (one a second for two machines), no cap, notes on, private text stored (D1)', () => {
     const c = loadAshbyTaFeedbackConfig({});
-    expect(c).toMatchObject({ minCallIntervalMs: 1_000, maxLinks: 0, notes: true, privateNotes: 'store', batchSize: 10, dexUserId: null, r1FormId: null });
+    expect(c).toMatchObject({ minCallIntervalMs: 2_000, maxLinks: 0, notes: true, privateNotes: 'store', batchSize: 8, dexUserId: null, r1FormId: null });
+  });
+  it('a default pass of about 2 calls a link fits its deadline (S4)', () => {
+    const c = loadAshbyTaFeedbackConfig({});
+    expect(c.batchSize * 2 * c.minCallIntervalMs).toBeLessThan(c.passDeadlineMs - 5_000);
+  });
+  it('fly.toml can start more than one API machine, so the default gap is the two-machine one (S4)', () => {
+    const toml = readFileSync(fileURLToPath(new URL('../../fly.toml', import.meta.url)), 'utf8');
+    expect(toml).toMatch(/auto_start_machines = true/);
+    expect(loadAshbyTaFeedbackConfig({}).minCallIntervalMs).toBeGreaterThanOrEqual(2_000);
   });
   it('clamps and parses', () => {
     const c = loadAshbyTaFeedbackConfig({
@@ -202,7 +215,7 @@ describe('a pass', () => {
   it('passes the canary cap to the claim as given (a total, enforced in SQL)', async () => {
     const w = world();
     await runTaFeedbackPass({ ...w.deps, config: config({ maxLinks: 5 }) });
-    expect(w.store.claimDue.mock.calls[0][0]).toMatchObject({ maxLinks: 5, limit: 10 });
+    expect(w.store.claimDue.mock.calls[0][0]).toMatchObject({ maxLinks: 5, limit: 8 });
   });
 
   it('reads feedback then notes, records ok with the seen values and the cadence', async () => {
@@ -412,8 +425,57 @@ describe('the loop wiring', () => {
     expect(block).toMatch(/schema: `checked_\$\{r\.checked\}_changed_\$\{r\.changed\}_deferred_\$\{r\.deferred\}_errors_/);
     expect(block).not.toMatch(/linkId|applicationId|candidateId|content|text/);
   });
-  it('never claims the request lane: the worker does not import it', () => {
-    const worker = readFileSync(fileURLToPath(new URL('../integrations/ashby/ta-feedback-worker.ts', import.meta.url)), 'utf8');
-    expect(worker).not.toMatch(/runInAshbyLane|request-lane/);
+  it('every Ashby call runs in the bulk lane, behind interactive work under drain mode (M5, S2)', async () => {
+    const w = world({
+      claimed: [link(1), link(2)],
+      feedback: { 'app-1': [{ results: [fb('fb-1')], moreDataAvailable: true, nextCursor: 'c-1' }, { results: [], moreDataAvailable: false }] },
+    });
+    expect(currentAshbyLane()).toBe('interactive');
+    await runTaFeedbackPass({ ...w.deps, config: config() });
+    expect(w.calls.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(w.calls.map((c) => c.lane))).toEqual(new Set(['bulk']));
+    expect(currentAshbyLane()).toBe('interactive');
+  });
+});
+
+describe('the busy check (S3)', () => {
+  it('names the same queues as the runner\'s bulk lane', () => {
+    expect([...TA_BUSY_QUEUES].sort()).toEqual([...ASHBY_BULK_QUEUES].sort());
+  });
+
+  /** A made-up PostgREST client: records each query's filters and answers by table. */
+  function fakeClient(answers: { waiting: number; pressure: number; runs: unknown[] }) {
+    const queries: Array<{ table: string; ops: Array<[string, unknown[]]> }> = [];
+    const client = {
+      from(table: string) {
+        const q = { table, ops: [] as Array<[string, unknown[]]> };
+        queries.push(q);
+        const builder: Record<string, unknown> = {};
+        for (const op of ['select', 'eq', 'in', 'gte', 'order', 'limit', 'not']) {
+          builder[op] = (...args: unknown[]) => { q.ops.push([op, args]); return builder; };
+        }
+        builder.then = (resolve: (v: unknown) => void) => {
+          const status = q.ops.find(([op, args]) => op === 'eq' && args[0] === 'status');
+          if (table === 'job_queue') resolve({ count: status ? answers.pressure : answers.waiting, error: null });
+          else resolve({ data: answers.runs, error: null });
+        };
+        return builder;
+      },
+    };
+    return { client, queries };
+  }
+
+  it('a job waiting or running on any bulk upload queue makes the pass wait', async () => {
+    const f = fakeClient({ waiting: 1, pressure: 0, runs: [] });
+    const store = createTaFeedbackStore(f.client as never);
+    expect(await store.busy(new Date(T0).toISOString())).toBe('ingestion_busy');
+    const names = f.queries[0].ops.find(([op, args]) => op === 'in' && args[0] === 'name');
+    expect(names?.[1][1]).toEqual(['ashby.import', 'ashby.ingestion', 'ashby.profile']);
+    expect(f.queries[0].ops).toContainEqual(['in', ['status', ['pending', 'active']]]);
+  });
+
+  it('idle queues, no scanner pressure and no rate limit: not busy', async () => {
+    const f = fakeClient({ waiting: 0, pressure: 0, runs: [] });
+    expect(await createTaFeedbackStore(f.client as never).busy(new Date(T0).toISOString())).toBeNull();
   });
 });

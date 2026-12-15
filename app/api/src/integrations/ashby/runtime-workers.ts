@@ -3017,8 +3017,9 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
         // ── TA feedback (0205, bot calibration) ──────────────────────────
         // Copies the feedback forms and candidate notes staff write in Ashby for every application our
         // bot's scorecard reached (integrations/ashby/ta-feedback-worker.ts). Read-only toward Ashby,
-        // its own pacing (one call a second by default), no pass while imports wait or the progress
-        // worker was just rate limited. The claim, lease, cap and cadence live in the 0205 functions.
+        // its own pacing (one call every 2 s per machine by default) in the limiter's bulk lane, no pass
+        // while a bulk upload's jobs wait or the progress worker was just rate limited. The claim,
+        // lease, cap and cadence live in the 0205 functions.
         name: ASHBY_TA_FEEDBACK_LOOP,
         intervalMs: taFeedbackConfig.intervalMs,
         intervalMsFor: () => (lastTaFeedbackPass?.drain ? taFeedbackConfig.drainIntervalMs : taFeedbackConfig.intervalMs),

@@ -5,16 +5,19 @@
  * WHAT A PASS DOES. The `ashby-ta-feedback` loop (runtime-workers.ts), behind
  * ASHBY_TA_FEEDBACK_ENABLED (off by default: the KILL SWITCH), runs {@link runTaFeedbackPass}:
  *
- *  1. Skips the pass while the resume ingestion queue has work waiting or running, the scanner is
- *     short of CPU, or the progress worker's last pass in the past 5 minutes was rate limited: this
- *     worker can wait, imports and the progress worker cannot (CHALLENGE M5). The pause is capped: after
+ *  1. Skips the pass while a bulk upload's import, profile or ingestion queue
+ *     ({@link TA_BUSY_QUEUES}) has work waiting or running, the scanner is short of CPU, or the progress
+ *     worker's last pass in the past 5 minutes was rate limited: this worker can wait, imports and the
+ *     progress worker cannot (CHALLENGE M5, review S3). The pause is capped: after
  *     {@link MAX_BUSY_SKIPS} skipped passes in a row on one machine, a pass of one link runs.
  *  2. `claim_ashby_ta_feedback_due` (0205) seeds sync rows for newly covered links while fewer than
  *     ASHBY_TA_FEEDBACK_MAX_LINKS exist (0 = no cap: the canary is a TOTAL, M4), then claims a small
  *     batch of due rows under a lease token.
- *  3. Per link, at most one Ashby call per `minCallIntervalMs` (1 s by default), its own pacing, never
- *     the shared request lane (M5): `applicationFeedback.list`, every page (100 a page, 10 pages at
- *     most), then `candidate.listNotes` of the link's Ashby candidate, once per Ashby candidate per pass.
+ *  3. Per link, at most one Ashby call per `minCallIntervalMs` (2 s by default: one call a second for
+ *     the fleet even with two API machines, whose passes pace apart; review S4), its own pacing; under
+ *     QUEUE_DRAIN_MODE=on every call also waits in the limiter's BULK lane, behind interactive work like
+ *     the bulk import jobs (M5, review S2): `applicationFeedback.list`, every page (100 a page, 10 pages
+ *     at most), then `candidate.listNotes` of the link's Ashby candidate, once per Ashby candidate per pass.
  *     A repeated or missing cursor or the page cap is `list_unreadable`: that list is not complete, and
  *     nothing it would have marked gone is marked.
  *  4. `record_ashby_ta_feedback` writes the link in one transaction while the lease holds, and copies
@@ -40,6 +43,7 @@ import { classifyAccessError } from './access-check.js';
 import type { AshbyTaFeedbackConfig } from './config.js';
 import { isAshbyError } from './errors.js';
 import { SCANNER_PRESSURE_REASONS, SCANNER_QUEUE } from './progress-worker.js';
+import { runInAshbyLane } from './request-lane.js';
 import { HELLO_CHRISTY_SCORECARD_BINDING } from './scorecard.js';
 import {
   parseFeedbackEntry,
@@ -85,6 +89,11 @@ export const RATE_LIMIT_HOLD_MS = 5 * 60_000;
 export const MAX_BUSY_SKIPS = 10;
 /** The progress worker's rate limit counts as "busy" for this long after its pass. */
 export const PROGRESS_RATE_LIMIT_WINDOW_MS = 5 * 60_000;
+/**
+ * The queues of a bulk upload (runtime-workers.ts ASHBY_BULK_QUEUES, named here to avoid an import
+ * cycle; a test pins the two lists equal): a pass waits while any has a job waiting or running.
+ */
+export const TA_BUSY_QUEUES = ['ashby.import', 'ashby.ingestion', 'ashby.profile'] as const;
 /** Counted on a run row next to its failures, never a failure: rows handed back unread. */
 export const RUN_DEFERRED_KEY = 'deferred';
 
@@ -202,6 +211,7 @@ export type TaRecordAnswer =
   | { status: 'not_covered' }
   | { status: 'refused'; code: string };
 
+/** `ingestion_busy`: any of {@link TA_BUSY_QUEUES} has a job waiting or running. */
 export type TaBusyReason = 'ingestion_busy' | 'scanner_busy' | 'progress_rate_limited';
 
 export interface TaFeedbackRunInput {
@@ -247,7 +257,7 @@ export interface TaFeedbackHealth {
 }
 
 export interface TaFeedbackStore {
-  /** Why the pass should wait for imports or the progress worker, or null. */
+  /** Why the pass should wait for a bulk upload's jobs, the scanner or the progress worker, or null. */
   busy(nowIso: string): Promise<TaBusyReason | null>;
   /** Every mapping's feedback form id (the Christy forms besides the binding constant). */
   mappingFormIds(): Promise<string[]>;
@@ -407,7 +417,9 @@ export async function runTaFeedbackPass(deps: TaFeedbackPassDeps): Promise<TaFee
     lastCallAt = startAt;
     result.calls += 1;
     try {
-      return await run({ deadlineAt: callDeadline, failFastPastDeadline: true });
+      // The bulk lane (M5, review S2): under QUEUE_DRAIN_MODE=on the shared limiter serves interactive
+      // waiters (booking lookups, webhooks, the progress worker) first; outside drain mode a no-op.
+      return await runInAshbyLane('bulk', () => run({ deadlineAt: callDeadline, failFastPastDeadline: true }));
     } catch (err) {
       if (passBound && now() >= deadlineAt && isTimeClass(err)) throw new PassDeadlineError();
       throw err;
@@ -695,8 +707,8 @@ export function parseHealth(data: unknown): TaFeedbackHealth {
 }
 
 /**
- * The service-role store. Every write goes through a 0205 function. Reads: the ingestion queue and the
- * progress worker's last run (busy), the mappings' feedback form ids.
+ * The service-role store. Every write goes through a 0205 function. Reads: the bulk upload queues and
+ * the progress worker's last run (busy), the mappings' feedback form ids.
  */
 export function createTaFeedbackStore(client: SupabaseClient): TaFeedbackStore {
   return {
@@ -704,7 +716,7 @@ export function createTaFeedbackStore(client: SupabaseClient): TaFeedbackStore {
       const { count: waiting, error } = await client
         .from('job_queue')
         .select('*', { count: 'exact', head: true })
-        .eq('name', SCANNER_QUEUE)
+        .in('name', [...TA_BUSY_QUEUES])
         .in('status', ['pending', 'active']);
       if (error) throw new Error('ashby_ta_feedback_busy_read_error');
       if (typeof waiting === 'number' && waiting > 0) return 'ingestion_busy';

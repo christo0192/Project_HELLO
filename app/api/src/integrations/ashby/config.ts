@@ -453,19 +453,22 @@ export function loadAshbyProgressConfig(source: NodeJS.ProcessEnv = process.env)
 //
 // The `ashby-ta-feedback` loop copies the feedback forms and candidate notes staff write in Ashby for
 // every application our bot's scorecard reached (integrations/ashby/ta-feedback-worker.ts). Every
-// number is clamped. Its own pacing: one Ashby call a second by default, on top of nothing shared.
+// number is clamped. Its own pacing, per API machine: one Ashby call every 2 s by default. fly.toml lets
+// the API fleet start a second machine (auto_start_machines, min 1), and each machine paces its own
+// passes, so 2 s keeps the fleet at one call a second with two machines (review S4). With exactly one
+// machine for certain, 1000 is the faster backfill.
 
 export const TA_FEEDBACK_BOUNDS = {
   /** Base loop interval (lib/scheduler caps idle backoff at 60 s). */
   intervalMs: { def: 120_000, min: 30_000, max: 3_600_000 },
   /** Interval while the last pass filled its batch (the backfill draining). */
   drainIntervalMs: { def: 5_000, min: 1_000, max: 60_000 },
-  /** Links one pass claims. */
-  batchSize: { def: 10, min: 1, max: 50 },
+  /** Links one pass claims: about 2 calls each, 8 x 2 x 2 s fits the 45 s pass. */
+  batchSize: { def: 8, min: 1, max: 50 },
   /** Wall-clock budget of one pass, every Ashby call and retry included. */
   passDeadlineMs: { def: 45_000, min: 5_000, max: 300_000 },
-  /** Gap between two Ashby calls: 1,000 ms is one request a second. */
-  minCallIntervalMs: { def: 1_000, min: 250, max: 10_000 },
+  /** Gap between two Ashby calls on one machine: 2,000 ms is one a second for a fleet of two. */
+  minCallIntervalMs: { def: 2_000, min: 250, max: 10_000 },
   /** TOTAL links ever seeded (the canary): 0 = no cap. */
   maxLinks: { def: 0, min: 0, max: 1_000_000 },
 } as const;
