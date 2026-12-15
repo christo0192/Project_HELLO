@@ -4,7 +4,14 @@
  * after it (the stall and block fields). Every value here is made up.
  */
 import { describe, expect, it } from 'vitest';
-import { ASHBY_SYNC_CODE_MAX, ashbySyncCodeWords, ashbySyncLine, ashbySyncNeedsAttention, ashbySyncState } from '../ashbySync';
+import {
+  ASHBY_SYNC_CODE_MAX,
+  ashbySyncCodeWords,
+  ashbySyncDelaysIntake,
+  ashbySyncLine,
+  ashbySyncNeedsAttention,
+  ashbySyncState,
+} from '../ashbySync';
 import type { AshbyMcHealthResponse } from '../../../types';
 import { formatDateTime } from '../../../lib/datetime';
 
@@ -225,6 +232,19 @@ describe('stale and window large (the token rule fix)', () => {
     expect(ashbySyncState({ ...stale, reasons: [...both, 'reconciliation_halted'] }).kind).toBe('halted');
     expect(ashbySyncState({ ...stale, reasons: [...both, 'reconciliation_not_advancing'] }).kind).toBe('not_advancing');
     expect(ashbySyncState({ ...stale, reasons: both }).kind).toBe('stale');
+  });
+
+  it('the staff banner: a real stall delays intake, window large alone does not', () => {
+    expect(ashbySyncDelaysIntake(ashbySyncState(stale))).toBe(true);
+    expect(ashbySyncDelaysIntake(ashbySyncState(windowLarge))).toBe(false);
+    expect(ashbySyncDelaysIntake({ kind: 'blocked', since: null, code: 'sync_token_expired', nextRetryAt: null })).toBe(true);
+    expect(ashbySyncDelaysIntake({ kind: 'halted', since: null })).toBe(true);
+    expect(ashbySyncDelaysIntake({ kind: 'not_advancing', since: null })).toBe(true);
+    for (const kind of ['ok', 'off', 'unknown'] as const) {
+      expect(ashbySyncDelaysIntake(kind === 'ok' ? { kind, lastSuccessAt: null } : { kind })).toBe(false);
+    }
+    // Stale AND window large: stale wins, so the banner shows.
+    expect(ashbySyncDelaysIntake(ashbySyncState({ ...stale, reasons: ['reconciliation_stale', 'reconciliation_window_large'] }))).toBe(true);
   });
 
   it('an older API never sends them: OK stays OK', () => {
