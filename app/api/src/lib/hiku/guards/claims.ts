@@ -49,8 +49,11 @@ import { HIKU_GUARD_TEXT } from '../messages.js';
  * `live` (a job or agent put live), `pause`, `resume`, `call`, and (S8 review S1, R59) `map` (a job mapped,
  * which leaves it PAUSED), `lexy` (Lexy put on a job) and `christy` (Christy put on a job): a verified
  * create (paused) unlocks only `map`, a verified Lexy mapping never unlocks Christy or calling claims.
+ * S10: `pause` / `resume` are calling as a whole (the dialler); a pause or resume sentence that names a
+ * job, mapping or agent is `job_pause` / `live`, so one job's pause never unlocks "calls are paused"
+ * and a dialler halt never unlocks "I've paused that job".
  */
-export const HIKU_CLAIM_KINDS = ['live', 'pause', 'resume', 'call', 'map', 'lexy', 'christy'] as const;
+export const HIKU_CLAIM_KINDS = ['live', 'pause', 'resume', 'call', 'map', 'lexy', 'christy', 'job_pause'] as const;
 export type HikuClaimKind = (typeof HIKU_CLAIM_KINDS)[number];
 
 const LIVE_OBJECT =
@@ -130,10 +133,11 @@ const HEDGE = new RegExp(
 );
 
 /** The kind of a claim, from the words matched (pause before resume before call before live). */
-export function claimKindOf(matched: string): HikuClaimKind {
+export function claimKindOf(matched: string, sentence: string = matched): HikuClaimKind {
   const m = matched.toLowerCase();
-  if (/paus|halt|stopp|disabl|switched off|turned off|\boff\b/.test(m) && !/unpaus/.test(m)) return 'pause';
-  if (/resum|unpaus|running|back on|restart|lifted|cleared/.test(m)) return 'resume';
+  const aboutAJob = /\b(?:jobs?|mappings?|agents?)\b/.test(sentence.toLowerCase());
+  if (/paus|halt|stopp|disabl|switched off|turned off|\boff\b/.test(m) && !/unpaus/.test(m)) return aboutAJob ? 'job_pause' : 'pause';
+  if (/resum|unpaus|running|back on|restart|lifted|cleared/.test(m)) return aboutAJob ? 'live' : 'resume';
   if (/call|dial|ring|phone/.test(m)) return 'call';
   if (/lexy/.test(m)) return 'lexy';
   if (/christy/.test(m)) return 'christy';
@@ -228,7 +232,7 @@ export function findLiveClaims(text: string, options: HikuClaimsOptions = {}): H
         const m = re.exec(folded);
         if (!m) continue;
         if (!noHedge && HEDGE.test(clauseAround(folded, m.index, m[0].length, level === 'always'))) continue;
-        const kind = fixedKind ?? claimKindOf(m[0]);
+        const kind = fixedKind ?? claimKindOf(m[0], folded);
         if (!kindAllowed(kind)) continue;
         return { start: span.start, end: span.end, sentence: original, pattern: id, level, kind };
       }
@@ -287,12 +291,12 @@ const STATE_KEY_KINDS: ReadonlyArray<[RegExp, HikuClaimKind]> = [
 export function claimKindsInData(value: unknown, into: Set<HikuClaimKind> = new Set(), depth = 0): Set<HikuClaimKind> {
   if (depth > 12 || value === null || value === undefined) return into;
   if (typeof value === 'string') {
-    for (const [re, kind] of STATE_WORD_KINDS) if (re.test(value.trim())) into.add(kind);
+    for (const [re, kind] of STATE_WORD_KINDS) if (re.test(value.trim())) { into.add(kind); if (kind === 'pause') into.add('job_pause'); }
   } else if (Array.isArray(value)) {
     for (const v of value) claimKindsInData(v, into, depth + 1);
   } else if (typeof value === 'object') {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v === true || (typeof v === 'number' && v > 0)) for (const [re, kind] of STATE_KEY_KINDS) if (re.test(k)) into.add(kind);
+      if (v === true || (typeof v === 'number' && v > 0)) for (const [re, kind] of STATE_KEY_KINDS) if (re.test(k)) { into.add(kind); if (kind === 'pause') into.add('job_pause'); }
       claimKindsInData(v, into, depth + 1);
     }
   }

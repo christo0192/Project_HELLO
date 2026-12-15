@@ -1028,7 +1028,9 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       label: 'Pausing calls for the job',
       materialFields: ['mapping_status', 'role_id', 'external_job_id'],
       confirmLabel: HIKU_GO_LIVE_LABELS.pause,
-      claimKinds: ['pause'],
+      // S10: one job's pause; it also watches the ambiguous "Paused." while its card is open.
+      claimKinds: ['job_pause'],
+      watchKinds: ['job_pause', 'pause'],
       checkWhere: 'Live Jobs',
       previewFailedNotice: T.checkUnavailable,
       // S8 review S9 (R59): an unresolved pause blocks another pause of the SAME mapping only.

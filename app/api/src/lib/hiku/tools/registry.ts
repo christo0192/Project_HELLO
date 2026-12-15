@@ -178,6 +178,17 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    * catches pronoun-subject and subjectless forms of them.
    */
   claimKinds: readonly HikuClaimKind[];
+  /**
+   * S10: the kinds watched (stateful patterns, the data rule) while this tool's card is not a verified
+   * execution, when wider than what a verified execution unlocks (a job pause card also watches the
+   * ambiguous "Paused."). Must include every claim kind. Defaults to `claimKinds`.
+   */
+  watchKinds?: readonly HikuClaimKind[];
+  /**
+   * S10: false when an unresolved attempt of this tool never blocks a new one (halting calling is
+   * idempotent and the safe direction). Defaults to blocking (R45).
+   */
+  unresolvedBlocks?: false;
   /** Where a person checks the outcome ("Live Jobs"), for the unresolved notice (S4 review S4). */
   checkWhere?: string;
   /**
@@ -225,6 +236,7 @@ export function fixedSentence(text: unknown): text is string {
  * block a new one with `b`? Yes unless both scopes are known and differ.
  */
 export function sameAttemptScope(def: HikuToolDefinition | undefined, a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  if (def && def.class === 'live' && def.unresolvedBlocks === false) return false;
   if (!def || def.class !== 'live' || !def.unresolvedScope) return true;
   try {
     const x = def.unresolvedScope(a);
@@ -269,6 +281,11 @@ export class HikuToolRegistry {
         if (def.checkWhere !== undefined && !fixedLabel(def.checkWhere)) throw new Error(`hiku_tool_check_where_invalid:${def.name}`);
         if (def.previewFailedNotice !== undefined && !fixedSentence(def.previewFailedNotice)) throw new Error(`hiku_tool_preview_notice_invalid:${def.name}`);
         if (def.unresolvedScope !== undefined && typeof def.unresolvedScope !== 'function') throw new Error(`hiku_tool_unresolved_scope_invalid:${def.name}`);
+        if (def.watchKinds !== undefined && (!Array.isArray(def.watchKinds)
+          || !def.watchKinds.every((k) => (HIKU_CLAIM_KINDS as readonly string[]).includes(k))
+          || !def.claimKinds.every((k) => def.watchKinds!.includes(k)))) {
+          throw new Error(`hiku_tool_watch_kinds_invalid:${def.name}`);
+        }
       }
       if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);

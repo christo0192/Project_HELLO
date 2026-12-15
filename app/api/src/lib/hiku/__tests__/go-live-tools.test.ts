@@ -64,7 +64,7 @@ describe('declarations', () => {
   it.each([
     ['ashby.create_mapping', 'ashby_go_live', ['map'], ['role_id', 'external_job_id', 'job_title', 'current_mapping', 'stage_in_plan'], 1, 'Map it, paused'],
     ['ashby.enable_mapping', 'ashby_go_live', ['live', 'christy'], ['mapping_status', 'role_id', 'external_job_id', 'halted', 'phone_enabled', 'bot_type', 'question_count', 'questions_hash', 'scorecard_version_id'], 3, 'Go live'],
-    ['ashby.pause_mapping', 'ashby_go_live', ['pause'], ['mapping_status', 'role_id', 'external_job_id'], 1, 'Pause calls'],
+    ['ashby.pause_mapping', 'ashby_go_live', ['job_pause'], ['mapping_status', 'role_id', 'external_job_id'], 1, 'Pause calls'],
     ['ashby.map_ai_interview', 'lexy_go_live', ['lexy', 'live'], ['external_job_id', 'job_title', 'job_status', 'current_mapping'], 1, 'Put Lexy on'],
   ] as const)('%s: live, admin only, %s, claims %j, material %j, %i read-back(s), button "%s", checked on Live Jobs', (name, capability, kinds, material, reads, label) => {
     const t = byName.get(name) as HikuLiveTool;
@@ -259,9 +259,10 @@ describe('the claims guard for the go-live kinds (S8 review S1, S2)', () => {
   });
 
   it('(b) with a pause card unresolved, the pause forms are claims; without one they are not', () => {
-    const pause = new Set(['pause'] as const);
+    // A job pause card watches job_pause and the ambiguous pause (S10: watchKinds).
+    const pause = new Set(['pause', 'job_pause'] as const);
     for (const s of ['Christy has stopped calling for that job.', 'Paused.', 'That job is paused now.', 'The job is paused.', "Done, Christy won't call anyone else on it."]) {
-      expect(findLiveClaims(s, { stateful: pause }).map((c) => c.kind), s).toEqual(['pause']);
+      expect(findLiveClaims(s, { stateful: pause }).map((c) => c.kind), s).toEqual([/\bjob\b/i.test(s) && !/won't/.test(s) ? 'job_pause' : 'pause']);
       expect(findLiveClaims(s), s).toEqual([]);
     }
     // A live card only: "Christy won't call anyone until you confirm" is no claim.
@@ -270,7 +271,7 @@ describe('the claims guard for the go-live kinds (S8 review S1, S2)', () => {
 
   it('(c) claimKindsForTargets reads only the objects that name the target', () => {
     const data = { mappings: [{ id: 'aaa-1', status: 'enabled', live: true }, { id: 'bbb-2', status: 'paused', live: false }] };
-    expect([...claimKindsForTargets(data, ['bbb-2'])]).toEqual(['pause']);
+    expect([...claimKindsForTargets(data, ['bbb-2'])].sort()).toEqual(['job_pause', 'pause']);
     expect([...claimKindsForTargets(data, ['aaa-1'])].sort()).toEqual(['live']);
     expect([...claimKindsForTargets(data, ['ccc-3'])]).toEqual([]);
   });

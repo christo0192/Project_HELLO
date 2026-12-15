@@ -578,6 +578,11 @@ export class HikuEngine {
       const def = this.deps.registry.get(tool);
       return def && def.class === 'live' ? def.claimKinds : [];
     };
+    // S10: what a card watches while unverified (may be wider than what a verified execution unlocks).
+    const watchOf = (tool: string): readonly HikuClaimKind[] => {
+      const def = this.deps.registry.get(tool);
+      return def && def.class === 'live' ? def.watchKinds ?? def.claimKinds : [];
+    };
     const verifiedStatus = (v: unknown): boolean => {
       const status = v && typeof v === 'object' ? (v as { status?: unknown }).status : null;
       return status === 'verified' || status === 'pending';
@@ -607,7 +612,7 @@ export class HikuEngine {
         const verified = a.state === 'executed' && verifiedStatus(a.result?.verification);
         if (!verified) {
           const decided = a.decidedAt ? Date.parse(a.decidedAt) : Number.NaN;
-          for (const k of kindsOf(tool)) {
+          for (const k of watchOf(tool)) {
             if (unlocked.has(k)) continue;
             stateful.add(k);
             bind(k, Number.isFinite(decided) && a.state !== 'pending' ? decided : null, a.args);
@@ -615,7 +620,7 @@ export class HikuEngine {
         }
       }
       for (const tool of proposedTools) {
-        for (const k of kindsOf(tool)) {
+        for (const k of watchOf(tool)) {
           if (unlocked.has(k)) continue;
           stateful.add(k);
           bind(k, null, null);
