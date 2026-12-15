@@ -46,7 +46,9 @@ describe('phone scorer byte-identity fence (PR-5)', () => {
     // M036 S22: explicit carried-answer provenance (`:cv1:` source marker) read first; the
     // row-shape inference is kept for unmarked rows only. Still only behind PHONE_SCORE_CARRIED_ANSWERS.
     // M036 S22 finalizer: a doc-comment line only (why the scorer policy version is not bumped).
-    'lib/scorecards/evidence.ts': '60f7e1308f29b357a1a8d16317db8083556511d0a50c09a2452c3cab71b546ff',
+    // Request 2A (thin-call Ashby cards, owner decision 2026-12-15): the header's doc comment only
+    // (what an `insufficient` grade means for the Ashby card); no code, no scoring change.
+    'lib/scorecards/evidence.ts': '06ee0eb1ff8b40a2b6324e258354fc0a677c3e68f5dd08de33311e94b0c3b496',
     'lib/scorecards/integrity.ts': '44909631044957e406bd657dbbdd03443c2276be3e0ea918a56d02b628a1a94b',
     // M036 S11: the scorer needs its paired date policy; the master moved to phone-bundle.ts.
     // M036 fix lane E: phoneCarriedAnswerCreditEnabled() and the new API child (default off).

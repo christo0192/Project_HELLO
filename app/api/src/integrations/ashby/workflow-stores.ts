@@ -33,11 +33,8 @@ import {
   scorecardSourceFromV2Assessment,
   type PersistedV2AssessmentRow,
 } from './scorecard-v2-adapter.js';
-import {
-  parseEvidenceGrade,
-  readAssessmentEvidence,
-  type StoredAssessmentEvidence,
-} from '../../lib/scorecards/evidence.js';
+import { parseEvidenceGrade } from '../../lib/scorecards/evidence.js';
+import { readAssessmentEvidence, type StoredAssessmentEvidence } from './assessment-evidence.js';
 import { hasThinCallLine, thinCallLine, thinScorecardsEnabled, THIN_MARK_MISSING } from './thin-scorecard.js';
 import { toCandidateColumns } from '../../lib/candidate-phone.js';
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../../lib/id-batches.js';
@@ -713,10 +710,7 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
 
       const { data: link, error: linkError } = await client
         .from('ashby_application_links')
-        .select(
-          'external_application_id, external_job_id, job_mapping_id, '
-          + 'ashby_job_mappings ( status, feedback_form_id, archived_at, mapping_kind )',
-        )
+        .select('external_application_id, external_job_id, job_mapping_id, ashby_job_mappings ( status, feedback_form_id, archived_at, mapping_kind )')
         .eq('id', applicationLinkId)
         .maybeSingle();
       if (linkError || !link) return { status: 'link_missing' };

@@ -61,9 +61,9 @@ export function parseThinBackfillRows(data: unknown): ThinBackfillRow[] {
       throw new Error('ashby_thin_backfill_read_error');
     }
     return {
-      applicationLinkId: link,
-      sessionId: session,
-      mappingStatus: status,
+      applicationLinkId: link as string,
+      sessionId: session as string,
+      mappingStatus: status as 'enabled' | 'paused',
       recommendation: verdict as Verdict,
       inAiStage: r.in_ai_stage === true,
       answeredNone: r.answered_none === true,
