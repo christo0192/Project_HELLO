@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { HIKU_VERIFY_TEXT } from '../messages.js';
 import { calcComputeTool } from '../tools/calc.js';
 import { HikuToolRegistry, type HikuToolDefinition } from '../tools/registry.js';
@@ -243,5 +244,25 @@ describe('review S1 / S2: claims after a doubtful execution, per tool, and while
     const t = setup({ outcomes: [reply('Reading.', { tool_calls: [{ tool: 'test.read_agents', args: {} }] }), reply("Yes, it's live! The job is live.")] });
     const outcome = await t.send('is the job live?');
     expect(outcome.errorCode).toBeNull();
+  });
+});
+
+describe('R68: a candidate\'s own words are a grounding source of their turn', () => {
+  const textTool = (source: string): HikuToolDefinition => ({
+    name: 'test.read_text', class: 'read', roles: ['admin', 'interviewer'], capability: 'reads', description: 'Reads one text.',
+    input: z.object({}).strict(), label: 'Reading the text',
+    handler: async () => ({ status: 'ok', raw: {} }),
+    shaper: () => ({ data: { turns: 2 }, untrusted: [{ source, text: 'Candidate: my notice period is 45 days and I expect 22 LPA.' }] }),
+  });
+  const read = { tool: 'test.read_text', args: {} };
+
+  it('a notice period and a salary quoted from a transcript pass', async () => {
+    const t = setup({ tools: (state) => [...fakeTools(state), textTool('transcript')], outcomes: [reply('Reading.', { tool_calls: [read] }), reply('Notice period 45 days; expects 22 LPA, or 22 lakh.')] });
+    expect(await t.send('what did she say about notice?')).toMatchObject({ state: 'done', errorCode: null, steps: 2 });
+  });
+
+  it('numbers in other untrusted text (a JD, agent instructions) are still not a source', async () => {
+    const t = setup({ tools: (state) => [...fakeTools(state), textTool('jd')], outcomes: [reply('Reading.', { tool_calls: [read] }), reply('It wants 45 days.'), reply('It wants 45 days.')] });
+    expect((await t.send('what does the JD say?')).errorCode).toBe('grounding_removed');
   });
 });

@@ -1,12 +1,14 @@
 /**
  * Ask Hiku: the shapers of the monitoring reads of slice S7 (design 2.5, 1.2; rulings R33, R35, R51,
- * R54 and the standing rule that no candidate personal data reaches the model).
+ * R54, R68).
  *
  * Same rules as tools/shapers.ts: every shaper builds a NEW object from an allow-list; nothing is
  * copied wholesale. Counts are non-negative integers, flags booleans, states and reasons codes
- * (`[a-z0-9_]`), ids UUIDs. Candidates appear ONLY as `cand:<uuid>` references: no name, contact,
- * résumé or transcript text, and no free text another person wrote (an assessment summary, a metric
- * rationale, a mapping label, a cancel reason) survives any shaper here.
+ * (`[a-z0-9_]`), ids UUIDs. Candidates appear as `cand:<uuid>` references and, since ruling R68, with
+ * the name the route gives (name-shaped only, tools/person-text.ts); no contact, résumé or transcript
+ * text, and no free text another person wrote (an assessment summary, a metric rationale, a mapping
+ * label, a cancel reason) survives any shaper here. The stored summaries carry no name. One candidate
+ * in full is candidate.brief (tools/candidate-shapers.ts).
  *
  * R51: every string is length-checked BEFORE any pattern runs on it, and every list is cut to a fixed
  * length before it is walked, so a shaper's work is bounded whatever a route answers (a timing test
@@ -14,6 +16,7 @@
  */
 
 import type { HikuShapedResult } from './registry.js';
+import { personName } from './person-text.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CODE_RE = /^[a-z0-9][a-z0-9_]{0,63}$/;
@@ -138,6 +141,8 @@ export function shapePhoneCalendar(raw: unknown): HikuShapedResult {
       const candidate = mObj(a.candidate);
       refs.push({
         ref: candRef(candidate?.id),
+        // R68: the name the route gives (a name-shaped one only; anything else is left out).
+        name: personName(candidate?.name).name,
         ist_date: day,
         ist_start: clock(a.ist_start),
         status,
@@ -234,6 +239,7 @@ export function shapeLexyRounds(raw: unknown): HikuShapedResult {
       refs.push({
         round_id: mUuid(round.id),
         ref: candRef(round.candidate_id),
+        name: personName(round.candidate_name).name,
         status,
         channel: round.channel === 'meet' ? 'meet' : round.channel === 'browser' ? 'browser' : null,
         attempts_counted: mCount(round.attempts_counted),
@@ -345,7 +351,7 @@ export function shapeLexySettings(raw: unknown): HikuShapedResult {
   };
 }
 
-// ── candidates.summary / candidate.brief ────────────────────────────────
+// ── candidates.summary ──────────────────────────────────────────────────
 
 /** GET /api/candidates/summary: aggregate counts only. */
 export function shapeCandidatesSummary(raw: unknown): HikuShapedResult {
@@ -357,85 +363,6 @@ export function shapeCandidatesSummary(raw: unknown): HikuShapedResult {
       average_score: mNum(r.average_score),
       recommendation_distribution: dist ? { advance: mCount(dist.advance), hold: mCount(dist.hold), reject: mCount(dist.reject) } : null,
     },
-  };
-}
-
-/** Metrics of one assessment: key, level and evidence status only (no name, rationale or quote). */
-function metricLevels(value: unknown): Obj[] {
-  const out: Obj[] = [];
-  for (const item of mArr(value, 50)) {
-    const m = mObj(item);
-    if (!m) continue;
-    const key = mCode(mObj(m.metric)?.key) ?? mCode(m.key);
-    if (!key) continue;
-    out.push({ key, level: mNum(m.score), evidence_status: mCode(m.evidenceStatus) ?? mCode(m.evidence_status) });
-  }
-  return out;
-}
-
-/**
- * GET /api/candidates/:id (owner-scoped for an interviewer, all for an admin, as the page route does):
- * status, phone state, verdict, overall and per-metric levels ONLY. The candidate is `cand:<uuid>`.
- *
- * R60 / review F1: a candidate under a decision-use block (an appeal) shows no verdict or score
- * anywhere in the product (the candidate page, the R1 queue, the candidates summary), so here
- * `latest_assessment` is null and `scores_withheld` true, the R1 queue's flag. A candidate row
- * without the field cannot prove the result may be shown and is withheld too (fail closed).
- *
- * Review S3: only Christy's (phone) assessments count, as the candidate list's `withoutR1Assessments`
- * does: an assessment whose session is a Lexy (R1) session (`interview_round_id` set), or a session
- * this answer does not list, is never the verdict here; `source` says `christy`.
- */
-export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }): HikuShapedResult {
-  const r = mObj(raw) ?? {};
-  const candidate = mObj(r.candidate);
-  const c = candidate ?? {};
-  const blocked = Object.prototype.hasOwnProperty.call(c, 'decision_use_blocked_at') ? c.decision_use_blocked_at : undefined;
-  const withheld = candidate === null || blocked !== null;
-  const sessions = mArr(r.sessions, 200).map(mObj).filter((s): s is Obj => s !== null);
-  const christySessions = new Set<string>();
-  const lexySessions = new Set<string>();
-  for (const session of sessions) {
-    const sid = mUuid(session.id);
-    if (!sid) continue;
-    if (session.interview_round_id === null || session.interview_round_id === undefined) christySessions.add(sid);
-    else lexySessions.add(sid);
-  }
-  const assessments = mArr(r.assessments, 200).map(mObj).filter((a): a is Obj => a !== null);
-  const christy = assessments.filter((a) => {
-    const sid = mUuid(a.session_id);
-    return sid !== null && christySessions.has(sid);
-  });
-  const lexyCount = assessments.filter((a) => {
-    const sid = mUuid(a.session_id);
-    return sid !== null && lexySessions.has(sid);
-  }).length;
-  const latest = withheld ? null : christy[0] ?? null;
-  const id = mUuid(c.id) ?? mUuid(args.candidate_id);
-  return {
-    data: {
-      ref: candRef(id),
-      status: mCode(c.status),
-      phone_state: mCode(c.phone_state),
-      phone_state_reason: mCode(c.phone_state_reason),
-      dial_count: mCount(c.dial_count),
-      session_count: sessions.length,
-      latest_session_status: sessions[0] ? mCode(sessions[0].status) : null,
-      christy_assessment_count: christy.length,
-      lexy_assessment_count: lexyCount,
-      scores_withheld: withheld,
-      latest_assessment: latest
-        ? {
-            source: 'christy',
-            recommendation: typeof latest.recommendation === 'string' && RECOMMENDATIONS.has(latest.recommendation) ? latest.recommendation : null,
-            overall_score: mNum(latest.overall_score),
-            weighted_score_5: mNum(latest.weighted_score_5),
-            scoring_status: mCode(latest.scoring_status),
-            metrics: metricLevels(latest.metric_results),
-          }
-        : null,
-    },
-    summary: { ref: candRef(id), status: mCode(c.status), scores_withheld: withheld, christy_assessment_count: christy.length },
   };
 }
 

@@ -493,6 +493,8 @@ export function sanitizeDetail(detail: unknown): Record<string, string | number 
 /** Argument keys whose values are free text: stored as `{chars, sha256}`, never as text (R51). */
 export const FREE_TEXT_ARG_KEYS: ReadonlySet<string> = new Set([
   'jd', 'interviewer_instructions', 'question', 'follow_up_hint', 'instruction', 'default_instruction', 'description', 'text',
+  // R68: a candidate name searched for (candidates.search) is never stored as text.
+  'name_contains',
 ]);
 /** Any other string longer than this is stored as `{chars, sha256}` too. */
 export const STORED_ARG_TEXT_MAX = 200;

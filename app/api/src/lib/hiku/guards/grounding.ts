@@ -59,6 +59,13 @@
  * `grounding:percent_as_count` (only a percentage of that value exists: a bare number from a
  * percentage the data did not declare, or one before a count noun), `grounding:no_source` (nothing).
  *
+ * Candidate data (ruling R68): a phone number a source holds (8 to 15 digits, in any grouping, or as
+ * a JSON number) may be written in the reply in any grouping, with or without its country code; the
+ * matched run is left alone as a whole. "LPA" is a lakh on both sides ("18 LPA" = "18 lakh" =
+ * "18,00,000"). The engine adds a candidate's own words of this turn (transcript, resume facts, the
+ * scorer's reasons) as a source, so a notice period or salary quoted from them passes. Nothing else
+ * loosens: any other number in the reply still needs a source.
+ *
  * OPEN BY DESIGN (said plainly, review S3): the direction of a change ("up" / "down") is not
  * checked; numbers written in words and bare integers 0-10 are not checked; a number the USER typed
  * is an allowed source anywhere in the reply, so a reply could attach a user's hypothetical figure
@@ -241,10 +248,11 @@ const PCT_RE = /\s?(?:%|percent\b|per cent\b)/iy;
 const ORDINAL_RE = /(?:st|nd|rd|th)(?![\p{L}\p{N}])/uy;
 const EXP_RE = /e[+-]?\d{1,3}(?![\p{L}\p{N}])/iuy;
 /** Glued magnitudes ("10k", "5L", "2Cr", "3m", "2bn") and spaced words ("5 lakh", "2 crore", "3 million"). */
-const GLUED_MAGNITUDE_RE = /(k|m|mn|bn|b|l|lac|lacs|lakh|lakhs|cr|crore|crores)(?![\p{L}\p{N}])/iuy;
-const WORD_MAGNITUDE_RE = /\s(thousand|lakh|lakhs|lac|lacs|crore|crores|million|millions|billion|billions|mn|bn|cr)(?![\p{L}\p{N}])/iuy;
+// R68: "LPA" (lakh per annum, how a salary is said in India) is a lakh, on both sides of the check.
+const GLUED_MAGNITUDE_RE = /(k|m|mn|bn|b|l|lpa|lac|lacs|lakh|lakhs|cr|crore|crores)(?![\p{L}\p{N}])/iuy;
+const WORD_MAGNITUDE_RE = /\s(thousand|lakh|lakhs|lpa|lac|lacs|crore|crores|million|millions|billion|billions|mn|bn|cr)(?![\p{L}\p{N}])/iuy;
 const MAGNITUDES: Readonly<Record<string, number>> = Object.freeze({
-  k: 1e3, thousand: 1e3, l: 1e5, lac: 1e5, lacs: 1e5, lakh: 1e5, lakhs: 1e5, cr: 1e7, crore: 1e7, crores: 1e7,
+  k: 1e3, thousand: 1e3, l: 1e5, lpa: 1e5, lac: 1e5, lacs: 1e5, lakh: 1e5, lakhs: 1e5, cr: 1e7, crore: 1e7, crores: 1e7,
   m: 1e6, mn: 1e6, million: 1e6, millions: 1e6, b: 1e9, bn: 1e9, billion: 1e9, billions: 1e9,
 });
 /** Currency and unit prefixes glued to a number: the number is still checked (review S3). */
@@ -449,6 +457,26 @@ export type HikuGroundingReason = 'grounding:no_source' | 'grounding:count_as_pe
 /** At most this many distinct source values are kept (more only makes the check stricter). */
 const MAX_SOURCES = 50_000;
 const MAX_DEPTH = 24;
+
+/** R68: a phone number is 8 to 15 digits (E.164 allows 15); at most this many are kept as sources. */
+const PHONE_MIN_DIGITS = 8;
+const PHONE_MAX_DIGITS = 15;
+const PHONE_SOURCES_MAX = 2_000;
+/** Digits with at most two spaces, dots, dashes or brackets between them, optionally after a `+`. */
+const PHONE_RUN_RE = /\+?\d(?:[ .()-]{0,2}\d){7,14}/g;
+const PHONE_SCAN_MAX_CHARS = 20_000;
+
+/** Every phone-shaped run of a text (bounded: the text is cut first, at most 200 runs). */
+function phoneRuns(text: string): Array<{ text: string; digits: string }> {
+  const out: Array<{ text: string; digits: string }> = [];
+  const s = text.length > PHONE_SCAN_MAX_CHARS ? text.slice(0, PHONE_SCAN_MAX_CHARS) : text;
+  for (const m of s.matchAll(PHONE_RUN_RE)) {
+    const digits = m[0].replace(/\D/g, '');
+    if (digits.length >= PHONE_MIN_DIGITS && digits.length <= PHONE_MAX_DIGITS) out.push({ text: m[0], digits });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
 /** JSON keys whose values are never numbers anyone states (review S3). */
 const SKIP_KEY_RE = /(?:^|_)(?:id|ids|uuid|at|hash|sha|seq|token|version|ref)$/i;
 const ISO_OR_ID_RE = /^(?:\d{4}-\d{2}-\d{2}(?:[T ][0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -470,9 +498,35 @@ function close(a: number, b: number): boolean {
 export class HikuAllowedNumbers implements HikuGroundingView {
   private readonly values: SourceValue[] = [];
   private readonly seen = new Set<string>();
+  /** R68: the digits of every phone number in the sources (a reply may write one in any grouping). */
+  private readonly phones = new Set<string>();
 
   get size(): number {
     return this.values.length;
+  }
+
+  /** R68: a source phone number, as its digits (8 to 15 of them). */
+  private addPhone(digits: string): void {
+    if (digits.length >= PHONE_MIN_DIGITS && digits.length <= PHONE_MAX_DIGITS && this.phones.size < PHONE_SOURCES_MAX) this.phones.add(digits);
+  }
+
+  /**
+   * R68: the phone numbers written in a reply that are the same number as a source phone (the same
+   * digits, or the same national number with or without its country code), as exact phrases the check
+   * then leaves alone. Any other phone-shaped run is checked digit group by digit group as before.
+   */
+  knownPhonePhrases(text: string): string[] {
+    if (this.phones.size === 0 || typeof text !== 'string') return [];
+    const out: string[] = [];
+    for (const run of phoneRuns(text)) {
+      for (const known of this.phones) {
+        if (known === run.digits || (run.digits.length >= PHONE_MIN_DIGITS && known.endsWith(run.digits)) || (known.length >= PHONE_MIN_DIGITS && run.digits.endsWith(known))) {
+          out.push(run.text);
+          break;
+        }
+      }
+    }
+    return out;
   }
 
   addNumber(value: number, percent = false, declared = false): void {
@@ -487,6 +541,7 @@ export class HikuAllowedNumbers implements HikuGroundingView {
 
   addText(text: string): void {
     for (const n of sourceNumerals(text)) this.addNumber(n.value * n.multiplier, n.percent);
+    for (const run of phoneRuns(text)) this.addPhone(run.digits);
   }
 
   /** R57: a value under a percent key (declared percentage) or a basis-points key (value / 100, a percentage). */
@@ -515,8 +570,11 @@ export class HikuAllowedNumbers implements HikuGroundingView {
       if (PERCENT_KEY_RE.test(key)) return this.addKeyed(value, 'percent');
       if (BPS_KEY_RE.test(key) || BPS_CAMEL_RE.test(key)) return this.addKeyed(value, 'bps');
     }
-    if (typeof value === 'number') this.addNumber(value);
-    else if (typeof value === 'string') {
+    if (typeof value === 'number') {
+      this.addNumber(value);
+      // A phone number held as a JSON number (R68).
+      if (Number.isSafeInteger(value) && value >= 1e7) this.addPhone(String(Math.abs(value)));
+    } else if (typeof value === 'string') {
       if (!ISO_OR_ID_RE.test(value.trim())) this.addText(value);
     } else if (Array.isArray(value)) for (const v of value) this.addJson(v, depth + 1, null);
     else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) this.addJson(v, depth + 1, k);
@@ -579,7 +637,8 @@ export interface HikuGroundingResult {
 
 export function checkGrounding(text: string, allowed: HikuAllowedNumbers, exemptPhrases: readonly string[] = []): HikuGroundingResult {
   const unsupported: HikuUnsupportedNumeral[] = [];
-  for (const n of checkedNumerals(text, exemptPhrases)) {
+  const phones = allowed.knownPhonePhrases(text);
+  for (const n of checkedNumerals(text, phones.length > 0 ? [...exemptPhrases, ...phones] : exemptPhrases)) {
     if (allowed.matches(n, { countNoun: !n.percent && countNounAfter(text, n.end) })) continue;
     unsupported.push({ ...n, reason: allowed.reasonFor(n) });
   }

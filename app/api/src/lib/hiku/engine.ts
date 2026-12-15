@@ -65,6 +65,7 @@ import type {
   HikuTurnTrigger,
 } from './store.js';
 import { normalizeModelText } from './text.js';
+import { CANDIDATE_TEXT_SOURCES } from './tools/candidate-shapers.js';
 import {
   executeToolCall,
   HikuTurnToolLimits,
@@ -1051,7 +1052,11 @@ export class HikuEngine {
         const data = outcome.verification ? { ...outcome.result.data, verification: modelVerification(outcome.verification) } : outcome.result.data;
         results.push({ callRef: ref, tool: outcome.tool, status: 'ok', data, untrusted: outcome.result.untrusted, afterSeq });
         // A successful result's numbers may be stated from now on (design 6.3 rules 1 and 4).
-        (await this.groundingFor(run)).addJson(outcome.result.data);
+        const allowed = await this.groundingFor(run);
+        allowed.addJson(outcome.result.data);
+        // R68: a candidate's own words (transcript, resume facts, the scorer's reasons) are this turn's
+        // data too: a notice period or a salary quoted from them is grounded, an invented one is not.
+        for (const u of outcome.result.untrusted ?? []) if (CANDIDATE_TEXT_SOURCES.has(u.source)) allowed.addText(u.text);
         const sentence = outcome.verification ? verificationSentence(outcome.verification) : null;
         if (sentence) await this.append(run, 'notice', sentence);
         return 'ok';

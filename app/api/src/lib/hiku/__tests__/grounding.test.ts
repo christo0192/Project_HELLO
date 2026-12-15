@@ -223,3 +223,36 @@ describe('review S3: the reproduced holes, closed', () => {
     expect(a.isAllowed(142.4)).toBe(false);
   });
 });
+
+describe('R68: candidate data in a reply', () => {
+  const candidate = { name: 'Avery Example', phone: '+910000011111', notice: '60 days', salary: 'Expects 18 LPA', score: 82, weighted: 3.4 };
+
+  it('a phone number from a tool result passes in any grouping, with or without its country code', () => {
+    const a = allowed(candidate);
+    for (const text of ['Call Avery on +910000011111.', 'Her number is +91 00000 11111.', 'Try 00000-11111 after six.', 'Number: (+91) 000 001 1111']) {
+      expect(checkGrounding(text, a), text).toEqual({ ok: true, unsupported: [] });
+    }
+  });
+
+  it('a phone number held as a JSON number passes too', () => {
+    expect(checkGrounding('Reach them on +91 98000 12345.', allowed({ phone: 919800012345 })).ok).toBe(true);
+  });
+
+  it('an invented phone number, or an invented figure next to a real one, is still caught', () => {
+    const a = allowed(candidate);
+    expect(checkGrounding('Call Avery on +91 00000 22222.', a).ok).toBe(false);
+    const mixed = checkGrounding('Avery is on +91 00000 11111 and scored 91.', a);
+    expect(mixed.ok).toBe(false);
+    expect(mixed.unsupported.map((n) => n.raw)).toEqual(['91']);
+  });
+
+  it('dates, notice periods, salaries and scores from the data pass; invented ones do not', () => {
+    const a = allowed(candidate);
+    expect(checkGrounding('Scored on 15 Dec at 11:50: Select, 82 overall, 3.4 weighted. Notice period 60 days, expects 18 LPA.', a)).toEqual({ ok: true, unsupported: [] });
+    // LPA is a lakh on both sides: the same salary written another way is the same number.
+    expect(checkGrounding('That is 18 lakh a year, about 18,00,000.', a).ok).toBe(true);
+    expect(checkGrounding('Notice period 90 days.', a).ok).toBe(false);
+    expect(checkGrounding('Expects 25 LPA.', a).ok).toBe(false);
+    expect(checkGrounding('Scored 4.1 weighted.', a).ok).toBe(false);
+  });
+});

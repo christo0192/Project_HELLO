@@ -14,7 +14,6 @@ import { createMonitorTools, HIKU_MONITOR_ROUTES, istDayStartIso } from '../tool
 import {
   shapeAshbyWorkflows,
   shapeAuditRecent,
-  shapeCandidateBrief,
   shapeCandidatesSummary,
   shapeLexyRounds,
   shapeLexySettings,
@@ -23,6 +22,7 @@ import {
   shapePhoneCalendar,
   shapeRecordingsHealth,
 } from '../tools/monitor-shapers.js';
+import { shapeCandidateBrief } from '../tools/candidate-shapers.js';
 import { AT, CAND, CAPS, execute, expectNoPii, fakeRoutes, PII, ROLE, timeIt, USER } from './s7-helpers.js';
 
 const ctx: HikuToolContext = { userId: USER, role: 'admin', conversationId: 'c', turnId: 'turn-s7', step: 1, idx: 0, callId: 'call', signal: new AbortController().signal };
@@ -218,15 +218,17 @@ describe('each tool calls exactly its route', () => {
 });
 
 describe('the shapers keep allow-listed counts, states and codes only', () => {
-  it('phone.calendar: counts per day and status, candidate refs only', () => {
+  it('phone.calendar: counts per day and status, candidate refs and names only', () => {
     const s = shapePhoneCalendar(calendarAnswer);
-    expectNoPii(s);
+    // R68: the name the route gives reaches the model; nothing else personal, and never the stored summary.
+    expectNoPii({ ...s, data: { ...s.data, appointments: (s.data.appointments as Array<Record<string, unknown>>).map(({ name: _name, ...a }) => a) } });
+    expectNoPii(s.summary);
     expect(s.data).toMatchObject({
       enabled: true, count: 3, truncated: false,
       by_day: { '2026-12-02': { scheduled: 1, cancelled: 1 }, '2026-12-03': { scheduled: 1 } },
       by_status: { scheduled: 2, cancelled: 1 },
     });
-    expect((s.data.appointments as unknown[])[0]).toEqual({ ref: `cand:${CAND}`, ist_date: '2026-12-02', ist_start: '10:30', status: 'scheduled', engagement_state: 'scheduled', role_id: ROLE });
+    expect((s.data.appointments as unknown[])[0]).toEqual({ ref: `cand:${CAND}`, name: PII.name, ist_date: '2026-12-02', ist_start: '10:30', status: 'scheduled', engagement_state: 'scheduled', role_id: ROLE });
     expect((s.data.appointments as Array<Record<string, unknown>>)[2]).toMatchObject({ ref: null, engagement_state: null, role_id: null });
   });
 
@@ -241,11 +243,14 @@ describe('the shapers keep allow-listed counts, states and codes only', () => {
     ]);
   });
 
-  it('lexy.rounds: view counts, status counts, round refs without names or transcripts', () => {
+  it('lexy.rounds: view counts, status counts, round refs with names, no transcripts', () => {
     const s = shapeLexyRounds(roundsAnswer);
-    expectNoPii(s);
+    // R68: a name-shaped name reaches the model; an address in the name field does not; the summary has none.
+    expectNoPii({ ...s, data: { ...s.data, rounds: (s.data.rounds as Array<Record<string, unknown>>).map(({ name: _name, ...r }) => r) } });
+    expectNoPii(s.summary);
+    expect((s.data.rounds as Array<Record<string, unknown>>).map((r) => r.name)).toEqual([PII.name, null]);
     expect(s.data).toMatchObject({ view: 'to-review', total: 2, counts: { 'to-review': 2, 'in-progress': 1, reviewed: 4, all: 7 }, by_status_this_page: { completed: 2 }, r1_deployed: true });
-    expect((s.data.rounds as unknown[])[0]).toEqual({ round_id: 'aaaaaaaa-0000-4000-8000-000000000001', ref: `cand:${CAND}`, status: 'completed', channel: 'meet', attempts_counted: 1, attempts_allowed: 3, recommendation: 'advance', status_write: null, scores_withheld: false, staff_dry_run: false });
+    expect((s.data.rounds as unknown[])[0]).toEqual({ round_id: 'aaaaaaaa-0000-4000-8000-000000000001', ref: `cand:${CAND}`, name: PII.name, status: 'completed', channel: 'meet', attempts_counted: 1, attempts_allowed: 3, recommendation: 'advance', status_write: null, scores_withheld: false, staff_dry_run: false });
     expect((s.data.rounds as Array<Record<string, unknown>>)[1]).toMatchObject({ channel: null, recommendation: null });
   });
 
@@ -274,33 +279,41 @@ describe('the shapers keep allow-listed counts, states and codes only', () => {
     expect(s.data).toEqual({ assessed_count: 42, average_score: 3.1, recommendation_distribution: { advance: 10, hold: 20, reject: 12 } });
   });
 
-  it('candidate.brief: a fixture full of personal fields and other people\'s text keeps status, phone state, verdict and levels only', () => {
+  it('candidate.brief (R68): name and contacts in data, candidate and scorer text only untrusted, nothing personal stored', () => {
     const s = shapeCandidateBrief(candidateAnswer, { candidate_id: CAND });
-    expectNoPii(s);
     expect(JSON.stringify(s)).not.toContain(USER);
-    expect(s.data).toEqual({
-      ref: `cand:${CAND}`, status: 'screened', phone_state: 'completed', phone_state_reason: 'scored', dial_count: 2, session_count: 2, latest_session_status: 'completed',
-      christy_assessment_count: 2, lexy_assessment_count: 1, scores_withheld: false,
-      latest_assessment: { source: 'christy', recommendation: 'hold', overall_score: 2.75, weighted_score_5: 3.2, scoring_status: 'complete', metrics: [{ key: 'communication', level: 3, evidence_status: 'scored' }] },
+    expect(s.data).toMatchObject({
+      ref: `cand:${CAND}`, name: PII.name, email: PII.email, phone: null, status: 'screened', phone_state: 'completed', phone_state_reason: 'scored', dial_count: 2,
+      session_count: 2, christy_assessment_count: 2, lexy_assessment_count: 1, scores_withheld: false, lexy_rounds: null,
     });
-    expect(s.untrusted).toBeUndefined();
-    expect(shapeCandidateBrief({}, { candidate_id: CAND }).data).toMatchObject({ ref: `cand:${CAND}`, latest_assessment: null, scores_withheld: true });
+    const screenings = s.data.christy_screenings as Array<Record<string, unknown>>;
+    expect(screenings).toHaveLength(2);
+    expect(screenings[0]).toMatchObject({ verdict: 'Borderline', overall_score: 2.75, weighted_score: 3.2, scoring_status: 'complete', metrics: [{ key: 'communication', level: 3, evidence_status: 'scored' }] });
+    expect(screenings[1]).toMatchObject({ verdict: 'Reject', overall_score: 1, metrics: [] });
+    const data = JSON.stringify(s.data);
+    for (const marker of ['RESUME-BODY', 'TRANSCRIPT-BODY', 'SUMMARY-BY', 'RATIONALE-BY', 'REASON-WRITTEN', 'Rahul']) expect(data, marker).not.toContain(marker);
+    const reasons = s.untrusted?.find((u) => u.source === 'scorecard_reasons')?.text ?? '';
+    expect(reasons).toContain('SUMMARY-BY-SCORER she was confident');
+    expect(reasons).toContain('RATIONALE-BY-SCORER strong closing');
+    expectNoPii(s.summary);
+    expect(shapeCandidateBrief({}, { candidate_id: CAND }).data).toMatchObject({ ref: `cand:${CAND}`, christy_screenings: [], scores_withheld: true });
   });
 
   it('candidate.brief (R60, review F1): a decision-use block withholds every verdict and score', () => {
     const blocked = { ...candidateAnswer, candidate: { ...candidateAnswer.candidate, decision_use_blocked_at: '2026-12-10T00:00:00Z' } };
     const s = shapeCandidateBrief(blocked, { candidate_id: CAND });
-    expect(s.data).toMatchObject({ scores_withheld: true, latest_assessment: null });
+    expect(s.data).toMatchObject({ scores_withheld: true, christy_screenings: [] });
+    expect((s.untrusted ?? []).some((u) => u.source === 'scorecard_reasons')).toBe(false);
     for (const leak of ['hold', '2.75', '3.2', 'communication', '"advance"', '3.9']) expect(JSON.stringify(s), leak).not.toContain(leak);
     expect(s.summary).toMatchObject({ scores_withheld: true });
     // A candidate row without the field cannot prove the result may be shown (fail closed).
     const { decision_use_blocked_at: _b, ...noField } = candidateAnswer.candidate;
-    expect(shapeCandidateBrief({ ...candidateAnswer, candidate: noField }, { candidate_id: CAND }).data).toMatchObject({ scores_withheld: true, latest_assessment: null });
+    expect(shapeCandidateBrief({ ...candidateAnswer, candidate: noField }, { candidate_id: CAND }).data).toMatchObject({ scores_withheld: true, christy_screenings: [] });
   });
 
   it('candidate.brief (review S3): an R1 assessment or one on an unlisted session is never the phone verdict', () => {
     const onlyR1 = { ...candidateAnswer, assessments: [candidateAnswer.assessments[0], candidateAnswer.assessments[3]] };
-    expect(shapeCandidateBrief(onlyR1, { candidate_id: CAND }).data).toMatchObject({ latest_assessment: null, christy_assessment_count: 0, lexy_assessment_count: 1, scores_withheld: false });
+    expect(shapeCandidateBrief(onlyR1, { candidate_id: CAND }).data).toMatchObject({ christy_screenings: [], christy_assessment_count: 0, lexy_assessment_count: 1, scores_withheld: false });
   });
 
   it('lexy.rounds (R60): a withheld round shows no recommendation or status, whatever the route row carries', () => {
