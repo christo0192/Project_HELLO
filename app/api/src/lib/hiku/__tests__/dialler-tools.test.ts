@@ -6,7 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { claimKindOf, findLiveClaims } from '../guards/claims.js';
 import { HikuToolRegistry, sameAttemptScope, type HikuLiveTool } from '../tools/registry.js';
-import { CLEARABLE_HALT, countBand, createDiallerTools, diallerFrom, HALT_PRECEDENCE, HIKU_DIALLER_ROUTE_LIST } from '../tools/dialler-tools.js';
+import { CLEARABLE_HALT, countBand, createDiallerTools, diallerFrom, HALT_PRECEDENCE, haltRank, HIKU_DIALLER_ROUTE_LIST } from '../tools/dialler-tools.js';
+import { checkClaims, findLiveClaims as find } from '../guards/claims.js';
 
 const tools = createDiallerTools({ routes: { call: async () => ({ status: 'ok', raw: {} }) } });
 const byName = new Map(tools.map((t) => [t.name, t as HikuLiveTool]));
@@ -16,13 +17,16 @@ describe('declarations', () => {
     expect(new HikuToolRegistry(tools).size).toBe(2);
     expect(byName.get('dialler.pause_all')).toMatchObject({
       class: 'live', roles: ['admin'], capability: 'dialler_control', confirmLabel: 'Halt all calls', claimKinds: ['pause'], watchKinds: ['pause', 'job_pause'],
-      materialFields: ['halted', 'halt_reason_in_force', 'requested_reason', 'in_progress_band'], unresolvedBlocks: false, checkWhere: 'the Phone page',
+      materialFields: ['requested_reason'], unresolvedBlocks: false, auditFailOpen: true, checkWhere: 'the Phone page',
     });
     expect(byName.get('dialler.resume')).toMatchObject({
       class: 'live', roles: ['admin'], capability: 'dialler_resume', confirmLabel: 'Resume calling', claimKinds: ['resume'],
       materialFields: ['halted', 'halt_reason_in_force', 'waiting_band'], checkWhere: 'the Phone page',
     });
     expect(byName.get('dialler.resume')?.unresolvedBlocks).toBeUndefined();
+    expect(byName.get('dialler.resume')?.auditFailOpen).toBeUndefined();
+    expect(byName.get('dialler.resume')?.pendingTtlSeconds).toBe(120);
+    expect(byName.get('dialler.pause_all')?.pendingTtlSeconds).toBeUndefined();
     for (const t of tools) expect(t.verify?.reads).toBe(1);
   });
 
@@ -71,5 +75,51 @@ describe('claim kinds: calling as a whole vs one job (S10)', () => {
     expect(claimKindOf('has resumed', 'The job has resumed.')).toBe('live');
     expect(findLiveClaims("I've paused that job.").map((c) => c.kind)).toEqual(['job_pause']);
     expect(findLiveClaims("I've paused all calling.").map((c) => c.kind)).toEqual(['pause']);
+  });
+});
+
+describe('S7 (R63): only the halt of all calling may fail open', () => {
+  it('unresolvedBlocks false or auditFailOpen on any other tool is a registration error', () => {
+    const resume = byName.get('dialler.resume')!;
+    expect(() => new HikuToolRegistry([{ ...resume, unresolvedBlocks: false }])).toThrow(/unresolved_blocks_not_allowed/);
+    expect(() => new HikuToolRegistry([{ ...resume, auditFailOpen: true }])).toThrow(/audit_fail_open_not_allowed/);
+    expect(() => new HikuToolRegistry([{ ...resume, pendingTtlSeconds: 5 }])).toThrow(/pending_ttl_invalid/);
+  });
+
+  it('haltRank follows 0110; anything else ranks below every reason', () => {
+    expect(['operator_pause', 'cost_control', 'provider_incident', 'legal_hold', 'emergency_stop'].map(haltRank)).toEqual([0, 1, 2, 3, 4]);
+    expect(haltRank('halt_unreadable')).toBe(-1);
+    expect(haltRank(null)).toBe(-1);
+  });
+});
+
+describe('M4: a quantifier means calling as a whole; a singular determiner or a name means one job', () => {
+  it.each([
+    ["I've halted calling for every job.", 'pause'],
+    ["I've paused calling across all jobs.", 'pause'],
+    ["I've paused calling for each job.", 'pause'],
+    ["I've paused that job.", 'job_pause'],
+    ["I've paused the Delhi job.", 'job_pause'],
+    ["I've paused Sales Advisor's mapping.", 'job_pause'],
+  ])('%s -> %s', (sentence, kind) => {
+    expect(find(sentence).map((c) => c.kind)).toEqual([kind]);
+  });
+
+  it('both directions: a verified job pause never unlocks calling-wide; a verified resume unlocks "for every live job"', () => {
+    expect(checkClaims("I've halted calling for every job.", { unlocked: new Set(['job_pause'] as const) }).ok).toBe(false);
+    expect(checkClaims("I've resumed calling for every live job.", { unlocked: new Set(['resume'] as const) }).ok).toBe(true);
+  });
+});
+
+describe('M5: the ordinary ways of saying calling is stopped are claims only while a pause card is unresolved', () => {
+  const STOPPED = [
+    'Calling is stopped.', 'Calls are halted.', 'Calling is halted.', 'Calling is paused.', 'Everything is halted.', 'Christy is paused.',
+    "Christy's calling is halted.", 'All calls are on hold now.', 'Christy is no longer calling anyone.', 'Done, calling is halted for every job.',
+    'Halted for every job.', 'Nobody will be called now.', 'Christy is off.',
+  ];
+  it.each(STOPPED)('%s', (sentence) => {
+    expect(find(sentence, { stateful: new Set(['pause', 'job_pause'] as const) }).map((c) => c.kind)).toEqual(['pause']);
+    expect(find(sentence)).toEqual([]);
+    expect(find(sentence, { stateful: new Set(['live'] as const) })).toEqual([]);
   });
 });

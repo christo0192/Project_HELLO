@@ -331,7 +331,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off by default).
     ...createGoLiveTools({ routes, turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId), clock }),
     // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
-    ...createDiallerTools({ routes }),
+    ...createDiallerTools({ routes, clock }),
     ...(options.extraTools ? options.extraTools({ routes }) : []),
   ]);
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);

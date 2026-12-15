@@ -1003,6 +1003,14 @@ describe('S8 review fixes', () => {
     expect(texts(b, id).at(-1)).toBe(`I've put Lexy on the job. ${NOT_DONE}`);
   });
 
+  it('S10 review M4: after a verified single-job pause, "I\'ve halted calling for every job." is replaced; "I\'ve paused that job." stands', async () => {
+    const said = "I've paused that job. I've halted calling for every job.";
+    const b = build({ outcomes: [reply('Card.', [pause(MAP_LIVE)]), reply(said), reply(said)] });
+    const { id, card } = await withCard(b);
+    expect((await confirm(b, card)).body.data.verification).toEqual({ status: 'verified' });
+    expect(texts(b, id).at(-1)).toBe(`I've paused that job. ${NOT_DONE}`);
+  });
+
   it('S2(a): with no card, a first-person go-live followed by "will" is still a claim', async () => {
     const said = "I've put the job live and Christy will start calling.";
     const b = build({ outcomes: [reply(said), reply(said)] });
