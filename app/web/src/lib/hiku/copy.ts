@@ -99,8 +99,10 @@ export const HIKU_COPY = Object.freeze({
   cardRequestFailed: 'That did not go through. Try again.',
   /** NEW: a confirmed action whose outcome nobody can tell yet, when the server sent no sentence. */
   cardUnknown: "Hiku couldn't confirm whether this went through yet.",
-  /** NEW: 500 hiku_error on confirm or decline (nothing was executed). */
+  /** NEW: 500 hiku_error on a decline (nothing was done). */
   cardHikuError: "Something failed on Hiku's side, so nothing was done. Try again.",
+  /** NEW: 500 hiku_error on a confirm: it may have run, so the page does not say it did not. */
+  cardHikuErrorConfirm: "Something failed on Hiku's side. Check whether it went through before trying again.",
   /** NEW: the link on an "unresolved" notice to the card it is about. */
   goToCard: 'Show the card',
   /** NEW: a card whose preview has nothing to show. */
@@ -120,6 +122,12 @@ export const HIKU_COPY = Object.freeze({
   backToAskHiku: 'Back to Ask Hiku',
   /** NEW: the per-chat digest switch in the chat's menu. */
   morningDigest: 'Morning digest',
+  /** NEW: said in a status region when the digest switch is saved. */
+  digestOn: 'Morning digest on.',
+  digestOff: 'Morning digest off.',
+  /** NEW: the print view's heading and line before the report has loaded (or when it cannot). */
+  reportHeading: 'Report',
+  reportLoading: 'Loading the report…',
   /** NEW: the digest switch could not be saved. */
   digestSaveFailed: 'The morning digest setting was not saved. Try again.',
   /** NEW: a go-live card the server found already done (nothing ran); the server's sentence follows. */

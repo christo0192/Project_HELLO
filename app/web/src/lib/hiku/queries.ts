@@ -340,7 +340,9 @@ export function useHikuAction(conversationId: string | null, cache: AppQueryClie
         const message =
           data.status === 'unknown' ? words : data.status === 'already_done' ? (words ?? HIKU_ALREADY_DONE_TEXT[data.code ?? ''] ?? null) : null;
         writeAction({ id: target.id, state: data.status, expires_at: target.expires_at, decided_by: 'button', message });
-        if (data.status === 'executed') invalidateAfterAction(cache.client, prefix, target.tool);
+        // Done here, or found already done by someone else: either way the Live Jobs and mapping data held on
+        // the page may be out of date.
+        if (data.status === 'executed' || data.status === 'already_done') invalidateAfterAction(cache.client, prefix, target.tool);
         if (conversationId) {
           void cache.client.invalidateQueries({ queryKey: queryKeys.hikuProgress(prefix, conversationId), exact: true });
         }

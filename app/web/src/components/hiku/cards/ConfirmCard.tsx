@@ -20,13 +20,22 @@
  *   - The go-live previews are long: up to 13 facts and lines of ~290 characters. The lines come first,
  *     at body size, so the sentence saying who is called is read before the facts; a fact's value may
  *     wrap anywhere (ids), and on a phone a fact's label sits above its value.
+ *   - Never press without the line in reach (review M1): the primary button is described by the lines
+ *     block (`aria-describedby`), and when the card is taller than the visible chat area its decisive
+ *     line (the first: who is called, what stops) is repeated directly above the buttons, so wherever
+ *     the buttons come into view, that line is right above them. The page scrolls a newly arrived or
+ *     reopened pending card so its START is in view (AskHikuPage.tsx); the heading then takes focus
+ *     without scrolling.
+ *   - A 500 `hiku_error` on a confirm does not say nothing was done (it may have run); its alert goes
+ *     once the card is no longer pending.
  *   - A region named by its heading. The heading takes focus when the card arrives (`focusOnMount`) and
  *     again when its state leaves pending; the state line is a status.
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { Button, InlineNotice } from '../../design';
 import { cx } from '../../design/cx';
-import { HIKU_COPY } from '../../../lib/hiku/copy';
+import { HIKU_ALREADY_DONE_TEXT, HIKU_COPY } from '../../../lib/hiku/copy';
 import { mmss } from '../../../lib/hiku/format';
 import { confirmCardAnchor, type ConfirmCardData } from '../../../lib/hiku/cards';
 import type { ActionOutcome } from '../../../lib/hiku/queries';
@@ -49,7 +58,7 @@ export interface ConfirmCardProps {
   now?: () => number;
 }
 
-function stateLine(state: ShownState, action: HikuActionInfo | null): string | null {
+function stateLine(state: ShownState, action: HikuActionInfo | null, code: string | null): string | null {
   switch (state) {
     case 'closed':
       return HIKU_COPY.cardClosed;
@@ -65,8 +74,10 @@ function stateLine(state: ShownState, action: HikuActionInfo | null): string | n
       return HIKU_COPY.cardSuperseded;
     case 'unknown':
       return action?.message?.trim() || HIKU_COPY.cardUnknown;
-    case 'already_done':
-      return action?.message?.trim() ? `${HIKU_COPY.alreadyDone} ${action.message.trim()}` : HIKU_COPY.alreadyDone;
+    case 'already_done': {
+      const sentence = action?.message?.trim() || (code ? HIKU_ALREADY_DONE_TEXT[code] : '') || '';
+      return sentence ? `${HIKU_COPY.alreadyDone} ${sentence}` : HIKU_COPY.alreadyDone;
+    }
     case 'failed':
       return HIKU_COPY.cardFailed;
     default:
@@ -109,9 +120,35 @@ function Facts({ facts }: { facts: HikuFact[] }) {
   );
 }
 
+/**
+ * Whether the card is taller than the chat area it scrolls in (`[data-hiku-scroller]`, else the window):
+ * then the decisive line is repeated above the buttons. Measured again as either changes size.
+ */
+function useTallerThanView(ref: RefObject<HTMLElement | null>, enabled: boolean): boolean {
+  const [tall, setTall] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!enabled || !el) return undefined;
+    const box = el.closest<HTMLElement>('[data-hiku-scroller]');
+    const measure = () => {
+      const room = box ? box.clientHeight : window.innerHeight;
+      setTall(room > 0 && el.getBoundingClientRect().height > room);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (box) observer.observe(box);
+    return () => observer.disconnect();
+  }, [ref, enabled]);
+  return enabled && tall;
+}
+
 export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, focusOnMount = false, anchor = true, now = Date.now }: ConfirmCardProps) {
   const headingId = useId();
+  const linesId = useId();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState<'confirm' | 'decline' | null>(null);
   const [problem, setProblem] = useState<{ text: string; tone: 'danger' | 'warning' } | null>(null);
   const expiresMs = Date.parse(action?.expires_at ?? card.expires_at);
@@ -124,8 +161,9 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
   const expiredAsked = useRef(false);
   const wasPending = useRef(pending);
 
+  // The page has already brought the card's start into view: focus must not scroll it away again.
   useEffect(() => {
-    if (focusOnMount) headingRef.current?.focus();
+    if (focusOnMount) headingRef.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
 
   // Leaving pending (a decision, an expiry, a re-read): focus the heading so the new state is found.
@@ -158,17 +196,19 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
     if (outcome.ok) return;
     if (outcome.error === 'unreachable') setProblem({ text: HIKU_COPY.cardUnreachable, tone: 'warning' });
     else if (outcome.error === 'audit_unavailable') setProblem({ text: outcome.message ?? HIKU_COPY.cardRequestFailed, tone: 'warning' });
-    else if (outcome.error === 'hiku_error') setProblem({ text: HIKU_COPY.cardHikuError, tone: 'danger' });
+    else if (outcome.error === 'hiku_error') setProblem({ text: which === 'confirm' ? HIKU_COPY.cardHikuErrorConfirm : HIKU_COPY.cardHikuError, tone: 'danger' });
     else if (outcome.error === 'failed') setProblem({ text: HIKU_COPY.cardRequestFailed, tone: 'danger' });
   };
 
   const { title, facts, lines } = card.preview;
-  const line = stateLine(state, action);
+  const line = stateLine(state, action, card.code);
   const unknown = state === 'unknown';
   const done = state === 'already_done';
+  const tall = useTallerThanView(sectionRef, pending && lines.length > 0);
 
   return (
     <section
+      ref={sectionRef}
       role="region"
       id={anchor ? confirmCardAnchor(card.id) : undefined}
       aria-labelledby={headingId}
@@ -190,7 +230,7 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
 
       <div className="space-y-3 px-4 py-3">
         {lines.length > 0 && (
-          <div className="space-y-2 text-sm leading-6 text-ink [overflow-wrap:anywhere]">
+          <div id={linesId} data-hiku-card-lines="" className="space-y-2 text-sm leading-6 text-ink [overflow-wrap:anywhere]">
             {lines.map((text, i) => (
               <p key={i}>{text}</p>
             ))}
@@ -201,9 +241,22 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
       </div>
 
       <footer className="space-y-2 border-t border-line bg-surface-secondary px-4 py-3">
+        {tall && (
+          // A repeat for the eye (the button's description already carries the lines): aria-hidden.
+          <p aria-hidden="true" data-hiku-card-repeat="" className="pb-1 text-sm font-medium leading-6 text-ink [overflow-wrap:anywhere]">
+            {lines[0]}
+          </p>
+        )}
         {pending && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" size="sm" loading={busy === 'confirm'} disabled={busy !== null} onClick={() => void run('confirm')}>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={busy === 'confirm'}
+              disabled={busy !== null}
+              aria-describedby={lines.length > 0 ? linesId : undefined}
+              onClick={() => void run('confirm')}
+            >
               {card.label}
             </Button>
             <Button variant="secondary" size="sm" loading={busy === 'decline'} disabled={busy !== null} onClick={() => void run('decline')}>
@@ -222,7 +275,7 @@ export function ConfirmCard({ card, action, onConfirm, onDecline, onExpired, foc
           {done && <DoneIcon />}
           {pending ? '' : line}
         </p>
-        {problem && (
+        {problem && pending && (
           <InlineNotice tone={problem.tone} role="alert">
             {problem.text}
           </InlineNotice>

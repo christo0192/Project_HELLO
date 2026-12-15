@@ -34,10 +34,7 @@ export interface HikuConversationSummary {
   role_id?: string | null;
   /** NOT sent by the API today: a server-built line under the chat title. The page falls back to the kind. */
   subtitle?: string | null;
-  /**
-   * NOT sent by the API today (S7 keeps it in its own column and returns it only from the opt-in PUT):
-   * the chat's "Morning digest" switch. Read when present; without it the page uses what it set itself.
-   */
+  /** The chat's "Morning digest" switch (S7 follow-up). Absent on older APIs: read as off. */
   digest_opt_in?: boolean;
 }
 
@@ -224,14 +221,16 @@ export interface HikuHealthResponse {
   capabilities_on: string[];
   /** Confirmed actions with no result yet (not shown). */
   unresolved_actions?: number;
+  /** Whether the daily digest exists on this server (HIKU_DIGEST_ENABLED). Absent on older APIs: no. */
+  digest_available?: boolean;
 }
 
 /* ── Confirmation cards and confirm / decline (design section 4) ──────── */
 
 /**
  * `already_done` (S8): the confirm found the thing already done (another admin put the job live between
- * card and click); nothing ran. Only the confirm answer says so: the server stores the action as
- * `failed`, so after a reload the chat read cannot tell it from a failure.
+ * card and click); nothing ran. The confirm answer says so, and (S7 follow-up) so does a card read back
+ * later, with the guard's `code`.
  * `confirmed`: the tool may still be running. `unknown` (confirm slice): confirmed, no result, and older than
  * the tool's timeout; nobody can tell yet whether it happened. It is neither a success nor a failure.
  */
@@ -271,6 +270,8 @@ export interface HikuPendingCard {
   preview_hash: string;
   expires_at: string;
   state: HikuActionState;
+  /** With state `already_done` (S7 follow-up): the guard's code (`already_live`, `already_paused`). */
+  code?: string;
 }
 
 /** `POST /api/hiku/actions/:id/confirm` body. */
@@ -346,8 +347,10 @@ export interface HikuReportCard {
   type: 'report';
   report_id: string;
   title: string;
-  /** "All jobs", "One job: {id}" or "One agent: {id}". */
+  /** "All jobs", "One job: {name}" or "One agent: {name}" (the title, or the id when none was stored). */
   scope: string;
+  /** The job's or agent's id; null for all jobs. Absent on older APIs. */
+  scope_id?: string | null;
   blocks: HikuReportBlock[];
   /** The export formats the server offers (`csv`, `print`). */
   exports: string[];
@@ -367,9 +370,11 @@ export interface HikuReportResponse {
  */
 export interface HikuReportPrint {
   report_id: string;
-  kind: HikuReportKind;
+  /** Not shown; a kind this page does not know is still drawn. */
+  kind: string;
   title: string;
   scope: string;
+  scope_id?: string | null;
   from: string;
   to: string;
   generated_at: string;

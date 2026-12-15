@@ -250,7 +250,7 @@ export function MessageList(props: MessageListProps) {
         const prev = messages[i - 1];
         const showMark = !prev || prev.author === 'user';
         return (
-          <article key={messageKey(message)} aria-label="Hiku said" className="flex gap-3">
+          <article key={messageKey(message)} aria-label="Hiku said" data-hiku-message-id={message.id} className="flex gap-3">
             <span className="w-7 shrink-0">{showMark && <HikuAvatar />}</span>
             <div className="min-w-0 flex-1 pt-0.5">
               <HikuBody message={message} props={props} isLast={isLast} />

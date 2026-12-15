@@ -11,7 +11,8 @@
  *
  * The data is read ONCE per visit (not through the query cache: every read is an audited export, so no
  * refetch on focus). 404 (reports switched off, or not this person's report) and other failures are said
- * in plain words.
+ * in plain words. Before the report is there (loading, or a failure) the page still has a heading
+ * ("Report") and a line of text. A report kind this page does not know is still drawn (it is never shown).
  */
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
@@ -80,8 +81,13 @@ export function AskHikuReportPrintPage() {
           )}
         </nav>
 
+        {load.state !== 'ready' && (
+          <h1 className="mb-3 text-title text-ink">{HIKU_COPY.reportHeading}</h1>
+        )}
+
         {load.state === 'loading' && (
           <div aria-busy="true" className="space-y-4">
+            <p className="text-sm text-ink-secondary">{HIKU_COPY.reportLoading}</p>
             <Skeleton height={28} width="70%" />
             <Skeleton height={16} width="40%" />
             <Skeleton height={160} />

@@ -475,7 +475,7 @@ export function OverflowMenu({
                     aria-hidden="true"
                     className={cx(
                       'flex h-4 w-4 shrink-0 items-center justify-center rounded-chip border',
-                      item.checked ? 'border-ink bg-ink text-paper' : 'border-line-strong bg-paper',
+                      item.checked ? 'border-ink bg-ink text-paper' : 'border-ink-secondary bg-paper',
                     )}
                   >
                     {item.checked && (

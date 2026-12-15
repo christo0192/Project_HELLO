@@ -16,7 +16,6 @@ import type {
   HikuFact,
   HikuReportBlock,
   HikuReportCard,
-  HikuReportKind,
   HikuReportPrint,
   HikuAttachmentCard,
   HikuTestCallCard,
@@ -55,6 +54,8 @@ export interface ConfirmCardData {
   expires_at: string;
   /** The server's state when the card carries one. */
   state: HikuActionState | null;
+  /** With state `already_done`: the guard's code, when the server sent one. */
+  code: string | null;
 }
 
 export type ParsedCard =
@@ -105,6 +106,7 @@ export function parseConfirmCard(raw: unknown): ConfirmCardData | null {
     preview_hash: raw.preview_hash,
     expires_at: raw.expires_at,
     state: str(raw.state) ? (raw.state as HikuActionState) : null,
+    code: raw.state === 'already_done' && str(raw.code) && /^[a-z][a-z0-9_]{0,63}$/.test(raw.code) ? raw.code : null,
   };
 }
 
@@ -190,25 +192,33 @@ function report(raw: Obj): HikuReportCard | null {
   const blocks = reportBlocks(raw.blocks);
   const exports = strings(raw.exports);
   if (!blocks || !exports) return null;
-  return { type: 'report', report_id: raw.report_id, title: cleanLine(raw.title), scope: cleanLine(raw.scope), blocks, exports };
+  return {
+    type: 'report',
+    report_id: raw.report_id,
+    title: cleanLine(raw.title),
+    scope: cleanLine(raw.scope),
+    scope_id: str(raw.scope_id) ? raw.scope_id : null,
+    blocks,
+    exports,
+  };
 }
-
-const REPORT_KINDS: ReadonlySet<string> = new Set(['job_week', 'agent_performance', 'funnel', 'stakeholder_summary']);
 
 /** The print export's `print` object, checked in full; null when this page cannot draw it. Never throws. */
 export function parseReportPrint(raw: unknown): HikuReportPrint | null {
   try {
     if (!isObj(raw)) return null;
-    if (!nonEmpty(raw.report_id) || !(str(raw.kind) && REPORT_KINDS.has(raw.kind)) || !nonEmpty(raw.title) || !str(raw.scope)) return null;
+    // The kind is never shown: one this page does not know is no reason to refuse (each retry is another audited export).
+    if (!nonEmpty(raw.report_id) || !optional(raw.kind, str) || !nonEmpty(raw.title) || !str(raw.scope)) return null;
     if (!str(raw.from) || !str(raw.to) || !str(raw.generated_at) || !str(raw.footer)) return null;
     const blocks = reportBlocks(raw.blocks);
     const lines = strings(raw.lines);
     if (!blocks || !lines) return null;
     return {
       report_id: raw.report_id,
-      kind: raw.kind as HikuReportKind,
+      kind: str(raw.kind) ? raw.kind : '',
       title: cleanLine(raw.title),
       scope: cleanLine(raw.scope),
+      scope_id: str(raw.scope_id) ? raw.scope_id : null,
       from: raw.from,
       to: raw.to,
       generated_at: raw.generated_at,

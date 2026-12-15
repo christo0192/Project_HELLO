@@ -10,9 +10,15 @@ import { cx } from '../../design/cx';
 import { HIKU_COPY, HIKU_REPORT_NOT_AVAILABLE } from '../../../lib/hiku/copy';
 import type { HikuReportBlock } from '../../../lib/hiku/types';
 
-/** A count or score in en-US digits; a server string (a rate, "not available") as it came. */
+/**
+ * A value exactly as the server sent it (the card, the CSV and the print view agree): a whole number only
+ * gains thousands separators ("1,240"), -0 is "0", any other number is its own digits (never rounded),
+ * and a string (a rate, "not available") is shown as it came.
+ */
 export function reportValueText(value: number | string): string {
-  return typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : value;
+  if (typeof value !== 'number') return value;
+  if (Object.is(value, -0)) return '0';
+  return Number.isSafeInteger(value) ? value.toLocaleString('en-US') : String(value);
 }
 
 export interface ReportBlockViewProps {
@@ -57,7 +63,7 @@ export function ReportBlockView({ block, headingLevel }: ReportBlockViewProps) {
                 <th scope="row" className="py-1.5 pr-4 text-left align-top font-normal text-ink [overflow-wrap:anywhere]">
                   {row.label}
                 </th>
-                <td className={cx('whitespace-nowrap py-1.5 text-right align-top', missing ? 'text-ink-secondary' : 'text-ink')}>
+                <td className={cx('py-1.5 text-right align-top [overflow-wrap:anywhere]', missing ? 'text-ink-secondary' : 'text-ink')}>
                   {reportValueText(row.value)}
                 </td>
               </tr>
