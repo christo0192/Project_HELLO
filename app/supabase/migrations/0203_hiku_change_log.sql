@@ -69,8 +69,6 @@ create table if not exists screening_v2.hiku_change_log (
 comment on table screening_v2.hiku_change_log is
   'Ask Hiku (0203): every change made through Hiku, by account as it was then. Append only (trigger trg_hiku_change_log_guard).';
 
-alter table screening_v2.hiku_change_log add column if not exists claimed_at timestamptz;
-
 create unique index if not exists uq_hiku_change_log_tool_call on screening_v2.hiku_change_log (tool_call_id) where source = 'confirm' and tool_call_id is not null;
 create unique index if not exists uq_hiku_change_log_pending_action on screening_v2.hiku_change_log (pending_action_id) where pending_action_id is not null;
 create index if not exists idx_hiku_change_log_created on screening_v2.hiku_change_log (created_at desc);
