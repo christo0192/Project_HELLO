@@ -22,6 +22,12 @@
 --     count, sum, avg, min, max, date_trunc and left; casts from a list; `tN.<column of a hiku_read view>`;
 --     no ||, no string, array or JSON aggregate, no subquery, no comment), and hiku_reader can read the
 --     hiku_read views and nothing else. STABLE only adds that Postgres itself refuses writes and row locks.
+--     OUTBOUND CALLS: Supabase leaves some schemas open to PUBLIC (net for pg_net, extensions, public), and
+--     their grants are Supabase's to keep, so hiku_reader may USE them and may EXECUTE e.g. net.http_get
+--     through PUBLIC. A pg_net call would queue a request from a volatile function, which STABLE does not
+--     stop. What closes that path is the check and the compiler, not the role: no function outside count,
+--     sum, avg, min, max, date_trunc and left, and no schema-qualified name of any kind (the assert file
+--     tries every spelling and checks the request queue stays empty).
 --     It runs the query wrapped as a subquery and returns at most 200 rows and 512 KB of row JSON:
 --     {"rows": [...], "more": bool, "cut": bool}. EXECUTE for service_role only.
 --

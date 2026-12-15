@@ -28,8 +28,11 @@ const relative = (root: string, file: string) => path.relative(root, file).split
 
 /** The routes that hand notes back to staff. */
 const STAFF_ROUTES = ['routes/ashby-review.ts', 'routes/notes.ts'];
-/** R73: the Ask Hiku readers (candidate.brief's route, its shaper, the admin-only read views' catalogue). */
-const HIKU_READERS = ['lib/hiku/reads/catalog.ts', 'lib/hiku/tools/candidate-shapers.ts', 'lib/hiku/tools/monitor-tools.ts'];
+/** R73: the Ask Hiku readers (candidate.brief's route and shaper; the admin-only read views' catalogue, types and relations). */
+const HIKU_READERS = [
+  'lib/hiku/reads/catalog.ts', 'lib/hiku/reads/query.ts', 'lib/hiku/reads/types.ts',
+  'lib/hiku/tools/candidate-shapers.ts', 'lib/hiku/tools/monitor-tools.ts',
+];
 
 describe('recruiter notes stay human', () => {
   it('are read only by the routes that give them back to staff', () => {

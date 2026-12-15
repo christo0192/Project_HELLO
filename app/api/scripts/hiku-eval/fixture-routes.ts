@@ -221,6 +221,8 @@ export function loadBaseFixtureRoutes(dir: URL = FIXTURES_DIR): FixtureRoutes {
     'GET /api/admin/r1/settings': { status: 200, body: monitor.lexy_settings },
     'GET /api/admin/audit': { status: 200, body: monitor.audit },
     'GET /api/recordings/health': { status: 200, body: monitor.recordings_health },
+    // R73: candidate.brief's recruiter notes (none in the fixtures).
+    'GET /api/notes': { status: 200, body: { notes: [] } },
   };
   Object.assign(routes, candidateRoutes(dir));
   for (const job of golive.jobs.jobs) routes[`GET /api/integrations/ashby/mission-control/jobs/${job.id}/stages`] = { status: 200, body: golive.stages };

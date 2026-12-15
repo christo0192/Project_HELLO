@@ -111,7 +111,7 @@ describe('query: the structured query compiler', () => {
     if (!v.ok) throw new Error(v.reason);
     expect(v.query.sql).toContain(`'${UUID}'::uuid`);
     expect(v.query.sql).toContain("t0.dialled_on_ist >= '2026-12-09'::date");
-    expect(v.query.sql).toContain('join hiku_read.phone_engagements t1 on t0.engagement_id = t1.id');
+    expect(v.query.sql).toContain('join hiku_read.phone_engagements t1 on t1.id = t0.engagement_id');
   });
 
   it('cuts text people wrote to 2,000 characters and classes every output column', () => {

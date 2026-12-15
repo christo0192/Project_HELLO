@@ -32,6 +32,15 @@ begin
   end if;
 end $$;
 
+-- Sections 1-4 collect EVERY difference and raise once at the end (so one CI run shows them all).
+create table _hkr.diff (label text, got text, want text);
+create function _hkr.expect(p_label text, p_got text, p_want text) returns void language plpgsql as $$
+begin
+  if p_got is distinct from p_want then
+    insert into _hkr.diff values (p_label, coalesce(p_got, '<null>'), coalesce(p_want, '<null>'));
+  end if;
+end $$;
+
 -- Expects hiku_read_query(p_sql) to be refused (22023) with a message containing p_reason.
 create function _hkr.refused(p_sql text, p_reason text) returns void language plpgsql as $$
 declare
@@ -75,23 +84,23 @@ do $$
 declare r record;
 begin
   select * into r from pg_roles where rolname = 'hiku_reader';
-  perform _hkr.eq('role exists', (r.rolname is not null)::text, 'true');
-  perform _hkr.eq('no login', r.rolcanlogin::text, 'false');
-  perform _hkr.eq('not superuser', r.rolsuper::text, 'false');
-  perform _hkr.eq('no bypassrls', r.rolbypassrls::text, 'false');
-  perform _hkr.eq('no createrole', r.rolcreaterole::text, 'false');
-  perform _hkr.eq('no createdb', r.rolcreatedb::text, 'false');
-  perform _hkr.eq('no inherit', r.rolinherit::text, 'false');
-  perform _hkr.eq('no replication', r.rolreplication::text, 'false');
-  perform _hkr.eq('hiku_reader is a member of nothing',
+  perform _hkr.expect('role exists', (r.rolname is not null)::text, 'true');
+  perform _hkr.expect('no login', r.rolcanlogin::text, 'false');
+  perform _hkr.expect('not superuser', r.rolsuper::text, 'false');
+  perform _hkr.expect('no bypassrls', r.rolbypassrls::text, 'false');
+  perform _hkr.expect('no createrole', r.rolcreaterole::text, 'false');
+  perform _hkr.expect('no createdb', r.rolcreatedb::text, 'false');
+  perform _hkr.expect('no inherit', r.rolinherit::text, 'false');
+  perform _hkr.expect('no replication', r.rolreplication::text, 'false');
+  perform _hkr.expect('hiku_reader is a member of nothing',
     (select count(*)::text from pg_auth_members m where m.member = r.oid), '0');
-  perform _hkr.eq('no login role is a member of hiku_reader',
+  perform _hkr.expect('no login role is a member of hiku_reader',
     (select count(*)::text from pg_auth_members m join pg_roles p on p.oid = m.member
       where m.roleid = r.oid and (p.rolcanlogin or p.rolname in ('authenticator', 'anon', 'authenticated', 'service_role'))
         and p.rolname <> 'postgres'), '0');
-  perform _hkr.eq('authenticator cannot become hiku_reader',
+  perform _hkr.expect('authenticator cannot become hiku_reader',
     pg_has_role('authenticator', 'hiku_reader', 'MEMBER')::text, 'false');
-  perform _hkr.eq('service_role cannot become hiku_reader',
+  perform _hkr.expect('service_role cannot become hiku_reader',
     pg_has_role('service_role', 'hiku_reader', 'MEMBER')::text, 'false');
   raise notice 'hiku 0201: role posture holds';
 end $$;
@@ -100,18 +109,33 @@ end $$;
 do $$
 declare s text;
 begin
-  perform _hkr.eq('usage on hiku_read', has_schema_privilege('hiku_reader', 'hiku_read', 'USAGE')::text, 'true');
-  perform _hkr.eq('no create on hiku_read', has_schema_privilege('hiku_reader', 'hiku_read', 'CREATE')::text, 'false');
-  for s in select nspname from pg_namespace
-            where nspname in ('screening_v2', 'auth', 'storage', 'extensions', 'vault', 'net', 'cron', 'pgsodium', 'graphql', 'realtime', '_hkr')
-              and nspname <> '_hkr' loop
-    perform _hkr.eq('no usage on ' || s, has_schema_privilege('hiku_reader', s, 'USAGE')::text, 'false');
-    perform _hkr.eq('no create on ' || s, has_schema_privilege('hiku_reader', s, 'CREATE')::text, 'false');
+  perform _hkr.expect('usage on hiku_read', has_schema_privilege('hiku_reader', 'hiku_read', 'USAGE')::text, 'true');
+  perform _hkr.expect('no create on hiku_read', has_schema_privilege('hiku_reader', 'hiku_read', 'CREATE')::text, 'false');
+  -- The schemas HIKU's data lives in, and Supabase's private ones: never usable by hiku_reader.
+  for s in select nspname from pg_namespace where nspname in ('screening_v2', 'auth', 'storage', 'vault', 'pgsodium', 'supabase_functions', 'supabase_migrations') loop
+    perform _hkr.expect('no usage on ' || s, has_schema_privilege('hiku_reader', s, 'USAGE')::text, 'false');
   end loop;
+  -- Never CREATE in HIKU's schemas or the shared ones.
+  for s in select nspname from pg_namespace where nspname in ('hiku_read', 'screening_v2', 'auth', 'storage', 'vault', 'extensions', 'net', 'public', 'graphql_public') loop
+    perform _hkr.expect('no create on ' || s, has_schema_privilege('hiku_reader', s, 'CREATE')::text, 'false');
+  end loop;
+  -- Supabase leaves some schemas open to PUBLIC (net for pg_net, extensions, public, graphql_public). Their
+  -- grants are Supabase's own and stay; what protects there is the function's check (section 5b), not the role.
+  raise notice 'hiku 0201: schemas hiku_reader may USE through PUBLIC (protected by the check, not the role): %',
+    coalesce((select string_agg(nspname, ', ' order by nspname) from pg_namespace
+               where has_schema_privilege('hiku_reader', nspname, 'USAGE') and nspname not in ('hiku_read', 'pg_catalog', 'information_schema')
+                 and nspname not like 'pg\_temp%' and nspname not like 'pg\_toast%'), 'none');
+  raise notice 'hiku 0201: outbound, file and large-object functions hiku_reader may EXECUTE (protected by the check): %',
+    coalesce((select string_agg(n.nspname || '.' || p.proname, ', ' order by n.nspname, p.proname)
+                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where (n.nspname = 'net' or (n.nspname in ('extensions', 'public', 'pg_catalog')
+                      and p.proname ~ '^(http|dblink|lo_|pg_read|pg_ls|pg_stat_file|pg_file)'))
+                 and has_function_privilege('hiku_reader', p.oid, 'EXECUTE')
+                 and has_schema_privilege('hiku_reader', n.nspname, 'USAGE')), 'none');
   foreach s in array array['anon', 'authenticated', 'service_role'] loop
-    perform _hkr.eq(s || ' cannot use hiku_read', has_schema_privilege(s, 'hiku_read', 'USAGE')::text, 'false');
+    perform _hkr.expect(s || ' cannot use hiku_read', has_schema_privilege(s, 'hiku_read', 'USAGE')::text, 'false');
   end loop;
-  perform _hkr.eq('PUBLIC cannot use hiku_read',
+  perform _hkr.expect('PUBLIC cannot use hiku_read',
     (select count(*)::text from pg_namespace n, aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
       where n.nspname = 'hiku_read' and a.grantee = 0), '0');
   raise notice 'hiku 0201: schema privileges hold';
@@ -121,29 +145,27 @@ end $$;
 do $$
 declare v record; t record;
 begin
-  perform _hkr.eq('22 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '22');
-  perform _hkr.eq('only views (and nothing else) in hiku_read',
+  perform _hkr.expect('22 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '22');
+  perform _hkr.expect('only views (and nothing else) in hiku_read',
     (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read' and c.relkind <> 'v'), '0');
-  perform _hkr.eq('no function in hiku_read',
+  perform _hkr.expect('no function in hiku_read',
     (select count(*)::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'hiku_read'), '0');
   for v in select c.oid, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read' loop
-    perform _hkr.eq(v.relname || ' readable by hiku_reader', has_table_privilege('hiku_reader', v.oid, 'SELECT')::text, 'true');
-    perform _hkr.eq(v.relname || ' not writable by hiku_reader',
+    perform _hkr.expect(v.relname || ' readable by hiku_reader', has_table_privilege('hiku_reader', v.oid, 'SELECT')::text, 'true');
+    perform _hkr.expect(v.relname || ' not writable by hiku_reader',
       (has_table_privilege('hiku_reader', v.oid, 'INSERT') or has_table_privilege('hiku_reader', v.oid, 'UPDATE')
         or has_table_privilege('hiku_reader', v.oid, 'DELETE') or has_table_privilege('hiku_reader', v.oid, 'TRUNCATE')
         or has_table_privilege('hiku_reader', v.oid, 'REFERENCES') or has_table_privilege('hiku_reader', v.oid, 'TRIGGER'))::text, 'false');
-    perform _hkr.eq(v.relname || ' not readable by anon / authenticated / service_role',
+    perform _hkr.expect(v.relname || ' not readable by anon / authenticated / service_role',
       (has_table_privilege('anon', v.oid, 'SELECT') or has_table_privilege('authenticated', v.oid, 'SELECT')
         or has_table_privilege('service_role', v.oid, 'SELECT'))::text, 'false');
-    perform _hkr.eq(v.relname || ' has a comment', (obj_description(v.oid, 'pg_class') is not null)::text, 'true');
+    perform _hkr.expect(v.relname || ' has a comment', (obj_description(v.oid, 'pg_class') is not null)::text, 'true');
   end loop;
   for t in select c.oid, n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname in ('screening_v2', 'auth', 'storage', 'public', 'extensions') and c.relkind in ('r', 'v', 'm', 'p', 'f') loop
-    if has_table_privilege('hiku_reader', t.oid, 'SELECT') then
-      raise exception 'hiku_reader may read %.%', t.nspname, t.relname;
-    end if;
+    perform _hkr.expect('hiku_reader may not read ' || t.nspname || '.' || t.relname, has_table_privilege('hiku_reader', t.oid, 'SELECT')::text, 'false');
   end loop;
-  perform _hkr.eq('no secret-looking column in hiku_read',
+  perform _hkr.expect('no secret-looking column in hiku_read',
     (select coalesce(string_agg(table_name || '.' || column_name, ', '), '')
        from information_schema.columns
       where table_schema = 'hiku_read'
@@ -159,18 +181,26 @@ begin
   select pr.*, pg_get_userbyid(pr.proowner) as owner into p
     from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
    where n.nspname = 'screening_v2' and pr.proname = 'hiku_read_query';
-  perform _hkr.eq('owner', p.owner, 'hiku_reader');
-  perform _hkr.eq('security definer', p.prosecdef::text, 'true');
-  perform _hkr.eq('stable', p.provolatile::text, 's');
-  perform _hkr.eq('settings', p.proconfig::text,
+  perform _hkr.expect('owner', p.owner, 'hiku_reader');
+  perform _hkr.expect('security definer', p.prosecdef::text, 'true');
+  perform _hkr.expect('stable', p.provolatile::text, 's');
+  perform _hkr.expect('settings', p.proconfig::text,
     '{"search_path=hiku_read, pg_catalog, pg_temp",statement_timeout=3s,lock_timeout=1s,work_mem=8MB,max_parallel_workers_per_gather=0,jit=off}');
-  perform _hkr.eq('service_role may execute', has_function_privilege('service_role', p.oid, 'EXECUTE')::text, 'true');
-  perform _hkr.eq('anon may not execute', has_function_privilege('anon', p.oid, 'EXECUTE')::text, 'false');
-  perform _hkr.eq('authenticated may not execute', has_function_privilege('authenticated', p.oid, 'EXECUTE')::text, 'false');
-  perform _hkr.eq('PUBLIC may not execute',
+  perform _hkr.expect('service_role may execute', has_function_privilege('service_role', p.oid, 'EXECUTE')::text, 'true');
+  perform _hkr.expect('anon may not execute', has_function_privilege('anon', p.oid, 'EXECUTE')::text, 'false');
+  perform _hkr.expect('authenticated may not execute', has_function_privilege('authenticated', p.oid, 'EXECUTE')::text, 'false');
+  perform _hkr.expect('PUBLIC may not execute',
     (select count(*)::text from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0), '0');
-  perform _hkr.eq('hiku_reader lost CREATE on screening_v2', has_schema_privilege('hiku_reader', 'screening_v2', 'CREATE')::text, 'false');
+  perform _hkr.expect('hiku_reader lost CREATE on screening_v2', has_schema_privilege('hiku_reader', 'screening_v2', 'CREATE')::text, 'false');
   raise notice 'hiku 0201: function posture holds';
+end $$;
+
+do $$
+begin
+  if exists (select 1 from _hkr.diff) then
+    raise exception 'hiku 0201 posture: % difference(s): %', (select count(*) from _hkr.diff),
+      (select string_agg(label || ': expected ' || want || ', got ' || got, ' | ') from _hkr.diff);
+  end if;
 end $$;
 
 -- ── fixtures (invented) ──
@@ -297,6 +327,40 @@ begin
   perform _hkr.refused('select t0.id as n from hiku_read.candidates t0 for update', 'word:for');
   perform _hkr.refused('select t0.id as n from screening_v2.candidates t0 limit 1', '');
   raise notice 'hiku 0201: every attack string is refused by the second wall';
+end $d$;
+reset role;
+
+-- ── 5b. no outbound call (pg_net) is reachable: the check refuses every spelling, whatever the grants ──
+set local role service_role;
+do $d$
+declare v_sql text; v_queue_before bigint; v_queue_after bigint;
+begin
+  if to_regclass('net.http_request_queue') is not null then
+    execute 'select count(*) from net.http_request_queue' into v_queue_before;
+  end if;
+  foreach v_sql in array array[
+    $q$select net.http_get('https://example.test') as a from hiku_read.agents t0 limit 1$q$,
+    $q$select net.http_post('https://example.test', '{}'::jsonb) as a from hiku_read.agents t0 limit 1$q$,
+    $q$select net.http_delete('https://example.test') as a from hiku_read.agents t0 limit 1$q$,
+    $q$select net . http_get('https://example.test') as a from hiku_read.agents t0 limit 1$q$,
+    $q$select NET.HTTP_GET('https://example.test') as a from hiku_read.agents t0 limit 1$q$,
+    $q$select http_get('https://example.test') as a from hiku_read.agents t0 limit 1$q$,
+    $q$select t0.title as net from hiku_read.agents t0 where net.http_get('https://example.test') is null limit 1$q$,
+    $q$select count(*) as count_all from hiku_read.agents t0 where t0.id = net.http_get('https://example.test')::uuid limit 1$q$,
+    $q$select max(net.http_get('https://example.test')) as m from hiku_read.agents t0 limit 1$q$,
+    $q$select left(net.http_get('https://example.test')::text, 10) as a from hiku_read.agents t0 limit 1$q$,
+    $q$select t0.id as a from hiku_read.agents t0 join net.http_request_queue t1 on t1.id = t0.id limit 1$q$,
+    $q$select extensions.http_get('https://example.test') as a from hiku_read.agents t0 limit 1$q$,
+    $q$select dblink('host=x', 'select 1') as a from hiku_read.agents t0 limit 1$q$,
+    $q$select lo_import('/etc/passwd') as a from hiku_read.agents t0 limit 1$q$
+  ] loop
+    perform _hkr.refused(v_sql, '');
+  end loop;
+  if v_queue_before is not null then
+    execute 'select count(*) from net.http_request_queue' into v_queue_after;
+    perform _hkr.eq('no request was queued by any attempt', v_queue_after::text, v_queue_before::text);
+  end if;
+  raise notice 'hiku 0201: every pg_net, http, dblink and large-object spelling is refused by the check (queue unchanged)';
 end $d$;
 reset role;
 

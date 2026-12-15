@@ -377,6 +377,13 @@ PostgREST (service role); that function checks it again against exactly the comp
 the NOLOGIN role `hiku_reader`, which may only SELECT the views in schema `hiku_read`. What protects the database
 is that grammar plus the role; the function being STABLE only adds that Postgres refuses writes.
 
+Outbound calls (pg_net, http, dblink): Supabase opens the `net`, `extensions` and `public` schemas to PUBLIC, so
+`hiku_reader` may USE them and EXECUTE e.g. `net.http_get` through PUBLIC; those grants are Supabase's and stay.
+What stops a query from sending data out is the check and the compiler, not the role: no function outside count,
+sum, avg, min, max, date_trunc and left, and no schema-qualified name. The SQL assert file tries every spelling
+(spaces, upper case, in a filter, a cast, an aggregate, a join on the queue) and checks the request queue is
+unchanged; it also prints, as a notice, which such schemas and functions are reachable through PUBLIC.
+
 What it can see (22 views, explicit columns): agents, scorecard versions and metrics, the metric library,
 candidates with contact details and parsed resume facts, per-candidate questions, Ashby applications and their
 current Ashby stage, phone engagements, every dial (`dialled_on_ist`), callbacks, sessions, transcript turns,

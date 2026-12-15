@@ -15,6 +15,7 @@ import { isAshbyReadOnlyProbeActive, loadAshbyConfig, loadAshbyRuntimeConfig } f
 import { createMetadataLogger } from '../../../integrations/ashby/logging.js';
 import { HikuAshbyReader, type HikuAshbyBlocks } from './ashby-reader.js';
 import { HikuDbReader } from './db-reader.js';
+import { chunkIds } from '../../id-batches.js';
 
 export interface HikuReadsDeps {
   db: HikuDbReader | null;
@@ -71,18 +72,19 @@ export function hikuAshbyLookups(supabase: SupabaseClient) {
     async blocks(q: { candidateIds: string[]; applicationIds: string[] }): Promise<HikuAshbyBlocks | null> {
       const rows: Array<{ external_candidate_id: string | null; external_application_id: string | null; candidate_id: string | null }> = [];
       for (const [column, ids] of [['external_candidate_id', q.candidateIds], ['external_application_id', q.applicationIds]] as const) {
-        if (ids.length === 0) continue;
-        const { data, error } = await supabase
-          .from('ashby_application_links')
-          .select('external_candidate_id, external_application_id, candidate_id')
-          .in(column, ids.slice(0, LOOKUP_MAX));
-        if (error) return null;
-        rows.push(...((data ?? []) as typeof rows));
+        for (const chunk of chunkIds(ids.slice(0, LOOKUP_MAX))) {
+          const { data, error } = await supabase
+            .from('ashby_application_links')
+            .select('external_candidate_id, external_application_id, candidate_id')
+            .in(column, chunk);
+          if (error) return null;
+          rows.push(...((data ?? []) as typeof rows));
+        }
       }
       const candidateIds = [...new Set(rows.map((r) => r.candidate_id).filter((x): x is string => typeof x === 'string'))];
       const blockedHiku = new Set<string>();
-      if (candidateIds.length > 0) {
-        const { data, error } = await supabase.from('candidates').select('id, decision_use_blocked_at').in('id', candidateIds.slice(0, LOOKUP_MAX));
+      for (const chunk of chunkIds(candidateIds.slice(0, LOOKUP_MAX))) {
+        const { data, error } = await supabase.from('candidates').select('id, decision_use_blocked_at').in('id', chunk);
         if (error) return null;
         for (const c of (data ?? []) as Array<{ id: string; decision_use_blocked_at: string | null }>) if (c.decision_use_blocked_at !== null) blockedHiku.add(c.id);
       }
@@ -97,14 +99,15 @@ export function hikuAshbyLookups(supabase: SupabaseClient) {
     },
     async localApplicationJobs(applicationIds: string[]): Promise<Map<string, string>> {
       const out = new Map<string, string>();
-      if (applicationIds.length === 0) return out;
-      const { data, error } = await supabase
-        .from('ashby_application_links')
-        .select('external_application_id, external_job_id')
-        .in('external_application_id', applicationIds.slice(0, LOOKUP_MAX));
-      if (error) return out;
-      for (const r of (data ?? []) as Array<{ external_application_id: string | null; external_job_id: string | null }>) {
-        if (r.external_application_id && r.external_job_id) out.set(r.external_application_id.toLowerCase(), r.external_job_id.toLowerCase());
+      for (const chunk of chunkIds(applicationIds.slice(0, LOOKUP_MAX))) {
+        const { data, error } = await supabase
+          .from('ashby_application_links')
+          .select('external_application_id, external_job_id')
+          .in('external_application_id', chunk);
+        if (error) return out;
+        for (const r of (data ?? []) as Array<{ external_application_id: string | null; external_job_id: string | null }>) {
+          if (r.external_application_id && r.external_job_id) out.set(r.external_application_id.toLowerCase(), r.external_job_id.toLowerCase());
+        }
       }
       return out;
     },

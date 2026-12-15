@@ -221,9 +221,11 @@ describe('candidate.brief (extended, R68)', () => {
     const { seen, registry } = routes({
       [`GET /api/candidates/${CAND}`]: { status: 200, body: detailAnswer },
       [`GET /api/candidates/${CAND}/interview-rounds`]: { status: 200, body: { rounds: [{ id: 'r1', status: 'completed', channel: 'meet', recommendation: 'hold', overall: 61, attempts_counted: 1, attempts_allowed: 2, created_at: '2026-12-15T09:00:00.000Z' }] } },
+      // R73: the recruiter notes, through the page's own route.
+      'GET /api/notes': { status: 200, body: { notes: [{ id: 'n1', note: 'Called back, keen on the role.', created_at: '2026-12-15T10:00:00.000Z' }] } },
     });
     const { outcome, recorder } = await execute(registry, 'candidate.brief', { candidate_id: CAND });
-    expect(seen.map((s) => s.path)).toEqual([`/api/candidates/${CAND}`, `/api/candidates/${CAND}/interview-rounds`]);
+    expect(seen.map((s) => s.path)).toEqual([`/api/candidates/${CAND}`, `/api/candidates/${CAND}/interview-rounds`, `/api/notes?candidate_id=${CAND}&limit=20`]);
     const result = (outcome as unknown as { result: { data: Record<string, unknown>; untrusted?: Array<{ source: string; text: string }> } }).result;
     // The old redaction (addresses, long digit runs) does not touch what the model is given.
     expect(result.data).toMatchObject({ name: NAME, email: EMAIL, phone: PHONE, agent: 'Sales Program Advisor US', experience_years: 6, entered_hiku_on: '2026-12-15' });
@@ -239,6 +241,7 @@ describe('candidate.brief (extended, R68)', () => {
     const sources = Object.fromEntries((result.untrusted ?? []).map((u) => [u.source, u.text]));
     expect(sources.scorecard_reasons).toContain('Closing (level 4): Asked for the commitment twice.');
     expect(sources.resume_facts).toContain('Expects 18 LPA; notice period 60 days.');
+    expect(sources.recruiter_notes).toBe('2026-12-15 15:30 IST: Called back, keen on the role.');
     // Stored: the reference and counts only.
     expect(JSON.stringify(recorder.rows[0].resultSummary)).not.toMatch(/Avery|example\.test|0000011111|LPA/);
   });
