@@ -89,6 +89,11 @@ export function candRef(value: unknown): string | null {
   return id ? `cand:${id}` : null;
 }
 
+/** A counter map with no prototype, so a code named `constructor` or `__proto__` is just a key (review note). */
+function counter(): Obj {
+  return Object.create(null) as Obj;
+}
+
 function bump(map: Obj, key: string | null): void {
   const k = key ?? 'unknown';
   map[k] = ((map[k] as number | undefined) ?? 0) + 1;
@@ -98,9 +103,11 @@ function bump(map: Obj, key: string | null): void {
 function countMap(value: unknown, max = 30): Obj | null {
   const source = mObj(value);
   if (!source) return null;
-  const out: Obj = {};
+  const out: Obj = counter();
   let n = 0;
+  // Bounded walk (R51): at most `max` own keys are looked at, whatever the object holds.
   for (const key in source) {
+    if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
     if (n >= max) break;
     n += 1;
     const k = mCode(key);
@@ -115,8 +122,8 @@ function countMap(value: unknown, max = 30): Obj | null {
 /** GET /api/phone/calendar: counts per IST day and state; at most 20 candidate refs with time and state. */
 export function shapePhoneCalendar(raw: unknown): HikuShapedResult {
   const r = mObj(raw) ?? {};
-  const byDay: Obj = {};
-  const byStatus: Obj = {};
+  const byDay: Obj = counter();
+  const byStatus: Obj = counter();
   const refs: Obj[] = [];
   const rows = mArr(r.appointments);
   for (const item of rows) {
@@ -124,7 +131,7 @@ export function shapePhoneCalendar(raw: unknown): HikuShapedResult {
     if (!a) continue;
     const day = mDay(a.ist_date) ?? istDayOf(a.starts_at);
     const status = mCode(a.status);
-    const dayCounts = (byDay[day ?? 'unknown'] ??= {}) as Obj;
+    const dayCounts = (byDay[day ?? 'unknown'] ??= counter()) as Obj;
     bump(dayCounts, status);
     bump(byStatus, status);
     if (refs.length < MONITOR_REFS_MAX) {
@@ -161,8 +168,8 @@ export function shapePhoneCalendar(raw: unknown): HikuShapedResult {
 /** GET /mission-control/workflows: counts by lifecycle and terminal state, per Ashby job; failing operations. */
 export function shapeAshbyWorkflows(raw: unknown): HikuShapedResult {
   const r = mObj(raw) ?? {};
-  const byLifecycle: Obj = {};
-  const byTerminal: Obj = {};
+  const byLifecycle: Obj = counter();
+  const byTerminal: Obj = counter();
   const byJob = new Map<string, Obj>();
   let opsFailed = 0;
   let opsPending = 0;
@@ -184,7 +191,7 @@ export function shapeAshbyWorkflows(raw: unknown): HikuShapedResult {
     opsFailed += failedHere;
     const job = mOpaque(w.externalJobId) ?? 'unknown';
     if (!byJob.has(job) && byJob.size >= 50) continue;
-    const entry = byJob.get(job) ?? { external_job_id: job === 'unknown' ? null : job, total: 0, by_lifecycle: {}, operations_failed: 0 };
+    const entry = byJob.get(job) ?? { external_job_id: job === 'unknown' ? null : job, total: 0, by_lifecycle: counter(), operations_failed: 0 };
     entry.total = (entry.total as number) + 1;
     bump(entry.by_lifecycle as Obj, lifecycle);
     entry.operations_failed = (entry.operations_failed as number) + failedHere;
@@ -213,7 +220,7 @@ const VIEWS = ['to-review', 'in-progress', 'reviewed', 'all'];
 /** GET /api/interview-rounds: counts by status (this page) and per view; at most 20 round refs. */
 export function shapeLexyRounds(raw: unknown): HikuShapedResult {
   const r = mObj(raw) ?? {};
-  const byStatus: Obj = {};
+  const byStatus: Obj = counter();
   const refs: Obj[] = [];
   const rows = mArr(r.rounds);
   for (const item of rows) {
@@ -221,6 +228,7 @@ export function shapeLexyRounds(raw: unknown): HikuShapedResult {
     if (!round) continue;
     const status = mCode(round.status);
     bump(byStatus, status);
+    const withheld = round.scores_withheld !== false;
     if (refs.length < MONITOR_REFS_MAX) {
       refs.push({
         round_id: mUuid(round.id),
@@ -229,9 +237,10 @@ export function shapeLexyRounds(raw: unknown): HikuShapedResult {
         channel: round.channel === 'meet' ? 'meet' : round.channel === 'browser' ? 'browser' : null,
         attempts_counted: mCount(round.attempts_counted),
         attempts_allowed: mCount(round.attempts_allowed),
-        recommendation: typeof round.recommendation === 'string' && RECOMMENDATIONS.has(round.recommendation) ? round.recommendation : null,
-        status_write: mCode(round.status_write),
-        scores_withheld: mFlag(round.scores_withheld),
+        // R60: the route withholds a blocked candidate's result; only an explicit false shows it here.
+        recommendation: withheld ? null : typeof round.recommendation === 'string' && RECOMMENDATIONS.has(round.recommendation) ? round.recommendation : null,
+        status_write: withheld ? null : mCode(round.status_write),
+        scores_withheld: withheld,
         staff_dry_run: mFlag(round.is_staff_dry_run),
       });
     }
@@ -263,9 +272,9 @@ export function shapeLexyRounds(raw: unknown): HikuShapedResult {
 /** GET /api/interview-rounds/meet-bookings: counts by IST day and status; staff trials; sources. No refs. */
 export function shapeMeetBookings(raw: unknown): HikuShapedResult {
   const r = mObj(raw) ?? {};
-  const byDay: Obj = {};
-  const byStatus: Obj = {};
-  const bySource: Obj = {};
+  const byDay: Obj = counter();
+  const byStatus: Obj = counter();
+  const bySource: Obj = counter();
   let staffTrials = 0;
   const rows = mArr(r.bookings);
   for (const item of rows) {
@@ -273,7 +282,7 @@ export function shapeMeetBookings(raw: unknown): HikuShapedResult {
     if (!b) continue;
     const status = mCode(b.status);
     const day = istDayOf(b.start_at);
-    bump((byDay[day ?? 'unknown'] ??= {}) as Obj, status);
+    bump((byDay[day ?? 'unknown'] ??= counter()) as Obj, status);
     bump(byStatus, status);
     bump(bySource, b.source === 'ashby' || b.source === 'public_page' ? b.source : null);
     if (b.staff_trial === true) staffTrials += 1;
@@ -366,13 +375,41 @@ function metricLevels(value: unknown): Obj[] {
 /**
  * GET /api/candidates/:id (owner-scoped for an interviewer, all for an admin, as the page route does):
  * status, phone state, verdict, overall and per-metric levels ONLY. The candidate is `cand:<uuid>`.
+ *
+ * R60 / review F1: a candidate under a decision-use block (an appeal) shows no verdict or score
+ * anywhere in the product (the candidate page, the R1 queue, the candidates summary), so here
+ * `latest_assessment` is null and `scores_withheld` true, the R1 queue's flag. A candidate row
+ * without the field cannot prove the result may be shown and is withheld too (fail closed).
+ *
+ * Review S3: only Christy's (phone) assessments count, as the candidate list's `withoutR1Assessments`
+ * does: an assessment whose session is a Lexy (R1) session (`interview_round_id` set), or a session
+ * this answer does not list, is never the verdict here; `source` says `christy`.
  */
 export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }): HikuShapedResult {
   const r = mObj(raw) ?? {};
-  const c = mObj(r.candidate) ?? {};
-  const assessments = mArr(r.assessments, 200).map(mObj).filter((a): a is Obj => a !== null);
-  const latest = assessments[0] ?? null;
+  const candidate = mObj(r.candidate);
+  const c = candidate ?? {};
+  const blocked = Object.prototype.hasOwnProperty.call(c, 'decision_use_blocked_at') ? c.decision_use_blocked_at : undefined;
+  const withheld = candidate === null || blocked !== null;
   const sessions = mArr(r.sessions, 200).map(mObj).filter((s): s is Obj => s !== null);
+  const christySessions = new Set<string>();
+  const lexySessions = new Set<string>();
+  for (const session of sessions) {
+    const sid = mUuid(session.id);
+    if (!sid) continue;
+    if (session.interview_round_id === null || session.interview_round_id === undefined) christySessions.add(sid);
+    else lexySessions.add(sid);
+  }
+  const assessments = mArr(r.assessments, 200).map(mObj).filter((a): a is Obj => a !== null);
+  const christy = assessments.filter((a) => {
+    const sid = mUuid(a.session_id);
+    return sid !== null && christySessions.has(sid);
+  });
+  const lexyCount = assessments.filter((a) => {
+    const sid = mUuid(a.session_id);
+    return sid !== null && lexySessions.has(sid);
+  }).length;
+  const latest = withheld ? null : christy[0] ?? null;
   const id = mUuid(c.id) ?? mUuid(args.candidate_id);
   return {
     data: {
@@ -383,9 +420,12 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
       dial_count: mCount(c.dial_count),
       session_count: sessions.length,
       latest_session_status: sessions[0] ? mCode(sessions[0].status) : null,
-      assessment_count: assessments.length,
+      christy_assessment_count: christy.length,
+      lexy_assessment_count: lexyCount,
+      scores_withheld: withheld,
       latest_assessment: latest
         ? {
+            source: 'christy',
             recommendation: typeof latest.recommendation === 'string' && RECOMMENDATIONS.has(latest.recommendation) ? latest.recommendation : null,
             overall_score: mNum(latest.overall_score),
             weighted_score_5: mNum(latest.weighted_score_5),
@@ -394,7 +434,7 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
           }
         : null,
     },
-    summary: { ref: candRef(id), status: mCode(c.status), assessment_count: assessments.length },
+    summary: { ref: candRef(id), status: mCode(c.status), scores_withheld: withheld, christy_assessment_count: christy.length },
   };
 }
 
@@ -404,8 +444,8 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
 export function shapeAuditRecent(raw: unknown): HikuShapedResult {
   const r = mObj(raw) ?? {};
   const events: Obj[] = [];
-  const byAction: Obj = {};
-  const byResult: Obj = {};
+  const byAction: Obj = counter();
+  const byResult: Obj = counter();
   for (const item of mArr(r.audit, 100)) {
     const e = mObj(item);
     if (!e) continue;

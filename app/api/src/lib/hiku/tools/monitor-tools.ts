@@ -57,7 +57,12 @@ export const HIKU_MONITOR_ROUTES = Object.freeze({
 
 export interface HikuMonitorToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
+  /** The clock (lexy.meet_bookings' default window); Date.now when absent. */
+  clock?: () => number;
 }
+
+/** lexy.meet_bookings with no dates reads the last 14 IST days, today included (review S4). */
+export const MEET_BOOKINGS_DEFAULT_DAYS = 14;
 
 const STAFF = ['admin', 'interviewer'] as const;
 const ADMIN = ['admin'] as const;
@@ -101,6 +106,7 @@ const calendarInput = z
 const meetInput = z
   .object({ from: daySchema.optional(), to: daySchema.optional(), status: z.enum(MEET_STATUSES).optional() })
   .strict()
+  .refine((v) => (v.from === undefined) === (v.to === undefined), { message: 'give both from and to, or neither' })
   .refine((v) => !v.from || !v.to || v.from <= v.to, { message: 'from must not be after to' })
   .refine((v) => !v.from || !v.to || spanDays(v.from, v.to) <= MEET_BOOKINGS_MAX_DAYS, { message: 'at most 31 days' });
 
@@ -153,17 +159,24 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "Lexy's Google Meet bookings you may see, optionally between two IST days (at most 31 days) and for one status: counts per IST day, status and source, and how many are staff trials. The first 100 only; more says there are others.",
+      description: "Lexy's Google Meet bookings you may see between two IST days (from and to, both or neither, at most 31 days; neither means the last 14 days, today included), optionally for one status: the window read, counts per IST day, status and source, and how many are staff trials. The first 100 only; more says there are others.",
       input: meetInput,
       label: "Reading Lexy's Meet bookings",
-      handler: (args: { from?: string; to?: string; status?: string }, ctx) => {
-        const query: Record<string, string> = { limit: '100' };
-        if (args.from) query.from = istDayStartIso(args.from);
-        if (args.to) query.to = new Date(Date.parse(istDayStartIso(args.to)) + DAY_MS).toISOString();
+      handler: async (args: { from?: string; to?: string; status?: string }, ctx) => {
+        const today = new Date((deps.clock ?? Date.now)() + 330 * 60 * 1000).toISOString().slice(0, 10);
+        const to = args.to ?? today;
+        const from = args.from ?? new Date(Date.parse(`${to}T00:00:00.000Z`) - (MEET_BOOKINGS_DEFAULT_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
+        const query: Record<string, string> = { limit: '100', from: istDayStartIso(from), to: new Date(Date.parse(istDayStartIso(to)) + DAY_MS).toISOString() };
         if (args.status) query.status = args.status;
-        return get(deps, R.lexyMeetBookings, {}, ctx, query);
+        const result = await get(deps, R.lexyMeetBookings, {}, ctx, query);
+        return result.status === 'ok' ? { ...result, raw: { answer: result.raw, from, to } } : result;
       },
-      shaper: (raw) => shapeMeetBookings(raw),
+      shaper: (raw) => {
+        const r = (raw ?? {}) as { answer?: unknown; from?: unknown; to?: unknown };
+        const shaped = shapeMeetBookings(r.answer);
+        const window = { from: typeof r.from === 'string' && isCalendarDay(r.from) ? r.from : null, to: typeof r.to === 'string' && isCalendarDay(r.to) ? r.to : null };
+        return { ...shaped, data: { ...window, ...shaped.data }, summary: { ...window, ...(shaped.summary ?? {}) } };
+      },
     },
     {
       name: 'lexy.usage',
@@ -203,7 +216,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "One candidate by id (from a cand: reference): status, phone state and reason, dials, the latest recommendation, overall score and each metric's level. Never a name, contact, resume or transcript. Interviewers see their own candidates only.",
+      description: "One candidate by id (from a cand: reference): status, phone state and reason, dials, and Christy's latest phone screening result (recommendation, overall score, each metric's level; Lexy's interview results are in lexy.rounds). Never a name, contact, resume or transcript. When scores_withheld is true the candidate's results are held back (an appeal): say only that they are withheld; never guess or describe a verdict or score. Interviewers see their own candidates only.",
       input: z.object({ candidate_id: z.string().length(36).regex(UUID_PARAM_RE) }).strict(),
       label: 'Reading the candidate',
       handler: (args: { candidate_id: string }, ctx) => get(deps, R.candidateGet, { id: args.candidate_id }, ctx),

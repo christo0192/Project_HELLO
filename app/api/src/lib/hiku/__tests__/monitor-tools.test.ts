@@ -76,18 +76,26 @@ const meetAnswer = {
 const usageAnswer = { month_start: '2026-12-01', monthly_cap_minutes: 4000, pause_line_minutes: 3800, minutes_used: 812.5, sends_left: 14, livekit_target: 'cloud', pool_check_applies: true, dashboard_read_at: '2026-12-02T00:00:00Z', runtime: { enabled: true, status: 'enabled', reason: PII.name }, owner: PII.email };
 const settingsAnswer = { singleton: true, enabled: true, paused: false, auto_status_enabled: true, advance_threshold: '65.00', hold_threshold: 45, monthly_cap_minutes: 4000, max_concurrent_sessions: 5, livekit_target: 'r1', recording_mode: 'mixed', updated_by: USER, integrity_rules: { note: PII.name }, browser_worker_pool_size: 2, runtime: { enabled: true, status: 'enabled', integrity_mode: 'observe' } };
 const summaryAnswer = { assessed_count: 42, average_score: 3.1, recommendation_distribution: { advance: 10, hold: 20, reject: 12, other: PII.name } };
+const S_PHONE = '5a5a5a5a-0000-4000-8000-000000000001';
+const S_R1 = '5a5a5a5a-0000-4000-8000-000000000002';
 const candidateAnswer = {
   candidate: {
     id: CAND, name: PII.name, email: PII.email, phone: PII.phone, resume_text: PII.resume, status: 'screened', owner_id: USER, notes: PII.reason,
-    dial_count: 2, phone_state: 'completed', phone_state_reason: 'scored', last_dialed_at: '2026-12-02T00:00:00Z', intake_type: 'ashby',
+    dial_count: 2, phone_state: 'completed', phone_state_reason: 'scored', last_dialed_at: '2026-12-02T00:00:00Z', intake_type: 'ashby', decision_use_blocked_at: null,
   },
-  sessions: [{ id: 's1', status: 'completed', transcript: PII.transcript, candidate_words: 120 }],
+  sessions: [
+    { id: S_R1, status: 'completed', interview_round_id: 'aaaaaaaa-0000-4000-8000-000000000009', transcript: PII.transcript },
+    { id: S_PHONE, status: 'completed', interview_round_id: null, transcript: PII.transcript, candidate_words: 120 },
+  ],
   assessments: [
+    // Newest first, as the route orders them: Lexy's R1 assessment is never the phone verdict (review S3).
+    { id: 'x2', session_id: S_R1, recommendation: 'advance', overall_score: 3.9, weighted_score_5: 4.5, metric_results: [{ metric: { key: 'closing' }, score: 4 }] },
     {
-      id: 'x1', recommendation: 'hold', overall_score: 2.75, weighted_score_5: 3.2, scoring_status: 'complete', summary: PII.summary, raw: { quote: PII.transcript },
+      id: 'x1', session_id: S_PHONE, recommendation: 'hold', overall_score: 2.75, weighted_score_5: 3.2, scoring_status: 'complete', summary: PII.summary, raw: { quote: PII.transcript },
       english: { comment: PII.rationale }, metric_results: [{ metric: { key: 'communication', name: PII.label }, score: 3, evidenceStatus: 'scored', rationale: PII.rationale, evidence: [PII.transcript] }, { metric: { key: 'Bad Key' }, score: 1 }],
     },
-    { id: 'x0', recommendation: 'reject', overall_score: 1 },
+    { id: 'x0', session_id: S_PHONE, recommendation: 'reject', overall_score: 1 },
+    { id: 'xx', session_id: '5a5a5a5a-0000-4000-8000-00000000000f', recommendation: 'advance', overall_score: 4 },
   ],
   role_title: PII.label,
 };
@@ -271,11 +279,45 @@ describe('the shapers keep allow-listed counts, states and codes only', () => {
     expectNoPii(s);
     expect(JSON.stringify(s)).not.toContain(USER);
     expect(s.data).toEqual({
-      ref: `cand:${CAND}`, status: 'screened', phone_state: 'completed', phone_state_reason: 'scored', dial_count: 2, session_count: 1, latest_session_status: 'completed', assessment_count: 2,
-      latest_assessment: { recommendation: 'hold', overall_score: 2.75, weighted_score_5: 3.2, scoring_status: 'complete', metrics: [{ key: 'communication', level: 3, evidence_status: 'scored' }] },
+      ref: `cand:${CAND}`, status: 'screened', phone_state: 'completed', phone_state_reason: 'scored', dial_count: 2, session_count: 2, latest_session_status: 'completed',
+      christy_assessment_count: 2, lexy_assessment_count: 1, scores_withheld: false,
+      latest_assessment: { source: 'christy', recommendation: 'hold', overall_score: 2.75, weighted_score_5: 3.2, scoring_status: 'complete', metrics: [{ key: 'communication', level: 3, evidence_status: 'scored' }] },
     });
     expect(s.untrusted).toBeUndefined();
-    expect(shapeCandidateBrief({}, { candidate_id: CAND }).data).toMatchObject({ ref: `cand:${CAND}`, latest_assessment: null });
+    expect(shapeCandidateBrief({}, { candidate_id: CAND }).data).toMatchObject({ ref: `cand:${CAND}`, latest_assessment: null, scores_withheld: true });
+  });
+
+  it('candidate.brief (R60, review F1): a decision-use block withholds every verdict and score', () => {
+    const blocked = { ...candidateAnswer, candidate: { ...candidateAnswer.candidate, decision_use_blocked_at: '2026-12-10T00:00:00Z' } };
+    const s = shapeCandidateBrief(blocked, { candidate_id: CAND });
+    expect(s.data).toMatchObject({ scores_withheld: true, latest_assessment: null });
+    for (const leak of ['hold', '2.75', '3.2', 'communication', '"advance"', '3.9']) expect(JSON.stringify(s), leak).not.toContain(leak);
+    expect(s.summary).toMatchObject({ scores_withheld: true });
+    // A candidate row without the field cannot prove the result may be shown (fail closed).
+    const { decision_use_blocked_at: _b, ...noField } = candidateAnswer.candidate;
+    expect(shapeCandidateBrief({ ...candidateAnswer, candidate: noField }, { candidate_id: CAND }).data).toMatchObject({ scores_withheld: true, latest_assessment: null });
+  });
+
+  it('candidate.brief (review S3): an R1 assessment or one on an unlisted session is never the phone verdict', () => {
+    const onlyR1 = { ...candidateAnswer, assessments: [candidateAnswer.assessments[0], candidateAnswer.assessments[3]] };
+    expect(shapeCandidateBrief(onlyR1, { candidate_id: CAND }).data).toMatchObject({ latest_assessment: null, christy_assessment_count: 0, lexy_assessment_count: 1, scores_withheld: false });
+  });
+
+  it('lexy.rounds (R60): a withheld round shows no recommendation or status, whatever the route row carries', () => {
+    const s = shapeLexyRounds({ rounds: [
+      { id: 'aaaaaaaa-0000-4000-8000-000000000003', candidate_id: CAND, status: 'completed', recommendation: 'reject', status_write: 'rejected', scores_withheld: true },
+      { id: 'aaaaaaaa-0000-4000-8000-000000000004', candidate_id: CAND, status: 'completed', recommendation: 'advance', status_write: 'advanced' },
+    ] });
+    expect(s.data.rounds).toEqual([
+      expect.objectContaining({ recommendation: null, status_write: null, scores_withheld: true }),
+      expect.objectContaining({ recommendation: null, status_write: null, scores_withheld: true }),
+    ]);
+  });
+
+  it('counters have no prototype: a code named constructor is just a count', () => {
+    const s = shapeAuditRecent({ audit: [{ action: 'constructor', result: 'constructor' }, { action: 'constructor', result: 'success' }] });
+    expect(JSON.parse(JSON.stringify(s.data.by_action))).toEqual({ constructor: 2 });
+    expect(JSON.parse(JSON.stringify(s.data.by_result))).toEqual({ constructor: 1, success: 1 });
   });
 
   it('audit.recent: action, target type, result and time; no actor, no target id', () => {
@@ -329,5 +371,18 @@ describe('R51: every shaper stays under 50 ms on worst-case input', () => {
       const ms = timeIt(() => shape(raw));
       expect(ms, name).toBeLessThan(50);
     }
+  });
+});
+
+describe('lexy.meet_bookings window (review S4)', () => {
+  it('no dates: the last 14 IST days, today included, stated in the result; one date alone is refused', async () => {
+    const f = fakeRoutes(Object.values(HIKU_MONITOR_ROUTES));
+    f.answers.set('/api/interview-rounds/meet-bookings', { status: 200, body: { meet_enabled: true, next_cursor: null, bookings: [] } });
+    // 2026-12-14 12:00 IST.
+    const registry = new HikuToolRegistry(createMonitorTools({ routes: f.client, clock: () => Date.parse('2026-12-14T06:30:00.000Z') }));
+    const { outcome } = await execute(registry, 'lexy.meet_bookings', {});
+    expect(f.seen).toEqual(['/api/interview-rounds/meet-bookings?from=2026-11-30T18%3A30%3A00.000Z&limit=100&to=2026-12-14T18%3A30%3A00.000Z']);
+    expect(outcome).toMatchObject({ kind: 'ok', result: { data: { from: '2026-12-01', to: '2026-12-14', count: 0, more: false } } });
+    expect(registry.check({ tool: 'lexy.meet_bookings', args: { from: '2026-12-01' } }, { role: 'admin', capabilities: CAPS })).toMatchObject({ ok: false, code: 'invalid_args' });
   });
 });
