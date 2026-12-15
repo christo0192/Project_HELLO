@@ -88,6 +88,34 @@ export function formatDay(
   return p.year === partsOf(now, timeZone).year ? label : `${label} ${p.year}`;
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * How far back a day may lie and still be written without its year: about
+ * eleven months. With the one day ahead allowed for clock skew the window is
+ * under a year long, so a "d MMM" inside it names exactly one date.
+ */
+export const RECENT_DAY_WINDOW_DAYS = 335;
+
+/**
+ * An instant → "15 Dec" when it lies within the last ~11 months, else the
+ * compact "15 Dec 25" (two-digit year). For a narrow column (the Candidates
+ * list's Date) where a four-digit year costs more width than it adds meaning;
+ * the cell's hover carries the full date and time. `null` when unreadable.
+ */
+export function formatRecentDay(
+  value: string | number | Date | null | undefined,
+  { now = new Date(), timeZone }: DayFormatOptions = {},
+): string | null {
+  const date = toDate(value);
+  if (!date) return null;
+  const p = partsOf(date, timeZone);
+  const label = `${p.day} ${MONTHS[p.month - 1]}`;
+  const age = now.getTime() - date.getTime();
+  const recent = age < RECENT_DAY_WINDOW_DAYS * DAY_MS && age > -DAY_MS;
+  return recent ? label : `${label} ${String(p.year % 100).padStart(2, '0')}`;
+}
+
 /** An instant → "3 Sep, 14:05" (or "3 Sep 2025, 14:05"). `null` when unreadable. */
 export function formatDayTime(
   value: string | number | Date | null | undefined,

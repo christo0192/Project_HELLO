@@ -134,7 +134,7 @@ import {
 import type { PipelineTone } from "../components/talent";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
-import { formatDay } from "../components/charts/dates";
+import { formatRecentDay } from "../components/charts/dates";
 import { VerdictMark } from "../components/session/VerdictMark";
 import { CandidateFiltersButton } from "../components/talent/CandidateFiltersPanel";
 import type { RubricGroupProps } from "../components/talent/CandidateFiltersPanel";
@@ -283,6 +283,15 @@ function SkillsCell({ skills }: { skills: string[] }) {
  */
 const TABLE_DENSITY =
   "[&_td]:px-2.5 [&_th]:px-2.5 [&_td:first-child]:pl-0 [&_th:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th:last-child]:pr-0";
+
+/**
+ * The Date column's own padding: four pixels a side instead of ten, so the
+ * gutters either side of it are 14px rather than 20px. With the two-digit
+ * year this is what lets the table fit its panel at 1060 (the narrowest width
+ * that shows the Review column) with a margin, when every row carries a year.
+ * Important, to beat TABLE_DENSITY's descendant selector.
+ */
+const DATE_CELL_PADDING = "!px-1";
 
 /**
  * A column the list can be ordered by. The button is the header's text, and
@@ -2113,14 +2122,15 @@ export function CandidatesPage() {
                           narrower window the state is a line under Status instead. */}
                       {reviewColumn && <Th className="whitespace-nowrap">{REVIEW_WORDS.column}</Th>}
                       {/* Date (owner, 2026-12-15, was "Waiting"): the day the candidate was
-                          added to Hello Christy, for every row, and the list sorts by it. */}
+                          added to Hello Christy, for every row, and the list sorts by it.
+                          Four pixels a side (DATE_CELL_PADDING), header and cells alike. */}
                       <SortHeader
                         label="Date"
                         sortKey="date"
                         description="added to Hello Christy"
                         view={view}
                         onSort={toggleSort}
-                        className="whitespace-nowrap"
+                        className={`whitespace-nowrap ${DATE_CELL_PADDING}`}
                       />
                       <Th className="whitespace-nowrap">Next action</Th>
                     </Tr>
@@ -2134,7 +2144,7 @@ export function CandidatesPage() {
                       const role = c.role_id ? roleById.get(c.role_id) : undefined;
                       const displayName = candidateListName(c, now);
                       const addedAt = candidateAddedAt(c);
-                      const addedDay = formatDay(addedAt, { now: today });
+                      const addedDay = formatRecentDay(addedAt, { now: today });
                       return (
                         <Tr key={c.id}>
                           <Td className="py-2">
@@ -2240,11 +2250,13 @@ export function CandidatesPage() {
                               />
                             </Td>
                           )}
-                          {/* "15 Dec", the year only outside this one (the Dashboard's
-                              "Added 15 Dec"); the day and time on hover; the exact
-                              instant in `dateTime`. The viewer's own time zone. */}
+                          {/* "15 Dec" within the last ~11 months, "15 Dec 25" before
+                              that (formatRecentDay: a two-digit year keeps the column
+                              narrow enough for the Review column at 1060); the full day
+                              and time on hover; the exact instant in `dateTime`. The
+                              viewer's own time zone. */}
                           <Td
-                            className="whitespace-nowrap tabular-nums text-[var(--c-ink-secondary)]"
+                            className={`whitespace-nowrap tabular-nums text-[var(--c-ink-secondary)] ${DATE_CELL_PADDING}`}
                             title={addedAt && addedDay ? `Added ${formatDateTime(addedAt)}` : undefined}
                           >
                             {addedAt && addedDay ? (

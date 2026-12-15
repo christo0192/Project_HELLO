@@ -136,9 +136,9 @@ test.describe('the Candidates list Review column, by width', () => {
   // One rule (useReviewColumn): its own column from 1060px wide, a line under Status narrower. Measured
   // against the panel, never in pixel constants: wherever the column is drawn the table fits its panel.
   // 1059 and 1060 are the two sides of the switch: the line at 1059, the column at 1060.
-  // The Date column reads "15 Dec" inside the current year and "15 Dec 2025" outside it. The frozen
-  // clock and every fixture date are in 2026, so each width runs twice: as the fixtures are, and with
-  // every candidate's date moved back a year (order kept), the wider text every row carries from 1 Jan.
+  // The Date column reads "15 Dec" within the last ~11 months and "15 Dec 25" before that. Every
+  // fixture date is within a few months of the frozen clock, so each width runs twice: as the fixtures
+  // are, and with every candidate's date moved back a year (order kept), the wider text on every row.
   const cases = [1024, 1059, 1060, 1100, 1280, 1366, 1440].flatMap((width) => [
     { width, lastYear: false },
     { width, lastYear: true },
@@ -159,7 +159,7 @@ test.describe('the Candidates list Review column, by width', () => {
       // The Date cell is the table's only <time>: every row carries the year, or none does.
       const days = page.locator('tbody time');
       await expect(days.first()).toBeVisible();
-      const dayText = lastYear ? /^\d{1,2} [A-Z][a-z]{2} \d{4}$/ : /^\d{1,2} [A-Z][a-z]{2}$/;
+      const dayText = lastYear ? /^\d{1,2} [A-Z][a-z]{2} \d{2}$/ : /^\d{1,2} [A-Z][a-z]{2}$/;
       for (const text of await days.allTextContents()) expect(text, 'the Date cell').toMatch(dayText);
       await expect(page.getByRole('columnheader', { name: 'Agent' })).toHaveCount(0);
       await expect(page.getByRole('columnheader', { name: 'Role' })).toBeVisible();

@@ -12,7 +12,7 @@ import { CandidatesPage } from './CandidatesPage';
 import { pickOption } from '../components/design/__tests__/helpers';
 import { mockCandidate, mockRole } from '../test/helpers';
 import { EMPTY_FUNNEL_TOTALS } from '../test/funnel';
-import { formatDay } from '../components/charts/dates';
+import { formatRecentDay } from '../components/charts/dates';
 import { formatDateTime } from '../lib/datetime';
 
 const mockApi = {
@@ -271,8 +271,14 @@ describe('sorting', () => {
 
 describe('the Date column', () => {
   // Midday UTC, so the calendar day is the same in UTC (CI) and India (this team's laptops).
-  const THIS_YEAR = `${new Date().getFullYear()}-10-02T12:00:00.000Z`;
-  const LAST_YEAR = `${new Date().getFullYear() - 1}-12-31T12:00:00.000Z`;
+  const middayDaysAgo = (days: number) => {
+    const d = new Date(Date.now() - days * 86_400_000);
+    d.setUTCHours(12, 0, 0, 0);
+    return d.toISOString();
+  };
+  const RECENT = middayDaysAgo(30);
+  const OLD_YEAR = new Date().getFullYear() - 2;
+  const OLD = `${OLD_YEAR}-12-31T12:00:00.000Z`;
   const dateCell = (name: string) => {
     const cells = screen.getByRole('link', { name }).closest('tr')!.querySelectorAll('td');
     return cells[cells.length - 2];
@@ -280,22 +286,27 @@ describe('the Date column', () => {
 
   it('prints the day every candidate was added, settled or not, with the time on hover', async () => {
     mockApi.listCandidates.mockResolvedValue([
-      row(1, { status: 'screened', created_at: THIS_YEAR }),
-      row(2, { status: 'rejected', created_at: THIS_YEAR }),
-      row(3, { status: 'advanced', created_at: LAST_YEAR }),
+      row(1, { status: 'screened', created_at: RECENT }),
+      row(2, { status: 'rejected', created_at: RECENT }),
+      row(3, { status: 'advanced', created_at: OLD }),
     ]);
     renderPage();
     await screen.findByText('Person 1');
-    // "2 Oct" within the year (the Dashboard's "Added 2 Oct"); the year only outside it.
-    expect(dateCell('Person 1').textContent).toBe('2 Oct');
-    expect(dateCell('Person 1').textContent).toBe(formatDay(THIS_YEAR));
-    expect(dateCell('Person 2').textContent).toBe('2 Oct');
-    expect(dateCell('Person 3').textContent).toBe(`31 Dec ${new Date().getFullYear() - 1}`);
-    // The exact instant for machines, and the day and time for a pointer.
-    expect(dateCell('Person 1').querySelector('time')).toHaveAttribute('datetime', THIS_YEAR);
-    expect(dateCell('Person 1')).toHaveAttribute('title', `Added ${formatDateTime(THIS_YEAR)}`);
-    expect(dateCell('Person 3')).toHaveAttribute('title', `Added ${formatDateTime(LAST_YEAR)}`);
+    // "2 Oct" within the last ~11 months; older, the compact two-digit year: "31 Dec 24".
+    expect(dateCell('Person 1').textContent).toMatch(/^\d{1,2} [A-Z][a-z]{2}$/);
+    expect(dateCell('Person 1').textContent).toBe(formatRecentDay(RECENT));
+    expect(dateCell('Person 2').textContent).toBe(formatRecentDay(RECENT));
+    expect(dateCell('Person 3').textContent).toBe(`31 Dec ${String(OLD_YEAR).slice(-2)}`);
+    // The exact instant for machines, and the full day and time for a pointer.
+    expect(dateCell('Person 1').querySelector('time')).toHaveAttribute('datetime', RECENT);
+    expect(dateCell('Person 1')).toHaveAttribute('title', `Added ${formatDateTime(RECENT)}`);
+    expect(dateCell('Person 3')).toHaveAttribute('title', `Added ${formatDateTime(OLD)}`);
+    expect(dateCell('Person 3').querySelector('time')).toHaveAttribute('datetime', OLD);
+    // One line, figures in columns, and the column's own narrow padding.
     expect(dateCell('Person 1').className).toContain('whitespace-nowrap');
+    expect(dateCell('Person 1').className).toContain('tabular-nums');
+    expect(dateCell('Person 1').className).toContain('!px-1');
+    expect(screen.getByRole('columnheader', { name: /^Date/ }).className).toContain('!px-1');
   });
 
   it('writes a valid datetime for a time with microseconds, and a dash with no title for a time it cannot read', async () => {
