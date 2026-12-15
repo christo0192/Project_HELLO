@@ -75,11 +75,13 @@ describe('0114 registration', () => {
     const names = PHONE_MIGRATIONS.map((m) => m.name);
     // 0168 (the opening interest check) lifts apply_phone_event FROM 0114, and
     // 0195 (the pre-consent hang-up cap) lifts it again from 0168, so 0195 sits first.
-    expect(names[0]).toBe('0195');
-    expect(names[1]).toBe('0168');
-    expect(names[2]).toBe('0130');
-    expect(names[3]).toBe('0125');
-    expect(names[4]).toBe('0114');
+    // 0199 (the dial limit) lifts admit_phone_attempt from 0130, so it sits first.
+    expect(names[0]).toBe('0199');
+    expect(names[1]).toBe('0195');
+    expect(names[2]).toBe('0168');
+    expect(names[3]).toBe('0130');
+    expect(names[4]).toBe('0125');
+    expect(names[5]).toBe('0114');
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0113'));
     expect(names.indexOf('0113')).toBeLessThan(names.indexOf('0112'));
     expect(names.filter((n) => n === '0114')).toHaveLength(1);
@@ -133,15 +135,18 @@ describe('0114 registration', () => {
       // 0193_m045_phone_probe.sql (M045 S5b) adds NEW phone functions (the work probe's phone keys, the sweep-lease release), refills work_probe's reserved phone key and adds five partial indexes; it redeclares no phone function these extractors read: exempt by exact name.
       // 0196_hiku_chat_tables.sql (M047 S2, Ask Hiku) adds ten NEW hiku_* tables, their functions and a guard trigger on one of them, with no key to and no lock on any existing table: no phone body, so it is exempt by exact name too.
       // 0198_candidate_ta_decision.sql (the TA decision on the Candidates list) adds a column to the 0188 read model, a read-only rule function and dirty-mark triggers on the Ashby progress table, and replaces the 0194 list reads to filter and count by it: no phone body, so it is exempt by exact name too.
-      after.every((f) => /_r1_|_phone_recording_integrity\.sql$|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|_phone_pre_consent_hangup_cap\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$/.test(f)),
+      after.every((f) => /_r1_|_phone_recording_integrity\.sql$|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|_phone_pre_consent_hangup_cap\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|_phone_dial_limit\.sql$|^0200_phone_dial_limit_close\.sql$/.test(f)),
     ).toBe(true);
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$/.test(f));
-    expect(nonR1[nonR1.length - 4]).toMatch(/_phone_recording_integrity\.sql$/);
-    expect(nonR1[nonR1.length - 3]).toMatch(/_ashby_phone_parsing_intake\.sql$/);
+    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|^0200_phone_dial_limit_close\.sql$/.test(f));
+    expect(nonR1[nonR1.length - 5]).toMatch(/_phone_recording_integrity\.sql$/);
+    expect(nonR1[nonR1.length - 4]).toMatch(/_ashby_phone_parsing_intake\.sql$/);
     // 0168 lifts apply_phone_event from 0114 plus two marked blocks (phone-interest-migration.test.ts).
-    expect(nonR1[nonR1.length - 2]).toMatch(/_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 3]).toMatch(/_phone_interest_check\.sql$/);
     // 0195 lifts apply_phone_event from 0168 plus two marked blocks (phone-hangup-cap-migration.test.ts).
-    expect(nonR1[nonR1.length - 1]).toMatch(/_phone_pre_consent_hangup_cap\.sql$/);
+    expect(nonR1[nonR1.length - 2]).toMatch(/_phone_pre_consent_hangup_cap\.sql$/);
+    // 0199 lifts admit_phone_attempt from 0130 plus two marked hunks (phone-dial-limit-migration.test.ts);
+    // 0200 (its one-time close) declares no function and is exempt by exact name above.
+    expect(nonR1[nonR1.length - 1]).toMatch(/_phone_dial_limit\.sql$/);
   });
 });
 

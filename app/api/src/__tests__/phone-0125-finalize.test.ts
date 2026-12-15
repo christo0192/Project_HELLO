@@ -97,13 +97,16 @@ describe('0125 §4 — ownership and placement', () => {
 
   it('0125 is the newest registered migration declaring it, so the extractors read the 0125 body', () => {
     // 0195 (the hang-up cap), 0168 (the interest check) and 0130 (M017), the only newer entries, do not redeclare finalize.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0125');
+    // 0199 (the dial limit) re-lifts admit_phone_attempt from 0130, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0125');
     expect(PHONE_MIGRATIONS[0].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
     expect(PHONE_MIGRATIONS[1].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
     expect(PHONE_MIGRATIONS[2].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
+    expect(PHONE_MIGRATIONS[3].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
     const resolved = functionBody(NAME);
     expect(resolved).toContain('-- ▼ 0125 S02-4 reconnect guard');
     // ...and every 0114 hunk the phone-0114-outcome pins read survives in it.

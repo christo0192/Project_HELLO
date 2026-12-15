@@ -145,10 +145,18 @@ describe('verify-prod-function-drift.sh covers the functions 0130 declares', () 
     }
   });
 
-  it.each(NAMES)('%s: exactly one check names it', (name) => {
+  // A later migration that re-declares one of these functions adds its own
+  // line beside the 0130 one (0199: admit_phone_attempt on `dial_limit_reached`,
+  // pinned in phone-dial-limit-migration.test.ts); the 0130 line stays.
+  const LATER_LINES: Readonly<Record<string, readonly string[]>> = {
+    admit_phone_attempt: ['dial_limit_reached'],
+  };
+
+  it.each(NAMES)('%s: exactly one check carries its 0130 token, beside only the listed later ones', (name) => {
     const matches = driftChecks().filter((c) => c.signature.startsWith(`screening_v2.${name}(`));
-    expect(matches).toHaveLength(1);
-    expect(matches[0].token).toBe(byName(name).token);
+    expect(matches.filter((c) => c.token === byName(name).token)).toHaveLength(1);
+    expect(matches.filter((c) => c.token !== byName(name).token).map((c) => c.token))
+      .toEqual([...(LATER_LINES[name] ?? [])]);
   });
 
   it.each(NAMES)('%s: the checked signature is exactly the one the 0130 CREATE header declares', (name) => {
