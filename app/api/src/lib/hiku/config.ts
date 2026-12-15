@@ -39,6 +39,8 @@ export const HIKU_CAPABILITIES = [
   // M047 reads (R69): read-only database queries and Ashby reads, admins only.
   'db_query',
   'ashby_read',
+  // R71: two Ashby writes (a note, a stage move), each only after a person clicks Confirm; admins only.
+  'ashby_write',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -55,6 +57,7 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   reports: { name: 'HIKU_REPORTS_ENABLED', default: false },
   db_query: { name: 'HIKU_DB_QUERY_ENABLED', default: false },
   ashby_read: { name: 'HIKU_ASHBY_READ_ENABLED', default: false },
+  ashby_write: { name: 'HIKU_ASHBY_WRITE_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

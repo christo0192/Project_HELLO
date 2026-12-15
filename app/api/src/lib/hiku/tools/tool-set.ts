@@ -12,6 +12,7 @@
 import type { HikuReportStore } from '../report-store.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import type { HikuStatusView } from '../status.js';
+import { createAshbyWriteTools, HIKU_ASHBY_WRITE_ROUTE_LIST } from './ashby-write-tools.js';
 import { calcComputeTool } from './calc.js';
 import { createCandidateTools, HIKU_CANDIDATE_ROUTES } from './candidate-tools.js';
 import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './dialler-tools.js';
@@ -37,6 +38,8 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...HIKU_DIALLER_ROUTE_LIST,
   // M047 reads (R69): the database query and the Ashby reads (admins only, each on its own switch).
   ...HIKU_READ_ACCESS_ROUTE_LIST,
+  // R71: the two Ashby writes (each after Confirm) and the change log.
+  ...HIKU_ASHBY_WRITE_ROUTE_LIST,
 ]);
 
 export interface HikuToolSetDeps {
@@ -80,6 +83,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createDiallerTools({ routes, clock }),
     // M047 reads (R69): db.schema, db.query (HIKU_DB_QUERY_ENABLED) and ashby.read (HIKU_ASHBY_READ_ENABLED), off by default.
     ...createReadAccessTools({ routes, turnMemo }),
+    // R71: ashby.add_note and ashby.move_stage (HIKU_ASHBY_WRITE_ENABLED, off) and changes.list (reads).
+    ...createAshbyWriteTools({ routes }),
     ...(deps.extraTools ?? []),
   ];
 }

@@ -838,6 +838,29 @@ export class AshbyClient {
     return this.request<T>('candidate.listNotes', body, callTiming(options));
   }
 
+  /**
+   * Ask Hiku writes (R71, only after Confirm): one PLAIN-TEXT note on a candidate (permission `candidatesWrite`).
+   * Body exactly `{ candidateId, note: { type: 'text/plain', value }, sendNotifications, isPrivate: false }`:
+   * no HTML, never private (that needs another key permission), subscribers notified only when asked. A
+   * mutation: never retried on an ambiguous failure (the caller reads back instead).
+   */
+  async candidateCreateNote<T = OpaqueRecord>(
+    params: { candidateId: string; text: string; sendNotifications: boolean },
+    options: AshbyCallOptions = {},
+  ): Promise<AshbyResult<T>> {
+    const candidateId = validateId('candidate.createNote', 'candidateId', params.candidateId);
+    const text = params.text;
+    if (typeof text !== 'string' || text.length === 0 || text.length > 5_000 || /\u0000/.test(text)) {
+      throw new AshbyError('invalid_request', { code: 'invalid_note', operation: 'candidate.createNote' });
+    }
+    return this.request<T>('candidate.createNote', {
+      candidateId,
+      note: { type: 'text/plain', value: text },
+      sendNotifications: params.sendNotifications === true,
+      isPrivate: false,
+    }, callTiming(options));
+  }
+
   /** Ask Hiku reads: one job (permission `jobsRead`). Body exactly `{ id }`. */
   async jobInfo<T = OpaqueRecord>(jobId: string, options: AshbyCallOptions = {}): Promise<AshbyResult<T>> {
     const id = validateId('job.info', 'id', jobId);
