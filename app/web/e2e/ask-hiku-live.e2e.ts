@@ -871,6 +871,10 @@ test.describe('Ask Hiku working row: pictures', () => {
     await composer(page).press('Enter');
     await expect(row(page)).toBeVisible({ timeout: 1_000 });
     await expect(page.locator('[data-hiku-starting]')).toBeVisible();
+    // After the character's shrink into the row (a View Transition) has played.
+    await expect
+      .poll(() => page.evaluate(() => document.getAnimations().filter((x) => ((x.effect as KeyframeEffect | null)?.pseudoElement ?? '').startsWith('::view-transition')).length))
+      .toBe(0);
     await snap(page, 'a0-new-chat-being-made');
     release();
     await expect(page).toHaveURL(/\/ask-hiku\/[0-9a-f-]{36}$/);

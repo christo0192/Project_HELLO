@@ -178,12 +178,13 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
   const { host, fx, rv } = deps;
   const field = deps.field ?? null;
   const styles = getComputedStyle(host);
-  const token = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
-  const MARK = token('--voice-mark', '#d97757');
-  const DEEP = token('--voice', '#9c563f');
-  const TINT = token('--accent-tint', '#fbefe9');
-  const GREY = token('--control', '#8b8a83');
-  const INK2 = token('--ink-2', '#5c5b57');
+  // The page's own tokens (theme Option B); a token the page did not declare draws nothing.
+  const token = (name: string) => styles.getPropertyValue(name).trim();
+  const MARK = token('--voice-mark');
+  const DEEP = token('--voice');
+  const TINT = token('--accent-tint');
+  const GREY = token('--control');
+  const INK2 = token('--ink-2');
 
   let stopped = false;
   let reported = false;

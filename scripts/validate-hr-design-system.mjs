@@ -205,6 +205,9 @@ export const RAW_COLOUR_ALLOWED = [
   // The booking pages' orb (owner-approved "Same Lexy", 2026-12-07) draws canvas pixels with the
   // Meet tile's palette; the pages' own colours are CSS custom properties in r1-book-lexy.css.
   'src/components/candidate-r1/r1-book-orb-engine.ts',
+  // Hiku's character on Ask Hiku (M047 R70) draws canvas pixels the same way; it reads every colour
+  // from the page's tokens at start and only builds rgba() strings from them.
+  'src/components/hiku/character/hiku-character-engine.ts',
 ];
 /** The floating layers: the only selectors that may carry a shadow, per stylesheet. */
 export const SHADOW_ALLOWED = {

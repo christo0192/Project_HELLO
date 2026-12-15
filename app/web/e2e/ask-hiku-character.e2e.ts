@@ -83,6 +83,7 @@ test.describe('Ask Hiku: the character', () => {
     expect(await coveredText(page)).toEqual([]);
     if (testInfo.project.name === 'mobile') expect(await horizontalOverflow(page)).toEqual({ overflowPx: 0, offenders: [] });
     await auditA11y(page, testInfo, 'hiku-character-home', { strict: true });
+    await expect(page.locator('.hiku-stage').last()).toHaveCSS('opacity', '1');
     await shot(page, testInfo, 'b1-home');
     app.expectHealthy();
   });
@@ -100,6 +101,7 @@ test.describe('Ask Hiku: the character', () => {
     }
     for (let i = 1; i < seen.length; i += 1) expect(seen[i]).not.toBe(seen[i - 1]);
     await button.click();
+    await expect(page.locator('.hiku-stage').last()).toHaveCSS('opacity', '1');
     await shot(page, testInfo, 'b3-surprise');
     expect(new Set(seen).size).toBeGreaterThanOrEqual(2);
     // Keyboard too.
@@ -116,12 +118,14 @@ test.describe('Ask Hiku: the character', () => {
     await expect(character(page)).toHaveAttribute('data-following', '');
     await composer(page).pressSequentially('Who did ', { delay: 30 });
     await expect(character(page)).toHaveAttribute('data-mood', 'listening');
+    await expect(page.locator('.hiku-stage').last()).toHaveCSS('opacity', '1');
     await shot(page, testInfo, 'b2-listening');
     await expect(character(page)).toHaveAttribute('data-mood', 'idle', { timeout: 5_000 });
     app.db.hiku.health.enabled = false;
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
     await expect(character(page)).toHaveAttribute('data-mood', 'worried');
+    await expect(page.locator('.hiku-stage').last()).toHaveCSS('opacity', '1');
     await shot(page, testInfo, 'b4-worried-switched-off');
     app.expectHealthy();
   });
