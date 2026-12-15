@@ -155,7 +155,7 @@ export function createCandidateTools(deps: HikuCandidateToolDeps): HikuToolDefin
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: `Finds candidates you may see, newest arrivals first: by agent (role_id), Ashby job (job_id), Christy verdict (select, borderline, reject), status, or name (name_contains: part of a name). Returns how many matched and at most ${SEARCH_SHOWN_MAX} (default ${SEARCH_DEFAULT_SHOWN}) with name, cand: reference, verdict, score, status, agent, job and the IST day they entered HIKU. The verdict is each candidate's LATEST Christy screening, not one from a given day: who was scored on which days is candidates.scored. Blocked results (an appeal) show no verdict, as on the page. Use this for "who are the Selects for this agent" and "find a candidate by name".`,
+      description: `Finds candidates you may see, newest arrivals first: by agent (role_id), Ashby job (job_id), Christy verdict (select, borderline, reject), status, or name (name_contains: part of a name). Returns how many matched and at most ${SEARCH_SHOWN_MAX} (default ${SEARCH_DEFAULT_SHOWN}) with name, cand: reference, verdict, score, status, agent, job and the IST day they entered HIKU. The verdict is each candidate's LATEST Christy screening, not one from a given day: who was scored on which days is candidates.scored. A null verdict means not scored yet or withheld (an appeal, as on the page); candidate.brief tells which. Use this for "who are the Selects for this agent" and "find a candidate by name".`,
       input: searchInput,
       label: 'Searching the candidates',
       handler: async (args: SearchArgs, ctx) => {
@@ -195,7 +195,7 @@ export function createCandidateTools(deps: HikuCandidateToolDeps): HikuToolDefin
         const wanted = args.session_id?.toLowerCase();
         const session = wanted
           ? sessions.find((s) => mUuid(s.id) === wanted)
-          : sessions.find((s) => s.interview_round_id === null || s.interview_round_id === undefined);
+          : sessions.find((s) => (s.interview_round_id === null || s.interview_round_id === undefined) && typeof s.started_at === 'string');
         const sessionId = session ? mUuid(session.id) : null;
         if (!session || !sessionId) return { status: 'failed', code: wanted ? 'session_not_found' : 'no_screening' };
         const by = session.interview_round_id === null || session.interview_round_id === undefined ? 'christy' : 'lexy';

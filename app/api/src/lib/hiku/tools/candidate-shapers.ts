@@ -253,7 +253,8 @@ function metricsOf(assessment: Obj): MetricRow[] {
     if (!m) continue;
     const metric = mObj(m.metric);
     const key = mCode(metric?.key) ?? mCode(m.key);
-    const name = cleanText(metric?.name, 100);
+    // A metric's name is a staff-written label: cleaned and capped, no redaction pass (R51: up to 250 per brief).
+    const name = plainText(metric?.name, 100);
     if (!key && !name) continue;
     out.push({ key, name, level: mNum(m.score), evidence_status: mCode(m.evidenceStatus) ?? mCode(m.evidence_status), reason: plainText(m.rationale, 800, true) });
   }
@@ -313,7 +314,8 @@ function lexyRounds(value: unknown): Obj[] | null {
       created_on: istDayOf(round.created_at),
       attempts_counted: mCount(round.attempts_counted),
       attempts_allowed: mCount(round.attempts_allowed),
-      recommendation: withheld ? null : typeof round.recommendation === 'string' && RECOMMENDATIONS.has(round.recommendation) ? round.recommendation : typeof result?.recommendation === 'string' && RECOMMENDATIONS.has(result.recommendation) ? result.recommendation : null,
+      // Review N5: the words the dashboard shows for Lexy (R1Section: "AI recommendation: Select").
+      recommendation: withheld ? null : verdictOf(typeof round.recommendation === 'string' && RECOMMENDATIONS.has(round.recommendation) ? round.recommendation : result?.recommendation),
       overall: withheld ? null : mNum(round.overall) ?? mNum(result?.overall),
       scores_withheld: withheld,
       staff_dry_run: mFlag(round.is_staff_dry_run),
@@ -346,7 +348,8 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
     if (!sid) continue;
     const lexy = !(session.interview_round_id === null || session.interview_round_id === undefined);
     (lexy ? lexySessions : christySessions).add(sid);
-    if (sessionList.length < BRIEF_SESSIONS_MAX) {
+    // Review N3: a session that never started (no started_at) has no call to read; it is counted, not listed.
+    if (sessionList.length < BRIEF_SESSIONS_MAX && typeof session.started_at === 'string') {
       sessionList.push({ session_id: sid, by: lexy ? 'lexy' : 'christy', status: mCode(session.status), started_at_ist: istStamp(session.started_at), candidate_words: mCount(session.candidate_words) });
     }
   }
@@ -365,6 +368,16 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
   const untrusted: Array<{ source: string; text: string }> = [];
   if (who.unusual && who.text) untrusted.push({ source: 'candidate_name', text: who.text });
 
+  // Each assessment's metrics are read once (the latest is both a screening and the reasons block).
+  const metricsCache = new Map<Obj, MetricRow[]>();
+  const metricsFor = (a: Obj): MetricRow[] => {
+    let m = metricsCache.get(a);
+    if (!m) {
+      m = metricsOf(a);
+      metricsCache.set(a, m);
+    }
+    return m;
+  };
   const screenings = withheld
     ? []
     : christy.slice(0, BRIEF_SCREENINGS_MAX).map((a) => ({
@@ -376,14 +389,14 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
       scoring_status: mCode(a.scoring_status),
       evidence_grade: mCode(a.evidence_grade),
       partial_call: mFlag(a.partial),
-      metrics: metricsOf(a).map(({ reason: _reason, ...m }) => m),
+      metrics: metricsFor(a).map(({ reason: _reason, ...m }) => m),
     }));
   if (!withheld && christy[0]) {
     const latest = christy[0];
     const lines: string[] = [];
     const summary = plainText(latest.summary, 2_000, true);
     if (summary) lines.push(`Summary: ${summary}`);
-    for (const m of metricsOf(latest)) if (m.reason) lines.push(`${m.name ?? m.key}${m.level !== null ? ` (level ${m.level})` : ''}: ${m.reason}`);
+    for (const m of metricsFor(latest)) if (m.reason) lines.push(`${m.name ?? m.key}${m.level !== null ? ` (level ${m.level})` : ''}: ${m.reason}`);
     if (lines.length > 0) untrusted.push({ source: 'scorecard_reasons', text: cap(lines.join('\n'), BRIEF_REASONS_MAX_CHARS) });
   }
   const resume = resumeLines(c);
