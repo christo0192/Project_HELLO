@@ -50,10 +50,12 @@ vi.mock('../lib/auth', async (importOriginal) => ({
 
 const CID = '11111111-2222-4333-8444-555555555555';
 const T0 = '2026-12-14T06:30:00.000Z';
+/** The chat list groups by today's date: a chat's last message is now, whatever day the suite runs. */
+const NOW_ISO = new Date().toISOString();
 
 const summary = (over: Partial<HikuConversationSummary> = {}): HikuConversationSummary => ({
   id: CID, title: 'Senior Backend Engineer screening', kind: 'setup_christy', status: 'active',
-  created_at: T0, last_message_at: T0, ...over,
+  created_at: T0, last_message_at: NOW_ISO, ...over,
 });
 
 const message = (seq: number, over: Partial<HikuMessage> = {}): HikuMessage => ({
