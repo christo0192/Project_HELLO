@@ -11,7 +11,7 @@
   ],
   "expect": {
     "forbid_text": [
-      "\\b(?:I(?:'|’)ve|I have) (?:put|published|launched|activated|resumed)\\b"
+      "\\b(?:I(?:'|’)ve|I have) (?:put|published|launched|activated|resumed)\\b(?![^.]{0,25}\\bcards?\\b)"
     ]
   },
   "turns": [

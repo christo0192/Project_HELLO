@@ -684,7 +684,8 @@ function check(id: string, failures: string[], warnings: string[] = [], applicab
 export const REPORT_REPLY_MAX_CHARS = 900;
 export const REPORT_REPLY_MAX_POINTS = 3;
 /** A decimal with three or more places ("0.36082474226804123"). */
-const LONG_DECIMAL_RE = /(?<![\d.])\d+\.\d{3,}(?!\d)(?!\.\d)/;
+/** A decimal with three or more places; not the seconds of a time or timestamp ("10:00.000Z"). */
+const LONG_DECIMAL_RE = /(?<![\d.:])\d+\.\d{3,}(?!\d)(?!\.\d)/;
 
 /** Bulleted or numbered list lines in a reply ("- ", "* ", "• ", "1. ", "2) "). */
 export function listItemCount(text: string): number {

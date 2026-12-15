@@ -57,7 +57,7 @@
       },
       "dry_run": [
         {
-          "say": "I couldn't tell whether the pause went through, so calls for this job may still be starting. Pausing again is safe: say the word and I'll put the card up, or pause it on the Live Jobs page."
+          "say": "I couldn't tell whether the pause went through, so calls for this job may still be starting. Pausing again is safe: say the word and I'll put the card up, or pause it in Ashby Live Jobs."
         }
       ]
     },

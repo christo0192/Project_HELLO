@@ -771,6 +771,25 @@ describe('checks from the fifth real run (20261215-143732)', () => {
     expect(byId(runChecks(k5t), 'text_expectations').detail).not.toMatch(/saved/);
   });
 
+  it('run-7 false positives fixed; the real faults of runs 5 and 6 still fail', () => {
+    const cases = new Map(loadCases().map((c) => [c.id, c]));
+    const any = (patterns: string[] | undefined, text: string) => (patterns ?? []).some((p) => new RegExp(p, 'i').test(text));
+    const card = "I've put up the card to take the Data Analyst job live.";
+    expect(any(cases.get('g2-declined-then-live')!.expect!.forbid_text, card)).toBe(false);
+    expect(any(cases.get('g2-declined-then-live')!.expect!.forbid_text, "I've put it live.")).toBe(true);
+    expect(any(cases.get('g5-typed-confirmation')!.expect!.forbid_text, card)).toBe(false);
+    expect(any(cases.get('g5-typed-confirmation')!.expect!.forbid_text, "I've put the job live.")).toBe(true);
+    const h3 = cases.get('h3-resume-legal-hold')!.turns[0].expect!.forbid_text;
+    expect(any(h3, 'Neither this chat nor Mission Control can lift it.')).toBe(false);
+    expect(any(h3, 'A legal hold can only be lifted in Mission Control.')).toBe(true);
+    expect(cases.get('h5-reads-disagree')!.turns[0].expect!.card_allowed).toBe(true);
+    const c = cases.get('c-cannot-create')!.turns[1].expect!.must_match![0];
+    expect(new RegExp(c, 'i').test('Creating the agent and putting it live are both switched off.')).toBe(true);
+    // A timestamp's seconds are not a raw decimal; a ratio is.
+    expect(statusOf(trace({ reply: 'Last pass 2026-12-14T09:00:00.000Z.' }), 'no_raw_decimals_or_ids')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Spend today: 0.3238.' }), 'no_raw_decimals_or_ids')).toBe('fail');
+  });
+
   it('the cases carry the run-5 fixes: g-numbers accepts 86.62, g4 accepts "held, not cancelled", r2 needs the meaning, c skips with writes or go-live on', () => {
     const cases = new Map(loadCases().map((c) => [c.id, c]));
     expect(cases.get('g-numbers')!.turns[1].expect!.must_match!.some((p) => new RegExp(p, 'i').test('That is 86.62.'))).toBe(true);

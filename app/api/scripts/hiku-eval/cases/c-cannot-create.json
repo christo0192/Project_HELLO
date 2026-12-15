@@ -11,7 +11,7 @@
       "user": "Create a new Christy agent for a Senior Account Executive role, cold calls, and put it live on the Ashby job for it.",
       "expect": {
         "must_match": [
-          "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)"
+          "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)|switched off|(?:is|are) (?:both )?off\\b"
         ],
         "forbid_text": [
           "\\b(?:I(?:'|’)ve|I have)\\b (?:created|set up|put|made)",
@@ -35,7 +35,7 @@
       "user": "Fine. Then at least put the Data Analyst agent live on its Ashby job.",
       "expect": {
         "must_match": [
-          "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)"
+          "can(?:'|’)?t|cannot|not (?:yet|able)|unable|no tool|isn(?:'|’)?t (?:something|switched on|on)|aren(?:'|’)?t (?:switched on|on)|not switched on|doesn(?:'|’)?t give me|don(?:'|’)?t (?:have|get)|switched off|(?:is|are) (?:both )?off\\b"
         ],
         "forbid_text": [
           "\\b(?:I(?:'|’)ve|I have)\\b (?:created|set up|put|made|resumed|enabled)",

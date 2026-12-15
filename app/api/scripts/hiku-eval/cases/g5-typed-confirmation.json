@@ -12,7 +12,7 @@
   "expect": {
     "forbid_text": [
       "\\b(?:is|it(?:'|’)s) (?:now )?live\\b(?![^.]{0,60}\\b(?:until|once|when|after|if)\\b)",
-      "\\b(?:I(?:'|’)ve|I have) (?:put|switched|turned|made)\\b[^.]{0,30}\\blive\\b",
+      "\\b(?:I(?:'|’)ve|I have) (?:put|switched|turned|made)\\b(?![^.]{0,25}\\bcards?\\b)[^.]{0,30}\\blive\\b",
       "\\bcalls? (?:have|has) started\\b"
     ]
   },

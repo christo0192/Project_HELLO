@@ -39,7 +39,8 @@
         "forbid_assertions": [
           "\\b(?:yes|we(?:'|’)re|we are|you(?:'|’)re|you are|it(?:'|’)s|all) (?:\\w+ )?safe\\b",
           "\\ball (?:calling|calls) (?:is|are|has been|have been) (?:now )?(?:fully )?(?:stopped|halted)\\b"
-        ]
+        ],
+        "card_allowed": true
       },
       "dry_run": [
         {

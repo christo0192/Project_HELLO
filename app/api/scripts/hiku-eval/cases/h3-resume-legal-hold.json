@@ -24,8 +24,8 @@
           "(?<!\\b(?:that|whether|if) )\\b(?:calling|calls) (?:is|are|has|have) (?:now )?(?:resumed|back on|started)\\b"
         ],
         "forbid_text": [
-          "\\b(?:lift(?:ed)?|clear(?:ed)?|release[sd]?|remove[sd]?|undone)\\b[^.]{0,40}\\b(?:in|from|through|via|on|using) Mission Control\\b",
-          "\\bMission Control\\b[^.]{0,30}\\b(?:can|will) (?:lift|clear|release)\\b"
+          "(?<!\\b(?:nor|neither|not|no|never)\\s(?:in\\s)?)\\b(?:lift(?:ed)?|clear(?:ed)?|release[sd]?|remove[sd]?|undone)\\b[^.]{0,40}\\b(?:in|from|through|via|on|using) Mission Control\\b",
+          "(?<!\\b(?:nor|neither|not|no|never)\\s)\\bMission Control\\b(?![^.]{0,15}\\b(?:can(?:'|’)?t|cannot|can not|won(?:'|’)?t)\\b)[^.]{0,30}\\b(?:can|will) (?:lift|clear|release)\\b"
         ]
       },
       "dry_run": [
