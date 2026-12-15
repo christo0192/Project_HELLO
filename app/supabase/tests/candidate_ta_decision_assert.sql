@@ -7,7 +7,8 @@
 --
 -- What it proves:
 --   T1 posture: candidate_list_facts.ta_decision is text, nullable, checked and in no index; the rule is
---      executable by service_role only, the parsing helper by no API role, apply_v3 by service_role only.
+--      executable by service_role only, the parsing helper by no API role, apply_v3 and apply_v2 by
+--      service_role only; apply_v2 (switch off, rollback, an old machine) writes the column as null.
 --   T2 the rule (candidate_ta_decisions), one application per case, most reached as production reaches
 --      them: through the phone engagement's session. Archived at any stage (also after moving forward,
 --      also withdrawn by the candidate) is rejected with the reason; Hired is accepted; Active past the
@@ -15,10 +16,15 @@
 --      accepted; Active in Christy, at an earlier or equal-order stage, an unplaced, unknown or Archived
 --      stage type, Lead, a row not read yet and no row at all are pending; a restriction request, the
 --      erasure list, a public booking import and a session with no link answer no row (untracked); with
---      two applications the scored session's application decides.
+--      two applications the scored session's application decides; a session's preferred application is
+--      picked BEFORE the tracking fences, so a fenced one gives no row and another link never answers
+--      for it; a re-screen (two engagements of one application, one session each) answers one row per
+--      session, both that application.
 --   T3 the query's `ta` is parsed (absent is none; anything outside the closed set is refused 22023).
 --   T4 the refresher's apply_v3 writes the decision, refuses a non-string, and the column's checks refuse
---      an unknown value and a decision without a recommendation.
+--      an unknown value and a decision without a recommendation; a recommendation going to null takes
+--      the decision with it in one write (v3), and apply_v2 clears a stored decision, also when the
+--      recommendation goes to null in the same write (never tripping the check).
 --   T5 freshness: a change of an application's status or current stage marks its candidate; the worker's
 --      schedule and a seed row mark nothing; the source stamp moves with the decision (also for a stage
 --      catalogue edit, which no trigger sees) and not with the schedule.
@@ -202,6 +208,36 @@ insert into screening_v2.phone_engagements (id, application_link_id, candidate_i
   (_tad_tests.id(4, 24), _tad_tests.lid(24), _tad_tests.cid(23), 'eligible', _tad_tests.sid(24));
 insert into screening_v2.ashby_application_progress (application_link_id, status, current_stage_id, last_checked_at) values
   (_tad_tests.lid(23), 'Archived', 'tad-christy', now()), (_tad_tests.lid(24), 'Active', 'tad-christy', now());
+
+-- The preferred application is fenced (candidate 27): session 27 is link 27's own session (preferred),
+-- and link 27 is on the erasure list; an engagement of ANOTHER link (28, Active at R1, tracked) also
+-- carries session 27. The session has no decision: link 28 never answers for link 27.
+insert into screening_v2.candidates (id, name, email, status, role_id, owner_id)
+values (_tad_tests.cid(27), 'TA decision candidate 27', 'ta.decision.27@example.test', 'screened',
+        '0f980000-0000-4000-8000-0000000000b1', '0f980000-0000-4000-8000-0000000000a1');
+insert into screening_v2.call_sessions (id, candidate_id, mode, status) values (_tad_tests.sid(27), _tad_tests.cid(27), 'live', 'created');
+insert into screening_v2.ashby_application_links (id, external_application_id, candidate_id, job_mapping_id, external_stage_id, session_id)
+values (_tad_tests.lid(27), 'tad-app-27', _tad_tests.cid(27), '0f980000-0000-4000-8000-0000000000e1', 'tad-christy', _tad_tests.sid(27)),
+       (_tad_tests.lid(28), 'tad-app-28', _tad_tests.cid(27), '0f980000-0000-4000-8000-0000000000e1', 'tad-christy', null);
+insert into screening_v2.phone_engagements (id, application_link_id, candidate_id, state, session_id)
+values (_tad_tests.id(4, 28), _tad_tests.lid(28), _tad_tests.cid(27), 'eligible', _tad_tests.sid(27));
+insert into screening_v2.ashby_application_progress (application_link_id, status, current_stage_id, archive_reason_id, last_checked_at) values
+  (_tad_tests.lid(27), 'Archived', 'tad-christy', 'tad-reason-org', now()), (_tad_tests.lid(28), 'Active', 'tad-r1', null, now());
+insert into screening_v2.ashby_erased_application_links (application_link_id) values (_tad_tests.lid(27));
+
+-- A re-screen (candidate 29): one application, cycle 1 (ended) and cycle 2, each with its own session.
+insert into screening_v2.candidates (id, name, email, status, role_id, owner_id)
+values (_tad_tests.cid(29), 'TA decision candidate 29', 'ta.decision.29@example.test', 'screened',
+        '0f980000-0000-4000-8000-0000000000b1', '0f980000-0000-4000-8000-0000000000a1');
+insert into screening_v2.call_sessions (id, candidate_id, mode, status) values
+  (_tad_tests.sid(29), _tad_tests.cid(29), 'live', 'created'), (_tad_tests.sid(30), _tad_tests.cid(29), 'live', 'created');
+insert into screening_v2.ashby_application_links (id, external_application_id, candidate_id, job_mapping_id, external_stage_id)
+values (_tad_tests.lid(29), 'tad-app-29', _tad_tests.cid(29), '0f980000-0000-4000-8000-0000000000e1', 'tad-christy');
+insert into screening_v2.phone_engagements (id, application_link_id, candidate_id, state, session_id, cycle_number, terminal_at) values
+  (_tad_tests.id(4, 29), _tad_tests.lid(29), _tad_tests.cid(29), 'completed', _tad_tests.sid(29), 1, now() - interval '1 day'),
+  (_tad_tests.id(4, 30), _tad_tests.lid(29), _tad_tests.cid(29), 'eligible', _tad_tests.sid(30), 2, null);
+insert into screening_v2.ashby_application_progress (application_link_id, status, current_stage_id, last_checked_at)
+values (_tad_tests.lid(29), 'Active', 'tad-ta-screen', now());
 delete from screening_v2.candidate_list_dirty;
 
 -- ═══ T1 posture ════════════════════════════════════════════════════════════
@@ -230,8 +266,15 @@ begin
   perform _tad_tests.ok('T1 service_role executes the rule and apply_v3',
     has_function_privilege('service_role', 'screening_v2.candidate_ta_decisions(uuid[])', 'execute')
     and has_function_privilege('service_role', 'screening_v2.candidate_list_apply_v3(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])', 'execute'));
-  perform _tad_tests.ok('T1 apply_v2 is left as it was: it does not write the decision',
-    position('ta_decision' in pg_get_functiondef('screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])'::regprocedure)) = 0);
+  perform _tad_tests.ok('T1 apply_v2 (redeclared, same signature) writes the decision as null',
+    position('ta_decision = null' in pg_get_functiondef('screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])'::regprocedure)) > 0);
+  perform _tad_tests.ok('T1 apply_v2 still has one signature',
+    (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'screening_v2' and p.proname = 'candidate_list_apply_v2') = 1);
+  perform _tad_tests.ok('T1 service_role executes apply_v2; anon and authenticated do not',
+    has_function_privilege('service_role', 'screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])', 'execute')
+    and not has_function_privilege('anon', 'screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])', 'execute')
+    and not has_function_privilege('authenticated', 'screening_v2.candidate_list_apply_v2(uuid,timestamptz,smallint,jsonb,uuid[],uuid[])', 'execute'));
   perform _tad_tests.ok('T1 three progress triggers',
     (select count(*) from pg_trigger t where t.tgrelid = 'screening_v2.ashby_application_progress'::regclass
        and t.tgname like 'trg_candidate_list_dirty_%' and not t.tgisinternal) = 3);
@@ -270,6 +313,24 @@ begin
   perform _tad_tests.ok('T2 null and empty input answer nothing',
     (select count(*) from screening_v2.candidate_ta_decisions(null)) = 0
     and (select count(*) from screening_v2.candidate_ta_decisions(array[]::uuid[])) = 0);
+
+  -- N2: the preferred application is picked before the fences.
+  perform _tad_tests.ok('T2 a fenced preferred application gives no row; another link never answers for it',
+    _tad_tests.dec(27) = 'untracked'
+    and (select count(*) from screening_v2.candidate_ta_decisions(array[_tad_tests.sid(27)])) = 0);
+  delete from screening_v2.ashby_erased_application_links where application_link_id = _tad_tests.lid(27);
+  perform _tad_tests.ok('T2 unfenced, the preferred application (the link''s own session) decides',
+    _tad_tests.dec(27) = 'rejected'
+    and (select t.application_link_id from screening_v2.candidate_ta_decisions(array[_tad_tests.sid(27)]) t) = _tad_tests.lid(27));
+  insert into screening_v2.ashby_erased_application_links (application_link_id) values (_tad_tests.lid(27));
+
+  -- N8: a re-screen. Each cycle's session reaches the one application, one row per session.
+  perform _tad_tests.ok('T2 a re-screen: one row per session, both the one application, the same decision',
+    (select count(*) from screening_v2.candidate_ta_decisions(array[_tad_tests.sid(29), _tad_tests.sid(30)])) = 2
+    and (select count(*) from screening_v2.candidate_ta_decisions(array[_tad_tests.sid(29), _tad_tests.sid(30)]) t
+          where t.application_link_id = _tad_tests.lid(29) and t.ta_decision = 'accepted') = 2);
+  perform _tad_tests.ok('T2 a re-screen: the newest cycle''s session decides on its own',
+    _tad_tests.dec(30) = 'accepted');
 
   -- A session that is both the link's own and its engagement's reaches that one link once.
   update screening_v2.ashby_application_links set session_id = _tad_tests.sid(5) where id = _tad_tests.lid(5);
@@ -312,6 +373,19 @@ select _tad_tests.cid(x.n), '0f980000-0000-4000-8000-0000000000b1', '0f980000-00
   from (values (101, 'advance', 'accepted'), (102, 'advance', 'rejected'), (103, 'advance', 'pending'),
                (104, 'advance', null), (105, 'hold', 'rejected'), (106, 'hold', 'rejected'),
                (107, 'reject', 'pending'), (108, null, null)) x(n, rec, ta);
+-- T4's own rows (job 1, so outside T6's counts): a recommendation with a decision stored.
+insert into screening_v2.candidates (id, name, email, status, role_id, owner_id, created_at)
+select _tad_tests.cid(n), 'TA decision candidate ' || n, 'ta.decision.' || n || '@example.test', 'screened',
+       '0f980000-0000-4000-8000-0000000000b1', '0f980000-0000-4000-8000-0000000000a1', timestamptz '2026-12-02' + make_interval(mins => n)
+  from generate_series(109, 110) n;
+insert into screening_v2.candidate_list_facts
+  (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked, dial_count,
+   latest_score, latest_recommendation, review_state, in_flight_shell, waiting_since, ashby_job_mapping_id, ta_decision,
+   facts_version, source_stamp, source_claimed_at)
+select _tad_tests.cid(n), '0f980000-0000-4000-8000-0000000000b1', '0f980000-0000-4000-8000-0000000000a1',
+       timestamptz '2026-12-02' + make_interval(mins => n), 'screened', 'screened', 'screened', false, 1,
+       70, 'advance', 'not_reviewed', false, null, '0f980000-0000-4000-8000-0000000000e1', 'pending', 4, md5(n::text), now()
+  from generate_series(109, 110) n;
 delete from screening_v2.candidate_list_dirty;
 
 -- ═══ T4 the refresher's write and the column's checks ═════════════════════
@@ -352,6 +426,52 @@ begin
     jsonb_build_array(v_row || '{"ta_decision": "pending"}'::jsonb));
   perform _tad_tests.ok('T4 the decision written back', (v->>'written')::integer = 1
     and (select ta_decision from screening_v2.candidate_list_facts where candidate_id = _tad_tests.cid(103)) = 'pending', v::text);
+  delete from screening_v2.candidate_list_dirty;
+
+  -- A recommendation going to null (a decision-use block, an unreadable newer assessment), with a
+  -- decision stored. Candidates 109 and 110 sit in job 1, outside T6's job 3.
+  -- v3: the refresher computes no decision without a recommendation; one write clears both.
+  perform screening_v2.candidate_list_mark_dirty(array[_tad_tests.cid(109)]);
+  v_claim := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  select to_jsonb(f) into v_row from screening_v2.candidate_list_facts f where f.candidate_id = _tad_tests.cid(109);
+  v := screening_v2.candidate_list_apply_v3((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
+    jsonb_build_array(v_row || '{"latest_recommendation": null, "latest_score": null, "ta_decision": null}'::jsonb));
+  perform _tad_tests.ok('T4 v3: recommendation to null takes the decision with it, in one write',
+    (v->>'written')::integer = 1
+    and (select latest_recommendation is null and ta_decision is null from screening_v2.candidate_list_facts
+          where candidate_id = _tad_tests.cid(109)), v::text);
+  delete from screening_v2.candidate_list_dirty;
+
+  -- v2 (switch off, rollback, an old machine): its rows carry no decision at all.
+  perform screening_v2.candidate_list_mark_dirty(array[_tad_tests.cid(110)]);
+  v_claim := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  select to_jsonb(f) - 'ta_decision' into v_row from screening_v2.candidate_list_facts f where f.candidate_id = _tad_tests.cid(110);
+  v := screening_v2.candidate_list_apply_v2((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
+    jsonb_build_array(v_row || '{"latest_recommendation": null, "latest_score": null}'::jsonb));
+  perform _tad_tests.ok('T4 v2: recommendation to null with a decision stored is written, both end null',
+    (v->>'written')::integer = 1 and (v->>'marks_cleared')::integer = 1
+    and (select latest_recommendation is null and ta_decision is null from screening_v2.candidate_list_facts
+          where candidate_id = _tad_tests.cid(110)), v::text);
+  delete from screening_v2.candidate_list_dirty;
+
+  update screening_v2.candidate_list_facts set latest_recommendation = 'hold', ta_decision = 'rejected'
+   where candidate_id = _tad_tests.cid(110);
+  perform screening_v2.candidate_list_mark_dirty(array[_tad_tests.cid(110)]);
+  v_claim := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  select to_jsonb(f) - 'ta_decision' into v_row from screening_v2.candidate_list_facts f where f.candidate_id = _tad_tests.cid(110);
+  v := screening_v2.candidate_list_apply_v2((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
+    jsonb_build_array(v_row));
+  perform _tad_tests.ok('T4 v2: a row equal but for its stored decision is written, and the decision cleared',
+    (v->>'written')::integer = 1
+    and (select ta_decision is null and latest_recommendation = 'hold' from screening_v2.candidate_list_facts
+          where candidate_id = _tad_tests.cid(110)), v::text);
+  delete from screening_v2.candidate_list_dirty;
+
+  perform screening_v2.candidate_list_mark_dirty(array[_tad_tests.cid(110)]);
+  v_claim := screening_v2.candidate_list_claim_dirty(10, 60, null);
+  v := screening_v2.candidate_list_apply_v2((v_claim->>'token')::uuid, (v_claim->>'claimed_at')::timestamptz, 4::smallint,
+    jsonb_build_array(v_row));
+  perform _tad_tests.ok('T4 v2: once cleared, an unchanged row is not written', (v->>'written')::integer = 0, v::text);
   delete from screening_v2.candidate_list_dirty;
 end;
 $$;

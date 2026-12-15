@@ -48,7 +48,7 @@ export interface CandidateFactsRow {
   /**
    * The legacy row's `ta_decision` (0198): what the talent team did in Ashby with the application of the
    * latest recommendation; null when there is no recommendation or no tracked application, and always
-   * null (unwritten: apply_v2 leaves the column) while CANDIDATE_TA_DECISION is off.
+   * null while CANDIDATE_TA_DECISION is off (apply_v2 writes the column as null).
    */
   ta_decision: TaDecision | null;
 }

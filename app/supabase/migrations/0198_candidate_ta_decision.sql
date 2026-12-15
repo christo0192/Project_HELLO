@@ -23,7 +23,8 @@
 --   §2 candidate_ta_decisions(session ids): the one place the rule lives. The API calls it for the legacy
 --      list and for the refresher (service_role); the source stamp calls it too.
 --   §3 candidate_list_apply_v3 writes the column (a NEW name, as 0194's v2: an API built for this column
---      never writes through v2, an older API keeps v2).
+--      never writes through v2, an older API keeps v2). apply_v2 is redeclared, same signature, to write
+--      the column as null: a v2 write (switch off, rollback, an old machine) can never trip its check.
 --   §4 freshness: the dirty trigger marks a candidate when its application's Ashby status or current
 --      stage changes (never for the worker's schedule: next_check_at, attempts); the source stamp hashes
 --      the decision itself, so the hourly drift check repairs whatever no trigger sees (a stage catalogue
@@ -36,11 +37,14 @@
 --
 -- PARAMETERS: 0194's $1..$28, and $29 the TA filter (text[], empty for none).
 --
--- LOCKS. FIRST, one subtransaction takes every table lock this migration needs, NOWAIT, retried for
--- about 3 s (0194's pattern), all or none: ACCESS EXCLUSIVE on candidate_list_facts (the new column and
--- its checks; only the refresher writes it, server-mode reads wait milliseconds) and SHARE ROW EXCLUSIVE
--- on ashby_application_progress (for CREATE OR REPLACE TRIGGER; only the progress worker writes it, never
--- the phone flow). Everything after is function definitions and the triggers on the table already held.
+-- LOCKS. FIRST, one subtransaction takes every table lock this migration needs, NOWAIT, all or none,
+-- tried 60 times 50 ms apart (about 3 s, never queued behind a reader; 0194's pattern), then the
+-- migration fails with candidate_list_lock_busy. `lock_timeout` (10 s, set below) only bounds the later
+-- statements, which take no table lock beyond those already held. The locks: ACCESS EXCLUSIVE on
+-- candidate_list_facts (the new column and its checks; only the refresher writes it, server-mode reads
+-- wait milliseconds) and SHARE ROW EXCLUSIVE on ashby_application_progress (for CREATE OR REPLACE
+-- TRIGGER; only the progress worker writes it, never the phone flow). Everything after
+-- is function definitions and the triggers on the table already held.
 --
 -- ADDITIVE. One column, two checks, new and replaced functions, three new triggers; no row is written.
 -- DEPLOY ORDER: migrations before the API, as always; the new apply name keeps the opposite order safe.
@@ -128,22 +132,12 @@ as $$
     union all
     select s.sid, e.application_link_id, 1
       from s join screening_v2.phone_engagements e on e.session_id = s.sid),
+  -- The session's ONE application is picked first, with no fence: when that application is not tracked
+  -- (the fences below), the session has no decision; another link of the same session never answers.
   one as (
     select distinct on (sl.sid) sl.sid, sl.link_id
       from sl
-      join screening_v2.ashby_application_links l on l.id = sl.link_id
-     where l.provider = 'ashby'
-       -- ▼ ashby_progress_covered_links() (0139:91-98), inlined
-       and l.terminal_reason is distinct from 'subject_erasure'
-       and (l.terminal_state is null or l.candidate_id is not null)
-       and not exists (
-         select 1 from screening_v2.data_subject_requests d
-          where d.candidate_id = l.candidate_id
-            and d.request_type in ('restrict', 'delete')
-            and d.request_status in ('pending', 'in_progress', 'fulfilled'))
-       -- ▲ ashby_progress_covered_links() (0139:91-98), inlined
-       and not exists (select 1 from screening_v2.ashby_erased_application_links ea where ea.application_link_id = l.id)
-       and l.intake_type is distinct from 'r1_public_booking'
+     where sl.link_id is not null
      order by sl.sid, sl.pref, sl.link_id),
   mrank (milestone, milestone_rank) as (
     values ('christy', 0), ('r1', 1), ('r2', 2), ('r3', 3), ('r4', 4), ('r5', 5),
@@ -179,6 +173,18 @@ as $$
     left join mrank mr on mr.milestone = cc.milestone
     left join screening_v2.ashby_stage_catalog cp on cp.stage_id = coalesce(m.ai_screening_stage_id, l.external_stage_id)
     left join screening_v2.ashby_archive_reasons ar on ar.reason_id = p.archive_reason_id
+   where l.provider = 'ashby'
+     -- ▼ ashby_progress_covered_links() (0139:91-98), inlined
+     and l.terminal_reason is distinct from 'subject_erasure'
+     and (l.terminal_state is null or l.candidate_id is not null)
+     and not exists (
+       select 1 from screening_v2.data_subject_requests d
+        where d.candidate_id = l.candidate_id
+          and d.request_type in ('restrict', 'delete')
+          and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+     -- ▲ ashby_progress_covered_links() (0139:91-98), inlined
+     and not exists (select 1 from screening_v2.ashby_erased_application_links ea where ea.application_link_id = l.id)
+     and l.intake_type is distinct from 'r1_public_booking'
 $$;
 comment on function screening_v2.candidate_ta_decisions(uuid[]) is
   '0198: per session of a tracked Ashby application, that application and its TA decision (accepted | '
@@ -189,7 +195,7 @@ comment on function screening_v2.candidate_ta_decisions(uuid[]) is
 -- §3 the refresher's write
 -- ═══════════════════════════════════════════════════════════════════════
 -- 0194's apply_v2 under a new name, writing `ta_decision` too (a string or null; a value outside the
--- column's check refuses the batch). v2 stays as it was, for an API of the older facts version.
+-- column's check refuses the batch). v2 is kept for an API of the older facts version (and clears the column, below).
 create or replace function screening_v2.candidate_list_apply_v3(
   p_token uuid,
   p_claimed_at timestamptz,
@@ -273,6 +279,114 @@ begin
           excluded.ashby_job_mapping_id, excluded.dial_count, excluded.phone_state, excluded.phone_state_reason,
           excluded.last_dialed_at, excluded.review_state, excluded.reviewed_at, excluded.reviewed_by,
           excluded.in_flight_shell, excluded.waiting_since, excluded.rubric, excluded.ta_decision, excluded.facts_version,
+          excluded.source_stamp);
+  get diagnostics v_written = row_count;
+
+  if p_missing is not null and cardinality(p_missing) > 0 then
+    delete from screening_v2.candidate_list_facts f
+     where f.candidate_id = any(p_missing)
+       and not exists (select 1 from screening_v2.candidates c where c.id = f.candidate_id);
+    get diagnostics v_removed = row_count;
+  end if;
+
+  v_done := array(select (x->>'candidate_id')::uuid from jsonb_array_elements(coalesce(p_rows, '[]'::jsonb)) x)
+            || coalesce(p_missing, '{}') || coalesce(p_unchanged, '{}');
+  delete from screening_v2.candidate_list_dirty d where d.claim_token = p_token and d.candidate_id = any(v_done);
+  get diagnostics v_cleared = row_count;
+
+  return jsonb_build_object('written', v_written, 'removed', v_removed, 'marks_cleared', v_cleared);
+end;
+$$;
+
+-- 0194's apply_v2, same signature and grants, now CLEARING `ta_decision` (insert, update and the
+-- "anything changed" test). v2 is what writes when the decision is off: CANDIDATE_TA_DECISION=off, an
+-- API rolled back to an older image, or an old machine during a rolling deploy. Left as 0194 wrote it,
+-- it would keep a value v3 stored, and a candidate whose recommendation then goes to null (a
+-- decision-use block, an unreadable newer assessment) would fail chk_candidate_list_facts_ta_needs_
+-- recommendation: its batch refused, its row (and its blocked recommendation) stale for good. Any v2
+-- write leaves the column null, so the check can never refuse it.
+create or replace function screening_v2.candidate_list_apply_v2(
+  p_token uuid,
+  p_claimed_at timestamptz,
+  p_version smallint,
+  p_rows jsonb,
+  p_missing uuid[] default '{}',
+  p_unchanged uuid[] default '{}'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_written integer := 0;
+  v_removed integer := 0;
+  v_cleared integer := 0;
+  v_done uuid[];
+begin
+  if p_token is null or p_claimed_at is null or p_version is null then
+    raise exception 'candidate_list_apply_arguments' using errcode = '22023';
+  end if;
+  if jsonb_typeof(coalesce(p_rows, '[]'::jsonb)) <> 'array' then
+    raise exception 'candidate_list_apply_rows' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_array_elements(coalesce(p_rows, '[]'::jsonb)) x
+              where jsonb_typeof(x) <> 'object'
+                 or coalesce(jsonb_typeof(x->'rubric'), 'null') not in ('object', 'null')) then
+    raise exception 'candidate_list_apply_rows' using errcode = '22023';
+  end if;
+
+  -- Hold this claim's marks: a claim after a lease ran out cannot take them while this applies.
+  perform 1 from screening_v2.candidate_list_dirty d where d.claim_token = p_token order by d.mark_id for update of d;
+
+  insert into screening_v2.candidate_list_facts as f (
+    candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked,
+    latest_session_id, latest_recommendation, latest_score, resume_review, intake_type, ashby_job_mapping_id,
+    dial_count, phone_state, phone_state_reason, last_dialed_at, review_state, reviewed_at, reviewed_by,
+    in_flight_shell, waiting_since, rubric, ta_decision, facts_version, source_stamp, source_claimed_at, refreshed_at)
+  select r.candidate_id, r.role_id, r.owner_id, r.created_at, r.status, r.status_key, r.status_key_viewer,
+         r.decision_blocked, r.latest_session_id, r.latest_recommendation, r.latest_score, r.resume_review,
+         r.intake_type, r.ashby_job_mapping_id, r.dial_count, r.phone_state, r.phone_state_reason,
+         r.last_dialed_at, r.review_state, r.reviewed_at, r.reviewed_by, r.in_flight_shell, r.waiting_since,
+         nullif(r.rubric, 'null'::jsonb), null, p_version, r.source_stamp, p_claimed_at, now()
+    from jsonb_to_recordset(coalesce(p_rows, '[]'::jsonb)) as r(
+           candidate_id uuid, role_id uuid, owner_id uuid, created_at timestamptz, status text, status_key text,
+           status_key_viewer text, decision_blocked boolean, latest_session_id uuid, latest_recommendation text,
+           latest_score numeric, resume_review text, intake_type text, ashby_job_mapping_id uuid, dial_count integer,
+           phone_state text, phone_state_reason text, last_dialed_at timestamptz, review_state text,
+           reviewed_at timestamptz, reviewed_by uuid, in_flight_shell boolean, waiting_since timestamptz,
+           rubric jsonb, source_stamp text)
+    join screening_v2.candidates c on c.id = r.candidate_id
+   where exists (select 1 from screening_v2.candidate_list_dirty d
+                  where d.claim_token = p_token and d.candidate_id = r.candidate_id)
+   order by r.candidate_id
+  on conflict (candidate_id) do update
+     set role_id = excluded.role_id, owner_id = excluded.owner_id, created_at = excluded.created_at,
+         status = excluded.status, status_key = excluded.status_key, status_key_viewer = excluded.status_key_viewer,
+         decision_blocked = excluded.decision_blocked, latest_session_id = excluded.latest_session_id,
+         latest_recommendation = excluded.latest_recommendation, latest_score = excluded.latest_score,
+         resume_review = excluded.resume_review, intake_type = excluded.intake_type,
+         ashby_job_mapping_id = excluded.ashby_job_mapping_id, dial_count = excluded.dial_count,
+         phone_state = excluded.phone_state, phone_state_reason = excluded.phone_state_reason,
+         last_dialed_at = excluded.last_dialed_at, review_state = excluded.review_state,
+         reviewed_at = excluded.reviewed_at, reviewed_by = excluded.reviewed_by,
+         in_flight_shell = excluded.in_flight_shell, waiting_since = excluded.waiting_since,
+         rubric = excluded.rubric, ta_decision = null,
+         facts_version = excluded.facts_version, source_stamp = excluded.source_stamp,
+         source_claimed_at = excluded.source_claimed_at, refreshed_at = excluded.refreshed_at
+   where f.source_claimed_at <= excluded.source_claimed_at
+     and (f.role_id, f.owner_id, f.created_at, f.status, f.status_key, f.status_key_viewer, f.decision_blocked,
+          f.latest_session_id, f.latest_recommendation, f.latest_score, f.resume_review, f.intake_type,
+          f.ashby_job_mapping_id, f.dial_count, f.phone_state, f.phone_state_reason, f.last_dialed_at,
+          f.review_state, f.reviewed_at, f.reviewed_by, f.in_flight_shell, f.waiting_since, f.rubric,
+          f.ta_decision, f.facts_version, f.source_stamp)
+         is distinct from
+         (excluded.role_id, excluded.owner_id, excluded.created_at, excluded.status, excluded.status_key,
+          excluded.status_key_viewer, excluded.decision_blocked, excluded.latest_session_id,
+          excluded.latest_recommendation, excluded.latest_score, excluded.resume_review, excluded.intake_type,
+          excluded.ashby_job_mapping_id, excluded.dial_count, excluded.phone_state, excluded.phone_state_reason,
+          excluded.last_dialed_at, excluded.review_state, excluded.reviewed_at, excluded.reviewed_by,
+          excluded.in_flight_shell, excluded.waiting_since, excluded.rubric, null::text, excluded.facts_version,
           excluded.source_stamp);
   get diagnostics v_written = row_count;
 
@@ -1090,6 +1204,8 @@ $$;
 -- ═══════════════════════════════════════════════════════════════════════
 revoke all on function screening_v2.candidate_ta_decisions(uuid[]) from public, anon, authenticated;
 grant execute on function screening_v2.candidate_ta_decisions(uuid[]) to service_role;
+revoke all on function screening_v2.candidate_list_apply_v2(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) from public, anon, authenticated;
+grant execute on function screening_v2.candidate_list_apply_v2(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) to service_role;
 revoke all on function screening_v2.candidate_list_apply_v3(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) from public, anon, authenticated;
 grant execute on function screening_v2.candidate_list_apply_v3(uuid, timestamptz, smallint, jsonb, uuid[], uuid[]) to service_role;
 revoke all on function screening_v2.candidate_list_dirty_trigger() from public, anon, authenticated, service_role;

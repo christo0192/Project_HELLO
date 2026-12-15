@@ -19,8 +19,9 @@
  * THE SWITCH
  * CANDIDATE_TA_DECISION, read at use: on by default; `off` (trimmed, any case) is the kill switch. Off:
  * no read, the field is absent from every list row and from the facets, the `ta` filter is answered
- * 422 unsupported_filter, the refresher writes with apply_v2, and the facts version takes its "off"
- * value, so turning it on again rebuilds every stored row.
+ * 422 unsupported_filter, the refresher writes with apply_v2 (which clears the stored decision, so a
+ * recommendation going to null can never trip the column's check), and the facts version takes its
+ * "off" value, so turning it on again rebuilds every stored row.
  *
  * FAILURE
  * One RPC per 500 sessions (a POST body, not a URL). Any failed, malformed or oversized answer makes

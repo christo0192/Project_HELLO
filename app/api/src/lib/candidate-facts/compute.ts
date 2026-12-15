@@ -26,7 +26,7 @@
  * the SQL rule per 500 latest sessions), ONCE for the whole batch, and set by the same row builder. A
  * failed read fails the whole batch (`ta_decision_read`): the refresher splits it and backs it off, and
  * a wrong null is never stored. Not read while CANDIDATE_TA_DECISION is off (the row then holds null and
- * the refresher writes with apply_v2, which leaves the column as it is).
+ * the refresher writes with apply_v2, which writes the column as null).
  *
  * The candidate's name is read only to decide whether the row is an arriving shell; it is never
  * stored, logged or returned. No phone number or email is read at all.
