@@ -45,6 +45,7 @@ import type {
 } from '../integrations/ashby/ports.js';
 import { stageDedupId, CANDIDATE_STAGE_CHANGE_ACTION } from '../integrations/ashby/extractors.js';
 import type { AshbyResult, ApplicationListParams, OpaqueRecord } from '../integrations/ashby/types.js';
+import { setMetricSink, TestMetricSink } from '../lib/metrics.js';
 
 // Since 0106 an ENABLED mapping always carries an activation instant, and
 // reconciliation fails closed on one that does not. Stamp a far-past default
@@ -93,7 +94,7 @@ interface CheckpointRow {
 class FakeCheckpointStore implements CheckpointStore {
   row: CheckpointRow;
   /** Every anchor write attempt and its outcome — the audit this suite reads. */
-  saves: Array<{ cursor: string; owner: string; status: string }> = [];
+  saves: Array<{ cursor: string; owner: string; status: string; sweepToken: string | null }> = [];
   advances: Array<{ syncToken: string | null; resyncEpoch: number | null }> = [];
   resyncReasons: string[] = [];
   halts: string[] = [];
@@ -214,7 +215,7 @@ class FakeCheckpointStore implements CheckpointStore {
     sweepToken?: string | null; first?: boolean; enqueued?: number;
   }): Promise<{ status: string }> {
     const record = (status: string) => {
-      this.saves.push({ cursor: input.cursor, owner: input.owner, status });
+      this.saves.push({ cursor: input.cursor, owner: input.owner, status, sweepToken: input.sweepToken ?? null });
       return { status };
     };
     if (!input.cursor) return record('invalid_cursor');
@@ -1342,5 +1343,218 @@ describe('admission and bounds are preserved end to end', () => {
     expect(r.partialProgress.itemsDone).toBe(300);
     expect(checkpoints.row.resyncCursor).toBe('cur-300');
     expect(receipts.seen.size).toBe(300);
+  });
+});
+
+// ── The token rule (ASHBY_RECONCILE_TOKEN_RULE) ─────────────────────────────
+//
+// Production, 2026-12-15: incremental passes two minutes apart paged 29 to 30
+// pages each with the SAME stored token, the window growing since 11 Dec. The
+// cause: the old rule banked the FIRST token a sweep saw, and Ashby echoes the
+// token it was sent on every page while `moreDataAvailable` is true. These
+// tests drive the reconcile against a provider that answers exactly like
+// Ashby's pagination guide.
+
+/**
+ * Ashby, as its pagination guide describes it. A request that carries a
+ * `syncToken` (incremental) gets that SAME token back on every page while
+ * `moreDataAvailable` is true; the final page carries `final`: a new token, the
+ * sent one again (`echo`) or none (`none`). A request without a token (full)
+ * gets a token on the final page only.
+ */
+class AshbyLikeProvider implements ApplicationLister {
+  /** What each request carried, in order (opaque fixture values only). */
+  sent: Array<{ cursor?: string; syncToken?: string }> = [];
+
+  constructor(
+    readonly pages: number,
+    readonly perPage: number,
+    readonly newToken: string,
+    readonly final: 'new' | 'echo' | 'none' = 'new',
+  ) {}
+
+  async applicationList<T = OpaqueRecord[]>(params?: ApplicationListParams): Promise<AshbyResult<T>> {
+    this.sent.push({ cursor: params?.cursor, syncToken: params?.syncToken });
+    const idx = params?.cursor ? Number.parseInt(params.cursor.replace('pg-', ''), 10) : 0;
+    const more = idx < this.pages - 1;
+    const results: OpaqueRecord[] = [];
+    for (let i = 0; i < this.perPage; i += 1) {
+      results.push({ application: { id: `app_p${idx}_${i}`, job: { id: JOB }, currentInterviewStage: { id: AI } } });
+    }
+    let token: string | undefined;
+    if (more) token = params?.syncToken;
+    else if (this.final === 'new') token = this.newToken;
+    else if (this.final === 'echo') token = params?.syncToken;
+    return {
+      results: results as unknown as T,
+      moreDataAvailable: more,
+      nextCursor: more ? `pg-${idx + 1}` : undefined,
+      syncToken: token,
+    };
+  }
+}
+
+/** A checkpoint holding the fixture token `tA`, issued a minute ago. */
+function incrementalStore(clock: { ms: number }) {
+  return new FakeCheckpointStore(() => clock.ms, {
+    status: 'idle', syncToken: 'tA', tokenIssuedAt: new Date(clock.ms - 60_000).toISOString(),
+  });
+}
+
+describe('the token rule (ASHBY_RECONCILE_TOKEN_RULE)', () => {
+  it('T1: an incremental sweep installs the FINAL page token, and the next pass sends it', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    const receipts = new FakeReceipts();
+    const provider = new AshbyLikeProvider(4, 10, 'tB');
+    const r = await runReconciliation(deps(provider, checkpoints, receipts));
+    expect(r.mode).toBe('incremental');
+    expect(r.stop).toBe('drained');
+    expect(r.pages).toBe(4);
+    // Pages 1-3 answered with the token they were sent; page 4 with the new one.
+    expect(provider.sent.map((s) => s.syncToken)).toEqual(['tA', 'tA', 'tA', 'tA']);
+    expect(checkpoints.advances.at(-1)?.syncToken).toBe('tB');
+    expect(checkpoints.row.syncToken).toBe('tB');
+    expect(r.partialProgress.tokenInstalled).toBe(true);
+    expect(r.tokenNotAdvanced).toBeUndefined();
+    // No anchor ever banked the echo.
+    expect(checkpoints.saves.length).toBe(3);
+    expect(checkpoints.saves.every((s) => s.sweepToken === null)).toBe(true);
+    // Every row of every page was recorded.
+    expect(receipts.seen.size).toBe(40);
+
+    // The next pass sends the new token and its window is small.
+    clock.ms += 120_000;
+    const next = new AshbyLikeProvider(1, 0, 'tC');
+    const r2 = await runReconciliation(deps(next, checkpoints, receipts));
+    expect(next.sent[0]?.syncToken).toBe('tB');
+    expect(r2.pages).toBe(1);
+    expect(checkpoints.row.syncToken).toBe('tC');
+  });
+
+  it('T2: across runs (page cap after 2 pages) the anchors bank nothing, and the drained run installs the new token', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    const receipts = new FakeReceipts();
+    const provider = new AshbyLikeProvider(4, 10, 'tB');
+    const first = await runReconciliation(deps(provider, checkpoints, receipts, ENABLED, { caps: { maxPages: 2 } }));
+    expect(first.stop).toBe('page_cap');
+    expect(first.advanced).toBe(false);
+    expect(checkpoints.saves.filter((s) => s.status === 'ok').map((s) => s.sweepToken)).toEqual([null, null]);
+    expect(checkpoints.row.sweepToken).toBeNull();
+    expect(checkpoints.row.syncToken).toBe('tA');
+
+    clock.ms += 10_000;
+    const second = await runReconciliation(deps(provider, checkpoints, receipts, ENABLED, { caps: { maxPages: 2 } }));
+    expect(second.partialProgress.resumed).toBe(true);
+    expect(second.stop).toBe('drained');
+    // The resumed run sent the STORED token with its cursor.
+    expect(provider.sent.slice(2)).toEqual([{ cursor: 'pg-2', syncToken: 'tA' }, { cursor: 'pg-3', syncToken: 'tA' }]);
+    expect(checkpoints.row.syncToken).toBe('tB');
+    expect(second.tokenNotAdvanced).toBeUndefined();
+    expect(receipts.seen.size).toBe(40);
+  });
+
+  it('T3: first_seen is the old rule exactly: the echo is banked and the sent token re-installed', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    const receipts = new FakeReceipts();
+    const provider = new AshbyLikeProvider(4, 10, 'tB');
+    const r = await runReconciliation(deps(provider, checkpoints, receipts, ENABLED, { tokenRule: 'first_seen' }));
+    expect(r.stop).toBe('drained');
+    expect(checkpoints.saves.every((s) => s.sweepToken === 'tA')).toBe(true);
+    expect(checkpoints.row.syncToken).toBe('tA');
+    // The frozen token is now visible (counter and result), under either rule.
+    expect(r.tokenNotAdvanced).toBe(true);
+  });
+
+  it('T3: an unrecognised rule value is the fixed rule', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    const provider = new AshbyLikeProvider(3, 5, 'tB');
+    await runReconciliation(deps(provider, checkpoints, new FakeReceipts(), ENABLED, {
+      tokenRule: 'something_else' as never,
+    }));
+    expect(checkpoints.row.syncToken).toBe('tB');
+  });
+
+  it('H-6 still holds: a token that DIFFERS from the one sent is banked first-wins on any page', async () => {
+    // If Ashby ever issued a fresh token per page on an incremental sync, the
+    // earliest new one must win, so a change on an already-scanned page is
+    // re-delivered rather than hidden.
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    let page = 0;
+    const perPage: ApplicationLister = {
+      async applicationList<T = OpaqueRecord[]>() {
+        page += 1;
+        const more = page < 3;
+        return {
+          results: [] as unknown as T,
+          moreDataAvailable: more,
+          nextCursor: more ? `cur-${page * 100}` : undefined,
+          syncToken: `tok-page-${page}`,
+        };
+      },
+    };
+    const r = await runReconciliation(deps(perPage, checkpoints, new FakeReceipts(), PAUSED));
+    expect(r.stop).toBe('drained');
+    expect(checkpoints.row.syncToken).toBe('tok-page-1');
+    expect(checkpoints.saves.map((s) => s.sweepToken)).toEqual(['tok-page-1', 'tok-page-1']);
+  });
+
+  it.each(['echo', 'none'] as const)(
+    'T4: a drained multi-page incremental sweep whose final page returns %s re-installs the sent token and says so',
+    async (final) => {
+      const sink = new TestMetricSink();
+      setMetricSink(sink);
+      try {
+        const clock = { ms: 1_000_000 };
+        const checkpoints = incrementalStore(clock);
+        const r = await runReconciliation(deps(new AshbyLikeProvider(3, 5, 'tB', final), checkpoints, new FakeReceipts()));
+        expect(r.stop).toBe('drained');
+        expect(r.advanced).toBe(true);
+        expect(checkpoints.row.syncToken).toBe('tA');
+        expect(r.partialProgress.tokenInstalled).toBe(true);
+        expect(r.tokenNotAdvanced).toBe(true);
+        expect(sink.counters.filter((c) => c.name === 'ashby_reconcile_token_not_advanced')).toEqual([
+          { name: 'ashby_reconcile_token_not_advanced', value: 1, labels: undefined },
+        ]);
+      } finally {
+        setMetricSink(null);
+      }
+    },
+  );
+
+  it('T4: a one-page incremental pass that hands the same token back is not flagged', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    const r = await runReconciliation(deps(new AshbyLikeProvider(1, 5, 'tB', 'echo'), checkpoints, new FakeReceipts()));
+    expect(r.stop).toBe('drained');
+    expect(checkpoints.row.syncToken).toBe('tA');
+    expect(r.tokenNotAdvanced).toBeUndefined();
+  });
+
+  it('T4: a resumed incremental sweep whose final page echoes is flagged even when this run paged one page', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = incrementalStore(clock);
+    const receipts = new FakeReceipts();
+    const provider = new AshbyLikeProvider(3, 5, 'tB', 'echo');
+    await runReconciliation(deps(provider, checkpoints, receipts, ENABLED, { caps: { maxPages: 2 } }));
+    clock.ms += 10_000;
+    const second = await runReconciliation(deps(provider, checkpoints, receipts, ENABLED, { caps: { maxPages: 2 } }));
+    expect(second.pages).toBe(1);
+    expect(second.tokenNotAdvanced).toBe(true);
+  });
+
+  it('a full sweep is unchanged: it sends no token and installs the final page token', async () => {
+    const clock = { ms: 1_000_000 };
+    const checkpoints = new FakeCheckpointStore(() => clock.ms);
+    const provider = new AshbyLikeProvider(3, 5, 'tFull');
+    const r = await runReconciliation(deps(provider, checkpoints, new FakeReceipts()));
+    expect(r.mode).toBe('full');
+    expect(provider.sent.every((s) => s.syncToken === undefined)).toBe(true);
+    expect(checkpoints.row.syncToken).toBe('tFull');
+    expect(r.tokenNotAdvanced).toBeUndefined();
   });
 });

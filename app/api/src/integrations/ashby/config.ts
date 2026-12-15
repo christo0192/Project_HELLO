@@ -53,6 +53,8 @@ const _contractVisibleEnvReads = [
   process.env.ASHBY_RECONCILE_HISTORY_ROW_MS,
   process.env.ASHBY_RECONCILE_RECEIPT_LOOKUP,
   process.env.ASHBY_RECONCILE_RECOVERY_MAX_ENQUEUE,
+  // Which sync token an incremental sweep installs (kill switch: first_seen).
+  process.env.ASHBY_RECONCILE_TOKEN_RULE,
   // Phone-parsing intake kill switch (M017, ADR-0018).
   process.env.ASHBY_PHONE_PARSING_ENABLED,
   // Ashby progress worker (M031 S3): the switch, the pass bounds and the cadences.
@@ -243,6 +245,18 @@ export function parseReconcileMode(raw: string | undefined): AshbyReconcileMode 
   return typeof raw === 'string' && raw.trim() === 'probe_first' ? 'probe_first' : 'legacy';
 }
 
+/**
+ * Switch `ASHBY_RECONCILE_TOKEN_RULE` (reconciliation.ts `ReconcileTokenRule`).
+ * Unset, `final` or anything unrecognised: the fixed rule (an incremental sweep
+ * installs the final page's new token). Only `first_seen` (trimmed, any case)
+ * restores the old rule, as a kill switch.
+ */
+export type AshbyReconcileTokenRule = 'final' | 'first_seen';
+
+export function parseReconcileTokenRule(raw: string | undefined): AshbyReconcileTokenRule {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'first_seen' ? 'first_seen' : 'final';
+}
+
 /** Maximum number of allowlisted resume hosts accepted from configuration. */
 export const MAX_RESUME_HOSTS = 16;
 
@@ -301,6 +315,12 @@ export interface AshbyRuntimeConfig {
    * (tests) without it reads as `legacy`.
    */
   reconcileMode?: AshbyReconcileMode;
+  /**
+   * Switch `ASHBY_RECONCILE_TOKEN_RULE`: `final` (default) or `first_seen` (the
+   * old rule, a kill switch). Optional so a runtime built by hand (tests)
+   * without it reads as `final`.
+   */
+  reconcileTokenRule?: AshbyReconcileTokenRule;
   /**
    * KILL SWITCH (`ASHBY_RECONCILE_ANCHOR_DISABLED=true`): skip every anchor
    * read and write, reverting exactly to the pre-0034 all-or-nothing sweep.
@@ -512,6 +532,7 @@ export function loadAshbyRuntimeConfig(
       receiptLookup: (source.ASHBY_RECONCILE_RECEIPT_LOOKUP ?? '').trim() !== 'off',
     },
     reconcileMode,
+    reconcileTokenRule: parseReconcileTokenRule(source.ASHBY_RECONCILE_TOKEN_RULE),
     reconcileAnchorDisabled: source.ASHBY_RECONCILE_ANCHOR_DISABLED === 'true',
     // Opt-in: absent or anything but 'true' leaves the pre-filter off.
     stagePrefilterEnabled: source.ASHBY_STAGE_PREFILTER_ENABLED === 'true',
@@ -582,6 +603,8 @@ export function describeAshbyRuntime(
   reconcileAnchorDisabled: boolean;
   /** M045 S1: the effective `ASHBY_RECONCILE_MODE`. */
   reconcileMode: AshbyReconcileMode;
+  /** The effective `ASHBY_RECONCILE_TOKEN_RULE`. */
+  reconcileTokenRule: AshbyReconcileTokenRule;
   stagePrefilterEnabled: boolean;
   phoneParsingEnabled: boolean;
 } {
@@ -607,6 +630,8 @@ export function describeAshbyRuntime(
     // Read-back for the switch: the effective value is only knowable from the
     // running process (a Fly secret overrides [env]).
     reconcileMode: runtime.reconcileMode ?? 'legacy',
+    // Read-back for the token rule's kill switch, for the same reason.
+    reconcileTokenRule: runtime.reconcileTokenRule ?? 'final',
     stagePrefilterEnabled: runtime.stagePrefilterEnabled,
     // Read-back for the kill switch: a Fly secret overrides [env], so the
     // effective value is only knowable from the running process.

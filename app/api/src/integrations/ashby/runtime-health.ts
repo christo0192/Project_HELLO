@@ -34,7 +34,7 @@ import type { AshbySchedulerHandle, SchedulerLoopHealth } from './scheduler.js';
 import { isLoopStale } from '../../lib/scheduler.js';
 import { ASHBY_SIGNAL_QUEUE, ASHBY_IMPORT_QUEUE } from './signal-worker.js';
 import { ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE } from './runtime-workers.js';
-import { DEFAULT_CHECKPOINT_KEY, RECONCILE_STALL_NO_PROGRESS_RUNS } from './reconciliation.js';
+import { DEFAULT_CHECKPOINT_KEY, RECONCILE_STALL_NO_PROGRESS_RUNS, RECONCILE_WINDOW_LARGE_PAGES } from './reconciliation.js';
 import { identifierCode } from './errors.js';
 import {
   defaultSignatureFreshnessReader,
@@ -460,6 +460,20 @@ export interface BacklogView {
   /** Last fully-drained reconciliation, or null. */
   reconcileLastSuccessAt: string | null;
   /**
+   * Seconds since `reconcileLastSuccessAt` at the time of the read, or null when
+   * there is none. Under probe_first an idle pass writes nothing and the leased
+   * token refresh runs every 6 hours, so more than 7 hours means a dead loop
+   * (`reconciliation_stale`).
+   */
+  reconcileLastSuccessAgeSec?: number | null;
+  /** Pages the last drained run paged (`pages_last_run`). */
+  reconcilePagesLastRun?: number;
+  /**
+   * Last drained FULL sweep, or null. The last run was incremental when this is
+   * null or earlier than `reconcileLastSuccessAt` (a full sweep writes both).
+   */
+  reconcileLastFullSyncAt?: string | null;
+  /**
    * M045 S1: the sanitized Ashby code the reconcile is BLOCKED on, or null.
    * No Ashby call is made before `reconcileNextRetryAt`.
    */
@@ -507,6 +521,7 @@ const EMPTY_BACKLOG: BacklogView = {
   reconcileStalledSince: null, reconcileStalledReason: null,
   reconcileHaltedAt: null, reconcileHaltReason: null,
   reconcileRecoveryStartedAt: null, reconcileRecoveryEnqueued: 0, reconcileSyncDegraded: false,
+  reconcileLastSuccessAgeSec: null, reconcilePagesLastRun: 0, reconcileLastFullSyncAt: null,
 };
 
 /**
@@ -627,7 +642,7 @@ export async function readBacklog(
 
   const { data: checkpoint, error: cpErr } = await client
     .from('ashby_sync_checkpoints')
-    .select('no_progress_runs, last_success_at, blocked_code, blocked_since, next_retry_at, stalled_since, stalled_reason, sweep_halted_at, sweep_halt_reason, recovery_started_at, recovery_enqueued')
+    .select('no_progress_runs, last_success_at, blocked_code, blocked_since, next_retry_at, stalled_since, stalled_reason, sweep_halted_at, sweep_halt_reason, recovery_started_at, recovery_enqueued, pages_last_run, last_full_sync_at')
     .eq('provider', 'ashby')
     .eq('checkpoint_key', DEFAULT_CHECKPOINT_KEY)
     .maybeSingle();
@@ -638,10 +653,12 @@ export async function readBacklog(
     stalled_since?: string | null; stalled_reason?: string | null;
     sweep_halted_at?: string | null; sweep_halt_reason?: string | null;
     recovery_started_at?: string | null; recovery_enqueued?: number | null;
+    pages_last_run?: number | null; last_full_sync_at?: string | null;
   } | null;
   const stalledSince = reconcileInstant(cp?.stalled_since);
   const haltedAt = reconcileInstant(cp?.sweep_halted_at);
   const blockedSince = reconcileInstant(cp?.blocked_since);
+  const lastSuccessMs = typeof cp?.last_success_at === 'string' ? Date.parse(cp.last_success_at) : NaN;
 
   // Prerequisite/stuck counters come from ONE service-role RPC: the predicates
   // need joins across operations, links, mappings and ingestions, which a
@@ -672,6 +689,12 @@ export async function readBacklog(
     scannerDeferredJobs, scannerDeferredOldestAgeSec,
     reconcileNoProgressRuns: typeof cp?.no_progress_runs === 'number' ? cp.no_progress_runs : 0,
     reconcileLastSuccessAt: cp?.last_success_at ?? null,
+    reconcileLastSuccessAgeSec: Number.isFinite(lastSuccessMs)
+      ? Math.max(0, Math.floor((nowMs - lastSuccessMs) / 1000))
+      : null,
+    reconcilePagesLastRun: typeof cp?.pages_last_run === 'number' && cp.pages_last_run >= 0
+      ? Math.floor(cp.pages_last_run) : 0,
+    reconcileLastFullSyncAt: reconcileInstant(cp?.last_full_sync_at),
     // M045 S1. Codes and instants only: never the token, a cursor or an id.
     reconcileBlockedCode: reconcileCode(cp?.blocked_code),
     reconcileBlockedSince: blockedSince,
@@ -894,6 +917,20 @@ export const DEGRADE_THRESHOLDS = {
   /** Consecutive non-advancing reconciliation runs (the reconcile's own stall threshold). */
   reconcileNoProgressRuns: RECONCILE_STALL_NO_PROGRESS_RUNS,
   /**
+   * Pages the last drained INCREMENTAL run may page before the window is large
+   * (`reconciliation_window_large`). A healthy incremental pass pages 1 to 3;
+   * a frozen sync token makes every pass re-page everything since the freeze
+   * (production 2026-12-15: 29 to 30 pages two minutes apart). Ashby refuses
+   * an incremental sync at 100 pages.
+   */
+  reconcileWindowLargePages: RECONCILE_WINDOW_LARGE_PAGES,
+  /**
+   * Seconds since the last drained reconciliation after which the loop is dead
+   * (`reconciliation_stale`): 7 hours. An idle probe_first pass writes nothing,
+   * and its leased token refresh runs every 6 hours.
+   */
+  reconcileStaleAfterSec: 7 * 60 * 60,
+  /**
    * A resume ingestion sitting in `queued` or `fetching` longer than this is
    * stranded, not slow. Download + scan + parse of a real resume is a
    * seconds-to-low-minutes operation.
@@ -956,6 +993,25 @@ export function evaluateDegradation(input: {
   // source), so a halt is visible even when no episode recorded it.
   if (input.backlog.reconcileHaltedAt || input.backlog.reconcileStalledReason === 'halted') {
     reasons.push('reconciliation_halted');
+  }
+  // The frozen-token early warning: the last drained run was INCREMENTAL (no
+  // full sweep at or after its success) and still paged a large window. With a
+  // healthy token an incremental window is a few pages; a frozen one grows until
+  // Ashby refuses it (100 pages) or its 14 days run out.
+  const lastSuccessMs = input.backlog.reconcileLastSuccessAt
+    ? Date.parse(input.backlog.reconcileLastSuccessAt) : NaN;
+  const lastFullMs = input.backlog.reconcileLastFullSyncAt
+    ? Date.parse(input.backlog.reconcileLastFullSyncAt) : NaN;
+  const lastRunIncremental = Number.isFinite(lastSuccessMs)
+    && (!Number.isFinite(lastFullMs) || lastFullMs < lastSuccessMs);
+  if (lastRunIncremental
+      && (input.backlog.reconcilePagesLastRun ?? 0) >= DEGRADE_THRESHOLDS.reconcileWindowLargePages) {
+    reasons.push('reconciliation_window_large');
+  }
+  // A dead loop: no drained reconciliation for longer than the probe's own
+  // refresh cadence allows. Unknown (no success yet) is not stale.
+  if ((input.backlog.reconcileLastSuccessAgeSec ?? 0) > DEGRADE_THRESHOLDS.reconcileStaleAfterSec) {
+    reasons.push('reconciliation_stale');
   }
   // A stranded ingestion is the failure shape the live canary produced, and it
   // had no health signal at all: the durable row sat in `queued` forever while

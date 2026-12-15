@@ -24,6 +24,7 @@ import {
   isReconcileSyncDegraded,
   readBacklog,
   RECONCILE_SYNC_DEGRADED_AFTER_SEC,
+  DEGRADE_THRESHOLDS,
   type BacklogView,
 } from '../integrations/ashby/runtime-health.js';
 import { loadAshbyRuntimeConfig, describeAshbyRuntime, loadAshbyConfig } from '../integrations/ashby/config.js';
@@ -344,5 +345,91 @@ describe('the switch', () => {
     expect(defaults.reconcileCaps.recoveryMaxEnqueue).toBe(100);
     expect(describeAshbyRuntime(loadAshbyConfig({}), loadAshbyRuntimeConfig({ ASHBY_RECONCILE_MODE: 'probe_first' })).reconcileMode)
       .toBe('probe_first');
+  });
+});
+
+// ── The token rule: switch, store, health (T7) ───────────────────────────────
+
+describe('ASHBY_RECONCILE_TOKEN_RULE', () => {
+  it('is final unless it is first_seen (trimmed, any case), and /health reads it back', () => {
+    expect(loadAshbyRuntimeConfig({}).reconcileTokenRule).toBe('final');
+    expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_TOKEN_RULE: 'final' }).reconcileTokenRule).toBe('final');
+    expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_TOKEN_RULE: ' First_Seen ' }).reconcileTokenRule).toBe('first_seen');
+    expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_TOKEN_RULE: 'first-seen' }).reconcileTokenRule).toBe('final');
+    expect(loadAshbyRuntimeConfig({ ASHBY_RECONCILE_TOKEN_RULE: 'off' }).reconcileTokenRule).toBe('final');
+    expect(describeAshbyRuntime(loadAshbyConfig({}), loadAshbyRuntimeConfig({})).reconcileTokenRule).toBe('final');
+    expect(describeAshbyRuntime(loadAshbyConfig({}), loadAshbyRuntimeConfig({ ASHBY_RECONCILE_TOKEN_RULE: 'first_seen' })).reconcileTokenRule)
+      .toBe('first_seen');
+  });
+
+  it('the reconcile loop hands the switch to every pass, and warns when the token did not move', () => {
+    const src = readFileSync(path.resolve(here, '../integrations/ashby/runtime-workers.ts'), 'utf8');
+    expect(src).toMatch(/tokenRule: rc\.reconcileTokenRule \?\? 'final'/);
+    expect(src).toMatch(/error_category: 'ashby_reconcile_token_not_advanced'/);
+  });
+
+  it('the checkpoint store reads pages_last_run for the probe', async () => {
+    const { client, columns } = fakeClient({ row: { sync_token: 'fixture-token', status: 'idle', pages_last_run: 30 } });
+    const cp = await createCheckpointStore(client).get('application.list');
+    expect(columns()).toContain('pages_last_run');
+    expect(cp?.pagesLastRun).toBe(30);
+    const none = await createCheckpointStore(fakeClient({ row: { sync_token: null, status: 'idle' } }).client).get('application.list');
+    expect(none?.pagesLastRun).toBe(0);
+  });
+});
+
+describe('health: reconciliation_window_large and reconciliation_stale (T7)', () => {
+  const now = Date.parse('2026-12-15T16:40:00.000Z');
+  const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const verdictOf = (backlog: BacklogView) => evaluateDegradation({ active: true, scheduler: SCHEDULER, backlog });
+
+  it('readBacklog reads pages_last_run and last_full_sync_at, and the age of the last success', async () => {
+    const b = backlogClient({ no_progress_runs: 0, last_success_at: iso(90_000), pages_last_run: 30, last_full_sync_at: '2026-12-11T18:45:00.000Z' });
+    const backlog = await readBacklog(b.client, now);
+    expect(b.selected()).toContain('pages_last_run');
+    expect(b.selected()).toContain('last_full_sync_at');
+    expect(backlog).toMatchObject({
+      reconcilePagesLastRun: 30,
+      reconcileLastFullSyncAt: '2026-12-11T18:45:00.000Z',
+      reconcileLastSuccessAgeSec: 90,
+    });
+    // The production reading of 2026-12-15: degraded, window large.
+    expect(verdictOf(backlog).reasons).toEqual(['reconciliation_window_large']);
+    // Nothing read: no reason, no age.
+    const empty = await readBacklog(backlogClient({ no_progress_runs: 0 }).client, now);
+    expect(empty).toMatchObject({ reconcilePagesLastRun: 0, reconcileLastFullSyncAt: null, reconcileLastSuccessAgeSec: null });
+    expect(verdictOf(empty).reasons).toEqual([]);
+  });
+
+  it('window large: 20 pages incremental degrades; 20 pages from a full sweep and 19 pages do not', () => {
+    const lastSuccessAt = iso(60_000);
+    const incremental = { ...BASE_BACKLOG, reconcileLastSuccessAt: lastSuccessAt, reconcileLastSuccessAgeSec: 60 };
+    expect(verdictOf({ ...incremental, reconcilePagesLastRun: 20, reconcileLastFullSyncAt: null }).reasons)
+      .toEqual(['reconciliation_window_large']);
+    expect(verdictOf({ ...incremental, reconcilePagesLastRun: 20, reconcileLastFullSyncAt: iso(5 * 86_400_000) }).reasons)
+      .toEqual(['reconciliation_window_large']);
+    // A full sweep writes last_full_sync_at and last_success_at with the same instant.
+    expect(verdictOf({ ...incremental, reconcilePagesLastRun: 20, reconcileLastFullSyncAt: lastSuccessAt }).reasons).toEqual([]);
+    expect(verdictOf({ ...incremental, reconcilePagesLastRun: 19, reconcileLastFullSyncAt: null }).reasons).toEqual([]);
+    // No drained run at all: nothing to call large.
+    expect(verdictOf({ ...BASE_BACKLOG, reconcilePagesLastRun: 50 }).reasons).toEqual([]);
+    // An older backlog without the fields degrades on nothing new.
+    expect(verdictOf(BASE_BACKLOG).reasons).toEqual([]);
+  });
+
+  it('stale: strictly more than 7 hours since the last drained pass; unknown is not stale', () => {
+    const at = (sec: number) => ({ ...BASE_BACKLOG, reconcileLastSuccessAt: iso(sec * 1000), reconcileLastSuccessAgeSec: sec });
+    expect(DEGRADE_THRESHOLDS.reconcileStaleAfterSec).toBe(25_200);
+    expect(verdictOf(at(25_200)).reasons).toEqual([]);
+    expect(verdictOf(at(25_201)).reasons).toEqual(['reconciliation_stale']);
+    expect(verdictOf({ ...BASE_BACKLOG, reconcileLastSuccessAgeSec: null }).reasons).toEqual([]);
+    // Not active: idle, never stale.
+    expect(evaluateDegradation({ active: false, scheduler: SCHEDULER, backlog: at(99_999) })).toEqual({ status: 'idle', reasons: [] });
+  });
+
+  it('readBacklog turns a last success 7 h + 1 s old into reconciliation_stale', async () => {
+    const backlog = await readBacklog(backlogClient({ no_progress_runs: 0, last_success_at: iso(25_201_000), pages_last_run: 1 }).client, now);
+    expect(backlog.reconcileLastSuccessAgeSec).toBe(25_201);
+    expect(verdictOf(backlog)).toEqual({ status: 'degraded', reasons: ['reconciliation_stale'] });
   });
 });

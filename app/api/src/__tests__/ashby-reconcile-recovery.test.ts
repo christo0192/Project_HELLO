@@ -133,6 +133,7 @@ function checkpointStore(c: Clock, initial: Partial<SyncCheckpoint> = {}) {
       state.syncToken = input.syncToken;
       state.tokenIssuedAt = input.syncToken ? c.iso() : null;
       state.lastSuccessAt = c.iso();
+      state.pagesLastRun = input.pages;
       if (input.resyncEpoch === state.resyncEpoch) { state.status = 'idle'; state.fullResyncReason = null; }
       state.noProgressRuns = 0;
       state.resyncCursor = null;
@@ -357,7 +358,7 @@ const mappings = {
 function deps(
   c: Clock,
   cp: ReturnType<typeof checkpointStore>,
-  p: ReturnType<typeof provider>,
+  p: { client: ReconcileDeps['client'] },
   r: ReturnType<typeof receiptDb>,
   extra: Partial<ReconcileDeps> = {},
 ): ReconcileDeps {
@@ -1335,5 +1336,171 @@ describe('a provider code that is not an identifier (finding 4)', () => {
     expect(episodes[0]?.code).toBe('unrecognized_code');
     const everything = JSON.stringify([cp.calls, cp.audits, cp.state, res, episodes]);
     expect(everything).not.toContain(code);
+  });
+});
+
+// ── The token rule at bulk scale (ASHBY_RECONCILE_TOKEN_RULE) ────────────────
+//
+// The owner's process: a bulk upload of a few hundred candidates straight into
+// the AI screening stage. Reconciliation is the only path that imports them, so
+// it must record every row once, advance the token once, and go idle again.
+
+/** The checkpoint fixture's stored value, and the one the final page hands out. */
+const FIXTURE_SENT = 'fixture-token-1';
+const FIXTURE_NEXT = 'fixture-token-2';
+
+/**
+ * Ashby as its pagination guide describes it. A request carrying `sent` sees
+ * `window`, with `sent` echoed back on every page while more data is available
+ * and `next` on the final page. Any other token sees one empty page (nothing
+ * changed since it), whose final token is new again.
+ */
+function ashbyLike(window: OpaqueRecord[][], sent = FIXTURE_SENT, next = FIXTURE_NEXT) {
+  const calls: ApplicationListParams[] = [];
+  return {
+    calls,
+    client: {
+      applicationList: async (params: ApplicationListParams = {}) => {
+        calls.push({ cursor: params.cursor, syncToken: params.syncToken, limit: params.limit });
+        const pages = params.syncToken === sent ? window : [[]];
+        const idx = params.cursor ? Number(params.cursor.slice(1)) : 0;
+        const more = idx < pages.length - 1;
+        return {
+          results: pages[idx] ?? [],
+          moreDataAvailable: more,
+          moreDataAvailablePresent: true,
+          nextCursor: more ? `c${idx + 1}` : undefined,
+          syncToken: more ? params.syncToken : params.syncToken === sent ? next : `${params.syncToken ?? 'full'}-later`,
+        } as never;
+      },
+    },
+  };
+}
+
+/** Each history read costs 0.7 s of the fake clock, like a real one under load. */
+function historyAt700ms(c: Clock) {
+  const reads: string[] = [];
+  return {
+    reads,
+    admit: async (input: { applicationId: string; deadlineAt: number }) => {
+      reads.push(input.applicationId);
+      c.advance(700);
+      if (c.nowMs() >= input.deadlineAt) throw new Error('ashby_history_deadline');
+      return 'admit' as const;
+    },
+  };
+}
+
+describe('the token rule at bulk scale (T5, T6)', () => {
+  it('T5: a bulk of 300 into the AI stage is recorded exactly once over consecutive passes, the token advances once, the next probe is idle', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    const fence = historyAt700ms(c);
+    const bulk = pagesOf(3, 100, 'bulk');
+    const p = ashbyLike(bulk);
+    const stops: string[] = [];
+    for (let pass = 0; pass < 8 && !stops.includes('drained'); pass += 1) {
+      const res = await runReconciliation(deps(c, cp, p, r, {
+        mode: 'probe_first', admitByHistory: fence.admit, caps: { deadlineMs: 60_000 },
+      }));
+      stops.push(res.stop);
+      expect(res.stop).not.toBe('halted');
+      c.advance(2 * MIN);
+    }
+    // 85 rows fit one 60 s pass at 0.7 s each; recorded rows cost no history read on a replay.
+    expect(stops).toEqual(['history_unavailable', 'history_unavailable', 'history_unavailable', 'drained']);
+    expect(r.recorded).toHaveLength(300);
+    expect(new Set(r.recorded).size).toBe(300);
+    expect(r.enqueued()).toBe(300);
+    // No halt, no recovery generation, no resync of any kind.
+    expect(cp.count('haltSweep')).toBe(0);
+    expect(cp.count('requestTokenResync')).toBe(0);
+    expect(cp.count('requireFullResync')).toBe(0);
+    expect(cp.state.recoveryStartedAt).toBeNull();
+    // Every request of the sweep sent the stored token; the token advanced once, to the final page's.
+    expect(p.calls.every((call) => call.syncToken === FIXTURE_SENT)).toBe(true);
+    expect(cp.count('advance')).toBe(1);
+    expect(cp.state.syncToken).toBe(FIXTURE_NEXT);
+    expect(cp.state.pagesLastRun).toBeLessThan(20);
+
+    // The next probe sends the new token, finds nothing new, and writes nothing.
+    cp.reset();
+    const idle = await runReconciliation(deps(c, cp, p, r, { mode: 'probe_first', admitByHistory: fence.admit }));
+    expect(idle.stop).toBe('idle');
+    expect(p.calls.at(-1)?.syncToken).toBe(FIXTURE_NEXT);
+    expect(cp.writes()).toEqual([]);
+  });
+
+  it('under first_seen (the old rule): a 300-change window leaves the token frozen and every probe re-pages it', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    // The production shape: a window of changes on other stages (a bulk move elsewhere), nothing admitted.
+    const window = Array.from({ length: 3 }, (_, pg) => Array.from({ length: 100 }, (_, i) => row(`moved_${pg}_${i}`, 'job_1', 'stage_other')));
+    const p = ashbyLike(window);
+    const first = await runReconciliation(deps(c, cp, p, r, { mode: 'probe_first', tokenRule: 'first_seen' }));
+    expect(first.stop).toBe('drained');
+    expect(cp.state.syncToken).toBe(FIXTURE_SENT);
+    expect(first.tokenNotAdvanced).toBe(true);
+    c.advance(2 * MIN);
+    const again = await runReconciliation(deps(c, cp, p, r, { mode: 'probe_first', tokenRule: 'first_seen' }));
+    expect(again.stop).toBe('drained');
+    expect(again.pages).toBe(3);
+    expect(again.skipped.stageNotAi).toBe(300);
+    expect(cp.state.syncToken).toBe(FIXTURE_SENT);
+
+    // The fixed rule on the same stream: one pass installs the final page token, and the probe is idle.
+    c.advance(2 * MIN);
+    const fixed = await runReconciliation(deps(c, cp, p, r, { mode: 'probe_first' }));
+    expect(fixed.stop).toBe('drained');
+    expect(fixed.tokenNotAdvanced).toBeUndefined();
+    expect(cp.state.syncToken).toBe(FIXTURE_NEXT);
+    c.advance(2 * MIN);
+    expect((await runReconciliation(deps(c, cp, p, r, { mode: 'probe_first' }))).stop).toBe('idle');
+  });
+
+  it('T6: inside an open recovery generation a bulk of 150 still halts at 100 and health says reconciliation_halted', async () => {
+    const c = clock();
+    const cp = checkpointStore(c);
+    const r = receiptDb();
+    await openRecovery(c, cp, r);
+    c.advance(MIN);
+    const res = await runReconciliation(deps(c, cp, provider([fresh(100), fresh(50)]), r, {
+      caps: { recoveryMaxEnqueue: CAP }, tokenRule: 'final',
+    }));
+    expect(res.stop).toBe('halted');
+    expect(r.enqueued()).toBe(CAP);
+    expect(cp.state.sweepHaltReason).toBe(HALT_RECOVERY_BUDGET);
+    const backlog = await readBacklog(backlogFromState(cp.state as never), c.nowMs());
+    const verdict = evaluateDegradation({ active: true, scheduler: { registeredInThisProcess: false, running: false, loops: [] } as never, backlog });
+    expect(verdict.reasons).toContain('reconciliation_halted');
+  });
+});
+
+describe('probe_first after a large window', () => {
+  it('takes ONE leased pass to rewrite pages_last_run, then is idle again', async () => {
+    const c = clock();
+    const cp = checkpointStore(c, { pagesLastRun: 30, lastSuccessAt: c.iso(-MIN), tokenIssuedAt: c.iso(-MIN) });
+    const p = ashbyLike([]);
+    const first = await runReconciliation(deps(c, cp, p, receiptDb(), { mode: 'probe_first' }));
+    expect(first.stop).toBe('drained');
+    expect(cp.count('beginRun')).toBe(1);
+    expect(cp.state.pagesLastRun).toBe(1);
+    c.advance(2 * MIN);
+    cp.reset();
+    const second = await runReconciliation(deps(c, cp, p, receiptDb(), { mode: 'probe_first' }));
+    expect(second.stop).toBe('idle');
+    expect(cp.writes()).toEqual([]);
+  });
+
+  it('a window under the threshold, or the old rule, keeps the probe exactly as before', async () => {
+    for (const [pagesLastRun, tokenRule] of [[19, 'final'], [30, 'first_seen']] as const) {
+      const c = clock();
+      const cp = checkpointStore(c, { pagesLastRun });
+      const res = await runReconciliation(deps(c, cp, ashbyLike([]), receiptDb(), { mode: 'probe_first', tokenRule }));
+      expect(res.stop).toBe('idle');
+      expect(cp.calls).toEqual(['get']);
+    }
   });
 });

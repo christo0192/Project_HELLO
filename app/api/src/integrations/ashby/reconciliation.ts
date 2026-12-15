@@ -126,6 +126,18 @@
  * `mode: 'probe_first'` (switch `ASHBY_RECONCILE_MODE`) makes an idle pass one
  * Ashby call with no lease and no database write.
  *
+ * THE TOKEN RULE (switch `ASHBY_RECONCILE_TOKEN_RULE`, default `final`). Ashby's
+ * pagination guide: during an incremental sync, "as long as `moreDataAvailable`
+ * is `true`, the `syncToken` returned by the API will be the same as the
+ * `syncToken` passed in the request"; the final page carries the new token. The
+ * old rule banked the FIRST token a sweep saw, which on a multi-page incremental
+ * sweep is the echo of the token it sent: the stored token never moved, every
+ * pass re-paged everything since the freeze, and the stream ran into Ashby's
+ * 14-day expiry or its 100-page limit. `final` banks only a token that DIFFERS
+ * from the one the run sent, so an incremental sweep installs the final page's
+ * new token; a full sweep sends none and is unchanged. `first_seen` is the old
+ * rule exactly.
+ *
  * SECURITY: sync tokens and cursors are opaque black boxes — never logged or
  * returned. Only opaque application/stage ids flow into receipts; no contact or
  * resume data is read. Every provider code that is stored, logged, audited or
@@ -222,6 +234,22 @@ export const CURSOR_REJECTION_CODES: ReadonlySet<string> = new Set([
 
 /** At most one token-code full resync per this window; a second one blocks. */
 export const TOKEN_RESYNC_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Switch `ASHBY_RECONCILE_TOKEN_RULE`: which page token a sweep banks.
+ *  - `final` (default): the first token that DIFFERS from the one the run sent.
+ *    An incremental sweep therefore installs the final page's new token.
+ *  - `first_seen`: the first token seen at all (the rule before this switch).
+ */
+export type ReconcileTokenRule = 'final' | 'first_seen';
+
+/**
+ * A drained run that paged at least this many pages: the incremental window is
+ * large (the frozen-token early warning). Shared with the health surface's
+ * `reconciliation_window_large`, and with probe_first, which takes one leased
+ * pass after such a run so `pages_last_run` reads true again.
+ */
+export const RECONCILE_WINDOW_LARGE_PAGES = 20;
 
 /** probe_first: an idle pass refreshes the stored token once it is this old. */
 export const TOKEN_REFRESH_AGE_MS = 6 * 60 * 60 * 1000;
@@ -550,6 +578,12 @@ export interface ReconcileResult {
   unblocked?: boolean;
   /** M045 S1: a stall episode this pass opened or closed, if any. */
   episode?: ReconcileEpisode | null;
+  /**
+   * A drained INCREMENTAL sweep of more than one page installed the very token
+   * it sent: the stored token did not move (the frozen-token symptom). Counted
+   * as `ashby_reconcile_token_not_advanced`; the caller logs a warning.
+   */
+  tokenNotAdvanced?: boolean;
 }
 
 export interface ReconcileDeps {
@@ -594,6 +628,11 @@ export interface ReconcileDeps {
   mode?: 'legacy' | 'probe_first';
   /** M045 S1: called once per stall episode transition. Must not throw (it is guarded). */
   onEpisode?: (episode: ReconcileEpisode) => void;
+  /**
+   * Switch `ASHBY_RECONCILE_TOKEN_RULE` (see {@link ReconcileTokenRule}).
+   * Absent or anything but `first_seen` = `final`.
+   */
+  tokenRule?: ReconcileTokenRule;
 }
 
 /**
@@ -974,6 +1013,8 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
   const recoveryMaxEnqueue = bounded(
     deps.caps?.recoveryMaxEnqueue, DEFAULT_RECOVERY_MAX_ENQUEUE, 1, HARD_SWEEP_MAX_ENQUEUE,
   );
+  // Switch ASHBY_RECONCILE_TOKEN_RULE: only the literal `first_seen` restores the old rule.
+  const tokenRule: ReconcileTokenRule = deps.tokenRule === 'first_seen' ? 'first_seen' : 'final';
 
   const startedAt = nowMs();
   const owner = deps.owner ?? 'reconciler';
@@ -1197,7 +1238,13 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       || safeProgress(checkpoint?.noProgressRuns) > 0
       || Boolean(checkpoint?.stalledSince)
       // An open recovery generation closes only on a drained LEASED pass.
-      || Boolean(checkpoint?.recoveryStartedAt);
+      || Boolean(checkpoint?.recoveryStartedAt)
+      // The last drained run paged a large window (for example the first pass
+      // after the token rule fix drained the backlog since the freeze). One
+      // leased pass rewrites `pages_last_run`, so the health surface does not
+      // keep warning for hours about a window that is already small. The old
+      // rule keeps today's probe exactly.
+      || (tokenRule === 'final' && safeProgress(checkpoint?.pagesLastRun) >= RECONCILE_WINDOW_LARGE_PAGES);
     const skipped = emptySkips();
     let mappingsLoaded = 0;
     if (!needsLease && rows.length > 0) {
@@ -1405,10 +1452,20 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     };
   }
   /**
-   * The EARLIEST opaque token seen in this sweep. Banked on the anchor so it
+   * The EARLIEST opaque token this sweep banked. Banked on the anchor so it
    * survives across runs, and installed — not the last one — on completion.
+   * Under the `final` rule a token equal to {@link sentSyncToken} is never
+   * banked (it is Ashby's echo on a non-final incremental page).
    */
   let sweepToken: string | null = null;
+  /**
+   * The token this run SENT: the stored token of an incremental plan (a resumed
+   * incremental run sends the same stored token with its cursor), null for a
+   * full sweep, which sends none.
+   */
+  const sentSyncToken: string | null = decided.mode === 'incremental' && decided.syncToken
+    ? decided.syncToken
+    : null;
   /** Pages fully handled BY THIS RUN (every item on them durably recorded). */
   let handledPages = 0;
   /** Applications fully handled by this run, on those complete pages. */
@@ -1706,12 +1763,24 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       pageHandled += 1;
     }
 
-    // Bank the FIRST token this sweep sees, never the last (H-6). Under
-    // final-page-only issuance — which production evidence suggests — the two
-    // coincide; if the provider ever issues per page, the earliest token
-    // anchors "changes since" at the sweep's start, so a change that landed on
-    // an already-scanned page is re-delivered rather than permanently hidden.
-    if (typeof page.syncToken === 'string' && page.syncToken && sweepToken === null) {
+    // Bank the EARLIEST NEW token, never the last (H-6). If the provider ever
+    // issues a fresh token per page, the earliest one anchors "changes since"
+    // at the sweep's start, so a change that landed on an already-scanned page
+    // is re-delivered rather than permanently hidden.
+    //
+    // "New" is the token rule. Ashby's pagination guide: during an incremental
+    // sync, "as long as `moreDataAvailable` is `true`, the `syncToken` returned
+    // by the API will be the same as the `syncToken` passed in the request";
+    // only the final page carries the new one. Banking the first token SEEN
+    // (`first_seen`, the old rule) therefore banked the echo of the token this
+    // run sent, and every multi-page incremental sweep re-installed the old
+    // token: the window never shrank again (production, 2026-12-15: 30 pages a
+    // pass, two minutes apart, the same token). Under `final` an echo is never
+    // banked, so an incremental sweep installs the final page's token; a full
+    // sweep sends no token, so for it nothing changes. H-6 holds: a token that
+    // differs from the one sent is still banked first-wins, on any page.
+    if (typeof page.syncToken === 'string' && page.syncToken && sweepToken === null
+        && (tokenRule === 'first_seen' || page.syncToken !== sentSyncToken)) {
       sweepToken = page.syncToken;
     }
     if (page.syncToken !== undefined) syncToken = page.syncToken;
@@ -1812,12 +1881,14 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
   // Advance the checkpoint ONLY on a fully drained, successful run. A run that
   // stopped on a page/item cap or the deadline is partial and must NOT advance
   // the cursor past unprocessed work (dedup makes the next full run idempotent).
+  let tokenNotAdvanced = false;
   if (stop === 'drained') {
+    const installToken = sweepToken ?? syncToken ?? null;
     await deps.checkpoints.advance({
       checkpointKey,
       // Earliest-wins within this run too; the store coalesces with any token
       // banked by an earlier run of the same sweep.
-      syncToken: sweepToken ?? syncToken ?? null,
+      syncToken: installToken,
       pages,
       items,
       full: decided.mode === 'full',
@@ -1826,6 +1897,15 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     });
     advanced = true;
     progressed = true;
+    // The frozen-token symptom, under either rule: a drained incremental sweep
+    // of more than one page (this run's, or resumed from an earlier run's
+    // anchor) installed the very token it sent. One page is exempt: a pass with
+    // nothing new may legitimately hand the same token back.
+    if (decided.mode === 'incremental' && (pages > 1 || resumeFrom !== null)
+        && installToken !== null && installToken === sentSyncToken) {
+      tokenNotAdvanced = true;
+      counter('ashby_reconcile_token_not_advanced', 1);
+    }
     // M045 S1: a sweep DRAINED, so the recovery generation is over. A failure
     // leaves it open (the safe direction) and the next drained pass retries.
     if (recoveryOpen && deps.checkpoints.endRecovery) {
@@ -1893,6 +1973,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     unclassified, mappingsLoaded, mappingIndexTruncated, recovered, duplicates,
     enqueued, stop, advanced, partialProgress,
     alreadyHandled, tokenRejected, blocked: blockedView, unblocked,
+    ...(tokenNotAdvanced ? { tokenNotAdvanced: true } : {}),
   };
   }
 }
