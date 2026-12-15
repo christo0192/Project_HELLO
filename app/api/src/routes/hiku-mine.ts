@@ -46,6 +46,7 @@ const SEARCH_MAX = 80;
 /** The fixed sentences of this router's refusals (shown by the page as they are). */
 export const MINE_TEXT = Object.freeze({
   memoryLimit: `You have ${MEMORY_PER_ACCOUNT} memories, the most I keep. Forget one to add another.`,
+  memoryExists: 'That is already in your memory.',
   agentLimit: `You have ${AGENTS_IN_USE_MAX} agents in use, the most there can be. Archive one first.`,
   agentTotalLimit: `You have ${AGENTS_TOTAL_MAX} agents counting archived ones. Delete an archived one first.`,
   nameTaken: 'You already have an agent with that name.',
@@ -158,8 +159,12 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
       } else if (source !== undefined && source !== null) {
         return fail(res, 400, 'invalid_request');
       }
+      // Review N4: checked first, and the unique index holds it under a race.
+      const held = await rt.mine.store.listMemories(me(req));
+      if (held.some((m) => m.text.toLowerCase() === parsed.value.text.toLowerCase())) return fail(res, 409, 'memory_exists', MINE_TEXT.memoryExists);
       const saved = await rt.mine.store.insertMemory(me(req), { ...parsed.value, sourceConversationId: sourceId });
       if (saved === 'limit') return fail(res, 409, 'memory_limit', MINE_TEXT.memoryLimit);
+      if (saved === 'exists') return fail(res, 409, 'memory_exists', MINE_TEXT.memoryExists);
       log.info('unknown_event', { error_category: 'hiku_memory_saved' });
       res.status(201).json({ memory: memoryView(saved) });
     } catch {

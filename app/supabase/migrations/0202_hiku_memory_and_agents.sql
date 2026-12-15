@@ -65,6 +65,9 @@ create table if not exists screening_v2.hiku_memories (
 
 create index if not exists idx_hiku_memories_owner_recent
   on screening_v2.hiku_memories (owner_id, updated_at desc);
+-- One copy of a memory per owner (case ignored): a second Save of the same card is refused, not doubled.
+create unique index if not exists uq_hiku_memories_owner_text
+  on screening_v2.hiku_memories (owner_id, lower(text));
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- §2 My Hiku agents
@@ -182,7 +185,12 @@ begin
     if new.owner_id is distinct from old.owner_id or new.created_at is distinct from old.created_at then
       raise exception 'hiku_owner_frozen: agent %', old.id using errcode = 'P0001';
     end if;
-    new.updated_at := greatest(now(), old.created_at);
+    -- An edit (the API bumps the version) or an archive / restore moves updated_at; marking it used does not.
+    if new.version is distinct from old.version or new.archived_at is distinct from old.archived_at then
+      new.updated_at := greatest(now(), old.created_at);
+    else
+      new.updated_at := old.updated_at;
+    end if;
     -- Only a restore (archived -> in use) can raise the in-use count.
     if not (old.archived_at is not null and new.archived_at is null) then
       return new;

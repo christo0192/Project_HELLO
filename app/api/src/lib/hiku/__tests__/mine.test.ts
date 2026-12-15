@@ -55,7 +55,7 @@ function productionTools(): HikuToolDefinition[] {
     status: never,
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
-    mine: { unresolvedActions: never, latestUserText: never, postCard: never },
+    mine: { unresolvedActions: never, agentGaps: never, areasOff: () => undefined, latestUserText: never, postCard: never },
   });
 }
 
@@ -110,6 +110,8 @@ describe('memory.propose only offers the user\'s own words and never saves', () 
       routes: { call: async () => ({ status: 'failed', code: 'unused' }) },
       clock: () => Date.now(),
       unresolvedActions: async () => 0,
+      agentGaps: async () => ({ count: 0, titles: [] }),
+      areasOff: () => undefined,
       latestUserText: async () => said,
       postCard: async (_c, card) => {
         posted.push(card);
@@ -172,6 +174,8 @@ describe('agents_mine.propose needs the user to ask for an agent', () => {
       routes: { call: async () => ({ status: 'failed', code: 'unused' }) },
       clock: () => Date.now(),
       unresolvedActions: async () => 0,
+      agentGaps: async () => ({ count: 0, titles: [] }),
+      areasOff: () => undefined,
       latestUserText: async () => 'What does this transcript say?',
       postCard: async (_c, card) => {
         posted.push(card);
@@ -193,6 +197,8 @@ describe('agents_mine.propose needs the user to ask for an agent', () => {
       routes: { call: async () => ({ status: 'failed', code: 'unused' }) },
       clock: () => Date.now(),
       unresolvedActions: async () => 0,
+      agentGaps: async () => ({ count: 0, titles: [] }),
+      areasOff: () => undefined,
       latestUserText: async () => 'Make me an agent that compares candidates',
       postCard: async (_c, card) => {
         posted.push(card);
@@ -304,7 +310,7 @@ describe('the store keeps every row to its owner', () => {
   it('another account\'s memory or agent by id reads as not found and cannot be changed or deleted', async () => {
     const store = new MemoryHikuMineStore((c) => (c === CHAT ? OWNER : null));
     const m = await store.insertMemory(OWNER, { kind: 'note', subject: 'general', text: 'mine', sourceConversationId: null });
-    if (m === 'limit') throw new Error('limit');
+    if (typeof m === 'string') throw new Error(m);
     expect(await store.updateMemory(OTHER, m.id, { kind: 'note', subject: 'general', text: 'theirs' })).toBeNull();
     expect(await store.deleteMemory(OTHER, m.id)).toBe(false);
     expect(await store.listMemories(OTHER)).toEqual([]);
@@ -339,19 +345,20 @@ describe('attention', () => {
       unresolvedActions: async () => {
         throw new Error('down');
       },
+      agentGaps: async () => ({ count: 1, titles: ['Sales advisor'] }),
       call: async (route) => {
         if (route.template === '/api/candidates/page') return ok({ total: 7, rows: Array.from({ length: 7 }, (_, i) => ({ name: `Aarav Example ${String.fromCharCode(65 + i)}` })) });
-        if (route.template === '/api/phone/health') return ok({ admission: { halted: true, halt_reason: 'operator_pause' }, appointments: { overdue: 2 } });
-        if (route.template === '/api/roles') return ok([{ title: 'Sales advisor', ashby_mapping_statuses: ['enabled'], active_scorecard_version_id: null, screening_template: [{}] }, { title: 'Fine', ashby_mapping_statuses: ['enabled'], active_scorecard_version_id: 'v', screening_template: [{}] }]);
+        if (route.template === '/api/phone/halt-state') return ok({ admission: { halted: true, halt_reason: 'operator_pause' } });
         return { status: 'failed', code: 'forbidden', httpStatus: 403 };
       },
     });
     const by = new Map(a.items.map((i) => [i.code, i]));
-    expect(a.items.map((i) => i.code)).toEqual([...ATTENTION_CODES]);
+    expect(a.items.map((i) => i.code)).toEqual(ATTENTION_CODES.filter((c) => c !== 'callbacks_overdue'));
     expect(by.get('selects_unreviewed')).toMatchObject({ state: 'ok', count: 7, more: true });
     expect(by.get('selects_unreviewed')!.names).toHaveLength(5);
     expect(by.get('calling_halted')).toMatchObject({ state: 'ok', count: 1, reason: 'operator_pause', link: null });
-    expect(by.get('callbacks_overdue')).toMatchObject({ count: 2 });
+    // Interviewers do not get the overdue callbacks (review N5); no phone health read at all (review S3).
+    expect(by.has('callbacks_overdue')).toBe(false);
     expect(by.get('agents_incomplete')).toMatchObject({ count: 1, names: ['Sales advisor'] });
     for (const code of ['hiku_unclear', 'lexy_to_review', 'meet_today', 'ashby_failed'] as const) {
       expect(by.get(code), code).toMatchObject({ state: 'unavailable', count: null });

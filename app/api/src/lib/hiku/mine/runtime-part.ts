@@ -27,7 +27,9 @@ const CHAT_TEXT_MESSAGES = 12;
 export interface HikuMinePart {
   readonly store: HikuMineStore;
   toolDeps(postCard: HikuMineToolDeps['postCard']): Omit<HikuMineToolDeps, 'routes' | 'clock'>;
-  personalFor(input: { userId: string; conversationId: string }): Promise<HikuPersonal | null>;
+  personalFor(input: { userId: string; conversationId: string; turnId?: string }): Promise<HikuPersonal | null>;
+  /** Forget a turn's agent areas (the turn ended). */
+  endTurn(turnId: string): void;
   attention(input: { userId: string; role: 'admin' | 'interviewer'; session: HikuTurnSession }): Promise<{ attention: HikuAttention; cachedAt: number }>;
 }
 
@@ -70,6 +72,9 @@ export function createHikuMinePart(opts: {
   };
 
   const cache = new Map<string, { at: number; attention: HikuAttention }>();
+  // Review N1: the chat agent's areas for the turn that read them (attention.today leaves those items out).
+  const areasByTurn = new Map<string, { calling?: boolean; ashby?: boolean }>();
+  const gapsFor = (userId: string, role: 'admin' | 'interviewer') => store.liveAgentGaps(role === 'admin' ? null : userId);
   const inflight = new Map<string, Promise<{ attention: HikuAttention; cachedAt: number }>>();
 
   return {
@@ -77,11 +82,16 @@ export function createHikuMinePart(opts: {
     toolDeps(postCard) {
       return {
         unresolvedActions: (ctx: HikuToolContext) => opts.store.countUnresolvedActions(ctx.userId),
+        agentGaps: (ctx: HikuToolContext) => gapsFor(ctx.userId, ctx.role === 'admin' ? 'admin' : 'interviewer'),
+        areasOff: (ctx: HikuToolContext) => areasByTurn.get(ctx.turnId),
         latestUserText: (ctx: HikuToolContext) => latestUserText(ctx.conversationId),
         postCard,
       };
     },
-    async personalFor({ userId, conversationId }) {
+    endTurn(turnId) {
+      areasByTurn.delete(turnId);
+    },
+    async personalFor({ userId, conversationId, turnId }) {
       const memoryOn = opts.config.capabilities.memory === true;
       const agentsOn = opts.config.capabilities.user_agents === true;
       if (!memoryOn && !agentsOn) return null;
@@ -105,6 +115,8 @@ export function createHikuMinePart(opts: {
         try {
           agent = await store.getChatAgent(userId, conversationId);
           if (agent) {
+            if (turnId) areasByTurn.set(turnId, { calling: agent.areas.calling !== true, ashby: agent.areas.ashby !== true });
+            if (areasByTurn.size > 500) areasByTurn.delete(areasByTurn.keys().next().value as string);
             const id = agent.id;
             void store.touchAgent(userId, id, new Date(opts.clock()).toISOString()).catch(() => opts.log('hiku_mine_agent_touch_failed'));
           }
@@ -119,18 +131,20 @@ export function createHikuMinePart(opts: {
     },
     async attention({ userId, role, session }) {
       const now = opts.clock();
-      const held = cache.get(userId);
+      // Review N9: keyed by role too (a role change never serves the other role's list).
+      const key = `${userId}:${role}`;
+      const held = cache.get(key);
       // At most one build a minute per user (a refresh inside the minute gets the same answer), and one at a time.
       if (held && now - held.at < ATTENTION_CACHE_MS) return { attention: held.attention, cachedAt: held.at };
-      const running = inflight.get(userId);
+      const running = inflight.get(key);
       if (running) return running;
-      const build = buildFresh(userId, role, session, now).finally(() => inflight.delete(userId));
-      inflight.set(userId, build);
+      const build = buildFresh(key, userId, role, session, now).finally(() => inflight.delete(key));
+      inflight.set(key, build);
       return build;
     },
   };
 
-  async function buildFresh(userId: string, role: 'admin' | 'interviewer', session: HikuTurnSession, now: number): Promise<{ attention: HikuAttention; cachedAt: number }> {
+  async function buildFresh(key: string, userId: string, role: 'admin' | 'interviewer', session: HikuTurnSession, now: number): Promise<{ attention: HikuAttention; cachedAt: number }> {
       const sessionId = `attention-${randomUUID()}`;
       opts.routes.openTurn(sessionId, { ...session, userId });
       try {
@@ -139,8 +153,9 @@ export function createHikuMinePart(opts: {
           clock: opts.clock,
           call: (route, body, query) => opts.routes.call(route.method, route.template, {}, body, { turnId: sessionId, userId, callId: randomUUID() }, query),
           unresolvedActions: () => opts.store.countUnresolvedActions(userId),
+          agentGaps: () => gapsFor(userId, role),
         });
-        cache.set(userId, { at: now, attention });
+        cache.set(key, { at: now, attention });
         if (cache.size > 1_000) cache.delete(cache.keys().next().value as string);
         return { attention, cachedAt: now };
       } finally {

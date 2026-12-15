@@ -244,6 +244,9 @@ begin
     'insert into screening_v2.hiku_memories (owner_id, kind, text) values (''' || _hkm.id(9, 3) || ''', ''note'', ''one more'')',
     'hiku_memory_limit');
   insert into screening_v2.hiku_memories (owner_id, kind, text) values (_hkm.id(9, 4), 'note', 'another owner is not counted');
+  perform _hkm.rejects('the same memory twice, other case',
+    'insert into screening_v2.hiku_memories (owner_id, kind, text) values (''' || _hkm.id(9, 4) || ''', ''note'', ''ANOTHER owner is not counted'')',
+    'unique_violation', 'uq_hiku_memories_owner_text');
 
   perform _hkm.agent(5, g) from generate_series(1, 50) g;
   perform _hkm.refused('51st agent in use', 'select _hkm.agent(5, 51)', 'hiku_agent_limit');
@@ -274,6 +277,15 @@ begin
   update screening_v2.hiku_memories set text = 'y', updated_at = now() - interval '9 days' where id = v_id;
   perform _hkm.eq('updated_at moved forward', (select (updated_at >= now() - interval '1 minute')::text from screening_v2.hiku_memories where id = v_id), 'true');
   perform _hkm.agent(6, 1);
+  -- Marking an agent used never moves updated_at; an edit does (review N7).
+  insert into screening_v2.hiku_user_agents (id, owner_id, name, instructions, created_at, updated_at)
+  values (_hkm.id(2, 6002), _hkm.id(9, 6), 'Older', 'x', now() - interval '3 days', now() - interval '2 days');
+  update screening_v2.hiku_user_agents set last_used_at = now() where id = _hkm.id(2, 6002);
+  perform _hkm.eq('touch keeps updated_at',
+    (select (updated_at = now() - interval '2 days')::text from screening_v2.hiku_user_agents where id = _hkm.id(2, 6002)), 'true');
+  update screening_v2.hiku_user_agents set description = 'edited', version = version + 1 where id = _hkm.id(2, 6002);
+  perform _hkm.eq('an edit moves updated_at',
+    (select (updated_at = now())::text from screening_v2.hiku_user_agents where id = _hkm.id(2, 6002)), 'true');
   perform _hkm.refused('agent owner', 'update screening_v2.hiku_user_agents set owner_id = ''' || _hkm.id(9, 7) || ''' where id = ''' || _hkm.id(2, 6001) || '''', 'hiku_owner_frozen');
   raise notice 'hiku 0202: owner and creation time frozen';
 end $$;

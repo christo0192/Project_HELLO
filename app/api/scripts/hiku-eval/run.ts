@@ -390,7 +390,7 @@ function evalPersonal(spec: CaseSpec, config: HikuConfig, registry: HikuToolRegi
     : null;
   const chatText = spec.turns.map((t) => t.user).join('\n');
   const p = buildPersonal({ memories, agent, chatText, classOf: (name) => registry.get(name)?.class ?? null });
-  return { personal: { block: p.block, ...(p.allowTool ? { allowTool: p.allowTool } : {}) } };
+  return { personal: { block: p.block, ground: p.ground, ...(p.allowTool ? { allowTool: p.allowTool } : {}) } };
 }
 
 /** Deps that are never called (the catalogue only needs the definitions). */
@@ -403,7 +403,7 @@ function unusedDeps(extraTools: readonly HikuToolDefinition[]): HikuToolSetDeps 
     status: never,
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
-    mine: { unresolvedActions: never, latestUserText: never, postCard: never },
+    mine: { unresolvedActions: never, agentGaps: never, areasOff: () => undefined, latestUserText: never, postCard: never },
     extraTools,
   };
 }
@@ -462,6 +462,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     // M047 slice M: the attention list's unclear-actions count, the user's latest words, the proposal cards.
     mine: {
       unresolvedActions: (toolCtx) => store.countUnresolvedActions(toolCtx.userId),
+      agentGaps: async () => ({ count: 0, titles: [] }),
+      areasOff: () => undefined,
       latestUserText: async (toolCtx) => {
         const recent = await store.listRecentMessages(toolCtx.conversationId, 12);
         for (let i = recent.length - 1; i >= 0; i -= 1) if (recent[i].author === 'user') return recent[i].body ?? null;

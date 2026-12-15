@@ -114,6 +114,7 @@ describe('0202 shape', () => {
     expect(FLAT).toContain('length(instructions) between 1 and 4000');
     expect(FLAT).toContain('jsonb_array_length(inputs) <= 4');
     expect(FLAT).toContain("areas ?& array['candidates', 'agents', 'calling', 'ashby', 'reports', 'actions']");
+    expect(FLAT).toContain('create unique index if not exists uq_hiku_memories_owner_text on screening_v2.hiku_memories (owner_id, lower(text));');
   });
 
   it('is executed on real Postgres in supabase-check', () => {
