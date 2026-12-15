@@ -414,8 +414,9 @@ export function CandidateDetailPage() {
   // the header, the Profile field and the list row say the same words.
   // C3: the NEWEST phone assessment (the API orders by created_at desc; an R1
   // role-play result says nothing about the phone screen) was graded
-  // `insufficient` — held from Ashby and from the status, so the phone card
-  // recommends a re-screen. Never while an appeal blocks decision use.
+  // `insufficient` (a thin call): it never rejects or advances the candidate,
+  // and any Ashby card for it is marked as a thin call (request 2A), so the
+  // phone card recommends a re-screen. Never while an appeal blocks decision use.
   const latestAssessment = latestScreeningAssessment(assessments, sessions);
   const rescreenRecommended = !decisionBlocked && isEvidenceInsufficient(latestAssessment);
   // An "Abandoned: dropped before screening" cycle (0125) says WHY in its
@@ -1024,8 +1025,8 @@ function PhoneCycleCard({
   /** Whether a first call can be requested right now (enabled, no cycle). */
   onCallAvailableChange?: (available: boolean) => void;
   /**
-   * C3: the latest scorecard is held for thin interview evidence; this is the
-   * plain-language reason. The card then recommends a re-screen with reason
+   * C3: the latest scorecard is a thin call (too little interview evidence);
+   * this is the plain-language reason. The card then recommends a re-screen with reason
    * `technical_issue` through the existing HR request — never automatically.
    */
   rescreenRecommendation?: string | null;
@@ -1474,13 +1475,13 @@ function PhoneCycleCard({
               </p>
             ))}
             {rescreenRecommendation && (
-              // C3: the newest scorecard is held for thin interview evidence.
+              // C3: the newest scorecard is a thin call (too little interview evidence).
               // One click asks for the existing HR re-screen with reason
               // technical_issue; all call gates still decide when it runs.
               <SurfaceCard level="sunken" className="mt-4 p-3">
                 <p className="text-label font-medium text-warning-text">Rescreen recommended</p>
                 <p className="mt-1 text-sm text-ink-secondary">
-                  {rescreenRecommendation} The scorecard is held: it was not sent to Ashby and did not change the candidate&apos;s status.
+                  {rescreenRecommendation} It did not reject or advance the candidate. Any Ashby scorecard for this call is marked as a thin call.
                 </p>
                 <CandidateButton
                   variant="secondary"

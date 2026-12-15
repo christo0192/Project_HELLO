@@ -4,9 +4,12 @@
  * A phone screening whose INTERVIEW coverage was too thin to decide on (the
  * call was cut off on our side, the candidate answered nothing, or fewer than
  * three in four planned questions were answered) still gets its scorecard,
- * but the server holds it: it is not written to Ashby and it does not move the
- * candidate's status. This notice says so above the scorecard, in plain words,
- * and offers the recruiter the one sensible next step — a re-screen — when the
+ * but it never rejects or advances the candidate. Since request 2A an Ashby
+ * scorecard for it, when one is written, opens with a line saying it is a thin
+ * call ("Thin call: answered 2 of 10 planned questions. ..."); with the
+ * server's switch off no card is written at all, so the copy below is true
+ * either way. This notice says so above the scorecard, in plain words, and
+ * offers the recruiter the one sensible next step — a re-screen — when the
  * host can perform it. Nothing here re-dials on its own: the action is the
  * existing HR re-screen request, and only when the host passes it.
  *
@@ -37,8 +40,8 @@ export function EvidenceHoldNotice({ assessment, action }: EvidenceHoldNoticePro
       {/* A held card has no hue, so neither has the heading that says why. */}
       <p className="font-medium text-ink">Not enough interview evidence to decide</p>
       <p className="mt-1 max-w-prose leading-6 text-ink-secondary">
-        {evidenceHoldReason(row)} This scorecard is held for review: it was not sent to Ashby and did
-        not change the candidate&apos;s status. A re-screen is recommended.
+        {evidenceHoldReason(row)} It did not reject or advance the candidate. Any Ashby scorecard for it is
+        marked as a thin call. A re-screen is recommended.
       </p>
       {action ? <div className="mt-2.5">{action}</div> : null}
     </div>

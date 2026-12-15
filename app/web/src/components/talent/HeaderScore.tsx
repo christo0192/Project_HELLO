@@ -13,8 +13,9 @@
  *  - never 0 for "no score": an unreadable or absent figure reads "Not scored";
  *  - the figure takes the verdict's family, as the mark beside it does (same rule
  *    as ScoreVerdict), unless the score is held, when neither takes a hue;
- *  - held for evidence (C3) and provisional (incomplete metrics) are said in
- *    words, not by dimming alone.
+ *  - held for evidence (C3, a thin call: it never rejects or advances the
+ *    candidate; any Ashby card for it is marked as thin) and provisional
+ *    (incomplete metrics) are said in words, not by dimming alone.
  *
  * Hidden by the caller while decision use is blocked (an appeal): scorecards
  * are suppressed on the Review tab too.

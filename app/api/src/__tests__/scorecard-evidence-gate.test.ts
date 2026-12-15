@@ -314,7 +314,7 @@ const V1_ASSESSMENT = {
 /**
  * A Supabase double whose `assessments` result depends on the COLUMNS asked
  * for: the scorecard read (SCORECARD_ASSESSMENT_COLUMNS) vs the tolerant
- * `evidence_grade` read.
+ * evidence read (`evidence_grade, evidence_reason, ...`).
  */
 function storeClient(evidence: { data: unknown; error: unknown }) {
   const rpc = vi.fn(async (_name: string, _args?: unknown) => ({ data: { status: 'inserted' }, error: null }));
@@ -336,7 +336,7 @@ function storeClient(evidence: { data: unknown; error: unknown }) {
       for (const m of ['eq', 'order', 'limit', 'in', 'is']) builder[m] = () => builder;
       const settle = () => Promise.resolve(
         table === 'assessments'
-          ? (columns === 'evidence_grade' ? evidence : { data: V1_ASSESSMENT, error: null })
+          ? (columns.startsWith('evidence_grade') ? evidence : { data: V1_ASSESSMENT, error: null })
           : (results[table] ?? { data: null, error: null }),
       );
       builder.maybeSingle = settle;

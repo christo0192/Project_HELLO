@@ -33,7 +33,12 @@ import {
   scorecardSourceFromV2Assessment,
   type PersistedV2AssessmentRow,
 } from './scorecard-v2-adapter.js';
-import { parseEvidenceGrade, readAssessmentEvidenceGrade } from '../../lib/scorecards/evidence.js';
+import {
+  parseEvidenceGrade,
+  readAssessmentEvidence,
+  type StoredAssessmentEvidence,
+} from '../../lib/scorecards/evidence.js';
+import { hasThinCallLine, thinCallLine, thinScorecardsEnabled, THIN_MARK_MISSING } from './thin-scorecard.js';
 import { toCandidateColumns } from '../../lib/candidate-phone.js';
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../../lib/id-batches.js';
 import { recommendationTagsEnabled } from './recommendation-tags.js';
@@ -64,16 +69,24 @@ const SCORECARD_ASSESSMENT_COLUMNS =
  * as `hold`, nor a missing score as 0, so `buildScorecard` refuses the row
  * (`invalid_recommendation` / `invalid_overall`) instead of writing a made-up
  * Overall Recommendation.
+ *
+ * `leadLine` (request 2A) is the thin-call line, from `thinCallLine` over the
+ * row's stored evidence columns: v2 puts it first in the rich Summary (its
+ * length reserved out of the whole-line budget), v1 prefixes it to the stored
+ * summary. Both build sites pass the SAME line for one row, so their markers
+ * agree.
  */
 function scorecardSourceFromAssessmentRow(
   a: Record<string, unknown>,
   applicationLinkId: string,
   externalApplicationId: string | undefined,
+  leadLine: string | null = null,
 ): ScorecardSource | null {
   if (Number(a.schema_version) === 2) {
     const adapted = scorecardSourceFromV2Assessment(a as PersistedV2AssessmentRow, {
       reviewPath: ashbyReviewPath(applicationLinkId),
       externalApplicationId,
+      leadLine,
     });
     return isV2AdapterBlocked(adapted) ? null : adapted;
   }
@@ -99,7 +112,11 @@ function scorecardSourceFromAssessmentRow(
       { key: 'motivation', score: num(motivation.score) },
       { key: 'role_fit', score: num(roleFit.score) },
     ],
-    summary: typeof a.summary === 'string' ? a.summary : '',
+    // The thin line only ever prefixes a real summary: an empty one stays empty,
+    // so buildScorecard still refuses it (`empty_summary`).
+    summary: typeof a.summary === 'string'
+      ? (leadLine && a.summary.trim().length > 0 ? `${leadLine}\n${a.summary.trim()}` : a.summary)
+      : '',
     provenance: {
       model: typeof provenance.requestedModel === 'string' ? provenance.requestedModel : undefined,
       scoredAt: typeof a.created_at === 'string' ? a.created_at : undefined,
@@ -419,26 +436,29 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
         .limit(1)
         .maybeSingle();
       if (assessmentError || !assessment) return null;
-      const source = scorecardSourceFromAssessmentRow(
-        assessment as unknown as Record<string, unknown>,
-        applicationLinkId,
-        String(link.external_application_id),
-      );
-      if (!source) return null;
-      // C3 (0114 §4): the gate rides on the source, read TOLERANTLY and
+      // C3 (0114 §4): the grade rides on the source, read TOLERANTLY and
       // separately (never via SCORECARD_ASSESSMENT_COLUMNS, so a stale schema
-      // cannot break execute and the marker inputs are unchanged). A real read
-      // failure returns null — the worker's retryable `assessment_missing`.
-      let evidenceGrade: 'decision' | 'insufficient' | null;
+      // cannot break execute). A real read failure returns null — the
+      // worker's retryable `assessment_missing`. Request 2A (M1): the evidence
+      // is read BEFORE the source is built, because a thin row's first
+      // Summary line is built from it — exactly as at enqueue.
+      let evidence: StoredAssessmentEvidence;
       try {
-        evidenceGrade = await readAssessmentEvidenceGrade(
+        evidence = await readAssessmentEvidence(
           client,
           String((assessment as unknown as { id: unknown }).id),
         );
       } catch {
         return null;
       }
-      return { ...source, evidenceGrade };
+      const source = scorecardSourceFromAssessmentRow(
+        assessment as unknown as Record<string, unknown>,
+        applicationLinkId,
+        String(link.external_application_id),
+        thinCallLine(evidence),
+      );
+      if (!source) return null;
+      return { ...source, evidenceGrade: evidence.grade };
     },
     /**
      * The tag lane's link read: the two Ashby ids, nothing else. Any read
@@ -705,20 +725,24 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
         .limit(1)
         .maybeSingle();
       if (assessmentError || !assessment) return { status: 'assessment_missing' };
-      // C3 (0114 §4): an INSUFFICIENT-evidence interview is held for a human,
-      // refused here BEFORE the enqueue RPC. Tolerant separate read: a missing
-      // column is null (= decision, the pre-0114 behaviour); any other read
-      // error fails closed like every other read in this seam.
-      let evidenceGrade: 'decision' | 'insufficient' | null;
+      // C3 (0114 §4): the interview-coverage grade, read tolerantly and
+      // separately: a missing column is null (= decision, the pre-0114
+      // behaviour); any other read error fails closed like every other read in
+      // this seam. An INSUFFICIENT row ("a thin call") is refused here, BEFORE
+      // the enqueue RPC, only while ASHBY_THIN_SCORECARDS_ENABLED is off. With
+      // it on (request 2A) the row is enqueued, and its Summary opens with the
+      // thin line built from the same four columns the execute-time read uses.
+      let evidence: StoredAssessmentEvidence;
       try {
-        evidenceGrade = await readAssessmentEvidenceGrade(
+        evidence = await readAssessmentEvidence(
           client,
           String((assessment as unknown as { id: unknown }).id),
         );
       } catch {
         throw new Error('ashby_scorecard_enqueue_error');
       }
-      if (evidenceGrade === 'insufficient') return { status: 'evidence_insufficient' };
+      const thin = evidence.grade === 'insufficient';
+      if (thin && !thinScorecardsEnabled()) return { status: 'evidence_insufficient' };
       // The SAME builder the execute-time read uses, so the marker hashed here
       // is the marker the worker recomputes. A v2 row that is not fully
       // evidenced yields no source and is not enqueued (a human confirms it
@@ -729,10 +753,14 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
         typeof (link as Record<string, unknown>).external_application_id === 'string'
           ? String((link as Record<string, unknown>).external_application_id)
           : undefined,
+        thinCallLine(evidence),
       );
       if (!source) return { status: 'assessment_incomplete' };
       const built = buildScorecard(source, { min: 1, max: 4 });
       if (!built.ok) return { status: `scorecard_${built.reason}` };
+      // M1: a thin card never leaves without its line. Unreachable while the
+      // builder above passes it; a guard, because the card cannot be retracted.
+      if (thin && !hasThinCallLine(built.scorecard.summary)) return { status: THIN_MARK_MISSING };
       // Every cycle, including the initial one, must bind the exact assessment
       // session before the operation can be claimed. The link-derived initial
       // key preserves the existing one-scorecard-per-link idempotency guard.
@@ -869,10 +897,12 @@ export interface MissionControlWorkflow {
   /**
    * C3 (0114 §4): true when this workflow is parked `writeback_pending`, has no
    * scorecard write, and its NEWEST assessment (across the link's own session
-   * and its phone cycles' sessions) is graded `insufficient` — the interview
-   * is held for a human, and no scorecard will reach Ashby until someone acts
-   * (typically "Rescreen recommended"). The Christy tag still follows the raw
-   * verdict's lean (M028). Derived by a JOIN on the assessment's
+   * and its phone cycles' sessions) is graded `insufficient`: a thin call with
+   * no scorecard in Ashby. Since request 2A (ASHBY_THIN_SCORECARDS_ENABLED on)
+   * a thin call WITH a verdict gets a card marked as thin, so this is a thin
+   * call with no verdict (no card can carry an Overall value), or one whose
+   * write was refused. A re-screen is the usual next step. The Christy tag
+   * still follows the raw verdict's lean (M028). Derived by a JOIN on the assessment's
    * grade, never from the park's audit reason (which `already_pending` does
    * not persist). `false` when not held; `null` when it could not be read —
    * a diagnostic, never a reason to fail the list.
@@ -1051,9 +1081,10 @@ export function readEmbeddedIngestionState(embed: unknown): string | null {
 }
 
 /**
- * C3 (0114 §4): which listed workflows are HELD FOR EVIDENCE — a JOIN from the
- * link to its sessions (its own `session_id` plus every phone cycle's) to the
- * newest assessment's `evidence_grade`.
+ * C3 (0114 §4): which listed workflows are HELD FOR EVIDENCE — thin calls with
+ * no scorecard (see `heldForEvidence`) — a JOIN from the link to its sessions
+ * (its own `session_id` plus every phone cycle's) to the newest assessment's
+ * `evidence_grade`.
  *
  * Only links that could be held are examined: parked `writeback_pending`,
  * non-terminal, and with no `scorecard_write` operation. Two bounded `in (...)`

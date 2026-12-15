@@ -50,6 +50,7 @@ default rather than failing the boot.
 | `RESUME_SCANNER`, `RESUME_SCANNER_MAX_DB_AGE_HOURS`, `AV_UPDATER_*` | see §5a | Malware scanner and its signature-update lifecycle. Stage 5 cannot pass without them. |
 | `ASHBY_PHONE_PARSING_ENABLED` | OFF in code; `"true"` in `fly.toml [env]` | Phone-parsing intake kill switch (ADR-0018). Only the literal `true` is ON. See §10. |
 | `ASHBY_RECOMMENDATION_TAGS_ENABLED` | OFF in code; `"true"` in `fly.toml [env]` | Christy verdict tag kill switch (0134). Only the literal `true` is ON. See §11. |
+| `ASHBY_THIN_SCORECARDS_ENABLED` | OFF in code; `"true"` in `fly.toml [env]` | Thin-call scorecard kill switch (request 2A). On: a thin call with a verdict gets its Ashby scorecard, marked as thin. Only the literal `true` is ON. See §14. |
 
 **The runtime starts only when all four of these hold:**
 `ASHBY_INTEGRATION_ENABLED=true` **and** a usable `ASHBY_WEBHOOK_SECRET` **and**
@@ -412,7 +413,9 @@ lifecycle state (0032), and then:
 
 - `scorecard_write` submits the scorecard through `applicationFeedback.submit`,
   bound to the verified form (`HELLO_CHRISTY_SCORECARD_BINDING`, see
-  `ashby-scorecard-fields.md`). An Ashby scorecard cannot be retracted.
+  `ashby-scorecard-fields.md`). An Ashby scorecard cannot be retracted. A thin
+  call (interview evidence graded `insufficient`) that has a verdict gets a card
+  too, marked as thin in the Summary's first line (§14).
 - `recommendation_tag` keeps one Christy verdict tag on the candidate (§11).
 
 And, outside this lifecycle, the R1-over-Meet lane (M034 S09, dark until
@@ -775,9 +778,11 @@ phone-screen assessment only.
 **Thin evidence still gets its lean (owner decision 2026-11-05, M028).** A result
 graded `insufficient` that carries a raw verdict is tagged with that verdict, the
 same as any other. The evidence grade does not change the tag; only a missing verdict
-does. HIKU still shows the result as held for insufficient evidence with a re-screen
-recommended, and its scorecard is still not written to Ashby. So on a thin call the
-Ashby tag shows Christy's lean, while the HIKU card says to re-screen.
+does. HIKU still shows the result as not enough interview evidence, with a re-screen
+recommended. Since request 2A its scorecard is written to Ashby too, marked as a thin
+call in its first Summary line (§14). So on a thin call the Ashby tag and the card's
+Overall show Christy's lean, the card says it is a thin call, and the HIKU card says
+to re-screen.
 - The tag follows the stored verdict only, never the evidence reason. A call graded
   `no_candidate_speech` normally stores no verdict: the scorer marks every metric
   insufficient, giving `human_review`, stored as NULL. So it gets no tag. If such a

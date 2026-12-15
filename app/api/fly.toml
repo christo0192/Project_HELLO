@@ -122,6 +122,18 @@ primary_region = "sin"
   # Off: nothing new is enqueued and the lane stops; pending operations wait. See
   # docs/runbooks/ashby-runtime-activation.md section 11.
   ASHBY_RECOMMENDATION_TAGS_ENABLED = "true"
+  # Thin-call scorecards (request 2A): ON. A call too thin to decide on that
+  # still has a verdict gets its Ashby scorecard, marked as thin in its first
+  # Summary line ("Thin call: answered 2 of 10 planned questions. ..."). Nobody
+  # is moved. KILL SWITCH, no deploy needed (a Fly secret overrides [env]):
+  #   fly secrets set ASHBY_THIN_SCORECARDS_ENABLED=false -a project-hello-api
+  # Back on: fly secrets unset ASHBY_THIN_SCORECARDS_ENABLED -a project-hello-api
+  # Off: thin calls are held again, and pending thin operations fail
+  # evidence_insufficient. Cards already written stay in Ashby. Depends on
+  # ASHBY_RESCREEN_SCORECARD_ENABLED staying "true": with it off, a thin
+  # cycle-1 card would block a later re-screen card on the same application.
+  # See docs/runbooks/ashby-runtime-activation.md section 14.
+  ASHBY_THIN_SCORECARDS_ENABLED = "true"
   # Empty ⇒ the resume-download SSRF allowlist stays DISABLED (fail-closed).
   ASHBY_RESUME_HOSTS = ""
   ASHBY_SIGNAL_POLL_MS = "5000"

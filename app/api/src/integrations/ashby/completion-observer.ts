@@ -18,11 +18,13 @@
  * WHAT IT DOES. It parks the Ashby application link as `writeback_pending`
  * and, when the approved sink is configured, asks the durable store to enqueue
  * exactly one scorecard-write operation. It then asks for the Christy verdict
- * tag operation (0134), on both the normal and the insufficient-evidence path:
- * the second has no scorecard, but its raw verdict is still tagged with that
- * lean (M028), and one with no verdict still takes a stale tag off. The
- * operation worker owns every provider mutation. No stage move,
- * auto-reject, or email is ever enqueued.
+ * tag operation (0134). A thin call (evidence graded `insufficient`) takes the
+ * same path since request 2A while ASHBY_THIN_SCORECARDS_ENABLED is on: its
+ * card is written to Ashby marked as thin (thin-scorecard.ts). With the switch
+ * off it takes the held path: parked for a human, no scorecard, but its raw
+ * verdict is still tagged with that lean (M028), and one with no verdict still
+ * takes a stale tag off. The operation worker owns every provider mutation.
+ * No stage move, auto-reject, or email is ever enqueued.
  *
  * FAILURE POSTURE. The observer is best-effort with respect to scoring: a
  * failure here must never lose a completed assessment, which is the primary
@@ -41,6 +43,7 @@
 
 import { createLogger } from '../../lib/logger.js';
 import type { EvidenceGradeValue } from '../../lib/scorecards/evidence.js';
+import { thinScorecardsEnabled } from './thin-scorecard.js';
 
 const logger = createLogger('ashby-completion');
 
@@ -48,11 +51,13 @@ const logger = createLogger('ashby-completion');
 export const NO_RESULT_SINK_REASON = 'no_verified_result_sink';
 
 /**
- * C3 (0114 §4): the park reason for an INSUFFICIENT-evidence screening. The
- * link is parked `writeback_pending` for a human, and NO scorecard write is
- * enqueued — a thin or infra-killed interview's scorecard never reaches Ashby
- * on its own. Only its Christy tag does: since M028 the tag follows the raw
- * verdict's lean whatever the evidence grade.
+ * C3 (0114 §4): the park reason for an INSUFFICIENT-evidence screening while
+ * ASHBY_THIN_SCORECARDS_ENABLED is OFF. The link is parked `writeback_pending`
+ * for a human, and NO scorecard write is enqueued. Only its Christy tag goes:
+ * since M028 the tag follows the raw verdict's lean whatever the evidence
+ * grade. With the switch on (request 2A) a thin call is parked
+ * `scorecard_write_pending` like any other and its card is enqueued, marked as
+ * thin; this reason is not used.
  * (`mark_ashby_writeback_pending` answers `already_pending` without persisting
  * a new reason, so Mission Control derives "held for evidence" by a JOIN on
  * the assessment's grade, never from this string.)
@@ -137,9 +142,11 @@ export async function observeAshbyCompletion(
     // that is not true, so we refuse — as does the RPC itself.
     if (link.terminalState) return { status: 'blocked_terminal' };
 
-    // C3: an insufficient-evidence row is HELD — parked for a human with its
-    // own reason, and the scorecard write is never enqueued from here.
-    if (options.evidenceGrade === 'insufficient') {
+    // C3: with the thin-scorecard switch OFF, an insufficient-evidence row is
+    // HELD — parked for a human with its own reason, and the scorecard write is
+    // never enqueued from here. With it on (request 2A) the row takes the
+    // normal branch below, and the store writes its card marked as thin.
+    if (options.evidenceGrade === 'insufficient' && !thinScorecardsEnabled()) {
       const held = await deps.stores.markWritebackPending(link.id, EVIDENCE_INSUFFICIENT_REVIEW_REASON);
       if (held.status === 'ok' || held.status === 'already_pending') {
         await enqueueTagBestEffort(deps.stores, link.id, sessionId);

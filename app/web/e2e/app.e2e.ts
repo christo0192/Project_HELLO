@@ -466,7 +466,7 @@ test.describe('key states', () => {
     await expect(page.getByRole('button', { name: /invite link/ })).toHaveCount(0);
     await expect(page.getByText('Evidence hold unknown', { exact: true })).toBeVisible();
     await expect(page.getByText(/1 with a session status that could not be read and 1 with an evidence hold that could not be read\./)).toBeVisible();
-    await expect(page.getByText('Held for evidence', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Thin call, no scorecard', { exact: true })).toHaveCount(0);
     await auditA11y(page, testInfo, 'ashby-cut-and-unknown', { strict: true });
     app.expectHealthy();
   });

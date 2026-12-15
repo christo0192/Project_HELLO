@@ -53,7 +53,7 @@ describe('EvidenceHoldNotice', () => {
     expect(isEvidenceInsufficient({ evidence_grade: 'insufficient' })).toBe(true);
   });
 
-  it('says why, that the card is held from Ashby and the status, and recommends a re-screen', () => {
+  it('says why, that it neither rejects nor advances, that any Ashby card is marked thin, and recommends a re-screen', () => {
     render(
       <EvidenceHoldNotice
         assessment={{ evidence_grade: 'insufficient', evidence_reason: 'partial_thin', evidence_answered: 0, evidence_planned: 4 }}
@@ -62,8 +62,12 @@ describe('EvidenceHoldNotice', () => {
     );
     const note = screen.getByRole('note', { name: 'Not enough interview evidence' });
     expect(note).toHaveTextContent('The call ended after 0 of 4 planned questions were answered.');
-    expect(note).toHaveTextContent(/not sent to Ashby/);
-    expect(note).toHaveTextContent(/did not change the candidate's status/);
+    expect(note).toHaveTextContent('It did not reject or advance the candidate.');
+    expect(note).toHaveTextContent('Any Ashby scorecard for it is marked as a thin call.');
+    expect(note).toHaveTextContent('A re-screen is recommended.');
+    // Request 2A: a thin call's card can reach Ashby, so the old words are gone.
+    expect(note).not.toHaveTextContent(/not sent to Ashby/);
+    expect(note).not.toHaveTextContent(/did not change the candidate's status/);
     expect(screen.getByRole('button', { name: 'Rescreen recommended' })).toBeInTheDocument();
   });
 

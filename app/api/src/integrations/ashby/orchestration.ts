@@ -39,6 +39,7 @@ import {
   type EmailProviderState,
 } from './invite-delivery.js';
 import { buildScorecard, type ScorecardSource, type ScorecardScale } from './scorecard.js';
+import { hasThinCallLine, thinScorecardsEnabled, THIN_MARK_MISSING } from './thin-scorecard.js';
 import type { AshbyResult, OpaqueRecord } from './types.js';
 import { createLogger } from '../../lib/logger.js';
 
@@ -878,14 +879,20 @@ export interface SagaDeps {
  */
 export async function enqueueScorecard(source: ScorecardSource, deps: SagaDeps): Promise<SagaResult> {
   if (!deps.gates.enabled) return { status: 'disabled' };
-  // C3 (0114 §4): an INSUFFICIENT-evidence interview is held for a human and
-  // never enqueued — the same gate `enqueueScorecardWrite` applies, checked
-  // before any store call.
-  if (source.evidenceGrade === 'insufficient') {
+  // C3 (0114 §4): while ASHBY_THIN_SCORECARDS_ENABLED is off, an
+  // INSUFFICIENT-evidence interview is held for a human and never enqueued —
+  // the same gate `enqueueScorecardWrite` applies, checked before any store
+  // call. With it on (request 2A) it is enqueued, but only when its Summary
+  // opens with the thin line (M1): the caller builds the source.
+  const thin = source.evidenceGrade === 'insufficient';
+  if (thin && !thinScorecardsEnabled()) {
     return { status: 'blocked_scorecard', reason: 'evidence_insufficient' };
   }
   const built = buildScorecard(source, deps.scale);
   if (!built.ok) return { status: 'blocked_scorecard', reason: built.reason };
+  if (thin && !hasThinCallLine(built.scorecard.summary)) {
+    return { status: 'blocked_scorecard', reason: THIN_MARK_MISSING };
+  }
   // LINK-SCOPED admission, ahead of the enqueue and independent of any key or
   // marker shape — the same guard the authoritative `enqueueScorecardWrite`
   // seam applies, reached through the store rather than re-implemented here.

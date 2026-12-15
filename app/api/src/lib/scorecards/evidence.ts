@@ -13,8 +13,11 @@
  * evidence_planned`) and drives exactly two things:
  *
  *   * the candidate status rule (`canAutoReject`, assessment.ts);
- *   * the Ashby gate — an `insufficient` row is HELD for human review and
- *     never enqueued, executed or written to the provider.
+ *   * the Ashby card — an `insufficient` row ("a thin call") is written to
+ *     Ashby marked as thin, its Summary opening with a line built from these
+ *     columns (integrations/ashby/thin-scorecard.ts), while
+ *     ASHBY_THIN_SCORECARDS_ENABLED is on. With it off, the row is held for
+ *     human review and never enqueued, executed or written to the provider.
  *
  * Scoring itself is untouched: every disconnect mode still gets a scorecard and
  * an MP3. This grades what the scorecard may be USED for, never whether it is
@@ -393,20 +396,58 @@ export interface EvidenceReadClient {
  * or a stale PostgREST cache) must never break enqueue or execute. A missing
  * column reads as null, which callers treat as `decision` (pre-0114 behaviour).
  * Any other error throws `assessment_evidence_read_error` — callers fail
- * closed.
+ * closed. A wrapper over {@link readAssessmentEvidence}, so there is one read.
  */
 export async function readAssessmentEvidenceGrade(
   client: EvidenceReadClient,
   assessmentId: string,
 ): Promise<EvidenceGradeValue | null> {
+  return (await readAssessmentEvidence(client, assessmentId)).grade;
+}
+
+/** One row's four persisted evidence columns, narrowed. */
+export interface StoredAssessmentEvidence {
+  readonly grade: EvidenceGradeValue | null;
+  readonly reason: EvidenceReason | null;
+  readonly answered: number | null;
+  readonly planned: number | null;
+}
+
+/** The columns {@link readAssessmentEvidence} selects, in one string. */
+export const ASSESSMENT_EVIDENCE_SELECT = EVIDENCE_COLUMN_NAMES.join(', ');
+
+function storedCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * TOLERANT separate read of one row's four evidence columns, with the same
+ * posture as {@link readAssessmentEvidenceGrade}: a missing column (stale
+ * schema) reads as all null, which callers treat as `decision`; any other
+ * error throws `assessment_evidence_read_error` and callers fail closed.
+ *
+ * Both Ashby scorecard build sites call it once per build, so a thin card's
+ * first Summary line (built from these columns) is identical at enqueue and
+ * at execute.
+ */
+export async function readAssessmentEvidence(
+  client: EvidenceReadClient,
+  assessmentId: string,
+): Promise<StoredAssessmentEvidence> {
   const { data, error } = await client
     .from('assessments')
-    .select('evidence_grade')
+    .select(ASSESSMENT_EVIDENCE_SELECT)
     .eq('id', assessmentId)
     .maybeSingle();
   if (error) {
-    if (isMissingColumnError(error)) return null;
+    if (isMissingColumnError(error)) return { grade: null, reason: null, answered: null, planned: null };
     throw new Error('assessment_evidence_read_error');
   }
-  return parseEvidenceGrade((data as { evidence_grade?: unknown } | null)?.evidence_grade);
+  const row = (data ?? {}) as Record<string, unknown>;
+  return {
+    grade: parseEvidenceGrade(row.evidence_grade),
+    reason: parseEvidenceReason(row.evidence_reason),
+    answered: storedCount(row.evidence_answered),
+    planned: storedCount(row.evidence_planned),
+  };
 }
