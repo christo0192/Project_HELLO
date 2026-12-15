@@ -213,18 +213,18 @@ export function shapeChanges(raw: unknown): { data: Rec; untrusted?: Array<{ sou
     const x = rec(r);
     return {
       ref: `change_${i + 1}`,
-      when: x.created_at ?? null,
-      account: x.actor_email ?? null,
-      role: x.actor_role ?? null,
+      when: x.createdAt ?? null,
+      account: x.actorEmail ?? null,
+      role: x.actorRole ?? null,
       action: x.action ?? null,
       source: x.source ?? null,
-      target_kind: x.target_kind ?? null,
+      target_kind: x.targetKind ?? null,
       outcome: x.outcome ?? null,
     };
   });
   const lines = rows.slice(0, 50).map((r, i) => {
     const x = rec(r);
-    const parts = [x.target_name, x.before_text ? `before: ${String(x.before_text)}` : null, x.after_text ? `after: ${String(x.after_text)}` : null]
+    const parts = [x.targetName, x.before ? `before: ${String(x.before)}` : null, x.after ? `after: ${String(x.after)}` : null]
       .filter((p): p is string => typeof p === 'string' && p.length > 0);
     return parts.length > 0 ? `change_${i + 1}: ${parts.join('; ')}` : null;
   }).filter((l): l is string => l !== null);
