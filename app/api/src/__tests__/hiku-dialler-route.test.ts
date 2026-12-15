@@ -557,6 +557,18 @@ describe('which halts may be cleared', () => {
   });
 });
 
+describe('phone screening off', () => {
+  it('a halt card is refused too when this server reads phone screening as off (mutation survivor 5)', async () => {
+    fake.enabled = false;
+    const b = build({ outcomes: [reply('Halting.', [PAUSE]), reply('OK.')] });
+    const id = await newChat(b);
+    await send(b, id, 'halt');
+    expect(notices(b, id)).toEqual([HIKU_DIALLER_TEXT.phoneOff]);
+    expect(b.mem.pendingActions).toEqual([]);
+    expect(fake.writes()).toEqual([]);
+  });
+});
+
 describe('unresolved attempts', () => {
   it('an unknown halt never blocks another halt (the safe direction)', async () => {
     const b = build({ outcomes: [reply('Card.', [PAUSE]), reply('Not sure.'), reply('Card again.', [PAUSE]), reply('Done.')] });
