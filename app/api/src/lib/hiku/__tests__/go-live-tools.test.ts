@@ -102,10 +102,11 @@ describe('declarations', () => {
       { tool: 'ashby.map_ai_interview', args: { external_job_id: 'job-1', label: 'x' } },
       { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'other', note: 'x' } },
       { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'whatever' } },
-      { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE } },
     ];
     for (const call of bad) expect(registry.check(call, access), JSON.stringify(call)).toMatchObject({ ok: false, code: 'invalid_args' });
     expect(registry.check({ tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'testing' } }, access).ok).toBe(true);
+    // Run-5 A2: the reason never holds up a pause card (optional; the handler and the card use `other`).
+    expect(registry.check({ tool: 'ashby.pause_mapping', args: { mapping_id: ROLE } }, access)).toMatchObject({ ok: true, args: { mapping_id: ROLE } });
     expect(registry.check({ tool: 'ashby.job_stages', args: { external_job_id: 'abc:123_x.y-z' } }, access).ok).toBe(true);
   });
 
