@@ -163,7 +163,10 @@ begin
   end loop;
   for t in select c.oid, n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname in ('screening_v2', 'auth', 'storage', 'public', 'extensions') and c.relkind in ('r', 'v', 'm', 'p', 'f') loop
-    perform _hkr.expect('hiku_reader may not read ' || t.nspname || '.' || t.relname, has_table_privilege('hiku_reader', t.oid, 'SELECT')::text, 'false');
+    -- Real readability: USAGE on the schema AND SELECT on the relation (PUBLIC has SELECT on some extension
+    -- views, e.g. extensions.pg_stat_statements, but hiku_reader has no USAGE on `extensions`).
+    perform _hkr.expect('hiku_reader may not read ' || t.nspname || '.' || t.relname,
+      (has_schema_privilege('hiku_reader', t.nspname, 'USAGE') and has_table_privilege('hiku_reader', t.oid, 'SELECT'))::text, 'false');
   end loop;
   perform _hkr.expect('no secret-looking column in hiku_read',
     (select coalesce(string_agg(table_name || '.' || column_name, ', '), '')

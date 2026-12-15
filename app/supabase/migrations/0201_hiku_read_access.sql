@@ -78,10 +78,13 @@ $$;
 
 -- ALTER FUNCTION ... OWNER TO needs the migration user to be able to SET ROLE hiku_reader. From Postgres 16 the
 -- creator gets ADMIN but not SET, and GRANT takes WITH SET; Postgres 15 has neither the option nor the need.
+-- INHERIT TRUE as well: once hiku_reader owns the function, postgres must still hold the owner's rights, or
+-- the REVOKE / GRANT on the function below only warn and change nothing (PUBLIC kept EXECUTE on the real stack),
+-- and a second run's CREATE OR REPLACE fails. postgres owns everything hiku_reader can read: it gains nothing.
 do $$
 begin
   if current_setting('server_version_num')::int >= 160000 then
-    execute 'grant hiku_reader to postgres with set true, inherit false';
+    execute 'grant hiku_reader to postgres with set true, inherit true';
   else
     execute 'grant hiku_reader to postgres';
   end if;
@@ -699,6 +702,10 @@ $fn$;
 comment on function screening_v2.hiku_read_query(text) is
   'Ask Hiku (0201): runs one query the API compiled from a structured spec, as hiku_reader. What protects: its own check accepts only the compiler''s grammar (no expressions, string or array aggregates, subqueries, casts outside a list, names outside hiku_read), and hiku_reader can read the hiku_read views only. STABLE only adds that Postgres refuses writes. At most 200 rows / 512 KB; 3 s through PostgREST. service_role only.';
 
+-- Who may call it, set BEFORE the ownership change (postgres still owns it here) and again after it.
+revoke all on function screening_v2.hiku_read_query(text) from public, anon, authenticated;
+grant execute on function screening_v2.hiku_read_query(text) to service_role;
+
 -- OWNERSHIP: hiku_reader needs CREATE on screening_v2 for the ALTER only.
 revoke create on schema screening_v2 from hiku_reader;
 grant create on schema screening_v2 to hiku_reader;
@@ -715,5 +722,29 @@ $$;
 
 revoke all on function screening_v2.hiku_read_query(text) from public, anon, authenticated;
 grant execute on function screening_v2.hiku_read_query(text) to service_role;
+
+-- The migration fails unless the function is callable by service_role only: no ACL entry for PUBLIC (a NULL
+-- ACL means PUBLIC may execute), anon and authenticated refused, service_role allowed.
+do $$
+declare
+  v_fn regprocedure := 'screening_v2.hiku_read_query(text)'::regprocedure;
+  v_acl aclitem[];
+  v_owner oid;
+begin
+  select proacl, proowner into v_acl, v_owner from pg_proc where oid = v_fn;
+  if exists (select 1 from aclexplode(coalesce(v_acl, acldefault('f', v_owner))) a where a.grantee = 0) then
+    raise exception 'screening_v2.hiku_read_query: PUBLIC may still execute it';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'anon') and has_function_privilege('anon', v_fn, 'EXECUTE') then
+    raise exception 'screening_v2.hiku_read_query: anon may execute it';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') and has_function_privilege('authenticated', v_fn, 'EXECUTE') then
+    raise exception 'screening_v2.hiku_read_query: authenticated may execute it';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'service_role') and not has_function_privilege('service_role', v_fn, 'EXECUTE') then
+    raise exception 'screening_v2.hiku_read_query: service_role may not execute it';
+  end if;
+end
+$$;
 
 notify pgrst, 'reload schema';
