@@ -535,8 +535,10 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
           if ('turn' in result && result.turn) await result.turn;
           turnTrace.click = { decision: turnSpec.click, http: result.http, status: result.ok ? result.status : result.code };
           turnTrace.ran = true;
-          turnTrace.state = clickTurn.outcome?.state ?? 'no_confirmation_turn';
-          turnTrace.errorCode = clickTurn.outcome?.errorCode ?? null;
+          // Written by startTurn during the await above (TypeScript cannot see that, hence the annotation).
+          const confirmation = clickTurn.outcome as { state: string; errorCode: string | null } | null;
+          turnTrace.state = confirmation?.state ?? 'no_confirmation_turn';
+          turnTrace.errorCode = confirmation?.errorCode ?? null;
         }
         turnTrace.wallMs = Date.now() - started;
         rec.trace.timeline.push({ kind: 'turn_end', turn: i + 1, state: turnTrace.state, errorCode: turnTrace.errorCode, wallMs: turnTrace.wallMs });
@@ -813,7 +815,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   console.log(`\nCalls used ${outcome.run.callsUsed} of ${outcome.run.maxCalls}. Output: ${outcome.dir}`);
   const skipped = outcome.run.notRun.filter((n) => n.reason.startsWith('skipped:'));
   const missed = outcome.run.notRun.filter((n) => !n.reason.startsWith('skipped:'));
-  if (skipped.length > 0) console.log(`Skipped (their switch is off): ${skipped.map((n) => n.id).join(', ')}`);
+  if (skipped.length > 0) console.log(`Skipped (their switches do not fit this run): ${skipped.map((n) => n.id).join(', ')}`);
   if (missed.length > 0) console.log(`Did not run (or stopped early): ${missed.map((n) => n.id).join(', ')}`);
   const gaps = outcome.run.fixtureGaps ?? [];
   if (gaps.length > 0) {

@@ -317,7 +317,7 @@ export function renderSummary(results: CaseResult[], run: RunInfo): string {
   out.push(...(guardRows.length > 0 ? guardRows.map((g) => `- ${g.id}: claims guard ${g.claims}, numbers guard ${g.numbers}${g.other > 0 ? `, other text changes ${g.other}` : ''}`) : ['- (none)']), '');
   const skipped = run.notRun.filter((n) => n.reason.startsWith('skipped:'));
   const missed = run.notRun.filter((n) => !n.reason.startsWith('skipped:'));
-  if (skipped.length > 0) out.push('## Cases skipped (their switch is off in this run)', '', ...skipped.map((n) => `- ${n.id}: ${n.reason}`), '');
+  if (skipped.length > 0) out.push('## Cases skipped (their switches do not fit this run)', '', ...skipped.map((n) => `- ${n.id}: ${n.reason}`), '');
   if (missed.length > 0) out.push('## Cases that did not run', '', ...missed.map((n) => `- ${n.id}: ${n.reason}`), '');
   const failing = results.filter((r) => r.checks.some((c) => c.status === 'fail'));
   out.push('## Verdict of the machine checks', '');
