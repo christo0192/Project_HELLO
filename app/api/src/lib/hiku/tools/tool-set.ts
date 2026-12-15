@@ -17,6 +17,7 @@ import { createCandidateTools, HIKU_CANDIDATE_ROUTES } from './candidate-tools.j
 import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './dialler-tools.js';
 import { createGoLiveTools, HIKU_GO_LIVE_ROUTE_LIST } from './go-live-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from './monitor-tools.js';
+import { createReadAccessTools, HIKU_READ_ACCESS_ROUTE_LIST } from './read-access-tools.js';
 import { createReadTools } from './read-tools.js';
 import type { HikuToolContext, HikuToolDefinition } from './registry.js';
 import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
@@ -34,6 +35,8 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...Object.values(HIKU_REPORT_ROUTES),
   ...HIKU_GO_LIVE_ROUTE_LIST,
   ...HIKU_DIALLER_ROUTE_LIST,
+  // M047 reads (R69): the database query and the Ashby reads (admins only, each on its own switch).
+  ...HIKU_READ_ACCESS_ROUTE_LIST,
 ]);
 
 export interface HikuToolSetDeps {
@@ -75,6 +78,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createGoLiveTools({ routes, turnMemo, clock }),
     // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
     ...createDiallerTools({ routes, clock }),
+    // M047 reads (R69): db.schema, db.query (HIKU_DB_QUERY_ENABLED) and ashby.read (HIKU_ASHBY_READ_ENABLED), off by default.
+    ...createReadAccessTools({ routes, turnMemo }),
     ...(deps.extraTools ?? []),
   ];
 }

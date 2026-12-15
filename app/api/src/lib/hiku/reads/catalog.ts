@@ -8,6 +8,11 @@
 export interface HikuReadView {
   readonly name: string;
   readonly columns: readonly string[];
+  /**
+   * Columns holding text people wrote (a JD, a resume, a transcript, a note, the scorer's reasons): their
+   * values reach the model only inside untrusted blocks (source `database_text`), never as structured data.
+   */
+  readonly freeText: readonly string[];
   readonly comment: string;
 }
 
@@ -17,23 +22,27 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'title', 'agent_name', 'bot_type', 'interview_kind', 'interest_check', 'is_active',
       'owner_id', 'active_scorecard_version_id', 'required_skills', 'questions', 'jd',
       'interviewer_instructions', 'created_at', 'updated_at'],
+    freeText: ['required_skills', 'questions', 'jd', 'interviewer_instructions'],
     comment: 'Agents (roles): Christy phone screening and Lexy AI interview set-ups. questions is the screening template (JSON); jd and interviewer_instructions are text written by staff.',
   },
   {
     name: 'scorecard_versions',
     columns: ['id', 'role_id', 'version', 'created_by', 'created_at'],
+    freeText: [],
     comment: 'Scorecard versions of an agent (role_id = agents.id); agents.active_scorecard_version_id is the one in use.',
   },
   {
     name: 'scorecard_metrics',
     columns: ['id', 'scorecard_version_id', 'library_metric_id', 'metric_key', 'name', 'instruction',
       'rubric', 'weight_percent', 'display_order', 'created_at'],
+    freeText: ['instruction', 'rubric'],
     comment: 'Metrics of one scorecard version with their weight in percent.',
   },
   {
     name: 'metric_library',
     columns: ['id', 'key', 'name', 'description', 'default_instruction', 'rubric', 'archived_at', 'version',
       'created_at', 'updated_at'],
+    freeText: ['description', 'default_instruction', 'rubric'],
     comment: 'The Scorebar metric library scorecards pick their metrics from.',
   },
   {
@@ -41,11 +50,13 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'role_id', 'owner_id', 'name', 'email', 'phone_e164', 'phone_valid', 'experience_years',
       'skills', 'resume_facts', 'status', 'ats_source', 'ats_external_id', 'consent_source', 'consent_at',
       'decision_use_blocked', 'ashby_phone_applied_at', 'created_at', 'created_on_ist', 'updated_at'],
+    freeText: ['skills', 'resume_facts'],
     comment: 'Candidates with contact details. role_id = agents.id. decision_use_blocked: an open appeal; their verdicts and scores read null everywhere. resume_facts is the parsed resume (JSON).',
   },
   {
     name: 'candidate_questions',
     columns: ['engagement_id', 'role_id', 'status', 'questions', 'generated_at', 'created_at'],
+    freeText: ['questions'],
     comment: 'Per-candidate screening questions generated for one phone engagement (engagement_id = phone_engagements.id).',
   },
   {
@@ -54,12 +65,14 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'ashby_job_id', 'ashby_stage_id_at_import', 'session_id', 'assessment_id', 'lifecycle',
       'terminal_state', 'terminal_reason', 'intake_type', 'profile_outcome', 'submitted_at',
       'stage_synced_at', 'created_at', 'imported_on_ist', 'updated_at'],
+    freeText: [],
     comment: 'Ashby applications imported into HIKU (one per application). job_mapping_id = ashby_mappings.id.',
   },
   {
     name: 'application_progress',
     columns: ['application_id', 'status', 'current_stage_id', 'current_stage_entered_at', 'current_job_id',
       'archive_reason_type', 'archived_at', 'ashby_updated_at', 'last_checked_at', 'check_error_code'],
+    freeText: [],
     comment: "The application's CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id).",
   },
   {
@@ -67,6 +80,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'application_id', 'candidate_id', 'role_id', 'state', 'state_reason', 'cycle_number',
       'no_answer_attempts', 'no_answer_limit', 'reconnects_used', 'provider_failures', 'next_eligible_at',
       'last_attempt_at', 'session_id', 'terminal_at', 'created_at', 'updated_at'],
+    freeText: [],
     comment: 'Christy phone screening of one candidate (one row per screening cycle): its state and dial counters.',
   },
   {
@@ -75,12 +89,14 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'abandon_reason', 'prior_engagement_state', 'session_id', 'admitted_at', 'answered_at',
       'classified_at', 'ended_at', 'recording_ready', 'recording_duration_ms', 'created_at',
       'dialled_on_ist'],
+    freeText: [],
     comment: 'Every dial Christy made (engagement_id = phone_engagements.id). dialled_on_ist is the IST day of the dial.',
   },
   {
     name: 'phone_appointments',
     columns: ['id', 'engagement_id', 'starts_at', 'ends_at', 'starts_on_ist', 'status', 'source',
       'confirmed_at', 'cancel_reason', 'created_by', 'created_at'],
+    freeText: [],
     comment: 'Callbacks booked for a phone engagement.',
   },
   {
@@ -88,12 +104,14 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'candidate_id', 'role_id', 'owner_id', 'mode', 'provider', 'status', 'terminal_reason',
       'current_question_index', 'phone_engagement_id', 'interview_round_id', 'started_at', 'started_on_ist',
       'ended_at', 'duration_sec', 'waiting_at', 'created_at', 'updated_at'],
+    freeText: [],
     comment: 'One screening conversation (a phone call or a Lexy interview). Transcripts are in transcript_turns, scores in assessments.',
   },
   {
     name: 'transcript_turns',
     columns: ['id', 'session_id', 'turn_index', 'speaker', 'text', 'phase', 'is_gate', 'interrupted',
       'created_at'],
+    freeText: ['text'],
     comment: 'What was said in a session, turn by turn (session_id = sessions.id). Text spoken by candidates: untrusted.',
   },
   {
@@ -104,11 +122,13 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'metric_results', 'english', 'tone', 'role_fit', 'communication', 'motivation', 'resume_conflicts',
       'evidence_grade', 'evidence_reason', 'evidence_answered', 'evidence_planned', 'created_at',
       'scored_on_ist', 'updated_at'],
+    freeText: ['summary', 'metric_results', 'english', 'tone', 'role_fit', 'communication', 'motivation', 'resume_conflicts'],
     comment: 'Scores and verdicts (recommendation) with their reasons. scored_on_ist is the IST day it was scored. Under a decision-use block every verdict, score and reason is null.',
   },
   {
     name: 'recruiter_notes',
     columns: ['id', 'candidate_id', 'author_id', 'note', 'round_id', 'session_id', 'media_ms', 'created_at'],
+    freeText: ['note'],
     comment: 'Notes staff wrote about a candidate (optionally at a moment of a recording).',
   },
   {
@@ -117,12 +137,14 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'attempts_counted', 'starts_used', 'decision_use_blocked', 'recommendation', 'overall',
       'assessment_id', 'status_written_at', 'pending_reject_until', 'held_minutes', 'created_by',
       'created_at', 'updated_at'],
+    freeText: [],
     comment: 'Lexy AI interview rounds (R1) of a candidate: status, attempts and the verdict (null under a decision-use block).',
   },
   {
     name: 'lexy_attempts',
     columns: ['session_id', 'round_id', 'attempt_number', 'persona_id', 'persona_variant', 'counted',
       'outcome', 'created_at'],
+    freeText: [],
     comment: 'Each attempt of a Lexy round (session_id = sessions.id).',
   },
   {
@@ -130,6 +152,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'candidate_id', 'round_id', 'session_id', 'status', 'reason', 'source', 'start_at',
       'starts_on_ist', 'end_at', 'calendar_state', 'invite_sent_at', 'move_count', 'staff_trial',
       'video_source', 'ashby_application_id', 'ashby_interview_stage_id', 'created_at', 'updated_at'],
+    freeText: [],
     comment: 'Booked Lexy Google Meet interviews: when, status, source. No meeting links.',
   },
   {
@@ -138,12 +161,14 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'screening_mode', 'delivery_mode', 'ai_screening_stage_id', 'ta_screening_stage_id',
       'reference_check_stage_id', 'interview_id', 'feedback_form_id', 'invite_ttl_hours', 'owner_id',
       'activation_at', 'archived_at', 'created_at', 'updated_at'],
+    freeText: [],
     comment: 'Ashby jobs connected to an agent (Live Jobs): status enabled = live, paused, archived.',
   },
   {
     name: 'ashby_operations',
     columns: ['id', 'application_id', 'operation_type', 'state', 'attempts', 'max_attempts', 'scheduled_at',
       'error_code', 'last_error_at', 'source_session_id', 'created_at', 'updated_at'],
+    freeText: [],
     comment: 'Work HIKU does towards Ashby per application (stage moves, feedback, tags) and its state.',
   },
   {
@@ -153,6 +178,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'qualified', 'on_hold', 'disqualified', 'human_review', 'reached_reference_check', 'hr_qualified',
       'hr_disqualified', 'hr_awaiting', 'hr_unknown', 'attempts_total', 'connects_total',
       'total_call_seconds', 'median_ttfc_sec', 'p95_ttfc_sec', 'refreshed_at'],
+    freeText: [],
     comment: "Daily funnel per agent BY COHORT: cohort_day is the UTC day the candidates ENTERED, not the day they were dialled or scored. For \"scored today\" use assessments.scored_on_ist; for dials use phone_attempts.dialled_on_ist.",
   },
   {
@@ -163,8 +189,12 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'reached_reference_check', 'hr_qualified', 'hr_disqualified', 'hr_awaiting', 'hr_unknown',
       'attempts_total', 'connects_total', 'total_call_seconds', 'median_ttfc_sec', 'p95_ttfc_sec',
       'refreshed_at'],
+    freeText: [],
     comment: 'Daily funnel per Ashby job mapping BY COHORT (the UTC day the candidates entered), like funnel_daily_by_agent.',
   },
 ]);
 
 export const HIKU_READ_VIEW_NAMES: readonly string[] = Object.freeze(HIKU_READ_VIEWS.map((v) => v.name));
+
+/** Every free-text column name of any view (a result column with one of these names is free text). */
+export const HIKU_READ_FREE_TEXT_COLUMNS: ReadonlySet<string> = new Set(HIKU_READ_VIEWS.flatMap((v) => v.freeText));

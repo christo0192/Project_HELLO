@@ -36,6 +36,9 @@ export const HIKU_CAPABILITIES = [
   'dialler_resume',
   // M047 S7: the report tools (they store a report row of Hiku's own; nothing in the product changes).
   'reports',
+  // M047 reads (R69): read-only database queries and Ashby reads, admins only.
+  'db_query',
+  'ashby_read',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -50,6 +53,8 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   dialler_control: { name: 'HIKU_DIALLER_CONTROL_ENABLED', default: false },
   dialler_resume: { name: 'HIKU_DIALLER_RESUME_ENABLED', default: false },
   reports: { name: 'HIKU_REPORTS_ENABLED', default: false },
+  db_query: { name: 'HIKU_DB_QUERY_ENABLED', default: false },
+  ashby_read: { name: 'HIKU_ASHBY_READ_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

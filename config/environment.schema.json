@@ -240,6 +240,8 @@
         "HIKU_DIALLER_RESUME_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_REPORTS_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_DIGEST_ENABLED": { "requiredInProduction": false, "secret": false },
+        "HIKU_DB_QUERY_ENABLED": { "requiredInProduction": false, "secret": false },
+        "HIKU_ASHBY_READ_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_MAX_STEPS_PER_TURN": { "requiredInProduction": false, "secret": false },
         "HIKU_MAX_TOOL_CALLS_PER_STEP": { "requiredInProduction": false, "secret": false },
         "HIKU_MAX_TOOL_CALLS_PER_TURN": { "requiredInProduction": false, "secret": false },

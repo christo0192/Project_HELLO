@@ -60,6 +60,9 @@ export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
   'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits',
 ];
 
+/** Capabilities only `read` tools may use (and every read tool uses one of them). */
+export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read'];
+
 /** The label stored and shown for a refused call (never model text). */
 export const REFUSED_LABEL = 'Refused';
 export const LABEL_MAX_CHARS = 80;
@@ -228,7 +231,8 @@ export type HikuToolDefinition = HikuReadOrDraftTool<any> | HikuLiveTool<any>;
 
 export interface HikuToolAccess {
   role: HikuStaffRole;
-  capabilities: Readonly<Record<HikuCapability, boolean>>;
+  /** A capability missing here is off (fail closed). */
+  capabilities: Readonly<Partial<Record<HikuCapability, boolean>>>;
 }
 
 export type HikuToolCheck =
@@ -321,8 +325,9 @@ export class HikuToolRegistry {
       if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
       // M047 S7: a read tool is on `reads`, or on `reports` (the report tools store a row of Hiku's own).
-      if (def.class === 'read' && def.capability !== 'reads' && def.capability !== 'reports') throw new Error(`hiku_tool_read_capability:${def.name}`);
-      if (def.class !== 'read' && (def.capability === 'reads' || def.capability === 'reports')) throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
+      // M047 reads (R69): or on `db_query` / `ashby_read`, which only read-class tools may use.
+      if (def.class === 'read' && !HIKU_READ_CAPABILITIES.includes(def.capability)) throw new Error(`hiku_tool_read_capability:${def.name}`);
+      if (def.class !== 'read' && HIKU_READ_CAPABILITIES.includes(def.capability)) throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
       // Defence in depth (F10): a tool on a live switch is a live tool, so it can only ever be carded.
       if (HIKU_LIVE_CAPABILITIES.includes(def.capability) && def.class !== 'live') {
         throw new Error(`hiku_tool_live_capability_not_live:${def.name}`);

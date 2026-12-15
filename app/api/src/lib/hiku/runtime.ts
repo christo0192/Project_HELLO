@@ -48,6 +48,7 @@ import { HikuSweepCadence, sweepHiku } from './sweeper.js';
 import { createSupabaseHikuReportStore, type HikuReportStore } from './report-store.js';
 import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
+import { createHikuReadsDeps, type HikuReadsDeps } from './reads/deps.js';
 import type { HikuRenderedToolResult } from './render.js';
 
 // The env-contract checker (scripts/check-env-contract.mjs) scans for `process.env.<VAR>` literals;
@@ -62,6 +63,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
   process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
+  process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED,
   process.env.HIKU_MAX_STEPS_PER_TURN, process.env.HIKU_MAX_TOOL_CALLS_PER_STEP, process.env.HIKU_MAX_TOOL_CALLS_PER_TURN,
   process.env.HIKU_MAX_LIVE_PROPOSALS_PER_TURN, process.env.HIKU_MAX_LOOPBACK_PER_TURN, process.env.HIKU_TURN_WALL_CLOCK_MS,
   process.env.HIKU_USER_DAILY_STEPS, process.env.HIKU_USER_DAILY_USD, process.env.HIKU_GLOBAL_DAILY_STEPS,
@@ -121,6 +123,8 @@ export interface HikuRuntimeHandle {
    * request's session). Never throws; every failure is an outcome.
    */
   prepareDigest(input: { conversationId: string; userId: string; session: HikuTurnSession }): Promise<HikuDigestOutcome>;
+  /** M047 reads (R69): the database and Ashby readers behind /api/hiku/reads and the daily budget count. */
+  readonly reads: HikuReadsDeps;
   readonly machineId: string;
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
@@ -165,6 +169,8 @@ export interface CreateHikuRuntimeOptions {
   makeSetupStore?: (config: HikuConfig) => HikuSetupStore;
   /** S7 test seam: the report store (production builds the Supabase one on first use). */
   makeReportStore?: (config: HikuConfig) => HikuReportStore;
+  /** M047 reads test seam: the database / Ashby readers (production builds them from the client and env). */
+  makeReads?: () => HikuReadsDeps;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -389,6 +395,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     uploads,
     reports,
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
+    reads: options.makeReads ? options.makeReads() : createHikuReadsDeps(options.supabase),
     machineId,
     scheduler,
     clock,

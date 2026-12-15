@@ -56,6 +56,7 @@ import { createHikuRouter } from './routes/hiku.js';
 import { createHikuActionsRouter } from './routes/hiku-actions.js';
 import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
 import { createHikuReportsRouter } from './routes/hiku-reports.js';
+import { createHikuReadsRouter } from './routes/hiku-reads.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -669,6 +670,11 @@ export function createApp(opts: CreateAppOptions = {}) {
     });
     app.post('/api/hiku/conversations/:id/digest', hikuDigestLimiter);
     app.put('/api/hiku/conversations/:id/digest-opt-in', hikuDigestLimiter);
+    // M047 reads (R69): the database query and the Ashby reads take their own per-user bucket of 20 per
+    // window, AFTER the default one like the message bucket (each tool also has its own daily budget).
+    app.use('/api/hiku/reads', createRateLimitMiddleware({
+      config: { limit: 20, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-reads:', useUserKey: true,
+    }));
   }
 
   // Public: health endpoint (no auth). Bounded — `{ ok: true }` only, so
@@ -769,6 +775,8 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuAttachmentsRouter(hiku));
     // S7: reports (card, CSV, print view) and the digest; the same visibility gate inside.
     app.use('/api/hiku', createHikuReportsRouter(hiku));
+    // M047 reads (R69): db.query and ashby.read; admins only, each on its own switch, the same gate inside.
+    app.use('/api/hiku', createHikuReadsRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─
