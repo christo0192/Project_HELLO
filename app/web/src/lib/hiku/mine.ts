@@ -113,6 +113,8 @@ export const MINE_KEYS = {
 /** Every sentence slice M shows (all NEW: no design text existed). */
 export const MINE_COPY = Object.freeze({
   attentionHeading: 'Needs you today',
+  refresh: 'Refresh',
+  refreshLabel: 'Refresh what needs you today',
   attentionQuiet: 'Nothing needs you right now.',
   attentionLoading: 'Checking what needs you…',
   attentionFailed: 'Could not check what needs you. Try again in a minute.',
@@ -194,13 +196,14 @@ export const MINE_COPY = Object.freeze({
   agentProposalHeading: 'A draft of your agent',
   agentProposalOpen: 'Open in the form',
 
-  mentionLabel: 'Choose one of your agents',
+  mentionLabel: 'Choose one of your agents. Enter picks, Escape closes.',
   mentionEmpty: 'No agent matches.',
   answeringAs: 'Answering as',
   removeAgent: 'Remove',
   removeAgentLabel: (name: string) => `Stop using ${name} in this chat`,
   pickAgent: (name: string) => `Use ${name}`,
   agentSetFailed: 'Could not switch the agent. Try again.',
+  agentNotApplied: 'The chat opened without your agent. Pick it again with @ before you send.',
   homeAgents: 'Your agents',
 });
 

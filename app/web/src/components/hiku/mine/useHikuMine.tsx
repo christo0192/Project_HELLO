@@ -30,7 +30,8 @@ export interface HikuMine {
   mention: ComposerMention | undefined;
   home: ReactNode;
   context: HikuMineContextValue;
-  applyTo: (conversationId: string) => Promise<void>;
+  /** True when the picked agent is on the new chat (or none was picked); false shows the failure (review N6). */
+  applyTo: (conversationId: string) => Promise<boolean>;
 }
 
 export function useHikuMine(input: { conversationId: string | null; text: string; onText: (v: string) => void }): HikuMine {
@@ -88,13 +89,16 @@ export function useHikuMine(input: { conversationId: string | null; text: string
     }
   };
 
-  const applyTo = async (newId: string) => {
-    if (!pending || !agentsOn) return;
+  const applyTo = async (newId: string): Promise<boolean> => {
+    if (!pending || !agentsOn) return true;
     try {
       const { agent } = await mineApi.setChatAgent(newId, pending.id);
       client.setQueryData(MINE_KEYS.chatAgent(newId), { agent });
+      return true;
     } catch {
-      // The chat still opens; its chip simply shows no agent.
+      // Review N6: said, not swallowed. The chat still opens; the chip shows the failure.
+      setError(MINE_COPY.agentNotApplied);
+      return false;
     } finally {
       setPending(null);
     }

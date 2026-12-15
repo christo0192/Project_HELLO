@@ -294,8 +294,13 @@ export function AskHikuPage() {
     try {
       const { conversation } = await api.hikuCreateConversation(kind ? { kind } : {});
       created = conversation.id;
-      // M047 slice M mount point: the agent picked on the home page answers in the new chat.
-      await mine.applyTo(conversation.id);
+      // M047 slice M mount point: the agent picked on the home page answers in the new chat. If it could not
+      // be set, nothing is sent: the chat opens with the text kept and the failure shown (review N6).
+      if (!(await mine.applyTo(conversation.id))) {
+        void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+        navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
+        return;
+      }
       const key = queryKeys.hikuConversation(prefix, conversation.id);
       const seed = emptyDetail(conversation);
       const clientMessageId = newClientMessageId();

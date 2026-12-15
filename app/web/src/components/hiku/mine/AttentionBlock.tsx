@@ -1,15 +1,16 @@
 /**
  * "Needs you today" on the Ask Hiku home page (R71 item 3, design M1). It loads after the page (its own
- * query; the page never waits for it), uses no model call, and refreshes at most once a minute (the server
- * builds it at most once a minute per user too). An item the server could not check says so; nothing due is
+ * query; the page never waits for it) and uses no model call. No polling (review S3): it loads when the home
+ * page opens, again when the window regains focus after five minutes, and on the Refresh button (the server
+ * builds it at most once a minute per user whatever is asked). An item the server could not check says so; nothing due is
  * one plain line. Names are text only. Keyboard: every row with a page is one link.
  */
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Skeleton } from '../../design';
+import { Button, Skeleton } from '../../design';
 import { MINE_COPY, MINE_KEYS, mineApi, type AttentionItem } from '../../../lib/hiku/mine';
 
-const ATTENTION_REFRESH_MS = 60_000;
+const ATTENTION_STALE_MS = 5 * 60_000;
 
 function Row({ item }: { item: AttentionItem }) {
   const label = MINE_COPY.attentionLabel[item.code];
@@ -59,9 +60,8 @@ export function AttentionBlock() {
   const query = useQuery({
     queryKey: MINE_KEYS.attention,
     queryFn: () => mineApi.attention(),
-    staleTime: ATTENTION_REFRESH_MS,
-    refetchInterval: ATTENTION_REFRESH_MS,
-    refetchOnWindowFocus: false,
+    staleTime: ATTENTION_STALE_MS,
+    refetchOnWindowFocus: true,
     retry: false,
   });
   const attention = query.data?.attention ?? null;
@@ -69,9 +69,14 @@ export function AttentionBlock() {
   const shown = attention ? attention.items.filter((i) => i.state === 'unavailable' || (i.count ?? 0) > 0) : [];
   return (
     <section aria-labelledby="hiku-attention-heading" data-hiku-attention="" className="w-full rounded-card border border-line-strong bg-surface px-3 py-3 text-left sm:px-4">
-      <h2 id="hiku-attention-heading" className="px-2 text-sm font-semibold text-ink">
-        {MINE_COPY.attentionHeading}
-      </h2>
+      <div className="flex items-center justify-between gap-2 px-2">
+        <h2 id="hiku-attention-heading" className="text-sm font-semibold text-ink">
+          {MINE_COPY.attentionHeading}
+        </h2>
+        <Button size="sm" variant="ghost" className="min-h-11 sm:min-h-0" loading={query.isFetching && !query.isLoading} onClick={() => void query.refetch()} aria-label={MINE_COPY.refreshLabel}>
+          {MINE_COPY.refresh}
+        </Button>
+      </div>
       <div aria-live="polite" aria-busy={query.isLoading || undefined} className="mt-1">
         {query.isLoading ? (
           <div className="space-y-2 px-2 py-1" aria-label={MINE_COPY.attentionLoading} role="status">
