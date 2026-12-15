@@ -328,6 +328,16 @@ describe('review M1 / S4 at the route: an outcome nobody can tell', () => {
     expect(before.state.world.enableCalls).toBe(0);
   });
 
+  it('R65: a decline whose follow-up reads fail still answers 200 declined', async () => {
+    const b = build({ outcomes: [reply('Card.', [ENABLE])] });
+    const { card } = await withCard(b);
+    vi.spyOn(b.mem, 'getPendingAction').mockRejectedValue(new Error('store down'));
+    const res = await as(request(b.app).post(`/api/hiku/actions/${card.id}/decline`), T.admin).send({});
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ action_id: card.id, status: 'declined' });
+    expect(b.mem.pendingActions[0].state).toBe('declined');
+  });
+
   it('the implicit decline of a new message is audited (its failure never blocks the message: lib test F5)', async () => {
     const b = build({ outcomes: [reply('Card.', [ENABLE]), reply('Set aside.')] });
     const { id } = await withCard(b);

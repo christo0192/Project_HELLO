@@ -639,15 +639,10 @@ async function executeConfirmed(
     if (result.status !== 'ok') {
       // A definite failure: refused before sending, or a 4xx (not 408 / 429) from the route.
       const code = result.status === 'rate_limited' ? 'rate_limited' : /^[a-z][a-z0-9_]{0,63}$/.test(result.code) ? result.code : 'failed';
-      // R45: `failed` is said only once it is recorded; a throw while recording it answers unknown, and
-      // the action (left `confirmed`) is settled by read-back.
-      try {
-        await deps.store.finishToolCall({ id: toolCall.id, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
-        await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
-      } catch (err) {
-        logAfterRun(deps, err);
-        return await answerUnknown(deps, action, user, session);
-      }
+      // R45: `failed` is said only once it is recorded; a throw while recording it reaches the catch
+      // below, which answers unknown, and the action (left `confirmed`) is settled by read-back.
+      await deps.store.finishToolCall({ id: toolCall.id, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
+      await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
       const started = await startAfterRun(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, failedNotice);
       return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
     }
@@ -664,16 +659,10 @@ async function executeConfirmed(
     } catch {
       code = 'shaper_error';
     }
-    // The read-back. R45: a throw here means nobody can tell yet; nothing is recorded, reconcile settles it.
-    let verification: HikuVerification | null;
-    let stored: Record<string, unknown> | null;
-    try {
-      verification = def.verify ? await runVerify(def.verify, { args: action.args, raw: result.raw, ctx, mode: 'after_execute' }, timeoutMs) : null;
-      stored = verification ? storedVerification(verification) : null;
-    } catch (err) {
-      logAfterRun(deps, err);
-      return await answerUnknown(deps, action, user, session);
-    }
+    // The read-back. R45: a throw here reaches the catch below (nobody can tell yet): nothing is
+    // recorded, the answer is unknown, and reconcile settles it.
+    const verification: HikuVerification | null = def.verify ? await runVerify(def.verify, { args: action.args, raw: result.raw, ctx, mode: 'after_execute' }, timeoutMs) : null;
+    const stored: Record<string, unknown> | null = verification ? storedVerification(verification) : null;
     // (e) the tool call first, then the action: a crash between leaves `confirmed` with no result,
     // which reconcile settles by reading back. A throw recording either is logged, never answered as an
     // error (R45): the answer is `executed` when the action is recorded or the read-back verified it,

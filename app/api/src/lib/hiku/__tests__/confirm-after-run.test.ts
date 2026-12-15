@@ -186,6 +186,38 @@ describe('the same class of fault elsewhere', () => {
     expect(t.toolState.world.enableCalls).toBe(1);
   });
 
+  it('reconcile: a not-applied read-back whose recording throws stays open (unresolved), never reported failed on our word', async () => {
+    const { t, action, user } = await withCard();
+    t.toolState.world.handlerMode = 'transport_error';
+    await confirmAction(t.actionDeps({ startTurn: () => Promise.resolve() }), { actionId: action.id, user, previewHash: action.previewHash });
+    t.store.failOn.add('pending_finish');
+    const settled = await reconcileConfirmedActions(t.actionDeps(), { conversationId: action.conversationId, user, turnId: RECONCILE_TURN });
+    expect(settled).toMatchObject([{ actionId: action.id, status: 'unresolved' }]);
+    expect(row(t, action.id)).toMatchObject({ state: 'confirmed', result: null });
+  });
+
+  it('reconcile: an action whose settling throws is skipped with a backoff; the next one is still settled', async () => {
+    const { t, action, user } = await withCard();
+    t.toolState.world.handlerMode = 'apply_then_throw';
+    await confirmAction(t.actionDeps({ startTurn: () => Promise.resolve() }), { actionId: action.id, user, previewHash: action.previewHash });
+    const spy = vi.spyOn(t.store, 'getPendingAction').mockRejectedValueOnce(new HikuStoreError('hiku_store_pending_read'));
+    const log = logSpy();
+    await expect(reconcileConfirmedActions(t.actionDeps({ log: log.log as never }), { conversationId: action.conversationId, user, turnId: RECONCILE_TURN })).resolves.toEqual([]);
+    expect(log.lines).toContainEqual(['after_run_error', { code: 'hiku_store_pending_read' }]);
+    spy.mockRestore();
+    // Backed off: an immediate second pass leaves it alone; nothing was run again.
+    expect(await reconcileConfirmedActions(t.actionDeps(), { conversationId: action.conversationId, user, turnId: RECONCILE_TURN })).toEqual([]);
+    expect(t.toolState.world.enableCalls).toBe(1);
+  });
+
+  it('decline: a failed read after the committed decline still answers 200 declined', async () => {
+    const { t, action, user } = await withCard();
+    vi.spyOn(t.store, 'getPendingAction').mockRejectedValue(new HikuStoreError('hiku_store_pending_read'));
+    const result = await declineAction(t.actionDeps(), { actionId: action.id, user });
+    expect(result).toMatchObject({ ok: true, http: 200, status: 'declined', actionId: action.id });
+    expect(row(t, action.id).state).toBe('declined');
+  });
+
   it('a draft write that succeeded is reported as saved even when recording the call throws; an unknown write stays unknown', async () => {
     const draft = (status: 'ok' | 'unknown'): HikuToolDefinition => ({
       name: 'test.save_draft', class: 'draft', roles: ['admin'], capability: 'writes', description: 'Saves a test draft.',
