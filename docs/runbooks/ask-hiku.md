@@ -615,4 +615,3 @@ Do this once with a test candidate on a paused test job, before using it on anyo
 
 Unset `HIKU_ASHBY_WRITE_ENABLED` (or set false) and restart: both tools disappear and the routes answer 404.
 Cards already shown fail at Confirm. The change log stays (Mission Control keeps showing it).
-
