@@ -115,7 +115,9 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     try {
       const used = await usedToday(req.authUser!.id);
       if (used === null) return void res.json({ ok: false, code: 'budget_unreadable' });
-      if (used >= HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return void res.json({ ok: false, code: 'daily_write_limit' });
+      // At Confirm the card's own started row already exists (confirm.ts writes it before the re-check).
+      const own = (await confirmedNow(req.authUser!.id, 'ashby.add_note')) ? 1 : 0;
+      if (used - own >= HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return void res.json({ ok: false, code: 'daily_write_limit' });
       const w = writer(res);
       if (!w) return;
       const ref = hikuWriteRef(body.data.conversation_id, body.data.candidate_id, body.data.text);
@@ -164,7 +166,9 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     try {
       const used = await usedToday(req.authUser!.id);
       if (used === null) return void res.json({ ok: false, code: 'budget_unreadable' });
-      if (used >= HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return void res.json({ ok: false, code: 'daily_write_limit' });
+      // At Confirm the card's own started row already exists (confirm.ts writes it before the re-check).
+      const own = (await confirmedNow(req.authUser!.id, 'ashby.move_stage')) ? 1 : 0;
+      if (used - own >= HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return void res.json({ ok: false, code: 'daily_write_limit' });
       const w = writer(res);
       if (!w) return;
       res.json(await w.previewMove(body.data));
