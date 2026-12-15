@@ -795,6 +795,70 @@ export class AshbyClient {
   }
 
   /**
+   * Ask Hiku reads (M047, R69): candidates by NAME and / or EMAIL (permission `candidatesRead`). The body
+   * is exactly `{ name?, email?, limit }` (the endpoint's three properties). A name is 1..100 characters
+   * with no control or format character; the email goes through the same check as {@link candidateSearch}.
+   * `limit` is 1..100. Neither value reaches a URL, a log record or an error.
+   */
+  async candidateSearchByNameOrEmail<T = OpaqueRecord[]>(
+    params: { name?: string; email?: string; limit: number },
+    options: AshbyCallOptions = {},
+  ): Promise<AshbyResult<T>> {
+    const body: OpaqueRecord = {};
+    if (params.name !== undefined) {
+      const name = params.name;
+      if (typeof name !== 'string' || name.length < 1 || name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(name)) {
+        throw new AshbyError('invalid_request', { code: 'invalid_name', operation: 'candidate.search' });
+      }
+      body.name = name;
+    }
+    if (params.email !== undefined) body.email = validateSearchEmail(params.email);
+    if (body.name === undefined && body.email === undefined) {
+      throw new AshbyError('invalid_request', { code: 'missing_search_term', operation: 'candidate.search' });
+    }
+    const limit = boundedInt(params.limit, 0, 1, ASHBY_CANDIDATE_SEARCH_LIMIT);
+    if (limit === 0) throw new AshbyError('invalid_request', { code: 'invalid_limit', operation: 'candidate.search' });
+    body.limit = limit;
+    return this.request<T>('candidate.search', body, callTiming(options));
+  }
+
+  /**
+   * Ask Hiku reads: one page of a candidate's notes (permission `candidatesRead`). Body exactly
+   * `{ candidateId, limit, cursor? }`; Ashby caps an explicit limit at 100.
+   */
+  async candidateListNotes<T = OpaqueRecord[]>(
+    params: { candidateId: string; limit: number; cursor?: string },
+    options: AshbyCallOptions = {},
+  ): Promise<AshbyResult<T>> {
+    const body: OpaqueRecord = { candidateId: validateId('candidate.listNotes', 'candidateId', params.candidateId) };
+    const limit = boundedInt(params.limit, 0, 1, 100);
+    if (limit === 0) throw new AshbyError('invalid_request', { code: 'invalid_limit', operation: 'candidate.listNotes' });
+    body.limit = limit;
+    if (params.cursor !== undefined) body.cursor = validateId('candidate.listNotes', 'cursor', params.cursor);
+    return this.request<T>('candidate.listNotes', body, callTiming(options));
+  }
+
+  /** Ask Hiku reads: one job (permission `jobsRead`). Body exactly `{ id }`. */
+  async jobInfo<T = OpaqueRecord>(jobId: string, options: AshbyCallOptions = {}): Promise<AshbyResult<T>> {
+    const id = validateId('job.info', 'id', jobId);
+    return this.request<T>('job.info', { id }, callTiming(options));
+  }
+
+  /**
+   * Ask Hiku reads: one application's interview schedules (permission `interviewsRead`). Body exactly
+   * `{ applicationId, limit }`; the endpoint's maximum is 100.
+   */
+  async interviewScheduleList<T = OpaqueRecord[]>(
+    params: { applicationId: string; limit: number },
+    options: AshbyCallOptions = {},
+  ): Promise<AshbyResult<T>> {
+    const applicationId = validateId('interviewSchedule.list', 'applicationId', params.applicationId);
+    const limit = boundedInt(params.limit, 0, 1, 100);
+    if (limit === 0) throw new AshbyError('invalid_request', { code: 'invalid_limit', operation: 'interviewSchedule.list' });
+    return this.request<T>('interviewSchedule.list', { applicationId, limit }, callTiming(options));
+  }
+
+  /**
    * Return file metadata/URL only. This client NEVER fetches the presigned URL;
    * SSRF-controlled downloads are a separate, later concern.
    *

@@ -82,7 +82,10 @@ export type AshbyOperation =
   | 'candidate.removeTag'
   | 'interviewStage.list'
   | 'interviewStage.info'
-  | 'candidate.search';
+  | 'candidate.search'
+  | 'candidate.listNotes'
+  | 'job.info'
+  | 'interviewSchedule.list';
 
 export interface AshbyOperationSpec {
   /** Fixed request path appended to the allowlisted base origin. */
@@ -136,6 +139,11 @@ export const ASHBY_OPERATIONS: Readonly<Record<AshbyOperation, AshbyOperationSpe
   // the M035 public booking matcher when a typed email matches no local
   // candidate, and probed once by the Mission Control access check.
   'candidate.search':                  { path: '/candidate.search',                  mutation: false },
+  // Ask Hiku reads (M047, owner ruling R69: read calls only). A candidate's notes (permission
+  // `candidatesRead`), one job (`jobsRead`) and an application's interview schedules (`interviewsRead`).
+  'candidate.listNotes':               { path: '/candidate.listNotes',               mutation: false },
+  'job.info':                          { path: '/job.info',                          mutation: false },
+  'interviewSchedule.list':            { path: '/interviewSchedule.list',            mutation: false },
 } as const;
 
 /**
