@@ -776,7 +776,21 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
       // builder above passes it; a guard, because the card cannot be retracted.
       if (thin && !hasThinCallLine(built.scorecard.summary)) return { status: THIN_MARK_MISSING };
       // The backfill's dry run: every check above passed; nothing is written.
-      if (dryRun) return { status: 'would_enqueue' };
+      // It also makes the RPC's one remaining refusal (0073): the session must
+      // be a phone engagement of this link, or the real run answers
+      // `session_mismatch`. A dry run never says `would_enqueue` for a row the
+      // real run refuses.
+      if (dryRun) {
+        const { data: engagement, error: engagementError } = await client
+          .from('phone_engagements')
+          .select('id')
+          .eq('application_link_id', applicationLinkId)
+          .eq('session_id', sessionId)
+          .limit(1)
+          .maybeSingle();
+        if (engagementError) throw new Error('ashby_scorecard_enqueue_error');
+        return { status: engagement ? 'would_enqueue' : 'session_mismatch' };
+      }
       // Every cycle, including the initial one, must bind the exact assessment
       // session before the operation can be claimed. The link-derived initial
       // key preserves the existing one-scorecard-per-link idempotency guard.

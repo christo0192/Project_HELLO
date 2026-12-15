@@ -35,9 +35,12 @@
 --
 -- POSTURE. stable, security definer, search_path pinned; executable by service_role only (revoked from
 -- PUBLIC, anon and authenticated: screening_v2 is the PostgREST schema, and the rows carry link and
--- session ids). Creates one function; no table, row, trigger or index is created or changed and no lock
--- is taken beyond the catalogue's. Re-runnable. Rollback: none needed; the function is unused without
--- the route. Deploy: any time (it touches no phone table).
+-- session ids). Creates one function; no table, row, trigger or index is created or changed. It also
+-- refreshes one column comment (assessments.evidence_grade: 0114's "never written to Ashby" stopped
+-- being true with request 2A). A comment is catalogue metadata, not data; it takes a brief SHARE UPDATE
+-- EXCLUSIVE lock on assessments, which ordinary reads and writes never wait on. Re-runnable. Rollback:
+-- none needed; the function is unused without the route. Deploy: any time (no phone row or definition
+-- changes).
 
 create or replace function screening_v2.ashby_thin_scorecard_backfill_rows(
   p_include_paused boolean,
@@ -129,3 +132,12 @@ comment on function screening_v2.ashby_thin_scorecard_backfill_rows(boolean, int
   'backfill route. Excludes terminal, erased, public-booking, appeal-blocked and restricted links '
   'and archived, non-screening or unverified-form mappings; paused mappings only when asked. '
   'Paused first, then oldest first. Writes nothing. Service-role only.';
+
+comment on column screening_v2.assessments.evidence_grade is
+  '0114 (C3): INTERVIEW-coverage grade of this revision. `decision`: may '
+  'drive the candidate status and reach Ashby. `insufficient` (a thin call): '
+  'never auto-rejects or advances; since 0204 / request 2A its Ashby scorecard '
+  'is written when it carries a verdict and ASHBY_THIN_SCORECARDS_ENABLED is '
+  'on, its Summary opening with a "Thin call" line. NULL: not graded '
+  '(browser / pre-0114) and read as `decision`. Graded by '
+  'app/api/src/lib/scorecards/evidence.ts gradeEvidence.';

@@ -415,7 +415,7 @@ export function CandidateDetailPage() {
   // C3: the NEWEST phone assessment (the API orders by created_at desc; an R1
   // role-play result says nothing about the phone screen) was graded
   // `insufficient` (a thin call): it never rejects or advances the candidate,
-  // and any Ashby card for it is marked as a thin call (request 2A), so the
+  // and an Ashby card written for it since request 2A opens with a thin line, so the
   // phone card recommends a re-screen. Never while an appeal blocks decision use.
   const latestAssessment = latestScreeningAssessment(assessments, sessions);
   const rescreenRecommended = !decisionBlocked && isEvidenceInsufficient(latestAssessment);
@@ -1481,7 +1481,7 @@ function PhoneCycleCard({
               <SurfaceCard level="sunken" className="mt-4 p-3">
                 <p className="text-label font-medium text-warning-text">Rescreen recommended</p>
                 <p className="mt-1 text-sm text-ink-secondary">
-                  {rescreenRecommendation} It did not reject or advance the candidate. Any Ashby scorecard for this call is marked as a thin call.
+                  {rescreenRecommendation} It did not reject or advance the candidate. Ashby scorecards written for thin calls since December 2026 open with a &ldquo;Thin call&rdquo; line.
                 </p>
                 <CandidateButton
                   variant="secondary"

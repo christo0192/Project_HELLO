@@ -343,6 +343,18 @@ begin
 end;
 $$;
 
+-- ═══ T6 the evidence_grade column comment is current ═════════════════════
+do $$
+declare
+  v_comment text := col_description('screening_v2.assessments'::regclass,
+    (select attnum from pg_attribute
+      where attrelid = 'screening_v2.assessments'::regclass and attname = 'evidence_grade')::integer);
+begin
+  perform _tsb_tests.ok('T6 the evidence_grade comment names the thin line and drops "never written to Ashby"',
+    v_comment like '%"Thin call" line%' and v_comment not like '%never written to Ashby%', coalesce(v_comment, 'null'));
+end;
+$$;
+
 do $$
 begin
   raise notice 'thin scorecard backfill: % assertions passed', (select count(*) from _tsb_tests.passed);

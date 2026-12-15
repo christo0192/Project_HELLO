@@ -1034,7 +1034,7 @@ describe('CandidateDetailPage', () => {
     const button = await screen.findByRole('button', { name: 'Rescreen recommended' });
     expect(screen.getByText(/cut off on our side/)).toBeInTheDocument();
     // Request 2A (M3): a thin call's card can reach Ashby, marked as thin; the old words are gone.
-    const hint = screen.getByText(/Any Ashby scorecard for this call is marked as a thin call\./);
+    const hint = screen.getByText(/Ashby scorecards written for thin calls since December 2026 open with a “Thin call” line\./);
     expect(hint).toHaveTextContent('It did not reject or advance the candidate.');
     expect(screen.queryByText(/not sent to Ashby/)).toBeNull();
     // The ordinary governed form is still there.

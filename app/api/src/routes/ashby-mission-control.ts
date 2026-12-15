@@ -1405,7 +1405,8 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
   // `scope: 'all'` also takes paused (never archived) screening mappings;
   // `limit` takes the first rows in 0204's order (paused first, oldest first),
   // which is how the runbook's canary of one is written. A dry run runs every
-  // check and enqueues nothing (`would_enqueue`). Repeat-safe: a link with
+  // check and enqueues nothing (`would_enqueue`, or the refusal the real run
+  // would make, such as `session_mismatch`). Repeat-safe: a link with
   // any card is never listed again. Answers and audit rows carry counts only.
   // No stage move, ever. The switch off answers 409 and lists nothing.
   router.post('/scorecards/thin-backfill', requireRole('admin'), async (req: Request, res: Response) => {

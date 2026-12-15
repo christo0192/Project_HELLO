@@ -779,7 +779,7 @@ export interface Assessment {
    * C3 (0114): interview-coverage grade of this revision. `insufficient` means
    * too little of the planned screening happened to decide on (a thin call):
    * the card is shown, it never rejects or advances the candidate, and its
-   * Ashby card (request 2A) is marked as a thin call. Absent/null on browser
+   * Ashby card, when written since request 2A, opens with a thin line. Absent/null on browser
    * rows and pre-0114 payloads (= decision).
    */
   evidence_grade?: AssessmentEvidenceGrade | null;

@@ -1346,39 +1346,25 @@ first, and `limit` takes the first ones. Each row runs, one at a time, through t
 live path's scorecard seam under the admin's id. The answer is counts only:
 `listed` and `processed` (rows, by mapping status, by verdict, `inAiStage`,
 `answeredNone`) and `results` (rows by status). A dry run answers `would_enqueue`
-per row and writes nothing. Errors: `409 thin_scorecards_off` (switch off, nothing
-listed), `409 too_many` (more than 200 rows), `500 mission_control_read_error`
-(the list could not be read, also before 0204 is applied).
+per row, or the refusal the real run would make for it (such as `session_mismatch`:
+the session is not a phone engagement of the link), and writes nothing. Errors:
+`409 thin_scorecards_off` (switch off, nothing listed), `409 too_many` (more than
+200 rows), `500 mission_control_read_error` (the list could not be read, also before
+0204 is applied).
 
 Order (do not skip a step; the cards cannot be retracted):
 
 1. Deploy: the PR merges, 0204 applies 15-60 min after main's Quality run, then the
    API deploys. Until 0204 is applied the route answers `500`.
-2. Right before the dry run, count the same population without the function
-   (read-only, counts only) and note the rows by mapping status and verdict. Thin
-   calls keep arriving (2-5 a day) until the live path is deployed, and after it
-   new ones get a card on their own, so the number is not fixed.
+2. Right before the dry run, count the population with the route's own list, the 0204
+   function, so the count has exactly the route's filters (read-only, counts only; in
+   the SQL editor, whose role owns the function). Note the rows by mapping status and
+   verdict. Thin calls keep arriving (2-5 a day) until the live path is deployed, and
+   after it new ones get a card on their own, so the number is not fixed.
 
    ```sql
-   with sess as (
-     select l.id as link_id, l.session_id from screening_v2.ashby_application_links l
-      where l.provider = 'ashby' and l.session_id is not null
-     union
-     select e.application_link_id, e.session_id from screening_v2.phone_engagements e
-      where e.application_link_id is not null and e.session_id is not null
-   ), newest as (
-     select distinct on (s.link_id) s.link_id, a.evidence_grade, a.recommendation
-       from sess s join screening_v2.assessments a on a.session_id = s.session_id
-      order by s.link_id, a.created_at desc, a.id desc
-   )
-   select m.status as mapping_status, n.recommendation, count(*)
-     from newest n
-     join screening_v2.ashby_application_links l on l.id = n.link_id
-     join screening_v2.ashby_job_mappings m on m.id = l.job_mapping_id
-    where n.evidence_grade = 'insufficient' and n.recommendation is not null
-      and l.terminal_state is null and m.archived_at is null
-      and not exists (select 1 from screening_v2.ashby_operations o
-                       where o.application_link_id = l.id and o.operation_type = 'scorecard_write')
+   select mapping_status, recommendation, count(*)
+     from screening_v2.ashby_thin_scorecard_backfill_rows(true, 1000)
     group by 1, 2 order by 1, 2;
    ```
 3. Dry run: `{ "dryRun": true, "scope": "all" }`. `listed` must match step 2 by
@@ -1396,6 +1382,10 @@ Order (do not skip a step; the cards cannot be retracted):
    feedback on an archived application), note the code and stop.
 6. The rest: `{ "dryRun": false, "scope": "all" }`. Expect `inserted` for every
    listed row. Watch the operations reach `succeeded` or `failed` with a code.
+   The run goes through the Vercel proxy, and up to 200 enqueues run inside one
+   request, so the proxy can time out and show an error while the run finishes on
+   the API. Then rerun the dry run, not the real run, to see what is left (a link
+   with a card is never listed again, so a repeat is safe either way).
 7. Rerun step 2: it now lists 0 rows (every link has a `scorecard_write`). A repeat
    of step 6 lists nothing and enqueues nothing.
 

@@ -75,6 +75,13 @@ describe('0204: one read-only function and nothing else', () => {
     expect(CODE).toContain('limit least(greatest(coalesce(p_limit, 0), 0), 1000)');
   });
 
+  it('refreshes the evidence_grade column comment, the only other statement, and no longer says "never written to Ashby"', () => {
+    expect([...CODE.matchAll(/comment on (\w+) /g)].map((m) => m[1])).toEqual(['function', 'column']);
+    expect(CODE).toContain('comment on column screening_v2.assessments.evidence_grade is');
+    expect(SQL).toContain('its Summary opening with a "Thin call" line');
+    expect(SQL.slice(SQL.indexOf('comment on column'))).not.toMatch(/never written to Ashby/);
+  });
+
   it('returns the two ids the seam needs and four count fields, nothing else', () => {
     expect(CODE).toContain(
       'returns table ( application_link_id uuid, session_id uuid, mapping_status text, recommendation text, in_ai_stage boolean, answered_none boolean )',

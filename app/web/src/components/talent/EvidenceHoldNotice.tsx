@@ -7,8 +7,9 @@
  * but it never rejects or advances the candidate. Since request 2A an Ashby
  * scorecard for it, when one is written, opens with a line saying it is a thin
  * call ("Thin call: answered 2 of 10 planned questions. ..."); with the
- * server's switch off no card is written at all, so the copy below is true
- * either way. This notice says so above the scorecard, in plain words, and
+ * server's switch off no card is written at all. A few cards written before
+ * 0114 graded calls (October 2026) are for calls graded thin later and carry
+ * no such line, so the copy below dates the claim and is true for all. This notice says so above the scorecard, in plain words, and
  * offers the recruiter the one sensible next step — a re-screen — when the
  * host can perform it. Nothing here re-dials on its own: the action is the
  * existing HR re-screen request, and only when the host passes it.
@@ -40,8 +41,8 @@ export function EvidenceHoldNotice({ assessment, action }: EvidenceHoldNoticePro
       {/* A held card has no hue, so neither has the heading that says why. */}
       <p className="font-medium text-ink">Not enough interview evidence to decide</p>
       <p className="mt-1 max-w-prose leading-6 text-ink-secondary">
-        {evidenceHoldReason(row)} It did not reject or advance the candidate. Any Ashby scorecard for it is
-        marked as a thin call. A re-screen is recommended.
+        {evidenceHoldReason(row)} It did not reject or advance the candidate. Ashby scorecards written for thin
+        calls since December 2026 open with a &ldquo;Thin call&rdquo; line. A re-screen is recommended.
       </p>
       {action ? <div className="mt-2.5">{action}</div> : null}
     </div>

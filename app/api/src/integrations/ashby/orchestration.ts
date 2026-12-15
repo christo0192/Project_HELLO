@@ -323,7 +323,7 @@ export interface WorkflowStores {
  */
 /** Request 2A: the thin-call backfill's options for `enqueueScorecardWrite`. */
 export interface ScorecardEnqueueOptions {
-  /** Run every check, then answer `would_enqueue` instead of enqueuing. */
+  /** Run every check (also the RPC's session check), then answer `would_enqueue` instead of enqueuing. */
   readonly dryRun?: boolean;
   /** Also admit a PAUSED mapping that is not archived and is a screening mapping. */
   readonly allowPausedMapping?: boolean;
@@ -474,7 +474,8 @@ export interface RuntimeWorkflowStores extends WorkflowStores {
   /**
    * Enqueue the verified scorecard sink after a durable assessment insert.
    * `opts` serves the admin thin-call backfill only (request 2A): `dryRun`
-   * answers `would_enqueue` after every check and writes nothing;
+   * answers `would_enqueue` after every check (or the real run's refusal,
+   * such as `session_mismatch`) and writes nothing;
    * `allowPausedMapping` also admits a paused, unarchived screening mapping.
    */
   enqueueScorecardWrite?(

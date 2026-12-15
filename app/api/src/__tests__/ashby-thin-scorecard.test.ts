@@ -421,6 +421,28 @@ describe('the seam: the backfill options and the refusals (switch on)', () => {
     expect(mem.rpc).not.toHaveBeenCalled();
   });
 
+  it('dryRun answers session_mismatch, as the RPC would, when the session is not a phone engagement of the link', async () => {
+    const mem = memClient({ engagement: null });
+    expect(await createWorkflowStores(mem.client as never).enqueueScorecardWrite!(LINK_ID, SESSION_ID, { dryRun: true }))
+      .toEqual({ status: 'session_mismatch' });
+    expect(mem.rpc).not.toHaveBeenCalled();
+    const read = mem.selects.filter((s) => s.table === 'phone_engagements');
+    expect(read.at(-1)?.columns).toBe('id');
+  });
+
+  it('dryRun fails closed (throws) when the engagement read errors', async () => {
+    const mem = memClient();
+    const from = mem.client.from.bind(mem.client);
+    mem.client.from = (table: string) => {
+      const b = from(table) as Record<string, unknown>;
+      if (table === 'phone_engagements') b.maybeSingle = async () => ({ data: null, error: { code: '57014', message: 'timeout' } });
+      return b as never;
+    };
+    await expect(createWorkflowStores(mem.client as never).enqueueScorecardWrite!(LINK_ID, SESSION_ID, { dryRun: true }))
+      .rejects.toThrow('ashby_scorecard_enqueue_error');
+    expect(mem.rpc).not.toHaveBeenCalled();
+  });
+
   it('a paused mapping is refused unless allowPausedMapping, and then only unarchived and screening', async () => {
     const paused = { status: 'paused', feedback_form_id: FORM_ID, archived_at: null, mapping_kind: 'screening' };
     const run = async (mapping: Record<string, unknown> | null, allowPausedMapping?: boolean) => {

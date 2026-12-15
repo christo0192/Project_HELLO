@@ -63,7 +63,9 @@ describe('EvidenceHoldNotice', () => {
     const note = screen.getByRole('note', { name: 'Not enough interview evidence' });
     expect(note).toHaveTextContent('The call ended after 0 of 4 planned questions were answered.');
     expect(note).toHaveTextContent('It did not reject or advance the candidate.');
-    expect(note).toHaveTextContent('Any Ashby scorecard for it is marked as a thin call.');
+    expect(note).toHaveTextContent('Ashby scorecards written for thin calls since December 2026 open with a “Thin call” line.');
+    // True for every card: a few written before 0114 graded calls carry no thin line.
+    expect(note).not.toHaveTextContent(/is marked as a thin call/);
     expect(note).toHaveTextContent('A re-screen is recommended.');
     // Request 2A: a thin call's card can reach Ashby, so the old words are gone.
     expect(note).not.toHaveTextContent(/not sent to Ashby/);

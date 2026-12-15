@@ -428,18 +428,18 @@ describe('the log header', () => {
       expect(cell()).not.toHaveTextContent('sent');
     });
 
-    it('a thin call whose card reached Ashby says so, marked as a thin call (request 2A)', async () => {
+    it('a thin call whose card reached Ashby says so, naming the call, not the card (request 2A)', async () => {
       const card = assessment({ evidence_grade: 'insufficient' });
       renderWorkspace({ card, ashbyWorkflow: workflow({}) });
-      expect(await screen.findByText(/Any Ashby scorecard for it is marked as a thin call\./)).toBeInTheDocument();
-      expect(cell()).toHaveTextContent('Screening complete · AI scorecard sent 11:58 IST (thin call)');
+      expect(await screen.findByText(/Ashby scorecards written for thin calls since December 2026 open with a “Thin call” line\./)).toBeInTheDocument();
+      expect(cell()).toHaveTextContent('Screening complete · AI scorecard sent 11:58 IST (for a thin call)');
       expect(screen.queryByText(/not sent to Ashby/)).toBeNull();
     });
 
     it('a thin call with no succeeded write says nothing about a card', async () => {
       const card = assessment({ evidence_grade: 'insufficient' });
       renderWorkspace({ card, ashbyWorkflow: workflow({ state: 'failed', errorCode: 'evidence_insufficient' }) });
-      expect(await screen.findByText(/Any Ashby scorecard for it is marked as a thin call\./)).toBeInTheDocument();
+      expect(await screen.findByText(/Ashby scorecards written for thin calls since December 2026 open with a “Thin call” line\./)).toBeInTheDocument();
       expect(cell()).not.toHaveTextContent('sent');
     });
 
