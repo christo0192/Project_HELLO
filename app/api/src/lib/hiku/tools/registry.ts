@@ -57,7 +57,7 @@ export type HikuToolRefusal = (typeof HIKU_TOOL_REFUSALS)[number];
 
 /** Capabilities whose tools touch candidates, Ashby or dialling: only `live` tools may use them (F10). */
 export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
-  'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits',
+  'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits', 'ashby_write',
 ];
 
 /** Capabilities only `read` tools may use (and every read tool uses one of them). */
