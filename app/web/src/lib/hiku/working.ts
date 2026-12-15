@@ -28,8 +28,8 @@ export const WORD_MIN_MS = 2_000;
 export const WORD_SPREAD_MS = 1_000;
 export const WORD_REDUCED_MS = 8_000;
 
-/** Why the row uses plain words. */
-export type PlainReason = 'confirm' | 'serious' | 'after_error';
+/** Why the row uses plain words ('decline': after Not yet, when nothing was meant to run). */
+export type PlainReason = 'confirm' | 'decline' | 'serious' | 'after_error';
 
 export type WorkingMode = 'words' | 'label' | 'plain' | 'queued' | 'stopping';
 
@@ -55,7 +55,10 @@ export interface WorkingView {
 }
 
 /** A halt, pause, go-live or resume, said in the user's own message: plain words only. */
-const SERIOUS = /\b(?:halt\w*|paus\w*|unpaus\w*|resum\w*|go(?:es|ing)?[\s-]?live|live|stop\s+(?:all\s+|the\s+)?(?:calling|calls|dialling|dialing)|emergency)\b/i;
+// "resume" the verb only: "resume calling", "resume the job", "resumed", "resuming"; a candidate's
+// resume (the noun: "her resume", "resumes") keeps the playful words.
+const SERIOUS =
+  /\b(?:halt\w*|paus\w*|unpaus\w*|resum(?:ed|ing)|resume\s+(?:all\b|the\b|it\b|calling|calls|dialling|dialing|screening|job)|go(?:es|ing)?[\s-]?live|live|stop\s+(?:all\s+|the\s+)?(?:calling|calls|dialling|dialing)|emergency)\b/i;
 
 export function isSeriousText(text: string | null | undefined): boolean {
   return typeof text === 'string' && SERIOUS.test(text);
@@ -63,12 +66,16 @@ export function isSeriousText(text: string | null | undefined): boolean {
 
 /**
  * Why this wait takes plain words, from the chat: a Confirm or Not yet press (or the confirmation turn it
- * started), the newest user message about a halt, pause, go-live or resume, or an error reply just before
- * the newest user message.
+ * started; `decision` says which), the newest user message about a halt, pause, go-live or resume, or an
+ * error reply just before the newest user message.
  */
-export function plainReason(detail: HikuCachedDetail | null | undefined, opts: { confirmPressed?: boolean; confirmTurnId?: string | null } = {}): PlainReason | null {
-  if (opts.confirmPressed) return 'confirm';
-  if (opts.confirmTurnId && detail?.turn?.id === opts.confirmTurnId) return 'confirm';
+export function plainReason(
+  detail: HikuCachedDetail | null | undefined,
+  opts: { confirmPressed?: boolean; confirmTurnId?: string | null; decision?: 'confirm' | 'decline' } = {},
+): PlainReason | null {
+  const decided: PlainReason = opts.decision === 'decline' ? 'decline' : 'confirm';
+  if (opts.confirmPressed) return decided;
+  if (opts.confirmTurnId && detail?.turn?.id === opts.confirmTurnId) return decided;
   const messages = detail?.messages ?? [];
   let lastUser = -1;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
