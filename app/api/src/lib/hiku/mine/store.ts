@@ -96,6 +96,12 @@ export interface HikuMineStore {
    */
   liveAgentGaps(ownerId: string | null): Promise<{ count: number; titles: string[] }>;
   /**
+   * Admins only (the caller checks): Christy callbacks overdue, by the product's own definition (0042
+   * phone_backlog: status scheduled or confirmed and starts_at in the past). One HEAD count and the five
+   * earliest names through the appointment's engagement; no RPC, no audit row.
+   */
+  overdueCallbacks(nowIso: string): Promise<{ count: number; names: string[] }>;
+  /**
    * Review S5: "Forget" also blanks the proposal card that showed this text in the owner's chat it came
    * from (the card becomes `{type: 'memory_forgotten'}` with the body "Forgotten."). How many were blanked.
    */
@@ -377,6 +383,32 @@ export function createSupabaseHikuMineStore(client: SupabaseClient): HikuMineSto
       return n;
     },
 
+    async overdueCallbacks(nowIso) {
+      const { count, error } = await client
+        .from('phone_appointments')
+        .select('id', { count: 'exact', head: true })
+        .in('status', ['scheduled', 'confirmed'])
+        .lt('starts_at', nowIso);
+      if (error) throw new HikuStoreError('hiku_mine_attention_read');
+      const n = count ?? 0;
+      if (n === 0) return { count: 0, names: [] };
+      const { data, error: nameError } = await client
+        .from('phone_appointments')
+        .select('starts_at, phone_engagements(candidates(name))')
+        .in('status', ['scheduled', 'confirmed'])
+        .lt('starts_at', nowIso)
+        .order('starts_at', { ascending: true })
+        .limit(5);
+      // The names are a nicety: without them the count and the link still stand.
+      if (nameError) return { count: n, names: [] };
+      const names: string[] = [];
+      for (const row of (data ?? []) as Row[]) {
+        const eng = row.phone_engagements as { candidates?: { name?: unknown } | null } | null;
+        if (typeof eng?.candidates?.name === 'string') names.push(eng.candidates.name);
+      }
+      return { count: n, names };
+    },
+
     async liveAgentGaps(ownerId) {
       const { data: maps, error: mapError } = await client
         .from('ashby_job_mappings')
@@ -560,6 +592,14 @@ export class MemoryHikuMineStore implements HikuMineStore {
     if (this.chatOwner(conversationId) !== ownerId) return 0;
     this.blanked.push({ ownerId, conversationId, text });
     return 1;
+  }
+
+  /** Test seam: what overdueCallbacks answers (or throws when set to 'fail'). */
+  overdue: { count: number; names: string[] } | 'fail' = { count: 0, names: [] };
+
+  async overdueCallbacks(_nowIso: string) {
+    if (this.overdue === 'fail') throw new Error('down');
+    return { count: this.overdue.count, names: [...this.overdue.names] };
   }
 
   /** Test seam: what liveAgentGaps answers. */

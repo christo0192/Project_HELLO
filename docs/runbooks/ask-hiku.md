@@ -494,8 +494,10 @@ so that they can create their own hiku agent and save it under their accoutn and
 **What needs my attention today** (no switch of its own; follows `HIKU_READS_ENABLED`). The block on the Ask Hiku
 home page and the tool `attention.today` build the same list from existing routes, with the user's own token:
 calling halted (and its reason), Hiku actions whose outcome is unclear, Selects nobody has reviewed (needs
-`CANDIDATE_LIST_MODE=server`; otherwise "could not check"), Christy callbacks overdue, Lexy rounds waiting for
-review, Meet bookings today, failed Ashby operations, and live agents without a scorecard or questions. A source
+`CANDIDATE_LIST_MODE=server`, as production runs), Christy callbacks overdue (admins only, by name: a slim count
+on `phone_appointments` with 0042's definition, scheduled or confirmed and already started), Lexy rounds waiting
+for review, Meet bookings today, failed Ashby operations, and live phone agents without a scorecard or
+questions. Nothing it reads writes an audit row. A source
 that fails says "could not check", never zero. The page builds it at most once a minute per user; no model call.
 
 **Hiring memory** (`HIKU_MEMORY_ENABLED`). Table `screening_v2.hiku_memories`, private to its owner: no other user's

@@ -8,8 +8,9 @@
  *
  *   selects_unreviewed   POST /api/candidates/page {recommendation: advance, review: not_reviewed}   total, names
  *   calling_halted       GET  /api/phone/halt-state (unaudited) admission.halted (+ reason)          0 or 1
- *   callbacks_overdue    admins only; no cheap source (the phone health and calendar reads each write an
- *                        audit row), so it is "could not check" with the Phone calendar link (review S3)
+ *   callbacks_overdue    admins only (interviewers have no such row): a slim service-role HEAD count on
+ *                        phone_appointments by 0042's definition and up to five names (mine/store.ts
+ *                        overdueCallbacks); not the phone health or calendar reads, which audit each call
  *   ashby_failed         GET  /api/integrations/ashby/mission-control/health  backlog.operationsFailed count
  *   agents_incomplete    Hiku's own slim read (mine/store.ts liveAgentGaps: no job description), scoped to
  *                        the interviewer's own agents as GET /api/roles is; Lexy agents skipped (review S3/S4)
@@ -78,6 +79,8 @@ export interface HikuAttentionDeps {
   call: (route: HikuRouteSpec, body?: unknown, query?: Record<string, string>) => Promise<HikuHandlerResult>;
   /** This user's confirmed Hiku actions with no outcome yet. */
   unresolvedActions: () => Promise<number>;
+  /** Admins: Christy callbacks overdue (count and up to five names). Not called for an interviewer. */
+  overdueCallbacks: () => Promise<{ count: number; names: string[] }>;
   /** Live phone agents without a scorecard or questions (slim, owner-scoped for an interviewer). */
   agentGaps: () => Promise<{ count: number; titles: string[] }>;
   /** Areas a chat's own agent has off (review N1): their items are left out. */
@@ -181,8 +184,16 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   items.push(item('selects_unreviewed', '/candidates?recommendation=advance&review=not_reviewed',
     page && pageTotal !== null ? { count: pageTotal, names: namesOf(arr(page.rows, 10), 'name') } : null));
 
-  // Admins only, and not read here (review S3, N5): see the header.
-  if (callingOn && admin) items.push(item('callbacks_overdue', '/phone-calendar', null));
+  // Admins only (review N5); "could not check" only when the read really failed.
+  if (callingOn && admin) {
+    let overdue: { count: number; names: string[] } | null = null;
+    try {
+      overdue = await deps.overdueCallbacks();
+    } catch {
+      overdue = null;
+    }
+    items.push(item('callbacks_overdue', '/phone-calendar', overdue ? { count: overdue.count, names: overdue.names.map((n) => personName(n).name).filter((n): n is string => n !== null) } : null));
+  }
 
   const countsTo = count(obj(rounds?.counts)?.['to-review']) ?? (rounds?.view === 'to-review' ? count(rounds?.total) : null);
   items.push(item('lexy_to_review', '/interviews?view=to-review',
@@ -200,8 +211,7 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
 
   // The order of ATTENTION_CODES (most urgent first).
   items.sort((a, b) => ATTENTION_CODES.indexOf(a.code) - ATTENTION_CODES.indexOf(b.code));
-  // The overdue callbacks are never read here (see the header), so they do not stop a quiet day.
-  const quiet = items.every((i) => i.code === 'callbacks_overdue' || (i.state === 'ok' && i.count === 0));
+  const quiet = items.every((i) => i.state === 'ok' && i.count === 0);
   return { day, items, quiet };
 }
 
