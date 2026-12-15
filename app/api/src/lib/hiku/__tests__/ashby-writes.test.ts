@@ -31,6 +31,9 @@ import { AshbyClient } from '../../../integrations/ashby/client.js';
 import { HIKU_CHANGE_LOG_STALE_MS, reconcileConfirmedActions } from '../confirm.js';
 import { writeResult } from '../tools/ashby-write-tools.js';
 import { MAPPING_ID, reply, setup } from './helpers.js';
+import { canonicalHash } from '../canonical.js';
+import { sweepHiku } from '../sweeper.js';
+import { MemoryHikuStore } from '../memory-store.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, '..', '..', '..');
@@ -428,6 +431,16 @@ describe('R71 confirm: the change log', () => {
     expect(log.rows[0]).toMatchObject({ outcome: 'unclear', outcome_code: 'stale' });
   });
 
+  it('the sweep settles stale rows of every account (accounts that never come back)', async () => {
+    const log = new MemoryHikuChangeLog();
+    for (const id of ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']) {
+      await log.insert({ source: 'confirm', action: 'ashby.add_note', pendingActionId: id, actor: { id, email: null, role: 'admin' }, outcome: 'started' });
+    }
+    for (const r of log.rows) r.created_at = new Date(Date.now() - HIKU_CHANGE_LOG_STALE_MS - 60_000).toISOString();
+    await sweepHiku({ store: new MemoryHikuStore(), changeLog: log });
+    expect(log.rows.map((r) => r.outcome)).toEqual(['unclear', 'unclear']);
+  });
+
   it('another account cannot confirm (404) and nothing is logged', async () => {
     const { t, action } = await card();
     const log = new MemoryHikuChangeLog();
@@ -441,7 +454,7 @@ describe('R71 confirm: the change log', () => {
 // ── the routes ──
 
 const ADMIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-interface StoredCard { id: string; toolCallId: string; userId: string; tool: string; state: string; args: Record<string, unknown>; preview: Record<string, unknown> }
+interface StoredCard { id: string; toolCallId: string; userId: string; tool: string; state: string; args: Record<string, unknown>; preview: Record<string, unknown>; previewHash: string; callState: string }
 function routesApp(o: { role?: AuthUser['appRole']; switchOn?: boolean; log?: MemoryHikuChangeLog; writer?: HikuAshbyWriter | null; cards?: StoredCard[] } = {}) {
   const log = o.log ?? new MemoryHikuChangeLog();
   const cards = o.cards ?? [];
@@ -450,7 +463,7 @@ function routesApp(o: { role?: AuthUser['appRole']; switchOn?: boolean; log?: Me
     visibleFor: () => true,
     clock: () => Date.now(),
     changeLog: log,
-    store: { getPendingAction: async (id: string) => { const c = cards.find((x) => x.id === id); return c ? { action: c, toolCall: null } : null; } },
+    store: { getPendingAction: async (id: string) => { const c = cards.find((x) => x.id === id); return c ? { action: c, toolCall: { id: c.toolCallId, state: c.callState } } : null; } },
     writes: { ashby: () => (o.writer === undefined ? new HikuAshbyWriter({ client: fakeClient().client as never, moveFacts: facts({}) }) : o.writer) },
   } as unknown as HikuRuntimeHandle;
   const app = express();
@@ -469,10 +482,10 @@ const pendingId = (n: number) => `f2000000-0000-4000-8000-${String(n).padStart(1
 /** A confirmed note card as confirm.ts leaves it: the pending action (stored args and preview) and its started row. */
 async function confirmedNote(log: MemoryHikuChangeLog, n: number, text = 'Keen on the role.'): Promise<StoredCard> {
   const note = hikuNoteText(text, `dana${AT}example.com`, 'ABCDE');
+  const preview = { candidate_id: CAND, note_text: note, note_sha256: noteSha256(note), notify: false, ref: 'ABCDE' };
   const card: StoredCard = {
     id: pendingId(n), toolCallId: callId(n), userId: ADMIN_ID, tool: 'ashby.add_note', state: 'confirmed',
-    args: { candidate_id: CAND, text, notify: false },
-    preview: { candidate_id: CAND, note_text: note, note_sha256: noteSha256(note), notify: false, ref: 'ABCDE' },
+    args: { candidate_id: CAND, text, notify: false }, preview, previewHash: canonicalHash(preview), callState: 'executing',
   };
   await log.insert({ source: 'confirm', action: 'ashby.add_note', pendingActionId: card.id, toolCallId: card.toolCallId, actor, outcome: 'started' });
   return card;
@@ -523,7 +536,8 @@ describe('R71 routes', () => {
     const { app } = routesApp({ log, cards: [card], writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
     expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: true });
     expect(state.notes).toEqual([card.preview.note_text]);
-    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'not_confirmed' });
+    // A replay finds the row claimed: it may have been written, so the answer is unknown, never "nothing changed".
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toEqual({ ok: false, code: 'already_claimed', unknown: true });
     expect(calls.filter((c) => c.startsWith('candidate.createNote'))).toHaveLength(1);
     expect(log.rows[0].claimed_at).toBeTruthy();
   });
@@ -539,6 +553,39 @@ describe('R71 routes', () => {
     expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'card_mismatch' });
     expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(2) })).body).toMatchObject({ ok: false, code: 'not_confirmed' });
     expect(calls.some((c) => c.startsWith('candidate.createNote'))).toBe(false);
+  });
+
+  it('R1: a request sent straight after the click, before confirm\'s re-checks, is refused and confirm\'s own write still goes', async () => {
+    const { client, calls } = fakeClient();
+    const log = new MemoryHikuChangeLog();
+    const card = await confirmedNote(log, 1);
+    card.callState = 'pending_confirmation';
+    const { app } = routesApp({ log, cards: [card], writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'not_confirmed', definite: true });
+    expect(log.rows[0].claimed_at ?? null).toBeNull();
+    card.callState = 'executing';
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: true });
+    expect(calls.filter((c) => c.startsWith('candidate.createNote'))).toHaveLength(1);
+  });
+
+  it('R1: the other way round, a second request after the write answers unknown (confirm then reads back), never definite', async () => {
+    const { client, calls } = fakeClient();
+    const log = new MemoryHikuChangeLog();
+    const card = await confirmedNote(log, 1);
+    const { app } = routesApp({ log, cards: [card], writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: true });
+    const second = (await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body;
+    expect(second).toEqual({ ok: false, code: 'already_claimed', unknown: true });
+    expect(writeResult({ status: 'ok', raw: second })).toEqual({ status: 'unknown', code: 'already_claimed' });
+    expect(calls.filter((c) => c.startsWith('candidate.createNote'))).toHaveLength(1);
+  });
+
+  it('a stored preview whose hash does not match is refused', async () => {
+    const log = new MemoryHikuChangeLog();
+    const card = await confirmedNote(log, 1);
+    card.previewHash = 'not-the-hash';
+    const { app } = routesApp({ log, cards: [card] });
+    expect((await request(app).post('/api/hiku/writes/note').send({ tool_call_id: callId(1) })).body).toMatchObject({ ok: false, code: 'card_mismatch' });
   });
 
   it('the 21st write of the day is refused, definitely; failed cards count too', async () => {

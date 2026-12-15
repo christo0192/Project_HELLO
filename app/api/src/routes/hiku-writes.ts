@@ -28,6 +28,7 @@ import { createLogger } from '../lib/logger.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { HIKU_ASHBY_WRITE_LIMITS, hikuWriteRef, noteSha256 } from '../lib/hiku/writes/ashby-writer.js';
 import { istDayStartIso } from './hiku-reads.js';
+import { canonicalHash } from '../lib/hiku/canonical.js';
 
 const log = createLogger('hiku');
 
@@ -111,21 +112,38 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
 
   /**
    * Review M1: THIS card, claimed once. The started change-log row of exactly this tool call, this account and
-   * this tool is claimed atomically (a second request, process or replay finds it claimed and is refused); its
-   * pending action must be this account's, of this tool, confirmed. Answers the STORED args and preview.
+   * this tool is claimed atomically (a second request, process or replay finds it claimed); its pending action
+   * must be this account's, of this tool, confirmed, with the same preview hash, and (re-check R1) its tool call
+   * must already be `executing`: confirm.ts has run its fresh preview and claimed the call, so a request sent
+   * straight after the click, before confirm's re-checks, is refused before anything is sent. A row already
+   * claimed answers `unknown` (another request may have written: read back), never "nothing changed".
    */
-  async function claimCard(req: Request, tool: string, toolCallId: string): Promise<{ ok: true; args: Record<string, unknown>; preview: Record<string, unknown> } | { ok: false; code: string }> {
+  async function claimCard(req: Request, tool: string, rawToolCallId: string): Promise<
+    | { ok: true; args: Record<string, unknown>; preview: Record<string, unknown> }
+    | { ok: false; code: string; unknown?: boolean }
+  > {
     const userId = req.authUser!.id;
+    const toolCallId = rawToolCallId.toLowerCase();
     const used = await usedToday(userId);
     if (used === null) return { ok: false, code: 'budget_unreadable' };
     // This write's own started row is counted: more than the cap means it is over. Cards that failed count too.
     if (used > HIKU_ASHBY_WRITE_LIMITS.perAccountDay) return { ok: false, code: 'daily_write_limit' };
-    const pendingActionId = await rt.changeLog.claim(toolCallId.toLowerCase(), userId, tool);
-    if (!pendingActionId) return { ok: false, code: 'not_confirmed' };
-    const loaded = await rt.store.getPendingAction(pendingActionId);
+    const row = await rt.changeLog.findCard(toolCallId, userId, tool);
+    if (!row) return { ok: false, code: 'not_confirmed' };
+    if (row.claimed) return { ok: false, code: 'already_claimed', unknown: true };
+    if (row.outcome !== 'started') return { ok: false, code: 'not_confirmed' };
+    const loaded = await rt.store.getPendingAction(row.pendingActionId);
     const action = loaded?.action;
-    if (!action || action.userId !== userId || action.tool !== tool || action.state !== 'confirmed' || action.toolCallId !== toolCallId.toLowerCase()) {
+    if (!action || action.userId !== userId || action.tool !== tool || action.state !== 'confirmed' || action.toolCallId !== toolCallId) {
       return { ok: false, code: 'not_confirmed' };
+    }
+    if (loaded?.toolCall?.state !== 'executing') return { ok: false, code: 'not_confirmed' };
+    if (canonicalHash(action.preview) !== action.previewHash) return { ok: false, code: 'card_mismatch' };
+    const claimed = await rt.changeLog.claim(toolCallId, userId, tool);
+    if (claimed !== row.pendingActionId) {
+      // Lost the race to another request for the same card: it may have written. Never "nothing changed".
+      const again = await rt.changeLog.findCard(toolCallId, userId, tool);
+      return again?.claimed ? { ok: false, code: 'already_claimed', unknown: true } : { ok: false, code: 'not_confirmed' };
     }
     return { ok: true, args: action.args, preview: action.preview };
   }
@@ -177,7 +195,7 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     if (!body.success) return void bad(res);
     try {
       const card = await claimCard(req, 'ashby.add_note', body.data.tool_call_id);
-      if (!card.ok) return void refused(res, card.code);
+      if (!card.ok) return void (card.unknown ? res.json({ ok: false, code: card.code, unknown: true }) : refused(res, card.code));
       const args = hikuNoteStoredArgs.safeParse(card.args);
       const p = card.preview;
       // Only what the stored card confirms decides: its candidate, its exact note (hash checked) and its notify.
@@ -231,7 +249,7 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     if (!body.success) return void bad(res);
     try {
       const card = await claimCard(req, 'ashby.move_stage', body.data.tool_call_id);
-      if (!card.ok) return void refused(res, card.code);
+      if (!card.ok) return void (card.unknown ? res.json({ ok: false, code: card.code, unknown: true }) : refused(res, card.code));
       const args = hikuMoveArgs.safeParse(card.args);
       const p = card.preview;
       if (!args.success || p.application_id !== args.data.application_id.toLowerCase() || p.stage_after_id !== args.data.stage_id.toLowerCase()) {

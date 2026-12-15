@@ -17,6 +17,7 @@
 import type { HikuEventBus } from './events.js';
 import { HIKU_TEXT } from './messages.js';
 import type { HikuStore } from './store.js';
+import type { HikuChangeLogStore } from './change-log.js';
 
 export interface HikuSweepResult {
   turnsInterrupted: number;
@@ -32,6 +33,8 @@ export interface HikuSweepOptions {
   clock?: () => number;
   /** A tool call still executing after this long is unknown even if its turn looks alive. */
   executingGraceMs?: number;
+  /** R71: change-log rows still `started` after the same grace become `unclear` (every account). */
+  changeLog?: Pick<HikuChangeLogStore, 'markStale'>;
 }
 
 export async function sweepHiku(options: HikuSweepOptions): Promise<HikuSweepResult> {
@@ -61,6 +64,15 @@ export async function sweepHiku(options: HikuSweepOptions): Promise<HikuSweepRes
     result.pendingExpired = await store.expireOverduePendingActions();
   } catch {
     result.errors += 1;
+  }
+
+  if (options.changeLog) {
+    try {
+      // Counted with the tool calls: a stale row is the same event, seen from the change log.
+      result.toolCallsUnknown += await options.changeLog.markStale(null, new Date(clock() - grace).toISOString());
+    } catch {
+      result.errors += 1;
+    }
   }
 
   for (const turn of swept) {

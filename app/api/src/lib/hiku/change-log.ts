@@ -111,8 +111,13 @@ export interface HikuChangeLogStore {
    * or it was claimed already (a second request, process or replay).
    */
   claim(toolCallId: string, actorId: string, action: string): Promise<string | null>;
-  /** Rows of this account still `started` from before an instant (a crash in the middle): -> `unclear` / stale. */
-  markStale(actorId: string, beforeIso: string): Promise<number>;
+  /** The confirm row of this tool call, account and tool (without claiming it); null when there is none. */
+  findCard(toolCallId: string, actorId: string, action: string): Promise<{ pendingActionId: string; outcome: HikuChangeOutcome; claimed: boolean } | null>;
+  /**
+   * Rows still `started` from before an instant (a crash in the middle): -> `unclear` / stale. One account's
+   * (reconcile), or every account's when `actorId` is null (the sweep: accounts that never come back).
+   */
+  markStale(actorId: string | null, beforeIso: string): Promise<number>;
   list(filter: HikuChangeFilter): Promise<HikuChangeRow[]>;
   /** Rows of one account for some actions since an instant (the daily write cap). */
   countSince(actorId: string, actions: readonly string[], sinceIso: string): Promise<number>;
@@ -240,14 +245,30 @@ export function createSupabaseHikuChangeLog(client: SupabaseClient, clock: () =>
       const row = Array.isArray(data) && data.length === 1 ? (data[0] as { pending_action_id?: unknown }) : null;
       return typeof row?.pending_action_id === 'string' ? row.pending_action_id : null;
     },
-    async markStale(actorId, beforeIso) {
+    async findCard(toolCallId, actorId, action) {
       const { data, error } = await client
         .from('hiku_change_log')
-        .update({ outcome: 'unclear', outcome_code: 'stale', completed_at: new Date(clock()).toISOString() })
+        .select('pending_action_id, outcome, claimed_at')
+        .eq('tool_call_id', toolCallId)
         .eq('actor_id', actorId)
+        .eq('action', action)
+        .eq('source', 'confirm')
+        .limit(1)
+        .maybeSingle();
+      if (error) throw new Error('hiku_change_log_find');
+      const r = data as { pending_action_id?: unknown; outcome?: unknown; claimed_at?: unknown } | null;
+      if (!r || typeof r.pending_action_id !== 'string') return null;
+      const outcome = (HIKU_CHANGE_OUTCOMES as readonly string[]).includes(String(r.outcome)) ? (r.outcome as HikuChangeOutcome) : 'unclear';
+      return { pendingActionId: r.pending_action_id, outcome, claimed: typeof r.claimed_at === 'string' };
+    },
+    async markStale(actorId, beforeIso) {
+      let q = client
+        .from('hiku_change_log')
+        .update({ outcome: 'unclear', outcome_code: 'stale', completed_at: new Date(clock()).toISOString() })
         .eq('outcome', 'started')
-        .lt('created_at', beforeIso)
-        .select('id');
+        .lt('created_at', beforeIso);
+      if (actorId) q = q.eq('actor_id', actorId);
+      const { data, error } = await q.select('id');
       if (error) throw new Error('hiku_change_log_stale');
       return Array.isArray(data) ? data.length : 0;
     },
@@ -297,10 +318,16 @@ export class MemoryHikuChangeLog implements HikuChangeLogStore {
     return typeof row.pending_action_id === 'string' ? row.pending_action_id : null;
   }
 
-  async markStale(actorId: string, beforeIso: string): Promise<number> {
+  async findCard(toolCallId: string, actorId: string, action: string): Promise<{ pendingActionId: string; outcome: HikuChangeOutcome; claimed: boolean } | null> {
+    const r = this.rows.find((x) => x.tool_call_id === toolCallId && x.actor_id === actorId && x.action === action && x.source === 'confirm');
+    if (!r || typeof r.pending_action_id !== 'string') return null;
+    return { pendingActionId: r.pending_action_id, outcome: r.outcome as HikuChangeOutcome, claimed: typeof r.claimed_at === 'string' };
+  }
+
+  async markStale(actorId: string | null, beforeIso: string): Promise<number> {
     let n = 0;
     for (const r of this.rows) {
-      if (r.actor_id === actorId && r.outcome === 'started' && r.created_at < beforeIso) {
+      if ((actorId === null || r.actor_id === actorId) && r.outcome === 'started' && r.created_at < beforeIso) {
         r.outcome = 'unclear';
         r.outcome_code = 'stale';
         r.completed_at = new Date(this.clock()).toISOString();

@@ -299,6 +299,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     countSince: (a, acts, since) => realChangeLog().countSince(a, acts, since),
     claim: (t, a, act) => realChangeLog().claim(t, a, act),
     markStale: (a, before) => realChangeLog().markStale(a, before),
+    findCard: (t, a, act) => realChangeLog().findCard(t, a, act),
   };
   // S7: built on first use, like the setup store.
   let reportStore: HikuReportStore | null = null;
@@ -394,7 +395,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   });
 
   const sweepOnce = async (): Promise<boolean> => {
-    const result = await sweepHiku({ store, events, clock });
+    // Review NIT: change-log rows of accounts that never come back are settled here too (15 minutes on).
+    const result = await sweepHiku({ store, events, clock, changeLog });
     cadence.recordSweep(result);
     if (result.errors > 0) log('hiku_sweep_errors', { code: String(result.errors) });
     return true;
