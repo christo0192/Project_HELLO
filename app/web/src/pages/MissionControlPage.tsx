@@ -31,6 +31,7 @@ import {
 import {
   AccessSection,
   AuditSection,
+  HikuChangesSection,
   MaintenanceSection,
   FunnelSection,
   MissionControlSections,
@@ -46,7 +47,7 @@ import {
 // page, where the person editing a role can reach it without changing pages.
 // An old `#scorebar` bookmark falls through `sectionFromHash` to `overview`
 // rather than 404-ing, which is the right failure for a deep link.
-const SECTION_IDS = ['overview', 'access', 'sessions', 'quotas', 'funnel', 'stages', 'r1', 'audit', 'maintenance'] as const;
+const SECTION_IDS = ['overview', 'access', 'sessions', 'quotas', 'funnel', 'stages', 'r1', 'audit', 'hiku-changes', 'maintenance'] as const;
 type SectionId = (typeof SECTION_IDS)[number];
 
 function sectionFromHash(hash: string): SectionId {
@@ -117,6 +118,8 @@ export function MissionControlPage() {
           { id: 'stages', label: 'Stages', render: () => <StagesSection /> },
           { id: 'r1', label: 'R1', render: () => <R1Section /> },
           { id: 'audit', label: 'Audit', render: () => <AuditSection /> },
+          // R71: confirmed Hiku cards and saved Hiku drafts, by account (admins only).
+          { id: 'hiku-changes', label: 'Hiku changes', render: () => <HikuChangesSection /> },
           { id: 'maintenance', label: 'Maintenance', render: () => <MaintenanceSection /> },
         ]}
       />

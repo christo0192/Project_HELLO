@@ -91,7 +91,7 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     // M047 slice M: attention.today (on `reads`), memory.propose and agents_mine.propose (their own switches, off).
     ...createMineTools({ routes, clock, ...deps.mine }),
     // R71: ashby.add_note and ashby.move_stage (HIKU_ASHBY_WRITE_ENABLED, off) and changes.list (reads).
-    ...createAshbyWriteTools({ routes }),
+    ...createAshbyWriteTools({ routes, postCard: deps.reports.postCard }),
     ...(deps.extraTools ?? []),
   ];
 }

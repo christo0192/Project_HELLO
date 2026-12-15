@@ -114,8 +114,21 @@ export class HikuAshbyWriter {
     return visible;
   }
 
+  /**
+   * An e-mail draft card (nothing is sent: Hiku cannot send e-mail): the candidate's name and the Ashby
+   * profile link when the candidate is visible. The draft text is the user's, shown as a draft.
+   */
+  async emailDraftFacts(candidateId: string): Promise<{ ok: true; name: string; profileUrl: string | null } | { ok: false; code: string }> {
+    const out = await this.#guard(async () => {
+      const who = await this.#visibleCandidate(candidateId);
+      if (!who) return { ok: false as const, code: 'not_available' };
+      return { ok: true as const, name: who.name, profileUrl: who.profileUrl };
+    });
+    return out as { ok: true; name: string; profileUrl: string | null } | { ok: false; code: string };
+  }
+
   /** A candidate's name, when at least one application is on a visible job (else null: not available). */
-  async #visibleCandidate(candidateId: string): Promise<{ name: string } | null> {
+  async #visibleCandidate(candidateId: string): Promise<{ name: string; profileUrl: string | null } | null> {
     const res = await this.#client.candidateInfo(candidateId, undefined, { deadlineAt: this.#now() + HIKU_ASHBY_WRITE_LIMITS.deadlineMs });
     const c = rec(res.results);
     if (!c) return null;
@@ -124,7 +137,7 @@ export class HikuAshbyWriter {
     for (const id of apps) {
       const a = rec((await this.#client.applicationInfo(id)).results);
       const job = idOf(rec(a?.job)?.id);
-      if (job && visible.has(job)) return { name: sanitizeTitle(c.name) ?? 'the candidate' };
+      if (job && visible.has(job)) return { name: sanitizeTitle(c.name) ?? 'the candidate', profileUrl: ashbyProfileUrl(c.profileUrl) };
     }
     return null;
   }
@@ -158,6 +171,7 @@ export class HikuAshbyWriter {
           title: 'Add a note in Ashby',
           facts: [
             { label: 'Candidate', value: who.name },
+            { label: 'Note', value: note },
             { label: 'Notify people who follow this candidate', value: args.notify ? 'Yes' : 'No' },
             { label: 'Private', value: 'No' },
           ],
@@ -289,6 +303,17 @@ export class HikuAshbyWriter {
     } catch {
       return null;
     }
+  }
+}
+
+/** Ashby's own profile link, only on Ashby's app host (anything else is dropped). */
+export function ashbyProfileUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 500) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && u.hostname === 'app.ashbyhq.com' && u.username === '' && u.password === '' ? u.toString() : null;
+  } catch {
+    return null;
   }
 }
 

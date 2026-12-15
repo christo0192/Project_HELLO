@@ -12,6 +12,7 @@
  *   POST /writes/move/check    { application_id, stage_id }     is the application in that stage
  *       all six: 404 unless HIKU_ASHBY_WRITE_ENABLED is on.
  *   GET  /changes?actor_id&action&from&to&candidate_id&limit   the change log (any switch; admins only)
+ *   POST /email-draft { candidate_id }   the e-mail draft card's name and Ashby link (HIKU_ASHBY_READ_ENABLED)
  *
  * The two writes run ONLY when the request carries the confirming account's own session AND a started
  * change-log row for a confirmed card of this tool by this account exists (confirm.ts writes it before the
@@ -65,6 +66,7 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     next();
   };
   router.use('/changes', adminGate);
+  router.use('/email-draft', adminGate);
   router.use('/writes', adminGate);
   router.use('/writes', (_req, res, next) => {
     if (!rt.config.capabilities.ashby_write) {
@@ -197,6 +199,20 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
       res.json({ ok: true, stage: await w.readBackMove(body.data) });
     } catch {
       failed(res, 'hiku_ashby_move_check_failed');
+    }
+  });
+
+  /** The e-mail draft card's facts (nothing is sent): on the Ashby reads switch, admins only. */
+  router.post('/email-draft', async (req, res) => {
+    if (!rt.config.capabilities.ashby_read) return void notFound(res);
+    const body = z.object({ candidate_id: UUID }).strict().safeParse(req.body);
+    if (!body.success) return void bad(res);
+    try {
+      const w = writer(res);
+      if (!w) return;
+      res.json(await w.emailDraftFacts(body.data.candidate_id));
+    } catch {
+      failed(res, 'hiku_email_draft_failed');
     }
   });
 
