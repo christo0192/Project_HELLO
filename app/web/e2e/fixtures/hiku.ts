@@ -455,15 +455,18 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
           created_at: new Date(FROZEN_NOW_MS).toISOString(),
         });
         detail.last_seq = seq;
-        // The setup slice's progress lines and the chat's agent, once the agent is saved from the JD.
+        // The progress the server computes (lib/hiku/progress.ts) once an agent with a JD and 7 questions
+        // and no scorecard of its own is linked: no line for a done role_and_jd, "7 saved", and the default
+        // scorecard as not started. (The real API links the agent when Hiku saves it; the fake does it here.)
         const progress = db.hiku.progress[params.id];
         if (progress) {
-          progress.progress = { ...progress.progress, role_and_jd: 'done', questions: 'done', scorecard: 'done' };
-          progress.progress_detail = { role_and_jd: 'Web Engineer', questions: '7 saved', scorecard: 'Default scorecard', test_call: null, go_live: null };
+          progress.progress = { ...progress.progress, role_and_jd: 'done', questions: 'done', scorecard: 'not_started' };
+          progress.progress_detail = { role_and_jd: null, questions: '7 saved', scorecard: 'Default scorecard', test_call: null, go_live: null };
           progress.role_id = HIKU_ROLE_ID;
         }
+        detail.conversation = { ...detail.conversation, role_id: HIKU_ROLE_ID, status_line: 'Agent saved · default scorecard' };
         const row = db.hiku.conversations.find((c) => c.id === params.id);
-        if (row) row.status_line = 'Agent saved · default scorecard';
+        if (row) Object.assign(row, { role_id: HIKU_ROLE_ID, status_line: 'Agent saved · default scorecard' });
         return { status: 201, json: { attachment: { id, filename: db.hiku.uploadName, chars, truncated: false } } };
       },
     ],
