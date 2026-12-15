@@ -79,14 +79,27 @@ export function renderMemoryBlock(memories: readonly HikuMemoryRow[], boundary: 
   return [`<my_memory boundary="${boundary}">`, PERSONAL_GUARD_LINE, ...lines, `</my_memory boundary="${boundary}">`].join('\n');
 }
 
+/** The areas' names as the agent form shows them (web MINE_COPY.agentAreaNames). */
+export const AREA_NAMES: Readonly<Record<(typeof AGENT_AREAS)[number], string>> = Object.freeze({
+  candidates: 'Candidates',
+  agents: 'Agents and scorecards',
+  calling: 'Calling',
+  ashby: 'Ashby',
+  reports: 'Reports',
+  actions: 'Actions',
+});
+
 export function renderAgentBlock(agent: HikuUserAgentRow, boundary: string): string {
   const areas = AGENT_AREAS.filter((a) => agent.areas[a]).join(', ') || 'none';
+  const off = AGENT_AREAS.filter((a) => !agent.areas[a]).map((a) => AREA_NAMES[a]);
   const lines = [
     `<my_agent boundary="${boundary}">`,
     PERSONAL_GUARD_LINE,
     `name: ${fenceText(agent.name, boundary)}`,
     `answer style: ${agent.answerStyle}`,
     `areas: ${areas}`,
+    // Eval run m3: the model blamed a switch. The block says what the user's own agent leaves out.
+    ...(off.length > 0 ? [`This agent does not look at: ${off.join(', ')}.`] : []),
   ];
   if (agent.inputs.length > 0) lines.push(`inputs: ${agent.inputs.map((i) => fenceText(i.label, boundary)).join('; ')}`);
   lines.push('instructions:', fenceText(agent.instructions, boundary), `</my_agent boundary="${boundary}">`);

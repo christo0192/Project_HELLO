@@ -283,7 +283,8 @@ describe('an agent only narrows', () => {
     for (const n of after) expect(before.has(n), n).toBe(true);
     expect(registry.check({ tool: 'ashby.enable_mapping', args: {} }, { ...access, allowTool: allowEverything })).toMatchObject({ ok: false, code: 'switched_off' });
     const narrow = agentToolFilter({ ...DEFAULT_AGENT_AREAS, candidates: false }, (n) => registry.get(n)?.class ?? null);
-    expect(registry.check({ tool: 'candidates.search', args: {} }, { ...access, allowTool: narrow })).toMatchObject({ ok: false, code: 'switched_off' });
+    // The user's own agent's choice is named as such, never as a switch (eval run m3).
+    expect(registry.check({ tool: 'candidates.search', args: {} }, { ...access, allowTool: narrow })).toMatchObject({ ok: false, code: 'not_in_agent' });
     expect(registry.enabledFor({ role: 'admin', capabilities: allOn(), allowTool: narrow })).not.toContain('candidates.search');
   });
 });
@@ -312,6 +313,10 @@ describe('the personal block', () => {
     expect(p.block!.match(/<\/my_agent/g)).toHaveLength(1);
     expect(p.allowTool!('ashby.enable_mapping')).toBe(false);
     expect(p.allowTool!('dialler.pause_all')).toBe(true);
+    // The block says what the agent leaves out, in the form's own words.
+    expect(p.block).toContain('This agent does not look at: Actions.');
+    const narrow = buildPersonal({ memories: null, agent: { ...agent, areas: { candidates: false, agents: true, calling: true, ashby: false, reports: false, actions: false } }, chatText: '', classOf: () => 'read', boundary });
+    expect(narrow.block).toContain('This agent does not look at: Candidates, Ashby, Reports, Actions.');
   });
 
   it('only memories that fit the chat, at most 30 and 4,000 characters', () => {

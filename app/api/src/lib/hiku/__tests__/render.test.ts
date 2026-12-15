@@ -20,7 +20,7 @@ import { fakeTools, newToolState } from './helpers.js';
  * update this pin in the same commit and say why.
  */
 // M047 reads (the READS block) and slice M (THE USER'S OWN MEMORY AND AGENT block).
-const SYSTEM_MD_SHA256 = '4dadbba910895727e403466cf88da4c2fc4d5c787cd2994ee43ebb8539624bd1';
+const SYSTEM_MD_SHA256 = 'f42d9c0b4406c2442cc835c3eed26a3c6725eb98b4deff587e47d91ebf4da97e';
 
 const AT = String.fromCharCode(64);
 

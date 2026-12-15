@@ -52,6 +52,8 @@ export const HIKU_TOOL_REFUSALS = [
   'after_live_proposal',
   'turn_stopped',
   'pending_card_exists',
+  // M047 slice M: the user's own agent in this chat does not look at that area (not a switch).
+  'not_in_agent',
 ] as const;
 export type HikuToolRefusal = (typeof HIKU_TOOL_REFUSALS)[number];
 
@@ -375,7 +377,7 @@ export class HikuToolRegistry {
     if (!def) return { ok: false, code: 'unknown_tool', def: null };
     if (!def.roles.includes(access.role)) return { ok: false, code: 'role_not_allowed', def };
     if (access.capabilities[def.capability] !== true) return { ok: false, code: 'switched_off', def };
-    if (access.allowTool && !access.allowTool(def.name)) return { ok: false, code: 'switched_off', def };
+    if (access.allowTool && !access.allowTool(def.name)) return { ok: false, code: 'not_in_agent', def };
     if (hasBadText(call.args) || pgJsonbOctets(call.args) > PG_CAPS.argsOctets) return { ok: false, code: 'invalid_args', def };
     const parsed = def.input.safeParse(call.args);
     if (!parsed.success) return { ok: false, code: 'invalid_args', def };
@@ -692,7 +694,7 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
   const callId = recorded.row.id;
   if (!checked.ok) {
     // S10 review M3: a live tool's own sentence for a refusal before any card (role, switch, arguments).
-    if (def && def.class === 'live' && fixedSentence(def.refusedNotice) && ['role_not_allowed', 'switched_off', 'invalid_args'].includes(checked.code)) {
+    if (def && def.class === 'live' && fixedSentence(def.refusedNotice) && ['role_not_allowed', 'switched_off', 'not_in_agent', 'invalid_args'].includes(checked.code)) {
       try {
         await ctx.notice?.(def.refusedNotice);
       } catch {
