@@ -2,12 +2,12 @@
  * Mission Control: "Changes made through Hiku" (R71). Every confirmed live action and every saved draft
  * made through Ask Hiku, with the account that made it as it was then, what changed, and how it ended.
  *
- * Data: GET /api/hiku/changes?action&from&to&limit (admins only; 404 to anyone else or while Ask Hiku is off,
- * shown here as "not available"). Filters: account (on the rows shown), action, and a date range in India time
- * (on the server). CSV of the rows shown.
+ * Data: GET /api/hiku/changes?account&action&from&to&limit (admins only; 404 to anyone else or while Ask Hiku
+ * is off, shown here as "not available"). Filters, all on the server: account (part of the e-mail), action,
+ * and a date range in India time. CSV of the rows shown.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient, ApiError } from '../../lib/api-client';
 import {
   Button,
@@ -105,6 +105,7 @@ export function HikuChangesSection() {
     setError(null);
     setRows(null);
     const q = new URLSearchParams({ limit: '500' });
+    if (account.trim()) q.set('account', account.trim());
     if (action) q.set('action', action);
     if (from) q.set('from', `${from}T00:00:00+05:30`);
     if (to) q.set('to', `${to}T23:59:59+05:30`);
@@ -117,16 +118,15 @@ export function HikuChangesSection() {
         if (mine !== gen.current) return;
         setError(e instanceof ApiError && e.status === 404 ? 'Not available: Ask Hiku is off, or this account is not an admin.' : 'The change log could not load.');
       });
-  }, [action, from, to]);
+  }, [account, action, from, to]);
 
+  // Typing in the account box asks again after a short pause, not on every key.
   useEffect(() => {
-    load();
-  }, [load]);
+    const t = setTimeout(load, account ? 400 : 0);
+    return () => clearTimeout(t);
+  }, [load, account]);
 
-  const shown = useMemo(() => {
-    const a = account.trim().toLowerCase();
-    return (rows ?? []).filter((r) => !a || (r.actorEmail ?? '').toLowerCase().includes(a));
-  }, [rows, account]);
+  const shown = rows ?? [];
 
   function downloadCsv() {
     const blob = new Blob([changesCsv(shown)], { type: 'text/csv;charset=utf-8' });

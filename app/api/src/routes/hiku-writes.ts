@@ -11,7 +11,7 @@
  *   POST /writes/move          { application_id, stage_id }     the move itself (after Confirm)
  *   POST /writes/move/check    { application_id, stage_id }     is the application in that stage
  *       all six: 404 unless HIKU_ASHBY_WRITE_ENABLED is on.
- *   GET  /changes?actor_id&action&from&to&candidate_id&limit   the change log (any switch; admins only)
+ *   GET  /changes?actor_id&account&action&from&to&candidate_id&limit   the change log (any switch; admins only)
  *   POST /email-draft { candidate_id }   the e-mail draft card's name and Ashby link (HIKU_ASHBY_READ_ENABLED)
  *
  * The two writes run ONLY when the request carries the confirming account's own session AND a started
@@ -48,6 +48,8 @@ const changesQuery = z.object({
   from: z.string().datetime({ offset: true }).optional(),
   to: z.string().datetime({ offset: true }).optional(),
   candidate_id: UUID.optional(),
+  /** Part of the account's e-mail (case ignored). */
+  account: z.string().trim().min(1).max(120).regex(/^[^\u0000-\u001f]+$/).optional(),
   limit: z.coerce.number().int().min(1).max(1_000).default(200),
 }).strict();
 
@@ -226,7 +228,7 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     try {
       const rows = await rt.changeLog.list({
         actorId: q.data.actor_id, action: q.data.action, fromIso: q.data.from, toIso: q.data.to,
-        candidateId: q.data.candidate_id, limit: q.data.limit,
+        candidateId: q.data.candidate_id, accountContains: q.data.account, limit: q.data.limit,
       });
       res.json({ data: { changes: rows, more: rows.length >= q.data.limit } });
     } catch {

@@ -349,6 +349,19 @@ describe('R71 routes', () => {
     expect((await request(routesApp({ switchOn: false }).app).get('/api/hiku/changes')).status).toBe(200);
   });
 
+  it('the change log filters by account on the server (part of the e-mail, case ignored, % and _ literal)', async () => {
+    const log = new MemoryHikuChangeLog();
+    const dana = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', email: `Dana${AT}example.com`, role: 'admin' as const };
+    const ravi = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', email: `ravi${AT}example.com`, role: 'admin' as const };
+    await log.insert({ source: 'draft', action: 'agents.update', actor: dana, outcome: 'done' });
+    await log.insert({ source: 'draft', action: 'agents.update', actor: ravi, outcome: 'done' });
+    const { app } = routesApp({ log });
+    const only = (await request(app).get('/api/hiku/changes').query({ account: 'dana' })).body.data.changes;
+    expect(only.map((r: { actorEmail: string }) => r.actorEmail)).toEqual([`Dana${AT}example.com`]);
+    expect((await request(app).get('/api/hiku/changes').query({ account: '%' })).body.data.changes).toHaveLength(0);
+    expect((await request(app).get('/api/hiku/changes')).body.data.changes).toHaveLength(2);
+  });
+
   it('a write without a confirmed card of this account is refused and sends nothing', async () => {
     const { client, calls } = fakeClient();
     const { app } = routesApp({ writer: new HikuAshbyWriter({ client: client as never, moveFacts: facts({}) }) });
