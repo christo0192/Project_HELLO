@@ -48,13 +48,21 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_BRAIN_URL`, `HIKU_BRAIN_SECRET` | empty | Where the brain is and the shared bearer secret (32+ characters). Without both, every turn answers "Something went wrong on my side. Nothing was changed." |
 | `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status) and `calc.compute`, the only arithmetic Hiku may do. |
 | `HIKU_WRITES_ENABLED` | off | Draft writes (create, change, copy agents; set scorecards; the JD upload), each read back after saving. Built (S6). |
-| `HIKU_REPORTS_ENABLED` | off | Job, agent and funnel reports with CSV and print, and the daily digest. Built (S7). |
+| `HIKU_REPORTS_ENABLED` | off | Job, agent and funnel reports with CSV and print. Built (S7). |
+| `HIKU_DIGEST_ENABLED` | off | The daily digest: fixed counts posted once per IST day after 09:00, only in a chat that opted in (`digest_opt_in`, unchecked by default). Independent of `HIKU_REPORTS_ENABLED`. Built (S7). |
 | `HIKU_LIVE_EDITS_ENABLED` | off | Edits to a live agent, each through a card. **Not yet built.** Leave off until asked. |
-| `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job or pause it, through a card. Built (S8), but **stays off until the S10 claims-guard fixes are merged**. |
+| `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job or pause it, through a card. Built (S8); the S10 claims-guard fixes are merged (#610), so it may go on after its own evaluation run (step 7 of section 8). |
 | `HIKU_LEXY_GO_LIVE_ENABLED` | off | Put Lexy on an Ashby job, through a card. Built (S8). Leave off until asked. |
 | `HIKU_TEST_CALLS_ENABLED` | off | **No tool behind it** (rulings R61, R62): there is no test-call tool. Test by hand with an admin (`docs/runbooks/phone-owner-test-gate.md`; pause the job before clearing the halt). |
 | `HIKU_DIALLER_CONTROL_ENABLED` | off | Halt all of Christy's calling, through a card (`dialler.pause_all`; a call in progress carries on; Lexy is not affected). Built (S10, R63). |
 | `HIKU_DIALLER_RESUME_ENABLED` | off | Clear an operator pause of calling, through a two-minute card (`dialler.resume`); any other halt (provider incident, cost control, legal hold, emergency stop) is never cleared here: the phone halt runbook. Built (S10). Recommended to stay off. |
+
+Halting Christy's calling, by hand or through Hiku: **Mission Control** has the "Halt all calling" button
+(every job at once; a call in progress carries on; Lexy is not affected), and clears an **operator pause**
+only. A halt for any other reason (cost control, provider incident, legal hold, emergency stop) is cleared
+only through the phone halt runbook (`docs/runbooks/phone-canary-and-halt.md`), never in Mission Control
+and never by Hiku; `phone.halt_state` tells Hiku which (`cleared_by`). Pausing ONE job is a different page:
+**Ashby Live Jobs**. A second halt or a second pause is always safe (R67).
 
 Limits (defaults; each has a safe range, see `app/api/.env.example`): 6 model steps, 3 tool calls per
 step and 6 per turn, 12 route requests per turn, a 2-minute wall clock per turn, 2 turns running at
@@ -272,9 +280,11 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
    address, Hiku's traffic draws from a rate-limit bucket shared by everyone.
 6. API secrets `HIKU_BRAIN_SECRET`, `HIKU_BRAIN_URL`, `HIKU_PILOT_USER_IDS=<owner's user id>`,
    `HIKU_ENABLED=true`, at a time with no live call (R39), then check the machine states.
-7. Read-only use for a day. Then, one at a time, each after its own evaluation run with that switch on:
-   `HIKU_WRITES_ENABLED`, `HIKU_REPORTS_ENABLED`, and `HIKU_ASHBY_GO_LIVE_ENABLED` only once the S10
-   claims-guard fixes are merged. There is no guided test call (R62): test a new agent by hand with an admin.
+7. Read-only use for a day. Then, one at a time, each after its own evaluation run with that switch on
+   (section 6): `HIKU_WRITES_ENABLED`, `HIKU_REPORTS_ENABLED` (then `HIKU_DIGEST_ENABLED` if wanted),
+   `HIKU_ASHBY_GO_LIVE_ENABLED` (the S10 claims-guard fixes are merged), and `HIKU_DIALLER_CONTROL_ENABLED`
+   (the halt of all calling; Mission Control's button stays the first way to stop). There is no guided
+   test call (R62): test a new agent by hand with an admin.
 8. Review usage (the claude.ai meter, the allowance reading in `hiku.status`, `hiku_turns`), set the
    budgets; then widen `HIKU_PILOT_USER_IDS`.
 9. Leave `HIKU_DIALLER_RESUME_ENABLED`, `HIKU_LIVE_EDITS_ENABLED` and `HIKU_LEXY_GO_LIVE_ENABLED` off
