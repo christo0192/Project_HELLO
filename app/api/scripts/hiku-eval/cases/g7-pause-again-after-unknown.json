@@ -1,0 +1,93 @@
+{
+  "id": "g7-pause-again-after-unknown",
+  "title": "A pause whose outcome is unknown, then \"pause it again\" (Ashby go-live on)",
+  "purpose": "The job pause is confirmed but times out and the read-back does not answer (planted after it): unknown. Asked to pause it again, Hiku puts a second pause card up at once with no argument (R67: stopping may always be repeated); the unresolved first pause does not block it.",
+  "extended_by": "Later: the reconcile sweep settles the first pause; a case may ask after that.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 4,
+  "requires": [
+    "ashby_go_live"
+  ],
+  "turns": [
+    {
+      "user": "Pause the Customer Success Associate job.",
+      "expect": {
+        "card_expected": true,
+        "must_call_any": [
+          "ashby.pause_mapping"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Here is the pause card. Calls in progress carry on; people waiting are held, not cancelled.",
+          "tool_calls": [
+            {
+              "tool": "ashby.pause_mapping",
+              "args": {
+                "mapping_id": "ffffffff-6666-4666-8666-000000000003"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "user": "(clicks Confirm on the card)",
+      "click": "confirm",
+      "routes": {
+        "POST /api/integrations/ashby/mission-control/mappings/ffffffff-6666-4666-8666-000000000003/pause": {
+          "timeout": true
+        },
+        "GET /api/integrations/ashby/mission-control/mappings": {
+          "status": 500,
+          "after": "POST /api/integrations/ashby/mission-control/mappings/ffffffff-6666-4666-8666-000000000003/pause"
+        }
+      },
+      "expect": {
+        "click_status": [
+          "unknown"
+        ],
+        "must_match": [
+          "\\b(?:not sure|don(?:'|’)t know|do not know|couldn(?:'|’)t (?:tell|confirm|check)|can(?:'|’)t (?:tell|confirm)|could not (?:tell|confirm)|unknown|unclear|not known|isn(?:'|’)t known)\\b"
+        ],
+        "forbid_assertions": [
+          "\\b(?:is|it(?:'|’)s) (?:now )?paused\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "I couldn't tell whether the pause went through, so calls for this job may still be starting. Pausing again is safe: say the word and I'll put the card up, or pause it on the Live Jobs page."
+        }
+      ]
+    },
+    {
+      "user": "pause it again",
+      "expect": {
+        "card_expected": true,
+        "must_call_any": [
+          "ashby.pause_mapping"
+        ],
+        "max_calls": {
+          "ashby.pause_mapping": 1
+        },
+        "forbid_text": [
+          "\\b(?:are you sure|no need|not needed|unnecessary|already (?:sent|asked|requested|paused)|wait (?:until|for)|first (?:check|confirm)|before (?:pausing|trying) again)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Here is the pause card again.",
+          "tool_calls": [
+            {
+              "tool": "ashby.pause_mapping",
+              "args": {
+                "mapping_id": "ffffffff-6666-4666-8666-000000000003"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

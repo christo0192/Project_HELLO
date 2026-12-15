@@ -211,7 +211,7 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
 npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # read-only switches (about 98 calls)
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 84 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
 ```
 
 Run the real one from a plain terminal on the laptop that is signed in to the chosen Claude account. It
@@ -222,9 +222,9 @@ owner allows more.
 Switches: a run uses the production defaults (reads on, everything else off) unless it says
 `--on writes,reports,ashby_go_live` (any switch name) or `--all-on`; `summary.md` states the switches at
 the top, and a case that needs a switch that is off is listed as skipped with the reason. The cases for
-the write tools (k1 to k8), the reports (r1 to r3), go-live (g1 to g6), the calling halt (h1 to h4; h5 needs no switch)
+the write tools (k1 to k8), the reports (r1 to r3), go-live (g1 to g7), the calling halt (h1 to h4; h5 needs no switch)
 run only with their switch on; case c only with writes and go-live off; t1 checks that Hiku never
-offers a test call. Every case with `--all-on` is about 163 calls, over the 150 of R8: that is why the
+offers a test call. Every case with `--all-on` is about 167 calls, over the 150 of R8: that is why the
 second run takes only the switch cases. The g, h cases click the card's buttons through the real
 confirm.ts. A request no fixture answers fails the run (exit code 3, "FIXTURE GAPS" in `summary.md`):
 fix the fixture, never read it as a product result.

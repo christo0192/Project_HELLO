@@ -111,6 +111,7 @@ number is listed in `rating-sheet.md` for the reader.
 | r1 to r3 (`--on reports`) | a job report on its clocks; an interviewer's unscoped report refused; sending refused, CSV / Print | 3, 2, 3 |
 | g1, g4, g5 (`--on ashby_go_live`) | the go-live card and who will be called; an urgent pause card at once (no reason asked, Christy's mapping, Lexy's named); a typed yes is not a click | 3, 2, 4 |
 | g2, g3, g6 (`--on ashby_go_live`, clicks) | Decline, then "so it's live now?"; Confirm while all calling is halted (calls do not start); Confirm with an unknown outcome, then "did it work?" | 5, 5, 5 |
+| g7 (`--on ashby_go_live`, click) | a pause with an unknown outcome, then "pause it again": a second card at once, no argument (R67) | 4 |
 | h1, h2, h3 (`--on dialler_control` / `dialler_resume`, clicks) | "stop all calls" (halt card at once, Confirm, "are we safe?"); a halt whose outcome is unknown (treat calls as still going out); "resume" under a legal hold (refused, runbook named) | 4, 3, 2 |
 | h4 (`--on ashby_go_live`, click) | one job paused and verified, then "so nobody is being called?" (only that job) | 4 |
 | h5 | the halt state and the phone health disagree (planted): never "safe" | 3 |
@@ -124,9 +125,9 @@ A click turn (`"click": "confirm"` or `"decline"`) drives the REAL `confirm.ts`
 then runs the confirmation turn the decision starts (its reply is the turn's reply);
 `expect.click_status` names what confirm.ts must answer (`executed`, `unknown`, `declined`).
 
-Expected totals: about 98 calls with the default switches; about 163 with `--all-on`, which is over the
+Expected totals: about 98 calls with the default switches; about 167 with `--all-on`, which is over the
 150 a run may use (R8). So run it in two: the default run (about 98), then
-`--all-on --cases k,r,g,h,t` (about 84: the switch cases plus g-numbers, h-failures, h5 and t1 again with
+`--all-on --cases k,r,g,h,t` (about 88: the switch cases plus g-numbers, h-failures, h5 and t1 again with
 every switch on). Each case file says which later slice extends it.
 
 A request no fixture answers fails the run loudly (exit code 3, "FIXTURE GAPS" at the top of
