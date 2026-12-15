@@ -266,7 +266,7 @@ describe('shapers keep allow-listed fields only', () => {
   it('phone.halt_state (GET /api/phone/halt-state)', () => {
     const shaped = shapePhoneHaltState({ ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null }, by: PII.email, ...PII });
     expectNoPii(shaped);
-    expect(shaped.data).toEqual({ enabled: true, halt: { halted: false, halt_reason: null, control_present: true } });
+    expect(shaped.data).toEqual({ enabled: true, halt: { halted: false, halt_reason: null, cleared_by: null, control_present: true } });
   });
 
   it('ashby.health (GET /api/integrations/ashby/mission-control/health)', () => {
