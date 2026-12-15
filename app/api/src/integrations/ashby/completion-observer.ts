@@ -44,6 +44,7 @@
 import { createLogger } from '../../lib/logger.js';
 import type { EvidenceGradeValue } from '../../lib/scorecards/evidence.js';
 import { thinScorecardsEnabled } from './thin-scorecard.js';
+import type { ScorecardEnqueueOptions } from './orchestration.js';
 
 const logger = createLogger('ashby-completion');
 
@@ -67,7 +68,11 @@ export const EVIDENCE_INSUFFICIENT_REVIEW_REASON = 'evidence_insufficient_review
 /** Narrow store seam — satisfied by `RuntimeWorkflowStores`. */
 export interface CompletionStore {
   markWritebackPending(applicationLinkId: string, reason: string): Promise<{ status: string }>;
-  enqueueScorecardWrite?(applicationLinkId: string, sessionId: string): Promise<{ status: string }>;
+  enqueueScorecardWrite?(
+    applicationLinkId: string,
+    sessionId: string,
+    opts?: ScorecardEnqueueOptions,
+  ): Promise<{ status: string }>;
   enqueueRecommendationTag?(applicationLinkId: string, sessionId: string): Promise<{ status: string }>;
 }
 

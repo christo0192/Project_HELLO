@@ -8892,6 +8892,150 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/scorecards/thin-backfill:
+    post:
+      tags: [ashby]
+      operationId: backfillAshbyThinScorecards
+      summary: Preview, or write, the Ashby scorecards of past thin calls (request 2A)
+      description: Admin-only. Lists, through the read-only function ashby_thin_scorecard_backfill_rows (migration 0201), the Ashby application links whose newest assessment is a thin call (interview evidence graded insufficient) with a verdict and that never had a scorecard_write operation, leaving out terminal, erased, public-booking, appeal-blocked and restricted links and archived, non-screening or unverified-form mappings. `scope` enabled lists enabled mappings only; `scope` all also lists paused ones. Rows come paused first, then oldest first; `limit` (1 to 200) takes the first rows of that order, so a canary of one is the oldest paused row. Each taken row runs, one at a time, through the live path's scorecard seam (enqueueScorecardWrite), under the admin's id, so the card is built, marked as a thin call in its first Summary line and refused exactly as a live one. `dryRun` true runs every check and enqueues nothing (results `would_enqueue`); false enqueues (results `inserted`, or the seam's refusal code), and the operation worker writes the cards to Ashby. Repeat-safe - a link with any card is never listed again. One audit row before the run (fail-closed, counts only) and, for a real run, one after it with the results. No stage move. Counts only - no link, session, application or candidate id, and no name.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [dryRun, scope]
+              properties:
+                dryRun:
+                  type: boolean
+                scope:
+                  type: string
+                  enum: [enabled, all]
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 200
+      responses:
+        '200':
+          description: The listed and the processed rows, as counts, and how many rows ended in each status.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, dryRun, scope, limit, listed, processed, results]
+                properties:
+                  ok:
+                    type: boolean
+                  dryRun:
+                    type: boolean
+                  scope:
+                    type: string
+                    enum: [enabled, all]
+                  limit:
+                    type: integer
+                    nullable: true
+                  listed:
+                    type: object
+                    additionalProperties: false
+                    required: [rows, byMappingStatus, byVerdict, inAiStage, answeredNone]
+                    properties:
+                      rows:
+                        type: integer
+                      byMappingStatus:
+                        type: object
+                        additionalProperties: false
+                        required: [enabled, paused]
+                        properties:
+                          enabled:
+                            type: integer
+                          paused:
+                            type: integer
+                      byVerdict:
+                        type: object
+                        additionalProperties: false
+                        required: [advance, hold, reject]
+                        properties:
+                          advance:
+                            type: integer
+                          hold:
+                            type: integer
+                          reject:
+                            type: integer
+                      inAiStage:
+                        type: integer
+                        description: Applications still in the job's AI screening stage (an open Hello Christy interval).
+                      answeredNone:
+                        type: integer
+                        description: Calls that answered none of their planned questions (a measured 0).
+                  processed:
+                    type: object
+                    additionalProperties: false
+                    required: [rows, byMappingStatus, byVerdict, inAiStage, answeredNone]
+                    properties:
+                      rows:
+                        type: integer
+                      byMappingStatus:
+                        type: object
+                        additionalProperties: false
+                        required: [enabled, paused]
+                        properties:
+                          enabled:
+                            type: integer
+                          paused:
+                            type: integer
+                      byVerdict:
+                        type: object
+                        additionalProperties: false
+                        required: [advance, hold, reject]
+                        properties:
+                          advance:
+                            type: integer
+                          hold:
+                            type: integer
+                          reject:
+                            type: integer
+                      inAiStage:
+                        type: integer
+                        description: Applications still in the job's AI screening stage (an open Hello Christy interval).
+                      answeredNone:
+                        type: integer
+                        description: Calls that answered none of their planned questions (a measured 0).
+                  results:
+                    type: object
+                    description: Rows by the seam's status code (would_enqueue, inserted, duplicate, mapping_inactive, evidence_insufficient, thin_mark_missing, enqueue_error, ...), each a count.
+        '400':
+          description: invalid_thin_backfill_request (any key but dryRun, scope and limit; dryRun not a boolean; scope not enabled or all; limit not an integer from 1 to 200).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '403':
+          description: Insufficient role (admin required).
+        '409':
+          description: thin_scorecards_off (ASHBY_THIN_SCORECARDS_ENABLED is not 'true'; nothing is listed), or too_many (more than 200 rows listed; nothing is run).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, error]
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+                    enum: [thin_scorecards_off, too_many]
+                  max:
+                    type: integer
+        '500':
+          description: The list could not be read (also before 0201 is applied), or the audit row could not be written; nothing was enqueued. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
   /api/integrations/ashby/mission-control/jobs/{externalJobId}/feedback-form:
     get:
       tags: [ashby]

@@ -646,7 +646,14 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
         .map((r) => r?.application_link_id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0);
     },
-    async enqueueScorecardWrite(applicationLinkId, sessionId): Promise<{ status: string }> {
+    async enqueueScorecardWrite(applicationLinkId, sessionId, opts = {}): Promise<{ status: string }> {
+      // Request 2A, the thin-call backfill (POST .../scorecards/thin-backfill):
+      // `dryRun` runs every check and stops right before the enqueue RPC
+      // (`would_enqueue`); `allowPausedMapping` also admits a PAUSED mapping
+      // that is not archived and is a screening mapping. The live path passes
+      // neither, so it is exactly what it was.
+      const dryRun = opts.dryRun === true;
+      const allowPausedMapping = opts.allowPausedMapping === true;
       // Cycle writeback is opt-in until the tenant contract is verified to
       // accept multiple feedback submissions on one application. The default
       // remains the legacy, one-scorecard-per-link behavior for cycle 1.
@@ -706,15 +713,28 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
 
       const { data: link, error: linkError } = await client
         .from('ashby_application_links')
-        .select('external_application_id, external_job_id, job_mapping_id, ashby_job_mappings ( status, feedback_form_id )')
+        .select(
+          'external_application_id, external_job_id, job_mapping_id, '
+          + 'ashby_job_mappings ( status, feedback_form_id, archived_at, mapping_kind )',
+        )
         .eq('id', applicationLinkId)
         .maybeSingle();
       if (linkError || !link) return { status: 'link_missing' };
       const rawMapping = (link as Record<string, unknown>).ashby_job_mappings;
       const mapping = (Array.isArray(rawMapping) ? rawMapping[0] : rawMapping) as Record<string, unknown> | null;
       // Only the approved, enabled mapping can publish. Paused/drifted mappings
-      // remain parked and never create an outbound operation.
-      if (mapping?.status !== 'enabled' || mapping.feedback_form_id !== '1c9a92c0-c18f-4bf1-898f-c29e71d7d303') {
+      // remain parked and never create an outbound operation. The one
+      // exception is the admin's explicit thin-call backfill (request 2A, M5):
+      // with `allowPausedMapping` a PAUSED mapping is admitted too, but only
+      // when it is not archived (an archived mapping is always paused, 0109)
+      // and is a screening mapping. Drift and any other status stay refused,
+      // and the verified form is still required either way.
+      const statusAdmitted = mapping?.status === 'enabled'
+        || (allowPausedMapping
+          && mapping?.status === 'paused'
+          && mapping.archived_at == null
+          && mapping.mapping_kind === 'screening');
+      if (!statusAdmitted || mapping?.feedback_form_id !== '1c9a92c0-c18f-4bf1-898f-c29e71d7d303') {
         return { status: 'mapping_inactive' };
       }
       const { data: assessment, error: assessmentError } = await client
@@ -761,6 +781,8 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
       // M1: a thin card never leaves without its line. Unreachable while the
       // builder above passes it; a guard, because the card cannot be retracted.
       if (thin && !hasThinCallLine(built.scorecard.summary)) return { status: THIN_MARK_MISSING };
+      // The backfill's dry run: every check above passed; nothing is written.
+      if (dryRun) return { status: 'would_enqueue' };
       // Every cycle, including the initial one, must bind the exact assessment
       // session before the operation can be claimed. The link-derived initial
       // key preserves the existing one-scorecard-per-link idempotency guard.

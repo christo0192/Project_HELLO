@@ -321,6 +321,14 @@ export interface WorkflowStores {
  * and every existing fake that implements `WorkflowStores` — are unchanged; a
  * decision function has no business claiming a lease or parking a lifecycle.
  */
+/** Request 2A: the thin-call backfill's options for `enqueueScorecardWrite`. */
+export interface ScorecardEnqueueOptions {
+  /** Run every check, then answer `would_enqueue` instead of enqueuing. */
+  readonly dryRun?: boolean;
+  /** Also admit a PAUSED mapping that is not archived and is a screening mapping. */
+  readonly allowPausedMapping?: boolean;
+}
+
 export interface RuntimeWorkflowStores extends WorkflowStores {
   /**
    * Leased claim of the next runnable operation of `operationType`. Returns
@@ -463,8 +471,17 @@ export interface RuntimeWorkflowStores extends WorkflowStores {
    * and backed off in SQL), returning their ids only.
    */
   claimAshbyProfileDue?(input: { limit: number }): Promise<string[]>;
-  /** Enqueue the verified scorecard sink after a durable assessment insert. */
-  enqueueScorecardWrite?(applicationLinkId: string, sessionId: string): Promise<{ status: string }>;
+  /**
+   * Enqueue the verified scorecard sink after a durable assessment insert.
+   * `opts` serves the admin thin-call backfill only (request 2A): `dryRun`
+   * answers `would_enqueue` after every check and writes nothing;
+   * `allowPausedMapping` also admits a paused, unarchived screening mapping.
+   */
+  enqueueScorecardWrite?(
+    applicationLinkId: string,
+    sessionId: string,
+    opts?: ScorecardEnqueueOptions,
+  ): Promise<{ status: string }>;
   /**
    * Enqueue the Christy verdict tag for the session's newest assessment (0134).
    * Answers `disabled` without a call while ASHBY_RECOMMENDATION_TAGS_ENABLED is
