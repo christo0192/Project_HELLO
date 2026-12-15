@@ -1113,6 +1113,23 @@ fi
 log '0198: PASS — TA decision assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0201 (M047 reads): Ask Hiku's read-only database access — the
+# hiku_reader role, the hiku_read views and their privileges, the query
+# function's posture and its own statement check, read-only below it,
+# decision-use block suppression and the row / size caps, in one
+# rolled-back transaction; then the 5 s timeout stopping a running
+# query, in SQL and through PostgREST (committed fixtures, deleted again).
+# =====================================================================
+log '0201: Ask Hiku read access assertions and the timeout proof...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" HIKU_READ_SERVICE_KEY="$SERVICE_KEY" HIKU_READ_ANON_KEY="$ANON_KEY" \
+  bash scripts/test-hiku-read.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0201 Ask Hiku read access assertions FAILED.'
+  exit 1
+fi
+log '0201: PASS — Ask Hiku read access assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

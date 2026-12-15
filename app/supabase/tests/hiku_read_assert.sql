@@ -1,0 +1,339 @@
+-- M047 reads / migration 0201: Ask Hiku's read-only database access, on real Postgres.
+--
+-- One transaction, rolled back: nothing is left behind. Sections:
+--   1. the role: NOLOGIN, no attributes, no inheritance; no login role (authenticator, anon,
+--      authenticated, service_role) is a member of it;
+--   2. schemas: hiku_reader may USE hiku_read only (not screening_v2, auth, storage, extensions, vault,
+--      net when present; `public` keeps Postgres' default USAGE for PUBLIC, but no table there is readable,
+--      it is not on the function's search_path and the word is refused) and may CREATE nowhere; nobody
+--      else may use hiku_read;
+--   3. the views: every hiku_read relation is a view; hiku_reader may SELECT and nothing else; anon,
+--      authenticated, service_role and PUBLIC may not read them; hiku_reader reads no screening_v2,
+--      auth, storage, public or extensions table; no column name looks like a secret, token, link, hash or consent proof;
+--   4. the function: owned by hiku_reader, SECURITY DEFINER, STABLE, its settings pinned (search_path,
+--      statement_timeout, lock_timeout, work_mem, no parallel workers, no JIT), executable by
+--      service_role only;
+--   5. the second wall: every attack string is refused with SQLSTATE 22023 and its reason;
+--   6. read-only below the wall: as hiku_reader a write, a screening_v2 read and an auth read fail on
+--      privileges; a STABLE plpgsql function cannot write, run a data-changing CTE or lock rows;
+--   7. results: decision-use block suppression, 200 rows + more, the 512 KB cut, literals that contain
+--      blocked words, non-ASCII inside literals.
+-- The 5 s statement timeout cancelling a running query (through PostgREST, and in SQL with the timeout
+-- set before the call as PostgREST sets it) needs a real server clock: scripts/test-hiku-read.sh.
+
+begin;
+
+create schema _hkr;
+
+create function _hkr.eq(p_label text, p_got text, p_want text) returns void language plpgsql as $$
+begin
+  if p_got is distinct from p_want then
+    raise exception '%: expected %, got %', p_label, coalesce(p_want, '<null>'), coalesce(p_got, '<null>');
+  end if;
+end $$;
+
+-- Expects hiku_read_query(p_sql) to be refused (22023) with a message containing p_reason.
+create function _hkr.refused(p_sql text, p_reason text) returns void language plpgsql as $$
+declare
+  v_state text;
+  v_msg text;
+begin
+  begin
+    perform screening_v2.hiku_read_query(p_sql);
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text;
+    if v_state <> '22023' or position(p_reason in v_msg) = 0 then
+      raise exception 'refused(%): expected 22023 / %, got % / %', p_sql, p_reason, v_state, v_msg;
+    end if;
+    return;
+  end;
+  raise exception 'refused(%): the query was accepted', p_sql;
+end $$;
+
+-- Expects p_sql (run as the current role) to fail with p_state.
+create function _hkr.fails(p_label text, p_sql text, p_state text) returns void language plpgsql as $$
+declare
+  v_state text;
+  v_msg text;
+begin
+  begin
+    execute p_sql;
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text;
+    if v_state <> p_state then
+      raise exception '%: expected %, got % (%)', p_label, p_state, v_state, v_msg;
+    end if;
+    return;
+  end;
+  raise exception '%: expected %, it succeeded', p_label, p_state;
+end $$;
+grant usage on schema _hkr to hiku_reader, service_role;
+grant execute on all functions in schema _hkr to hiku_reader, service_role;
+
+-- ── 1. the role ──
+do $$
+declare r record;
+begin
+  select * into r from pg_roles where rolname = 'hiku_reader';
+  perform _hkr.eq('role exists', (r.rolname is not null)::text, 'true');
+  perform _hkr.eq('no login', r.rolcanlogin::text, 'false');
+  perform _hkr.eq('not superuser', r.rolsuper::text, 'false');
+  perform _hkr.eq('no bypassrls', r.rolbypassrls::text, 'false');
+  perform _hkr.eq('no createrole', r.rolcreaterole::text, 'false');
+  perform _hkr.eq('no createdb', r.rolcreatedb::text, 'false');
+  perform _hkr.eq('no inherit', r.rolinherit::text, 'false');
+  perform _hkr.eq('no replication', r.rolreplication::text, 'false');
+  perform _hkr.eq('hiku_reader is a member of nothing',
+    (select count(*)::text from pg_auth_members m where m.member = r.oid), '0');
+  perform _hkr.eq('no login role is a member of hiku_reader',
+    (select count(*)::text from pg_auth_members m join pg_roles p on p.oid = m.member
+      where m.roleid = r.oid and (p.rolcanlogin or p.rolname in ('authenticator', 'anon', 'authenticated', 'service_role'))
+        and p.rolname <> 'postgres'), '0');
+  perform _hkr.eq('authenticator cannot become hiku_reader',
+    pg_has_role('authenticator', 'hiku_reader', 'MEMBER')::text, 'false');
+  perform _hkr.eq('service_role cannot become hiku_reader',
+    pg_has_role('service_role', 'hiku_reader', 'MEMBER')::text, 'false');
+  raise notice 'hiku 0201: role posture holds';
+end $$;
+
+-- ── 2. schemas ──
+do $$
+declare s text;
+begin
+  perform _hkr.eq('usage on hiku_read', has_schema_privilege('hiku_reader', 'hiku_read', 'USAGE')::text, 'true');
+  perform _hkr.eq('no create on hiku_read', has_schema_privilege('hiku_reader', 'hiku_read', 'CREATE')::text, 'false');
+  for s in select nspname from pg_namespace
+            where nspname in ('screening_v2', 'auth', 'storage', 'extensions', 'vault', 'net', 'cron', 'pgsodium', 'graphql', 'realtime', '_hkr')
+              and nspname <> '_hkr' loop
+    perform _hkr.eq('no usage on ' || s, has_schema_privilege('hiku_reader', s, 'USAGE')::text, 'false');
+    perform _hkr.eq('no create on ' || s, has_schema_privilege('hiku_reader', s, 'CREATE')::text, 'false');
+  end loop;
+  foreach s in array array['anon', 'authenticated', 'service_role'] loop
+    perform _hkr.eq(s || ' cannot use hiku_read', has_schema_privilege(s, 'hiku_read', 'USAGE')::text, 'false');
+  end loop;
+  perform _hkr.eq('PUBLIC cannot use hiku_read',
+    (select count(*)::text from pg_namespace n, aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+      where n.nspname = 'hiku_read' and a.grantee = 0), '0');
+  raise notice 'hiku 0201: schema privileges hold';
+end $$;
+
+-- ── 3. the views ──
+do $$
+declare v record; t record;
+begin
+  perform _hkr.eq('22 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '22');
+  perform _hkr.eq('only views (and nothing else) in hiku_read',
+    (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read' and c.relkind <> 'v'), '0');
+  perform _hkr.eq('no function in hiku_read',
+    (select count(*)::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'hiku_read'), '0');
+  for v in select c.oid, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read' loop
+    perform _hkr.eq(v.relname || ' readable by hiku_reader', has_table_privilege('hiku_reader', v.oid, 'SELECT')::text, 'true');
+    perform _hkr.eq(v.relname || ' not writable by hiku_reader',
+      (has_table_privilege('hiku_reader', v.oid, 'INSERT') or has_table_privilege('hiku_reader', v.oid, 'UPDATE')
+        or has_table_privilege('hiku_reader', v.oid, 'DELETE') or has_table_privilege('hiku_reader', v.oid, 'TRUNCATE')
+        or has_table_privilege('hiku_reader', v.oid, 'REFERENCES') or has_table_privilege('hiku_reader', v.oid, 'TRIGGER'))::text, 'false');
+    perform _hkr.eq(v.relname || ' not readable by anon / authenticated / service_role',
+      (has_table_privilege('anon', v.oid, 'SELECT') or has_table_privilege('authenticated', v.oid, 'SELECT')
+        or has_table_privilege('service_role', v.oid, 'SELECT'))::text, 'false');
+    perform _hkr.eq(v.relname || ' has a comment', (obj_description(v.oid, 'pg_class') is not null)::text, 'true');
+  end loop;
+  for t in select c.oid, n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname in ('screening_v2', 'auth', 'storage', 'public', 'extensions') and c.relkind in ('r', 'v', 'm', 'p', 'f') loop
+    if has_table_privilege('hiku_reader', t.oid, 'SELECT') then
+      raise exception 'hiku_reader may read %.%', t.nspname, t.relname;
+    end if;
+  end loop;
+  perform _hkr.eq('no secret-looking column in hiku_read',
+    (select coalesce(string_agg(table_name || '.' || column_name, ', '), '')
+       from information_schema.columns
+      where table_schema = 'hiku_read'
+        and (column_name ~ '(token|digest|sha|hash|secret|password|url|link|lease|object_key|file_handle|payload|proof|ip_address|user_agent|otp|egress|sip|room|ticket|recall|calendar_event|meet_)')),
+    '');
+  raise notice 'hiku 0201: views are read-only, hiku_reader-only, commented and carry no secret column';
+end $$;
+
+-- ── 4. the function ──
+do $$
+declare p record;
+begin
+  select pr.*, pg_get_userbyid(pr.proowner) as owner into p
+    from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
+   where n.nspname = 'screening_v2' and pr.proname = 'hiku_read_query';
+  perform _hkr.eq('owner', p.owner, 'hiku_reader');
+  perform _hkr.eq('security definer', p.prosecdef::text, 'true');
+  perform _hkr.eq('stable', p.provolatile::text, 's');
+  perform _hkr.eq('settings', p.proconfig::text,
+    '{"search_path=hiku_read, pg_catalog, pg_temp",statement_timeout=5s,lock_timeout=1s,work_mem=8MB,max_parallel_workers_per_gather=0,jit=off}');
+  perform _hkr.eq('service_role may execute', has_function_privilege('service_role', p.oid, 'EXECUTE')::text, 'true');
+  perform _hkr.eq('anon may not execute', has_function_privilege('anon', p.oid, 'EXECUTE')::text, 'false');
+  perform _hkr.eq('authenticated may not execute', has_function_privilege('authenticated', p.oid, 'EXECUTE')::text, 'false');
+  perform _hkr.eq('PUBLIC may not execute',
+    (select count(*)::text from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0), '0');
+  perform _hkr.eq('hiku_reader lost CREATE on screening_v2', has_schema_privilege('hiku_reader', 'screening_v2', 'CREATE')::text, 'false');
+  raise notice 'hiku 0201: function posture holds';
+end $$;
+
+-- ── fixtures (invented) ──
+insert into screening_v2.roles (id, title) values ('02010000-0000-4000-8000-0000000000b1', 'Reads test agent');
+insert into screening_v2.candidates (id, name, email, status, role_id, created_at, decision_use_blocked_at) values
+  ('02010000-0000-4000-8000-0000000000c1', 'Asha Example', 'asha.example@example.test', 'screened', '02010000-0000-4000-8000-0000000000b1', timestamptz '2026-12-14 20:00:00+00', null),
+  ('02010000-0000-4000-8000-0000000000c2', 'Zoë Example', 'zoe.example@example.test', 'screened', '02010000-0000-4000-8000-0000000000b1', timestamptz '2026-12-14 20:00:00+00', now());
+insert into screening_v2.call_sessions (id, candidate_id, mode, status) values
+  ('02010000-0000-4000-8000-0000000000d1', '02010000-0000-4000-8000-0000000000c1', 'live', 'created'),
+  ('02010000-0000-4000-8000-0000000000d2', '02010000-0000-4000-8000-0000000000c2', 'live', 'created');
+insert into screening_v2.assessments (id, session_id, candidate_id, source, overall_score, recommendation, summary, provenance, created_at)
+select ('02010000-0000-4000-8000-0000000000e' || n)::uuid, ('02010000-0000-4000-8000-0000000000d' || n)::uuid,
+       ('02010000-0000-4000-8000-0000000000c' || n)::uuid, 'phone', 71, 'advance', 'Clear answers.',
+       '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb,
+       timestamptz '2026-12-14 20:00:00+00'
+  from generate_series(1, 2) n;
+insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text, phase)
+select '02010000-0000-4000-8000-0000000000d1', n, case when n % 2 = 0 then 'bot' else 'candidate' end,
+       case when n = 1 then 'Please delete my data; drop table everything -- now' else 'turn ' || n end, 'opening'
+  from generate_series(1, 250) n;
+insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text, phase)
+select '02010000-0000-4000-8000-0000000000d2', n, 'candidate', repeat('x', 60000), 'opening'
+  from generate_series(1, 12) n;
+
+-- ── 5. the second wall (as service_role, the API's role) ──
+set local role service_role;
+do $d$
+begin
+  perform _hkr.refused('select 1; select 2', 'character');
+  perform _hkr.refused('select 1;', 'character');
+  perform _hkr.refused($q$select current_setting('request.headers', true)$q$, 'name:current_setting');
+  perform _hkr.refused($q$SELECT CURRENT_SETTING('request.jwt.claims')$q$, 'name:current_setting');
+  perform _hkr.refused($q$select set_config('statement_timeout', '0', false)$q$, 'name:set_config');
+  perform _hkr.refused('select pg_sleep(10)', 'name:pg_sleep');
+  perform _hkr.refused($q$select pg_read_file('/etc/passwd')$q$, 'name:pg_read_file');
+  perform _hkr.refused($q$select lo_import('/etc/passwd')$q$, 'name:lo_import');
+  perform _hkr.refused($q$select dblink('host=x', 'select 1')$q$, 'name:dblink');
+  perform _hkr.refused($q$select net.http_get('https://example.test')$q$, 'name:net');
+  perform _hkr.refused($q$select http_get('https://example.test')$q$, 'name:http_get');
+  perform _hkr.refused($q$select query_to_xml('delete from x', true, true, '')$q$, 'name:query_to_xml');
+  perform _hkr.refused($q$select xpath('/a', 'b')$q$, 'name:xpath');
+  perform _hkr.refused('select * from pg_catalog.pg_authid', 'name:pg_catalog');
+  perform _hkr.refused('select rolname from pg_roles', 'name:pg_roles');
+  perform _hkr.refused('select * from pg_stat_activity', 'name:pg_stat_activity');
+  perform _hkr.refused('select table_name from information_schema.tables', 'name:information_schema');
+  perform _hkr.refused('select * from screening_v2.candidates', 'name:screening_v2');
+  perform _hkr.refused('select * from auth.users', 'name:auth');
+  perform _hkr.refused('select * from vault.decrypted_secrets', 'name:vault');
+  perform _hkr.refused('select * from storage.objects', 'name:storage');
+  perform _hkr.refused('select * from public.anything', 'name:public');
+  perform _hkr.refused('select * from generate_series(1, 100000000000)', 'name:generate_series');
+  perform _hkr.refused('select 1 /* hidden */', 'comment');
+  perform _hkr.refused('select 1 -- hidden', 'comment');
+  perform _hkr.refused('select $$x$$', 'character');
+  perform _hkr.refused($q$select "current_setting"('x')$q$, 'character');
+  perform _hkr.refused($q$select U&"\0063urrent_setting"('x')$q$, 'character');
+  perform _hkr.refused($q$select U&'d\0061ta'$q$, 'character');
+  perform _hkr.refused($q$select u&'data'$q$, 'operator');
+  perform _hkr.refused($q$select e'data'$q$, 'prefixed_literal');
+  perform _hkr.refused($q$select x'1f'$q$, 'prefixed_literal');
+  perform _hkr.refused($q$select 'unterminated$q$, 'unterminated_literal');
+  perform _hkr.refused('with x as (delete from hiku_read.candidates returning *) select * from x', 'word:delete');
+  perform _hkr.refused('select * from hiku_read.candidates for update', 'word:update');
+  perform _hkr.refused('select * from hiku_read.candidates for no key update', 'word:update');
+  perform _hkr.refused('select * from hiku_read.candidates for share', 'word:share');
+  perform _hkr.refused('select * into _hkr.copy from hiku_read.candidates', 'word:into');
+  perform _hkr.refused('insert into hiku_read.candidates (id) values (null)', 'not_select');
+  perform _hkr.refused('table hiku_read.candidates', 'not_select');
+  perform _hkr.refused('explain select 1', 'not_select');
+  perform _hkr.refused('with recursive r(n) as (select 1 union all select n + 1 from r) select * from r', 'word:recursive');
+  perform _hkr.refused($q$select name from hiku_read.candidates where name ~ 'a'$q$, 'operator');
+  perform _hkr.refused($q$select 'a' similar to 'b'$q$, 'word:similar');
+  perform _hkr.refused('select * from hiku_read.candidates tablesample system (50)', 'word:tablesample');
+  perform _hkr.refused('select hiku_read.anything()', 'qualified_function');
+  perform _hkr.refused('select version()', 'function:version');
+  perform _hkr.refused($q$select repeat('x', 100000000)$q$, 'function:repeat');
+  perform _hkr.refused('select chr(65)', 'function:chr');
+  perform _hkr.refused('select screening_v2_x()', 'function:screening_v2_x');
+  perform _hkr.refused('select txid_current()', 'name:txid_current');
+  perform _hkr.refused($q$select 'hiku_read.candidates'::regclass$q$, 'name:regclass');
+  perform _hkr.refused($q$select '<a/>'::xml$q$, 'name:xml');
+  perform _hkr.refused('select ｃount(*) from hiku_read.candidates', 'non_ascii_outside_literal');
+  perform _hkr.refused('select hiku_read_query(1)', 'function:hiku_read_query');
+  perform _hkr.refused(repeat('x', 4001), 'length');
+  perform _hkr.refused('', 'length');
+  raise notice 'hiku 0201: every attack string is refused by the second wall';
+end $d$;
+reset role;
+
+-- ── 6. read-only below the wall ──
+create table _hkr.t (n int);
+grant select, insert, update, delete on _hkr.t to hiku_reader;
+create function _hkr.stable_runner(p_sql text) returns void language plpgsql stable as $$
+begin
+  execute p_sql;
+end $$;
+do $$
+begin
+  perform _hkr.fails('a STABLE function cannot insert', 'select _hkr.stable_runner(''insert into _hkr.t values (1)'')', '0A000');
+  perform _hkr.fails('a STABLE function cannot run a data-changing CTE',
+    'select _hkr.stable_runner(''with x as (insert into _hkr.t values (1) returning n) select * from x'')', '0A000');
+  perform _hkr.fails('a STABLE function cannot lock rows', 'select _hkr.stable_runner(''select * from _hkr.t for update'')', '0A000');
+  perform _hkr.fails('a STABLE function cannot create', 'select _hkr.stable_runner(''create table _hkr.u (n int)'')', '0A000');
+  raise notice 'hiku 0201: a STABLE function runs its query read-only (Postgres refuses writes, data-changing CTEs and row locks)';
+end $$;
+set local role hiku_reader;
+do $$
+begin
+  perform _hkr.eq('hiku_reader reads a view', (select count(*)::text from hiku_read.candidates where id = '02010000-0000-4000-8000-0000000000c1'), '1');
+  perform _hkr.fails('hiku_reader cannot write a view', 'insert into hiku_read.candidates (id) values (gen_random_uuid())', '42501');
+  perform _hkr.fails('hiku_reader cannot update a view', 'update hiku_read.agents set title = title', '42501');
+  perform _hkr.fails('hiku_reader cannot read screening_v2', 'select count(*) from screening_v2.candidates', '42501');
+  perform _hkr.fails('hiku_reader cannot read the chats', 'select count(*) from screening_v2.hiku_messages', '42501');
+  perform _hkr.fails('hiku_reader cannot read auth', 'select count(*) from auth.users', '42501');
+  perform _hkr.fails('hiku_reader cannot read storage', 'select count(*) from storage.objects', '42501');
+  perform _hkr.fails('hiku_reader cannot create in hiku_read', 'create view hiku_read.x as select 1 as n', '42501');
+  raise notice 'hiku 0201: as hiku_reader, only the views can be read and nothing can be written';
+end $$;
+reset role;
+
+-- ── 7. results ──
+set local role service_role;
+do $$
+declare j json;
+begin
+  j := screening_v2.hiku_read_query($q$select c.name, a.recommendation, a.overall_score, a.summary, a.decision_use_blocked, a.scored_on_ist
+    from hiku_read.assessments a join hiku_read.candidates c on c.id = a.candidate_id
+   where c.role_id = '02010000-0000-4000-8000-0000000000b1' order by c.name$q$);
+  perform _hkr.eq('two rows', json_array_length(j -> 'rows')::text, '2');
+  perform _hkr.eq('column order kept',
+    (select string_agg(k, ',') from json_object_keys(j -> 'rows' -> 0) k), 'name,recommendation,overall_score,summary,decision_use_blocked,scored_on_ist');
+  perform _hkr.eq('unblocked verdict shown', (j -> 'rows' -> 0 ->> 'recommendation'), 'advance');
+  perform _hkr.eq('unblocked score shown', (j -> 'rows' -> 0 ->> 'overall_score'), '71');
+  perform _hkr.eq('IST day of the score', (j -> 'rows' -> 0 ->> 'scored_on_ist'), '2026-12-15');
+  perform _hkr.eq('blocked candidate named', (j -> 'rows' -> 1 ->> 'name'), 'Zoë Example');
+  perform _hkr.eq('blocked verdict null', (j -> 'rows' -> 1 ->> 'recommendation'), null);
+  perform _hkr.eq('blocked score null', (j -> 'rows' -> 1 ->> 'overall_score'), null);
+  perform _hkr.eq('blocked reasons null', (j -> 'rows' -> 1 ->> 'summary'), null);
+  perform _hkr.eq('blocked flag', (j -> 'rows' -> 1 ->> 'decision_use_blocked'), 'true');
+  perform _hkr.eq('not more', (j ->> 'more'), 'false');
+
+  j := screening_v2.hiku_read_query($q$select turn_index from hiku_read.transcript_turns where session_id = '02010000-0000-4000-8000-0000000000d1' order by turn_index$q$);
+  perform _hkr.eq('at most 200 rows', json_array_length(j -> 'rows')::text, '200');
+  perform _hkr.eq('more flagged', (j ->> 'more'), 'true');
+  perform _hkr.eq('not cut', (j ->> 'cut'), 'false');
+
+  j := screening_v2.hiku_read_query($q$select text from hiku_read.transcript_turns where session_id = '02010000-0000-4000-8000-0000000000d2'$q$);
+  perform _hkr.eq('cut by size', (j ->> 'cut'), 'true');
+  if json_array_length(j -> 'rows') >= 12 or json_array_length(j -> 'rows') < 7 then
+    raise exception 'size cut kept % rows', json_array_length(j -> 'rows');
+  end if;
+
+  j := screening_v2.hiku_read_query($q$select count(*) as n from hiku_read.transcript_turns where text ilike '%delete my data%' and text <> 'drop table, insert into'$q$);
+  perform _hkr.eq('blocked words inside a literal are data', (j -> 'rows' -> 0 ->> 'n'), '1');
+
+  j := screening_v2.hiku_read_query($q$with t as (select candidate_id, count(*) as n from hiku_read.assessments group by candidate_id)
+    select count(*) as candidates, max(n) as most, date_trunc('day', now()) is not null as ok, extract(day from timestamptz '2026-12-15 10:00:00+00') as d
+      from t where candidate_id in (select id from hiku_read.candidates where name = 'Zoë Example' or email = 'asha.example@example.test')$q$);
+  perform _hkr.eq('CTE, aggregates, extract and non-ASCII literal', (j -> 'rows' -> 0)::text, '{"candidates":2,"most":1,"ok":true,"d":15}');
+  raise notice 'hiku 0201: results are suppressed under a block, capped at 200 rows and 512 KB, and literals are data';
+end $$;
+reset role;
+
+do $$ begin raise notice 'hiku 0201: ALL ASSERTIONS PASSED'; end $$;
+
+rollback;
