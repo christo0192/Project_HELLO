@@ -12,9 +12,11 @@
  *               { column }                                    a column ("view.column", or "column" when only
  *                                                             one view in the query has it)
  *               { agg: count | count_distinct | sum | avg | min | max, column? }
- *                                                             count without a column counts rows; sum / avg
- *                                                             on numbers only; min / max never on text people
- *                                                             wrote or on names
+ *                                                             count without a column counts `from` rows; sum /
+ *                                                             avg on numbers only; sum, avg and count(column)
+ *                                                             only on columns of the `from` view (a joined
+ *                                                             parent's value repeats per child); min / max
+ *                                                             never on text people wrote or on names
  *               { bucket: day | week | month, column }        a date or time column, IST days
  *   where     up to 10 conditions, all of them (AND): { column, op, value? } with op one of eq, ne, in, gt,
  *             gte, lt, lte, between, is_null, not_null, contains; values are typed against the column
@@ -219,17 +221,26 @@ function compile(spec: HikuQuerySpec): HikuCompiledQuery {
   const fanOut: string[] = [];
   for (const j of spec.join ?? []) {
     if (views.includes(j.view)) refuse('self_join');
-    const found: Array<{ on: string; toChildren: boolean }> = [];
+    const found: Array<{ on: string; toChildren: boolean; from: number }> = [];
     for (const [a, ac, b, bc] of HIKU_READ_RELATIONS) {
       // The new view is the child (`a`): many of its rows per row already in the query (fan-out).
-      if (a === j.view && views.includes(b)) found.push({ on: `t${views.length}.${ac} = t${views.indexOf(b)}.${bc}`, toChildren: true });
+      if (a === j.view && views.includes(b)) found.push({ on: `t${views.length}.${ac} = t${views.indexOf(b)}.${bc}`, toChildren: true, from: views.indexOf(b) });
       // The new view is the parent (`b`): one row per row already in the query.
-      if (b === j.view && views.includes(a)) found.push({ on: `t${views.length}.${bc} = t${views.indexOf(a)}.${ac}`, toChildren: false });
+      if (b === j.view && views.includes(a)) found.push({ on: `t${views.length}.${bc} = t${views.indexOf(a)}.${ac}`, toChildren: false, from: views.indexOf(a) });
     }
     if (found.length === 0) refuse(`no_relation:${j.view}`);
-    if (found.length > 1) refuse(`ambiguous_join:${j.view}`);
-    if (found[0].toChildren) fanOut.push(j.view);
-    joins.push(` join hiku_read.${j.view} t${views.length} on ${found[0].on}`);
+    let chosen = found[0];
+    if (found.length > 1) {
+      // Several relations: the child-to-parent one from the EARLIEST view in the query, when exactly one
+      // exists there (assessments, candidates + sessions: assessments.session_id -> sessions.id); else refuse.
+      const toParent = found.filter((f) => !f.toChildren);
+      const earliest = Math.min(...toParent.map((f) => f.from));
+      const atEarliest = toParent.filter((f) => f.from === earliest);
+      if (atEarliest.length !== 1) refuse(`ambiguous_join:${j.view}`);
+      chosen = atEarliest[0];
+    }
+    if (chosen.toChildren) fanOut.push(j.view);
+    joins.push(` join hiku_read.${j.view} t${views.length} on ${chosen.on}`);
     views.push(j.view);
   }
   const resolve = (ref: string): Col => {
@@ -274,6 +285,10 @@ function compile(spec: HikuQuerySpec): HikuCompiledQuery {
       const c = resolve(item.column);
       const cls = columnClass(c.view, c.column);
       if (cls === 'free') refuse(`aggregate_on_text:${c.column}`);
+      // A joined parent's row repeats once per child row of `from` (two assessments of one session add its
+      // duration twice): sum, avg and count(column) only on columns of the `from` view; min, max and
+      // count_distinct may read any view.
+      if ((item.agg === 'sum' || item.agg === 'avg' || item.agg === 'count') && c.alias !== 't0') refuse(`count_would_repeat:${c.view}`);
       if ((item.agg === 'sum' || item.agg === 'avg') && c.type !== 'int' && c.type !== 'num') refuse(`aggregate_needs_number:${c.column}`);
       if ((item.agg === 'min' || item.agg === 'max') && cls !== 'structured') refuse(`aggregate_on_text:${c.column}`);
       const expr = item.agg === 'count_distinct' ? `count(distinct ${c.alias}.${c.column})` : `${item.agg}(${c.alias}.${c.column})`;

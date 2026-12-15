@@ -223,9 +223,9 @@ select ('02010000-0000-4000-8000-0000000000e' || n)::uuid, ('02010000-0000-4000-
 -- Fan-out: one candidate, 2 sessions, 3 assessments (2 on the first session, 1 on the second).
 insert into screening_v2.candidates (id, name, email, status) values
   ('02010000-0000-4000-8000-0000000000c3', 'Fan Example', 'fan.example@example.test', 'screened');
-insert into screening_v2.call_sessions (id, candidate_id, mode, status) values
-  ('02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000c3', 'live', 'created'),
-  ('02010000-0000-4000-8000-0000000000d4', '02010000-0000-4000-8000-0000000000c3', 'live', 'created');
+insert into screening_v2.call_sessions (id, candidate_id, mode, status, duration_sec) values
+  ('02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000c3', 'live', 'created', 100),
+  ('02010000-0000-4000-8000-0000000000d4', '02010000-0000-4000-8000-0000000000c3', 'live', 'created', 50);
 insert into screening_v2.assessments (session_id, candidate_id, source, overall_score, recommendation, provenance)
 select s, '02010000-0000-4000-8000-0000000000c3', 'phone', 60, 'hold',
        '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb
@@ -461,6 +461,12 @@ begin
   -- ... and what the compiler refuses (count_would_repeat) would have said: 2 "candidates" for one.
   j := screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.candidates t0 join hiku_read.sessions t1 on t1.candidate_id = t0.id where t0.id = '02010000-0000-4000-8000-0000000000c3'::uuid limit 51$q$);
   perform _hkr.eq('the fan-out count the compiler refuses is wrong', (j -> 'rows' -> 0 ->> 'count_all'), '2');
+  -- A parent's value under child rows (sessions of 100 + 50 s under 3 assessments): summed from `from` it is
+  -- right (150); summed through the children it repeats (100 twice: 250), which the compiler refuses.
+  j := screening_v2.hiku_read_query($q$select sum(t0.duration_sec) as sum_duration_sec from hiku_read.sessions t0 join hiku_read.candidates t1 on t0.candidate_id = t1.id where t1.id = '02010000-0000-4000-8000-0000000000c3'::uuid limit 51$q$);
+  perform _hkr.eq('session durations summed from sessions', (j -> 'rows' -> 0 ->> 'sum_duration_sec'), '150');
+  j := screening_v2.hiku_read_query($q$select sum(t1.duration_sec) as sum_duration_sec from hiku_read.assessments t0 join hiku_read.sessions t1 on t1.id = t0.session_id where t0.candidate_id = '02010000-0000-4000-8000-0000000000c3'::uuid limit 51$q$);
+  perform _hkr.eq('a parent''s value summed through its children repeats (refused by the compiler)', (j -> 'rows' -> 0 ->> 'sum_duration_sec'), '250');
   raise notice 'hiku 0201: results are suppressed under a block, capped at 200 rows and 512 KB, and literals are data';
 end $$;
 reset role;

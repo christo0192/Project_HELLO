@@ -73,6 +73,7 @@ export function hikuDbSchema(): Record<string, unknown> {
       'Verdicts: assessments.recommendation advance = Select, hold = Borderline, reject = Reject.',
       'How many were scored, or who, on a day: use the candidates.scored tool first. assessments has several rows per candidate (every screening, re-screen, rescore, and Lexy rounds with source r1).',
       'With an aggregate, join only from a child to its parent (e.g. from assessments to candidates): the other way repeats rows and is refused (count_would_repeat); count_distinct of the parent id is allowed on any join.',
+      'sum, avg and count(column) only on columns of the `from` view (a joined parent\'s value repeats once per child row); min, max and count_distinct may read any joined view; count without a column counts `from` rows. To add up sessions\' durations, query from sessions.',
     ],
     examples: [
       { question: 'How many phone screenings were scored today, by verdict?', query: { from: 'assessments', select: [{ column: 'recommendation' }, { agg: 'count' }], where: [{ column: 'scored_on_ist', op: 'eq', value: 'YYYY-MM-DD' }, { column: 'source', op: 'eq', value: 'phone' }], order_by: [{ select: 2, dir: 'desc' }] } },

@@ -128,6 +128,16 @@ describe('query: the structured query compiler', () => {
     expect(compileHikuQuery({ from: 'candidates', join: [{ view: 'sessions' }], select: [{ agg: 'count_distinct', column: 'candidates.id' }] }).ok).toBe(true);
     expect(compileHikuQuery({ from: 'agents', join: [{ view: 'candidates' }], select: [{ column: 'title' }, { agg: 'count_distinct', column: 'candidates.id' }] }).ok).toBe(true);
     expect(compileHikuQuery({ from: 'sessions', join: [{ view: 'candidates' }], select: [{ agg: 'count' }] }).ok).toBe(true);
+    // min / max / count_distinct of a joined parent are allowed; sum, avg and count(column) of it are not.
+    expect(compileHikuQuery({ from: 'assessments', join: [{ view: 'sessions' }], select: [{ agg: 'max', column: 'sessions.duration_sec' }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'sessions', join: [{ view: 'candidates' }], select: [{ agg: 'sum', column: 'sessions.duration_sec' }] }).ok).toBe(true);
+    for (const agg of ['sum', 'avg', 'count'] as const) {
+      expect(compileHikuQuery({ from: 'assessments', join: [{ view: 'sessions' }], select: [{ agg, column: 'sessions.duration_sec' }] })).toEqual({ ok: false, reason: 'count_would_repeat:sessions' });
+    }
+    // Several relations: the child-to-parent one from the earliest view (assessments.session_id -> sessions.id).
+    const two = compileHikuQuery({ from: 'assessments', join: [{ view: 'candidates' }, { view: 'sessions' }], select: [{ agg: 'count' }] });
+    if (!two.ok) throw new Error(two.reason);
+    expect(two.query.sql).toContain('join hiku_read.sessions t2 on t2.id = t0.session_id');
     // Without an aggregate, a list of a parent's children is not a count and stays allowed.
     expect(compileHikuQuery({ from: 'candidates', join: [{ view: 'sessions' }], select: [{ column: 'candidates.id' }, { column: 'sessions.id' }] }).ok).toBe(true);
   });
@@ -235,7 +245,8 @@ describe('query: the structured query compiler', () => {
       const c = pick(r, cols);
       const roll = r();
       if (roll < 0.25) select.push({ agg: 'count' });
-      else if (roll < 0.4 && (c.t === 'int' || c.t === 'num')) select.push({ agg: pick(r, ['sum', 'avg', 'min', 'max'] as const), column: c.ref });
+      // sum / avg only on the `from` view (a joined parent's value repeats per child); min / max anywhere.
+      else if (roll < 0.4 && (c.t === 'int' || c.t === 'num')) select.push({ agg: c.v === from ? pick(r, ['sum', 'avg', 'min', 'max'] as const) : pick(r, ['min', 'max'] as const), column: c.ref });
       else if (roll < 0.5 && (c.t === 'date' || c.t === 'ts')) select.push({ bucket: pick(r, ['day', 'week', 'month'] as const), column: c.ref });
       else if (roll < 0.55 && c.cls === 'structured') select.push({ agg: 'count_distinct', column: c.ref });
       else if (c.cls !== 'free') select.push({ column: c.ref });
