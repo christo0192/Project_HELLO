@@ -19,6 +19,7 @@ on:
       - 'scripts/test-phone-0125.sh'
       - 'scripts/test-phone-hangup-cap.sh'
       - 'scripts/test-phone-hangup-close.sh'
+      - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -73,6 +74,7 @@ on:
       - 'scripts/test-phone-0125.sh'
       - 'scripts/test-phone-hangup-cap.sh'
       - 'scripts/test-phone-hangup-close.sh'
+      - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -300,6 +302,24 @@ jobs:
       # nothing, and that a second application changes nothing.
       - name: One-time pre-consent hang-up close 0197 (isolated real Postgres)
         run: bash scripts/test-phone-hangup-close.sh
+
+  phone-dial-limit-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # 0199 re-declares admit_phone_attempt with the dial limit (3 dials that
+      # reached the phone per screening cycle) and 0200 closes, once and at
+      # apply time, the waiting rows already at it, both moving eligible rows
+      # through an uncommitted `dialing` step. Only a real Postgres running
+      # the production RPCs proves which rows close and which never do
+      # (bound, live or owed appointment, scheduled, reconnect, halted), the
+      # count's parity with the Candidates page, that limits null, 0 and 4
+      # close nothing (or only the rows at 4), that a held row lock makes the
+      # close time out and close nothing, and that a second application
+      # changes nothing.
+      - name: Dial limit 0199 and one-time close 0200 (isolated real Postgres)
+        run: bash scripts/test-phone-dial-limit.sh
 
   r1-concurrency-test:
     runs-on: ubuntu-latest

@@ -22,6 +22,17 @@
 -- fresh database.
 -- =====================================================================
 
+-- 0199 limits every engagement row to phone_max_dials_per_cycle() (3) dials and
+-- closes the row at its next cold admission. The sequences below dial one row
+-- up to 6 times to prove the 0195 cap on its own, so the 0199 limit is switched
+-- off for this database (the job's own container; the off switch 0199 documents).
+create or replace function screening_v2.phone_max_dials_per_cycle()
+returns integer
+language sql
+immutable
+set search_path to 'pg_catalog'
+as $$ select null::integer $$;
+
 create schema if not exists _hangcap;
 
 create table if not exists _hangcap.result (

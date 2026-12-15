@@ -59,6 +59,13 @@
 # a missing function fails the regprocedure cast, so the check fails closed. It is pinned on
 # `v_member_active`, the membership comparison only its body makes.
 #
+# 0199 (three dials per screening cycle) adds phone_max_dials_per_cycle(), pinned on
+# `select 3` (an off-switch migration REPLACES this line with `select null`), and
+# its two readers, which no earlier migration declares (a missing one fails the
+# regprocedure cast). It re-declares admit_phone_attempt as the 0130 body plus the
+# dial-limit block, so admit gets a second line on `dial_limit_reached`, a token
+# no earlier body contains; the 0130 line on `phone_parsing` stays.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -100,6 +107,10 @@ CHECKS=(
   "screening_v2.staff_access_check(uuid,uuid,text)|v_member_active"
   "screening_v2.phone_max_pre_consent_hangups()|select 3"
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|pre_consent_hangup_limit"
+  "screening_v2.phone_max_dials_per_cycle()|select 3"
+  "screening_v2.phone_engagement_reached_dials(uuid)|a.abandon_reason is distinct from"
+  "screening_v2.phone_engagement_callback_owed(uuid)|a.admitted_at >= ap.starts_at"
+  "screening_v2.admit_phone_attempt(uuid,text,text,integer,timestamptz)|dial_limit_reached"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

@@ -223,6 +223,12 @@ describe('0138 shape', () => {
       // model, a read-only rule function over the progress tables, the progress table's dirty-mark triggers and
       // the list reads' successors; it changes no column, constraint or function this test pins.
       '0198_candidate_ta_decision.sql',
+      // 0199_phone_dial_limit.sql (three dials per cycle) adds three phone helpers and re-lifts
+      // admit_phone_attempt: no Ashby table, row or function.
+      '0199_phone_dial_limit.sql',
+      // 0200_phone_dial_limit_close.sql (one-time close of waiting cycles already at the 0199 limit) writes
+      // only phone_engagements rows and their ledger rows: no Ashby table, row or function.
+      '0200_phone_dial_limit_close.sql',
     ]);
   });
 

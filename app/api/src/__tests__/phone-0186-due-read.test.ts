@@ -217,7 +217,22 @@ describe('0186: coupled to the admission function (0130)', () => {
     const after = allFiles().filter((f) => Number(f.slice(0, 4)) > 130 && f !== FILE);
     expect(after.length).toBeGreaterThan(0);
     const redeclaring = after.filter(declares);
-    expect(redeclaring, 'admit_phone_attempt changed: re-derive list_phone_due').toEqual([]);
+    // 0199 (three dials per cycle) re-declares it as the 0130 body plus two
+    // marked `0199` hunks: a refusal the due read does NOT mirror on purpose.
+    // A row at the dial limit is listed once more, and its admission closes it
+    // (engagement_terminal, a benign row refusal of the due pass), after which
+    // it is terminal and never listed again. Any other re-declaration means:
+    // re-derive list_phone_due.
+    expect(redeclaring, 'admit_phone_attempt changed: re-derive list_phone_due')
+      .toEqual(['0199_phone_dial_limit.sql']);
+    const body = (sql: string): string => {
+      const start = sql.indexOf('create or replace function screening_v2.admit_phone_attempt(');
+      return sql.slice(start, sql.indexOf('\n$$;\n', start));
+    };
+    const stripped = body(read('0199_phone_dial_limit.sql'))
+      .replace(/^[ \t]*-- ▼ 0199 ([^\n]+)\n[\s\S]*?^[ \t]*-- ▲ 0199 \1\n/gm, '');
+    expect(stripped, '0199 changed admit beyond its marked hunks: re-derive list_phone_due')
+      .toBe(body(read('0130_ashby_phone_parsing_intake.sql')));
   });
 
   const admit = functionBody('admit_phone_attempt').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').toLowerCase();

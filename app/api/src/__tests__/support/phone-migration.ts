@@ -51,6 +51,20 @@ import { fileURLToPath } from 'node:url';
 // BYTE FOR BYTE plus two marked `0195` blocks (a declare line and the cap in
 // the pre-disclosure branch) and adds the constant
 // phone_max_pre_consent_hangups(). It is the newest phone body, so it sits FIRST.
+// 0199 (three dials per screening cycle) re-declares admit_phone_attempt from
+// 0130 BYTE FOR BYTE plus two marked `0199` hunks (a declare block and the
+// dial-limit block after the halt read) and adds phone_max_dials_per_cycle(),
+// phone_engagement_reached_dials and phone_engagement_callback_owed. It is the
+// newest admit body, so it sits FIRST.
+export const MIGRATION_0199_PATH = fileURLToPath(
+  new URL(
+    '../../../../supabase/migrations/0199_phone_dial_limit.sql',
+    import.meta.url,
+  ),
+);
+
+export const MIGRATION_0199 = readFileSync(MIGRATION_0199_PATH, 'utf8');
+
 export const MIGRATION_0195_PATH = fileURLToPath(
   new URL(
     '../../../../supabase/migrations/0195_phone_pre_consent_hangup_cap.sql',
@@ -432,6 +446,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0199 — three dials per cycle: admit_phone_attempt (0130 + two marked
+    // hunks) and its three helpers, so it precedes 0195 and 0130.
+    { name: '0199', sql: MIGRATION_0199 },
     // 0195 — the pre-consent hang-up cap: apply_phone_event (0168 + two marked
     // blocks) and its constant, so it precedes 0168.
     { name: '0195', sql: MIGRATION_0195 },

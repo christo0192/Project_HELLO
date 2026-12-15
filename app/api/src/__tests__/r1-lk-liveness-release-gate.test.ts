@@ -443,9 +443,10 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // then 0157 (shared scorecard view) appends two for the functions it declares
     // (shared-view-migration.test.ts), then 0182 (M045 S7) appends one for staff_access_check
     // (staff-access-check-migration.test.ts), then 0195 (the pre-consent hang-up cap) appends two,
-    // its constant and apply_phone_event (phone-hangup-cap-migration.test.ts), and nothing else
-    // follows them.
-    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2);
+    // its constant and apply_phone_event (phone-hangup-cap-migration.test.ts), then 0199 (three
+    // dials per cycle) appends four, its constant, its two readers and admit_phone_attempt
+    // (phone-dial-limit-migration.test.ts), and nothing else follows them.
+    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -477,6 +478,10 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'staff_access_check',
       'phone_max_pre_consent_hangups',
       'apply_phone_event',
+      'phone_max_dials_per_cycle',
+      'phone_engagement_reached_dials',
+      'phone_engagement_callback_owed',
+      'admit_phone_attempt',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

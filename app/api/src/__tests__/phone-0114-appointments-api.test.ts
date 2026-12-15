@@ -60,12 +60,14 @@ const NOW = new Date('2026-10-03T08:30:00.000Z');
 
 describe('the migration registry', () => {
   it('lists 0114 newest-first directly after 0195 (hang-up cap), 0168 (interest check), 0130 (M017) and 0125 (M013 S02), ahead of 0113 and 0112', () => {
-    expect(PHONE_MIGRATIONS[0].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0114');
-    expect(PHONE_MIGRATIONS[4].sql).toBe(MIGRATION_0114);
+    // 0199 (the dial limit) re-lifts admit_phone_attempt from 0130, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0125');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0114');
+    expect(PHONE_MIGRATIONS[5].sql).toBe(MIGRATION_0114);
     const names = PHONE_MIGRATIONS.map((m) => m.name);
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0113'));
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0112'));
