@@ -1,0 +1,166 @@
+/*
+ * Ask Hiku, "alive" (M047, ruling R70): the CSS version of Hiku's living mark and the working row.
+ *
+ * Colours are the theme's tokens only (Option B: the terracotta mark `--voice-mark`, its deepened text
+ * shade `--voice`, ink and paper). Everything that moves is transform or opacity (or a background
+ * position on one short line), never layout. The global reduced-motion rule (index.css) already ends
+ * every animation; the block at the end also parks each moving part where it reads best when still.
+ * Nothing here flashes: the fastest change is a blink, about once every four seconds.
+ */
+
+/* ── The mark ───────────────────────────────────────────────────────────── */
+
+.hiku-mark {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 42%;
+  background: var(--voice-mark);
+  user-select: none;
+}
+
+.hiku-mark[data-size='lg'] {
+  width: 3rem;
+  height: 3rem;
+}
+
+.hiku-mark__face {
+  display: flex;
+  gap: 22%;
+  width: 100%;
+  justify-content: center;
+  transform: translateY(-6%);
+}
+
+.hiku-mark__eye {
+  display: block;
+  width: 14%;
+  aspect-ratio: 3 / 4;
+  border-radius: 9999px;
+  background: var(--paper);
+  transform-origin: 50% 55%;
+}
+
+/* The shell: a dashed ring that turns while Hiku thinks. */
+.hiku-mark__shell {
+  position: absolute;
+  inset: -4px;
+  border-radius: 46%;
+  border: 1.5px dashed rgb(var(--info-rgb) / 0.55);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hiku-mark[data-animate='true'] {
+  animation: hiku-breathe 2.6s ease-in-out infinite;
+}
+
+.hiku-mark[data-animate='true'] .hiku-mark__eye {
+  animation: hiku-blink 4.2s ease-in-out infinite;
+}
+
+.hiku-mark[data-mood='thinking'][data-animate='true'] .hiku-mark__face {
+  animation: hiku-look-up 3.4s ease-in-out infinite;
+}
+
+.hiku-mark[data-mood='thinking'][data-animate='true'] .hiku-mark__shell {
+  opacity: 1;
+  animation: hiku-turn 3.2s linear infinite;
+}
+
+/* Still (queued, stopping): the face looks level, nothing moves. */
+.hiku-mark[data-animate='false'] .hiku-mark__shell {
+  opacity: 0;
+}
+
+@keyframes hiku-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+@keyframes hiku-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+}
+
+@keyframes hiku-look-up {
+  0%, 100% { transform: translate(0, -14%); }
+  30% { transform: translate(-12%, -18%); }
+  65% { transform: translate(12%, -16%); }
+}
+
+@keyframes hiku-turn {
+  to { transform: rotate(360deg); }
+}
+
+/* ── The working row ────────────────────────────────────────────────────── */
+
+/* One line of words, the height of one line of a reply (the reply takes its place without a jump). */
+.hiku-working__line {
+  display: block;
+  min-height: 1.5rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A new word comes in softly: a short rise and fade. */
+.hiku-working__word[data-animate='true'] {
+  display: inline-block;
+  animation: hiku-word-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* The shimmer: a lighter band runs across the words. Both colours clear 4.5:1 on paper. */
+.hiku-working__word[data-shimmer='true'] {
+  background-image: linear-gradient(100deg, var(--ink-2) 0%, var(--ink-2) 38%, var(--voice) 50%, var(--ink-2) 62%, var(--ink-2) 100%);
+  background-size: 250% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation:
+    hiku-word-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    hiku-shimmer 2.4s linear infinite;
+}
+
+@keyframes hiku-word-in {
+  from { opacity: 0; transform: translateY(0.35rem); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes hiku-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -50% 0; }
+}
+
+/* Windows contrast themes: the shimmer's transparent text would vanish; plain text instead. */
+@media (forced-colors: active) {
+  .hiku-working__word[data-shimmer='true'] {
+    background-image: none;
+    color: CanvasText;
+  }
+  .hiku-mark {
+    border: 1px solid CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hiku-mark,
+  .hiku-mark__face,
+  .hiku-mark__eye,
+  .hiku-mark__shell,
+  .hiku-working__word {
+    animation: none !important;
+    transform: none;
+  }
+  .hiku-mark__shell {
+    opacity: 0 !important;
+  }
+  .hiku-working__word[data-shimmer='true'] {
+    background-image: none;
+    color: var(--ink-2);
+  }
+}
