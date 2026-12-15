@@ -331,7 +331,7 @@ interface Synthetic {
   newCard?: boolean;
 }
 
-function syntheticResult(tool: string, s: Synthetic, afterSeq: number): HikuRenderedToolResult {
+function syntheticResult(tool: string, s: Synthetic, afterSeq: number, stopAgainNote?: string): HikuRenderedToolResult {
   const data: Record<string, unknown> = { status: s.status };
   if (s.code) data.code = s.code;
   if (s.verification) data.verification = modelVerification(s.verification);
@@ -340,6 +340,9 @@ function syntheticResult(tool: string, s: Synthetic, afterSeq: number): HikuRend
   if (s.newCard !== undefined) data.new_card = s.newCard;
   // Server text for the model (never shown): an unknown outcome is neither a success nor a failure.
   if (s.status === 'unknown') data.note = 'the outcome is not known yet; do not say it worked and do not say it failed';
+  // Run-6 A1: for a stop (halt, pause) that is not confirmed, doing it again is the safe move.
+  const unconfirmed = s.status === 'unknown' || s.status === 'failed' || s.verification?.status === 'mismatch' || s.verification?.status === 'check_unavailable';
+  if (stopAgainNote && unconfirmed) data.stop_again = stopAgainNote;
   return { callRef: HIKU_CONFIRMATION_CALL_REF, tool, status: s.status, data, afterSeq };
 }
 
@@ -383,7 +386,8 @@ async function startConfirmationTurn(
     return { confirmationTurnId: null, turn: null };
   }
   const conversation = await deps.store.getConversation(conversationId);
-  const synthetic = syntheticResult(tool, make(), conversation?.lastSeq ?? 0);
+  const def = deps.registry.get(tool);
+  const synthetic = syntheticResult(tool, make(), conversation?.lastSeq ?? 0, def?.class === 'live' ? def.stopAgainNote : undefined);
   const queuedId = turnId;
   const turn: Promise<HikuTurnOutcome | null> = deps.startTurn
     ? deps.startTurn({ turnId: queuedId, conversationId, user, session, initialResults: [synthetic], closingNotice }).then(() => null, () => null)

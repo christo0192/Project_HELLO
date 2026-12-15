@@ -72,6 +72,7 @@ import {
   HIKU_HALT_OUTCOME as HALT,
   HIKU_HALT_REASON_LABELS,
   HIKU_RESUME_OUTCOME as RESUME,
+  HIKU_STOP_AGAIN_NOTE,
 } from '../dialler-messages.js';
 import { fillTemplate } from '../messages.js';
 import { HIKU_READ_ROUTES, type HikuRouteClient, type HikuRouteSpec } from '../route-client.js';
@@ -387,6 +388,7 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
       previewFailedNotice: HALT.previewFailed,
       unknownNotice: HALT.unknown,
       failedNotice: HALT.failed,
+      stopAgainNote: HIKU_STOP_AGAIN_NOTE.halt,
       expiredNotice: HALT.expired,
       refusedNotice: HALT.refused,
       // R63: halting is idempotent and the safe direction (0110 escalates): an unknown earlier halt
@@ -405,7 +407,7 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
       roles: ['admin'],
       capability: 'dialler_resume',
       description:
-        "Clears an operator pause of Christy's calling, so she calls again for every live job: everyone already due (first calls, retries, reconnects, booked callbacks), a few at a time. halt_reason must name the halt in force. A halt for any other reason (provider incident, cost control, legal hold, emergency stop) is never cleared here: the user is told to use Mission Control. Needs the user to confirm a card the server builds, which lasts two minutes; you get awaiting_confirmation and must stop. Admins only.",
+        "Clears an operator pause of Christy's calling, so she calls again for every live job: everyone already due (first calls, retries, reconnects, booked callbacks), a few at a time. halt_reason must name the halt in force. A halt for any other reason (provider incident, cost control, legal hold, emergency stop) is never cleared here nor in Mission Control: it is cleared through the phone halt runbook (cleared_by in phone.halt_state). Needs the user to confirm a card the server builds, which lasts two minutes; you get awaiting_confirmation and must stop. Admins only.",
       input: resumeInput,
       label: 'Resuming calling',
       materialFields: ['halted', 'halt_reason_in_force', 'waiting_band'],

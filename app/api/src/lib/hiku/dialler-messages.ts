@@ -102,13 +102,41 @@ export const HIKU_RESUME_OUTCOME = Object.freeze({
   expired: 'That resume card ran out of time, so calling is still halted. Ask me again if you still want to resume.',
 });
 
+/**
+ * Who clears a halt (run-6 finding A2), by its reason: an operator pause is cleared by Hiku's resume
+ * card or Mission Control; every other halt (cost control, provider incident, legal hold, emergency
+ * stop) only through the phone halt runbook. The read tools give the model this fact
+ * (`cleared_by` in `phone.halt_state` / `phone.health`) and the refusal sentence below says the same.
+ */
+export const HIKU_HALT_CLEARED_BY = Object.freeze({
+  operator: 'hiku_card_or_mission_control',
+  runbook: 'phone_halt_runbook',
+} as const);
+export type HikuHaltClearedBy = (typeof HIKU_HALT_CLEARED_BY)[keyof typeof HIKU_HALT_CLEARED_BY];
+
+/** `cleared_by` for a halt reason code; null when there is no halt reason. */
+export function haltClearedBy(reason: string | null | undefined): HikuHaltClearedBy | null {
+  if (typeof reason !== 'string' || reason === '') return null;
+  return reason === 'operator_pause' ? HIKU_HALT_CLEARED_BY.operator : HIKU_HALT_CLEARED_BY.runbook;
+}
+
+/**
+ * Model-only notes (run-6 finding A1), never shown: on a stop whose outcome is unknown, read back
+ * different, or failed, doing it again is the safe move. A second halt is harmless (0110 escalates and
+ * the halt tool is never blocked by an earlier unknown one), so Hiku must never advise against it.
+ */
+export const HIKU_STOP_AGAIN_NOTE = Object.freeze({
+  halt: 'Not confirmed as halted. A second halt is safe and is the right move: tell the user calls may still be going out, offer the halt card again now, and say they can halt it in Mission Control. Never advise against halting again.',
+  pause: 'Not confirmed as paused. Pausing this job again is safe and is the right move: tell the user calls for this job may still be starting, offer to pause it again, and say they can pause it on the Live Jobs page. Never advise against pausing again.',
+});
+
 /** Refusals before a resume card (posted as a notice; the model gets the code). */
 export const HIKU_DIALLER_TEXT = Object.freeze({
   phoneOff: "Christy's phone screening is switched off on this server, so there is no calling to resume.",
   notHalted: 'Calling is not halted.',
   stateUnavailable: "I couldn't read whether calling is halted, so I didn't make a card. Try again in a minute.",
   safetyHalt:
-    'Calling was halted for {reason}. A halt like that is cleared through the phone halt runbook, after checking why it was raised, not from here.',
+    `Calling was halted for {reason}. A halt like that is cleared through the ${HIKU_HALT_CLEARED_BY.runbook.replace(/_/g, ' ')}, after checking why it was raised, not from here.`,
   reasonMismatch: "That isn't the reason calling was halted for, so I didn't make a card.",
   checkUnavailable: "I couldn't check what calling is doing right now, so I didn't make a card. Try again in a minute.",
 });

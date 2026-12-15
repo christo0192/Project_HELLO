@@ -66,6 +66,7 @@ import {
   pauseReasonForRoute,
   type HikuPauseReason,
 } from '../go-live-messages.js';
+import { HIKU_STOP_AGAIN_NOTE } from '../dialler-messages.js';
 import { fillTemplate } from '../messages.js';
 import { HIKU_READ_ROUTES, OPAQUE_PARAM_RE, UUID_PARAM_RE, type HikuRouteClient, type HikuRouteSpec } from '../route-client.js';
 import type { HikuVerifyCheckResult, HikuVerifySpec } from '../verify.js';
@@ -1035,6 +1036,8 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       watchKinds: ['job_pause', 'pause'],
       checkWhere: 'Live Jobs',
       previewFailedNotice: T.checkUnavailable,
+      // Run-6 A1: a pause not confirmed is safe to do again (per mapping).
+      stopAgainNote: HIKU_STOP_AGAIN_NOTE.pause,
       // S8 review S9 (R59): an unresolved pause blocks another pause of the SAME mapping only.
       unresolvedScope: (args: PauseArgs) => (typeof args?.mapping_id === 'string' ? args.mapping_id.toLowerCase() : null),
       preview: previewLimits(previewPause),

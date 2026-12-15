@@ -197,6 +197,12 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    * refusal before any card (role, switch, invalid arguments).
    */
   unknownNotice?: string;
+  /**
+   * Run-6 A1: a fixed model-only note for a STOP tool (halt, pause), added to the confirmation turn's
+   * result when the outcome is unknown, failed, or read back different / unreadable: doing it again is
+   * the safe move. Never shown to the user.
+   */
+  stopAgainNote?: string;
   failedNotice?: string;
   expiredNotice?: string;
   refusedNotice?: string;
