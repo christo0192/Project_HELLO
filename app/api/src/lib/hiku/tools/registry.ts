@@ -640,6 +640,11 @@ export interface ExecuteToolCallInput {
   timeoutMs?: number;
   /** Called with the sanitised label right before the handler or preview runs (the status line). */
   onStart?: (label: string) => void;
+  /**
+   * R71: called once a draft has been saved and read back (the change log's second caller). Best effort: a
+   * throw is swallowed here (the caller reports it as an operator event); the saved draft stays.
+   */
+  onDraftSaved?: (saved: { tool: string; callId: string; args: Record<string, unknown>; raw: unknown; verification: HikuVerification | null }) => Promise<void>;
 }
 
 /** Run one tool call through every check, record it, and return what happened. */
@@ -811,6 +816,13 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     verification = await runVerify(okDef.verify, { args: checked.args, raw: result.raw, ctx: toolCtx, mode: 'after_execute' }, timeoutMs);
     const v = verification;
     await recordAfterWrite(() => recorder.setToolCallVerification(callId, storedVerification(v)));
+  }
+  if (okDef.class === 'draft' && input.onDraftSaved) {
+    try {
+      await input.onDraftSaved({ tool: okDef.name, callId, args: checked.args, raw: result.raw, verification });
+    } catch {
+      // R71: not fail-closed for drafts; the caller reports a lost row, the saved draft stays.
+    }
   }
   return { kind: 'ok', callId, tool: okDef.name, cls: okDef.class, label: okLabel, result: shaped, httpStatus, verification };
 }

@@ -350,7 +350,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         return fail(res, 409, 'busy_conversation', HIKU_TEXT.busyConversation);
       }
 
-      const turnUser = { id: user.id, role: user.appRole, firstName: firstNameFromEmail(user.email) };
+      const turnUser = { id: user.id, role: user.appRole, firstName: firstNameFromEmail(user.email), email: user.email ?? null };
       const admission = await rt.engine.checkTurnAdmission(turnUser);
       if (!admission.ok) return fail(res, 409, admission.code, admission.message);
 
