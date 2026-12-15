@@ -97,7 +97,8 @@ function renderPage(path = '/calibration') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/calibration" element={<><CalibrationPage /><Where /></>} />
+        {/* Inside a <main>, as Layout renders every page (axe's landmark rule reads the whole body). */}
+        <Route path="/calibration" element={<main><CalibrationPage /><Where /></main>} />
       </Routes>
     </MemoryRouter>,
   );

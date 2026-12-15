@@ -190,6 +190,7 @@ export function CalibrationPage() {
       <MetricStrip
         label="Bot and TA"
         hideLabel
+        headingLevel={2}
         className="mt-6"
         items={[
           { key: 'scope', label: 'In scope', value: metric(total), context: 'a bot verdict and a TA decision' },
