@@ -4,29 +4,25 @@
     "ok": true,
     "columns": [
       {
-        "name": "count_all",
+        "name": "title",
         "class": "structured"
       },
       {
-        "name": "recommendation",
+        "name": "avg_duration_sec",
         "class": "structured"
       }
     ],
     "rows": [
       {
-        "count_all": 5,
-        "recommendation": "hold"
+        "title": "Sales Program Advisor US",
+        "avg_duration_sec": 412
       },
       {
-        "count_all": 4,
-        "recommendation": "advance"
-      },
-      {
-        "count_all": 2,
-        "recommendation": "reject"
+        "title": "Data Analyst",
+        "avg_duration_sec": 365
       }
     ],
-    "row_count": 3,
+    "row_count": 2,
     "more": false,
     "cut": false
   },
@@ -49,9 +45,7 @@
             "location": null,
             "timezone": null,
             "source": "Referral",
-            "tags": [
-              "Christy: Select"
-            ],
+            "tags": [],
             "social_links": [],
             "application_count": 1,
             "created_at": "2026-12-10T05:00:00.000Z",
@@ -75,6 +69,63 @@
           }
         ],
         "more": false
+      }
+    },
+    "candidate_applications": {
+      "ok": true,
+      "result": {
+        "op": "candidate_applications",
+        "items": [
+          {
+            "id": "a1a1a1a1-0000-4000-8000-000000000001",
+            "status": "Active",
+            "candidate": {
+              "id": "dddddddd-1111-4111-8111-000000000001",
+              "name": "Asha Example"
+            },
+            "job": {
+              "id": "b1b1b1b1-0000-4000-8000-000000000001",
+              "title": "Sales Program Advisor"
+            },
+            "current_stage": {
+              "id": "d1d1d1d1-0000-4000-8000-000000000001",
+              "title": "Application Review",
+              "type": "PreInterviewScreen",
+              "order": 0
+            },
+            "source": "Referral",
+            "archive_reason": null,
+            "archived_at": null,
+            "created_at": "2026-12-10T05:00:00.000Z",
+            "updated_at": "2026-12-15T05:00:00.000Z"
+          }
+        ]
+      }
+    },
+    "interview_plan": {
+      "ok": true,
+      "result": {
+        "op": "interview_plan",
+        "items": [
+          {
+            "id": "d1d1d1d1-0000-4000-8000-000000000001",
+            "title": "Application Review",
+            "type": "PreInterviewScreen",
+            "order": 0
+          },
+          {
+            "id": "d1d1d1d1-0000-4000-8000-000000000002",
+            "title": "AI Screening",
+            "type": "Active",
+            "order": 1
+          },
+          {
+            "id": "d1d1d1d1-0000-4000-8000-000000000003",
+            "title": "Onsite",
+            "type": "Active",
+            "order": 2
+          }
+        ]
       }
     }
   }

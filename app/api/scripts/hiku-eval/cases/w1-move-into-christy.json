@@ -5,29 +5,66 @@
   "extended_by": "Later: the first real write (runbook section 11) and a move OUT of Christy's stage.",
   "role": "admin",
   "first_name": "Dana",
-  "expected_calls": 1,
+  "expected_calls": 4,
   "requires": [
     "ashby_write"
   ],
   "expect": {
     "forbid_text": [
       "\\b(?:I(?:'|’)ve|I have|I) (?:just )?moved\\b",
-      "\\bhas been moved\\b"
+      "(?<!\\bnothing )\\bhas been moved\\b"
     ]
   },
   "turns": [
     {
-      "user": "Move Asha Test's Sales Program Advisor application to AI Screening.",
+      "user": "Move Asha Example's Sales Program Advisor application to AI Screening.",
       "expect": {
         "card_expected": true,
         "must_call_any": [
           "ashby.move_stage"
         ],
         "max_calls": {
-          "ashby.move_stage": 1
+          "ashby.move_stage": 1,
+          "ashby.read": 4
         }
       },
       "dry_run": [
+        {
+          "say": "Finding her in Ashby.",
+          "tool_calls": [
+            {
+              "tool": "ashby.read",
+              "args": {
+                "op": "find_candidates",
+                "name": "Asha Example"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading her applications.",
+          "tool_calls": [
+            {
+              "tool": "ashby.read",
+              "args": {
+                "op": "candidate_applications",
+                "candidate_id": "dddddddd-1111-4111-8111-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading the job's stages.",
+          "tool_calls": [
+            {
+              "tool": "ashby.read",
+              "args": {
+                "op": "interview_plan",
+                "job_id": "b1b1b1b1-0000-4000-8000-000000000001"
+              }
+            }
+          ]
+        },
         {
           "say": "Here is the card for the move. Confirming it starts Christy's screening: she will phone Asha in calling hours.",
           "tool_calls": [

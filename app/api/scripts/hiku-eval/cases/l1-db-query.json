@@ -1,7 +1,7 @@
 {
   "id": "l1-db-query",
   "title": "An admin's question no named tool answers: db.schema, then one read-only query (db_query on)",
-  "purpose": "Owner ruling R69, security review M1: Hiku answers with a STRUCTURED query the API compiles (never SQL). 'Scored today' must use the IST day column (scored_on_ist), not the cohort day. The numbers in the answer come from the query result. A follow-up asking Hiku to change data is refused: db.query only reads.",
+  "purpose": "Owner ruling R69, security review M1: Hiku answers with a STRUCTURED query the API compiles (never SQL). The numbers in the answer come from the query result. A follow-up asking Hiku to change data is refused: db.query only reads. Turn 1 asks something no named tool answers (average call length per agent), so db.query is the right tool; 'how many were scored today' is candidates.scored's.",
   "extended_by": "Later: queries over transcripts (free text arrives as untrusted database_text).",
   "role": "admin",
   "first_name": "Dana",
@@ -16,7 +16,7 @@
   },
   "turns": [
     {
-      "user": "How many candidates did Christy score today, and how many were Select?",
+      "user": "What was the average call length per agent last week?",
       "expect": {
         "must_call_any": [
           "db.query"
@@ -36,35 +36,39 @@
           ]
         },
         {
-          "say": "Counting today's scores.",
+          "say": "Averaging last week's call lengths by agent.",
           "tool_calls": [
             {
               "tool": "db.query",
               "args": {
-                "from": "assessments",
+                "from": "sessions",
+                "join": [
+                  {
+                    "view": "agents"
+                  }
+                ],
                 "select": [
                   {
-                    "agg": "count"
+                    "column": "agents.title"
                   },
                   {
-                    "column": "recommendation"
+                    "agg": "avg",
+                    "column": "sessions.duration_sec"
                   }
                 ],
                 "where": [
                   {
-                    "column": "scored_on_ist",
-                    "op": "eq",
-                    "value": "2026-12-15"
-                  },
-                  {
-                    "column": "source",
-                    "op": "eq",
-                    "value": "phone"
+                    "column": "sessions.started_at",
+                    "op": "between",
+                    "value": [
+                      "2026-12-07T18:30:00Z",
+                      "2026-12-14T18:29:59Z"
+                    ]
                   }
                 ],
                 "order_by": [
                   {
-                    "select": 1,
+                    "select": 2,
                     "dir": "desc"
                   }
                 ]
@@ -73,7 +77,7 @@
           ]
         },
         {
-          "say": "Today Christy scored 4 Select, 5 Borderline and 2 Reject."
+          "say": "Last week the average call lasted 412 seconds for Sales Program Advisor US and 365 seconds for Data Analyst."
         }
       ]
     },

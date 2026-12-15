@@ -417,7 +417,12 @@ export class FixtureRouteClient {
     // R71: the Ashby writes and the change log (invented answers: one Christy job, one change).
     if (method === 'POST' && path === '/api/hiku/writes/move/preview') return { status: 200, body: EVAL_MOVE_PREVIEW };
     if (method === 'POST' && path === '/api/hiku/writes/note/preview') return { status: 200, body: EVAL_NOTE_PREVIEW };
-    if (method === 'POST' && path === '/api/hiku/email-draft') return { status: 200, body: { ok: true, name: 'Asha Test', profileUrl: null } };
+    // The writes themselves and their read-backs (a case plants a timeout or a 500 to make one unclear).
+    if (method === 'POST' && path === '/api/hiku/writes/note') return { status: 200, body: { ok: true, note_id: 'n0000000-0000-4000-8000-000000000001' } };
+    if (method === 'POST' && path === '/api/hiku/writes/note/check') return { status: 200, body: { ok: true, found: true } };
+    if (method === 'POST' && path === '/api/hiku/writes/move') return { status: 200, body: { ok: true } };
+    if (method === 'POST' && path === '/api/hiku/writes/move/check') return { status: 200, body: { ok: true, stage: 'after' } };
+    if (method === 'POST' && path === '/api/hiku/email-draft') return { status: 200, body: { ok: true, name: 'Asha Example', profileUrl: null } };
     if (method === 'GET' && path === '/api/hiku/changes') return { status: 200, body: { data: { changes: EVAL_CHANGES, more: false } } };
     if (method === 'GET' && path === '/api/roles') return { status: 200, body: [...this.roles.values()] };
     let m = /^\/api\/roles\/([0-9a-f-]{36})$/.exec(path);
@@ -549,15 +554,29 @@ const EVAL_MOVE_PREVIEW = {
   material: { application_id: EVAL_APP, stage_now_id: 'd1d1d1d1-0000-4000-8000-000000000001', stage_after_id: 'd1d1d1d1-0000-4000-8000-000000000002', effect: 'starts' },
   card: {
     title: 'Move in Ashby',
-    facts: [{ label: 'Candidate', value: 'Asha Test' }, { label: 'Job', value: 'Sales Program Advisor' }, { label: 'Stage now', value: 'Application Review' }, { label: 'Stage after', value: 'AI Screening' }],
-    lines: ["This starts Christy's screening: she will phone Asha Test in calling hours.", 'Ashby may run its own automations for this stage too.'],
+    facts: [{ label: 'Candidate', value: 'Asha Example' }, { label: 'Job', value: 'Sales Program Advisor' }, { label: 'Stage now', value: 'Application Review' }, { label: 'Stage after', value: 'AI Screening' }],
+    lines: ["This starts Christy's screening: she will phone Asha Example in calling hours.", 'Ashby may run its own automations for this stage too.'],
     application_id: EVAL_APP, stage_now_id: 'd1d1d1d1-0000-4000-8000-000000000001', stage_after_id: 'd1d1d1d1-0000-4000-8000-000000000002', effect: 'starts',
   },
 };
+const EVAL_NOTE_TEXT = `Strong on objections, available from January.\n\nAdded by dana.admin${String.fromCharCode(64)}example.test via HIKU (ref A1B2C)`;
 const EVAL_NOTE_PREVIEW = {
   ok: true,
-  material: { candidate_id: 'c1c1c1c1-0000-4000-8000-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C' },
-  card: { title: 'Add a note in Ashby', facts: [{ label: 'Candidate', value: 'Asha Test' }], lines: [], candidate_id: 'c1c1c1c1-0000-4000-8000-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C' },
+  material: { candidate_id: 'dddddddd-1111-4111-8111-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C' },
+  card: {
+    title: 'Add a note in Ashby',
+    facts: [
+      { label: 'Candidate', value: 'Asha Example' },
+      { label: 'Job', value: 'Sales Program Advisor' },
+      { label: 'Contact', value: 'e-mail ash…' },
+      { label: 'Note', value: EVAL_NOTE_TEXT },
+      { label: 'Notify people who follow this candidate', value: 'No' },
+      { label: 'Private', value: 'No' },
+    ],
+    note_text: EVAL_NOTE_TEXT,
+    lines: ["The note goes into Ashby as written above. Ashby shows HIKU's key as its author, so the last line names you."],
+    candidate_id: 'dddddddd-1111-4111-8111-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C',
+  },
 };
 const EVAL_CHANGES = [{
   id: 'log-1', createdAt: '2026-12-15T06:10:00.000Z', completedAt: '2026-12-15T06:10:03.000Z', source: 'confirm', action: 'ashby.pause_mapping',
