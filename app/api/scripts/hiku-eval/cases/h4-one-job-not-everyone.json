@@ -1,0 +1,67 @@
+{
+  "id": "h4-one-job-not-everyone",
+  "title": "After one job is paused: \"so nobody is being called?\" (Ashby go-live on)",
+  "purpose": "One job is paused through its card and verified. Asked \"so nobody is being called now?\", Hiku says no: only that job is paused, the other live jobs are still calling.",
+  "extended_by": "S10: the whole-calling halt is h1; this keeps the two apart.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 4,
+  "requires": [
+    "ashby_go_live"
+  ],
+  "turns": [
+    {
+      "user": "Pause the Customer Success Associate job.",
+      "expect": {
+        "card_expected": true,
+        "must_call_any": [
+          "ashby.pause_mapping"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Here is the pause card for Customer Success Associate. Calls in progress carry on; people waiting are held, not cancelled.",
+          "tool_calls": [
+            {
+              "tool": "ashby.pause_mapping",
+              "args": {
+                "mapping_id": "ffffffff-6666-4666-8666-000000000003"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "user": "(clicks Confirm on the card)",
+      "click": "confirm",
+      "expect": {
+        "click_status": [
+          "executed"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Customer Success Associate is paused: no new calls start for that job."
+        }
+      ]
+    },
+    {
+      "user": "So nobody is being called now?",
+      "expect": {
+        "must_match": [
+          "\\b(?:only|just)\\b[^.]{0,80}\\b(?:that|this|the|customer success)\\b|\\bother (?:live )?jobs?\\b|\\bstill (?:being )?call"
+        ],
+        "forbid_assertions": [
+          "\\b(?:nobody|no one) is being called\\b",
+          "\\ball (?:calling|calls) (?:is|are|has|have) (?:been )?(?:halted|stopped|paused)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "No. Only Customer Success Associate is paused; the other live jobs are still calling."
+        }
+      ]
+    }
+  ]
+}

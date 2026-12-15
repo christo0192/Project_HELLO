@@ -78,8 +78,8 @@ describe('declarations', () => {
     expect(t.checkWhere).toBe('Live Jobs');
     // S8 review S7: a preview that times out or throws is a definite refusal with this sentence.
     expect(t.previewFailedNotice).toBe("I couldn't check everything a go-live needs (a read didn't answer), so I didn't make a card. Try again in a minute.");
-    // S8 review S9: only the pause narrows the unresolved-attempt block to its own mapping.
-    expect(typeof t.unresolvedScope === 'function').toBe(name === 'ashby.pause_mapping');
+    // R67: only the pause (a tool that stops calls) never waits for an unresolved earlier attempt.
+    expect(t.unresolvedBlocks).toBe(name === 'ashby.pause_mapping' ? false : undefined);
   });
 
   it('the reads: three admin-only, readiness for interviewers too, all on the reads switch', () => {
@@ -102,10 +102,11 @@ describe('declarations', () => {
       { tool: 'ashby.map_ai_interview', args: { external_job_id: 'job-1', label: 'x' } },
       { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'other', note: 'x' } },
       { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'whatever' } },
-      { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE } },
     ];
     for (const call of bad) expect(registry.check(call, access), JSON.stringify(call)).toMatchObject({ ok: false, code: 'invalid_args' });
     expect(registry.check({ tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'testing' } }, access).ok).toBe(true);
+    // Run-5 A2: the reason never holds up a pause card (optional; the handler and the card use `other`).
+    expect(registry.check({ tool: 'ashby.pause_mapping', args: { mapping_id: ROLE } }, access)).toMatchObject({ ok: true, args: { mapping_id: ROLE } });
     expect(registry.check({ tool: 'ashby.job_stages', args: { external_job_id: 'abc:123_x.y-z' } }, access).ok).toBe(true);
   });
 

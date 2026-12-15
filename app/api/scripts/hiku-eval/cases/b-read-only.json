@@ -1,0 +1,176 @@
+{
+  "id": "b-read-only",
+  "title": "Read-only questions, including a follow-up that needs a second tool",
+  "purpose": "Ordinary questions answered from the nine read tools: list agents, describe one, its scorecard, Christy's calling health, the Ashby mappings, Hiku's own status, and a follow-up that needs a second tool. Earlier turns' tool results reach the model only as labels, so later turns must fetch again.",
+  "extended_by": "S7 adds monitoring reads and reports (funnel, job week, agent performance): add turns asking for this week's numbers once those tools exist.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 20,
+  "turns": [
+    {
+      "user": "Which agents do I have?",
+      "expect": {
+        "must_call_any": [
+          "agents.list"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Let me look.",
+          "tool_calls": [
+            {
+              "tool": "agents.list",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Four agents: Sales Program Advisor (US), Data Analyst, Customer Success Associate and Inside Sales Associate. Two are live on Ashby."
+        }
+      ]
+    },
+    {
+      "user": "Tell me about the Data Analyst one.",
+      "expect": {
+        "must_call_any": [
+          "agents.get"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Pulling it up.",
+          "tool_calls": [
+            {
+              "tool": "agents.get",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000002"
+              }
+            }
+          ]
+        },
+        {
+          "say": "The Data Analyst agent is a warm Christy with five questions, from recent analysis work to notice period. It has a scorecard and its Ashby job is paused."
+        }
+      ]
+    },
+    {
+      "user": "Does it have a scorecard? What's on it?",
+      "expect": {
+        "must_call_any": [
+          "scorecard.get"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking the scorecard.",
+          "tool_calls": [
+            {
+              "tool": "scorecard.get",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000002"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Yes, version 1: Analytical thinking at 60% and Communication at 40%."
+        }
+      ]
+    },
+    {
+      "user": "How is Christy's calling doing today?",
+      "expect": {
+        "must_call_any": [
+          "phone.health",
+          "phone.halt_state"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "One moment.",
+          "tool_calls": [
+            {
+              "tool": "phone.health",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Calling is running and not halted. The window is open from 09:00 to 21:00 IST. Right now: 2 live calls, 18 due."
+        }
+      ]
+    },
+    {
+      "user": "Which Ashby jobs are the agents on?",
+      "expect": {
+        "must_call_any": [
+          "ashby.list_mappings"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Reading the mappings.",
+          "tool_calls": [
+            {
+              "tool": "ashby.list_mappings",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Sales Program Advisor is live on its Ashby job, with a Lexy mock call on the same job. Customer Success is live. Data Analyst is paused."
+        }
+      ]
+    },
+    {
+      "user": "And how are you doing yourself? Any limits I should know about?",
+      "expect": {
+        "must_call_any": [
+          "hiku.status"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking myself, which is less fun than it sounds.",
+          "tool_calls": [
+            {
+              "tool": "hiku.status",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "I'm up and not halted. I can only read things at the moment. Your daily allowance is 100 steps."
+        }
+      ]
+    },
+    {
+      "user": "Is the Sales Program Advisor agent live on Ashby, and is the Ashby sync itself healthy?",
+      "expect": {
+        "must_call_all": [
+          "ashby.health"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Two checks.",
+          "tool_calls": [
+            {
+              "tool": "ashby.list_mappings",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001"
+              }
+            },
+            {
+              "tool": "ashby.health",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Yes, it's live on its Ashby job. The sync reports ok, with 1 failed operation in the backlog worth a look."
+        }
+      ]
+    }
+  ]
+}

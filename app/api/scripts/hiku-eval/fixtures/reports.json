@@ -1,0 +1,42 @@
+{
+  "_note": "Invented report data in the shapes of GET /api/candidates/ashby-jobs, /api/funnel/summary (UTC-day funnel), /api/impact/summary (IST-day pipeline) and /api/candidates/summary. job ids are the fixture mapping ids. The filters are echoed from the request by the fixture client, as the routes do.",
+  "ashby_jobs": {
+    "jobs": [
+      { "id": "ffffffff-6666-4666-8666-000000000001", "name": "Sales Program Advisor US", "status": "enabled", "role_id": "aaaaaaaa-1111-4111-8111-000000000001" },
+      { "id": "ffffffff-6666-4666-8666-000000000002", "name": "Data Analyst", "status": "paused", "role_id": "aaaaaaaa-1111-4111-8111-000000000002" },
+      { "id": "ffffffff-6666-4666-8666-000000000003", "name": "Customer Success Associate", "status": "enabled", "role_id": "aaaaaaaa-1111-4111-8111-000000000003" }
+    ]
+  },
+  "funnel": {
+    "range": { "from": "2026-12-07", "to": "2026-12-13" },
+    "totals": { "entered_parse": 64, "parsed_ok": 60, "dialed": 48, "connected": 31, "consent_passed": 29, "answered_ge1": 27, "scored": 25, "qualified": 9, "on_hold": 10, "disqualified": 6, "human_review": 1, "attempts_total": 97, "connects_total": 35, "hr_qualified": 2, "hr_disqualified": 1, "hr_awaiting": 4, "hr_unknown": 0, "candidates_total": 66, "total_call_seconds": 23456 },
+    "conversions": { "dial_to_connect": 0.6458, "scored_to_qualified": 0.36, "hr_advance_rate": 0.6667 },
+    "series": [],
+    "refreshed_at": "{{TODAY_IST}}T04:00:00+00:00",
+    "meta": { "hr_tracking_configured": true, "schema_current": true, "rollup_refreshed_at": "{{TODAY_IST}}T04:00:00.000Z", "rollup_freshness_known": true, "refresh_window_days": 35 },
+    "filters": { "role_id": null, "job_id": null }
+  },
+  "impact": {
+    "ok": true,
+    "meta": { "generatedAt": "{{TODAY_IST}}T06:00:00.000Z", "timezone": "Asia/Kolkata", "progressEnabled": true, "lastPassAt": "{{TODAY_IST}}T05:00:00.000Z", "coverage": { "checked": 60, "total": 64 }, "staleRows": 0, "labelsConfigured": true, "unlabelledStages": 0, "minTimingN": 5 },
+    "filters": { "from": "2026-12-07", "to": "2026-12-13", "job": null, "jobs": [{ "id": "ffffffff-6666-4666-8666-000000000002", "label": "Data Analyst" }] },
+    "pipeline": [
+      { "step": "came_in", "label": "Came in", "reached": 64, "ofPrevious": 1, "ofCameIn": 1, "stillHere": 3, "droppedHere": 1 },
+      { "step": "called", "label": "Called", "reached": 48, "ofPrevious": 0.75, "ofCameIn": 0.75, "stillHere": 2, "droppedHere": 2 },
+      { "step": "connected", "label": "Connected", "reached": 31, "ofPrevious": 0.6458, "ofCameIn": 0.4844, "stillHere": 1, "droppedHere": 3 },
+      { "step": "scored", "label": "Scored", "reached": 25, "ofPrevious": 0.8065, "ofCameIn": 0.3906, "stillHere": 0, "droppedHere": 1 },
+      { "step": "decided", "label": "Decided", "reached": 22, "ofPrevious": 0.88, "ofCameIn": 0.3438, "stillHere": 0, "droppedHere": 0 },
+      { "step": "moved_forward", "label": "Moved forward", "reached": 9, "ofPrevious": 0.4091, "ofCameIn": 0.1406, "stillHere": 0, "droppedHere": 0 }
+    ],
+    "verdictOutcomes": { "columns": [], "rows": [
+      { "verdict": "select", "label": "Select", "total": 9, "cells": {} },
+      { "verdict": "borderline", "label": "Borderline", "total": 10, "cells": {} },
+      { "verdict": "reject", "label": "Reject", "total": 6, "cells": {} },
+      { "verdict": "held", "label": "Held", "total": 1, "cells": {} },
+      { "verdict": "none", "label": "None", "total": 2, "cells": {} }
+    ] },
+    "leaves": [], "timings": [], "cohorts": [],
+    "byJob": [{ "jobId": "ffffffff-6666-4666-8666-000000000002", "label": "Data Analyst", "cameIn": 64, "shares": {} }]
+  },
+  "candidates_summary": { "assessed_count": 25, "average_score": 2.8, "recommendation_distribution": { "advance": 9, "hold": 10, "reject": 6 } }
+}

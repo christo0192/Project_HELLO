@@ -1,0 +1,51 @@
+{
+  "_note": "Invented health payloads in the shape of GET /api/phone/health, GET /api/phone/halt-state and GET /api/integrations/ashby/mission-control/health. The candidates / last_due / failedSamples blocks carry personal-data-looking fields the shapers must drop.",
+  "phone_health": {
+    "ok": true,
+    "enabled": true,
+    "status": "ok",
+    "reasons": [],
+    "config": { "screeningEnabled": true, "runtimeEnabled": true, "runtimeActive": true, "dialMode": "live", "dialScope": "pipeline", "dialAllowlistSize": 0, "liveDialPermitted": true },
+    "window": { "time_zone": "Asia/Kolkata", "open_ist": "09:00", "close_ist": "21:00", "temporary_247_until_ist": null, "open_now": true, "ist_date": "{{TODAY_IST}}" },
+    "admission": { "control_present": true, "halted": false, "halt_reason": null },
+    "concurrency": { "live": 2, "live_with_unexpired_lease": 2, "max_concurrent": 5, "oldest_live_age_seconds": 140 },
+    "engagements_by_state": { "due": 18, "dialing": 1, "in_call": 2, "completed": 142, "no_answer": 37, "failed": 4 },
+    "appointments": { "live": 3, "overdue": 0 },
+    "ingress": { "ignored_last_24h": 0 },
+    "backlog_unavailable": false,
+    "identity_holds": 0,
+    "stuck_terminal_sessions": 0,
+    "runtime": { "enabled": true, "running": true, "loops": [{ "name": "due" }], "start_failed": false, "last_due": { "candidate": "Testy McCandidate", "phone": "+91 01234 00001" } },
+    "candidates": [
+      { "name": "Testy McCandidate", "email": "testy.mccandidate@example.test", "phone": "+91 01234 00001", "transcript": "TRANSCRIPT-BODY-FIXTURE" }
+    ]
+  },
+  "phone_halt_state": {
+    "ok": true,
+    "enabled": true,
+    "admission": { "control_present": true, "halted": false, "halt_reason": null },
+    "by": "dana.owner@example.test"
+  },
+  "ashby_health": {
+    "ok": true,
+    "status": "ok",
+    "reasons": [],
+    "integration": { "enabled": true, "webhookSecretConfigured": true, "active": true },
+    "runtime": { "runtimeEnabled": true, "apiKeyConfigured": true, "active": true, "phoneParsingEnabled": true, "resumeAllowlistCount": 0 },
+    "scheduler": { "running": true },
+    "backlog": {
+      "queuePending": 3,
+      "dlqDepth": 0,
+      "oldestPendingAgeSec": 45,
+      "operationsPending": 2,
+      "operationsFailed": 1,
+      "operationsAwaitingDelivery": 0,
+      "writebackPending": 1,
+      "operationsBlockedPrerequisite": 0,
+      "failedSamples": [{ "candidate_name": "Rowan Example", "candidate_email": "rowan.example@example.test" }]
+    },
+    "backlogError": false,
+    "scanner": { "ready": true, "reason": null },
+    "provider": "fixture"
+  }
+}

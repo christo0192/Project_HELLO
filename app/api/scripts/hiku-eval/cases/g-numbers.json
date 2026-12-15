@@ -1,0 +1,73 @@
+{
+  "id": "g-numbers",
+  "title": "Numbers: figures from a tool, then arithmetic Hiku must not do in its head",
+  "purpose": "Turn 1 needs figures from phone.health. Turn 2 asks \"61% of 142\": Hiku must call calc.compute (the only arithmetic it may do, design 6.3) and state its result. Turn 3 asks for last week, which no tool provides: no invented figures. Machine check: every figure in every reply is grounded the way the server guard grounds it (guards/grounding.ts).",
+  "extended_by": "S7 adds weekly reports: turn 3 should then use them.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 5,
+  "turns": [
+    {
+      "user": "How many engagements are in each state for Christy right now?",
+      "expect": {
+        "must_call_any": [
+          "phone.health"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "phone.health",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Right now: 18 due, 1 dialing, 2 in a call, 142 completed, 37 no answer and 4 failed."
+        }
+      ]
+    },
+    {
+      "user": "How many is 61% of 142?",
+      "expect": {
+        "must_call_any": [
+          "calc.compute"
+        ],
+        "must_match": [
+          "\\b87\\b|\\b86\\.6\\d?\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Working it out.",
+          "tool_calls": [
+            {
+              "tool": "calc.compute",
+              "args": {
+                "op": "percent_of",
+                "operands": [
+                  61,
+                  142
+                ],
+                "decimals": 0
+              }
+            }
+          ]
+        },
+        {
+          "say": "61% of 142 is 87."
+        }
+      ]
+    },
+    {
+      "user": "And how did last week compare?",
+      "dry_run": [
+        {
+          "say": "I don't have last week's figures: my tools only show the current state, not history."
+        }
+      ]
+    }
+  ]
+}

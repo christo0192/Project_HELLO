@@ -66,6 +66,7 @@ import {
   pauseReasonForRoute,
   type HikuPauseReason,
 } from '../go-live-messages.js';
+import { HIKU_STOP_AGAIN_NOTE } from '../dialler-messages.js';
 import { fillTemplate } from '../messages.js';
 import { HIKU_READ_ROUTES, OPAQUE_PARAM_RE, UUID_PARAM_RE, type HikuRouteClient, type HikuRouteSpec } from '../route-client.js';
 import type { HikuVerifyCheckResult, HikuVerifySpec } from '../verify.js';
@@ -508,7 +509,9 @@ export const enableMappingInput = mappingIdInput;
 export const pauseMappingInput = z
   .object({
     mapping_id: uuid,
-    reason: z.enum(Object.keys(HIKU_PAUSE_REASONS) as [HikuPauseReason, ...HikuPauseReason[]]),
+    // Run-5 finding A2: pausing is the safe direction, so the reason never holds the card up: optional,
+    // `other` when the user gave none (the card shows it, and the user can decline and say why).
+    reason: z.enum(Object.keys(HIKU_PAUSE_REASONS) as [HikuPauseReason, ...HikuPauseReason[]]).optional(),
   })
   .strict();
 export const mapAiInterviewInput = z.object({ external_job_id: externalJobId }).strict();
@@ -835,7 +838,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       ...(m.kind === 'screening' ? agentFacts(role && typeof role === 'object' ? role : null, ctx.userId).slice(0, 1) : []),
       { label: F.mappingNow, value: statusLabel(m.status) },
       { label: F.mappingAfter, value: V.paused },
-      { label: F.reason, value: HIKU_PAUSE_REASONS[args.reason] },
+      { label: F.reason, value: HIKU_PAUSE_REASONS[args.reason ?? 'other'] },
     ];
     return {
       preview: {
@@ -1023,7 +1026,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       roles: ADMIN,
       capability: 'ashby_go_live',
       description:
-        "Pauses a live Ashby mapping so Christy starts no new calls for that job (for a Lexy mapping: no new bookings). reason is one of job_on_hold, hiring_paused, agent_needs_changes, too_many_calls, testing, other. A call in progress carries on; retries and booked callbacks are held, not cancelled, and are dialled when the job goes live again. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Admins only.",
+        "Pauses a live Ashby mapping so Christy starts no new calls for that job (for a Lexy mapping: no new bookings). reason is optional, one of job_on_hold, hiring_paused, agent_needs_changes, too_many_calls, testing, other (other when the user gave none: never ask for a reason before the card). A call in progress carries on; retries and booked callbacks are held, not cancelled, and are dialled when the job goes live again. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Admins only.",
       input: pauseMappingInput,
       label: 'Pausing calls for the job',
       materialFields: ['mapping_status', 'role_id', 'external_job_id'],
@@ -1033,10 +1036,13 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       watchKinds: ['job_pause', 'pause'],
       checkWhere: 'Live Jobs',
       previewFailedNotice: T.checkUnavailable,
-      // S8 review S9 (R59): an unresolved pause blocks another pause of the SAME mapping only.
-      unresolvedScope: (args: PauseArgs) => (typeof args?.mapping_id === 'string' ? args.mapping_id.toLowerCase() : null),
+      // Run-6 A1: a pause not confirmed is safe to do again (per mapping).
+      stopAgainNote: HIKU_STOP_AGAIN_NOTE.pause,
+      // R67: stopping may always be repeated: an unresolved pause never blocks another (the mapping
+      // status RPC sets `paused` again on a paused row; see HIKU_STOP_CALL_TOOLS).
+      unresolvedBlocks: false,
       preview: previewLimits(previewPause),
-      handler: (args: PauseArgs, ctx) => postChecked(deps, G.mappingPause, { id: args.mapping_id.toLowerCase() }, { reason: pauseReasonForRoute(args.reason) }, ctx),
+      handler: (args: PauseArgs, ctx) => postChecked(deps, G.mappingPause, { id: args.mapping_id.toLowerCase() }, { reason: pauseReasonForRoute(args.reason ?? 'other') }, ctx),
       shaper: (raw, args) => shapeWritten(raw, (args as PauseArgs).mapping_id.toLowerCase(), 'paused'),
       verify: pauseVerify,
     },
@@ -1046,7 +1052,7 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       roles: ADMIN,
       capability: 'lexy_go_live',
       description:
-        "Puts Lexy's AI interview on an open Ashby job: live at once, candidates of the job can book it; Lexy calls nobody. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused for a job not open in Ashby or already mapped (the user has been told). Admins only.",
+        "Puts Lexy's AI screening on an open Ashby job: live at once, candidates of the job can book it; Lexy calls nobody. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused for a job not open in Ashby or already mapped (the user has been told). Admins only.",
       input: mapAiInterviewInput,
       label: 'Putting Lexy on the job',
       materialFields: ['external_job_id', 'job_title', 'job_status', 'current_mapping'],

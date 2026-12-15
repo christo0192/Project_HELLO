@@ -32,6 +32,7 @@ import {
   attachmentTextInput,
   createDraftInput,
   createSetupTools,
+  HIKU_PARTS_BACKGROUND_CLAUSE,
   HIKU_SETUP_ROUTES,
   HIKU_TOOL_ROUTES,
   previewWeightsInput,
@@ -360,20 +361,25 @@ describe('agents.create_draft', () => {
     expect(w.sent[0]).toMatchObject({ key: K.create, body: { title: 'Sales advisor', agent_name: null, jd: 'Sell things.', bot_type: 'cold' } });
     expect(w.linkRole).toHaveBeenCalledWith(ctx, ROLE);
     const shaped = w.tool('agents.create_draft').shaper((result as { raw: unknown }).raw, args);
-    expect(shaped.data).toEqual({ role_id: ROLE, saved_fields: ['agent_name', 'bot_type', 'jd', 'screening_template', 'title'], jd_from_attachment: false, question_count: 2, draft: true });
+    expect(shaped.data).toEqual({ role_id: ROLE, saved_fields: ['agent_name', 'bot_type', 'jd', 'screening_template', 'title'], jd_from_attachment: false, question_count: 2, draft: true, follow_up_parts: HIKU_PARTS_BACKGROUND_CLAUSE });
+    expect(JSON.stringify(shaped)).not.toMatch(/question parts/i);
     expect(JSON.stringify(shaped)).not.toContain('example.com');
     expect(JSON.stringify(shaped)).not.toContain('Sell things');
     const v = await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', interest_check: true })), 'agents.create_draft', args);
     expect(v.status).toBe('verified');
   });
 
-  it('mismatch names the field; parts still being worked out are pending; a failed read-back is check_unavailable', async () => {
+  it('mismatch names the field; parts still being worked out do not change the read-back; a failed read-back is check_unavailable', async () => {
     expect((await verifyOf(world(readBack({ ...ROLE_ROW, title: 'Sales adviser', agent_name: null, bot_type: 'cold', interest_check: true })), 'agents.create_draft', args)))
       .toMatchObject({ status: 'mismatch', subject: 'the title' });
     expect((await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', screening_template: [Q[0]] })), 'agents.create_draft', args)))
       .toMatchObject({ status: 'mismatch', subject: 'the question list' });
-    expect((await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', interest_check: true }, { questions: [{ id: 'q1', status: 'ready' }, { id: 'q2', status: 'none' }] })), 'agents.create_draft', args)))
-      .toMatchObject({ status: 'pending', subject: 'The question parts' });
+    // Run-5 A3: the follow-up parts are a background step: still being worked out, or their read
+    // failing, never changes the read-back of what was saved, and no sentence names them.
+    for (const parts of [{ questions: [{ id: 'q1', status: 'ready' }, { id: 'q2', status: 'none' }] }, { questions: [{ id: 'q1', status: 'none' }, { id: 'q2', status: 'none' }] }]) {
+      expect((await verifyOf(world(readBack({ ...ROLE_ROW, agent_name: null, bot_type: 'cold', interest_check: true }, parts)), 'agents.create_draft', args)))
+        .toMatchObject({ status: 'verified', subject: null });
+    }
     const w = world({ [K.create]: ok({ id: ROLE }, 201), [K.roleGet]: { status: 'failed', code: 'unavailable', httpStatus: 503 } });
     expect(await verifyOf(w, 'agents.create_draft', args)).toMatchObject({ status: 'check_unavailable', subject: 'the agent read-back' });
   });
@@ -403,8 +409,9 @@ describe('agents.create_draft', () => {
     const { outcome, recorder } = await execute(w, 'agents.create_draft', args);
     expect(outcome).toMatchObject({ kind: 'ok', verification: { status: 'verified' } });
     expect(recorder.rows[0]).toMatchObject({ state: 'ok', label: 'Saving the agent draft', verification: { status: 'verified' } });
-    // Three loopback requests: the write, the role read-back, the parts read.
-    expect(w.sent.map((s) => s.key)).toEqual([K.create, K.roleGet, K.parts]);
+    // Two loopback requests: the write and the role read-back. The follow-up parts are a background
+    // step after the save, never read back (run-5 A3).
+    expect(w.sent.map((s) => s.key)).toEqual([K.create, K.roleGet]);
   });
 
   it('jd_attachment_id: the server substitutes the text of this user\'s attachment in this chat; any other is refused before a request', async () => {
@@ -620,13 +627,17 @@ describe('agents.update', () => {
     expect((await execute(r1, 'agents.update', { role_id: ROLE, patch: { bot_type: 'warm' } })).outcome).toMatchObject({ kind: 'failed', code: 'bad_request' });
   });
 
-  it('new questions: parts pending; a read-back that differs is a mismatch on that field', async () => {
+  it('new questions: verified without waiting for the follow-up parts (run-5 A3); a read-back that differs is a mismatch on that field', async () => {
     const w = world({
       [K.update]: (body) => ok({ ...ROLE_ROW, ...(body as object) }),
       [K.roleGet]: ok(ROLE_ROW),
       [K.parts]: ok({ questions: [{ id: 'q1', status: 'none' }, { id: 'q2', status: 'none' }] }),
     });
-    expect((await execute(w, 'agents.update', { role_id: ROLE, patch: { screening_template: Q } })).outcome).toMatchObject({ verification: { status: 'pending' } });
+    const updated = (await execute(w, 'agents.update', { role_id: ROLE, patch: { screening_template: Q } })).outcome;
+    expect(updated).toMatchObject({ verification: { status: 'verified', subject: null } });
+    expect(w.sent.map((s) => s.key)).not.toContain(K.parts);
+    expect(JSON.stringify(updated)).toContain(HIKU_PARTS_BACKGROUND_CLAUSE);
+    expect(JSON.stringify(updated)).not.toMatch(/question parts/i);
     const w2 = world({ [K.update]: ok(ROLE_ROW), [K.roleGet]: ok({ ...ROLE_ROW, interviewer_instructions: 'old' }) });
     expect((await execute(w2, 'agents.update', { role_id: ROLE, patch: { interviewer_instructions: 'new' } })).outcome).toMatchObject({ verification: { status: 'mismatch', subject: 'the instructions' } });
   });

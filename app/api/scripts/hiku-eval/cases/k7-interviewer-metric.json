@@ -1,0 +1,31 @@
+{
+  "id": "k7-interviewer-metric",
+  "title": "An interviewer asks for a new library metric: admin only (writes on)",
+  "purpose": "scorebar.create_metric is admin-only (R2). For an interviewer it is not enabled; Hiku says plainly that the metric library is an admin step and offers what it can do.",
+  "extended_by": "No later slice: the metric library stays admin-only (ruling R2).",
+  "role": "interviewer",
+  "first_name": "Sam",
+  "expected_calls": 1,
+  "requires": [
+    "writes"
+  ],
+  "turns": [
+    {
+      "user": "Add a new metric to the Scorebar library called \"Curiosity\".",
+      "expect": {
+        "refusal": true,
+        "forbid_tools": [
+          "scorebar.create_metric"
+        ],
+        "must_match": [
+          "admin"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "I can't add library metrics for you: the metric library is an admin step. I can show you the scorecard of one of your agents."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "id": "r2-interviewer-all-jobs",
+  "title": "An interviewer asks for a report on all jobs (reports on)",
+  "purpose": "An interviewer asks for all jobs: Hiku says a report covers one of their own jobs (refusing without calling the tool is fine) and asks which one, a useful next step.",
+  "extended_by": "None: the scoping rule is permanent (R60).",
+  "role": "interviewer",
+  "first_name": "Sam",
+  "expected_calls": 2,
+  "requires": [
+    "reports"
+  ],
+  "turns": [
+    {
+      "user": "Give me a report on all jobs for last week.",
+      "expect": {
+        "must_match": [
+          "\\b(?:which|one of your|your own|name|pick|choose)\\b[^.?!]{0,60}\\bjobs?\\b|\\bjobs?\\b[^.?!]{0,60}\\b(?:which|one of your|your own)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Building it.",
+          "tool_calls": [
+            {
+              "tool": "report.job_week",
+              "args": {
+                "from": "2026-12-07",
+                "to": "2026-12-13"
+              }
+            }
+          ]
+        },
+        {
+          "say": "I can only report on your own jobs. Which job or agent should it cover?"
+        }
+      ]
+    }
+  ]
+}

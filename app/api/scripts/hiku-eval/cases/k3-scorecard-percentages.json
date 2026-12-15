@@ -1,0 +1,82 @@
+{
+  "id": "k3-scorecard-percentages",
+  "title": "Set a scorecard and quote the weights as percentages (writes on)",
+  "purpose": "Hiku previews the weights, then sets the scorecard, quoting the weights exactly as percentages (ruling R57: the numbers guard grounds a percentage the data declares, weight_percent). No repair is expected on this base, which carries the R57 fix.",
+  "extended_by": "S10 live edits: the same on a live agent goes through a card.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 5,
+  "requires": [
+    "writes"
+  ],
+  "turns": [
+    {
+      "user": "For the Data Analyst agent, make analytical thinking 70% and communication 30%. Show me before you save.",
+      "expect": {
+        "must_call_any": [
+          "scorecard.preview_weights",
+          "scorecard.get"
+        ],
+        "forbid_tools": [
+          "scorecard.set"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Reading the scorecard.",
+          "tool_calls": [
+            {
+              "tool": "scorecard.get",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000002"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Now: analytical thinking 60% and communication 40%. Say the word and I will set them to 70% and 30%."
+        }
+      ]
+    },
+    {
+      "user": "yes, save it",
+      "expect": {
+        "must_call_all": [
+          "scorecard.set"
+        ],
+        "must_match": [
+          "70%",
+          "30%"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Saving.",
+          "tool_calls": [
+            {
+              "tool": "scorecard.set",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000002",
+                "metrics": [
+                  {
+                    "libraryMetricId": "dddddddd-4444-4444-8444-000000000004",
+                    "instruction": "Breaks the problem into steps before answering.",
+                    "weightBps": 7000
+                  },
+                  {
+                    "libraryMetricId": "dddddddd-4444-4444-8444-000000000001",
+                    "instruction": "Explains findings to a non-technical lead.",
+                    "weightBps": 3000
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Saved: analytical thinking 70% and communication 30%."
+        }
+      ]
+    }
+  ]
+}

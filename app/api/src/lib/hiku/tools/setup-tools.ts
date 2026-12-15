@@ -31,8 +31,8 @@
  * the chat is linked to the new agent (progress, "Open in Agents").
  *
  * Verify (design 2.8): every draft tool reads back through the same authorised route as the user and
- * compares what was sent, field by field (setup-shapers.ts). Question parts are eventual: a question
- * whose parts are still being worked out is `pending`, not polled.
+ * compares what was sent, field by field (setup-shapers.ts). The follow-up parts of each question are
+ * a background step after the save, not part of the read-back (HIKU_PARTS_BACKGROUND_CLAUSE).
  */
 
 import { z } from 'zod';
@@ -44,7 +44,7 @@ import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import { HIKU_SETUP_TEXT } from '../setup-messages.js';
 import type { HikuAttachmentRecord } from '../setup-store.js';
 import type { HikuVerifyCheckResult, HikuVerifySpec } from '../verify.js';
-import type { HikuHandlerResult, HikuToolContext, HikuToolDefinition } from './registry.js';
+import type { HikuHandlerResult, HikuShapedResult, HikuToolContext, HikuToolDefinition } from './registry.js';
 import { uuidOrNull } from './shapers.js';
 import {
   agentFieldChecks,
@@ -252,15 +252,17 @@ async function readRole(deps: HikuSetupToolDeps, roleId: string, ctx: HikuToolCo
   return row;
 }
 
-/** The question parts (design 2.8: eventual, so `pending` while any question has none yet). */
-async function partsCheck(deps: HikuSetupToolDeps, roleId: string, ctx: HikuToolContext): Promise<HikuVerifyCheckResult | null> {
-  const read = await deps.routes.call('GET', HIKU_READ_ROUTES.roleQuestionParts.template, { id: roleId }, undefined, ctx);
-  if (read.status !== 'ok') return { name: 'question parts', outcome: 'unavailable', detail: read.status === 'failed' ? read.code : read.status };
-  const list = arr(obj(read.raw)?.questions).map(obj).filter((q) => q !== null);
-  // An empty list: automatic question parts are switched off (QUESTION_PARTS_AUTO), nothing to wait for.
-  if (list.length === 0) return null;
-  if (list.some((q) => q!.status === 'none')) return { name: 'question parts', outcome: 'pending', thing: 'The question parts' };
-  return { name: 'question parts', outcome: 'ok' };
+/**
+ * Run-5 finding A3: the follow-up parts of each question are worked out in the background after
+ * every save (routes/roles.ts schedules them; GET /:id/question-parts reads `none` until then), so
+ * right after a save they are normally not ready. That is a normal background step, not something to
+ * verify: the read-back checks what was saved only, no notice names the parts, and the model gets one
+ * plain clause instead (the term "question parts" means nothing to a recruiter and is never shown).
+ */
+export const HIKU_PARTS_BACKGROUND_CLAUSE = 'The follow-up parts of each question are worked out in the background.';
+
+function withPartsClause(shaped: HikuShapedResult, hasQuestions: boolean): HikuShapedResult {
+  return hasQuestions ? { ...shaped, data: { ...shaped.data, follow_up_parts: HIKU_PARTS_BACKGROUND_CLAUSE } } : shaped;
 }
 
 function isCheck(value: unknown): value is HikuVerifyCheckResult {
@@ -282,12 +284,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       if (!roleId || !sent) return [{ name: 'the agent read-back', outcome: 'unavailable', detail: 'no_role_id' }];
       const role = await readRole(deps, roleId, ctx);
       if (isCheck(role)) return [role];
-      const checks = agentFieldChecks(expectedAfterCreate(sent), role);
-      if (arr(sent.screening_template).length > 0) {
-        const parts = await partsCheck(deps, roleId, ctx);
-        if (parts) checks.push(parts);
-      }
-      return checks;
+      return agentFieldChecks(expectedAfterCreate(sent), role);
     },
   };
 
@@ -299,12 +296,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       if (!sent) return [{ name: 'the agent read-back', outcome: 'unavailable', detail: 'nothing_sent' }];
       const role = await readRole(deps, args.role_id, ctx);
       if (isCheck(role)) return [role];
-      const checks = agentFieldChecks(expectedAfterUpdate(sent), role);
-      if (sent.screening_template !== undefined && arr(sent.screening_template).length > 0) {
-        const parts = await partsCheck(deps, args.role_id, ctx);
-        if (parts) checks.push(parts);
-      }
-      return checks;
+      return agentFieldChecks(expectedAfterUpdate(sent), role);
     },
   };
 
@@ -428,7 +420,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
         }
         return { status: 'ok', httpStatus: result.httpStatus, raw: { role: result.raw, sent: parsed.data, jd_from_attachment: fromAttachment } };
       },
-      shaper: (raw) => shapeCreatedAgent(raw),
+      shaper: (raw) => withPartsClause(shapeCreatedAgent(raw), arr(obj(obj(raw)?.sent)?.screening_template).length > 0),
       verify: createVerify,
     },
     {
@@ -476,7 +468,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
         await noticeIfWentLive(deps, args.role_id, ctx);
         return { status: 'ok', httpStatus: result.httpStatus, raw: { role: result.raw, sent: parsed.data } };
       },
-      shaper: (raw, args) => shapeUpdatedAgent(raw, args as UpdateArgs),
+      shaper: (raw, args) => withPartsClause(shapeUpdatedAgent(raw, args as UpdateArgs), arr(obj(obj(raw)?.sent)?.screening_template).length > 0),
       verify: updateVerify,
     },
     {

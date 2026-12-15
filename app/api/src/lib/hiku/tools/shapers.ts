@@ -19,6 +19,7 @@
 
 import { REDACT_MAX_CHARS, redactForHiku } from '../redact.js';
 import type { HikuShapedResult } from './registry.js';
+import { haltClearedBy } from '../dialler-messages.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPAQUE_RE = /^[A-Za-z0-9_.:-]{1,256}$/;
@@ -289,6 +290,8 @@ function haltBlock(admission: unknown): Obj | null {
   return {
     halted: flag(a.halted),
     halt_reason: codeOrNull(a.halt_reason),
+    // Run-6 A2: who clears this halt, as fixed words from its reason (dialler-messages.ts).
+    cleared_by: a.halted === true ? haltClearedBy(codeOrNull(a.halt_reason) as string | null) : null,
     control_present: flag(a.control_present),
   };
 }

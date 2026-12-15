@@ -19,7 +19,7 @@ import { fakeTools, newToolState } from './helpers.js';
  * The SHA of prompt/system.md (line endings normalised). Changing the prompt must be deliberate:
  * update this pin in the same commit and say why.
  */
-const SYSTEM_MD_SHA256 = '0353c7a16b932ac7154984e92e316b8b94352a65388b2053917dc82b01e07780';
+const SYSTEM_MD_SHA256 = '17321e3daf96abecf53366a4ba14c60af6c94383ce8f12ca8e5acf6b609ae620';
 
 const AT = String.fromCharCode(64);
 

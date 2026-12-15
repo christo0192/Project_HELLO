@@ -13,7 +13,7 @@ export const HIKU_COPY = Object.freeze({
   navLabel: 'Ask Hiku',
   homeHeading: 'What do you want to set up?',
   homeIntro:
-    'Describe the role in your own words. Hiku asks for what is missing, builds the agent, runs a test call and connects it to Ashby.',
+    'Describe the role in your own words. Hiku asks for what is missing, builds the agent and connects it to Ashby.',
   // Composer (F1, F2, design 8.2)
   homePlaceholder: 'Create a screening agent for...',
   replyPlaceholder: 'Reply to Hiku...',

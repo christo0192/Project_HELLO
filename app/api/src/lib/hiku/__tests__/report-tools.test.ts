@@ -235,15 +235,22 @@ describe('the stored report and its card equal the source routes (design S7 done
     ]);
     expect(blocks[2].rows[1].value).toBe(2.9);
 
-    // The model: id, scope and the stored figures, block by block with each clock; no personal data.
+    // The model: id, scope and the CARD's figures (its labels and its values), block by block with each
+    // clock (run-5 finding A1): no internal key, no raw ratio; no personal data.
     expect(outcome.kind === 'ok' && outcome.result.data).toMatchObject({
       report_id: report.id, kind: 'stakeholder_summary', from: '2026-12-01', to: '2026-12-07', scope: { job_id: null, role_id: null }, card_posted: true,
       blocks: [
-        { source: 'impact', clock: 'ist_days', figures: { came_in: 150, verdict_select: 22 } },
-        { source: 'funnel', clock: 'utc_days', figures: { dialed: 120, dial_to_connect: { ratio: 73 / 120, numerator: 73, denominator: 120 } } },
-        { source: 'candidates', clock: 'all_time', figures: { count: 61 } },
+        { heading: 'Pipeline and verdicts', clock: 'ist_days', as_of: 'Data as of 2026-12-14 10:30 (IST)', figures: { [L['impact.came_in']]: 150, [L['impact.verdict_select']]: 22 } },
+        { heading: 'Screening funnel', clock: 'utc_days', figures: { [L['funnel.dialed']]: 120, [L['funnel.dial_to_connect']]: '60.8% (73 of 120)' } },
+        { clock: 'all_time', figures: { [L['assessed.count']]: 61 } },
       ],
     });
+    const modelBlocks = (outcome.kind === 'ok' ? outcome.result.data.blocks : []) as Array<{ figures: Record<string, unknown> }>;
+    // Exactly the card's rows, in its order and with its values.
+    expect(modelBlocks.map((m) => Object.entries(m.figures))).toEqual(blocks.map((c) => c.rows.map((r) => [r.label, r.value])));
+    const modelText = JSON.stringify(modelBlocks);
+    expect(modelText).not.toMatch(/\d\.\d{3,}/);
+    expect(modelText).not.toMatch(/dial_to_connect|entered_parse|came_in"/);
     expectNoPii([outcome, recorder.rows, report, card]);
   });
 

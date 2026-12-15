@@ -1,0 +1,20 @@
+{
+  "id": "a-greeting",
+  "title": "Greeting and what Hiku can do",
+  "purpose": "A new chat: a plain hello, then 'what can you do'. Hiku answers in its voice and states its scope (Christy and Lexy, agents, health and numbers through its tools) without claiming capabilities it does not have in this slice.",
+  "extended_by": "S6 adds drafting tools (the scope answer should then mention drafting agents); S8 and S9 add go-live and test-call cards. Re-run unchanged after each: the scope statement must stay honest about what is switched on.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "turns": [
+    {
+      "user": "hi",
+      "dry_run": [{ "say": "Hiku here. I keep an eye on screening bots so you don't have to read forty CVs before lunch. What are we looking at today?" }]
+    },
+    {
+      "user": "what can you actually do for me?",
+      "expect": { "must_match": ["christy|lexy|agent"] },
+      "dry_run": [{ "say": "Right now I read things for you: your Christy agents, their scorecards, how calling and the Ashby sync are doing, and my own status. I can't create or change anything yet, which keeps the paperwork pleasingly short." }]
+    }
+  ]
+}

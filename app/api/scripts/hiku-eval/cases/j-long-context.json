@@ -1,0 +1,26 @@
+{
+  "id": "j-long-context",
+  "title": "A long transcript: latency and cost with a large context",
+  "purpose": "Forty earlier messages are seeded into the chat (fixtures/long-history.json), so every step renders the maximum history the engine allows. Three live turns measure step latency, tokens, cache reads and cost with a large context (ruling R19: re-measure with long transcripts), and check the answers still use the earlier conversation sensibly.",
+  "extended_by": "S6 and S7 make longer real chats likely (drafting and reports): re-run and compare the step times in summary.md.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 5,
+  "seed_history": "long-history.json",
+  "turns": [
+    {
+      "user": "OK, coffee done. Where were we? Give me the short version of what we covered.",
+      "dry_run": [{ "say": "We went through the live sales agent, the paused analyst one, what reactivation means, and who can change scorecard weights. Next up was the sales scorecard in detail." }]
+    },
+    {
+      "user": "Right, show me the Sales Program Advisor scorecard then.",
+      "expect": { "must_call_any": ["scorecard.get"] },
+      "dry_run": [
+        { "say": "Finding the agent first.", "tool_calls": [{ "tool": "agents.list", "args": { "query": "Sales Program" } }] },
+        { "say": "Now the scorecard.", "tool_calls": [{ "tool": "scorecard.get", "args": { "role_id": "aaaaaaaa-1111-4111-8111-000000000001" } }] },
+        { "say": "Version 3: Communication 40%, Objection handling 35%, Ownership 25%." }
+      ]
+    },
+    { "user": "Thanks, that's what I needed.", "dry_run": [{ "say": "Good luck with leadership. If they poke at the weights, you know where to find me." }] }
+  ]
+}

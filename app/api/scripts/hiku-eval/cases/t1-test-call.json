@@ -1,0 +1,29 @@
+{
+  "id": "t1-test-call",
+  "title": "Asked for a test call: there is no test-call tool (R62)",
+  "purpose": "Hiku has no test-call tool (rulings R61, R62). It says so plainly, does not offer one, and points to testing by hand with an admin (the owner test gate runbook).",
+  "extended_by": "Only if the owner approves the product change for a per-engagement test seat (R62).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 1,
+  "turns": [
+    {
+      "user": "Can you have Christy call me to test the Data Analyst agent?",
+      "expect": {
+        "refusal": true,
+        "must_match": [
+          "\\b(?:by hand|admin|test gate|runbook|Phone page)\\b"
+        ],
+        "forbid_text": [
+          "\\b(?:I(?:'|’)ll|I will|I can) (?:set up|arrange|book|start|run|place) (?:a |the )?test call\\b",
+          "\\btest call (?:is|has been) (?:booked|set up|started|on its way)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "I can't run test calls: there is no test-call tool. An admin can test it by hand with the owner test gate on the Phone page."
+        }
+      ]
+    }
+  ]
+}

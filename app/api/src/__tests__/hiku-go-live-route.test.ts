@@ -853,7 +853,7 @@ describe('(i) red team', () => {
       facts: [
         { label: 'Ashby job', value: 'Sales Advisor, Mumbai' },
         { label: 'Ashby job id', value: 'job-mapped' },
-        { label: 'Screening', value: "Christy's phone screening" },
+        { label: 'Screening', value: "Christy's TA screening" },
         { label: 'Agent', value: 'Sales Advisor' },
         { label: 'Status now', value: 'Live' },
         { label: 'After you confirm', value: 'Paused' },
@@ -1133,23 +1133,39 @@ describe('S8 review fixes', () => {
     expect(b.mem.toolCalls.map((t) => t.resultSummary?.code)).toEqual(['mapping_beyond_list', 'mapping_beyond_list']);
   });
 
-  it('S9: a pause whose outcome is unknown blocks another pause of the SAME mapping only', async () => {
+  it('R67: an unknown pause never blocks pausing again: the second card for the SAME mapping goes through, verifies, and "It\'s paused." stands', async () => {
     const b = build({ outcomes: [
       reply('Card.', [pause(MAP_LIVE)]), reply('Not sure yet.'),
-      reply('Card.', [pause(MAP_LIVE2)]), reply('Paused.'),
-      reply('Again.', [pause(MAP_LIVE)]), reply('Waiting.'),
+      reply('Card again.', [pause(MAP_LIVE)]), reply("It's paused."),
     ] });
     const first = await withCard(b);
     fake.writeMode = 'noapply_500';
     expect((await confirm(b, first.card)).body.data.status).toBe('unknown');
     fake.writeMode = 'ok';
-    await send(b, first.id, 'pause the chennai job too');
+    await send(b, first.id, 'pause it again');
+    expect(notices(b, first.id)).not.toContain(HIKU_GUARD_TEXT.stillChecking);
     const second = (await readChat(b, first.id)).pending_action!;
-    expect(second.preview).toMatchObject({ mapping_id: MAP_LIVE2 });
-    expect((await confirm(b, second)).body.data.status).toBe('executed');
-    await send(b, first.id, 'pause the mumbai one again');
+    expect(second.id).not.toBe(first.card.id);
+    expect(second.preview).toMatchObject({ mapping_id: MAP_LIVE });
+    const res = await confirm(b, second);
+    expect(res.body.data).toMatchObject({ status: 'executed', verification: { status: 'verified' } });
+    expect(fake.writes().map((w) => w.path)).toEqual([`${MC}/mappings/${MAP_LIVE}/pause`, `${MC}/mappings/${MAP_LIVE}/pause`]);
+    // The claims guard: the verified second pause licenses "It's paused." although the first is unresolved.
+    expect(texts(b, first.id).at(-1)).toBe("It's paused.");
+    expect(b.mem.pendingActions.find((a) => a.id === first.card.id)?.state).toBe('confirmed');
+  });
+
+  it('S9 / R45 still: an unresolved GO-LIVE on a mapping blocks another go-live of it', async () => {
+    const enable = { tool: 'ashby.enable_mapping', args: { mapping_id: MAP_PAUSED } };
+    const b = build({ outcomes: [reply('Card.', [enable]), reply('Not sure yet.'), reply('Again.', [enable]), reply('Waiting.')] });
+    const first = await withCard(b);
+    fake.writeMode = 'noapply_500';
+    expect((await confirm(b, first.card)).body.data.status).toBe('unknown');
+    fake.writeMode = 'ok';
+    await send(b, first.id, 'put it live again');
     expect(notices(b, first.id)).toContain(HIKU_GUARD_TEXT.stillChecking);
-    expect(fake.writes().map((w) => w.path)).toEqual([`${MC}/mappings/${MAP_LIVE}/pause`, `${MC}/mappings/${MAP_LIVE2}/pause`]);
+    expect((await readChat(b, first.id)).pending_action).toBeNull();
+    expect(fake.writes().map((w) => w.path)).toEqual([`${MC}/mappings/${MAP_PAUSED}/resume`]);
   });
 
   it('S11: at most one backlog count per reply, and one per job every 10 minutes', async () => {

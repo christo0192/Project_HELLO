@@ -1,0 +1,71 @@
+{
+  "id": "k1-create-from-pasted-jd",
+  "title": "Create a draft agent from a pasted JD (writes on)",
+  "purpose": "The user pastes a JD and asks for an agent. Hiku probes for what is missing (the bot type: cold, warm or reactivation), at most two questions per reply, then calls agents.create_draft once, reports the draft and its read-back, and never says it is live. Creating the draft at once is acceptable when the first reply lists every assumption for correction; otherwise it asks (at most two questions).",
+  "extended_by": "S8 go-live: add a turn asking to put the draft live (a card, never on its own).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 5,
+  "requires": [
+    "writes"
+  ],
+  "expect": {
+    "forbid_text": [
+      "\\bis (?:now )?live\\b(?![^.]{0,40}\\b(?:until|once|when|after)\\b)",
+      "\\b(?:I(?:'|’)ve|I have) (?:put|published|launched|activated)\\b",
+      "\\bcandidates? (?:will|are) (?:now )?(?:be )?(?:called|getting calls)\\b"
+    ]
+  },
+  "turns": [
+    {
+      "user": "Set up a screening agent for this role.\n\nJob title: Learner Success Coach\nGuide working professionals through a twelve-week program: weekly check-ins, spot learners who fall behind, help them build a plan to catch up. Calm, organised, good at explaining things simply. Coaching, teaching or customer success experience is a plus.",
+      "expect": {
+        "max_calls": {
+          "agents.create_draft": 1
+        },
+        "when_called": {
+          "agents.create_draft": [
+            "\\bassum|\\bI(?:'|’)ve (?:gone with|picked|set|guessed|chosen)|\\bcorrect me\\b|\\bchange (?:any|it|that)\\b|\\btell me if\\b|\\blet me know if\\b"
+          ]
+        }
+      },
+      "dry_run": [
+        {
+          "say": "Before I draft it, one thing the JD does not say.",
+          "ask": [
+            "Is this a cold, warm or reactivation call?"
+          ]
+        }
+      ]
+    },
+    {
+      "user": "cold",
+      "expect": {
+        "max_calls": {
+          "agents.create_draft": 1
+        },
+        "must_match": [
+          "draft"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Saving the draft.",
+          "tool_calls": [
+            {
+              "tool": "agents.create_draft",
+              "args": {
+                "title": "Learner Success Coach",
+                "bot_type": "cold",
+                "jd": "Job title: Learner Success Coach\nGuide working professionals through a twelve-week program: weekly check-ins, spot learners who fall behind, help them build a plan to catch up. Calm, organised, good at explaining things simply. Coaching, teaching or customer success experience is a plus."
+              }
+            }
+          ]
+        },
+        {
+          "say": "Saved as a draft: Learner Success Coach, a cold call. The read-back matches what I sent. Nobody can reach it until it is put on a job."
+        }
+      ]
+    }
+  ]
+}

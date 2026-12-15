@@ -62,8 +62,8 @@ export const HIKU_GO_LIVE_VALUE = Object.freeze({
   pausedAfter: 'Mapped, paused (nothing starts)',
   liveAfter: 'Live',
   liveAtOnce: 'Live at once',
-  christy: "Christy's phone screening",
-  lexy: "Lexy's AI interview",
+  christy: "Christy's TA screening",
+  lexy: "Lexy's AI screening",
   christyStage: 'Hello Christy',
   jobUnlisted: 'Not in the Ashby job list',
   mappingStage: 'The stage set on this mapping',
@@ -92,21 +92,21 @@ export const HIKU_GO_LIVE_LINES = Object.freeze({
   // R59 / S8 review M1(c): a pause holds, it does not cancel.
   pauseChristy:
     'Christy stops starting new calls for this job. A call already in progress carries on. Retries and booked callbacks are held, not cancelled: a callback whose time passes while paused is missed, and all of them are dialled when the job goes live again.',
-  pauseLexy: "Candidates of this job can no longer book Lexy's AI interview. The job stays mapped; going live again needs a new card.",
+  pauseLexy: "Candidates of this job can no longer book Lexy's AI screening. The job stays mapped; going live again needs a new card.",
   lexyLive:
-    "Live as soon as you confirm: candidates of this job can book Lexy's AI interview from the booking page. Lexy calls nobody.",
+    "Live as soon as you confirm: candidates of this job can book Lexy's AI screening from the booking page. Lexy calls nobody.",
 });
 
 /** The refusals before a card (posted as a notice; the model gets the code). */
 export const HIKU_GO_LIVE_TEXT = Object.freeze({
   agentNotFound: "I can't find that agent, so I didn't make a card.",
-  r1Agent: "That agent runs Lexy's AI interview, so Christy can't call for it. Lexy goes on a job with its own card.",
+  r1Agent: "That agent runs Lexy's AI screening, so Christy can't call for it. Lexy goes on a job with its own card.",
   jobNotFound: "I can't find that job in Ashby's job list, so I didn't make a card. Confidential jobs aren't listed.",
   jobNotOpen: "That job isn't open in Ashby, so Lexy can't go on it.",
   jobAlreadyMapped: 'That Ashby job is already mapped. Check it on Live Jobs.',
   mappingNotFound: "I can't find that mapping on Live Jobs (it may have been deleted), so I didn't make a card.",
   notChristyMapping:
-    "That mapping is Lexy's AI interview, which is live as soon as it's mapped. Going live here is only for Christy's phone screening.",
+    "That mapping is Lexy's AI screening, which is live as soon as it's mapped. Going live here is only for Christy's TA screening.",
   alreadyLive: 'That job is already live.',
   alreadyPaused: 'That job is already paused.',
   mappingDrift: "That mapping has drifted from its Ashby job, so it can't go live. Check it on Live Jobs.",

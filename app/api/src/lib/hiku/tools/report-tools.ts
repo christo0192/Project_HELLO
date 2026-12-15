@@ -35,7 +35,7 @@ import { z } from 'zod';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import type { HikuReportStore } from '../report-store.js';
-import { HIKU_REPORT_TEXT, reportTitle, type HikuReportKind } from '../report-messages.js';
+import { HIKU_REPORT_BLOCKS, HIKU_REPORT_TEXT, reportTitle, type HikuReportKind } from '../report-messages.js';
 import {
   assessedBlock,
   buildReportCard,
@@ -45,7 +45,6 @@ import {
   impactBlock,
   istDayStartMs,
   istToday,
-  reportFigures,
   type HikuReportBlock,
   type HikuReportData,
   type HikuStoredReport,
@@ -151,12 +150,30 @@ interface Built {
   range: { from: string; to: string };
 }
 
-/** What the model sees of a stored report: id, kind, window, scope and the stored figures by block and clock. */
+/**
+ * The figures as the card shows them (run-5 finding A1): each block's heading, clock and as-of line,
+ * and its rows under the card's OWN labels with the card's OWN values (a rate as "64.6% (31 of 48)",
+ * a count or score as a number, a missing figure as the fixed text). No internal key and no raw ratio
+ * reaches the model, so it can only repeat what the user sees; the numbers guard still grounds every
+ * figure (the numerals inside "64.6% (31 of 48)" are harvested as before).
+ */
+export function reportModelBlocks(report: Pick<HikuStoredReport, 'id' | 'kind' | 'data'> & { params?: unknown }): Array<Record<string, unknown>> {
+  const card = buildReportCard(report) as { blocks: Array<{ heading: string; as_of: string; rows: Array<{ label: string; value: number | string }> }> };
+  // The card's blocks are the stored blocks (at most 3) that have a heading, in order: the same filter here gives each its clock.
+  const shown = (Array.isArray(report.data.blocks) ? report.data.blocks : []).slice(0, 3).filter((b) => Object.prototype.hasOwnProperty.call(HIKU_REPORT_BLOCKS, b.source));
+  return card.blocks.map((block, i) => {
+    const figures: Record<string, number | string> = {};
+    for (const row of block.rows) figures[row.label] = row.value;
+    return { heading: block.heading, clock: shown[i]?.clock ?? null, as_of: block.as_of, figures };
+  });
+}
+
+/** What the model sees of a stored report: id, kind, window, scope and the card's figures by block and clock. */
 export function shapeReport(raw: unknown): HikuShapedResult {
   const r = raw as { report?: HikuStoredReport; card_posted?: boolean } | null;
   const report = r?.report;
   if (!report) throw new Error('report_missing');
-  const blocks = reportFigures(report.data);
+  const blocks = reportModelBlocks(report);
   return {
     data: {
       report_id: report.id, kind: report.kind, from: report.data.range.from, to: report.data.range.to,
@@ -324,7 +341,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
   }
 
   const CLOCKS = 'Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Pipeline verdict counts leave out candidates whose result is blocked from use; funnel verdict counts include them, so the two can differ. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
-  const LIMITS = 'At most one report per reply (already_reported gives the first id) and 20 a day.';
+  const LIMITS = 'At most one report per reply (already_reported gives the first id) and 20 a day. The card shows every figure: your reply gives at most three short points that matter, in the card\'s own labels and values, never the whole table.';
 
   return [
     {

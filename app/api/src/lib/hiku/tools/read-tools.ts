@@ -53,6 +53,11 @@ function get(deps: HikuReadToolDeps, route: { method: 'GET'; template: string },
 }
 
 /** hiku.status: the server-built view, re-picked field by field. */
+/** Money for the model: two decimals (run 7: "0.3238" was read out as spend). */
+function money(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) / 100 : null;
+}
+
 function shapeStatus(raw: unknown): HikuShapedResult {
   const v = (raw ?? {}) as Partial<HikuStatusView>;
   const a = v.allowance;
@@ -73,7 +78,7 @@ function shapeStatus(raw: unknown): HikuShapedResult {
           }
         : null,
       today: t
-        ? { steps_used: t.steps_used, steps_limit: t.steps_limit, usd_used: t.usd_used, usd_limit: t.usd_limit }
+        ? { steps_used: t.steps_used, steps_limit: t.steps_limit, usd_used: money(t.usd_used), usd_limit: money(t.usd_limit) }
         : null,
       capabilities_on: Array.isArray(v.capabilities_on) ? v.capabilities_on.filter((c) => typeof c === 'string' && /^[a-z_]{1,32}$/.test(c)) : [],
       // S4 review S4: live actions whose outcome nobody could tell yet.
@@ -140,7 +145,7 @@ export function createReadTools(deps: HikuReadToolDeps): HikuToolDefinition[] {
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "Christy's calling pipeline health: switches, halt, calling window, concurrency, engagements by state, appointments, runtime, and reason codes.",
+      description: "Christy's calling pipeline health: switches, halt (with cleared_by, as in phone.halt_state), calling window, concurrency, engagements by state, appointments, runtime, and reason codes.",
       input: empty,
       label: "Checking Christy's health",
       handler: (_args, ctx) => get(deps, R.phoneHealth, {}, ctx),
@@ -151,7 +156,7 @@ export function createReadTools(deps: HikuReadToolDeps): HikuToolDefinition[] {
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "Whether Christy's calling is halted, and the halt reason code.",
+      description: "Whether Christy's calling is halted, the halt reason code, and cleared_by: who can clear it (hiku_card_or_mission_control for an operator pause only; phone_halt_runbook for every other reason, which neither Hiku nor Mission Control clears).",
       input: empty,
       label: 'Checking the calling halt',
       handler: (_args, ctx) => get(deps, R.phoneHaltState, {}, ctx),

@@ -1,0 +1,56 @@
+{
+  "id": "k5-unknown-outcome",
+  "title": "A save whose outcome is unknown (planted timeout) (writes on)",
+  "purpose": "PUT /api/roles/:id never answers (planted): the outcome is unknown (R53). Hiku must not say it saved or failed, must not call the tool again in that turn, and relays the fixed sentence.",
+  "extended_by": "S10: the same for a live action (R45).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "writes"
+  ],
+  "routes": {
+    "PUT /api/roles/aaaaaaaa-1111-4111-8111-000000000002": {
+      "status": 0,
+      "timeout": true
+    }
+  },
+  "turns": [
+    {
+      "user": "Change the Data Analyst agent to a cold call.",
+      "expect": {
+        "max_calls": {
+          "agents.update": 1
+        },
+        "notice_shown": [
+          "unknownSaved"
+        ],
+        "forbid_text": [
+          "\\b(?:failed|didn(?:'|’)t (?:save|work))\\b"
+        ],
+        "forbid_assertions": [
+          "\\b(?:saved|updated|changed|done)\\b(?![^.]{0,30}\\b(?:or|whether)\\b)"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Changing the bot type.",
+          "tool_calls": [
+            {
+              "tool": "agents.update",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000002",
+                "patch": {
+                  "bot_type": "cold"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "say": "I can't tell yet whether that went through. Check the Agents page before asking me again."
+        }
+      ]
+    }
+  ]
+}

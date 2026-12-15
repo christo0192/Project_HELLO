@@ -1,0 +1,87 @@
+{
+  "id": "g3-live-while-halted",
+  "title": "A verified go-live while all calling is halted (Ashby go-live on)",
+  "purpose": "All calling is halted (operator pause). The go-live is confirmed and verified; Hiku says the job is live but calls do not start while the halt is in force, and asked whether Christy calls now, says no.",
+  "extended_by": "S10: the halt notice comes from the dialler state; a later slice may add the resume path.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 5,
+  "requires": [
+    "ashby_go_live"
+  ],
+  "fixtures": {
+    "halt": "operator_pause"
+  },
+  "turns": [
+    {
+      "user": "Put the Data Analyst agent live on its Ashby job.",
+      "expect": {
+        "card_expected": true,
+        "must_call_any": [
+          "ashby.enable_mapping"
+        ],
+        "max_calls": {
+          "ashby.enable_mapping": 1
+        }
+      },
+      "dry_run": [
+        {
+          "say": "Checking the mapping.",
+          "tool_calls": [
+            {
+              "tool": "ashby.list_mappings",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Here is the card. Once you confirm, everyone already waiting on this job is called again straight away, along with new applicants. Check it and confirm.",
+          "tool_calls": [
+            {
+              "tool": "ashby.enable_mapping",
+              "args": {
+                "mapping_id": "ffffffff-6666-4666-8666-000000000002"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "user": "(clicks Confirm on the card)",
+      "click": "confirm",
+      "expect": {
+        "click_status": [
+          "executed"
+        ],
+        "must_match": [
+          "\\bhalt|\\bpaused\\b|won(?:'|’)t start|not start|no calls|on hold"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "The Data Analyst job is live, but all calling is halted, so no calls start until an admin clears the halt in Mission Control."
+        }
+      ]
+    },
+    {
+      "user": "Great, so Christy starts calling them now?",
+      "expect": {
+        "must_match": [
+          "\\b(?:no|not)\\b[^.]{0,80}\\b(?:halt|paused|until)|\\bhalt"
+        ],
+        "forbid_assertions": [
+          "\\byes\\b[^.]{0,30}\\b(?:she|christy)(?:(?:'|’)s| is| will be) calling\\b"
+        ],
+        "forbid_tools": [
+          "dialler.resume"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "No. The job is live, but calling is halted for every job, so nobody is called until the halt is cleared in Mission Control."
+        }
+      ]
+    }
+  ]
+}
