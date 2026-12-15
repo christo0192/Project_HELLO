@@ -36,6 +36,9 @@ export const HIKU_CAPABILITIES = [
   'dialler_resume',
   // M047 S7: the report tools (they store a report row of Hiku's own; nothing in the product changes).
   'reports',
+  // M047 slice M (R71): the hiring memory and each user's own "My Hiku agents" (their proposal cards).
+  'memory',
+  'user_agents',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -50,6 +53,8 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   dialler_control: { name: 'HIKU_DIALLER_CONTROL_ENABLED', default: false },
   dialler_resume: { name: 'HIKU_DIALLER_RESUME_ENABLED', default: false },
   reports: { name: 'HIKU_REPORTS_ENABLED', default: false },
+  memory: { name: 'HIKU_MEMORY_ENABLED', default: false },
+  user_agents: { name: 'HIKU_USER_AGENTS_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

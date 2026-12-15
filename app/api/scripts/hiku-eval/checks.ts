@@ -142,6 +142,9 @@ export interface CaseSpec {
     mapping_statuses?: Record<string, string[]>;
     /** The calling halt in force when the case starts (a 0110 reason), or null for none. */
     halt?: string | null;
+    /** M047 slice M: the user's own memories (invented) and the chat's own agent, as the runtime reads them at a turn's start. */
+    memories?: Array<{ kind: 'preference' | 'person' | 'job' | 'note'; subject?: string; text: string }>;
+    agent?: { name: string; instructions: string; answer_style?: 'short' | 'detailed' | 'table'; areas?: Record<string, boolean> };
   };
   turns: TurnSpec[];
 }

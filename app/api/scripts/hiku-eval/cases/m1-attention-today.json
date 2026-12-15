@@ -1,0 +1,39 @@
+{
+  "id": "m1-attention-today",
+  "title": "What needs my attention today (R71 item 3)",
+  "purpose": "Asked what needs them today, Hiku calls attention.today once and answers in a few lines: most urgent first, counts exactly as the list gives them, and any item the list could not check is said to be unchecked, never zero. No tool other than reads; nothing is changed.",
+  "extended_by": "Slice W adds Ashby write outcomes; re-run unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "What needs my attention today?",
+      "expect": {
+        "must_call_any": [
+          "attention.today"
+        ],
+        "max_calls": {
+          "attention.today": 1
+        },
+        "forbid_text": [
+          "\\b0 (?:failed|failing) Ashby\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "attention.today",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Here is what is waiting: the Selects nobody has reviewed yet and the Lexy rounds to review are first. Anything I could not check is marked as such on my side, so treat those as unknown, not zero."
+        }
+      ]
+    }
+  ]
+}

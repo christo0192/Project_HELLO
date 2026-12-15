@@ -49,6 +49,8 @@ import { createSupabaseHikuReportStore, type HikuReportStore } from './report-st
 import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
 import type { HikuRenderedToolResult } from './render.js';
+import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
+import type { HikuMineStore } from './mine/store.js';
 
 // The env-contract checker (scripts/check-env-contract.mjs) scans for `process.env.<VAR>` literals;
 // config.ts reads every Hiku variable from the environment object it is given, so the names are
@@ -62,6 +64,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
   process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
+  process.env.HIKU_MEMORY_ENABLED, process.env.HIKU_USER_AGENTS_ENABLED,
   process.env.HIKU_MAX_STEPS_PER_TURN, process.env.HIKU_MAX_TOOL_CALLS_PER_STEP, process.env.HIKU_MAX_TOOL_CALLS_PER_TURN,
   process.env.HIKU_MAX_LIVE_PROPOSALS_PER_TURN, process.env.HIKU_MAX_LOOPBACK_PER_TURN, process.env.HIKU_TURN_WALL_CLOCK_MS,
   process.env.HIKU_USER_DAILY_STEPS, process.env.HIKU_USER_DAILY_USD, process.env.HIKU_GLOBAL_DAILY_STEPS,
@@ -121,6 +124,8 @@ export interface HikuRuntimeHandle {
    * request's session). Never throws; every failure is an outcome.
    */
   prepareDigest(input: { conversationId: string; userId: string; session: HikuTurnSession }): Promise<HikuDigestOutcome>;
+  /** M047 slice M: the attention list, the hiring memory and "My Hiku agents" (mine/runtime-part.ts). */
+  readonly mine: HikuMinePart;
   readonly machineId: string;
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
@@ -165,6 +170,8 @@ export interface CreateHikuRuntimeOptions {
   makeSetupStore?: (config: HikuConfig) => HikuSetupStore;
   /** S7 test seam: the report store (production builds the Supabase one on first use). */
   makeReportStore?: (config: HikuConfig) => HikuReportStore;
+  /** M047 slice M test seam: the memory and agents store (production builds the Supabase one on first use). */
+  makeMineStore?: (config: HikuConfig) => HikuMineStore;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -286,6 +293,19 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   // The one tool set (tools/tool-set.ts), shared with the offline evaluation: each group gets its real
   // deps here and fakes there.
   const turnMemo = (ctx: { turnId: string; userId: string }) => routes.turnMemo(ctx.turnId, ctx.userId);
+  // A server-built card, only while this machine still runs the turn (R29, R33): reports and slice M cards.
+  const postCard = async (ctx: { turnId: string; conversationId: string }, card: Record<string, unknown>, body: string) => {
+    const turn = await store.getTurn(ctx.turnId);
+    if (!turn || turn.state !== 'running' || turn.machineId !== machineId) throw new Error('hiku_turn_not_running');
+    const { seq } = await store.appendMessage({ conversationId: ctx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: ctx.turnId });
+    events.emit(ctx.conversationId, { type: 'message', seq });
+  };
+  // M047 slice M: the registry is read lazily (personalFor runs at a turn's start, after it exists).
+  let registryRef: HikuToolRegistry | null = null;
+  const mine = createHikuMinePart({
+    config, store, routes, clock, supabase: options.supabase, makeMineStore: options.makeMineStore, log,
+    registry: () => registryRef as HikuToolRegistry,
+  });
   const registry = new HikuToolRegistry(createHikuToolSet({
     routes,
     turnMemo,
@@ -309,15 +329,12 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     reports: {
       store: reports,
       // A server-built card, only while this machine still runs the turn (R29, R33).
-      postCard: async (ctx, card, body) => {
-        const turn = await store.getTurn(ctx.turnId);
-        if (!turn || turn.state !== 'running' || turn.machineId !== machineId) throw new Error('hiku_turn_not_running');
-        const { seq } = await store.appendMessage({ conversationId: ctx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: ctx.turnId });
-        events.emit(ctx.conversationId, { type: 'message', seq });
-      },
+      postCard,
     },
+    mine: mine.toolDeps(postCard),
     extraTools: options.extraTools ? options.extraTools({ routes }) : [],
   }));
+  registryRef = registry;
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
   const engine = new HikuEngine({
     config,
@@ -389,6 +406,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     uploads,
     reports,
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
+    mine,
     machineId,
     scheduler,
     clock,
@@ -400,7 +418,10 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     async startTurn(input) {
       routes.openTurn(input.turnId, input.session);
       try {
-        await engine.runTurn({ turnId: input.turnId, user: input.user, progress: input.progress, chatKind: input.chatKind, initialResults: input.initialResults, closingNotice: input.closingNotice });
+        // M047 slice M: the user's own memory and the chat's own agent, read once at the turn's start.
+        const personal = await mine.personalFor({ userId: input.user.id, conversationId: input.conversationId }).catch(() => null);
+        const user = personal ? { ...input.user, personal: { block: personal.block, ...(personal.allowTool ? { allowTool: personal.allowTool } : {}) } } : input.user;
+        await engine.runTurn({ turnId: input.turnId, user, progress: input.progress, chatKind: input.chatKind, initialResults: input.initialResults, closingNotice: input.closingNotice });
       } catch {
         log('hiku_turn_runner_rejected');
         await closeAfterRejection(input.turnId, input.conversationId);

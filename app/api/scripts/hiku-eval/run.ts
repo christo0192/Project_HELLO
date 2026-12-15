@@ -38,6 +38,8 @@ import { createHikuToolSet, type HikuToolSetDeps } from '../../src/lib/hiku/tool
 import { HIKU_CAPABILITIES, HIKU_CAPABILITY_SWITCHES, type HikuCapability } from '../../src/lib/hiku/config.js';
 import { MemoryHikuSetupStore } from '../../src/lib/hiku/setup-store.js';
 import { MemoryHikuReportStore } from '../../src/lib/hiku/report-store.js';
+import { buildPersonal } from '../../src/lib/hiku/mine/personal.js';
+import { DEFAULT_AGENT_AREAS, parseAreas } from '../../src/lib/hiku/mine/areas.js';
 import {
   HikuToolRegistry,
   type HikuShapedResult,
@@ -370,6 +372,27 @@ export function evalToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
   return createHikuToolSet(deps);
 }
 
+/**
+ * M047 slice M: the memory and agent block a case's fixtures describe, built by the runtime's own code
+ * (mine/personal.ts) and only as far as the run's switches allow, as the runtime does.
+ */
+function evalPersonal(spec: CaseSpec, config: HikuConfig, registry: HikuToolRegistry): Pick<HikuTurnUser, 'personal'> {
+  const memoryOn = config.capabilities.memory === true && (spec.fixtures?.memories?.length ?? 0) > 0;
+  const agentOn = config.capabilities.user_agents === true && spec.fixtures?.agent !== undefined;
+  if (!memoryOn && !agentOn) return {};
+  const now = new Date().toISOString();
+  const memories = memoryOn
+    ? (spec.fixtures?.memories ?? []).map((m, i) => ({ id: `m${i}`, ownerId: EVAL_USER_ID, kind: m.kind, subject: m.subject ?? 'general', text: m.text, sourceConversationId: null, createdAt: now, updatedAt: now }))
+    : null;
+  const a = spec.fixtures?.agent;
+  const agent = agentOn && a
+    ? { id: 'eval-agent', ownerId: EVAL_USER_ID, name: a.name, icon: 'spark' as const, colour: 'terracotta' as const, description: '', instructions: a.instructions, inputs: [], answerStyle: a.answer_style ?? 'short', areas: parseAreas(a.areas ?? DEFAULT_AGENT_AREAS) ?? DEFAULT_AGENT_AREAS, starter: '', lastUsedAt: null, archivedAt: null, version: 1, createdAt: now, updatedAt: now }
+    : null;
+  const chatText = spec.turns.map((t) => t.user).join('\n');
+  const p = buildPersonal({ memories, agent, chatText, classOf: (name) => registry.get(name)?.class ?? null });
+  return { personal: { block: p.block, ...(p.allowTool ? { allowTool: p.allowTool } : {}) } };
+}
+
 /** Deps that are never called (the catalogue only needs the definitions). */
 function unusedDeps(extraTools: readonly HikuToolDefinition[]): HikuToolSetDeps {
   const never = async (): Promise<never> => { throw new Error('unused'); };
@@ -380,6 +403,7 @@ function unusedDeps(extraTools: readonly HikuToolDefinition[]): HikuToolSetDeps 
     status: never,
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
+    mine: { unresolvedActions: never, latestUserText: never, postCard: never },
     extraTools,
   };
 }
@@ -435,6 +459,18 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
         await recStoreRef!.appendMessage({ conversationId: toolCtx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: toolCtx.turnId });
       },
     },
+    // M047 slice M: the attention list's unclear-actions count, the user's latest words, the proposal cards.
+    mine: {
+      unresolvedActions: (toolCtx) => store.countUnresolvedActions(toolCtx.userId),
+      latestUserText: async (toolCtx) => {
+        const recent = await store.listRecentMessages(toolCtx.conversationId, 12);
+        for (let i = recent.length - 1; i >= 0; i -= 1) if (recent[i].author === 'user') return recent[i].body ?? null;
+        return null;
+      },
+      postCard: async (toolCtx, card, body) => {
+        await recStoreRef!.appendMessage({ conversationId: toolCtx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: toolCtx.turnId });
+      },
+    },
     extraTools: ctx.extraTools,
   });
   const plain = new HikuToolRegistry(baseTools);
@@ -455,7 +491,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     systemPrompt,
     machineId: MACHINE_ID,
   });
-  const user: HikuTurnUser = { id: EVAL_USER_ID, role: spec.role, firstName: spec.first_name };
+  const user: HikuTurnUser = { id: EVAL_USER_ID, role: spec.role, firstName: spec.first_name, ...evalPersonal(spec, ctx.config, registry) };
   const conversation = store.addConversation({ ownerId: user.id, kind: spec.chat_kind ?? 'other', title: spec.title });
   // Values a dry-run script may refer to ({{ATTACHMENT_ID}}, {{CREATED_ROLE_ID}}).
   const vars: Record<string, string> = {};
