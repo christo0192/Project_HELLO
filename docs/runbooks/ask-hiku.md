@@ -486,6 +486,7 @@ Set `HIKU_DB_QUERY_ENABLED` or `HIKU_ASHBY_READ_ENABLED` to `false` (or unset it
 the catalogue and the routes answer 404. `HIKU_ENABLED=false` removes everything. To cut the database access at
 the database itself, a person with database rights runs
 `revoke execute on function screening_v2.hiku_read_query(text) from service_role;` (undo with `grant`).
+
 ## 10. Attention list, hiring memory and My Hiku agents (slice M, rulings R71 and R73)
 
 Owner's words (R71): "3. yes", "4. yes", "5. yes and make it customisable and shown by each user as per the account.
