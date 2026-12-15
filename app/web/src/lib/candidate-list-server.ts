@@ -42,6 +42,7 @@ import {
   buildCandidateSearch,
   type CandidateFilters,
   type CandidateListView,
+  type TaCounts,
 } from '../components/talent/candidateFilters';
 import { isReviewId } from './review-queue';
 import { formatRubricParam, type RubricSelection } from '../components/talent/rubricFilter';
@@ -245,9 +246,11 @@ export function useUnsupportedListQuery(filterQuery: string): boolean {
 /**
  * The list's filter keys (the page's own URL keys) sent to the server. `rubric` is sent although the
  * server cannot apply it yet: it answers 422 `unsupported_filter`, and that query is the legacy list's.
- * Any key the server does not know is a 422, so nothing else is sent.
+ * Any key the server does not know is a 422, so nothing else is sent. `ta` (0198) likewise: a server with
+ * the TA decision switched off (or one that predates it) answers 422, and that query is the legacy list's.
+ * Kept by `sanitizeListQuery` too, so "Next not reviewed" and "back to list" keep a TA filter.
  */
-export const LIST_FILTER_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'rubric'] as const;
+export const LIST_FILTER_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'rubric', 'ta'] as const;
 /** The list's view keys. */
 export const LIST_VIEW_KEYS = ['page', 'size', 'sort', 'dir'] as const;
 const LIST_KEYS: ReadonlySet<string> = new Set<string>([...LIST_FILTER_KEYS, ...LIST_VIEW_KEYS]);
@@ -395,6 +398,12 @@ export interface CandidateFacetsAnswer {
    * list's" (see `rubricCapability`).
    */
   rubric?: ServerRubricGroup | ServerRubricSkipped | null;
+  /**
+   * The TA group (0198): per recommendation the candidates TA accepted, rejected, pending and untracked,
+   * over the scope and the recommendation filter. ABSENT when the server has the TA decision switched
+   * off or predates it: the TA filter is then not shown.
+   */
+  ta_decision?: Record<'advance' | 'hold' | 'reject', TaCounts>;
 }
 
 /** The group not counted this time (`rubric_group=0`): the caller keeps the last full one for the job. */
@@ -509,6 +518,15 @@ export function readPageAnswer(raw: unknown): CandidatePageAnswer {
   };
 }
 
+function taGroupOf(value: unknown): Record<'advance' | 'hold' | 'reject', TaCounts> {
+  const g = isRecord(value) ? value : {};
+  const one = (v: unknown): TaCounts => {
+    const c = isRecord(v) ? v : {};
+    return { accepted: num(c.accepted), rejected: num(c.rejected), pending: num(c.pending), untracked: num(c.untracked) };
+  };
+  return { advance: one(g.advance), hold: one(g.hold), reject: one(g.reject) };
+}
+
 function rubricGroupOf(value: unknown): ServerRubricGroup | ServerRubricSkipped | null {
   if (!isRecord(value) || typeof value.role_id !== 'string') return null;
   if (value.skipped === true) return { role_id: value.role_id, skipped: true };
@@ -602,6 +620,7 @@ export function readFacetsAnswer(raw: unknown): CandidateFacetsAnswer {
     facts_as_of: str(raw.facts_as_of),
     pending_refresh: num(raw.pending_refresh),
     ...('rubric' in raw ? { rubric: rubricGroupOf(raw.rubric) } : {}),
+    ...(isRecord(raw.ta_decision) ? { ta_decision: taGroupOf(raw.ta_decision) } : {}),
   };
 }
 

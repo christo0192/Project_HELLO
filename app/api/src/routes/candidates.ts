@@ -37,6 +37,7 @@ import {
   loadAssessmentRows,
   loadLinkFacts,
   loadListRubrics,
+  loadListTaDecisions,
   resolveIntakeType,
   withoutR1Assessments,
   type AshbyJobStatus,
@@ -49,6 +50,7 @@ import {
   type Recommendation,
 } from '../lib/candidate-list-enrichment.js';
 import { scheduleCandidateFactsShadow } from '../lib/candidate-facts/shadow.js';
+import { isTaDecisionEnabled } from '../lib/candidate-ta-decision.js';
 import { registerCandidateListRoutes } from './candidate-list.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
@@ -366,15 +368,19 @@ export async function enrichCandidateListRows(
   // so the web shows no review filter rather than a list where everything looks unreviewed.
   const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
   // rubric filter (0183): `rubrics` rides on the same round trip.
-  const [links, phoneProgress, reviewMarks, rubrics] = await Promise.all([
+  // TA decision (0198): so does the TA decision under each shown recommendation (one RPC per 500
+  // sessions); not read at all while CANDIDATE_TA_DECISION is off. A failed read leaves `ta_decision`
+  // off every row, so the web hides the TA group rather than calling everyone untracked.
+  const [links, phoneProgress, reviewMarks, rubrics, taDecisions] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
     loadListRubrics(latest, rows), // rubric filter (0183)
+    isTaDecisionEnabled() ? loadListTaDecisions(latest, rows) : Promise.resolve(undefined), // TA decision (0198)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
-  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics }; // rubric filter (0183): rubrics
+  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics, taDecisions }; // rubric filter (0183): rubrics; TA decision (0198): taDecisions
   return { ok: true, rows: rows.map((row) => buildCandidateListRow(row, enrichment, role)) };
 }
 

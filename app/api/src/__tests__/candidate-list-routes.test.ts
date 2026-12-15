@@ -425,6 +425,79 @@ describe('the rubric filter (0194)', () => {
   });
 });
 
+describe('the TA decision filter and field (0198)', () => {
+  const TA_GROUP = {
+    advance: { accepted: 2, rejected: 1, pending: 3, untracked: 1 },
+    hold: { accepted: 0, rejected: 4, pending: 1, untracked: 0 },
+    reject: { accepted: 0, rejected: 0, pending: 0, untracked: 0 },
+  };
+  const withTa = () => {
+    const base = engine.rpc!;
+    engine.rpc = (name, args) => {
+      const out = base(name, args) as { data: Record<string, unknown> | null; error: null };
+      const d = out.data;
+      if (d && Array.isArray(d.rows)) {
+        return { data: { ...d, rows: [{ ...sqlRow(C1), ta_decision: 'pending' }, { ...sqlRow(C2), ta_decision: 'archived' }] }, error: null };
+      }
+      if (name === 'candidate_list_facets') return { data: { ...d, ta_decision: TA_GROUP }, error: null };
+      return out;
+    };
+  };
+
+  it('is read as the page reads it, by GET and POST, on page, facets and review-next', async () => {
+    for (const call of [
+      () => get(ADMIN, '/api/candidates/page?ta=pending,bogus,accepted'),
+      () => post(ADMIN, '/api/candidates/page', { ta: 'pending,accepted', q: 'made' }),
+      () => get(VIEWER, '/api/candidates/facets?ta=accepted,pending'),
+      () => post(INTERVIEWER, '/api/candidates/facets', { ta: 'pending,accepted' }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&ta=accepted,pending`),
+      () => post(ADMIN, '/api/candidates/review-next', { current: C1, ta: 'accepted,pending' }),
+    ]) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(200);
+      expect(listCalls()[0]!.args.p_query).toMatchObject({ ta: ['accepted', 'pending'] });
+    }
+    calls = [];
+    await get(ADMIN, '/api/candidates/page');
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ ta: [] });
+    expect((await get(ADMIN, `/api/candidates/page?ta=${'a'.repeat(65)}`)).status).toBe(400);
+  });
+
+  it('every row carries ta_decision (a value outside the three is null) and the facets carry the TA group', async () => {
+    withTa();
+    for (const rows of [
+      (await get(ADMIN, '/api/candidates/page')).body.rows,
+      (await get(VIEWER, '/api/candidates/page')).body.rows,
+      (await get(ADMIN, '/api/dashboard/summary')).body.recent,
+    ] as Record<string, unknown>[][]) {
+      expect(rows.map((r) => r.ta_decision)).toEqual(rows.length === 2 ? ['pending', null] : [null]);
+    }
+    expect((await get(VIEWER, '/api/candidates/facets')).body.ta_decision).toEqual(TA_GROUP);
+  });
+
+  it('switched off: `ta` is answered 422 unsupported_filter, and neither the rows nor the facets carry the key', async () => {
+    vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
+    withTa();
+    for (const call of [
+      () => get(ADMIN, '/api/candidates/page?ta=pending'),
+      () => post(ADMIN, '/api/candidates/facets', { ta: 'pending', q: 'made' }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&ta=pending`),
+    ]) {
+      const res = await call();
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['ta'] });
+    }
+    expect(listCalls()).toEqual([]);
+    const rows = (await get(ADMIN, '/api/candidates/page')).body.rows as Record<string, unknown>[];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(Object.prototype.hasOwnProperty.call(row, 'ta_decision')).toBe(false);
+    const recent = (await get(ADMIN, '/api/dashboard/summary')).body.recent as Record<string, unknown>[];
+    for (const row of recent) expect(Object.prototype.hasOwnProperty.call(row, 'ta_decision')).toBe(false);
+    expect('ta_decision' in (await get(VIEWER, '/api/candidates/facets')).body).toBe(false);
+  });
+});
+
 describe('facets, review-next, pick and the Dashboard', () => {
   it('facets: the counts the page shows, one call', async () => {
     const res = await get(VIEWER, '/api/candidates/facets?review=not_reviewed&ashby=active');

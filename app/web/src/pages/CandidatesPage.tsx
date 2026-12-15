@@ -157,7 +157,13 @@ import {
   STATUS_STAGE_GROUPS,
   offeredStatuses,
   panelFilterCount,
+  rowsCarryTaDecision,
   statusStageGroup,
+  TA_ORDER,
+  TA_UNAVAILABLE_NOTE,
+  taDecisionCounts,
+  taDecisionLabel,
+  taDecisionTotals,
 } from "../components/talent/candidateFilters";
 import { ReviewStateCell } from "../components/review/ReviewStateCell";
 import { useReviewColumn } from "../components/review/useReviewColumn";
@@ -715,6 +721,18 @@ export function CandidatesPage() {
       applyFilters((current) => ({ intakeType: current.intakeType.filter((v) => v !== value) })),
     [applyFilters],
   );
+  // 0198: the TA decision ticks, nested under AI recommendation.
+  const toggleTaDecision = useCallback(
+    (value: string) =>
+      applyFilters((current) => ({
+        taDecisions: TA_ORDER.filter((t) => (t === value ? !(current.taDecisions ?? []).includes(t) : (current.taDecisions ?? []).includes(t))),
+      })),
+    [applyFilters],
+  );
+  const removeTaDecision = useCallback(
+    (value: string) => applyFilters((current) => ({ taDecisions: (current.taDecisions ?? []).filter((v) => v !== value) })),
+    [applyFilters],
+  );
 
   const setJobState = useCallback(
     (next: "all" | "active" | "paused") => applyFilters({ jobState: next === "all" ? null : next }),
@@ -736,7 +754,7 @@ export function CandidatesPage() {
   // the panel holds. The "Active filters" line's Clear all still clears every filter, as before.
   const filterRowRef = useRef<HTMLDivElement>(null);
   const clearPanelFilters = useCallback(
-    () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [] }),
+    () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [], taDecisions: [] }),
     [applyFilters],
   );
 
@@ -1003,7 +1021,18 @@ export function CandidatesPage() {
   );
   /** The filters as they apply: the rubric ticks the chosen job can offer, and no others. */
   const appliedFilters: CandidateFilters = { ...filters, rubric };
-  const rubricContext = { rubricScope };
+  /**
+   * 0198, THE TA DECISION FILTER. It applies only while the rows carry `ta_decision` (legacy: every loaded
+   * row; server mode: the counts answer carries the TA group). Without it (the server has it switched off,
+   * an older API, the decisions could not be read) a `ta` in the address is kept, never pruned: its chips
+   * stay, a line says it is not available right now, and the list is not narrowed by it (the rubric's
+   * rule: a filter the user set is never dropped while the list quietly widens). In a server session a
+   * server that does not take `ta` answers 422, and that query is the legacy list's, with the same rule.
+   */
+  const taSettled = serverMode ? sf !== null : rawCandidates !== null && rawCandidates.length > 0;
+  const taAvailable = serverMode ? sf !== null && sf.ta_decision !== undefined : rawCandidates !== null && rowsCarryTaDecision(rawCandidates);
+  const taTicksWaiting = taSettled && !taAvailable && (filters.taDecisions?.length ?? 0) > 0;
+  const rubricContext = { rubricScope, taAvailable };
   /** A link's ticks that cannot be applied right now: said beside the chips, never dropped. */
   const rubricTicksWaiting = rubricUnavailable && (filters.rubric?.length ?? 0) > 0;
   /**
@@ -1073,7 +1102,7 @@ export function CandidatesPage() {
         (c) => matchesCandidateFilters(c, { ...appliedFilters, review }, rubricContext) && matchesCandidateSearch(c, filters.query),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [candidates, filterKey, review, rubric, rubricScope],
+    [candidates, filterKey, review, rubric, rubricScope, taAvailable],
   );
   /**
    * Per-choice counts for the review control: over the rows every OTHER filter and the search let through,
@@ -1092,7 +1121,7 @@ export function CandidatesPage() {
       reviewed: base.filter((c) => c.review_state === "reviewed").length,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope, serverMode, sf]);
+  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope, serverMode, sf, taAvailable]);
   /**
    * Server mode, a search matching more than 50,000 candidates: the server counts the first 50,000, so
    * the counts that follow the search are floors. The Review choices then show no number, and the
@@ -1397,6 +1426,18 @@ export function CandidatesPage() {
     [candidates, serverMode, sf],
   );
 
+  /**
+   * The TA group (0198): per recommendation over the scope the recommendation filter keeps (legacy: the
+   * loaded set; server mode: the counts answer), summed over the ticked recommendations (all three when
+   * none is ticked). Null while the rows carry no TA decision: the group is then not drawn.
+   */
+  const taTotals = useMemo(() => {
+    if (!taAvailable) return null;
+    const counts = serverMode ? sf?.ta_decision ?? null : taDecisionCounts(candidates ?? [], filters.recommendations);
+    return counts ? taDecisionTotals(counts, filters.recommendations) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taAvailable, serverMode, sf, candidates, filterKey]);
+
   /** The Rubric group (0183): counts over the same loaded set as every other count in the panel. */
   const rubricGroup = useMemo<RubricGroupProps | null>(() => {
     if (!jobMode || !rubricSettled) return null;
@@ -1673,6 +1714,16 @@ export function CandidatesPage() {
                 onToggle: toggleRecommendation,
               }}
               assessedTotal={assessedTotal}
+              ta={taTotals ? {
+                group: {
+                  id: "ta",
+                  label: "TA screening (Christy)",
+                  options: TA_ORDER.map((value) => ({ key: value, label: taDecisionLabel(value) ?? value, count: countsUnknown ? null : taTotals[value] })),
+                  selected: filters.taDecisions ?? [],
+                  onToggle: toggleTaDecision,
+                },
+                untracked: countsUnknown ? 0 : taTotals.untracked,
+              } : null}
               // Intake and Resume only where the loaded rows carry them, or a link selected one: the rule the
               // chip rows had.
               intake={showIntakeFacet || countsUnknown ? {
@@ -1751,6 +1802,14 @@ export function CandidatesPage() {
                 onRemove={() => removeRecommendation(r)}
               />
             ))}
+            {(filters.taDecisions ?? []).map((t) => (
+              <FilterChip
+                keepFocus={keepFocus}
+                key={`ta-${t}`}
+                label={taDecisionLabel(t) ?? t}
+                onRemove={() => removeTaDecision(t)}
+              />
+            ))}
             {rubric.map((choice) => (
               <FilterChip
                 keepFocus={keepFocus}
@@ -1809,6 +1868,13 @@ export function CandidatesPage() {
         {rubricTicksWaiting && (
           <p data-rubric-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
             {RUBRIC_NOTES.unavailable}
+          </p>
+        )}
+        {/* 0198: a link's TA ticks that cannot be applied right now (the rows carry no TA decision) stay in
+            the URL with their chips; the list is not narrowed by them, and this says so. */}
+        {taTicksWaiting && (
+          <p data-ta-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
+            {TA_UNAVAILABLE_NOTE}
           </p>
         )}
         {/* The stage colour bar stays on the page as a slim strip, with its hover bubbles and its note; its
@@ -2139,7 +2205,15 @@ export function CandidatesPage() {
                           </Td>
                           <Td className="whitespace-nowrap">
                             {c.latest_recommendation ? (
-                              <VerdictMark recommendation={c.latest_recommendation} score={c.latest_score} />
+                              <>
+                                <VerdictMark recommendation={c.latest_recommendation} score={c.latest_score} />
+                                {/* 0198: plain secondary ink, so the verdict colours keep their one meaning. */}
+                                {taDecisionLabel(c.ta_decision) && (
+                                  <span data-ta-decision={c.ta_decision ?? undefined} className="ml-2 text-meta text-[var(--c-ink-secondary)]">
+                                    {taDecisionLabel(c.ta_decision)}
+                                  </span>
+                                )}
+                              </>
                             ) : (
                               <span className="text-[var(--c-ink-secondary)]">—</span>
                             )}

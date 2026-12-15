@@ -44,6 +44,7 @@ import {
   type CandidateListPrincipal,
   type CandidateListView,
 } from './candidate-list-query.js';
+import { isTaDecision, isTaDecisionEnabled, TA_DECISIONS } from './candidate-ta-decision.js';
 
 const logger = createLogger('candidates');
 
@@ -52,7 +53,7 @@ export const LIST_ROW_KEYS = [
   'id', 'name', 'email', 'phone_e164', 'phone_valid', 'skills', 'experience_years', 'status', 'role_id',
   'created_at', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type', 'ashby_job_status',
   'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at', 'review_state',
-  'reviewed_at', 'reviewed_by', 'rubric',
+  'reviewed_at', 'reviewed_by', 'rubric', 'ta_decision',
 ] as const;
 
 export type ListRow = Record<(typeof LIST_ROW_KEYS)[number], unknown>;
@@ -98,10 +99,21 @@ const INVALID_CODES = new Set(['22023', '22P02']);
  * the ratings object, or null (not a four-level scorecard, or a decision-use block). Never absent: on
  * the web an absent field means "ratings unavailable". Only LIST_ROW_KEYS are copied, so a field the
  * SQL might add is dropped here.
+ *
+ * `ta_decision` (0198) follows the legacy list's on-or-none contract: on every row while
+ * CANDIDATE_TA_DECISION is on (accepted / rejected / pending, or null), and OFF every row while it is off
+ * (the SQL always answers the column; on the web an absent field hides the TA group).
  */
 export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole']): ListRow {
+  const taOn = isTaDecisionEnabled();
   const ordered: Json = {};
-  for (const key of LIST_ROW_KEYS) ordered[key] = raw[key] ?? null;
+  for (const key of LIST_ROW_KEYS) {
+    if (key === 'ta_decision') {
+      if (taOn) ordered[key] = isTaDecision(raw[key]) ? raw[key] : null;
+      continue;
+    }
+    ordered[key] = raw[key] ?? null;
+  }
   const row = redactCandidatePhone(ordered, role);
   if (role !== 'admin' && role !== 'interviewer') row.phone_state_reason = null;
   return row as ListRow;
@@ -135,6 +147,20 @@ function rubricGroupOf(value: unknown): RubricGroupAnswer | RubricGroupSkipped |
         return { key: String(m.key), counts: [count(c[0]), count(c[1]), count(c[2]), count(c[3])] as [number, number, number, number] };
       }),
   };
+}
+
+/** The facets' TA group (0198): per recommendation, the three decisions and `untracked`, every count present. */
+export type TaGroupAnswer = Record<'advance' | 'hold' | 'reject', Record<'accepted' | 'rejected' | 'pending' | 'untracked', number>>;
+
+function taGroupOf(value: unknown): TaGroupAnswer {
+  const group = isRecord(value) ? value : {};
+  const one = (rec: unknown) => {
+    const r = isRecord(rec) ? rec : {};
+    const out = { accepted: 0, rejected: 0, pending: 0, untracked: count(r.untracked) };
+    for (const d of TA_DECISIONS) out[d] = count(r[d]);
+    return out;
+  };
+  return { advance: one(group.advance), hold: one(group.hold), reject: one(group.reject) };
 }
 
 function rowsOf(value: unknown, role: CandidateListPrincipal['appRole']): ListRow[] {
@@ -431,6 +457,8 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           phone_progress_unknown: data.phone_progress_unknown === true,
           phone_searchable: data.phone_searchable === true,
           rubric: rubricGroupOf(data.rubric),
+          // TA decision (0198): only while the switch is on (the SQL always answers it).
+          ...(isTaDecisionEnabled() ? { ta_decision: taGroupOf(data.ta_decision) } : {}),
           search_capped: data.search_capped === true,
           facts_as_of: asOf(data.facts_as_of),
           pending_refresh: count(data.pending_refresh),

@@ -214,7 +214,9 @@ begin
   foreach f in array array['candidate_list_rubric_scope(uuid)', 'candidate_list_rubric_ticks(jsonb,jsonb)',
     'candidate_list_rubric_resolve(jsonb,uuid,uuid,uuid,text)', 'candidate_list_total_sql(integer,boolean,boolean)',
     'candidate_list_where_sql(text,text[],integer,boolean)', 'candidate_list_row_sql()',
-    'candidate_list_rubric_group_sql()'] loop
+    'candidate_list_rubric_group_sql()',
+    -- 0198's TA filter parser, revoked like the rubric's (it is read only inside the definer reads).
+    'candidate_list_ta(jsonb)'] loop
     foreach r in array array['anon', 'authenticated', 'service_role'] loop
       perform _rub_tests.ok('G1 ' || r || ' may not execute ' || f, not has_function_privilege(r, 'screening_v2.' || f, 'execute'));
     end loop;

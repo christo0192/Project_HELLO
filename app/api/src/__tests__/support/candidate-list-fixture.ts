@@ -54,8 +54,37 @@ export const FIXTURE_RUBRICS: Record<string, unknown> = {
   [aid(11, 0)]: { role_id: FIXTURE_ROLE, ratings: { communication: [1, 'a1b2c3d4e5f6'] } },
 };
 
-/** The rubric RPC as 0183 answers it: one row per known assessment id asked for. Every other RPC fails. */
+/**
+ * TA decision (0198): what `candidate_ta_decisions` answers, by session id (the rule itself is proved in SQL,
+ * candidate_ta_decision_assert.sql). The shown recommendations cover every value: candidate 9 (advance)
+ * accepted, 10 (advance) pending, 17 (advance, its newer session) untracked (no row), 4 (hold) rejected, 15
+ * (hold) pending. Decoys the list must never read: candidate 17's OLDER session and candidate 15's R1 session
+ * (not the latest phone assessment), and candidate 11's (decision-blocked: never asked).
+ */
+export const FIXTURE_TA: Record<string, 'accepted' | 'rejected' | 'pending'> = {
+  [sid(9, 0)]: 'accepted',
+  [sid(10, 0)]: 'pending',
+  [sid(4, 0)]: 'rejected',
+  [sid(15, 0)]: 'pending',
+  [sid(17, 0)]: 'rejected',
+  [sid(15, 1)]: 'accepted',
+  [sid(11, 0)]: 'rejected',
+};
+
+/**
+ * The RPCs as 0183 and 0198 answer them: the ratings of each known assessment id asked for, and the TA
+ * decision of each known session id asked for. Every other RPC fails.
+ */
 export function fixtureRpc(name: string, args: unknown): { data: unknown; error: unknown } {
+  if (name === 'candidate_ta_decisions') {
+    const sessions = ((args as { p_session_ids?: unknown })?.p_session_ids ?? []) as string[];
+    return {
+      data: sessions.filter((id) => FIXTURE_TA[id] !== undefined).map((id) => ({
+        session_id: id, application_link_id: null, ta_decision: FIXTURE_TA[id], archive_reason_type: null, archive_reason_text: null,
+      })),
+      error: null,
+    };
+  }
   if (name !== 'assessment_rubrics') {
     return { data: null, error: { message: `rpc ${name} is not stubbed`, details: '', hint: '', code: 'PGRST202' } };
   }
