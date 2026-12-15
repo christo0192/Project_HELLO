@@ -1004,7 +1004,7 @@ describe('S8 review fixes', () => {
   });
 
   it('S10 review M4: after a verified single-job pause, "I\'ve halted calling for every job." is replaced; "I\'ve paused that job." stands', async () => {
-    const said = "I've paused that job. I've halted calling for every job.";
+    const said = "I've paused that job. I've halted the calling for every job.";
     const b = build({ outcomes: [reply('Card.', [pause(MAP_LIVE)]), reply(said), reply(said)] });
     const { id, card } = await withCard(b);
     expect((await confirm(b, card)).body.data.verification).toEqual({ status: 'verified' });

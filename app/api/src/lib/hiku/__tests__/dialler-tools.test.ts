@@ -98,6 +98,9 @@ describe('M4: a quantifier means calling as a whole; a singular determiner or a 
     ["I've halted calling for every job.", 'pause'],
     ["I've paused calling across all jobs.", 'pause'],
     ["I've paused calling for each job.", 'pause'],
+    // Mutation survivor 15: a determiner within reach of the noun, but a quantifier before it.
+    ["I've halted the calling for every job.", 'pause'],
+    ["I've paused the dialler for every job.", 'pause'],
     ["I've paused that job.", 'job_pause'],
     ["I've paused the Delhi job.", 'job_pause'],
     ["I've paused Sales Advisor's mapping.", 'job_pause'],
