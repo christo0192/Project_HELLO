@@ -31,4 +31,9 @@ export interface MeResponse {
    * interviewer or admin; the web then shows Ask Hiku. Absent means no Ask Hiku.
    */
   hiku?: true;
+  /**
+   * 0206: present (true) only while CALIBRATION_PAGE=on and this user is a staff interviewer or admin;
+   * the web then shows the Calibration page and the candidate page's TA feedback section.
+   */
+  calibration?: true;
 }
