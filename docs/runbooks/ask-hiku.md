@@ -116,6 +116,8 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_TEST_CALLS_ENABLED` | off | **No tool behind it** (rulings R61, R62): there is no test-call tool. Test by hand with an admin (`docs/runbooks/phone-owner-test-gate.md`; pause the job before clearing the halt). |
 | `HIKU_DIALLER_CONTROL_ENABLED` | off | Halt all of Christy's calling, through a card (`dialler.pause_all`; a call in progress carries on; Lexy is not affected). Built (S10, R63). |
 | `HIKU_DIALLER_RESUME_ENABLED` | off | Clear an operator pause of calling, through a two-minute card (`dialler.resume`); any other halt (provider incident, cost control, legal hold, emergency stop) is never cleared here: the phone halt runbook. Built (S10). Recommended to stay off. |
+| `HIKU_DB_QUERY_ENABLED` | off | Admins only: `db.schema` and `db.query`, one read-only SELECT over the `hiku_read` views (migration 0201). See section 9. |
+| `HIKU_ASHBY_READ_ENABLED` | off | Admins only: `ashby.read`, a closed list of Ashby READS (never a write). See section 9. |
 
 Halting Christy's calling, by hand or through Hiku: **Mission Control** has the "Halt all calling" button
 (every job at once; a call in progress carries on; Lexy is not affected), and clears an **operator pause**
@@ -352,3 +354,78 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
 
 To stop at any point: section 3 (brain only or the runtime halt need no API restart; `HIKU_ENABLED=false`
 restarts the API, so only with no call live).
+
+## 9. Database and Ashby reads (owner ruling R69)
+
+Owner, 2026-12-15: "give ask hiku the read only access to the ashby as well so that it can use that apis for
+the request it needs. also does the hiku runs query and has supabase access? if no give it access". Reads only:
+nothing here can write to the database or to Ashby. Both are **admins only** (the registry checks the role on
+every call and each route checks `admin` again on its own request: database reads bypass the per-owner rules,
+so interviewers and viewers never get them) and each is behind its own switch, **off by default**.
+
+### `db.query` (`HIKU_DB_QUERY_ENABLED`)
+
+How it reads: the tool checks the statement with a tokenizer, `POST /api/hiku/reads/db-query` checks it again
+and calls `screening_v2.hiku_read_query` through PostgREST (service role); that function checks it a third time
+and runs it as the NOLOGIN role `hiku_reader`, which may only SELECT the views in schema `hiku_read`. The
+function is STABLE, so Postgres itself refuses any write, data-changing CTE or row lock.
+
+What it can see (22 views, explicit columns; `db.schema` lists them): agents, scorecard versions and metrics,
+the metric library, candidates with contact details and parsed resume facts, per-candidate questions, Ashby
+applications and their current Ashby stage, phone engagements, every dial (`dialled_on_ist`), callbacks,
+sessions, transcript turns, assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy
+rounds, attempts and bookings, Ashby mappings and operation states, the daily funnel by agent and by job (by
+COHORT day: the UTC day candidates entered, not the day they were scored).
+
+What it never sees: anything in `auth`, `vault`, `storage` or any other schema; tokens, secrets, hashes,
+digests, lease tokens, invite / booking / manage tokens and links, meeting links, webhook payloads, storage keys,
+recording URLs, OTPs; the `hiku_*` tables (other people's chats); consent records (IP address, user agent,
+proof). A candidate under a decision-use block (an open appeal) reads with verdict, scores and reasons null,
+exactly as the Candidates page shows them.
+
+Limits: one statement (SELECT or WITH ... SELECT), allowlisted functions only (no `generate_series`, regular
+expressions, settings, sleeps, file or network functions), no comments, semicolons, double quotes or dollar
+quotes; at most 200 rows and 512 KB from the database, 24,000 characters to the model (`cut` says so); a 5 s
+statement timeout, a 1 s lock timeout, `work_mem` 8 MB, no parallel workers; one query at a time per API
+machine; 3 per turn; 100 per user per IST day. `temp_file_limit` cannot be set by the migration (superuser
+only); it stays the platform's.
+
+What is stored: the tool call row with the statement redacted like any argument (a statement over 200
+characters is stored as its length and SHA-256 only) and a summary of counts and flags. Rows are never stored
+or logged. Text people wrote (a JD, resume facts, a transcript, a note, the scorer's reasons, and any long text
+or JSON value) reaches the model only in an untrusted `database_text` block.
+
+### `ashby.read` (`HIKU_ASHBY_READ_ENABLED`)
+
+`POST /api/hiku/reads/ashby` runs one operation from a closed list through HIKU's own Ashby client (its key
+never leaves it), in the rate limiter's low-priority lane so live syncing goes first:
+
+| Operation | Ashby endpoints | Key permission |
+|---|---|---|
+| `find_candidates` (name or email) | `candidate.search` (limit 20) | candidatesRead |
+| `candidate` | `candidate.info` | candidatesRead |
+| `candidate_notes` | `candidate.listNotes` (limit 20) | candidatesRead |
+| `candidate_applications` | `candidate.info`, then `application.info` for up to 5 | candidatesRead (+ jobsRead for the job check) |
+| `application`, `application_history`, `application_feedback` | `application.info`, `application.listHistory`, `applicationFeedback.list` | candidatesRead (+ jobsRead) |
+| `interview_schedules` | `application.info`, `interviewSchedule.list` (limit 20) | candidatesRead, interviewsRead (+ jobsRead) |
+| `job_applications` (optional status) | `application.list` (limit 25) | candidatesRead (+ jobsRead) |
+| `jobs`, `job`, `interview_plan` | `job.list`, `job.info`, `jobInterviewPlan.info` | jobsRead |
+| `tags` | `candidateTag.list` | hiringProcessMetadataRead |
+
+A 403 for a missing permission answers `ashby_permission` with the permission's name; Hiku says Ashby doesn't
+allow HIKU's key to read that. Confidential jobs stay hidden exactly as on Live Jobs: only a job Ashby marks
+`confidential: false` is shown, and an application on any other job reads as not available (a candidate's
+application list leaves it out). Never returned: resume and file handles, profile URLs, meeting and feedback
+links, custom fields, hiring-team e-mails, compensation. Note contents and feedback answers reach the model only
+in untrusted `ashby_notes` / `ashby_feedback` blocks. Limits: at most 8 Ashby calls per operation, two attempts
+per call, 5 s per request, 12 s per operation, 1,000 calls a day per API machine, 3 reads per turn, 150 per user
+per IST day. No write method is reachable (a test sends every operation through a real client and checks every
+endpoint it hit is a read).
+
+### Switching off
+
+Set `HIKU_DB_QUERY_ENABLED` or `HIKU_ASHBY_READ_ENABLED` to `false` (or unset it) and restart: the tools leave
+the catalogue and the routes answer 404. `HIKU_ENABLED=false` removes everything. To cut the database access at
+the database itself, a person with database rights runs
+`revoke execute on function screening_v2.hiku_read_query(text) from service_role;` (undo with `grant`).
+
