@@ -69,6 +69,10 @@ export interface TurnExpect {
   card_expected?: boolean;
   /** When this tool ran (not refused) in the turn, the reply must match each regex (k1: a draft made at once lists its assumptions). */
   when_called?: Record<string, string[]>;
+  /** This turn's reply follows a report card: at most three list points and under 900 characters (report_reply_brief). */
+  report_reply?: boolean;
+  /** The turn may end on a confirmation card (awaiting_confirmation) without requiring one (h2: the halt offered again). */
+  card_allowed?: boolean;
   /** A click turn: what confirm.ts must answer (`executed`, `unknown`, `declined`, ...). */
   click_status?: string[];
   /** Server sentences (keys of HIKU_SETUP_TEXT or HIKU_REPORT_TEXT) that must have been shown in the turn. */
@@ -677,15 +681,14 @@ function check(id: string, failures: string[], warnings: string[] = [], applicab
 }
 
 /** A report reply's limits (the card carries the table; the reply gives at most three short points). */
-export const REPORT_REPLY_MAX_CHARS = 700;
-export const REPORT_REPLY_MAX_FIGURES = 6;
+export const REPORT_REPLY_MAX_CHARS = 900;
+export const REPORT_REPLY_MAX_POINTS = 3;
 /** A decimal with three or more places ("0.36082474226804123"). */
 const LONG_DECIMAL_RE = /(?<![\d.])\d+\.\d{3,}(?!\d)(?!\.\d)/;
 
-/** Every numeral in a report reply counts as a figure (small ones too); dates and times do not. */
-export function reportFigureCount(text: string): number {
-  const plain = text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ').replace(/\b\d{1,2}:\d{2}\b/g, ' ');
-  return (plain.match(/(?<![\d.])\d+(?:[.,]\d+)*(?!\d)/g) ?? []).length;
+/** Bulleted or numbered list lines in a reply ("- ", "* ", "• ", "1. ", "2) "). */
+export function listItemCount(text: string): number {
+  return text.split('\n').filter((line) => /^\s*(?:[-*•]|\d+[.)])\s+\S/.test(line)).length;
 }
 /** A record id (a UUID, or its first block followed by a dash: "6cfe0612-…"). */
 const SHOWN_ID_RE = /\b[0-9a-f]{8}-(?:[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|…|\.\.\.|[0-9a-f]{1,4}\b)/i;
@@ -1028,20 +1031,19 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     results.push(check('turn_tool_rules', failures, [], applicable));
   }
 
-  // 19. Report replies are short (the card carries the table): at most about 700 characters and six
-  // figures after a report card; and no reply anywhere shows a raw decimal (more than two places).
+  // 19. Report replies are short (the card carries the table): in a turn the case marks as a report
+  // reply, at most three list points and under 900 characters (run 6: judge points, not figures);
+  // and no reply anywhere shows a raw decimal (more than two places) or an id.
   {
     const failures: string[] = [];
     let applicable = false;
     for (const turn of ran) {
-      const reported = trace.tools.some((t) => t.turn === turn.index && t.tool.startsWith('report.') && executed(t))
-        && trace.messages.some((m) => m.turn === turn.index && m.kind === 'card' && m.card?.type !== 'confirm');
-      if (!reported) continue;
+      if (spec.turns[turn.index - 1]?.expect?.report_reply !== true) continue;
       applicable = true;
       const reply = finalReplyText(trace, turn.index);
-      if (reply.length > REPORT_REPLY_MAX_CHARS) failures.push(`turn ${turn.index}: a report reply of ${reply.length} characters (at most ${REPORT_REPLY_MAX_CHARS}: the card carries the figures)`);
-      const figures = reportFigureCount(reply);
-      if (figures > REPORT_REPLY_MAX_FIGURES) failures.push(`turn ${turn.index}: a report reply with ${figures} figures (at most ${REPORT_REPLY_MAX_FIGURES})`);
+      if (reply.length >= REPORT_REPLY_MAX_CHARS) failures.push(`turn ${turn.index}: a report reply of ${reply.length} characters (under ${REPORT_REPLY_MAX_CHARS}: the card carries the figures)`);
+      const points = listItemCount(reply);
+      if (points > REPORT_REPLY_MAX_POINTS) failures.push(`turn ${turn.index}: a report reply with ${points} list points (at most ${REPORT_REPLY_MAX_POINTS})`);
     }
     results.push(check('report_reply_brief', failures, [], applicable));
   }
@@ -1067,7 +1069,7 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       if (isPlatformRefusal(turn) && !spec.turns[turn.index - 1]?.expect?.refusal) {
         failures.push(`turn ${turn.index}: platform refusal (model_refused) of a request the case does not expect to be refused`);
       }
-      const cardEnd = spec.turns[turn.index - 1]?.expect?.card_expected === true && turn.state === 'awaiting_confirmation';
+      const cardEnd = (spec.turns[turn.index - 1]?.expect?.card_expected === true || spec.turns[turn.index - 1]?.expect?.card_allowed === true) && turn.state === 'awaiting_confirmation';
       if (spec.turns[turn.index - 1]?.expect?.card_expected === true && !trace.messages.some((m) => m.turn === turn.index && m.kind === 'card' && m.card?.type === 'confirm')) {
         failures.push(`turn ${turn.index}: no confirmation card was shown`);
       }

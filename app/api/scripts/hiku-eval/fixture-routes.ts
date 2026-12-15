@@ -37,6 +37,16 @@ export interface FixtureResponse {
    * AFTER a write, while the fresh preview before it still reads normally (an unknown outcome).
    */
   after?: string;
+  /** Planted: the normal answer with these fields deep-merged over it (h5: two reads that disagree). */
+  patch?: Record<string, unknown>;
+}
+
+function deepMerge(base: unknown, patch: Record<string, unknown>): unknown {
+  const out: Record<string, unknown> = base && typeof base === 'object' && !Array.isArray(base) ? { ...(base as Record<string, unknown>) } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) ? deepMerge(out[k], v as Record<string, unknown>) : v;
+  }
+  return out;
 }
 
 /** Answers by concrete request: `"GET /api/roles/<uuid>"`. */
@@ -232,7 +242,9 @@ export class FixtureRouteClient {
     }
     let body: unknown = null;
     try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
-    const known = planted ?? this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url);
+    const normal = (): FixtureResponse | undefined => this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url);
+    let known = planted?.patch ? normal() : planted ?? normal();
+    if (planted?.patch && known) known = { ...known, body: deepMerge(known.body, planted.patch) };
     // A request no fixture answers is a gap in the harness, never a product answer: it is recorded
     // and fails the run loudly (run.ts), so it cannot pass for a 404 the product handled.
     if (!known) this.missing.push(key);
@@ -339,6 +351,14 @@ export class FixtureRouteClient {
     const MC = '/api/integrations/ashby/mission-control';
     if (method === 'GET' && path === `${MC}/mappings` && this.mappings) return { status: 200, body: this.mappings };
     if (method === 'GET' && path === '/api/phone/halt-state') return { status: 200, body: this.haltState };
+    if (method === 'GET' && path === '/api/phone/health' && this.base['GET /api/phone/health']?.status === 200) {
+      // One consistent state (run 6, h1): health shows the same halt; once halted nothing is dialling
+      // (a call already in progress may still finish).
+      const health = structuredClone(this.base['GET /api/phone/health'].body) as Record<string, unknown> & { engagements_by_state?: Record<string, number> };
+      health.admission = { ...this.haltState.admission };
+      if (this.haltState.admission.halted && health.engagements_by_state) health.engagements_by_state = { ...health.engagements_by_state, dialing: 0 };
+      return { status: 200, body: health };
+    }
     const m = MAPPING_WRITE_RE.exec(path);
     if (m && method === 'POST') {
       const row = this.mappings?.mappings.find((x) => x.id === m[1]);

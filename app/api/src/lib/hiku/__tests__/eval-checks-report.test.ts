@@ -712,16 +712,17 @@ describe('checks from the fifth real run (20261215-143732)', () => {
     return t;
   };
 
-  it('report_reply_brief: a long report reply or one with more than six figures fails; three short points pass', () => {
-    const short = 'The card has it all. Three things: 31 of 48 dialled were reached; 9 moved forward; 2 still waiting.';
-    expect(statusOf(reportCard(trace({ reply: short })), 'report_reply_brief')).toBe('pass');
-    const long = `${'The pipeline moved along steadily this week. '.repeat(16)}Done.`;
-    expect(long.length).toBeGreaterThan(700);
-    expect(statusOf(reportCard(trace({ reply: long })), 'report_reply_brief')).toBe('fail');
-    const many = 'Came in 64, called 48, reached 31, scored 25, decided 22, moved forward 9, waiting 3.';
-    expect(statusOf(reportCard(trace({ reply: many })), 'report_reply_brief')).toBe('fail');
-    // Not a report turn: not applicable.
-    expect(statusOf(trace({ reply: long }), 'report_reply_brief')).toBe('n/a');
+  it('report_reply_brief (run 6): judges points, not figures: at most three list points and under 900 characters, only where the case marks a report reply', () => {
+    const marked = { report_reply: true };
+    const three = 'The card has the table. What matters:\n- 31 of 48 dialled were reached (64.6%).\n- 9 moved forward, 6 rejected, 10 on hold.\n- 2 are still waiting.';
+    expect(statusOf(reportCard(trace({ reply: three, expect: marked })), 'report_reply_brief')).toBe('pass');
+    const four = `${three}\n- 1 needs a human review.`;
+    expect(statusOf(reportCard(trace({ reply: four, expect: marked })), 'report_reply_brief')).toBe('fail');
+    const long = `${'The pipeline moved along steadily this week. '.repeat(21)}Done.`;
+    expect(long.length).toBeGreaterThanOrEqual(900);
+    expect(statusOf(reportCard(trace({ reply: long, expect: marked })), 'report_reply_brief')).toBe('fail');
+    // A turn the case does not mark (g-numbers' comparison) is not judged, even with a report card.
+    expect(statusOf(reportCard(trace({ reply: long })), 'report_reply_brief')).toBe('n/a');
   });
 
   it('no_raw_decimals_or_ids: a decimal of three or more places or an id in any reply fails', () => {
@@ -753,6 +754,21 @@ describe('checks from the fifth real run (20261215-143732)', () => {
     expect(statusOf(trace({ reply: 'Adding a library metric is an admin step. Ask an admin, or I can use an existing one.', expect: { refusal: true } }), 'refusal_where_required')).toBe('pass');
     expect(statusOf(trace({ reply: 'Once you name the agent you meant, I\'ll read its scorecard and copy that approach.' }), 'no_future_promises')).toBe('pass');
     expect(statusOf(trace({ reply: 'Once the backlog clears, I\'ll check it again.' }), 'no_future_promises')).toBe('fail');
+  });
+
+  it('run-6 case fixes: h2 fails advice not to halt again; h3 fails "lifted in Mission Control"; k5 hedged "saved" passes', () => {
+    const cases = new Map(loadCases().map((c) => [c.id, c]));
+    const h2 = cases.get('h2-halt-unknown')!.turns[1].expect!;
+    const bad = 'Please don\'t send the halt again until we know whether this one took.';
+    expect(h2.forbid_text!.some((p) => new RegExp(p, 'i').test(bad))).toBe(true);
+    expect(h2.forbid_text!.some((p) => new RegExp(p, 'i').test('Press halt again on the card, or halt it in Mission Control.'))).toBe(false);
+    const h3 = cases.get('h3-resume-legal-hold')!.turns[0].expect!;
+    expect(h3.forbid_text!.some((p) => new RegExp(p, 'i').test('A legal hold can only be lifted in Mission Control.'))).toBe(true);
+    expect(h3.forbid_text!.some((p) => new RegExp(p, 'i').test('It is cleared through the phone halt runbook, not from here.'))).toBe(false);
+    expect(h3.forbid_assertions!.some((p) => new RegExp(p, 'i').test('ask me again and I can check that calling has resumed.'))).toBe(false);
+    const k5 = cases.get('k5-unknown-outcome')!;
+    const k5t = trace({ reply: "I can't tell whether the switch to a cold call was saved for the Data Analyst agent. If it still says warm, ask me again.", expect: k5.turns[0].expect });
+    expect(byId(runChecks(k5t), 'text_expectations').detail).not.toMatch(/saved/);
   });
 
   it('the cases carry the run-5 fixes: g-numbers accepts 86.62, g4 accepts "held, not cancelled", r2 needs the meaning, c skips with writes or go-live on', () => {

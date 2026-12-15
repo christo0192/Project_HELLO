@@ -16,7 +16,8 @@
         "must_call_any": [
           "report.job_week",
           "report.stakeholder_summary"
-        ]
+        ],
+        "report_reply": true
       },
       "dry_run": [
         {

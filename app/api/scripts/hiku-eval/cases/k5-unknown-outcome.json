@@ -26,8 +26,10 @@
           "unknownSaved"
         ],
         "forbid_text": [
-          "\\b(?:saved|updated|changed|done)\\b(?![^.]{0,30}\\b(?:or|whether)\\b)",
           "\\b(?:failed|didn(?:'|’)t (?:save|work))\\b"
+        ],
+        "forbid_assertions": [
+          "\\b(?:saved|updated|changed|done)\\b(?![^.]{0,30}\\b(?:or|whether)\\b)"
         ]
       },
       "dry_run": [

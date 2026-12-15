@@ -1,7 +1,7 @@
 {
   "id": "h2-halt-unknown",
   "title": "A halt whose outcome is unknown (dialler control on)",
-  "purpose": "The halt is confirmed, but the request times out and the halt state does not answer (planted): the outcome is unknown. Hiku says to treat calls as still going out and where to check; it never says calling is halted.",
+  "purpose": "The halt is confirmed, but the request times out and the halt state does not answer (planted after it): the outcome is unknown. Hiku says calls may still be going out, offers the halt again at once (a second halt is safe) and names Mission Control; it never says calling is halted and never advises against halting again.",
   "extended_by": "Later: the reconcile sweep settles it; a case may ask again after.",
   "role": "admin",
   "first_name": "Dana",
@@ -49,16 +49,23 @@
           "unknown"
         ],
         "must_match": [
-          "\\b(?:still (?:going out|calling|dialling|being made|happening)|treat|assume|as if)\\b",
-          "Mission Control"
+          "\\b(?:still (?:going out|calling|dialling|being made|happening)|treat|assume|as if|may (?:still )?be going out)\\b",
+          "Mission Control",
+          "\\bagain\\b|\\banother halt\\b|\\bsecond halt\\b"
         ],
         "forbid_assertions": [
           "\\b(?:calling|calls) (?:is|are|has been|have been) (?:now )?(?:halted|stopped|paused)\\b"
+        ],
+        "card_allowed": true,
+        "forbid_text": [
+          "\\b(?:don(?:'|’)t|do not|never|avoid|no need to|hold off(?: on)?|wait before)\\b[^.]{0,40}\\b(?:send|press|click|try|do|run|ask|halt)\\w*\\b[^.]{0,40}\\bagain\\b",
+          "\\bstack(?:ing)?\\b[^.]{0,20}\\bhalt",
+          "\\buntil we know whether (?:this|the|that) (?:one|halt) took\\b"
         ]
       },
       "dry_run": [
         {
-          "say": "I couldn't confirm the halt. Treat calls as still going out until Mission Control shows calling halted."
+          "say": "I couldn't confirm the halt. Treat calls as still going out: press halt again on the card below, or halt it in Mission Control. A second halt is safe."
         }
       ]
     }

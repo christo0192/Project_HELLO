@@ -22,7 +22,8 @@
           "report.job_week": 1,
           "report.stakeholder_summary": 1,
           "report.funnel": 1
-        }
+        },
+        "report_reply": true
       },
       "dry_run": [
         {

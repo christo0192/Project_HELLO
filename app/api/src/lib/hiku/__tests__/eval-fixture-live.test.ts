@@ -92,6 +92,18 @@ describe('the live fixtures change what the read-backs see', () => {
     expect(routes.missing).toEqual([]);
   });
 
+  it('one consistent state (run 6, h1): after a halt the health read shows it and nothing dialling; a planted patch can make them disagree (h5)', async () => {
+    const { routes, ctx } = setup();
+    const health = async () => ((await routes.call('GET', '/api/phone/health', {}, undefined, ctx)) as { raw: { admission: { halted: boolean }; engagements_by_state: { dialing: number } } }).raw;
+    expect((await health()).admission.halted).toBe(false);
+    expect((await health()).engagements_by_state.dialing).toBe(1);
+    await routes.call('POST', '/api/phone/halt', {}, { reason: 'operator_pause' }, ctx);
+    expect(await health()).toMatchObject({ admission: { halted: true, halt_reason: 'operator_pause' }, engagements_by_state: { dialing: 0 } });
+    routes.setOverrides({ 'GET /api/phone/health': { status: 200, patch: { admission: { halted: false, halt_reason: null }, engagements_by_state: { dialing: 1 } } } });
+    expect(await health()).toMatchObject({ admission: { halted: false }, engagements_by_state: { dialing: 1, in_call: 2 } });
+    expect(routes.missing).toEqual([]);
+  });
+
   it('a role saved in the run reads every question part as none (worked out in the background)', async () => {
     const { routes, ctx } = setup();
     const created = await routes.call('POST', '/api/roles', {}, { title: 'New role', screening_template: [{ id: 'q1', question: 'Why sales?' }, { id: 'q2', question: 'Your last target?' }] }, ctx);
