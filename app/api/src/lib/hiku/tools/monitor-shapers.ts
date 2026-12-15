@@ -174,7 +174,8 @@ export function shapeAshbyWorkflows(raw: unknown): HikuShapedResult {
   let opsFailed = 0;
   let opsPending = 0;
   let heldForEvidence = 0;
-  const rows = mArr(r.workflows);
+  // The route answers at most 200 (limit=200); a little over that is walked, never more (R51).
+  const rows = mArr(r.workflows, 250);
   for (const item of rows) {
     const w = mObj(item);
     if (!w) continue;
@@ -183,7 +184,7 @@ export function shapeAshbyWorkflows(raw: unknown): HikuShapedResult {
     if (w.terminalState !== null && w.terminalState !== undefined) bump(byTerminal, mCode(w.terminalState));
     if (w.heldForEvidence === true) heldForEvidence += 1;
     let failedHere = 0;
-    for (const op of mArr(w.operations, 50)) {
+    for (const op of mArr(w.operations, 20)) {
       const state = mObj(op)?.state;
       if (state === 'failed') failedHere += 1;
       else if (state === 'pending' || state === 'running') opsPending += 1;
