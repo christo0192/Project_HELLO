@@ -68,6 +68,15 @@ describe('apiClient error parsing', () => {
       status: 429, statusText: 'Too Many Requests', headers: { 'content-type': 'application/json', 'Retry-After': '4' },
     })) as unknown as typeof fetch;
     await expect(apiClient.request('/api/hiku/conversations/x/events')).rejects.toMatchObject({ status: 429, retryAfterMs: 4000 });
+    // The scanner's status as error.reason (the Hiku upload): kept when identifier-like, else null.
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'not_clean', reason: 'infected', message: 'm' } }), {
+      status: 422, statusText: 'Unprocessable Entity', headers: { 'content-type': 'application/json' },
+    })) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/hiku/conversations/x/attachments')).rejects.toMatchObject({ status: 422, code: 'not_clean', reason: 'infected' });
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'not_clean', reason: '<img src=x>' } }), {
+      status: 422, statusText: 'Unprocessable Entity', headers: { 'content-type': 'application/json' },
+    })) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/hiku/conversations/x/attachments')).rejects.toMatchObject({ code: 'not_clean', reason: null });
     globalThis.fetch = refuse({ error: { code: 'not a code' } }) as unknown as typeof fetch;
     await expect(apiClient.request('/api/hiku/health')).rejects.toMatchObject({ code: null, message: '409 Conflict' });
     (globalThis as any).__resetNetworkCount?.();

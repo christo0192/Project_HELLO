@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api-client';
 import { parseCard } from '../cards';
 import { HIKU_UPLOAD_TEXT } from '../copy';
-import { UPLOAD_MAX_BYTES, precheckUpload, uploadErrorText } from '../upload';
+import { UPLOAD_MAX_BYTES, precheckUpload, uploadErrorText, uploadableFile } from '../upload';
 
 const f = (name: string, size: number, type: string) => ({ name, size, type });
 
@@ -29,6 +29,34 @@ describe('precheckUpload', () => {
     expect(precheckUpload(f('jd.pdf', UPLOAD_MAX_BYTES + 1, 'application/pdf'))).toBe(HIKU_UPLOAD_TEXT.tooLarge);
   });
 
+  it('the declared type must equal the extension\'s exactly, as the server guard requires', () => {
+    expect(precheckUpload(f('jd.pdf', 10, 'text/plain'))).toBe(HIKU_UPLOAD_TEXT.unsupported);
+    expect(precheckUpload(f('jd.txt', 10, 'application/pdf'))).toBe(HIKU_UPLOAD_TEXT.unsupported);
+  });
+
+  it('mirrors the server\'s name rules: "..", a leading dot, an inner known extension', () => {
+    expect(precheckUpload(f('jd..pdf', 10, 'application/pdf'))).toBe(HIKU_UPLOAD_TEXT.unsupported);
+    expect(precheckUpload(f('a..b.txt', 10, 'text/plain'))).toBe(HIKU_UPLOAD_TEXT.unsupported);
+    expect(precheckUpload(f('.jd.pdf', 10, 'application/pdf'))).toBe(HIKU_UPLOAD_TEXT.unsupported);
+    expect(precheckUpload(f('jd.txt.pdf', 10, 'application/pdf'))).toBe(HIKU_UPLOAD_TEXT.unsupported);
+    expect(precheckUpload(f('jd.DOCX.txt', 10, 'text/plain'))).toBe(HIKU_UPLOAD_TEXT.unsupported);
+    // Not stricter than the server: an inner dot that is not a known extension is fine.
+    expect(precheckUpload(f('Senior v2.1 JD.pdf', 10, 'application/pdf'))).toBeNull();
+    expect(precheckUpload(f('jd.final.pdf', 10, 'application/pdf'))).toBeNull();
+  });
+});
+
+describe('uploadableFile', () => {
+  it('re-labels a file with no type or a generic one with its extension\'s type; leaves a right one alone', () => {
+    const blank = new File(['%PDF'], 'jd.pdf', { type: '' });
+    expect(uploadableFile(blank).type).toBe('application/pdf');
+    expect(uploadableFile(blank).name).toBe('jd.pdf');
+    const generic = new File(['PK'], 'jd.docx', { type: 'application/octet-stream' });
+    expect(uploadableFile(generic).type).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    const right = new File(['x'], 'jd.txt', { type: 'text/plain' });
+    expect(uploadableFile(right)).toBe(right);
+  });
+
   it('the sentences are the server ones, word for word', () => {
     expect(HIKU_UPLOAD_TEXT.unsupported).toBe('I can read PDF, Word (.docx) or plain text files up to 10 MB.');
     expect(HIKU_UPLOAD_TEXT.tooLarge).toBe('That file is over 10 MB. I can read PDF, Word (.docx) or plain text files up to 10 MB.');
@@ -38,6 +66,12 @@ describe('precheckUpload', () => {
 });
 
 describe('uploadErrorText', () => {
+  it('a 429 is the neutral sentence; a 404 says Hiku is off (no "Try again")', () => {
+    expect(uploadErrorText(new ApiError('Too many requests. Please try again later.', 429))).toBe('Too many requests just now. Try again in a bit.');
+    expect(uploadErrorText(new ApiError('x', 404, 'not_found'))).toBe('Hiku is switched off right now.');
+    expect(uploadErrorText(new ApiError('x', 404, 'not_found'))).not.toMatch(/Try again/);
+  });
+
   it('a 413 without a code is too large; anything unknown is the plain failure', () => {
     expect(uploadErrorText(new ApiError('x', 413))).toBe(HIKU_UPLOAD_TEXT.tooLarge);
     expect(uploadErrorText(new ApiError('x', 500, 'hiku_error'))).toBe(HIKU_UPLOAD_TEXT.failed);
