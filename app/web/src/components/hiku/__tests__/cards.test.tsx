@@ -12,7 +12,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConfirmCard } from '../cards/ConfirmCard';
+import { ConfirmCard, STOP_FIRST_TOOLS, leadLineCount } from '../cards/ConfirmCard';
 import { AgentDraftCard } from '../cards/AgentDraftCard';
 import { TestCallCard } from '../cards/TestCallCard';
 import { DigestCard } from '../cards/DigestCard';
@@ -24,7 +24,9 @@ import { parseCard, parseConfirmCard, parseReportPrint, type ConfirmCardData } f
 import {
   DIALLER,
   GO_LIVE,
+  PAUSE,
   serverHaltCard,
+  serverPauseCard,
   serverResumeCard,
   SERVER_DIGEST_BODY,
   SERVER_DIGEST_CARD,
@@ -164,7 +166,7 @@ describe('ConfirmCard', () => {
   });
 
   it('a card taller than the chat area repeats its decisive line directly above the buttons (hidden from screen readers)', () => {
-    const card = parseConfirmCard(serverHaltCard({ id: 'a1', expiresAt: goLive.expires_at })) as ConfirmCardData;
+    const card = parseConfirmCard(serverGoLiveCard({ id: 'a1', expiresAt: goLive.expires_at })) as ConfirmCardData;
     const height = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return { height: this.matches('section') ? 1400 : 0, top: 0, bottom: 0, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
     });
@@ -177,10 +179,10 @@ describe('ConfirmCard', () => {
       </div>,
     );
     const repeat = container.querySelector('[data-hiku-card-repeat]') as HTMLElement;
-    expect(repeat).toHaveTextContent(DIALLER.pauseEscalate);
+    expect(repeat).toHaveTextContent(GO_LIVE.enableWho);
     expect(repeat).toHaveAttribute('aria-hidden', 'true');
     // Directly above the buttons.
-    const button = screen.getByRole('button', { name: DIALLER.haltLabel });
+    const button = screen.getByRole('button', { name: 'Go live' });
     expect(repeat.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(repeat.nextElementSibling).toContainElement(button);
     expect(repeat.parentElement).toHaveAttribute("data-hiku-card-actions", "");
@@ -210,7 +212,9 @@ describe('ConfirmCard', () => {
     const halt = parseConfirmCard(serverHaltCard({ id: 'h1', expiresAt: new Date(NOW + 10 * 60_000).toISOString() })) as ConfirmCardData;
     const { container, unmount } = renderConfirm({ card: halt, action: { id: 'h1', state: 'pending', expires_at: halt.expires_at } });
     const region = screen.getByRole('region', { name: DIALLER.haltTitle });
-    expect(region.querySelectorAll('[data-hiku-card-lines] p')).toHaveLength(7);
+    // Stop first: the escalation line and "This stops new calls…" lead, the other five under "What this does".
+    expect(region.querySelectorAll('[data-hiku-card-lines] p')).toHaveLength(2);
+    expect(region.querySelectorAll('[data-hiku-card-more-lines] p')).toHaveLength(5);
     expect(region.querySelectorAll('dt')).toHaveLength(5);
     expect(within(region).getByRole('button', { name: DIALLER.haltLabel })).toBeInTheDocument();
     await expect(container).toHaveNoViolations();
@@ -316,6 +320,86 @@ describe('ConfirmCard', () => {
     expect(within(region).getByText(GO_LIVE.windowOpen)).toBeInTheDocument();
     expect(within(region).getByRole('button', { name: 'Go live' })).toBeInTheDocument();
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('ConfirmCard: stop cards put their buttons first, every other card reads first', () => {
+  const exp = new Date(NOW + 10 * 60_000).toISOString();
+  const cardFor = (raw: Parameters<typeof parseConfirmCard>[0]) => parseConfirmCard(raw) as ConfirmCardData;
+  const layout = (container: HTMLElement) => container.querySelector('[data-hiku-card="confirm"]')?.getAttribute('data-hiku-card-layout');
+  const before = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  it('the list names exactly the two tools that stop calls', () => {
+    expect([...STOP_FIRST_TOOLS].sort()).toEqual(['ashby.pause_mapping', 'dialler.pause_all']);
+    expect(leadLineCount([DIALLER.pauseEscalate, DIALLER.pauseEveryJob, DIALLER.pauseClear])).toBe(2);
+    expect(leadLineCount([DIALLER.pauseEveryJob, DIALLER.pauseClear])).toBe(1);
+    expect(leadLineCount([DIALLER.pauseEscalate])).toBe(1);
+    expect(leadLineCount([])).toBe(0);
+  });
+
+  it('halt (escalation): heading, the two decisive lines, the buttons, then "What this does" with the rest and the facts', async () => {
+    const card = cardFor(serverHaltCard({ id: 'h1', expiresAt: exp }));
+    const { container } = renderConfirm({ card, action: { id: 'h1', state: 'pending', expires_at: exp } });
+    expect(layout(container)).toBe('stop-first');
+    const lead = container.querySelector('[data-hiku-card-lines]') as HTMLElement;
+    expect([...lead.querySelectorAll('p')].map((p) => p.textContent)).toEqual([DIALLER.pauseEscalate, DIALLER.pauseEveryJob]);
+    const button = screen.getByRole('button', { name: DIALLER.haltLabel });
+    const what = screen.getByRole('heading', { level: 4, name: 'What this does' });
+    const facts = container.querySelector('dl') as HTMLElement;
+    expect(before(lead, button)).toBe(true);
+    expect(before(button, what)).toBe(true);
+    expect(before(what, facts)).toBe(true);
+    // No repeat: the decisive line is already right above the buttons.
+    expect(container.querySelector('[data-hiku-card-repeat]')).toBeNull();
+    // The description still carries every line.
+    const description = button.getAttribute('aria-describedby') ?? '';
+    expect(description.split(' ')).toHaveLength(2);
+    for (const line of serverHaltCard({ id: 'h1', expiresAt: exp }).preview.lines ?? []) expect(button).toHaveAccessibleDescription(expect.stringContaining(line));
+    await expect(container).toHaveNoViolations();
+  });
+
+  it('halt without escalation leads with "This stops new calls…" alone', () => {
+    const raw = serverHaltCard({ id: 'h2', expiresAt: exp });
+    const card = cardFor({ ...raw, preview: { ...raw.preview, lines: (raw.preview.lines ?? []).slice(1) } });
+    const { container } = renderConfirm({ card, action: { id: 'h2', state: 'pending', expires_at: exp } });
+    expect([...container.querySelectorAll('[data-hiku-card-lines] p')].map((p) => p.textContent)).toEqual([DIALLER.pauseEveryJob]);
+  });
+
+  it('pause one job: its one line, the buttons, then the facts under "What this does"', async () => {
+    const card = cardFor(serverPauseCard({ id: 'p1', expiresAt: exp }));
+    const { container } = renderConfirm({ card, action: { id: 'p1', state: 'pending', expires_at: exp } });
+    expect(layout(container)).toBe('stop-first');
+    const button = screen.getByRole('button', { name: PAUSE.label });
+    expect(before(screen.getByText(PAUSE.christy), button)).toBe(true);
+    expect(before(button, screen.getByRole('heading', { name: 'What this does' }))).toBe(true);
+    expect(container.querySelector('[data-hiku-card-more-lines]')).toBeNull();
+    expect(button).toHaveAccessibleDescription(PAUSE.christy);
+    await expect(container).toHaveNoViolations();
+  });
+
+  for (const [name, raw] of [
+    ['go live (starts calls)', serverGoLiveCard({ id: 's1', expiresAt: exp })],
+    ['resume (starts calls)', serverResumeCard({ id: 's2', expiresAt: exp })],
+    ['Lexy on a job (starts interviews)', { ...serverGoLiveCard({ id: 's3', expiresAt: exp }), tool: 'ashby.map_ai_interview', label: 'Put Lexy on' }],
+    ['a tool this page does not know', { ...serverHaltCard({ id: 's4', expiresAt: exp }), tool: 'dialler.something_new' }],
+  ] as const) {
+    it(`${name}: reading first, the buttons after every line and fact, no "What this does"`, () => {
+      const card = cardFor(raw);
+      const { container } = renderConfirm({ card, action: { id: card.id, state: 'pending', expires_at: exp } });
+      expect(layout(container)).toBe('reading-first');
+      const button = screen.getByRole('button', { name: card.label });
+      expect(before(container.querySelector('dl') as HTMLElement, button)).toBe(true);
+      expect(container.querySelectorAll('[data-hiku-card-lines] p')).toHaveLength(card.preview.lines.length);
+      expect(screen.queryByRole('heading', { name: 'What this does' })).toBeNull();
+    });
+  }
+
+  it('a settled stop card keeps its order and shows its state line, no buttons', () => {
+    const card = cardFor(serverHaltCard({ id: 'h3', expiresAt: exp }));
+    renderConfirm({ card, action: { id: 'h3', state: 'executed', expires_at: exp } });
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Done.');
+    expect(screen.getByRole('heading', { name: 'What this does' })).toBeInTheDocument();
   });
 });
 

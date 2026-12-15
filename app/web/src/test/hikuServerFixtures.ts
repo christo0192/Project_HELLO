@@ -221,3 +221,36 @@ export function serverResumeCard(over: { id: string; expiresAt: string }): HikuP
     state: 'pending',
   };
 }
+
+/** go-live-messages.ts `HIKU_GO_LIVE_LINES.pauseChristy` and the pause card's title and label. */
+export const PAUSE = Object.freeze({
+  title: 'Pause calls for an Ashby job',
+  label: 'Pause calls',
+  christy:
+    'Christy stops starting new calls for this job. A call already in progress carries on. Retries and booked callbacks are held, not cancelled: a callback whose time passes while paused is missed, and all of them are dialled when the job goes live again.',
+});
+
+/** The pause card for a live Christy job (`previewPause` in tools/go-live-tools.ts). */
+export function serverPauseCard(over: { id: string; expiresAt: string }): HikuPendingCard {
+  return {
+    id: over.id,
+    tool: 'ashby.pause_mapping',
+    label: PAUSE.label,
+    preview: {
+      title: PAUSE.title,
+      facts: [
+        { label: 'Ashby job', value: 'Senior Backend Engineer - Payments Platform (Bengaluru, hybrid)' },
+        { label: 'Ashby job id', value: 'f3b2c1d0-9e8f-4a7b-8c6d-5e4f3a2b1c0d' },
+        { label: 'Screening', value: "Christy's phone screening" },
+        { label: 'Agent', value: 'Senior Backend Engineer, Bengaluru (Go, Kafka, payments platform)' },
+        { label: 'Status now', value: 'Live' },
+        { label: 'After you confirm', value: 'Paused' },
+        { label: 'Reason', value: 'Too many calls' },
+      ],
+      lines: [PAUSE.christy],
+    },
+    preview_hash: 'sha256-pause',
+    expires_at: over.expiresAt,
+    state: 'pending',
+  };
+}
