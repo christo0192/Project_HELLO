@@ -23,6 +23,13 @@ const REFUSED = "I don't keep hiring preferences about age, gender, religion, ca
 const composer = (page: Page) => page.getByRole('textbox', { name: 'Message to Hiku' });
 const MINE_PATHS = ['/api/hiku/attention', '/api/hiku/memories', '/api/hiku/my-agents', '/agent'];
 
+/** Chromium logs a deliberate failed request itself. Clear only that line; anything else still fails the test. */
+function forgetFailedResponse(app: AppHarness, status: number): void {
+  const line = `Failed to load resource: the server responded with a status of ${status} `;
+  const others = app.consoleErrors.filter((error) => !error.startsWith(line));
+  app.consoleErrors.splice(0, app.consoleErrors.length, ...others);
+}
+
 async function strictAxe(app: AppHarness, testInfo: TestInfo, name: string) {
   await auditA11y(app.page, testInfo, name, { strict: true });
   if (testInfo.project.name === 'mobile') {
@@ -103,6 +110,8 @@ test.describe('slice M switched on (axe strict)', () => {
     await panel.getByRole('textbox', { name: 'What to remember' }).fill('Only hire women for this role');
     await panel.getByRole('button', { name: 'Save' }).click();
     await expect(panel.getByRole('alert')).toHaveText(REFUSED);
+    // The refusal is a deliberate 422.
+    forgetFailedResponse(app, 422);
     await strictAxe(app, testInfo, 'ask-hiku-memory-refused');
     await panel.getByRole('button', { name: 'Cancel' }).click();
 
