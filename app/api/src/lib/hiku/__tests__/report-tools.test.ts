@@ -218,8 +218,8 @@ describe('the stored report and its card equal the source routes (design S7 done
     expect(body).toBe('Stakeholder summary, 2026-12-01 to 2026-12-07');
     const blocks = card.blocks as Array<{ heading: string; note: string; as_of: string; rows: Array<{ label: string; value: unknown }> }>;
     expect(blocks.map((b) => [b.heading, b.note, b.as_of])).toEqual([
-      ['Pipeline and verdicts', 'These figures use IST days. Verdict counts leave out candidates whose result is blocked from use.', 'Data as of 2026-12-14 10:30 (IST)'],
-      ['Screening funnel', 'These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.', 'Data as of 2026-12-14 09:30 (IST)'],
+      ['Pipeline and verdicts, by the day candidates came in', 'These figures follow the candidates who came in on these days (IST days), however much later they were scored. Verdict counts leave out candidates whose result is blocked from use.', 'Data as of 2026-12-14 10:30 (IST)'],
+      ['Screening funnel, by the day candidates entered HIKU', 'These figures follow the candidates who entered HIKU on these days (UTC days, not IST days), however much later they were called or scored. Verdict counts include candidates whose result is blocked from use.', 'Data as of 2026-12-14 09:30 (IST)'],
       ['All-time screening results', 'All time, every job you can see; not limited to these dates.', 'Data as of: not available'],
     ]);
     const L = HIKU_REPORT_ROW_LABELS;
@@ -240,8 +240,8 @@ describe('the stored report and its card equal the source routes (design S7 done
     expect(outcome.kind === 'ok' && outcome.result.data).toMatchObject({
       report_id: report.id, kind: 'stakeholder_summary', from: '2026-12-01', to: '2026-12-07', scope: { job_id: null, role_id: null }, card_posted: true,
       blocks: [
-        { heading: 'Pipeline and verdicts', clock: 'ist_days', as_of: 'Data as of 2026-12-14 10:30 (IST)', figures: { [L['impact.came_in']]: 150, [L['impact.verdict_select']]: 22 } },
-        { heading: 'Screening funnel', clock: 'utc_days', figures: { [L['funnel.dialed']]: 120, [L['funnel.dial_to_connect']]: '60.8% (73 of 120)' } },
+        { heading: 'Pipeline and verdicts, by the day candidates came in', clock: 'ist_days', as_of: 'Data as of 2026-12-14 10:30 (IST)', figures: { [L['impact.came_in']]: 150, [L['impact.verdict_select']]: 22 } },
+        { heading: 'Screening funnel, by the day candidates entered HIKU', clock: 'utc_days', figures: { [L['funnel.dialed']]: 120, [L['funnel.dial_to_connect']]: '60.8% (73 of 120)' } },
         { clock: 'all_time', figures: { [L['assessed.count']]: 61 } },
       ],
     });
@@ -471,7 +471,7 @@ describe('CSV and print view', () => {
   it('CSV: fixed header, one line per figure with scope, block, clock and as-of; formula-neutralised; BOM and CRLF', () => {
     const csv = buildReportCsv(storedFixture());
     expect(csv.startsWith('\uFEFFreport,scope,scope_id,from,to,block,clock,data_as_of,figure,value,numerator,denominator\r\n')).toBe(true);
-    const prefix = `"Screening funnel, 2026-12-01 to 2026-12-07",One agent: ${ROLE},${ROLE},2026-12-01,2026-12-07,Screening funnel,"These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.",Data as of 2026-12-14 09:30 (IST)`;
+    const prefix = `"Screening funnel, 2026-12-01 to 2026-12-07",One agent: ${ROLE},${ROLE},2026-12-01,2026-12-07,"Screening funnel, by the day candidates entered HIKU","These figures follow the candidates who entered HIKU on these days (UTC days, not IST days), however much later they were called or scored. Verdict counts include candidates whose result is blocked from use.",Data as of 2026-12-14 09:30 (IST)`;
     expect(csv).toContain(`${prefix},Candidates dialled,120,,\r\n`);
     expect(csv).toContain(`${prefix},"Reached, of dialled",${73 / 120},73,120\r\n`);
     const hostile = buildReportCsv(storedFixture({ range: { from: '=HYPERLINK("http://x")', to: '+1' }, blocks: [{ source: 'funnel', clock: 'utc_days', as_of: null, rows: [

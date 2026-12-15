@@ -13,6 +13,7 @@ import type { HikuReportStore } from '../report-store.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import type { HikuStatusView } from '../status.js';
 import { calcComputeTool } from './calc.js';
+import { createCandidateTools, HIKU_CANDIDATE_ROUTES } from './candidate-tools.js';
 import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './dialler-tools.js';
 import { createGoLiveTools, HIKU_GO_LIVE_ROUTE_LIST } from './go-live-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from './monitor-tools.js';
@@ -23,12 +24,13 @@ import { createSetupTools, HIKU_TOOL_ROUTES, type HikuSetupToolDeps } from './se
 
 /**
  * Every route a Hiku tool may call: the reads and setup writes (S3, S6), the monitoring and report
- * reads (S7, GET only), the Live Jobs routes (S8), the two halt routes (S10). The route client is
+ * reads (S7, GET only), the candidate reads (R68: the Candidates list's read POST, the rest GET), the Live Jobs routes (S8), the two halt routes (S10). The route client is
  * built with exactly this list.
  */
 export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...HIKU_TOOL_ROUTES,
   ...Object.values(HIKU_MONITOR_ROUTES),
+  ...Object.values(HIKU_CANDIDATE_ROUTES),
   ...Object.values(HIKU_REPORT_ROUTES),
   ...HIKU_GO_LIVE_ROUTE_LIST,
   ...HIKU_DIALLER_ROUTE_LIST,
@@ -66,6 +68,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createSetupTools({ routes, turnMemo, ...deps.setup }),
     // S7: the monitoring reads (design 2.5; on `reads`) and the reports (design 2.7; on `reports`, off).
     ...createMonitorTools({ routes, clock }),
+    // R68: the candidate reads (search by verdict, agent, job or name; one candidate's transcript).
+    ...createCandidateTools({ routes, clock }),
     ...createReportTools({ routes, reports: deps.reports.store, postCard: deps.reports.postCard, clock, turnMemo }),
     // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off).
     ...createGoLiveTools({ routes, turnMemo, clock }),

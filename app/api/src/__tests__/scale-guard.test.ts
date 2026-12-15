@@ -278,6 +278,36 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
     });
   });
 
+  describe('GET /api/candidates/scored', () => {
+    // Every phone assessment of the workspace falls in October 2026 (scale-workspace.ts): one 31-day
+    // window holds them all, past the row cap, with re-scores and R1 assessments among them.
+    const window = 'from=2026-10-01&to=2026-10-31';
+    const expected = (ids: string[]) => {
+      const counts = { total: ids.length, advance: 0, hold: 0, reject: 0, none: 0, withheld: 0 } as Record<string, number>;
+      for (const id of ids) counts[ws.latest.get(id)!.recommendation] += 1;
+      return counts;
+    };
+
+    it('as admin: every candidate once, on its latest phone verdict; counts over the whole set, rows capped', async () => {
+      const res = await get(`/api/candidates/scored?${window}&limit=100`, admin);
+      expect(res.status).toBe(200);
+      expect(res.body.counts).toEqual(expected([...ws.latest.keys()]));
+      expect(res.body).toMatchObject({ matched: ws.latest.size, truncated: true });
+      expect(res.body.rows).toHaveLength(100);
+      expectNoSilentLimit();
+    });
+
+    it('as interviewer: only the candidates they own', async () => {
+      const res = await get(`/api/candidates/scored?${window}&recommendation=advance`, interviewer);
+      expect(res.status).toBe(200);
+      const owned = [...ws.latest.keys()].filter((id) => ws.owned.has(id));
+      expect(res.body.counts).toEqual(expected(owned));
+      expect(res.body.matched).toBe(res.body.counts.advance);
+      for (const row of res.body.rows as Row[]) expect(ws.owned.has(String(row.id))).toBe(true);
+      expectNoSilentLimit();
+    });
+  });
+
   describe('GET /api/notifications', () => {
     it('as admin: the newest 100 intents of the workspace, newest first', async () => {
       const res = await get('/api/notifications', admin);
@@ -837,6 +867,7 @@ const DRIVEN_ROUTES = [
   '/api/admin/sessions',
   '/api/candidates',
   '/api/candidates/summary',
+  '/api/candidates/scored',
   '/api/export/:candidateId/csv',
   '/api/funnel/summary',
   '/api/integrations/ashby/mission-control/mappings',

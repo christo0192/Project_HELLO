@@ -16,6 +16,7 @@
  * with a stable snake_case code and no interpolated value.
  */
 
+import { HIKU_GUARD_TEXT } from './messages.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chunkIds } from '../id-batches.js';
 import type { HikuNewToolCall, HikuToolCallFinish, HikuToolCallRow, HikuToolClass, HikuToolRecorder } from './tools/registry.js';
@@ -215,6 +216,13 @@ export interface HikuGroundingSources {
   reports: Record<string, unknown>[];
   /** The chat's user messages (most recent first). */
   userTexts: string[];
+  /**
+   * The chat's own earlier Hiku replies since the cut-off (most recent first), each already passed by
+   * the guards when it was written; never a reply of a turn whose figures were cut (`grounding_removed`)
+   * or one that carries the cut text. A figure Hiku stated from a candidate's words in an earlier turn
+   * may be repeated (owner run, p2). Optional: a store without it gives none.
+   */
+  hikuTexts?: string[];
 }
 
 export interface HikuRuntimeState {
@@ -329,6 +337,19 @@ export interface HikuStore extends HikuToolRecorder {
   interruptLapsedTurns(): Promise<HikuSweptTurn[]>;
   markExecutingToolCallsUnknown(turnIds: readonly string[], startedBeforeIso: string): Promise<number>;
   expireOverduePendingActions(): Promise<number>;
+}
+
+/** Earlier Hiku replies read as grounding sources, at most (most recent first). */
+export const HIKU_GROUNDING_REPLIES_MAX = 200;
+
+/**
+ * The replies that may ground a later figure: text with a body, not of a turn whose figures were cut,
+ * and not holding the cut text itself (a reply repaired down never vouches for anything).
+ */
+export function groundedReplies(rows: ReadonlyArray<{ body: string | null; turnId: string | null }>, cutTurns: ReadonlySet<string>): string[] {
+  return rows
+    .filter((r) => typeof r.body === 'string' && r.body !== '' && !(r.turnId && cutTurns.has(r.turnId)) && !r.body.includes(HIKU_GUARD_TEXT.notInData))
+    .map((r) => r.body as string);
 }
 
 export class HikuStoreError extends Error {
@@ -973,10 +994,30 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
         .order('seq', { ascending: false })
         .limit(Math.max(1, Math.min(1000, Math.floor(userTextLimit))));
       if (users.error) throw new HikuStoreError('hiku_store_grounding_read');
+      const replies = await client
+        .from('hiku_messages')
+        .select('body, turn_id')
+        .eq('conversation_id', conversationId)
+        .eq('author', 'hiku')
+        .eq('kind', 'text')
+        .gte('created_at', sinceIso)
+        .order('seq', { ascending: false })
+        .limit(HIKU_GROUNDING_REPLIES_MAX);
+      if (replies.error) throw new HikuStoreError('hiku_store_grounding_read');
+      const cut = await client
+        .from('hiku_turns')
+        .select('id')
+        .eq('conversation_id', conversationId)
+        .eq('error_code', 'grounding_removed')
+        .gte('created_at', sinceIso)
+        .limit(1000);
+      if (cut.error) throw new HikuStoreError('hiku_store_grounding_read');
+      const cutTurns = new Set(((cut.data ?? []) as Row[]).map((r) => sn(r, 'id')).filter((v): v is string => v !== null));
       return {
         summaries: ((calls.data ?? []) as Row[]).map((r) => obj(r, 'result_summary')).filter((v): v is Record<string, unknown> => v !== null),
         reports: ((reports.data ?? []) as Row[]).map((r) => obj(r, 'data')).filter((v): v is Record<string, unknown> => v !== null),
         userTexts: ((users.data ?? []) as Row[]).map((r) => sn(r, 'body')).filter((v): v is string => v !== null),
+        hikuTexts: groundedReplies(((replies.data ?? []) as Row[]).map((r) => ({ body: sn(r, 'body'), turnId: sn(r, 'turn_id') })), cutTurns),
       };
     },
 

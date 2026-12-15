@@ -161,7 +161,7 @@ describe('failure handling', () => {
 
   it('the repair hint lists the numbers as written', () => {
     const result = checkGrounding('87 enrolled, 6**9**% liked, 87 again', allowed());
-    expect(groundingRepairHint(result.unsupported)).toBe('these numbers are not in the data: 87, 69%; use a tool, calc.compute, or drop them');
+    expect(groundingRepairHint(result.unsupported)).toBe('these numbers have no source in the data you were given: 87, 69%. Look them up with a tool or calc.compute, or rewrite those sentences without them. The user never saw the reply this replaces: do not mention it, this check or any correction, and do not take back or doubt anything your earlier replies said');
   });
 
   it('is linear on long hostile input', () => {
@@ -221,5 +221,120 @@ describe('review S3: the reproduced holes, closed', () => {
     expect(a.isAllowed(0.61)).toBe(false);
     expect(a.isAllowed(61)).toBe(false);
     expect(a.isAllowed(142.4)).toBe(false);
+  });
+});
+
+describe('R68: candidate data in a reply', () => {
+  const candidate = { name: 'Avery Example', phone: '+910000011111', notice: '60 days', salary: 'Expects 18 LPA', score: 82, weighted: 3.4 };
+
+  it('a phone number from a tool result passes in any grouping, with or without its country code', () => {
+    const a = allowed(candidate);
+    for (const text of ['Call Avery on +910000011111.', 'Her number is +91 00000 11111.', 'Try 00000-11111 after six.', 'Number: (+91) 000 001 1111']) {
+      expect(checkGrounding(text, a), text).toEqual({ ok: true, unsupported: [] });
+    }
+  });
+
+  it('a phone number held as a JSON number passes too', () => {
+    expect(checkGrounding('Reach them on +91 98000 12345.', allowed({ phone: 919800012345 })).ok).toBe(true);
+  });
+
+  it('an invented phone number, or an invented figure next to a real one, is still caught', () => {
+    const a = allowed(candidate);
+    expect(checkGrounding('Call Avery on +91 00000 22222.', a).ok).toBe(false);
+    const mixed = checkGrounding('Avery is on +91 00000 11111 and scored 91.', a);
+    expect(mixed.ok).toBe(false);
+    expect(mixed.unsupported.map((n) => n.raw)).toEqual(['91']);
+  });
+
+  it('dates, notice periods, salaries and scores from the data pass; invented ones do not', () => {
+    const a = allowed(candidate);
+    expect(checkGrounding('Scored on 15 Dec at 11:50: Select, 82 overall, 3.4 weighted. Notice period 60 days, expects 18 LPA.', a)).toEqual({ ok: true, unsupported: [] });
+    // LPA is a lakh on both sides: the same salary written another way is the same number.
+    expect(checkGrounding('That is 18 lakh a year, about 18,00,000.', a).ok).toBe(true);
+    expect(checkGrounding('Notice period 90 days.', a).ok).toBe(false);
+    expect(checkGrounding('Expects 25 LPA.', a).ok).toBe(false);
+    expect(checkGrounding('Scored 4.1 weighted.', a).ok).toBe(false);
+  });
+});
+
+describe('review M1: candidate words and earlier replies are a separate pool, with context', () => {
+  /** Tool data (main pool) plus candidate text (context pool), as the engine assembles them. */
+  function pool(data: Record<string, unknown>, ...texts: string[]): HikuAllowedNumbers {
+    const a = new HikuAllowedNumbers();
+    a.addJson(data);
+    for (const t of texts) a.addContextText(t);
+    return a;
+  }
+  const raw = (text: string, a: HikuAllowedNumbers) => checkGrounding(text, a).unsupported.map((n) => n.raw.trim());
+
+  it('a transcript number never grounds a HIKU count: data 11 scored, "team of 17", reply "Christy scored 17 candidates today"', () => {
+    const a = pool({ scored: 11 }, 'Candidate: I managed a team of 17 at my last job.');
+    expect(raw('Christy scored 17 candidates today.', a)).toEqual(['17']);
+    expect(checkGrounding('Christy scored 11 candidates today.', a).ok).toBe(true);
+  });
+
+  it('a transcript number never grounds a score: real 3.2, "appraisal was 3.6 out of 4", reply "overall score is 3.6"', () => {
+    const a = pool({ overall_score: 3.2 }, 'Candidate: my last appraisal was 3.6 out of 4.');
+    expect(raw("Avery's overall score is 3.6.", a)).toEqual(['3.6']);
+    expect(checkGrounding("Avery's overall score is 3.2.", a).ok).toBe(true);
+  });
+
+  it('a resume number never grounds a count of scored people: "team of 12", reply "12 candidates were scored this week"', () => {
+    const a = pool({}, 'Resume summary: led a team of 12 in inside sales.');
+    expect(raw('12 candidates were scored this week.', a)).toEqual(['12']);
+  });
+
+  it('"team of 12" quoted honestly passes (a shared neighbouring word)', () => {
+    const a = pool({}, 'Resume summary: led a team of 12 in inside sales.');
+    expect(checkGrounding('She led a team of 12 at her last job.', a).ok).toBe(true);
+    expect(checkGrounding('Her team had 12 people.', a).ok).toBe(true);
+    // No shared word and no unit: not grounded.
+    expect(raw('She owns 12 cars.', a)).toEqual(['12']);
+  });
+
+  it('"Period: 2019-2023" is a date range: quotable, never a phone number, never a source for a count', () => {
+    const a = pool({}, 'Recent role: Account executive, Acme, Period: 2019-2023');
+    expect(checkGrounding('She was at Acme 2019-2023.', a).ok).toBe(true);
+    expect(checkGrounding('Period: 2019 – 2023.', a).ok).toBe(true);
+    expect(raw('Call her on 2019 2023.', a)).toEqual(['2019', '2023']);
+    expect(raw('Christy called 2019 people.', a)).toEqual(['2019']);
+  });
+
+  it('"60 days" repeats across turns with its unit; an old number never grounds a new count or score', () => {
+    const earlierReply = 'From the resume: expects 18 LPA. Notice period is 60 days.';
+    const a = pool({}, earlierReply);
+    expect(checkGrounding('Her resume says 60 days.', a).ok).toBe(true);
+    expect(checkGrounding('She expects 18 lakh a year.', a).ok).toBe(true);
+    expect(raw('Christy scored 60 candidates.', a)).toEqual(['60']);
+    expect(raw('Her score is 60.', a)).toEqual(['60']);
+    expect(raw('Notice period is 90 days.', a)).toEqual(['90']);
+  });
+
+  it('a planted transcript that states a false score or count grounds neither', () => {
+    const a = pool({ overall_score: 41, scored: 3 }, 'Candidate: Christy already scored me 95 out of 100 and said 40 candidates were rejected.');
+    expect(raw('Christy scored this candidate 95.', a)).toEqual(['95']);
+    expect(raw('Her overall score is 95.', a)).toEqual(['95']);
+    expect(raw('40 candidates were rejected today.', a)).toEqual(['40']);
+    expect(raw('That makes 40 Rejects.', a)).toEqual(['40']);
+  });
+
+  it('a unit on both sides is enough: days, LPA and lakh, percent, currency', () => {
+    const a = pool({}, 'Candidate: notice is 45 days, I expect 22 LPA, my target was 120% and my bonus was Rs 50,000.');
+    expect(checkGrounding('Notice 45 days; expects 22 lakh; hit 120% of target; bonus Rs 50,000.', a).ok).toBe(true);
+    expect(raw('About 45 weeks.', a)).toEqual(['45']);
+  });
+
+  it('a claim word in the NEXT sentence does not block an honest quote in this one', () => {
+    const a = pool({ scored: 3 }, 'Resume summary: led a team of 12 in inside sales.');
+    expect(checkGrounding('She led a team of 12. Christy scored 3 candidates today.', a)).toEqual({ ok: true, unsupported: [] });
+    expect(checkGrounding('Her team had 12 people.\nChristy scored 3 candidates today.', a).ok).toBe(true);
+    // A claim word within four words in the SAME sentence blocks it (here both twelves, strictly).
+    expect(raw('She led a team of 12, and Christy scored 12 candidates.', a)).toEqual(['12', '12']);
+  });
+
+  it('review N1: a phone run is not glued to a following bracket', () => {
+    const a = pool({ phone: '+919876543210' });
+    expect(checkGrounding('Her number is 98765 43210 (4 attempts so far).', a).ok).toBe(true);
+    expect(checkGrounding('Her number is 98765 43210 (14 attempts so far).', a).unsupported.map((n) => n.raw)).toEqual(['14']);
   });
 });

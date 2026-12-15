@@ -4444,6 +4444,82 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
 
+  /api/candidates/scored:
+    get:
+      tags: [candidates]
+      operationId: getCandidatesScored
+      summary: Who Christy scored on given IST days, counted by verdict (viewer+; interviewer scoped to own candidates)
+      description: "M047 (R68 follow-up). A candidate is scored on IST day D when their LATEST phone assessment (an assessment of an R1 / Lexy session never counts) was created on D, so a re-scored candidate counts once, on the day of the newest score. One selected set (the caller's scope, the optional agent and job, the window) gives both counts (over the whole set) and rows (that set narrowed by recommendation, newest score first, cut to limit); matched always equals the count the recommendation names (counts.total without one). A candidate under a decision-use block counts under withheld, never under a verdict, and its row carries no verdict and no score. phone_e164 admin-only, as on the list. Every read is paged past the row cap and fails closed (503, never zeros). Unaudited, like the list. Cache-Control no-store. Not open to a shared viewer."
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: "First IST day (YYYY-MM-DD)."
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: true
+          description: "Last IST day (YYYY-MM-DD), not before from; at most 31 days in all."
+          schema:
+            type: string
+            format: date
+        - name: role_id
+          in: query
+          required: false
+          description: "Only candidates of this agent (role)."
+          schema:
+            type: string
+            format: uuid
+        - name: job_id
+          in: query
+          required: false
+          description: "Only candidates whose newest Ashby application link points at this job mapping."
+          schema:
+            type: string
+            format: uuid
+        - name: recommendation
+          in: query
+          required: false
+          description: "Narrows the rows (never the counts): advance, hold or reject, or none (scored without a verdict). A withheld candidate is never selected by it."
+          schema:
+            type: string
+            enum: [advance, hold, reject, none]
+        - name: limit
+          in: query
+          required: false
+          description: "Rows answered, 1 to 100 (default 50); counts and matched always cover the whole set."
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: The counts and the rows of the selected set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CandidatesScored'
+        '400':
+          description: A missing, malformed, unknown or repeated query key, from after to, or more than 31 days (validation_error).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: A read failed, threw or passed its page bound (error service_unavailable). Never answered as zeros.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    enum: [service_unavailable]
+
   /api/candidates/ashby-jobs:
     get:
       tags: [candidates]
@@ -15825,6 +15901,127 @@ components:
       format: date-time
       nullable: true
       description: The admitted_at of the most recent dial counted in dial_count. null when there is none or when the phone read failed.
+
+    CandidatesScored:
+      type: object
+      required: [from, to, window, filters, counts, matched, limit, truncated, rows]
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        window:
+          type: object
+          description: The UTC instants the IST window starts at and ends before.
+          required: [start, end]
+          properties:
+            start:
+              type: string
+              format: date-time
+            end:
+              type: string
+              format: date-time
+          additionalProperties: false
+        filters:
+          type: object
+          required: [role_id, job_id, recommendation]
+          properties:
+            role_id:
+              type: string
+              format: uuid
+              nullable: true
+            job_id:
+              type: string
+              format: uuid
+              nullable: true
+            recommendation:
+              type: string
+              enum: [advance, hold, reject, none]
+              nullable: true
+          additionalProperties: false
+        counts:
+          $ref: '#/components/schemas/CandidatesScoredCounts'
+        matched:
+          type: integer
+          description: Rows the recommendation filter kept before the limit; equals the count it names.
+        limit:
+          type: integer
+        truncated:
+          type: boolean
+          description: More rows matched than were answered.
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/CandidatesScoredRow'
+      additionalProperties: false
+
+    CandidatesScoredCounts:
+      type: object
+      description: Over the whole selected set, whatever the limit; total = advance + hold + reject + none + withheld.
+      required: [total, advance, hold, reject, none, withheld]
+      properties:
+        total:
+          type: integer
+        advance:
+          type: integer
+        hold:
+          type: integer
+        reject:
+          type: integer
+        none:
+          type: integer
+          description: Scored without a verdict.
+        withheld:
+          type: integer
+          description: Under a decision-use block (an appeal); never counted under a verdict.
+      additionalProperties: false
+
+    CandidatesScoredRow:
+      type: object
+      required: [id, name, email, phone_e164, status, role_id, created_at, recommendation, overall_score, scored_at, scores_withheld]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        phone_e164:
+          type: string
+          nullable: true
+          description: Admin only, as on the list; null for every other role.
+        status:
+          type: string
+          nullable: true
+        role_id:
+          type: string
+          format: uuid
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the candidate entered HIKU.
+        recommendation:
+          type: string
+          enum: [advance, hold, reject]
+          nullable: true
+          description: The latest phone assessment's verdict; null when it has none or it is withheld.
+        overall_score:
+          type: number
+          nullable: true
+        scored_at:
+          type: string
+          format: date-time
+          description: When that latest phone assessment was created.
+        scores_withheld:
+          type: boolean
+      additionalProperties: false
 
     CandidatesSummary:
       type: object

@@ -35,6 +35,8 @@ import {
   type HikuFinishPendingInput,
   type HikuFinishPendingToolCallInput,
   type HikuGroundingSources,
+  groundedReplies,
+  HIKU_GROUNDING_REPLIES_MAX,
   type HikuPendingActionRow,
   type HikuPendingState,
   type HikuClaimStatus,
@@ -612,7 +614,16 @@ export class MemoryHikuStore implements HikuStore {
       .slice(-Math.max(1, Math.min(1000, Math.floor(userTextLimit))))
       .reverse()
       .map((m) => m.body as string);
-    return { summaries, reports, userTexts };
+    const cutTurns = new Set([...this.turns.values()].filter((t) => t.conversationId === conversationId && t.errorCode === 'grounding_removed').map((t) => t.id));
+    const hikuTexts = groundedReplies(
+      (this.messages.get(conversationId) ?? [])
+        .filter((m) => m.author === 'hiku' && m.kind === 'text' && Date.parse(m.createdAt) >= since)
+        .slice(-HIKU_GROUNDING_REPLIES_MAX)
+        .reverse()
+        .map((m) => ({ body: m.body, turnId: m.turnId })),
+      cutTurns,
+    );
+    return { summaries, reports, userTexts, hikuTexts };
   }
 
   async countUserTurnErrorsSince(userId: string, errorCode: string, sinceIso: string): Promise<number> {

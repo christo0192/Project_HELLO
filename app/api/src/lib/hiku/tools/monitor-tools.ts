@@ -8,7 +8,7 @@
  *   lexy.usage           GET /api/admin/r1/usage                                admin
  *   lexy.settings        GET /api/admin/r1/settings                             admin
  *   candidates.summary   GET /api/candidates/summary                            interviewer, admin
- *   candidate.brief      GET /api/candidates/:id                                interviewer (own, as the page route
+ *   candidate.brief      GET /api/candidates/:id (+ /interview-rounds)          interviewer (own, as the page route
  *                                                                               enforces), admin (all)
  *   audit.recent         GET /api/admin/audit?limit                             admin
  *   recordings.health    GET /api/recordings/health                             admin
@@ -21,7 +21,8 @@
  * audit apply unchanged; the admin tools are ALSO refused by the registry for an interviewer before
  * any request. Query values are built here from validated arguments only (dates turned into UTC
  * instants, enums), and the route client checks each against the route's listed query keys (R42).
- * The shapers (tools/monitor-shapers.ts) keep allow-listed counts, states and codes only.
+ * The shapers (tools/monitor-shapers.ts) keep allow-listed counts, states, codes and, since R68, the
+ * candidate names the routes give; candidate.brief's shaper is in tools/candidate-shapers.ts.
  */
 
 import { z } from 'zod';
@@ -31,7 +32,6 @@ import type { HikuHandlerResult, HikuToolContext, HikuToolDefinition } from './r
 import {
   shapeAshbyWorkflows,
   shapeAuditRecent,
-  shapeCandidateBrief,
   shapeCandidatesSummary,
   shapeLexyRounds,
   shapeLexySettings,
@@ -40,6 +40,7 @@ import {
   shapePhoneCalendar,
   shapeRecordingsHealth,
 } from './monitor-shapers.js';
+import { shapeCandidateBrief } from './candidate-shapers.js';
 
 /** The routes of the monitoring reads (added to the route client's closed list). GET only. */
 export const HIKU_MONITOR_ROUTES = Object.freeze({
@@ -51,6 +52,7 @@ export const HIKU_MONITOR_ROUTES = Object.freeze({
   lexySettings: { method: 'GET', template: '/api/admin/r1/settings', params: {} },
   candidatesSummary: { method: 'GET', template: '/api/candidates/summary', params: {} },
   candidateGet: { method: 'GET', template: '/api/candidates/:id', params: { id: 'uuid' } },
+  candidateRounds: { method: 'GET', template: '/api/candidates/:id/interview-rounds', params: { id: 'uuid' } },
   auditList: { method: 'GET', template: '/api/admin/audit', params: {}, query: { limit: 'int' } },
   recordingsHealth: { method: 'GET', template: '/api/recordings/health', params: {} },
 } as const satisfies Record<string, HikuRouteSpec>);
@@ -123,7 +125,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "Christy's callback calendar between two IST days (from and to as YYYY-MM-DD, at most 31 days): counts per day and state, and at most 20 appointments as candidate references with IST day, start time and state.",
+      description: "Christy's callback calendar between two IST days (from and to as YYYY-MM-DD, at most 31 days): counts per day and state, and at most 20 appointments with the candidate's name and cand: reference, IST day, start time and state.",
       input: calendarInput,
       label: "Reading Christy's calendar",
       handler: (args: { from: string; to: string }, ctx) => {
@@ -148,7 +150,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "Lexy's AI screening rounds you may see, by view (to-review, in-progress, reviewed or all; default to-review): the count per view, counts by status on the first 50, and at most 20 rounds with a candidate reference, status, channel, attempts and recommendation.",
+      description: "Lexy's AI screening rounds you may see, by view (to-review, in-progress, reviewed or all; default to-review): the count per view, counts by status on the first 50, and at most 20 rounds with the candidate's name and cand: reference, status, channel, attempts and recommendation.",
       input: z.object({ view: z.enum(R1_VIEWS).optional() }).strict(),
       label: "Reading Lexy's rounds",
       handler: (args: { view?: string }, ctx) => get(deps, R.lexyRounds, {}, ctx, { view: args.view ?? 'to-review', page_size: '50' }),
@@ -216,10 +218,18 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "One candidate by id (from a cand: reference): status, phone state and reason, dials, and Christy's latest phone screening result (recommendation, overall score, each metric's level; Lexy's interview results are in lexy.rounds). Never a name, contact, resume or transcript. When scores_withheld is true the candidate's results are held back (an appeal): say only that they are withheld; never guess or describe a verdict or score. Interviewers see their own candidates only.",
+      description: "One candidate in full (candidate_id from a cand: reference): name, e-mail and phone as the page shows them to you, agent, status, phone state and dials, the IST day they entered HIKU, the sessions (with session ids for candidate.transcript), each Christy screening newest first with WHEN it was scored (IST), verdict, scores and each metric's level, and Lexy's rounds. Resume facts and the latest screening's summary and per-metric reasons come as untrusted text. When scores_withheld is true the results are held back (an appeal): say only that they are withheld; never guess a verdict or score. Interviewers see their own candidates only.",
       input: z.object({ candidate_id: z.string().length(36).regex(UUID_PARAM_RE) }).strict(),
       label: 'Reading the candidate',
-      handler: (args: { candidate_id: string }, ctx) => get(deps, R.candidateGet, { id: args.candidate_id }, ctx),
+      handler: async (args: { candidate_id: string }, ctx) => {
+        const detail = await get(deps, R.candidateGet, { id: args.candidate_id }, ctx);
+        if (detail.status !== 'ok') return detail;
+        const rounds = await get(deps, R.candidateRounds, { id: args.candidate_id }, ctx);
+        // A 429 or the per-turn cap still stops the turn; any other rounds failure reads "unavailable".
+        if (rounds.status === 'rate_limited' || (rounds.status === 'failed' && rounds.code === 'loopback_limit')) return rounds;
+        const raw = detail.raw && typeof detail.raw === 'object' && !Array.isArray(detail.raw) ? detail.raw as Record<string, unknown> : {};
+        return { status: 'ok', httpStatus: detail.httpStatus, raw: { ...raw, lexy_rounds: rounds.status === 'ok' ? rounds.raw : null } };
+      },
       shaper: (raw, args) => shapeCandidateBrief(raw, args as { candidate_id: string }),
     },
     {

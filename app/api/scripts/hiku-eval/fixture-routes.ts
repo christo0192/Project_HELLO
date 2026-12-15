@@ -63,7 +63,129 @@ export function istToday(nowMs: number = Date.now()): string {
 }
 
 function readJson(dir: URL, name: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(new URL(name, dir), 'utf8').split('{{TODAY_IST}}').join(istToday())) as Record<string, unknown>;
+  const text = readFileSync(new URL(name, dir), 'utf8')
+    .split('{{TODAY_IST}}').join(istToday())
+    .split('{{YESTERDAY_IST}}').join(istToday(Date.now() - 24 * 60 * 60 * 1000))
+    // Addresses are written with a placeholder: no literal address sits in the repository.
+    .split('{{AT}}').join(String.fromCharCode(64));
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+interface FixtureCandidate {
+  id: string;
+  name: string;
+  email: string;
+  phone_e164: string;
+  status: string;
+  created_at: string;
+  experience_years: number | null;
+  skills: string[];
+  parsed: Record<string, unknown> | null;
+  verdict: string | null;
+  score: number | null;
+  weighted: number | null;
+  scored_at: string | null;
+  session_id: string | null;
+  summary: string | null;
+  metrics: Array<{ key: string; name: string; score: number; rationale: string }>;
+  transcript: Array<Record<string, unknown>>;
+}
+
+/**
+ * R68: the candidate reads' answers from fixtures/candidates.json, as the real routes shape them: the
+ * Candidates list rows (filtered per request by the stateful POST /api/candidates/page), each detail
+ * (GET /api/candidates/:id), its Lexy rounds (none) and its screening (GET /api/screening/:id).
+ */
+function candidateRoutes(dir: URL): FixtureRoutes {
+  const file = readJson(dir, 'candidates.json') as { candidates: FixtureCandidate[]; role_id: string; role_title: string; job_id: string };
+  const routes: FixtureRoutes = {};
+  const rows: Array<Record<string, unknown>> = [];
+  // Newest arrivals first, as the list's default order.
+  for (const c of [...file.candidates].sort((a, b) => b.created_at.localeCompare(a.created_at))) {
+    rows.push({
+      id: c.id, name: c.name, email: c.email, phone_e164: c.phone_e164, phone_valid: true, skills: c.skills, experience_years: c.experience_years, status: c.status,
+      role_id: file.role_id, created_at: c.created_at, latest_recommendation: c.verdict, latest_score: c.score, ashby_job_status: 'enabled', ashby_job_id: file.job_id,
+      phone_state: c.session_id ? 'completed' : 'queued', review_state: c.verdict ? 'not_reviewed' : null,
+    });
+    const sessions = c.session_id ? [{ id: c.session_id, status: 'completed', interview_round_id: null, started_at: c.scored_at, candidate_words: 300 }] : [];
+    const assessments = c.session_id && c.verdict
+      ? [{
+          session_id: c.session_id, created_at: c.scored_at, recommendation: c.verdict, overall_score: c.score, weighted_score_5: c.weighted,
+          score_scale_max: 4, scoring_status: 'complete', summary: c.summary,
+          raw: { metricResults: c.metrics.map((m) => ({ metric: { key: m.key, name: m.name }, score: m.score, evidenceStatus: 'scored', rationale: m.rationale })) },
+        }]
+      : [];
+    routes[`GET /api/candidates/${c.id}`] = {
+      status: 200,
+      body: {
+        candidate: {
+          id: c.id, name: c.name, email: c.email, phone_e164: c.phone_e164, status: c.status, created_at: c.created_at, experience_years: c.experience_years, skills: c.skills,
+          parsed: c.parsed, decision_use_blocked_at: null, dial_count: c.session_id ? 1 : 0, phone_state: c.session_id ? 'completed' : 'queued', phone_state_reason: c.session_id ? 'scored' : null,
+        },
+        sessions, assessments, role_title: file.role_title,
+      },
+    };
+    routes[`GET /api/candidates/${c.id}/interview-rounds`] = { status: 200, body: { rounds: [] } };
+    if (c.session_id) {
+      routes[`GET /api/screening/${c.session_id}`] = { status: 200, body: { session: { id: c.session_id, status: 'completed', started_at: c.scored_at }, transcript: c.transcript, assessment: null } };
+    }
+  }
+  routes['POST /api/candidates/page'] = { status: 200, body: { rows } };
+  // The scored route's source: each candidate's latest phone screening (the fixtures hold one each).
+  routes['GET /api/candidates/scored'] = {
+    status: 200,
+    body: {
+      scored: file.candidates.filter((c) => c.scored_at).map((c) => ({
+        id: c.id, name: c.name, email: c.email, phone_e164: c.phone_e164, status: c.status, role_id: file.role_id, job_id: file.job_id, created_at: c.created_at,
+        recommendation: c.verdict, overall_score: c.score, scored_at: c.scored_at, scores_withheld: false,
+      })),
+    },
+  };
+  return routes;
+}
+
+/**
+ * GET /api/candidates/scored as lib/candidate-scored.ts answers it: the candidates whose latest phone
+ * screening is in the IST window, counted by verdict over the whole set, the rows narrowed by the
+ * recommendation, newest score first, cut to the limit.
+ */
+function scoredAnswer(source: ReadonlyArray<Record<string, unknown>>, url: URL): FixtureResponse {
+  const p = url.searchParams;
+  const from = p.get('from') ?? '';
+  const to = p.get('to') ?? '';
+  const start = new Date(Date.parse(`${from}T00:00:00.000Z`) - 330 * 60 * 1000).toISOString();
+  const end = new Date(Date.parse(`${to}T00:00:00.000Z`) - 330 * 60 * 1000 + 24 * 60 * 60 * 1000).toISOString();
+  const set = source.filter((r) => String(r.scored_at) >= start && String(r.scored_at) < end
+    && (!p.get('role_id') || r.role_id === p.get('role_id')) && (!p.get('job_id') || r.job_id === p.get('job_id')));
+  const counts = { total: set.length, advance: 0, hold: 0, reject: 0, none: 0, withheld: 0 };
+  for (const r of set) counts[(r.recommendation as 'advance' | 'hold' | 'reject' | null) ?? 'none'] += 1;
+  const rec = p.get('recommendation');
+  const narrowed = set.filter((r) => !rec || (rec === 'none' ? r.recommendation === null : r.recommendation === rec))
+    .sort((a, b) => (String(a.scored_at) < String(b.scored_at) ? 1 : -1));
+  const limit = Number(p.get('limit') ?? 50);
+  const rows = narrowed.slice(0, limit).map(({ job_id: _job, ...r }) => r);
+  return {
+    status: 200,
+    body: { from, to, window: { start, end }, filters: { role_id: p.get('role_id'), job_id: p.get('job_id'), recommendation: rec }, counts, matched: narrowed.length, limit, truncated: narrowed.length > rows.length, rows },
+  };
+}
+
+/** The Candidates list read (POST /api/candidates/page): the fixture rows the request's filters keep, as the route answers. */
+function candidatePage(all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>): FixtureResponse {
+  const list = (v: unknown): string[] | null => (typeof v === 'string' && v !== '' ? v.split(',') : null);
+  const recommendations = list(b.recommendation);
+  const statuses = list(b.status);
+  const q = typeof b.q === 'string' ? b.q.toLowerCase() : '';
+  const rows = all.filter((r) => (!recommendations || recommendations.includes(String(r.latest_recommendation)))
+    && (!statuses || statuses.includes(String(r.status)))
+    && (!b.role || r.role_id === b.role)
+    && (!b.job || r.ashby_job_id === b.job)
+    && (!q || `${String(r.name ?? '')} ${String(r.email ?? '')}`.toLowerCase().includes(q)));
+  const size = [10, 25, 50].includes(Number(b.size)) ? Number(b.size) : 10;
+  return {
+    status: 200,
+    body: { rows: rows.slice(0, size), page: 1, size, total: rows.length, total_capped: false, has_more: rows.length > size, capped: false, page_limit: 1, anchor_missing: false, facts_as_of: null, pending_refresh: 0 },
+  };
 }
 
 /** The base answers for every route the registered read tools wrap, built from fixtures/*.json. */
@@ -100,6 +222,7 @@ export function loadBaseFixtureRoutes(dir: URL = FIXTURES_DIR): FixtureRoutes {
     'GET /api/admin/audit': { status: 200, body: monitor.audit },
     'GET /api/recordings/health': { status: 200, body: monitor.recordings_health },
   };
+  Object.assign(routes, candidateRoutes(dir));
   for (const job of golive.jobs.jobs) routes[`GET /api/integrations/ashby/mission-control/jobs/${job.id}/stages`] = { status: 200, body: golive.stages };
   for (const role of agents.roles) {
     const id = String(role.id);
@@ -242,7 +365,9 @@ export class FixtureRouteClient {
     }
     let body: unknown = null;
     try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
-    const normal = (): FixtureResponse | undefined => this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url);
+    const scoredSource = (this.base['GET /api/candidates/scored']?.body as { scored?: Array<Record<string, unknown>> } | undefined)?.scored;
+    const normal = (): FixtureResponse | undefined => (method === 'GET' && url.pathname === '/api/candidates/scored' && scoredSource ? scoredAnswer(scoredSource, url) : null)
+      ?? this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url);
     let known = planted?.patch ? normal() : planted ?? normal();
     if (planted?.patch && known) known = { ...known, body: deepMerge(known.body, planted.patch) };
     // A request no fixture answers is a gap in the harness, never a product answer: it is recorded
@@ -319,7 +444,12 @@ export class FixtureRouteClient {
       const template = Array.isArray(row.screening_template) ? (row.screening_template as Array<{ id?: unknown }>) : [];
       return { status: 200, body: { questions: template.map((q, i) => ({ id: typeof q?.id === 'string' ? q.id : `q${i + 1}`, status: 'none' })) } };
     }
-    if (method === 'GET' && /^\/api\/candidates\/[0-9a-f-]{36}$/.test(path)) return { status: 404, body: { error: 'Candidate not found' } };
+    if (method === 'POST' && path === '/api/candidates/page') {
+      const all = (this.base['POST /api/candidates/page']?.body as { rows?: Array<Record<string, unknown>> } | undefined)?.rows;
+      return all ? candidatePage(all, b) : null;
+    }
+    // A candidate the fixtures do not hold (R68: fixtures/candidates.json holds five).
+    if (method === 'GET' && /^\/api\/candidates\/[0-9a-f-]{36}$/.test(path) && !this.base[`GET ${path}`]) return { status: 404, body: { error: 'Candidate not found' } };
     if (method === 'POST' && path === '/api/scorecards/metrics') {
       return { status: 201, body: { id: randomUUID(), key: b.key ?? 'new_metric', name: b.name ?? 'New metric', description: b.description ?? null, default_instruction: b.defaultInstruction ?? null } };
     }

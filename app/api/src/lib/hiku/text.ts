@@ -28,12 +28,19 @@ const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEF
 const TAG_CHARS_RE = /[\u{E0000}-\u{E007F}]/gu;
 // C0 controls except \n (and \t, handled first), DEL, C1 controls.
 const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+/**
+ * R68: the brain turns every `@` into the fullwidth sign before the model reads anything (R23), so the
+ * model writes e-mail addresses with U+FF20 (or the small U+FE6B). The reply a person sees and the chat
+ * stores gets the plain `@` back. This is safe because the brain neutralises again, unconditionally,
+ * everything it sends to the model, earlier replies replayed in the transcript included.
+ */
+const AT_STAND_INS_RE = /[＠﹫]/g;
 
 export function normalizeModelText(input: string, maxChars: number = SAY_MAX_CHARS): string {
   if (typeof input !== 'string' || input === '') return '';
   let text = input.length > maxChars * 4 ? input.slice(0, maxChars * 4) : input;
   text = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ');
-  text = cleanText(text).replace(CONTROL_RE, '').replace(INVISIBLE_RE, '').replace(TAG_CHARS_RE, '');
+  text = cleanText(text).replace(CONTROL_RE, '').replace(INVISIBLE_RE, '').replace(TAG_CHARS_RE, '').replace(AT_STAND_INS_RE, '@');
 
   // HTML.
   text = text.replace(/<!--[\s\S]*?-->/g, '');

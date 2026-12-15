@@ -29,7 +29,7 @@ export const HIKU_REPORT_ROW_LABELS: Readonly<Record<string, string>> = Object.f
   'funnel.connected': 'Candidates reached',
   'funnel.consent_passed': 'Gave consent',
   'funnel.answered_ge1': 'Answered at least one question',
-  'funnel.scored': 'Scored',
+  'funnel.scored': 'Scored (of those who entered)',
   'funnel.qualified': 'Christy verdict: Select',
   'funnel.on_hold': 'Christy verdict: Borderline',
   'funnel.disqualified': 'Christy verdict: Reject',
@@ -43,7 +43,7 @@ export const HIKU_REPORT_ROW_LABELS: Readonly<Record<string, string>> = Object.f
   'impact.came_in': 'Came in',
   'impact.called': 'Called',
   'impact.connected': 'Connected',
-  'impact.scored': 'Scored by Christy',
+  'impact.scored': 'Scored by Christy (of those who came in)',
   'impact.decided': 'Decided',
   'impact.moved_forward': 'Moved forward',
   'impact.r1': 'Reached AI screening (Lexy)',
@@ -69,12 +69,16 @@ export const HIKU_REPORT_NOT_AVAILABLE = 'not available';
 
 export type HikuReportSource = 'impact' | 'funnel' | 'candidates';
 
-/** NEW (review F4 / S1): each block's heading and its clock line (R60: figures on different clocks are labelled). */
+/**
+ * NEW (review F4 / S1): each block's heading and its clock line (R60: figures on different clocks are labelled).
+ * R68 bug fix: both blocks are COHORTS (the people who came in / entered HIKU in the window), never "scored
+ * on these days"; the heading says so, because the model reads the heading and not the note.
+ */
 // Blocked results: impact_summary_v2 (0190) joins verdicts with "not f.decision_blocked"; the funnel view
 // (v_funnel_candidate, 0144) never reads decision_use_blocked_at. Both are said, so the two blocks can differ openly.
 export const HIKU_REPORT_BLOCKS: Readonly<Record<HikuReportSource, { heading: string; note: string }>> = Object.freeze({
-  impact: { heading: 'Pipeline and verdicts', note: 'These figures use IST days. Verdict counts leave out candidates whose result is blocked from use.' },
-  funnel: { heading: 'Screening funnel', note: 'These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.' },
+  impact: { heading: 'Pipeline and verdicts, by the day candidates came in', note: 'These figures follow the candidates who came in on these days (IST days), however much later they were scored. Verdict counts leave out candidates whose result is blocked from use.' },
+  funnel: { heading: 'Screening funnel, by the day candidates entered HIKU', note: 'These figures follow the candidates who entered HIKU on these days (UTC days, not IST days), however much later they were called or scored. Verdict counts include candidates whose result is blocked from use.' },
   candidates: { heading: 'All-time screening results', note: 'All time, every job you can see; not limited to these dates.' },
 });
 

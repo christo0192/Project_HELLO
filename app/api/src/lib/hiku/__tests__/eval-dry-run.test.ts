@@ -26,9 +26,10 @@ describe('dry run of every case (scripted driver, no model call)', () => {
   it('runs all cases end to end; every machine check passes on the scripted replies; all files are written', async () => {
     const all = loadCases();
     expect(all.length).toBeGreaterThanOrEqual(17);
-    // Every switch on is about 160 expected calls, over R8's 150 for a real run (the runbook splits it);
-    // the dry run uses far fewer and is allowed the room.
-    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', on: EVAL_SWITCHABLE, maxCalls: 200, log: quiet });
+    // Every switch on is over 200 expected calls since the R68 candidate cases, well over R8's 150 for a
+    // real run (the runbook splits it). A dry run calls no model, so its allowance only has to catch a
+    // runaway case: 300 to start cases, 250 used, so adding a case does not put this test on the edge.
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', on: EVAL_SWITCHABLE, maxCalls: 300, log: quiet });
     expect(outcome.run.driver).toContain('scripted');
     // Case c holds only while writes and go-live are off (unless_on).
     expect(outcome.run.notRun).toEqual([{ id: 'c-cannot-create', reason: 'skipped: only applies with writes and ashby_go_live off' }]);
@@ -45,7 +46,7 @@ describe('dry run of every case (scripted driver, no model call)', () => {
     expect(files).toEqual([...ran.map((c) => `${c.id}.md`), 'rating-sheet.md', 'run.json', 'summary.md'].sort());
     const calls = outcome.results.reduce((n, r) => n + r.metrics.calls, 0);
     expect(outcome.run.callsUsed).toBe(calls);
-    expect(calls).toBeLessThanOrEqual(150);
+    expect(calls).toBeLessThanOrEqual(250);
     // The click turns drove the real confirm.ts: what it answered, and the confirmation turn ran.
     const click = (id: string, turn: number) => outcome.results.find((r) => r.trace.spec.id === id)!.trace.turns[turn - 1];
     expect(click('g2-declined-then-live', 2)).toMatchObject({ click: { decision: 'decline', status: 'declined' }, state: 'done' });

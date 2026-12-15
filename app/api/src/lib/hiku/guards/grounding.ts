@@ -59,6 +59,15 @@
  * `grounding:percent_as_count` (only a percentage of that value exists: a bare number from a
  * percentage the data did not declare, or one before a count noun), `grounding:no_source` (nothing).
  *
+ * Candidate data (ruling R68): a phone number a source holds (8 to 15 digits, in any grouping, or as
+ * a JSON number) may be written in the reply in any grouping, with or without its country code; the
+ * matched run is left alone as a whole. "LPA" is a lakh on both sides ("18 LPA" = "18 lakh" =
+ * "18,00,000"). A candidate's own words of this turn (transcript, resume facts, the scorer's reasons)
+ * and Hiku's own earlier uncut replies of the chat go to a SEPARATE context pool (review M1): such a
+ * number grounds a reply number only with the same unit or a shared neighbouring word, and never next
+ * to a HIKU claim word (candidates, calls, scored, score, verdict, Select ...). Year ranges are dates.
+ * Nothing else loosens: any other number in the reply still needs a source.
+ *
  * OPEN BY DESIGN (said plainly, review S3): the direction of a change ("up" / "down") is not
  * checked; numbers written in words and bare integers 0-10 are not checked; a number the USER typed
  * is an allowed source anywhere in the reply, so a reply could attach a user's hypothetical figure
@@ -165,6 +174,8 @@ const DATE_ID_PATTERNS: RegExp[] = [
   new RegExp(`\\b${MONTHS_CI}\\.?\\s+\\d{4}\\b`, 'gi'),
   /\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?May\b(?:,?\s+\d{4})?/g,
   /\bMay\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4})?/g,
+  // Year ranges ("2019-2023", "2019 – 2023"): dates, never a count or a phone number (review M1).
+  /\b(?:19|20)\d{2}\s?[-–]\s?(?:19|20)\d{2}\b/g,
   // Version strings: 2.3.1 (three or more dot-separated parts).
   /\b\d+(?:\.\d+){2,}\b/g,
   // Id-like tokens: letters and digits mixed, 12+ characters, or long hex.
@@ -241,10 +252,11 @@ const PCT_RE = /\s?(?:%|percent\b|per cent\b)/iy;
 const ORDINAL_RE = /(?:st|nd|rd|th)(?![\p{L}\p{N}])/uy;
 const EXP_RE = /e[+-]?\d{1,3}(?![\p{L}\p{N}])/iuy;
 /** Glued magnitudes ("10k", "5L", "2Cr", "3m", "2bn") and spaced words ("5 lakh", "2 crore", "3 million"). */
-const GLUED_MAGNITUDE_RE = /(k|m|mn|bn|b|l|lac|lacs|lakh|lakhs|cr|crore|crores)(?![\p{L}\p{N}])/iuy;
-const WORD_MAGNITUDE_RE = /\s(thousand|lakh|lakhs|lac|lacs|crore|crores|million|millions|billion|billions|mn|bn|cr)(?![\p{L}\p{N}])/iuy;
+// R68: "LPA" (lakh per annum, how a salary is said in India) is a lakh, on both sides of the check.
+const GLUED_MAGNITUDE_RE = /(k|m|mn|bn|b|l|lpa|lac|lacs|lakh|lakhs|cr|crore|crores)(?![\p{L}\p{N}])/iuy;
+const WORD_MAGNITUDE_RE = /\s(thousand|lakh|lakhs|lpa|lac|lacs|crore|crores|million|millions|billion|billions|mn|bn|cr)(?![\p{L}\p{N}])/iuy;
 const MAGNITUDES: Readonly<Record<string, number>> = Object.freeze({
-  k: 1e3, thousand: 1e3, l: 1e5, lac: 1e5, lacs: 1e5, lakh: 1e5, lakhs: 1e5, cr: 1e7, crore: 1e7, crores: 1e7,
+  k: 1e3, thousand: 1e3, l: 1e5, lpa: 1e5, lac: 1e5, lacs: 1e5, lakh: 1e5, lakhs: 1e5, cr: 1e7, crore: 1e7, crores: 1e7,
   m: 1e6, mn: 1e6, million: 1e6, millions: 1e6, b: 1e9, bn: 1e9, billion: 1e9, billions: 1e9,
 });
 /** Currency and unit prefixes glued to a number: the number is still checked (review S3). */
@@ -449,6 +461,117 @@ export type HikuGroundingReason = 'grounding:no_source' | 'grounding:count_as_pe
 /** At most this many distinct source values are kept (more only makes the check stricter). */
 const MAX_SOURCES = 50_000;
 const MAX_DEPTH = 24;
+
+/** R68: a phone number is 8 to 15 digits (E.164 allows 15); at most this many are kept as sources. */
+const PHONE_MIN_DIGITS = 8;
+const PHONE_MAX_DIGITS = 15;
+const PHONE_SOURCES_MAX = 2_000;
+/**
+ * Digits with at most one space, dot or dash between them, optionally after a `+` or a bracketed
+ * country code ("(+91) 000 001 1111"). No other bracket: "98765 43210 (4 attempts)" is the number and
+ * then a count, never one run (review N1).
+ */
+const PHONE_RUN_RE = /\+?(?:\(\+?\d{1,4}\)[ .-]?)?\d(?:[ .-]?\d){7,14}/g;
+const PHONE_SCAN_MAX_CHARS = 20_000;
+const YEAR_RANGE_RE = /^(?:19|20)\d{2}[ .-]?(?:19|20)\d{2}$/;
+
+// ── candidate words and Hiku's own earlier replies: a separate pool, with context (review M1) ──
+
+/**
+ * A number from text a candidate wrote or said (transcript, resume, the scorer's reasons) or from one of
+ * Hiku's own earlier replies, kept WITH its context: its unit and the content words around it. Such a
+ * number grounds a reply number only when (a) both carry the same unit (days, weeks, months, years,
+ * hours, minutes, LPA / lakh, crore, thousand, million, %, a currency), or (b) the reply keeps one of
+ * the same neighbouring content words ("team of 12" said as "a team of 12"). Never in a HIKU claim:
+ * a reply number next to a claim word (candidates, calls, screenings, scored, score, overall, level,
+ * verdict, rank, Select / Borderline / Reject, dialled, "out of") needs real tool data, whatever the
+ * neighbours. So "Christy scored 17 candidates today" is never grounded by a transcript's "team of 17".
+ */
+interface ContextValue {
+  value: number;
+  units: ReadonlySet<string>;
+  words: ReadonlySet<string>;
+}
+
+const CONTEXT_SOURCES_MAX = 5_000;
+const CONTEXT_WINDOW_WORDS = 4;
+const CONTEXT_SPAN_CHARS = 80;
+const WORD_RE = /[\p{L}][\p{L}'’]*/gu;
+const SENTENCE_END_RE = /[.!?;](?:\s|$)|\n/g;
+const STOPWORDS = new Set([
+  'a', 'an', 'the', 'of', 'is', 'was', 'were', 'are', 'be', 'been', 'and', 'or', 'to', 'in', 'on', 'at', 'for', 'with',
+  'my', 'her', 'his', 'their', 'its', 'our', 'your', 'about', 'around', 'roughly', 'nearly', 'almost', 'over', 'under', 'i', 'it',
+  'she', 'he', 'they', 'we', 'you', 'that', 'this', 'by', 'from', 'as', 'so', 'said', 'says', 'say', 'has', 'have', 'had',
+  'than', 'more', 'less', 'just', 'only', 'also', 'still', 'what', 'which', 'who', 'all', 'some', 'there', 'here', 'me',
+]);
+const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  day: 'day', days: 'day', week: 'week', weeks: 'week', wk: 'week', wks: 'week', month: 'month', months: 'month', mo: 'month',
+  year: 'year', years: 'year', yr: 'year', yrs: 'year', hour: 'hour', hours: 'hour', hr: 'hour', hrs: 'hour',
+  minute: 'minute', minutes: 'minute', min: 'minute', mins: 'minute',
+});
+const MULTIPLIER_UNITS: Readonly<Record<number, string>> = Object.freeze({ 1e3: 'thousand', 1e5: 'lakh', 1e6: 'million', 1e7: 'crore', 1e9: 'billion' });
+const CURRENCY_BEFORE_RE = /(?:₹|\$|£|€|\b(?:rs\.?|inr|usd|eur|gbp|aed|sgd))\s?$/i;
+/** Claim words, as stems (a trailing "s" taken off): a reply number next to one needs tool data. */
+const CLAIM_STEMS = new Set([
+  'candidate', 'call', 'called', 'dial', 'dialled', 'dialed', 'screening', 'screened', 'score', 'scored', 'overall', 'level',
+  'verdict', 'rank', 'ranked', 'ranking', 'select', 'selected', 'borderline', 'reject', 'rejected', 'scorecard',
+]);
+
+function stem(word: string): string {
+  const w = word.toLowerCase().replace(/['’]s$/, '');
+  return w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w;
+}
+
+/** The words of the same sentence right before and right after a span (at most four each). */
+function neighbours(text: string, start: number, end: number): { before: string[]; after: string[] } {
+  let left = text.slice(Math.max(0, start - CONTEXT_SPAN_CHARS), start);
+  let lastEnd = -1;
+  for (const m of left.matchAll(SENTENCE_END_RE)) lastEnd = (m.index ?? 0) + m[0].length;
+  if (lastEnd >= 0) left = left.slice(lastEnd);
+  let right = text.slice(end, end + CONTEXT_SPAN_CHARS);
+  const firstEnd = right.search(SENTENCE_END_RE);
+  if (firstEnd >= 0) right = right.slice(0, firstEnd);
+  const before = [...left.matchAll(WORD_RE)].map((m) => m[0].toLowerCase()).slice(-CONTEXT_WINDOW_WORDS);
+  const after = [...right.matchAll(WORD_RE)].map((m) => m[0].toLowerCase()).slice(0, CONTEXT_WINDOW_WORDS);
+  return { before, after };
+}
+
+/** The units a numeral carries: its percent or magnitude, the unit word after it, a currency before it. */
+function unitsOf(text: string, n: HikuNumeral, after: readonly string[]): Set<string> {
+  const units = new Set<string>();
+  if (n.percent) units.add('percent');
+  const m = MULTIPLIER_UNITS[n.multiplier];
+  if (m) units.add(m);
+  const next = after[0];
+  if (n.multiplier === 1 && next && UNIT_WORDS[next]) units.add(UNIT_WORDS[next]);
+  if (CURRENCY_BEFORE_RE.test(text.slice(Math.max(0, n.start - 6), n.start))) units.add('currency');
+  return units;
+}
+
+function contentWords(words: readonly string[]): Set<string> {
+  return new Set(words.filter((w) => !STOPWORDS.has(w) && !UNIT_WORDS[w]).map(stem));
+}
+
+/** Whether a reply numeral sits in a HIKU claim (a claim word, or "out of", within its window). */
+function inClaim(before: readonly string[], after: readonly string[]): boolean {
+  const window = [...before, ...after];
+  if (window.some((w) => CLAIM_STEMS.has(stem(w)))) return true;
+  for (let i = 0; i + 1 < after.length; i += 1) if (after[i] === 'out' && after[i + 1] === 'of') return true;
+  return false;
+}
+
+/** Every phone-shaped run of a text (bounded: the text is cut first, at most 200 runs). */
+function phoneRuns(text: string): Array<{ text: string; digits: string }> {
+  const out: Array<{ text: string; digits: string }> = [];
+  const s = text.length > PHONE_SCAN_MAX_CHARS ? text.slice(0, PHONE_SCAN_MAX_CHARS) : text;
+  for (const m of s.matchAll(PHONE_RUN_RE)) {
+    const digits = m[0].replace(/\D/g, '');
+    if (YEAR_RANGE_RE.test(m[0].trim())) continue;
+    if (digits.length >= PHONE_MIN_DIGITS && digits.length <= PHONE_MAX_DIGITS) out.push({ text: m[0], digits });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
 /** JSON keys whose values are never numbers anyone states (review S3). */
 const SKIP_KEY_RE = /(?:^|_)(?:id|ids|uuid|at|hash|sha|seq|token|version|ref)$/i;
 const ISO_OR_ID_RE = /^(?:\d{4}-\d{2}-\d{2}(?:[T ][0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -470,9 +593,72 @@ function close(a: number, b: number): boolean {
 export class HikuAllowedNumbers implements HikuGroundingView {
   private readonly values: SourceValue[] = [];
   private readonly seen = new Set<string>();
+  /** R68: the digits of every phone number in the sources (a reply may write one in any grouping). */
+  private readonly phones = new Set<string>();
+  /** Review M1: numbers from a candidate's words and Hiku's earlier replies, each with its context. */
+  private readonly contextValues: ContextValue[] = [];
+
+  /**
+   * Review M1: a candidate's own words (transcript, resume facts, the scorer's reasons) or one of Hiku's
+   * own earlier replies. Its numbers ground a reply number only with the same unit or neighbouring word,
+   * and never in a HIKU claim (`matchesInContext`); its phone numbers are phone sources as before.
+   */
+  addContextText(text: string): void {
+    if (typeof text !== 'string' || text === '') return;
+    const capped = text.length > PHONE_SCAN_MAX_CHARS ? text.slice(0, PHONE_SCAN_MAX_CHARS) : text;
+    for (const run of phoneRuns(capped)) this.addPhone(run.digits);
+    for (const n of sourceNumerals(capped)) {
+      if (this.contextValues.length >= CONTEXT_SOURCES_MAX) return;
+      const { before, after } = neighbours(capped, n.start, n.end);
+      this.contextValues.push({ value: n.value * n.multiplier, units: unitsOf(capped, n, after), words: contentWords([...before, ...after]) });
+    }
+  }
+
+  /** Review M1: whether a reply numeral is grounded by the context pool (see ContextValue). */
+  matchesInContext(text: string, n: HikuNumeral): boolean {
+    if (this.contextValues.length === 0) return false;
+    const { before, after } = neighbours(text, n.start, n.end);
+    if (inClaim(before, after)) return false;
+    const units = unitsOf(text, n, after);
+    const words = contentWords([...before, ...after]);
+    const stated = Math.abs(n.value);
+    const d = Math.max(0, Math.min(10, n.decimals));
+    const unit = n.multiplier && n.multiplier > 0 ? n.multiplier : 1;
+    const tolerance = 1e-9 * Math.max(1, stated);
+    for (const c of this.contextValues) {
+      if (Math.abs(roundTo(Math.abs(c.value) / unit, d) - stated) > tolerance) continue;
+      for (const u of units) if (c.units.has(u)) return true;
+      for (const w of words) if (c.words.has(w)) return true;
+    }
+    return false;
+  }
 
   get size(): number {
     return this.values.length;
+  }
+
+  /** R68: a source phone number, as its digits (8 to 15 of them). */
+  private addPhone(digits: string): void {
+    if (digits.length >= PHONE_MIN_DIGITS && digits.length <= PHONE_MAX_DIGITS && this.phones.size < PHONE_SOURCES_MAX) this.phones.add(digits);
+  }
+
+  /**
+   * R68: the phone numbers written in a reply that are the same number as a source phone (the same
+   * digits, or the same national number with or without its country code), as exact phrases the check
+   * then leaves alone. Any other phone-shaped run is checked digit group by digit group as before.
+   */
+  knownPhonePhrases(text: string): string[] {
+    if (this.phones.size === 0 || typeof text !== 'string') return [];
+    const out: string[] = [];
+    for (const run of phoneRuns(text)) {
+      for (const known of this.phones) {
+        if (known === run.digits || (run.digits.length >= PHONE_MIN_DIGITS && known.endsWith(run.digits)) || (known.length >= PHONE_MIN_DIGITS && run.digits.endsWith(known))) {
+          out.push(run.text);
+          break;
+        }
+      }
+    }
+    return out;
   }
 
   addNumber(value: number, percent = false, declared = false): void {
@@ -487,6 +673,7 @@ export class HikuAllowedNumbers implements HikuGroundingView {
 
   addText(text: string): void {
     for (const n of sourceNumerals(text)) this.addNumber(n.value * n.multiplier, n.percent);
+    for (const run of phoneRuns(text)) this.addPhone(run.digits);
   }
 
   /** R57: a value under a percent key (declared percentage) or a basis-points key (value / 100, a percentage). */
@@ -515,8 +702,11 @@ export class HikuAllowedNumbers implements HikuGroundingView {
       if (PERCENT_KEY_RE.test(key)) return this.addKeyed(value, 'percent');
       if (BPS_KEY_RE.test(key) || BPS_CAMEL_RE.test(key)) return this.addKeyed(value, 'bps');
     }
-    if (typeof value === 'number') this.addNumber(value);
-    else if (typeof value === 'string') {
+    if (typeof value === 'number') {
+      this.addNumber(value);
+      // A phone number held as a JSON number (R68).
+      if (Number.isSafeInteger(value) && value >= 1e7) this.addPhone(String(Math.abs(value)));
+    } else if (typeof value === 'string') {
       if (!ISO_OR_ID_RE.test(value.trim())) this.addText(value);
     } else if (Array.isArray(value)) for (const v of value) this.addJson(v, depth + 1, null);
     else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) this.addJson(v, depth + 1, k);
@@ -579,8 +769,10 @@ export interface HikuGroundingResult {
 
 export function checkGrounding(text: string, allowed: HikuAllowedNumbers, exemptPhrases: readonly string[] = []): HikuGroundingResult {
   const unsupported: HikuUnsupportedNumeral[] = [];
-  for (const n of checkedNumerals(text, exemptPhrases)) {
+  const phones = allowed.knownPhonePhrases(text);
+  for (const n of checkedNumerals(text, phones.length > 0 ? [...exemptPhrases, ...phones] : exemptPhrases)) {
     if (allowed.matches(n, { countNoun: !n.percent && countNounAfter(text, n.end) })) continue;
+    if (allowed.matchesInContext(text, n)) continue;
     unsupported.push({ ...n, reason: allowed.reasonFor(n) });
   }
   return { ok: unsupported.length === 0, unsupported };
@@ -601,5 +793,5 @@ export function replaceUnsupported(text: string, unsupported: readonly HikuNumer
 /** The repair hint (design 6.3), listing the unsupported numbers as written (deduplicated, at most 12). */
 export function groundingRepairHint(unsupported: readonly HikuNumeral[]): string {
   const list = [...new Set(unsupported.map((n) => n.raw.replace(/[*_`~]/g, '').trim()))].slice(0, 12);
-  return `these numbers are not in the data: ${list.join(', ')}; use a tool, calc.compute, or drop them`;
+  return `these numbers have no source in the data you were given: ${list.join(', ')}. Look them up with a tool or calc.compute, or rewrite those sentences without them. The user never saw the reply this replaces: do not mention it, this check or any correction, and do not take back or doubt anything your earlier replies said`;
 }

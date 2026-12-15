@@ -264,6 +264,10 @@ test.describe('Ask Hiku states (axe strict)', () => {
     await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0);
     await expect(page.getByText('Hiku drafts freely. Anything that goes live waits for your confirmation.')).toBeVisible();
     await expect(page.locator('[data-candidate-chip]')).toHaveText('Meera Iyer');
+    // R68: the chip is a link to the candidate's page, reachable by keyboard.
+    await expect(page.locator('[data-candidate-chip]')).toHaveAttribute('href', /\/candidates\/[0-9a-f-]{36}$/);
+    await page.locator('[data-candidate-chip]').focus();
+    await expect(page.locator('[data-candidate-chip]')).toBeFocused();
     expect(app.calls.filter((c) => c.url.includes('/events'))).toEqual([]);
     if (testInfo.project.name === 'desktop') {
       await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Ask Hiku' })).toHaveAttribute('aria-current', 'page');

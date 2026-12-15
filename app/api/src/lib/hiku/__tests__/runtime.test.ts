@@ -56,13 +56,15 @@ describe('createHikuRuntime: switched on', () => {
   let rt: HikuRuntimeHandle | null = null;
   afterEach(async () => { await rt?.stop(); rt = null; });
 
-  it('builds one engine with the nine read tools, calc.compute, the seven S6 setup tools and the eight S8 go-live tools, the unconfigured driver without a brain, and a stopped sweeper', () => {
+  it('builds one engine with the nine read tools, calc.compute, the seven S6 setup tools and the eight S8 go-live tools, the three R68 candidate reads, the unconfigured driver without a brain, and a stopped sweeper', () => {
     const mem = new MemoryHikuStore();
     const log = vi.fn();
     rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'm-1', log });
     expect(rt).not.toBeNull();
     // S7: plus the ten monitoring reads and the five report tools (on `reports`, off by default); S10: the two dialler tools.
-    expect(rt!.registry.size).toBe(42);
+    expect(rt!.registry.size).toBe(45);
+    expect(rt!.registry.get('candidates.search')?.class).toBe('read');
+    expect(rt!.registry.get('candidate.transcript')?.roles).toEqual(['admin']);
     expect(rt!.registry.get('candidate.brief')?.class).toBe('read');
     expect(rt!.registry.get('report.funnel')?.capability).toBe('reports');
     expect(rt!.config.capabilities.reports).toBe(false);

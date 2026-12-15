@@ -340,7 +340,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     }, ctx);
   }
 
-  const CLOCKS = 'Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Pipeline verdict counts leave out candidates whose result is blocked from use; funnel verdict counts include them, so the two can differ. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
+  const CLOCKS = 'COHORTS, not activity: every figure follows the candidates who entered HIKU (funnel) or came in (pipeline) between from and to, however much later they were called or scored, so these reports never answer "how many were scored today": candidates.scored counts by the day of scoring. Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Pipeline verdict counts leave out candidates whose result is blocked from use; funnel verdict counts include them, so the two can differ. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
   const LIMITS = 'At most one report per reply (already_reported gives the first id) and 20 a day. The card shows every figure: your reply gives at most three short points that matter, in the card\'s own labels and values, never the whole table.';
 
   return [
@@ -360,7 +360,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: `Builds and saves one agent's screening funnel between two IST days (at most 31 days, not after today): dialled, reached, consent, scored, the verdict split and the rates. Interviewers: your own agents only. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
+      description: `Builds and saves one agent's screening funnel for the candidates who ENTERED HIKU between two IST days (at most 31 days, not after today): how many of them were dialled, reached, gave consent, were scored, the verdict split and the rates. Interviewers: your own agents only. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: agentInput,
       label: 'Building the agent report',
       handler: (args: { role_id: string; from: string; to: string }, ctx) => funnelOnly(args, ctx, 'agent_performance'),

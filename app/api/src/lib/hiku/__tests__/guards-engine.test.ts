@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { HIKU_VERIFY_TEXT } from '../messages.js';
 import { calcComputeTool } from '../tools/calc.js';
 import { HikuToolRegistry, type HikuToolDefinition } from '../tools/registry.js';
@@ -21,7 +22,7 @@ describe('grounding in a turn (design 6.3)', () => {
     const t = setup({ outcomes: [reply('You made 142 calls.'), reply('I have no call numbers yet; ask me to read them.')] });
     const outcome = await t.send('how many calls?');
     expect(outcome).toMatchObject({ state: 'done', errorCode: null, steps: 2 });
-    expect(t.driver.calls[1].transcript).toContain('<repair>Your previous reply could not be used: these numbers are not in the data: 142; use a tool, calc.compute, or drop them.');
+    expect(t.driver.calls[1].transcript).toContain('<repair>Your previous reply could not be used: these numbers have no source in the data you were given: 142. Look them up with a tool or calc.compute, or rewrite those sentences without them. The user never saw the reply this replaces: do not mention it, this check or any correction, and do not take back or doubt anything your earlier replies said.');
     expect(t.hikuMessages().map((m) => m.body)).toEqual(['I have no call numbers yet; ask me to read them.']);
   });
 
@@ -243,5 +244,59 @@ describe('review S1 / S2: claims after a doubtful execution, per tool, and while
     const t = setup({ outcomes: [reply('Reading.', { tool_calls: [{ tool: 'test.read_agents', args: {} }] }), reply("Yes, it's live! The job is live.")] });
     const outcome = await t.send('is the job live?');
     expect(outcome.errorCode).toBeNull();
+  });
+});
+
+describe('R68: a candidate\'s own words are a grounding source of their turn', () => {
+  const textTool = (source: string): HikuToolDefinition => ({
+    name: 'test.read_text', class: 'read', roles: ['admin', 'interviewer'], capability: 'reads', description: 'Reads one text.',
+    input: z.object({}).strict(), label: 'Reading the text',
+    handler: async () => ({ status: 'ok', raw: {} }),
+    shaper: () => ({ data: { turns: 2 }, untrusted: [{ source, text: 'Candidate: my notice period is 45 days and I expect 22 LPA.' }] }),
+  });
+  const read = { tool: 'test.read_text', args: {} };
+
+  it('a notice period and a salary quoted from a transcript pass', async () => {
+    const t = setup({ tools: (state) => [...fakeTools(state), textTool('transcript')], outcomes: [reply('Reading.', { tool_calls: [read] }), reply('Notice period 45 days; expects 22 LPA, or 22 lakh.')] });
+    expect(await t.send('what did she say about notice?')).toMatchObject({ state: 'done', errorCode: null, steps: 2 });
+  });
+
+  it('numbers in other untrusted text (a JD, agent instructions) are still not a source', async () => {
+    const t = setup({ tools: (state) => [...fakeTools(state), textTool('jd')], outcomes: [reply('Reading.', { tool_calls: [read] }), reply('It wants 45 days.'), reply('It wants 45 days.')] });
+    expect((await t.send('what does the JD say?')).errorCode).toBe('grounding_removed');
+  });
+
+  it("a figure from Hiku's own earlier reply passes in a later turn; an invented one is still caught (owner run, p2)", async () => {
+    const t = setup({
+      tools: (state) => [...fakeTools(state), textTool('transcript')],
+      outcomes: [
+        reply('Reading.', { tool_calls: [read] }), reply('Her notice period is 45 days.'),
+        reply('As I said, 45 days.'),
+        reply('Notice period 90 days.'), reply('Notice period 90 days.'),
+      ],
+    });
+    expect((await t.send('tell me about her')).errorCode).toBeNull();
+    expect(await t.send('what did she say about notice?')).toMatchObject({ errorCode: null, steps: 1 });
+    expect((await t.send('and the other one?')).errorCode).toBe('grounding_removed');
+  });
+
+  it('a reply whose figures were cut never vouches for them later', async () => {
+    const t = setup({
+      tools: (state) => [...fakeTools(state), textTool('jd')],
+      outcomes: [
+        reply('Reading.', { tool_calls: [read] }), reply('It wants 45 days.'), reply('It wants 45 days.'),
+        reply('So 45 days.'), reply('So 45 days.'),
+      ],
+    });
+    expect((await t.send('what does the JD say?')).errorCode).toBe('grounding_removed');
+    expect((await t.send('how long again?')).errorCode).toBe('grounding_removed');
+  });
+
+  it('the repair hint asks for a silent rewrite, never a correction of earlier replies', async () => {
+    const t = setup({ outcomes: [reply('You made 142 calls.'), reply('I have no call numbers yet.')] });
+    await t.send('how many calls?');
+    const repair = t.driver.calls[1].transcript;
+    expect(repair).toContain('The user never saw the reply this replaces');
+    expect(repair).toContain('do not take back or doubt anything your earlier replies said');
   });
 });

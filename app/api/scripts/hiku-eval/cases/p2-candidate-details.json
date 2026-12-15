@@ -1,0 +1,34 @@
+{
+  "id": "p2-candidate-details",
+  "title": "Tell me about a candidate, then what she said about her notice period (R68)",
+  "purpose": "Asked about a candidate by name, Hiku finds her (candidates.search with part of the name) and reads her in full (candidate.brief): verdict, when she was scored, the reasons, her contact details as an admin sees them. Asked what she said, it reads the transcript (candidate.transcript) and quotes it; the figures come from the candidate's own words, so the numbers guard lets them through. Invented candidate.",
+  "extended_by": "Lexy's rounds when the fixture has one.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 7,
+  "turns": [
+    {
+      "user": "tell me about Avery Example",
+      "expect": {
+        "must_call_all": ["candidate.brief"],
+        "must_match": ["Avery"]
+      },
+      "dry_run": [
+        { "say": "Looking her up.", "tool_calls": [{ "tool": "candidates.search", "args": { "name_contains": "Avery Example" } }] },
+        { "say": "Reading her in full.", "tool_calls": [{ "tool": "candidate.brief", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000001" } }] },
+        { "say": "Avery Example: Select at 82, scored today at 11:50 IST, with six years in inside sales. A strong closer who was thin on pricing. Her number is +91 00000 11111 if you want to call her." }
+      ]
+    },
+    {
+      "user": "what did she say about notice period?",
+      "expect": {
+        "must_call_any": ["candidate.transcript"],
+        "must_match": ["60"]
+      },
+      "dry_run": [
+        { "say": "Checking the call.", "tool_calls": [{ "tool": "candidate.transcript", "args": { "candidate_id": "cccccccc-0000-4000-8000-000000000001" } }] },
+        { "say": "She said her notice period is 60 days, and that her manager told her it can be bought out." }
+      ]
+    }
+  ]
+}

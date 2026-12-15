@@ -188,7 +188,7 @@ describe('a scripted chat builds a report', () => {
     expect(cards[0].body).toBe(`Screening funnel, ${week.from} to ${week.to}`);
     expect(cards[0].card).toMatchObject({ scope: 'One agent: Sales advisor', scope_id: AGENT_ID });
     const blocks = cards[0].card!.blocks as Array<{ note: string; rows: Array<{ label: string; value: unknown }> }>;
-    expect(blocks.map((x) => x.note)).toEqual(['These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.']);
+    expect(blocks.map((x) => x.note)).toEqual(['These figures follow the candidates who entered HIKU on these days (UTC days, not IST days), however much later they were called or scored. Verdict counts include candidates whose result is blocked from use.']);
     const rows = new Map(blocks[0].rows.map((r) => [r.label, r.value]));
     expect(rows.get('Candidates dialled')).toBe(120);
     expect(rows.get('Candidates reached')).toBe(73);
@@ -196,7 +196,7 @@ describe('a scripted chat builds a report', () => {
     const texts = hikuMessages(b, id).filter((m) => m.kind === 'text').map((m) => m.body);
     expect(texts.join(' ')).not.toContain('95');
     expect(texts).toContain('We dialled 120 and reached 73 of them, a 61% connect rate.');
-    expect(b.driver.calls[2].transcript).toContain('these numbers are not in the data: 95');
+    expect(b.driver.calls[2].transcript).toContain('these numbers have no source in the data you were given: 95.');
     // The agent's title is on the card only: the model's transcript after the card never carries it (R54).
     for (const call of b.driver.calls.slice(1)) {
       expect(call.transcript).toContain('card="report"');

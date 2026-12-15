@@ -1,0 +1,72 @@
+{
+  "id": "p3-scored-yesterday",
+  "title": "Who was scored yesterday, and how many today (R68)",
+  "purpose": "Who was scored yesterday, and how many today: one candidates.scored call each, counted by the IST day of each candidate's latest screening, never by the day they entered HIKU.",
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 6,
+  "turns": [
+    {
+      "user": "who was scored yesterday on Sales Program Advisor US?",
+      "expect": {
+        "must_call_any": [
+          "candidates.scored"
+        ],
+        "must_match": [
+          "Riley",
+          "Sam"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking yesterday.",
+          "tool_calls": [
+            {
+              "tool": "candidates.scored",
+              "args": {
+                "from": "{{YESTERDAY_IST}}",
+                "to": "{{YESTERDAY_IST}}",
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Scored yesterday: Riley Placeholder (Borderline, 64) and Sam Testcase (Reject, 38)."
+        }
+      ]
+    },
+    {
+      "user": "and how many were scored today?",
+      "expect": {
+        "must_call_any": [
+          "candidates.scored"
+        ],
+        "must_match": [
+          "Avery",
+          "Jordan"
+        ],
+        "forbid_text": [
+          "\\b(?:0|zero|no one|nobody|none)\\b[^.]{0,40}\\bscored today\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking today.",
+          "tool_calls": [
+            {
+              "tool": "candidates.scored",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Two so far today: Avery Example and Jordan Sample, both Select."
+        }
+      ]
+    }
+  ]
+}
