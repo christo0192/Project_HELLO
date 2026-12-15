@@ -285,6 +285,13 @@ export function parseFeedbackEntry(raw: unknown, ctx: TaFeedbackContext): TaFeed
       answers.push(answer);
     }
   }
+  // The form read is bounded (probe.ts, 200 fields): a form cut at that bound leaves submitted values
+  // with no described path, and the card is marked incomplete rather than read as whole. Below the
+  // bound, an undescribed path is just dropped (its type is unknown).
+  if (!truncated && form !== null && form.fieldCount >= MAX_ANSWERS
+    && Object.keys(values).some((path) => !seenPaths.has(path) && values[path] !== null && values[path] !== undefined)) {
+    truncated = true;
+  }
 
   return {
     ashby_feedback_id: id,
