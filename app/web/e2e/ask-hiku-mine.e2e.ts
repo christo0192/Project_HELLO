@@ -43,6 +43,16 @@ async function openHome(app: AppHarness) {
   await app.settle();
 }
 
+/** In a chat: the header button on desktop, the "More" menu's item on a phone. */
+async function openFromChat(page: Page, testInfo: TestInfo, name: string) {
+  if (testInfo.project.name === 'mobile') {
+    await page.getByRole('button', { name: /^More actions/ }).click();
+    await page.getByRole('menuitem', { name }).click();
+  } else {
+    await page.getByRole('button', { name }).click();
+  }
+}
+
 async function openChat(app: AppHarness) {
   await app.goto(CHAT);
   await expect(app.page.getByRole('heading', { level: 1, name: 'Why did connect rate drop?' })).toBeVisible();
@@ -138,6 +148,7 @@ test.describe('slice M switched on (axe strict)', () => {
     await panel.getByRole('button', { name: 'Forget everything' }).click();
     await page.getByRole('dialog', { name: 'Forget everything?' }).getByRole('button', { name: 'Forget everything' }).click();
     await expect.poll(() => app.db.hiku.mine.memories.length).toBe(0);
+    await expect(page.getByRole('dialog', { name: 'Forget everything?' })).toHaveCount(0);
 
     await panel.getByRole('button', { name: 'Close' }).click();
     await expect(opener).toBeFocused();
@@ -183,7 +194,7 @@ test.describe('slice M switched on (axe strict)', () => {
   test('an agent picked from the list answers in the chat; the chip shows it and removes it', async ({ app, page }, testInfo) => {
     seedAgent(app.db, 'Weekly brief');
     await openChat(app);
-    await page.getByRole('button', { name: 'My Hiku agents' }).click();
+    await openFromChat(page, testInfo, 'My Hiku agents');
     await page.getByRole('dialog', { name: 'My Hiku agents' }).getByRole('button', { name: 'Use Weekly brief' }).click();
     const chip = page.locator('[data-hiku-agent-chip]');
     await expect(chip).toContainText('Answering as');

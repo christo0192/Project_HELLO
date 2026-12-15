@@ -11,7 +11,7 @@
  *   context   for the cards in the chat (the chat id, opening Hiku's agent draft in the form)
  *   applyTo   called by the page right after it creates a chat from the home page: puts the picked agent on it
  */
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, InlineNotice, SlideOver } from '../../design';
 import { MINE_COPY, MINE_KEYS, mineApi, mineErrorText, type AgentDraft, type MyAgent } from '../../../lib/hiku/mine';
@@ -26,6 +26,8 @@ const TOUCH = 'min-h-11 sm:min-h-0';
 
 export interface HikuMine {
   buttons: ReactNode;
+  /** The same two as items of the chat's "More" menu (a phone's header has no room for two more buttons). */
+  menuItems: Array<{ key: string; label: string; haspopup: 'dialog'; onSelect: () => void }>;
   panels: ReactNode;
   chip: ReactNode;
   mention: ComposerMention | undefined;
@@ -35,7 +37,7 @@ export interface HikuMine {
   applyTo: (conversationId: string) => Promise<boolean>;
 }
 
-export function useHikuMine(input: { conversationId: string | null; text: string; onText: (v: string) => void }): HikuMine {
+export function useHikuMine(input: { conversationId: string | null; text: string; onText: (v: string) => void; menuRef?: RefObject<HTMLElement | null> }): HikuMine {
   const client = useQueryClient();
   const { conversationId } = input;
   // Which parts are on comes from the page's own health read (`capabilities_on`): with the switches off the
@@ -59,6 +61,9 @@ export function useHikuMine(input: { conversationId: string | null; text: string
   const [error, setError] = useState<string | null>(null);
   const memoryRef = useRef<HTMLButtonElement>(null);
   const agentsRef = useRef<HTMLButtonElement>(null);
+  // Focus goes back to what opened the panel: its button, or the "More" menu's trigger.
+  const [fromMenu, setFromMenu] = useState(false);
+  const back = (ref: RefObject<HTMLButtonElement | null>) => (fromMenu && input.menuRef ? input.menuRef : ref);
 
   const agents = useMemo(() => (agentsQuery.data?.agents ?? []).filter((a) => !a.archived), [agentsQuery.data]);
   const current = conversationId ? (chatAgentQuery.data?.agent ?? null) : pending;
@@ -114,27 +119,32 @@ export function useHikuMine(input: { conversationId: string | null; text: string
   const buttons = (
     <>
       {memoryOn && (
-        <Button ref={memoryRef} size="sm" className={TOUCH} onClick={() => setMemoryOpen(true)}>
+        <Button ref={memoryRef} size="sm" className={TOUCH} onClick={() => { setFromMenu(false); setMemoryOpen(true); }}>
           {MINE_COPY.memoryButton}
         </Button>
       )}
       {agentsOn && (
-        <Button ref={agentsRef} size="sm" className={TOUCH} onClick={() => setAgentsOpen(true)}>
+        <Button ref={agentsRef} size="sm" className={TOUCH} onClick={() => { setFromMenu(false); setAgentsOpen(true); }}>
           {MINE_COPY.agentsButton}
         </Button>
       )}
     </>
   );
 
+  const menuItems: HikuMine['menuItems'] = [
+    ...(memoryOn ? [{ key: 'hiku-memory', label: MINE_COPY.memoryButton, haspopup: 'dialog' as const, onSelect: () => { setFromMenu(true); setMemoryOpen(true); } }] : []),
+    ...(agentsOn ? [{ key: 'hiku-my-agents', label: MINE_COPY.agentsButton, haspopup: 'dialog' as const, onSelect: () => { setFromMenu(true); setAgentsOpen(true); } }] : []),
+  ];
+
   const panels = (
     <>
       {memoryOn && (
-        <SlideOver open={memoryOpen} onClose={() => setMemoryOpen(false)} title={MINE_COPY.memoryHeading} idPrefix="hiku-memory" returnFocusRef={memoryRef}>
+        <SlideOver open={memoryOpen} onClose={() => setMemoryOpen(false)} title={MINE_COPY.memoryHeading} idPrefix="hiku-memory" returnFocusRef={back(memoryRef)}>
           <MemoryPanel />
         </SlideOver>
       )}
       {agentsOn && (
-        <SlideOver open={agentsOpen} onClose={() => setAgentsOpen(false)} title={MINE_COPY.agentsHeading} idPrefix="hiku-my-agents" returnFocusRef={agentsRef} size="wide">
+        <SlideOver open={agentsOpen} onClose={() => setAgentsOpen(false)} title={MINE_COPY.agentsHeading} idPrefix="hiku-my-agents" returnFocusRef={back(agentsRef)} size="wide">
           <MyAgentsPanel
             draft={draft}
             onDraftUsed={() => setDraft(null)}
@@ -216,5 +226,5 @@ export function useHikuMine(input: { conversationId: string | null; text: string
     onMemorySaved: () => void client.invalidateQueries({ queryKey: ['hiku-mine', 'memories'] }),
   };
 
-  return { buttons, panels, chip, mention, home, context, applyTo };
+  return { buttons, menuItems, panels, chip, mention, home, context, applyTo };
 }

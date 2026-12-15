@@ -190,6 +190,8 @@ export const MINE_COPY = Object.freeze({
   addInput: 'Add an input',
   removeInput: 'Remove input',
   agentIcon: 'Icon',
+  agentIconNames: { spark: 'Spark', briefcase: 'Briefcase', chart: 'Chart', people: 'People', calendar: 'Calendar', phone: 'Phone', compass: 'Compass', note: 'Note' } as Record<string, string>,
+  agentColourNames: { terracotta: 'Terracotta', olive: 'Olive', blue: 'Blue', green: 'Green', violet: 'Violet', ink: 'Ink' } as Record<string, string>,
   agentColour: 'Colour',
   agentSaved: 'Agent saved.',
 
@@ -210,7 +212,7 @@ export const MINE_COPY = Object.freeze({
 
 /** The fixed swatch class of an agent's colour (decorative: the name is always written). */
 export const COLOUR_CLASS: Record<(typeof AGENT_COLOURS)[number], string> = {
-  terracotta: 'bg-[var(--c-accent)]',
+  terracotta: 'bg-info',
   olive: 'bg-unresolved',
   blue: 'bg-moving',
   green: 'bg-ready',

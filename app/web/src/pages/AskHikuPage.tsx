@@ -211,7 +211,7 @@ export function AskHikuPage() {
   const events = useHikuEvents(conversationId, cache, { turnKey, onCardArrived });
   const sender = useHikuSend(conversationId, cache);
   // M047 slice M mount point.
-  const mine = useHikuMine({ conversationId: conversationId ?? null, text, onText: setText });
+  const mine = useHikuMine({ conversationId: conversationId ?? null, text, onText: setText, menuRef });
   const actions = useHikuAction(conversationId, cache);
 
   const readChat = useCallback(() => {
@@ -565,7 +565,7 @@ export function AskHikuPage() {
                 {subtitle && <p className="truncate text-label text-ink-secondary">{subtitle}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {mine.buttons}
+                {!narrow && mine.buttons}
                 {narrow && (
                   <Button ref={chatsButtonRef} size="sm" className={TOUCH} onClick={() => setChatsOpen(true)}>
                     {HIKU_COPY.chatsButton}
@@ -597,6 +597,8 @@ export function AskHikuPage() {
                             },
                           ]
                         : []),
+                      // M047 slice M mount point: on a phone, Memory and My Hiku agents live in this menu.
+                      ...(narrow ? mine.menuItems : []),
                       {
                         key: 'archive',
                         label: HIKU_COPY.archiveChat,

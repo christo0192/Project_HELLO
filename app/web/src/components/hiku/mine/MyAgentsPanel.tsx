@@ -94,7 +94,7 @@ function AgentForm({ initial, onSaved, onCancel, editing }: { initial: AgentDraf
             <SelectField id={id} value={v.icon} onChange={(e) => set({ icon: e.target.value as AgentDraft['icon'] })}>
               {AGENT_ICONS.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {MINE_COPY.agentIconNames[s] ?? s}
                 </option>
               ))}
             </SelectField>
@@ -105,7 +105,7 @@ function AgentForm({ initial, onSaved, onCancel, editing }: { initial: AgentDraf
             <SelectField id={id} value={v.colour} onChange={(e) => set({ colour: e.target.value as AgentDraft['colour'] })}>
               {AGENT_COLOURS.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {MINE_COPY.agentColourNames[s] ?? s}
                 </option>
               ))}
             </SelectField>
