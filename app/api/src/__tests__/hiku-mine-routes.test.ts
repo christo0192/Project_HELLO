@@ -192,6 +192,18 @@ describe('memory', () => {
   });
 });
 
+describe('forget blanks the card copy (review S5)', () => {
+  it('forgetting a memory saved from my chat blanks its card there; a second Save is refused', async () => {
+    const b = build();
+    const chat = await newChat(b.app);
+    const saved = await as(request(b.app).post('/api/hiku/memories'), T.int).send({ kind: 'note', text: 'Ask about notice period', source_conversation_id: chat });
+    expect(saved.status).toBe(201);
+    expect((await as(request(b.app).post('/api/hiku/memories'), T.int).send({ kind: 'note', text: 'ask about NOTICE period' })).body.error.code).toBe('memory_exists');
+    expect((await as(request(b.app).delete(`/api/hiku/memories/${saved.body.memory.id}`), T.int)).status).toBe(204);
+    expect(b.mine.blanked).toEqual([{ ownerId: INT_ID, conversationId: chat, text: 'Ask about notice period' }]);
+  });
+});
+
 describe('My Hiku agents', () => {
   it('create, clash, stale version, copy, archive, delete; another account gets 404', async () => {
     const b = build();

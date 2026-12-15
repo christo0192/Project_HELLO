@@ -95,6 +95,11 @@ export interface HikuMineStore {
    * null reads every agent (an admin). Lexy agents (interview_kind sales_r1) have neither and are skipped.
    */
   liveAgentGaps(ownerId: string | null): Promise<{ count: number; titles: string[] }>;
+  /**
+   * Review S5: "Forget" also blanks the proposal card that showed this text in the owner's chat it came
+   * from (the card becomes `{type: 'memory_forgotten'}` with the body "Forgotten."). How many were blanked.
+   */
+  blankMemoryCards(ownerId: string, conversationId: string, text: string): Promise<number>;
 }
 
 type Row = Record<string, unknown>;
@@ -343,6 +348,35 @@ export function createSupabaseHikuMineStore(client: SupabaseClient): HikuMineSto
       if (error) throw new HikuStoreError('hiku_mine_chat_agent_write');
     },
 
+    async blankMemoryCards(ownerId, conversationId, text) {
+      // The chat must be the owner's: read it first, with the owner in the query.
+      const { data: chat, error: chatError } = await client.from('hiku_conversations').select('id').eq('id', conversationId).eq('owner_id', ownerId).limit(1);
+      if (chatError) throw new HikuStoreError('hiku_mine_card_blank');
+      if (((chat ?? []) as Row[]).length !== 1) return 0;
+      const { data, error } = await client
+        .from('hiku_messages')
+        .select('id, card')
+        .eq('conversation_id', conversationId)
+        .eq('kind', 'card')
+        .eq('card->>type', 'memory_proposal')
+        .limit(200);
+      if (error) throw new HikuStoreError('hiku_mine_card_blank');
+      const want = text.toLowerCase();
+      let n = 0;
+      for (const row of (data ?? []) as Row[]) {
+        const memory = (row.card as { memory?: { text?: unknown } } | null)?.memory;
+        if (typeof memory?.text !== 'string' || memory.text.toLowerCase() !== want) continue;
+        const { error: upError } = await client
+          .from('hiku_messages')
+          .update({ card: { type: 'memory_forgotten' }, body: 'Forgotten.' })
+          .eq('id', row.id as string)
+          .eq('conversation_id', conversationId);
+        if (upError) throw new HikuStoreError('hiku_mine_card_blank');
+        n += 1;
+      }
+      return n;
+    },
+
     async liveAgentGaps(ownerId) {
       const { data: maps, error: mapError } = await client
         .from('ashby_job_mappings')
@@ -517,6 +551,15 @@ export class MemoryHikuMineStore implements HikuMineStore {
 
   async clearAgentChats(ownerId: string, agentId: string) {
     for (const [c, v] of this.chatAgents) if (v.ownerId === ownerId && v.agentId === agentId) this.chatAgents.delete(c);
+  }
+
+  /** Test seam: the blanked cards (owner, chat, text). */
+  readonly blanked: Array<{ ownerId: string; conversationId: string; text: string }> = [];
+
+  async blankMemoryCards(ownerId: string, conversationId: string, text: string) {
+    if (this.chatOwner(conversationId) !== ownerId) return 0;
+    this.blanked.push({ ownerId, conversationId, text });
+    return 1;
   }
 
   /** Test seam: what liveAgentGaps answers. */
