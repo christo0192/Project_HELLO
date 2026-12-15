@@ -116,6 +116,74 @@ dropped webhook is recovered into processing on the next pass; already-covered
 applications converge (the outbox creates no duplicate job), so a later webhook
 still results in exactly one scheduled import.
 
+### The sync token rule and bulk uploads (2026-12-15)
+
+**Why it matters.** A candidate bulk-uploaded straight into the AI screening
+stage fires no stage-change webhook. Reconciliation is the only path that
+imports it, and it does so exactly as a move would (same fence, same import,
+same daily limits).
+
+**What broke.** Ashby's pagination guide: during an incremental sync, "as long
+as `moreDataAvailable` is `true`, the `syncToken` returned by the API will be
+the same as the `syncToken` passed in the request". Only the final page carries
+the new token. The reconcile banked the FIRST token a sweep saw (H-6), which on
+a multi-page incremental sweep is that echo. Any window of more than 100
+changes (one bulk upload or bulk move) froze the token, and every pass then
+re-paged everything since the freeze. Production on 2026-12-15: passes two
+minutes apart paged 29 to 30 pages each, about 2,900 items, with the same
+token, while only about 485 applications had changed stage since the last full
+sync. The stream then meets Ashby's 100-page limit or its 14-day token expiry,
+and the token resync opens a recovery generation capped at 100.
+
+**The rule now (`ASHBY_RECONCILE_TOKEN_RULE`, default `final`).** A sweep banks
+only a token that DIFFERS from the one it sent. An incremental sweep therefore
+installs the final page's new token; a full sweep sends none and is unchanged.
+H-6 still holds: a new token seen on an earlier page is banked first-wins, so a
+change on an already-scanned page is never hidden. Page anchors carry no echo.
+
+- Kill switch: `fly secrets set ASHBY_RECONCILE_TOKEN_RULE=first_seen -a project-hello-api`
+  restores the old rule exactly (the machines restart). There is no data to undo.
+- Read-back: `runtime.reconcileTokenRule` on Mission Control `GET /health`.
+- A drained incremental sweep of more than one page that installs the token it
+  sent counts `ashby_reconcile_token_not_advanced` and logs a warning with that
+  category. Silent is healthy.
+- probe_first takes ONE leased pass after a drained run of 20 pages or more
+  (new rule only), so `pages_last_run` reads true again within one interval.
+
+**Bulk uploads.** With the rule fixed, an incremental pass pages 1 to 3 pages
+and the probe goes idle again. A bulk upload into the AI stage shows at the
+next probe (2 minutes at most) and is recorded at about 60 to 150 rows a 60 s
+pass (one history read each). A recorded row costs no history read on a replay,
+so a page larger than one pass finishes over consecutive passes. Limits that
+still apply: 2,000 enqueues per sweep halts (split larger uploads), and inside
+a recovery generation more than 100 halts until an operator clears it.
+
+**Verify within 10 minutes of a deploy** (read-only, aggregates only; never
+select the token itself):
+
+```sql
+select now() as now_at, last_success_at, last_full_sync_at, pages_last_run,
+       items_last_run, token_issued_at,
+       left(md5(coalesce(sync_token, '')), 8) as token_fingerprint,
+       no_progress_runs, stalled_reason, blocked_code,
+       recovery_started_at, (resync_cursor is not null) as has_anchor
+from screening_v2.ashby_sync_checkpoints
+where provider = 'ashby' and checkpoint_key = 'application.list';
+```
+
+Expected: the fingerprint changes once (the catch-up pass installs a new
+token), then `pages_last_run` is 3 or less after the next leased pass, and
+`last_success_at` stops moving every 2 minutes (the probe is idle). No
+`reconciliation_*` reason on `GET /health`.
+
+**If Ashby's final page does not carry a new token** (the warning fires and
+`pages_last_run` stays high): with the owner's word, run one operator full
+resync. It opens no recovery generation and resets Ashby's 14-day clock:
+
+```sql
+select screening_v2.mark_ashby_sync_full_resync('application.list', 'operator_reviewed');
+```
+
 ### Admission (0033 — tenant-wide signal-storm guard)
 
 **Production evidence.** The first runtime reconciliation pass, against a tenant
@@ -779,6 +847,27 @@ the last reconciliation pass observed by that process, as sanitized counts
 per-process observation, not a fleet-wide claim, and it deliberately does **not**
 feed the degradation verdict — the durable backlog and the scheduler heartbeat
 remain the liveness signals. See the re-activation gates for how it is read.
+
+Two durable reconcile reasons (2026-12-15), read from the checkpoint row:
+
+- `reconciliation_window_large`: the last drained pass was incremental (no full
+  sweep at or after it) and paged 20 pages or more (`pages_last_run`). The
+  frozen-token early warning; Ashby refuses an incremental sync at 100 pages.
+- `reconciliation_stale`: no drained pass for more than 7 hours
+  (`last_success_at`). An idle probe writes nothing and its leased token
+  refresh runs every 6 hours, so this means a dead loop. No success yet is not
+  stale.
+
+The backlog carries `reconcilePagesLastRun`, `reconcileLastFullSyncAt` and
+`reconcileLastSuccessAgeSec` for them, and `thresholds` carries
+`reconcileWindowLargePages` and `reconcileStaleAfterSec`.
+
+**Staff banner.** The Dashboard and Candidates pages show one neutral line to
+interviewers and admins while the Ashby sync needs attention (blocked, halted,
+not advancing, stale, or window large): "Ashby import is delayed. Candidates
+added in Ashby may not appear yet. Details are in Mission Control." It reads the
+same health answer as Mission Control's Ashby sync line (fresh for one minute)
+and hides by itself when health is OK. A viewer sees nothing and makes no read.
 
 ## Not in this PR (later work / go-live gates)
 
