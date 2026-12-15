@@ -196,7 +196,7 @@ describe('a scripted chat builds a report', () => {
     const texts = hikuMessages(b, id).filter((m) => m.kind === 'text').map((m) => m.body);
     expect(texts.join(' ')).not.toContain('95');
     expect(texts).toContain('We dialled 120 and reached 73 of them, a 61% connect rate.');
-    expect(b.driver.calls[2].transcript).toContain('these numbers are not in the data: 95');
+    expect(b.driver.calls[2].transcript).toContain('these numbers have no source in the data you were given: 95.');
     // The agent's title is on the card only: the model's transcript after the card never carries it (R54).
     for (const call of b.driver.calls.slice(1)) {
       expect(call.transcript).toContain('card="report"');

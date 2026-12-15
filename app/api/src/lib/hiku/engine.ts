@@ -560,6 +560,9 @@ export class HikuEngine {
     for (const summary of sources.summaries) allowed.addJson(summary);
     for (const report of sources.reports) allowed.addJson(report);
     for (const text of sources.userTexts) allowed.addText(text);
+    // Hiku's own earlier replies of this chat, each checked when it was written (owner run, p2): context
+    // pool too, so an old figure repeats with its unit or neighbour but never grounds a new count or score.
+    for (const text of sources.hikuTexts ?? []) allowed.addContextText(text);
     for (const r of run.initialResults) allowed.addJson(r.data);
     run.grounding = allowed;
     return allowed;
@@ -1054,9 +1057,9 @@ export class HikuEngine {
         // A successful result's numbers may be stated from now on (design 6.3 rules 1 and 4).
         const allowed = await this.groundingFor(run);
         allowed.addJson(outcome.result.data);
-        // R68: a candidate's own words (transcript, resume facts, the scorer's reasons) are this turn's
-        // data too: a notice period or a salary quoted from them is grounded, an invented one is not.
-        for (const u of outcome.result.untrusted ?? []) if (CANDIDATE_TEXT_SOURCES.has(u.source)) allowed.addText(u.text);
+        // R68 / review M1: a candidate's own words (transcript, resume facts, the scorer's reasons) go to
+        // the context pool: a figure quoted with its unit or neighbour passes, never as a HIKU count or score.
+        for (const u of outcome.result.untrusted ?? []) if (CANDIDATE_TEXT_SOURCES.has(u.source)) allowed.addContextText(u.text);
         const sentence = outcome.verification ? verificationSentence(outcome.verification) : null;
         if (sentence) await this.append(run, 'notice', sentence);
         return 'ok';
