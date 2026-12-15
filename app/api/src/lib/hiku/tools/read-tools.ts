@@ -53,6 +53,11 @@ function get(deps: HikuReadToolDeps, route: { method: 'GET'; template: string },
 }
 
 /** hiku.status: the server-built view, re-picked field by field. */
+/** Money for the model: two decimals (run 7: "0.3238" was read out as spend). */
+function money(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) / 100 : null;
+}
+
 function shapeStatus(raw: unknown): HikuShapedResult {
   const v = (raw ?? {}) as Partial<HikuStatusView>;
   const a = v.allowance;
@@ -73,7 +78,7 @@ function shapeStatus(raw: unknown): HikuShapedResult {
           }
         : null,
       today: t
-        ? { steps_used: t.steps_used, steps_limit: t.steps_limit, usd_used: t.usd_used, usd_limit: t.usd_limit }
+        ? { steps_used: t.steps_used, steps_limit: t.steps_limit, usd_used: money(t.usd_used), usd_limit: money(t.usd_limit) }
         : null,
       capabilities_on: Array.isArray(v.capabilities_on) ? v.capabilities_on.filter((c) => typeof c === 'string' && /^[a-z_]{1,32}$/.test(c)) : [],
       // S4 review S4: live actions whose outcome nobody could tell yet.

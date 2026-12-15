@@ -152,6 +152,14 @@ describe('the read tool catalogue', () => {
     expect(shaped.data).toMatchObject({ effort: 'requested: medium', allowance: { utilization: 0.42 }, capabilities_on: ['reads'] });
     expect(t.shaper({ effort: 'requested: max', model: `x${AT}y`, login_state: 'Ok Now', extra: PII }, {}).data).toMatchObject({ effort: null, model: null, login_state: 'unknown' });
   });
+
+  it('hiku.status rounds money to two decimals (run 7: "0.3238" was read out as spend)', () => {
+    const t = tools().registry.get('hiku.status')!;
+    const today = (usd_used: unknown, usd_limit: unknown) => (t.shaper({ today: { steps_used: 1, steps_limit: 100, usd_used, usd_limit } }, {}).data as { today: Record<string, unknown> }).today;
+    expect(today(0.3238, 5)).toMatchObject({ usd_used: 0.32, usd_limit: 5 });
+    expect(today(0.3251, 4.999)).toMatchObject({ usd_used: 0.33, usd_limit: 5 });
+    expect(today('x', null)).toMatchObject({ usd_used: null, usd_limit: null });
+  });
 });
 
 // ── shapers, against each route's real answer shape plus personal data ──
