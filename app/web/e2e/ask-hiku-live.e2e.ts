@@ -814,7 +814,10 @@ test.describe('Ask Hiku working row: pictures', () => {
       if (route.request().method() === 'POST') await held;
       await route.fallback();
     });
-    await firstMessage(live, 'How are my agents doing this week?');
+    await live.app.goto('/ask-hiku');
+    await snap(page, 'a00-home');
+    await composer(page).fill('How are my agents doing this week?');
+    await composer(page).press('Enter');
     await expect(row(page)).toBeVisible({ timeout: 1_000 });
     await expect(page.locator('[data-hiku-starting]')).toBeVisible();
     await snap(page, 'a0-new-chat-being-made');
