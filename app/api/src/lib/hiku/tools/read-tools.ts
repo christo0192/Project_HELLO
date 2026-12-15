@@ -94,7 +94,7 @@ export function createReadTools(deps: HikuReadToolDeps): HikuToolDefinition[] {
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: 'Lists the agents you may see: id, title, agent name, bot type, kind, live status, question count. Optional text filter on the title and live-only filter. At most 50.',
+      description: 'Lists the agents you may see: id, title, agent name, bot type, kind, live status, question count. Optional query on the title or agent name (case and punctuation ignored, every word in any order, word starts are enough) and live-only filter. At most 50.',
       input: z.object({ query: z.string().trim().min(1).max(100).optional(), live_only: z.boolean().optional() }).strict(),
       label: 'Reading the agents',
       handler: (_args, ctx) => get(deps, R.rolesList, {}, ctx),

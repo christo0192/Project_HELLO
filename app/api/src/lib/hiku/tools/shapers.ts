@@ -124,9 +124,27 @@ function botType(value: unknown): string | null {
   return value === 'cold' || value === 'warm' || value === 'reactivation' ? value : null;
 }
 
+/** Words of a name for matching: NFKC, lower case, every run of punctuation or spaces one break (bounded). */
+export function nameWords(text: string): string[] {
+  const head = text.length > 400 ? text.slice(0, 400) : text;
+  return head.normalize('NFKC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
+}
+
+/**
+ * Whether a name matches what was asked (owner run: "Sales Program Advisor US" must find "Sales Program
+ * Advisor (US)"): case, punctuation and repeated spaces ignored, every word asked for found in any order,
+ * each as the start of a word of the name ("Sales Prog" finds it too). An empty query matches everything.
+ */
+export function nameMatches(query: string, ...names: ReadonlyArray<string | null>): boolean {
+  const asked = nameWords(query);
+  if (asked.length === 0) return true;
+  const have = names.flatMap((n) => (n ? nameWords(n) : []));
+  return asked.every((w) => have.some((h) => h.startsWith(w)));
+}
+
 /** `agents.list`: GET /api/roles (an array of role rows plus `ashby_mapping_statuses`). */
 export function shapeAgentsList(raw: unknown, args: { query?: string; live_only?: boolean }): HikuShapedResult {
-  const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+  const query = typeof args.query === 'string' ? args.query : '';
   const rows = arr(raw).map(obj).filter((r): r is Obj => r !== null);
   const agents: Obj[] = [];
   for (const row of rows) {
@@ -137,7 +155,7 @@ export function shapeAgentsList(raw: unknown, args: { query?: string; live_only?
     if (args.live_only === true && !live) continue;
     const title = cleanText(row.title, 200);
     const agentName = cleanText(row.agent_name, 80);
-    if (query !== '' && !`${title ?? ''} ${agentName ?? ''}`.toLowerCase().includes(query)) continue;
+    if (!nameMatches(query, title, agentName)) continue;
     agents.push({
       id,
       title,

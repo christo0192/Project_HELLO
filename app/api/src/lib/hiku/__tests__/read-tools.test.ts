@@ -12,6 +12,7 @@ import { HIKU_READ_ROUTES } from '../route-client.js';
 import { createReadTools } from '../tools/read-tools.js';
 import { HikuToolRegistry, type HikuToolContext } from '../tools/registry.js';
 import {
+  nameMatches,
   shapeAgent,
   shapeAgentsList,
   shapeAshbyHealth,
@@ -307,5 +308,27 @@ describe('shapers keep allow-listed fields only', () => {
     ]);
     expect(shaped.untrusted).toEqual([{ source: 'mapping_labels', text: `${MAP}: Sales US (call Priya)` }]);
     expect(shapeAshbyMappings(raw, { role_id: ROLE }).data.total).toBe(1);
+  });
+});
+
+describe('agents.list name match (owner run: "Sales Program Advisor US")', () => {
+  const roles = [
+    { id: '44444444-4444-4444-8444-444444444441', title: 'Sales Program Advisor (US)', agent_name: 'Christy' },
+    { id: '44444444-4444-4444-8444-444444444442', title: 'Data Analyst', agent_name: null },
+  ];
+  const titles = (query: string) => (shapeAgentsList(roles, { query }).data.agents as Array<{ title: string }>).map((a) => a.title);
+
+  it('ignores case, punctuation and repeated spaces, and takes every word in any order', () => {
+    for (const q of ['Sales Program Advisor US', 'sales  program advisor (us)', 'US sales advisor', 'sales prog', 'SALES-PROGRAM']) {
+      expect(titles(q), q).toEqual(['Sales Program Advisor (US)']);
+    }
+    expect(titles('analyst data')).toEqual(['Data Analyst']);
+    expect(titles('christy')).toEqual(['Sales Program Advisor (US)']);
+  });
+
+  it('every word must be there: a word of no title matches nothing', () => {
+    expect(titles('Sales Program Advisor UK')).toEqual([]);
+    expect(nameMatches('', 'anything')).toBe(true);
+    expect(nameMatches('us', null)).toBe(false);
   });
 });
