@@ -176,6 +176,32 @@ token), then `pages_last_run` is 3 or less after the next leased pass, and
 `last_success_at` stops moving every 2 minutes (the probe is idle). No
 `reconciliation_*` reason on `GET /health`.
 
+**If the fingerprint is unchanged after the first pass, wait one more pass
+before any stopgap.** A machine restarted by the deploy in the middle of a pass
+leaves an anchor the old code wrote, which banks the old token. The new code
+resumes it and reaches the new token, but the store installs the banked old
+token (0034 coalesce), and `ashby_reconcile_token_not_advanced` does not fire
+for it. The next sweep's anchors bank nothing, so it installs the new token:
+the fingerprint changes one pass later.
+
+**Ending tokens.** A final page whose token is an empty string counts as "no
+new token": an incremental sweep keeps the token it sent (and the warning
+fires for a multi-page sweep), a full sweep installs none. It is never written,
+so it never fails a pass.
+
+**A known risk: changes made during a multi-run sweep.** Ashby's guide does not
+say whether the final page's token marks the start or the end of the sync, nor
+what happens to changes made while paging. The old, frozen rule was loss-proof
+by accident (its window was cumulative); the new rule relies on Ashby's
+protocol. The exposure is a sweep that spans several runs (for example a
+300-row bulk over a few minutes): if the token is issued "as of the final
+page", an application created straight in the stage during the sweep, on a
+page already read, is never seen by reconcile. A move still fires the webhook;
+a direct create does not. The owner's live bulk test checks this (upload a
+second small batch while the first 20 are still being recorded, and check that
+both appear). If one is missing, the follow-up is a periodic operator full
+resync (receipts make it cheap in enqueues).
+
 **If Ashby's final page does not carry a new token** (the warning fires and
 `pages_last_run` stays high): with the owner's word, run one operator full
 resync. It opens no recovery generation and resets Ashby's 14-day clock:
@@ -853,21 +879,29 @@ Two durable reconcile reasons (2026-12-15), read from the checkpoint row:
 - `reconciliation_window_large`: the last drained pass was incremental (no full
   sweep at or after it) and paged 20 pages or more (`pages_last_run`). The
   frozen-token early warning; Ashby refuses an incremental sync at 100 pages.
-- `reconciliation_stale`: no drained pass for more than 7 hours
-  (`last_success_at`). An idle probe writes nothing and its leased token
-  refresh runs every 6 hours, so this means a dead loop. No success yet is not
-  stale.
+- `reconciliation_stale`: no drained pass for longer than the larger of 7
+  hours and two reconcile intervals (`last_success_at`,
+  `ASHBY_RECONCILE_INTERVAL_MS`). An idle probe writes nothing and its leased
+  token refresh runs every 6 hours; a slow `legacy` cadence (up to 24 hours)
+  passes once per interval. Either way, older means a dead loop. No success yet
+  is not stale.
 
 The backlog carries `reconcilePagesLastRun`, `reconcileLastFullSyncAt` and
 `reconcileLastSuccessAgeSec` for them, and `thresholds` carries
-`reconcileWindowLargePages` and `reconcileStaleAfterSec`.
+`reconcileWindowLargePages` and `reconcileStaleAfterSec` (the 7-hour floor; the
+verdict raises it to two reconcile intervals when those are longer).
 
 **Staff banner.** The Dashboard and Candidates pages show one neutral line to
-interviewers and admins while the Ashby sync needs attention (blocked, halted,
-not advancing, stale, or window large): "Ashby import is delayed. Candidates
-added in Ashby may not appear yet. Details are in Mission Control." It reads the
-same health answer as Mission Control's Ashby sync line (fresh for one minute)
-and hides by itself when health is OK. A viewer sees nothing and makes no read.
+interviewers and admins while the Ashby import is really delayed (blocked,
+halted, not advancing or stale): "Ashby import is delayed. Candidates added in
+Ashby may not appear yet." An admin then reads "Details are in Mission Control"
+(a link); an interviewer, who cannot open that page, reads "Ask an admin to
+check Mission Control." `window_large` alone does not show it: such a pass still
+imports everything it reads, so it stays on Mission Control's Ashby sync line
+only. The line reads the same health answer as that Mission Control line, held
+for five minutes (the health read is about ten database reads), and hides by
+itself when the delay is over. Screen readers hear it once per change, not on
+every page visit. A viewer sees nothing and makes no read.
 
 ## Not in this PR (later work / go-live gates)
 
