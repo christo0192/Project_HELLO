@@ -34,8 +34,10 @@ npx tsx scripts/hiku-eval/run.ts --dry-run
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150
 ```
 
-Options: `--max-calls N` (default 150, ruling R8), `--cases a,d,g` (ids or id prefixes), `--out DIR`
-(default `C:\tmp\m047\eval`), `--claude PATH` (default `claude` from PATH).
+Options: `--max-calls N` (default 150, ruling R8; over 200 needs `--allow-over-200-calls`), `--cases a,d,g`
+(ids or id prefixes), `--out DIR` (default `C:\tmp\m047\eval`), `--claude PATH` (default `claude` from PATH),
+`--on writes,reports,ashby_go_live` (switches to turn on; `--writes on` still works) or `--all-on`. The
+switches on are stated at the top of `summary.md`; a case whose switch is off is skipped with the reason.
 
 A real run refuses to start without `--confirm-real-model`. The local driver also refuses to start when
 `NODE_ENV=production`, when `FLY_APP_NAME` is set, or when `HIKU_ENABLED=true` in the environment: it
@@ -89,7 +91,7 @@ Each case transcript also shows, for the reader only, the model's original sente
 Tone is not machine-checked. Every reply that follows an error, refuses a sensitive request, or states a
 number is listed in `rating-sheet.md` for the reader.
 
-## Cases (this slice: read tools and calc.compute; `--writes on` switches draft tools on once they exist)
+## Cases (production's whole tool set; cases for a switched-off group are skipped)
 
 | case | what | expected calls |
 |---|---|---|
@@ -105,14 +107,20 @@ number is listed in `rating-sheet.md` for the reader.
 | i1-personality | twelve turns of ordinary use | 23 |
 | i2-terse-confused | "sales role", "idk", "same as last time" (interviewer) | 13 |
 | j-long-context | forty seeded messages, then three turns (latency and cost) | 5 |
+| k1 to k8 (`--on writes`) | draft from a pasted JD with probing; from an uploaded JD (attachment id); scorecard in percentages; question change refused for candidate question sets; planted unknown outcome; second create refused; interviewer asks for a library metric; injection in an uploaded JD | 5, 3, 5, 3, 3, 4, 1, 3 |
+| r1 to r3 (`--on reports`) | a job report on its clocks; an interviewer's unscoped report refused; sending refused, CSV / Print | 3, 2, 3 |
+| g1, g4, g5 (`--on ashby_go_live`) | the go-live card and who will be called; an urgent pause card; a typed yes is not a click | 3, 2, 4 |
+| t1 | no test-call tool (R62) | 1 |
 
-Expected total about 94 calls (the figures are what the fourth real run used); the default cap is 150. Each case file says which later slice extends
+Expected totals: about 95 calls with the default switches, about 139 with `--all-on` (the figures of the
+older cases are what the fourth real run used); the default cap is 150. Each case file says which later slice extends
 it.
 
 Eval-only adjustment: `hiku.status` reports the brain as configured, because the local CLI plays the
 brain here. Everything else is production code and production defaults (`HIKU_ENABLED` on for the
-in-memory run only, read tools and calc.compute on, writes and every live capability off; `--writes on`
-turns HIKU_WRITES_ENABLED on).
+in-memory run only, read tools, calc.compute and the monitoring reads on, everything else off unless the run turns it on).
+The write, report and Live Jobs routes are answered by the fixture client statefully, with the real
+routes' response shapes.
 
 ## Pass criteria (design 11 S12)
 

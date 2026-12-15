@@ -47,11 +47,12 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_CHAT_MODEL` | `claude-opus-5-5` | The only model accepted; any other answer is refused (`model_mismatch`). |
 | `HIKU_BRAIN_URL`, `HIKU_BRAIN_SECRET` | empty | Where the brain is and the shared bearer secret (32+ characters). Without both, every turn answers "Something went wrong on my side. Nothing was changed." |
 | `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status) and `calc.compute`, the only arithmetic Hiku may do. |
-| `HIKU_WRITES_ENABLED` | off | Draft writes. **Not yet built** (S6). |
+| `HIKU_WRITES_ENABLED` | off | Draft writes (create, change, copy agents; set scorecards; the JD upload), each read back after saving. Built (S6). |
+| `HIKU_REPORTS_ENABLED` | off | Job, agent and funnel reports with CSV and print, and the daily digest. Built (S7). |
 | `HIKU_LIVE_EDITS_ENABLED` | off | Edits to a live agent, each through a card. **Not yet built.** Leave off until asked. |
-| `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job, through a card. **Not yet built** (S8). |
-| `HIKU_LEXY_GO_LIVE_ENABLED` | off | Put Lexy on an Ashby job. **Not yet built** (S8). Leave off until asked. |
-| `HIKU_TEST_CALLS_ENABLED` | off | Guided test call to the user's own phone. **Not yet built** (S9). |
+| `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job or pause it, through a card. Built (S8), but **stays off until the S10 claims-guard fixes are merged**. |
+| `HIKU_LEXY_GO_LIVE_ENABLED` | off | Put Lexy on an Ashby job, through a card. Built (S8). Leave off until asked. |
+| `HIKU_TEST_CALLS_ENABLED` | off | **No tool behind it** (rulings R61, R62): there is no test-call tool. Test by hand with an admin (`docs/runbooks/phone-owner-test-gate.md`; pause the job before clearing the halt). |
 | `HIKU_DIALLER_CONTROL_ENABLED` | off | Pause all dialling, through a card. **Not yet built** (S10). |
 | `HIKU_DIALLER_RESUME_ENABLED` | off | Resume dialling. **Not yet built** (S10). Recommended to stay off. |
 
@@ -208,14 +209,21 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 
 ```
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
-npx tsx scripts/hiku-eval/run.ts --dry-run                           # whole pipeline, no model call
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # the real run (about 94 calls)
+npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # read-only switches (about 95 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --max-calls 150 # every switch on (about 139 calls)
 ```
 
 Run the real one from a plain terminal on the laptop that is signed in to the chosen Claude account. It
 refuses to start without `--confirm-real-model`, and refuses on a server (`NODE_ENV=production`,
 `FLY_APP_NAME` set, or `HIKU_ENABLED=true`). Each run uses at most 150 model calls (ruling R8) unless the
 owner allows more.
+
+Switches: a run uses the production defaults (reads on, everything else off) unless it says
+`--on writes,reports,ashby_go_live` (any switch name) or `--all-on`; `summary.md` states the switches at
+the top, and a case that needs a switch that is off is listed as skipped with the reason. The cases for
+the write tools (k1 to k8), the reports (r1 to r3) and go-live (g1, g4, g5) run only with their switch
+on; t1 checks that Hiku never offers a test call.
 
 How to read the output (`C:\tmp\m047\eval\<run-id>\`):
 
@@ -260,9 +268,9 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
    address, Hiku's traffic draws from a rate-limit bucket shared by everyone.
 6. API secrets `HIKU_BRAIN_SECRET`, `HIKU_BRAIN_URL`, `HIKU_PILOT_USER_IDS=<owner's user id>`,
    `HIKU_ENABLED=true`, at a time with no live call (R39), then check the machine states.
-7. Read-only use for a day. **Not yet built** after that point: `HIKU_WRITES_ENABLED` (S6), then
-   `HIKU_ASHBY_GO_LIVE_ENABLED` (S8) and `HIKU_TEST_CALLS_ENABLED` (S9) for one guided test call on the
-   owner's phone. Each of those slices brings its own evaluation run before its switch.
+7. Read-only use for a day. Then, one at a time, each after its own evaluation run with that switch on:
+   `HIKU_WRITES_ENABLED`, `HIKU_REPORTS_ENABLED`, and `HIKU_ASHBY_GO_LIVE_ENABLED` only once the S10
+   claims-guard fixes are merged. There is no guided test call (R62): test a new agent by hand with an admin.
 8. Review usage (the claude.ai meter, the allowance reading in `hiku.status`, `hiku_turns`), set the
    budgets; then widen `HIKU_PILOT_USER_IDS`.
 9. Leave `HIKU_DIALLER_RESUME_ENABLED`, `HIKU_LIVE_EDITS_ENABLED` and `HIKU_LEXY_GO_LIVE_ENABLED` off
