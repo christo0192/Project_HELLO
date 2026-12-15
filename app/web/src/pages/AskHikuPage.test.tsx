@@ -1045,6 +1045,29 @@ describe('AskHikuPage: the working row (R70)', () => {
     expect(screen.getByText('Ready to go live')).toBeInTheDocument();
   });
 
+  it('Not yet: plain words, and never "Checking that it went through"', async () => {
+    const card = {
+      id: 'a2', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending' as const,
+      preview: { title: 'Ready to go live', facts: [{ label: 'Ashby job', value: 'Senior Backend Engineer' }] },
+      preview_hash: 'ph-2', expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    api.hikuGetConversation.mockResolvedValue(
+      detail({ messages: [message(1, { kind: 'card', body: null, card })], turn: { id: 't1', state: 'awaiting_confirmation', status: null }, pending_action: card, last_seq: 1 }),
+    );
+    let declined: (v: unknown) => void = () => {};
+    api.hikuDeclineAction.mockImplementationOnce(() => new Promise((resolve) => (declined = resolve)));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Not yet' }));
+    expect(workingRow()).toHaveAttribute('data-mode', 'plain');
+    expect(workingText()).toBe(HIKU_COPY.workingPlain);
+    await act(async () =>
+      declined({ data: { action_id: 'a2', status: 'declined', code: null, verification: null, new_action_id: null, confirmation_turn_id: 't-decline' } }),
+    );
+    expect(workingText()).toBe(HIKU_COPY.workingPlain);
+    expect(screen.queryByText(HIKU_COPY.workingConfirm)).toBeNull();
+  });
+
   it('a failed turn ends the row at once and shows the error reply', async () => {
     api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
     api.hikuEvents.mockResolvedValueOnce({

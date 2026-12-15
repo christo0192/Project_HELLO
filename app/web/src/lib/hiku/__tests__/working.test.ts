@@ -107,10 +107,11 @@ describe('what the row shows', () => {
 
 describe('plain words when it matters', () => {
   it('serious requests', () => {
-    for (const t of ['Halt all calling now', 'pause the Sales job', 'Resume calling', 'put it live', 'Go live with the US job', 'go-live please', 'stop all calls', 'unpause it']) {
+    for (const t of ['Halt all calling now', 'pause the Sales job', 'Resume calling', 'resume the job', 'resume it', 'calling resumed?', 'resuming now', 'put it live', 'Go live with the US job', 'go-live please', 'stop all calls', 'unpause it']) {
       expect(isSeriousText(t), t).toBe(true);
     }
-    for (const t of ['Who did Christy select today?', 'How are my agents doing this week?', 'deliver the report', 'is it alive?']) {
+    // A candidate's resume (the noun) keeps the playful words.
+    for (const t of ['Who did Christy select today?', 'How are my agents doing this week?', 'deliver the report', 'is it alive?', 'What does her resume say?', 'Compare the resumes', 'Read the resume of the top candidate']) {
       expect(isSeriousText(t), t).toBe(false);
     }
   });
@@ -119,6 +120,10 @@ describe('plain words when it matters', () => {
     expect(plainReason(detail([msg('user', 'hello')]), { confirmPressed: true })).toBe('confirm');
     expect(plainReason(detail([msg('user', 'hello')], { id: 't1', state: 'queued' }), { confirmTurnId: 't1' })).toBe('confirm');
     expect(plainReason(detail([msg('user', 'hello')], { id: 't2', state: 'queued' }), { confirmTurnId: 't1' })).toBeNull();
+    // Not yet: plain words, but never "Checking that it went through" (nothing was meant to run).
+    expect(plainReason(detail([msg('user', 'hello')]), { confirmPressed: true, decision: 'decline' })).toBe('decline');
+    expect(plainReason(detail([msg('user', 'hello')], { id: 't1', state: 'queued' }), { confirmTurnId: 't1', decision: 'decline' })).toBe('decline');
+    expect(workingView({ status: null, plain: 'decline', stopping: false, canStop: true, elapsedMs: 0 })).toMatchObject({ mode: 'plain', text: HIKU_COPY.workingPlain });
     expect(plainReason(detail([msg('user', 'Pause the Sales job')]))).toBe('serious');
     expect(plainReason(detail([msg('user', 'hi'), msg('hiku', 'Something went wrong on my side.', 'error'), msg('user', 'try that again')]))).toBe('after_error');
     expect(plainReason(detail([msg('user', 'hi'), msg('hiku', 'Hello.'), msg('user', 'thanks')]))).toBeNull();

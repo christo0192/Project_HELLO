@@ -650,8 +650,9 @@ test.describe('Ask Hiku working row against the real routes', () => {
     const card = page.locator('[data-hiku-card="confirm"]');
     await expect(card).toBeVisible({ timeout: 15_000 });
     await card.getByRole('button', { name: 'Not yet' }).click();
-    const words = await wordsOver(page, 1_500);
-    for (const w of words) expect(['Checking that it went through', 'Working on it']).toContain(w);
+    // Nothing was meant to run: plain words, never "Checking that it went through".
+    await expect(rowText(page)).toHaveText('Working on it', { timeout: 2_000 });
+    expect(await wordsOver(page, 1_500)).toEqual(['Working on it']);
     await expect(card).toBeVisible();
     await live.finish();
   });

@@ -165,6 +165,8 @@ export function AskHikuPage() {
   // a Confirm or Not yet press still on its way, the confirmation turn it started, and a Stop pressed.
   const [starting, setStarting] = useState<{ text: string; kind: ComposerKind } | null>(null);
   const [confirmPressed, setConfirmPressed] = useState(false);
+  // Which button started it: only a real Confirm says "Checking that it went through".
+  const [decision, setDecision] = useState<'confirm' | 'decline'>('confirm');
   const [confirmTurnId, setConfirmTurnId] = useState<string | null>(null);
   const [stoppingTurnId, setStoppingTurnId] = useState<string | null>(null);
   const [progressOpen, setProgressOpen] = useState(false);
@@ -382,7 +384,8 @@ export function AskHikuPage() {
    * Confirm and Not yet: the working row shows at once (plain words), and stays plain for the
    * confirmation turn the decision starts (its id is in the chat once the answer is written).
    */
-  const decide = async (run: () => ReturnType<typeof actions.confirm>) => {
+  const decide = async (which: 'confirm' | 'decline', run: () => ReturnType<typeof actions.confirm>) => {
+    setDecision(which);
     setConfirmPressed(true);
     try {
       return await run();
@@ -392,8 +395,8 @@ export function AskHikuPage() {
       setConfirmPressed(false);
     }
   };
-  const onConfirm = (card: ConfirmCardData) => decide(() => actions.confirm(card, card.preview_hash));
-  const onDecline = (card: ConfirmCardData) => decide(() => actions.decline(card));
+  const onConfirm = (card: ConfirmCardData) => decide('confirm', () => actions.confirm(card, card.preview_hash));
+  const onDecline = (card: ConfirmCardData) => decide('decline', () => actions.decline(card));
 
   /** Archive this chat (409 while a turn runs: the server's words are shown). */
   const archive = async () => {
@@ -449,7 +452,7 @@ export function AskHikuPage() {
       ? {
           startedAt: waitStart.current.at,
           status: chatWaiting && active ? (detail?.status ?? null) : null,
-          plain: homeWaiting ? (isSeriousText(starting?.text) ? 'serious' : null) : plainReason(detail, { confirmPressed, confirmTurnId }),
+          plain: homeWaiting ? (isSeriousText(starting?.text) ? 'serious' : null) : plainReason(detail, { confirmPressed, confirmTurnId, decision }),
           stopping: Boolean(active && detail?.turn && detail.turn.id === stoppingTurnId),
           canStop: Boolean(active && detail?.turn),
         }
