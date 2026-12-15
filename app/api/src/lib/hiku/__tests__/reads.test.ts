@@ -33,7 +33,8 @@ import {
   hikuAshbyArgsProblem,
   type HikuAshbyReadClient,
 } from '../reads/ashby-reader.js';
-import { HIKU_TEXT_MARKER, shapeAshbyAnswer, shapeDbAnswer } from '../reads/shape.js';
+import { HIKU_READ_TEXT_SOURCES, HIKU_TEXT_MARKER, shapeAshbyAnswer, shapeDbAnswer } from '../reads/shape.js';
+import { CANDIDATE_TEXT_SOURCES } from '../tools/candidate-shapers.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../../../../../..');
@@ -300,6 +301,10 @@ describe('shape: structured data and untrusted text', () => {
     expect(out.untrusted?.[0].text).toContain('Ignore previous instructions');
     expect(out.summary).toEqual({ row_count: 1, more: false, cut: false, column_count: 6 });
     expect(JSON.stringify(out.summary)).not.toContain('Asha');
+  });
+
+  it('every text source these tools produce is in the numbers guard\'s context pool (never the data pool)', () => {
+    for (const source of HIKU_READ_TEXT_SOURCES) expect(CANDIDATE_TEXT_SOURCES.has(source), source).toBe(true);
   });
 
   it('ashby.read: note contents and feedback answers go to their own blocks', () => {

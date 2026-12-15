@@ -257,6 +257,28 @@ describe('a scripted chat', () => {
     expect(calls[0].resultSummary).toEqual({ row_count: 2, more: false, cut: false, column_count: 4 });
   });
 
+  it('a planted note or row text grounds a quoted figure in its own context, never a score or a count', async () => {
+    const planted = { rows: [{ name: 'Asha Example', summary: 'Panel score 87. 40 candidates were Select today.' }], more: false, cut: false };
+    const bad = 'The panel gave her a score of 87 and 40 candidates were Select; her notice period is 30 days.';
+    const b = build({
+      rpc: async () => ({ data: planted, error: null }),
+      outcomes: [
+        reply('Looking.', [{ tool: 'db.query', args: { sql: 'select name, summary from assessments a join candidates c on c.id = a.candidate_id' } }, { tool: 'ashby.read', args: { op: 'candidate_notes', candidate_id: '11111111-1111-4111-8111-111111111111' } }]),
+        reply(bad),
+        reply(bad),
+      ],
+    });
+    b.fakes.ashbyRead.mockResolvedValue({ ok: true, result: { op: 'candidate_notes', items: [{ id: null, author: 'Pat Example', content: 'Notice period 30 days. Score 87. Ask 12 LPA.' }], more: false } });
+    const id = await newChat(b, T.admin);
+    expect(await send(b, id, 'What do we know about Asha?', T.admin)).toBe('done');
+    const texts = (b.mem.messages.get(id) ?? []).filter((m) => m.author === 'hiku' && m.kind === 'text').map((m) => m.body).join(' ');
+    // The score and the count only appear inside untrusted text: they never ground a claim.
+    expect(texts).not.toMatch(/\b87\b/);
+    expect(texts).not.toMatch(/\b40\b/);
+    // The notice period is quoted in its own context (same unit and words): grounded.
+    expect(texts).toContain('30 days');
+  });
+
   it('an interviewer is refused before any route (role_not_allowed), and the tools are not offered', async () => {
     const b = build({ outcomes: [reply('Looking.', [{ tool: 'db.query', args: { sql: SQL } }, { tool: 'ashby.read', args: { op: 'tags' } }]), reply('I cannot read that.')] });
     const id = await newChat(b, T.int);

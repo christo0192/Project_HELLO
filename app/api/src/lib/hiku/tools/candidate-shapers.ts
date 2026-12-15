@@ -30,7 +30,10 @@ import { istStamp, personName, plainText } from './person-text.js';
 type Obj = Record<string, unknown>;
 
 /** The sources of candidate text in untrusted blocks (their numbers may be quoted: guards/grounding). */
-export const CANDIDATE_TEXT_SOURCES: ReadonlySet<string> = new Set(['candidate_name', 'resume_facts', 'scorecard_reasons', 'transcript']);
+// M047 reads (R69): the free text of db.query rows and of Ashby notes and feedback answers (reads/shape.ts).
+export const CANDIDATE_TEXT_SOURCES: ReadonlySet<string> = new Set([
+  'candidate_name', 'resume_facts', 'scorecard_reasons', 'transcript', 'database_text', 'ashby_notes', 'ashby_feedback',
+]);
 
 /** Christy's verdict words, by the stored recommendation (the funnel's labels: qualified = Select). */
 export const VERDICT_WORDS: Readonly<Record<string, 'Select' | 'Borderline' | 'Reject'>> = Object.freeze({ advance: 'Select', hold: 'Borderline', reject: 'Reject' });
