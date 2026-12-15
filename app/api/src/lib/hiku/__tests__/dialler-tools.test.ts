@@ -5,7 +5,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { claimKindOf, findLiveClaims } from '../guards/claims.js';
-import { HikuToolRegistry, sameAttemptScope, type HikuLiveTool } from '../tools/registry.js';
+import { HIKU_STOP_CALL_TOOLS, HikuToolRegistry, sameAttemptScope, type HikuLiveTool } from '../tools/registry.js';
+import { createGoLiveTools } from '../tools/go-live-tools.js';
 import { CLEARABLE_HALT, countBand, createDiallerTools, diallerFrom, HALT_PRECEDENCE, haltRank, HIKU_DIALLER_ROUTE_LIST } from '../tools/dialler-tools.js';
 import { checkClaims, findLiveClaims as find } from '../guards/claims.js';
 
@@ -78,7 +79,14 @@ describe('claim kinds: calling as a whole vs one job (S10)', () => {
   });
 });
 
-describe('S7 (R63): only the halt of all calling may fail open', () => {
+describe('S7 (R63), R67: only the tools that stop calls skip the unresolved block; only the halt fails open', () => {
+  it('the stop-call list is exactly the halt and the job pause', () => {
+    expect([...HIKU_STOP_CALL_TOOLS]).toEqual(['dialler.pause_all', 'ashby.pause_mapping']);
+    const pauseJob = createGoLiveTools({ routes: { call: async () => ({ status: 'ok', raw: {} }) } }).find((t) => t.name === 'ashby.pause_mapping')!;
+    expect(() => new HikuToolRegistry([pauseJob])).not.toThrow();
+    expect(() => new HikuToolRegistry([{ ...pauseJob, auditFailOpen: true } as typeof pauseJob])).toThrow(/audit_fail_open_not_allowed/);
+  });
+
   it('unresolvedBlocks false or auditFailOpen on any other tool is a registration error', () => {
     const resume = byName.get('dialler.resume')!;
     expect(() => new HikuToolRegistry([{ ...resume, unresolvedBlocks: false }])).toThrow(/unresolved_blocks_not_allowed/);

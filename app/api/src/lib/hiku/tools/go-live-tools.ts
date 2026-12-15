@@ -1038,8 +1038,9 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       previewFailedNotice: T.checkUnavailable,
       // Run-6 A1: a pause not confirmed is safe to do again (per mapping).
       stopAgainNote: HIKU_STOP_AGAIN_NOTE.pause,
-      // S8 review S9 (R59): an unresolved pause blocks another pause of the SAME mapping only.
-      unresolvedScope: (args: PauseArgs) => (typeof args?.mapping_id === 'string' ? args.mapping_id.toLowerCase() : null),
+      // R67: stopping may always be repeated: an unresolved pause never blocks another (the mapping
+      // status RPC sets `paused` again on a paused row; see HIKU_STOP_CALL_TOOLS).
+      unresolvedBlocks: false,
       preview: previewLimits(previewPause),
       handler: (args: PauseArgs, ctx) => postChecked(deps, G.mappingPause, { id: args.mapping_id.toLowerCase() }, { reason: pauseReasonForRoute(args.reason ?? 'other') }, ctx),
       shaper: (raw, args) => shapeWritten(raw, (args as PauseArgs).mapping_id.toLowerCase(), 'paused'),

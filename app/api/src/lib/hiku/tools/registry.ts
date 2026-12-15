@@ -186,8 +186,9 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    */
   watchKinds?: readonly HikuClaimKind[];
   /**
-   * S10: false when an unresolved attempt of this tool never blocks a new one (halting calling is
-   * idempotent and the safe direction). Defaults to blocking (R45).
+   * S10, R67: false when an unresolved attempt of this tool never blocks a new one. Only the tools
+   * that stop calls (HIKU_STOP_CALL_TOOLS) may set it: stopping is idempotent and the safe direction,
+   * so it may always be repeated. Defaults to blocking (R45).
    */
   unresolvedBlocks?: false;
   /**
@@ -220,12 +221,6 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    * was sent", never "something may have been saved".
    */
   previewFailedNotice?: string;
-  /**
-   * Narrows the "an earlier attempt is still unresolved" block (R45) to attempts on the same target
-   * (S8 review S9: pausing one mapping is never blocked by another mapping's unresolved pause). Absent:
-   * any unresolved attempt of the tool blocks.
-   */
-  unresolvedScope?: (args: A) => string | null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -250,8 +245,15 @@ function fixedLabel(text: unknown): boolean {
   return typeof text === 'string' && text.trim() !== '' && text.length <= LABEL_MAX_CHARS && !text.includes('@') && !hasBadText(text);
 }
 
-/** The one tool that may skip the unresolved block and fail its decision audit open (R63). */
+/** The one tool that may fail its decision audit open (R63). */
 export const HIKU_FAIL_OPEN_TOOL = 'dialler.pause_all';
+
+/**
+ * R67: the tools that stop calls. Only these may skip the unresolved block (`unresolvedBlocks: false`):
+ * a second halt or a second pause of the same mapping is harmless (0110 escalates a halt; the
+ * mapping status RPC sets `paused` again on a paused row), so stopping may always be repeated.
+ */
+export const HIKU_STOP_CALL_TOOLS: readonly string[] = Object.freeze(['dialler.pause_all', 'ashby.pause_mapping']);
 
 /** A fixed sentence from tool code: one line, no at sign, at most 300 characters. */
 export function fixedSentence(text: unknown): text is string {
@@ -259,19 +261,11 @@ export function fixedSentence(text: unknown): text is string {
 }
 
 /**
- * R45 as narrowed by a tool's `unresolvedScope` (S8 review S9): does an unresolved attempt with `a`
- * block a new one with `b`? Yes unless both scopes are known and differ.
+ * R45: does an unresolved attempt with `a` block a new one with `b` of the same tool? Yes, except
+ * for the tools that stop calls (R67: stopping may always be repeated).
  */
-export function sameAttemptScope(def: HikuToolDefinition | undefined, a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  if (def && def.class === 'live' && def.unresolvedBlocks === false) return false;
-  if (!def || def.class !== 'live' || !def.unresolvedScope) return true;
-  try {
-    const x = def.unresolvedScope(a);
-    const y = def.unresolvedScope(b);
-    return x === null || y === null || x === y;
-  } catch {
-    return true;
-  }
+export function sameAttemptScope(def: HikuToolDefinition | undefined, _a: Record<string, unknown>, _b: Record<string, unknown>): boolean {
+  return !(def && def.class === 'live' && def.unresolvedBlocks === false);
 }
 
 /** A display label: model-free text through the prose sanitiser, one line, at most 80 characters. */
@@ -307,16 +301,16 @@ export class HikuToolRegistry {
         }
         if (def.checkWhere !== undefined && !fixedLabel(def.checkWhere)) throw new Error(`hiku_tool_check_where_invalid:${def.name}`);
         if (def.previewFailedNotice !== undefined && !fixedSentence(def.previewFailedNotice)) throw new Error(`hiku_tool_preview_notice_invalid:${def.name}`);
-        if (def.unresolvedScope !== undefined && typeof def.unresolvedScope !== 'function') throw new Error(`hiku_tool_unresolved_scope_invalid:${def.name}`);
         for (const key of ['unknownNotice', 'failedNotice', 'expiredNotice', 'refusedNotice'] as const) {
           if (def[key] !== undefined && !fixedSentence(def[key])) throw new Error(`hiku_tool_notice_invalid:${def.name}:${key}`);
         }
         if (def.pendingTtlSeconds !== undefined && (!Number.isInteger(def.pendingTtlSeconds) || def.pendingTtlSeconds < 60 || def.pendingTtlSeconds > 600)) {
           throw new Error(`hiku_tool_pending_ttl_invalid:${def.name}`);
         }
-        // S10 review S7 / S5 (R63): only the halt of all calling may skip the unresolved block or fail
-        // its decision audit open; anything else doing so is a registration error.
-        if (def.unresolvedBlocks === false && def.name !== HIKU_FAIL_OPEN_TOOL) throw new Error(`hiku_tool_unresolved_blocks_not_allowed:${def.name}`);
+        // S10 review S7 / S5 (R63), R67: only the tools that stop calls may skip the unresolved block,
+        // and only the halt of all calling may fail its decision audit open; anything else is a
+        // registration error.
+        if (def.unresolvedBlocks === false && !HIKU_STOP_CALL_TOOLS.includes(def.name)) throw new Error(`hiku_tool_unresolved_blocks_not_allowed:${def.name}`);
         if (def.auditFailOpen !== undefined && (def.auditFailOpen !== true || def.name !== HIKU_FAIL_OPEN_TOOL)) throw new Error(`hiku_tool_audit_fail_open_not_allowed:${def.name}`);
         if (def.watchKinds !== undefined && (!Array.isArray(def.watchKinds)
           || !def.watchKinds.every((k) => (HIKU_CLAIM_KINDS as readonly string[]).includes(k))

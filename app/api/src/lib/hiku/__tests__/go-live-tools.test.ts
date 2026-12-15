@@ -78,8 +78,8 @@ describe('declarations', () => {
     expect(t.checkWhere).toBe('Live Jobs');
     // S8 review S7: a preview that times out or throws is a definite refusal with this sentence.
     expect(t.previewFailedNotice).toBe("I couldn't check everything a go-live needs (a read didn't answer), so I didn't make a card. Try again in a minute.");
-    // S8 review S9: only the pause narrows the unresolved-attempt block to its own mapping.
-    expect(typeof t.unresolvedScope === 'function').toBe(name === 'ashby.pause_mapping');
+    // R67: only the pause (a tool that stops calls) never waits for an unresolved earlier attempt.
+    expect(t.unresolvedBlocks).toBe(name === 'ashby.pause_mapping' ? false : undefined);
   });
 
   it('the reads: three admin-only, readiness for interviewers too, all on the reads switch', () => {
