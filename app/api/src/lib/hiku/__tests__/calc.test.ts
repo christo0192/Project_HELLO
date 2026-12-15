@@ -36,7 +36,7 @@ describe('computeCalc', () => {
 describe('calc.compute as a tool', () => {
   it('registers as a read tool on the reads switch, with a strict schema', () => {
     const registry = new HikuToolRegistry([calcComputeTool]);
-    const access = { role: 'interviewer' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false } };
+    const access = { role: 'interviewer' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false, reports: false } };
     expect(registry.enabledFor(access)).toEqual(['calc.compute']);
     expect(registry.check({ tool: 'calc.compute', args: { op: 'sum', operands: [1], decimals: 0, extra: 1 } }, access)).toMatchObject({ ok: false, code: 'invalid_args' });
     expect(registry.check({ tool: 'calc.compute', args: { op: 'pow', operands: [1], decimals: 0 } }, access)).toMatchObject({ ok: false, code: 'invalid_args' });

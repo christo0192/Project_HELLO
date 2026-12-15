@@ -34,6 +34,8 @@ export const HIKU_CAPABILITIES = [
   'test_calls',
   'dialler_control',
   'dialler_resume',
+  // M047 S7: the report tools (they store a report row of Hiku's own; nothing in the product changes).
+  'reports',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -47,6 +49,7 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   test_calls: { name: 'HIKU_TEST_CALLS_ENABLED', default: false },
   dialler_control: { name: 'HIKU_DIALLER_CONTROL_ENABLED', default: false },
   dialler_resume: { name: 'HIKU_DIALLER_RESUME_ENABLED', default: false },
+  reports: { name: 'HIKU_REPORTS_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -123,6 +126,8 @@ export interface HikuConfig {
   /** Active (not archived) chats one user may have (M047 S3.2 review). */
   readonly maxActiveConversations: number;
   readonly capabilities: Readonly<Record<HikuCapability, boolean>>;
+  /** M047 S7 (design 7): the once-a-day digest on a chat's first open or message. Off by default. */
+  readonly digestEnabled: boolean;
 }
 
 export type HikuEnv = Readonly<Record<string, string | undefined>>;
@@ -303,6 +308,7 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
     pollMaxHeldPerUser: reader.int('HIKU_POLL_MAX_HELD_PER_USER', 2, 1, 10),
     maxActiveConversations: reader.int('HIKU_MAX_ACTIVE_CONVERSATIONS', 200, 1, 10_000),
     capabilities: Object.freeze(capabilities),
+    digestEnabled: reader.bool('HIKU_DIGEST_ENABLED', false),
   };
   // The lease must outlive several renewals, or one slow renewal loses the slot.
   if (config.lease.renewEveryMs * 3 > config.lease.seconds * 1000) {
