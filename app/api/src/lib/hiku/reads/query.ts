@@ -215,16 +215,21 @@ function compile(spec: HikuQuerySpec): HikuCompiledQuery {
   // The views and how each joins.
   const views: string[] = [spec.from];
   const joins: string[] = [];
+  /** Views joined from a parent onto its children: each can repeat the rows before it (fan-out). */
+  const fanOut: string[] = [];
   for (const j of spec.join ?? []) {
     if (views.includes(j.view)) refuse('self_join');
-    const found: string[] = [];
+    const found: Array<{ on: string; toChildren: boolean }> = [];
     for (const [a, ac, b, bc] of HIKU_READ_RELATIONS) {
-      if (a === j.view && views.includes(b)) found.push(`t${views.length}.${ac} = t${views.indexOf(b)}.${bc}`);
-      if (b === j.view && views.includes(a)) found.push(`t${views.length}.${bc} = t${views.indexOf(a)}.${ac}`);
+      // The new view is the child (`a`): many of its rows per row already in the query (fan-out).
+      if (a === j.view && views.includes(b)) found.push({ on: `t${views.length}.${ac} = t${views.indexOf(b)}.${bc}`, toChildren: true });
+      // The new view is the parent (`b`): one row per row already in the query.
+      if (b === j.view && views.includes(a)) found.push({ on: `t${views.length}.${bc} = t${views.indexOf(a)}.${ac}`, toChildren: false });
     }
     if (found.length === 0) refuse(`no_relation:${j.view}`);
     if (found.length > 1) refuse(`ambiguous_join:${j.view}`);
-    joins.push(` join hiku_read.${j.view} t${views.length} on ${found[0]}`);
+    if (found[0].toChildren) fanOut.push(j.view);
+    joins.push(` join hiku_read.${j.view} t${views.length} on ${found[0].on}`);
     views.push(j.view);
   }
   const resolve = (ref: string): Col => {
@@ -299,6 +304,13 @@ function compile(spec: HikuQuerySpec): HikuCompiledQuery {
     groupBy.push(expr);
     columns.push({ name: alias, class: cls });
   });
+
+  // Fan-out (the owner was once given wrong numbers): with an aggregate, every join must go from child to
+  // parent, or a parent's rows repeat once per child and count / sum / avg come out too high. count_distinct
+  // alone is safe on any declared join.
+  if (hasAgg && fanOut.length > 0 && spec.select.some((item) => 'agg' in item && item.agg !== 'count_distinct')) {
+    refuse(`count_would_repeat:${fanOut[0]}`);
+  }
 
   const cond = (c: Condition): string => {
     const col = resolve(c.column);

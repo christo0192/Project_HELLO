@@ -187,6 +187,16 @@ select ('02010000-0000-4000-8000-0000000000e' || n)::uuid, ('02010000-0000-4000-
        '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb,
        timestamptz '2026-12-14 20:00:00+00'
   from generate_series(1, 2) n;
+-- Fan-out: one candidate, 2 sessions, 3 assessments (2 on the first session, 1 on the second).
+insert into screening_v2.candidates (id, name, email, status) values
+  ('02010000-0000-4000-8000-0000000000c3', 'Fan Example', 'fan.example@example.test', 'screened');
+insert into screening_v2.call_sessions (id, candidate_id, mode, status) values
+  ('02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000c3', 'live', 'created'),
+  ('02010000-0000-4000-8000-0000000000d4', '02010000-0000-4000-8000-0000000000c3', 'live', 'created');
+insert into screening_v2.assessments (session_id, candidate_id, source, overall_score, recommendation, provenance)
+select s, '02010000-0000-4000-8000-0000000000c3', 'phone', 60, 'hold',
+       '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb
+  from unnest(array['02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000d3', '02010000-0000-4000-8000-0000000000d4']::uuid[]) s;
 insert into screening_v2.ashby_application_links (id, external_application_id, candidate_id)
 select ('02010000-0000-4000-8000-0000000000f' || n)::uuid, 'hiku-read-app-' || n, ('02010000-0000-4000-8000-0000000000c' || n)::uuid
   from generate_series(1, 2) n;
@@ -374,6 +384,16 @@ begin
   perform _hkr.eq('verdict tag and stage move rows hidden under a block (S3)',
     (select string_agg((r ->> 'ashby_application_id') || ':' || (r ->> 'operation_type'), ',' order by r ->> 'ashby_application_id', r ->> 'operation_type') from json_array_elements(j -> 'rows') r),
     'hiku-read-app-1:recommendation_tag,hiku-read-app-1:stage_move,hiku-read-app-2:invite_delivery');
+  -- Fan-out, against the true figures (1 candidate, 2 sessions, 3 assessments). Child-to-parent joins count right:
+  j := screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.assessments t0 join hiku_read.candidates t1 on t0.candidate_id = t1.id where t1.id = '02010000-0000-4000-8000-0000000000c3'::uuid limit 51$q$);
+  perform _hkr.eq('assessments of the candidate (child to parent)', (j -> 'rows' -> 0 ->> 'count_all'), '3');
+  j := screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.sessions t0 join hiku_read.candidates t1 on t0.candidate_id = t1.id where t1.id = '02010000-0000-4000-8000-0000000000c3'::uuid limit 51$q$);
+  perform _hkr.eq('sessions of the candidate (child to parent)', (j -> 'rows' -> 0 ->> 'count_all'), '2');
+  j := screening_v2.hiku_read_query($q$select count(distinct t0.id) as count_distinct_id from hiku_read.candidates t0 join hiku_read.sessions t1 on t1.candidate_id = t0.id where t0.id = '02010000-0000-4000-8000-0000000000c3'::uuid limit 51$q$);
+  perform _hkr.eq('candidates counted distinct across a parent-to-children join', (j -> 'rows' -> 0 ->> 'count_distinct_id'), '1');
+  -- ... and what the compiler refuses (count_would_repeat) would have said: 2 "candidates" for one.
+  j := screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.candidates t0 join hiku_read.sessions t1 on t1.candidate_id = t0.id where t0.id = '02010000-0000-4000-8000-0000000000c3'::uuid limit 51$q$);
+  perform _hkr.eq('the fan-out count the compiler refuses is wrong', (j -> 'rows' -> 0 ->> 'count_all'), '2');
   raise notice 'hiku 0201: results are suppressed under a block, capped at 200 rows and 512 KB, and literals are data';
 end $$;
 reset role;

@@ -336,7 +336,7 @@ select
   a.updated_at as updated_at
 from screening_v2.assessments a
 left join screening_v2.candidates c on c.id = a.candidate_id;
-comment on view hiku_read.assessments is 'Scores and verdicts (recommendation) with their reasons. scored_on_ist is the IST day it was scored. Under a decision-use block every verdict, score and reason is null.';
+comment on view hiku_read.assessments is 'Scores and verdicts (recommendation) with their reasons. A candidate can have several rows: every screening, re-screen and rescore, and Lexy''s R1 assessments (source r1). For how many were scored, or who, on a day, use the candidates.scored tool first (it applies the latest-phone-assessment rule). scored_on_ist is the IST day it was scored. Under a decision-use block every verdict, score and reason is null.';
 
 create or replace view hiku_read.recruiter_notes as
 select

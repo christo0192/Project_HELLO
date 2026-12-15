@@ -124,7 +124,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'evidence_grade', 'evidence_reason', 'evidence_answered', 'evidence_planned', 'created_at',
       'scored_on_ist', 'updated_at'],
     freeText: ['summary', 'metric_results', 'english', 'tone', 'role_fit', 'communication', 'motivation', 'resume_conflicts'],
-    comment: 'Scores and verdicts (recommendation) with their reasons. scored_on_ist is the IST day it was scored. Under a decision-use block every verdict, score and reason is null.',
+    comment: "Scores and verdicts (recommendation) with their reasons. A candidate can have several rows: every screening, re-screen and rescore, and Lexy's R1 assessments (source r1). For how many were scored, or who, on a day, use the candidates.scored tool first (it applies the latest-phone-assessment rule). scored_on_ist is the IST day it was scored. Under a decision-use block every verdict, score and reason is null.",
   },
   {
     name: 'recruiter_notes',

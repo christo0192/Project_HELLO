@@ -47,7 +47,7 @@ const VALID: HikuQuerySpec[] = [
   { from: 'phone_attempts', join: [{ view: 'phone_engagements' }], select: [{ column: 'dialled_on_ist' }, { agg: 'count' }], where: [{ column: 'phone_engagements.role_id', op: 'eq', value: UUID }, { column: 'dialled_on_ist', op: 'gte', value: '2026-12-09' }], order_by: [{ select: 1, dir: 'asc' }] },
   { from: 'transcript_turns', select: [{ column: 'turn_index' }, { column: 'text' }], where: [{ column: 'session_id', op: 'eq', value: UUID }], limit: 200 },
   { from: 'transcript_turns', join: [{ view: 'sessions' }], select: [{ agg: 'count' }], where: [{ column: 'transcript_turns.text', op: 'contains', value: "it's 50% of my CTC_ok!" }, { column: 'sessions.started_at', op: 'gte', value: '2026-12-01' }] },
-  { from: 'candidates', join: [{ view: 'agents' }, { view: 'assessments' }], select: [{ column: 'agents.title' }, { agg: 'avg', column: 'overall_score' }, { agg: 'count_distinct', column: 'candidates.id' }], where: [{ column: 'assessments.recommendation', op: 'in', value: ['advance', 'hold'] }], any_of: [{ column: 'candidates.status', op: 'eq', value: 'screened' }, { column: 'candidates.status', op: 'is_null' }], having: [{ select: 3, op: 'gte', value: 2 }], order_by: [{ select: 2, dir: 'desc' }], limit: 10 },
+  { from: 'assessments', join: [{ view: 'candidates' }, { view: 'agents' }], select: [{ column: 'agents.title' }, { agg: 'avg', column: 'overall_score' }, { agg: 'count_distinct', column: 'candidates.id' }], where: [{ column: 'assessments.recommendation', op: 'in', value: ['advance', 'hold'] }], any_of: [{ column: 'candidates.status', op: 'eq', value: 'screened' }, { column: 'candidates.status', op: 'is_null' }], having: [{ select: 3, op: 'gte', value: 2 }], order_by: [{ select: 2, dir: 'desc' }], limit: 10 },
   { from: 'sessions', select: [{ bucket: 'week', column: 'started_at' }, { agg: 'sum', column: 'duration_sec' }, { agg: 'max', column: 'started_at' }], where: [{ column: 'started_at', op: 'between', value: ['2026-11-01', '2026-12-15T23:59:59Z'] }] },
   { from: 'candidates', select: [{ column: 'name' }, { column: 'email' }, { column: 'resume_facts' }], where: [{ column: 'id', op: 'in', value: [UUID] }] },
   { from: 'funnel_daily_by_agent', select: [{ bucket: 'month', column: 'cohort_day' }, { agg: 'sum', column: 'scored' }], where: [{ column: 'cohort_day', op: 'gte', value: '2026-01-01' }, { column: 'qualified', op: 'gt', value: -1 }, { column: 'median_ttfc_sec', op: 'lt', value: 12.5 }] },
@@ -56,6 +56,10 @@ const VALID: HikuQuerySpec[] = [
 /** Each refused spec and the reason the compiler gives (prefix). */
 const REFUSED: Array<[unknown, string]> = [
   [{ from: 'transcript_turns', select: [{ column: 'text' }] }, 'text_needs_key_filter:text'],
+  // Fan-out: a parent joined onto its children repeats the parent's rows, so count / sum / avg would be too high.
+  [{ from: 'candidates', join: [{ view: 'sessions' }], select: [{ agg: 'count' }] }, 'count_would_repeat:sessions'],
+  [{ from: 'assessments', join: [{ view: 'candidates' }, { view: 'sessions' }], select: [{ agg: 'sum', column: 'duration_sec' }] }, 'count_would_repeat:sessions'],
+  [{ from: 'agents', join: [{ view: 'candidates' }], select: [{ column: 'agents.title' }, { agg: 'count_distinct', column: 'candidates.id' }, { agg: 'count' }] }, 'count_would_repeat:candidates'],
   [{ from: 'transcript_turns', select: [{ agg: 'count' }], where: [{ column: 'text', op: 'contains', value: 'x' }] }, 'text_search_needs_key_or_dates:text'],
   [{ from: 'transcript_turns', join: [{ view: 'transcript_turns' }], select: [{ agg: 'count' }] }, 'self_join'],
   [{ from: 'transcript_turns', join: [{ view: 'agents' }], select: [{ agg: 'count' }] }, 'no_relation:agents'],
@@ -118,6 +122,14 @@ describe('query: the structured query compiler', () => {
     const t = compileHikuQuery(VALID[2]);
     if (!t.ok) throw new Error(t.reason);
     expect(t.query.sql).toContain('left(t0.text, 2000) as text');
+  });
+
+  it('fan-out: count_distinct alone may join a parent onto its children; a child-to-parent join may count', () => {
+    expect(compileHikuQuery({ from: 'candidates', join: [{ view: 'sessions' }], select: [{ agg: 'count_distinct', column: 'candidates.id' }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'agents', join: [{ view: 'candidates' }], select: [{ column: 'title' }, { agg: 'count_distinct', column: 'candidates.id' }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'sessions', join: [{ view: 'candidates' }], select: [{ agg: 'count' }] }).ok).toBe(true);
+    // Without an aggregate, a list of a parent's children is not a count and stays allowed.
+    expect(compileHikuQuery({ from: 'candidates', join: [{ view: 'sessions' }], select: [{ column: 'candidates.id' }, { column: 'sessions.id' }] }).ok).toBe(true);
   });
 
   it('asks for one row past the limit (so "more" can be told), at most 201', () => {
@@ -206,7 +218,8 @@ describe('query: the structured query compiler', () => {
     const views = [from];
     const join: Array<{ view: string }> = [];
     for (let k = 0; k < 2 && r() < 0.5; k += 1) {
-      const options = HIKU_READ_RELATIONS.flatMap(([a, , b]) => (views.includes(a) && !views.includes(b) ? [b] : views.includes(b) && !views.includes(a) ? [a] : []));
+      // Child to parent only (the fan-out rule refuses the other direction with an aggregate).
+      const options = HIKU_READ_RELATIONS.flatMap(([a, , b]) => (views.includes(a) && !views.includes(b) ? [b] : []));
       const unique = [...new Set(options)].filter((v) => HIKU_READ_RELATIONS.filter(([a, , b]) => (a === v && views.includes(b)) || (b === v && views.includes(a))).length === 1);
       if (unique.length === 0) break;
       const v = pick(r, unique);
