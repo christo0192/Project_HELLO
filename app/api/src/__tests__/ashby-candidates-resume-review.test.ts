@@ -234,6 +234,8 @@ describe('GET /api/candidates — resume_review', () => {
       'ashby_job_id', 'ashby_job_status', 'created_at', 'dial_count', 'email', 'experience_years', 'id', 'intake_type',
       'last_dialed_at', 'latest_recommendation', 'latest_score', 'name', 'phone_e164', 'phone_state',
       'phone_state_reason', 'phone_valid', 'resume_review', 'review_state', 'reviewed_at', 'reviewed_by', 'role_id', 'rubric', 'skills', 'status',
+      // 0198: the TA decision is on every row (null here: no recommendation), or on none when its read fails.
+      'ta_decision',
     ]);
     // 0183: no assessment, so no rubric to read: null, never a guess.
     expect(res.body[0].rubric).toBeNull();
