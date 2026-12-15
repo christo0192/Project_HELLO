@@ -215,6 +215,7 @@ export function AskHikuPage() {
   const sender = useHikuSend(conversationId, cache);
   // M047 slice M mount point.
   const mine = useHikuMine({ conversationId: conversationId ?? null, text, onText: setText, menuRef });
+  const agentsOn = (health.data?.capabilities_on ?? []).includes('user_agents');
   const actions = useHikuAction(conversationId, cache);
 
   const readChat = useCallback(() => {
@@ -728,7 +729,8 @@ export function AskHikuPage() {
                     {upload.error.text}
                   </InlineNotice>
                 )}
-                {mine.chip}
+                {/* The "Answering as" line is reserved while a chat can have one, so the box never moves. */}
+                <div className={agentsOn ? 'min-h-10' : undefined}>{mine.chip}</div>
                 <Composer
                   mention={mine.mention}
                   attach={{
@@ -763,6 +765,8 @@ export function AskHikuPage() {
               <div className="min-w-0 basis-full md:flex-1 md:basis-0">
                 <h1 className="truncate text-section text-ink">{HIKU_COPY.newChatTitle}</h1>
               </div>
+              {/* The chat's header buttons take this much room: keeping it, nothing moves when the chat opens. */}
+              <div aria-hidden="true" className="h-9 w-px [@media(pointer:coarse)]:h-11" />
             </header>
             <div
               role="region"
@@ -816,12 +820,9 @@ export function AskHikuPage() {
                 </>
               }
               mention={mine.mention}
-              extra={
-                <>
-                  <div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>
-                  {mine.home}
-                </>
-              }
+              extra={<div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>}
+              attention={mine.home}
+              attentionOn={health.data ? (health.data.capabilities_on ?? []).includes('reads') : null}
               textareaRef={textareaRef}
               onStarter={(prefill, starterKind) => {
                 setText(prefill);

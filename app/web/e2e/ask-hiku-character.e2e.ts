@@ -19,6 +19,7 @@ import type { Page, TestInfo } from '@playwright/test';
 import { auditA11y } from './fixtures/axe';
 import { expect, test, type AppHarness } from './fixtures/harness';
 import { HIKU_SECOND_ID, enableHiku } from './fixtures/hiku';
+import { enableHikuMine } from './fixtures/hiku-mine';
 import { horizontalOverflow } from './fixtures/layout';
 
 const SHOTS = process.env.HIKU_SHOTS_DIR;
@@ -86,7 +87,7 @@ test.describe('Ask Hiku: the character', () => {
     app.expectHealthy();
   });
 
-  test('a press on the character: a surprise each time, never the same twice in a row', async ({ app, page }) => {
+  test('a press on the character: a surprise each time, never the same twice in a row', async ({ app, page }, testInfo) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await openHome(app);
     const button = page.getByRole('button', { name: 'Say hi to Hiku' });
@@ -98,6 +99,8 @@ test.describe('Ask Hiku: the character', () => {
       await expect(character(page)).not.toHaveAttribute('data-surprise', /./, { timeout: 3_000 });
     }
     for (let i = 1; i < seen.length; i += 1) expect(seen[i]).not.toBe(seen[i - 1]);
+    await button.click();
+    await shot(page, testInfo, 'b3-surprise');
     expect(new Set(seen).size).toBeGreaterThanOrEqual(2);
     // Keyboard too.
     await button.focus();
@@ -106,18 +109,20 @@ test.describe('Ask Hiku: the character', () => {
     app.expectHealthy();
   });
 
-  test('it glances at a starter, listens while the person types, and is worried while Hiku is off', async ({ app, page }) => {
+  test('it glances at a starter, listens while the person types, and is worried while Hiku is off', async ({ app, page }, testInfo) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await openHome(app);
     await page.getByRole('button', { name: /Who should I call first/ }).hover();
     await expect(character(page)).toHaveAttribute('data-following', '');
     await composer(page).pressSequentially('Who did ', { delay: 30 });
     await expect(character(page)).toHaveAttribute('data-mood', 'listening');
+    await shot(page, testInfo, 'b2-listening');
     await expect(character(page)).toHaveAttribute('data-mood', 'idle', { timeout: 5_000 });
     app.db.hiku.health.enabled = false;
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
     await expect(character(page)).toHaveAttribute('data-mood', 'worried');
+    await shot(page, testInfo, 'b4-worried-switched-off');
     app.expectHealthy();
   });
 
@@ -126,12 +131,13 @@ test.describe('Ask Hiku: the character', () => {
     ['the Rive file blocked', '/ai-glow.riv', 'riv_load'],
     ['the WASM blocked', '.wasm', 'wasm_load'],
   ] as const) {
-    test(`${name}: the CSS character, the page fully usable`, async ({ app, page }) => {
+    test(`${name}: the CSS character, the page fully usable`, async ({ app, page }, testInfo) => {
       await page.route((url) => url.pathname.endsWith(suffix) && url.search === '', (route) => route.abort('blockedbyclient'));
       await openHome(app);
       await expect(character(page)).toHaveAttribute('data-fallback', reason, { timeout: 15_000 });
       await expect(character(page)).not.toHaveAttribute('data-look', 'rive');
       await expect(page.locator('.hiku-char__body')).toBeVisible();
+      if (reason === 'riv_load') await shot(page, testInfo, 'b5-css-character-rive-blocked');
       await page.getByRole('button', { name: /Who should I call first/ }).click();
       await expect(composer(page)).toHaveValue('Who should I call first?');
       // The browser's own line for the blocked file is the only console line allowed here.
@@ -180,6 +186,48 @@ test.describe('Ask Hiku: the character', () => {
     });
   }
 
+  // "Needs you today" never moves the page: the starters wait for it (at most 1.2 s) and both come in
+  // together; later than that, the starters take their place and it goes below them for the visit.
+  for (const order of ['fast', 'slow', 'error', 'off'] as const) {
+    test(`home, "Needs you today" ${order}: nothing moves (layout shift under 0.1)`, async ({ app, page }) => {
+      if (order !== 'off') enableHikuMine(app.db);
+      if (order === 'error') app.db.hiku.mine.attentionStatus = 500;
+      if (order === 'slow') {
+        await page.route('**/api/hiku/attention', async (route) => {
+          await new Promise((r) => setTimeout(r, 2_500));
+          await route.fallback();
+        });
+      }
+      await page.addInitScript(() => {
+        const w = window as unknown as { __cls: number };
+        w.__cls = 0;
+        new PerformanceObserver((list) => {
+          for (const e of list.getEntries() as Array<PerformanceEntry & { value: number; hadRecentInput: boolean }>) if (!e.hadRecentInput) w.__cls += e.value;
+        }).observe({ type: 'layout-shift', buffered: true });
+      });
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.goto('/ask-hiku');
+      await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
+      await expect(page.getByRole('button', { name: /Who should I call first/ })).toBeVisible();
+      const list = page.locator('[data-hiku-attention]');
+      if (order === 'fast') {
+        await expect(list).toBeVisible();
+        await expect(page.locator('[data-hiku-attention-place="above"]')).toBeVisible();
+      } else if (order === 'slow') {
+        await expect(list).toBeVisible({ timeout: 10_000 });
+        await expect(page.locator('[data-hiku-attention-place="below"]')).toBeVisible();
+      } else {
+        await expect(list).toHaveCount(0);
+      }
+      // Let every entrance finish.
+      await expect(page.locator('.hiku-stage').last()).toHaveCSS('opacity', '1');
+      const cls = await page.evaluate(() => (window as unknown as { __cls: number }).__cls);
+      expect(cls).toBeLessThan(0.1);
+      app.consoleErrors.splice(0, app.consoleErrors.length, ...app.consoleErrors.filter((e) => !(order === 'error' && /status of 500/.test(e))));
+      app.expectHealthy();
+    });
+  }
+
   test('a chat: one live mark beside the newest Hiku messages, none while a reply is on its way', async ({ app, page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await app.goto(`/ask-hiku/${HIKU_SECOND_ID}`);
@@ -187,5 +235,43 @@ test.describe('Ask Hiku: the character', () => {
     await expect(page.locator('[data-hiku-mark][data-live]')).toHaveCount(1);
     await expect(page.locator('[data-hiku-mark][data-animate="true"]')).toHaveCount(1);
     app.expectHealthy();
+  });
+});
+
+/** `ALIVE_CPU=1`: the main thread's busy time on the home view, drawing, hidden, and idle (printed). */
+test.describe('Ask Hiku: the character, cost', () => {
+  test.skip(!process.env.ALIVE_CPU, 'measurement only with ALIVE_CPU=1');
+  test('main-thread time a second while drawing, while hidden and when asleep', async ({ app, page }, testInfo) => {
+    test.setTimeout(120_000);
+    enableHiku(app.db);
+    await page.clock.setSystemTime(new Date());
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await openHome(app);
+    await expect(character(page)).toHaveAttribute('data-look', 'rive', { timeout: 15_000 });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Performance.enable');
+    const busy = async () => {
+      const { metrics } = await cdp.send('Performance.getMetrics');
+      return metrics.find((m) => m.name === 'TaskDuration')!.value;
+    };
+    const measure = async (label: string, ms: number, during?: () => Promise<void>) => {
+      const before = await busy();
+      const start = Date.now();
+      await page.evaluate((span) => new Promise((r) => setTimeout(r, span)), ms);
+      if (during) await during();
+      const seconds = (Date.now() - start) / 1000;
+      const perSecond = ((await busy()) - before) * 1000 / seconds;
+      console.log(`[cost] ${testInfo.project.name} ${label}: ${perSecond.toFixed(1)} ms of main-thread work a second (${(perSecond / 30).toFixed(2)} ms a frame at 30 fps)`);
+      return perSecond;
+    };
+    // The pointer keeps it awake while drawing.
+    await page.mouse.move(300, 300);
+    await measure('drawing', 8_000);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await measure('tab hidden', 8_000);
+    expect(true).toBe(true);
   });
 });

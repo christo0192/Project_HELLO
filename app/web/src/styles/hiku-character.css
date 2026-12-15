@@ -37,9 +37,9 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 46%;
-  height: 46%;
-  margin: -23% 0 0 -23%;
+  width: 38%;
+  height: 38%;
+  margin: -19% 0 0 -19%;
   border-radius: 46%;
   background:
     radial-gradient(circle at 36% 30%, var(--accent-tint) 0%, rgb(var(--info-rgb) / 0.9) 38%, var(--voice-mark) 62%, var(--voice) 100%);
@@ -47,6 +47,8 @@
   transition: opacity 600ms ease, filter 400ms ease;
 }
 .hiku-char[data-look='rive'] .hiku-char__body { opacity: 0; }
+/* The Rive orb's centre sits a little right of and below its canvas's centre (7 and 14 of 640). */
+.hiku-char[data-look='rive'] .hiku-char__face { left: 51.1%; top: 52.2%; }
 .hiku-char[data-mood='worried'] .hiku-char__body,
 .hiku-char[data-mood='asleep'] .hiku-char__body { filter: saturate(0.25); }
 
@@ -55,9 +57,9 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 30%;
-  height: 16%;
-  margin: -9% 0 0 -15%;
+  width: 21%;
+  height: 10%;
+  margin: -6% 0 0 -10.5%;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -67,7 +69,7 @@
 
 .hiku-char__eye {
   display: block;
-  width: 26%;
+  width: 30%;
   height: 100%;
   border-radius: 9999px;
   background: var(--paper);

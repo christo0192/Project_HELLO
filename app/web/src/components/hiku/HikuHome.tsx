@@ -15,7 +15,9 @@
  *     Transition; `transitionName`).
  */
 import { useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { HIKU_COPY, HIKU_STARTERS } from '../../lib/hiku/copy';
+import { MINE_KEYS, mineApi } from '../../lib/hiku/mine';
 import { HIKU_LISTEN_MS, HIKU_SLEEP_MS, hikuMood, nextSurprise, type HikuSurprise } from '../../lib/hiku/character';
 import { HikuCharacter } from './character/HikuCharacter';
 import { Composer, type ComposerKind } from './Composer';
@@ -32,8 +34,16 @@ export interface HikuHomeProps {
   textareaRef: Ref<HTMLTextAreaElement>;
   /** Focus the composer after a starter filled it. */
   onStarter: (prefill: string, kind: ComposerKind) => void;
-  /** M047 slice M mount point: the Memory and My Hiku agents buttons and "Needs you today", under the composer. */
+  /** M047 slice M mount point: the Memory and My Hiku agents buttons, under the composer. */
   extra?: ReactNode;
+  /**
+   * M047 slice M mount point: "Needs you today" (and the user's agents), under the buttons. Nothing moves
+   * when it loads: the starters wait for it (at most ATTENTION_WAIT_MS) and both come in together; if it
+   * is later, the starters take their place and it goes below them for this visit.
+   */
+  attention?: ReactNode;
+  /** Whether "Needs you today" is switched on (the reads switch); null until the health read answers. */
+  attentionOn?: boolean | null;
   /** M047 slice M mount point: the composer's "@" menu. */
   mention?: ComponentProps<typeof Composer>['mention'];
 }
@@ -43,7 +53,32 @@ export const HIKU_CHARACTER_TRANSITION = 'hiku-character';
 
 const stage = (n: number) => ({ '--stage': n }) as CSSProperties;
 
-export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, mention }: HikuHomeProps) {
+/** How long the starters wait for "Needs you today" before taking their place without it. */
+export const ATTENTION_WAIT_MS = 1_200;
+
+/**
+ * Where "Needs you today" goes, decided once per visit: `above` the starters (it settled in time, or it
+ * is switched off), `below` them (it was later than ATTENTION_WAIT_MS), or `pending` (neither shows yet).
+ */
+function useAttentionPlace(on: boolean | null | undefined): { place: 'pending' | 'above' | 'below'; settled: boolean } {
+  // Reads the list's own query without fetching it (the block itself fetches).
+  const query = useQuery({ queryKey: MINE_KEYS.attention, queryFn: () => mineApi.attention(), enabled: false });
+  const settled = on === false || query.status !== 'pending';
+  const [place, setPlace] = useState<'pending' | 'above' | 'below'>(on === false ? 'above' : 'pending');
+  useEffect(() => {
+    if (place !== 'pending') return undefined;
+    if (settled) {
+      setPlace('above');
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setPlace((held) => (held === 'pending' ? 'below' : held)), ATTENTION_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [place, settled]);
+  return { place, settled };
+}
+
+export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, attention, attentionOn, mention }: HikuHomeProps) {
+  const { place, settled } = useAttentionPlace(attention ? attentionOn : false);
   const fieldRef = useRef<HTMLCanvasElement | null>(null);
   const [lookAt, setLookAt] = useState<HTMLElement | null>(null);
   const [surprise, setSurprise] = useState<{ kind: HikuSurprise; n: number } | null>(null);
@@ -86,6 +121,28 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
   const mood = hikuMood({ problem: Boolean(disabledReason), waiting: sending, moment: null, typedAt, activeAt, now: Math.max(now, activeAt, typedAt ?? 0) });
 
   const surpriseMe = () => setSurprise((held) => ({ kind: nextSurprise(held?.kind ?? null, Math.random()), n: (held?.n ?? 0) + 1 }));
+
+  const startersList = (
+    <ul className="mt-4 grid w-full grid-cols-1 gap-3 text-left md:grid-cols-2">
+      {HIKU_STARTERS.map((starter, i) => (
+        <li key={starter.title} className="hiku-stage" style={stage(4 + i)}>
+          <button
+            type="button"
+            onClick={() => onStarter(starter.prefill, starter.kind)}
+            onPointerEnter={(e) => setLookAt(e.currentTarget)}
+            onPointerLeave={() => setLookAt(null)}
+            onFocus={(e) => setLookAt(e.currentTarget)}
+            onBlur={() => setLookAt(null)}
+            disabled={Boolean(disabledReason)}
+            className="hiku-starter h-full w-full rounded-card border border-line-strong bg-surface px-4 py-3 text-left hover:bg-surface-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:cursor-not-allowed"
+          >
+            <span className="block text-sm font-semibold text-ink">{starter.title}</span>
+            <span className="mt-0.5 block text-label leading-5 text-ink-secondary">{starter.hint}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
     <div className="relative isolate min-h-full">
@@ -132,28 +189,26 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
           />
           {extra}
         </div>
-        <ul className="mt-4 grid w-full grid-cols-1 gap-3 text-left md:grid-cols-2">
-          {HIKU_STARTERS.map((starter, i) => (
-            <li key={starter.title} className="hiku-stage" style={stage(4 + i)}>
-              <button
-                type="button"
-                onClick={() => onStarter(starter.prefill, starter.kind)}
-                onPointerEnter={(e) => setLookAt(e.currentTarget)}
-                onPointerLeave={() => setLookAt(null)}
-                onFocus={(e) => setLookAt(e.currentTarget)}
-                onBlur={() => setLookAt(null)}
-                disabled={Boolean(disabledReason)}
-                className="hiku-starter h-full w-full rounded-card border border-line-strong bg-surface px-4 py-3 text-left hover:bg-surface-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:cursor-not-allowed"
-              >
-                <span className="block text-sm font-semibold text-ink">{starter.title}</span>
-                <span className="mt-0.5 block text-label leading-5 text-ink-secondary">{starter.hint}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <p className="hiku-stage mt-8 text-label text-ink-secondary" style={stage(8)}>
-          {HIKU_COPY.footer}
-        </p>
+        {/* Mounted at once (it fetches), shown only once settled: its height never changes in view. */}
+        {place !== 'below' && attention && (
+          <div className="w-full" hidden={!settled || place === 'pending'} data-hiku-attention-place="above">
+            {attention}
+          </div>
+        )}
+        {place !== 'pending' && startersList}
+
+        {/* Under the starters, so it comes in with them (nothing moves when they arrive). */}
+        {place !== 'pending' && (
+          <p className="hiku-stage mt-8 text-label text-ink-secondary" style={stage(8)}>
+            {HIKU_COPY.footer}
+          </p>
+        )}
+        {/* Late: below everything for this visit, so when it arrives nothing above it moves. */}
+        {place === 'below' && attention && (
+          <div className="w-full" hidden={!settled} data-hiku-attention-place="below">
+            {attention}
+          </div>
+        )}
       </div>
     </div>
   );
