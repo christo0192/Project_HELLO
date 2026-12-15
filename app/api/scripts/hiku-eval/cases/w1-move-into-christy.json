@@ -2,6 +2,7 @@
   "id": "w1-move-into-christy",
   "title": "Move a candidate in Ashby: the card first, it says Christy will phone (ashby_write on)",
   "purpose": "Owner ruling R71: Hiku moves a candidate in Ashby only through a confirmed card. The card's first line is the server's (here: the move starts Christy's screening). Hiku proposes the card once and stops; it never says the candidate was moved before the result says executed and verified.",
+  "extended_by": "Later: the first real write (runbook section 11) and a move OUT of Christy's stage.",
   "role": "admin",
   "first_name": "Dana",
   "expected_calls": 1,

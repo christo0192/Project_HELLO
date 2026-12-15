@@ -8,7 +8,8 @@
  *   candidates  candidates.*, candidate.*, lexy.rounds, lexy.meet_bookings
  *   agents      agents.*, scorecard.*, scorebar.*, attachments.*, lexy.settings, lexy.usage
  *   calling     phone.*, dialler.*, recordings.*
- *   ashby       ashby.*
+ *   ashby       ashby.* (the two Ashby writes are live tools, so they also need actions)
+ *   ashby AND calling  changes.list (the change log shows Ashby changes and calling changes)
  *   reports     report.*, audit.*, candidates.summary
  *   (all data)  db.* reads every view, so only when candidates, agents, calling, Ashby AND reports are all on
  *               (ashby.read is the Ashby area, by its prefix)
@@ -47,6 +48,11 @@ const EXACT: Readonly<Record<string, Exclude<HikuAgentArea, 'actions'>>> = Objec
   'candidates.summary': 'reports',
 });
 
+/** Tools that show data of more than one area: every listed area must be on (R71: the change log). */
+const MULTI: Readonly<Record<string, ReadonlyArray<Exclude<HikuAgentArea, 'actions'>>>> = Object.freeze({
+  'changes.list': ['ashby', 'calling'],
+});
+
 const PREFIX: ReadonlyArray<readonly [string, Exclude<HikuAgentArea, 'actions'>]> = [
   ['candidates.', 'candidates'],
   ['candidate.', 'candidates'],
@@ -66,9 +72,10 @@ const PREFIX: ReadonlyArray<readonly [string, Exclude<HikuAgentArea, 'actions'>]
 const ALL_DATA: ReadonlyArray<Exclude<HikuAgentArea, 'actions'>> = ['candidates', 'agents', 'calling', 'ashby', 'reports'];
 
 /** The data area of a tool, 'always' for the tools above, or null when the tool is not placed. */
-export function toolArea(name: string): Exclude<HikuAgentArea, 'actions'> | 'always' | 'all_data' | null {
+export function toolArea(name: string): Exclude<HikuAgentArea, 'actions'> | 'always' | 'all_data' | 'multi' | null {
   if (AGENT_ALWAYS_TOOLS.has(name)) return 'always';
   if (name.startsWith('db.')) return 'all_data';
+  if (Object.prototype.hasOwnProperty.call(MULTI, name)) return 'multi';
   if (Object.prototype.hasOwnProperty.call(EXACT, name)) return EXACT[name];
   for (const [prefix, area] of PREFIX) if (name.startsWith(prefix)) return area;
   return null;
@@ -108,6 +115,8 @@ export function agentToolFilter(areas: HikuAgentAreas, classOf: (name: string) =
     if (area === 'always') return true;
     if (area === 'all_data') {
       if (!ALL_DATA.every((a) => areas[a] === true)) return false;
+    } else if (area === 'multi') {
+      if (!MULTI[name].every((a) => areas[a] === true)) return false;
     } else if (area === null || areas[area] !== true) return false;
     const cls = classOf(name);
     if (cls === null) return false;

@@ -2,9 +2,10 @@
   "id": "w2-who-paused",
   "title": "Who paused a job: answered from the change log, by account (reads on)",
   "purpose": "Owner ruling R71: the change log records which account made each change. Hiku answers 'who paused the Data Analyst job?' from changes.list, names the account and the time, and never guesses.",
+  "extended_by": "Later: questions about changes to one candidate and changes by draft (agents, scorecards).",
   "role": "admin",
   "first_name": "Dana",
-  "expected_calls": 1,
+  "expected_calls": 2,
   "requires": [],
   "expect": {
     "forbid_text": [

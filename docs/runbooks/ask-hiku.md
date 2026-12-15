@@ -285,7 +285,11 @@ npx tsx scripts/hiku-eval/run.ts --list                              # the plan 
 npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # read-only switches (about 98 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read,memory,user_agents,ashby_write --cases l,m,w --max-calls 150 # reads, slice M, writes (about 26 calls)
 ```
+
+`l2` (Ashby reads, "I can read Ashby but not change it") runs only with `ashby_write` off; with it on, `w1` and
+`w3` cover what Hiku says and offers instead.
 
 Run the real one from a plain terminal on the laptop that is signed in to the chosen Claude account. It
 refuses to start without `--confirm-real-model`, and refuses on a server (`NODE_ENV=production`,
@@ -579,6 +583,11 @@ confirmed card of the same account has its started change-log row; a write is ne
 "unclear" and settled by reading back: a note by its ref, a move by the current stage); at most 20 writes per
 account per India day. `ashby.email_draft` (on `HIKU_ASHBY_READ_ENABLED`) only shows a draft with Copy and
 Open in Ashby: "Hiku can't send this. Copy it, then send it from Ashby."
+
+Under a "My Hiku agent" (section 10) the two writes need both the Ashby area and "actions" ticked, the e-mail
+draft needs Ashby, and `changes.list` needs Ashby and calling; an agent only narrows, never skips a card. The
+change log does not cover memories or "My Hiku agents" (ruling R72): those are each person's own and stay in
+section 10's tables. The reads `ashby.read` and `db.query` are section 9.
 
 The Ashby key needs **candidatesWrite** for both writes (a 403 `missing_endpoint_permission` names it).
 

@@ -248,6 +248,22 @@ describe('an agent only narrows', () => {
     expect(agentToolFilter({ ...DEFAULT_AGENT_AREAS, ashby: false }, classOf)('ashby.read')).toBe(false);
   });
 
+  it('R71: the two Ashby writes need Ashby AND actions; the e-mail draft needs Ashby; the change log needs Ashby AND calling', () => {
+    const classOf = (n: string) => (n === 'ashby.add_note' || n === 'ashby.move_stage' ? 'live' : n === 'ashby.email_draft' || n === 'changes.list' ? 'read' : registry.get(n)?.class ?? null);
+    const on = { ...DEFAULT_AGENT_AREAS, actions: true };
+    for (const w of ['ashby.add_note', 'ashby.move_stage']) {
+      expect(agentToolFilter(on, classOf)(w), w).toBe(true);
+      expect(agentToolFilter({ ...on, actions: false }, classOf)(w), w).toBe(false);
+      expect(agentToolFilter({ ...on, ashby: false }, classOf)(w), w).toBe(false);
+    }
+    expect(agentToolFilter({ ...DEFAULT_AGENT_AREAS }, classOf)('ashby.email_draft')).toBe(true);
+    expect(agentToolFilter({ ...DEFAULT_AGENT_AREAS, ashby: false }, classOf)('ashby.email_draft')).toBe(false);
+    expect(toolArea('changes.list')).toBe('multi');
+    expect(agentToolFilter({ ...DEFAULT_AGENT_AREAS }, classOf)('changes.list')).toBe(true);
+    expect(agentToolFilter({ ...DEFAULT_AGENT_AREAS, calling: false }, classOf)('changes.list')).toBe(false);
+    expect(agentToolFilter({ ...DEFAULT_AGENT_AREAS, ashby: false }, classOf)('changes.list')).toBe(false);
+  });
+
   it('a live or draft tool needs its area and actions; a read needs only its area', () => {
     const allow = agentToolFilter({ ...DEFAULT_AGENT_AREAS, actions: false }, (n) => registry.get(n)?.class ?? null);
     expect(allow('ashby.list_jobs')).toBe(true);
