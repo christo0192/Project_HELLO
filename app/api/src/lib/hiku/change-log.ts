@@ -92,6 +92,8 @@ export interface HikuChangeFilter {
   /** The account: rows whose stored e-mail contains this text (case ignored). */
   accountContains?: string;
   limit: number;
+  /** Rows to skip, newest first (paging past the first page). */
+  offset?: number;
 }
 
 export interface HikuChangeLogStore {
@@ -208,7 +210,9 @@ export function createSupabaseHikuChangeLog(client: SupabaseClient, clock: () =>
       return Array.isArray(data) && data.length > 0;
     },
     async list(filter) {
-      let q = client.from('hiku_change_log').select(COLUMNS).order('created_at', { ascending: false }).limit(Math.max(1, Math.min(filter.limit, 1_000)));
+      const size = Math.max(1, Math.min(filter.limit, 1_000));
+      const from = Math.max(0, Math.min(filter.offset ?? 0, 100_000));
+      let q = client.from('hiku_change_log').select(COLUMNS).order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + size - 1);
       if (filter.actorId) q = q.eq('actor_id', filter.actorId);
       if (filter.action) q = q.eq('action', filter.action);
       if (filter.fromIso) q = q.gte('created_at', filter.fromIso);
@@ -314,7 +318,7 @@ export class MemoryHikuChangeLog implements HikuChangeLogStore {
         && (!filter.accountContains || String(r.actor_email ?? '').toLowerCase().includes(filter.accountContains.toLowerCase())))
       .slice()
       .reverse()
-      .slice(0, filter.limit)
+      .slice(filter.offset ?? 0, (filter.offset ?? 0) + filter.limit)
       .map(fromDb);
   }
 

@@ -255,7 +255,8 @@ export function createAshbyWriteTools(deps: HikuAshbyWriteToolDeps): HikuToolDef
         if (args.action) query.action = args.action;
         if (args.candidate_id) query.candidate_id = args.candidate_id;
         if (args.from) query.from = `${args.from}T00:00:00+05:30`;
-        if (args.to) query.to = `${args.to}T23:59:59+05:30`;
+        // `to` is inclusive: up to the end of that India day (the next day's start, exclusive).
+        if (args.to) query.to = new Date(Date.parse(`${args.to}T00:00:00+05:30`) + 86_400_000).toISOString();
         return deps.routes.call(R.changes.method, R.changes.template, {}, undefined, ctx, query);
       },
       shaper: (raw) => shapeChanges(raw),

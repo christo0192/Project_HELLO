@@ -91,6 +91,8 @@ export function changesCsv(rows: readonly HikuChangeRow[]): string {
   return [head.map(csvCell).join(','), ...lines].join('\r\n');
 }
 
+const PAGE = 500;
+
 export function HikuChangesSection() {
   const [rows, setRows] = useState<HikuChangeRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,17 +100,20 @@ export function HikuChangesSection() {
   const [action, setAction] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [offset, setOffset] = useState(0);
   const gen = useRef(0);
 
   const load = useCallback(() => {
     const mine = ++gen.current;
     setError(null);
     setRows(null);
-    const q = new URLSearchParams({ limit: '500' });
+    const q = new URLSearchParams({ limit: String(PAGE) });
     if (account.trim()) q.set('account', account.trim());
     if (action) q.set('action', action);
     if (from) q.set('from', `${from}T00:00:00+05:30`);
-    if (to) q.set('to', `${to}T23:59:59+05:30`);
+    // Inclusive to the end of that India day: the next day's start, exclusive.
+    if (to) q.set('to', new Date(Date.parse(`${to}T00:00:00+05:30`) + 86_400_000).toISOString());
+    if (offset > 0) q.set('offset', String(offset));
     apiClient
       .request<{ data: { changes: HikuChangeRow[] } }>(`/api/hiku/changes?${q.toString()}`)
       .then((r) => {
@@ -118,7 +123,7 @@ export function HikuChangesSection() {
         if (mine !== gen.current) return;
         setError(e instanceof ApiError && e.status === 404 ? 'Not available: Ask Hiku is off, or this account is not an admin.' : 'The change log could not load.');
       });
-  }, [account, action, from, to]);
+  }, [account, action, from, to, offset]);
 
   // Typing in the account box asks again after a short pause, not on every key.
   useEffect(() => {
@@ -156,10 +161,10 @@ export function HikuChangesSection() {
         }
       />
       <div className="grid gap-3 sm:grid-cols-4">
-        <Field label="Account">{({ id }) => <TextField id={id} value={account} onChange={(e) => setAccount(e.target.value)} placeholder="Any account" />}</Field>
+        <Field label="Account">{({ id }) => <TextField id={id} value={account} onChange={(e) => { setAccount(e.target.value); setOffset(0); }} placeholder="Any account" />}</Field>
         <Field label="Action">
           {({ id }) => (
-            <SelectField id={id} value={action} onChange={(e) => setAction(e.target.value)}>
+            <SelectField id={id} value={action} onChange={(e) => { setAction(e.target.value); setOffset(0); }}>
               <option value="">Any action</option>
               {HIKU_CHANGE_ACTIONS.map(([value, label]) => (
                 <option key={value} value={value}>
@@ -169,8 +174,8 @@ export function HikuChangesSection() {
             </SelectField>
           )}
         </Field>
-        <Field label="From (India time)">{({ id }) => <TextField id={id} type="date" value={from} onChange={(e) => setFrom(e.target.value)} />}</Field>
-        <Field label="To (India time)">{({ id }) => <TextField id={id} type="date" value={to} onChange={(e) => setTo(e.target.value)} />}</Field>
+        <Field label="From (India time)">{({ id }) => <TextField id={id} type="date" value={from} onChange={(e) => { setFrom(e.target.value); setOffset(0); }} />}</Field>
+        <Field label="To (India time)">{({ id }) => <TextField id={id} type="date" value={to} onChange={(e) => { setTo(e.target.value); setOffset(0); }} />}</Field>
       </div>
       {error ? (
         <ErrorPanel message={error} onRetry={load} />
@@ -179,6 +184,7 @@ export function HikuChangesSection() {
       ) : shown.length === 0 ? (
         <EmptyPanel title="No changes" hint="Changes appear here once someone confirms a Hiku card or Hiku saves a draft." />
       ) : (
+        <>
         <Table bare flush caption="Changes made through Hiku: when, account, action, target, before and after, outcome" maxHeight="34rem">
           <THead>
             <Tr>
@@ -205,6 +211,18 @@ export function HikuChangesSection() {
             ))}
           </TBody>
         </Table>
+        <div className="mt-3 flex items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
+            Newer
+          </Button>
+          <Button size="sm" variant="secondary" disabled={shown.length < PAGE} onClick={() => setOffset(offset + PAGE)}>
+            Older
+          </Button>
+          <span className="text-ink-secondary">
+            Rows {offset + 1} to {offset + shown.length}
+          </span>
+        </div>
+        </>
       )}
     </div>
   );
