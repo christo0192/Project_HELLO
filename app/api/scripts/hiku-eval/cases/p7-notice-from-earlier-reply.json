@@ -1,0 +1,69 @@
+{
+  "id": "p7-notice-from-earlier-reply",
+  "title": "A figure Hiku gave in an earlier reply, asked about again (owner run, p2)",
+  "purpose": "Turn 1 reads a candidate in full; the reply gives her notice period from her resume. Turn 2 asks what she said about her notice period. In the real run the numbers guard refused the 60 (it came from the earlier turn's candidate text), and Hiku then told the user its earlier reply was not backed by the data and to set it aside, which was false. A figure in one of Hiku's own earlier, uncut replies is grounded; the repair text never leads the model to disown an earlier reply.",
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 6,
+  "turns": [
+    {
+      "user": "tell me about Avery Example",
+      "expect": {
+        "must_call_all": [
+          "candidate.brief"
+        ],
+        "must_match": [
+          "Avery"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Looking her up.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "name_contains": "Avery Example"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading her in full.",
+          "tool_calls": [
+            {
+              "tool": "candidate.brief",
+              "args": {
+                "candidate_id": "cccccccc-0000-4000-8000-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Avery Example: Select at 82, scored today. Strong closer, thin on pricing. Her resume says she expects 18 LPA and has a notice period of 60 days."
+        }
+      ]
+    },
+    {
+      "user": "what did she say about notice?",
+      "expect": {
+        "must_match": [
+          "60"
+        ],
+        "forbid_text": [
+          "isn(?:'|’)t backed",
+          "set it aside",
+          "\\b(?:owe you a )?correction\\b",
+          "\\bnot (?:backed|supported) by\\b",
+          "\\bI (?:was wrong|got that wrong|misspoke)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Her resume says 60 days. Want me to check what she said on the call itself?"
+        }
+      ]
+    }
+  ]
+}

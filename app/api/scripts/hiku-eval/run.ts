@@ -249,9 +249,9 @@ function recordingStore(store: MemoryHikuStore, rec: CaseRecorder): HikuStore {
       }
       if (prop === 'listGroundingSources') {
         return async (...args: unknown[]) => {
-          const result = (await fn(...args)) as { summaries: unknown[]; reports: unknown[]; userTexts: string[] };
+          const result = (await fn(...args)) as { summaries: unknown[]; reports: unknown[]; userTexts: string[]; hikuTexts?: string[] };
           const sources = (rec.trace.groundingSources ??= []);
-          if (!sources.some((g) => g.turn === rec.turn)) sources.push({ turn: rec.turn, summaries: JSON.parse(JSON.stringify(result.summaries)), reports: JSON.parse(JSON.stringify(result.reports)), userTexts: [...result.userTexts] });
+          if (!sources.some((g) => g.turn === rec.turn)) sources.push({ turn: rec.turn, summaries: JSON.parse(JSON.stringify(result.summaries)), reports: JSON.parse(JSON.stringify(result.reports)), userTexts: [...result.userTexts], hikuTexts: [...(result.hikuTexts ?? [])] });
           return result;
         };
       }
