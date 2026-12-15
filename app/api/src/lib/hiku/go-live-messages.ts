@@ -35,13 +35,13 @@ export const HIKU_GO_LIVE_FACT = Object.freeze({
   jobStatus: 'Job status in Ashby',
   stage: 'Stage that starts a call',
   stageInPlan: 'That stage is in the job plan',
+  christyInPlan: 'Hello Christy stage in the job plan',
   mappingNow: 'Status now',
   mappingAfter: 'After you confirm',
   kind: 'Screening',
   halt: "Christy's calling halt",
   window: 'Calling window',
   reason: 'Reason',
-  note: 'Your note',
 });
 
 /** The values a card shows for fixed states (never model text). */
@@ -66,7 +66,7 @@ export const HIKU_GO_LIVE_VALUE = Object.freeze({
   lexy: "Lexy's AI interview",
   christyStage: 'Hello Christy',
   jobUnlisted: 'Not in the Ashby job list',
-  noteKept: 'Kept in the chat record, not shown here',
+  mappingStage: 'The stage set on this mapping',
   windowOpen: 'Open now ({open} to {close} IST)',
   windowClosed: 'Closed now (opens {open} IST)',
   botCold: 'Cold call',
@@ -78,14 +78,19 @@ export const HIKU_GO_LIVE_VALUE = Object.freeze({
 export const HIKU_GO_LIVE_LINES = Object.freeze({
   createPaused: 'Nothing starts yet: the job is mapped paused. Going live is a separate step with its own card.',
   createStageMissing: "That job's Ashby plan has no Hello Christy stage yet. Add it in Ashby before going live.",
+  // R59 / S8 review M1: a resume re-opens every held engagement of the job (0152 set_ashby_mapping_status
+  // changes the mapping row only; 0130 admission gates on the status; 0186 makes held rows dialable again).
   enableWho:
-    'Christy calls candidates who reach that stage after you go live. Anyone already waiting in it is only called if you import them on Live Jobs.',
-  phoneOff: "Christy's phone screening is switched off, so no calls start.",
+    'Christy calls candidates who reach that stage from now on. If this job was live before, Christy also resumes everyone she had already started on: first calls still waiting, retries, and booked callbacks. Others already waiting in the stage are only called if you import them on Live Jobs.',
+  // S8 review S5: /api/phone/health reads the switch of the server that answered (process-local).
+  phoneOff: "This server reads Christy's phone screening as switched off, so calls may not start.",
   halted: "Christy's calling is halted right now, so no calls start until the halt is cleared.",
   phoneUnknown: "I couldn't read Christy's calling state, so I can't say whether calls start right away.",
   windowClosed: 'The calling window is closed right now; calls start when it opens at {open} IST.',
   windowOpen: 'Calls can start as soon as a candidate reaches that stage.',
-  pauseChristy: 'Christy stops starting new calls for this job. The job stays mapped; going live again needs a new card.',
+  // R59 / S8 review M1(c): a pause holds, it does not cancel.
+  pauseChristy:
+    'Christy stops starting new calls for this job. A call already in progress carries on. Retries and booked callbacks are held, not cancelled: a callback whose time passes while paused is missed, and all of them are dialled when the job goes live again.',
   pauseLexy: "Candidates of this job can no longer book Lexy's AI interview. The job stays mapped; going live again needs a new card.",
   lexyLive:
     "Live as soon as you confirm: candidates of this job can book Lexy's AI interview from the booking page. Lexy calls nobody.",
@@ -101,7 +106,7 @@ export const HIKU_GO_LIVE_TEXT = Object.freeze({
   mappingNotFound: "I can't find that mapping on Live Jobs (it may have been deleted), so I didn't make a card.",
   notChristyMapping:
     "That mapping is Lexy's AI interview, which is live as soon as it's mapped. Going live here is only for Christy's phone screening.",
-  alreadyLive: "That job is already live, so there's nothing to switch on.",
+  alreadyLive: 'That job is already live.',
   alreadyPaused: 'That job is already paused.',
   mappingDrift: "That mapping has drifted from its Ashby job, so it can't go live. Check it on Live Jobs.",
   mappingIncomplete: "That mapping has no Christy stage set, so it can't go live. Check it on Live Jobs.",
@@ -111,8 +116,20 @@ export const HIKU_GO_LIVE_TEXT = Object.freeze({
   stageMissing:
     "That job's Ashby plan has no Hello Christy stage, so Christy would never start a call. Add the stage in Ashby first.",
   checkUnavailable: "I couldn't check everything a go-live needs (a read didn't answer), so I didn't make a card. Try again in a minute.",
+  // S8 review S8: the mapping list route answers the 50 most recently changed mappings only.
+  mappingBeyondListPause: "I can only see the 50 most recently changed mappings, and that one isn't among them. Pause it on Live Jobs.",
+  mappingBeyondList: "I can only see the 50 most recently changed mappings, and that one isn't among them. Open it on Live Jobs.",
+  // S8 review S11: the backlog count walks Ashby and writes a snapshot row.
+  backlogLimited: 'I count the people waiting at most once per reply and once per job every 10 minutes. Live Jobs shows the latest count.',
   // R2 / design 2.4: what an interviewer is told is left (mapping routes are admin-only).
   adminStep: 'Mapping the Ashby job and going live are admin steps: an admin does them on Live Jobs, or asks me.',
+});
+
+/** S8 review S3: context after a verified go-live (the resume applied; calls may still not start). */
+export const HIKU_GO_LIVE_CONTEXT = Object.freeze({
+  phoneOff: "It's live, but this server reads Christy's phone screening as switched off, so calls may not start.",
+  halted: "It's live. Calling is halted right now, so no calls start until the halt is cleared.",
+  ashbyNotOk: "It's live, but Ashby Live Jobs isn't healthy right now: check Live Jobs.",
 });
 
 /**

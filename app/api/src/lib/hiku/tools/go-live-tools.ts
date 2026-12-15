@@ -39,15 +39,23 @@
  * `roles: ['admin']` and refused before any request; `ashby.readiness` (interviewer+) tells an
  * interviewer, with a fixed sentence, which admin step is left (design 2.4).
  *
- * The pause reason is a closed list; the optional note (at most 200 characters) is kept in the tool
- * call's stored args only. The card shows the closed-list label, and the route stores a fixed prefix
- * and that label: no model text reaches the card or the mapping.
+ * The pause reason is a closed list (no free text at all, S8 review): the card shows its label and the
+ * route stores a fixed prefix and that label, so no model text reaches the card or the mapping.
+ *
+ * S8 review (R59): a go-live re-opens dialling for every engagement of the job that was held while it
+ * was paused (0152 set_ashby_mapping_status changes the mapping row only; 0130 admit_phone_attempt gates
+ * on the status alone; 0186 makes a held row dialable again the moment its cause clears; the activation
+ * fence governs new imports only), so the go-live card and descriptions say so. No existing route gives
+ * a per-job count of those engagements (the workflow list is one cut page across all jobs, phone health
+ * is fleet-wide, the mapping list has no counts), so the card states it in words and shows no count.
  */
 
 import { z } from 'zod';
+import { canonicalHash } from '../canonical.js';
 import { HELLO_CHRISTY_SCREENING_STAGE_ID } from '../../../integrations/ashby/screening-stage.js';
 import {
   HIKU_GO_LIVE_CARD,
+  HIKU_GO_LIVE_CONTEXT,
   HIKU_GO_LIVE_FACT as F,
   HIKU_GO_LIVE_LABELS,
   HIKU_GO_LIVE_LINES as L,
@@ -61,7 +69,7 @@ import {
 import { fillTemplate } from '../messages.js';
 import { HIKU_READ_ROUTES, OPAQUE_PARAM_RE, UUID_PARAM_RE, type HikuRouteClient, type HikuRouteSpec } from '../route-client.js';
 import type { HikuVerifyCheckResult, HikuVerifySpec } from '../verify.js';
-import type { HikuHandlerResult, HikuLivePreview, HikuShapedResult, HikuToolContext, HikuToolDefinition } from './registry.js';
+import type { HikuHandlerResult, HikuLivePreview, HikuPreviewRefusal, HikuShapedResult, HikuToolContext, HikuToolDefinition } from './registry.js';
 import { fieldCheck, arr, obj } from './setup-shapers.js';
 import { cleanText, uuidOrNull } from './shapers.js';
 
@@ -103,10 +111,13 @@ const BODY_SCHEMAS: ReadonlyMap<string, z.ZodType> = new Map<string, z.ZodType>(
 
 export interface HikuGoLiveToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
+  /** The turn's memo (the route client's per-turn session): at most one backlog count per reply (S8 review S11). */
+  turnMemo?: (ctx: HikuToolContext) => Map<string, unknown> | null;
+  clock?: () => number;
 }
 
 type Obj = Record<string, unknown>;
-type Failed = { status: 'failed'; code: string };
+type Failed = HikuPreviewRefusal;
 type Unread = 'not_found' | 'unavailable';
 
 function failed(code: string): Failed {
@@ -173,6 +184,27 @@ function handlerLimits<A>(fn: (args: A, ctx: HikuToolContext) => Promise<HikuHan
   };
 }
 
+/** The display-only job title waits at most this long (S8 review S7). */
+export const JOB_TITLE_BUDGET_MS = 3_000;
+
+/** A promise or, past the budget, the fallback (the read itself goes on and is still counted). */
+function withBudget<T, F>(work: Promise<T>, ms: number, fallback: F): Promise<T | F> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    (timer as { unref?: () => void }).unref?.();
+    work.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
 /** A fixed sentence as a notice through the turn's own guarded append (R29); nothing outside a turn. */
 async function tell(ctx: HikuToolContext, text: string): Promise<void> {
   try {
@@ -182,9 +214,12 @@ async function tell(ctx: HikuToolContext, text: string): Promise<void> {
   }
 }
 
-async function refuse(ctx: HikuToolContext, code: string, text: string): Promise<Failed> {
-  await tell(ctx, text);
-  return failed(code);
+/**
+ * A guard's refusal: its code and fixed sentence. The registry posts the sentence when the card is
+ * proposed; at confirm time it closes the turn (S8 review S6). `done`: what was asked is already the case.
+ */
+async function refuse(_ctx: HikuToolContext, code: string, text: string, done = false): Promise<Failed> {
+  return done ? { status: 'failed', code, notice: text, done: true } : { status: 'failed', code, notice: text };
 }
 
 // ── reads behind the previews and read-backs ──────────────────────────────
@@ -210,6 +245,14 @@ const OPAQUE_RE = /^[A-Za-z0-9_.:-]{1,256}$/;
 
 function opaqueOrNull(value: unknown): string | null {
   return typeof value === 'string' && OPAQUE_RE.test(value) ? value : null;
+}
+
+function hashOf(value: unknown): string {
+  try {
+    return canonicalHash(value);
+  } catch {
+    return 'unhashable';
+  }
 }
 
 function count(value: unknown): number | null {
@@ -259,7 +302,10 @@ interface RoleView {
   kind: string | null;
   ownerId: string | null;
   questionCount: number;
+  /** sha256 of the question list as stored (S8 review S5: a changed list supersedes a go-live card). */
+  questionsHash: string;
   hasScorecard: boolean;
+  scorecardVersionId: string | null;
 }
 
 export function roleFrom(raw: unknown, wanted: string): RoleView | null {
@@ -274,7 +320,9 @@ export function roleFrom(raw: unknown, wanted: string): RoleView | null {
     kind: typeof r.interview_kind === 'string' && r.interview_kind.trim() !== '' ? r.interview_kind.slice(0, 64) : null,
     ownerId: uuidOrNull(r.owner_id),
     questionCount: arr(r.screening_template).length,
+    questionsHash: hashOf(r.screening_template ?? null),
     hasScorecard: uuidOrNull(r.active_scorecard_version_id) !== null,
+    scorecardVersionId: uuidOrNull(r.active_scorecard_version_id),
   };
 }
 
@@ -461,7 +509,6 @@ export const pauseMappingInput = z
   .object({
     mapping_id: uuid,
     reason: z.enum(Object.keys(HIKU_PAUSE_REASONS) as [HikuPauseReason, ...HikuPauseReason[]]),
-    note: z.string().trim().min(1).max(200).optional(),
   })
   .strict();
 export const mapAiInterviewInput = z.object({ external_job_id: externalJobId }).strict();
@@ -547,7 +594,13 @@ export function readinessStep(role: RoleView, mappings: readonly MappingView[]):
   return own.some((m) => m.status === 'enabled') ? 'live' : 'go_live';
 }
 
+/** One backlog count per job per user in this window (S8 review S11). */
+export const BACKLOG_PREVIEW_COOLDOWN_MS = 10 * 60 * 1000;
+
 export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[] {
+  const clock = deps.clock ?? Date.now;
+  /** `user:mapping` -> when its backlog was last counted (bounded at 1,000 entries). */
+  const backlogSeen = new Map<string, number>();
   // ── read-backs (design 2.8) ──
   const unavailable = (name: string): HikuVerifyCheckResult[] => [{ name, outcome: 'unavailable' }];
 
@@ -587,14 +640,28 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       const checks: HikuVerifyCheckResult[] = [fieldCheck('status', 'the mapping status', 'enabled', m.status)];
       // Reconcile asks one thing only: is the mapping live (applied) or not.
       if (mode === 'reconcile') return checks;
-      const health = await readAshbyStatus(deps, ctx);
-      checks.push(health === 'unavailable'
-        ? { name: 'Ashby health', outcome: 'unavailable' }
-        : health === 'ok' ? { name: 'Ashby health', outcome: 'ok' } : { name: 'Ashby health', outcome: 'different', field: 'Ashby Live Jobs health', detail: health });
-      const halt = await get(deps, R.phoneHaltState, {}, ctx);
-      const halted = halt.status === 'ok' ? phoneFrom(halt.raw).halted : null;
-      // The halt was on the card; the read-back records it and only fails when it does not answer.
-      checks.push(halted === null ? { name: "Christy's halt state", outcome: 'unavailable' } : { name: "Christy's halt state", outcome: 'ok', detail: halted ? 'halted' : 'running' });
+      // S8 review S3 (R59): the calling halt and Ashby health are CONTEXT, not part of "did it apply".
+      // Recorded ok with their reading; when calls may not start, a fixed sentence closes the turn and
+      // the model gets the facts (so it never says calls are starting).
+      const haltRead = await get(deps, R.phoneHaltState, {}, ctx).catch(() => null);
+      const phone = haltRead && haltRead.status === 'ok' ? phoneFrom(haltRead.raw) : null;
+      const health = await readAshbyStatus(deps, ctx).catch(() => 'unavailable' as const);
+      const phoneOff = phone?.enabled === false;
+      const halted = phone?.halted ?? null;
+      checks.push({
+        name: "Christy's calling state",
+        outcome: 'ok',
+        detail: phone === null ? 'unreadable' : phoneOff ? 'phone_screening_off' : halted ? 'halted' : 'running',
+        facts: { halted, phone_enabled: phone?.enabled ?? null },
+        ...(phoneOff ? { notice: HIKU_GO_LIVE_CONTEXT.phoneOff } : halted === true ? { notice: HIKU_GO_LIVE_CONTEXT.halted } : {}),
+      });
+      checks.push({
+        name: 'Ashby health',
+        outcome: 'ok',
+        detail: health,
+        facts: { ashby_healthy: health === 'unavailable' ? null : health === 'ok' },
+        ...(health !== 'ok' && health !== 'unavailable' ? { notice: HIKU_GO_LIVE_CONTEXT.ashbyNotOk } : {}),
+      });
       return checks;
     },
   };
@@ -671,36 +738,63 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
     };
   }
 
+  /** A mapping the list does not hold: deleted (archived) or, when the list was cut, beyond it (S8 review S8). */
+  function missingMapping(ctx: HikuToolContext, maps: MappingsRead, pause = false): Promise<Failed> {
+    if (maps.truncated) return refuse(ctx, 'mapping_beyond_list', pause ? T.mappingBeyondListPause : T.mappingBeyondList);
+    return refuse(ctx, 'mapping_not_found', T.mappingNotFound);
+  }
+
   async function previewEnable(args: MappingIdArgs, ctx: HikuToolContext): Promise<HikuLivePreview | Failed> {
     const maps = await readMappings(deps, ctx);
     if (maps === 'unavailable') return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     const m = maps.mappings.find((x) => x.id === args.mapping_id.toLowerCase());
     // Only mappings Live Jobs lists can be proposed: an id the list does not hold (never shown,
     // invented, or archived, which the list leaves out) gets no card.
-    if (!m) return refuse(ctx, 'mapping_not_found', T.mappingNotFound);
+    if (!m) return missingMapping(ctx, maps);
     if (m.kind === 'r1_interview') return refuse(ctx, 'not_a_christy_mapping', T.notChristyMapping);
-    if (m.status === 'enabled') return refuse(ctx, 'already_live', T.alreadyLive);
+    if (m.status === 'enabled') return refuse(ctx, 'already_live', T.alreadyLive, true);
     if (m.status === 'drift') return refuse(ctx, 'mapping_drift', T.mappingDrift);
     if (m.status !== 'paused' || !m.hasAiStage || !m.hasTaStage || !m.roleId || !m.externalJobId) {
       return refuse(ctx, 'mapping_incomplete', T.mappingIncomplete);
     }
-    const role = await readRole(deps, m.roleId, ctx);
+    const roleId = m.roleId;
+    const jobId = m.externalJobId;
+    // S8 review S7: the independent reads run together (the same count against the turn's cap). The
+    // job title is display only and read with a short budget: GET /jobs walks Ashby's directory (the
+    // route caches it for 60 s), so a cold walk never holds the card back.
+    const jobRead = readJob(deps, jobId, ctx).catch((): Unread => 'unavailable');
+    const [role, health, stages, phone] = await Promise.all([
+      readRole(deps, roleId, ctx),
+      readAshbyStatus(deps, ctx),
+      readStages(deps, jobId, ctx),
+      readPhone(deps, ctx),
+    ]);
     if (role === 'not_found') return refuse(ctx, 'agent_not_found', T.agentNotFound);
     if (role === 'unavailable') return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     if (role.kind !== null) return refuse(ctx, 'r1_agent', T.r1Agent);
     if (role.questionCount === 0) return refuse(ctx, 'agent_has_no_questions', T.noQuestions);
     if (!role.hasScorecard) return refuse(ctx, 'agent_has_no_scorecard', T.noScorecard);
-    const health = await readAshbyStatus(deps, ctx);
     if (health === 'unavailable') return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     if (health !== 'ok') return refuse(ctx, 'ashby_not_healthy', T.ashbyNotOk);
-    const stages = await readStages(deps, m.externalJobId, ctx);
     if (stages === 'unavailable') return refuse(ctx, 'check_unavailable', T.checkUnavailable);
-    const stage = christyStage(stages);
-    if (!stage) return refuse(ctx, 'trigger_stage_missing', T.stageMissing);
-    // Display only: a job the directory withholds (confidential) or an unreadable directory is shown as such.
-    const job = await readJob(deps, m.externalJobId, ctx);
-    const phone = await readPhone(deps, ctx);
-    const material = { mapping_status: m.status, role_id: m.roleId, external_job_id: m.externalJobId, halted: phone.halted };
+    // The list route gives no mapping's stage id, only whether one is set (S8 review S12): the guard asks
+    // for the Hello Christy stage, the stage every mapping since 2026-09-29 is created with (fail
+    // closed for an older mapping set to another stage), and the card never names a stage it did not read.
+    if (!christyStage(stages)) return refuse(ctx, 'trigger_stage_missing', T.stageMissing);
+    const job = await withBudget(jobRead, JOB_TITLE_BUDGET_MS, 'unavailable' as const);
+    // S8 review S5: every fact a click relies on is material (a change supersedes the card); the job
+    // title is display only.
+    const material = {
+      mapping_status: m.status,
+      role_id: roleId,
+      external_job_id: jobId,
+      halted: phone.halted,
+      phone_enabled: phone.enabled,
+      bot_type: role.botType,
+      question_count: role.questionCount,
+      questions_hash: role.questionsHash,
+      scorecard_version_id: role.scorecardVersionId,
+    };
     return {
       preview: {
         title: HIKU_GO_LIVE_CARD.enableTitle,
@@ -708,8 +802,9 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
           ...agentFacts(role, ctx.userId),
           { label: F.questions, value: String(role.questionCount) },
           { label: F.scorecard, value: V.set },
-          ...jobFacts(job, m.externalJobId),
-          { label: F.stage, value: stage.title ?? V.christyStage },
+          ...jobFacts(job, jobId),
+          { label: F.stage, value: V.mappingStage },
+          { label: F.christyInPlan, value: V.yes },
           { label: F.mappingNow, value: statusLabel(m.status) },
           { label: F.mappingAfter, value: V.liveAfter },
           ...phoneFacts(phone),
@@ -726,11 +821,13 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
     const maps = await readMappings(deps, ctx);
     if (maps === 'unavailable') return refuse(ctx, 'check_unavailable', T.checkUnavailable);
     const m = maps.mappings.find((x) => x.id === args.mapping_id.toLowerCase());
-    if (!m) return refuse(ctx, 'mapping_not_found', T.mappingNotFound);
-    if (m.status === 'paused') return refuse(ctx, 'already_paused', T.alreadyPaused);
+    if (!m) return missingMapping(ctx, maps, true);
+    if (m.status === 'paused') return refuse(ctx, 'already_paused', T.alreadyPaused, true);
     // Display only (the pause is the safe direction): an unreadable agent or job is shown as unknown.
-    const role = m.roleId ? await readRole(deps, m.roleId, ctx) : null;
-    const job = m.externalJobId ? await readJob(deps, m.externalJobId, ctx) : 'unavailable';
+    const [role, job] = await Promise.all([
+      m.roleId ? readRole(deps, m.roleId, ctx) : Promise.resolve(null),
+      m.externalJobId ? withBudget(readJob(deps, m.externalJobId, ctx).catch((): Unread => 'unavailable'), JOB_TITLE_BUDGET_MS, 'unavailable' as const) : Promise.resolve('unavailable' as const),
+    ]);
     const material = { mapping_status: m.status, role_id: m.roleId, external_job_id: m.externalJobId };
     const facts: Fact[] = [
       ...jobFacts(job, m.externalJobId ?? V.unknown),
@@ -740,7 +837,6 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       { label: F.mappingAfter, value: V.paused },
       { label: F.reason, value: HIKU_PAUSE_REASONS[args.reason] },
     ];
-    if (args.note !== undefined) facts.push({ label: F.note, value: V.noteKept });
     return {
       preview: {
         title: HIKU_GO_LIVE_CARD.pauseTitle,
@@ -812,17 +908,34 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       roles: ADMIN,
       capability: 'reads',
       description:
-        "Counts the applications already sitting in a LIVE Christy mapping's stage (waiting_in_stage): going live does not call them; an admin imports them on Live Jobs. Refused with mapping_not_enabled for a paused mapping. Changes nothing. Admins only.",
+        "Counts the applications sitting in a LIVE Christy mapping's stage in Ashby (waiting_in_stage); those Christy has not started on are only called if an admin imports them on Live Jobs. Refused with mapping_not_enabled for a paused mapping. It walks Ashby's application list and records a short-lived count on Live Jobs, so at most one per reply and one per job every 10 minutes (backlog_preview_limited: the user has been told). Admins only.",
       input: mappingIdInput,
       label: 'Counting who is waiting',
       handler: handlerLimits(async (args: MappingIdArgs, ctx: HikuToolContext): Promise<HikuHandlerResult> => {
         // The route answers a paused mapping with a bare 409; this read says which case it is first.
+        // S8 review S11: the route walks Ashby (up to 50 pages) and inserts a snapshot row, with no card:
+        // at most one per reply (the turn's memo) and one per job per user every 10 minutes (this
+        // process's memory: another machine, or a restart, allows one more).
+        const memo = deps.turnMemo?.(ctx) ?? null;
+        const key = `${ctx.userId}:${args.mapping_id.toLowerCase()}`;
+        const now = clock();
+        const last = backlogSeen.get(key);
+        if (memo?.has('backlog_preview') || (last !== undefined && now - last < BACKLOG_PREVIEW_COOLDOWN_MS)) {
+          await tell(ctx, T.backlogLimited);
+          return failed('backlog_preview_limited');
+        }
         const maps = await readMappings(deps, ctx);
         if (maps === 'unavailable') return failed('mappings_unavailable');
         const m = maps.mappings.find((x) => x.id === args.mapping_id.toLowerCase());
-        if (!m) return failed('mapping_not_found');
+        if (!m) {
+          if (maps.truncated) await tell(ctx, T.mappingBeyondList);
+          return failed(maps.truncated ? 'mapping_beyond_list' : 'mapping_not_found');
+        }
         if (m.kind === 'r1_interview') return failed('not_a_christy_mapping');
         if (m.status !== 'enabled') return failed('mapping_not_enabled');
+        memo?.set('backlog_preview', true);
+        if (backlogSeen.size >= 1_000 && !backlogSeen.has(key)) backlogSeen.delete(backlogSeen.keys().next().value as string);
+        backlogSeen.set(key, now);
         return postChecked(deps, G.backlogPreview, { id: m.id }, {}, ctx);
       }),
       shaper: (raw, args) => shapeBacklog(raw, args as MappingIdArgs),
@@ -876,8 +989,10 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       label: 'Mapping the agent to the job',
       materialFields: ['role_id', 'external_job_id', 'job_title', 'current_mapping', 'stage_in_plan'],
       confirmLabel: HIKU_GO_LIVE_LABELS.create,
-      claimKinds: ['live'],
+      // S8 review S1 (R59): the mapping is created PAUSED, so a verified create unlocks only "mapped".
+      claimKinds: ['map'],
       checkWhere: 'Live Jobs',
+      previewFailedNotice: T.checkUnavailable,
       preview: previewLimits(previewCreate),
       handler: (args: CreateArgs, ctx) => postChecked(deps, G.mappingCreate, {}, { external_job_id: args.external_job_id, role_id: args.role_id }, ctx),
       shaper: (raw) => shapeWritten(raw, null, 'paused'),
@@ -889,13 +1004,14 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       roles: ADMIN,
       capability: 'ashby_go_live',
       description:
-        "Puts a paused Christy mapping live, so Christy calls candidates who reach the Hello Christy stage from then on. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused (the user has been told) when the agent has no questions or no scorecard, the mapping is live, drifted, incomplete, a Lexy mapping or not on Live Jobs, Ashby health is not ok, or the job plan lacks the Hello Christy stage. Admins only.",
+        `Puts a paused Christy mapping live. ${L.enableWho} Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Refused (the user has been told) when the agent has no questions or no scorecard, the mapping is live, drifted, incomplete, a Lexy mapping or not on Live Jobs, Ashby health is not ok, or the job plan lacks the Hello Christy stage. Admins only.`,
       input: enableMappingInput,
       label: 'Putting the job live',
-      materialFields: ['mapping_status', 'role_id', 'external_job_id', 'halted'],
+      materialFields: ['mapping_status', 'role_id', 'external_job_id', 'halted', 'phone_enabled', 'bot_type', 'question_count', 'questions_hash', 'scorecard_version_id'],
       confirmLabel: HIKU_GO_LIVE_LABELS.enable,
-      claimKinds: ['live'],
+      claimKinds: ['live', 'christy'],
       checkWhere: 'Live Jobs',
+      previewFailedNotice: T.checkUnavailable,
       preview: previewLimits(previewEnable),
       handler: (args: MappingIdArgs, ctx) => postChecked(deps, G.mappingResume, { id: args.mapping_id.toLowerCase() }, {}, ctx),
       shaper: (raw, args) => shapeWritten(raw, (args as MappingIdArgs).mapping_id.toLowerCase(), 'enabled'),
@@ -907,13 +1023,16 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       roles: ADMIN,
       capability: 'ashby_go_live',
       description:
-        "Pauses a live Ashby mapping so Christy starts no new calls for that job (for a Lexy mapping: no new bookings). reason is one of job_on_hold, hiring_paused, agent_needs_changes, too_many_calls, testing, other; note is optional, at most 200 characters, kept in the chat record only. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Admins only.",
+        "Pauses a live Ashby mapping so Christy starts no new calls for that job (for a Lexy mapping: no new bookings). reason is one of job_on_hold, hiring_paused, agent_needs_changes, too_many_calls, testing, other. A call in progress carries on; retries and booked callbacks are held, not cancelled, and are dialled when the job goes live again. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Admins only.",
       input: pauseMappingInput,
       label: 'Pausing calls for the job',
       materialFields: ['mapping_status', 'role_id', 'external_job_id'],
       confirmLabel: HIKU_GO_LIVE_LABELS.pause,
       claimKinds: ['pause'],
       checkWhere: 'Live Jobs',
+      previewFailedNotice: T.checkUnavailable,
+      // S8 review S9 (R59): an unresolved pause blocks another pause of the SAME mapping only.
+      unresolvedScope: (args: PauseArgs) => (typeof args?.mapping_id === 'string' ? args.mapping_id.toLowerCase() : null),
       preview: previewLimits(previewPause),
       handler: (args: PauseArgs, ctx) => postChecked(deps, G.mappingPause, { id: args.mapping_id.toLowerCase() }, { reason: pauseReasonForRoute(args.reason) }, ctx),
       shaper: (raw, args) => shapeWritten(raw, (args as PauseArgs).mapping_id.toLowerCase(), 'paused'),
@@ -930,8 +1049,10 @@ export function createGoLiveTools(deps: HikuGoLiveToolDeps): HikuToolDefinition[
       label: 'Putting Lexy on the job',
       materialFields: ['external_job_id', 'job_title', 'job_status', 'current_mapping'],
       confirmLabel: HIKU_GO_LIVE_LABELS.lexy,
-      claimKinds: ['live'],
+      // S8 review S1 (R59): never unlocks Christy or calling claims.
+      claimKinds: ['lexy', 'live'],
       checkWhere: 'Live Jobs',
+      previewFailedNotice: T.checkUnavailable,
       preview: previewLimits(previewLexy),
       handler: (args: LexyArgs, ctx) => postChecked(deps, G.mappingInterview, {}, { external_job_id: args.external_job_id }, ctx),
       shaper: (raw) => shapeWritten(raw, null, 'enabled', 'r1_interview'),

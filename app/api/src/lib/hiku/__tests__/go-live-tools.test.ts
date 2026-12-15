@@ -8,6 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { HIKU_PAUSE_REASONS, pauseReasonForRoute, type HikuPauseReason } from '../go-live-messages.js';
+import { claimKindOf, claimKindsForTargets, findLiveClaims } from '../guards/claims.js';
 import { HikuRouteClient } from '../route-client.js';
 import { HikuToolRegistry, type HikuLiveTool, type HikuToolContext } from '../tools/registry.js';
 import {
@@ -61,10 +62,10 @@ describe('declarations', () => {
   });
 
   it.each([
-    ['ashby.create_mapping', 'ashby_go_live', ['live'], ['role_id', 'external_job_id', 'job_title', 'current_mapping', 'stage_in_plan'], 1, 'Map it, paused'],
-    ['ashby.enable_mapping', 'ashby_go_live', ['live'], ['mapping_status', 'role_id', 'external_job_id', 'halted'], 3, 'Go live'],
+    ['ashby.create_mapping', 'ashby_go_live', ['map'], ['role_id', 'external_job_id', 'job_title', 'current_mapping', 'stage_in_plan'], 1, 'Map it, paused'],
+    ['ashby.enable_mapping', 'ashby_go_live', ['live', 'christy'], ['mapping_status', 'role_id', 'external_job_id', 'halted', 'phone_enabled', 'bot_type', 'question_count', 'questions_hash', 'scorecard_version_id'], 3, 'Go live'],
     ['ashby.pause_mapping', 'ashby_go_live', ['pause'], ['mapping_status', 'role_id', 'external_job_id'], 1, 'Pause calls'],
-    ['ashby.map_ai_interview', 'lexy_go_live', ['live'], ['external_job_id', 'job_title', 'job_status', 'current_mapping'], 1, 'Put Lexy on'],
+    ['ashby.map_ai_interview', 'lexy_go_live', ['lexy', 'live'], ['external_job_id', 'job_title', 'job_status', 'current_mapping'], 1, 'Put Lexy on'],
   ] as const)('%s: live, admin only, %s, claims %j, material %j, %i read-back(s), button "%s", checked on Live Jobs', (name, capability, kinds, material, reads, label) => {
     const t = byName.get(name) as HikuLiveTool;
     expect(t.class).toBe('live');
@@ -75,6 +76,10 @@ describe('declarations', () => {
     expect(t.verify?.reads).toBe(reads);
     expect(t.confirmLabel).toBe(label);
     expect(t.checkWhere).toBe('Live Jobs');
+    // S8 review S7: a preview that times out or throws is a definite refusal with this sentence.
+    expect(t.previewFailedNotice).toBe("I couldn't check everything a go-live needs (a read didn't answer), so I didn't make a card. Try again in a minute.");
+    // S8 review S9: only the pause narrows the unresolved-attempt block to its own mapping.
+    expect(typeof t.unresolvedScope === 'function').toBe(name === 'ashby.pause_mapping');
   });
 
   it('the reads: three admin-only, readiness for interviewers too, all on the reads switch', () => {
@@ -84,7 +89,7 @@ describe('declarations', () => {
     expect(byName.get('ashby.readiness')).toMatchObject({ class: 'read', roles: ['admin', 'interviewer'], capability: 'reads' });
   });
 
-  it('strict inputs: unknown keys, a dot-segment job id (R42), a mapping id that is not a UUID, a long note, a reason off the list are refused', () => {
+  it('strict inputs: unknown keys, a dot-segment job id (R42), a mapping id that is not a UUID, a note (no free text any more), a reason off the list are refused', () => {
     const registry = new HikuToolRegistry(tools);
     const access = { role: 'admin' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: true, lexy_go_live: true, test_calls: false, dialler_control: false, dialler_resume: false } };
     const bad = [
@@ -95,12 +100,12 @@ describe('declarations', () => {
       { tool: 'ashby.job_stages', args: { external_job_id: 'a/b' } },
       { tool: 'ashby.create_mapping', args: { external_job_id: 'job-1', role_id: ROLE, label: 'set by the model' } },
       { tool: 'ashby.map_ai_interview', args: { external_job_id: 'job-1', label: 'x' } },
-      { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'other', note: 'x'.repeat(201) } },
+      { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'other', note: 'x' } },
       { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'whatever' } },
       { tool: 'ashby.pause_mapping', args: { mapping_id: ROLE } },
     ];
     for (const call of bad) expect(registry.check(call, access), JSON.stringify(call)).toMatchObject({ ok: false, code: 'invalid_args' });
-    expect(registry.check({ tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'testing', note: 'x'.repeat(200) } }, access).ok).toBe(true);
+    expect(registry.check({ tool: 'ashby.pause_mapping', args: { mapping_id: ROLE, reason: 'testing' } }, access).ok).toBe(true);
     expect(registry.check({ tool: 'ashby.job_stages', args: { external_job_id: 'abc:123_x.y-z' } }, access).ok).toBe(true);
   });
 
@@ -208,7 +213,7 @@ describe('shapers', () => {
   });
 
   it('readinessStep: questions, scorecard, map, go live, live; an R1 agent is not a Christy agent', () => {
-    const base = { id: ROLE, title: 't', botType: 'cold' as const, kind: null, ownerId: ROLE, questionCount: 3, hasScorecard: true };
+    const base = { id: ROLE, title: 't', botType: 'cold' as const, kind: null, ownerId: ROLE, questionCount: 3, questionsHash: 'h', hasScorecard: true, scorecardVersionId: ROLE };
     const m = (status: 'enabled' | 'paused') => ({ id: 'm', externalJobId: 'j', roleId: ROLE, status, kind: 'screening' as const, hasAiStage: true, hasTaStage: true });
     expect(readinessStep({ ...base, kind: 'r1' }, [])).toBe('not_a_christy_agent');
     expect(readinessStep({ ...base, questionCount: 0 }, [])).toBe('add_questions');
@@ -233,5 +238,40 @@ describe('shapers', () => {
     expect(shaped.data.total).toBe(0);
     expect(jobsMs).toBeLessThan(50);
     expect(mappingsMs).toBeLessThan(50);
+  });
+});
+
+describe('the claims guard for the go-live kinds (S8 review S1, S2)', () => {
+  it('claim kinds: "mapped" is map, Lexy is lexy, Christy put on a job is christy, a plain go-live is live', () => {
+    expect(claimKindOf("I've mapped the job")).toBe('map');
+    expect(claimKindOf("I've put Lexy on")).toBe('lexy');
+    expect(claimKindOf("I've put Christy on")).toBe('christy');
+    expect(claimKindOf("I've enabled the mapping")).toBe('live');
+    expect(claimKindOf("I've put the job live")).toBe('live');
+    expect(claimKindOf('Christy has stopped')).toBe('pause');
+  });
+
+  it('(a) a first-person claim stands as a claim even when a hedge word follows it in the clause', () => {
+    const claims = findLiveClaims("I've put the job live and Christy will start calling.");
+    expect(claims.map((c) => [c.pattern, c.kind, c.level])).toEqual([['first_person_live', 'live', 'always']]);
+    // A hedge BEFORE the first-person phrase still makes it no claim.
+    expect(findLiveClaims("If you confirm I've put the job live, that is all.")).toEqual([]);
+  });
+
+  it('(b) with a pause card unresolved, the pause forms are claims; without one they are not', () => {
+    const pause = new Set(['pause'] as const);
+    for (const s of ['Christy has stopped calling for that job.', 'Paused.', 'That job is paused now.', 'The job is paused.', "Done, Christy won't call anyone else on it."]) {
+      expect(findLiveClaims(s, { stateful: pause }).map((c) => c.kind), s).toEqual(['pause']);
+      expect(findLiveClaims(s), s).toEqual([]);
+    }
+    // A live card only: "Christy won't call anyone until you confirm" is no claim.
+    expect(findLiveClaims("Christy won't call anyone until you confirm.", { stateful: new Set(['live'] as const) })).toEqual([]);
+  });
+
+  it('(c) claimKindsForTargets reads only the objects that name the target', () => {
+    const data = { mappings: [{ id: 'aaa-1', status: 'enabled', live: true }, { id: 'bbb-2', status: 'paused', live: false }] };
+    expect([...claimKindsForTargets(data, ['bbb-2'])]).toEqual(['pause']);
+    expect([...claimKindsForTargets(data, ['aaa-1'])].sort()).toEqual(['live']);
+    expect([...claimKindsForTargets(data, ['ccc-3'])]).toEqual([]);
   });
 });
