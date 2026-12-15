@@ -170,7 +170,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'application_id', 'operation_type', 'state', 'attempts', 'max_attempts', 'scheduled_at',
       'error_code', 'last_error_at', 'source_session_id', 'created_at', 'updated_at'],
     freeText: [],
-    comment: 'Work HIKU does towards Ashby per application (stage moves, feedback, tags) and its state.',
+    comment: 'Work HIKU does towards Ashby per application (stage moves, feedback, tags) and its state. Under a decision-use block the verdict tag and stage move rows are left out.',
   },
   {
     name: 'funnel_daily_by_agent',

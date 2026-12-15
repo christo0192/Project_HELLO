@@ -174,6 +174,16 @@ const contactValues = (list: unknown, primary: unknown): string[] => {
   return out.slice(0, 5);
 };
 
+/** A tag HIKU writes with its verdict (recommendation-tags.ts): "Christy: Select" and the like. */
+export function isHikuVerdictTag(tag: string): boolean {
+  return /^\s*christy\s*:/i.test(tag);
+}
+
+/** The application ids of a raw candidate (never shown: the visibility check reads them). */
+function applicationIdsOf(raw: unknown): string[] {
+  return arr(rec(raw)?.applicationIds).map(idOf).filter((x): x is string => x !== null);
+}
+
 function shapeCandidate(raw: unknown): Rec | null {
   const c = rec(raw);
   const id = idOf(c?.id);
@@ -189,9 +199,8 @@ function shapeCandidate(raw: unknown): Rec | null {
     location: title(rec(c.location)?.locationSummary),
     timezone: title(c.timezone),
     source: title(rec(c.source)?.title),
-    tags: arr(c.tags).map((t) => title(rec(t)?.title)).filter((t): t is string => t !== null).slice(0, 30),
-    social_links: arr(c.socialLinks).map((s) => ({ type: title(rec(s)?.type), url: title(rec(s)?.url) })).filter((s) => s.url !== null).slice(0, 5),
-    application_count: arr(c.applicationIds).filter((x) => idOf(x)).length,
+    // HIKU's own verdict tags ("Christy: ...") never: Hiku has the verdict from HIKU, with the block applied.
+    tags: arr(c.tags).map((t) => title(rec(t)?.title)).filter((t): t is string => t !== null && !isHikuVerdictTag(t)).slice(0, 30),
     created_at: when(c.createdAt),
     updated_at: when(c.updatedAt),
   };
@@ -234,7 +243,9 @@ function shapeHistory(raw: unknown): Rec | null {
 function shapeNote(raw: unknown): Rec | null {
   const n = rec(raw);
   if (!n) return null;
-  return { id: idOf(n.id), created_at: when(n.createdAt), private: bool(n.isPrivate), author: personName(n.author), content: text(n.content) };
+  // A private note's text is never read out (review S2): only that it exists.
+  const isPrivate = n.isPrivate === true;
+  return { id: idOf(n.id), created_at: when(n.createdAt), private: isPrivate, author: personName(n.author), content: isPrivate ? null : text(n.content) };
 }
 
 function feedbackValues(raw: unknown): Rec | null {
@@ -266,6 +277,8 @@ function shapeFeedback(raw: unknown): Rec | null {
     interview_id: idOf(f.interviewId),
     form: title(rec(f.formDefinition)?.title),
     answers: feedbackValues(f.submittedValues),
+    // Internal (the block check drops HIKU's own scorecard form under a block); removed before answering.
+    _form_id: idOf(rec(f.formDefinition)?.id) ?? idOf(f.formDefinitionId),
   };
 }
 
@@ -314,9 +327,31 @@ class StopRead extends Error {
   }
 }
 
+/** Decision-use blocks (open appeals) by Ashby candidate id and Ashby application id. */
+export interface HikuAshbyBlocks {
+  candidates: ReadonlySet<string>;
+  applications: ReadonlySet<string>;
+}
+
 export interface HikuAshbyReaderOptions {
   client: HikuAshbyReadClient;
   now?: () => number;
+  /**
+   * Security review M2: which of these Ashby candidates / applications are under a decision-use block, from
+   * HIKU's own records (one service-role read). Null, a throw or no function = unknown = every one blocked.
+   */
+  blocks?: (q: { candidateIds: string[]; applicationIds: string[] }) => Promise<HikuAshbyBlocks | null>;
+  /** The Ashby job of applications HIKU imported (saves Ashby calls in the visibility check). */
+  localApplicationJobs?: (applicationIds: string[]) => Promise<Map<string, string>>;
+  /** The feedback forms HIKU writes its scorecard to (mapping feedback_form_id); null = unknown. */
+  hikuFeedbackFormIds?: () => Promise<ReadonlySet<string> | null>;
+}
+
+type Ctx = { deadlineAt: number; budget: { left: number } };
+
+/** Under a block: the stage, status and archive fields of an application are withheld (review M2). */
+function withheld(app: Rec): Rec {
+  return { ...app, status: null, current_stage: null, archive_reason: null, archived_at: null, withheld_for_appeal: true };
 }
 
 function istDay(ms: number): string {
@@ -326,6 +361,7 @@ function istDay(ms: number): string {
 export class HikuAshbyReader {
   readonly #client: HikuAshbyReadClient;
   readonly #now: () => number;
+  readonly #options: HikuAshbyReaderOptions;
   #day = '';
   #callsToday = 0;
   #directory: { at: number; visible: Set<string>; jobs: Rec[] } | null = null;
@@ -333,6 +369,52 @@ export class HikuAshbyReader {
   constructor(options: HikuAshbyReaderOptions) {
     this.#client = options.client;
     this.#now = options.now ?? Date.now;
+    this.#options = options;
+  }
+
+  /** The blocks for these ids; unknown (no lookup, a failure) is fail closed: every id blocked. */
+  async #blocks(candidateIds: string[], applicationIds: string[]): Promise<HikuAshbyBlocks> {
+    const all = { candidates: new Set(candidateIds), applications: new Set(applicationIds) };
+    if (!this.#options.blocks) return all;
+    try {
+      const found = await this.#options.blocks({ candidateIds, applicationIds });
+      return found ?? all;
+    } catch {
+      return all;
+    }
+  }
+
+  /** Whether a candidate has at least one application on a visible job (review S1). */
+  async #candidateVisible(applicationIds: string[], ctx: Ctx): Promise<boolean> {
+    if (applicationIds.length === 0) return false;
+    const { visible } = await this.#visibleJobs(ctx);
+    let local = new Map<string, string>();
+    try {
+      local = (await this.#options.localApplicationJobs?.(applicationIds)) ?? new Map();
+    } catch {
+      local = new Map();
+    }
+    for (const id of applicationIds) if (visible.has((local.get(id) ?? '').toLowerCase())) return true;
+    for (const id of applicationIds.filter((a) => !local.has(a))) {
+      if (ctx.budget.left <= 1) return false;
+      const res = await this.#call(() => this.#client.applicationInfo(id, undefined, { deadlineAt: ctx.deadlineAt }), ctx.budget);
+      const job = (shapeApplication(res.results)?.job as Rec | null)?.id;
+      if (typeof job === 'string' && visible.has(job)) return true;
+    }
+    return false;
+  }
+
+  /** Candidates (raw) shown only when they have a visible application; whether any was hidden. */
+  async #visibleCandidates(raws: unknown[], ctx: Ctx): Promise<{ items: Rec[]; hidden: boolean }> {
+    const items: Rec[] = [];
+    let hidden = false;
+    for (const raw of raws) {
+      const item = shapeCandidate(raw);
+      if (!item) continue;
+      if (await this.#candidateVisible(applicationIdsOf(raw), ctx)) items.push(item);
+      else hidden = true;
+    }
+    return { items, hidden };
   }
 
   /** Ashby calls this process made for Hiku today (IST). */
@@ -393,6 +475,13 @@ export class HikuAshbyReader {
     if (!visible.has(jobId.toLowerCase())) throw new StopRead('not_available');
   }
 
+  /** Whether an application (or its candidate) is under a decision-use block; unknown = blocked. */
+  async #appBlocked(app: Rec): Promise<boolean> {
+    const candidateId = String((app.candidate as Rec | null)?.id ?? '');
+    const blocks = await this.#blocks(candidateId ? [candidateId] : [], [String(app.id)]);
+    return blocks.applications.has(String(app.id)) || (candidateId !== '' && blocks.candidates.has(candidateId));
+  }
+
   /** application.info, shown only when its job is a visible one. */
   async #visibleApplication(applicationId: string, ctx: { deadlineAt: number; budget: { left: number } }): Promise<Rec> {
     const res = await this.#call(() => this.#client.applicationInfo(applicationId, undefined, { deadlineAt: ctx.deadlineAt }), ctx.budget);
@@ -409,63 +498,98 @@ export class HikuAshbyReader {
     switch (args.op) {
       case 'find_candidates': {
         const res = await this.#call(() => c.candidateSearchByNameOrEmail({ name: args.name, email: args.email, limit: HIKU_ASHBY_LIMITS.searchLimit }, timing), ctx.budget);
-        const items = arr(res.results).map(shapeCandidate).filter((x): x is Rec => x !== null);
-        return { op: args.op, items, more: res.moreDataAvailable === true || items.length >= HIKU_ASHBY_LIMITS.searchLimit };
+        const raws = arr(res.results);
+        const { items, hidden } = await this.#visibleCandidates(raws, ctx);
+        return { op: args.op, items, more: res.moreDataAvailable === true || raws.length >= HIKU_ASHBY_LIMITS.searchLimit, ...(hidden ? { some_records_hidden: true } : {}) };
       }
       case 'candidate': {
         const res = await this.#call(() => c.candidateInfo(args.candidate_id as string, undefined, timing), ctx.budget);
         const item = shapeCandidate(res.results);
         if (!item) throw new StopRead('not_found');
+        // Review S1: a candidate with no visible application is not shown at all.
+        if (!(await this.#candidateVisible(applicationIdsOf(res.results), ctx))) throw new StopRead('not_available');
         return { op: args.op, item };
       }
       case 'candidate_notes': {
+        const cand = await this.#call(() => c.candidateInfo(args.candidate_id as string, undefined, timing), ctx.budget);
+        if (!(await this.#candidateVisible(applicationIdsOf(cand.results), ctx))) throw new StopRead('not_available');
         const res = await this.#call(() => c.candidateListNotes({ candidateId: args.candidate_id as string, limit: HIKU_ASHBY_LIMITS.notesLimit }, timing), ctx.budget);
-        const items = arr(res.results).map(shapeNote).filter((x): x is Rec => x !== null);
-        return { op: args.op, items, more: res.moreDataAvailable === true };
+        const all = arr(res.results).map(shapeNote).filter((x): x is Rec => x !== null);
+        const privateCount = all.filter((n) => n.private === true).length;
+        // Review S2: a private note's text never; only that private notes exist (open Ashby to read them).
+        const items = all.filter((n) => n.private !== true);
+        return { op: args.op, items, more: res.moreDataAvailable === true, ...(privateCount > 0 ? { private_notes: true } : {}) };
       }
       case 'candidate_applications': {
         const res = await this.#call(() => c.candidateInfo(args.candidate_id as string, undefined, timing), ctx.budget);
         const ids = arr(rec(res.results)?.applicationIds).map(idOf).filter((x): x is string => x !== null);
         const items: Rec[] = [];
+        let hidden = false;
         for (const id of ids.slice(0, HIKU_ASHBY_LIMITS.candidateApplications)) {
           try {
             items.push(await this.#visibleApplication(id, ctx));
           } catch (err) {
-            // An application on a job Hiku may not show is left out, silently (its job stays hidden).
-            if (err instanceof StopRead && err.code === 'not_available') continue;
+            // An application on a job Hiku may not show is left out (its job stays hidden); no count is given.
+            if (err instanceof StopRead && err.code === 'not_available') { hidden = true; continue; }
             throw err;
           }
         }
-        return { op: args.op, items, more: ids.length > HIKU_ASHBY_LIMITS.candidateApplications };
+        if (items.length === 0) throw new StopRead('not_available');
+        const blocks = await this.#blocks([args.candidate_id as string], items.map((a) => String(a.id)));
+        const blockedCandidate = blocks.candidates.has(args.candidate_id as string);
+        const shown = items.map((a) => (blockedCandidate || blocks.applications.has(String(a.id)) ? withheld(a) : a));
+        return { op: args.op, items: shown, more: ids.length > HIKU_ASHBY_LIMITS.candidateApplications, ...(hidden ? { some_records_hidden: true } : {}), ...(shown.some((a) => a.withheld_for_appeal) ? { withheld_for_appeal: true } : {}) };
       }
-      case 'application':
-        return { op: args.op, item: await this.#visibleApplication(args.application_id as string, ctx) };
+      case 'application': {
+        const app = await this.#visibleApplication(args.application_id as string, ctx);
+        return { op: args.op, item: (await this.#appBlocked(app)) ? withheld(app) : app };
+      }
       case 'application_history': {
-        await this.#visibleApplication(args.application_id as string, ctx);
+        const app = await this.#visibleApplication(args.application_id as string, ctx);
+        // Review M2: under a block the stage history is withheld (it shows the TA decision).
+        if (await this.#appBlocked(app)) return { op: args.op, items: [], more: false, withheld_for_appeal: true };
         const res = await this.#call(() => c.applicationListHistory({ applicationId: args.application_id as string, limit: HIKU_ASHBY_LIMITS.historyLimit, deadlineAt: ctx.deadlineAt }), ctx.budget);
         const items = arr(res.results).map(shapeHistory).filter((x): x is Rec => x !== null);
         return { op: args.op, items, more: res.moreDataAvailable === true };
       }
       case 'application_feedback': {
-        await this.#visibleApplication(args.application_id as string, ctx);
-        const res = await this.#call(() => c.applicationFeedbackList(args.application_id as string), ctx.budget);
+        const app = await this.#visibleApplication(args.application_id as string, ctx);
+        const blocked = await this.#appBlocked(app);
+        const res = await this.#call(() => c.applicationFeedbackList(args.application_id as string, undefined, timing), ctx.budget);
         const all = arr(res.results);
-        const items = all.slice(0, HIKU_ASHBY_LIMITS.feedbackItems).map(shapeFeedback).filter((x): x is Rec => x !== null);
-        return { op: args.op, items, more: res.moreDataAvailable === true || all.length > HIKU_ASHBY_LIMITS.feedbackItems };
+        let items = all.slice(0, HIKU_ASHBY_LIMITS.feedbackItems).map(shapeFeedback).filter((x): x is Rec => x !== null);
+        if (blocked) {
+          // Review M2: HIKU's own scorecard feedback is dropped under a block; an unknown form counts as HIKU's.
+          let forms: ReadonlySet<string> | null = null;
+          try {
+            forms = (await this.#options.hikuFeedbackFormIds?.()) ?? null;
+          } catch {
+            forms = null;
+          }
+          const known = forms;
+          items = items.filter((f) => known !== null && typeof f._form_id === 'string' && !known.has(f._form_id));
+        }
+        const shown = items.map(({ _form_id: _f, ...rest }) => rest);
+        return { op: args.op, items: shown, more: res.moreDataAvailable === true || all.length > HIKU_ASHBY_LIMITS.feedbackItems, ...(blocked ? { withheld_for_appeal: true } : {}) };
       }
       case 'interview_schedules': {
-        await this.#visibleApplication(args.application_id as string, ctx);
+        const app = await this.#visibleApplication(args.application_id as string, ctx);
+        const blocked = await this.#appBlocked(app);
         const res = await this.#call(() => c.interviewScheduleList({ applicationId: args.application_id as string, limit: HIKU_ASHBY_LIMITS.schedulesLimit }, timing), ctx.budget);
-        const items = arr(res.results).map(shapeSchedule).filter((x): x is Rec => x !== null);
-        return { op: args.op, items, more: res.moreDataAvailable === true };
+        const listed = arr(res.results).map(shapeSchedule).filter((x): x is Rec => x !== null);
+        // Under a block the stage each schedule belongs to is withheld (it shows where the TA put them).
+        const items = blocked ? listed.map((x) => ({ ...x, interview_stage_id: null })) : listed;
+        return { op: args.op, items, more: res.moreDataAvailable === true, ...(blocked ? { withheld_for_appeal: true } : {}) };
       }
       case 'job_applications': {
         await this.#requireVisibleJob(args.job_id as string, ctx);
         const res = await this.#call(() => c.applicationList({ jobId: args.job_id as string, status: args.status, limit: HIKU_ASHBY_LIMITS.applicationsLimit, deadlineAt: ctx.deadlineAt } as Parameters<HikuAshbyReadClient['applicationList']>[0]), ctx.budget);
         const want = (args.job_id as string).toLowerCase();
         // Each row's own job is checked too: a filter the endpoint ignored must not list other jobs.
-        const items = arr(res.results).map(shapeApplication).filter((x): x is Rec => x !== null && ((x.job as Rec | null)?.id ?? null) === want);
-        return { op: args.op, items, more: res.moreDataAvailable === true };
+        const listed = arr(res.results).map(shapeApplication).filter((x): x is Rec => x !== null && ((x.job as Rec | null)?.id ?? null) === want);
+        const blocks = await this.#blocks(listed.map((a) => String((a.candidate as Rec | null)?.id ?? '')).filter((x) => x !== ''), listed.map((a) => String(a.id)));
+        const items = listed.map((a) => (blocks.applications.has(String(a.id)) || blocks.candidates.has(String((a.candidate as Rec | null)?.id ?? '')) ? withheld(a) : a));
+        return { op: args.op, items, more: res.moreDataAvailable === true, ...(items.some((a) => a.withheld_for_appeal) ? { withheld_for_appeal: true } : {}) };
       }
       case 'jobs': {
         const { jobs } = await this.#visibleJobs(ctx);
@@ -495,7 +619,7 @@ export class HikuAshbyReader {
       }
       case 'tags': {
         const res = await this.#call(() => c.candidateTagList({ limit: 100, deadlineAt: ctx.deadlineAt }), ctx.budget);
-        const items = arr(res.results).map((t) => ({ id: idOf(rec(t)?.id), title: title(rec(t)?.title) })).filter((t) => t.title !== null);
+        const items = arr(res.results).map((t) => ({ id: idOf(rec(t)?.id), title: title(rec(t)?.title) })).filter((t) => t.title !== null && !isHikuVerdictTag(t.title));
         return { op: args.op, items, more: res.moreDataAvailable === true };
       }
     }

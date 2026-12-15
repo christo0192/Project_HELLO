@@ -159,6 +159,11 @@ interface HikuToolBase<A> {
   shaper: (raw: unknown, args: A) => HikuShapedResult;
   /** The read-back after a successful write (design 2.8): required for draft and live tools, optional for reads. */
   verify?: HikuVerifySpec<A>;
+  /**
+   * M047 reads (review NIT): what is stored of the args instead of the args themselves (values hashed). The
+   * result is then digested and redacted like any args. A throw stores `{ unstorable: true }`.
+   */
+  storedArgsOf?: (args: unknown) => Record<string, unknown>;
 }
 
 export interface HikuReadOrDraftTool<A = Record<string, unknown>> extends HikuToolBase<A> {
@@ -526,6 +531,16 @@ export function digestFreeText(value: unknown, key = '', inRubric = false, depth
   return value;
 }
 
+/** The args a tool asks to store in their place (`storedArgsOf`), else the args. */
+function storedSource(def: HikuToolDefinition | null | undefined, rawArgs: unknown): unknown {
+  if (!def?.storedArgsOf) return rawArgs;
+  try {
+    return def.storedArgsOf(rawArgs);
+  } catch {
+    return { unstorable: true };
+  }
+}
+
 /** Args as stored: free text digested (R51), redacted (MUST 5), cleaned, canonical, size-capped the Postgres way (F3). */
 export function storedArgs(args: unknown): Record<string, unknown> {
   const source = args && typeof args === 'object' && !Array.isArray(args) ? digestFreeText(args) as Record<string, unknown> : {};
@@ -647,7 +662,7 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     idx: ctx.idx,
     tool: toolName,
     class: def ? def.class : null,
-    args: storedArgs(rawArgs),
+    args: storedArgs(storedSource(def, rawArgs)),
     argsHash: argsHashOf(rawArgs),
     state: checked.ok ? 'executing' : 'refused',
     refusalCode: checked.ok ? null : checked.code,

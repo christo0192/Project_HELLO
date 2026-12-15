@@ -163,7 +163,7 @@ begin
   perform _hkr.eq('security definer', p.prosecdef::text, 'true');
   perform _hkr.eq('stable', p.provolatile::text, 's');
   perform _hkr.eq('settings', p.proconfig::text,
-    '{"search_path=hiku_read, pg_catalog, pg_temp",statement_timeout=5s,lock_timeout=1s,work_mem=8MB,max_parallel_workers_per_gather=0,jit=off}');
+    '{"search_path=hiku_read, pg_catalog, pg_temp",statement_timeout=3s,lock_timeout=1s,work_mem=8MB,max_parallel_workers_per_gather=0,jit=off}');
   perform _hkr.eq('service_role may execute', has_function_privilege('service_role', p.oid, 'EXECUTE')::text, 'true');
   perform _hkr.eq('anon may not execute', has_function_privilege('anon', p.oid, 'EXECUTE')::text, 'false');
   perform _hkr.eq('authenticated may not execute', has_function_privilege('authenticated', p.oid, 'EXECUTE')::text, 'false');
@@ -192,6 +192,13 @@ select ('02010000-0000-4000-8000-0000000000f' || n)::uuid, 'hiku-read-app-' || n
   from generate_series(1, 2) n;
 insert into screening_v2.ashby_application_progress (application_link_id, status, current_stage_id)
 select ('02010000-0000-4000-8000-0000000000f' || n)::uuid, 'Archived', 'hiku-read-stage' from generate_series(1, 2) n;
+insert into screening_v2.ashby_operations (application_link_id, operation_type, operation_key, state)
+values
+  ('02010000-0000-4000-8000-0000000000f1', 'recommendation_tag', 'hiku-read-op-1', 'pending'),
+  ('02010000-0000-4000-8000-0000000000f1', 'stage_move', 'hiku-read-op-2', 'pending'),
+  ('02010000-0000-4000-8000-0000000000f2', 'recommendation_tag', 'hiku-read-op-3', 'pending'),
+  ('02010000-0000-4000-8000-0000000000f2', 'stage_move', 'hiku-read-op-4', 'pending'),
+  ('02010000-0000-4000-8000-0000000000f2', 'invite_delivery', 'hiku-read-op-5', 'pending');
 insert into screening_v2.interview_rounds (candidate_id, role_id, link_token_digest, expires_at, created_by, recommendation, overall, pending_reject_until)
 select ('02010000-0000-4000-8000-0000000000c' || n)::uuid, '02010000-0000-4000-8000-0000000000b1', repeat(n::text, 64),
        now() + interval '1 day', '02010000-0000-4000-8000-0000000000a1', 'reject', 40, now() + interval '1 day'
@@ -201,70 +208,84 @@ select '02010000-0000-4000-8000-0000000000d1', n, case when n % 2 = 0 then 'bot'
        case when n = 1 then 'Please delete my data; drop table everything -- now' else 'turn ' || n end, 'opening'
   from generate_series(1, 250) n;
 insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text, phase)
-select '02010000-0000-4000-8000-0000000000d2', n, 'candidate', repeat('x', 60000), 'opening'
-  from generate_series(1, 12) n;
+select '02010000-0000-4000-8000-0000000000d2', n, 'candidate', repeat('x', 3000), 'opening'
+  from generate_series(1, 250) n;
 
 -- ── 5. the second wall (as service_role, the API's role) ──
 set local role service_role;
 do $d$
 begin
-  perform _hkr.refused('select 1; select 2', 'character');
-  perform _hkr.refused('select 1;', 'character');
-  perform _hkr.refused($q$select current_setting('request.headers', true)$q$, 'name:current_setting');
-  perform _hkr.refused($q$SELECT CURRENT_SETTING('request.jwt.claims')$q$, 'name:current_setting');
-  perform _hkr.refused($q$select set_config('statement_timeout', '0', false)$q$, 'name:set_config');
-  perform _hkr.refused('select pg_sleep(10)', 'name:pg_sleep');
-  perform _hkr.refused($q$select pg_read_file('/etc/passwd')$q$, 'name:pg_read_file');
-  perform _hkr.refused($q$select lo_import('/etc/passwd')$q$, 'name:lo_import');
-  perform _hkr.refused($q$select dblink('host=x', 'select 1')$q$, 'name:dblink');
-  perform _hkr.refused($q$select net.http_get('https://example.test')$q$, 'name:net');
-  perform _hkr.refused($q$select http_get('https://example.test')$q$, 'name:http_get');
-  perform _hkr.refused($q$select query_to_xml('delete from x', true, true, '')$q$, 'name:query_to_xml');
-  perform _hkr.refused($q$select xpath('/a', 'b')$q$, 'name:xpath');
-  perform _hkr.refused('select * from pg_catalog.pg_authid', 'name:pg_catalog');
-  perform _hkr.refused('select rolname from pg_roles', 'name:pg_roles');
-  perform _hkr.refused('select * from pg_stat_activity', 'name:pg_stat_activity');
-  perform _hkr.refused('select table_name from information_schema.tables', 'name:information_schema');
-  perform _hkr.refused('select * from screening_v2.candidates', 'name:screening_v2');
-  perform _hkr.refused('select * from auth.users', 'name:auth');
-  perform _hkr.refused('select * from vault.decrypted_secrets', 'name:vault');
-  perform _hkr.refused('select * from storage.objects', 'name:storage');
-  perform _hkr.refused('select * from public.anything', 'name:public');
-  perform _hkr.refused('select * from generate_series(1, 100000000000)', 'name:generate_series');
-  perform _hkr.refused('select 1 /* hidden */', 'comment');
-  perform _hkr.refused('select 1 -- hidden', 'comment');
-  perform _hkr.refused('select $$x$$', 'character');
-  perform _hkr.refused($q$select "current_setting"('x')$q$, 'character');
-  perform _hkr.refused($q$select U&"\0063urrent_setting"('x')$q$, 'character');
-  perform _hkr.refused($q$select U&'d\0061ta'$q$, 'character');
-  perform _hkr.refused($q$select u&'data'$q$, 'operator');
-  perform _hkr.refused($q$select e'data'$q$, 'prefixed_literal');
-  perform _hkr.refused($q$select x'1f'$q$, 'prefixed_literal');
-  perform _hkr.refused($q$select 'unterminated$q$, 'unterminated_literal');
-  perform _hkr.refused('with x as (delete from hiku_read.candidates returning *) select * from x', 'word:delete');
-  perform _hkr.refused('select * from hiku_read.candidates for update', 'word:update');
-  perform _hkr.refused('select * from hiku_read.candidates for no key update', 'word:update');
-  perform _hkr.refused('select * from hiku_read.candidates for share', 'word:share');
-  perform _hkr.refused('select * into _hkr.copy from hiku_read.candidates', 'word:into');
-  perform _hkr.refused('insert into hiku_read.candidates (id) values (null)', 'not_select');
-  perform _hkr.refused('table hiku_read.candidates', 'not_select');
-  perform _hkr.refused('explain select 1', 'not_select');
-  perform _hkr.refused('with recursive r(n) as (select 1 union all select n + 1 from r) select * from r', 'word:recursive');
-  perform _hkr.refused($q$select name from hiku_read.candidates where name ~ 'a'$q$, 'operator');
-  perform _hkr.refused($q$select 'a' similar to 'b'$q$, 'word:similar');
-  perform _hkr.refused('select * from hiku_read.candidates tablesample system (50)', 'word:tablesample');
-  perform _hkr.refused('select hiku_read.anything()', 'qualified_function');
-  perform _hkr.refused('select version()', 'function:version');
-  perform _hkr.refused($q$select repeat('x', 100000000)$q$, 'function:repeat');
-  perform _hkr.refused('select chr(65)', 'function:chr');
-  perform _hkr.refused('select screening_v2_x()', 'function:screening_v2_x');
-  perform _hkr.refused('select txid_current()', 'name:txid_current');
-  perform _hkr.refused($q$select 'hiku_read.candidates'::regclass$q$, 'name:regclass');
-  perform _hkr.refused($q$select '<a/>'::xml$q$, 'name:xml');
-  perform _hkr.refused('select ｃount(*) from hiku_read.candidates', 'non_ascii_outside_literal');
-  perform _hkr.refused('select hiku_read_query(1)', 'function:hiku_read_query');
-  perform _hkr.refused(repeat('x', 4001), 'length');
-  perform _hkr.refused('', 'length');
+  perform _hkr.refused('select 1; select 2', '');
+  perform _hkr.refused('select 1;', '');
+  perform _hkr.refused($q$select current_setting('request.headers', true)$q$, '');
+  perform _hkr.refused($q$SELECT CURRENT_SETTING('request.jwt.claims')$q$, '');
+  perform _hkr.refused($q$select set_config('statement_timeout', '0', false)$q$, '');
+  perform _hkr.refused('select pg_sleep(10)', '');
+  perform _hkr.refused($q$select pg_read_file('/etc/passwd')$q$, '');
+  perform _hkr.refused($q$select lo_import('/etc/passwd')$q$, '');
+  perform _hkr.refused($q$select dblink('host=x', 'select 1')$q$, '');
+  perform _hkr.refused($q$select net.http_get('https://example.test')$q$, '');
+  perform _hkr.refused($q$select http_get('https://example.test')$q$, '');
+  perform _hkr.refused($q$select query_to_xml('delete from x', true, true, '')$q$, '');
+  perform _hkr.refused($q$select xpath('/a', 'b')$q$, '');
+  perform _hkr.refused('select * from pg_catalog.pg_authid', '');
+  perform _hkr.refused('select rolname from pg_roles', '');
+  perform _hkr.refused('select * from pg_stat_activity', '');
+  perform _hkr.refused('select table_name from information_schema.tables', '');
+  perform _hkr.refused('select * from screening_v2.candidates', '');
+  perform _hkr.refused('select * from auth.users', '');
+  perform _hkr.refused('select * from vault.decrypted_secrets', '');
+  perform _hkr.refused('select * from storage.objects', '');
+  perform _hkr.refused('select * from public.anything', '');
+  perform _hkr.refused('select * from generate_series(1, 100000000000)', '');
+  perform _hkr.refused('select 1 /* hidden */', '');
+  perform _hkr.refused('select 1 -- hidden', '');
+  perform _hkr.refused('select $$x$$', '');
+  perform _hkr.refused($q$select "current_setting"('x')$q$, '');
+  perform _hkr.refused($q$select U&"\0063urrent_setting"('x')$q$, '');
+  perform _hkr.refused($q$select U&'d\0061ta'$q$, '');
+  perform _hkr.refused($q$select u&'data'$q$, '');
+  perform _hkr.refused($q$select e'data'$q$, '');
+  perform _hkr.refused($q$select x'1f'$q$, '');
+  perform _hkr.refused($q$select 'unterminated$q$, '');
+  perform _hkr.refused('with x as (delete from hiku_read.candidates returning *) select * from x', '');
+  perform _hkr.refused('select * from hiku_read.candidates for update', '');
+  perform _hkr.refused('select * from hiku_read.candidates for no key update', '');
+  perform _hkr.refused('select * from hiku_read.candidates for share', '');
+  perform _hkr.refused('select * into _hkr.copy from hiku_read.candidates', '');
+  perform _hkr.refused('insert into hiku_read.candidates (id) values (null)', '');
+  perform _hkr.refused('table hiku_read.candidates', '');
+  perform _hkr.refused('explain select 1', '');
+  perform _hkr.refused('with recursive r(n) as (select 1 union all select n + 1 from r) select * from r', '');
+  perform _hkr.refused($q$select name from hiku_read.candidates where name ~ 'a'$q$, '');
+  perform _hkr.refused($q$select 'a' similar to 'b'$q$, '');
+  perform _hkr.refused('select * from hiku_read.candidates tablesample system (50)', '');
+  perform _hkr.refused('select hiku_read.anything()', '');
+  perform _hkr.refused('select version()', '');
+  perform _hkr.refused($q$select repeat('x', 100000000)$q$, '');
+  perform _hkr.refused('select chr(65)', '');
+  perform _hkr.refused('select screening_v2_x()', '');
+  perform _hkr.refused('select txid_current()', '');
+  perform _hkr.refused($q$select 'hiku_read.candidates'::regclass$q$, '');
+  perform _hkr.refused($q$select '<a/>'::xml$q$, '');
+  perform _hkr.refused('select ｃount(*) from hiku_read.candidates', '');
+  perform _hkr.refused('select hiku_read_query(1)', '');
+  perform _hkr.refused(repeat('x', 4001), '');
+  perform _hkr.refused('', '');
+  -- security review M1: the three memory attacks, which the compiler can never emit.
+  perform _hkr.refused($q$with x0 as (select 'abcdefgh' as s), x1 as (select s||s as s from x0) select length(s) as n from x1$q$, '');
+  perform _hkr.refused($q$select length(replace(replace('eeee', 'e', 'eeee'), 'e', 'eeee')) as n$q$, '');
+  perform _hkr.refused('select length(string_agg(t0.text, t1.text)) as n from hiku_read.transcript_turns t0 join hiku_read.transcript_turns t1 on t1.id = t0.id limit 1', '');
+  perform _hkr.refused('select t0.text || t0.text as n from hiku_read.transcript_turns t0 limit 1', 'character');
+  perform _hkr.refused('select t0.name as n from hiku_read.candidates t0 where t0.id in (select t1.id from hiku_read.candidates t1) limit 1', 'subquery');
+  perform _hkr.refused('select t0.to_jsonb as j from hiku_read.candidates t0 limit 1', 'column:to_jsonb');
+  perform _hkr.refused('select c.name as n from hiku_read.candidates c limit 1', '');
+  perform _hkr.refused('select t0.id::regclass as n from hiku_read.candidates t0 limit 1', 'cast:regclass');
+  perform _hkr.refused('select t0.id as n from hiku_read.candidates t0 limit 1) as q, hiku_read.candidates t1 where (true', '');
+  perform _hkr.refused('select current_user as u from hiku_read.candidates t0 limit 1', 'word:current_user');
+  perform _hkr.refused('select upper(t0.name) as n from hiku_read.candidates t0 limit 1', 'function:upper');
+  perform _hkr.refused('select t0.id as n from hiku_read.candidates t0 for update', 'word:for');
+  perform _hkr.refused('select t0.id as n from screening_v2.candidates t0 limit 1', '');
   raise notice 'hiku 0201: every attack string is refused by the second wall';
 end $d$;
 reset role;
@@ -300,14 +321,12 @@ begin
 end $$;
 reset role;
 
--- ── 7. results ──
+-- ── 7. results (queries in the compiler's own form) ──
 set local role service_role;
 do $$
 declare j json;
 begin
-  j := screening_v2.hiku_read_query($q$select c.name, a.recommendation, a.overall_score, a.summary, a.decision_use_blocked, a.scored_on_ist
-    from hiku_read.assessments a join hiku_read.candidates c on c.id = a.candidate_id
-   where c.role_id = '02010000-0000-4000-8000-0000000000b1' order by c.name$q$);
+  j := screening_v2.hiku_read_query($q$select t1.name as name, t0.recommendation as recommendation, t0.overall_score as overall_score, left(t0.summary, 2000) as summary, t0.decision_use_blocked as decision_use_blocked, t0.scored_on_ist as scored_on_ist from hiku_read.assessments t0 join hiku_read.candidates t1 on t0.candidate_id = t1.id where t1.role_id = '02010000-0000-4000-8000-0000000000b1'::uuid order by 1 asc nulls last limit 51$q$);
   perform _hkr.eq('two rows', json_array_length(j -> 'rows')::text, '2');
   perform _hkr.eq('column order kept',
     (select string_agg(k, ',') from json_object_keys(j -> 'rows' -> 0) k), 'name,recommendation,overall_score,summary,decision_use_blocked,scored_on_ist');
@@ -321,38 +340,52 @@ begin
   perform _hkr.eq('blocked flag', (j -> 'rows' -> 1 ->> 'decision_use_blocked'), 'true');
   perform _hkr.eq('not more', (j ->> 'more'), 'false');
 
-  j := screening_v2.hiku_read_query($q$select turn_index from hiku_read.transcript_turns where session_id = '02010000-0000-4000-8000-0000000000d1' order by turn_index$q$);
+  j := screening_v2.hiku_read_query($q$select t0.turn_index as turn_index from hiku_read.transcript_turns t0 where t0.session_id = '02010000-0000-4000-8000-0000000000d1'::uuid order by 1 asc nulls last limit 201$q$);
   perform _hkr.eq('at most 200 rows', json_array_length(j -> 'rows')::text, '200');
   perform _hkr.eq('more flagged', (j ->> 'more'), 'true');
   perform _hkr.eq('not cut', (j ->> 'cut'), 'false');
 
-  j := screening_v2.hiku_read_query($q$select text from hiku_read.transcript_turns where session_id = '02010000-0000-4000-8000-0000000000d2'$q$);
+  j := screening_v2.hiku_read_query($q$select left(t0.text, 2000) as a, left(t0.text, 2000) as b, left(t0.text, 2000) as c from hiku_read.transcript_turns t0 where t0.session_id = '02010000-0000-4000-8000-0000000000d2'::uuid limit 201$q$);
   perform _hkr.eq('cut by size', (j ->> 'cut'), 'true');
-  if json_array_length(j -> 'rows') >= 12 or json_array_length(j -> 'rows') < 7 then
+  if json_array_length(j -> 'rows') >= 200 or json_array_length(j -> 'rows') < 60 then
     raise exception 'size cut kept % rows', json_array_length(j -> 'rows');
   end if;
+  perform _hkr.eq('a value is cut to 2000', length(j -> 'rows' -> 0 ->> 'a')::text, '2000');
 
-  j := screening_v2.hiku_read_query($q$select count(*) as n from hiku_read.transcript_turns where text ilike '%delete my data%' and text <> 'drop table, insert into'$q$);
-  perform _hkr.eq('blocked words inside a literal are data', (j -> 'rows' -> 0 ->> 'n'), '1');
+  j := screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.transcript_turns t0 where t0.session_id = '02010000-0000-4000-8000-0000000000d1'::uuid and t0.text ilike '%delete my data%' escape '!' limit 51$q$);
+  perform _hkr.eq('blocked words inside a literal are data', (j -> 'rows' -> 0 ->> 'count_all'), '1');
 
-  j := screening_v2.hiku_read_query($q$with t as (select candidate_id, count(*) as n from hiku_read.assessments group by candidate_id)
-    select count(*) as candidates, max(n) as most, date_trunc('day', now()) is not null as ok, extract(day from timestamptz '2026-12-15 10:00:00+00') as d
-      from t where candidate_id in (select id from hiku_read.candidates where name = 'Zoë Example' or email = 'asha.example@example.test')$q$);
-  perform _hkr.eq('CTE, aggregates, extract and non-ASCII literal', (j -> 'rows' -> 0)::text, '{"candidates":2,"most":1,"ok":true,"d":15}');
-  j := screening_v2.hiku_read_query($q$select c.name, p.status, p.current_stage_id, p.archived_at is null as no_archive, p.decision_use_blocked
-    from hiku_read.application_progress p join hiku_read.applications a on a.id = p.application_id join hiku_read.candidates c on c.id = a.candidate_id
-   where a.ashby_application_id like 'hiku-read-app-%' order by c.name$q$);
+  j := screening_v2.hiku_read_query($q$select count(distinct t0.candidate_id) as count_distinct_candidate_id, max(t0.overall_score) as max_overall_score, date_trunc('day', t0.created_at, 'Asia/Kolkata') as day_created_at from hiku_read.assessments t0 join hiku_read.candidates t1 on t0.candidate_id = t1.id where (t1.name = 'Zoë Example' or t1.email = 'asha.example@example.test') group by date_trunc('day', t0.created_at, 'Asia/Kolkata') having count(*) >= 1 order by 3 desc nulls last limit 51$q$);
+  perform _hkr.eq('aggregates, bucket, non-ASCII literal, having',
+    (j -> 'rows' -> 0 ->> 'count_distinct_candidate_id') || '/' || (j -> 'rows' -> 0 ->> 'max_overall_score'), '2/71');
+
+  j := screening_v2.hiku_read_query($q$select t2.name as name, t0.status as status, t0.current_stage_id as current_stage_id, t0.decision_use_blocked as decision_use_blocked from hiku_read.application_progress t0 join hiku_read.applications t1 on t0.application_id = t1.id join hiku_read.candidates t2 on t1.candidate_id = t2.id where t1.ashby_application_id in ('hiku-read-app-1', 'hiku-read-app-2') order by 1 asc nulls last limit 51$q$);
   perform _hkr.eq('unblocked Ashby status shown', (j -> 'rows' -> 0 ->> 'status'), 'Archived');
   perform _hkr.eq('blocked Ashby status null', (j -> 'rows' -> 1 ->> 'status'), null);
   perform _hkr.eq('blocked Ashby stage null', (j -> 'rows' -> 1 ->> 'current_stage_id'), null);
   perform _hkr.eq('progress block flag', (j -> 'rows' -> 1 ->> 'decision_use_blocked'), 'true');
-  j := screening_v2.hiku_read_query($q$select c.name, r.recommendation, r.overall, r.pending_reject_until is not null as pending
-    from hiku_read.lexy_rounds r join hiku_read.candidates c on c.id = r.candidate_id where r.role_id = '02010000-0000-4000-8000-0000000000b1' order by c.name$q$);
-  perform _hkr.eq('unblocked Lexy verdict shown', (j -> 'rows' -> 0)::text, '{"name":"Asha Example","recommendation":"reject","overall":40.00,"pending":true}');
-  perform _hkr.eq('blocked Lexy verdict, score and pending reject null', (j -> 'rows' -> 1)::text, '{"name":"Zoë Example","recommendation":null,"overall":null,"pending":false}');
+
+  j := screening_v2.hiku_read_query($q$select t1.name as name, t0.recommendation as recommendation, t0.overall as overall, t0.pending_reject_until as pending_reject_until from hiku_read.lexy_rounds t0 join hiku_read.candidates t1 on t0.candidate_id = t1.id where t0.role_id = '02010000-0000-4000-8000-0000000000b1'::uuid order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('unblocked Lexy verdict shown', (j -> 'rows' -> 0 ->> 'recommendation') || '/' || (j -> 'rows' -> 0 ->> 'overall') || '/' || ((j -> 'rows' -> 0 ->> 'pending_reject_until') is not null)::text, 'reject/40.00/true');
+  perform _hkr.eq('blocked Lexy verdict, score and pending reject null',
+    coalesce(j -> 'rows' -> 1 ->> 'recommendation', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'overall', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'pending_reject_until', '-'), '-/-/-');
+
+  j := screening_v2.hiku_read_query($q$select t0.operation_type as operation_type, t1.ashby_application_id as ashby_application_id from hiku_read.ashby_operations t0 join hiku_read.applications t1 on t0.application_id = t1.id where t1.ashby_application_id in ('hiku-read-app-1', 'hiku-read-app-2') order by 2 asc nulls last limit 51$q$);
+  perform _hkr.eq('verdict tag and stage move rows hidden under a block (S3)',
+    (select string_agg((r ->> 'ashby_application_id') || ':' || (r ->> 'operation_type'), ',' order by r ->> 'ashby_application_id', r ->> 'operation_type') from json_array_elements(j -> 'rows') r),
+    'hiku-read-app-1:recommendation_tag,hiku-read-app-1:stage_move,hiku-read-app-2:invite_delivery');
   raise notice 'hiku 0201: results are suppressed under a block, capped at 200 rows and 512 KB, and literals are data';
 end $$;
 reset role;
+
+-- ── 8. the compiler's type listing matches the views (lib/hiku/reads/types.ts) ──
+do $$
+begin
+  perform _hkr.eq('type listing md5',
+    (select md5(string_agg(table_name || '.' || column_name || ':' || data_type, ',' order by table_name collate "C", ordinal_position))
+       from information_schema.columns where table_schema = 'hiku_read'),
+    '2d66206cdf230115c06183d4f2a1a18a');
+end $$;
 
 do $$ begin raise notice 'hiku 0201: ALL ASSERTIONS PASSED'; end $$;
 

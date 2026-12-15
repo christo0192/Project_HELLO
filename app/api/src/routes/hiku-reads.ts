@@ -7,13 +7,15 @@
  * role is the request's own, resolved by the sign-in check on every call (database reads bypass the
  * per-owner rules, so interviewers and viewers never get them).
  *
- *   POST /reads/db-query   { sql }   one SELECT over the hiku_read views (HIKU_DB_QUERY_ENABLED)
+ *   POST /reads/db-query   { from, select, ... }  one STRUCTURED query over the hiku_read views (never SQL;
+ *                                                  lib/hiku/reads/query.ts) (HIKU_DB_QUERY_ENABLED)
  *   POST /reads/ashby      { op, ... } one Ashby read from the closed list (HIKU_ASHBY_READ_ENABLED)
  *
  * Answers 200 `{ ok: true, ... }` or 200 `{ ok: false, code, reason?, permission? }` for a refusal the
  * model can act on (a refused statement, a budget, a missing Ashby permission), 400 for a malformed body.
  * Daily budgets per user and IST day: HIKU_DB_QUERY_DAILY_LIMIT queries, HIKU_ASHBY_READ_DAILY_LIMIT
- * Ashby reads (counted from the tool-call record). Nothing here logs the statement, a row or an answer.
+ * Ashby reads, counted from the tool-call record AND by the route itself on this machine (review NIT: a call
+ * that did not come from a tool is counted too). Nothing here logs the statement, a row or an answer.
  */
 
 import { Router, type Request, type Response } from 'express';
@@ -21,14 +23,13 @@ import { z } from 'zod';
 import { createLogger } from '../lib/logger.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { hikuAshbyReadArgs } from '../lib/hiku/reads/ashby-reader.js';
-import { HIKU_SQL_MAX_CHARS } from '../lib/hiku/reads/sql-guard.js';
+import { hikuQuerySpec } from '../lib/hiku/reads/query.js';
 
 const log = createLogger('hiku');
 
 export const HIKU_DB_QUERY_DAILY_LIMIT = 100;
 export const HIKU_ASHBY_READ_DAILY_LIMIT = 150;
 
-const dbQueryBody = z.object({ sql: z.string().min(1).max(HIKU_SQL_MAX_CHARS) }).strict();
 
 function notFound(res: Response): void {
   res.status(404).json({ error: { code: 'not_found' } });
@@ -42,6 +43,15 @@ export function istDayStartIso(nowMs: number): string {
 
 export function createHikuReadsRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
+  /** The route's own count per user, tool and IST day on this machine. */
+  const counts = new Map<string, number>();
+  const countHere = (userId: string, tool: string): number => {
+    const key = `${istDayStartIso(rt.clock())}|${userId}|${tool}`;
+    if (counts.size > 10_000) counts.clear();
+    const n = (counts.get(key) ?? 0) + 1;
+    counts.set(key, n);
+    return n;
+  };
 
   router.use('/reads', (req, res, next) => {
     if (!rt.config.enabled || !rt.visibleFor(req.authUser) || req.authUser?.appRole !== 'admin') {
@@ -54,8 +64,9 @@ export function createHikuReadsRouter(rt: HikuRuntimeHandle): Router {
   /** False (and the answer sent) when the user's budget for `tool` today is spent or cannot be read. */
   async function withinBudget(req: Request, res: Response, tool: string, limit: number): Promise<boolean> {
     try {
+      const here = countHere(req.authUser!.id, tool);
       const used = await rt.reads.countCallsSince(req.authUser!.id, tool, istDayStartIso(rt.clock()));
-      if (used > limit) {
+      if (used > limit || here > limit) {
         res.json({ ok: false, code: 'daily_budget' });
         return false;
       }
@@ -71,7 +82,7 @@ export function createHikuReadsRouter(rt: HikuRuntimeHandle): Router {
       notFound(res);
       return;
     }
-    const body = dbQueryBody.safeParse(req.body);
+    const body = hikuQuerySpec.safeParse(req.body);
     if (!body.success) {
       res.status(400).json({ error: { code: 'invalid_body' } });
       return;
@@ -83,7 +94,7 @@ export function createHikuReadsRouter(rt: HikuRuntimeHandle): Router {
         return;
       }
       if (!(await withinBudget(req, res, 'db.query', HIKU_DB_QUERY_DAILY_LIMIT))) return;
-      res.json(await db.query(body.data.sql));
+      res.json(await db.query(body.data));
     } catch {
       log.warn('unknown_event', { error_category: 'hiku_db_query_failed' });
       if (!res.headersSent) res.json({ ok: false, code: 'db_unavailable' });

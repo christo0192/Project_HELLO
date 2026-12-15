@@ -365,44 +365,59 @@ so interviewers and viewers never get them) and each is behind its own switch, *
 
 ### `db.query` (`HIKU_DB_QUERY_ENABLED`)
 
-How it reads: the tool checks the statement with a tokenizer, `POST /api/hiku/reads/db-query` checks it again
-and calls `screening_v2.hiku_read_query` through PostgREST (service role); that function checks it a third time
-and runs it as the NOLOGIN role `hiku_reader`, which may only SELECT the views in schema `hiku_read`. The
-function is STABLE, so Postgres itself refuses any write, data-changing CTE or row lock.
+How it reads (security review M1): the model never writes SQL. It sends a STRUCTURED query: a view, up to two
+joined views along the catalogue's declared relations (key to key; never a self or cross join), up to 12 select
+items (a column; count, count_distinct, sum, avg, min, max; or a day / week / month bucket), up to 10 conditions
+(eq, ne, in, gt, gte, lt, lte, between, is_null, not_null, contains) plus one OR group, having and order by a
+select position, and a limit of at most 200. `db.schema` gives the model the views, columns, types, relations,
+rules and two examples. The API compiles the spec itself (`lib/hiku/reads/query.ts`): names only from the
+catalogue, values typed and written as escaped literals, no expression, function, cast, subquery or CTE from the
+model. `POST /api/hiku/reads/db-query` checks the compiled SQL and calls `screening_v2.hiku_read_query` through
+PostgREST (service role); that function checks it again against exactly the compiler's grammar and runs it as
+the NOLOGIN role `hiku_reader`, which may only SELECT the views in schema `hiku_read`. What protects the database
+is that grammar plus the role; the function being STABLE only adds that Postgres refuses writes.
 
-What it can see (22 views, explicit columns; `db.schema` lists them): agents, scorecard versions and metrics,
-the metric library, candidates with contact details and parsed resume facts, per-candidate questions, Ashby
-applications and their current Ashby stage, phone engagements, every dial (`dialled_on_ist`), callbacks,
-sessions, transcript turns, assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy
-rounds, attempts and bookings, Ashby mappings and operation states, the daily funnel by agent and by job (by
-COHORT day: the UTC day candidates entered, not the day they were scored).
+What it can see (22 views, explicit columns): agents, scorecard versions and metrics, the metric library,
+candidates with contact details and parsed resume facts, per-candidate questions, Ashby applications and their
+current Ashby stage, phone engagements, every dial (`dialled_on_ist`), callbacks, sessions, transcript turns,
+assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy rounds, attempts and bookings,
+Ashby mappings and operation states, the daily funnel by agent and by job (by COHORT day: the UTC day candidates
+entered, not the day they were scored).
 
 What it never sees: anything in `auth`, `vault`, `storage` or any other schema; tokens, secrets, hashes,
 digests, lease tokens, invite / booking / manage tokens and links, meeting links, webhook payloads, storage keys,
 recording URLs, OTPs; the `hiku_*` tables (other people's chats); consent records (IP address, user agent,
-proof). A candidate under a decision-use block (an open appeal) reads with verdict, scores and reasons null,
-exactly as the Candidates page shows them: assessments (verdict, scores, every reason), lexy_rounds (verdict,
-score, pending reject) and application_progress (the Ashby status, stage and archive fields, which the list's TA
-decision is built from). Still readable under a block, as the app's own pages show them: the candidate's status
-(advanced / rejected are status changes staff made), recruiter notes (staff writing), transcripts, and the daily
-funnel counts (aggregates that include blocked candidates, as the funnel pages do). The Ashby tags HIKU wrote
-(Christy: Select ...) are Ashby's own data and `ashby.read` shows them like Ashby does.
+proof). Under a decision-use block (an open appeal), exactly as the Candidates page shows it: assessments
+(verdict, scores, every reason), lexy_rounds (verdict, score, pending reject), application_progress (the Ashby
+status, stage and archive fields the list's TA decision is built from) read null, and ashby_operations leaves out
+the verdict-tag and stage-move rows. Still readable under a block, as the app's own pages show them: the
+candidate's status (advanced / rejected are status changes staff made), recruiter notes, transcripts, and the
+daily funnel counts (aggregates that include blocked candidates, as the funnel pages do).
 
 Confidential Ashby jobs: the database holds no Ashby job title. A mapping has the Ashby job id and the label an
 admin typed; mappings and their applications are what Live Jobs and the Candidates page already show admins.
 `ashby.read` is the only path to Ashby job data, and it hides confidential jobs.
 
-Limits: one statement (SELECT or WITH ... SELECT), allowlisted functions only (no `generate_series`, regular
-expressions, settings, sleeps, file or network functions), no comments, semicolons, double quotes or dollar
-quotes; at most 200 rows and 512 KB from the database, 24,000 characters to the model (`cut` says so); a 5 s
-statement timeout, a 1 s lock timeout, `work_mem` 8 MB, no parallel workers; one query at a time per API
-machine; 3 per turn; 100 per user per IST day. `temp_file_limit` cannot be set by the migration (superuser
-only); it stays the platform's.
+Limits: text people wrote (JDs, resumes, transcripts, notes, the scorer's reasons, any JSON) is selectable only
+with an eq / in filter on a key and is cut to 2,000 characters per value; `contains` on it needs such a filter
+or a date range; min / max never on names or text. At most 200 rows and 512 KB from the database, 24,000
+characters to the model (`cut` says so); a 3 s statement timeout, a 1 s lock timeout, `work_mem` 8 MB, no
+parallel workers; one query at a time per API machine (a query the API gave up on holds the slot until the
+database's own timeout plus 2 s has passed); 3 per turn; 100 per user per IST day, counted from the tool-call
+record and by the route itself. `temp_file_limit` cannot be set by the migration (superuser only).
 
-What is stored: the tool call row with the statement redacted like any argument (a statement over 200
-characters is stored as its length and SHA-256 only) and a summary of counts and flags. Rows are never stored
-or logged. Text people wrote (a JD, resume facts, a transcript, a note, the scorer's reasons, and any long text
-or JSON value) reaches the model only in an untrusted `database_text` block.
+What is stored: the tool call row with the query spec, every value hashed (`{chars, sha256}`; column and
+operator names stay readable), and a summary of counts and flags. Rows are never stored or logged. Only an
+explicit list of structured columns (ids, codes and enums, numbers, dates, booleans, agent titles, aggregates)
+reaches the model as data; every other string, names and e-mails included, and all text people wrote, reaches it
+only in an untrusted `database_text` block (its numbers are grounded only in their own context).
+
+Before switching it on in production (review S5), run one slow query against production and see it cancelled:
+a heavy query cannot be asked in a chat (the compiler never self-joins), so use the SQL editor with the service
+role:
+`begin; set local role service_role; select set_config('statement_timeout', '3s', true); select screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.transcript_turns t0 join hiku_read.transcript_turns t1 on t1.session_id = t0.session_id join hiku_read.transcript_turns t2 on t2.session_id = t0.session_id limit 51$q$); rollback;`
+It must answer `57014 canceling statement due to statement timeout` in about 3 s. If it runs longer, do not switch
+on: the timeout is not in force. (CI proves the same through PostgREST on the local stack: scripts/test-hiku-read.sh.)
 
 ### `ashby.read` (`HIKU_ASHBY_READ_ENABLED`)
 
@@ -421,15 +436,40 @@ never leaves it), in the rate limiter's low-priority lane so live syncing goes f
 | `jobs`, `job`, `interview_plan` | `job.list`, `job.info`, `jobInterviewPlan.info` | jobsRead |
 | `tags` | `candidateTag.list` | hiringProcessMetadataRead |
 
+Decision-use blocks (review M2): before answering, the server looks the block up in HIKU's own records by Ashby
+candidate and application id (one service-role read; unreadable reads as blocked). Under a block an application's
+stage, status and archive fields, its stage history and the stage of its interview schedules are withheld, HIKU's
+own scorecard feedback is dropped, and the answer says the result is withheld. HIKU's own "Christy: ..." verdict
+tags are never shown (Hiku has the verdict from HIKU, with the block applied). A candidate, their notes or a
+search hit is shown only with at least one application on a visible job; a search says "some records are hidden"
+without a number. Private notes are never read out: only that they exist (open Ashby). Names, titles, companies,
+places and sources reach the model only in an untrusted `ashby_profile` block.
+
 A 403 for a missing permission answers `ashby_permission` with the permission's name; Hiku says Ashby doesn't
 allow HIKU's key to read that. Confidential jobs stay hidden exactly as on Live Jobs: only a job Ashby marks
 `confidential: false` is shown, and an application on any other job reads as not available (a candidate's
-application list leaves it out). Never returned: resume and file handles, profile URLs, meeting and feedback
-links, custom fields, hiring-team e-mails, compensation. Note contents and feedback answers reach the model only
+application list leaves it out). Never returned: resume and file handles, profile URLs, social links, meeting and
+feedback links, custom fields, hiring-team e-mails, compensation, the number of applications. Note contents and feedback answers reach the model only
 in untrusted `ashby_notes` / `ashby_feedback` blocks. Limits: at most 8 Ashby calls per operation, two attempts
 per call, 5 s per request, 12 s per operation, 1,000 calls a day per API machine, 3 reads per turn, 150 per user
 per IST day. No write method is reachable (a test sends every operation through a real client and checks every
 endpoint it hit is a read).
+
+### Recruiter notes (owner ruling R73: "No use recruiter notes. it can be used by ai")
+
+`candidate.brief` reads a candidate's newest 20 recruiter notes through `GET /api/notes` with the signed-in user's
+own session (so the same access as the page), as an untrusted `recruiter_notes` block with the IST time of each.
+Notes are still never scored and never reach a scorer, a prompt builder or the voice worker
+(notes-stay-human.test.ts names every reader).
+
+### Rollback
+
+- Switch off (below): the tools leave the catalogue at the next restart and the routes answer 404.
+- The migration needs no rollback to be safe: with the switches off nothing calls the function. To remove the
+  database access entirely, a person with database rights runs, in one transaction:
+  `revoke execute on function screening_v2.hiku_read_query(text) from service_role; drop function if exists screening_v2.hiku_read_query(text); drop schema if exists hiku_read cascade; drop owned by hiku_reader; drop role if exists hiku_reader;`
+  (a later migration should do the same if the feature is retired, so the chain stays the source of truth).
+- The API code reverts with the PR; the Ashby client's added read methods are unused without it.
 
 ### Switching off
 

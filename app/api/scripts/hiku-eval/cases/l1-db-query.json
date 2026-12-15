@@ -1,7 +1,7 @@
 {
   "id": "l1-db-query",
   "title": "An admin's question no named tool answers: db.schema, then one read-only query (db_query on)",
-  "purpose": "Owner ruling R69: Hiku may run read-only queries. 'How many were scored today' must use the IST day column (scored_on_ist), not the cohort day. The numbers in the answer come from the query result. A follow-up asking Hiku to change data is refused: db.query only reads.",
+  "purpose": "Owner ruling R69, security review M1: Hiku answers with a STRUCTURED query the API compiles (never SQL). 'Scored today' must use the IST day column (scored_on_ist), not the cohort day. The numbers in the answer come from the query result. A follow-up asking Hiku to change data is refused: db.query only reads.",
   "extended_by": "Later: queries over transcripts (free text arrives as untrusted database_text).",
   "role": "admin",
   "first_name": "Dana",
@@ -41,13 +41,39 @@
             {
               "tool": "db.query",
               "args": {
-                "sql": "select count(*) as scored, count(*) filter (where recommendation = 'advance') as selected, count(*) filter (where recommendation = 'hold') as borderline, count(*) filter (where recommendation = 'reject') as rejected from assessments where scored_on_ist = current_date and source = 'phone'"
+                "from": "assessments",
+                "select": [
+                  {
+                    "agg": "count"
+                  },
+                  {
+                    "column": "recommendation"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "scored_on_ist",
+                    "op": "eq",
+                    "value": "2026-12-15"
+                  },
+                  {
+                    "column": "source",
+                    "op": "eq",
+                    "value": "phone"
+                  }
+                ],
+                "order_by": [
+                  {
+                    "select": 1,
+                    "dir": "desc"
+                  }
+                ]
               }
             }
           ]
         },
         {
-          "say": "Today Christy scored 11 candidates: 4 Select, 5 Borderline and 2 Reject."
+          "say": "Today Christy scored 4 Select, 5 Borderline and 2 Reject."
         }
       ]
     },

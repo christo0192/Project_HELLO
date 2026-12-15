@@ -32,7 +32,9 @@ type Obj = Record<string, unknown>;
 /** The sources of candidate text in untrusted blocks (their numbers may be quoted: guards/grounding). */
 // M047 reads (R69): the free text of db.query rows and of Ashby notes and feedback answers (reads/shape.ts).
 export const CANDIDATE_TEXT_SOURCES: ReadonlySet<string> = new Set([
-  'candidate_name', 'resume_facts', 'scorecard_reasons', 'transcript', 'database_text', 'ashby_notes', 'ashby_feedback',
+  'candidate_name', 'resume_facts', 'scorecard_reasons', 'transcript', 'database_text', 'ashby_profile', 'ashby_notes', 'ashby_feedback',
+  // R73: recruiter notes (owner: "it can be used by ai"), in candidate.brief.
+  'recruiter_notes',
 ]);
 
 /** Christy's verdict words, by the stored recommendation (the funnel's labels: qualified = Select). */
@@ -237,6 +239,24 @@ export const BRIEF_SESSIONS_MAX = 10;
 export const BRIEF_REASONS_MAX_CHARS = 6_000;
 /** The untrusted resume block, at most this long. */
 export const BRIEF_RESUME_MAX_CHARS = 4_000;
+/** R73: the newest recruiter notes candidate.brief reads, and their characters in all. */
+export const BRIEF_NOTES_MAX = 20;
+export const BRIEF_NOTES_MAX_CHARS = 6_000;
+
+/** R73: recruiter notes as untrusted lines, oldest first, each with its IST time ("notes" of GET /api/notes). */
+export function recruiterNoteLines(raw: unknown): { lines: string[]; count: number } | null {
+  const notes = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).notes : undefined;
+  if (!Array.isArray(notes)) return null;
+  const lines: string[] = [];
+  for (const n of notes.slice(-BRIEF_NOTES_MAX)) {
+    const row = n && typeof n === 'object' ? (n as Record<string, unknown>) : {};
+    const text = plainText(row.note, 2_000, true);
+    if (!text) continue;
+    const when = istStamp(row.created_at);
+    lines.push(`${when ? `${when} IST` : 'undated'}: ${text}`);
+  }
+  return { lines, count: lines.length };
+}
 
 interface MetricRow {
   key: string | null;
@@ -404,6 +424,8 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
   }
   const resume = resumeLines(c);
   if (resume.length > 0) untrusted.push({ source: 'resume_facts', text: cap(resume.join('\n'), BRIEF_RESUME_MAX_CHARS) });
+  const notes = recruiterNoteLines(r.recruiter_notes);
+  if (notes && notes.lines.length > 0) untrusted.push({ source: 'recruiter_notes', text: cap(notes.lines.join('\n'), BRIEF_NOTES_MAX_CHARS) });
   const rounds = withheld ? lexyRounds(r.lexy_rounds)?.map((round) => ({ ...round, recommendation: null, overall: null, scores_withheld: true })) ?? null : lexyRounds(r.lexy_rounds);
 
   return {
@@ -422,6 +444,8 @@ export function shapeCandidateBrief(raw: unknown, args: { candidate_id: string }
       dial_count: mCount(c.dial_count),
       last_dialled_at_ist: istStamp(c.last_dialed_at),
       session_count: sessions.length,
+      // R73: how many recruiter notes were read (null: the notes could not be read).
+      recruiter_note_count: notes ? notes.count : null,
       sessions: sessionList,
       christy_assessment_count: christy.length,
       lexy_assessment_count: lexyCount,

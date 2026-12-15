@@ -16,15 +16,18 @@
 --     The views run with their owner's rights (the migration user, which owns the screening_v2 tables),
 --     so hiku_reader needs no privilege on screening_v2 itself.
 --   * function screening_v2.hiku_read_query(p_sql text) returns json: OWNED BY hiku_reader, SECURITY
---     DEFINER, STABLE (so SPI runs the query read-only: a data-changing statement, a data-changing CTE or
---     FOR UPDATE / SHARE is refused by Postgres itself), search_path fixed to hiku_read, pg_catalog, pg_temp.
---     It checks the text again (the API checks it first with a real tokenizer; this is the second wall),
---     runs it wrapped as a subquery, and returns at most 200 rows and at most 512 KB of row JSON:
+--     DEFINER, STABLE, search_path fixed to hiku_read, pg_catalog, pg_temp. The model never writes SQL
+--     (security review M1): it sends a structured query and the API compiles it (lib/hiku/reads/query.ts).
+--     WHAT PROTECTS: this function's own check accepts ONLY that compiler's grammar (keywords from a list;
+--     count, sum, avg, min, max, date_trunc and left; casts from a list; `tN.<column of a hiku_read view>`;
+--     no ||, no string, array or JSON aggregate, no subquery, no comment), and hiku_reader can read the
+--     hiku_read views and nothing else. STABLE only adds that Postgres itself refuses writes and row locks.
+--     It runs the query wrapped as a subquery and returns at most 200 rows and 512 KB of row JSON:
 --     {"rows": [...], "more": bool, "cut": bool}. EXECUTE for service_role only.
 --
 -- COST (production is a small shared database that also runs live phone calls).
---   * statement_timeout = 5s on the function. PostgREST (v12+) applies a called function's own settings
---     as transaction-scoped settings BEFORE the call statement starts, so through POST /rpc the 5 s bounds
+--   * statement_timeout = 3s on the function. PostgREST (v12+) applies a called function's own settings
+--     as transaction-scoped settings BEFORE the call statement starts, so through POST /rpc the 3 s bounds
 --     the whole call. A SET (or a function SET clause) does NOT bound a statement that is already running,
 --     so called directly from SQL the function relies on the caller's own timeout.
 --     scripts/test-hiku-read.sh proves the cancellation on the real local stack.
@@ -35,7 +38,11 @@
 -- OWNERSHIP (Supabase: the migration user `postgres` is not a superuser). ALTER FUNCTION ... OWNER TO needs
 -- membership in the new owner role and the new owner's CREATE on the function's schema: postgres is
 -- granted hiku_reader, and hiku_reader gets CREATE on screening_v2 only for the ALTER and loses it
--- again in the same transaction.
+-- again in the same transaction (revoked once more at the end, and checked: the migration fails if it kept
+-- it). The role's attributes are re-asserted on every run (ALTER ROLE), so an older role cannot keep more.
+--
+-- NOTE FOR LATER MIGRATIONS that touch these views or the function: set a short lock_timeout first
+-- (`set local lock_timeout = '5s'`), so a replace never queues behind live traffic.
 --
 -- LOCKS. CREATE VIEW takes ACCESS SHARE on the tables it reads (no conflict with reads or writes); no
 -- table is altered. Idempotent: every statement can run twice.
@@ -48,6 +55,7 @@ begin
 end
 $$;
 
+alter role hiku_reader nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
 grant hiku_reader to postgres;
 
 create schema if not exists hiku_read;
@@ -445,8 +453,11 @@ select
   o.source_session_id as source_session_id,
   o.created_at as created_at,
   o.updated_at as updated_at
-from screening_v2.ashby_operations o;
-comment on view hiku_read.ashby_operations is 'Work HIKU does towards Ashby per application (stage moves, feedback, tags) and its state.';
+from screening_v2.ashby_operations o
+left join screening_v2.ashby_application_links l on l.id = o.application_link_id
+left join screening_v2.candidates c on c.id = l.candidate_id
+where not (c.decision_use_blocked_at is not null and o.operation_type in ('recommendation_tag', 'stage_move'));
+comment on view hiku_read.ashby_operations is 'Work HIKU does towards Ashby per application (stage moves, feedback, tags) and its state. Under a decision-use block the verdict tag and stage move rows are left out.';
 
 create or replace view hiku_read.funnel_daily_by_agent as
 select
@@ -527,70 +538,25 @@ language plpgsql
 stable
 security definer
 set search_path = hiku_read, pg_catalog, pg_temp
-set statement_timeout = '5s'
+set statement_timeout = '3s'
 set lock_timeout = '1s'
 set work_mem = '8MB'
 set max_parallel_workers_per_gather = 0
 set jit = off
 as $fn$
 declare
-  -- hiku-guard-list functions
-  c_functions constant text[] := array[
-    'count', 'sum', 'avg', 'min', 'max', 'bool_and', 'bool_or', 'every', 'string_agg', 'array_agg',
-    'json_agg', 'jsonb_agg', 'json_object_agg', 'jsonb_object_agg', 'percentile_cont', 'percentile_disc',
-    'mode', 'stddev', 'stddev_pop', 'stddev_samp', 'variance', 'var_pop', 'var_samp', 'corr',
-    'row_number', 'rank', 'dense_rank', 'percent_rank', 'cume_dist', 'ntile', 'lag', 'lead',
-    'first_value', 'last_value', 'nth_value',
-    'coalesce', 'nullif', 'greatest', 'least',
-    'lower', 'upper', 'length', 'char_length', 'character_length', 'octet_length', 'substring', 'substr',
-    'position', 'strpos', 'trim', 'btrim', 'ltrim', 'rtrim', 'replace', 'split_part', 'concat', 'concat_ws',
-    'left', 'right', 'initcap', 'starts_with', 'to_char',
-    'now', 'date_trunc', 'date_part', 'extract', 'age', 'make_date', 'make_time', 'make_timestamp',
-    'make_timestamptz', 'make_interval', 'to_date', 'to_timestamp', 'timezone', 'justify_days',
-    'justify_hours', 'justify_interval', 'date_bin', 'isfinite',
-    'round', 'floor', 'ceil', 'ceiling', 'abs', 'trunc', 'mod', 'power', 'sqrt', 'sign', 'div', 'width_bucket',
-    'jsonb_array_length', 'json_array_length', 'jsonb_array_elements', 'jsonb_array_elements_text',
-    'json_array_elements', 'json_array_elements_text', 'jsonb_each', 'jsonb_each_text', 'jsonb_extract_path',
-    'jsonb_extract_path_text', 'jsonb_object_keys', 'jsonb_typeof', 'jsonb_build_object', 'jsonb_build_array',
-    'json_build_object', 'json_build_array', 'jsonb_strip_nulls', 'to_jsonb', 'to_json', 'row_to_json',
-    'array_length', 'cardinality', 'unnest', 'array_to_string', 'array_position'
+  -- The check accepts exactly what the API's query compiler emits (lib/hiku/reads/query.ts); a test holds
+  -- these lists equal to lib/hiku/reads/sql-check.ts.
+  -- hiku-check-list keywords
+  c_keywords constant text[] := array[
+    'select', 'from', 'join', 'on', 'where', 'and', 'or', 'not', 'in', 'is', 'null', 'between', 'ilike', 'escape',
+    'group', 'by', 'having', 'order', 'asc', 'desc', 'nulls', 'first', 'last', 'limit', 'distinct', 'true', 'false'
   ];
-  -- hiku-guard-list paren_keywords
-  c_paren_keywords constant text[] := array[
-    'in', 'exists', 'any', 'all', 'some', 'over', 'filter', 'as', 'values', 'array', 'cast', 'using', 'on',
-    'and', 'or', 'not', 'select', 'from', 'where', 'when', 'then', 'else', 'join', 'lateral', 'by', 'row',
-    'case', 'between', 'is', 'distinct', 'group', 'within', 'union', 'intersect', 'except', 'having',
-    'limit', 'offset', 'like', 'ilike', 'materialized'
-  ];
-  -- hiku-guard-list types
-  c_types constant text[] := array[
-    'int', 'integer', 'bigint', 'smallint', 'numeric', 'decimal', 'real', 'float', 'float4', 'float8',
-    'double', 'precision', 'text', 'varchar', 'char', 'character', 'varying', 'boolean', 'bool', 'date',
-    'timestamp', 'timestamptz', 'time', 'interval', 'jsonb', 'json', 'uuid'
-  ];
-  -- hiku-guard-list forbidden_words
-  c_forbidden constant text[] := array[
-    'insert', 'update', 'delete', 'merge', 'into', 'copy', 'create', 'drop', 'alter', 'grant', 'revoke',
-    'truncate', 'execute', 'call', 'do', 'set', 'reset', 'lock', 'listen', 'unlisten', 'notify', 'prepare',
-    'deallocate', 'vacuum', 'analyze', 'analyse', 'explain', 'refresh', 'cluster', 'comment', 'load',
-    'import', 'declare', 'fetch', 'move', 'close', 'discard', 'checkpoint', 'reindex', 'returning',
-    'nowait', 'locked', 'share', 'recursive', 'table', 'security', 'begin', 'commit', 'rollback',
-    'savepoint', 'start', 'transaction', 'abort', 'similar', 'tablesample'
-  ];
-  -- hiku-guard-list denied_names
-  c_denied constant text[] := array[
-    'pg_catalog', 'information_schema', 'screening_v2', 'public', 'auth', 'vault', 'storage', 'extensions',
-    'net', 'cron', 'graphql', 'graphql_public', 'realtime', 'supabase_functions', 'supabase_migrations',
-    'pgsodium', 'pgsodium_masks', 'pgbouncer', 'pgmq', 'current_setting', 'set_config', 'query_to_xml',
-    'query_to_xml_and_xmlschema', 'table_to_xml', 'cursor_to_xml', 'database_to_xml', 'schema_to_xml',
-    'xpath', 'xmlparse', 'xml', 'txid_current', 'generate_series', 'regclass', 'regproc', 'regprocedure',
-    'regoper', 'regoperator', 'regtype', 'regnamespace', 'regrole', 'regconfig', 'regdictionary',
-    'regcollation'
-  ];
-  -- hiku-guard-list denied_prefixes
-  c_denied_prefixes constant text[] := array['pg_', 'lo_', 'dblink', 'http'];
+  -- hiku-check-list functions
+  c_functions constant text[] := array['count', 'sum', 'avg', 'min', 'max', 'date_trunc', 'left'];
+  -- hiku-check-list casts
+  c_casts constant text[] := array['uuid', 'date', 'timestamptz', 'text', 'numeric', 'bigint', 'boolean'];
   v_text text;
-  v_word text;
   v_match text[];
   v_sql text;
   v_row record;
@@ -599,62 +565,89 @@ declare
   v_size bigint := 0;
   v_more boolean := false;
   v_cut boolean := false;
-  v_prefix text;
+  v_depth integer := 0;
+  v_i integer;
 begin
-  -- ── the second wall: the same rules as the API's tokenizer, over the text with literals removed ──
-  if p_sql is null or length(p_sql) = 0 or length(p_sql) > 4000 then
+  -- ── the check: the same steps, in the same order, as lib/hiku/reads/sql-check.ts ──
+  if p_sql is null or length(p_sql) = 0 or length(p_sql) > 8000 then
     raise exception 'hiku_read_refused:length' using errcode = '22023';
   end if;
-  if p_sql ~ '[;"$\\`]' then
+  if p_sql ~ '[;"$\\`]' or strpos(p_sql, chr(1)) > 0 then
     raise exception 'hiku_read_refused:character' using errcode = '22023';
   end if;
   if position('--' in p_sql) > 0 or position('/*' in p_sql) > 0 then
     raise exception 'hiku_read_refused:comment' using errcode = '22023';
   end if;
-  -- every complete '...' literal ('' inside one) becomes '' ; a quote left over is unterminated
   v_text := lower(regexp_replace(p_sql, '''([^'']|'''')*''', '''''', 'g'));
   if position('''' in replace(v_text, '''''', '')) > 0 then
     raise exception 'hiku_read_refused:unterminated_literal' using errcode = '22023';
   end if;
-  -- E'..', B'..', X'..', N'..' (and U&'..' below): a letter glued to a literal
-  if v_text ~ '(^|[^a-z0-9_])[ebxn]''''' then
+  if v_text ~ '(^|[^a-z0-9_])[ebxnu]''''' then
     raise exception 'hiku_read_refused:prefixed_literal' using errcode = '22023';
   end if;
   if v_text ~ '[^\x01-\x7e]' then
     raise exception 'hiku_read_refused:non_ascii_outside_literal' using errcode = '22023';
   end if;
   v_text := replace(v_text, '''''', ' ');
-  if v_text ~ '[~&]' then
-    raise exception 'hiku_read_refused:operator' using errcode = '22023';
+  if v_text ~ '[^a-z0-9_[:space:](),.*=<>:-]' then
+    raise exception 'hiku_read_refused:character' using errcode = '22023';
   end if;
-  if v_text !~ '^\s*(select|with)\M' then
+  if v_text !~ '^\s*select\s' then
     raise exception 'hiku_read_refused:not_select' using errcode = '22023';
   end if;
-  for v_match in select regexp_matches(v_text, '[a-z_][a-z0-9_]*', 'g') loop
-    v_word := v_match[1];
-    if v_word = any (c_forbidden) then
-      raise exception 'hiku_read_refused:word:%', v_word using errcode = '22023';
-    end if;
-    if v_word = any (c_denied) then
-      raise exception 'hiku_read_refused:name:%', v_word using errcode = '22023';
-    end if;
-    foreach v_prefix in array c_denied_prefixes loop
-      if left(v_word, length(v_prefix)) = v_prefix then
-        raise exception 'hiku_read_refused:name:%', v_word using errcode = '22023';
-      end if;
-    end loop;
-  end loop;
-  if v_text ~ '\.\s*[a-z_][a-z0-9_]*\s*\(' then
-    raise exception 'hiku_read_refused:qualified_function' using errcode = '22023';
+  if (select count(*) from regexp_matches(v_text, '\mselect\M', 'g')) <> 1 then
+    raise exception 'hiku_read_refused:subquery' using errcode = '22023';
   end if;
-  for v_match in select regexp_matches(v_text, '([a-z_][a-z0-9_]*)\s*\(', 'g') loop
-    v_word := v_match[1];
-    if not (v_word = any (c_functions) or v_word = any (c_paren_keywords) or v_word = any (c_types)) then
-      raise exception 'hiku_read_refused:function:%', v_word using errcode = '22023';
+  for v_match in select regexp_matches(v_text, '::\s*([a-z_][a-z0-9_]*)?', 'g') loop
+    if v_match[1] is null or not (v_match[1] = any (c_casts)) then
+      raise exception 'hiku_read_refused:cast:%', coalesce(v_match[1], '') using errcode = '22023';
     end if;
   end loop;
+  v_text := regexp_replace(v_text, '::\s*[a-z_][a-z0-9_]*', ' ', 'g');
+  for v_match in select regexp_matches(v_text, '\mhiku_read\s*\.\s*([a-z_][a-z0-9_]*)\s+(t[0-2])\M', 'g') loop
+    if not exists (select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                    where n.nspname = 'hiku_read' and c.relname = v_match[1] and c.relkind = 'v') then
+      raise exception 'hiku_read_refused:relation:%', v_match[1] using errcode = '22023';
+    end if;
+  end loop;
+  v_text := regexp_replace(v_text, '\mhiku_read\s*\.\s*[a-z_][a-z0-9_]*\s+t[0-2]\M', ' ', 'g');
+  for v_match in select regexp_matches(v_text, '\mt[0-2]\s*\.\s*([a-z_][a-z0-9_]*)\M', 'g') loop
+    if not exists (select 1 from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid = a.attrelid
+                     join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                    where n.nspname = 'hiku_read' and a.attname = v_match[1] and a.attnum > 0 and not a.attisdropped) then
+      raise exception 'hiku_read_refused:column:%', v_match[1] using errcode = '22023';
+    end if;
+  end loop;
+  v_text := regexp_replace(v_text, '\mt[0-2]\s*\.\s*[a-z_][a-z0-9_]*\M', ' ', 'g');
+  if v_text ~ '[a-z_]\s*\.' or v_text ~ '\.\s*[a-z_]' then
+    raise exception 'hiku_read_refused:qualified_name' using errcode = '22023';
+  end if;
+  for v_match in select regexp_matches(v_text, '\mas\s+([a-z_][a-z0-9_]*)\M', 'g') loop
+    if v_match[1] !~ '^[a-z][a-z0-9_]{0,62}$' then
+      raise exception 'hiku_read_refused:alias' using errcode = '22023';
+    end if;
+  end loop;
+  v_text := regexp_replace(v_text, '\mas\s+[a-z_][a-z0-9_]*\M', ' ', 'g');
+  for v_match in select regexp_matches(v_text, '\m([a-z_][a-z0-9_]*)\s*\(', 'g') loop
+    if not (v_match[1] = any (c_functions)) and not (v_match[1] = any (array['in', 'where', 'and', 'or', 'not'])) then
+      raise exception 'hiku_read_refused:function:%', v_match[1] using errcode = '22023';
+    end if;
+  end loop;
+  for v_match in select regexp_matches(v_text, '\m([a-z_][a-z0-9_]*)\M', 'g') loop
+    if not (v_match[1] = any (c_keywords) or v_match[1] = any (c_functions) or v_match[1] ~ '^t[0-2]$') then
+      raise exception 'hiku_read_refused:word:%', v_match[1] using errcode = '22023';
+    end if;
+  end loop;
+  for v_i in 1 .. length(v_text) loop
+    if substr(v_text, v_i, 1) = '(' then v_depth := v_depth + 1; end if;
+    if substr(v_text, v_i, 1) = ')' then v_depth := v_depth - 1; end if;
+    if v_depth < 0 then raise exception 'hiku_read_refused:unbalanced_parenthesis' using errcode = '22023'; end if;
+  end loop;
+  if v_depth <> 0 then
+    raise exception 'hiku_read_refused:unbalanced_parenthesis' using errcode = '22023';
+  end if;
 
-  -- ── run it: read-only (STABLE), at most 200 rows and 512 KB of row JSON ──
+  -- ── run it: at most 200 rows and 512 KB of row JSON ──
   v_sql := 'select row_to_json(hiku_r)::text as j from (select * from (' || p_sql || ') as hiku_q limit 201) as hiku_r';
   for v_row in execute v_sql loop
     v_count := v_count + 1;
@@ -674,12 +667,21 @@ end
 $fn$;
 
 comment on function screening_v2.hiku_read_query(text) is
-  'Ask Hiku (0201): one read-only SELECT over the hiku_read views, as hiku_reader; at most 200 rows / 512 KB; 5 s through PostgREST. service_role only.';
+  'Ask Hiku (0201): runs one query the API compiled from a structured spec, as hiku_reader. What protects: its own check accepts only the compiler''s grammar (no expressions, string or array aggregates, subqueries, casts outside a list, names outside hiku_read), and hiku_reader can read the hiku_read views only. STABLE only adds that Postgres refuses writes. At most 200 rows / 512 KB; 3 s through PostgREST. service_role only.';
 
 -- OWNERSHIP: hiku_reader needs CREATE on screening_v2 for the ALTER only.
+revoke create on schema screening_v2 from hiku_reader;
 grant create on schema screening_v2 to hiku_reader;
 alter function screening_v2.hiku_read_query(text) owner to hiku_reader;
 revoke create on schema screening_v2 from hiku_reader;
+revoke all on schema screening_v2 from hiku_reader;
+do $$
+begin
+  if has_schema_privilege('hiku_reader', 'screening_v2', 'CREATE') or has_schema_privilege('hiku_reader', 'screening_v2', 'USAGE') then
+    raise exception 'hiku_reader kept a privilege on screening_v2';
+  end if;
+end
+$$;
 
 revoke all on function screening_v2.hiku_read_query(text) from public, anon, authenticated;
 grant execute on function screening_v2.hiku_read_query(text) to service_role;

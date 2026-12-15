@@ -917,9 +917,10 @@ export class AshbyClient {
     return this.request<T>('feedbackFormDefinition.info', { ...(extra ?? {}), feedbackFormDefinitionId });
   }
 
-  async applicationFeedbackList<T = OpaqueRecord>(applicationId: string, extra?: OpaqueRecord): Promise<AshbyResult<T>> {
+  /** `options` is internal timing (Ask Hiku reads pass a deadline), never sent. */
+  async applicationFeedbackList<T = OpaqueRecord>(applicationId: string, extra?: OpaqueRecord, options: AshbyCallOptions = {}): Promise<AshbyResult<T>> {
     validateId('applicationFeedback.list', 'applicationId', applicationId);
-    return this.request<T>('applicationFeedback.list', { applicationId, ...(extra ?? {}) });
+    return this.request<T>('applicationFeedback.list', { applicationId, ...(extra ?? {}) }, callTiming(options));
   }
 
   async applicationFeedbackRequestCreate<T = OpaqueRecord>(req: FeedbackRequestCreateRequest): Promise<AshbyResult<T>> {

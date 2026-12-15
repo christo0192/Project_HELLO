@@ -1,31 +1,37 @@
 /**
- * Ask Hiku reads (owner ruling R69): the server side of `db.query`. One SELECT, checked by the tokenizer
- * (sql-guard.ts), sent to `screening_v2.hiku_read_query` (migration 0201) through PostgREST with the
- * service role. The database checks it again and runs it as `hiku_reader`, read-only, at most 200 rows
- * and 512 KB, with a 5 s statement timeout PostgREST applies before the call.
+ * Ask Hiku reads (owner ruling R69; security review M1): the server side of `db.query`. The model sends a
+ * STRUCTURED query (reads/query.ts); this file compiles it, checks the compiled SQL with the same check the
+ * database runs (reads/sql-check.ts), and sends it to `screening_v2.hiku_read_query` (migration 0201) through
+ * PostgREST with the service role. The database checks it again, runs it as `hiku_reader`, at most 200 rows and
+ * 512 KB, with a 3 s statement timeout PostgREST applies before the call.
  *
- * Here: ONE query at a time per API process (a second one is refused as busy, never queued), a client
- * deadline a little past the database's own 5 s, and the answer cut to what the model may read
- * (HIKU_DB_MODEL_MAX_CHARS of row JSON, with a `cut` flag). Neither the query text nor any row is
- * logged here; failures are stable codes.
+ * Here: ONE query at a time per API process (a second one is refused as busy, never queued). The busy flag is
+ * released when the database call has really ended: on its answer, or, when the client gave up first (its
+ * deadline, a network error), only once the database's own timeout plus a margin has passed since the call
+ * started. The answer is cut to the spec's limit and to what the model may read (HIKU_DB_MODEL_MAX_CHARS).
+ * Neither the query nor any row is logged here; failures are stable codes.
  */
 
-import { checkHikuSql } from './sql-guard.js';
+import { compileHikuQuery, type HikuColumnClass } from './query.js';
+import { checkCompiledSql } from './sql-check.js';
 
-/** Client-side deadline for the RPC (the database's own timeout is 5 s). */
+/** Client-side deadline for the RPC (the database's own timeout is 3 s). */
 export const HIKU_DB_RPC_TIMEOUT_MS = 8_000;
+/** The database's statement timeout (0201) and the margin after it before a lost call frees the slot. */
+export const HIKU_DB_STATEMENT_TIMEOUT_MS = 3_000;
+export const HIKU_DB_RELEASE_MARGIN_MS = 2_000;
 /** Characters of row JSON the model reads per query (an untrusted block holds at most 30,000). */
 export const HIKU_DB_MODEL_MAX_CHARS = 24_000;
 
 export type HikuDbRpc = (sql: string, signal: AbortSignal) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
 
 export type HikuDbQueryOutcome =
-  | { ok: true; columns: string[]; rows: Array<Record<string, unknown>>; row_count: number; more: boolean; cut: boolean }
+  | { ok: true; columns: Array<{ name: string; class: HikuColumnClass }>; rows: Array<Record<string, unknown>>; row_count: number; more: boolean; cut: boolean }
   | { ok: false; code: string; reason?: string };
 
 const IDENT_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 
-/** A database error as a stable code and, where it helps the model fix its query, one identifier. */
+/** A database error as a stable code and, where it helps, one identifier. */
 export function mapDbError(error: { code?: string; message?: string }): HikuDbQueryOutcome {
   const code = typeof error.code === 'string' ? error.code : '';
   const message = typeof error.message === 'string' ? error.message.slice(0, 300) : '';
@@ -41,67 +47,90 @@ export function mapDbError(error: { code?: string; message?: string }): HikuDbQu
     return m && IDENT_RE.test(m) ? m : undefined;
   };
   if (code === '42703') return { ok: false, code: 'db_unknown_column', reason: ident(/column "?(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)"? does not exist/i) };
-  if (code === '42P01') return { ok: false, code: 'db_unknown_relation', reason: ident(/relation "?(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)"? does not exist/i) };
-  if (code === '42883') return { ok: false, code: 'db_unknown_function', reason: ident(/function ([a-z_][a-z0-9_]*)\(/i) };
-  if (code === '42601') return { ok: false, code: 'db_syntax_error' };
-  if (code === '42803') return { ok: false, code: 'db_grouping_error' };
   if (code === '42804' || code === '42846' || code === '22P02' || code === '22007' || code === '22008') return { ok: false, code: 'db_type_error' };
   if (code === '22012') return { ok: false, code: 'db_division_by_zero' };
-  if (code === '42702') return { ok: false, code: 'db_ambiguous_column', reason: ident(/column reference "?([a-z_][a-z0-9_]*)"? is ambiguous/i) };
   if (code.startsWith('42') || code.startsWith('22') || code === '21000') return { ok: false, code: 'db_query_error' };
   return { ok: false, code: 'db_unavailable' };
 }
 
+export interface HikuDbReaderOptions {
+  now?: () => number;
+  /** Test seam for the delayed release. */
+  setTimer?: (fn: () => void, ms: number) => void;
+}
+
 export class HikuDbReader {
   readonly #rpc: HikuDbRpc;
+  readonly #now: () => number;
+  readonly #setTimer: (fn: () => void, ms: number) => void;
   #busy = false;
 
-  constructor(rpc: HikuDbRpc) {
+  constructor(rpc: HikuDbRpc, options: HikuDbReaderOptions = {}) {
     this.#rpc = rpc;
+    this.#now = options.now ?? Date.now;
+    this.#setTimer = options.setTimer ?? ((fn, ms) => {
+      const t = setTimeout(fn, ms);
+      if (typeof t.unref === 'function') t.unref();
+    });
   }
 
   get busy(): boolean {
     return this.#busy;
   }
 
-  async query(sql: string): Promise<HikuDbQueryOutcome> {
-    const checked = checkHikuSql(sql);
-    if (!checked.ok) return { ok: false, code: 'db_query_refused', reason: checked.reason };
-    // One query at a time per process: a second one is refused, never queued behind the first.
+  async query(spec: unknown): Promise<HikuDbQueryOutcome> {
+    const compiled = compileHikuQuery(spec);
+    if (!compiled.ok) return { ok: false, code: 'db_query_refused', reason: compiled.reason.slice(0, 63) };
+    const checked = checkCompiledSql(compiled.query.sql);
+    // Never expected: the compiler only emits what the check accepts (fuzz-tested). Refused, not sent.
+    if (!checked.ok) return { ok: false, code: 'db_query_refused', reason: `compiled_${checked.reason}`.slice(0, 63) };
     if (this.#busy) return { ok: false, code: 'db_busy' };
     this.#busy = true;
+    const started = this.#now();
+    let answered = false;
     try {
       let answer: Awaited<ReturnType<HikuDbRpc>>;
       try {
-        answer = await this.#rpc(sql, AbortSignal.timeout(HIKU_DB_RPC_TIMEOUT_MS));
+        answer = await this.#rpc(compiled.query.sql, AbortSignal.timeout(HIKU_DB_RPC_TIMEOUT_MS));
+        answered = true;
       } catch {
         return { ok: false, code: 'db_timeout' };
       }
       if (answer.error) return mapDbError(answer.error);
-      return shapeAnswer(answer.data);
+      const limit = typeof (spec as { limit?: unknown })?.limit === 'number' ? (spec as { limit: number }).limit : 50;
+      return shapeAnswer(answer.data, compiled.query.columns, limit);
     } finally {
-      this.#busy = false;
+      if (answered) {
+        this.#busy = false;
+      } else {
+        // The client gave up; the database may still be running it. Free the slot only after its timeout.
+        const wait = Math.max(0, started + HIKU_DB_STATEMENT_TIMEOUT_MS + HIKU_DB_RELEASE_MARGIN_MS - this.#now());
+        if (wait === 0) this.#busy = false;
+        else this.#setTimer(() => { this.#busy = false; }, wait);
+      }
     }
   }
 }
 
-/** The function's `{rows, more, cut}`, cut again to what the model may read. */
-export function shapeAnswer(data: unknown): HikuDbQueryOutcome {
+/** The function's `{rows, more, cut}`, cut to the spec's limit and to what the model may read. */
+export function shapeAnswer(data: unknown, columns: Array<{ name: string; class: HikuColumnClass }>, limit: number): HikuDbQueryOutcome {
   const d = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
   if (!d || !Array.isArray(d.rows)) return { ok: false, code: 'db_bad_answer' };
   const rows: Array<Record<string, unknown>> = [];
   let size = 2;
   let cut = d.cut === true;
-  for (const row of d.rows.slice(0, 200)) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+  let more = d.more === true;
+  const all = d.rows.filter((r) => r && typeof r === 'object' && !Array.isArray(r)) as Array<Record<string, unknown>>;
+  // The compiler asks for one row past the limit, so a fuller answer means there is more.
+  if (all.length > limit) more = true;
+  for (const row of all.slice(0, limit)) {
     const length = JSON.stringify(row).length + 1;
     if (size + length > HIKU_DB_MODEL_MAX_CHARS) {
       cut = true;
       break;
     }
     size += length;
-    rows.push(row as Record<string, unknown>);
+    rows.push(row);
   }
-  const first = d.rows.find((r) => r && typeof r === 'object' && !Array.isArray(r)) as Record<string, unknown> | undefined;
-  return { ok: true, columns: first ? Object.keys(first).slice(0, 100) : [], rows, row_count: rows.length, more: d.more === true, cut };
+  return { ok: true, columns, rows, row_count: rows.length, more, cut };
 }

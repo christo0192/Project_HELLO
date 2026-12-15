@@ -13,7 +13,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createAshbyClient } from '../../../integrations/ashby/client.js';
 import { isAshbyReadOnlyProbeActive, loadAshbyConfig, loadAshbyRuntimeConfig } from '../../../integrations/ashby/config.js';
 import { createMetadataLogger } from '../../../integrations/ashby/logging.js';
-import { HikuAshbyReader } from './ashby-reader.js';
+import { HikuAshbyReader, type HikuAshbyBlocks } from './ashby-reader.js';
 import { HikuDbReader } from './db-reader.js';
 
 export interface HikuReadsDeps {
@@ -41,6 +41,7 @@ export function createHikuReadsDeps(supabase: SupabaseClient | undefined, env: N
       ashby = isAshbyReadOnlyProbeActive(config, runtime)
         ? new HikuAshbyReader({
           client: createAshbyClient({ apiKey: runtime.apiKey, logger: createMetadataLogger('hiku-ashby-read'), ...HIKU_ASHBY_CLIENT_BOUNDS }),
+          ...(supabase ? hikuAshbyLookups(supabase) : {}),
         })
         : null;
       return ashby;
@@ -55,6 +56,62 @@ export function createHikuReadsDeps(supabase: SupabaseClient | undefined, env: N
         .gte('started_at', sinceIso);
       if (error) throw new Error('hiku_reads_count_failed');
       return count ?? 0;
+    },
+  };
+}
+
+const LOOKUP_MAX = 200;
+
+/**
+ * Security review M2 / S1: the service-role lookups the Ashby reader needs from HIKU's own records. Every
+ * failure answers null (or an empty map), which the reader treats fail closed.
+ */
+export function hikuAshbyLookups(supabase: SupabaseClient) {
+  return {
+    async blocks(q: { candidateIds: string[]; applicationIds: string[] }): Promise<HikuAshbyBlocks | null> {
+      const rows: Array<{ external_candidate_id: string | null; external_application_id: string | null; candidate_id: string | null }> = [];
+      for (const [column, ids] of [['external_candidate_id', q.candidateIds], ['external_application_id', q.applicationIds]] as const) {
+        if (ids.length === 0) continue;
+        const { data, error } = await supabase
+          .from('ashby_application_links')
+          .select('external_candidate_id, external_application_id, candidate_id')
+          .in(column, ids.slice(0, LOOKUP_MAX));
+        if (error) return null;
+        rows.push(...((data ?? []) as typeof rows));
+      }
+      const candidateIds = [...new Set(rows.map((r) => r.candidate_id).filter((x): x is string => typeof x === 'string'))];
+      const blockedHiku = new Set<string>();
+      if (candidateIds.length > 0) {
+        const { data, error } = await supabase.from('candidates').select('id, decision_use_blocked_at').in('id', candidateIds.slice(0, LOOKUP_MAX));
+        if (error) return null;
+        for (const c of (data ?? []) as Array<{ id: string; decision_use_blocked_at: string | null }>) if (c.decision_use_blocked_at !== null) blockedHiku.add(c.id);
+      }
+      const candidates = new Set<string>();
+      const applications = new Set<string>();
+      for (const r of rows) {
+        if (!r.candidate_id || !blockedHiku.has(r.candidate_id)) continue;
+        if (r.external_candidate_id) candidates.add(r.external_candidate_id.toLowerCase());
+        if (r.external_application_id) applications.add(r.external_application_id.toLowerCase());
+      }
+      return { candidates, applications };
+    },
+    async localApplicationJobs(applicationIds: string[]): Promise<Map<string, string>> {
+      const out = new Map<string, string>();
+      if (applicationIds.length === 0) return out;
+      const { data, error } = await supabase
+        .from('ashby_application_links')
+        .select('external_application_id, external_job_id')
+        .in('external_application_id', applicationIds.slice(0, LOOKUP_MAX));
+      if (error) return out;
+      for (const r of (data ?? []) as Array<{ external_application_id: string | null; external_job_id: string | null }>) {
+        if (r.external_application_id && r.external_job_id) out.set(r.external_application_id.toLowerCase(), r.external_job_id.toLowerCase());
+      }
+      return out;
+    },
+    async hikuFeedbackFormIds(): Promise<ReadonlySet<string> | null> {
+      const { data, error } = await supabase.from('ashby_job_mappings').select('feedback_form_id').not('feedback_form_id', 'is', null);
+      if (error) return null;
+      return new Set(((data ?? []) as Array<{ feedback_form_id: string }>).map((r) => r.feedback_form_id.toLowerCase()));
     },
   };
 }

@@ -126,7 +126,20 @@ function build(opts: { env?: Record<string, string>; outcomes?: ScriptedOutcome[
 const as = (r: request.Test, token: string) => r.set('Authorization', `Bearer ${token}`);
 const DBQ = '/api/hiku/reads/db-query';
 const ASH = '/api/hiku/reads/ashby';
-const SQL = "select c.name, a.recommendation, a.overall_score, a.summary from assessments a join candidates c on c.id = a.candidate_id where a.scored_on_ist = '2026-12-15'";
+/** A structured query (security review M1: never SQL): who was scored on a day, with verdict and score. */
+const SQL = {
+  from: 'assessments',
+  join: [{ view: 'candidates' }],
+  select: [{ column: 'candidates.name' }, { column: 'recommendation' }, { column: 'overall_score' }],
+  where: [{ column: 'scored_on_ist', op: 'eq', value: '2026-12-15' }],
+};
+/** The same with the scorer's summary, which needs a key filter (one candidate). */
+const WITH_SUMMARY = {
+  from: 'assessments',
+  join: [{ view: 'candidates' }],
+  select: [{ column: 'candidates.name' }, { column: 'summary' }],
+  where: [{ column: 'candidate_id', op: 'eq', value: '22222222-2222-4222-8222-222222222222' }],
+};
 
 beforeEach(() => {
   setRateLimitStore(new MemoryRateLimitStore(10_000));
@@ -141,41 +154,41 @@ afterEach(async () => {
 describe('who may reach the read routes', () => {
   it('an admin may; an interviewer, a viewer, an admin outside the pilot list and no token may not', async () => {
     const b = build();
-    expect((await as(request(b.app).post(DBQ), T.admin).send({ sql: SQL })).body).toMatchObject({ ok: true, row_count: 2 });
+    expect((await as(request(b.app).post(DBQ), T.admin).send(SQL)).body).toMatchObject({ ok: true, row_count: 2 });
     expect((await as(request(b.app).post(ASH), T.admin).send({ op: 'tags' })).body).toMatchObject({ ok: true });
     for (const token of [T.int, T.out]) {
-      expect((await as(request(b.app).post(DBQ), token).send({ sql: SQL })).status, token).toBe(404);
+      expect((await as(request(b.app).post(DBQ), token).send(SQL)).status, token).toBe(404);
       expect((await as(request(b.app).post(ASH), token).send({ op: 'tags' })).status, token).toBe(404);
     }
     // A viewer's POST is refused by the global viewer read-only guard before any router.
-    expect((await as(request(b.app).post(DBQ), T.view).send({ sql: SQL })).status).toBe(403);
+    expect((await as(request(b.app).post(DBQ), T.view).send(SQL)).status).toBe(403);
     expect((await as(request(b.app).post(ASH), T.view).send({ op: 'tags' })).status).toBe(403);
-    expect((await request(b.app).post(DBQ).send({ sql: SQL })).status).toBe(401);
+    expect((await request(b.app).post(DBQ).send(SQL)).status).toBe(401);
     expect(b.fakes.rpc).toHaveBeenCalledTimes(1);
     expect(b.fakes.ashbyRead).toHaveBeenCalledTimes(1);
   });
 
   it('each route is 404 while its switch is off (the default), even for an admin', async () => {
     const b = build({ env: { HIKU_DB_QUERY_ENABLED: '', HIKU_ASHBY_READ_ENABLED: '' } });
-    expect((await as(request(b.app).post(DBQ), T.admin).send({ sql: SQL })).status).toBe(404);
+    expect((await as(request(b.app).post(DBQ), T.admin).send(SQL)).status).toBe(404);
     expect((await as(request(b.app).post(ASH), T.admin).send({ op: 'tags' })).status).toBe(404);
     expect(b.rt.config.capabilities.db_query).toBe(false);
     expect(b.rt.config.capabilities.ashby_read).toBe(false);
     const half = build({ env: { HIKU_ASHBY_READ_ENABLED: 'false' } });
-    expect((await as(request(half.app).post(DBQ), T.admin).send({ sql: SQL })).status).toBe(200);
+    expect((await as(request(half.app).post(DBQ), T.admin).send(SQL)).status).toBe(200);
     expect((await as(request(half.app).post(ASH), T.admin).send({ op: 'tags' })).status).toBe(404);
   });
 
   it('nothing under /api/hiku exists while Hiku is off', async () => {
     const app = createApp({ authDeps: { getUser }, hiku: null }) as express.Express;
-    expect((await as(request(app).post(DBQ), T.admin).send({ sql: SQL })).status).toBe(404);
+    expect((await as(request(app).post(DBQ), T.admin).send(SQL)).status).toBe(404);
   });
 });
 
 describe('bodies, budgets and refusals', () => {
   it('strict bodies: 400 for anything else', async () => {
     const b = build();
-    for (const body of [{}, { sql: 1 }, { sql: SQL, extra: true }, { sql: 'x'.repeat(4001) }]) {
+    for (const body of [{}, { sql: 'select 1' }, { ...SQL, extra: true }, { ...SQL, limit: 201 }, { ...SQL, select: [{ expr: 'string_agg(a, b)' }] }]) {
       expect((await as(request(b.app).post(DBQ), T.admin).send(body)).status).toBe(400);
     }
     for (const body of [{}, { op: 'application.changeStage' }, { op: 'candidate', candidate_id: 'nope' }, { op: 'tags', write: true }]) {
@@ -187,14 +200,14 @@ describe('bodies, budgets and refusals', () => {
 
   it('a refused statement never reaches the database', async () => {
     const b = build();
-    const res = await as(request(b.app).post(DBQ), T.admin).send({ sql: "select current_setting('request.headers', true)" });
-    expect(res.body).toEqual({ ok: false, code: 'db_query_refused', reason: 'name:current_setting' });
+    const res = await as(request(b.app).post(DBQ), T.admin).send({ from: 'transcript_turns', select: [{ column: 'text' }] });
+    expect(res.body).toEqual({ ok: false, code: 'db_query_refused', reason: 'text_needs_key_filter:text' });
     expect(b.fakes.rpc).not.toHaveBeenCalled();
   });
 
   it('the daily budgets per user and IST day, counted from the tool-call record', async () => {
     const b = build({ count: HIKU_DB_QUERY_DAILY_LIMIT + 1 });
-    expect((await as(request(b.app).post(DBQ), T.admin).send({ sql: SQL })).body).toEqual({ ok: false, code: 'daily_budget' });
+    expect((await as(request(b.app).post(DBQ), T.admin).send(SQL)).body).toEqual({ ok: false, code: 'daily_budget' });
     expect(b.fakes.count).toHaveBeenCalledWith(ADMIN_ID, 'db.query', expect.stringMatching(/T18:30:00\.000Z$/));
     const a = build({ count: HIKU_ASHBY_READ_DAILY_LIMIT + 1 });
     expect((await as(request(a.app).post(ASH), T.admin).send({ op: 'tags' })).body).toEqual({ ok: false, code: 'daily_budget' });
@@ -206,7 +219,7 @@ describe('bodies, budgets and refusals', () => {
 
   it('a database timeout and a missing Ashby connection are plain codes', async () => {
     const b = build({ rpc: async () => ({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } }), ashbyConnected: false });
-    expect((await as(request(b.app).post(DBQ), T.admin).send({ sql: SQL })).body).toEqual({ ok: false, code: 'db_timeout' });
+    expect((await as(request(b.app).post(DBQ), T.admin).send(SQL)).body).toEqual({ ok: false, code: 'db_timeout' });
     expect((await as(request(b.app).post(ASH), T.admin).send({ op: 'tags' })).body).toEqual({ ok: false, code: 'ashby_not_connected' });
   });
 });
@@ -234,7 +247,7 @@ describe('a scripted chat', () => {
   it('an admin\'s db.query and ashby.read reach the model as data plus untrusted text; no row is stored', async () => {
     const b = build({
       outcomes: [
-        reply('Looking.', [{ tool: 'db.query', args: { sql: SQL } }, { tool: 'ashby.read', args: { op: 'candidate_notes', candidate_id: '11111111-1111-4111-8111-111111111111' } }]),
+        reply('Looking.', [{ tool: 'db.query', args: SQL }, { tool: 'ashby.read', args: { op: 'candidate_notes', candidate_id: '11111111-1111-4111-8111-111111111111' } }]),
         reply('Asha Example scored 71 and Ben Example 58.'),
       ],
     });
@@ -254,7 +267,7 @@ describe('a scripted chat', () => {
     expect(calls.map((c) => c.state)).toEqual(['ok', 'ok']);
     const stored = JSON.stringify(calls.map((c) => c.resultSummary));
     for (const word of ['Asha', 'Ben', 'Clear answers', '12 LPA', 'Pat']) expect(stored).not.toContain(word);
-    expect(calls[0].resultSummary).toEqual({ row_count: 2, more: false, cut: false, column_count: 4 });
+    expect(calls[0].resultSummary).toEqual({ row_count: 2, more: false, cut: false, column_count: 3 });
   });
 
   it('a planted note or row text grounds a quoted figure in its own context, never a score or a count', async () => {
@@ -263,7 +276,7 @@ describe('a scripted chat', () => {
     const b = build({
       rpc: async () => ({ data: planted, error: null }),
       outcomes: [
-        reply('Looking.', [{ tool: 'db.query', args: { sql: 'select name, summary from assessments a join candidates c on c.id = a.candidate_id' } }, { tool: 'ashby.read', args: { op: 'candidate_notes', candidate_id: '11111111-1111-4111-8111-111111111111' } }]),
+        reply('Looking.', [{ tool: 'db.query', args: WITH_SUMMARY }, { tool: 'ashby.read', args: { op: 'candidate_notes', candidate_id: '11111111-1111-4111-8111-111111111111' } }]),
         reply(bad),
         reply(bad),
       ],
@@ -280,7 +293,7 @@ describe('a scripted chat', () => {
   });
 
   it('an interviewer is refused before any route (role_not_allowed), and the tools are not offered', async () => {
-    const b = build({ outcomes: [reply('Looking.', [{ tool: 'db.query', args: { sql: SQL } }, { tool: 'ashby.read', args: { op: 'tags' } }]), reply('I cannot read that.')] });
+    const b = build({ outcomes: [reply('Looking.', [{ tool: 'db.query', args: SQL }, { tool: 'ashby.read', args: { op: 'tags' } }]), reply('I cannot read that.')] });
     const id = await newChat(b, T.int);
     expect(await send(b, id, 'Query the database.', T.int)).toBe('done');
     const calls = b.mem.toolCalls.filter((c) => c.tool === 'db.query' || c.tool === 'ashby.read');
@@ -291,7 +304,7 @@ describe('a scripted chat', () => {
   });
 
   it('at most three db.query calls in one turn', async () => {
-    const q = { tool: 'db.query', args: { sql: 'select count(*) as n from candidates' } };
+    const q = { tool: 'db.query', args: { from: 'candidates', select: [{ agg: 'count' }] } };
     const b = build({ outcomes: [reply('One.', [q, q]), reply('Two.', [q, q]), reply('Done.')], rpc: async () => ({ data: { rows: [{ n: 4 }], more: false, cut: false }, error: null }) });
     const id = await newChat(b, T.admin);
     expect(await send(b, id, 'Count four times.', T.admin)).toBe('done');
