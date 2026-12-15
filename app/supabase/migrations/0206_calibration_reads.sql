@@ -21,8 +21,12 @@
 --        (form, stage at submission, author display name, date, overall, answers), our own bot cards as
 --        metadata (date and kind), and the candidate's notes (TA and system; never the bot's), newest first.
 --   calibration_candidate(candidate, owner, version)   the detail of the candidate's covered application(s).
+--        Narrow (review S6): it reads only that candidate's facts row and session through
+--        calibration_base_scoped / calibration_detail_scoped, never the whole population, so a staff
+--        candidate-page visit costs one candidate, not the ~77 ms of a population read.
 -- Every function also answers `stale_rows`: rows of the scope with a recommendation whose facts are of
 -- another version (the API then answers calibration_source_unavailable instead of an outdated table).
+-- The candidate read counts only that candidate's row.
 --
 -- SCOPE. p_owner_id null = every candidate (admin); else only that owner's candidates (an interviewer:
 -- the candidate page's rule, lib/candidate-scope.ts). Our own bot cards (author_kind bot_*) and bot notes
@@ -35,7 +39,9 @@
 -- ADDITIVE. Functions only, no table lock beyond the catalog. Needs 0205 (its tables are read here).
 set local lock_timeout = '10s';
 
-create or replace function screening_v2.calibration_base(p_owner_id uuid, p_facts_version integer)
+-- The population, or (p_candidate_id not null) one candidate's part of it: the candidate filter is
+-- applied to the facts rows BEFORE the 0198 decision read, so a candidate read decides one session.
+create or replace function screening_v2.calibration_base_scoped(p_owner_id uuid, p_facts_version integer, p_candidate_id uuid)
 returns table (candidate_id uuid, link_id uuid, job_mapping_id uuid, owner_id uuid, bot text, ta text,
                agreement text, archive_reason_type text, archive_reason_text text)
 language sql
@@ -51,7 +57,8 @@ as $$
        and x.ta_decision is not null
        and x.latest_session_id is not null
        and x.facts_version = p_facts_version
-       and (p_owner_id is null or x.owner_id = p_owner_id)),
+       and (p_owner_id is null or x.owner_id = p_owner_id)
+       and (p_candidate_id is null or x.candidate_id = p_candidate_id)),
   d as (
     select t.* from screening_v2.candidate_ta_decisions((select array_agg(f.latest_session_id) from f)) t)
   select f.candidate_id, d.application_link_id, coalesce(l.job_mapping_id, f.ashby_job_mapping_id), f.owner_id,
@@ -69,6 +76,19 @@ as $$
     join d on d.session_id = f.latest_session_id
     join screening_v2.ashby_application_links l on l.id = d.application_link_id
     join screening_v2.ashby_ta_feedback_sync s on s.application_link_id = d.application_link_id
+$$;
+revoke all on function screening_v2.calibration_base_scoped(uuid, integer, uuid) from public, anon, authenticated;
+grant execute on function screening_v2.calibration_base_scoped(uuid, integer, uuid) to service_role;
+
+create or replace function screening_v2.calibration_base(p_owner_id uuid, p_facts_version integer)
+returns table (candidate_id uuid, link_id uuid, job_mapping_id uuid, owner_id uuid, bot text, ta text,
+               agreement text, archive_reason_type text, archive_reason_text text)
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select * from screening_v2.calibration_base_scoped(p_owner_id, p_facts_version, null)
 $$;
 revoke all on function screening_v2.calibration_base(uuid, integer) from public, anon, authenticated;
 grant execute on function screening_v2.calibration_base(uuid, integer) to service_role;
@@ -248,8 +268,10 @@ $$;
 revoke all on function screening_v2.calibration_facets(uuid, integer, uuid) from public, anon, authenticated;
 grant execute on function screening_v2.calibration_facets(uuid, integer, uuid) to service_role;
 
--- One application of the population (null when it is not in it: another owner's, fenced, no sync row).
-create or replace function screening_v2.calibration_detail(p_link_id uuid, p_owner_id uuid, p_facts_version integer)
+-- One application of the population (null when it is not in it: another owner's, fenced, no sync row),
+-- looked up in the whole scope (p_candidate_id null) or in one candidate's part of it.
+create or replace function screening_v2.calibration_detail_scoped(p_link_id uuid, p_owner_id uuid, p_facts_version integer,
+                                                                  p_candidate_id uuid)
 returns jsonb
 language sql
 stable
@@ -311,7 +333,7 @@ as $$
                           and n.author_kind <> 'bot' and n.gone_at is null), '[]'::jsonb),
     'read', jsonb_build_object('last_read_at', s.last_read_at, 'feedback_complete', s.feedback_complete,
                                'notes_complete', s.notes_complete, 'error_code', s.check_error_code))
-    from screening_v2.calibration_base(p_owner_id, p_facts_version) b
+    from screening_v2.calibration_base_scoped(p_owner_id, p_facts_version, p_candidate_id) b
     join screening_v2.candidates c on c.id = b.candidate_id
     join screening_v2.ashby_application_links l on l.id = b.link_id
     left join screening_v2.ashby_job_mappings m on m.id = b.job_mapping_id
@@ -320,6 +342,18 @@ as $$
     left join screening_v2.ashby_ta_feedback_sync s on s.application_link_id = b.link_id
    where b.link_id = p_link_id
    limit 1
+$$;
+revoke all on function screening_v2.calibration_detail_scoped(uuid, uuid, integer, uuid) from public, anon, authenticated;
+grant execute on function screening_v2.calibration_detail_scoped(uuid, uuid, integer, uuid) to service_role;
+
+create or replace function screening_v2.calibration_detail(p_link_id uuid, p_owner_id uuid, p_facts_version integer)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select screening_v2.calibration_detail_scoped(p_link_id, p_owner_id, p_facts_version, null)
 $$;
 revoke all on function screening_v2.calibration_detail(uuid, uuid, integer) from public, anon, authenticated;
 grant execute on function screening_v2.calibration_detail(uuid, uuid, integer) to service_role;
@@ -335,10 +369,17 @@ stable
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
+  -- One candidate only (review S6): its facts row, its session, its links; never the population.
   select jsonb_build_object(
-    'stale_rows', screening_v2.calibration_stale_rows(p_owner_id, p_facts_version),
-    'items', coalesce((select jsonb_agg(screening_v2.calibration_detail(b.link_id, p_owner_id, p_facts_version) order by b.link_id)
-                         from screening_v2.calibration_base(p_owner_id, p_facts_version) b
+    'stale_rows', (select count(*)::integer
+                     from screening_v2.candidate_list_facts x
+                    where x.candidate_id = p_candidate_id
+                      and x.latest_recommendation is not null
+                      and x.facts_version <> p_facts_version
+                      and (p_owner_id is null or x.owner_id = p_owner_id)),
+    'items', coalesce((select jsonb_agg(screening_v2.calibration_detail_scoped(b.link_id, p_owner_id, p_facts_version, p_candidate_id)
+                                        order by b.link_id)
+                         from screening_v2.calibration_base_scoped(p_owner_id, p_facts_version, p_candidate_id) b
                         where b.candidate_id = p_candidate_id), '[]'::jsonb))
 $$;
 revoke all on function screening_v2.calibration_candidate(uuid, uuid, integer) from public, anon, authenticated;

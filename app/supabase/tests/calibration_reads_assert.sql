@@ -166,6 +166,8 @@ insert into screening_v2.ashby_ta_notes
 select _cal.ok('C1 ' || r || ' cannot run ' || f, not has_function_privilege(r, f, 'execute'))
   from unnest(array[
     'screening_v2.calibration_base(uuid, integer)',
+    'screening_v2.calibration_base_scoped(uuid, integer, uuid)',
+    'screening_v2.calibration_detail_scoped(uuid, uuid, integer, uuid)',
     'screening_v2.calibration_stale_rows(uuid, integer)',
     'screening_v2.calibration_stage_reached(uuid)',
     'screening_v2.calibration_rows(uuid, integer, uuid, text, text[], text[], integer, integer)',
@@ -266,6 +268,17 @@ select _cal.ok('C8 another owner''s candidate: nothing',
   jsonb_array_length(screening_v2.calibration_candidate(_cal.cid(2), '0f203000-0000-4000-8000-0000000000a2', 19)->'items') = 0);
 select _cal.ok('C8 a candidate outside the population: nothing',
   jsonb_array_length(screening_v2.calibration_candidate(_cal.cid(9), null, 19)->'items') = 0);
+select _cal.ok('C8 the narrow read answers exactly the page''s detail (S6)',
+  screening_v2.calibration_candidate(_cal.cid(2), null, 19)->'items'->0 = screening_v2.calibration_detail(_cal.lid(2), null, 19));
+select _cal.ok('C8 the narrow base is the population''s row for that candidate (S6)',
+  (select count(*) from screening_v2.calibration_base_scoped(null, 19, _cal.cid(2))) = 1
+  and (select b.link_id = _cal.lid(2) and b.agreement = 'disagree' from screening_v2.calibration_base_scoped(null, 19, _cal.cid(2)) b)
+  and (select count(*) from screening_v2.calibration_base_scoped(null, 19, null)) = (select count(*) from screening_v2.calibration_base(null, 19)));
+select _cal.ok('C8 stale counts only that candidate''s row: another candidate''s other version does not block it (S6)',
+  (screening_v2.calibration_candidate(_cal.cid(2), null, 19)->>'stale_rows')::int = 0
+  and (_cal.rows(null)->>'stale_rows')::int >= 1);
+select _cal.ok('C8 the candidate whose facts are of another version is stale',
+  (screening_v2.calibration_candidate(_cal.cid(11), null, 19)->>'stale_rows')::int = 1);
 
 do $$
 begin
