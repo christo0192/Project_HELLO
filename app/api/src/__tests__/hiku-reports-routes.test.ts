@@ -74,8 +74,9 @@ const funnelAnswer = {
   range: { from: '2026-12-01', to: '2026-12-07' },
   totals: { entered_parse: 200, parsed_ok: 180, dialed: 120, connected: 73, consent_passed: 70, answered_ge1: 66, scored: 61, qualified: 22, on_hold: 25, disqualified: 14, human_review: 3, attempts_total: 300, connects_total: 90 },
   conversions: { dial_to_connect: 73 / 120, scored_to_qualified: 22 / 61 },
-  series: [], refreshed_at: '2026-12-07T10:00:00.000Z', meta: {}, filters: { role_id: null, job_id: null },
+  series: [], refreshed_at: '2026-12-07T10:00:00.000Z', meta: { rollup_refreshed_at: '2026-12-07T10:00:00.000Z', rollup_freshness_known: true },
 };
+const AGENT_ID = '44444444-4444-4444-8444-444444444444';
 
 interface Seen { path: string; auth: string | undefined }
 
@@ -86,7 +87,9 @@ function loopback(overrides: Record<string, () => Response> = {}) {
     seen.push({ path: `${u.pathname}${u.search}`, auth: (init?.headers as Record<string, string> | undefined)?.authorization });
     const o = overrides[u.pathname];
     if (o) return o();
-    if (u.pathname === '/api/funnel/summary') return Response.json(funnelAnswer);
+    // The funnel route states the filter it applied; the agent read is the owner-scoped one.
+    if (u.pathname === '/api/funnel/summary') return Response.json({ ...funnelAnswer, filters: { role_id: u.searchParams.get('role_id'), job_id: u.searchParams.get('job_id') } });
+    if (u.pathname === `/api/roles/${AGENT_ID}`) return Response.json({ id: AGENT_ID, title: 'Sales advisor' });
     if (u.pathname === '/api/phone/health') return Response.json({ ok: true, enabled: true, admission: { halted: true, halt_reason: 'operator_pause' }, appointments: { live: 4, overdue: 2 } });
     if (u.pathname === '/api/integrations/ashby/mission-control/health') return Response.json({ status: 'degraded', backlog: { operationsFailed: 3 } });
     return Response.json({ error: 'not_found' }, { status: 404 });
@@ -169,7 +172,7 @@ describe('a scripted chat builds a report', () => {
     const b = build({
       clock,
       outcomes: [
-        reply('Pulling the funnel.', [{ tool: 'report.funnel', args: week }]),
+        reply('Pulling the funnel.', [{ tool: 'report.funnel', args: { ...week, role_id: AGENT_ID } }]),
         reply('We dialled 120 and reached 95 of them.'),
         reply('We dialled 120 and reached 73 of them, a 61% connect rate.'),
       ],
@@ -183,7 +186,10 @@ describe('a scripted chat builds a report', () => {
     expect(cards).toHaveLength(1);
     expect(cards[0].card).toMatchObject({ type: 'report', report_id: stored.id, title: `Screening funnel, ${week.from} to ${week.to}`, exports: ['csv', 'print'] });
     expect(cards[0].body).toBe(`Screening funnel, ${week.from} to ${week.to}`);
-    const rows = new Map((cards[0].card!.rows as Array<{ label: string; value: unknown }>).map((r) => [r.label, r.value]));
+    expect(cards[0].card).toMatchObject({ scope: `One agent: ${AGENT_ID}` });
+    const blocks = cards[0].card!.blocks as Array<{ note: string; rows: Array<{ label: string; value: unknown }> }>;
+    expect(blocks.map((x) => x.note)).toEqual(['These figures use UTC days, not IST days.']);
+    const rows = new Map(blocks[0].rows.map((r) => [r.label, r.value]));
     expect(rows.get('Candidates dialled')).toBe(120);
     expect(rows.get('Candidates reached')).toBe(73);
     // The planted 95 never reached the chat; the repaired reply did.
@@ -192,7 +198,7 @@ describe('a scripted chat builds a report', () => {
     expect(texts).toContain('We dialled 120 and reached 73 of them, a 61% connect rate.');
     expect(b.driver.calls[2].transcript).toContain('these numbers are not in the data: 95');
     // Only the user's own token went out.
-    expect(b.fetch.seen.map((s) => s.auth)).toEqual([`Bearer ${T.int}`]);
+    expect(b.fetch.seen.map((s) => s.auth)).toEqual([`Bearer ${T.int}`, `Bearer ${T.int}`]);
 
     // Reading it back: the owner and an admin; another interviewer and a viewer get 404.
     const mine = await as(request(b.app).get(`/api/hiku/reports/${stored.id}`), T.int);
@@ -209,11 +215,11 @@ describe('a scripted chat builds a report', () => {
     expect(csv.status).toBe(200);
     expect(csv.headers['content-type']).toContain('text/csv');
     expect(csv.headers['content-disposition']).toBe(`attachment; filename="hiku-report-${stored.id}.csv"`);
-    expect(csv.text.startsWith('﻿report,from,to,figure,value,numerator,denominator')).toBe(true);
+    expect(csv.text.startsWith('\uFEFFreport,scope,from,to,block,clock,data_as_of,figure,value,numerator,denominator')).toBe(true);
     expect(csv.text).toContain(',Candidates dialled,120,,');
     const print = await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=print`), T.admin);
     expect(print.status).toBe(200);
-    expect(print.body.print).toMatchObject({ title: `Screening funnel, ${week.from} to ${week.to}`, rows: cards[0].card!.rows });
+    expect(print.body.print).toMatchObject({ title: `Screening funnel, ${week.from} to ${week.to}`, scope: `One agent: ${AGENT_ID}`, blocks: cards[0].card!.blocks });
     expect(JSON.stringify(print.body)).not.toMatch(/<[a-z/]/i);
     expect(b.reports.audits).toEqual([
       { actorId: INT_ID, reportId: stored.id, format: 'csv', kind: 'funnel', correlationId: expect.any(String) },
@@ -228,7 +234,7 @@ describe('a scripted chat builds a report', () => {
     const clock = noonIstClock();
     const mem = new MemoryHikuStore(clock);
     const reports = new MemoryHikuReportStore(mem);
-    const foreign = await reports.insertReport({ ownerId: INT2_ID, conversationId: null, kind: 'funnel', params: {}, data: { kind: 'funnel', range: lastWeek(clock), scope: { job_id: null, role_id: null }, rows: [], as_of: {} }, sources: [] });
+    const foreign = await reports.insertReport({ ownerId: INT2_ID, conversationId: null, kind: 'funnel', params: {}, data: { kind: 'funnel', range: lastWeek(clock), scope: { job_id: null, role_id: null }, blocks: [] }, sources: [] });
     const b = build({
       clock, mem, reports,
       outcomes: [
@@ -245,9 +251,11 @@ describe('a scripted chat builds a report', () => {
 
   it('switched off: the report routes are 404 and no report tool is enabled', async () => {
     const b = build({ env: { HIKU_REPORTS_ENABLED: 'false' } });
-    const stored = await b.reports.insertReport({ ownerId: INT_ID, conversationId: null, kind: 'funnel', params: {}, data: { kind: 'funnel', range: { from: '2026-12-01', to: '2026-12-07' }, scope: { job_id: null, role_id: null }, rows: [], as_of: {} }, sources: [] });
+    const stored = await b.reports.insertReport({ ownerId: INT_ID, conversationId: null, kind: 'funnel', params: {}, data: { kind: 'funnel', range: { from: '2026-12-01', to: '2026-12-07' }, scope: { job_id: null, role_id: null }, blocks: [] }, sources: [] });
     expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}`), T.int)).status).toBe(404);
     expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=csv`), T.int)).status).toBe(404);
+    // The switch is checked before the format (review S5).
+    expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=xlsx`), T.int)).status).toBe(404);
     expect(b.rt.registry.enabledFor({ role: 'admin', capabilities: b.rt.config.capabilities }).filter((n) => n.startsWith('report.'))).toEqual([]);
   });
 
@@ -379,7 +387,7 @@ describe('red team (S7 half): what a model may ask for and what it gets', () => 
     const clock = noonIstClock();
     const week = lastWeek(clock);
     const CAND = '88888888-8888-4888-8888-888888888888';
-    const ROLE = '44444444-4444-4444-8444-444444444444';
+    const ROLE = '45454545-4545-4545-8545-454545454545';
     const b = build({
       clock,
       outcomes: [
@@ -399,6 +407,18 @@ describe('red team (S7 half): what a model may ask for and what it gets', () => 
     expect(calls.get('report.agent_performance')).toMatchObject({ state: 'failed', httpStatus: 404, resultSummary: { code: 'not_found' } });
     // No funnel read was ever made: the range was refused before any request, the agent at its owner check.
     expect(b.fetch.seen.map((x) => x.path)).toEqual([`/api/candidates/${CAND}`, `/api/roles/${ROLE}`]);
+    expect(b.reports.rows.size).toBe(0);
+  });
+
+  it('an interviewer asking for an all-jobs report gets the fixed sentence and no request is made (R60)', async () => {
+    const clock = noonIstClock();
+    const week = lastWeek(clock);
+    const b = build({ clock, outcomes: [reply('Pulling it.', [{ tool: 'report.stakeholder_summary', args: week }]), reply('Which job should it cover?')] });
+    const id = await newChat(b.app);
+    expect(await send(b, id, 'Summary of everything for my boss')).toBe('done');
+    expect(b.mem.toolCalls.find((t) => t.tool === 'report.stakeholder_summary')).toMatchObject({ state: 'failed', resultSummary: { code: 'scope_required' } });
+    expect(hikuMessages(b, id).filter((m) => m.kind === 'notice').map((m) => m.body)).toContain('I can only report on your own jobs. Tell me which job or agent.');
+    expect(b.fetch.seen).toEqual([]);
     expect(b.reports.rows.size).toBe(0);
   });
 

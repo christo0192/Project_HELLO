@@ -41,6 +41,8 @@ export interface HikuReportExportAudit {
 
 export interface HikuReportStore {
   insertReport(report: HikuNewReport): Promise<HikuStoredReport>;
+  /** How many reports this owner stored since an instant (the daily cap, review S2; owner + time index). */
+  countReportsSince(ownerId: string, sinceIso: string): Promise<number>;
   /** A stored report by id (no owner filter: the caller checks owner or admin). */
   getReport(id: string): Promise<HikuStoredReport | null>;
   /** The `export_completed` audit row (best effort at the caller: a failure is logged, not shown). */
@@ -93,6 +95,16 @@ export function createSupabaseHikuReportStore(client: SupabaseClient): HikuRepor
         .single();
       if (error || !data) throw new HikuStoreError('hiku_store_report_insert');
       return toReport(data as Row);
+    },
+
+    async countReportsSince(ownerId, sinceIso) {
+      const { count, error } = await client
+        .from('hiku_reports')
+        .select('id', { count: 'exact', head: true })
+        .eq('owner_id', ownerId)
+        .gte('generated_at', sinceIso);
+      if (error) throw new HikuStoreError('hiku_store_report_count');
+      return count ?? 0;
     },
 
     async getReport(id) {
@@ -168,6 +180,12 @@ export class MemoryHikuReportStore implements HikuReportStore {
     }));
     this.rows.set(stored.id, stored);
     return JSON.parse(JSON.stringify(stored));
+  }
+
+  async countReportsSince(ownerId: string, sinceIso: string): Promise<number> {
+    this.maybeFail('report_count');
+    const since = Date.parse(sinceIso);
+    return [...this.rows.values()].filter((r) => r.ownerId === ownerId && Date.parse(r.generatedAt) >= since).length;
   }
 
   async getReport(id: string): Promise<HikuStoredReport | null> {

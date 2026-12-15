@@ -1,10 +1,11 @@
 /**
- * Ask Hiku: the report tools of slice S7 (design 2.7 and 6; rulings R33, R42, R48, R51, R54).
+ * Ask Hiku: the report tools of slice S7 (design 2.7 and 6; rulings R33, R42, R48, R51, R54, R60).
  *
- *   report.job_week             impact + funnel summaries for a window (at most 31 days), one Ashby job or all
- *   report.agent_performance    the funnel summary of one agent (role) for a window (at most 31 days)
- *   report.funnel               the funnel summary for a window (at most 92 days)
- *   report.stakeholder_summary  impact + funnel + all-time screening results (at most 92 days), one job or all
+ *   report.job_week             impact (IST days) + funnel (UTC days) for one job, at most 31 days
+ *   report.agent_performance    the funnel (UTC days) of one agent, at most 31 days
+ *   report.funnel               the funnel (UTC days) for one agent or one job, at most 92 days
+ *   report.stakeholder_summary  impact + funnel for one job, at most 92 days; unscoped (admin) adds the
+ *                               all-time screening results of every job the admin can see
  *   report.export               checks a report of THIS chat can be exported as csv or print
  *
  * All interviewer and admin, class `read` (nothing in the product changes; a report is a row of
@@ -12,34 +13,41 @@
  * are in the catalogue (the same bytes for everyone, R20) but never enabled for the model, and a call
  * is refused `switched_off` before any request.
  *
- * Every read goes through the loopback route client with the user's own token, so each summary is
- * exactly what the page would show this person. Ownership is checked FIRST through an owner-scoped
- * route (the funnel route itself takes any role id, a known gap): an agent through GET /api/roles/:id
- * (404 for another owner's agent), a job through GET /api/candidates/ashby-jobs (an interviewer sees
- * only the mappings they own). Any failed read fails the whole report (never a partial one).
+ * SCOPE (R60, review F3). The impact aggregates and the unfiltered funnel totals are company-wide for
+ * every interviewer, so an interviewer's report is ALWAYS scoped to a job or an agent they own; an
+ * unscoped report is admin-only (`scope_required`, with the fixed notice). Ownership is checked FIRST
+ * through an owner-scoped route (the funnel route itself takes any role id, a known gap): an agent
+ * through GET /api/roles/:id (404 for another owner's agent), a job through GET
+ * /api/candidates/ashby-jobs (an interviewer sees only the mappings they own). A job-scoped report
+ * has no all-jobs figure (review F2). Any failed read fails the whole report (never a partial one),
+ * and a source that says it applied another filter than the one asked is a failure too.
+ *
+ * LIMITS (review S2): at most one report call per turn (the turn's memo, repair step included; a
+ * second is `already_reported` with the first report's id) and at most 20 stored reports per user per
+ * IST day (`daily_report_limit`, fixed notice).
  *
  * Dates: from <= to, real calendar days, `to` no later than today (IST), and the span capped. The
  * report is stored (`hiku_reports`, owner and chat), its card posted from the STORED row (R33), and
- * the model is given only the stored figures (each a grounding source through the stored report and
- * the call's result summary; R48).
+ * the model is given only the stored figures, block by block with each block's clock (R48, R60).
  */
 
 import { z } from 'zod';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import type { HikuReportStore } from '../report-store.js';
-import { reportTitle, type HikuReportKind } from '../report-messages.js';
+import { HIKU_REPORT_TEXT, reportTitle, type HikuReportKind } from '../report-messages.js';
 import {
-  assessedRows,
+  assessedBlock,
   buildReportCard,
-  funnelRows,
+  funnelBlock,
   HIKU_REPORT_EXPORT_FORMATS,
   HikuReportSourceError,
-  impactRows,
+  impactBlock,
+  istDayStartMs,
   istToday,
   reportFigures,
+  type HikuReportBlock,
   type HikuReportData,
-  type HikuReportRow,
   type HikuStoredReport,
 } from '../reports.js';
 import type { HikuHandlerResult, HikuShapedResult, HikuToolContext, HikuToolDefinition } from './registry.js';
@@ -56,13 +64,19 @@ export const HIKU_REPORT_ROUTES = Object.freeze({
 
 export const REPORT_SHORT_MAX_DAYS = 31;
 export const REPORT_LONG_MAX_DAYS = 92;
+/** Stored reports one user may build per IST day (review S2). */
+export const HIKU_REPORTS_PER_DAY = 20;
+/** The turn-memo key of the one report call a turn may make (review S2). */
+export const REPORT_MEMO_KEY = 'report:built';
 
 export interface HikuReportToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
-  reports: Pick<HikuReportStore, 'insertReport' | 'getReport'>;
+  reports: Pick<HikuReportStore, 'insertReport' | 'getReport' | 'countReportsSince'>;
   /** Post a server-built card (and its fixed body) in the turn's chat; throws when it cannot. */
   postCard: (ctx: HikuToolContext, card: Record<string, unknown>, body: string) => Promise<void>;
   clock: () => number;
+  /** The turn's memo (the route client's per-turn session); null outside a turn on this machine. */
+  turnMemo?: (ctx: HikuToolContext) => Map<string, unknown> | null;
 }
 
 const STAFF = ['admin', 'interviewer'] as const;
@@ -70,18 +84,16 @@ const R = HIKU_REPORT_ROUTES;
 const uuid = z.string().length(36).regex(UUID_PARAM_RE);
 
 /** A window of IST days: real days, from <= to, at most `maxDays`, `to` not after today (IST). */
-function rangeShape(maxDays: number, clock: () => number) {
-  return {
-    check: (v: { from: string; to: string }, ctx: z.RefinementCtx) => {
-      if (v.from > v.to) ctx.addIssue({ code: 'custom', path: ['from'], message: 'from must not be after to' });
-      else if (spanDays(v.from, v.to) > maxDays) ctx.addIssue({ code: 'custom', path: ['to'], message: `at most ${maxDays} days` });
-      if (v.to > istToday(clock())) ctx.addIssue({ code: 'custom', path: ['to'], message: 'to must not be after today (IST)' });
-    },
+function rangeCheck(maxDays: number, clock: () => number) {
+  return (v: { from: string; to: string }, ctx: z.RefinementCtx) => {
+    if (v.from > v.to) ctx.addIssue({ code: 'custom', path: ['from'], message: 'from must not be after to' });
+    else if (spanDays(v.from, v.to) > maxDays) ctx.addIssue({ code: 'custom', path: ['to'], message: `at most ${maxDays} days` });
+    if (v.to > istToday(clock())) ctx.addIssue({ code: 'custom', path: ['to'], message: 'to must not be after today (IST)' });
   };
 }
 
-function failed(code: string, httpStatus?: number): HikuHandlerResult {
-  return httpStatus === undefined ? { status: 'failed', code } : { status: 'failed', code, httpStatus };
+function failed(code: string, detail?: Record<string, string | number | boolean | null>): HikuHandlerResult {
+  return detail ? { status: 'failed', code, detail } : { status: 'failed', code };
 }
 
 type Read = () => Promise<HikuHandlerResult>;
@@ -102,61 +114,45 @@ function jobVisible(raw: unknown, jobId: string): boolean {
   const jobs = (raw as { jobs?: unknown } | null)?.jobs;
   if (!Array.isArray(jobs)) return false;
   const wanted = jobId.toLowerCase();
-  return jobs.slice(0, 5_000).some((j) => typeof (j as { id?: unknown })?.id === 'string' && ((j as { id: string }).id).toLowerCase() === wanted);
+  return jobs.slice(0, 5_000).some((j) => {
+    const id = (j as { id?: unknown } | null)?.id;
+    return typeof id === 'string' && id.length === 36 && id.toLowerCase() === wanted;
+  });
+}
+
+async function tell(ctx: HikuToolContext, text: string): Promise<void> {
+  try {
+    await ctx.notice?.(text);
+  } catch {
+    // the refusal still reaches the model as its code
+  }
 }
 
 interface Built {
   kind: HikuReportKind;
   params: Record<string, unknown>;
-  rows: HikuReportRow[];
-  asOf: Record<string, string | null>;
+  blocks: Array<{ block: HikuReportBlock; path: string }>;
   scope: { job_id: string | null; role_id: string | null };
   range: { from: string; to: string };
-  sources: Array<{ source: string; path: string }>;
 }
 
-async function storeAndPost(deps: HikuReportToolDeps, built: Built, ctx: HikuToolContext): Promise<HikuHandlerResult> {
-  const data: HikuReportData = { kind: built.kind, range: built.range, scope: built.scope, rows: built.rows, as_of: built.asOf };
-  ctx.guard?.();
-  let stored: HikuStoredReport;
-  try {
-    stored = await deps.reports.insertReport({ ownerId: ctx.userId, conversationId: ctx.conversationId, kind: built.kind, params: built.params, data, sources: built.sources });
-  } catch {
-    return failed('report_not_stored');
-  }
-  // The card is built from the row as stored, never from the reads in hand (R33).
-  let cardPosted = false;
-  try {
-    ctx.guard?.();
-    await deps.postCard(ctx, buildReportCard(stored), reportTitle(stored.kind, stored.data.range.from, stored.data.range.to));
-    cardPosted = true;
-  } catch {
-    // A lost lease (R29) stops here (the guard throws again); any other failure leaves the report
-    // stored without a card, and the model is told so.
-    ctx.guard?.();
-  }
-  return { status: 'ok', raw: { report: stored, card_posted: cardPosted } };
-}
-
-function build(rows: Array<{ rows: HikuReportRow[]; asOf: string | null; source: string; path: string }>, base: Omit<Built, 'rows' | 'asOf' | 'sources'>): Built {
-  const asOf: Record<string, string | null> = {};
-  for (const r of rows) asOf[r.source] = r.asOf;
-  return { ...base, rows: rows.flatMap((r) => r.rows), asOf, sources: rows.map((r) => ({ source: r.source, path: r.path })) };
-}
-
-/** What the model sees of a stored report: its id, kind, window and figures (the stored numbers only). */
+/** What the model sees of a stored report: id, kind, window, scope and the stored figures by block and clock. */
 export function shapeReport(raw: unknown): HikuShapedResult {
   const r = raw as { report?: HikuStoredReport; card_posted?: boolean } | null;
   const report = r?.report;
   if (!report) throw new Error('report_missing');
-  const figures = reportFigures(report.data);
+  const blocks = reportFigures(report.data);
   return {
-    data: { report_id: report.id, kind: report.kind, from: report.data.range.from, to: report.data.range.to, figures, card_posted: r?.card_posted === true },
-    summary: { report_id: report.id, kind: report.kind, figures },
+    data: {
+      report_id: report.id, kind: report.kind, from: report.data.range.from, to: report.data.range.to,
+      scope: { job_id: report.data.scope.job_id, role_id: report.data.scope.role_id },
+      blocks, card_posted: r?.card_posted === true,
+    },
+    summary: { report_id: report.id, kind: report.kind, blocks },
   };
 }
 
-function guardedRows<T>(fn: () => T): T | null {
+function guarded<T>(fn: () => T): T | null {
   try {
     return fn();
   } catch (err) {
@@ -169,23 +165,93 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
   const call = (route: HikuRouteSpec, params: Record<string, string>, ctx: HikuToolContext, query?: Record<string, string>): Read =>
     () => deps.routes.call(route.method, route.template, params, undefined, ctx, query);
 
-  const short = rangeShape(REPORT_SHORT_MAX_DAYS, deps.clock);
-  const long = rangeShape(REPORT_LONG_MAX_DAYS, deps.clock);
+  const short = rangeCheck(REPORT_SHORT_MAX_DAYS, deps.clock);
+  const long = rangeCheck(REPORT_LONG_MAX_DAYS, deps.clock);
 
-  const jobWeekInput = z.object({ job_id: uuid.optional(), from: daySchema, to: daySchema }).strict().superRefine(short.check);
-  const agentInput = z.object({ role_id: uuid, from: daySchema, to: daySchema }).strict().superRefine(short.check);
-  const funnelInput = z.object({ from: daySchema, to: daySchema }).strict().superRefine(long.check);
-  const stakeholderInput = z.object({ job_id: uuid.optional(), from: daySchema, to: daySchema }).strict().superRefine(long.check);
+  const jobWeekInput = z.object({ job_id: uuid.optional(), from: daySchema, to: daySchema }).strict().superRefine(short);
+  const agentInput = z.object({ role_id: uuid, from: daySchema, to: daySchema }).strict().superRefine(short);
+  const funnelInput = z
+    .object({ role_id: uuid.optional(), job_id: uuid.optional(), from: daySchema, to: daySchema })
+    .strict()
+    .superRefine((v, ctx) => {
+      if (v.role_id && v.job_id) ctx.addIssue({ code: 'custom', path: ['job_id'], message: 'role_id or job_id, not both' });
+      long(v, ctx);
+    });
+  const stakeholderInput = z.object({ job_id: uuid.optional(), from: daySchema, to: daySchema }).strict().superRefine(long);
   const exportInput = z.object({ report_id: uuid, format: z.enum(HIKU_REPORT_EXPORT_FORMATS) }).strict();
 
-  async function impactAndFunnel(args: { job_id?: string; from: string; to: string }, ctx: HikuToolContext, withAssessed: boolean, kind: HikuReportKind): Promise<HikuHandlerResult> {
-    const jobId = args.job_id?.toLowerCase();
-    if (jobId) {
-      const jobs = await call(R.ashbyJobs, {}, ctx)();
-      if (jobs.status !== 'ok') return jobs;
-      if (!jobVisible(jobs.raw, jobId)) return failed('not_found');
+  /**
+   * The checks every report call passes before any read: one per turn, the interviewer's scope, and
+   * the daily cap. Null when it may go ahead (the call is then counted for this turn).
+   */
+  async function admit(ctx: HikuToolContext, scoped: boolean): Promise<HikuHandlerResult | null> {
+    const memo = deps.turnMemo?.(ctx) ?? new Map<string, unknown>();
+    if (memo.has(REPORT_MEMO_KEY)) {
+      const first = memo.get(REPORT_MEMO_KEY);
+      return failed('already_reported', typeof first === 'string' ? { report_id: first } : undefined);
     }
+    memo.set(REPORT_MEMO_KEY, null);
+    if (!scoped && ctx.role !== 'admin') {
+      await tell(ctx, HIKU_REPORT_TEXT.scopeRequired);
+      return failed('scope_required');
+    }
+    let today: number;
+    try {
+      today = await deps.reports.countReportsSince(ctx.userId, new Date(istDayStartMs(deps.clock())).toISOString());
+    } catch {
+      return failed('report_unavailable');
+    }
+    if (!Number.isFinite(today) || today >= HIKU_REPORTS_PER_DAY) {
+      await tell(ctx, HIKU_REPORT_TEXT.dailyLimit);
+      return failed('daily_report_limit');
+    }
+    return null;
+  }
+
+  async function storeAndPost(built: Built, ctx: HikuToolContext): Promise<HikuHandlerResult> {
+    const data: HikuReportData = { kind: built.kind, range: built.range, scope: built.scope, blocks: built.blocks.map((b) => b.block) };
+    ctx.guard?.();
+    let stored: HikuStoredReport;
+    try {
+      stored = await deps.reports.insertReport({
+        ownerId: ctx.userId, conversationId: ctx.conversationId, kind: built.kind, params: built.params, data,
+        sources: built.blocks.map((b) => ({ source: b.block.source, clock: b.block.clock, path: b.path })),
+      });
+    } catch {
+      return failed('report_not_stored');
+    }
+    deps.turnMemo?.(ctx)?.set(REPORT_MEMO_KEY, stored.id);
+    // The card is built from the row as stored, never from the reads in hand (R33).
+    let cardPosted = false;
+    try {
+      ctx.guard?.();
+      await deps.postCard(ctx, buildReportCard(stored), reportTitle(stored.kind, stored.data.range.from, stored.data.range.to));
+      cardPosted = true;
+    } catch {
+      // A lost lease (R29) stops here (the guard throws again); any other failure leaves the report
+      // stored without a card, and the model is told so.
+      ctx.guard?.();
+    }
+    return { status: 'ok', raw: { report: stored, card_posted: cardPosted } };
+  }
+
+  /** The job, when given, must be one the user may see (checked first, before any summary read). */
+  async function ownJob(jobId: string | undefined, ctx: HikuToolContext): Promise<HikuHandlerResult | null> {
+    if (!jobId) return null;
+    const jobs = await call(R.ashbyJobs, {}, ctx)();
+    if (jobs.status !== 'ok') return jobs;
+    return jobVisible(jobs.raw, jobId) ? null : failed('not_found');
+  }
+
+  async function impactAndFunnel(args: { job_id?: string; from: string; to: string }, ctx: HikuToolContext, kind: HikuReportKind): Promise<HikuHandlerResult> {
+    const jobId = args.job_id?.toLowerCase();
+    const refused = await admit(ctx, Boolean(jobId));
+    if (refused) return refused;
+    const notOwned = await ownJob(jobId, ctx);
+    if (notOwned) return notOwned;
     const window = { from: args.from, to: args.to };
+    // All-jobs figures only in an unscoped (admin) stakeholder summary (review F2).
+    const withAssessed = kind === 'stakeholder_summary' && !jobId;
     const reads: Read[] = [
       call(R.impactSummary, {}, ctx, jobId ? { ...window, job: jobId } : window),
       call(R.funnelSummary, {}, ctx, jobId ? { ...window, job_id: jobId } : window),
@@ -193,19 +259,51 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     if (withAssessed) reads.push(call(R.candidatesSummary, {}, ctx));
     const got = await readAll(reads);
     if (!got.ok) return got.result;
-    const impact = guardedRows(() => impactRows(got.raws[0]));
-    const funnel = guardedRows(() => funnelRows(got.raws[1]));
-    const assessed = withAssessed ? guardedRows(() => assessedRows(got.raws[2])) : null;
+    const impact = guarded(() => impactBlock(got.raws[0], { job: jobId ?? null }));
+    const funnel = guarded(() => funnelBlock(got.raws[1], { job_id: jobId ?? null }));
+    const assessed = withAssessed ? guarded(() => assessedBlock(got.raws[2])) : null;
     if (!impact || !funnel || (withAssessed && !assessed)) return failed('bad_source');
-    const parts = [
-      { ...impact, source: 'impact', path: R.impactSummary.template },
-      { ...funnel, source: 'funnel', path: R.funnelSummary.template },
-      ...(assessed ? [{ ...assessed, source: 'candidates', path: R.candidatesSummary.template }] : []),
-    ];
-    return storeAndPost(deps, build(parts, {
-      kind, params: { from: args.from, to: args.to, job_id: jobId ?? null }, scope: { job_id: jobId ?? null, role_id: null }, range: window,
-    }), ctx);
+    return storeAndPost({
+      kind,
+      params: { from: args.from, to: args.to, job_id: jobId ?? null },
+      scope: { job_id: jobId ?? null, role_id: null },
+      range: window,
+      blocks: [
+        { block: impact, path: R.impactSummary.template },
+        { block: funnel, path: R.funnelSummary.template },
+        ...(assessed ? [{ block: assessed, path: R.candidatesSummary.template }] : []),
+      ],
+    }, ctx);
   }
+
+  async function funnelOnly(args: { role_id?: string; job_id?: string; from: string; to: string }, ctx: HikuToolContext, kind: HikuReportKind): Promise<HikuHandlerResult> {
+    const roleId = args.role_id?.toLowerCase();
+    const jobId = args.job_id?.toLowerCase();
+    const refused = await admit(ctx, Boolean(roleId || jobId));
+    if (refused) return refused;
+    const window = { from: args.from, to: args.to };
+    const reads: Read[] = [];
+    // Ownership first: the owner-scoped agent read answers 404 for an agent that is not yours.
+    if (roleId) reads.push(call(R.roleGet, { id: roleId }, ctx));
+    const notOwned = await ownJob(jobId, ctx);
+    if (notOwned) return notOwned;
+    const query = roleId ? { ...window, role_id: roleId } : jobId ? { ...window, job_id: jobId } : window;
+    reads.push(call(R.funnelSummary, {}, ctx, query));
+    const got = await readAll(reads);
+    if (!got.ok) return got.result;
+    const funnel = guarded(() => funnelBlock(got.raws[got.raws.length - 1], { role_id: roleId ?? null, job_id: jobId ?? null }));
+    if (!funnel) return failed('bad_source');
+    return storeAndPost({
+      kind,
+      params: { from: args.from, to: args.to, role_id: roleId ?? null, job_id: jobId ?? null },
+      scope: { job_id: jobId ?? null, role_id: roleId ?? null },
+      range: window,
+      blocks: [{ block: funnel, path: R.funnelSummary.template }],
+    }, ctx);
+  }
+
+  const CLOCKS = 'Each block of figures names its clock: pipeline and verdict figures count IST days, funnel figures count UTC days. Never combine or divide figures from different blocks, and never describe a funnel day as an IST day.';
+  const LIMITS = 'At most one report per reply (already_reported gives the first id) and 20 a day.';
 
   return [
     {
@@ -213,10 +311,10 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: 'Builds and saves a job report between two IST days (from and to as YYYY-MM-DD, at most 31 days, not after today): who came in and how far they got, the verdict split, and the screening funnel, for one Ashby job (job_id, the mapping id from ashby.list_mappings) or all jobs you may see. Posts the report card; returns the report id and its figures.',
+      description: `Builds and saves a job report between two IST days (from and to as YYYY-MM-DD, at most 31 days, not after today): who came in and how far they got, the verdict split, and the screening funnel, for one Ashby job (job_id, the mapping id from ashby.list_mappings). Interviewers must name one of their own jobs; only admins may leave job_id out for all jobs (scope_required otherwise; the user has been told). ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: jobWeekInput,
       label: 'Building the job report',
-      handler: (args: { job_id?: string; from: string; to: string }, ctx) => impactAndFunnel(args, ctx, false, 'job_week'),
+      handler: (args: { job_id?: string; from: string; to: string }, ctx) => impactAndFunnel(args, ctx, 'job_week'),
       shaper: (raw) => shapeReport(raw),
     },
     {
@@ -224,21 +322,10 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: "Builds and saves one agent's screening funnel between two IST days (at most 31 days, not after today): dialled, reached, consent, scored, the verdict split and the rates. Interviewers: your own agents only. Posts the report card; returns the report id and its figures.",
+      description: `Builds and saves one agent's screening funnel between two IST days (at most 31 days, not after today): dialled, reached, consent, scored, the verdict split and the rates. Interviewers: your own agents only. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: agentInput,
       label: 'Building the agent report',
-      handler: async (args: { role_id: string; from: string; to: string }, ctx) => {
-        const roleId = args.role_id.toLowerCase();
-        // Ownership first: the owner-scoped agent read answers 404 for an agent that is not yours.
-        const window = { from: args.from, to: args.to };
-        const got = await readAll([call(R.roleGet, { id: roleId }, ctx), call(R.funnelSummary, {}, ctx, { ...window, role_id: roleId })]);
-        if (!got.ok) return got.result;
-        const funnel = guardedRows(() => funnelRows(got.raws[1]));
-        if (!funnel) return failed('bad_source');
-        return storeAndPost(deps, build([{ ...funnel, source: 'funnel', path: R.funnelSummary.template }], {
-          kind: 'agent_performance', params: { from: args.from, to: args.to, role_id: roleId }, scope: { job_id: null, role_id: roleId }, range: window,
-        }), ctx);
-      },
+      handler: (args: { role_id: string; from: string; to: string }, ctx) => funnelOnly(args, ctx, 'agent_performance'),
       shaper: (raw) => shapeReport(raw),
     },
     {
@@ -246,19 +333,10 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: 'Builds and saves the screening funnel between two IST days (at most 92 days, not after today): resumes, dialled, reached, consent, answered, scored, the verdict split, call attempts and the rates. Posts the report card; returns the report id and its figures.',
+      description: `Builds and saves the screening funnel between two IST days (at most 92 days, not after today) for one agent (role_id) or one Ashby job (job_id): resumes, dialled, reached, consent, answered, scored, the verdict split, call attempts and the rates. Interviewers must name their own agent or job; only admins may leave both out for all jobs (scope_required otherwise; the user has been told). ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: funnelInput,
       label: 'Building the funnel report',
-      handler: async (args: { from: string; to: string }, ctx) => {
-        const window = { from: args.from, to: args.to };
-        const got = await readAll([call(R.funnelSummary, {}, ctx, window)]);
-        if (!got.ok) return got.result;
-        const funnel = guardedRows(() => funnelRows(got.raws[0]));
-        if (!funnel) return failed('bad_source');
-        return storeAndPost(deps, build([{ ...funnel, source: 'funnel', path: R.funnelSummary.template }], {
-          kind: 'funnel', params: window, scope: { job_id: null, role_id: null }, range: window,
-        }), ctx);
-      },
+      handler: (args: { role_id?: string; job_id?: string; from: string; to: string }, ctx) => funnelOnly(args, ctx, 'funnel'),
       shaper: (raw) => shapeReport(raw),
     },
     {
@@ -266,10 +344,10 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: 'Builds and saves a stakeholder summary between two IST days (at most 92 days, not after today), for one Ashby job (job_id) or all you may see: the pipeline, the verdict split, the screening funnel and the all-time screening results. Exportable as CSV or a print view. Posts the report card; returns the report id and its figures.',
+      description: `Builds and saves a stakeholder summary between two IST days (at most 92 days, not after today) for one Ashby job (job_id): the pipeline, the verdict split and the screening funnel. Interviewers must name one of their own jobs; only admins may leave job_id out, and then it also has the all-time screening results of every job they can see (scope_required otherwise; the user has been told). Exportable as CSV or a print view. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: stakeholderInput,
       label: 'Building the stakeholder summary',
-      handler: (args: { job_id?: string; from: string; to: string }, ctx) => impactAndFunnel(args, ctx, true, 'stakeholder_summary'),
+      handler: (args: { job_id?: string; from: string; to: string }, ctx) => impactAndFunnel(args, ctx, 'stakeholder_summary'),
       shaper: (raw) => shapeReport(raw),
     },
     {

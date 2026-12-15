@@ -272,6 +272,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   const reports: HikuReportStore = {
     insertReport: (r) => realReports().insertReport(r),
     getReport: (id) => realReports().getReport(id),
+    countReportsSince: (ownerId, sinceIso) => realReports().countReportsSince(ownerId, sinceIso),
     recordExport: (a) => realReports().recordExport(a),
     claimDigest: (i) => realReports().claimDigest(i),
     setDigestOptIn: (i) => realReports().setDigestOptIn(i),
@@ -310,11 +311,13 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       },
     }),
     // S7: the monitoring reads (design 2.5; on `reads`) and the reports (design 2.7; on `reports`, off).
-    ...createMonitorTools({ routes }),
+    ...createMonitorTools({ routes, clock }),
     ...createReportTools({
       routes,
       reports,
       clock,
+      // S7 review S2: one report per turn, on the turn's own memo (the repair step included).
+      turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId),
       // A server-built card, only while this machine still runs the turn (R29, R33).
       postCard: async (ctx, card, body) => {
         const turn = await store.getTurn(ctx.turnId);

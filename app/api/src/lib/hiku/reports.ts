@@ -1,35 +1,49 @@
 /**
- * Ask Hiku, slice S7: reports (design 2.7 and 6; rulings R33, R48, R51, R54). Pure functions, no I/O.
+ * Ask Hiku, slice S7: reports (design 2.7 and 6; rulings R33, R48, R51, R54, R60). Pure functions, no I/O.
  *
  * A report is built from the answers of EXISTING summary routes read with the user's own token
  * (tools/report-tools.ts does the reads) into one fixed structure, `HikuReportData`, which is stored
  * in `hiku_reports.data`. Everything a person or the model later sees comes from that stored row:
- *  - the card `{type:'report', report_id, title, rows:[{label, value}], exports}` (R33: the title is a
- *    fixed template plus the dates, each label a fixed string by row key, each value a number or a
- *    fixed-format string; nothing from the model and nothing a person chose, R54);
+ *  - the card `{type:'report', report_id, title, scope, blocks:[{heading, note, as_of, rows:[{label,
+ *    value}]}], exports}` (R33: the title is a fixed template plus the dates, the scope a fixed phrase
+ *    plus the id from the stored request, each label a fixed string by row key, each value a number or
+ *    a fixed-format string; nothing from the model and nothing a person chose, R54);
  *  - the CSV export (every cell neutralised against spreadsheet formulas: leading `=`, `+`, `-`, `@`,
  *    tab, CR or LF gets an apostrophe; RFC 4180 quoting);
  *  - the print view (plain data for the web to render; no HTML is built here).
  *
- * The stored numbers are the ONLY numbers in `data` the grounding check can harvest (R48): row keys
- * and kinds are words, the range is ISO days (never harvested), ids sit under `_id` keys (skipped),
- * and `as_of` values are ISO instants (skipped). A rate is stored as a ratio WITH its numerator and
- * denominator, so "61%" grounds from 0.61 and the calculator may divide the two counts exactly.
+ * BLOCKS AND CLOCKS (R60, review F4). Each source is its own block with its own clock, verified in the
+ * SQL: the impact summary counts IST days (`impact_summary_v2` reads the window in Asia/Kolkata,
+ * migration 0190); the funnel rollup's `cohort_day` is `occurred_at::date` in the database session's
+ * zone, UTC (0184), and its grain is a UTC day, so it cannot be re-cut into IST days exactly. So the
+ * two are never mixed silently: every block says its clock (stored, on the card, in the CSV and the
+ * print view, and to the model), and every rate is a ratio of two counts of ONE block.
+ *
+ * The stored numbers are the ONLY numbers in `data` the grounding check can harvest (R48): row keys,
+ * kinds, sources and clocks are words, the range is ISO days (never harvested), ids sit under `_id`
+ * keys (skipped), and `as_of` values are ISO instants (skipped). A rate is stored as a ratio WITH its
+ * numerator and denominator, so "61%" grounds from 0.61 and the calculator may divide the two counts.
  *
  * Aggregates only: no report lists candidates.
  */
 
 import { CSV_BOM, neutralizeFormulaCell } from '../export-csv.js';
 import {
+  HIKU_REPORT_AS_OF,
+  HIKU_REPORT_AS_OF_UNKNOWN,
+  HIKU_REPORT_BLOCKS,
   HIKU_REPORT_CSV_COLUMNS,
   HIKU_REPORT_NOT_AVAILABLE,
   HIKU_REPORT_PRINT_TEXT,
   HIKU_REPORT_ROW_LABELS,
+  HIKU_REPORT_SCOPE,
   reportTitle,
   type HikuReportKind,
+  type HikuReportSource,
 } from './report-messages.js';
 
 export type HikuReportRowKind = 'count' | 'ratio' | 'score';
+export type HikuReportClock = 'ist_days' | 'utc_days' | 'all_time';
 
 export interface HikuReportRow {
   key: string;
@@ -39,13 +53,19 @@ export interface HikuReportRow {
   denominator?: number | null;
 }
 
+export interface HikuReportBlock {
+  source: HikuReportSource;
+  clock: HikuReportClock;
+  /** When the source last recalculated, as the source said (ISO instant), or null when unknown. */
+  as_of: string | null;
+  rows: HikuReportRow[];
+}
+
 export interface HikuReportData {
   kind: HikuReportKind;
   range: { from: string; to: string };
   scope: { job_id: string | null; role_id: string | null };
-  rows: HikuReportRow[];
-  /** When each source last recalculated, as the source said (ISO instant or null). */
-  as_of: Record<string, string | null>;
+  blocks: HikuReportBlock[];
 }
 
 export interface HikuStoredReport {
@@ -66,7 +86,11 @@ export class HikuReportSourceError extends Error {
   }
 }
 
+export const SOURCE_CLOCKS: Readonly<Record<HikuReportSource, HikuReportClock>> = Object.freeze({ impact: 'ist_days', funnel: 'utc_days', candidates: 'all_time' });
+
 type Obj = Record<string, unknown>;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function obj(value: unknown): Obj | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Obj) : null;
@@ -86,7 +110,21 @@ function isoOrNull(value: unknown): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
-function ratioRow(key: string, numerator: number | null, denominator: number | null, given?: unknown): HikuReportRow {
+function uuidOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.length === 36 && UUID_RE.test(value) ? value.toLowerCase() : null;
+}
+
+/** Each rate and the two counts of the SAME block it divides (review F4: never across blocks). */
+export const REPORT_RATES: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
+  'funnel.dial_to_connect': ['funnel.connected', 'funnel.dialed'],
+  'funnel.scored_to_qualified': ['funnel.qualified', 'funnel.scored'],
+  'funnel.connects_per_attempt': ['funnel.connects_total', 'funnel.attempts_total'],
+});
+
+function ratioRow(key: string, rows: readonly HikuReportRow[], given?: unknown): HikuReportRow {
+  const [numKey, denKey] = REPORT_RATES[key];
+  const numerator = rows.find((r) => r.key === numKey)?.value ?? null;
+  const denominator = rows.find((r) => r.key === denKey)?.value ?? null;
   let value: number | null = null;
   if (numerator !== null && denominator !== null && denominator > 0) value = numerator / denominator;
   // The route's own conversion when it states one (the same division), so the card equals the source.
@@ -102,27 +140,39 @@ const FUNNEL_COUNTS = [
   'disqualified', 'human_review', 'attempts_total', 'connects_total',
 ] as const;
 
-/** GET /api/funnel/summary: the counts of the window and three rates (numerator and denominator kept). */
-export function funnelRows(raw: unknown): { rows: HikuReportRow[]; asOf: string | null } {
+/**
+ * GET /api/funnel/summary: the counts of the window (UTC days) and three rates. The as-of time is the
+ * rollup's own heartbeat; a rollup that has never run reads "not available" for every figure, never 0
+ * (the route answers zeros then). The filter the route says it applied must be the one asked for.
+ */
+export function funnelBlock(raw: unknown, expected: { role_id?: string | null; job_id?: string | null } = {}): HikuReportBlock {
   const r = obj(raw);
   const totals = obj(r?.totals);
   if (!r || !totals) throw new HikuReportSourceError('funnel');
+  const filters = obj(r.filters) ?? {};
+  if ((uuidOrNull(filters.role_id) ?? null) !== (expected.role_id ?? null) || (uuidOrNull(filters.job_id) ?? null) !== (expected.job_id ?? null)) {
+    throw new HikuReportSourceError('funnel_filter');
+  }
+  const meta = obj(r.meta) ?? {};
+  const freshnessKnown = meta.rollup_freshness_known === true;
+  const ranAt = isoOrNull(meta.rollup_refreshed_at);
+  const neverRan = freshnessKnown && ranAt === null;
   const conversions = obj(r.conversions) ?? {};
-  const t = (k: string) => count(totals[k]);
-  const rows: HikuReportRow[] = FUNNEL_COUNTS.map((k) => ({ key: `funnel.${k}`, kind: 'count', value: t(k) }));
-  rows.push(ratioRow('funnel.dial_to_connect', t('connected'), t('dialed'), conversions.dial_to_connect));
-  rows.push(ratioRow('funnel.scored_to_qualified', t('qualified'), t('scored'), conversions.scored_to_qualified));
-  rows.push(ratioRow('funnel.connects_per_attempt', t('connects_total'), t('attempts_total')));
-  return { rows, asOf: isoOrNull(r.refreshed_at) ?? isoOrNull(obj(r.meta)?.rollup_refreshed_at) };
+  const rows: HikuReportRow[] = FUNNEL_COUNTS.map((k) => ({ key: `funnel.${k}`, kind: 'count', value: neverRan ? null : count(totals[k]) }));
+  rows.push(ratioRow('funnel.dial_to_connect', rows, conversions.dial_to_connect));
+  rows.push(ratioRow('funnel.scored_to_qualified', rows, conversions.scored_to_qualified));
+  rows.push(ratioRow('funnel.connects_per_attempt', rows));
+  return { source: 'funnel', clock: 'utc_days', as_of: freshnessKnown ? ranAt : null, rows };
 }
 
 const IMPACT_STEPS = ['came_in', 'called', 'connected', 'scored', 'decided', 'moved_forward', 'r1', 'r2', 'offer', 'hired'] as const;
 const IMPACT_VERDICTS = ['select', 'borderline', 'reject', 'held', 'none'] as const;
 
-/** GET /api/impact/summary: how many reached each step, and the verdict totals. */
-export function impactRows(raw: unknown): { rows: HikuReportRow[]; asOf: string | null } {
+/** GET /api/impact/summary (IST days): how many reached each step, and the verdict totals. */
+export function impactBlock(raw: unknown, expected: { job?: string | null } = {}): HikuReportBlock {
   const r = obj(raw);
   if (!r || !Array.isArray(r.pipeline)) throw new HikuReportSourceError('impact');
+  if ((uuidOrNull(obj(r.filters)?.job) ?? null) !== (expected.job ?? null)) throw new HikuReportSourceError('impact_filter');
   const reached = new Map<string, number | null>();
   for (const item of r.pipeline.slice(0, 20)) {
     const p = obj(item);
@@ -136,15 +186,18 @@ export function impactRows(raw: unknown): { rows: HikuReportRow[]; asOf: string 
     if (v && typeof v.verdict === 'string' && v.verdict.length <= 32) verdicts.set(v.verdict, count(v.total));
   }
   for (const v of IMPACT_VERDICTS) rows.push({ key: `impact.verdict_${v}`, kind: 'count', value: verdicts.get(v) ?? null });
-  return { rows, asOf: isoOrNull(obj(r.meta)?.lastPassAt) ?? isoOrNull(obj(r.meta)?.generatedAt) };
+  return { source: 'impact', clock: 'ist_days', as_of: isoOrNull(obj(r.meta)?.lastPassAt) ?? isoOrNull(obj(r.meta)?.generatedAt), rows };
 }
 
-/** GET /api/candidates/summary: all-time phone screening results (aggregates). */
-export function assessedRows(raw: unknown): { rows: HikuReportRow[]; asOf: null } {
+/** GET /api/candidates/summary: all-time phone screening results, every job the user can see. */
+export function assessedBlock(raw: unknown): HikuReportBlock {
   const r = obj(raw);
   if (!r) throw new HikuReportSourceError('candidates');
   const dist = obj(r.recommendation_distribution) ?? {};
   return {
+    source: 'candidates',
+    clock: 'all_time',
+    as_of: null,
     rows: [
       { key: 'assessed.count', kind: 'count', value: count(r.assessed_count) },
       { key: 'assessed.average_score', kind: 'score', value: finite(r.average_score) },
@@ -152,21 +205,31 @@ export function assessedRows(raw: unknown): { rows: HikuReportRow[]; asOf: null 
       { key: 'assessed.hold', kind: 'count', value: count(dist.hold) },
       { key: 'assessed.reject', kind: 'count', value: count(dist.reject) },
     ],
-    asOf: null,
   };
 }
 
 // ── what the model is given (and what result_summary stores) ────────────
 
-/** The figures the model may quote: one entry per row; a rate with its two counts. */
-export function reportFigures(data: HikuReportData): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const row of data.rows.slice(0, 60)) {
-    if (labelOf(row.key) === null) continue;
-    const name = row.key.replace('.', '_');
-    out[name] = row.kind === 'ratio' ? { ratio: row.value, numerator: row.numerator ?? null, denominator: row.denominator ?? null } : row.value;
-  }
-  return out;
+function labelOf(key: string): string | null {
+  return Object.prototype.hasOwnProperty.call(HIKU_REPORT_ROW_LABELS, key) ? HIKU_REPORT_ROW_LABELS[key] : null;
+}
+
+/** The stored blocks, bounded (R51): at most 3 blocks of at most 40 rows. */
+function blocksOf(data: HikuReportData): HikuReportBlock[] {
+  return (Array.isArray(data.blocks) ? data.blocks : []).slice(0, 3).map((b) => ({ ...b, rows: Array.isArray(b.rows) ? b.rows.slice(0, 40) : [] }));
+}
+
+/** The figures the model may quote, per block with its clock: a count or score as a number, a rate with its two counts. */
+export function reportFigures(data: HikuReportData): Array<Record<string, unknown>> {
+  return blocksOf(data).map((block) => {
+    const figures: Record<string, unknown> = {};
+    for (const row of block.rows) {
+      if (labelOf(row.key) === null) continue;
+      const name = row.key.slice(row.key.indexOf('.') + 1);
+      figures[name] = row.kind === 'ratio' ? { ratio: row.value, numerator: row.numerator ?? null, denominator: row.denominator ?? null } : row.value;
+    }
+    return { source: block.source, clock: block.clock, as_of: block.as_of, figures };
+  });
 }
 
 // ── card, CSV, print ────────────────────────────────────────────────────
@@ -182,22 +245,46 @@ export function displayValue(row: HikuReportRow): number | string {
   return `${pct}% (${row.numerator ?? 0} of ${row.denominator ?? 0})`;
 }
 
-function labelOf(key: string): string | null {
-  return Object.prototype.hasOwnProperty.call(HIKU_REPORT_ROW_LABELS, key) ? HIKU_REPORT_ROW_LABELS[key] : null;
+/** IST date-time as "2026-12-14 09:30". */
+function istStamp(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms + 330 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+}
+
+/** The fixed scope phrase from the STORED scope (ids only; never a title anyone typed). */
+export function scopePhrase(data: Pick<HikuReportData, 'scope'>): string {
+  const job = uuidOrNull(data.scope?.job_id);
+  const role = uuidOrNull(data.scope?.role_id);
+  if (job) return HIKU_REPORT_SCOPE.job.replace('{id}', job);
+  if (role) return HIKU_REPORT_SCOPE.agent.replace('{id}', role);
+  return HIKU_REPORT_SCOPE.all;
+}
+
+/** The fixed as-of line of a block. */
+export function asOfLine(block: Pick<HikuReportBlock, 'as_of'>): string {
+  const at = isoOrNull(block.as_of);
+  return at ? HIKU_REPORT_AS_OF.replace('{as_of}', istStamp(at)) : HIKU_REPORT_AS_OF_UNKNOWN;
+}
+
+function blockView(block: HikuReportBlock): { heading: string; note: string; as_of: string; rows: Array<{ label: string; value: number | string }> } {
+  const text = HIKU_REPORT_BLOCKS[block.source] ?? { heading: '', note: '' };
+  const rows: Array<{ label: string; value: number | string }> = [];
+  for (const row of block.rows) {
+    const label = labelOf(row.key);
+    if (label) rows.push({ label, value: displayValue(row) });
+  }
+  return { heading: text.heading, note: text.note, as_of: asOfLine(block), rows };
 }
 
 /** The card a report turn posts: built from the STORED row only (R33). */
 export function buildReportCard(report: Pick<HikuStoredReport, 'id' | 'kind' | 'data'>): Record<string, unknown> {
-  const rows: Array<{ label: string; value: number | string }> = [];
-  for (const row of report.data.rows.slice(0, 60)) {
-    const label = labelOf(row.key);
-    if (label) rows.push({ label, value: displayValue(row) });
-  }
   return {
     type: 'report',
     report_id: report.id,
     title: reportTitle(report.kind, report.data.range.from, report.data.range.to),
-    rows,
+    scope: scopePhrase(report.data),
+    blocks: blocksOf(report.data).filter((b) => Object.prototype.hasOwnProperty.call(HIKU_REPORT_BLOCKS, b.source)).map(blockView),
     exports: [...HIKU_REPORT_EXPORT_FORMATS],
   };
 }
@@ -213,23 +300,33 @@ export function reportCsvCell(field: string): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-/** The CSV of a stored report: fixed header, one line per figure, every cell formula-neutralised. */
+/** The CSV of a stored report: fixed header; one line per figure with its scope, block, clock and as-of. */
 export function buildReportCsv(report: Pick<HikuStoredReport, 'kind' | 'data'>): string {
   const lines: string[] = [HIKU_REPORT_CSV_COLUMNS.map(reportCsvCell).join(',')];
   const title = reportTitle(report.kind, report.data.range.from, report.data.range.to);
-  for (const row of report.data.rows.slice(0, 60)) {
-    const label = labelOf(row.key);
-    if (!label) continue;
-    const cells = [
-      title,
-      report.data.range.from,
-      report.data.range.to,
-      label,
-      row.value === null ? '' : String(row.value),
-      row.kind === 'ratio' && row.numerator !== null && row.numerator !== undefined ? String(row.numerator) : '',
-      row.kind === 'ratio' && row.denominator !== null && row.denominator !== undefined ? String(row.denominator) : '',
-    ];
-    lines.push(cells.map(reportCsvCell).join(','));
+  const scope = scopePhrase(report.data);
+  for (const block of blocksOf(report.data)) {
+    const text = Object.prototype.hasOwnProperty.call(HIKU_REPORT_BLOCKS, block.source) ? HIKU_REPORT_BLOCKS[block.source] : null;
+    if (!text) continue;
+    const asOf = asOfLine(block);
+    for (const row of block.rows) {
+      const label = labelOf(row.key);
+      if (!label) continue;
+      const cells = [
+        title,
+        scope,
+        report.data.range.from,
+        report.data.range.to,
+        text.heading,
+        text.note,
+        asOf,
+        label,
+        row.value === null ? '' : String(row.value),
+        row.kind === 'ratio' && row.numerator !== null && row.numerator !== undefined ? String(row.numerator) : '',
+        row.kind === 'ratio' && row.denominator !== null && row.denominator !== undefined ? String(row.denominator) : '',
+      ];
+      lines.push(cells.map(reportCsvCell).join(','));
+    }
   }
   return `${CSV_BOM}${lines.join('\r\n')}\r\n`;
 }
@@ -239,25 +336,19 @@ export function reportCsvFilename(id: string): string {
   return `hiku-report-${id}.csv`;
 }
 
-/** IST date-time as "2026-12-14 09:30". */
-function istStamp(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return '';
-  return new Date(ms + 330 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
-}
-
-/** The print view: plain data (fixed sentences, labels and values) for the web to lay out. No HTML. */
+/** The print view: plain data (fixed sentences, scope, blocks with clock and as-of lines). No HTML. */
 export function buildReportPrint(report: HikuStoredReport): Record<string, unknown> {
   const card = buildReportCard(report);
   return {
     report_id: report.id,
     kind: report.kind,
     title: card.title,
+    scope: card.scope,
     from: report.data.range.from,
     to: report.data.range.to,
     generated_at: report.generatedAt,
     lines: [HIKU_REPORT_PRINT_TEXT.generated.replace('{generated}', istStamp(report.generatedAt))],
-    rows: card.rows,
+    blocks: card.blocks,
     footer: HIKU_REPORT_PRINT_TEXT.footer,
   };
 }
@@ -272,4 +363,9 @@ export function istToday(nowMs: number): string {
 /** The IST hour now (0-23). */
 export function istHour(nowMs: number): number {
   return new Date(nowMs + 330 * 60 * 1000).getUTCHours();
+}
+
+/** The instant today's IST day began. */
+export function istDayStartMs(nowMs: number): number {
+  return Math.floor((nowMs + 330 * 60 * 1000) / 86_400_000) * 86_400_000 - 330 * 60 * 1000;
 }

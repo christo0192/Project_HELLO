@@ -70,7 +70,7 @@ export async function execute(
   registry: HikuToolRegistry,
   tool: string,
   args: unknown,
-  opts: { role?: HikuStaffRole; capabilities?: Record<string, boolean>; userId?: string; conversationId?: string; turnId?: string; grounding?: HikuGroundingView } = {},
+  opts: { role?: HikuStaffRole; capabilities?: Record<string, boolean>; userId?: string; conversationId?: string; turnId?: string; grounding?: HikuGroundingView; notice?: (text: string) => Promise<void> } = {},
 ) {
   const recorder = new Recorder();
   let n = 0;
@@ -83,7 +83,7 @@ export async function execute(
     call: { tool, args },
     ctx: {
       userId: opts.userId ?? USER, role, conversationId: opts.conversationId ?? CONV, turnId: opts.turnId ?? 'turn-s7', step: 1, idx: 0,
-      signal: new AbortController().signal, grounding: opts.grounding,
+      signal: new AbortController().signal, grounding: opts.grounding, notice: opts.notice,
     },
     newId: () => `55555555-5555-4555-8555-55555555555${(n += 1) % 10}`,
   });
@@ -93,21 +93,21 @@ export async function execute(
 export interface FakeRoutes {
   client: HikuRouteClient;
   seen: string[];
-  /** Answer for a path (without query): status and JSON body. */
-  answers: Map<string, { status: number; body: unknown }>;
+  /** Answer for a path (without query): status and JSON body (or a function of the request URL). */
+  answers: Map<string, { status: number; body: unknown | ((url: URL) => unknown) }>;
 }
 
 /** A real route client over a fake fetch; answers by path, 404 for anything not set. */
 export function fakeRoutes(routes: readonly HikuRouteSpec[], turnId = 'turn-s7', userId = USER, maxPerTurn = 12): FakeRoutes {
   const seen: string[] = [];
-  const answers = new Map<string, { status: number; body: unknown }>();
+  const answers = new Map<string, { status: number; body: unknown | ((url: URL) => unknown) }>();
   const impl = vi.fn(async (url: string | URL | Request) => {
     const u = new URL(String(url));
     seen.push(`${u.pathname}${u.search}`);
     const a = answers.get(u.pathname);
     if (!a) return Response.json({ error: 'not_found' }, { status: 404 });
     if (a.status === 429) return new Response(null, { status: 429, headers: { 'retry-after': '7' } });
-    return Response.json(a.body, { status: a.status });
+    return Response.json(typeof a.body === 'function' ? (a.body as (url: URL) => unknown)(u) : a.body, { status: a.status });
   });
   const client = new HikuRouteClient({ port: 4321, maxPerTurn, fetchImpl: impl as unknown as typeof fetch, routes });
   client.openTurn(turnId, { token: ['s7', 'test', 'bearer'].join('-'), userId, clientIp: null });

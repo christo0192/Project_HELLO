@@ -102,6 +102,8 @@ export function createHikuReportsRouter(rt: HikuRuntimeHandle): Router {
 
   router.get('/reports/:id/export', async (req, res) => {
     try {
+      // The switch first (review S5): with reports off the path does not exist, whatever is asked.
+      if (!rt.config.capabilities.reports) return notFound(res);
       const format = req.query.format;
       if (format !== 'csv' && format !== 'print') return fail(res, 400, 'invalid_request');
       const report = await readableReport(req, res);

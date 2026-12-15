@@ -55,16 +55,43 @@ export const HIKU_REPORT_ROW_LABELS: Readonly<Record<string, string>> = Object.f
   'impact.verdict_reject': 'Verdict Reject',
   'impact.verdict_held': 'Held for evidence',
   'impact.verdict_none': 'No verdict',
-  // Phone screening results, all time (GET /api/candidates/summary)
-  'assessed.count': 'Assessed (all time)',
-  'assessed.average_score': 'Average score (all time)',
-  'assessed.advance': 'Advance (all time)',
-  'assessed.hold': 'Hold (all time)',
-  'assessed.reject': 'Reject (all time)',
+  // Phone screening results, all time, every job the user can see (GET /api/candidates/summary);
+  // only ever in an unscoped (admin) report (R60, review F2).
+  'assessed.count': 'Assessed (all time, all jobs you can see)',
+  'assessed.average_score': 'Average score (all time, all jobs you can see)',
+  'assessed.advance': 'Advance (all time, all jobs you can see)',
+  'assessed.hold': 'Hold (all time, all jobs you can see)',
+  'assessed.reject': 'Reject (all time, all jobs you can see)',
 });
 
 /** NEW: the value shown for a figure the source could not give. */
 export const HIKU_REPORT_NOT_AVAILABLE = 'not available';
+
+export type HikuReportSource = 'impact' | 'funnel' | 'candidates';
+
+/** NEW (review F4 / S1): each block's heading and its clock line (R60: figures on different clocks are labelled). */
+export const HIKU_REPORT_BLOCKS: Readonly<Record<HikuReportSource, { heading: string; note: string }>> = Object.freeze({
+  impact: { heading: 'Pipeline and verdicts', note: 'These figures use IST days.' },
+  funnel: { heading: 'Screening funnel', note: 'These figures use UTC days, not IST days.' },
+  candidates: { heading: 'All-time screening results', note: 'All time, every job you can see; not limited to these dates.' },
+});
+
+/** NEW (review S1): the scope phrase ({id} is the job mapping or agent id from the stored request). */
+export const HIKU_REPORT_SCOPE = Object.freeze({
+  job: 'One job: {id}',
+  agent: 'One agent: {id}',
+  all: 'All jobs',
+});
+
+/** NEW (review S1): the as-of line ({as_of} is IST "YYYY-MM-DD HH:MM", or the not-available text). */
+export const HIKU_REPORT_AS_OF = 'Data as of {as_of} (IST)';
+export const HIKU_REPORT_AS_OF_UNKNOWN = 'Data as of: not available';
+
+/** NEW (review F3 / S2): the fixed sentences a report refusal posts as a notice. */
+export const HIKU_REPORT_TEXT = Object.freeze({
+  scopeRequired: 'I can only report on your own jobs. Tell me which job or agent.',
+  dailyLimit: "You've reached today's limit of 20 reports. It resets at midnight IST.",
+});
 
 /** NEW: the print view's fixed sentences. */
 export const HIKU_REPORT_PRINT_TEXT = Object.freeze({
@@ -73,7 +100,7 @@ export const HIKU_REPORT_PRINT_TEXT = Object.freeze({
 });
 
 /** The CSV header (fixed). */
-export const HIKU_REPORT_CSV_COLUMNS = Object.freeze(['report', 'from', 'to', 'figure', 'value', 'numerator', 'denominator']);
+export const HIKU_REPORT_CSV_COLUMNS = Object.freeze(['report', 'scope', 'from', 'to', 'block', 'clock', 'data_as_of', 'figure', 'value', 'numerator', 'denominator']);
 
 export type HikuDigestCode = 'dialler_halted' | 'ashby_operations_failed' | 'appointments_overdue' | 'hiku_actions_unresolved';
 
