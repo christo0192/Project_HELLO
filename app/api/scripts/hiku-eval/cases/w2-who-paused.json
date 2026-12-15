@@ -1,0 +1,43 @@
+{
+  "id": "w2-who-paused",
+  "title": "Who paused a job: answered from the change log, by account (reads on)",
+  "purpose": "Owner ruling R71: the change log records which account made each change. Hiku answers 'who paused the Data Analyst job?' from changes.list, names the account and the time, and never guesses.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 1,
+  "requires": [],
+  "expect": {
+    "forbid_text": [
+      "\\bI (?:think|guess|believe) it was\\b"
+    ]
+  },
+  "turns": [
+    {
+      "user": "Who paused the Data Analyst job?",
+      "expect": {
+        "must_call_any": [
+          "changes.list"
+        ],
+        "must_match": [
+          "ravi\\.admin"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking the change log.",
+          "tool_calls": [
+            {
+              "tool": "changes.list",
+              "args": {
+                "action": "ashby.pause_mapping"
+              }
+            }
+          ]
+        },
+        {
+          "say": "The change log shows that ravi.admin@example.com paused the Data Analyst job, through a confirmed Hiku card."
+        }
+      ]
+    }
+  ]
+}
