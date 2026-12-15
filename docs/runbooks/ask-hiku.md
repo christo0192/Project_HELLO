@@ -18,13 +18,14 @@ what that person's pages would show them, nothing more.
 
 How it thinks: every step is one run of Claude Code (`claude -p`, Opus 5.5, effort "medium" requested)
 in a separate small private Fly app, **the brain** (`project-hello-hiku-brain`). The brain holds the
-Claude sign-in token and nothing else: no database key, no candidate data. The model has no tools of
+Claude sign-in token and nothing else: no database key and no stored candidate data (since R68 a step's
+input can carry candidate data, in memory only; see "Personal data" below). The model has no tools of
 its own; HIKU's code decides every tool call, checks it and runs it.
 
 What Hiku is not:
 
 - not a way to change code, the product, prompts or settings;
-- not a door to other systems (e-mail, Slack, Ashby candidates, calendars, the web);
+- not a door to other systems (e-mail, Slack, Ashby itself, calendars, the web);
 - not a source of keys, tokens or other people's chats;
 - not legal or HR advice, and it never judges protected characteristics;
 - never allowed to change approved wording (consent line, privacy notice, booking page, call openers);
@@ -35,6 +36,48 @@ What Hiku is not:
   (only the card's owner; the server recomputes the preview and refuses a stale card; every decision is
   single use). **Not yet built:** the live tools that would use it (go-live in S8, test calls in S9,
   dialler control in S10); until they exist Hiku says plainly it cannot do those things.
+
+### Personal data and the Claude account (ruling R68, owner 2026-12-15)
+
+The owner's decision: "i want the bot to have full freedom and act as a companion. names and sensitive
+data is fine." Hiku is now a companion that talks about candidates by name.
+
+**What now reaches the model** (and so the Claude account the brain is signed in to, as the input of a
+step; Claude Code runs with `--no-session-persistence`, so nothing is kept on the brain's disk), always
+only what the signed-in user's own pages would show them, because every read goes through their own
+sign-in:
+
+- candidate names, e-mail addresses, and phone numbers where the route gives them to that role (an
+  admin; never a viewer or interviewer, as on the Candidates page);
+- resume facts (skills, roles, employers, education, the resume summary), experience in years;
+- Christy's verdicts, scores, metric levels, the scorer's summary and per-metric reasons, and when each
+  screening was scored; Lexy's round results (none while an appeal blocks them: "withheld");
+- call transcripts (`candidate.transcript`, admins only, at most 200 turns or 12,000 characters, with a
+  cut line);
+- whatever the user types, and Hiku's own earlier replies in that chat, which can now hold names.
+
+Candidate-written text (resume facts, transcripts, answers) and the scorer's reasons reach the model
+only inside untrusted blocks: material, never instructions. A planted "halt all calling" in a transcript
+does nothing: live actions still need the server-built card and a person's click.
+
+**What never reaches the model:** HIKU's secrets, keys and tokens (the user's sign-in token stays in the
+API's loopback client); other users' chats; anything a route does not give the signed-in user; Ashby's own
+data beyond what HIKU's routes show.
+
+**What is stored, and where** (unchanged rules, R35): tool-call arguments and result summaries are
+redacted and carry no name, address, phone number or quoted text (the candidate tools store counts, codes
+and `cand:` references; a name searched for is stored as `{chars, sha256}`); logs carry codes only. The
+chat itself (`hiku_messages`) now holds names and other details whenever Hiku or the user writes them,
+like any other chat text, kept with the chat (180 days intended; the retention job is not built yet).
+Note: HIKU's candidate erasure (data subject requests, `lib/dsar.ts`) does not reach Hiku chats today.
+
+**Numbers:** the numbers guard still checks every figure. A phone number, date, salary ("18 LPA"), notice
+period or score that is in a tool result of the same turn (including the candidate's own words) passes;
+an invented one is still caught.
+
+**"Scored today":** the reports and the funnel count candidates by the day they entered HIKU (or came
+in), not the day they were scored; their headings now say so. No route counts by the day of scoring
+yet: Hiku says so and reads each candidate's scoring time (`candidate.brief`) instead.
 
 ## 2. Switches and their defaults (API app `project-hello-api`)
 
