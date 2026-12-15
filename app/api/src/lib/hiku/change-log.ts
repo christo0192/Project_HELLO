@@ -89,6 +89,8 @@ export interface HikuChangeFilter {
   /** Rows about this HIKU candidate or this Ashby candidate. */
   candidateId?: string;
   targetId?: string;
+  /** The account: rows whose stored e-mail contains this text (case ignored). */
+  accountContains?: string;
   limit: number;
 }
 
@@ -205,6 +207,8 @@ export function createSupabaseHikuChangeLog(client: SupabaseClient, clock: () =>
       if (filter.toIso) q = q.lt('created_at', filter.toIso);
       if (filter.candidateId) q = q.eq('candidate_id', filter.candidateId);
       if (filter.targetId) q = q.eq('target_id', filter.targetId);
+      // PostgREST's ilike has no ESCAPE clause: its escape character is the backslash.
+      if (filter.accountContains) q = q.ilike('actor_email', `%${filter.accountContains.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
       const { data, error } = await q;
       if (error) throw new Error('hiku_change_log_list');
       return (data ?? []).map((r) => fromDb(r as Record<string, unknown>));
@@ -252,7 +256,8 @@ export class MemoryHikuChangeLog implements HikuChangeLogStore {
     return this.rows
       .filter((r) => (!filter.actorId || r.actor_id === filter.actorId) && (!filter.action || r.action === filter.action)
         && (!filter.fromIso || r.created_at >= filter.fromIso) && (!filter.toIso || r.created_at < filter.toIso)
-        && (!filter.candidateId || r.candidate_id === filter.candidateId) && (!filter.targetId || r.target_id === filter.targetId))
+        && (!filter.candidateId || r.candidate_id === filter.candidateId) && (!filter.targetId || r.target_id === filter.targetId)
+        && (!filter.accountContains || String(r.actor_email ?? '').toLowerCase().includes(filter.accountContains.toLowerCase())))
       .slice()
       .reverse()
       .slice(0, filter.limit)
