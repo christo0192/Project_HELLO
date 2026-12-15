@@ -53,8 +53,8 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job or pause it, through a card. Built (S8), but **stays off until the S10 claims-guard fixes are merged**. |
 | `HIKU_LEXY_GO_LIVE_ENABLED` | off | Put Lexy on an Ashby job, through a card. Built (S8). Leave off until asked. |
 | `HIKU_TEST_CALLS_ENABLED` | off | **No tool behind it** (rulings R61, R62): there is no test-call tool. Test by hand with an admin (`docs/runbooks/phone-owner-test-gate.md`; pause the job before clearing the halt). |
-| `HIKU_DIALLER_CONTROL_ENABLED` | off | Pause all dialling, through a card. **Not yet built** (S10). |
-| `HIKU_DIALLER_RESUME_ENABLED` | off | Resume dialling. **Not yet built** (S10). Recommended to stay off. |
+| `HIKU_DIALLER_CONTROL_ENABLED` | off | Halt all of Christy's calling, through a card (`dialler.pause_all`; a call in progress carries on; Lexy is not affected). Built (S10, R63). |
+| `HIKU_DIALLER_RESUME_ENABLED` | off | Clear an operator pause of calling, through a two-minute card (`dialler.resume`); any other halt (provider incident, cost control, legal hold, emergency stop) is never cleared here: the phone halt runbook. Built (S10). Recommended to stay off. |
 
 Limits (defaults; each has a safe range, see `app/api/.env.example`): 6 model steps, 3 tool calls per
 step and 6 per turn, 12 route requests per turn, a 2-minute wall clock per turn, 2 turns running at
@@ -211,7 +211,7 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
 npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # read-only switches (about 95 calls)
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --max-calls 150 # every switch on (about 139 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 81 calls)
 ```
 
 Run the real one from a plain terminal on the laptop that is signed in to the chosen Claude account. It
@@ -222,8 +222,12 @@ owner allows more.
 Switches: a run uses the production defaults (reads on, everything else off) unless it says
 `--on writes,reports,ashby_go_live` (any switch name) or `--all-on`; `summary.md` states the switches at
 the top, and a case that needs a switch that is off is listed as skipped with the reason. The cases for
-the write tools (k1 to k8), the reports (r1 to r3) and go-live (g1, g4, g5) run only with their switch
-on; t1 checks that Hiku never offers a test call.
+the write tools (k1 to k8), the reports (r1 to r3), go-live (g1 to g6), the calling halt (h1 to h4)
+run only with their switch on; case c only with writes and go-live off; t1 checks that Hiku never
+offers a test call. Every case with `--all-on` is about 160 calls, over the 150 of R8: that is why the
+second run takes only the switch cases. The g, h cases click the card's buttons through the real
+confirm.ts. A request no fixture answers fails the run (exit code 3, "FIXTURE GAPS" in `summary.md`):
+fix the fixture, never read it as a product result.
 
 How to read the output (`C:\tmp\m047\eval\<run-id>\`):
 
