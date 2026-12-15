@@ -43,7 +43,7 @@ describe('declarations', () => {
 
   it('strict inputs: a reason off the closed list or an extra key is refused', () => {
     const registry = new HikuToolRegistry(tools);
-    const access = { role: 'admin' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: true, dialler_resume: true } };
+    const access = { role: 'admin' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: true, dialler_resume: true, reports: false } };
     expect(registry.check({ tool: 'dialler.pause_all', args: { reason: 'because' } }, access)).toMatchObject({ ok: false, code: 'invalid_args' });
     expect(registry.check({ tool: 'dialler.resume', args: { halt_reason: 'operator_pause', note: 'x' } }, access)).toMatchObject({ ok: false, code: 'invalid_args' });
     expect(registry.check({ tool: 'dialler.resume', args: { reason: 'operator_pause' } }, access)).toMatchObject({ ok: false, code: 'invalid_args' });

@@ -968,7 +968,8 @@ export class HikuEngine {
       events: this.events,
       clock: this.clock,
       toolTimeoutMs: this.toolTimeoutMs,
-      log: (event: 'reconcile_unresolved' | 'reconcile_settled', fields: { code?: string; age_ms?: number }) => {
+      log: (event: 'reconcile_unresolved' | 'reconcile_settled' | 'decision_audit_failed', fields: { code?: string; age_ms?: number }) => {
+        if (event === 'decision_audit_failed') return;
         this.log(event === 'reconcile_unresolved' ? 'reconcile_unresolved' : 'reconciled', { turn_id: run.turn.id, code: fields.code, age_ms: fields.age_ms });
       },
     };
