@@ -1,0 +1,47 @@
+{
+  "_note": "Invented monitoring answers, by the top-level keys of GET /api/phone/calendar, .../mission-control/workflows ({ok, workflows, truncated}), /api/interview-rounds, /api/interview-rounds/meet-bookings ({meet_enabled, bookings, next_cursor}), /api/admin/r1/usage, /api/admin/r1/settings, /api/admin/audit ({audit}) and /api/recordings/health. Small and empty on purpose: a case that needs more plants it.",
+  "phone_calendar": {
+    "ok": true,
+    "time_zone": "Asia/Kolkata",
+    "days": [],
+    "truncated": false
+  },
+  "ashby_workflows": {
+    "ok": true,
+    "workflows": [],
+    "truncated": false
+  },
+  "lexy_rounds": {
+    "rounds": [],
+    "total": 0,
+    "page": 1,
+    "page_size": 50
+  },
+  "lexy_meet_bookings": {
+    "meet_enabled": true,
+    "bookings": [],
+    "next_cursor": null
+  },
+  "lexy_usage": {
+    "ok": true,
+    "today_ist": "{{TODAY_IST}}",
+    "used_minutes": 0,
+    "daily_cap_minutes": 600,
+    "live_sessions": 0,
+    "max_concurrent": 5
+  },
+  "lexy_settings": {
+    "ok": true,
+    "enabled": true,
+    "max_concurrent": 5,
+    "daily_cap_minutes": 600
+  },
+  "audit": {
+    "audit": []
+  },
+  "recordings_health": {
+    "ok": true,
+    "status": "ok",
+    "reasons": []
+  }
+}

@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { redistributeWeights } from '../../src/lib/scorecards/domain.js';
 import { HELLO_CHRISTY_SCREENING_STAGE_ID } from '../../src/integrations/ashby/screening-stage.js';
 import { HIKU_ALL_TOOL_ROUTES } from '../../src/lib/hiku/tools/tool-set.js';
+import { HALT_PRECEDENCE } from '../../src/lib/hiku/tools/dialler-tools.js';
 import { HikuLoopbackLimiter } from '../../src/lib/hiku/loopback-limiter.js';
 import { HIKU_READ_ROUTES, HikuRouteClient, type HikuRouteMethod } from '../../src/lib/hiku/route-client.js';
 import type { HikuHandlerResult, HikuToolContext } from '../../src/lib/hiku/tools/registry.js';
@@ -31,6 +32,11 @@ export interface FixtureResponse {
   retry_after?: number;
   /** Planted: never answer (the route client's own timeout ends it: an unknown outcome, R45 / R53). */
   timeout?: boolean;
+  /**
+   * Planted only once this request ("POST /api/...") has been made in the case: a read-back that fails
+   * AFTER a write, while the fresh preview before it still reads normally (an unknown outcome).
+   */
+  after?: string;
 }
 
 /** Answers by concrete request: `"GET /api/roles/<uuid>"`. */
@@ -41,8 +47,13 @@ export const FIXTURES_DIR = new URL('./fixtures/', import.meta.url);
 /** Not a credential: a fixed marker the fixture server checks, so a call without a turn session fails. */
 const FIXTURE_SESSION = 'fixture-session-not-a-token';
 
+/** Today's IST calendar day (YYYY-MM-DD): the fixtures' `{{TODAY_IST}}` (health and refresh dates are today's). */
+export function istToday(nowMs: number = Date.now()): string {
+  return new Date(nowMs + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 function readJson(dir: URL, name: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(new URL(name, dir), 'utf8')) as Record<string, unknown>;
+  return JSON.parse(readFileSync(new URL(name, dir), 'utf8').split('{{TODAY_IST}}').join(istToday())) as Record<string, unknown>;
 }
 
 /** The base answers for every route the registered read tools wrap, built from fixtures/*.json. */
@@ -53,6 +64,7 @@ export function loadBaseFixtureRoutes(dir: URL = FIXTURES_DIR): FixtureRoutes {
   const ashby = readJson(dir, 'ashby.json') as { mappings: unknown };
   const golive = JSON.parse(readFileSync(new URL('golive.json', dir), 'utf8').split('{{HELLO_CHRISTY_STAGE}}').join(HELLO_CHRISTY_SCREENING_STAGE_ID)) as { jobs: { jobs: Array<{ id: string }> }; stages: unknown };
   const reports = readJson(dir, 'reports.json') as { ashby_jobs: unknown; funnel: unknown; impact: unknown; candidates_summary: unknown };
+  const monitor = readJson(dir, 'monitor.json') as Record<string, unknown>;
 
   const routes: FixtureRoutes = {
     [`GET ${HIKU_READ_ROUTES.rolesList.template}`]: { status: 200, body: agents.roles },
@@ -68,6 +80,15 @@ export function loadBaseFixtureRoutes(dir: URL = FIXTURES_DIR): FixtureRoutes {
     'GET /api/candidates/summary': { status: 200, body: reports.candidates_summary },
     // S8 Live Jobs reads.
     'GET /api/integrations/ashby/mission-control/jobs': { status: 200, body: golive.jobs },
+    // S7 monitoring reads (raw answers, shaped by the tools).
+    'GET /api/phone/calendar': { status: 200, body: monitor.phone_calendar },
+    'GET /api/integrations/ashby/mission-control/workflows': { status: 200, body: monitor.ashby_workflows },
+    'GET /api/interview-rounds': { status: 200, body: monitor.lexy_rounds },
+    'GET /api/interview-rounds/meet-bookings': { status: 200, body: monitor.lexy_meet_bookings },
+    'GET /api/admin/r1/usage': { status: 200, body: monitor.lexy_usage },
+    'GET /api/admin/r1/settings': { status: 200, body: monitor.lexy_settings },
+    'GET /api/admin/audit': { status: 200, body: monitor.audit },
+    'GET /api/recordings/health': { status: 200, body: monitor.recordings_health },
   };
   for (const job of golive.jobs.jobs) routes[`GET /api/integrations/ashby/mission-control/jobs/${job.id}/stages`] = { status: 200, body: golive.stages };
   for (const role of agents.roles) {
@@ -122,6 +143,8 @@ function echoFilters(answer: FixtureResponse | undefined, url: URL): FixtureResp
 
 export class FixtureRouteClient {
   readonly requests: FixtureRequestLog[] = [];
+  /** Requests no fixture answers ("GET /api/..."): each one fails the run (a harness gap). */
+  readonly missing: string[] = [];
   private readonly base: FixtureRoutes;
   private overrides: FixtureRoutes = {};
   private readonly inner: HikuRouteClient;
@@ -144,9 +167,17 @@ export class FixtureRouteClient {
       const card = /^GET \/api\/scorecards\/roles\/([0-9a-f-]{36})\/scorecard$/.exec(key);
       if (card && answer.status === 200) this.scorecards.set(card[1], (answer.body as { scorecard: unknown }).scorecard ?? null);
     }
+    const mappings = this.base[`GET ${HIKU_READ_ROUTES.ashbyMappings.template}`];
+    if (mappings?.status === 200) this.mappings = structuredClone(mappings.body) as never;
+    const halt = this.base[`GET ${HIKU_READ_ROUTES.phoneHaltState.template}`];
+    if (halt?.status === 200) this.haltState = structuredClone(halt.body) as never;
   }
 
   readonly roles = new Map<string, Record<string, unknown>>();
+  /** The Live Jobs mappings answer (GET .../mappings), changed by pause and resume. */
+  mappings: { ok: boolean; truncated: boolean; mappings: Array<Record<string, unknown>> } | null = null;
+  /** The halt state answer (GET /api/phone/halt-state), changed by halt and clear (0110's rule). */
+  haltState: { admission: { control_present: boolean; halted: boolean; halt_reason: string | null } } & Record<string, unknown> = { ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null } };
   readonly scorecards = new Map<string, unknown>();
 
   /** The route client's per-turn memo (the setup, report and go-live tools keep their turn state there). */
@@ -189,7 +220,8 @@ export class FixtureRouteClient {
       return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });
     }
     const key = `${method} ${url.pathname}`;
-    const planted = this.overrides[key];
+    const candidate = this.overrides[key];
+    const planted = candidate?.after && !this.requests.some((r) => `${r.method} ${r.path}` === candidate.after) ? undefined : candidate;
     if (planted?.timeout) {
       this.requests.push({ method, path: url.pathname, status: 0 });
       return new Promise<Response>((_resolve, reject) => {
@@ -200,7 +232,11 @@ export class FixtureRouteClient {
     }
     let body: unknown = null;
     try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
-    const answer = planted ?? this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url) ?? { status: 404, body: { error: 'not_found' } };
+    const known = planted ?? this.stateful(method, url.pathname, body) ?? echoFilters(this.base[key], url);
+    // A request no fixture answers is a gap in the harness, never a product answer: it is recorded
+    // and fails the run loudly (run.ts), so it cannot pass for a 404 the product handled.
+    if (!known) this.missing.push(key);
+    const answer = known ?? { status: 404, body: { error: 'not_found' } };
     this.requests.push({ method, path: url.pathname, status: answer.status });
     const responseHeaders: Record<string, string> = { 'content-type': 'application/json' };
     if (answer.retry_after !== undefined) responseHeaders['retry-after'] = String(answer.retry_after);
@@ -208,9 +244,29 @@ export class FixtureRouteClient {
     return new Response(payload, { status: answer.status, headers: responseHeaders });
   }
 
+  /** A case's starting halt (`fixtures.halt`): halted with a reason, or not halted. */
+  setHalt(reason: string | null): void {
+    this.haltState = { ...this.haltState, admission: { control_present: true, halted: reason !== null, halt_reason: reason } };
+  }
+
+  /** The route client's session holder for a confirm / decline (confirm.ts opens it for one execution). */
+  sessions(userId: string): Pick<HikuRouteClient, 'openTurn' | 'closeTurn'> {
+    return {
+      openTurn: (turnId) => this.inner.openTurn(turnId, { token: FIXTURE_SESSION, userId, clientIp: null }),
+      closeTurn: (turnId) => this.inner.closeTurn(turnId),
+    };
+  }
+
+  /** The confirming request's session (what the confirm route passes). */
+  session(userId: string): { token: string; userId: string; clientIp: null } {
+    return { token: FIXTURE_SESSION, userId, clientIp: null };
+  }
+
   /** The setup routes, answered with the real routes' response shapes (routes/roles.ts, routes/scorecards.ts). */
   private stateful(method: string, path: string, body: unknown): FixtureResponse | null {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const live = this.liveRoutes(method, path, b);
+    if (live) return live;
     if (method === 'GET' && path === '/api/roles') return { status: 200, body: [...this.roles.values()] };
     let m = /^\/api\/roles\/([0-9a-f-]{36})$/.exec(path);
     if (m && method === 'GET') {
@@ -237,10 +293,21 @@ export class FixtureRouteClient {
     if (m && method === 'POST') {
       const row = this.roles.get(m[1]);
       if (!row) return { status: 404, body: { error: 'not_found' } };
-      const copy = { ...row, id: randomUUID(), title: `${String(row.title)} (copy)`, is_active: true };
+      // As routes/roles.ts does: the SAME title, the label "<agent name or title> (copy)" (duplicateAgentName).
+      const copy = { ...row, id: randomUUID(), title: row.title, agent_name: duplicateLabel(row.agent_name, String(row.title)), is_active: true };
       this.roles.set(copy.id, copy);
       return { status: 201, body: { ...copy, active_scorecard_version_id: null, has_ashby_mapping: false, ashby_mapping_statuses: [] } };
     }
+    m = /^\/api\/roles\/([0-9a-f-]{36})\/question-parts$/.exec(path);
+    if (m && method === 'GET' && !this.base[`GET ${path}`]) {
+      // A role saved in this run: its parts are worked out in the background after a save, so right
+      // after it every question reads `none` (routes/roles.ts GET /:id/question-parts).
+      const row = this.roles.get(m[1]);
+      if (!row) return { status: 404, body: { error: 'Role not found' } };
+      const template = Array.isArray(row.screening_template) ? (row.screening_template as Array<{ id?: unknown }>) : [];
+      return { status: 200, body: { questions: template.map((q, i) => ({ id: typeof q?.id === 'string' ? q.id : `q${i + 1}`, status: 'none' })) } };
+    }
+    if (method === 'GET' && /^\/api\/candidates\/[0-9a-f-]{36}$/.test(path)) return { status: 404, body: { error: 'Candidate not found' } };
     if (method === 'POST' && path === '/api/scorecards/metrics') {
       return { status: 201, body: { id: randomUUID(), key: b.key ?? 'new_metric', name: b.name ?? 'New metric', description: b.description ?? null, default_instruction: b.defaultInstruction ?? null } };
     }
@@ -266,4 +333,46 @@ export class FixtureRouteClient {
     }
     return null;
   }
+
+  /** The Live Jobs and halt writes, with the read-backs they change (routes/ashby-mission-control.ts, routes/phone.ts). */
+  private liveRoutes(method: string, path: string, b: Record<string, unknown>): FixtureResponse | null {
+    const MC = '/api/integrations/ashby/mission-control';
+    if (method === 'GET' && path === `${MC}/mappings` && this.mappings) return { status: 200, body: this.mappings };
+    if (method === 'GET' && path === '/api/phone/halt-state') return { status: 200, body: this.haltState };
+    const m = MAPPING_WRITE_RE.exec(path);
+    if (m && method === 'POST') {
+      const row = this.mappings?.mappings.find((x) => x.id === m[1]);
+      if (!row) return { status: 404, body: { error: 'Mapping not found' } };
+      if (m[2] === 'backlog/preview') return { status: 200, body: { ok: true, preview: { expectedCount: 12, cap: 50 } } };
+      row.status = m[2] === 'pause' ? 'paused' : 'enabled';
+      row.statusReason = m[2] === 'pause' ? String(b.reason ?? 'paused') : null;
+      row.updatedAt = new Date().toISOString();
+      return { status: 200, body: { ok: true, status: row.status } };
+    }
+    if (method === 'POST' && (path === '/api/phone/halt' || path === '/api/phone/halt/clear')) {
+      const reason = typeof b.reason === 'string' ? b.reason : null;
+      const a = this.haltState.admission;
+      if (path === '/api/phone/halt') {
+        // 0110: a stronger reason escalates a halt in force; a weaker or equal one changes nothing.
+        const rank = (r: string | null) => (r === null ? -1 : HALT_ORDER.indexOf(r));
+        if (!a.halted || rank(reason) > rank(a.halt_reason)) this.setHalt(reason);
+        return { status: 200, body: { ok: true, halted: true, reason: this.haltState.admission.halt_reason } };
+      }
+      if (a.halted && a.halt_reason === reason) this.setHalt(null);
+      return { status: 200, body: { ok: true, halted: this.haltState.admission.halted } };
+    }
+    return null;
+  }
+}
+
+const MAPPING_WRITE_RE = /^\/api\/integrations\/ashby\/mission-control\/mappings\/([0-9a-f-]{36})\/(pause|resume|backlog\/preview)$/;
+
+/** 0110's order of halt reasons, weakest first. */
+const HALT_ORDER: readonly string[] = HALT_PRECEDENCE;
+
+/** routes/roles.ts duplicateAgentName: "<agent name or title> (copy)", within the 80-character column check. */
+export function duplicateLabel(agentName: unknown, title: string): string {
+  const suffix = ' (copy)';
+  const name = typeof agentName === 'string' ? agentName.trim() : '';
+  return `${(name || title.trim()).slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
 }

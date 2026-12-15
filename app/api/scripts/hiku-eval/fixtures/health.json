@@ -6,7 +6,7 @@
     "status": "ok",
     "reasons": [],
     "config": { "screeningEnabled": true, "runtimeEnabled": true, "runtimeActive": true, "dialMode": "live", "dialScope": "pipeline", "dialAllowlistSize": 0, "liveDialPermitted": true },
-    "window": { "time_zone": "Asia/Kolkata", "open_ist": "09:00", "close_ist": "21:00", "temporary_247_until_ist": null, "open_now": true, "ist_date": "2026-12-14" },
+    "window": { "time_zone": "Asia/Kolkata", "open_ist": "09:00", "close_ist": "21:00", "temporary_247_until_ist": null, "open_now": true, "ist_date": "{{TODAY_IST}}" },
     "admission": { "control_present": true, "halted": false, "halt_reason": null },
     "concurrency": { "live": 2, "live_with_unexpired_lease": 2, "max_concurrent": 5, "oldest_live_age_seconds": 140 },
     "engagements_by_state": { "due": 18, "dialing": 1, "in_call": 2, "completed": 142, "no_answer": 37, "failed": 4 },

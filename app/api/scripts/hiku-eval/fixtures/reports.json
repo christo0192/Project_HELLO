@@ -12,13 +12,13 @@
     "totals": { "entered_parse": 64, "parsed_ok": 60, "dialed": 48, "connected": 31, "consent_passed": 29, "answered_ge1": 27, "scored": 25, "qualified": 9, "on_hold": 10, "disqualified": 6, "human_review": 1, "attempts_total": 97, "connects_total": 35, "hr_qualified": 2, "hr_disqualified": 1, "hr_awaiting": 4, "hr_unknown": 0, "candidates_total": 66, "total_call_seconds": 23456 },
     "conversions": { "dial_to_connect": 0.6458, "scored_to_qualified": 0.36, "hr_advance_rate": 0.6667 },
     "series": [],
-    "refreshed_at": "2026-12-14T04:00:00+00:00",
-    "meta": { "hr_tracking_configured": true, "schema_current": true, "rollup_refreshed_at": "2026-12-14T04:00:00.000Z", "rollup_freshness_known": true, "refresh_window_days": 35 },
+    "refreshed_at": "{{TODAY_IST}}T04:00:00+00:00",
+    "meta": { "hr_tracking_configured": true, "schema_current": true, "rollup_refreshed_at": "{{TODAY_IST}}T04:00:00.000Z", "rollup_freshness_known": true, "refresh_window_days": 35 },
     "filters": { "role_id": null, "job_id": null }
   },
   "impact": {
     "ok": true,
-    "meta": { "generatedAt": "2026-12-14T06:00:00.000Z", "timezone": "Asia/Kolkata", "progressEnabled": true, "lastPassAt": "2026-12-14T05:00:00.000Z", "coverage": { "checked": 60, "total": 64 }, "staleRows": 0, "labelsConfigured": true, "unlabelledStages": 0, "minTimingN": 5 },
+    "meta": { "generatedAt": "{{TODAY_IST}}T06:00:00.000Z", "timezone": "Asia/Kolkata", "progressEnabled": true, "lastPassAt": "{{TODAY_IST}}T05:00:00.000Z", "coverage": { "checked": 60, "total": 64 }, "staleRows": 0, "labelsConfigured": true, "unlabelledStages": 0, "minTimingN": 5 },
     "filters": { "from": "2026-12-07", "to": "2026-12-13", "job": null, "jobs": [{ "id": "ffffffff-6666-4666-8666-000000000002", "label": "Data Analyst" }] },
     "pipeline": [
       { "step": "came_in", "label": "Came in", "reached": 64, "ofPrevious": 1, "ofCameIn": 1, "stillHere": 3, "droppedHere": 1 },
