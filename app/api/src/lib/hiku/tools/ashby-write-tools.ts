@@ -21,7 +21,8 @@ export const HIKU_ASHBY_WRITE_ROUTES = Object.freeze({
   movePreview: { method: 'POST', template: '/api/hiku/writes/move/preview', params: {} },
   move: { method: 'POST', template: '/api/hiku/writes/move', params: {} },
   moveCheck: { method: 'POST', template: '/api/hiku/writes/move/check', params: {} },
-  changes: { method: 'GET', template: '/api/hiku/changes', params: {} },
+  // The query keys changes.list may send (the route client refuses any other key or shape).
+  changes: { method: 'GET', template: '/api/hiku/changes', params: {}, query: { action: 'tool', candidate_id: 'uuid', from: 'instant', to: 'instant', limit: 'int' } },
   emailDraft: { method: 'POST', template: '/api/hiku/email-draft', params: {} },
 } as const satisfies Record<string, HikuRouteSpec>);
 export const HIKU_ASHBY_WRITE_ROUTE_LIST: readonly HikuRouteSpec[] = Object.freeze(Object.values(HIKU_ASHBY_WRITE_ROUTES));
@@ -254,7 +255,8 @@ export function createAshbyWriteTools(deps: HikuAshbyWriteToolDeps): HikuToolDef
         const query: Record<string, string> = { limit: String(args.limit) };
         if (args.action) query.action = args.action;
         if (args.candidate_id) query.candidate_id = args.candidate_id;
-        if (args.from) query.from = `${args.from}T00:00:00+05:30`;
+        // India days as UTC instants (the route client takes `...Z` only): from the start of `from`'s day.
+        if (args.from) query.from = new Date(Date.parse(`${args.from}T00:00:00+05:30`)).toISOString();
         // `to` is inclusive: up to the end of that India day (the next day's start, exclusive).
         if (args.to) query.to = new Date(Date.parse(`${args.to}T00:00:00+05:30`) + 86_400_000).toISOString();
         return deps.routes.call(R.changes.method, R.changes.template, {}, undefined, ctx, query);
