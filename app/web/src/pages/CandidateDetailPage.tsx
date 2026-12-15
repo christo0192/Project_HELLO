@@ -76,6 +76,8 @@ import {
 import { formatDateTime } from "../lib/datetime";
 import { clearReturnTo } from "../lib/return-to";
 import { useAuthMe, useIsSharedViewer } from "../lib/auth";
+import { TaFeedbackCard } from "../components/calibration/TaFeedbackCard";
+import { calibrationEnabledFor } from "../lib/calibration";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import {
   PhoneSlotDialog,
@@ -877,6 +879,8 @@ function ProfileTab({
   /** C3: why the latest scorecard is held for evidence, or null when it is not. */
   rescreenRecommendation?: string | null;
 }) {
+  // 0206: the TA feedback section is shown to a staff interviewer or admin while Calibration is on.
+  const calibrationOn = calibrationEnabledFor(useAuthMe());
   const liveCallRelevant = useLiveCallRelevant(candidate.id, sessions);
   return (
     // Two columns, not one short card beside a six-card stack. The slim left
@@ -969,6 +973,11 @@ function ProfileTab({
         {/* Read-only Ashby pipeline status. Renders nothing for a candidate
             with no Ashby application link. */}
         <AshbyWorkflowCard source={{ kind: "candidate", candidateId: candidate.id }} read={ashbyRead} />
+
+        {/* 0206: the TA's decision and reasons from Ashby, next to our bot's verdict. Only for a staff
+            interviewer or admin while the Calibration page is on; nothing at all without a covered
+            application. */}
+        <TaFeedbackCard candidateId={candidate.id} enabled={calibrationOn} />
 
         <AppealsSection candidateId={candidate.id} sessions={sessions} />
       </div>

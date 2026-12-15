@@ -1305,6 +1305,11 @@ export interface MeResponse {
    * interviewer or admin). Absent (an older API, or the switch off) means false: no nav item, no route.
    */
   hiku?: boolean;
+  /**
+   * 0206: true only while the API serves the Calibration page and the candidate page's TA feedback
+   * section (CALIBRATION_PAGE=on) to this person, a staff interviewer or admin. Absent means neither.
+   */
+  calibration?: boolean;
 }
 
 // ── Phase 9: candidate pre-join consent (invite-opaque) ─────────────
