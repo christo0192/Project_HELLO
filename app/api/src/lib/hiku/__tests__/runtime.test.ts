@@ -61,7 +61,7 @@ describe('createHikuRuntime: switched on', () => {
     const log = vi.fn();
     rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'm-1', log });
     expect(rt).not.toBeNull();
-    expect(rt!.registry.size).toBe(25);
+    expect(rt!.registry.size).toBe(27);
     // S8: the live go-live tools are registered but switched off by default (R3, R4).
     expect(rt!.registry.get('ashby.enable_mapping')?.class).toBe('live');
     expect(rt!.config.capabilities.ashby_go_live).toBe(false);

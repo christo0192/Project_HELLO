@@ -43,6 +43,7 @@ import type { HikuUploadDeps } from './attachments.js';
 import { createSupabaseHikuSetupStore, type HikuSetupStore } from './setup-store.js';
 import { createSetupTools, HIKU_TOOL_ROUTES } from './tools/setup-tools.js';
 import { createGoLiveTools, HIKU_GO_LIVE_ROUTE_LIST } from './tools/go-live-tools.js';
+import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './tools/dialler-tools.js';
 import { buildHikuStatus, type HikuStatusView } from './status.js';
 import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
@@ -231,7 +232,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     maxPerTurn: config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
     // S6: the read routes plus the setup write routes (no DELETE, no archive); S8: the Live Jobs routes.
-    routes: [...HIKU_TOOL_ROUTES, ...HIKU_GO_LIVE_ROUTE_LIST],
+    routes: [...HIKU_TOOL_ROUTES, ...HIKU_GO_LIVE_ROUTE_LIST, ...HIKU_DIALLER_ROUTE_LIST],
   });
   // Built on first use, so a runtime without a Supabase client (tests) only fails if it uploads or
   // reads progress for a linked agent.
@@ -284,6 +285,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     }),
     // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off by default).
     ...createGoLiveTools({ routes, turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId), clock }),
+    // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
+    ...createDiallerTools({ routes }),
     ...(options.extraTools ? options.extraTools({ routes }) : []),
   ]);
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
