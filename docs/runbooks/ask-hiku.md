@@ -503,7 +503,13 @@ chat reads it, admins included; the routes put the signed-in user in every query
 characters each (a database trigger holds the limit under parallel saves). Saved ONLY by the user's own click:
 Save on a card Hiku shows (the card's text must be the user's own words from their latest message; a line in a
 resume, transcript, JD, note or tool result is refused before any card) or Add in the Memory panel. Refused before
-storing: protected traits, passwords and keys, medical or family facts, contact details. In a chat: the
+storing (one shared word-and-shape check, also run on every text of an agent on save, change, copy, restore
+and proposal): hiring preferences about age, gender, religion, caste, region, family, disability and similar
+(look-alike letters, digits for letters and spaced letters are folded first), passwords and keys, medical
+details, contact details. A word list is never complete: what the user is told is "I don't keep hiring
+preferences about age, gender, religion, caste or similar. If one slips through, I still won't use it.", and
+the second layer is the fixed line at the top of the memory and agent blocks plus the prompt's CANDIDATES
+rule, which ranks above both. In a chat: the
 `general` ones and those whose subject the chat names, at most 30 and 4,000 characters, fenced as the user's
 preferences below every rule. Why past candidates were rejected is read live (verdict reasons and, R73, recruiter
 notes), never copied into memory.

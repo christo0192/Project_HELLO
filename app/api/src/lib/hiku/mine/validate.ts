@@ -43,6 +43,20 @@ export function parseMemory(input: unknown): HikuMemoryParse {
 
 export type HikuAgentParse = { ok: true; value: HikuUserAgentFields } | { ok: false; code: 'invalid'; field: string };
 
+/**
+ * The shared content check (security review M1) over every text of an agent: name, description,
+ * instructions, starter line, input labels and hints. Run on save, change, copy, restore and proposal.
+ */
+export function agentTextRefusal(f: Partial<Pick<HikuUserAgentFields, 'name' | 'description' | 'instructions' | 'starter' | 'inputs'>>): HikuMemoryRefusal | null {
+  const parts = [f.name, f.description, f.instructions, f.starter, ...(f.inputs ?? []).flatMap((i) => [i.label, i.hint])];
+  for (const p of parts) {
+    if (typeof p !== 'string' || p.trim() === '') continue;
+    const r = memoryRefusal(p);
+    if (r) return r;
+  }
+  return null;
+}
+
 const AGENT_KEYS = ['name', 'icon', 'colour', 'description', 'instructions', 'inputs', 'answer_style', 'areas', 'starter'] as const;
 
 function line(v: unknown, max: number, field: string, required: boolean): string | { field: string } {

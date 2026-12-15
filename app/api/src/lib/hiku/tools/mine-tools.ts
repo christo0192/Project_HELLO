@@ -22,7 +22,7 @@ import { z } from 'zod';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { ATTENTION_ROUTES, attentionSummary, buildAttention, type HikuAttention } from '../mine/attention.js';
 import { MEMORY_KINDS, MEMORY_REFUSAL_TEXT, MEMORY_SUBJECT_MAX, MEMORY_TEXT_MAX, MEMORY_GENERAL_SUBJECT } from '../mine/memory-text.js';
-import { agentView, AGENT_INSTRUCTIONS_MAX, parseAgentFields, parseMemory } from '../mine/validate.js';
+import { agentTextRefusal, agentView, AGENT_INSTRUCTIONS_MAX, parseAgentFields, parseMemory } from '../mine/validate.js';
 import { AGENT_AREAS } from '../mine/areas.js';
 import { AGENT_COLOURS, AGENT_ICONS, AGENT_STYLES } from '../mine/store.js';
 import type { HikuHandlerResult, HikuToolContext, HikuToolDefinition } from './registry.js';
@@ -165,6 +165,8 @@ export function createMineTools(deps: HikuMineToolDeps): HikuToolDefinition[] {
           colour: args.colour ?? 'terracotta',
         }, false);
         if (!parsed.ok) return failed(`invalid_${parsed.field}`);
+        const refused = agentTextRefusal(parsed.value);
+        if (refused) return { status: 'ok', httpStatus: 200, raw: { proposed: false, refused, say: MEMORY_REFUSAL_TEXT[refused] } };
         const now = new Date(deps.clock()).toISOString();
         const view = agentView({ ...(parsed.value as Required<typeof parsed.value>), id: '', version: 0, lastUsedAt: null, archivedAt: null, createdAt: now, updatedAt: now });
         delete view.id;
@@ -177,7 +179,11 @@ export function createMineTools(deps: HikuMineToolDeps): HikuToolDefinition[] {
         await deps.postCard(ctx, { type: 'agent_proposal', agent: view }, 'Here is a draft of your agent. Open it to check and save.');
         return { status: 'ok', httpStatus: 200, raw: { proposed: true } };
       },
-      shaper: () => ({ data: { card_shown: true, saved: false, note: 'The draft is on screen. Nothing is saved until the user saves it in the form.' }, summary: { card_shown: true } }),
+      shaper: (raw) => {
+        const r = (raw ?? {}) as { proposed?: unknown; refused?: unknown; say?: unknown };
+        if (r.proposed === true) return { data: { card_shown: true, saved: false, note: 'The draft is on screen. Nothing is saved until the user saves it in the form.' }, summary: { card_shown: true } };
+        return { data: { card_shown: false, refused: r.refused ?? null, say: r.say ?? null }, summary: { card_shown: false, refused: r.refused ?? null } };
+      },
     },
   ];
 }
