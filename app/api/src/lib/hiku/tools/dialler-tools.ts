@@ -235,7 +235,7 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
       requested_reason: args.reason,
       in_progress_band: countBand(s.inProgress),
     };
-    const lines = [L.pauseEveryJob, L.pauseInProgress, L.pauseCallbacks, L.pauseClear];
+    const lines: string[] = [L.pauseEveryJob, L.pauseInProgress, L.pauseCallbacks, L.pauseClear];
     if (escalate) lines.splice(0, 0, L.pauseEscalate);
     return {
       preview: {
