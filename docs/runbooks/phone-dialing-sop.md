@@ -89,6 +89,43 @@ Each closed the way the cap closes: "Abandoned: hung up", nothing charged, HR ca
 - It is not re-runnable for new candidates by design: from now on the live cap closes them at their
   next hang-up.
 
+**Three dials per cycle (0199).** A cycle is dialled cold at most 3 times, whatever happened on
+those calls. When the queue offers a cycle that already has 3 dials, admission closes it instead of
+dialling: `abandoned_no_answer` / `dial_limit_reached`, shown as "Abandoned: no answer" (no badge of
+its own yet). No call is placed, nothing is charged, nothing is written to Ashby, and HR can rescreen
+as for no answer (a rescreen is a new cycle, so its count starts at zero).
+- What counts as a dial: the same rule as "dialed N" on the Candidates page. Every attempt that
+  reached the phone counts, answered or not. Not counted: a provider error, a dial our infrastructure
+  deferred, and a cancelled or window-closed attempt that was never answered.
+- Exceptions (the cycle is still dialled after 3):
+  - a callback the candidate booked (a scheduled call, or a live appointment on the cycle);
+  - a callback we owe: a booked slot that came and went (fulfilled or missed) with no real dial
+    placed after its start;
+  - a reconnect after a call dropped once the candidate consented (the cycle is bound to a session).
+- A "call me later" on the 3rd call keeps today's next-day retry; if no callback is booked by then,
+  that next cold dial is refused and the cycle closes. A wrong number on the 3rd call behaves as before.
+- The queue may list a cycle at 3 dials once more; its admission closes it (`engagement_terminal`,
+  which the due loop treats as normal), and it is never listed again.
+- When dialling is halted, nothing is closed; the check runs after the halt check.
+- Count after deploy: `select count(*) from screening_v2.phone_call_events where source = 'internal'
+  and event_type = 'engagement.dial_limit_closed';` (one row per closed cycle, id `dialcap:<cycle id>`).
+  This counts both the one-time close below and every later close at admission.
+- Off switch: a migration making `phone_max_dials_per_cycle()` return null, with its line in
+  `scripts/verify-prod-function-drift.sh` changed from `|select 3` to `|select null` in the same
+  change. Cycles already closed stay closed (HR can rescreen them). Full revert: re-issue the 0130
+  `admit_phone_attempt` and remove the four 0199 drift lines in the same change.
+
+**One-time close of the waiting cycles already at 3 dials (0200).** The rule above acts only when a
+cycle is offered for a dial, so 0200 closed, once, every waiting cycle (`eligible` or
+`awaiting_retry`) that already had 3 or more dials, with the same rule and the same exceptions
+(bound to a session, a live appointment, a callback owed). Closed the same way as above.
+- The migrate job's log shows a `dial limit close 0200:` notice: closed (and how many of those were
+  cycle 3), left open after the recheck, bound to a session, live appointment, callback owed, not
+  waiting, limit. The count query above includes these rows.
+- If it fails (for example a 10 s lock timeout on a busy row), the whole file rolls back, nothing is
+  closed, `migrate-production` fails and the API deploy is skipped. Recovery: re-run the Deploy (Fly)
+  workflow; a second run is safe and closes nothing twice.
+
 ## 4. Candidate picks up
 
 ### Opening (`phone.py` gate)
